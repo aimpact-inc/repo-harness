@@ -30,6 +30,10 @@ const STATUS_VARIANT: Readonly<Record<ArchitectureDocsStatusV1["recommended_acti
   up_to_date: "success",
 };
 
+/** A failed check asks for a sync too, but it does not prove that the projection is stale. */
+const isUnknown = (status: ArchitectureDocsStatusV1) =>
+  status.recommended_action === "sync_projection" && status.projection_fresh !== false;
+
 const docsRefusal = (code: string) =>
   refusalText(code, {
     agents_config_unavailable: "architecture.docsAction.refused.runtime",
@@ -86,6 +90,8 @@ export function ArchitectureDocsActionBar(props: {
           schedule(ARCHITECTURE_DOCS_POLL_MS * 2 ** failedReads);
           return;
         }
+        // The server can lose a run on a restart. Release the button for the next run.
+        activeRun.update((last) => last?.run_id === runId ? { ...last, state: "failed" } : last);
         dispatchError.set(
           read.state === "refused" ? docsRefusal(read.error.code) : t("architecture.map.unavailable.unreachable"),
         );
@@ -181,8 +187,10 @@ export function ArchitectureDocsActionBar(props: {
       <If when={currentStatus()}>
         {(status) => (
           <>
-            <Badge testID="arch-docs-status-badge" variant={STATUS_VARIANT[status().recommended_action]}>
-              {t(`architecture.docsAction.status.${status().recommended_action}` as OperatorMessageKey)}
+            <Badge testID="arch-docs-status-badge" variant={isUnknown(status()) ? "outline" : STATUS_VARIANT[status().recommended_action]}>
+              {isUnknown(status())
+                ? t("architecture.value.unknown")
+                : t(`architecture.docsAction.status.${status().recommended_action}` as OperatorMessageKey)}
             </Badge>
             <Button
               testID="arch-docs-action-button"

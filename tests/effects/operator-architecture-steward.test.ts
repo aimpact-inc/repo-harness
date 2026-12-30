@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import {
   CONTRACT_DRIFT_PACKET_SCHEMA_VERSION,
   contractDriftFindingId,
@@ -11,6 +11,7 @@ import {
   type ContractDriftPacketV1,
 } from 'archctx-contracts';
 import { createArchitectureStewardHost } from '../../src/effects/operator/architecture-steward-host';
+import { readArchitectureDocsStatus } from '../../src/effects/operator/architecture-docs-host';
 import type { ArchitectureConstraintEvidence } from '../../src/effects/operator/architecture-map-collector';
 import { decodeArchitectureContractDriftView, projectPublicContractDrift } from '../../src/core/operator/architecture-steward';
 import { readArchitectureContractDrift } from '../../src/effects/architecture/architecture-read';
@@ -543,6 +544,40 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
     }
   });
 
+  test('reads archctx freshness, and a check without an answer is never up to date', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'rh-arch-docs-status-'));
+    const envelope = (data: unknown) => ({ ok: true, stdout: JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, data }), stderr: '' });
+    const failed = { ok: false, stdout: '', stderr: 'architecture projection provider is disabled' };
+    const freshness = (reasonCodes: readonly string[]) => envelope({ profile: 'repo-harness/v1', freshness: { ok: reasonCodes.length === 0, reasonCodes, staleTargets: [] } });
+    const anchors = envelope({ summary: { findings: 0 } });
+    try {
+      const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: repo });
+      git('init', '-b', 'main');
+      mkdirSync(join(repo, '.archcontext', 'model', 'nodes'), { recursive: true });
+      writeFileSync(join(repo, '.archcontext', 'model', 'nodes', 'component.demo.yaml'), JSON.stringify({
+        schemaVersion: 'archcontext.node/v2', kind: 'component', id: 'component.demo', name: 'Demo', status: 'active', summary: 'Demo.', source: { include: ['src/**'] },
+      }));
+      mkdirSync(join(repo, 'docs', 'architecture'), { recursive: true });
+      writeFileSync(join(repo, '.archcontext', 'manifest.yaml'), 'schemaVersion: archcontext.manifest/v1\nmodel:\n  layout: split\n  root: .archcontext/model\nruntime:\n  contextBudgetBytes: 12288\n');
+      writeFileSync(join(repo, '.archcontext', 'product.yaml'), 'id: product.demo\n');
+      writeFileSync(join(repo, 'docs', 'architecture', 'archimap.html'), '<html></html>\n');
+      git('add', '.');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+      const read = async (projection: typeof failed, citations: typeof failed) => {
+        const status = await readArchitectureDocsStatus({ repository_id: 'repo.demo', repository_path: repo }, {
+          run_cli: async (_cwd, argv) => (argv.includes('freshness') ? projection : citations),
+        });
+        return [status.projection_fresh, status.stale_anchors, status.unapplied_adrs, status.recommended_action];
+      };
+      expect(await read(freshness([]), anchors)).toEqual([true, 0, 0, 'up_to_date']);
+      expect(await read(freshness(['projection-output-changed']), anchors)).toEqual([false, 0, 0, 'sync_projection']);
+      expect(await read(failed, anchors)).toEqual([null, 0, 0, 'sync_projection']);
+      expect(await read(freshness([]), failed)).toEqual([true, null, 0, 'sync_projection']);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   test('runs sync_projection via CLI with 0 sessions and refresh_docs via agent in isolated worktree', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rh-arch-docs-'));
     const home = join(root, 'home');
@@ -682,6 +717,19 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       const noGh = await waitRun(((await noGhRes.json()) as { run_id: string }).run_id);
       expect(noGh).toMatchObject({ state: 'failed', delivery: 'local_branch', pr_url: null });
       expect(revision(noGh.branch!)).toBe(noGh.commit_sha!);
+
+      // A commit hook that fails keeps the result on the local branch and publishes nothing.
+      const hook = join(repo, '.git', 'hooks', 'pre-commit');
+      mkdirSync(dirname(hook), { recursive: true });
+      writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      const hookRes = await postRun('sync_projection');
+      const hookView = await waitRun(((await hookRes.json()) as { run_id: string }).run_id);
+      expect(hookView).toMatchObject({ state: 'failed', delivery: 'local_branch', pr_url: null });
+      expect(revision(hookView.branch!)).toBe(hookView.commit_sha!);
+      expect(revision(`${hookView.branch!}^`)).toBe(revision('HEAD'));
+      expect(git('show', `${hookView.branch!}:projected.md`).stdout.toString()).toBe(`generated-${cliRun}\n`);
+      expect(git('ls-remote', '--heads', 'origin').stdout.toString()).not.toContain(hookView.branch!);
+      rmSync(hook);
 
       rmSync(remote, { recursive: true, force: true });
       const headBefore = git('rev-parse', 'HEAD').stdout.toString().trim();
