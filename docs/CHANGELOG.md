@@ -7,6 +7,7 @@ All notable changes to this skill are documented here.
 ### Breaking
 
 - A review publishes one `repo-harness acceptance record` comment that holds the seat and the tier. The separate `acceptance claim` comment is gone, and an older pair of comments no longer accepts a pull request. (#4605)
+- The plugins `colab` and `strategy-memory` (Obsidian), the `rh strategy` command and the option `--with-obsidian-skills` are gone. The skills `repo-harness-sharpen`, `repo-harness-reframe` and `repo-harness-ship` are gone too. `repo-harness-test` now runs only when you name it. (#4643)
 
 ### Added
 
@@ -23,7 +24,9 @@ All notable changes to this skill are documented here.
 - A Pi seat that is busy gets a mail hint at the end of a tool batch, before the next model request. (#4615)
 - A Claude Code seat that is busy gets a mail hint after each batch of tool calls. `rh update` adds one `PostToolBatch` hook to `~/.claude/settings.json`. The hint shows metadata only, never interrupts a running call, and does nothing in a session without a seat mailbox. (#4616)
 - The Desktop conversation shows text that you typed while Claude Code was working, at its position in the session. (#4617)
+- Desktop opens the Herdr pane of a bound worker from its conversation view without typing in the pane. Feedback stays limited to the orchestrator, and an unconfirmed worker window returns a refusal without ending the conversation page or losing the draft. (#4618)
 - A project can keep a whiteboard: one GitHub issue that shows its goal, decisions, assumptions and open choices. The PM changes it without waiting for the owner and reports what changed and why. Workers read it and propose changes in its comments. Read `rh docs show whiteboard`. (#4620)
+- Desktop shows the whiteboard read-only: Architecture has a Direction tab that reads the open issue with the label `whiteboard`, draws it by module and opens an entry with its sentence and source. (#4620)
 
 ### Changed
 
@@ -37,6 +40,7 @@ All notable changes to this skill are documented here.
 - A `lean` worker brief keeps the core engineering steps and shortens the coordination text. It is 27 to 44 percent smaller than the `guided` brief. (#4605)
 - The orchestrator gets the `rh seats input-checked` prompt only from the restart watermark on, or when the state cannot be read. Before, it came on every turn. (#4605)
 - `rh board review` reports `evidence_unavailable` when it cannot read the review evidence. `scope_growth` now means only a high-risk path that the issue does not list. (#4605)
+- Three hooks that serve only seats exit in the shell when the session is not a seat: `PreToolUse.question`, `PreToolUse.seat-tools` and `UserPromptSubmit.inbox`. Other sessions no longer start Git or Bun for them. (#4637)
 
 ### Fixed
 
@@ -46,6 +50,16 @@ All notable changes to this skill are documented here.
 - The architecture documents run saves each result on its own branch. It no longer replaces the commits of an open pull request, moves your checked-out branch, or loses the result of a failed push.
 - The agent of an architecture documents run can no longer read a file outside its worktree through an archctx command, and it edits only `docs/architecture/` and `docs/adr/`.
 - An untracked local file no longer changes the refresh plan of a repository. After a `--pr` refresh merges, the next preview plans nothing. (#4567)
+- `rh rules risk` starts at the merge-base, so a branch behind its base reports its own changes and nothing from the base. (#4626)
+- `rh review publish` finds its earlier record when the model name contains parentheses, so a retry posts no second record. (#4626)
+- `rh publication merge` and `rh publication readiness` read the required checks of a base that only a ruleset protects. (#4626)
+- The Desktop docs bar shows a stale projection, and a failed check is unknown instead of fresh. Each repository has its own bar, and the button works again after the server loses a run. (#4626)
+- A docs run keeps its result on a local branch when a commit hook fails. (#4626)
+- The environment chat masks a credential in a `-H` or `--header` value. (#4627)
+- Desktop checks and writes managed hooks with the Bun of a separate global CLI, not with its own bundled Bun. (#4627)
+- `rh upgrade --apply` accepts global rules that rh wrote through a linked `~/.codex/AGENTS.md`. (#4627)
+- `rh init` works on a `.gitignore` that is not UTF-8 when its block is current, and its preview now refuses what apply refuses. (#4627)
+- A benchmark run no longer leaves copies of the Codex `auth.json` in the temporary directory. It deletes each copy when it passes, fails or gets a stop signal. A run whose provider cannot start now ends instead of waiting forever.
 
 ### Removed
 
@@ -59,6 +73,8 @@ All notable changes to this skill are documented here.
 ### Upgrade
 
 - Publish the review of each open pull request again if it was accepted with the older two comments. Use `rh review publish` or `rh review collect` on the current head. (#4605)
+- The Codex command of `UserPromptSubmit.inbox` changes. Run `/hooks` in Codex after the update and trust it again. (#4637)
+- `rh update` removes the installed copies of the retired skills that rh recorded and that did not change. If you edited a `colab` or `strategy-memory` skill, the update stops with `managed surface drifted` and names the path. Move that directory out of the skill folder and run the update again. (#4643)
 
 ## [0.45.0] - 2026-12-26
 

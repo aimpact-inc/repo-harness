@@ -8,22 +8,27 @@ The previous release is `v0.45.0` at `d8fd32eb236a9ad6c5336e76b660cf2605264400`.
 - Direct Development is the default way to work (#4605).
 - A review publishes one acceptance record. The separate claim comment is gone (#4605).
 - Busy Claude Code and Pi seats get a mail hint after a tool batch (#4615, #4616). The owner approved the exact `PostToolBatch` entry for `~/.claude/settings.json` on 2026-12-30.
+- Colab, Obsidian, `rh strategy` and three skills are gone (#4643). The owner confirmed on 2026-12-30 that the Obsidian skills can go.
+- Three seat-only hooks exit early in other sessions (#4637). The owner accepted the POSIX and Windows forms at `4725d343` for this release on 2026-12-30.
+- The environment chat masks header credentials (#4627, #4644). The gap came with #4550, which no release contains.
 - The archctx and archctx-contracts pins move to 0.22.0 (#4559).
-- Desktop has new map, chat and conversation views (#4553, #4555, #4557, #4558, #4561, #4617) and its own CLI and Bun (#4542). The npm package does not contain the Desktop app.
+- Desktop has new map, chat and conversation views (#4553, #4555, #4557, #4558, #4561, #4617, #4618, #4634) and its own CLI and Bun (#4542). The npm package does not contain the Desktop app.
 - Shadow Advisory (#4602) came and went between the two releases. No release contains it.
 
 See the [changelog](../../docs/CHANGELOG.md) for the full scope.
 
 ## Why a minor version
 
-It adds commands, a document and a hook. The one breaking change is the acceptance record: an older pair of review comments no longer accepts an open pull request.
+It adds commands, a document and a hook. Two contracts break: an older pair of review comments no longer accepts an open pull request, and the retired plugins, skills and `rh strategy` are gone.
 
 ## Upgrade
 
 1. Update from 0.38.0 or later with `rh update --version 0.46.0`. An older host follows the bridge instructions through 0.40.2 first.
 2. On 0.44.1, preview `rh upgrade --registered` before the update if a repository still has files from releases before 0.38.0. Version 0.45.0 removed that cleanup.
 3. Publish again the review of each open pull request that was accepted with the older two comments.
-4. Check `rh --version`, `rh doctor` and `rh setup check`. Restart open Claude Code sessions, so that they load the new hook.
+4. If the update stops with `managed surface drifted`, move the named skill directory out of the skill folder and update again. rh does not delete an edited copy.
+5. In Codex, run `/hooks` and trust the changed `UserPromptSubmit.inbox` command.
+6. Check `rh --version`, `rh doctor` and `rh setup check`. Restart open Claude Code sessions, so that they load the new hook.
 
 ## Acceptance environment
 
@@ -37,6 +42,9 @@ The PR records the frozen head, `Required / CI` and both rehearsal runs. The reh
 - The rehearsal starts from 0.45.0. The owner's host has 0.44.1, so its update also applies the changes of 0.45.0.
 - No skill evaluation is recorded for this release. The evidence is unavailable.
 - The trial of the whiteboard (#4619) used simulated files. It did not show that the whiteboard saves owner time.
+- The environment chat does not mask a credential in a request body or a JSON key such as `{"token":"..."}` (#4627). Keep credentials out of hook commands.
+- The Windows forms of the three changed hooks (#4637) did not run in a real `cmd.exe` or PowerShell. An empty `REPO_HARNESS_SEAT` can skip the seat tool check in CMD.
+- The hook adoption of #4637 also accepts a hand-made mix of the new check and an old marker, without an install record. It is a P2 for a later release.
 - The mail hint on Antigravity was measured but not changed.
 
 ## Owner steps
