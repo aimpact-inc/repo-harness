@@ -1,6 +1,6 @@
 # repo-harness desktop
 
-Native desktop app for the repo-harness Operator console, built with NSH v0.11.0 (`app/`, `nsh.json`) and a Rust host module (`ext/repo-harness-native`).
+Native desktop app for the repo-harness Operator console, built with NSH v0.12.0 (`app/`, `nsh.json`) and a Rust host module (`ext/repo-harness-native`).
 
 ## Install
 
@@ -27,7 +27,7 @@ On Windows use `rh\bin\rh.cmd` under the extracted directory. On Linux use `rh/b
 
 ## Develop
 
-Use `nsh` v0.11.0, Rust 1.97 or later and Bun. The debug host runs the checkout with the developer’s Bun. From `desktop/`:
+Use `nsh` v0.12.0, Rust 1.97 or later and Bun. The debug host runs the checkout with the developer’s Bun. From `desktop/`:
 
 ```bash
 (cd .. && bun install --frozen-lockfile)

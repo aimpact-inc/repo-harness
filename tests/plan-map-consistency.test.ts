@@ -111,7 +111,7 @@ describe("Plan map consistency", () => {
     expect(versions.core.vite).toBe("8.x");
     expect(versions.core.typescript).toBe("7.x");
     expect(versions.web["react-router"]).toBe("8.x");
-    expect(versions.native.nsh).toBe("0.11.x");
+    expect(versions.native.nsh).toBe("0.12.x");
 
     for (const code of Object.keys(planMap.plans)) {
       const structure = planMap.plans[code].defaultTemplateVariables?.PROJECT_STRUCTURE_FILE;
