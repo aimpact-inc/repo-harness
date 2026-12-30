@@ -328,7 +328,7 @@ const PLAIN_VALUE = /^(?:~|null|none|redacted|true|false|yes|no|on|off|undefined
 // JSON text has no other values without quotes.
 const JSON_PLAIN = /^(?:-?\d[\d.e+-]*|true|false|null)[\s,}\]]*$/iu;
 // An explanation after a usual word, for example `password: the password of the account`.
-const PROSE = /^(?:an?|any|each|for|from|if|in|is|it|must|no|not|only|see|set|that|the|this|to|use|when|which|with|your)(?:[ \t]+[\p{L}'’,()-]+){2,}[.:;]?$/iu;
+const PROSE = /^(?:[Aa]n?|any|each|for|from|if|in|is|it|must|no|not|only|see|set|that|[Tt]he|this|to|use|when|which|with|your)(?:[ \t]+(?:\p{Lu}?[\p{Ll}'’-]+|\p{Lu}{1,4})[,)]*){2,}[.:;]?$/u;
 const BLOCK_SCALAR = /^(?:[!&]\S*[ \t]+)*[|>][-+\d]{0,2}[ \t]*(?:#[^\\]*)?$/u;
 const ESCAPE = /^\\(?:u([0-9a-f]{4})|([nrtbf"'\\/]))/iu;
 const ESCAPES: Readonly<Record<string, string>> = { n: '\n', r: '\n', t: '\t', b: ' ', f: ' ' };
@@ -454,6 +454,12 @@ const MEMBER = /^(?:[a-z_$][\w$]*\??\.)+(?<last>[a-z_$][\w$]*)[,;)]*$/iu;
 /** True for a value without quotes that is not a credential. In code, `options.token` is a name. */
 const readable = (value: string) => value === '' || PLAIN_VALUE.test(value) || HEADER_VALUE_REFERENCE.test(value) || secretName(MEMBER.exec(value)?.groups!.last ?? '');
 
+/** The path mask takes the backslash of `\\"/a/b\\" -u user:x`, so the curl rule also reads each such command in the first text. */
+function curlSpans(text: string): RedactionSpan[] {
+  return Array.from(text.matchAll(/(?:\\\n|[^\n])+/gu)).filter(([command]) => /curl/iu.test(command) && /[\\/][^\s"'`)\]>}]*\\["']/u.test(command))
+    .flatMap(command => collectCurlAuthSpans(command[0]).map(({ start, end }) => ({ start: command.index + start, end: command.index + end })));
+}
+
 /** The part of a line that a reader sees as the value: without a comment after it. */
 const withoutComment = (value: string) => value.replace(/(?:^|[ \t]+)#(?:[ \t].*)?$/u, '').trimEnd();
 
@@ -578,16 +584,23 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
       if (header) {
         // The whole line is the value of a header.
         const word = HEADER_WORD.test(value) || name.length === 6 && /^[^\s=]+=/u.test(value);
-        if (HEADER_PLAIN.test(value) && !/^\d{4}/u.test(value) || usual && !word && first !== place && !(nested && index === 0) || !name.includes('-') && first !== place && PROSE.test(value)) break;
+        if (HEADER_PLAIN.test(value) && !/^\d{4}/u.test(value) && lastLine(index, column) === index || usual && !word && first !== place && !(nested && index === 0) || !name.includes('-') && first !== place && PROSE.test(value)) break;
       } else {
-        // The other scans find a list, an object and a string that ends in its line.
+        // The other scans find a list and an object.
+        if (shown.startsWith('[') || /^\{(?:$|[\s"'}]|[\w.$-]+[ \t]*:)/u.test(shown)) break;
         const quote = /^["']/u.exec(value)?.[0];
-        if (shown.startsWith('[') || /^\{(?:$|[\s"'}]|[\w.$-]+[ \t]*:)/u.test(shown) || quote !== undefined && stringEnd(text, start, quote) !== -1) break;
+        YAML_SINGLE.lastIndex = start;
+        const single = quote === "'" ? YAML_SINGLE.exec(text)?.[0].length ?? 0 : 0;
+        const close = quote === undefined ? -1 : single > 0 ? start + single - 1 : stringEnd(text, start, quote);
+        if (close !== -1) {
+          values.push({ name, start: start + 1, end: close });
+          break;
+        }
         // `check:token` is not an entry.
         if (quoted && JSON_PLAIN.test(value) || !spaced && !(usual && HEADER_WORD.test(shown)) || usual && !HEADER_WORD.test(shown) || !compound && PROSE.test(shown)) break;
         if (value.endsWith(',')) to--;
       }
-      const last = bracket || !spaced || usual ? index : lastLine(index, column);
+      const last = bracket || !header && (!spaced || usual) ? index : lastLine(index, column);
       add(name, start, last > index ? lines[last]!.end : to, header);
       index = last;
       break;
@@ -612,6 +625,9 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
     if (!readable(shown.trim()) && !JSON_PLAIN.test(shown.trim())) values.push({ name, start, end: value + shown.length });
     value = -1;
   };
+  const uncertain = (at: number) => unsure.some(({ start, end }) => start <= at && at <= end);
+  /** The end of a line without the brackets and commas that close it. */
+  const lineRest = (at: number) => at + Math.max(1, /^[^\n]*/u.exec(text.slice(at))![0].replace(/[\]},\s]+$/u, '').length);
   const named = (at: number) => {
     const before = text.slice(Math.max(from, at - 256), at).trimEnd();
     const separator = /(?::=|=>|[:=])$/u.exec(before)?.[0];
@@ -626,6 +642,12 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
     const top = stack.at(-1);
     const next = strings[string];
     if (next !== undefined && next.start - next.size === at) {
+      if (value !== -1 && /\S/u.test(text.slice(value, at))) {
+        // The string is a part of the value, for example after a tag. In `x"y`, the end of the value is not certain.
+        from = at = uncertain(at) ? lineRest(at) : next.end + next.size;
+        string++;
+        continue;
+      }
       close(at);
       from = at = next.end + next.size;
       if (top?.list === true && top.name !== '') {
@@ -640,7 +662,7 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
       continue;
     }
     // In a list where the quotes do not make pairs, a `#` can be a part of a value.
-    if (comments[comment]?.start === at && !(top?.list === true && top.name !== '' && unsure.some(({ start, end }) => start <= at && at <= end))) {
+    if (comments[comment]?.start === at && !(top?.list === true && top.name !== '' && uncertain(at))) {
       close(at - 1);
       from = at = comments[comment++]!.end;
       if (top?.list === true && top.name !== '') [name, value] = [top.name, at];
@@ -650,8 +672,7 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
     if ((char === '"' || char === "'" && !/[\p{L}\p{N}]/u.test(text[at - 1] ?? '')) && (value !== -1 || top?.list === true && top.name !== '')) {
       // This quote has no pair, so each later value of the line can be a part of the list.
       if (value === -1) [name, value] = [top!.name, at];
-      const line = /^[^\n]*?(?=[\]},\s]*(?:\n|$))/u.exec(text.slice(at))![0];
-      at += Math.max(1, line.length);
+      at = lineRest(at);
       continue;
     }
     if (char === '\n' && top?.list === true && top.name !== '' && /^\n[ \t]*[\w.-]+(?::[ \t\n]|[ \t]+=[ \t])/u.test(text.slice(at, at + 256))) {
@@ -672,7 +693,10 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
     } else if (char === ':' && top?.list === false && /\s/u.test(text[at + 1] ?? '')) {
       const entry = named(at + 1);
       if (secretName(entry)) [name, value] = [entry, at + 1];
-    } else if (char === '\n' && top?.list !== true) close(at);
+    } else if (char === '\n' && top?.list !== true && (text[at - 1] === ';' || !/^\s*\n[ \t]+(?![^\n,]*[\w"'?][ \t]*:(?:\s|$))[^\s}\]]/u.test(text.slice(at, at + 256)))) {
+      // A value goes on in the next line, unless that line has its own entry.
+      close(at);
+    }
     at++;
   }
   close(text.length);
@@ -705,11 +729,6 @@ function entrySpans(text: string): RedactionSpan[] {
     const found = textStrings(view);
     const { strings, unsure, comments } = found;
     const { items, values } = flowValues(view, found);
-    // The path mask can take the quote before `-u user:x`, so the rule also reads such a command without masks.
-    for (const command of view.matchAll(/(?:\\\n|[^\n])+/gu)) {
-      if (!/curl/iu.test(command[0]) || !/["'](?:\/|[a-z]:[\\/])/iu.test(command[0])) continue;
-      for (const { start, end } of collectCurlAuthSpans(command[0])) spans.push({ start: at[command.index + start]!, end: at[command.index + end]! });
-    }
     for (const { start, end } of comments) part(start + /^[#/\s]*/u.exec(view.slice(start, end))![0].length, end);
     const around = (place: number) => {
       let [low, high] = [0, strings.length];
@@ -905,7 +924,7 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
   const shown = steps(flags, [...HEADER_STEPS, ...shared]);
   if (hasUnredactedSecret(shown.text) || [...shown.text].length > PUBLIC_TEXT_MAX_CHARS) return ENVIRONMENT_CHAT_WITHHELD;
   // The scan reads the first text, so it can only hide more than the rules above.
-  out = hideAlso(shown, [...valueSpans(first.text, FLAG_VALUE), ...valueSpans(first.text, HEADER_VALUE), ...entrySpans(first.text)]);
+  out = hideAlso(shown, [...valueSpans(first.text, FLAG_VALUE), ...valueSpans(first.text, HEADER_VALUE), ...curlSpans(first.text), ...entrySpans(first.text)]);
   return hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS ? ENVIRONMENT_CHAT_WITHHELD : out;
 }
 

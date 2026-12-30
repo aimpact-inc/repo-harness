@@ -359,6 +359,12 @@ describe('environment chat contract', () => {
       ["password: 'it''s hunter2'\nb: '''c'", "password: '[REDACTED]'\nb: '''c'"],
       ['password:\n\n  # c\n  hunter2\nb: c', 'password:\n\n  # c\n  [REDACTED]\nb: c'],
       ['set `db_password: hunter2` in it', 'set `db_password: [REDACTED]` in it'],
+      ['Authorization: a\n  hunter2\nb: c', 'Authorization: [REDACTED]\nb: c'],
+      ['x-api-key: a\n  hunter2\nb: c', 'x-api-key: [REDACTED]\nb: c'],
+      ["a: {password: &b 'a hunter2', b: c}", 'a: {password: [REDACTED], b: c}'],
+      ['a: {password: b\n  hunter2, c: d}', 'a: {password: [REDACTED], c: d}'],
+      ['a: {password: x"y hunter2, b: "c"}', 'a: {password: [REDACTED]}'],
+      ['api_key: x"y hunter2\\\npassword: "hunter2 # hunter2"', 'api_key: [REDACTED]\npassword: "[REDACTED]"'],
       ['a: {password: hunter2, b: c}', 'a: {password: [REDACTED], b: c}'],
       ['  12\tpassword: |\n  13\t  hunter2\n  14\tb: c', '  12\tpassword: |\n  13\t  [REDACTED]\n  14\tb: c'],
     ]);
