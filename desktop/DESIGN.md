@@ -170,6 +170,7 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 | Map loading | `Spinner` turning beside its label | The spinner stops turning |
 | Map pan, zoom buttons and fit | `Diagram` of Dev UI moves the viewport at once; no tween. A resize keeps a view that the user moved | Identical |
 | Node selection on a canvas | `Diagram` lights the routes of the selection and dims the others at once; the inspector swaps its content | Identical |
+| Module focus and the way back (`All modules`, a press on the empty canvas, another module) | The canvas swaps to the new scene at once and fits it; no tween | Identical |
 | Legend open and closed | The legend appears above its button at once; it starts closed | Identical |
 | Map refresh, layer and lens change | Instant re-render of the canvas marks and the inspector; the side summary keeps the layer it opened with (`LayerSummary`, as on main) | Identical |
 

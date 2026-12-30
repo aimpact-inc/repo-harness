@@ -78,17 +78,27 @@ const cost = (first: Crossing, later: Crossing) =>
 /** The track of each crossing, counted from the side where the lines enter, and how many tracks there are. */
 export function tracks(crossings: readonly Crossing[]): { readonly track: readonly number[]; readonly count: number } {
   const order: number[] = [];
-  crossings.forEach((own, index) => {
+  /** Puts a crossing at its best place among the others, but at `now` when no place is better. */
+  const put = (index: number, now: number): boolean => {
+    const own = crossings[index]!;
     // The cost of the place before every other one, then of each next place.
     let sum = order.reduce((all, other) => all + cost(own, crossings[other]!), 0);
-    let best = sum;
-    let place = 0;
-    order.forEach((other, at) => {
-      sum += cost(crossings[other]!, own) - cost(own, crossings[other]!);
-      if (sum < best) [best, place] = [sum, at + 1];
-    });
+    const sums = [sum, ...order.map(other => (sum += cost(crossings[other]!, own) - cost(own, crossings[other]!)))];
+    const best = Math.min(...sums);
+    const place = sums[now] === best ? now : sums.indexOf(best);
     order.splice(place, 0, index);
-  });
+    return place !== now;
+  };
+  crossings.forEach((_, index) => put(index, 0));
+  // A line that came early can have a better place among the later ones. Each move lowers the cost, so it ends.
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const index of [...order]) {
+      const now = order.indexOf(index);
+      order.splice(now, 1);
+      moved = put(index, now) || moved;
+    }
+  }
   const track = crossings.map(() => 0);
   order.forEach((index, at) => {
     for (const before of order.slice(0, at)) {
