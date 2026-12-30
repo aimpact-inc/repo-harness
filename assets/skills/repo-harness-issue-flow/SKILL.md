@@ -1,12 +1,12 @@
 ---
 name: repo-harness-issue-flow
-description: Run GitHub issue and PR driven development with several agents. Use it to turn a PRD or feature into a backlog of requirement issues split by architecture module, with sub-issue and blocked-by links and boundaries; to dispatch workers and follow their PRs and CI to merge as coordinator; or, as a worker, to deliver a dispatched issue's PR, raise a boundary question, hand off or take over a stalled claim, or sync a PR stacked on another agent's PR. Exclude PRD drafting, code review, and small changes that need no issue.
+description: Run GitHub issue and PR driven development for multi-writer file-disjoint batches, cross-session handoff or recovery, or unattended auto-pilot queues. Use it to turn a PRD or feature into a backlog of requirement issues split by architecture module, with sub-issue and blocked-by links and boundaries; to dispatch workers and follow their PRs and CI to merge as coordinator; or, as a worker, to deliver a dispatched issue's PR, raise a boundary question, hand off or take over a stalled claim, or sync a PR stacked on another agent's PR. Exclude PRD drafting, code review, and single-writer features, refactors, and bug fixes (including those using read-only research or diff-review sub-agents), which stay in Direct Development.
 when_to_use: "repo-harness-issue-flow"
 ---
 
 # repo-harness-issue-flow
 
-Bot entrypoint. Issue/PR driven development (IPDD). GitHub holds the coordination state; `rh board dispatch` prepares a worktree-local input snapshot from that state for worker startup.
+Bot entrypoint for Batch Development (IPDD). Single-writer features, refactors, and bug fixes — including those using read-only research or diff-review sub-agents — stay in Direct Development without creating coordination issues or claims. Enter `repo-harness-issue-flow` only for multi-writer file-disjoint batches, cross-session handoff or recovery, or unattended auto-pilot queues. GitHub holds the coordination state; `rh board dispatch` prepares a worktree-local input snapshot from that state for worker startup.
 
 ## Default flow and three guardrails
 
