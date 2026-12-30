@@ -21,7 +21,8 @@ export type HookEvent =
   | 'PreToolUse'
   | 'UserPromptSubmit'
   | 'SubagentStart'
-  | 'Stop';
+  | 'Stop'
+  | 'PostToolBatch';
 
 export const ROUTE_HOSTS = ['claude', 'codex', 'pi', 'antigravity'] as const;
 
@@ -43,7 +44,8 @@ export type RouteId =
   | 'question'
   | 'seat-tools'
   | 'inbox'
-  | 'context';
+  | 'context'
+  | 'mail-hint';
 
 /** The in-process authority bound to a public route. */
 export type HookHandlerId =
@@ -55,7 +57,8 @@ export type HookHandlerId =
   | 'antigravity-seat-tools'
   | 'subagent-context'
   | 'inbox'
-  | 'stop';
+  | 'stop'
+  | 'mail-hint';
 
 export interface Route {
   readonly event: HookEvent;
@@ -75,6 +78,12 @@ export interface Route {
    * the user. Installer projections do not read this field.
    */
   readonly failClosed?: true;
+  /**
+   * Errors, refusals, or invalid payloads exit 0 silently so the route never
+   * blocks or disrupts an active turn. Mutually exclusive with `failClosed`.
+   * Installer projections do not read this field.
+   */
+  readonly silentOnError?: true;
   /**
    * Human-readable matcher label for documentation when `matcher` is unset or
    * host adapters add a non-derived alias. Installer projections do not read this field.
@@ -174,6 +183,16 @@ export const ROUTES: readonly Route[] = Object.freeze([
     docMatcher: 'session stop',
     responsibility:
       'Publish the evidence checkpoint, request a seat handoff reset when a reset seat reaches the transcript size bound, and report protected path changes.',
+  }),
+  Object.freeze({
+    event: 'PostToolBatch' as const,
+    routeId: 'mail-hint' as const,
+    hosts: ['claude'] as const,
+    handler: 'mail-hint',
+    silentOnError: true as const,
+    docMatcher: 'after tool batch',
+    responsibility:
+      'Prepend the new mailbox message metadata delta after a tool batch with a separate hint cursor, skipping unbound sessions and subagents; never exits 2 or blocks the loop.',
   }),
 ]);
 

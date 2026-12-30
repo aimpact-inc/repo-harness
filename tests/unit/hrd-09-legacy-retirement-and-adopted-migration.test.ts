@@ -43,6 +43,7 @@ function routeInput(event: HookEvent, routeId: RouteId, cwd: string): { readonly
     case 'UserPromptSubmit.inbox': return { host: 'claude', input: JSON.stringify({ prompt: 'check task inbox' }) };
     case 'SubagentStart.context': return { host: 'codex', input: JSON.stringify({ hook_event_name: 'SubagentStart', session_id: 'hrd09-fixture' }) };
     case 'Stop.default': return { host: 'claude', input: JSON.stringify({ hook_event_name: 'Stop', stop_hook_active: false }) };
+    case 'PostToolBatch.mail-hint': return { host: 'claude', input: JSON.stringify({ hook_event_name: 'PostToolBatch', session_id: 'hrd09-fixture', tool_calls: [] }) };
     default: throw new Error(`missing route fixture for ${event}.${routeId}`);
   }
 }

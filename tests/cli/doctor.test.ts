@@ -1133,7 +1133,7 @@ describe('doctor command (Phase 1C)', () => {
       const r = runDoctor(CLI_PORTS.doctor, repoRoot);
       const hooks = r.checks.find((c) => c.id === 'typed-hook-routes')!;
       expect(hooks.status).toBe('ok');
-      expect(hooks.detail).toContain('all 9 public routes');
+      expect(hooks.detail).toContain('all 10 public routes');
       expect(hooks.detail).toContain('typed in-process handler');
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);

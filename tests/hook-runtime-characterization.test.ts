@@ -23,6 +23,7 @@ function fixtureInput(event: HookEvent, routeId: RouteId, cwd: string): FixtureR
     case 'UserPromptSubmit.inbox': return { host: 'claude', input: JSON.stringify({ prompt: 'Check the task inbox.' }) };
     case 'SubagentStart.context': return { host: 'codex', input: JSON.stringify({ hook_event_name: 'SubagentStart', session_id: 'characterization-session' }) };
     case 'Stop.default': return { host: 'claude', input: JSON.stringify({ hook_event_name: 'Stop', stop_hook_active: false }) };
+    case 'PostToolBatch.mail-hint': return { host: 'claude', input: JSON.stringify({ hook_event_name: 'PostToolBatch', session_id: 'characterization-session', tool_calls: [] }) };
     default: throw new Error(`missing fixture for ${event}.${routeId}`);
   }
 }

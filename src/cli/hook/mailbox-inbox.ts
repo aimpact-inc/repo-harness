@@ -7,7 +7,7 @@ import {
   SEAT_ENV, SEAT_REPOSITORY_ENV, seatResetIdentity, seatSoftRestartBytes, type SeatResetIdentity,
 } from '../../core/board/seats-dispatch/seat-reset';
 import { isWorkerSeat } from '../../core/board/seats-settings';
-import { mailboxClientRequest } from '../../effects/board/mailbox-client';
+import { mailboxClientRequest, mailboxClientRequestAsync, type MailboxClientResponse } from '../../effects/board/mailbox-client';
 import {
   answerAskQuestionInPane,
   claimWorkerCardAnswers,
@@ -26,18 +26,21 @@ import { consumeAntigravitySoftWarnAdvisory, isAntigravityChildConversation } fr
 
 interface InboxCursorFile { readonly cursor?: unknown }
 
-function cursorDirectory(env: NodeJS.ProcessEnv): string {
-  return join(env.TMPDIR && env.TMPDIR.length > 0 ? env.TMPDIR : tmpdir(), 'repo-harness-mailbox-inbox');
+type MailboxCursorKind = 'inbox' | 'hint';
+
+function cursorDirectory(env: NodeJS.ProcessEnv, kind: MailboxCursorKind): string {
+  const folder = kind === 'hint' ? 'repo-harness-mailbox-hint' : 'repo-harness-mailbox-inbox';
+  return join(env.TMPDIR && env.TMPDIR.length > 0 ? env.TMPDIR : tmpdir(), folder);
 }
 
-function cursorPath(context: HookHandlerContext): string {
+function cursorPath(context: HookHandlerContext, kind: MailboxCursorKind): string {
   const seat = context.env.REPO_HARNESS_SEAT ?? '';
   const repository = context.env.REPO_HARNESS_SEAT_REPOSITORY ?? '';
   const scope = createHash('sha256')
     .update(`${context.identity.host}\0${context.identity.sessionId ?? ''}\0${context.repoRoot}\0${seat}\0${repository}`)
     .digest('hex')
     .slice(0, 40);
-  return join(cursorDirectory(context.env), `${scope}.json`);
+  return join(cursorDirectory(context.env, kind), `${scope}.json`);
 }
 
 function readCursor(path: string): number {
@@ -80,24 +83,55 @@ function listResult(value: unknown): { messages: readonly MailboxMessageView[]; 
   return { messages, cursor, hasMore: record.has_more === true };
 }
 
-/** Read the queued delta after the persisted cursor and advance it once delivered. */
-export function mailboxInboxAdditionalContext(context: HookHandlerContext): string | null {
+function isSubagentPayload(payload: HookHandlerContext['payload']): boolean {
+  const agentId = payload.agent_id;
+  if (agentId === undefined || agentId === null) return false;
+  return typeof agentId !== 'string' || agentId.trim().length > 0;
+}
+
+function applyMailboxDelta(path: string, cursor: number, response: MailboxClientResponse): string | null {
+  if (!response.ok) return null;
+  const parsed = listResult(response.result);
+  if (parsed === null || parsed.messages.length === 0) return null;
+  const next = parsed.cursor >= cursor ? parsed.cursor : cursor;
+  writeCursor(path, next);
+  return formatMailboxInboxDelta(parsed.messages, parsed.hasMore);
+}
+
+function readMailboxDelta(context: HookHandlerContext, kind: MailboxCursorKind): string | null {
   const key = seatMailboxKey();
   if (key === null) return null;
-  const path = cursorPath(context);
+  const path = cursorPath(context, kind);
   const cursor = readCursor(path);
   const response = mailboxClientRequest(context.env, key, {
     op: 'list_inbox', cursor, limit: INBOX_PAGE_LIMIT,
   }, { timeoutMs: INBOX_TIMEOUT_MS });
-  if (!response.ok) return null;
-  const parsed = listResult(response.result);
-  if (parsed === null) return null;
-  if (parsed.messages.length > 0) {
-    const next = parsed.cursor >= cursor ? parsed.cursor : cursor;
-    writeCursor(path, next);
-    return formatMailboxInboxDelta(parsed.messages, parsed.hasMore);
-  }
-  return null;
+  return applyMailboxDelta(path, cursor, response);
+}
+
+async function readMailboxDeltaAsync(context: HookHandlerContext, kind: MailboxCursorKind): Promise<string | null> {
+  const key = seatMailboxKey();
+  if (key === null) return null;
+  const path = cursorPath(context, kind);
+  const cursor = readCursor(path);
+  const response = await mailboxClientRequestAsync(context.env, key, {
+    op: 'list_inbox', cursor, limit: INBOX_PAGE_LIMIT,
+  }, { timeoutMs: INBOX_TIMEOUT_MS });
+  return applyMailboxDelta(path, cursor, response);
+}
+
+/** Read the queued delta after the persisted inbox cursor and advance it once delivered. */
+export function mailboxInboxAdditionalContext(context: HookHandlerContext): string | null {
+  return readMailboxDelta(context, 'inbox');
+}
+
+/**
+ * Read the queued delta after the separate mid-turn hint cursor without
+ * touching the inbox cursor, claiming a wake, or acknowledging any message.
+ */
+export function mailboxHintAdditionalContext(context: HookHandlerContext): string | null {
+  if (isSubagentPayload(context.payload)) return null;
+  return readMailboxDelta(context, 'hint');
 }
 
 function questionErrorCode(error: unknown): string {
@@ -247,4 +281,29 @@ export function runMailboxInbox(context: HookHandlerContext): HookHandlerResult 
   if (question !== null) sections.push(question);
   if (input !== null) sections.push(input);
   return sections.length === 0 ? { exitCode: 0 } : { exitCode: 0, additionalContext: sections.join('\n\n') };
+}
+
+/**
+ * PostToolBatch.mail-hint route: emit one metadata hint after a tool batch
+ * using a hint cursor separate from the inbox cursor. Skips subagents and
+ * unbound sessions, and returns silent exit 0 on any error, refusal, or timeout.
+ */
+export function runMailboxHint(context: HookHandlerContext): HookHandlerResult {
+  try {
+    const hint = mailboxHintAdditionalContext(context);
+    return hint === null ? { exitCode: 0 } : { exitCode: 0, additionalContext: hint };
+  } catch {
+    return { exitCode: 0 };
+  }
+}
+
+/** Async path for CLI hook invocations, avoiding the sync helper subprocess spawn. */
+export async function runMailboxHintAsync(context: HookHandlerContext): Promise<HookHandlerResult> {
+  try {
+    if (isSubagentPayload(context.payload)) return { exitCode: 0 };
+    const hint = await readMailboxDeltaAsync(context, 'hint');
+    return hint === null ? { exitCode: 0 } : { exitCode: 0, additionalContext: hint };
+  } catch {
+    return { exitCode: 0 };
+  }
 }

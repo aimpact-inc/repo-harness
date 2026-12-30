@@ -135,13 +135,29 @@ function outcomeReason(result: HookHandlerResult): string {
   return result.exitCode === 2 ? 'blocked' : 'handler-exit';
 }
 
-export function runHook(opts: RunHookOptions): RunHookResult {
+interface PreparedHook {
+  readonly route: NonNullable<ReturnType<typeof getRoute>>;
+  readonly host: RouteHost;
+  readonly adapter: (typeof HOST_ADAPTERS)[RouteHost];
+  readonly antigravity: boolean;
+  readonly env: NodeJS.ProcessEnv;
+  readonly repoRoot: string;
+  readonly payload: HookPayload | undefined;
+  readonly handler: ReturnType<typeof getHandlerForRoute>;
+  readonly telemetry: ReturnType<typeof createHookEventTelemetry>;
+  readonly now: Date;
+  readonly collector: ReturnType<typeof createStateInputCollector>;
+  readonly emit: (outcome: HookOutcome) => number;
+}
+
+function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | { readonly ready: PreparedHook } {
   const inputEnv = opts.env ?? process.env;
   const route = getRoute(opts.event, opts.routeId);
   const host = hostFrom(inputEnv);
   if (!host) {
+    if (route?.silentOnError) return { early: { exitCode: 0, reason: 'unknown-host' } };
     writeText(2, `${HOOK_COMMAND_NAME}: HOOK_HOST must be one of ${HOOK_HOSTS.join(', ')}\n`);
-    return { exitCode: route?.failClosed ? 2 : 1, reason: 'unknown-host' };
+    return { early: { exitCode: route?.failClosed ? 2 : 1, reason: 'unknown-host' } };
   }
   const adapter = HOST_ADAPTERS[host];
   const antigravity = host === 'antigravity';
@@ -152,13 +168,14 @@ export function runHook(opts: RunHookOptions): RunHookResult {
     writeText(1, output.stdout);
     return output.exitCode;
   };
-  const early = (code: number, reason: string, repoRoot: string | null, diagnostics = '', permission?: HookPermission): RunHookResult => {
+  const early = (code: number, reason: string, repoRoot: string | null, diagnostics = '', permission?: HookPermission): { readonly early: RunHookResult } => {
     const exitCode = emit({
       event: opts.event, routeId: opts.routeId, repoRoot, exitCode: code, reason, additionalContext: null, diagnostics, permission,
     });
-    return { exitCode, reason, ...(repoRoot ? { repoRoot } : {}) };
+    return { early: { exitCode, reason, ...(repoRoot ? { repoRoot } : {}) } };
   };
-  const refuseFormerMarker = (root: string): RunHookResult => {
+  const refuseFormerMarker = (root: string): { readonly early: RunHookResult } => {
+    if (route?.silentOnError) return early(0, 'former-marker', root);
     const message = formerMarkerRefusal(root);
     // Only an admission route denies. Exit 2 on a session or turn event would trap the user.
     return early(route?.failClosed ? 2 : 1, 'former-marker', root, `${HOOK_COMMAND_NAME}: ${message}\n`,
@@ -211,35 +228,38 @@ export function runHook(opts: RunHookOptions): RunHookResult {
     resolveEffectiveState: () =>
       resolveHookEffectiveState(repoRoot, now.getTime()),
   });
+  return { ready: { route, host, adapter, antigravity, env, repoRoot, payload, handler, telemetry, now, collector, emit } };
+}
 
-  let identity: HookIdentity = { host, sessionId: null, runId: null, turnId: null };
-  let shellCommand = '';
-  let result: HookHandlerResult;
-  let reason: string;
-  try {
-    payload ??= adapter.decode(opts.input, opts);
-    identity = hookIdentity(payload, host);
-    if (!antigravity && opts.event === 'PreToolUse') shellCommand = payloadString(payload, 'tool_input.command');
-    result = handler.run({ event: opts.event, repoRoot, payload, identity, env, now, collector });
-    reason = outcomeReason(result);
-  } catch (error) {
-    reason = error instanceof HookPayloadError ? 'invalid-payload' : 'handler-failed';
-    // A crash of an admission route must not admit the tool call: hosts read
-    // only exit 2 as a block. The text is fixed: an exception message can
-    // carry a path or a value from the command (#3267).
-    result = {
-      exitCode: route.failClosed ? 2 : 1,
-      diagnostics: `${HOOK_COMMAND_NAME}: ${handler.id} failed (${reason})\n`,
+function failureResult(prepared: PreparedHook, error: unknown): { readonly result: HookHandlerResult; readonly reason: string } {
+  const reason = error instanceof HookPayloadError ? 'invalid-payload' : 'handler-failed';
+  // A crash of an admission route must not admit the tool call: hosts read
+  // only exit 2 as a block. The text is fixed: an exception message can
+  // carry a path or a value from the command (#3267).
+  const result: HookHandlerResult = prepared.route.silentOnError
+    ? { exitCode: 0 }
+    : {
+      exitCode: prepared.route.failClosed ? 2 : 1,
+      diagnostics: `${HOOK_COMMAND_NAME}: ${prepared.handler.id} failed (${reason})\n`,
     };
-  }
+  return { result, reason };
+}
 
+function finishHook(
+  opts: RunHookOptions,
+  prepared: PreparedHook,
+  identity: HookIdentity,
+  shellCommand: string,
+  result: HookHandlerResult,
+  reason: string,
+): RunHookResult {
   const additionalContext = result.sessionContexts
     ? budgetSessionContext(result.sessionContexts) || null
     : result.additionalContext ?? null;
-  const exitCode = emit({
+  const exitCode = prepared.emit({
     event: opts.event,
     routeId: opts.routeId,
-    repoRoot,
+    repoRoot: prepared.repoRoot,
     exitCode: result.exitCode,
     reason,
     permission: result.permission,
@@ -247,12 +267,58 @@ export function runHook(opts: RunHookOptions): RunHookResult {
     systemMessage: result.systemMessage,
     diagnostics: result.diagnostics ?? '',
   });
-  telemetry.finalize({
+  prepared.telemetry.finalize({
     identity,
     exitCode,
     blocked: result.exitCode === 2 || result.permission?.decision === 'deny',
     reason,
     command: shellCommand,
   });
-  return { exitCode, reason, repoRoot, handler: handler.id };
+  return { exitCode, reason, repoRoot: prepared.repoRoot, handler: prepared.handler.id };
+}
+
+export function runHook(opts: RunHookOptions): RunHookResult {
+  const state = prepareHook(opts);
+  if ('early' in state) return state.early;
+  const prepared = state.ready;
+  let identity: HookIdentity = { host: prepared.host, sessionId: null, runId: null, turnId: null };
+  let shellCommand = '';
+  let result: HookHandlerResult;
+  let reason: string;
+  try {
+    const payload = prepared.payload ?? prepared.adapter.decode(opts.input, opts);
+    identity = hookIdentity(payload, prepared.host);
+    if (!prepared.antigravity && opts.event === 'PreToolUse') shellCommand = payloadString(payload, 'tool_input.command');
+    result = prepared.handler.run({
+      event: opts.event, repoRoot: prepared.repoRoot, payload, identity, env: prepared.env, now: prepared.now, collector: prepared.collector,
+    });
+    reason = outcomeReason(result);
+  } catch (error) {
+    ({ result, reason } = failureResult(prepared, error));
+  }
+  return finishHook(opts, prepared, identity, shellCommand, result, reason);
+}
+
+/** Async hook entry used by the CLI process so handlers can perform non-blocking socket I/O without spawning helper processes. */
+export async function runHookAsync(opts: RunHookOptions): Promise<RunHookResult> {
+  const state = prepareHook(opts);
+  if ('early' in state) return state.early;
+  const prepared = state.ready;
+  let identity: HookIdentity = { host: prepared.host, sessionId: null, runId: null, turnId: null };
+  let shellCommand = '';
+  let result: HookHandlerResult;
+  let reason: string;
+  try {
+    const payload = prepared.payload ?? prepared.adapter.decode(opts.input, opts);
+    identity = hookIdentity(payload, prepared.host);
+    if (!prepared.antigravity && opts.event === 'PreToolUse') shellCommand = payloadString(payload, 'tool_input.command');
+    const context = {
+      event: opts.event, repoRoot: prepared.repoRoot, payload, identity, env: prepared.env, now: prepared.now, collector: prepared.collector,
+    };
+    result = prepared.handler.runAsync ? await prepared.handler.runAsync(context) : prepared.handler.run(context);
+    reason = outcomeReason(result);
+  } catch (error) {
+    ({ result, reason } = failureResult(prepared, error));
+  }
+  return finishHook(opts, prepared, identity, shellCommand, result, reason);
 }
