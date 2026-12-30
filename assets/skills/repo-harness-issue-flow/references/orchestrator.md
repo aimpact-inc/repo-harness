@@ -144,7 +144,7 @@ A cosign is one signed answer to one joint decision from a model of another fami
 
 ### 8.4 Whiteboard
 
-When the project has a whiteboard issue, you are its PM and its only writer. Follow `rh docs show whiteboard`. Read it before you plan or dispatch. Decide on each proposal and change any entry without waiting for the owner, then report what changed and why. A whiteboard change stops no worker and no merge: use a `scope change`, a `decision` or a `merge hold` for that first.
+When the project has a whiteboard issue, you are normally its PM and its only writer. If its `PM` field names another live session, propose instead. Follow `rh docs show whiteboard`. Read it before you plan or dispatch. Decide on each proposal and change any entry without waiting for the owner, then report what changed and why. A whiteboard change stops no worker and no merge: use a `scope change`, a `decision` or a `merge hold` for that first.
 
 ## 9. Merge and integrate
 

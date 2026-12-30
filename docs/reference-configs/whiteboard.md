@@ -20,10 +20,10 @@ The whiteboard only abstracts. Tasks, scope, acceptance, order and progress stay
 
 Each project has one PM. Only the PM writes the whiteboard. Everybody else reads it and may propose a change.
 
-- **Direct Development:** the lead session is the PM and also does the work.
-- **Batch Development:** the orchestrator is the PM.
-- The `PM` field in the whiteboard names the writer. A session that is not named there acts as a worker for the whiteboard, also when it leads its own task.
-- If the named session has ended, the next lead or orchestrator takes over. It checks the open entries, changes the field and reports the change of PM. The owner can name another PM at any time.
+- The PM role belongs to the project, not to a task. The `PM` field in the whiteboard names the one writer. Every other session is a worker for the whiteboard, also when it leads its own task.
+- In Batch Development the orchestrator is normally the PM. In Direct Development one session can be the PM and also do the work.
+- If the field names nobody, or the named session has ended, the next lead or orchestrator that needs a change takes over. Do not stop to ask the owner. The owner can name another PM at any time.
+- To take over, post a report first, then change the field and read it back. If two sessions do this at the same time, the earlier report wins and the other session steps back. Keep every hold and every open entry.
 
 ## Format
 
@@ -100,8 +100,8 @@ Affects: <work, and who was told>
 
 5. Send the link to the affected workers only. When the owner next speaks to the PM, give one short summary of the changes that the owner has not seen.
 
-- Put a changed owner decision first in the report. Never present a PM decision as the owner's. No reply from the owner is not approval.
-- The old text in the report is the way back. When the owner corrects an entry, restore or change it, and correct the affected work.
+- Put a changed owner decision first in the report. Mark the entry too: `[Decided · PM]`, with "replaces the owner's choice: <old title>" and the link to the report. Remove this mark when the owner has answered. Never present a PM decision as the owner's. No reply from the owner is not approval.
+- The old text in the report is the only way back, so never edit or delete a report. When the owner corrects an entry, restore or change it, and correct the affected work.
 - Before you reverse an owner decision, open the evidence and check it yourself. If you cannot confirm it, keep the decision and put the doubt in `Open & Disputed`. Do not stop to ask.
 - Keep unresolved proposals, objections and pauses in `Open & Disputed` until they have an outcome. Link the proposal, the PM's answer and the hold record.
 
