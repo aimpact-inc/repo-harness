@@ -424,8 +424,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  mcp-path-matrix:
-    name: Daily MCP path matrix (${{ matrix.os }})
+  native-path-matrix:
+    name: Daily native path matrix (${{ matrix.os }})
     needs: selection
     if: needs.selection.outputs.mode == 'daily'
     runs-on: ${{ matrix.os }}

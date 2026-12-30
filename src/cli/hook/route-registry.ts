@@ -105,7 +105,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     handler: 'session-context',
     docMatcher: 'all sessions',
     responsibility:
-      'Emit the Effective State section first, then edit-guard-scope, optional Antigravity seat brief, and architecture-debt under one budget; record reset-seat session state.',
+      'Emit edit-guard-scope, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state.',
   }),
   Object.freeze({
     event: 'PreToolUse' as const,
@@ -182,7 +182,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     handler: 'stop',
     docMatcher: 'session stop',
     responsibility:
-      'Publish the evidence checkpoint, request a seat handoff reset when a reset seat reaches the transcript size bound, and report protected path changes.',
+      'Request a seat handoff reset when a reset seat reaches the transcript size bound (or emit a soft-watermark context/worker meter advisory), and report protected path changes.',
   }),
   Object.freeze({
     event: 'PostToolBatch' as const,

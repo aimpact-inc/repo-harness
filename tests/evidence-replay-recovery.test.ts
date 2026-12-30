@@ -306,9 +306,9 @@ describe("corrupt-tail recovery and quarantine", () => {
       try { ftruncateSync(fd, Buffer.byteLength(raw) - 1); } finally { closeSync(fd); }
       expect(readGenesisRecord(repoRoot)).toBeNull();
       expect(() => appendEvidenceEvent(repoRoot, baseInput()))
-        .toThrow(/cannot append: .* ends with an unterminated record; run a recovery read first/);
+        .toThrow(/cannot append: .* ends with an unterminated record; run a recovery read first, for example `rh verify plan evaluate`/);
       expect(() => freshGenesisRepo(repoRoot))
-        .toThrow(/cannot write genesis record: .* ends with an unterminated record; run a recovery read first/);
+        .toThrow(/cannot write genesis record: .* ends with an unterminated record; run a recovery read first, for example `rh verify plan evaluate`/);
       expect(readFileSync(path, "utf-8")).toBe(raw.slice(0, -1));
       const recovery = readAcceptedEvents(repoRoot);
       expect(recovery.genesis).toBeNull();
@@ -349,9 +349,9 @@ describe("corrupt-tail recovery and quarantine", () => {
       try { ftruncateSync(fd, terminated.length - 1); } finally { closeSync(fd); }
       const unterminated = readFileSync(path);
       expect(() => appendEvidenceEvent(repoRoot, baseInput({ payload: { kind: "json", value: { v: 2 } } })))
-        .toThrow(/cannot append: .* ends with an unterminated record; run a recovery read first/);
+        .toThrow(/cannot append: .* ends with an unterminated record; run a recovery read first, for example `rh verify plan evaluate`/);
       expect(() => freshGenesisRepo(repoRoot))
-        .toThrow(/cannot write genesis record: .* ends with an unterminated record; run a recovery read first/);
+        .toThrow(/cannot write genesis record: .* ends with an unterminated record; run a recovery read first, for example `rh verify plan evaluate`/);
       expect(readFileSync(path).equals(unterminated)).toBe(true);
     });
   });
@@ -430,9 +430,9 @@ describe("corrupt-tail recovery and quarantine", () => {
         const corrupt = readFileSync(path);
 
         expect(() => appendEvidenceEvent(repoRoot, baseInput({ payload: { kind: "json", value: { v: 5 } } })))
-          .toThrow(/cannot append: .* has a corrupt record at line 3; run a recovery read first/);
+          .toThrow(/cannot append: .* has a corrupt record at line 3; run a recovery read first, for example `rh verify plan evaluate`/);
         expect(() => freshGenesisRepo(repoRoot))
-          .toThrow(/cannot write genesis record: .* has a corrupt record at line 3; run a recovery read first/);
+          .toThrow(/cannot write genesis record: .* has a corrupt record at line 3; run a recovery read first, for example `rh verify plan evaluate`/);
         expect(readFileSync(path).equals(corrupt)).toBe(true);
 
         const recovery = readAcceptedEvents(repoRoot);

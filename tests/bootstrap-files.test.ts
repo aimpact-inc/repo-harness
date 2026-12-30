@@ -154,10 +154,10 @@ describe("Bootstrap Script Contracts", () => {
     expect(bunfig).toContain("maxConcurrency = 4");
   });
 
-  test("ci workflow should run MCP path matrix across hosted operating systems", () => {
+  test("ci workflow should run native path matrix across hosted operating systems", () => {
     const workflow = read(".github/workflows/ci.yml");
-    expect(workflow).toContain("mcp-path-matrix:");
-    expect(workflow).toContain("MCP path matrix (${{ matrix.os }})");
+    expect(workflow).toContain("native-path-matrix:");
+    expect(workflow).toContain("Daily native path matrix (${{ matrix.os }})");
     expect(workflow).toContain("ubuntu-latest");
     expect(workflow).toContain("macos-15-intel");
     expect(workflow).toContain("windows-latest");

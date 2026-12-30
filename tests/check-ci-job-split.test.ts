@@ -631,7 +631,7 @@ describe('single affected verification and daily fallback', () => {
     expect(upload.with.path).toBe('.ci-affected-tests.json');
     expect(upload.with['include-hidden-files']).toBe(true);
     expect(upload.with['if-no-files-found']).toBe('error');
-    for (const id of ['governance', 'architecture', 'test', 'mcp-path-matrix']) {
+    for (const id of ['governance', 'architecture', 'test', 'native-path-matrix']) {
       expect(jobs[id].if).toBe("needs.selection.outputs.mode == 'daily'");
       expect(jobs[id].steps.find((step: any) => step.uses === 'actions/checkout@v4').with.ref).toBe('${{ needs.selection.outputs.sha }}');
       expect(jobs[id]['continue-on-error']).toBeUndefined();
@@ -647,10 +647,10 @@ describe('single affected verification and daily fallback', () => {
     for (const retired of ['pm-acceptance.yml', 'windows-protected-helper.yml']) {
       expect(existsSync(join(ROOT, '.github/workflows', retired))).toBe(false);
     }
-    for (const lane of ['governance', 'architecture', 'test', 'mcp-path-matrix']) {
+    for (const lane of ['governance', 'architecture', 'test', 'native-path-matrix']) {
       expect(workflow.jobs[lane].if).toBe("needs.selection.outputs.mode == 'daily'");
     }
-    const job = workflow.jobs['mcp-path-matrix'];
+    const job = workflow.jobs['native-path-matrix'];
     expect(job['continue-on-error']).toBeUndefined();
     const testFiles = (command: string): string[] => command.match(/tests\/[\w/.-]+\.test\.ts/g) ?? [];
     const matrix = job.steps.find((step: any) => step.name === 'Run the native path tests');
@@ -719,7 +719,7 @@ describe('single affected verification and daily fallback', () => {
       'tests/preload-home-isolation.test.ts',
       'tests/unit/trusted-gh-executable.test.ts',
     ]);
-    expect(jobs['mcp-path-matrix'].strategy.matrix.os).toEqual(['macos-15-intel', 'windows-latest']);
+    expect(jobs['native-path-matrix'].strategy.matrix.os).toEqual(['macos-15-intel', 'windows-latest']);
   });
 
   test('real aggregate shell rejects failure, cancellation, omission, draft PRs and invalid coverage', () => {

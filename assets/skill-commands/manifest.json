@@ -427,7 +427,7 @@
     {
       "name": "repo-harness-autoplan",
       "replacement": null,
-      "note": "Retired with no successor facade. Root execute already follows Effective State and the existing plan -> contract -> worktree -> verify -> ship machinery; no invented workflow run --mode autoplan engine. The Reusable Workflow Packaging Rubric survives alone as references/workflow-packaging-rubric.md."
+      "note": "Retired with no successor facade. Root execute already follows GitHub issue/PR state and the existing plan -> contract -> worktree -> verify -> ship machinery; no invented workflow run --mode autoplan engine. The Reusable Workflow Packaging Rubric survives alone as references/workflow-packaging-rubric.md."
     },
     {
       "name": "repo-harness-gptpro",
