@@ -302,11 +302,12 @@ export function readBaseRequiredStatusChecks(identity: ProviderIdentityData, rea
   }
   if (protection.message !== 'Branch not protected') reader.fail('provider_unavailable', 'base protection is unavailable');
   const branch = reader.object(reader.gh(['api', path]), 'base branch');
-  if (branch.name !== identity.base_ref || branch.protected !== false
+  if (branch.name !== identity.base_ref || typeof branch.protected !== 'boolean'
     || !isNonNullGitOid(reader.object(branch.commit, 'base branch commit').sha)) {
     reader.fail('provider_data_incomplete', 'the selected base branch is not confirmed unprotected');
   }
-  return null;
+  // GitHub reports no classic protection on a branch that only a ruleset protects. The ruleset then names the checks.
+  return branch.protected ? { contexts: [] } : null;
 }
 
 /**
