@@ -3,9 +3,12 @@
 
 import { isRecord } from '../evidence/is-record';
 import { sha256Hex } from '../evidence/sha256';
+import { isArchitectureDecisionPath } from './documentation-path';
 
 export const RULES_STATUS_KIND = 'repo-harness.rules.status' as const;
 export const RULES_STATUS_PROTOCOL = 1 as const;
+export const RULES_RISK_KIND = 'repo-harness.rules.risk' as const;
+export const RULES_RISK_PROTOCOL = 1 as const;
 /** The ledger path, repository-relative; the document never holds an absolute path. */
 export const RULES_LEDGER_PATH = 'tasks/lessons.md' as const;
 /** The first line of the candidate digest input; a change of the digest input needs a new version. */
@@ -262,6 +265,13 @@ export function ruleStatus(report: TriageReportV1, repositoryId: string, ledger:
   };
 }
 
+function formatLedgerErrors(ledger: RuleStatusV1['ledger']): string[] {
+  return [
+    ...ledger.field_errors.map((error) => `${ledger.path}:${error.line} ${error.theme}: ${error.field} ${JSON.stringify(error.value)}; ${error.fix}`),
+    ...ledger.evidence_errors.map((error) => `${error.theme}: ${error.trigger}`),
+  ];
+}
+
 /** The ledger state on one line, the error rows, then one line for each theme. */
 export function describeRuleStatus(status: RuleStatusV1): string[] {
   const ledger = status.ledger;
@@ -275,13 +285,96 @@ export function describeRuleStatus(status: RuleStatusV1): string[] {
   ].join(' · ');
   return [
     state,
-    ...ledger.field_errors.map((error) => `${ledger.path}:${error.line} ${error.theme}: ${error.field} ${JSON.stringify(error.value)}; ${error.fix}`),
-    ...ledger.evidence_errors.map((error) => `${error.theme}: ${error.trigger}`),
+    ...formatLedgerErrors(ledger),
     ...status.themes.map((theme) => [
       theme.key,
       `Seen ${theme.seen}×`,
       theme.governance,
       theme.actions.length === 0 ? 'no action' : theme.actions.map((action) => action.kind).join(', '),
     ].join(' · ')),
+  ];
+}
+
+/** Only unpromoted judgment themes require active attention during coding. */
+export function activeJudgmentThemes(status: RuleStatusV1): readonly RuleThemeV1[] {
+  return status.themes.filter((theme) => theme.governance === 'judgment_unpromoted');
+}
+
+/** Compact session-start projection of unpromoted judgment themes, or ledger errors when invalid. */
+export function describeActiveRules(status: RuleStatusV1): string[] {
+  const ledger = status.ledger;
+  if (!ledger.valid) {
+    const fieldCount = `${ledger.field_errors.length} field ${ledger.field_errors.length === 1 ? 'error' : 'errors'}`;
+    const evidenceCount = `${ledger.evidence_errors.length} evidence ${ledger.evidence_errors.length === 1 ? 'error' : 'errors'}`;
+    return [`${ledger.path} · invalid · ${fieldCount} · ${evidenceCount}`, ...formatLedgerErrors(ledger)];
+  }
+  const active = activeJudgmentThemes(status);
+  return [
+    `${ledger.path} · ${active.length} active of ${status.themes.length} themes (judgment_unpromoted)`,
+    ...active.map((theme) => `- ${theme.name ?? theme.theme} (${theme.theme}): ${theme.prevention_rule}`),
+  ];
+}
+
+export type RulesRiskTier = 'low' | 'medium' | 'dual';
+
+export interface RulesRiskHitV1 {
+  readonly signal: string;
+  readonly path: string;
+  readonly tier: Exclude<RulesRiskTier, 'low'>;
+}
+
+export interface RulesRiskV1 {
+  readonly kind: typeof RULES_RISK_KIND;
+  readonly protocol: typeof RULES_RISK_PROTOCOL;
+  readonly tier: RulesRiskTier;
+  readonly review_seats: 0 | 1 | 2;
+  readonly paths: readonly string[];
+  readonly hits: readonly RulesRiskHitV1[];
+}
+
+export interface RulesRiskSignalsV1 {
+  readonly invariant_hits: readonly { readonly signal: string; readonly path: string }[];
+  readonly hazard_hits: readonly { readonly hazard: string; readonly path: string }[];
+  readonly high_hits: readonly { readonly signal: string; readonly path: string }[];
+}
+
+/**
+ * Stateless path-based risk classification aligned with `review-rules.ts`:
+ * I1/I2 invariants and `review.i3_paths` take `dual` (2 seats); `.github/**`
+ * hazards, non-invariant High-list signals, and decision docs take `medium` (1 seat).
+ * Callers supply hazard hits so `src/core/ci` avoids an intra-layer cycle with `src/core/board`.
+ */
+export function classifyRulesRisk(paths: readonly string[], signals: RulesRiskSignalsV1): RulesRiskV1 {
+  const uniquePaths = [...new Set(paths.filter(Boolean))].sort();
+  const seen = new Set<string>();
+  const hits: RulesRiskHitV1[] = [];
+  const add = (signal: string, path: string, tier: Exclude<RulesRiskTier, 'low'>): void => {
+    const key = `${signal}\0${path}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    hits.push({ signal, path, tier });
+  };
+  for (const hit of signals.invariant_hits) add(hit.signal, hit.path, 'dual');
+  for (const hit of signals.hazard_hits) add(hit.hazard, hit.path, 'medium');
+  for (const hit of signals.high_hits) add(hit.signal, hit.path, 'medium');
+  for (const path of uniquePaths) {
+    if (isArchitectureDecisionPath(path)) add('architecture_decision', path, 'medium');
+  }
+  hits.sort((left, right) => {
+    if (left.tier !== right.tier) return left.tier === 'dual' ? -1 : 1;
+    if (left.path !== right.path) return left.path < right.path ? -1 : 1;
+    return left.signal < right.signal ? -1 : left.signal > right.signal ? 1 : 0;
+  });
+  const tier: RulesRiskTier = hits.some((hit) => hit.tier === 'dual') ? 'dual' : hits.length > 0 ? 'medium' : 'low';
+  const review_seats = tier === 'dual' ? 2 : tier === 'medium' ? 1 : 0;
+  return { kind: RULES_RISK_KIND, protocol: RULES_RISK_PROTOCOL, tier, review_seats, paths: uniquePaths, hits };
+}
+
+/** Human-readable risk summary noting that non-path hazards need reviewer judgment. */
+export function describeRulesRisk(risk: RulesRiskV1): string[] {
+  return [
+    `risk ${risk.tier} · ${risk.review_seats} review ${risk.review_seats === 1 ? 'seat' : 'seats'} · ${risk.paths.length} ${risk.paths.length === 1 ? 'path' : 'paths'}`,
+    ...risk.hits.map((hit) => `- ${hit.tier} · ${hit.signal} · ${hit.path}`),
+    'note: path-visible signals only; non-path hazards require reviewer judgment.',
   ];
 }

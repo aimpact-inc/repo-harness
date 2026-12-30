@@ -18,14 +18,31 @@ import {
 } from '../../core/ci/test-budget';
 import {
   RULES_LEDGER_PATH,
+  RULES_RISK_KIND,
+  RULES_RISK_PROTOCOL,
   RULES_STATUS_KIND,
   RULES_STATUS_PROTOCOL,
+  activeJudgmentThemes,
+  classifyRulesRisk,
   decodeTriageReport,
+  describeActiveRules,
   describeRuleStatus,
+  describeRulesRisk,
   ruleStatus,
   type RuleLedgerReadV1,
   type RuleStatusV1,
+  type RulesRiskV1,
 } from '../../core/ci/rule-candidates';
+import {
+  AUTOPILOT_OWNER_PARK_PATHS,
+  matchedOwnerParkPaths,
+} from '../../core/board/autopilot';
+import {
+  pathHazardHits,
+  pathHighHits,
+  pathInvariantHits,
+  readReviewI3Paths,
+} from '../../core/board/acceptance-gate/hazards';
 import {
   ADR_CONTRACT_RESULT_SCHEMA,
   adrContractError,
@@ -484,13 +501,116 @@ interface RulesCheckOptions {
   githubSummary?: string;
 }
 
+function readPolicyI3Paths(repoRoot: string): readonly string[] {
+  let policyText: string | null = null;
+  try {
+    policyText = readFileSync(resolve(repoRoot, POLICY_PATH), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new CheckError('policy_unreadable', `failed to read ${POLICY_PATH}: ${(error as Error).message.split('\n')[0]}`);
+    }
+  }
+  let decoded;
+  try {
+    decoded = decodeWorkflowPolicy(policyText);
+  } catch (error) {
+    throw new CheckError('policy_invalid', (error as Error).message);
+  }
+  const i3 = readReviewI3Paths(decoded);
+  if (i3.status === 'invalid') throw new CheckError('policy_invalid', `${POLICY_PATH}: ${i3.message}`);
+  return i3.paths;
+}
+
+/** Collect both old and new paths for renames/copies so moves out of protected paths remain visible. */
+function parseRiskDiffPaths(output: string): string[] {
+  const fields = output.split('\0');
+  const paths: string[] = [];
+  for (let index = 0; index < fields.length - 1; index += 1) {
+    const kind = fields[index]![0];
+    if (kind === 'R' || kind === 'C') {
+      const previous = fields[++index];
+      const next = fields[++index];
+      if (previous === undefined || next === undefined) {
+        throw new CheckError('diff_unavailable', 'git diff --name-status output is truncated');
+      }
+      paths.push(previous, next);
+      continue;
+    }
+    const next = fields[++index];
+    if (next === undefined) throw new CheckError('diff_unavailable', 'git diff --name-status output is truncated');
+    paths.push(next);
+  }
+  return paths;
+}
+
+/** Classify diff risk without writing state, comments, or attestations. */
+export function runRulesRisk(input: {
+  readonly cwd: string;
+  readonly base: string;
+  readonly head?: string;
+  readonly worktree?: boolean;
+}): RulesRiskV1 {
+  if (input.worktree && input.head !== undefined) {
+    throw new CheckError('options_invalid', '--worktree cannot be combined with --head');
+  }
+  const repoRoot = git(input.cwd, ['rev-parse', '--show-toplevel'], 'repository_unavailable').trim();
+  const baseCommit = commit(repoRoot, input.base, 'base_unavailable');
+  const i3Paths = readPolicyI3Paths(repoRoot);
+  let diffArgs: string[];
+  let includeUntracked = false;
+  if (input.worktree) {
+    diffArgs = ['diff', ...DIFF_ARGS, '--name-status', '-z', baseCommit, '--'];
+    includeUntracked = true;
+  } else {
+    const headCommit = commit(repoRoot, input.head ?? 'HEAD', 'head_unavailable');
+    if (input.head === undefined && headCommit === baseCommit) {
+      diffArgs = ['diff', ...DIFF_ARGS, '--name-status', '-z', baseCommit, '--'];
+      includeUntracked = true;
+    } else {
+      const start = git(repoRoot, ['merge-base', baseCommit, headCommit], 'merge_base_unavailable').trim();
+      diffArgs = ['diff', ...DIFF_ARGS, '--name-status', '-z', start, headCommit, '--'];
+    }
+  }
+  const paths = parseRiskDiffPaths(git(repoRoot, diffArgs, 'diff_unavailable'));
+  if (includeUntracked) {
+    const untracked = git(repoRoot, ['ls-files', '-z', '--others', '--exclude-standard'], 'diff_unavailable')
+      .split('\0')
+      .filter(Boolean);
+    paths.push(...untracked);
+  }
+  const uniquePaths = [...new Set(paths.filter(Boolean))].sort();
+  // Mirror `dualReviewPaths` and `effectiveTier` owner-park boundaries so risk never under-reports required seats.
+  return classifyRulesRisk(uniquePaths, {
+    invariant_hits: [
+      ...pathInvariantHits(uniquePaths, i3Paths),
+      ...matchedOwnerParkPaths(uniquePaths, AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain)
+        .map((path) => ({ signal: 'owner_park_security', path })),
+    ],
+    hazard_hits: pathHazardHits(uniquePaths, []),
+    high_hits: [
+      ...pathHighHits(uniquePaths),
+      ...matchedOwnerParkPaths(uniquePaths, AUTOPILOT_OWNER_PARK_PATHS.deployment_request)
+        .map((path) => ({ signal: 'deployment_request', path })),
+    ],
+  });
+}
+
 interface RulesStatusOptions {
   target?: string;
   json?: boolean;
+  active?: boolean;
   proposals?: boolean;
   since?: string;
   includeLow?: boolean;
   includeBot?: boolean;
+}
+
+interface RulesRiskOptions {
+  base?: string;
+  head?: string;
+  worktree?: boolean;
+  repo?: string;
+  json?: boolean;
 }
 
 /** The refusal document of `rh rules status`: one error code, no partial status. */
@@ -602,11 +722,16 @@ export function buildRulesCommand(loadTierAuthority: () => Promise<TierCheckAuth
     .description(`Read ${RULES_LEDGER_PATH} and print the ledger state, every theme and the open promotion actions; exit 1 on an invalid ledger`)
     .option('--target <path>', 'checkout to read (default: the working directory)')
     .option('--json', 'print the status document instead of the text lines')
+    .option('--active', 'print only unpromoted judgment lessons needed during active coding')
     .option('--proposals', 'read review findings and proposals (experimental)')
     .option('--since <commit>', 'start the proposals scan at or after the ledger watermark')
     .option('--include-low', 'include P2 and P3 review findings in proposals status')
     .option('--include-bot', 'include bot review threads in proposals status')
     .action((options: RulesStatusOptions) => {
+      if (options.active && options.proposals) {
+        statusRefusal('options_invalid', '--active cannot be combined with --proposals');
+        return;
+      }
       if (!options.proposals && (options.since !== undefined || options.includeLow || options.includeBot)) {
         statusRefusal('options_invalid', '--since, --include-low and --include-bot require --proposals');
         return;
@@ -622,13 +747,45 @@ export function buildRulesCommand(loadTierAuthority: () => Promise<TierCheckAuth
         statusRefusal(error.code, error.message);
         return;
       }
-      if (options.json) process.stdout.write(`${JSON.stringify(proposals ? { ...status, ...proposals } : status)}\n`);
-      else {
-        const lines = describeRuleStatus(status);
+      if (options.json) {
+        const doc = options.active
+          ? { ...status, active_only: true, themes: activeJudgmentThemes(status) }
+          : proposals ? { ...status, ...proposals } : status;
+        process.stdout.write(`${JSON.stringify(doc)}\n`);
+      } else {
+        const lines = options.active ? describeActiveRules(status) : describeRuleStatus(status);
         if (proposals) lines.push(...describeRuleProposals(proposals));
         process.stdout.write(`${lines.join('\n')}\n`);
       }
       process.exitCode = status.ledger.valid ? 0 : 1;
+    });
+  rules
+    .command('risk')
+    .description('Classify diff risk (low, medium, dual) from path-visible hazards, High signals, decision docs, and review.i3_paths')
+    .option('--base <rev>', 'base commit to compare against', 'origin/main')
+    .option('--head <rev>', 'head commit to compare (defaults to HEAD; diffs worktree when HEAD equals --base)')
+    .option('--worktree', 'diff the working tree and untracked files against --base')
+    .option('--repo <path>', 'repository root to inspect (default: the working directory)')
+    .option('--json', 'print the JSON risk document instead of text lines')
+    .action((options: RulesRiskOptions) => {
+      let risk: RulesRiskV1;
+      try {
+        risk = runRulesRisk({
+          cwd: options.repo ?? process.cwd(),
+          base: options.base ?? 'origin/main',
+          head: options.head,
+          worktree: options.worktree,
+        });
+      } catch (error) {
+        if (!(error instanceof CheckError)) throw error;
+        process.stderr.write(`rh rules risk: ${error.code}: ${error.message}\n`);
+        if (options.json) {
+          process.stdout.write(`${JSON.stringify({ kind: RULES_RISK_KIND, protocol: RULES_RISK_PROTOCOL, error: { code: error.code, message: error.message } })}\n`);
+        }
+        process.exitCode = 2;
+        return;
+      }
+      process.stdout.write(`${options.json ? JSON.stringify(risk) : describeRulesRisk(risk).join('\n')}\n`);
     });
   return rules;
 }
