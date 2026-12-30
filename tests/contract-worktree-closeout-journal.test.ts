@@ -5,7 +5,6 @@ import { randomBytes } from "crypto";
 import { tmpdir } from "os";
 import { join } from "path";
 import { spawn, spawnSync } from "child_process";
-import { withRepo, resolveFixtureState } from "./state/effective-state-fixture";
 
 // Regression guard for CloseoutJournalV1: the crash-durable closeout
 // transaction behind `ship-worktrees`. See:
@@ -946,33 +945,6 @@ describe("ship-worktrees closeout journal", () => {
       expect(reconcile.stdout).not.toContain("git push");
       expect(readJournal(dir).phases).toEqual(["prepared", "implementation_committed", "candidate_frozen", "push_started", "pushed", "pr_observed", "complete"]);
       expect(runProcess("git", ["rev-parse", "refs/heads/codex/demo"], fixture.remote).stdout.trim()).toBe(remoteSha);
-    });
-  }, 30_000);
-});
-
-describe("closeout journal no-read guard", () => {
-  // The journal records operation progress, never workflow state. Effective
-  // State resolution must be byte-identical with and without one present --
-  // otherwise the journal becomes a second state authority.
-  test("Effective State resolution is byte-identical with and without an in_progress journal", () => {
-    withRepo((cwd) => {
-      const nowMs = Date.parse("2026-08-03T12:00:00.000Z");
-      const before = JSON.stringify(resolveFixtureState(cwd, nowMs), null, 2);
-
-      const dir = join(cwd, ".git/repo-harness/transactions/finish/abc123");
-      mkdirSync(join(dir, "snapshot"), { recursive: true });
-      writeFileSync(
-        join(dir, "meta.json"),
-        `{\n  "version": 1,\n  "operation": "finish",\n  "key": "abc123",\n  "worktree": "${cwd}",\n  "plan": "plans/plan-20260712-2327-effective-fixture.md",\n  "original_head": "deadbeef"\n}\n`,
-      );
-      writeFileSync(
-        join(dir, "status.json"),
-        '{\n  "version": 1,\n  "operation": "finish",\n  "key": "abc123",\n  "status": "in_progress",\n  "updated_at": "2026-08-03T12:00:00+0000",\n  "phases": [\n    {"phase": "prepared", "at": "2026-08-03T12:00:00+0000", "ref": "deadbeef"},\n    {"phase": "lifecycle_committed", "at": "2026-08-03T12:00:01+0000", "ref": "deadbeef"}\n  ]\n}\n',
-      );
-      writeFileSync(join(dir, "snapshot/paths.tsv"), "0\tplans\t1\n1\ttasks\t1\n");
-
-      const after = JSON.stringify(resolveFixtureState(cwd, nowMs), null, 2);
-      expect(after).toBe(before);
     });
   }, 30_000);
 });

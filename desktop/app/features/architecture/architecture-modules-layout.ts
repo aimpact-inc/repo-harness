@@ -1,162 +1,221 @@
-// Layout of the module map (the ArchModules artboard) as one placed scene. Each
-// domain is one dagre node, sized by the grid of its capability cards, and the
-// cards sit inside it. Each directed domain pair with archctx `deps` imports is
-// one route placed by dagre; its width follows the import count. The external
-// systems fill rows below the domain graph, each with one route for each
-// direction of its declared relations to a domain. A
-// capability's components, processes and namespaces are not on this map. This
-// module adds no fact to the map.
+// Layout of the module map (the ArchModules artboard), at one of two levels of
+// detail. The overview has one frame for each domain with its capability cards,
+// one frame for the external systems, and one line for each pair of frames.
+// The focus has one module in the middle: what only uses it on the left, what
+// it uses on the right, one frame for each domain and one line for each frame.
+// A capability in the middle shows its components. A line stands for the model
+// relations and the measured imports between its frames, so a map without
+// import counts has the same lines. This module adds no fact to the map.
 
-import type { Point } from 'nsh';
-import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
+import type { ArchitectureMapImportV1, ArchitectureMapNodeV1, ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
 import { capabilityOwners } from './architecture-map-layers';
-import { borderPoint, placeLayered, repairRoute, sceneExtent, type PlacedScene, type SceneBox, type SceneRoute } from './architecture-scene';
+import { placeLayered, type PlacedScene, type Room, type SceneBox, type SceneRoute } from './architecture-scene';
 
-const MODULE_BOX_WIDTH = 200;
-const MODULE_BOX_HEIGHT = 48;
-const MODULE_GAP = 8;
-const DOMAIN_PADDING = 12;
-const DOMAIN_HEADER = 30;
-const EXTERNAL_HEIGHT = 26;
-const EXTERNAL_GAP = 16;
-const EXTERNAL_ROW_GAP = 24;
-const EXTERNAL_TOP_GAP = 72;
+interface Grid { readonly width: number; readonly height: number; readonly gap: number; readonly columns: number }
+
+const CARD_WIDTH = 188;
+const CARD_HEIGHT = 44;
+const EXTERNAL_HEIGHT = 28;
+const EXTERNAL_WIDTH = 144;
+const PART_HEIGHT = 24;
+const FRAME_PADDING = 12;
+const FRAME_HEADER = 32;
+/** The title band of the middle frame, which has a second line. */
+const FOCUS_HEADER = 50;
 const MARGIN = 24;
-const EXTERNAL_ROUTE_WIDTH = 1;
 
-/** The scene id of a domain box. Model ids hold no `:`. */
-export const domainId = (domain: string) => `domain:${domain}`;
+/** How a card relates to the module in the middle: the module uses it (`out`), it uses the module (`in`), or both. */
+export type Neighbour = 'in' | 'out' | 'both';
 
-/** One directed domain pair with imports: `source` imports `target`. */
-export interface ModulesDomainEdge {
+export interface ModulesFrame {
   readonly id: string;
-  readonly source: string;
-  readonly target: string;
-  readonly imports: number;
+  /** Null for the external systems and for the middle of the focus. */
+  readonly domain: string | null;
+  readonly nodes: readonly ArchitectureMapNodeV1[];
 }
 
 export interface ModulesLayout {
-  /** Draw order: the most capabilities first, then by name. */
-  readonly domains: readonly string[];
-  readonly capabilities: readonly ArchitectureMapNodeV1[];
-  readonly externals: readonly ArchitectureMapNodeV1[];
-  /** Empty when `archctx deps` has no counts. */
-  readonly edges: readonly ModulesDomainEdge[];
+  /** The module in the middle; null in the overview. */
+  readonly focus: string | null;
+  readonly frames: ReadonlyMap<string, ModulesFrame>;
+  /** The cards that relate to the module in the middle; empty in the overview. */
+  readonly neighbours: ReadonlyMap<string, Neighbour>;
   /**
-   * Boxes: each domain (`domainId`), its capability cards (the capability id, parent the domain) and each external system.
-   * Routes: each domain edge (kind `imports`, an arrow at the target) and each external route (kind `relation`).
+   * Boxes: each frame, then its cards with their node id. In the focus, the middle box has the id of its module.
+   * Routes: one for each pair of joined frames, with an arrow at each frame that the other one uses.
    */
   readonly scene: PlacedScene;
 }
 
-/** Width of an external-system box: its name at about 7 px per character in 11.5 px type. */
-const externalWidth = (name: string) => 24 + 7 * name.length;
+export const EXTERNALS = 'externals';
 
-/** Stroke width from 1 px to 6 px by the square root of the share of the largest import count, so a larger count draws wider. */
-const importWidth = (imports: number, most: number) => Math.round((1 + 5 * Math.sqrt(imports / most)) * 100) / 100;
+/** What one card uses of another one, from the model relations of the cards' parts and from the measured imports. */
+interface Use { readonly source: string; readonly target: string; imports: number }
 
-const columnsOf = (count: number) => count === 1 ? 1 : count <= 4 ? 2 : 3;
+interface Cards {
+  readonly nodes: ReadonlyMap<string, ArchitectureMapNodeV1>;
+  readonly uses: readonly Use[];
+}
 
-export function layoutModules(map: ArchitectureMapV1): ModulesLayout {
-  // The decoder gives every capability a domain.
-  const members = new Map<string, ArchitectureMapNodeV1[]>();
-  for (const node of map.nodes) if (node.kind === 'capability') members.set(node.domain!, [...(members.get(node.domain!) ?? []), node]);
-  const domains = [...members.keys()].sort((a, b) => members.get(b)!.length - members.get(a)!.length || a.localeCompare(b));
-  const externals = map.nodes.filter(node => node.kind === 'external-system');
-  const domainOf = new Map([...members].flatMap(([domain, nodes]) => nodes.map(node => [node.id, domain] as const)));
-
-  const sums = new Map<string, number>();
-  if (map.dependencies.state === 'ok') {
-    for (const edge of map.dependencies.edges) {
-      const [source, target] = [domainOf.get(edge.source), domainOf.get(edge.target)];
-      if (source === undefined || target === undefined || source === target) continue;
-      const key = `${source}\n${target}`;
-      sums.set(key, (sums.get(key) ?? 0) + edge.imports);
-    }
-  }
-  const edges = [...sums].map(([key, imports]): ModulesDomainEdge => {
-    const [source, target] = key.split('\n') as [string, string];
-    return { id: `imports:${source}->${target}`, source, target, imports };
-  });
-  const most = Math.max(1, ...sums.values());
-
-  // A relation end goes to the domain of the capability that holds it, or stays an external system; other ends have no box here.
+/** The capabilities and external systems, with the relations of a capability's parts lifted to it. */
+function cardsOf(map: ArchitectureMapV1): Cards {
+  const nodes = new Map(map.nodes.filter(node => node.kind === 'capability' || node.kind === 'external-system').map(node => [node.id, node]));
   const owners = capabilityOwners(map);
-  const isExternal = new Set(externals.map(node => node.id));
-  const end = (id: string) => { const owner = owners.get(id); return owner !== undefined ? domainId(domainOf.get(owner)!) : isExternal.has(id) ? id : null; };
-  const externalPairs = new Set<string>();
-  for (const relation of map.relations) {
-    const [source, target] = [end(relation.source), end(relation.target)];
-    if (source !== null && target !== null && source !== target && (isExternal.has(source) || isExternal.has(target))) externalPairs.add(`${source}\n${target}`);
-  }
-
-  const size = (domain: string) => {
-    const count = members.get(domain)!.length, columns = columnsOf(count), rows = Math.ceil(count / columns);
-    return { width: columns * MODULE_BOX_WIDTH + (columns - 1) * MODULE_GAP + 2 * DOMAIN_PADDING, height: DOMAIN_HEADER + rows * MODULE_BOX_HEIGHT + (rows - 1) * MODULE_GAP + DOMAIN_PADDING };
+  const uses = new Map<string, Use>();
+  const add = (source: string, target: string, imports: number) => {
+    if (source === target || !nodes.has(source) || !nodes.has(target)) return;
+    const key = `${source}\n${target}`;
+    if (!uses.has(key)) uses.set(key, { source, target, imports: 0 });
+    uses.get(key)!.imports += imports;
   };
-  const route = (id: string, source: string, target: string, kind: string, width: number): Omit<SceneRoute, 'points'> =>
-    ({ id, source, target, arrows: { start: false, end: true }, kind, dashed: false, width });
-  const placed = placeLayered({
-    nodes: domains.map(domain => ({ id: domainId(domain), kind: 'frame', ...size(domain) })),
-    edges: edges.map(edge => ({ ...route(edge.id, domainId(edge.source), domainId(edge.target), 'imports', importWidth(edge.imports, most)), weight: edge.imports })),
-    nodesep: 48, ranksep: 72, margin: MARGIN,
-  });
-  // The external systems fill rows below the domain graph, no wider than it, so they do not widen the map.
-  const graphWidth = Math.max(0, ...placed.boxes.map(box => box.x + box.width));
-  const outside: SceneBox[] = [];
-  let cursorX = MARGIN, cursorY = Math.max(0, ...placed.boxes.map(box => box.y + box.height)) + EXTERNAL_TOP_GAP;
-  for (const node of externals) {
-    const width = externalWidth(node.name);
-    if (cursorX > MARGIN && cursorX + width > graphWidth) { cursorX = MARGIN; cursorY += EXTERNAL_HEIGHT + EXTERNAL_ROW_GAP; }
-    outside.push({ id: node.id, parent: null, x: cursorX, y: cursorY, width, height: EXTERNAL_HEIGHT, kind: 'external' });
-    cursorX += width + EXTERNAL_GAP;
-  }
-  const top = [...placed.boxes, ...outside];
-  const byId = new Map(top.map(box => [box.id, box]));
-  const centre = (box: SceneBox): Point => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
-  // An external route runs straight between the facing borders and takes the shortest detour round each box in its way.
-  const externalRoutes = [...externalPairs].map((key): SceneRoute => {
-    const [source, target] = key.split('\n') as [string, string];
-    const [from, to] = [byId.get(source)!, byId.get(target)!];
-    const points = repairRoute([borderPoint(from, centre(to)), borderPoint(to, centre(from))], top.filter(box => box !== from && box !== to));
-    return { ...route(`relation:${source}->${target}`, source, target, 'relation', EXTERNAL_ROUTE_WIDTH), points };
-  });
-  const routes = [...placed.routes, ...externalRoutes];
+  for (const relation of map.relations) add(owners.get(relation.source) ?? relation.source, owners.get(relation.target) ?? relation.target, 0);
+  if (map.dependencies.state === 'ok') for (const edge of map.dependencies.edges) add(edge.source, edge.target, edge.imports);
+  return { nodes, uses: [...uses.values()] };
+}
 
-  const cards = domains.flatMap(domain => {
-    const frame = byId.get(domainId(domain))!, columns = columnsOf(members.get(domain)!.length);
-    return members.get(domain)!.map((node, index): SceneBox => ({
-      id: node.id, parent: frame.id, kind: 'box', width: MODULE_BOX_WIDTH, height: MODULE_BOX_HEIGHT,
-      x: frame.x + DOMAIN_PADDING + (index % columns) * (MODULE_BOX_WIDTH + MODULE_GAP),
-      y: frame.y + DOMAIN_HEADER + Math.floor(index / columns) * (MODULE_BOX_HEIGHT + MODULE_GAP),
-    }));
+/** The domains, the most capabilities first, then by name; the external systems last. The decoder gives every capability a domain. */
+function framesOf(nodes: Iterable<ArchitectureMapNodeV1>, idOf: (domain: string | null) => string): ModulesFrame[] {
+  const members = new Map<string | null, ArchitectureMapNodeV1[]>();
+  for (const node of nodes) members.set(node.domain, [...(members.get(node.domain) ?? []), node]);
+  return [...members]
+    .sort(([a, one], [b, other]) => Number(a === null) - Number(b === null) || other.length - one.length || (a ?? '').localeCompare(b ?? ''))
+    .map(([domain, own]) => ({ id: idOf(domain), domain, nodes: own }));
+}
+
+type Line = Pick<SceneRoute, 'source' | 'target' | 'arrows'> & { readonly width: number };
+
+function placeFrames(
+  frames: readonly { readonly frame: ModulesFrame; readonly grid: Grid; readonly header: number; readonly kind?: string }[],
+  lines: readonly Line[],
+  direction: 'down' | 'right',
+  room?: Room,
+): PlacedScene {
+  const placed = placeLayered({
+    nodes: frames.map(({ frame, grid, header, kind = 'frame' }) => {
+      const columns = Math.max(1, Math.min(grid.columns, frame.nodes.length)), rows = Math.ceil(frame.nodes.length / columns);
+      return {
+        id: frame.id, kind, width: columns * (grid.width + grid.gap) - grid.gap + 2 * FRAME_PADDING,
+        height: rows === 0 ? header : header + rows * (grid.height + grid.gap) - grid.gap + FRAME_PADDING,
+      };
+    }),
+    edges: lines.map(line => ({ ...line, id: `${line.source}->${line.target}`, kind: 'relation', dashed: false })),
+    direction, margin: MARGIN, room,
   });
   // A card follows its frame, so the shell can give each child a position inside its parent.
-  const boxes = top.flatMap(box => [box, ...cards.filter(card => card.parent === box.id)]);
+  const boxes = frames.flatMap(({ frame, grid, header }, at) => {
+    const own = placed.boxes[at]!;
+    return [own, ...frame.nodes.map((node, index): SceneBox => ({
+      id: node.id, parent: own.id, width: grid.width, height: grid.height,
+      kind: node.kind === 'external-system' ? 'external' : 'box',
+      x: own.x + FRAME_PADDING + (index % grid.columns) * (grid.width + grid.gap),
+      y: own.y + header + Math.floor(index / grid.columns) * (grid.height + grid.gap),
+    }))];
+  });
+  return { ...placed, boxes };
+}
+
+const cardGrid = (columns: number): Grid => ({ width: CARD_WIDTH, height: CARD_HEIGHT, gap: 8, columns });
+const externalGrid = (columns: number): Grid => ({ width: EXTERNAL_WIDTH, height: EXTERNAL_HEIGHT, gap: 8, columns });
+
+/** Stroke width from 1 px to 2.5 px by the square root of the share of the largest import count. */
+const importWidth = (imports: number, most: number) => Math.round((1 + 1.5 * Math.sqrt(imports / Math.max(1, most))) * 100) / 100;
+
+function layoutOverview({ nodes, uses }: Cards, room?: Room): ModulesLayout {
+  const frames = framesOf(nodes.values(), domain => domain === null ? EXTERNALS : `domain:${domain}`);
+  const home = new Map(frames.flatMap(frame => frame.nodes.map(node => [node.id, frame.id] as const)));
+  const order = new Map(frames.map((frame, index) => [frame.id, index]));
+  const pairs = new Map<string, { readonly ends: readonly [string, string]; readonly uses: [number, number]; imports: number }>();
+  for (const use of uses) {
+    const [source, target] = [home.get(use.source)!, home.get(use.target)!];
+    if (source === target) continue;
+    const back = order.get(source)! > order.get(target)!;
+    const ends = back ? [target, source] as const : [source, target] as const;
+    const key = ends.join('\n');
+    if (!pairs.has(key)) pairs.set(key, { ends, uses: [0, 0], imports: 0 });
+    const pair = pairs.get(key)!;
+    pair.uses[back ? 1 : 0] += 1;
+    pair.imports += use.imports;
+  }
+  const most = Math.max(0, ...[...pairs.values()].map(pair => pair.imports));
+  // A line leads from the frame that uses more of the other one, so most lines lead down.
+  const lines = [...pairs.values()].map(({ ends: [a, b], uses: [there, back], imports }): Line => {
+    const [source, target] = there >= back ? [a, b] : [b, a];
+    return { source, target, arrows: { start: Math.min(there, back) > 0, end: true }, width: importWidth(imports, most) };
+  });
+  const columns = (count: number) => count === 1 ? 1 : count <= 4 ? 2 : 4;
   return {
-    domains, capabilities: domains.flatMap(domain => members.get(domain)!), externals, edges,
-    scene: { boxes, routes, labels: [], extent: sceneExtent(boxes, routes, MARGIN) },
+    focus: null, frames: new Map(frames.map(frame => [frame.id, frame])), neighbours: new Map(),
+    scene: placeFrames(frames.map(frame => ({
+      frame, header: FRAME_HEADER, grid: frame.domain === null ? externalGrid(3) : cardGrid(columns(frame.nodes.length)),
+    })), lines, 'down', room),
   };
 }
 
-/** How a card takes part in an undeclared import inside its own domain: it imports (`out`), it is imported (`in`), or both. */
-export type UndeclaredEnd = 'out' | 'in' | 'both';
+function layoutFocus(map: ArchitectureMapV1, { nodes, uses }: Cards, focus: string): ModulesLayout {
+  const neighbours = new Map<string, Neighbour>();
+  for (const { source, target } of uses) {
+    if (source !== focus && target !== focus) continue;
+    const [other, own] = source === focus ? [target, 'out'] as const : [source, 'in'] as const;
+    neighbours.set(other, neighbours.has(other) && neighbours.get(other) !== own ? 'both' : own);
+  }
+  const owners = capabilityOwners(map);
+  const parts = map.nodes.filter(node => node.id !== focus && owners.get(node.id) === focus);
+  const middle: ModulesFrame = { id: focus, domain: null, nodes: parts };
+  const side = (name: 'users' | 'used', own: (neighbour: Neighbour) => boolean) => {
+    const cards = [...nodes.values()].filter(node => neighbours.has(node.id) && own(neighbours.get(node.id)!));
+    const wide = cards.length > 6 ? 2 : 1;
+    return framesOf(cards, domain => `${name}:${domain ?? EXTERNALS}`)
+      .map(frame => ({ frame, header: FRAME_HEADER, grid: frame.domain === null ? { ...externalGrid(wide), width: CARD_WIDTH } : cardGrid(wide) }));
+  };
+  const users = side('users', own => own === 'in'), used = side('used', own => own !== 'in');
+  const partGrid: Grid = { width: CARD_WIDTH, height: PART_HEIGHT, gap: 4, columns: parts.length > 8 ? 2 : 1 };
+  const frames = [...users, { frame: middle, header: FOCUS_HEADER, grid: partGrid, kind: parts.length === 0 ? 'box' : 'frame' }, ...used];
+  const lines = [
+    ...users.map(({ frame }): Line => ({ source: frame.id, target: focus, arrows: { start: false, end: true }, width: 1.5 })),
+    ...used.map(({ frame }): Line => ({ source: focus, target: frame.id, arrows: { start: frame.nodes.some(node => neighbours.get(node.id) === 'both'), end: true }, width: 1.5 })),
+  ];
+  return {
+    focus, frames: new Map(frames.map(({ frame }) => [frame.id, frame])), neighbours,
+    scene: placeFrames(frames, lines, 'right'),
+  };
+}
+
+/** The card that holds `id`: a capability for its parts, an external system for itself, else null. */
+export function moduleOf(map: ArchitectureMapV1, id: string | null): string | null {
+  if (id === null) return null;
+  return capabilityOwners(map).get(id) ?? (map.nodes.some(node => node.id === id && node.kind === 'external-system') ? id : null);
+}
+
+/** The overview, which fills `room`, or with `focus` (the id of a card) the focus on that card. */
+export function layoutModules(map: ArchitectureMapV1, focus: string | null = null, room?: Room): ModulesLayout {
+  const cards = cardsOf(map);
+  return focus === null ? layoutOverview(cards, room) : layoutFocus(map, cards, focus);
+}
 
 /**
- * The undeclared imports (capability pairs) on the scene. An import between two domains marks its domain route, which keeps
- * its direction. An import inside one domain has no route, so it marks the two cards with their direction.
+ * The undeclared imports (capability pairs) on the scene. An import between two frames marks their line, which then has
+ * arrows only for the undeclared directions. An import inside one frame has no line, so it marks the two cards with
+ * their direction: the card imports (`out`), it is imported (`in`), or both. The focus marks only the imports of the
+ * module in the middle, and each on the other card too, because a line there stands for a whole frame.
  */
-export function markUndeclared(layout: ModulesLayout, imports: readonly { readonly source: string; readonly target: string }[]): { readonly scene: PlacedScene; readonly cards: ReadonlyMap<string, UndeclaredEnd> } {
-  const domainOf = new Map(layout.capabilities.map(node => [node.id, node.domain!]));
-  const routes = new Set<string>();
-  const cards = new Map<string, UndeclaredEnd>();
+export function markUndeclared(layout: ModulesLayout, imports: readonly Pick<ArchitectureMapImportV1, 'source' | 'target'>[]): { readonly scene: PlacedScene; readonly cards: ReadonlyMap<string, Neighbour> } {
+  const { focus, frames, scene } = layout;
+  const home = new Map([...frames.values()].flatMap(frame => frame.nodes.map(node => [node.id, frame.id] as const)));
+  if (focus !== null) home.set(focus, focus);
+  const ways = new Set<string>();
+  const cards = new Map<string, Neighbour>();
   const mark = (id: string, end: 'out' | 'in') => cards.set(id, cards.has(id) && cards.get(id) !== end ? 'both' : end);
-  for (const edge of imports) {
-    const [source, target] = [domainOf.get(edge.source)!, domainOf.get(edge.target)!];
-    if (source !== target) routes.add(`imports:${source}->${target}`);
-    else { mark(edge.source, 'out'); mark(edge.target, 'in'); }
+  for (const { source, target } of imports) {
+    if (focus !== null && source !== focus && target !== focus) continue;
+    const [from, to] = [home.get(source)!, home.get(target)!];
+    if (from !== to) ways.add(`${from}->${to}`);
+    if (from === to || target === focus) mark(source, 'out');
+    if (from === to || source === focus) mark(target, 'in');
   }
-  const scene = routes.size === 0 ? layout.scene
-    : { ...layout.scene, routes: layout.scene.routes.map(route => routes.has(route.id) ? { ...route, kind: 'undeclared', dashed: true } : route) };
-  return { scene, cards };
+  if (ways.size === 0) return { scene, cards };
+  const routes = scene.routes.map((route): SceneRoute => {
+    const arrows = { start: ways.has(`${route.target}->${route.source}`), end: ways.has(`${route.source}->${route.target}`) };
+    return arrows.start || arrows.end ? { ...route, arrows, kind: 'undeclared', dashed: true } : route;
+  });
+  return { scene: { ...scene, routes }, cards };
 }

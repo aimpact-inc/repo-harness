@@ -8,6 +8,7 @@
  */
 
 import { readFileSync } from 'fs';
+import { version as PACKAGE_VERSION } from '../../package.json';
 import { declareArchitectureAbsent } from '../core/architecture/contracts';
 import { antigravityEnvironment } from './hook/host-adapter';
 import { HOOK_COMMAND_NAME, runHook, runHookAsync } from './hook/runtime';
@@ -24,6 +25,11 @@ import './installer/install-profile';
 import { registerInstallLedger } from './hook/safety-hook';
 
 if (import.meta.main) takeSeatMailboxKey(process.env);
+
+if (import.meta.main && process.argv[2] === '--version') {
+  writeAllSync(1, `${PACKAGE_VERSION}\n`);
+  process.exit(0);
+}
 
 const antigravity = process.env.HOOK_HOST === 'antigravity';
 if (antigravity) {
@@ -101,14 +107,6 @@ if (import.meta.main) {
 
   if (argv[0] === PROCESS_GROUP_LAUNCHER_FLAG) {
     process.exit(await runProcessGroupLauncherCli(argv.slice(1)));
-  }
-
-  if (argv[0] === 'state-snapshot') {
-    const { runStateSnapshotCli } = await import('./hook/state-snapshot');
-    const result = runStateSnapshotCli(argv.slice(1));
-    if (result.stdout) writeAllSync(1, result.stdout);
-    if (result.stderr) writeAllSync(2, result.stderr);
-    process.exit(result.exitCode);
   }
 
   // The Claude Code status line command. It is not a hook event, so it has no

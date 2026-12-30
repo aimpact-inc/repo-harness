@@ -15,9 +15,6 @@ import {
   INTRA_LAYER_ROOTS,
   REQUIRED_CAPABILITY_IMPORTS,
   RUNTIME_SDK_LOADS,
-  SNAPSHOT_AUTHORITY_NAME,
-  SNAPSHOT_FORBIDDEN_IMPORT,
-  STATE_SNAPSHOT_ADAPTER,
   TIER_ROOTS,
   describeStateBoundaries,
   forbiddenCoreModule,
@@ -261,63 +258,6 @@ function checkCapabilityScript(source: AstSourceFile | undefined, violations: St
   }
 }
 
-function checkStateSnapshotAdapter(source: AstSourceFile | undefined, violations: StateBoundaryViolation[]): void {
-  if (!source) return;
-  visitAst(source, (node) => {
-    const specifier = astImportSpecifier(node);
-    if (specifier && (forbiddenCoreModule(specifier) || SNAPSHOT_FORBIDDEN_IMPORT.test(specifier))) {
-      violations.push(stateBoundaryViolation(
-        'STATE_SNAPSHOT_AUTHORITY',
-        STATE_SNAPSHOT_ADAPTER,
-        `state-snapshot adapter cannot import parser, Git, lock, cache, or host-I/O authority: ${specifier}`,
-        node.line,
-        node.column,
-      ));
-    }
-    if (node.kind === 'RegularExpressionLiteral') {
-      violations.push(stateBoundaryViolation(
-        'STATE_SNAPSHOT_AUTHORITY',
-        STATE_SNAPSHOT_ADAPTER,
-        'state-snapshot adapter cannot own regular-expression artifact parsing',
-        node.line,
-        node.column,
-      ));
-    }
-    if (node.kind === 'CallExpression') {
-      const name = callNameFromAst(node.expression);
-      if (name && (['match', 'exec', 'test'].includes(name.split('.').at(-1) ?? '') || SNAPSHOT_AUTHORITY_NAME.test(name))) {
-        violations.push(stateBoundaryViolation(
-          'STATE_SNAPSHOT_AUTHORITY',
-          STATE_SNAPSHOT_ADAPTER,
-          `state-snapshot adapter cannot own parser, Git, lock, or cache behavior: ${name}`,
-          node.line,
-          node.column,
-        ));
-      }
-    }
-    if (node.kind === 'NewExpression' && callNameFromAst(node.expression) === 'RegExp') {
-      violations.push(stateBoundaryViolation(
-        'STATE_SNAPSHOT_AUTHORITY',
-        STATE_SNAPSHOT_ADAPTER,
-        'state-snapshot adapter cannot construct artifact parsers',
-        node.line,
-        node.column,
-      ));
-    }
-    for (const name of declarationNamesFromAst(node)) {
-      if (SNAPSHOT_AUTHORITY_NAME.test(name)) {
-        violations.push(stateBoundaryViolation(
-          'STATE_SNAPSHOT_AUTHORITY',
-          STATE_SNAPSHOT_ADAPTER,
-          `state-snapshot adapter cannot declare parser, Git, lock, or cache authority: ${name}`,
-          node.line,
-          node.column,
-        ));
-      }
-    }
-  });
-}
-
 function checkOperatorWriteAtomicity(
   writeRunSource: AstSourceFile | undefined,
   violations: StateBoundaryViolation[],
@@ -417,7 +357,7 @@ export async function checkStateBoundaries(
     const cliFiles = collectStateSourceFiles(repoRoot, 'src/cli', (name) => /\.tsx?$/.test(name), violations);
     const effectsFiles = collectStateSourceFiles(repoRoot, 'src/effects', (name) => /\.tsx?$/.test(name), violations);
 
-    for (const file of [CAPABILITY_SCRIPT, STATE_SNAPSHOT_ADAPTER]) {
+    for (const file of [CAPABILITY_SCRIPT]) {
       const abs = resolve(repoRoot, file);
       if (!existsSync(abs) || !lstatSync(abs).isFile()) {
         violations.push(stateBoundaryViolation('REQUIRED_PATH_MISSING', file, `required architecture file is missing: ${file}`));
@@ -689,7 +629,6 @@ export async function checkStateBoundaries(
       .filter((ast): ast is AstSourceFile => ast !== undefined);
     checkCanonicalDeclarations(canonicalAsts, violations);
     checkCapabilityScript(astCache.get(CAPABILITY_SCRIPT), violations);
-    checkStateSnapshotAdapter(astCache.get(STATE_SNAPSHOT_ADAPTER), violations);
     checkGeneratedCapabilityProjection(repoRoot, violations);
     checkOperatorWriteAtomicity(astCache.get(OPERATOR_WRITE_RUN_SOURCE), violations);
 

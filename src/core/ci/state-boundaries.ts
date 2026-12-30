@@ -27,7 +27,6 @@ export const RUNTIME_SDK_LOADS: Readonly<Record<string, string>> = {
 export const CAPABILITY_SOURCE = 'src/core/capabilities/registry.ts';
 export const CAPABILITY_SCRIPT = 'scripts/capability-resolver.ts';
 export const CAPABILITY_PROJECTION = 'assets/templates/helpers/capability-resolver.ts';
-export const STATE_SNAPSHOT_ADAPTER = 'src/cli/hook/state-snapshot.ts';
 export const OPERATOR_WRITE_RUN_SOURCE = 'src/effects/operator/write-run.ts';
 
 export const CANONICAL_SYMBOL_OWNERS: Readonly<Record<string, string>> = {
@@ -62,10 +61,6 @@ export const CANONICAL_SYMBOL_OWNERS: Readonly<Record<string, string>> = {
   capabilityPathResolutionFromArchcontextOwners: CAPABILITY_SOURCE,
   stripWrappingQuotes: 'src/core/state/artifact-parsers.ts',
   markdownHeader: 'src/core/state/artifact-parsers.ts',
-  EffectiveStateV2: 'src/core/state/types.ts',
-  EffectiveState: 'src/core/state/types.ts',
-  EffectiveStateInputs: 'src/core/state/project-effective-state.ts',
-  projectEffectiveState: 'src/core/state/project-effective-state.ts',
 } as const;
 
 export const REQUIRED_CAPABILITY_IMPORTS: ReadonlySet<string> = new Set([
@@ -113,8 +108,6 @@ export const LAUNCH_TARGET_PROPS: ReadonlySet<string> = new Set(['command', 'pat
 export const isHostCliSourceFile = (name: string): boolean => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(name) && !/\.d\.[cm]?ts$/.test(name);
 
 export const CLI_AUTHORITY_NAME = /^(?:(?:calculate|compute|derive|parse|validate|match|resolve).*WorkflowProfile|(?:parse|validate|match|resolve).*Capability(?:Registry|Path|Paths)|(?:extract|parse).*(?:AllowedPaths|ArtifactAuthority|WorkflowArtifact)|markdownHeader)$/i;
-export const SNAPSHOT_AUTHORITY_NAME = /(?:markdown|allowedpaths|parseiso|firstopentask|state(?:lock|cache|version)|git(?:common|dir|head|rev|status)|readfilesync|writefilesync|renameSync|spawnSync|execSync)/i;
-export const SNAPSHOT_FORBIDDEN_IMPORT = /(?:artifact-parsers|workflow\/profile|capabilities\/registry|state-lock|git-state-version-store|collect-state-inputs)/;
 
 export interface StateBoundaryViolation {
   readonly code: string;

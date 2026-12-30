@@ -19,7 +19,6 @@ source:
     - src/effects/managed-tree.ts
     - src/effects/skill-catalog.ts
     - src/cli/hook-entry.ts
-    - src/effects/loop/**
     - src/effects/segmented-log.ts
     - src/effects/run-summary-retention.ts
     - src/cli/commands/install.ts

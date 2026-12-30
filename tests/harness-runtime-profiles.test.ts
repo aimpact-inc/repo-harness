@@ -318,7 +318,7 @@ describe('workflow-surface path predicate (Phase C2 resolver layer)', () => {
 
   test.each([
     'src/core/workflow/profile.ts',
-    'src/cli/hook/state-snapshot.ts',
+    'src/cli/hook/mutation-guard.ts',
     'deploy/sql/0001_demo.sql',
     'scripts/run-harness-profile-benchmark.ts',
     'tests/harness-runtime-profiles.test.ts',

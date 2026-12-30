@@ -104,18 +104,13 @@ manual removal. Review local changes first.
 No hook answers `/delegate` or `/parallel`. `.ai/harness/delegation/` holds
 only the native-role evidence.
 
-`SessionStart` resolves Effective State once, read-only. It writes no state,
-and its `state_version` is the last version that `rh state resolve`
-published. The `[HarnessState]` section, or
-`[HarnessStateUnavailable]` when the resolution fails, comes first and always.
-The `architecture-debt` section follows at priority 2 and is mandatory when
-present. Its 800-byte limit keeps it bounded. `pending-plan-capture` remains
-optional. Each section names its source. SessionStart does not
-inject the resume body. `references.resume` points to its file. Effective
-State carries no sprint pointer or task contract evidence. A provider that
-throws becomes one `[SessionContextProviderFailed] <id>` line.
-One budget of 1,500 estimated tokens applies to the whole payload. Mandatory
-sections stay. An optional section that does not fit becomes
+`SessionStart` emits `[EditGuardScope]`, the orchestrator card on orchestrator
+seats, the Antigravity seat brief when present, and an optional
+`architecture-debt` notice section at priority 2 (mandatory when present,
+bounded to 800 bytes). Each section names its source. SessionStart resolves no
+local Effective State, reads no handoff or resume file, and writes no run
+identity. One budget of 1,500 estimated tokens applies to the whole payload.
+Mandatory sections stay. An optional section that does not fit becomes
 `[ContextRef:<id>] <source>`.
 
 `SessionStart` runs no security scan, no tooling update check and no worktree
@@ -475,19 +470,13 @@ and they run no projection or LLM work. Architecture updates are explicit:
 
 - Agents read architecture documents on demand, fix debt, and update the model and human prose. The archctx rolling writer publishes generated regions and the manifest.
 
-`rh state resolve --json` reports `capability_ownership`. It is a
-projection of the ownership answer that state resolution already computed:
-`review_base`, `capability_ids`, each capability's `module_document` and owned
-`paths`, and `unowned_paths`. It is `null` when ownership was not computed: no
-implementation path, an absent registry, an ownership blocker, or capability
-ids that the caller declared.
-
 `agent-notice.ts` selects and formats architecture notices. Only
 `SessionStart.default` calls `collectArchitectureNotice(..., 'session-start')`,
-on every host (`Claude`, `Codex`, `Pi`, `Antigravity`). It reuses Effective State
-`capability_ownership` when state resolution succeeds. `Stop.default` and
-`UserPromptSubmit.inbox` (`inbox`) make no ownership lookup, checkpoint call, or
-architecture notice.
+on every host (`Claude`, `Codex`, `Pi`, `Antigravity`). When the architecture
+plugin is selected, it resolves capability ownership via
+`resolveCapabilityOwnership` under the hook's shared 3 s deadline. `Stop.default`
+and `UserPromptSubmit.inbox` (`inbox`) make no ownership lookup, checkpoint
+call, or architecture notice.
 
 Notice queries use the hook environment. Automatic `checkpoint` and `prepare`
 hook calls strip `ARCHCONTEXT_LOCAL_STORE_PATH` and `ARCHCONTEXT_STATE_DIR`

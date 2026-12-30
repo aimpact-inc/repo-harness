@@ -1298,7 +1298,7 @@ describe('production mailbox port', () => {
       event: 'UserPromptSubmit', repoRoot: daemon.home, payload: { prompt: text },
       identity: { host: 'codex', sessionId: 'b', runId: null, turnId: null },
       env: { ...env, TMPDIR: daemon.home, [SEAT_ENV]: 'worker-opus-high', [SEAT_REPOSITORY_ENV]: 'repo-1' },
-      now: new Date('2026-12-20T00:00:00.000Z'), collector: {} as never,
+      now: new Date('2026-12-20T00:00:00.000Z'),
     });
     prompt('continue');
     card('q-late');

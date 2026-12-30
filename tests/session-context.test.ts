@@ -5,7 +5,6 @@ import * as childProcess from "child_process";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { delimiter, dirname, join } from "path";
-import { buildSessionStartSections } from "../src/cli/hook/session-context";
 import { budgetSessionContext, SESSION_CONTEXT_TOKEN_BUDGET } from "../src/cli/hook/session-context-budget";
 import { ORCHESTRATOR_CARD, ORCHESTRATOR_MERGE_RULE } from "../src/core/board/orchestrator-card";
 import { agySeatBrief, buildSeatLaunch } from "../src/core/board/seats-dispatch/seat-launch";
@@ -14,14 +13,10 @@ import { launchMailboxAddress } from "../src/cli/commands/seats-labels";
 import * as mailbox from "../src/effects/board/mailbox-client";
 import * as seatKey from "../src/effects/seat-mailbox-key";
 import { MailboxDaemon } from "./helpers/mailbox-service-fixture";
-import type { EffectiveState } from "../src/core/state/types";
-import type { EffectiveStateResolution } from "../src/effects/loop/state-input-collector";
 import { fixtureTaskId } from "./helpers/sprint-fixture";
 import { getHandlerForRoute } from '../src/cli/hook/handler-registry';
 import { ROUTES, getRoute } from '../src/cli/hook/route-registry';
 const { execFileSync, spawnSync } = childProcess;
-import { createStateInputCollector } from '../src/effects/loop/state-input-collector';
-import { resolveEffectiveState } from '../src/effects/state/resolve-effective-state';
 import { hookIdentity } from './helpers/hook-identity';
 import { recordPluginSelection } from './helpers/install-ownership';
 
@@ -99,34 +94,25 @@ function sessionStartContextOf(result: { readonly stdout: string }): string {
   return envelope.hookSpecificOutput.additionalContext;
 }
 
-/** The `references` object of the `[HarnessState]` line. */
-function statePayload(context: string): Record<string, unknown> {
-  const line = context.split("\n")[0]!;
-  expect(line).toStartWith("[HarnessState] ");
-  return JSON.parse(line.slice("[HarnessState] ".length)) as Record<string, unknown>;
-}
-
 describe("SessionStart host envelope", () => {
-  test("both hosts state the edit guard scope right after the state section", () => {
+  test("both hosts emit the edit guard scope line", () => {
     const f = fixture("session-edit-guard-scope");
     try {
       for (const host of ["claude", "codex"] as const) {
-        expect(sessionStartContext(f, host).split("\n")[1]).toBe(EDIT_GUARD_SCOPE);
+        expect(sessionStartContext(f, host).split("\n")).toEqual([EDIT_GUARD_SCOPE]);
       }
     } finally { f.cleanup(); }
   }, 30_000);
 
-  test("an unavailable state still states the edit guard scope as a mandatory section", () => {
-    const f = fixture("session-edit-guard-scope-unavailable");
+  test("SessionStart returns edit guard scope without Effective State", () => {
+    const f = fixture("session-edit-guard-scope-direct");
     try {
-      const collector = createStateInputCollector({ repoRoot: f.root, resolveEffectiveState: () => ({
-        ok: false, reason_code: "state_resolution_failed", error_hash: `sha256:${"c".repeat(64)}`, message: "boom",
-      }) });
       const result = getHandlerForRoute(getRoute("SessionStart", "default")!).run({
         event: "SessionStart", repoRoot: f.root, payload: {}, identity: hookIdentity(),
-        env: { ...process.env, HOME: f.home }, now: new Date(), collector,
+        env: { ...process.env, HOME: f.home }, now: new Date(),
       });
       expect(result.sessionContexts!.find(({ id }) => id === "edit-guard-scope")).toMatchObject({ mandatory: true, content: EDIT_GUARD_SCOPE });
+      expect(result.sessionContexts!.find(({ id }) => id === "effective-state")).toBeUndefined();
     } finally { f.cleanup(); }
   });
 
@@ -143,7 +129,6 @@ describe("SessionStart host envelope", () => {
     const start = (source: string) => getHandlerForRoute(getRoute("SessionStart", "default")!).run({
       event: "SessionStart", repoRoot: f.root, payload: { source, transcript_path: "/x/new.jsonl" }, identity: hookIdentity({ sessionId: "s-1" }),
       env: { ...process.env, HOME: f.home, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: repository, REPO_HARNESS_SEAT_MODEL: "fable", REPO_HARNESS_SEAT_EFFORT: "high" }, now,
-      collector: createStateInputCollector({ repoRoot: f.root, resolveEffectiveState: () => ({ ok: true, state: resolveEffectiveState(f.root) }) }),
     });
     try {
       start("resume");
@@ -220,8 +205,6 @@ describe("SessionStart host envelope", () => {
       }
       expect(existsSync(externalInvoked)).toBe(false);
 
-      // Precompute git-backed effective state outside the spy scope so only hook handler spawns are measured.
-      const effectiveState = resolveEffectiveState(f.root);
       const spawns = [
         spyOn(childProcess, "spawn"),
         spyOn(childProcess, "spawnSync"),
@@ -252,7 +235,6 @@ describe("SessionStart host envelope", () => {
                     REPO_HARNESS_SEAT_REPOSITORY: repository,
                   },
                   now: new Date(),
-                  collector: createStateInputCollector({ repoRoot: f.root, resolveEffectiveState: () => ({ ok: true, state: effectiveState }) }),
                 });
                 expect(res.exitCode).toBe(0);
               }
@@ -277,8 +259,7 @@ describe("SessionStart host envelope", () => {
       f.write(RESUME, "# Codex Resume Packet\n\nContinue the widget work.\n");
       for (const host of ["claude", "codex"] as const) {
         const context = sessionStartContext(f, host);
-        expect(context.split("\n").slice(1)).toEqual([EDIT_GUARD_SCOPE]);
-        expect(statePayload(context)).not.toHaveProperty("references");
+        expect(context.split("\n")).toEqual([EDIT_GUARD_SCOPE]);
         expect(context).not.toContain(RESUME);
         expect(context).not.toContain("# Resume");
         expect(context).not.toContain("Recovery context only");
@@ -287,16 +268,14 @@ describe("SessionStart host envelope", () => {
     } finally { f.cleanup(); }
   }, 30_000);
 
-  test("an idle repository still gets the state and edit guard scope sections and nothing else, with no plan or todo references and no side files", () => {
+  test("an idle repository gets only the edit guard scope section and no side files", () => {
     const f = fixture("session-idle");
     try {
       const context = sessionStartContext(f);
-      expect(context).toStartWith("[HarnessState] ");
-      expect(context.split("\n").slice(1)).toEqual([EDIT_GUARD_SCOPE]);
+      expect(context.split("\n")).toEqual([EDIT_GUARD_SCOPE]);
       expect(context).not.toContain("plans/");
       expect(context).not.toContain("capture-plan");
       expect(context).not.toContain("references.plan");
-      expect(statePayload(context)).not.toHaveProperty("references");
       expect(context).not.toContain("Delegation Standing Authorization");
       expect(context).not.toContain("effectiveDelegationMode");
       expect(existsSync(join(f.root, ".ai/harness/state/session-context-budget.json"))).toBe(false);
@@ -312,9 +291,7 @@ describe("SessionStart host envelope", () => {
       const body = Array.from({ length: 400 }, (_, index) => `- resume line ${index} with recovery detail`).join("\n");
       f.write(RESUME, `# Codex Resume Packet\n\n${body}\n`);
       const context = sessionStartContext(f);
-      expect(context.split("\n").slice(1)).toEqual([EDIT_GUARD_SCOPE]);
-      const payload = statePayload(context);
-      expect(payload).not.toHaveProperty("references");
+      expect(context.split("\n")).toEqual([EDIT_GUARD_SCOPE]);
       expect(context).not.toContain(RESUME);
       expect(context).not.toContain("[ContextRef:resume]");
       expect(context).not.toContain("resume line 0 with recovery detail");
@@ -331,7 +308,7 @@ describe("SessionStart host envelope", () => {
       expect(context).not.toContain("# Pending Plan Capture");
       expect(context).not.toContain(".ai/harness/planning/pending.json");
       expect(context).not.toContain("capture-plan");
-      expect(context.split("\n").slice(1)).toEqual([EDIT_GUARD_SCOPE]);
+      expect(context.split("\n")).toEqual([EDIT_GUARD_SCOPE]);
     } finally { f.cleanup(); }
   }, 30_000);
 
@@ -365,13 +342,10 @@ describe("orchestrator card", () => {
     return { ...env, HOME: home, REPO_HARNESS_HOME: join(home, "rh-home"), ...seat };
   }
 
-  function sections(f: Fixture, host: typeof HOSTS[number], seat: NodeJS.ProcessEnv, payload: Record<string, unknown> = {}, guidance?: string) {
-    const resolved = resolveEffectiveState(f.root);
-    const state = guidance === undefined ? resolved : { ...resolved, guidance };
+  function sections(f: Fixture, host: typeof HOSTS[number], seat: NodeJS.ProcessEnv, payload: Record<string, unknown> = {}) {
     return getHandlerForRoute(getRoute("SessionStart", "default")!).run({
       event: "SessionStart", repoRoot: f.root, payload: { session_id: "card", ...payload }, identity: hookIdentity({ host, sessionId: "card" }),
       env: seatEnv(f.home, { REPO_HARNESS_SEAT_TOOLS: AGY_TOOLS.join(","), ...seat }), now: new Date(),
-      collector: createStateInputCollector({ repoRoot: f.root, resolveEffectiveState: () => ({ ok: true, state }) }),
     }).sessionContexts!;
   }
 
@@ -396,12 +370,12 @@ describe("orchestrator card", () => {
     });
   }
 
-  function codexSections(f: Fixture, seat: NodeJS.ProcessEnv, response: mailbox.MailboxClientResponse, guidance?: string,
+  function codexSections(f: Fixture, seat: NodeJS.ProcessEnv, response: mailbox.MailboxClientResponse,
     payload: Record<string, unknown> = { source: "resume" }) {
     const key = spyOn(seatKey, "seatMailboxKey").mockReturnValue("fixture");
     const bind = spyOn(mailbox, "mailboxClientRequest").mockReturnValue(response);
     try {
-      const found = sections(f, "codex", seat, payload, guidance);
+      const found = sections(f, "codex", seat, payload);
       expect(key).toHaveBeenCalledTimes(1);
       expect(bind).toHaveBeenCalledTimes(1);
       expect(bind.mock.calls[0]![2]).toMatchObject({ op: "bind_session", session_id: "card", host: "codex" });
@@ -448,10 +422,8 @@ describe("orchestrator card", () => {
         const envelope = JSON.parse(result.stdout);
         const context: string = agy ? envelope.injectSteps[0].systemMessage.systemMessage
           : host === "pi" ? envelope.additional_context : envelope.hookSpecificOutput.additionalContext;
-        const state = context.split("\n")[0]!;
-        expect(state, host).toStartWith("[HarnessState] ");
         const rest = agy ? `\n${agySeatBrief("orchestrator", agyConfig, undefined, true)}` : "";
-        expect(context, host).toBe(`${state}\n${EDIT_GUARD_SCOPE}\n${ORCHESTRATOR_CARD}${rest}`);
+        expect(context, host).toBe(`${EDIT_GUARD_SCOPE}\n${ORCHESTRATOR_CARD}${rest}`);
       }
       const record = JSON.parse(readFileSync(sessionPath, "utf8"));
       expect(record).toEqual({ host: "codex", source: "startup", session_id: id, transcript_path: rollout,
@@ -461,7 +433,7 @@ describe("orchestrator card", () => {
       if (process.platform !== "win32") expect(lstatSync(sessionPath).mode & 0o777).toBe(0o600);
       const nested = runCodex("child", "startup", join(f.home, "child.jsonl"));
       expect(nested.status, nested.stderr).toBe(0);
-      expect(sessionStartContextOf(nested).split("\n").slice(1)).toEqual([EDIT_GUARD_SCOPE]);
+      expect(sessionStartContextOf(nested).split("\n")).toEqual([EDIT_GUARD_SCOPE]);
       expect(sessionStartContextOf(runCodex(id, "resume"))).toContain(ORCHESTRATOR_CARD);
       expect(JSON.parse(readFileSync(sessionPath, "utf8"))).toEqual(record);
     } finally {
@@ -498,7 +470,7 @@ describe("orchestrator card", () => {
         for (const seat of others) {
           const found = sections(f, host, seat);
           expect(found.map(({ id }) => id), `${host} ${JSON.stringify(seat)}`).not.toContain("orchestrator-card");
-          if (host !== "antigravity") expect(found).toHaveLength(2);
+          if (host !== "antigravity") expect(found).toHaveLength(1);
         }
       }
       const full = agySeatBrief("orchestrator", agyConfig);
@@ -508,8 +480,8 @@ describe("orchestrator card", () => {
         [label, { root_conversation_id: "root" }],
       ] as const) {
         const found = sections(f, "antigravity", seat, payload);
-        expect(found.map(({ id }) => id)).toEqual(["effective-state", "edit-guard-scope", "agy-seat-brief"]);
-        expect(found[2]!.content).toBe(full);
+        expect(found.map(({ id }) => id)).toEqual(["edit-guard-scope", "agy-seat-brief"]);
+        expect(found[1]!.content).toBe(full);
       }
     } finally { f.cleanup(); }
   });
@@ -517,11 +489,11 @@ describe("orchestrator card", () => {
   test("Codex labels cannot replace a missing, failed or mismatched session binding", () => {
     const f = fixture("session-card-binding");
     try {
-      const expected = ["effective-state", "edit-guard-scope"];
+      const expected = ["edit-guard-scope"];
       const payload = { source: "startup", transcript_path: join(f.home, "card.jsonl") };
       expect(sections(f, "codex", label, payload).map(({ id }) => id)).toEqual(expected);
       const ids = (seat: NodeJS.ProcessEnv, response: mailbox.MailboxClientResponse) =>
-        codexSections(f, seat, response, undefined, payload).map(({ id }) => id);
+        codexSections(f, seat, response, payload).map(({ id }) => id);
       expect(ids(label, { ok: false, error: "mail_caller_unbound" })).toEqual(expected);
       expect(ids(label, { ok: true, result: null })).toEqual(expected);
       for (const fields of [{ role: "worker" }, { thread_id: "issue:45" }, { repository_id: "0" }, { session_id: "parent" }]) {
@@ -532,13 +504,13 @@ describe("orchestrator card", () => {
         expect(ids({ ...label, ...conflict }, { ok: true, result: { assignment } })).toEqual(expected);
       }
       for (const transcript_path of [null, "raw message", payload.transcript_path + "\nraw message"]) {
-        codexSections(f, {}, { ok: true, result: { assignment } }, undefined, { ...payload, transcript_path });
+        codexSections(f, {}, { ok: true, result: { assignment } }, { ...payload, transcript_path });
       }
       expect(existsSync(sessionPath)).toBe(false);
       expect(ids({}, { ok: true, result: { assignment } })).toContain("orchestrator-card");
       const saved = readFileSync(sessionPath, "utf8");
       for (const fields of [{ role: "worker" }, { session_id: "parent" }]) {
-        codexSections(f, label, { ok: true, result: { assignment: { ...assignment, ...fields } } }, undefined,
+        codexSections(f, label, { ok: true, result: { assignment: { ...assignment, ...fields } } },
           { ...payload, transcript_path: join(f.home, "foreign.jsonl") });
         expect(readFileSync(sessionPath, "utf8")).toBe(saved);
       }
@@ -581,15 +553,15 @@ describe("orchestrator card", () => {
     }
   }, 30_000);
 
-  test("an oversized state keeps every notice, and only a host with the full launch brief reduces the card to a pointer", () => {
+  test("an oversized mandatory section keeps every notice, and only a host with the full launch brief reduces the card to a pointer", () => {
     const f = fixture("session-orchestrator-oversized");
     try {
       for (const host of HOSTS) {
-        const guidance = "x".repeat(7_000);
         const session = host === "codex"
-          ? codexSections(f, label, { ok: true, result: { assignment } }, guidance)
-          : sections(f, host, label, {}, guidance);
-        const found = [...session, noticeSection(100)];
+          ? codexSections(f, label, { ok: true, result: { assignment } })
+          : sections(f, host, label);
+        const oversized = { id: "oversized-mandatory", priority: 1, mandatory: true, content: "x".repeat(7_000), source: "test" };
+        const found = [oversized, ...session, noticeSection(100)];
         const context = budgetSessionContext(found);
         for (const { mandatory, content } of found) if (mandatory) expect(context, host).toContain(content);
         expect(context.includes(ORCHESTRATOR_CARD), host).toBe(host === "antigravity");
@@ -599,56 +571,22 @@ describe("orchestrator card", () => {
   });
 });
 
-describe("buildSessionStartSections", () => {
-  const state = {
-    task_id: null,
-    phase: "idle",
-    state_version: 1,
-    state_revision: `sha256:${"a".repeat(64)}`,
-    workflow_profile: null,
-    next_action: null,
-    guidance: null,
-    blockers: [],
-    capability_ownership: null,
-  } as unknown as EffectiveState;
-
-  test("an unavailable state yields only the fail-closed section", () => {
-    const resolution: EffectiveStateResolution = {
-      ok: false, reason_code: "state_resolution_failed", error_hash: `sha256:${"b".repeat(64)}`, message: "/private/secret",
-    };
-    const sections = buildSessionStartSections(resolution);
-    expect(sections).toHaveLength(1);
-    expect(sections[0]).toMatchObject({ id: "effective-state", mandatory: true });
-    expect(sections[0].content).toStartWith("[HarnessStateUnavailable] ");
-    expect(sections[0].content).not.toContain("/private/secret");
-  });
-
-  test("an available state yields only the state section", () => {
-    const sections = buildSessionStartSections({ ok: true, state });
-    expect(sections.map(({ id }) => id)).toEqual(["effective-state"]);
-    const context = budgetSessionContext(sections);
-    expect(context).toStartWith("[HarnessState] ");
-    expect(context).not.toContain("[SessionContextProviderFailed]");
-  });
-});
-
 describe("architecture debt section", () => {
   /** The SessionStart context; an expired, undelivered notice budget repeats at most twice (#3118). */
   const noticeContext = (f: Fixture, host: "claude" | "codex" = "claude"): string =>
     sessionStartContextOf(repeatUndeliveredNotice(() => sessionStartRun(f, host), streamNoticeAttempt));
 
-  test('review round 1: a large mandatory state cannot replace a consumed notice with a pointer', () => {
+  test('review round 1: a large mandatory section cannot replace a consumed notice with a pointer', () => {
     const root = realpathSync(agentNoticeFixture());
     try {
-      const state = { ...resolveEffectiveState(root), guidance: 'x'.repeat(7_000) };
-      const collector = createStateInputCollector({ repoRoot: root, resolveEffectiveState: () => ({ ok: true, state }) });
       const result = repeatUndeliveredNotice(() => getHandlerForRoute(getRoute('SessionStart', 'default')!).run({
         event: 'SessionStart', repoRoot: root, payload: {}, identity: hookIdentity({ host: 'codex' }),
-        env: { ...process.env, HOME: join(root, 'home') }, now: new Date(), collector,
+        env: { ...process.env, HOME: join(root, 'home') }, now: new Date(),
       }), handlerNoticeAttempt);
       const notice = result.sessionContexts!.find(section => section.id === 'architecture-debt')!;
       expect(notice.content).toContain('[ArchitectureDebt]');
-      const budgeted = budgetSessionContext(result.sessionContexts!);
+      const oversized = { id: 'oversized-mandatory', priority: 1, mandatory: true, content: 'x'.repeat(7_000), source: 'test' };
+      const budgeted = budgetSessionContext([oversized, ...result.sessionContexts!]);
       expect(budgeted).toContain(notice.content);
       expect(budgeted).not.toContain('[ContextRef:architecture-debt]');
       expect(existsSync(join(root, '.ai/harness/state/agent-notice'))).toBe(true);

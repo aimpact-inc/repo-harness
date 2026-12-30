@@ -1,14 +1,13 @@
 // Layout of a History milestone shape as one placed scene. A node with members
 // is a group that holds them on a grid, in input order, at their own size, so a
-// group may hold groups. `placeLayered` places each top-level node that a route
-// joins; the top-level nodes that no route joins sit on a near-square grid
-// below them, so they do not all fall into the first rank. Routes run between
-// top-level owners only: the relations of one directed owner pair with one
-// kind are one route, and a relation inside one owner has no route. This module
-// computes positions only and adds no fact to the map.
+// group may hold groups. `placeLayered` places the top-level nodes. Routes run
+// between top-level owners only: the relations of one owner pair with one kind
+// are one route, with an arrow at each owner that the other one uses, and a
+// relation inside one owner has no route. This module computes positions only
+// and adds no fact to the map.
 
 import type { ArchitectureMapNodeV1, ArchitectureMapRelationV1 } from '@rh/core/operator/architecture-map';
-import { placeLayered, sceneExtent, type PlacedScene, type SceneBox, type SceneRoute } from './architecture-scene';
+import { placeLayered, type PlacedScene, type Room, type SceneBox } from './architecture-scene';
 
 export const MAP_NODE_HEIGHT = 48;
 export const MAP_NODE_WIDTH = 160;
@@ -16,8 +15,6 @@ export const MAP_NODE_WIDTH = 160;
 export const MAP_GROUP_HEADER = 36;
 const MAP_GROUP_PADDING = 12;
 const MAP_GROUP_GAP = 12;
-const MAP_NODE_SEP = 24;
-const MAP_RANK_SEP = 64;
 const MAP_MARGIN = 24;
 /** The route kind that History draws dashed: a relation that the milestone removed. */
 const DASHED_KIND = 'removed';
@@ -31,16 +28,6 @@ export type MapLayoutInputRelation = Pick<ArchitectureMapRelationV1, 'id' | 'kin
 export interface MapLayoutInput {
   readonly nodes: readonly MapLayoutInputNode[];
   readonly relations: readonly MapLayoutInputRelation[];
-}
-
-/**
- * Boxes: every input node once, by its id; a group (kind `frame`) comes before its members, a node with no members has kind `box`.
- * Routes: one per directed top-level owner pair and relation kind, with an arrow at the target.
- */
-export interface MapLayout {
-  readonly scene: PlacedScene;
-  /** The relation ids behind each route. */
-  readonly relations: ReadonlyMap<string, readonly string[]>;
 }
 
 interface Size { readonly width: number; readonly height: number }
@@ -62,7 +49,11 @@ function grid(own: readonly Size[], gap: number): { readonly cells: readonly { x
   };
 }
 
-export function layoutArchitectureMap(map: MapLayoutInput): MapLayout {
+/**
+ * Boxes: every input node once, by its id; a group (kind `frame`) comes before its members, a node with no members has kind `box`.
+ * Routes: one per top-level owner pair and relation kind.
+ */
+export function layoutArchitectureMap(map: MapLayoutInput, room?: Room): PlacedScene {
   const members = new Map<string, MapLayoutInputNode[]>();
   for (const node of map.nodes) if (node.parent !== null) members.set(node.parent, [...(members.get(node.parent) ?? []), node]);
 
@@ -87,33 +78,24 @@ export function layoutArchitectureMap(map: MapLayoutInput): MapLayout {
   const parents = new Map(map.nodes.map(node => [node.id, node.parent]));
   // The decoder refuses parent cycles, so every chain ends at a top-level node.
   const ownerOf = (id: string): string => { let cursor = id; while (parents.get(cursor)) cursor = parents.get(cursor)!; return cursor; };
-  const pairs = new Map<string, { readonly source: string; readonly target: string; readonly kind: string; readonly relations: string[] }>();
+  const pairs = new Map<string, { readonly source: string; readonly target: string; readonly kind: string; both: boolean }>();
   for (const relation of map.relations) {
     const [source, target] = [ownerOf(relation.source), ownerOf(relation.target)];
     if (source === target) continue;
-    const id = `${relation.kind}:${source}->${target}`;
-    if (!pairs.has(id)) pairs.set(id, { source, target, kind: relation.kind, relations: [] });
-    pairs.get(id)!.relations.push(relation.id);
+    const back = pairs.get(`${relation.kind}:${target}->${source}`);
+    if (back) back.both = true;
+    else pairs.set(`${relation.kind}:${source}->${target}`, { source, target, kind: relation.kind, both: false });
   }
   const top = map.nodes.filter(node => node.parent === null);
-  const linked = new Set([...pairs.values()].flatMap(pair => [pair.source, pair.target]));
   const kindOf = (id: string) => members.has(id) ? 'frame' : 'box';
   const placed = placeLayered({
-    nodes: top.filter(node => linked.has(node.id)).map(node => ({ id: node.id, kind: kindOf(node.id), ...sizeOf(node.id) })),
-    edges: [...pairs].map(([id, pair]) => ({
-      id, source: pair.source, target: pair.target, kind: pair.kind, arrows: { start: false, end: true },
-      dashed: pair.kind === DASHED_KIND, width: pair.kind === 'relation' ? 1.5 : 2, weight: pair.relations.length,
+    nodes: top.map(node => ({ id: node.id, kind: kindOf(node.id), ...sizeOf(node.id) })),
+    edges: [...pairs].map(([id, { source, target, kind, both }]) => ({
+      id, source, target, kind, arrows: { start: both, end: true }, dashed: kind === DASHED_KIND, width: kind === 'relation' ? 1.5 : 2,
     })),
-    nodesep: MAP_NODE_SEP, ranksep: MAP_RANK_SEP, margin: MAP_MARGIN,
+    margin: MAP_MARGIN, room,
   });
-
-  const loose = top.filter(node => !linked.has(node.id));
-  const looseTop = placed.boxes.length === 0 ? MAP_MARGIN : Math.max(...placed.boxes.map(box => box.y + box.height)) + MAP_RANK_SEP;
-  const looseSizes = loose.map(node => sizeOf(node.id));
-  const looseBoxes = grid(looseSizes, MAP_NODE_SEP).cells.map((cell, index): SceneBox => ({
-    id: loose[index]!.id, parent: null, x: MAP_MARGIN + cell.x, y: looseTop + cell.y, ...looseSizes[index]!, kind: kindOf(loose[index]!.id),
-  }));
-  const topBoxes = new Map([...placed.boxes, ...looseBoxes].map(box => [box.id, box]));
+  const topBoxes = new Map(placed.boxes.map(box => [box.id, box]));
 
   // Parents before members at every depth: the canvas places a member relative to a parent that it has already seen.
   const boxes: SceneBox[] = [];
@@ -126,9 +108,5 @@ export function layoutArchitectureMap(map: MapLayoutInput): MapLayout {
   };
   for (const node of top) visit(node, null);
 
-  const routes: readonly SceneRoute[] = placed.routes;
-  return {
-    scene: { boxes, routes, labels: [], extent: sceneExtent(boxes, routes, MAP_MARGIN) },
-    relations: new Map([...pairs].map(([id, pair]) => [id, pair.relations])),
-  };
+  return { ...placed, boxes };
 }

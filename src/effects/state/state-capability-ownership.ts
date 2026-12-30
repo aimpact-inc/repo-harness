@@ -16,7 +16,6 @@ import {
   type CapabilityRegistryDiagnostic,
   type CapabilityRegistryResolution,
   type CapabilityOwnership,
-  type CapabilitySourceMode,
 } from '../../core/capabilities/registry';
 import { capabilityOwnershipBlocker, type CapabilityOwnershipBlocker } from '../../core/capabilities/ownership-blocker';
 import {
@@ -27,7 +26,7 @@ import {
   type ArchcontextResolveCache,
   type ArchctxProviderOptions,
 } from '../../core/architecture/contracts';
-import { contentRevision, fileExists, readText, repoPath, safeRealpath, sourceHash } from './collect-state-inputs';
+import { fileExists, readText, repoPath, safeRealpath } from './collect-state-inputs';
 import { gitExecFileSync } from '../git/runner';
 import { capabilitySourceMode, policyDeclaresCapabilityRegistry, policyReviewBase, readWorkflowPolicy, type WorkflowPolicy } from './state-policy';
 
@@ -47,30 +46,6 @@ function archcontextNodePaths(cwd: string): string[] {
     .filter((name) => CAPABILITY_NODE_FILE.test(name))
     .sort()
     .map((name) => `${CAPABILITY_NODES_DIR}/${name}`);
-}
-
-/**
- * Content hash of the selected capability authority. Registry mode keeps the
- * single-file hash byte-for-byte without a projection manifest; a manifest
- * owns the module pages, so it joins the revision. Archcontext mode folds the
- * sorted node files into one revision so any node edit still moves authority_revision.
- */
-export function capabilityAuthorityHash(cwd: string, mode: CapabilitySourceMode, hashSource = (path: string) => sourceHash(cwd, path)): string {
-  if (mode === 'registry') {
-    const registry = hashSource(CAPABILITY_REGISTRY_PATH);
-    if (!fileExists(cwd, PROJECTION_MANIFEST_PATH)) return registry;
-    return contentRevision({ [CAPABILITY_REGISTRY_PATH]: registry, [PROJECTION_MANIFEST_PATH]: hashSource(PROJECTION_MANIFEST_PATH) });
-  }
-  const paths = archcontextNodePaths(cwd);
-  if (paths.length === 0) return sha256Prefixed(`missing:${CAPABILITY_NODES_DIR}`);
-  return contentRevision(Object.fromEntries(paths.map((path) => [path, hashSource(path)])));
-}
-
-/** State-input source paths for the selected capability authority. */
-export function capabilityAuthoritySourcePaths(cwd: string, mode: CapabilitySourceMode): string[] {
-  if (mode === 'registry') return fileExists(cwd, PROJECTION_MANIFEST_PATH) ? [CAPABILITY_REGISTRY_PATH, PROJECTION_MANIFEST_PATH] : [CAPABILITY_REGISTRY_PATH];
-  const paths = archcontextNodePaths(cwd);
-  return paths.length > 0 ? paths : [CAPABILITY_NODES_DIR];
 }
 
 export type CapabilityRegistryStatus = 'valid' | 'absent' | 'invalid';
@@ -310,39 +285,4 @@ function availableReviewSubject(cwd: string, targetRef: string): ReviewSubject {
     throw new Error(`review subject is unavailable: ${reviewSubject.reason ?? 'unknown reason'}`);
   }
   return reviewSubject;
-}
-
-export interface CapabilityPathOwner {
-  readonly id: string;
-  readonly module_document: string | null;
-}
-
-/**
- * The owning capability of each owned repository-relative path. It reads the
- * same authority as `state resolve`, but it builds no review subject, takes no
- * state lock and writes nothing. A path is absent from the map when it is not
- * an implementation surface or has no owner; the map is empty when the
- * repository declares no registry. One call resolves the whole batch, so an
- * archcontext repository starts at most one `archctx resolve`, and none when
- * the per-HEAD resolve cache already answers every path. `select` narrows the
- * batch after the authority loads and before ownership resolves, so a caller
- * pays for its own filter only when a registry exists. It throws when
- * ownership is unavailable.
- */
-export function capabilityOwnersForPaths(
-  cwd: string,
-  paths: readonly string[],
-  select?: (surfaces: readonly string[]) => readonly string[],
-): ReadonlyMap<string, CapabilityPathOwner> {
-  const owners = new Map<string, CapabilityPathOwner>();
-  const surfaces = paths.filter(isImplementationSurfacePath);
-  if (surfaces.length === 0) return owners;
-  const ownership = architecturePort('ownership');
-  const cache = isArchitectureUnavailable(ownership) ? undefined : ownership.resolveCache(cwd);
-  const resolution = capabilityIdsForPaths(cwd, surfaces, readWorkflowPolicy(cwd), undefined, select, undefined, cache);
-  if (resolution.blocker) throw new CapabilityOwnershipError(resolution.blocker);
-  for (const match of resolution.matches) {
-    owners.set(match.filePath, { id: match.capability.id, module_document: match.capability.architecture_module });
-  }
-  return owners;
 }

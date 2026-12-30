@@ -6,16 +6,14 @@ progress. A host controls its own wake schedule and stop conditions.
 
 ## Where the Next Unit Comes From
 
-`rh state resolve --json` reports Effective State and can publish a state
-version. Its `next_action` field is a branch-derived hint. A blocked
-resolution returns exit code 1.
+Read the branch name to find the active GitHub issue. The host reads that issue
+and its PR for the task scope and the exact step. If the branch is ambiguous,
+select an issue explicitly.
 
-| Branch | `next_action` |
+| Branch | Parsed issue |
 |---|---|
-| Canonical `<type>/<digits>-<slug>`, for example `feat/1228-handoff-retirement` | `Continue GitHub issue #1228 on branch feat/1228-handoff-retirement.` |
-| No issue number, no slug, extra path segments, or detached HEAD | null |
-
-The message always names both the issue and the branch. The host reads that issue and its PR for the task scope and the exact step. If the branch is ambiguous, select an issue explicitly.
+| Canonical `<type>/<digits>-<slug>`, for example `feat/1228-handoff-retirement` | Issue `#1228` |
+| No issue number, no slug, extra path segments, or detached HEAD | None |
 
 ## Crash Recovery
 
@@ -66,5 +64,4 @@ publication.
 ## Sources
 
 - Task identity and progress come from the GitHub issue and PR.
-- `tests/effective-state.test.ts` covers branch selection.
 - `tests/contract-worktree-closeout-journal.test.ts` covers recovery.

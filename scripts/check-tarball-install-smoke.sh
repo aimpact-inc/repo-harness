@@ -116,8 +116,6 @@ const required = [
   "assets/skill-commands/repo-harness-check/SKILL.md",
   "assets/skills/repo-harness-cloud-bridge/SKILL.md",
   "assets/templates/helpers/capability-resolver.ts",
-  "interfaces/effective-state-v2.ts",
-  "interfaces/types.ts",
   "src/core/evidence/verification-plan.ts",
   "src/effects/evidence/verification-execution.ts",
   "assets/operator/windows-job-controller.ps1",
@@ -320,22 +318,7 @@ for doc_id in harness-overview agentic-development-flow; do
 done
 
 (cd "$TARGET_REPO" && "$CLI" status --json >/dev/null)
-
-(cd "$TARGET_REPO" && "$CLI" state resolve --json) >"$TMP_DIR/effective-state.json"
-(cd "$TARGET_REPO" && "$HOOK" state-snapshot --json) >"$TMP_DIR/state-snapshot.json"
-bun - "$TMP_DIR/effective-state.json" "$TMP_DIR/state-snapshot.json" <<'JS_EOF'
-const [, , statePath, snapshotPath] = process.argv;
-const state = await Bun.file(statePath).json();
-const snapshot = await Bun.file(snapshotPath).json();
-if (state.protocol !== 2 || state.kind !== "repo-harness-effective-state") {
-  console.error("[tarball-smoke] ERROR: packed CLI state resolver did not return Effective State v2");
-  process.exit(1);
-}
-if (snapshot.protocol !== 1 || snapshot.kind !== "repo-harness-state-snapshot") {
-  console.error("[tarball-smoke] ERROR: packed hook did not return StateSnapshot v1");
-  process.exit(1);
-}
-JS_EOF
+"$HOOK" --version >/dev/null
 
 "$CLI" init --repo "$TARGET_REPO" --dry-run --json >"$TMP_DIR/init-plan.json"
 bun - "$TMP_DIR/init-plan.json" <<'JS_EOF'

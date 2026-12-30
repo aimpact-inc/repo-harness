@@ -23,7 +23,7 @@ import {
   type WorktreeSweepPlanItem,
 } from '../../core/state/worktree-sweep-schedule';
 export { boundSweepSteps, type WorktreeSweepPlan, type WorktreeSweepPlanItem };
-import { readWorkflowPolicyDocument } from './resolve-effective-state';
+import { readWorkflowPolicyDocument } from './state-policy';
 import { POLICY_ABSENT, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
 import { configuredGitBinary, resolveGitCommonDirectory, resolveGitCommonDirectoryAsync } from '../git/common-directory';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError, withExclusiveDirectoryLock } from '../locking/exclusive-directory-lock';

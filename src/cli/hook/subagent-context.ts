@@ -1,7 +1,7 @@
 /**
  * SubagentStart.context: record the official native role/model observation
  * and give the child its bounded context. The runtime decides which hosts run
- * this route. The handler reports Effective State failures.
+ * this route.
  */
 
 import { createHash, randomBytes } from 'crypto';
@@ -19,14 +19,13 @@ import {
   writeFileSync,
 } from 'fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
-import type { EffectiveStateResolution, StateInputCollector } from '../../effects/loop/state-input-collector';
 import { withExclusiveDirectoryLock } from '../../effects/locking/exclusive-directory-lock';
 import type { HookHandlerResult } from './handler-contract';
 import { payloadIdentityField, type HookIdentity, type HookPayload } from './hook-input';
 import { appendStandingOrders } from './standing-orders-context';
 
 export interface SubagentContextInput {
-  readonly collector: Pick<StateInputCollector, 'getRepoRoot' | 'getEffectiveState'>;
+  readonly repoRoot: string;
   readonly payload: HookPayload;
   readonly identity: HookIdentity;
   readonly env: NodeJS.ProcessEnv;
@@ -78,14 +77,6 @@ const READ_ONLY_SCOPE_NOTE = 'Read-only scope: inspect, verify, and report again
 const NATIVE_ROLE_ROUTING_STATE_FILE = 'native-role-routing.json';
 const NATIVE_ROLE_ROUTING_LOCK_RELATIVE = `${DELEGATION_EVIDENCE_RELATIVE}/native-role-routing.lock`;
 const MAX_NATIVE_ROLE_OBSERVATIONS = 32;
-
-/** Operator text for an Effective State failure; the advisory still renders without a contract. */
-export function effectiveStateDiagnostic(
-  owner: string,
-  resolution: Extract<EffectiveStateResolution, { readonly ok: false }>,
-): string {
-  return `repo-harness-hook: ${owner}: effective state unavailable (${resolution.reason_code} ${resolution.error_hash}); run rh state resolve --json\n`;
-}
 
 export function sanitize(value: string): string {
   return value
@@ -418,9 +409,8 @@ export function appendLongCommandGuardrail(context: string): string {
 }
 
 export function runSubagentContext(input: SubagentContextInput): HookHandlerResult {
-  const repoRoot = input.collector.getRepoRoot();
+  const { repoRoot } = input;
   const now = input.now?.() ?? new Date();
-  const resolution = input.collector.getEffectiveState();
 
   const observedRouting = nativeRoleRoutingEvidence(repoRoot, input.payload, input.identity, input.env, now);
   let routing: NativeRoleRouting;
@@ -460,11 +450,5 @@ export function runSubagentContext(input: SubagentContextInput): HookHandlerResu
     ...(scopeMode === 'workspace-write' ? ['', EXECUTION_BOUNDARY_BLOCK] : []),
     ...(scopeMode === 'read-only' ? ['', READ_ONLY_SCOPE_NOTE] : []),
   ].join('\n'));
-  if (resolution.ok) return { exitCode: 0, additionalContext: startContext };
-  return {
-    exitCode: 0,
-    additionalContext: startContext,
-    diagnostics: effectiveStateDiagnostic('subagent context', resolution),
-    reason: 'context-unavailable',
-  };
+  return { exitCode: 0, additionalContext: startContext };
 }

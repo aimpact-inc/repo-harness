@@ -415,7 +415,7 @@ export function environmentChatTools(context: EnvironmentChatToolContext): reado
 
   const readConfig: HostTool = {
     name: 'read_config_file',
-    description: 'Reads one whitelisted config file under the home directory (`~/...`): rh state and each runtime\'s hooks and skills. Secrets come back masked.',
+    description: 'Reads one whitelisted config file under the home directory (`~/...`): rh install state and each runtime\'s hooks and skills. Secrets come back masked.',
     inputSchema: OBJECT({ path: { type: 'string' } }, ['path']),
     annotations: { readOnlyHint: true },
     handler: (input) => {

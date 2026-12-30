@@ -1,4 +1,3 @@
-import type { StateInputCollector } from '../../effects/loop/state-input-collector';
 import type { HookIdentity, HookPayload } from './hook-input';
 import type { SessionContextSection } from './session-context-budget';
 import type { HookEvent, HookHandlerId } from './route-registry';
@@ -39,7 +38,6 @@ export interface HookHandlerContext {
   readonly identity: HookIdentity;
   readonly env: NodeJS.ProcessEnv;
   readonly now: Date;
-  readonly collector: StateInputCollector;
 }
 
 export interface TypedHookHandler {

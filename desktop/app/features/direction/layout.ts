@@ -7,7 +7,9 @@
 import "../../contracts/shims/runtime-polyfills";
 import * as dagre from "@dagrejs/dagre";
 import type { Point } from "nsh";
+import { arrange, type Item, type Join } from "./arrange";
 import type { DirectionGraph } from "./graph";
+import { rowsFor, zoomIn } from "./room";
 import { arrowhead, corners, hides, linePath, PORT_GAP, TIP_GAP, TRACK, tracks, type Crossing } from "./route";
 
 export interface Size {
@@ -72,6 +74,8 @@ const FRAME = 14;
 const TITLE_PAD = 6;
 /** Least gap between a group's frame and the next layer or frame. */
 const FRAME_GAP = 12;
+/** Least gap between two boxes that a line joins side by side. */
+const BESIDE_GAP = 44;
 /** How often lines that lie on one another get another place on their boxes. */
 const ROUNDS = 4;
 
@@ -97,6 +101,8 @@ interface Edge {
   readonly lower: number;
   /** The arrow is at the upper box. */
   readonly up: boolean;
+  /** There is an arrow at each box. */
+  readonly both: boolean;
   /** One for each layer between the boxes. An edge of a box to itself has one, beside it. */
   readonly stops: Stop[];
   /** Where dagre leads it across next to the upper and the lower box: the order of the edges at a box. */
@@ -144,8 +150,16 @@ interface Along {
   readonly frames: readonly { readonly top: number; readonly bottom: number }[];
 }
 
-/** The same graph and sizes always give the same layout. It throws when a part has no size or no place. */
-export function layoutDirectionGraph(graph: DirectionGraph, measure: Measure): DirectionLayout {
+/** How much smaller a chart may be to save one crossing. */
+const CROSSING_COST = 0.04;
+/** How much smaller a chart may be to save one turn of a line. */
+const TURN_COST = 0.002;
+
+/**
+ * The same graph and sizes always give the same layout. It throws when a part has no size or no place. With `room`, a
+ * chart without groups and labels gets the rows that show it largest there, and a line can join two boxes side by side.
+ */
+export function layoutDirectionGraph(graph: DirectionGraph, measure: Measure, room?: Size): DirectionLayout {
   const right = graph.direction === "right";
   const turn = (size: Size) => (right ? turned(size) : size);
   const sized = (part: string, size: Size) => {
@@ -157,6 +171,73 @@ export function layoutDirectionGraph(graph: DirectionGraph, measure: Measure): D
     edge: index => sized(`the label of edges[${index}]`, measure.edge(index)),
     group: index => sized(`the title of groups[${index}]`, measure.group(index)),
   });
+  const free = !chart.groups.length;
+  if (free) tidy(chart);
+  if (room === undefined || !free || graph.edges.some(edge => edge.label !== undefined)) return draw(graph, chart);
+  let best = draw(graph, chart);
+  let worth = worthOf(best, room);
+  for (const layer of rowsFor({
+    sizes: chart.boxes.map(box => box.size), links: graph.links, both: graph.edges.map(edge => edge.both === true),
+    start: chart.boxes.map(box => box.layer), room: turn(room),
+    gaps: { box: NODE_GAP, joined: BESIDE_GAP, line: EDGE_GAP, row: BOX_GAP, track: TRACK },
+  })) {
+    const other = inRows(graph, chart, layer);
+    if (!tidy(other)) continue;
+    const next = draw(graph, other);
+    const own = worthOf(next, room);
+    if (own > worth + 1e-9) [best, worth] = [next, own];
+  }
+  return best;
+}
+
+/** A whole part of a pixel, so a line that starts on the side of a box is not a rounding error inside it. */
+const exact = (at: number) => Math.floor(at * 16) / 16;
+
+/** How well a layout fills the room: its zoom there, less for each crossing and turn. */
+function worthOf({ size, edges }: DirectionLayout, room: Size): number {
+  const runs = edges.map(edge => edge.turns.slice(1).map((b, at) => {
+    const a = edge.turns[at]!;
+    return { flat: a.y === b.y, x: [Math.min(a.x, b.x), Math.max(a.x, b.x)] as const, y: [Math.min(a.y, b.y), Math.max(a.y, b.y)] as const };
+  }));
+  const inside = (at: number, [low, high]: readonly [number, number]) => low < at && at < high;
+  let crossings = 0;
+  runs.forEach((one, at) => runs.slice(at + 1).forEach(other => one.forEach(a => other.forEach(b => {
+    if (a.flat === b.flat) return;
+    const [level, upright] = a.flat ? [a, b] : [b, a];
+    crossings += Number(inside(upright.x[0], level.x) && inside(level.y[0], upright.y));
+  }))));
+  const turns = sum(runs.map(one => one.length - 1));
+  return zoomIn(size, room) * (1 - CROSSING_COST * crossings - TURN_COST * turns);
+}
+
+/** The chart with its boxes in other rows. The lines start straight between their boxes. */
+function inRows(graph: DirectionGraph, chart: Chart, layer: readonly number[]): Chart {
+  const boxes = chart.boxes.map((box, node): Stop => ({ ...box, layer: layer[node]! }));
+  const edges = graph.links.map(([from, to], link): Edge => {
+    if (from === to) return { ...chart.edges[link]!, stops: chart.edges[link]!.stops.map(stop => ({ ...stop, layer: layer[from]! })) };
+    const up = layer[from]! > layer[to]!;
+    const [upper, lower] = up ? [to, from] : [from, to];
+    const [one, other] = [boxes[upper]!, boxes[lower]!];
+    const steps = other.layer - one.layer;
+    return {
+      upper, lower, up, both: chart.edges[link]!.both,
+      stops: Array.from({ length: Math.max(steps - 1, 0) }, (_, at) => ({
+        layer: one.layer + at + 1, across: one.across + (other.across - one.across) * (at + 1) / steps, size: NONE,
+      })),
+      leads: [other.across, one.across],
+      ports: [0, 0],
+    };
+  });
+  return { ...chart, boxes, edges, layerCount: most(layer) + 1 };
+}
+
+/** A line that joins its boxes side by side, or a box to itself: it takes no way through the layers. */
+const level = ({ boxes }: Pick<Chart, "boxes">, edge: Edge) => boxes[edge.upper]!.layer === boxes[edge.lower]!.layer;
+
+/** Gives every part of a chart its place. */
+function draw(graph: DirectionGraph, chart: Chart): DirectionLayout {
+  const { right } = chart;
+  const turn = (size: Size) => (right ? turned(size) : size);
   makeRoom(chart);
   pushApart(chart);
   const order = sort(chart);
@@ -187,8 +268,8 @@ export function layoutDirectionGraph(graph: DirectionGraph, measure: Measure): D
     ...nodes, ...labels.filter(label => label !== undefined), ...groups.map(group => group.rect),
     ...routes.flat().map(at => ({ ...at, ...NONE })),
   ];
-  const x = Math.min(...covered.map(own => own.x));
-  const y = Math.min(...covered.map(own => own.y));
+  const x = exact(Math.min(...covered.map(own => own.x)));
+  const y = exact(Math.min(...covered.map(own => own.y)));
   const moved = <T extends Point>(at: T): T => ({ ...at, x: at.x - x, y: at.y - y });
   return {
     size: {
@@ -273,6 +354,7 @@ function place(graph: DirectionGraph, right: boolean, measure: Measure): Chart {
       upper: up ? to : from,
       lower: up ? from : to,
       up,
+      both: graph.edges[link]!.both === true,
       stops: inner.map(at => ({
         layer: layerAt(at.y),
         across: at.x,
@@ -295,6 +377,47 @@ function place(graph: DirectionGraph, right: boolean, measure: Measure): Chart {
     };
   });
   return { right, boxes, groupOf, edges, groups, layerCount: lines.length };
+}
+
+/** Puts the boxes and lines of a chart without groups in a better order and closer together. */
+function tidy(chart: Chart): boolean {
+  const { boxes, edges, layerCount } = chart;
+  const beside = edges.flatMap(edge => (level(chart, edge) && edge.upper !== edge.lower ? [[edge.upper, edge.lower] as const] : []));
+  const items: Item[] = boxes.map((box, node) => {
+    // The lines of a box to itself stay beside it.
+    const loops = edges.filter(edge => edge.upper === node && edge.lower === node).flatMap(edge => edge.stops);
+    const high = most([highOf(box), ...loops.map(stop => highOf(stop) + CLEAR)]) - box.across;
+    const gap = beside.some(pair => pair.includes(node)) ? BESIDE_GAP : NODE_GAP;
+    return { layer: box.layer, across: box.across, low: (box.size.width + gap) / 2, high: high + gap / 2 };
+  });
+  const joins: Join[] = [];
+  const passes = edges.map((edge): number[] => {
+    if (level(chart, edge)) return [];
+    const own = edge.stops.map(stop => items.push({
+      layer: stop.layer, across: stop.across, low: (stop.size.width + EDGE_GAP) / 2, high: (stop.size.width + EDGE_GAP) / 2,
+    }) - 1);
+    const all = [edge.upper, ...own, edge.lower];
+    all.slice(1).forEach((lower, at) => {
+      const ends = Number(at === 0) + Number(at === own.length);
+      joins.push({ upper: all[at]!, lower, weight: [8, 2, 1][ends]! });
+    });
+    return own;
+  });
+  const before = boxes.map(box => box.across);
+  arrange(items, joins, beside, layerCount);
+  boxes.forEach((box, node) => { box.across = exact(items[node]!.across); });
+  edges.forEach((edge, link) => {
+    edge.stops.forEach((stop, at) => {
+      stop.across = edge.upper === edge.lower ? stop.across + boxes[edge.upper]!.across - before[edge.upper]! : items[passes[link]![at]!]!.across;
+    });
+    edge.leads = [(edge.stops[0] ?? boxes[edge.lower]!).across, (edge.stops.at(-1) ?? boxes[edge.upper]!).across];
+  });
+  // Nothing may stand between two boxes that a line joins side by side.
+  const all = [...boxes, ...edges.flatMap(edge => edge.stops)];
+  return beside.every(([a, b]) => {
+    const [low, high] = [boxes[a]!.across, boxes[b]!.across].sort((one, other) => one - other);
+    return !all.some(stop => stop.layer === boxes[a]!.layer && low! < stop.across && stop.across < high!);
+  });
 }
 
 /** Moves everything beyond a place across to make room there for the groups' titles. */
@@ -398,7 +521,8 @@ function pushApart({ right, boxes, groupOf, edges, groups, layerCount }: Chart):
 }
 
 /** Fills the layers and the sides of the boxes, and spreads the ports. */
-function sort({ right, boxes, edges, groups, layerCount }: Chart): Order {
+function sort(chart: Chart): Order {
+  const { right, boxes, edges, groups, layerCount } = chart;
   const layers: Stop[][] = Array.from({ length: layerCount }, () => []);
   for (const stop of boxes) layers[stop.layer]!.push(stop);
   for (const group of groups) {
@@ -414,7 +538,7 @@ function sort({ right, boxes, edges, groups, layerCount }: Chart): Order {
   for (const layer of layers) layer.sort((a, b) => a.across - b.across);
 
   const side = (end: 0 | 1) => boxes.map((box, node) => {
-    const own = edges.flatMap((edge, link) => (edge.upper !== edge.lower && (end ? edge.lower : edge.upper) === node ? [link] : []));
+    const own = edges.flatMap((edge, link) => (!level(chart, edge) && (end ? edge.lower : edge.upper) === node ? [link] : []));
     own.sort((a, b) => edges[a]!.leads[end] - edges[b]!.leads[end]);
     own.forEach((link, at) => { edges[link]!.ports[end] = lowOf(box) + box.size.width * (at + 1) / (own.length + 1); });
     return own;
@@ -437,13 +561,13 @@ function stopRoom(stop: Stop, { layers }: Order): Room {
 }
 
 /** Where an edge can meet its upper (0) or lower (1) box, between its neighbours. */
-function portRoom({ boxes, edges }: Chart, { sides }: Order, link: number, end: 0 | 1): Room {
+function portRoom({ boxes, edges }: Chart, { sides }: Order, link: number, end: 0 | 1, corner = INSET): Room {
   const edge = edges[link]!;
   const node = end ? edge.lower : edge.upper;
   const box = boxes[node]!;
   const side = sides[end][node]!;
   const at = side.indexOf(link);
-  const inset = Math.min(INSET, box.size.width / 2);
+  const inset = Math.min(corner, box.size.width / 2);
   // The ends start evenly apart, and stay so for the most part.
   const apart = Math.max(PORT_GAP, box.size.width / (side.length + 1) * 0.6);
   const [before, after] = [side[at - 1], side[at + 1]];
@@ -460,7 +584,7 @@ function portRoom({ boxes, edges }: Chart, { sides }: Order, link: number, end: 
  */
 function straighten(chart: Chart, order: Order): void {
   chart.edges.forEach((edge, link) => {
-    if (edge.upper === edge.lower) return;
+    if (level(chart, edge)) return;
     const rooms = [portRoom(chart, order, link, 0), ...edge.stops.map(stop => stopRoom(stop, order)), portRoom(chart, order, link, 1)];
     const across: number[] = [];
     while (across.length < rooms.length) {
@@ -487,10 +611,11 @@ function straighten(chart: Chart, order: Order): void {
 /** Where an edge passes: its upper box, each layer between, and its lower box. */
 const passesOf = (edge: Edge) => [edge.ports[0], ...edge.stops.map(stop => stop.across), edge.ports[1]];
 
-function gapsOf({ boxes, edges, layerCount }: Chart): GapCrossing[][] {
+function gapsOf(chart: Chart): GapCrossing[][] {
+  const { boxes, edges, layerCount } = chart;
   const gaps: GapCrossing[][] = Array.from({ length: layerCount }, () => []);
   edges.forEach((edge, link) => {
-    if (edge.upper === edge.lower) return;
+    if (level(chart, edge)) return;
     const passes = passesOf(edge);
     edge.stops.concat(boxes[edge.lower]!).forEach((_, own) => {
       const [from, to] = [passes[own]!, passes[own + 1]!];
@@ -527,12 +652,15 @@ function stepAside(chart: Chart, order: Order, { link, own }: GapCrossing, gap: 
   const edge = chart.edges[link]!;
   for (const end of [0, 1] as const) {
     if (own !== (end ? edge.stops.length : 0)) continue;
-    const [low, high] = portRoom(chart, order, link, end);
     const port = edge.ports[end];
     const free = (at: number) =>
       gap.every(other => other.link === link || Math.abs((end ? other.from : other.to) - at) >= PORT_GAP / 2);
-    const at = Array.from({ length: 12 }, (_, step) => [port + (step + 1) * 2, port - (step + 1) * 2]).flat()
-      .find(next => low <= next && next <= high && free(next));
+    const near = Array.from({ length: 12 }, (_, step) => [port + (step + 1) * 2, port - (step + 1) * 2]).flat().filter(free);
+    // A small box can have a free place only nearer to its corner.
+    const at = [INSET, INSET / 2].map(corner => {
+      const [low, high] = portRoom(chart, order, link, end, corner);
+      return near.find(next => low <= next && next <= high);
+    }).find(found => found !== undefined);
     if (at !== undefined) {
       edge.ports[end] = at;
       return true;
@@ -542,7 +670,8 @@ function stepAside(chart: Chart, order: Order, { link, own }: GapCrossing, gap: 
 }
 
 /** Stacks the layers, with the gaps that the tracks between them need. */
-function stack({ right, boxes, edges, groups }: Chart, { layers }: Order, gaps: readonly GapCrossing[][]): Along {
+function stack(chart: Chart, { layers }: Order, gaps: readonly GapCrossing[][]): Along {
+  const { right, boxes, edges, groups } = chart;
   const top: number[] = [];
   const center: number[] = [];
   const bottom: number[] = [];
@@ -568,10 +697,10 @@ function stack({ right, boxes, edges, groups }: Chart, { layers }: Order, gaps: 
     const after = most(groups.filter(group => group.last === index).map(foot));
     const before = most(groups.filter(group => group.first === index + 1).map(head));
     const { track, count } = tracks(gap);
-    const arrowAt = (end: 0 | 1) => gap.some(({ link, own }) => {
-      const edge = edges[link]!;
-      return end ? !edge.up && own === edge.stops.length : edge.up && own === 0;
-    });
+    // A line that runs straight on has an arrow here too.
+    const arrowAt = (end: 0 | 1) => edges.some(edge => !level(chart, edge) && (end
+      ? (edge.both || !edge.up) && boxes[edge.lower]!.layer === index + 1
+      : (edge.both || edge.up) && boxes[edge.upper]!.layer === index));
     const lead = (end: 0 | 1) => (arrowAt(end) ? LEAD_IN : LEAD_OUT);
     const first = at + after + lead(0);
     gap.forEach(({ link, own }, line) => { turns[link]![own] = first + TRACK * track[line]!; });
@@ -589,6 +718,14 @@ function route(chart: Chart, link: number, along: Along): Point[] {
   const edge = chart.edges[link]!;
   const [upper, lower] = [chart.boxes[edge.upper]!, chart.boxes[edge.lower]!];
   if (edge.upper === edge.lower) return around(chart, link, along.center[upper.layer]!);
+  if (level(chart, edge)) {
+    const y = along.center[upper.layer]!;
+    const way = upper.across < lower.across ? 1 : -1;
+    return [
+      { x: upper.across + way * (upper.size.width / 2 + (edge.both ? TIP_GAP : 0)), y },
+      { x: lower.across - way * (lower.size.width / 2 + TIP_GAP), y },
+    ];
+  }
   const passes = passesOf(edge);
   const points = [
     { x: passes[0]!, y: along.center[upper.layer]! + upper.size.height / 2 },
@@ -598,6 +735,7 @@ function route(chart: Chart, link: number, along: Along): Point[] {
   ];
   if (edge.up) points.reverse();
   points.at(-1)!.y += edge.up ? TIP_GAP : -TIP_GAP;
+  if (edge.both) points[0]!.y += edge.up ? -TIP_GAP : TIP_GAP;
   return points;
 }
 

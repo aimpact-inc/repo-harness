@@ -44,7 +44,7 @@ function runStopHandler(options: Omit<StopRuntimeInput, 'payload' | 'identity'> 
     payload: {},
     identity: hookIdentity(),
     ...options,
-    env: { ...process.env, ...options.env, HOME: options.env?.HOME ?? join(options.collector.getRepoRoot(), '.ai/harness/test-home') },
+    env: { ...process.env, ...options.env, HOME: options.env?.HOME ?? join(options.repoRoot, '.ai/harness/test-home') },
   });
 }
 
@@ -80,19 +80,11 @@ function gitFixture(): { cwd: string; head: string } {
   return { cwd, head: git(cwd, ['rev-parse', 'HEAD']) };
 }
 
-/** Stop reads the repo root only; it never resolves the effective state or a plan marker. */
-function collector(cwd: string) {
-  return {
-    getRepoRoot: () => cwd,
-    getEffectiveState: () => { throw new Error('Stop must not resolve the effective state'); },
-  };
-}
-
 describe('Stop writes no recovery views', () => {
   test('writes no handoff or resume file and no events line', () => {
     const cwd = fixture();
     const result = runStopHandler({
-      collector: collector(cwd),
+      repoRoot: cwd,
       payload: { stop_hook_active: false },
       identity: hookIdentity({ runId: 'stop-no-recovery' }),
     });
@@ -108,7 +100,7 @@ describe('Stop writes no recovery views', () => {
   test('two identical Stops stay silent and write no recovery file', () => {
     const cwd = fixture();
     const now = new Date('2026-08-14T08:00:00.000Z');
-    const stop = () => runStopHandler({ collector: collector(cwd), dependencies: { now: () => now } });
+    const stop = () => runStopHandler({ repoRoot: cwd, dependencies: { now: () => now } });
 
     expect(stop().exitCode).toBe(0);
     expect(stop().exitCode).toBe(0);
@@ -117,7 +109,7 @@ describe('Stop writes no recovery views', () => {
 
   test('a continued Stop returns before any work', () => {
     const cwd = fixture();
-    expect(runStopHandler({ collector: collector(cwd), payload: { stop_hook_active: true } }))
+    expect(runStopHandler({ repoRoot: cwd, payload: { stop_hook_active: true } }))
       .toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(existsSync(join(cwd, '.ai/harness/handoff'))).toBe(false);
   });
@@ -150,7 +142,7 @@ describe('Stop seat reset (#1972)', () => {
   const now = new Date('2026-11-08T08:00:00.000Z');
   function seatStop(cwd: string, transcript: string, active = false, host: 'claude' | 'pi' = 'claude') {
     return runStopHandler({
-      collector: collector(cwd), identity: hookIdentity({ host }),
+      repoRoot: cwd, identity: hookIdentity({ host }),
       payload: { stop_hook_active: active, transcript_path: transcript }, dependencies: { now: () => now },
       env: { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository },
     });
@@ -287,7 +279,7 @@ describe('Stop seat reset (#1972)', () => {
     const reviewTranscript = join(cwd, 'gatekeeper-twenty-mib.jsonl');
     writeSparseTranscript(reviewTranscript, `${assistant(50_000)}\n`, 20 * mib);
     const reviewResult = runStopHandler({
-      collector: collector(cwd),
+      repoRoot: cwd,
       identity: hookIdentity({ host: 'claude' }),
       payload: { stop_hook_active: false, transcript_path: reviewTranscript },
       dependencies: { now: () => now },
@@ -305,7 +297,7 @@ describe('Stop seat reset (#1972)', () => {
     writeSparseTranscript(transcriptA, `${assistant(50_000)}\n`, 18 * mib);
     writeSparseTranscript(transcriptB, `${assistant(50_000)}\n`, 19 * mib);
     const stopFor = (sessionId: string, transcriptPath: string, at: Date) => runStopHandler({
-      collector: collector(cwd),
+      repoRoot: cwd,
       identity: hookIdentity({ host: 'claude', sessionId }),
       payload: { stop_hook_active: false, session_id: sessionId, transcript_path: transcriptPath },
       dependencies: { now: () => at },
@@ -364,7 +356,7 @@ describe.skipIf(process.platform === 'win32')('orchestrator input evidence and r
   function submit(sessionId = 's1', host: HookIdentity['host'] = 'claude', extra: NodeJS.ProcessEnv = {}, payload: Record<string, unknown> = {}) {
     return runMailboxInbox({
       event: 'UserPromptSubmit', repoRoot: root, payload: { prompt: 'SECRET-OWNER-LINE', session_id: sessionId, ...payload },
-      identity: hookIdentity({ host, sessionId }), env: { ...env, ...extra }, now, collector: {} as never,
+      identity: hookIdentity({ host, sessionId }), env: { ...env, ...extra }, now,
     }).additionalContext;
   }
   const confirm = (sequence: number, checks = {}) => confirmOrchestratorInput({ sequence, ...checks }, env);
@@ -500,7 +492,7 @@ describe('orchestrator Stop records a restart request (#4354)', () => {
   const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
   const request = () => JSON.parse(readFileSync(seatResetRequestPath(identity), 'utf8'));
   const stop = (cwd: string, host: 'claude' | 'pi' | 'antigravity' | 'codex', transcript: string, time = now, extra: Record<string, unknown> = {}) => runStopHandler({
-    collector: collector(cwd), identity: hookIdentity({ host, sessionId: 's1' }), dependencies: { now: () => time },
+    repoRoot: cwd, identity: hookIdentity({ host, sessionId: 's1' }), dependencies: { now: () => time },
     payload: { session_id: 's1', transcript_path: transcript, ...extra },
     env: { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository },
   });
@@ -605,7 +597,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const workerDir = workerMeterDirectory('worker-opus-high', repository);
     const stopWorker = (atMs: number, host: 'claude' | 'pi' = 'claude', startedAt: string | undefined = String(startMs), transcriptPath = transcript, sessionId = 'w-sess-1') =>
       runStopHandler({
-        collector: collector(cwd),
+        repoRoot: cwd,
         identity: hookIdentity({ host, sessionId }),
         payload: { stop_hook_active: false, session_id: sessionId, ...(transcriptPath ? { transcript_path: transcriptPath } : {}) },
         dependencies: { now: () => new Date(atMs) },
@@ -656,7 +648,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
 
     // Missing started_at degrades elapsed_min to unknown and emits once.
     const missingStart = runStopHandler({
-      collector: collector(cwd),
+      repoRoot: cwd,
       identity: hookIdentity({ host: 'claude', sessionId: 'w-size-1' }),
       payload: { stop_hook_active: false, session_id: 'w-size-1', transcript_path: transcript18 },
       dependencies: { now: () => new Date(startMs) },
@@ -671,7 +663,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
 
     // Second Stop for the same transcript/session dedups.
     expect(runStopHandler({
-      collector: collector(cwd),
+      repoRoot: cwd,
       identity: hookIdentity({ host: 'claude', sessionId: 'w-size-1' }),
       payload: { stop_hook_active: false, session_id: 'w-size-1', transcript_path: transcript18 },
       dependencies: { now: () => new Date(startMs + 10_000) },
@@ -682,7 +674,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const transcript35 = join(cwd, 'worker-35.jsonl');
     writeSparseTranscript(transcript35, line, 35 * mib);
     const malformedStart = runStopHandler({
-      collector: collector(cwd),
+      repoRoot: cwd,
       identity: hookIdentity({ host: 'claude', sessionId: 'w-size-2' }),
       payload: { stop_hook_active: false, session_id: 'w-size-2', transcript_path: transcript35 },
       dependencies: { now: () => new Date(startMs) },
@@ -697,7 +689,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
 
     // Future started_at (clock skew) degrades elapsed_min to unknown instead of negative and uses the repository-less fallback dir safely.
     const skewed = runStopHandler({
-      collector: collector(cwd),
+      repoRoot: cwd,
       identity: hookIdentity({ host: 'claude', sessionId: 'w-skew' }),
       payload: { stop_hook_active: false, session_id: 'w-skew', transcript_path: transcript18 },
       dependencies: { now: () => new Date(startMs) },
@@ -712,7 +704,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
 
     // Codex stays handoff: false and emits no WorkerMeter stdout.
     expect(runStopHandler({
-      collector: collector(cwd),
+      repoRoot: cwd,
       identity: hookIdentity({ host: 'codex', sessionId: 'w-codex' }),
       payload: { stop_hook_active: false, session_id: 'w-codex', transcript_path: transcript35 },
       dependencies: { now: () => new Date(startMs + 90 * 60_000) },
@@ -731,7 +723,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const transcript = join(cwd, 'worker-symlink.jsonl');
     writeSparseTranscript(transcript, line, 18 * mib);
     const result = runStopHandler({
-      collector: collector(cwd),
+      repoRoot: cwd,
       identity: hookIdentity({ host: 'claude', sessionId: 'w-sym' }),
       payload: { stop_hook_active: false, session_id: 'w-sym', transcript_path: transcript },
       dependencies: { now: () => new Date(startMs + 65 * 60_000) },
@@ -754,7 +746,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const identity = { seat: 'orchestrator', repository: String(9_230_000_000 + process.pid) } as const;
     fixtures.push(dirname(seatResetDirectory(identity)));
     const stopAgy = () => runStopHandler({
-      collector: collector(cwd),
+      repoRoot: cwd,
       identity: hookIdentity({ host: 'antigravity', sessionId: conversationId }),
       payload: { stop_hook_active: false, session_id: conversationId, transcript_path: transcriptPath },
       env: { HOME: home, REPO_HARNESS_SEAT: identity.seat, REPO_HARNESS_SEAT_REPOSITORY: identity.repository },
@@ -1114,7 +1106,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
       { conversationId: forkedId, transcriptPath: forkedTranscript, parentConversationId: '', rootConversationId: forkedId },
     ]) {
       expect(invoke('Stop', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN', ...foregroundCase })).toBe('');
-      expect(resolveLastPublishedCheckpoint(cwd).found).toBe(true);
+      expect(resolveLastPublishedCheckpoint(cwd).found).toBe(false);
       const parsed = JSON.parse(readFileSync(request, 'utf8'));
       expect(parsed).toMatchObject({
         action: 'reset',
@@ -1232,7 +1224,7 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
       const cwd = fixture();
       appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: `stop-${host}` });
       const result = runStopHandler({
-        collector: collector(cwd),
+        repoRoot: cwd,
         identity: hookIdentity({ host }),
         payload: {
           stop_hook_active: false,
@@ -1243,7 +1235,7 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
         },
       });
       expect(result).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-      expect(resolveLastPublishedCheckpoint(cwd).found).toBe(true);
+      expect(resolveLastPublishedCheckpoint(cwd).found).toBe(false);
     }
   });
 
@@ -1260,7 +1252,7 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
       { stop_hook_active: false, fully_idle: true, root_conversation_id: 'root-conv', session_id: 'child-conv' },
     ]) {
       expect(runStopHandler({
-        collector: collector(cwd),
+        repoRoot: cwd,
         identity: hookIdentity({ host: 'antigravity', sessionId: payload.session_id }),
         payload,
         env: workerEnv,
@@ -1275,12 +1267,12 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
       const repo = fixture();
       appendGenesisRecord(repo, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-foreground' });
       expect(runStopHandler({
-        collector: collector(repo),
+        repoRoot: repo,
         identity: hookIdentity({ host: 'antigravity', sessionId: payload.session_id }),
         payload,
         env: workerEnv,
       })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-      expect(resolveLastPublishedCheckpoint(repo).found).toBe(true);
+      expect(resolveLastPublishedCheckpoint(repo).found).toBe(false);
     }
   });
 });
@@ -1290,7 +1282,7 @@ describe('Stop runs no architecture notice', () => {
     const cwd = agentNoticeFixture();
     fixtures.push(cwd);
     for (const host of ['claude', 'codex', 'pi'] as const) {
-      expect(runStopHandler({ collector: collector(cwd), env: noticeEnv(cwd), identity: hookIdentity({ host }) }))
+      expect(runStopHandler({ repoRoot: cwd, env: noticeEnv(cwd), identity: hookIdentity({ host }) }))
         .toEqual({ exitCode: 0, stdout: '', stderr: '' });
     }
     expect(existsSync(join(cwd, '.ai/harness/state/agent-notice'))).toBe(false);
@@ -1301,7 +1293,7 @@ describe('Stop observes workflow gaps without permission gates', () => {
   test('Stop is silent on every host and never resolves workflow state', () => {
     for (const host of ['claude', 'codex'] as const) {
       const cwd = fixture();
-      const result = runStopHandler({ collector: collector(cwd), identity: hookIdentity({ host }) });
+      const result = runStopHandler({ repoRoot: cwd, identity: hookIdentity({ host }) });
       expect(result).toEqual({ exitCode: 0, stdout: '', stderr: '' });
       expect(existsSync(join(cwd, '.ai/harness/handoff/current.md'))).toBe(false);
     }
@@ -1312,7 +1304,7 @@ describe('Stop observes workflow gaps without permission gates', () => {
     // #737: stdout is the Claude Stop channel for architecture debt.
     // This repository declares no capability registry, so the channel stays
     // empty; Stop never starts projection or records drift.
-    const result = runStopHandler({ collector: collector(cwd), identity: hookIdentity({ host: 'claude' }) });
+    const result = runStopHandler({ repoRoot: cwd, identity: hookIdentity({ host: 'claude' }) });
     expect(result.stdout).toBe('');
     expect(existsSync(join(cwd, '.ai/harness/architecture-projection'))).toBe(false);
     expect(existsSync(join(cwd, '.ai/harness/state/architecture-drift-cursor.json'))).toBe(false);
@@ -1330,7 +1322,7 @@ describe('Stop protected path report (#851)', () => {
   }
 
   function stop(cwd: string, host: 'claude' | 'codex' = 'claude') {
-    return runStopHandler({ collector: collector(cwd), identity: hookIdentity({ host }) });
+    return runStopHandler({ repoRoot: cwd, identity: hookIdentity({ host }) });
   }
 
   /** A repository with existing private state; the first Stop records it silently. */

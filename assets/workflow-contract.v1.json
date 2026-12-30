@@ -504,7 +504,6 @@
     "install.ps1",
     "agents/",
     "assets/",
-    "interfaces/",
     "references/",
     "scripts/",
     "src/",

@@ -90,16 +90,11 @@ function crashGuard(root: string, host: 'claude' | 'codex'): {
 }
 
 describe('hook runtime typed dispatch', () => {
-  test('Bash skips Effective State and a tripwire crash blocks', () => {
+  test('Bash runs normally and a tripwire crash blocks', () => {
     const root = fixture();
     try {
       const worker = `
         import { mock } from 'bun:test';
-        const state = await import(process.env.STATE_MODULE);
-        let calls = 0;
-        mock.module(process.env.STATE_MODULE, () => ({ ...state,
-          resolveEffectiveState() { calls++; throw new Error('unexpected state resolution'); }
-        }));
         const guard = await import(process.env.BASH_MODULE);
         const originalRun = guard.runBashMutationGuard;
         let crash = false;
@@ -113,17 +108,16 @@ describe('hook runtime typed dispatch', () => {
         const ordinary = runHook(opts);
         crash = true;
         const failed = runHook(opts);
-        console.log(JSON.stringify({ ordinary, failed, calls }));
+        console.log(JSON.stringify({ ordinary, failed }));
       `;
       const child = spawnSync(process.execPath, ['-e', worker], { cwd: root, encoding: 'utf8', timeout: 10_000, env: {
         ...process.env, FIXTURE_ROOT: root, RUNTIME_MODULE,
-        STATE_MODULE: join(import.meta.dir, '../src/effects/state/resolve-effective-state.ts'),
         BASH_MODULE: join(import.meta.dir, '../src/cli/hook/mutation-bash.ts'),
       } });
       expect(child.status, child.stderr).toBe(0);
       expect(JSON.parse(child.stdout)).toMatchObject({
         ordinary: { exitCode: 0, handler: 'bash-mutation-guard' },
-        failed: { exitCode: 2, reason: 'handler-failed' }, calls: 0,
+        failed: { exitCode: 2, reason: 'handler-failed' },
       });
       expect(child.stderr).toContain('repo-harness-hook: bash-mutation-guard failed (handler-failed)');
       expect(child.stderr).not.toContain('injected tripwire crash');
@@ -496,14 +490,13 @@ describe('host envelopes on the real hook entry (#678)', () => {
     });
   });
 
-  test('edit and session advisories reach both hosts as additionalContext', () => {
+  test('session advisories reach Claude and PreToolUse.edit emits no CapabilityOwner stdout', () => {
     const root = owedFixture();
     try {
       for (const hostName of ['claude', 'codex'] as const) {
         const edit = host(root, hostName, 'PreToolUse', 'edit', { tool_name: 'Edit', tool_input: { file_path: 'src/owned/a.ts' } });
         expect(edit.status).toBe(0);
-        expect(context(edit.stdout, 'PreToolUse'))
-          .toBe('[CapabilityOwner] src/owned/a.ts belongs to core-owned (docs/architecture/modules/core/owned.md).');
+        expect(edit.stdout).toBe('');
 
         const session = sessionStart(root, hostName, { session_id: `owed-${hostName}` });
         expect(session.status).toBe(0);
@@ -545,11 +538,9 @@ process.exit(child.status ?? 1);
     return { root, shim, resetCalls: () => writeFileSync(log, ''), calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]) };
   }
 
-  test('archcontext hooks use resolve once and never export native context', () => {
+  test('archcontext hooks use resolve only at SessionStart and never export native context', () => {
     const { root, shim, resetCalls, calls: archctxCalls } = archcontextFixture();
     try {
-      // `checkout -B main` keeps the same HEAD, so every later edit reads the first edit's cached answer.
-      let editResolved = false;
       for (const checkout of ['feature', 'main', 'dirty-main']) {
         if (checkout === 'main') execFileSync('git', ['checkout', '-q', '-B', 'main'], { cwd: root });
         if (checkout === 'dirty-main') writeFileSync(join(root, 'src/owned/new.ts'), 'export const added = 1;\n');
@@ -571,9 +562,8 @@ process.exit(child.status ?? 1);
             expect(exports, `${hostName} ${event}`).toBe(0);
             expect(resolves, `${hostName} ${event}`).toBeLessThanOrEqual(1);
             if (event === 'PreToolUse') {
-              expect(resolves, `${checkout} ${hostName} edit`).toBe(editResolved ? 0 : 1);
-              editResolved = true;
-              expect(context(stdout, event)).toBe('[CapabilityOwner] src/owned/a.ts belongs to core-owned (docs/architecture/modules/core/owned.md).');
+              expect(resolves, `${checkout} ${hostName} edit`).toBe(0);
+              expect(stdout).toBe('');
             }
             // Only SessionStart runs the architecture notice.
             if (event === 'SessionStart') expect(resolves).toBe(1);
@@ -591,61 +581,6 @@ process.exit(child.status ?? 1);
           }
         }
       }
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  }, 60_000);
-
-  test('an allowed edit resolves its owner once per HEAD and model digest', () => {
-    const { root, shim, resetCalls, calls } = archcontextFixture();
-    const nodePath = join(root, '.archcontext/model/nodes/capability.core.owned.yaml');
-    const owned = readFileSync(nodePath, 'utf8');
-    const OWNER_LINE = '[CapabilityOwner] src/owned/a.ts belongs to core-owned (docs/architecture/modules/core/owned.md).';
-    const edit = () => {
-      resetCalls();
-      const result = host(root, 'claude', 'PreToolUse', 'edit', { tool_name: 'Edit', tool_input: { file_path: 'src/owned/a.ts' } }, { REPO_HARNESS_NODE_BIN: shim });
-      expect(result.status, result.stderr).toBe(0);
-      return { stdout: result.stdout, resolves: calls().filter((argv) => argv.includes('resolve')).length };
-    };
-    try {
-      const first = edit();
-      expect(first.resolves).toBe(1);
-      expect(context(first.stdout, 'PreToolUse')).toBe(OWNER_LINE);
-      const second = edit();
-      expect(second.resolves).toBe(0);
-      expect(context(second.stdout, 'PreToolUse')).toBe(OWNER_LINE);
-
-      writeFileSync(nodePath, owned.replace('src/owned/**', 'src/other/**'));
-      const moved = edit();
-      expect(moved.resolves).toBe(1);
-      expect(moved.stdout).toBe('');
-
-      writeFileSync(nodePath, owned);
-      writeFileSync(join(root, 'README.md'), '# moved head\n');
-      execFileSync('git', ['commit', '-q', '-am', 'move HEAD'], { cwd: root });
-      const newHead = edit();
-      expect(newHead.resolves).toBe(1);
-      expect(context(newHead.stdout, 'PreToolUse')).toBe(OWNER_LINE);
-      expect(edit().resolves).toBe(0);
-      expect(execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: root, encoding: 'utf8' })).toBe('');
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  }, 60_000);
-
-  test('a changed owned path gets no owner line, and a patch batch keeps its clean owned path', () => {
-    const root = owedFixture();
-    try {
-      writeFileSync(join(root, 'src/owned/b.ts'), 'export const b = 1;\n');
-      execFileSync('git', ['add', 'src/owned/b.ts'], { cwd: root });
-      execFileSync('git', ['commit', '-q', '-m', 'add b'], { cwd: root });
-      writeFileSync(join(root, 'src/owned/a.ts'), 'export const a = 3;\n');
-
-      const edit = host(root, 'claude', 'PreToolUse', 'edit', { tool_name: 'Edit', tool_input: { file_path: 'src/owned/a.ts' } });
-      expect(edit.status).toBe(0);
-      expect(edit.stdout).toBe('');
-
-      const command = '*** Begin Patch\n*** Update File: src/owned/a.ts\n@@\n-x\n+y\n*** Update File: src/owned/b.ts\n@@\n-x\n+y\n*** End Patch';
-      const patch = host(root, 'codex', 'PreToolUse', 'edit', { tool_name: 'apply_patch', tool_input: { command } });
-      expect(patch.status).toBe(0);
-      expect(context(patch.stdout, 'PreToolUse'))
-        .toBe('[CapabilityOwner] src/owned/b.ts belongs to core-owned (docs/architecture/modules/core/owned.md).');
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 60_000);
 

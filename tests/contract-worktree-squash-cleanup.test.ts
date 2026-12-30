@@ -19,7 +19,19 @@ import { commitAll, initGitRepo as initFixtureGitRepo, run, tmpWorkspace } from 
 import { executeAdmittedVerification } from "../src/effects/evidence/verification-execution";
 import { seedReviewAdmissionFixture } from './helpers/review-admission-fixture';
 import { parseVerificationPlanFromContractText } from '../src/core/evidence/verification-plan';
-import { nativeVerificationPlan } from "./state/effective-state-fixture";
+
+function nativeVerificationPlan(source = 'feature.txt'): string {
+  return [
+    '## Verification Plan', '', '```json',
+    JSON.stringify({ protocol: 1, checks: [{
+      id: 'fixture-content', kind: 'command',
+      command: 'test "$(cat ' + source + ')" = fixture',
+      cwd: '.', phase: 'verification', cost: 'normal',
+      evidence_policy: 'current_exact', necessity: 'Validate the tracked fixture content.',
+      inputs: { env: [] },
+    }] }), '```', '',
+  ].join('\n');
+}
 import { boundSweepSteps, checkoutPath, planManagedWorktreeSweep, removeExactWorktree, removeGreenWorktrees, sweepManagedWorktrees } from "../src/effects/state/coordination-worktree-topology";
 import { readPrunedWorktreeIntents } from "../src/effects/state/pruned-worktree-intents";
 import { listHelperFiles } from "../src/effects/runtime/helper-runner";
