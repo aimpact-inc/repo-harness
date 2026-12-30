@@ -107,21 +107,32 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
       fleet.length === 0 ? 'You have no sub-agents.' : `You may call these sub-agents: ${roleList(fleet, name)}. Call no other agent type.`,
     ];
   }
+  const lean = workerHarness(config) === 'lean';
+  const reportCommand = seatReportCommand('report', repositoryId);
   const workerReport = config.tools.includes('shell')
-    ? [
-      `Report completion or a blocker to the orchestrator with shell \`${seatReportCommand('report', repositoryId)}\`. Use \`--role orchestrator\` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.`,
-      ...(config.runtime === 'agy' ? ['Do not call the native `send_message` tool; run `rh mail send` through `run_command`.'] : []),
-    ].join(' ')
+    ? lean
+      ? [
+        `Report via \`${reportCommand}\` (one shell-quoted body as data; never interpolate untrusted text; no thread arg). On failure keep error visible; no pane fallback.`,
+        ...(config.runtime === 'agy' ? ['Do not call `send_message`; run `rh mail send` via `run_command`.'] : []),
+      ].join(' ')
+      : [
+        `Report completion or a blocker to the orchestrator with shell \`${reportCommand}\`. Use \`--role orchestrator\` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.`,
+        ...(config.runtime === 'agy' ? ['Do not call the native `send_message` tool; run `rh mail send` through `run_command`.'] : []),
+      ].join(' ')
     : 'Report completion or a blocker to the orchestrator.';
   const verifyRule = config.tools.includes('shell')
-    ? 'Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.'
+    ? lean
+      ? 'Before push or handoff, run targeted local checks once (typecheck, build, affected tests; changed docs for prose). Leave full and host-sensitive suites to CI. Report commands, outcomes, and gaps.'
+      : 'Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.'
     : 'Report the checks that need a shell to the orchestrator. Never claim unrun checks passed.';
   return [
-    `You are a worker seat. You deliver one issue or PR. ${workerReport}`,
+    `You are a worker seat. ${lean ? '' : 'You deliver one issue or PR. '}${workerReport}`,
     verifyRule,
     fleet.length === 0 ? 'You have no sub-agents.' : `You may call these sub-agents: ${roleList(fleet, name)}. Call no other agent type.`,
     ...(config.runtime === 'codex' ? [
-      `As a native Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run \`git fetch\`, \`git commit\` or \`git push\`, and do not open a PR. Write the result under \`.repo-harness/\` in this worktree as one local file, bound to this assignment and a file digest. The file holds the commit subject and body draft, the PR title and body draft, the explicit file list, and the check evidence. Report only the relative path and SHA-256 digest through the authenticated assignment-bound report \`${seatReportCommand('report', repositoryId)}\`. The orchestrator verifies the digest and assignment before using the explicit paths, commits the worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator. Retain the local result until the orchestrator confirms receipt. Keep this no-git and no-PR boundary with no extra tool or authority.`,
+      lean
+        ? `Codex worker boundary (no-git, no-PR): edit files and run checks only; do not run \`git fetch\`, \`git commit\`, \`git push\`, or open a PR. Write one assignment-bound file under \`.repo-harness/\` with commit/PR drafts, explicit file list, and check evidence. Report only its relative path and SHA-256 digest via \`${reportCommand}\`; keep the file until the orchestrator confirms receipt, verifies the digest, commits explicit paths, pushes, opens the PR, and relays review threads.`
+        : `As a native Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run \`git fetch\`, \`git commit\` or \`git push\`, and do not open a PR. Write the result under \`.repo-harness/\` in this worktree as one local file, bound to this assignment and a file digest. The file holds the commit subject and body draft, the PR title and body draft, the explicit file list, and the check evidence. Report only the relative path and SHA-256 digest through the authenticated assignment-bound report \`${reportCommand}\`. The orchestrator verifies the digest and assignment before using the explicit paths, commits the worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator. Retain the local result until the orchestrator confirms receipt. Keep this no-git and no-PR boundary with no extra tool or authority.`,
     ] : []),
   ];
 }
@@ -133,6 +144,8 @@ const GUIDED_STEPS = [
   '4. When the issue does not answer a design question, send a boundary question. Do not guess.',
   '5. After three failed fixes for one problem, stop and report the evidence.',
 ].join('\n');
+
+const LEAN_STEPS = 'Read the owning code and trace one real input before editing; make the smallest fix at the rule owner and prove behavior with targeted checks. Send a boundary question on an open contract ambiguity, and stop after three failed fixes.';
 
 const KEEP_YOURSELF = {
   common_commands: 'The host refuses only common commands for these limits. Keep them yourself.',
@@ -153,7 +166,7 @@ export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly 
   });
   return [
     ...roleParagraphs(seat, config, fleet, name, repositoryId, withCard, cosign),
-    ...(isWorkerSeat(seat) && workerHarness(config) === 'guided' ? [GUIDED_STEPS] : []),
+    ...(isWorkerSeat(seat) ? [workerHarness(config) === 'guided' ? GUIDED_STEPS : LEAN_STEPS] : []),
     ...(isWorkerSeat(seat) || isCouncilSeat(seat)
       ? ['Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.'] : []),
     ...kept,

@@ -1445,7 +1445,11 @@ test('a named seat outside the list starts, and the claim records the choice, th
       launched.push(seat);
       const launch = buildSeatLaunch('worker-helium-xhigh', { ...FIXED_SEATS.workers[seat]!, harness: 'guided' }, 'seats', [],
         { agy: { executable: 'agy', cwd }, routeClass });
+      const lean = buildSeatLaunch('worker-helium-xhigh', { ...FIXED_SEATS.workers[seat]!, harness: 'lean' }, 'seats', [],
+        { agy: { executable: 'agy', cwd }, routeClass });
       expect(launch.brief).toContain('1. Before you edit, read the affected code.');
+      expect(lean.brief).toContain('Read the owning code and trace one real input before editing;');
+      expect(Buffer.byteLength(lean.brief, 'utf8')).toBeLessThan(Buffer.byteLength(launch.brief, 'utf8'));
       return { ...launch, tab: '#1' };
     },
   });

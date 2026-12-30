@@ -1361,7 +1361,7 @@ describe("rh seats argv", () => {
     }
   });
 
-  test("only the worker harness selects the five extra steps, independently of the runtime and list", () => {
+  test("worker harness selects compact lean or five-step guided briefs across all runtimes", () => {
     for (const config of [FIXED_SEATS.workers["worker-opus-high"]!, FIXED_SEATS.workers["worker-astra-medium"]!, PI_WORKER_LIGHT, AGY_WORKER]) {
       const id = workerSeatId(config);
       const agy = { executable: "agy", cwd: "/tmp/repo" };
@@ -1373,9 +1373,15 @@ describe("rh seats argv", () => {
       const steps = guided.brief.split("\n\n").find(p => p.startsWith("1. Before you edit,"))!;
       expect(steps.split("\n")).toHaveLength(5);
       expect(steps).toContain("After three failed fixes for one problem, stop and report the evidence.");
-      expect(guided.brief.replace(steps + "\n\n", "")).toBe(lean.brief);
+      expect(lean.brief).toContain("Read the owning code and trace one real input before editing; make the smallest fix at the rule owner and prove behavior with targeted checks. Send a boundary question on an open contract ambiguity, and stop after three failed fixes.");
+      expect(lean.brief).not.toContain("1. Before you edit,");
+      expect(lean.brief).toContain("rh mail send --repository-id \"$REPO_HARNESS_SEAT_REPOSITORY\" --role orchestrator --purpose report --body '<message>'");
+      expect(lean.brief).toContain("targeted local checks once");
+      expect(Buffer.byteLength(lean.brief, "utf8")).toBeLessThan(Buffer.byteLength(guided.brief, "utf8"));
+      if (config.runtime === "codex") expect(lean.brief).toMatch(/no-git, no-PR.*\.repo-harness\/.*SHA-256 digest/s);
       expect(guided.limits).toEqual(lean.limits);
       if (config.runtime === "agy") {
+        expect(lean.brief).toContain("Do not call `send_message`; run `rh mail send` via `run_command`.");
         expect(lean.argv).toContain("REPO_HARNESS_SEAT_HARNESS=lean");
         expect(guided.argv).toEqual(lean.argv.map(arg => arg === "REPO_HARNESS_SEAT_HARNESS=lean" ? "REPO_HARNESS_SEAT_HARNESS=guided" : arg));
       }
