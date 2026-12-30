@@ -15,9 +15,10 @@
  */
 
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isRecord } from '../../core/evidence/is-record';
 import { shellQuote } from '../../core/shell-quote';
+import { PACKAGE_ROOT } from './package-root';
 import { readJsonOrEmpty } from './shared';
 import { bunGlobalPackageRoot } from './skill-projection';
 import type { DetectionResult } from './types';
@@ -93,11 +94,20 @@ function resolvedHookPath(path: string, label: string, mode: number): string {
   }
 }
 
+/**
+ * The Bun and the bundle of the global package. Desktop runs its own Bun from `bin/` of its package, so for a separate
+ * global package it names the Bun that `rh` of that package finds on PATH.
+ */
 function resolveHookRuntime(env: NodeJS.ProcessEnv): { bun: string; entry: string } {
-  const bun = resolvedHookPath(process.execPath, 'Bun runtime', constants.X_OK);
   const root = bunGlobalPackageRoot(env);
   if (root === null) throw new Error('Cannot resolve the Bun global repo-harness root: set HOME, USERPROFILE or BUN_INSTALL. Run bun add -g repo-harness.');
-  return { bun, entry: resolvedHookPath(join(root, 'dist/hook-entry.js'), 'global bundle', constants.R_OK) };
+  const entry = resolvedHookPath(join(root, 'dist/hook-entry.js'), 'global bundle', constants.R_OK);
+  const desktopBin = join(PACKAGE_ROOT, 'bin');
+  const separate = dirname(process.execPath) === desktopBin && entry !== join(PACKAGE_ROOT, 'dist', 'hook-entry.js');
+  const bun = separate
+    ? Bun.which('bun', { PATH: (env.PATH ?? '').split(delimiter).filter(directory => resolve(directory) !== desktopBin).join(delimiter) }) ?? 'bun'
+    : process.execPath;
+  return { bun: resolvedHookPath(bun, 'Bun runtime', constants.X_OK), entry };
 }
 
 export function buildHookExecCommand(env: NodeJS.ProcessEnv = process.env): string {
