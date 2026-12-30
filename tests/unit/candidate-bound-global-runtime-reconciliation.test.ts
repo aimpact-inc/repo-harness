@@ -618,7 +618,7 @@ describe('candidate-bound global runtime reconciliation', () => {
     }
   }, 30_000);
 
-  test('a complete update from a state with both retired plugins removes their unchanged skills on every host, keeps edited copies, and settles', () => {
+  test('a complete update from a state with both retired plugins removes their unchanged skills on every host, also under a linked root after a reboot, keeps edited copies, and settles', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-retired-plugins-')));
     const home = join(root, 'home');
     const cwd = join(root, 'repo');
@@ -638,6 +638,10 @@ describe('candidate-bound global runtime reconciliation', () => {
       const source = join(root, 'skill-source');
       mkdirSync(source);
       writeFileSync(join(source, 'SKILL.md'), '# skill\n');
+      const dotfiles = join(home, 'dotfiles');
+      mkdirSync(dotfiles);
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      symlinkSync(dotfiles, join(home, '.codex', 'skills'), 'dir');
       const at = (host: 'claude' | 'codex' | 'pi', name: string) => join(hostSkillRoot(home, host, env), name);
       const staged = join(stagedSkillRoot(home), 'obsidian-markdown');
       const unchanged = [
@@ -658,7 +662,11 @@ describe('candidate-bound global runtime reconciliation', () => {
       });
       const owners = new Map([...unchanged, [edited, 'strategy-memory'] as const].map(([path, owner]) => [pathRecordKey(env, path), owner]));
       const seeded = readLedger(hostConfigPaths(env));
-      writeLedger(hostConfigPaths(env), { ...seeded, paths: Object.fromEntries(Object.entries(seeded.paths).map(([key, record]) => [key, { ...record, owner: owners.get(key) ?? record.owner }])) });
+      writeLedger(hostConfigPaths(env), { ...seeded, paths: Object.fromEntries(Object.entries(seeded.paths).map(([key, record]) => [key, {
+        ...record, owner: owners.get(key) ?? record.owner,
+        // macOS can give the volume a new device number at a reboot.
+        ...(process.platform === 'darwin' && record.identity ? { identity: record.identity.replace(/^\d+/, (device) => String(BigInt(device) + 1n)) } : {}),
+      }])) });
       for (const path of [edited, ship]) writeFileSync(join(path, 'SKILL.md'), '# my edit\n');
 
       const update = () => {
