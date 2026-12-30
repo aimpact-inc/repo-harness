@@ -23,9 +23,9 @@ const STEPS = 12;
  * How many boxes and lines the search looks at, over all plans. The script engine cuts off a call that runs for 2 s, so
  * the work must have an end that the size of the chart does not move. A count gives the same rows on every machine.
  */
-const WORK = 200_000;
+const WORK = 150_000;
 /** The same for the layouts of the best plans: a chart with many parts gets fewer, and a very large one none. */
-const DRAWN = 14_000;
+const DRAWN = 12_000;
 /** The canvas draws no chart larger than this. */
 const MOST_ZOOM = 1.25;
 
@@ -41,10 +41,12 @@ export function rowsFor(rows: Rows): (readonly number[])[] {
   const most = WORK / parts;
   const seen = new Map<string, { readonly layer: readonly number[]; readonly worth: number }>();
   const visit = (raw: readonly number[]) => {
+    if (seen.size >= most) return [];
     const used = [...new Set(raw)].sort((a, b) => a - b);
-    const layer = raw.map(own => used.indexOf(own));
+    const at = new Map(used.map((own, index) => [own, index]));
+    const layer = raw.map(own => at.get(own)!);
     const key = layer.join();
-    if (seen.has(key) || seen.size >= most) return [];
+    if (seen.has(key)) return [];
     const own = { layer, worth: allowed(rows, layer) ? worth(rows, layer) : -Infinity };
     seen.set(key, own);
     return own.worth > -Infinity ? [own] : [];
