@@ -53,12 +53,13 @@ const DOCS_BRANCH_PATTERN = new RegExp(`^${ARCHITECTURE_DOCS_BRANCH_PREFIX}[0-9a
 const HTTPS_URL_PATTERN = /^https:\/\/[^\s<>"]{1,500}$/u;
 const SUMMARY_MAX_CHARS = 600;
 
+/** null: the check did not run or gave no answer. */
 export interface ArchitectureDocsStatusFacts {
   readonly adopted: boolean;
   readonly projection_fresh: boolean | null;
   readonly archimap_present: boolean;
-  readonly stale_anchors: number;
-  readonly unapplied_adrs: number;
+  readonly stale_anchors: number | null;
+  readonly unapplied_adrs: number | null;
 }
 
 export interface ArchitectureDocsStatusV1 extends ArchitectureDocsStatusFacts {
@@ -115,9 +116,9 @@ export function architectureDocsModeForAction(action: ArchitectureDocsActionKind
 
 export function recommendArchitectureDocsAction(facts: ArchitectureDocsStatusFacts): ArchitectureDocsRecommendedAction {
   if (!facts.adopted) return 'bootstrap_model';
-  if (!facts.archimap_present || facts.stale_anchors > 0 || facts.unapplied_adrs > 0) return 'refresh_docs';
-  if (facts.projection_fresh === false) return 'sync_projection';
-  return 'up_to_date';
+  if (!facts.archimap_present || (facts.stale_anchors ?? 0) > 0 || (facts.unapplied_adrs ?? 0) > 0) return 'refresh_docs';
+  // Only a full read is up to date. The CLI run seeds the index that a failed read can miss.
+  return facts.projection_fresh === true && facts.stale_anchors === 0 && facts.unapplied_adrs === 0 ? 'up_to_date' : 'sync_projection';
 }
 
 function exactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
@@ -157,8 +158,8 @@ export function decodeArchitectureDocsStatus(value: unknown): ArchitectureDocsSt
     || typeof value.adopted !== 'boolean'
     || !(value.projection_fresh === null || typeof value.projection_fresh === 'boolean')
     || typeof value.archimap_present !== 'boolean'
-    || !nonNegativeInt(value.stale_anchors)
-    || !nonNegativeInt(value.unapplied_adrs)
+    || !(value.stale_anchors === null || nonNegativeInt(value.stale_anchors))
+    || !(value.unapplied_adrs === null || nonNegativeInt(value.unapplied_adrs))
     || !oneOf(ARCHITECTURE_DOCS_RECOMMENDED_ACTIONS, value.recommended_action)
     || !(value.active_run_id === null || isArchitectureDocsRunId(value.active_run_id))
   ) {
@@ -360,8 +361,8 @@ export function sanitizeArchitectureDocsSummary(raw: string): string {
 export interface ArchitectureDocsPromptInput {
   readonly repositoryId: string;
   readonly action: Exclude<ArchitectureDocsActionKind, 'sync_projection'>;
-  readonly staleAnchors: number;
-  readonly unappliedAdrs: number;
+  readonly staleAnchors: number | null;
+  readonly unappliedAdrs: number | null;
   readonly archimapPresent: boolean;
   readonly existingAdrPaths: readonly string[];
   /** The JSON Schemas of a node, a relation and a flow, as archctx publishes them. */
@@ -374,7 +375,7 @@ export function renderArchitectureDocsAgentPrompt(input: ArchitectureDocsPromptI
     : 'none';
   const lines = [
     `Maintain architecture documentation and model artifacts for repository ${input.repositoryId} in this isolated worktree.`,
-    `Action: ${input.action}. Status facts: archimapPresent=${String(input.archimapPresent)}, staleAnchors=${input.staleAnchors}, unappliedAdrs=${input.unappliedAdrs}.`,
+    `Action: ${input.action}. Status facts: archimapPresent=${String(input.archimapPresent)}, staleAnchors=${input.staleAnchors ?? 'unknown'}, unappliedAdrs=${input.unappliedAdrs ?? 'unknown'}.`,
     `Existing ADR files: ${adrList}.`,
     'HARD RULES:',
     '- Use only the served tools `run_rh_arch` and `run_archimap_measure` for CLI commands (never run bare `archctx` and never call Bash).',

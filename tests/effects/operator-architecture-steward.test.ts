@@ -11,6 +11,7 @@ import {
   type ContractDriftPacketV1,
 } from 'archctx-contracts';
 import { createArchitectureStewardHost } from '../../src/effects/operator/architecture-steward-host';
+import { readArchitectureDocsStatus } from '../../src/effects/operator/architecture-docs-host';
 import type { ArchitectureConstraintEvidence } from '../../src/effects/operator/architecture-map-collector';
 import { decodeArchitectureContractDriftView, projectPublicContractDrift } from '../../src/core/operator/architecture-steward';
 import { readArchitectureContractDrift } from '../../src/effects/architecture/architecture-read';
@@ -540,6 +541,40 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
     const denied = args[args.indexOf('--disallowed-tools') + 1]!.split(',');
     for (const rule of ['Read(./**/.env)', 'Read(./**/auth.json)', 'Read(./**/*credentials*.json)', 'Edit(./**/secrets.json)', 'Read(./**/.git/config)']) {
       expect(denied).toContain(rule);
+    }
+  });
+
+  test('reads archctx freshness, and a check without an answer is never up to date', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'rh-arch-docs-status-'));
+    const envelope = (data: unknown) => ({ ok: true, stdout: JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, data }), stderr: '' });
+    const failed = { ok: false, stdout: '', stderr: 'architecture projection provider is disabled' };
+    const freshness = (reasonCodes: readonly string[]) => envelope({ profile: 'repo-harness/v1', freshness: { ok: reasonCodes.length === 0, reasonCodes, staleTargets: [] } });
+    const anchors = envelope({ summary: { findings: 0 } });
+    try {
+      const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: repo });
+      git('init', '-b', 'main');
+      mkdirSync(join(repo, '.archcontext', 'model', 'nodes'), { recursive: true });
+      writeFileSync(join(repo, '.archcontext', 'model', 'nodes', 'component.demo.yaml'), JSON.stringify({
+        schemaVersion: 'archcontext.node/v2', kind: 'component', id: 'component.demo', name: 'Demo', status: 'active', summary: 'Demo.', source: { include: ['src/**'] },
+      }));
+      mkdirSync(join(repo, 'docs', 'architecture'), { recursive: true });
+      writeFileSync(join(repo, '.archcontext', 'manifest.yaml'), 'schemaVersion: archcontext.manifest/v1\nmodel:\n  layout: split\n  root: .archcontext/model\nruntime:\n  contextBudgetBytes: 12288\n');
+      writeFileSync(join(repo, '.archcontext', 'product.yaml'), 'id: product.demo\n');
+      writeFileSync(join(repo, 'docs', 'architecture', 'archimap.html'), '<html></html>\n');
+      git('add', '.');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+      const read = async (projection: typeof failed, citations: typeof failed) => {
+        const status = await readArchitectureDocsStatus({ repository_id: 'repo.demo', repository_path: repo }, {
+          run_cli: async (_cwd, argv) => (argv.includes('freshness') ? projection : citations),
+        });
+        return [status.projection_fresh, status.stale_anchors, status.unapplied_adrs, status.recommended_action];
+      };
+      expect(await read(freshness([]), anchors)).toEqual([true, 0, 0, 'up_to_date']);
+      expect(await read(freshness(['projection-output-changed']), anchors)).toEqual([false, 0, 0, 'sync_projection']);
+      expect(await read(failed, anchors)).toEqual([null, 0, 0, 'sync_projection']);
+      expect(await read(freshness([]), failed)).toEqual([true, null, 0, 'sync_projection']);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 

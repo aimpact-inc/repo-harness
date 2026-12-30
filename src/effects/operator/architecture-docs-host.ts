@@ -189,8 +189,8 @@ export async function readArchitectureDocsStatus(
   const adopted = existsSync(join(root, '.archcontext', 'manifest.yaml')) && existsSync(join(root, '.archcontext', 'product.yaml'));
   const archimapPresent = existsSync(join(root, 'docs', 'architecture', 'archimap.html'));
   let projectionFresh: boolean | null = null;
-  let staleAnchors = 0;
-  let unappliedAdrs = 0;
+  let staleAnchors: number | null = null;
+  let unappliedAdrs: number | null = null;
 
   if (adopted) {
     const runCli = options.run_cli ?? createDefaultCliRunner(options.env);
@@ -201,9 +201,7 @@ export async function readArchitectureDocsStatus(
       const parsed = parseEnvelopeJson(freshness.stdout);
       const data = parsed?.data as Record<string, unknown> | undefined;
       const evaluation = data?.freshness as Record<string, unknown> | undefined;
-      if (freshness.ok && evaluation && typeof evaluation.status === 'string') {
-        projectionFresh = evaluation.status === 'fresh' ? true : evaluation.status === 'stale' ? false : null;
-      }
+      if (freshness.ok && typeof evaluation?.ok === 'boolean') projectionFresh = evaluation.ok;
     } catch {
       projectionFresh = null;
     }
@@ -216,13 +214,13 @@ export async function readArchitectureDocsStatus(
         staleAnchors = summary.findings;
       }
     } catch {
-      staleAnchors = 0;
+      staleAnchors = null;
     }
     try {
       const { context } = readCommittedNativeContext(root);
       unappliedAdrs = context.decisions.filter(decision => decision.appliesTo.length === 0).length;
     } catch {
-      unappliedAdrs = 0;
+      unappliedAdrs = null;
     }
   }
 
