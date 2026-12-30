@@ -1,16 +1,16 @@
 {
   "protocol": "repo-harness-profile-benchmark/report-bytes/v1",
-  "benchmark_subject_sha256": "sha256:32c6e96e2e2e1880b587d5f1073819c7ec7f00acf957c4368edd1d2d6eea01da",
+  "benchmark_subject_sha256": "sha256:f3ae9262e9b614e3a35b339fd7b38072232968ba3e69197095333472f5226cee",
   "files": {
     "json": {
       "path": "profile-comparison.json",
-      "bytes": 73519,
-      "sha256": "sha256:a9e3c87538bee5ffab90a8e697596f2cc7e61a1fe573685b159f7371129692c4"
+      "bytes": 71025,
+      "sha256": "sha256:69ad37ef88c16ca23ec8ddfebd658cb5866c6c87a0e700fb534706b065baec53"
     },
     "markdown": {
       "path": "profile-comparison.md",
-      "bytes": 2769,
-      "sha256": "sha256:8becda39cd9145d5cfa8944bc20c90e1ff9d73cd04b0d415ac939269b73c06e6"
+      "bytes": 1764,
+      "sha256": "sha256:8e099da55894fd3398714d3e627cfe65a7d289e89db3816ea3f4faaffc153b77"
     }
   }
 }
