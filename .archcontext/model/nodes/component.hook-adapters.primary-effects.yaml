@@ -10,5 +10,4 @@ responsibilities:
   - Hold the effects-layer source files of Hook Route Runtime so layer direction is checked per directory.
 source:
   include:
-    - src/effects/loop/**
     - src/effects/segmented-log.ts

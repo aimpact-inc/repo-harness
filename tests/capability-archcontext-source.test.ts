@@ -495,7 +495,7 @@ describe("capability source: no fallback in either direction", () => {
       const otherVersion = message(() => registerArchitecturePorts({ ownership: { ...ownership, contractVersion: ARCHITECTURE_CONTRACT_VERSION + 1 } }));
       const consumers = () => ({
         stillUnavailable: architecturePort("ownership").status,
-        effectiveState: message(() => resolveCapabilityOwnership(process.cwd())),
+        effectiveState: message(() => resolveCapabilityOwnership(process.cwd(), "HEAD")),
         capabilityContext: message(() => runCapabilityContextStatus(process.cwd())),
         notice: collectArchitectureNotice(process.cwd(), () => null, {}),
         doctor: checkArchitectureProjectionSelection({ HOME: process.cwd() }),
