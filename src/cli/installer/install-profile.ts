@@ -413,6 +413,15 @@ function carriedRecords(prior: PathRecords, kept: readonly PluginId[] = []): Rec
   )));
 }
 
+/** The records that a selection commits, with each entry of a retired plugin that `retirePluginSkills` kept. */
+function committedRecords(env: NodeJS.ProcessEnv, prior: PathRecords, plugins: readonly PluginId[], kept?: readonly PluginId[]): Record<string, PathRecord> {
+  const isRetired = retiredPluginSkillRecordCheck(env);
+  return {
+    ...selectionRecords(carriedRecords(prior, kept), plugins),
+    ...Object.fromEntries(Object.entries(prior).filter(([key, record]) => isRetired(key, record))),
+  };
+}
+
 /**
  * The mandatory runtime dependencies that repo-harness pins in its package
  * dependencies. Bun hoists them beside the CLI package, so a CLI install
@@ -491,6 +500,26 @@ export function unrecordedAntigravitySeatAgents(agentsDir: string, records: Path
 }
 
 /**
+ * A skill entry that a retired plugin put in a host or staged skill root. Pi
+ * records its links under owner `pi`, so there the retired skill name decides.
+ */
+function retiredPluginSkillRecordCheck(env: NodeJS.ProcessEnv): (key: string, record: PathRecord) => boolean {
+  const home = requireHome(env);
+  const names = new Set(loadSkillSurfaceCatalog().retiredPackages.map((entry) => entry.name));
+  const roots = new Set([...hostSkillRoots(home, env), stagedSkillRoot(home)]
+    .map((root) => recordKeyOrNull(env, join(root, FACADE_NAME_PREFIX)))
+    .filter((key): key is string => key !== null)
+    .map((key) => dirname(key)));
+  return (key, record) => {
+    if (record.kind === 'user_managed' || !names.has(basename(key))) return false;
+    if (record.committed.type !== 'symlink' && record.committed.type !== 'directory') return false;
+    if (record.host === 'antigravity') return isRetiredPluginId(record.owner) && antigravityDirMatches(antigravitySkillsDirHostPath(env), dirname(key));
+    if (!isRetiredPluginId(record.owner) && !(record.host === 'pi' && record.owner === 'pi')) return false;
+    return roots.has(dirname(key));
+  };
+}
+
+/**
  * The install surfaces that a path record may name: the host mutation paths,
  * a repo-harness-* facade in a host skill root, and the exact retired fleet
  * paths for retirement and vault recovery. A record outside this set never
@@ -517,18 +546,7 @@ export function supportedPathRecord(env: NodeJS.ProcessEnv): (key: string, recor
   const allowed = keys([...installProfileHostMutationPaths(env), ...effectiveSkillRoots(PLUGIN_IDS, env).flatMap(root => repoHarnessSkills.map(name => join(root, name)))]);
   const fleet = keys(agentFleetTargetPaths(env));
   const facadeRoots = new Set([...keys(hostSkillRoots(requireHome(env), env).map((root) => join(root, FACADE_NAME_PREFIX)))].map((key) => dirname(key)));
-  const retiredSkillNames = new Set(catalog.retiredPackages.map((entry) => entry.name));
-  const retiredSkillRoots = new Set([...keys([...hostSkillRoots(requireHome(env), env), stagedSkillRoot(requireHome(env))].map((root) => join(root, FACADE_NAME_PREFIX)))].map((key) => dirname(key)));
-  const isRetiredPluginSkill = (key: string, record: PathRecord): boolean => {
-    if (!isRetiredPluginId(record.owner) || record.kind === 'user_managed') return false;
-    if (record.committed.type !== 'symlink' && record.committed.type !== 'directory') return false;
-    if (record.host !== 'claude' && record.host !== 'codex' && record.host !== 'pi'
-      && record.host !== 'antigravity' && record.host !== 'staged') return false;
-    if (!retiredSkillNames.has(basename(key))) return false;
-    return record.host === 'antigravity'
-      ? antigravityDirMatches(getAntigravityRoots().skills, dirname(key))
-      : retiredSkillRoots.has(dirname(key));
-  };
+  const isRetiredPluginSkill = retiredPluginSkillRecordCheck(env);
   return (key, record) => {
     if (isRetired(key, record) || isRetiredWazaRule(key, record) || isRetiredWazaSkill(key, record) || isRetiredPluginSkill(key, record)) return true;
     if (!isSurfaceOwner(record.owner)) return false;
@@ -1005,26 +1023,43 @@ function removeRetiredOwnedSurfaces(
   transaction: string,
 ): readonly string[] {
   const records = readPathRecords(env);
-  const retired = Object.keys(records).filter((key) => !ownerSelected(records[key]!, plugins));
+  const isRetiredPluginSkill = retiredPluginSkillRecordCheck(env);
+  // `retirePluginSkills` handles the skills of a retired plugin: the user did not choose that switch, so an edit must not stop it.
+  const retired = Object.keys(records).filter((key) => !ownerSelected(records[key]!, plugins) && !isRetiredPluginSkill(key, records[key]!));
+  const refusal = (path: string) => new Error(`refusing plugin switch because managed surface drifted: ${path}. rh does not delete an edited copy. Move it out of its folder and run the command again.`);
   const planned = retired.find((key) => planPathRevert(key, records[key]!) === 'kept_edited');
-  if (planned) throw new Error(`refusing plugin switch because managed surface drifted: ${planned}`);
-  const catalog = loadSkillSurfaceCatalog();
-  const ownedSkills = new Set(selectionOwnedSkillNames(catalog));
-  const retiredSkills = new Set(catalog.retiredPackages.map((entry) => entry.name));
-  const removedSkills = new Set(retired.filter((key) => {
-    const record = records[key]!;
-    const name = basename(key);
-    return record.host === 'staged' && (ownedSkills.has(name) || (isRetiredPluginId(record.owner) && retiredSkills.has(name)));
-  }).map((key) => basename(key)));
+  if (planned) throw refusal(planned);
+  const ownedSkills = new Set(selectionOwnedSkillNames(loadSkillSurfaceCatalog()));
+  const removedSkills = new Set(retired.filter((key) => records[key]!.host === 'staged' && ownedSkills.has(basename(key))).map((key) => basename(key)));
   // Only an entry that the ledger records under owner `pi`, as rh wrote it, is rh's to remove.
   const piPackages: ReadonlyMap<string, string> = plugins.includes('pi') ? new Map() : recordedPiPackages(env);
   const editedPi = [...piPackages].find(([source, recorded]) => piPackageRemoval(source, recorded, env) === 'edited');
-  if (editedPi) throw new Error(`refusing plugin switch because managed surface drifted: ${editedPi[0]}`);
+  if (editedPi) throw refusal(editedPi[0]);
   for (const [source, recorded] of piPackages) removePiPackage(source, recorded, env);
   const changed = openHostConfigGate({ env }).revertPaths(retired, { transaction }).find((entry) => entry.action === 'kept_edited');
-  if (changed) throw new Error(`refusing plugin switch because managed surface drifted: ${changed.path}`);
+  if (changed) throw refusal(changed.path);
   removeOwnedSkillLockEntries(env, removedSkills);
   return [...piPackages.keys(), ...retired];
+}
+
+/**
+ * Remove the skills of retired plugins inside the install or update transaction.
+ * An unchanged entry goes. An edited one stays with its record, so a later update or uninstall still reports it.
+ */
+export function retirePluginSkills(env: NodeJS.ProcessEnv, transaction: string) {
+  const isRetired = retiredPluginSkillRecordCheck(env);
+  const records = readPathRecords(env);
+  const retired = Object.keys(records).filter((key) => isRetired(key, records[key]!));
+  if (!retired.length) return [];
+  const gate = openHostConfigGate({ env });
+  // Current plugins refresh a device number that changed at a reboot. A retired one has no writer, so do it here before the exact proof.
+  const stale = retired.filter((key) => !pathRecordIsCurrent(key, records[key]!) && pathRecordIsCurrent(key, records[key]!, 'refresh'));
+  if (stale.length) gate.delegate(stale.map((path) => ({ path, owner: records[path]!.owner })), () => {}, { transaction });
+  const entries = gate.revertPaths(retired, { transaction });
+  removeOwnedSkillLockEntries(env, new Set(entries
+    .filter((entry) => entry.action !== 'kept_edited' && records[entry.path]?.host === 'staged')
+    .map((entry) => basename(entry.path))));
+  return entries;
 }
 
 interface HostFragmentRetirementPreviewItem {
@@ -1507,8 +1542,9 @@ export function installStateStatus(
   const piDrift = piExecutable(env) === null || !enabledPlugins(state).includes('pi') ? [] : ownedPiPackages(env).filter((source) => {
     try { return !piPackagePresent(source, env); } catch { return true; }
   });
-  // A file that the user keeps is not rh's to keep current.
-  const surfaceDrift = [...ownership.filter((entry) => entry.kind === 'created' && !entry.current).map((entry) => entry.path), ...piDrift];
+  // A file that the user keeps is not rh's to keep current. An edited skill of a retired plugin has no version to match.
+  const isRetired = retiredPluginSkillRecordCheck(env);
+  const surfaceDrift = [...ownership.filter((entry) => entry.kind === 'created' && !entry.current && !isRetired(entry.path, records[entry.path]!)).map((entry) => entry.path), ...piDrift];
   return {
     ...state,
     ownership,
@@ -1693,8 +1729,7 @@ export function applyInstallSelection(
   const profile = options.profile ?? current?.profile ?? 'local';
   const plan = planInstallSelection(selection, { run: ran, record: plugins }, current, env, profile);
   const { records: prior, outside, unsupported } = readPathRecordSet(env);
-  const records = carriedRecords(prior, kept);
-  const committed = selectionRecords(records, plugins);
+  const committed = committedRecords(env, prior, plugins, kept);
   const recordedVersions = versions(plugins);
   const unchanged = current !== null
     && JSON.stringify({ core: current.core, plugins: current.plugins }) === JSON.stringify(recordedVersions)
@@ -1734,8 +1769,7 @@ export function rollbackInstallSelection(
   if (!current?.previous) throw new Error('no previous install transaction to roll back');
   const plugins = enabledPlugins(current.previous);
   const prior = readPathRecords(env);
-  const records = carriedRecords(prior);
-  const committed = selectionRecords(records, plugins);
+  const committed = committedRecords(env, prior, plugins);
   const restored: InstallState = {
     ...current.previous,
     ...versions(plugins),

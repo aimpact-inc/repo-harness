@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "child_process";
-import { appendFileSync, cpSync, symlinkSync, chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { appendFileSync, cpSync, symlinkSync, chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -12,6 +12,7 @@ import legacyHashedCheckFixture from "../fixtures/evidence/legacy-hashed-check-i
 import type { JsonValue } from "../../src/core/evidence/types";
 import { redactPayloadStrings } from "../../src/core/evidence/redaction";
 import { appendEvidenceEvent, readAcceptedEvents } from "../../src/effects/evidence/event-log";
+import { ObservationViolation, withReadonlyObservation, type ReadonlyObservationIO } from "../../src/effects/readonly-observation";
 import { buildEvidenceEvent } from "../../src/effects/evidence/event-writer";
 import {
   captureGitVirtualTreeSnapshot,
@@ -179,6 +180,42 @@ describe("Git virtual tree snapshot", () => {
       expect(untracked.tree_hash).not.toBe(edited.tree_hash);
       rmSync(join(repoRoot, "source.txt"));
       expect(captureGitVirtualTreeSnapshot(repoRoot).tree_hash).not.toBe(untracked.tree_hash);
+    });
+  });
+});
+
+describe("evidence reads inside a read-only observation", () => {
+  const io = (repoRoot: string): ReadonlyObservationIO => ({
+    readFile: (path) => readFileSync(path),
+    readDirectory: (path) => readdirSync(path),
+    validatePath: (path) => { if (path !== repoRoot && !path.startsWith(`${repoRoot}/`)) throw new ObservationViolation(`outside: ${path}`); },
+    // Git refuses `check-ignore` under literal pathspecs, so the adapter drops the flag there.
+    exec: (file, args, options) => execFileSync(file, args.includes("check-ignore") ? args.filter((arg) => arg !== "--literal-pathspecs") : args, { ...options, encoding: "buffer" }),
+  });
+
+  test("a corrupt evidence tail is refused with no write, and the owner still repairs it", () => {
+    withRepo("observation-corrupt-tail", (repoRoot) => {
+      const events = join(repoRoot, ".ai/harness/evidence/events");
+      const log = join(events, "log.jsonl");
+      mkdirSync(events, { recursive: true });
+      writeFileSync(log, "{broken\n");
+      expect(() => withReadonlyObservation(io(repoRoot), () => readAcceptedEvents(repoRoot))).toThrow("cannot repair");
+      expect(readFileSync(log, "utf8")).toBe("{broken\n");
+      expect(readdirSync(events)).toEqual(["log.jsonl"]);
+      expect(readAcceptedEvents(repoRoot).quarantinedPath).not.toBeNull();
+      expect(readFileSync(log, "utf8")).toBe("");
+    });
+  });
+
+  test("the read-only virtual tree equals the default tree and writes no Git object", () => {
+    withRepo("observation-virtual-tree", (repoRoot) => {
+      writeFileSync(join(repoRoot, "source.txt"), "changed\n");
+      writeFileSync(join(repoRoot, "new.txt"), "untracked\n");
+      const objects = () => execFileSync("git", ["-C", repoRoot, "count-objects", "-v"], { encoding: "utf8" });
+      const expected = captureGitVirtualTreeSnapshot(repoRoot);
+      const before = objects();
+      expect(withReadonlyObservation(io(repoRoot), () => captureGitVirtualTreeSnapshot(repoRoot))).toEqual(expected);
+      expect(objects()).toBe(before);
     });
   });
 });

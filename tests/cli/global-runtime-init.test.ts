@@ -1443,6 +1443,31 @@ describe('install command global runtime bootstrap', () => {
     }
   }, 30_000);
 
+  test.each([true, false])('Mermaid projection through a linked host skill root (target exists: %s) follows the gate or fails with staging compensated', (present) => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'rh-linked-host-')));
+    const source = join(tmp, 'source'), home = join(tmp, 'home'), outside = join(tmp, 'outside'), bin = join(tmp, 'bin');
+    try {
+      mkdirSync(join(home, '.codex'), { recursive: true }); mkdirSync(bin);
+      setupFakeSource(source); writeFakeHc(bin); writeFakeSkillsCli(tmp, bin);
+      writeExecutable(tmp, join(bin, 'bun'), '#!/bin/bash\nif [[ "$1" == --version ]]; then echo 1.4.0; exit 0; fi\nexit 0\n');
+      writeExecutable(tmp, join(bin, 'bunx'), '#!/bin/bash\nmkdir -p "$HOME/.agents/skills/mermaid"; printf "# mermaid\\n" > "$HOME/.agents/skills/mermaid/SKILL.md"\n');
+      if (present) { mkdirSync(outside); writeFileSync(join(outside, 'keep.txt'), 'user\n'); }
+      symlinkSync(outside, join(home, '.codex', 'skills'), 'dir');
+      const env = { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:${process.env.PATH ?? ''}`, REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') };
+      const result = runGlobalRuntimeSetup({ sourceRoot: source, cwd: tmp, target: 'codex', plugins: [], installCli: false, syncSkill: false, hostAdapters: false, externalSkills: true, env });
+      const step = result.steps.find((entry) => entry.step === 'configure Mermaid skill');
+      expect(step?.status, step?.detail).toBe(present ? 'ok' : 'failed');
+      if (present) {
+        expect(readFileSync(join(outside, 'mermaid', 'SKILL.md'), 'utf8')).toBe('# mermaid\n');
+        expect(ownedPath(env, join(home, '.codex', 'skills', 'mermaid'))).not.toBeNull();
+        expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('user\n');
+      } else {
+        expect(existsSync(join(home, '.agents', 'skills', 'mermaid'))).toBe(false);
+        expect(existsSync(outside)).toBe(false);
+      }
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
   test('installs CLI, hooks, and Mermaid without Waza or setup-plugins.sh', () => {
     registerArchitecturePlugin();
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-global-init-'));

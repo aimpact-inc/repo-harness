@@ -8,7 +8,7 @@ import { globalContextPath, type GlobalContextRefreshPlan } from "../../installe
 import { CLI_NAME, namesRetiredCli, RETIRED_CLI_NAME } from "../../../core/skill-surface/cli-name";
 import { shellQuote } from "../../../core/shell-quote";
 import type { InstallTargetSpec } from "../install";
-import { formatRetiredWazaHostSurfaceEntry, retireAgentFleet, retireWazaHostSurfaces } from "../../installer/install-profile";
+import { formatRetiredWazaHostSurfaceEntry, retireAgentFleet, retirePluginSkills, retireWazaHostSurfaces } from "../../installer/install-profile";
 import { homeDir, hostIds } from './shared';
 import type { GlobalRuntimeStep } from './types';
 
@@ -108,6 +108,21 @@ export function retireFleet(env: NodeJS.ProcessEnv, transaction: string): Global
     return { step, status: 'ok', detail };
   } catch (error) {
     return { step, status: 'failed', detail: (error as Error).message };
+  }
+}
+export const RETIRED_PLUGIN_SKILLS_STEP = 'retire skills of removed plugins';
+export function retirePluginSkillsStep(env: NodeJS.ProcessEnv, transaction: string): GlobalRuntimeStep | null {
+  const step = RETIRED_PLUGIN_SKILLS_STEP;
+  try {
+    const entries = retirePluginSkills(env, transaction);
+    if (!entries.length) return null;
+    const detail = entries.map(entry => {
+      if (entry.action === 'kept_edited') return `${entry.path}: kept, because it is not the copy that rh wrote. rh no longer ships this skill. Delete the copy if you do not need it.`;
+      return `${entry.path}: ${entry.action === 'removed' ? 'removed' : 'already absent, released the ownership record'}.`;
+    }).join(' ');
+    return { step, status: 'ok', detail };
+  } catch (error) {
+    return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
   }
 }
 export const RETIRED_WAZA_HOST_SURFACES_STEP = 'retire Waza host surfaces';

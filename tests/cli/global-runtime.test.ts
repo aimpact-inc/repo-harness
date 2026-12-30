@@ -427,7 +427,7 @@ describe('runtime ignore rules step', () => {
     writeFileSync(codexSkills, 'not a directory\n');
     const result = update({}, ['cross-review']);
     expect(result.exitCode).toBe(1);
-    expect(result.steps.find(entry => entry.status === 'failed')).toBeDefined();
+    expect(result.steps.filter(entry => entry.status === 'failed').map(entry => entry.step)).toEqual(['cross-review skills']);
     expect(step(result, 'write runtime ignore rules')?.status).toBe('ok');
     expect(step(result, RETIRE)?.status).toBe('ok');
     expect(readFileSync(userExcludes)).toEqual(userBytes);
