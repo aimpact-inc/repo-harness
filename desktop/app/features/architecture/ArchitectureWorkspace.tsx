@@ -903,16 +903,21 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               </TabsList>
             </Tabs>
             {provenance()}
-            <ArchitectureDocsActionBar
-              repositoryId={repoId()}
-              origin={props.origin}
-              refreshGeneration={effectiveGeneration()}
-              initialStatus={props.initialDocsStatus}
-              readStatus={props.readDocsStatus}
-              dispatchRun={props.dispatchDocsRun}
-              onOpenDoc={props.onOpenDoc}
-              onCompleted={() => docsRefresh.update((n) => n + 1)}
-            />
+            {/* The status and the run belong to one repository, so another repository gets a new bar. */}
+            <Each of={[repoId()]} key={(id) => id}>
+              {(id) => (
+                <ArchitectureDocsActionBar
+                  repositoryId={id()}
+                  origin={props.origin}
+                  refreshGeneration={effectiveGeneration()}
+                  initialStatus={props.initialDocsStatus}
+                  readStatus={props.readDocsStatus}
+                  dispatchRun={props.dispatchDocsRun}
+                  onOpenDoc={props.onOpenDoc}
+                  onCompleted={() => docsRefresh.update((n) => n + 1)}
+                />
+              )}
+            </Each>
           </View>
 
           <If when={view() === "history"}>

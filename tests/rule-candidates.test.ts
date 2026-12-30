@@ -497,6 +497,32 @@ describe('rh rules risk', () => {
     } finally { rmSync(repo, { recursive: true, force: true }); }
   });
 
+  test('reads only the changes of the branch when the base moved ahead of it', () => {
+    const repo = tmpWorkspace('rules-risk-behind');
+    try {
+      initGitRepo(repo);
+      mkdirSync(join(repo, 'src/effects/host-config'), { recursive: true });
+      writeFileSync(join(repo, 'README.md'), '# App\n');
+      commitAll(repo, 'init');
+      const start = run('git', ['rev-parse', 'HEAD'], repo).stdout.trim();
+      writeFileSync(join(repo, 'src/effects/host-config/gate.ts'), 'export const gate = true;\n');
+      commitAll(repo, 'base moves');
+      const base = run('git', ['rev-parse', 'HEAD'], repo).stdout.trim();
+      expect(run('git', ['checkout', '-q', '-b', 'behind', start], repo).status).toBe(0);
+
+      writeFileSync(join(repo, 'README.md'), '# App v2\n');
+      const readmeOnly = { tier: 'low', review_seats: 0, paths: ['README.md'] };
+      expect(JSON.parse(risk(repo, '--base', base, '--worktree', '--json').stdout)).toMatchObject(readmeOnly);
+      expect(JSON.parse(risk(repo, '--base', base, '--json').stdout)).toMatchObject(readmeOnly);
+
+      mkdirSync(join(repo, 'src/core/security'), { recursive: true });
+      writeFileSync(join(repo, 'src/core/security/token.ts'), 'export const token = true;\n');
+      expect(JSON.parse(risk(repo, '--base', base, '--json').stdout)).toMatchObject({
+        tier: 'dual', review_seats: 2, paths: ['README.md', 'src/core/security/token.ts'],
+      });
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  });
+
   test('fails closed with exit 2 on malformed policy.json or invalid review.i3_paths', () => {
     const repo = tmpWorkspace('rules-risk-bad-policy');
     try {

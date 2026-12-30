@@ -556,23 +556,13 @@ export function runRulesRisk(input: {
   const repoRoot = git(input.cwd, ['rev-parse', '--show-toplevel'], 'repository_unavailable').trim();
   const baseCommit = commit(repoRoot, input.base, 'base_unavailable');
   const i3Paths = readPolicyI3Paths(repoRoot);
-  let diffArgs: string[];
-  let includeUntracked = false;
-  if (input.worktree) {
-    diffArgs = ['diff', ...DIFF_ARGS, '--name-status', '-z', baseCommit, '--'];
-    includeUntracked = true;
-  } else {
-    const headCommit = commit(repoRoot, input.head ?? 'HEAD', 'head_unavailable');
-    if (input.head === undefined && headCommit === baseCommit) {
-      diffArgs = ['diff', ...DIFF_ARGS, '--name-status', '-z', baseCommit, '--'];
-      includeUntracked = true;
-    } else {
-      const start = git(repoRoot, ['merge-base', baseCommit, headCommit], 'merge_base_unavailable').trim();
-      diffArgs = ['diff', ...DIFF_ARGS, '--name-status', '-z', start, headCommit, '--'];
-    }
-  }
+  const headCommit = commit(repoRoot, input.head ?? 'HEAD', 'head_unavailable');
+  const start = git(repoRoot, ['merge-base', baseCommit, headCommit], 'merge_base_unavailable').trim();
+  // A branch without its own commit has only working-tree changes, also when the base moved ahead of it.
+  const worktree = input.worktree === true || (input.head === undefined && headCommit === start);
+  const diffArgs = ['diff', ...DIFF_ARGS, '--name-status', '-z', start, ...(worktree ? [] : [headCommit]), '--'];
   const paths = parseRiskDiffPaths(git(repoRoot, diffArgs, 'diff_unavailable'));
-  if (includeUntracked) {
+  if (worktree) {
     const untracked = git(repoRoot, ['ls-files', '-z', '--others', '--exclude-standard'], 'diff_unavailable')
       .split('\0')
       .filter(Boolean);
@@ -763,8 +753,8 @@ export function buildRulesCommand(loadTierAuthority: () => Promise<TierCheckAuth
     .command('risk')
     .description('Classify diff risk (low, medium, dual) from path-visible hazards, High signals, decision docs, and review.i3_paths')
     .option('--base <rev>', 'base commit to compare against', 'origin/main')
-    .option('--head <rev>', 'head commit to compare (defaults to HEAD; diffs worktree when HEAD equals --base)')
-    .option('--worktree', 'diff the working tree and untracked files against --base')
+    .option('--head <rev>', 'head commit to compare (defaults to HEAD; diffs the working tree when HEAD has no commit of its own)')
+    .option('--worktree', 'diff the working tree and untracked files against the merge-base with --base')
     .option('--repo <path>', 'repository root to inspect (default: the working directory)')
     .option('--json', 'print the JSON risk document instead of text lines')
     .action((options: RulesRiskOptions) => {
