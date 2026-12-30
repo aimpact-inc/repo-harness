@@ -112,7 +112,9 @@ export function reviewGateSkip(board: BoardV1, pr: BoardPullRequestV1): { readon
   if (pr.is_draft) return { reason: 'draft', detail: 'review requires a ready pull request' };
   // Review and CI run at the same time; the merge still needs both. GitHub creates the check run of
   // `Required / CI` only after the jobs that it needs, so a running CI reads as `missing`.
-  if (pr.required_check.status === 'failure') return { reason: 'ci_failed', detail: requiredCheckDetail(pr.required_check) };
-  if (pr.required_check.status === 'unavailable') return { reason: 'ci_unavailable', detail: requiredCheckDetail(pr.required_check) };
+  // The joined status reads `missing` or `pending` before `failure`, so read each context too.
+  const check = pr.required_check;
+  if (check.status === 'unavailable') return { reason: 'ci_unavailable', detail: requiredCheckDetail(check) };
+  if (check.status === 'failure' || check.contexts.some(context => context.status === 'failure')) return { reason: 'ci_failed', detail: requiredCheckDetail(check) };
   return null;
 }

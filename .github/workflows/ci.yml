@@ -76,7 +76,8 @@ jobs:
 
   # One runner holds every static check: each check runs for seconds, and one job per
   # check waits for its own runner. A failed check does not hide the later checks.
-  # A push to main runs only selection. A documentation-only diff runs only the ledger check.
+  # A push to main runs only selection. A documentation-only diff runs the ledger check and, on a
+  # ready PR, the test budget report.
   static-checks:
     name: Static checks
     needs: selection

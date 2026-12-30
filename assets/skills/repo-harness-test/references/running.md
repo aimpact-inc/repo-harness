@@ -71,8 +71,8 @@ in any other run as "not covered here" rather than "passed".
 `scripts/select-ci-coverage.ts#selectCoverage` picks the mode:
 
 - `affected`: a pull request. CI runs typecheck and the affected test files.
-  Three `verify` shards split the files by recorded duration
-  (`CI_SHARD=<index>/<total>`). Shard 0 also runs typecheck.
+  Four `verify` shards split the files by recorded duration
+  (`CI_SHARD=<index>/<total>`). The `static-checks` job runs typecheck.
 - `report`: a push to `main`. CI records the result and runs no tests.
 - `daily`: the schedule or `workflow_dispatch` on `main`. CI runs the full
   suite and the native matrices.
@@ -95,7 +95,8 @@ passes `isDocumentationPath` selects every test that
 `scripts/ci-documentation-consumers.ts` finds. A documentation-only diff selects
 only the tests that name a changed document; with none, selection outputs mode
 `documentation` and no build or test job runs. The HOME matrix, the Windows
-jobs and the Desktop packages run only in the daily run on `main`.
+jobs and the Desktop packages run in the daily run on `main`, not on a PR. A
+manual dispatch of `desktop.yml` also builds the packages.
 
 Replay the selector over recent history before claiming a lane split works:
 

@@ -80,11 +80,13 @@ test('a ready pull request starts; every other state is skipped with its reason'
 
 test('a review starts while Required / CI still runs', () => {
   const running = (status: 'pending' | 'missing') => ({ status, contexts: [{ name: 'Required / CI', status }] }) as const;
+  const failedWhile = (status: 'pending' | 'missing') => ({ status, contexts: [{ name: 'Required / CI', status: 'failure' }, { name: 'Lint', status }] }) as const;
   expect(label(plan([
     pr(1, { required_check: running('pending') }), pr(2, { required_check: running('missing') }),
     pr(3, { tier: 'medium', writer_family: 'anthropic', required_check: running('missing') }),
     pr(4, { tier: 'low', required_check: running('missing') }), pr(5, { is_draft: true, required_check: running('missing') }),
-  ]))).toEqual(['1:start', '2:start', '3:start', '4:accepted', '5:draft']);
+    pr(6, { required_check: failedWhile('pending') }), pr(7, { required_check: failedWhile('missing') }),
+  ]))).toEqual(['1:start', '2:start', '3:start', '4:accepted', '5:draft', '6:ci_failed', '7:ci_failed']);
 });
 
 const seatsOf = (decision: ReviewDecisionV1 | undefined) => decision?.action === 'start' ? decision.seats.map(entry => entry.seat) : [];
