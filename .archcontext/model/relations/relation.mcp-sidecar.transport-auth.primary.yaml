@@ -1,6 +1,0 @@
-schemaVersion: archcontext.relation/v1
-id: relation.mcp-sidecar.transport-auth.primary
-kind: calls
-source: component.mcp-sidecar.transport-auth
-target: component.mcp-sidecar.primary
-intent: "Create the MCP server for the stdio session and dispatch its tool calls"

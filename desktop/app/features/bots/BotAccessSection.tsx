@@ -1,27 +1,17 @@
-import { computed, signal, Text, View } from "nsh";
+import { computed, Text, View } from "nsh";
 import { ageWords } from "../../api/reads";
 import { hcRepairCommands } from "../../api/hc-repair";
 import { NOTIFY_CHANNELS, NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from "@rh/core/decision/notify-relay-record";
-import type {
-  BotAccessSnapshotV1,
-  HcTerminalStatus,
-  McpAuditProjection,
-  McpDoctorProjection,
-  RegistryRepoProjection,
-} from "@rh/core/operator/bot-access";
+import type { BotAccessSnapshotV1, HcTerminalStatus } from "@rh/core/operator/bot-access";
 import type { NotifyDeliveryState } from "@rh/core/operator/notify-status";
 import { t } from "../../i18n";
 import {
   Alert,
   AlertDescription,
   AlertTitle,
-  Badge,
   Card,
-  CardDescription,
   CardHeader,
   CardTitle,
-  Collapsible,
-  CollapsibleTrigger,
   Empty,
   EmptyDescription,
   EmptyHeader,
@@ -33,20 +23,7 @@ import {
 } from "../../ui";
 import { CommandLine } from "../../components/CommandLine";
 import { StatusMark, type StatusTone } from "../../components/StatusMark";
-import {
-  botLabel,
-  MCP_ACCESS_COMMAND,
-  MCP_DOCTOR_COMMAND,
-  MCP_SERVE_COMMAND,
-  type BotAccessReason,
-  type BotAccessState,
-} from "./bots-api";
-
-const AUDIT_TONE: Readonly<Record<McpAuditProjection["status"], StatusTone>> = {
-  ok: "success",
-  blocked: "warning",
-  failed: "destructive",
-};
+import type { BotAccessReason, BotAccessState } from "./bots-api";
 
 const DELIVERY_TONE: Readonly<Record<NotifyDeliveryState, StatusTone>> = {
   succeeded: "success",
@@ -64,7 +41,6 @@ const HC_STATUS_TONE: Readonly<Record<HcTerminalStatus, StatusTone>> = {
   unknown: "muted",
 };
 
-type Registry = BotAccessSnapshotV1["registry"];
 type Notify = BotAccessSnapshotV1["notify"];
 type Hc = BotAccessSnapshotV1["hc"];
 type Ok<T> = Extract<T, { readonly state: "ok" }>;
@@ -123,160 +99,6 @@ function BotAccessNotice(props: { readonly access: BotAccessState }) {
         )}
       </If>
     </>
-  );
-}
-
-function mcpProblems(doctor: McpDoctorProjection): readonly string[] {
-  return [
-    ...(doctor.legacy_full_disk_read ? [t("bots.mcp.warn.legacyFullDisk")] : []),
-    ...(doctor.unsafe_allowed_root_count > 0
-      ? [t("bots.mcp.warn.unsafeRoots", { count: doctor.unsafe_allowed_root_count })]
-      : []),
-    ...(doctor.config_version_ok ? [] : [t("bots.mcp.warn.configVersion")]),
-  ];
-}
-
-function LastCall(props: { readonly snapshot: BotAccessSnapshotV1; readonly entry: McpAuditProjection }) {
-  const bot = () => {
-    const label = botLabel(props.snapshot, props.entry.bot);
-    return label.kind === "registered"
-      ? label.name
-      : t(label.kind === "unregistered" ? "bots.bot.unregistered" : "bots.bot.unknown");
-  };
-  return (
-    <View class="flex-row flex-wrap items-center gap-1.5">
-      <StatusMark tone={AUDIT_TONE[props.entry.status]} />
-      <Text class="font-mono text-sm text-foreground">{props.entry.tool}</Text>
-      <Text class="text-xs text-muted-foreground">
-        {`· ${t(`bots.mcp.call.${props.entry.status}`)} · ${t("bots.ago", {
-          age: ageWords(props.entry.at, Date.now()),
-        })} · ${bot()}`}
-      </Text>
-    </View>
-  );
-}
-
-const repoName = (repo: RegistryRepoProjection) => repo.label ?? repo.repo_id;
-/** A read-only repository without a call is the default state; only its name matters. */
-const isDefaultRepo = (repo: RegistryRepoProjection) =>
-  repo.access_mode === "read_only" && repo.last_audit.state === "missing";
-/** The path is gone, so the stale registration row owns it. */
-const isGone = (repo: RegistryRepoProjection) =>
-  repo.last_audit.state === "unavailable" && repo.last_audit.reason === "repository_missing";
-
-function RepositoryAccess(props: { readonly snapshot: BotAccessSnapshotV1; readonly registry: Ok<Registry> }) {
-  const open = signal(false);
-  const live = () => props.registry.repos.filter((repo) => !isGone(repo));
-  const shown = () => live().filter((repo) => !isDefaultRepo(repo));
-  const quiet = () => live().filter(isDefaultRepo);
-  return (
-    <View class="gap-3">
-      <If when={live().length === 0}>
-        <Text class="text-sm text-muted-foreground">{t("bots.mcp.repositoriesEmpty")}</Text>
-      </If>
-      <View>
-        <Each of={shown()} key={(repo) => repo.repo_id}>
-          {(repo) => (
-            <View>
-              <Separator />
-              <View class="px-3 py-2.5 flex-row flex-wrap items-center justify-between gap-2">
-                <View class="flex-row items-center gap-2">
-                  <Text class="text-sm font-medium text-strong">{repoName(repo())}</Text>
-                  <Badge variant={repo().access_mode === "read_write" ? "warning" : "secondary"}>
-                    {t(`bots.mcp.mode.${repo().access_mode}`)}
-                  </Badge>
-                </View>
-                <If when={repo().last_audit.state === "missing"}>
-                  <Text class="text-xs text-muted-foreground">{t("bots.mcp.noCall")}</Text>
-                </If>
-                <If when={repo().last_audit.state === "unavailable"}>
-                  <Text class="text-sm text-warning-text">{t("bots.mcp.auditUnreadable")}</Text>
-                </If>
-                <If when={okOf(repo().last_audit)}>
-                  {(audit) => <LastCall snapshot={props.snapshot} entry={audit().entry} />}
-                </If>
-              </View>
-            </View>
-          )}
-        </Each>
-        <If when={quiet().length > 0}>
-          <View>
-            <Separator />
-            <Collapsible
-              open={open()}
-              class="py-2"
-              trigger={
-                <CollapsibleTrigger
-                  testID="mcp-quiet-repositories"
-                  open={open()}
-                  onOpenChange={(next) => open.set(next)}
-                >
-                  {t("bots.mcp.quiet", { count: quiet().length })}
-                </CollapsibleTrigger>
-              }
-            >
-              <View class="flex-row flex-wrap gap-1.5 px-3 pt-1 pb-1">
-                <Each of={quiet()} key={(repo) => repo.repo_id}>
-                  {(repo) => <Badge variant="outline">{repoName(repo())}</Badge>}
-                </Each>
-              </View>
-            </Collapsible>
-          </View>
-        </If>
-      </View>
-      <View class="gap-1.5">
-        <Text class="text-xs text-muted-foreground">{t("bots.mcp.changeAccess")}</Text>
-        <CommandLine command={MCP_ACCESS_COMMAND} />
-      </View>
-    </View>
-  );
-}
-
-/** What MCP is for, the command that a client runs, and which repositories a client can read or write. */
-function McpSection(props: { readonly snapshot: BotAccessSnapshotV1 | null }) {
-  return (
-    <View testID="mcp-section" class="gap-4">
-      <Card size="sm" class="gap-3">
-        <CardHeader class="gap-1.5">
-          <CardTitle>{t("bots.mcp.title")}</CardTitle>
-          <CardDescription>{t("bots.mcp.lead")}</CardDescription>
-        </CardHeader>
-        <CommandLine command={MCP_SERVE_COMMAND} />
-        <If when={props.snapshot && failureOf(props.snapshot.mcp)}>
-          {(failure) => (
-            <View class="gap-2">
-              <StatusLine tone="destructive">{t(`bots.mcp.reason.${failure().reason}`)}</StatusLine>
-              <CommandLine command={MCP_DOCTOR_COMMAND} />
-            </View>
-          )}
-        </If>
-        <If when={props.snapshot && okOf(props.snapshot.mcp)}>
-          {(mcp) => (
-            <Each of={mcpProblems(mcp().doctor)} key={(problem) => problem}>
-              {(problem) => <StatusLine tone="warning">{problem()}</StatusLine>}
-            </Each>
-          )}
-        </If>
-      </Card>
-
-      <If when={props.snapshot}>
-        {(snapshot) => (
-          <Card size="sm" class="gap-3">
-            <CardHeader>
-              <CardTitle>{t("bots.mcp.repositories")}</CardTitle>
-            </CardHeader>
-            <If when={failureOf(snapshot().registry)}>
-              {(failure) => (
-                <StatusLine tone="destructive">{t(`bots.mcp.registry.${failure().reason}`)}</StatusLine>
-              )}
-            </If>
-            <If when={okOf(snapshot().registry)}>
-              {(registry) => <RepositoryAccess snapshot={snapshot()} registry={registry()} />}
-            </If>
-          </Card>
-        )}
-      </If>
-    </View>
   );
 }
 
@@ -440,16 +262,13 @@ function HcSection(props: { readonly snapshot: BotAccessSnapshotV1 }) {
   );
 }
 
-/** What a Bot can reach on this machine: the MCP server, or the notifications and the terminals that get them. */
-export function BotAccessSection(props: { readonly access: BotAccessState; readonly area: "mcp" | "notify" }) {
+/** Notifications and the hc task terminals that receive them. */
+export function BotAccessSection(props: { readonly access: BotAccessState }) {
   const snapshot = computed(() => (props.access.kind === "ready" ? props.access.snapshot : null));
   return (
     <View testID="bot-access-section" class="gap-4">
       <BotAccessNotice access={props.access} />
-      <If when={props.area === "mcp"}>
-        <McpSection snapshot={snapshot()} />
-      </If>
-      <If when={props.area === "notify" ? snapshot() : null}>
+      <If when={snapshot()}>
         {(shown) => (
           <View class="gap-4">
             <NotifySection snapshot={shown()} />

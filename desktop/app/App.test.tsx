@@ -563,7 +563,7 @@ describe("Batch 3B pure helpers", () => {
 describe("Batch 3B workspaces headless UI", () => {
   test("EnvironmentPage shows one overview, opens one settings area at a time and shows the setup wait only where the setup is read", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx", { width: 920, height: 620 });
-    const blocks = ["overview", "seats", "skills", "hooks", "mcp", "notify", "repository"];
+    const blocks = ["overview", "seats", "skills", "hooks", "notify", "repository"];
     const wait = "Reading configuration (about 20 s)";
     const shownBlocks = () => blocks.filter((id) => app.shows(`id:environment-block-${id}`));
     expect(app.shows("id:environment-page")).toBe(true);
@@ -605,12 +605,6 @@ describe("Batch 3B workspaces headless UI", () => {
 
     await app.press("id:environment-open-hooks");
     expect(app.texts()).toContain("session-start-context");
-    await app.press("id:environment-back");
-
-    await app.press("id:environment-open-mcp");
-    expect(app.texts()).toContain("rh mcp serve");
-    expect(app.texts().join(" ")).toContain("Dot");
-    expect(app.texts()).toContain("architecture.map");
     await app.press("id:environment-back");
 
     await app.press("id:environment-open-notify");

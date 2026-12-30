@@ -151,8 +151,6 @@ describe("Sidebar", () => {
         },
         "bot-access": {
           protocol: 2, kind: "operator_bot_access", observed_at: "2026-12-20T03:15:00.000Z",
-          bots: { state: "ok", bots: [] }, mcp: { state: "unavailable", reason: "mcp_doctor_failed" },
-          registry: { state: "unavailable", reason: "registry_unavailable" },
           hc: {
             state: "ok", version: { state: "ok", value: { state: "mismatch", ...versions } },
             herdr_app: { state: "not_pinned" }, terminals: { state: "unavailable", reason: "hc_version_mismatch" },

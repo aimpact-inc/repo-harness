@@ -15,7 +15,7 @@ import { skillAbnormal } from "../setup/setup-api";
 import type { WorkerFamily } from "../home/home-view";
 
 /** The settings areas that open from a row of the overview. */
-export type EnvironmentDetail = "seats" | "skills" | "hooks" | "mcp" | "notify" | "repository";
+export type EnvironmentDetail = "seats" | "skills" | "hooks" | "notify" | "repository";
 
 /** One line of the overview. A null `tone` has no state to show. */
 export interface EnvironmentRow {
@@ -167,22 +167,14 @@ function hooksRow(setup: SetupSnapshotV2 | null): EnvironmentRow {
 }
 
 function accessRows(access: BotAccessState): readonly EnvironmentRow[] {
-  const mcp = (tone: StatusTone, value: string): EnvironmentRow => ({
-    id: "mcp", tone, label: t("console.env.mcp"), value, detail: "mcp",
-  });
   const notify = (tone: StatusTone, value: string): EnvironmentRow => ({
     id: "notify", tone, label: t("console.env.notify"), value, detail: "notify",
   });
   if (access.kind !== "ready") {
-    return [mcp("muted", t("console.env.notRead")), notify("muted", t("console.env.notRead"))];
+    return [notify("muted", t("console.env.notRead"))];
   }
-  const { mcp: doctor, notify: relay } = access.snapshot;
+  const { notify: relay } = access.snapshot;
   return [
-    doctor.state !== "ok"
-      ? mcp("warning", t("console.env.unreadable"))
-      : doctor.doctor.registered_repo_count === 0
-        ? mcp("muted", t("console.env.mcp.off"))
-        : mcp("success", t("console.env.mcp.ok", { count: doctor.doctor.registered_repo_count })),
     relay.state === "ok"
       ? notify("success", t("console.env.notify.ok"))
       : relay.reason === "relay_stopped"
@@ -195,7 +187,7 @@ function accessRows(access: BotAccessState): readonly EnvironmentRow[] {
   ];
 }
 
-/** Skills, hooks, MCP and notifications, one line each. A value that no read gave says so. */
+/** Skills, hooks and notifications, one line each. A value that no read gave says so. */
 export function extraRows(setup: SetupSnapshotV2 | null, access: BotAccessState): readonly EnvironmentRow[] {
   return [skillsRow(setup), hooksRow(setup), ...accessRows(access)];
 }

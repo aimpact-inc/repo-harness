@@ -1,23 +1,13 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, parse } from 'node:path';
 import {
-  BOT_ACCESS_CWD,
   collectBotAccess,
-  MCP_DOCTOR_ARGV,
-  runBotAccessCommand,
   startBotAccessCollector,
-  type BotAccessCommand,
 } from '../../src/effects/operator/bot-access';
 import type { NotifyCacheV1 } from '../../src/effects/operator/notify-collector';
 import type { NotifyChannelDeliveryStatus } from '../../src/effects/operator/notify-status';
-import { MCP_AUDIT_LOG_RELATIVE_PATH } from '../../src/core/public-projections/mcp-audit-log';
-import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
-import { decodeBotAccessSnapshot, projectMcpAuditEntry, projectMcpDoctor, type BotAccessSnapshotV1 } from '../../src/core/operator/bot-access';
-import { botRegistryPath, registerBot } from '../../src/effects/bot-registry';
+import { decodeBotAccessSnapshot, type BotAccessSnapshotV1 } from '../../src/core/operator/bot-access';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 import { fakeHc } from '../helpers/fake-hc';
-import { recordPluginSelection } from '../helpers/install-ownership';
 
 const NOW = new Date('2026-10-27T00:00:00.000Z');
 const SLACK_URL = 'https://hooks.slack.example/services/T0/B0/webhook-secret-0006';
@@ -40,42 +30,13 @@ const notifyOk = (): NotifyCacheV1 => ({ state: 'ok', value: notifyStatus });
 /** The collector reads hc through a fake on PATH, so no test reaches a real core. */
 function fixture() {
   const hc = fakeHc('rh-bot-access', 'demo-repo');
-  const { root, repo } = hc;
-  const home = hc.env.REPO_HARNESS_HOME!;
-  mkdirSync(join(repo, '.ai', 'harness', 'mcp'), { recursive: true });
-  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 3, repos: [{
-    id: repoHarnessRepoIdFor(repo), path: repo, accessMode: 'read_write', source: 'manual', registeredAt: NOW.toISOString(), lastSeenAt: NOW.toISOString(),
-  }] }));
-  writeFileSync(join(repo, MCP_AUDIT_LOG_RELATIVE_PATH), [
-    { timestamp: '2026-10-25T00:00:00.000Z', tool: 'read_file', status: 'ok', actor: 'mcp:planner', relativePaths: ['docs/a.md'] },
-    { timestamp: '2026-10-26T00:00:00.000Z', tool: 'write_plan', status: 'failed', actor: 'mcp:executor', botId: 'hermes', targetPath: join(repo, 'plans/x.md'), error: 'stderr-secret' },
-  ].map(row => JSON.stringify(row)).join('\n') + '\n{"torn":');
-  registerBot({ bot_id: 'hermes', name: 'Hermes', host: 'Hermes', slack_bot_id: 'B012ABC', herdr_agent: 'hermes', now: NOW }, { REPO_HARNESS_HOME: home });
   const env: NodeJS.ProcessEnv = { ...process.env, ...hc.env };
-  recordPluginSelection(env, ['mcp']);
-  return { root, home, repo, env, hc, cleanup: hc.cleanup };
+  return { root: hc.root, env, hc, cleanup: hc.cleanup };
 }
 
 function hcOk(snapshot: BotAccessSnapshotV1): Extract<BotAccessSnapshotV1['hc'], { state: 'ok' }> {
   if (snapshot.hc.state !== 'ok') throw new Error(`hc section ${snapshot.hc.reason}`);
   return snapshot.hc;
-}
-
-function doctorReport(root: string) {
-  return {
-    status: 'ready_user', repo: root,
-    mcp: {
-      packageVersion: '0.24.3', storageDir: join(root, 'home'), configVersion: 3, configVersionOk: true, localConfig: true,
-      permissions: { fullDiskRead: false, allowedRootCount: 1, allowedRoots: [{ path: join(root, 'repos'), exists: true, readable: true }], unsafeAllowedRoots: [root], registeredRepoCount: 1, legacyFullDiskReadDetected: false },
-      capabilities: { workspaceReader: true, workflowPlanner: true, workflowExecutor: false },
-    },
-  };
-}
-
-function recorder(responses: (file: string, args: readonly string[]) => ReturnType<BotAccessCommand>) {
-  const calls: { file: string; args: readonly string[]; env: NodeJS.ProcessEnv; cwd: string }[] = [];
-  const run: BotAccessCommand = (file, args, options) => { calls.push({ file, args, env: options.env, cwd: options.cwd }); return responses(file, args); };
-  return { calls, run };
 }
 
 function expectNoLeak(snapshot: unknown, root: string) {
@@ -86,7 +47,7 @@ function expectNoLeak(snapshot: unknown, root: string) {
 }
 
 describe('Bot access collector', () => {
-  test('projects MCP, registry, audit, hc and notify without secrets, absolute paths or terminal text', async () => {
+  test('projects hc and notify without secrets, absolute paths or terminal text', async () => {
     const f = fixture();
     try {
       f.hc.setSnapshot(4, [
@@ -94,19 +55,10 @@ describe('Bot access collector', () => {
         { address: 't12', name: 'task-1f0c2a9e4b7d3c5a8e61', status: { state: 'working', app: 'claude' } },
         { address: 't7', name: '/private/name', status: null },
       ]);
-      const { calls, run } = recorder(async () => ({ ok: true, stdout: JSON.stringify(doctorReport(f.root)) }));
       const notifyCalls: unknown[] = [];
-      const snapshot = await collectBotAccess({ env: f.env, now: () => NOW, run_command: run,
+      const snapshot = await collectBotAccess({ env: f.env, now: () => NOW,
         read_notify: () => { notifyCalls.push('read'); return notifyOk(); } });
 
-      expect(snapshot.mcp).toMatchObject({ state: 'ok', doctor: { config_version_ok: true, registered_repo_count: 1, allowed_root_count: 1, unsafe_allowed_root_count: 1 } });
-      expect(snapshot.bots).toEqual({ state: 'ok', bots: [
-        { bot_id: 'hermes', name: 'Hermes', host: 'Hermes', slack_bot_id: 'B012ABC', herdr_agent: 'hermes' },
-      ] });
-      expect(snapshot.registry).toEqual({ state: 'ok', authorization_revision: 3, registry_revision: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u), repos: [{
-        repo_id: repoHarnessRepoIdFor(f.repo), label: 'demo-repo', access_mode: 'read_write',
-        last_audit: { state: 'ok', entry: { at: '2026-10-26T00:00:00.000Z', tool: 'write_plan', status: 'failed', bot: { state: 'registered', bot_id: 'hermes' } } },
-      }] });
       expect(snapshot.hc).toEqual({
         state: 'ok',
         version: { state: 'ok', value: { state: 'aligned', expected: { min_version: HC_MIN_VERSION }, actual: { version: HC_MIN_VERSION } } },
@@ -120,41 +72,18 @@ describe('Bot access collector', () => {
       expect(snapshot.notify).toEqual({ state: 'ok', ...notifyStatus });
       // One cache read per cycle; the notify probes belong to the notify collector.
       expect(notifyCalls).toEqual(['read']);
-      expect(calls.some(call => call.args.includes('plugin'))).toBe(false);
       expectNoLeak(snapshot, f.root);
       expect(JSON.stringify(snapshot)).not.toMatch(/private|fixture-repo|screen|argv|cHJpdmF0ZQ/);
       expect(decodeBotAccessSnapshot(snapshot)).toEqual(snapshot);
 
       // The task-session label filters the snapshot, so no unlabeled terminal is read.
       expect(f.hc.argv()).toEqual(['server status --json', 'events --json --label repo-harness.role=task-session']);
-      const doctor = calls.find(call => call.file === process.execPath)!;
-      expect(doctor.args).toEqual([...MCP_DOCTOR_ARGV]);
     } finally { f.cleanup(); }
   });
-
-  test('the doctor command never carries --live', () => {
-    expect(MCP_DOCTOR_ARGV.slice(1)).toEqual(['mcp', 'doctor', '--json']);
-    expect(MCP_DOCTOR_ARGV).not.toContain('--live');
-  });
-
-  test('the real mcp doctor --json output projects without paths or endpoints, and the store stays unwritten', async () => {
-    const f = fixture();
-    try {
-      const before = readdirSync(f.home).sort();
-      const result = await runBotAccessCommand(process.execPath, MCP_DOCTOR_ARGV, { cwd: BOT_ACCESS_CWD, env: { ...f.env, NO_COLOR: '1' }, timeout_ms: 60_000 });
-      expect(result.ok).toBe(true);
-      const doctor = projectMcpDoctor(JSON.parse((result as { stdout: string }).stdout));
-      // The fixture home has no MCP config file, and that file is optional.
-      expect(doctor.config_version_ok).toBe(true);
-      expect(doctor.registered_repo_count).toBe(0);
-      expectNoLeak(doctor, f.root);
-      expect(readdirSync(f.home).sort()).toEqual(before);
-    } finally { f.cleanup(); }
-  }, 90_000);
 
   test('a core below the package pin shows both versions and reads no terminal; a missing hc and a stopped core are named', async () => {
     const f = fixture();
-    const collect = () => collectBotAccess({ env: f.env, now: () => NOW, run_command: async () => ({ ok: false, code: 'failed' }), read_notify: notifyOk });
+    const collect = () => collectBotAccess({ env: f.env, now: () => NOW, read_notify: notifyOk });
     try {
       f.hc.setVersion('0.1.15');
       const mismatch = await collect();
@@ -169,63 +98,11 @@ describe('Bot access collector', () => {
       f.hc.setVersion(null);
       expect((await collect()).hc).toEqual({ state: 'unavailable', reason: 'hc_unreachable' });
       f.hc.setVersion(HC_MIN_VERSION);
-      const missing = await collectBotAccess({ env: { ...f.env, PATH: '/bin:/usr/bin' }, now: () => NOW, run_command: async () => ({ ok: false, code: 'failed' }), read_notify: notifyOk });
+      const missing = await collectBotAccess({ env: { ...f.env, PATH: '/bin:/usr/bin' }, now: () => NOW, read_notify: notifyOk });
       // Only a fake hc is ever on PATH here; the system directories hold none.
       expect(missing.hc).toEqual({ state: 'unavailable', reason: 'hc_missing' });
       f.hc.failEvents(true);
       expect(hcOk(await collect()).terminals).toEqual({ state: 'unavailable', reason: 'hc_terminals_failed' });
-    } finally { f.cleanup(); }
-  });
-
-  test('missing, unreadable and symlinked sources stay explicit and are never followed', async () => {
-    const f = fixture();
-    try {
-      rmSync(join(f.repo, '.ai'), { recursive: true });
-      mkdirSync(join(f.root, 'elsewhere', 'mcp'), { recursive: true });
-      writeFileSync(join(f.root, 'elsewhere', 'mcp', 'audit.log'), JSON.stringify({ timestamp: '2026-10-26T00:00:00.000Z', tool: 'outside_tool', status: 'ok' }) + '\n');
-      mkdirSync(join(f.repo, '.ai'));
-      (await import('node:fs')).symlinkSync(join(f.root, 'elsewhere'), join(f.repo, '.ai', 'harness'));
-      const { run } = recorder(async () => ({ ok: true, stdout: 'not json stderr-secret' }));
-      const snapshot = await collectBotAccess({ env: f.env, now: () => NOW, run_command: run, read_notify: notifyOk });
-      expect(snapshot.mcp).toEqual({ state: 'unavailable', reason: 'mcp_doctor_invalid' });
-      expect(snapshot.registry.state === 'ok' && snapshot.registry.repos[0]!.last_audit).toEqual({ state: 'unavailable', reason: 'audit_unreadable' });
-      expect(JSON.stringify(snapshot)).not.toContain('outside_tool');
-      expectNoLeak(snapshot, f.root);
-      rmSync(f.repo, { recursive: true });
-      const gone = await collectBotAccess({ env: f.env, now: () => NOW, run_command: run, read_notify: notifyOk });
-      expect(gone.registry.state === 'ok' && gone.registry.repos[0]!.last_audit).toEqual({ state: 'unavailable', reason: 'repository_missing' });
-      expect(decodeBotAccessSnapshot(gone)).toEqual(gone);
-
-      writeFileSync(join(f.home, 'registered-repos.json'), '{"version":1}');
-      const invalid = await collectBotAccess({ env: f.env, now: () => NOW, run_command: run, read_notify: notifyOk });
-      expect(invalid.registry).toEqual({ state: 'unavailable', reason: 'registry_invalid' });
-    } finally { f.cleanup(); }
-  });
-
-  test('the newest audit row comes from the newest archive segment when the active log has none', async () => {
-    const f = fixture();
-    try {
-      const log = join(f.repo, MCP_AUDIT_LOG_RELATIVE_PATH);
-      writeFileSync(log, '');
-      mkdirSync(`${log}.archive`);
-      writeFileSync(join(`${log}.archive`, '1700000000000-00000000-0000-4000-8000-000000000001.jsonl'), JSON.stringify({ timestamp: '2026-10-01T00:00:00.000Z', tool: 'old_tool', status: 'ok' }) + '\n');
-      writeFileSync(join(`${log}.archive`, '1700000000001-00000000-0000-4000-8000-000000000002.jsonl'), JSON.stringify({ timestamp: '2026-10-02T00:00:00.000Z', tool: 'new_tool', status: 'blocked', actor: '/abs/actor', botId: 'ghost' }) + '\n');
-      const { run } = recorder(async () => ({ ok: false, code: 'failed' }));
-      const snapshot = await collectBotAccess({ env: f.env, now: () => NOW, run_command: run, read_notify: notifyOk });
-      // A Bot id that is no longer registered shows as unregistered.
-      expect(snapshot.registry.state === 'ok' && snapshot.registry.repos[0]!.last_audit).toEqual({ state: 'ok', entry: { at: '2026-10-02T00:00:00.000Z', tool: 'new_tool', status: 'blocked', bot: { state: 'unregistered' } } });
-    } finally { f.cleanup(); }
-  });
-
-  test('an invalid Bot registry makes every attribution unavailable, never unregistered', async () => {
-    const f = fixture();
-    try {
-      writeFileSync(join(botRegistryPath(f.env), 'broken.json'), '{"protocol":1');
-      const { run } = recorder(async () => ({ ok: false, code: 'failed' }));
-      const snapshot = await collectBotAccess({ env: f.env, now: () => NOW, run_command: run, read_notify: notifyOk });
-      expect(snapshot.bots).toEqual({ state: 'unavailable', reason: 'bot_registry_invalid' });
-      expect(snapshot.registry.state === 'ok' && snapshot.registry.repos[0]!.last_audit).toMatchObject({ state: 'ok', entry: { bot: { state: 'unavailable' } } });
-      expectNoLeak(snapshot, f.root);
     } finally { f.cleanup(); }
   });
 
@@ -235,11 +112,9 @@ describe('Bot access collector', () => {
       let notify: NotifyCacheV1 = { state: 'pending' };
       let release!: () => void;
       const notifyFirstCycle = new Promise<void>(resolve => { release = resolve; });
-      let runs = 0;
       const handle = startBotAccessCollector({ env: f.env, now: () => NOW, interval_ms: 60_000, first_cycle_after: notifyFirstCycle,
-        run_command: async () => { runs++; return { ok: false, code: 'failed' }; }, read_notify: () => notify });
+        read_notify: () => notify });
       await Bun.sleep(20);
-      expect(runs).toBe(0);
       expect(handle.read()).toEqual({ state: 'pending' });
       notify = notifyOk();
       release();
@@ -253,7 +128,7 @@ describe('Bot access collector', () => {
       const failedFirstCycle = new Promise<void>(resolve => { failedRelease = resolve; });
       let failedNotify: NotifyCacheV1 = { state: 'pending' };
       const failing = startBotAccessCollector({ env: f.env, now: () => NOW, interval_ms: 60_000, first_cycle_after: failedFirstCycle,
-        run_command: async () => ({ ok: false, code: 'failed' }), read_notify: () => failedNotify });
+        read_notify: () => failedNotify });
       failedNotify = { state: 'unavailable', reason: 'hc_unavailable' };
       failedRelease();
       await failing.settled();
@@ -266,56 +141,32 @@ describe('Bot access collector', () => {
   test('the collector serves its cache and starts no work on read', async () => {
     const f = fixture();
     try {
-      let runs = 0;
-      const handle = startBotAccessCollector({ env: f.env, now: () => NOW, interval_ms: 60_000,
-        run_command: async () => { runs++; return { ok: false, code: 'failed' }; }, read_notify: notifyOk });
+      const handle = startBotAccessCollector({ env: f.env, now: () => NOW, interval_ms: 60_000, read_notify: notifyOk });
       expect(handle.read()).toEqual({ state: 'pending' });
       await handle.settled();
       const first = handle.read();
       expect(first.state === 'ok' && first.snapshot.kind).toBe('operator_bot_access');
-      handle.read(); handle.read();
-      // One cycle runs one command, the doctor; hc goes through its own transport.
-      expect(runs).toBe(1);
+      expect(handle.read()).toEqual(first);
       await handle.close();
     } finally { f.cleanup(); }
-  });
-
-  test('the doctor runs in the file system root, never the server working directory', async () => {
-    const f = fixture();
-    const previous = process.cwd();
-    try {
-      process.chdir(f.repo);
-      const { calls, run } = recorder(async () => ({ ok: false, code: 'failed' }));
-      await collectBotAccess({ env: f.env, now: () => NOW, run_command: run, read_notify: notifyOk });
-      expect(calls.map(call => call.file)).toEqual([process.execPath]);
-      for (const call of calls) expect(call.cwd).toBe(BOT_ACCESS_CWD);
-      expect(BOT_ACCESS_CWD).toBe(parse(process.cwd()).root);
-    } finally {
-      process.chdir(previous);
-      f.cleanup();
-    }
   });
 
   test('the decoder accepts every unavailable section and rejects an extra field, an absolute path or a bad state', async () => {
     const f = fixture();
     try {
       const unavailable = await collectBotAccess({ env: f.env, now: () => NOW,
-        run_command: async () => ({ ok: false, code: 'failed' }), read_notify: () => ({ state: 'unavailable', reason: 'notify_config_unavailable' }) });
+        read_notify: () => ({ state: 'unavailable', reason: 'notify_config_unavailable' }) });
       expect(decodeBotAccessSnapshot(unavailable)).toEqual(unavailable);
       const pending = await collectBotAccess({ env: f.env, now: () => NOW,
-        run_command: async () => ({ ok: false, code: 'failed' }), read_notify: () => ({ state: 'pending' }) });
+        read_notify: () => ({ state: 'pending' }) });
       expect(pending.notify).toEqual({ state: 'unavailable', reason: 'notify_status_pending' });
       expect(decodeBotAccessSnapshot(pending)).toEqual(pending);
-      const ok = await collectBotAccess({ env: f.env, now: () => NOW,
-        run_command: async () => ({ ok: true, stdout: JSON.stringify(doctorReport(f.root)) }),
-        read_notify: notifyOk });
+      const ok = await collectBotAccess({ env: f.env, now: () => NOW, read_notify: notifyOk });
       expect(ok.notify.state).toBe('ok');
       expect(decodeBotAccessSnapshot(ok)).toEqual(ok);
       const mutations: ((value: BotAccessSnapshotV1) => unknown)[] = [
         value => ({ ...value, extra: true }),
         value => ({ ...value, observed_at: 'yesterday' }),
-        value => ({ ...value, registry: value.registry.state === 'ok' ? { ...value.registry, repos: [{ ...value.registry.repos[0]!, label: f.repo }] } : null }),
-        value => ({ ...value, mcp: { state: 'unavailable', reason: 'stderr-secret' } }),
         // hc rows carry only an address, a name and a status word.
         value => ({ ...value, hc: value.hc.state === 'ok' ? { ...value.hc, terminals: { state: 'ok', value: [{ address: 't12', name: null, status: 'idle', cwd: '/private/x' }] } } : null }),
         value => ({ ...value, hc: value.hc.state === 'ok' ? { ...value.hc, terminals: { state: 'ok', value: [{ address: 'pane-1', name: null, status: 'idle' }] } } : null }),
@@ -341,14 +192,5 @@ describe('Bot access collector', () => {
       ];
       for (const mutate of mutations) expect(() => decodeBotAccessSnapshot(mutate(ok))).toThrow('bot access invalid');
     } finally { f.cleanup(); }
-  });
-
-  test('an audit row whose registry lookup failed is unavailable; a row without a Bot field is unregistered', () => {
-    const directory = { state: 'ok' as const, bots: [{ bot_id: 'hermes', name: 'Hermes', host: 'Hermes', slack_bot_id: null, herdr_agent: null }] };
-    const row = { timestamp: '2026-10-27T00:00:00.000Z', tool: 'read_file', status: 'ok' };
-    expect(projectMcpAuditEntry({ ...row, botId: null, botLookup: 'unavailable' }, directory)?.bot).toEqual({ state: 'unavailable' });
-    expect(projectMcpAuditEntry({ ...row, botId: null }, directory)?.bot).toEqual({ state: 'unregistered' });
-    expect(projectMcpAuditEntry(row, directory)?.bot).toEqual({ state: 'unregistered' });
-    expect(projectMcpAuditEntry({ ...row, botId: 'hermes' }, directory)?.bot).toEqual({ state: 'registered', bot_id: 'hermes' });
   });
 });

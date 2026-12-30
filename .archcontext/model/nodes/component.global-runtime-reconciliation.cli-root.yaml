@@ -9,7 +9,6 @@ summary: Builds the repo-harness command tree from the core and plugin command m
 responsibilities:
   - Compose operator serve and worktrees path for Desktop. Use the bundled operator on a fresh host and respect recorded host selections.
   - Register every top-level command module in one commander program.
-  - Parse the mcp commands, load the mcp serve and doctor actions by dynamic import and set repository access grants for mcp access set.
   - Parse operator and catch-up commands and load their actions by dynamic import after the plugin guard.
   - Expose the core worktree lifecycle through internal helpers; guard only worktrees list, clean and path with the operator selection.
   - Publish the registered command manifest through rh commands and check documented command paths against that tree.
@@ -25,7 +24,6 @@ source:
     - "src/cli/index.ts"
     - "src/cli/runtime-transaction.ts"
     - "src/cli/candidate-runtime-reconciliation.ts"
-    - "src/cli/commands/mcp.ts"
     - "src/cli/commands/operator.ts"
     - "src/cli/commands/herdr.ts"
     - "src/cli/commands/events.ts"

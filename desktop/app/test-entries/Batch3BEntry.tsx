@@ -294,55 +294,6 @@ const SAMPLE_BOT_ACCESS: BotAccessSnapshotV1 = {
   protocol: 2,
   kind: "operator_bot_access",
   observed_at: "2026-12-04T10:00:00.000Z",
-  bots: {
-    state: "ok",
-    bots: [
-      {
-        bot_id: "dot-bot",
-        name: "Dot",
-        host: "claude",
-        slack_bot_id: "U0123DOT",
-        herdr_agent: "claude",
-      },
-    ],
-  },
-  mcp: {
-    state: "ok",
-    doctor: {
-      package_version: "0.40.0",
-      config_version_ok: true,
-      capabilities: {
-        workspace_reader: true,
-        workflow_planner: true,
-        workflow_executor: true,
-      },
-      registered_repo_count: 1,
-      allowed_root_count: 2,
-      unsafe_allowed_root_count: 0,
-      legacy_full_disk_read: false,
-    },
-  },
-  registry: {
-    state: "ok",
-    authorization_revision: 3,
-    registry_revision: "rev-3",
-    repos: [
-      {
-        repo_id: REPO_ID,
-        label: "repo-harness",
-        access_mode: "read_write",
-        last_audit: {
-          state: "ok",
-          entry: {
-            at: "2026-12-04T09:50:00.000Z",
-            tool: "architecture.map",
-            status: "ok",
-            bot: { state: "registered", bot_id: "dot-bot" },
-          },
-        },
-      },
-    ],
-  },
   hc: { state: "unavailable", reason: "hc_missing" },
   notify: { state: "unavailable", reason: "notify_status_pending" },
 };

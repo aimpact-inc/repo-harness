@@ -20,10 +20,8 @@ const MANIFEST = JSON.parse(
   retiredPackages: Array<{ name: string; replacement: string | null; note: string }>;
 };
 
-// R2: `repo-harness-chatgpt-bridge` is a retiredPackages[] entry but is NOT a
-// scannable retired name: `mcp doctor` (src/cli/mcp/doctor.ts) names the
-// leftover `.agents/skills/repo-harness-chatgpt-bridge/` directory that the
-// removed `mcp install-skill` wrote (#1354), so the user can delete it.
+// R2: `repo-harness-chatgpt-bridge` is a retiredPackages[] entry (left over
+// from #1354); the former `mcp doctor` check was retired with `rh mcp`.
 const SCAN_EXEMPT_RETIRED_NAMES = new Set(["repo-harness-chatgpt-bridge"]);
 
 // Derived from the manifest rather than hand-listed: retiredPackages[] is

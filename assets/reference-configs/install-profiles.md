@@ -18,7 +18,6 @@ through `ownerForInstallPath`.
 | `core` | The CLI, the Claude and Codex hook adapters with every hook route, the agent fleet files, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, `repo-harness-issue-flow`, `repo-harness-autopilot`, the Herdr skill, and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
 | `architecture` | `repo-harness-architecture` and `repo-harness-archimap`. |
 | `cross-review` | `repo-harness-cross-review`. |
-| `mcp` | The guarded commands `mcp serve` and `mcp doctor`. No host file. |
 | `operator` | The guarded commands `operator`, `worktrees` and `catch-up`. No host file. |
 | `peer-runtime` | The guarded commands `herdr` and `events`. Available on every target. `repo-harness-herdr-portal` installs on Claude only. No owner probe row. |
 | `pi` | The Pi package registration and the Pi skill root (`~/.pi/agent/skills/`), for `--target both` only. |
@@ -206,7 +205,7 @@ that host through Remote Control.
   them:
 
   ```text
-  [plugins] not selected mcp, operator, peer-runtime: an explicit list does not grow; to add them, run: rh install --plugins mcp,operator,peer-runtime,product
+  [plugins] not selected operator, peer-runtime: an explicit list does not grow; to add them, run: rh install --plugins operator,peer-runtime,product
   ```
 
 - Under `"all"`, a recorded hard dependency that becomes unavailable (its host
