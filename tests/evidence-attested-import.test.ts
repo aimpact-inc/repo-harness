@@ -395,7 +395,7 @@ describe("importAttestedEvidence: unterminated log tail", () => {
         expect(result.ok).toBe(false);
         if (result.ok) return;
         expect(result.reason).toBe("unterminated_log_tail");
-        expect(result.message).toContain("ends with an unterminated record; run a recovery read first");
+        expect(result.message).toContain("ends with an unterminated record; run a recovery read first, for example `rh verify plan evaluate`");
         expect(readFileSync(logPath).equals(unterminated)).toBe(true);
       });
     }, 30_000);
@@ -419,7 +419,7 @@ describe("importAttestedEvidence: corrupt terminated log line", () => {
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.reason).toBe("corrupt_log_tail");
-      expect(result.message).toContain("has a corrupt record at line 3; run a recovery read first");
+      expect(result.message).toContain("has a corrupt record at line 3; run a recovery read first, for example `rh verify plan evaluate`");
       expect(readFileSync(logPath).equals(corrupt)).toBe(true);
     });
   }, 30_000);

@@ -4,9 +4,9 @@
     {
       "name": "dev-ui",
       "version": "0.10.0",
-      "source": "git+https://github.com/aimpact-inc/nsh-dev-ui?rev=231043ea8eb0c3ae3bb00e1c011c4e248ba16138",
-      "commit": "231043ea8eb0c3ae3bb00e1c011c4e248ba16138",
-      "dir": "github.com/aimpact-inc/nsh-dev-ui/231043ea8eb0c3ae3bb00e1c011c4e248ba16138",
+      "source": "crates.io",
+      "checksum": "sha256-e36afb907c1bb1b2a14f7ec1564e2996d1ebf85f7dde4ac754e3c993242d7c8a",
+      "dir": "dev-ui/0.10.0",
       "exports": {
         "dev-ui": "./src/index.ts",
         "dev-ui/catalog": "./src/catalog.tsx",

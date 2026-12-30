@@ -528,13 +528,6 @@ export function applyRepoHarnessRegistryBatch(
   });
 }
 
-export function registeredRepoHarnessRoots(opts: {
-  readonly env?: NodeJS.ProcessEnv;
-  readonly adoptedOnly?: boolean;
-} = {}): string[] {
-  return readRegisteredRepoHarnessRepos(opts).map((repo) => repo.path);
-}
-
 export function isRegisteredRepoHarnessRoot(repoRoot: string, opts: { readonly env?: NodeJS.ProcessEnv } = {}): boolean {
   const canonical = canonicalRepoPath(repoRoot);
   return readRegisteredRepoHarnessRepos({ env: opts.env, adoptedOnly: true }).some((repo) => repo.path === canonical);

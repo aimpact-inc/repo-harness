@@ -24,17 +24,49 @@ to move those entries into `## [x.y.z]` and delete the fragment files.
 A release depends on green CI for the release SHA. The daily functional CI
 lane runs the expensive benchmark tests and tarball install smoke. Pull requests
 run no macOS, Windows or Desktop package job, so the daily runs of `ci.yml` and
-`desktop.yml` on the release SHA are the only evidence for them. When the last
-daily run is older than the release SHA, start one with
+`desktop.yml` are the only evidence for them. `ci.yml` must be green on the
+release SHA. `desktop.yml` must be green on a commit with the same Git tree (see
+below). When the last daily run is older than the release SHA, start one with
 `gh workflow run ci.yml --ref main` and `gh workflow run desktop.yml --ref main`. Use
 `bun run check:release` to repeat those checks locally on an unpublished
 candidate when needed. Both lanes set `REPO_HARNESS_TEST_EXPENSIVE=1` to enable
 the real install cases.
 
 `npm publish --auth-type=web` publishes `repo-harness`. Its `prepublishOnly`
-hook checks helper drift and verifies that the version is unpublished.
+hook checks helper drift and the Desktop versions, and verifies that the version
+is unpublished.
 After publishing, `check:release-published` verifies the registry tarball
 and latest tag, the Git version tag, and the core runtime receipt.
+
+## Desktop Is the Main Release
+
+A release ships Desktop. Desktop holds the same version of the CLI and its own
+Bun. `scripts/check-skill-version.ts` keeps `desktop/nsh.json` and
+`desktop/package.json` at the version of `package.json`. The npm package gets
+the same version in the same release, because `rh update` and the cloud setup
+script read npm. It is never published alone (owner, 2026-12-30).
+
+Each GitHub Release holds four archives, each with a `.sha256` file:
+
+- `repo-harness-desktop-macos-arm64.tar.gz`
+- `repo-harness-desktop-macos-x64.tar.gz`
+- `repo-harness-desktop-linux-x64.tar.gz`
+- `repo-harness-desktop-windows-x64.zip`
+
+The release remote must be the repository that `package.json` names. The script
+refuses a fork.
+
+`desktop.yml` must build and upload the archives; the PR for #4545 adds the macOS arm64
+archive and the `.sha256` files. A release commit without them stops in step 1,
+before any local setup or publish. The release takes them from a green run whose commit
+has the same Git tree as the release commit. A squash merge keeps the tree when
+the release branch contains the newest `main`. So build on the release branch
+before its merge with `gh workflow run desktop.yml --ref <release branch>`, and
+merge when the run is green. If `main` moves first, run it again. A pull request
+run does not count. GitHub keeps the archives of a run for 7 days.
+
+The macOS app has an ad hoc signature and no notarization. The terminal
+installer of #4545 works with it. macOS blocks an archive that a browser downloaded.
 
 ## Owner Release GO
 
@@ -59,7 +91,11 @@ whose publish step has no mark, and only then reads the states of steps 1 and
 2. In this settle, a wait that ends without the version means the package is not
 published: its publish step runs, and this is not the stop at the first failure.
 
-1. Worktree: `git fetch origin && git worktree add --detach /tmp/repo-harness-wt-release-<version> <sha> && cd /tmp/repo-harness-wt-release-<version> && bun install --frozen-lockfile`.
+1. Desktop and worktree: `git fetch origin && RELEASE_REMOTE=origin bash <launcher-checkout>/scripts/release-owner-steps.sh desktop <version> <sha> && git worktree add --detach /tmp/repo-harness-wt-release-<version> <sha> && cd /tmp/repo-harness-wt-release-<version> && bun install --frozen-lockfile`.
+   `desktop` downloads the archives to `/tmp/repo-harness-wt-release-<version>.desktop`.
+   Its `manifest` binds them to the repository of the release remote, the
+   release tree, the run and the file digests. A second run checks them again.
+   After an amendment, remove that directory and run `desktop` again.
    Done state: a package of this version is on npm. Step 1 passed on `<sha>` before the
    first publish, so a continued run skips it and runs only
    `cd /tmp/repo-harness-wt-release-<version>`. When step 1 is not done and
@@ -71,18 +107,26 @@ published: its publish step runs, and this is not the stop at the first failure.
    older release commit does not have the tag destination check.
    Before the publish, `guard` also stops if `release_commit` moved to a
    newer same-version amendment; regenerate the plan and replace the release
-   worktree.
-3. `bash scripts/release-owner-steps.sh wait repo-harness <version> && bash scripts/release-owner-steps.sh check published <version>`
+   worktree. It also stops when the Desktop files do not match
+   their manifest or the release tree.
+3. `bash scripts/release-owner-steps.sh wait repo-harness <version> && RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh check published <version>`
 4. Tag: run `git ls-remote --tags origin "refs/tags/v<version>" "refs/tags/v<version>^{}"`.
    No output: run `RELEASE_REMOTE=origin bash <launcher-checkout>/scripts/release-owner-steps.sh tag <version> <sha>` from the worktree root.
    If local tag `v<version>` already peels to `<sha>`, this command skips tag creation and retries only the push.
    If local tag `v<version>` points elsewhere, this command stops before pushing.
    A `^{}` line that names `<sha>`: the tag is done; skip.
    Any other output: stop and report.
-5. GitHub Release: run `gh release view v<version> --json tagName,isDraft,isPrerelease`.
-   Not found: run `bash scripts/release-owner-steps.sh notes <version> <sha> > /tmp/repo-harness-wt-release-<version>.notes.md && gh release create v<version> --verify-tag --title "repo-harness <version>" --notes-file /tmp/repo-harness-wt-release-<version>.notes.md`.
-   Found: skip; step 6 checks it.
-6. `bash scripts/release-owner-steps.sh check tagged <version> <sha>`
+5. GitHub Release: `RELEASE_REMOTE=origin bash <launcher-checkout>/scripts/release-owner-steps.sh release <version> <sha>`
+   It creates a draft, uploads the Desktop files, compares the digests that
+   GitHub reports with the manifest and only then publishes the draft.
+   After an interruption, run the same command again. It adds the missing files
+   and publishes the draft. It never deletes or replaces a file. It stops before
+   any write when the release has another title, other notes or a file of another
+   build. For an unfinished upload it prints the command that removes it. When
+   the Desktop directory is gone, run `desktop` first.
+6. `RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh check tagged <version> <sha>`
+   It reads the tag and the GitHub Release, and compares the release files with
+   the manifest of step 1.
 
 `wait` polls `npm view <name>@<version> version` every 10 s for 15 minutes. A
 wait that ends without the version fails with the package name. Inside step 3,

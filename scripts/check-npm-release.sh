@@ -27,6 +27,8 @@ if [[ "$MODE" == "prepublish" && "${npm_package_name:-}" != "$PACKAGE_NAME" ]]; 
 fi
 
 bun run check:helpers
+# The Desktop files must have the version of the npm package before the publish, not only after it.
+bun scripts/check-skill-version.ts --project . >/dev/null
 check_unpublished() {
   local name="$1"
   if npm view "${name}@${PACKAGE_VERSION}" version --json --registry "$NPM_RELEASE_REGISTRY" >/dev/null 2>"$LOOKUP_STDERR"; then

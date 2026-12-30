@@ -118,7 +118,54 @@ describe("Hook contracts", () => {
         }
       }
 
-      if (process.platform === 'win32') return;
+      if (process.platform === 'win32') {
+        const sentinelEntry = join(root, 'sentinel-entry.js');
+        writeFileSync(sentinelEntry, `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'bun\\n'); process.exit(99);\n`);
+        const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
+        const shell = systemRoot ? join(systemRoot, 'System32', 'cmd.exe') : (process.env.COMSPEC || 'cmd.exe');
+        const runCmd = (command: string, extraEnv: Record<string, string>) => {
+          rmSync(marker, { force: true });
+          const env: NodeJS.ProcessEnv = {
+            PATH: sentinelBin,
+            ...(systemRoot ? { SystemRoot: systemRoot } : {}),
+            ...(process.env.COMSPEC ? { COMSPEC: process.env.COMSPEC } : {}),
+            USERPROFILE: root,
+            TEMP: root,
+            TMP: root,
+            ...extraEnv,
+          };
+          const result = spawnSync(shell, ['/d', '/s', '/c', `"${command}"`], {
+            cwd: repo, env, encoding: 'utf8', windowsVerbatimArguments: true,
+          });
+          const calls = existsSync(marker) ? readFileSync(marker, 'utf8').trim().split(/\r?\n/) : [];
+          return { result, calls };
+        };
+        const cmdQuestion = renderAntigravityHookCommand(process.execPath, sentinelEntry, 'PreToolUse', 'question', 'win32');
+        const cmdSeatTools = renderAntigravityHookCommand(process.execPath, sentinelEntry, 'PreToolUse', 'seat-tools', 'win32');
+        const cmdInbox = renderAntigravityHookCommand(process.execPath, sentinelEntry, 'UserPromptSubmit', 'inbox', 'win32');
+        // Unset and empty REPO_HARNESS_SEAT both short-circuit in cmd.exe (Windows treats empty env vars as undefined).
+        for (const extraEnv of [{}, { REPO_HARNESS_SEAT: '' }] as readonly Record<string, string>[]) {
+          for (const cmd of [cmdQuestion, cmdSeatTools, cmdInbox]) {
+            const skipped = runCmd(cmd, extraEnv);
+            expect([skipped.result.status, skipped.result.stdout, skipped.result.stderr, skipped.calls]).toEqual([0, '', '', []]);
+          }
+        }
+        const workerQuestion = runCmd(cmdQuestion, { REPO_HARNESS_SEAT: 'worker-neon-high' });
+        expect([workerQuestion.result.status, workerQuestion.calls]).toEqual([0, []]);
+        for (const cmd of [cmdSeatTools, cmdInbox]) {
+          const worker = runCmd(cmd, { REPO_HARNESS_SEAT: 'worker-neon-high' });
+          expect([worker.result.status, worker.calls]).toEqual([99, ['bun']]);
+        }
+        for (const cmd of [cmdQuestion, cmdSeatTools, cmdInbox]) {
+          const orch = runCmd(cmd, { REPO_HARNESS_SEAT: 'orchestrator' });
+          expect([orch.result.status, orch.calls]).toEqual([99, ['bun']]);
+        }
+        for (const extraEnv of [{ REPO_HARNESS_SEAT_MAILBOX_KEY: 'test-key' }, { REPO_HARNESS_SEAT: '', REPO_HARNESS_SEAT_MAILBOX_KEY: 'test-key' }] as readonly Record<string, string>[]) {
+          const mailbox = runCmd(cmdInbox, extraEnv);
+          expect([mailbox.result.status, mailbox.calls]).toEqual([99, ['bun']]);
+        }
+        return;
+      }
       const entry = join(distDir, 'hook-entry.js');
       const runShell = (command: string, extraEnv: Record<string, string>) => {
         rmSync(marker, { force: true });
