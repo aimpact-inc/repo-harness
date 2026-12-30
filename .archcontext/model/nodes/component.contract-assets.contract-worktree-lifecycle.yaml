@@ -16,7 +16,6 @@ source:
     - scripts/contract-*
     - scripts/ship-worktrees.sh
     - scripts/merge-gate.ts
-    - scripts/cutover-closure.ts
     - specs/tla/ShipCloseoutClaim.*
   exclude:
     - scripts/contract-worktree-runtime.ts

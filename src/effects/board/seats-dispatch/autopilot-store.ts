@@ -10,14 +10,12 @@ import {
   isAutopilotEnabled,
   startAutopilotState,
   stopAutopilotState,
-  stripRetiredAutopilotState,
   type AutopilotStateV1,
   type BoardWorkerCapacityV1,
 } from '../../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
 import { busyRepositoryWorkerCount, type SeatBusyInput } from '../../../core/board/seats-dispatch/desk';
 import { isRecord } from '../../../core/evidence/is-record';
-import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-update';
 import { publishFileByRename } from '../../atomic-append';
 import { resolveGitCommonDirectory } from '../../git/common-directory';
 import { configuredGitBinary, withoutRepositorySelectingGitEnv } from '../../git/runner';
@@ -121,29 +119,6 @@ function writeAutopilotStateAtomically(target: string, state: AutopilotStateV1):
   assertSafeLocalPath(target);
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
   writeStateFile(target, `${JSON.stringify(state, null, 2)}\n`);
-}
-
-/**
- * Drop the retired fields from the stored state of one repository; every other byte stays. Run only from `rh update`.
- * `beforeWrite` gets the path, the old text and the new text only when the file changes.
- */
-export function migrateAutopilotState(repoRoot: string, beforeWrite: (path: string, text: string, next: string) => void): void {
-  if (!hasGitDiscoveryMetadata(repoRoot)) return;
-  const commonDir = resolveCommonDir(repoRoot);
-  const target = join(commonDir, AUTOPILOT_STATE_RELATIVE_PATH);
-  assertSafeLocalPath(target);
-  if (lstatSync(target, { throwIfNoEntry: false }) === undefined) return;
-  withExclusiveDirectoryLock(commonDir, AUTOPILOT_LOCK_RELATIVE_PATH, () => {
-    const raw = readFileSync(target, 'utf8');
-    let record: unknown;
-    try { record = JSON.parse(raw); } catch { record = undefined; }
-    if (!isRecord(record)) throw new AutopilotError('autopilot_invalid_state', `autopilot state at ${target} is not a JSON object`);
-    const state = stripRetiredAutopilotState(record);
-    if (state === null) return;
-    const next = renderJsonObjectUpdate(raw, state);
-    beforeWrite(target, raw, next);
-    writeStateFile(target, next);
-  });
 }
 
 /** Activate auto-pilot locally. Refuses any non-`owner_local` activation source before touching disk. */

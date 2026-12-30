@@ -21,7 +21,6 @@ source:
     - scripts/check-released-managed-values.ts
     - .archcontext/model/nodes/**
     - scripts/capability-resolver.ts
-    - scripts/capability-config.ts
     - scripts/contract-worktree.sh
     - scripts/merge-gate.ts
     - scripts/ship-worktrees.sh
@@ -38,11 +37,8 @@ source:
     - assets/versions.json
     - scripts/workflow-contract.ts
     - scripts/check-context-files.sh
-    - scripts/select-agent-context-blocks.sh
     - scripts/sync-reference-configs.ts
     - scripts/contract-worktree-runtime.ts
-    - scripts/cutover-closure.ts
-    - scripts/new-spec.sh
     - scripts/summarize-failures.sh
     - scripts/check-deploy-sql-order.sh
   exclude:

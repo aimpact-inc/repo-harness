@@ -1,7 +1,7 @@
 schemaVersion: archcontext.flow/v1
 id: flow.evidence-ledger.append-and-recover
 capabilityId: capability.runtime-harness.evidence-ledger
-name: Append one attested receipt and publish a checkpoint from the accepted set
+name: Append one attested receipt and recover from a corrupt tail
 applicability: required
 participants:
   - id: evidence
@@ -20,19 +20,19 @@ steps:
 outcomes:
   - id: success
     kind: success
-    label: The accepted set folds into a validated checkpoint
+    label: The receipt is appended to the validated event log
     steps:
-      - id: publish-checkpoint
+      - id: record-event
         from: evidence
         to: store
-        label: Fold accepted events and publish a validated content-addressed checkpoint
+        label: Append the validated event under the log lock
         evidence:
-          entrypointId: entrypoint.evidence-ledger.checkpoint
-          sourceSymbol: publishCheckpointFromLedger
-          sinkId: sink.evidence-ledger.accepted-events
+          entrypointId: entrypoint.evidence-ledger.attested-import
+          sourceSymbol: importAttestedEvidence
+          sinkId: sink.evidence-ledger.append
     terminal:
-      participant: evidence
-      label: The last-published marker names the validated checkpoint
+      participant: store
+      label: The event log contains the accepted receipt
   - id: corrupt-tail
     kind: error
     label: The last write was truncated or a record does not parse

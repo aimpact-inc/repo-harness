@@ -195,9 +195,8 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
   });
 }, 30_000);
 
-test.skipIf(process.platform === 'win32')('Antigravity fresh install leaves user-owned Waza skills untouched and rh update --target antigravity releases recorded Waza skill ownership without deleting links', () => {
+test.skipIf(process.platform === 'win32')('Antigravity fresh install leaves user-owned Waza skills untouched', () => {
   withTempHome('rh-antigravity-waza-release', (home) => {
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: path.join(home, '.bun') };
     const config = path.join(home, '.gemini', 'config');
     const skills = path.join(config, 'skills');
     const userThink = path.join(skills, 'think');
@@ -214,33 +213,6 @@ test.skipIf(process.platform === 'win32')('Antigravity fresh install leaves user
     for (const skill of ['hunt', 'check', 'health']) {
       expect(fs.lstatSync(path.join(skills, skill), { throwIfNoEntry: false })).toBeUndefined();
     }
-
-    // Seed rh-recorded Antigravity Waza skill symlinks, preview with --dry-run, then release via rh update --target antigravity.
-    const stagedHunt = path.join(home, '.agents', 'skills', 'hunt');
-    fs.mkdirSync(stagedHunt, { recursive: true });
-    fs.writeFileSync(path.join(stagedHunt, 'SKILL.md'), '# Staged hunt\n');
-    const agyHunt = path.join(skills, 'hunt');
-    openHostConfigGate({ env }).writePaths([{ path: agyHunt, owner: 'core', entry: { type: 'symlink', target: stagedHunt } }]);
-    expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeDefined();
-
-    const dryRun = antigravityCli(home, ['update', '--target', 'antigravity', '--dry-run', '--json']);
-    expect(dryRun.status, dryRun.stdout + dryRun.stderr).toBe(0);
-    const preview = JSON.parse(dryRun.stdout).host_config;
-    expect(preview.items).toContainEqual({ path: agyHunt, selector: 'waza-skill', action: 'record' });
-    expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeDefined();
-
-    const update = antigravityCli(home, ['update', '--target', 'antigravity']);
-    expect(update.status, update.stdout + update.stderr).toBe(0);
-    expect(update.stdout).toContain(`[antigravity] released ${agyHunt}`);
-    expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeUndefined();
-    expect(fs.readlinkSync(agyHunt)).toBe(stagedHunt);
-    expect(fs.readFileSync(path.join(stagedHunt, 'SKILL.md'), 'utf8')).toBe('# Staged hunt\n');
-
-    // Second update is a no-op for Waza and keeps the user's symlink intact.
-    const second = antigravityCli(home, ['update', '--target', 'antigravity']);
-    expect(second.status, second.stdout + second.stderr).toBe(0);
-    expect(second.stdout).not.toContain(`released ${agyHunt}`);
-    expect(fs.readlinkSync(agyHunt)).toBe(stagedHunt);
   });
 }, 30_000);
 
@@ -307,21 +279,6 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
       { path: agentDir, selector: 'seat-agent-directory', action: 'remove' },
       { path: agentsDir, selector: 'seat-agent-directory', action: 'remove' },
     ];
-    // Unmarked recorded Antigravity host fails closed on both --dry-run and apply before writing anything.
-    for (const args of [[...targeted, '--dry-run', '--json'], targeted] as const) {
-      const gated = antigravityCli(home, args);
-      expect(gated.status, gated.stdout + gated.stderr).not.toBe(0);
-      expect(gated.stdout + gated.stderr).toContain('bun add -g repo-harness@0.40.2 --no-cache && rh update --target antigravity');
-      expect(fs.readFileSync(agentFile, 'utf8')).toBe(agentContent);
-      expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toEqual(recordedAgent);
-    }
-
-    // Once codegraph_retired.antigravity is recorded, both dry-run and apply proceed cleanly.
-    const markerTx = path.join(home, 'tx-agy-marker');
-    fs.mkdirSync(markerTx, { recursive: true });
-    withHostConfigFileTransaction(markerTx, () => {
-      openHostConfigGate({ env }).recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-    });
     for (const [args, expected] of [
       [targeted, removals],
       [defaultUpdate, removals],

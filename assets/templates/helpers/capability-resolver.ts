@@ -2023,8 +2023,8 @@ function repoRoot(input: string): string {
 
 function missingRegistryError(): Error {
   return new Error(
-    `missing capability registry: ${DEFAULT_REGISTRY}; create it with ` +
-      "rh capability register add --prefix <existing-path>"
+    `missing capability registry: ${DEFAULT_REGISTRY}; register capabilities there and run ` +
+      "bun scripts/capability-resolver.ts validate"
   );
 }
 
@@ -2158,7 +2158,7 @@ function archcontextOwnership(): ArchitectureOwnershipPort {
   const port = architecturePort("ownership");
   if (isArchitectureUnavailable(port)) {
     throw new CapabilitySourceError(
-      'capability_source "archcontext" needs the packaged resolver; run rh capability resolve'
+      'capability_source "archcontext" needs the packaged resolver; run rh arch validate'
     );
   }
   return port;
