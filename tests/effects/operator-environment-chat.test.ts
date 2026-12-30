@@ -219,6 +219,46 @@ describe('environment chat contract', () => {
     expect(publicEnvironmentChatText('password = """\nhunter2\n"""\nb = 1', null)).toBe('password = """[REDACTED]"""\nb = 1');
   });
 
+  test('each secret name, value and form is masked at each JSON level, and the text stays valid', () => {
+    const names = ['password', 'api_key', 'apiKey', 'DB__PASSWORD', '_authToken', 'AZURE_OPENAI_KEY', 'DD-APPLICATION-KEY', 'X-Api-Key', 'my.token'];
+    const values = ['hunter2', '-hunter2', '--hunter2 x', '$(x)hunter2', '$(hunter2', '""hunter2', "'hunter2", 'a "b" hunter2', 'hunter2\\', 'a\\nhunter2', '[hunter2', 'a, hunter2 }'];
+    const forms: ((name: string, value: string) => string)[] = [
+      (name, value) => JSON.stringify({ env: { [name]: value }, n: 1 }),
+      (name, value) => JSON.stringify({ prompt: 'Enter the password: ', [name]: value, match: 'token=' }, null, 2),
+      (name, value) => JSON.stringify({ a: [`${name}: `, `\t${name.replace('.', '-')}: ${value}`].slice(/^(?:DD|X)-/u.test(name) ? 0 : 2), args: ['wget', '--proxy-password=example', '--password', value, 'u'] }),
+      (_, value) => JSON.stringify({ args: ['wget', `--password=${value}`], text: `next: a\nx-api-key: ${value}\nb: c` }, null, 2),
+      (name, value) => JSON.stringify({ toml: `${name.includes('.') ? name : `env.${name}`} = ${JSON.stringify(value)}\nb = 1` }),
+      (name, value) => JSON.stringify({ toml: `headers."${name}" = ${JSON.stringify(value)}\n{ a = "token: ", ${JSON.stringify(name)} = ${JSON.stringify(value)} }` }),
+    ];
+    const strings = (value: unknown): string[] => typeof value === 'string' ? [value] : typeof value === 'object' && value !== null ? Object.entries(value).flatMap(([key, entry]) => [key, ...strings(entry)]) : [];
+    for (const name of names) for (const value of values) for (const form of forms) {
+      let text = form(name, value);
+      for (let depth = 0; depth < 3; depth++) {
+        const shown = publicEnvironmentChatText(text, null);
+        expect(shown).not.toContain('hunter2');
+        // The shared rules withhold some texts with an upper-case name.
+        if (name === 'DB__PASSWORD' && shown === '[withheld]') break;
+        expect(strings(JSON.parse(shown))).toHaveLength(strings(JSON.parse(text)).length);
+        text = JSON.stringify({ text });
+      }
+    }
+    for (const [text, masked] of [
+      ['env.api_key = "hunter2"', 'env.api_key = "[REDACTED]"'],
+      ['DD-APPLICATION-KEY: hunter2', 'DD-APPLICATION-KEY: [REDACTED]'],
+      ['ApiKey: hunter2', 'ApiKey: [REDACTED]'],
+      ['Token: hunter2', 'Token: [REDACTED]'],
+      ['use `x-api-key: hunter2` here', 'use `x-api-key: [REDACTED]` here'],
+      ["['x-api-key: hunter2', 'b']", "['x-api-key: [REDACTED]', 'b']"],
+      ['const q = "password: "; const apiKey = "hunter2";', 'const q = "password: "; const apiKey = "[REDACTED]";'],
+      ['{"a":"--password","_authToken":"hunter2"}', '{"a":"--password","[REDACTED]":"[REDACTED]"}'],
+      ['{"text":"x-api-key: hunter2\\nx-auth-token: $TOKEN\\nend"}', '{"text":"x-api-key: [REDACTED]\\nx-auth-token: $TOKEN\\nend"}'],
+      ['password = "\\"\\"hunter2"\nn = 1', 'password = "[REDACTED]"\nn = 1'],
+    ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
+    for (const plain of ['{"match":"password=","n":1}', '{"prompt":"Password: ","n":1}', '{"a":["--ask-password","-x"]}', 'It sends the key in `Authorization: Bearer` headers.', 'KEY="$2"']) {
+      expect(publicEnvironmentChatText(plain, null)).toBe(plain);
+    }
+  });
+
   test('the view decoder refuses an absolute path, a secret and two running turns', () => {
     const turn = (fields: Record<string, unknown> = {}) => ({
       turn_id: randomUUID(), source: 'typed', action_id: null, prompt: 'p', state: 'completed', reply: 'r', tools: [], recheck: null, ...fields,
