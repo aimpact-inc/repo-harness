@@ -136,6 +136,20 @@ describe('environment chat contract', () => {
       expect(shown).not.toContain('hunter2');
       expect(JSON.parse(shown)).toMatchObject({ timeout: 5 });
     }
+    // Each JSON level and each nested shell puts more backslashes and quotes before a value.
+    const quoted = (command: string) => `'${command.replaceAll("'", String.raw`'\''`)}'`;
+    const nested = ['-H ', '--header ', '--header='].flatMap(flag => ['"x-api-key: hunter2"', "'X-Auth-Token: Bearer hunter2'", 'x-api-key:hunter2'].flatMap(header => {
+      const command = `curl ${flag}${header} -H "Accept: a" u`;
+      const once = [`bash -c ${JSON.stringify(command)}`, `bash -c ${quoted(command)}`];
+      return [command, ...once, ...once.flatMap(shell => [`sh -c ${JSON.stringify(shell)}`, `sh -c ${quoted(shell)}`])];
+    }));
+    for (const command of [...nested, `bash -c 'curl -H '"'"'x-api-key: hunter2'"'"' u'`, 'curl -H \\\n "x-api-key: hunter2" u',
+      'curl -H x-api-key:\\ "hunter2" u', 'bash -c "notify --token \\"hunter2 hunter2\\" --quiet"']) {
+      for (const shown of [command, JSON.stringify({ command }), JSON.stringify(JSON.stringify({ command }))].map(text => publicEnvironmentChatText(text, home))) {
+        expect(shown).not.toContain('hunter2');
+        expect(shown).toMatch(/\[REDACTED\].*(?: u|--quiet)/u);
+      }
+    }
     expect(publicEnvironmentChatText('notify --token "$TOKEN" --token <token> --token-file a', home)).toBe('notify --token "$TOKEN" --token <token> --token-file a');
   });
 

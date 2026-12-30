@@ -154,20 +154,22 @@ const PUBLIC_TEXT_MAX_CHARS = 20_000;
 const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./~-])\/[^\s"'`)\]>}]+|(?<![\p{L}\p{N}\p{M}_])[A-Za-z]:[\\/][^\s"'`)\]>}]*/gu;
 const PRIVATE_PATH = '[private path]';
 // `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
-const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\?")?\$[a-z_{(]|[<[])(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
+const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\*")?\$[a-z_{(]|[<[])(?:(\\+")(?:(?!\2)[^\r\n])*\2|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
 // The value of a curl credential header, for example `-H "x-api-key: x"`, `-sH "X-Auth-Token: Bearer x"` or `-H x-api-key:"x"`.
-const HEADER_FLAG = String.raw`(?<![\w-])(?:-[a-z0-9]*H|--(?:proxy-)?header)(?:=|(?:[ \t]|\\\n)*)`;
+// JSON text and a nested `bash -c` put more backslashes and quotes before a value. The value ends at the same run.
+const HEADER_FLAG = String.raw`(?<![\w-])(?:-[a-z0-9]{0,8}H|--(?:proxy-)?header)(?:=|(?:[ \t]|\\+\n|\\{3,}n)*)`;
+const HEADER_QUOTE = String.raw`(?:\\*["'])+`;
 const HEADER_NAME = String.raw`(?:[a-z0-9]+[-_])*(?:[a-z0-9]*(?:token|secret|password|passwd|passphrase|key|credentials?|authorization|auth|jwt)|pat)[ \t]*`;
 // The rest of a shell word. A `"` before `,`, `}`, `]` or the end of the text ends a JSON string and opens no segment.
-const HEADER_SEGMENT = String.raw`(?:\$\([^)\n]*\)|\\"(?:(?!\\")[^\n])*(?:\\")?|"(?!\s*(?:[,}\]]|$))(?:\\.|[^"\\\n])*"?|'[^'\n]*'?|\\[^\n]|[^\s"'\\])`;
-const HEADER_QUOTED = new RegExp(String.raw`(${HEADER_FLAG}\$?(\\?["'])${HEADER_NAME}:[ \t]*)((?:(?!\2)(?:\\.|[^\n]))*)(\2?)(${HEADER_SEGMENT}*)`, 'giu');
-const HEADER_BARE = new RegExp(String.raw`(${HEADER_FLAG}(?:\$?(\\?["'])${HEADER_NAME}\2|${HEADER_NAME}):[ \t]*)(${HEADER_SEGMENT}+)`, 'giu');
+const HEADER_SEGMENT = String.raw`(?:\$\([^)\n]*\)|(?<run>\\+")(?:(?!\k<run>)[^\n])*(?:\k<run>)?|"(?!\s*(?:[,}\]]|$))(?:\\.|[^"\\\n])*"?|'[^'\n]*'?|\\+[^\n\\]|[^\s"'\\])`;
+const HEADER_QUOTED = new RegExp(String.raw`(${HEADER_FLAG}\$?(${HEADER_QUOTE})${HEADER_NAME}:[ \t]*)((?:(?!\2)(?:\\.|[^\n]))*)(\2?)(${HEADER_SEGMENT}*)`, 'giu');
+const HEADER_BARE = new RegExp(String.raw`(${HEADER_FLAG}(?:\$?(${HEADER_QUOTE})${HEADER_NAME}\2|${HEADER_NAME}):[ \t]*)(${HEADER_SEGMENT}+)`, 'giu');
 const HEADER_SCHEME = /^(?:token|bearer|basic)[ \t]+(?=\S)/iu;
 // A value that is only a variable, a `<placeholder>` or a mask stays readable.
 const HEADER_REFERENCE = /^(?:(?:token|bearer|basic)[ \t]+)?(?:\$[a-z_]\w*|\$\{[a-z_]\w*\}|\$\([^)]*\)|<[^<>]*>|\[[^[\]]*\])$/iu;
 
 function maskHeaders(text: string): string {
-  const readable = (value: string) => /^\s*$/u.test(value) || HEADER_REFERENCE.test(value.replace(/^(?:\\?["'])+|(?:\\?["'])+$/gu, ''));
+  const readable = (value: string) => /^\s*$/u.test(value) || HEADER_REFERENCE.test(value.replace(/^(?:\\*["'])+|(?:\\*["'])+$/gu, ''));
   return text
     .replace(HEADER_QUOTED, (all: string, head: string, quote: string, value: string, close: string, tail: string) =>
       readable(tail === '' ? value : value + close + tail) ? all
