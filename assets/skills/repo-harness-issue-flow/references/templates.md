@@ -262,7 +262,7 @@ Written by `rh review publish` / `rh review collect` (`acceptor.md` §4–§5):
 ```text
 repo-harness acceptance record
 Seat: <gatekeeper | reviewer>
-Tier: <medium | high>
+Tier: <low | medium | high>
 
 | Round | Role | Subject | Verdict |
 |---|---|---|---|

@@ -290,7 +290,8 @@ export function parseAcceptanceRecord(comment: BoardCommentV1): readonly Accepta
   const rawSeat = field(comment.body, 'Seat');
   if (rawSeat !== null && rawSeat !== 'gatekeeper' && rawSeat !== 'reviewer') return null;
   const rawTier = field(comment.body, 'Tier');
-  if (rawTier !== null && rawTier !== 'medium' && rawTier !== 'high') return null;
+  const validTier = rawTier === 'low' || rawTier === 'medium' || rawTier === 'high';
+  if (rawTier !== null && !validTier) return null;
   const parsed: Omit<AcceptanceRowV1, 'claim'>[] = [];
   const different_family = field(comment.body, 'Model relation') === 'different-family';
   for (const line of comment.body.replace(/\r\n/gu, '\n').split('\n')) {
@@ -315,7 +316,7 @@ export function parseAcceptanceRecord(comment: BoardCommentV1): readonly Accepta
   }
   if (parsed.length === 0) return null;
   const id = commentId(comment.url);
-  const claim = id !== null && parsed.length === 1 && (rawTier === 'medium' || rawTier === 'high')
+  const claim = id !== null && parsed.length === 1 && validTier
     && hasValidRecordFindings(comment, parsed[0]!.verdict)
     ? id
     : null;

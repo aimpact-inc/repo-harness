@@ -853,8 +853,9 @@ test('Seat: attributes records across mixed Seat: and legacy rows on one head an
   // Malformed Seat:, malformed Tier:, or conflicting Seat: line fails closed as acceptance_record_unparsed.
   const badSeat = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt).replace('Seat: gatekeeper', 'Seat: worker'), ghUrl(107));
   expect(acceptance(reviewForRule(prWith([badSeat]), 'dual'), { status: 'pending', contexts: [] }, ['high'])).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
-  const badTier = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt).replace('Tier: high', 'Tier: low'), ghUrl(108));
+  const badTier = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt).replace('Tier: high', 'Tier: invalid'), ghUrl(108));
   expect(acceptance(reviewForRule(prWith([badTier]), 'dual'), { status: 'pending', contexts: [] }, ['high'])).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
+  expect(parseAcceptanceRecord(comment(renderAcceptanceRecord({ ...mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, risk_tier: 'low' }), ghUrl(110)))?.[0]?.claim).toBe('110');
   const conflictSeat = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, undefined, 'reviewer').replace('| pi (gpt-6.2-sol), read-only |', '| gatekeeper (gpt-6.2-sol), read-only |'), ghUrl(109));
   expect(acceptance(reviewForRule(prWith([conflictSeat]), 'dual'), { status: 'pending', contexts: [] }, ['high'])).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
 });

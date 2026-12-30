@@ -290,7 +290,7 @@ describe("issue-flow facade: board protocol surface ships with the package", () 
     const kinds = [...board.matchAll(/^\| `([a-z ]+)` \|/gm)].map((match) => match[1]);
     expect(kinds).toEqual([
       "issue claim", "issue claim status", "boundary question", "scope change",
-      "decision", "plan", "handoff", "acceptance claim", "acceptance record",
+      "decision", "plan", "handoff", "acceptance record",
       "unblocked", "integration status",
     ]);
     expect(board).toContain("Seat-only comment kinds");

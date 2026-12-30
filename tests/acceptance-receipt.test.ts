@@ -971,8 +971,9 @@ test('review publish turns a P1 receipt into one unresolved thread that merge re
         return { status: 0, stdout: JSON.stringify({ number: PR_NUMBER, head: { sha: PUBLISH_HEAD },
           html_url: `https://github.com/${SLUG}/pull/${PR_NUMBER}`, body: null }), stderr: '' };
       }
-      // Read side of the publisher: no earlier claim, and a diff that shows lines 10-14 of src/example.ts.
+      // Read side of the publisher: no earlier record or review, and a diff that shows lines 10-14 of src/example.ts.
       if (args[0] === 'api' && args[1]?.startsWith(`repos/${SLUG}/issues/${PR_NUMBER}/comments?`)) return { status: 0, stdout: '[]', stderr: '' };
+      if (args[0] === 'api' && args[1]?.startsWith(`repos/${SLUG}/pulls/${PR_NUMBER}/reviews?`)) return { status: 0, stdout: '[]', stderr: '' };
       if (args[0] === 'api' && args[1]?.startsWith(`repos/${SLUG}/pulls/${PR_NUMBER}/files?`)) {
         return { status: 0, stdout: JSON.stringify([{ filename: 'src/example.ts', patch: '@@ -10,3 +10,5 @@\n context\n-old\n+new\n+added\n context\n context' }]), stderr: '' };
       }
