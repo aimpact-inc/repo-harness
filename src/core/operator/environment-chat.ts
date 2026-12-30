@@ -155,6 +155,25 @@ const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./~-])\/[^\s"'`)\]>}]+|(?<![\p{L}\p{
 const PRIVATE_PATH = '[private path]';
 // `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
 const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\?")?\$[a-z_{(]|[<[])(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
+// The value of a curl credential header, for example `-H "x-api-key: x"`, `-sH "X-Auth-Token: Bearer x"` or `-H x-api-key:"x"`.
+const HEADER_FLAG = String.raw`(?<![\w-])(?:-[a-z0-9]*H|--(?:proxy-)?header)(?:=|(?:[ \t]|\\\n)*)`;
+const HEADER_NAME = String.raw`(?:[a-z0-9]+[-_])*(?:[a-z0-9]*(?:token|secret|password|passwd|passphrase|key|credentials?|authorization|auth|jwt)|pat)[ \t]*`;
+// The rest of a shell word. A `"` before `,`, `}`, `]` or the end of the text ends a JSON string and opens no segment.
+const HEADER_SEGMENT = String.raw`(?:\$\([^)\n]*\)|\\"(?:(?!\\")[^\n])*(?:\\")?|"(?!\s*(?:[,}\]]|$))(?:\\.|[^"\\\n])*"?|'[^'\n]*'?|\\[^\n]|[^\s"'\\])`;
+const HEADER_QUOTED = new RegExp(String.raw`(${HEADER_FLAG}\$?(\\?["'])${HEADER_NAME}:[ \t]*)((?:(?!\2)(?:\\.|[^\n]))*)(\2?)(${HEADER_SEGMENT}*)`, 'giu');
+const HEADER_BARE = new RegExp(String.raw`(${HEADER_FLAG}(?:\$?(\\?["'])${HEADER_NAME}\2|${HEADER_NAME}):[ \t]*)(${HEADER_SEGMENT}+)`, 'giu');
+const HEADER_SCHEME = /^(?:token|bearer|basic)[ \t]+(?=\S)/iu;
+// A value that is only a variable, a `<placeholder>` or a mask stays readable.
+const HEADER_REFERENCE = /^(?:(?:token|bearer|basic)[ \t]+)?(?:\$[a-z_]\w*|\$\{[a-z_]\w*\}|\$\([^)]*\)|<[^<>]*>|\[[^[\]]*\])$/iu;
+
+function maskHeaders(text: string): string {
+  const readable = (value: string) => /^\s*$/u.test(value) || HEADER_REFERENCE.test(value.replace(/^(?:\\?["'])+|(?:\\?["'])+$/gu, ''));
+  return text
+    .replace(HEADER_QUOTED, (all: string, head: string, quote: string, value: string, close: string, tail: string) =>
+      readable(tail === '' ? value : value + close + tail) ? all
+        : `${head}${HEADER_SCHEME.exec(value)?.[0] ?? ''}[REDACTED]${tail === '' ? close : quote}`)
+    .replace(HEADER_BARE, (all: string, head: string, _quote: string | undefined, value: string) => readable(value) ? all : `${head}[REDACTED]`);
+}
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -171,7 +190,11 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
     const root = home.endsWith('/') ? home.slice(0, -1) : home;
     out = out.replace(new RegExp(`${escapeRegExp(root)}(?=/|$|[\\s"'\`)\\]>}])`, 'gu'), '~');
   }
-  out = replaceSecrets(out.replace(SECRET_FLAG, '$1[REDACTED]').replace(ABSOLUTE_PATH, PRIVATE_PATH));
+  const mask = (value: string) => replaceSecrets(value.replace(ABSOLUTE_PATH, PRIVATE_PATH));
+  out = out.replace(SECRET_FLAG, '$1[REDACTED]');
+  // A header mask never makes a text readable that the shared rules withhold.
+  if (hasUnredactedSecret(mask(out))) return ENVIRONMENT_CHAT_WITHHELD;
+  out = mask(maskHeaders(out));
   if (hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS) return ENVIRONMENT_CHAT_WITHHELD;
   return out;
 }

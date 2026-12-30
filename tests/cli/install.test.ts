@@ -1090,6 +1090,28 @@ describe('install command (Phase 1B)', () => {
     });
   });
 
+  test('Desktop names the Bun of a separate global package, and its own Bun for its own package', () => {
+    withTempHome('repo-harness-install', (home) => {
+      const runtime = process.execPath;
+      const name = process.platform === 'win32' ? 'bun.exe' : 'bun';
+      const desktopBun = path.join(ROOT, 'bin', name);
+      const userBun = path.join(home, 'user-bin', name);
+      fs.mkdirSync(path.dirname(userBun));
+      fs.writeFileSync(userBun, '', { mode: 0o755 });
+      const separate = { HOME: home, BUN_INSTALL: path.join(home, 'global') };
+      seedGlobalPackageFixture(separate, { mutable: true });
+      const PATH = [path.dirname(desktopBun), path.dirname(userBun)].join(path.delimiter);
+      try {
+        process.execPath = userBun;
+        const installed = buildManagedHooks('claude', { ...separate, PATH });
+        process.execPath = desktopBun;
+        expect(buildManagedHooks('claude', { ...separate, PATH })).toEqual(installed);
+        expect(() => buildManagedHooks('claude', { ...separate, PATH: path.dirname(desktopBun) })).toThrow('Cannot resolve managed hook Bun runtime');
+        expect(() => buildManagedHooks('claude', { HOME: home, BUN_INSTALL: path.join(home, '.bun'), PATH })).toThrow(`Bun runtime at ${desktopBun}`);
+      } finally { process.execPath = runtime; }
+    });
+  });
+
   test('install refuses a missing global bundle before writing host configuration and names the repair', () => {
     withTempHome('repo-harness-install', (home) => {
       process.env.BUN_INSTALL = path.join(home, 'missing-bun');
