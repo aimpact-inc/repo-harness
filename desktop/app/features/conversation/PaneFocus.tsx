@@ -36,19 +36,20 @@ export function OpenPaneButton(props: {
   );
 }
 
+export function focusNoteText(focus: ActionState, done: OperatorMessageKey): string | null {
+  if (focus.state === "done") return t(done);
+  if (focus.state === "unknown") return t("conversation.pane.unknown");
+  return focus.state === "refused"
+    ? `${t("conversation.pane.refused")}. ${refusalText(focus.refusal.code, CONVERSATION_REFUSALS)}`
+    : null;
+}
+
 export function FocusNote(props: {
   readonly testID: string;
   readonly done: OperatorMessageKey;
   readonly focus: ActionState;
 }) {
-  const note = () => {
-    const focus = props.focus;
-    if (focus.state === "done") return t(props.done);
-    if (focus.state === "unknown") return t("conversation.pane.unknown");
-    return focus.state === "refused"
-      ? `${t("conversation.pane.refused")}. ${refusalText(focus.refusal.code, CONVERSATION_REFUSALS)}`
-      : null;
-  };
+  const note = () => focusNoteText(props.focus, props.done);
   return (
     <If when={note()}>
       {(text) => (

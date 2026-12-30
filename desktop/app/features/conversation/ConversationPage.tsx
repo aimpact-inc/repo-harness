@@ -57,6 +57,7 @@ function OpenConversation(props: ConversationPageProps) {
       canFocus={chat.canFocus()}
       workerFocus={chat.workerFocus()}
       canFocusWorker={chat.canFocusWorker()}
+      departedWorkerFocus={chat.departedWorkerFocus()}
       onPickWorker={chat.pickWorker}
       onReconnect={chat.reconnect}
       onDraft={chat.setDraft}
@@ -67,6 +68,7 @@ function OpenConversation(props: ConversationPageProps) {
       onSend={chat.send}
       onOpenPane={chat.openPane}
       onOpenWorkerPane={chat.openWorkerPane}
+      onDismissDepartedWorkerFocus={chat.dismissDepartedWorkerFocus}
       onOpenPage={props.onOpenPage}
     />
   );

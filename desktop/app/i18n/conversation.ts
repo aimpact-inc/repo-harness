@@ -109,6 +109,7 @@ export const en = {
   'conversation.worker.pane.done': 'The worker window is in front.',
   'conversation.pane.refused': 'The window did not open',
   'conversation.pane.unknown': 'It is not certain that the window opened. Look in Herdr.',
+  'conversation.pane.dismiss': 'Dismiss notice',
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
@@ -222,4 +223,5 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'conversation.worker.pane.done': '这个 worker 的窗口已经在最前面。',
   'conversation.pane.refused': '窗口没有打开',
   'conversation.pane.unknown': '不确定窗口有没有打开，请到 Herdr 看一下。',
+  'conversation.pane.dismiss': '关闭提示',
 };

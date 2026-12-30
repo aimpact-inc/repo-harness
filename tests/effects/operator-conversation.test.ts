@@ -851,3 +851,107 @@ test('an unconfirmed worker focus stays uncertain and never retries', async () =
   expect(state.focus).toHaveLength(1);
   expect(audit().map(record => record.phase)).toEqual(['intent']);
 });
+
+test('a refresh that removes the target after prepare gives 409 for a worker and 403 for the orchestrator', async () => {
+  // Worker removed by a refresh after prepare() and before the focus roster request finishes.
+  const workerCase = fixture();
+  workerCase.state.targets = [worker, target];
+  const workerBinding = decodeOperatorConversation((await workerCase.post('read', openRead)).data).workers[0]!.binding;
+  const originalWorkerRequest = workerCase.ports.request;
+  const workerFocusStarted = Promise.withResolvers<void>();
+  const releaseWorkerFocus = Promise.withResolvers<void>();
+  let holdNextRoster = true;
+  Object.assign(workerCase.ports, {
+    request: async (...args: Parameters<ConversationPorts['request']>) => {
+      if (args[2].op === 'conversation_roster' && holdNextRoster) {
+        holdNextRoster = false;
+        workerFocusStarted.resolve();
+        await releaseWorkerFocus.promise;
+      }
+      return originalWorkerRequest(...args);
+    },
+  });
+  workerCase.state.targets = [target];
+  const workerFocus = workerCase.post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() });
+  await workerFocusStarted.promise;
+  const workerRefresh = await workerCase.post('read', refreshRead);
+  expect(workerRefresh.status).toBe(200);
+  expect(decodeOperatorConversation(workerRefresh.data).workers).toEqual([]);
+  releaseWorkerFocus.resolve();
+  expect(await workerFocus).toMatchObject({ status: 409, data: { error: { code: 'conversation_pane_unavailable' } } });
+  expect(workerCase.state.focus).toEqual([]);
+  expect(workerCase.calls('revoke_conversation')).toEqual([]);
+  expect((await workerCase.post('read', refreshRead)).status).toBe(200);
+
+  // Orchestrator removed from view.displayed by a refresh after prepare() and before the focus roster request finishes.
+  const orchCase = fixture();
+  const orchBinding = await orchCase.display();
+  const elsewhere = join(orchCase.env.HOME!, 'elsewhere');
+  mkdirSync(join(elsewhere, '.git'), { recursive: true });
+  const originalOrchTerminal = orchCase.ports.terminal;
+  Object.assign(orchCase.ports, {
+    terminal: async (...args: Parameters<ConversationPorts['terminal']>) => {
+      const pane = await originalOrchTerminal(...args);
+      return { ...pane, foreground: { ...pane.foreground!, cwd: elsewhere } };
+    },
+  });
+  const originalOrchRequest = orchCase.ports.request;
+  const orchFocusStarted = Promise.withResolvers<void>();
+  const releaseOrchFocus = Promise.withResolvers<void>();
+  let holdOrchRoster = true;
+  Object.assign(orchCase.ports, {
+    request: async (...args: Parameters<ConversationPorts['request']>) => {
+      if (args[2].op === 'conversation_roster' && holdOrchRoster) {
+        holdOrchRoster = false;
+        orchFocusStarted.resolve();
+        await releaseOrchFocus.promise;
+      }
+      return originalOrchRequest(...args);
+    },
+  });
+  const orchFocus = orchCase.post('focus', { ...selected, binding: orchBinding, request_id: randomUUID() });
+  await orchFocusStarted.promise;
+  const orchRefresh = await orchCase.post('read', refreshRead);
+  expect(orchRefresh.status).toBe(200);
+  expect(decodeOperatorConversation(orchRefresh.data).orchestrator).toBeNull();
+  releaseOrchFocus.resolve();
+  expect(await orchFocus).toMatchObject({ status: 403, data: { error: { code: 'conversation_access_ended' } } });
+  expect(orchCase.state.focus).toEqual([]);
+  expect(orchCase.calls('revoke_conversation')).toHaveLength(1);
+});
+
+test('private literals of a departed worker stay masked in remaining threads for the life of the view', async () => {
+  const { state, ports, post, calls } = fixture();
+  const departedLiterals = [
+    worker.seat.assignment_id, worker.seat.session_id, worker.native_session_id!, worker.hc_address!,
+  ];
+  Object.assign(ports, {
+    readSession: async (input: Parameters<ConversationPorts['readSession']>[0]) => {
+      for (let i = 0; i < 3; i++) if (!await input.isCurrent()) return { source: 'unavailable' as const };
+      if (input.target.seat.role === 'worker') return { source: 'pane' as const, text: 'worker running' };
+      return {
+        source: 'log' as const,
+        log: {
+          host: 'claude' as const,
+          source_truncated: false,
+          entries: new Map<number, ConversationLogMessage>([
+            [1, { kind: 'message', role: 'assistant', at: 1000, parts: [{ kind: 'text', text: `Worker ${departedLiterals.join(' ')} finished.` }] }],
+          ]),
+        },
+      };
+    },
+  });
+  state.targets = [worker, target];
+  const opened = await post('read', openRead);
+  expect(opened.status).toBe(200);
+  expect(opened.content).toContain('[private]');
+  for (const literal of departedLiterals) expect(opened.content).not.toContain(literal);
+
+  state.targets = [target];
+  const refreshed = await post('read', refreshRead);
+  expect(refreshed.status).toBe(200);
+  expect(decodeOperatorConversation(refreshed.data).workers).toEqual([]);
+  expect(refreshed.content).toContain('[private]');
+  for (const literal of departedLiterals) expect(refreshed.content).not.toContain(literal);
+  expect(calls('revoke_conversation')).toEqual([]);
+});

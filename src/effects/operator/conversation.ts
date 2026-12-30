@@ -81,6 +81,7 @@ interface View {
   expiry?: ReturnType<typeof setTimeout>;
   reading: boolean;
   targets?: readonly Target[];
+  pinnedLiterals?: readonly string[];
   displayed?: ReadonlyMap<string, Target>;
 }
 
@@ -144,6 +145,12 @@ function bound(target: Target): boolean {
 function sameTarget(left: Target, right: Target): boolean {
   return sameMailboxSeatBinding(left.seat, right.seat) && left.host === right.host
     && left.native_session_id === right.native_session_id && left.hc_address === right.hc_address;
+}
+
+function targetPrivateValues(targets: readonly Target[]): string[] {
+  return targets
+    .flatMap(t => [t.seat.assignment_id, t.seat.session_id, t.native_session_id, t.hc_address])
+    .filter((value): value is string => !!value);
 }
 
 /** Share only an in-flight proof. No result may authorize a later check or the final publication. */
@@ -218,6 +225,7 @@ export function createOperatorConversation(options: {
     clearTimeout(view.expiry);
     view.displayed = undefined;
     view.targets = undefined;
+    view.pinnedLiterals = undefined;
     view.controller.abort();
     const grant = view.grant;
     view.grant = undefined;
@@ -270,7 +278,10 @@ export function createOperatorConversation(options: {
     // removed from the pinned list; a new, changed or returning target or a missing pinned orchestrator ends the view.
     const pinned = view.targets;
     if (pinned === undefined) {
-      if (fresh.length > 0) view.targets = fresh;
+      if (fresh.length > 0) {
+        view.targets = fresh;
+        view.pinnedLiterals = targetPrivateValues(fresh);
+      }
       return fresh;
     }
     const allPinned = fresh.every(t => pinned.some(p => sameTarget(t, p)));
@@ -306,7 +317,7 @@ export function createOperatorConversation(options: {
     };
     const privateValues = [
       view.registration.root, requireHome(env), env.USER, env.USERNAME, env.HOSTNAME, env.COMPUTERNAME,
-      ...targets.flatMap(t => [t.seat.assignment_id, t.seat.session_id, t.native_session_id, t.hc_address]),
+      ...(view.pinnedLiterals ?? []),
     ].filter((value): value is string => !!value);
     const threads: ConversationThreadV1[] = [];
     const readTarget = async (target: Target, isCurrent: () => Promise<boolean>): Promise<ConversationThreadV1> => {
@@ -418,8 +429,7 @@ export function createOperatorConversation(options: {
     };
     const verify = async () => {
       const fresh = await fetchRoster(view, grant);
-      if (!isDisplayed()) throw noAccess();
-      if (!fresh.some(entry => sameTarget(entry, target))) throw targetGone();
+      if (!isDisplayed() || !fresh.some(entry => sameTarget(entry, target))) throw targetGone();
     };
     try {
       check(view);
