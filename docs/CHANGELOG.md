@@ -76,6 +76,7 @@ All notable changes to this skill are documented here.
 
 - The workflow documents now match the shipped review and launch behavior: a review publishes one acceptance record and no separate claim, and a `lean` worker brief keeps a short form of the engineering steps.
 - The document rules now agree. `docs/spec.md` holds durable product intent, a PRD and its parent issue hold the intent of one batch, and `docs/adr/` holds in-force architecture decisions. The ban on hand-written diagrams covers code structure and architecture only.
+- The README, the usage guide, the product spec and ADR-0002 no longer describe the removed `rh mcp` sidecar. (#4651)
 
 ### Upgrade
 
