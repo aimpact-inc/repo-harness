@@ -489,13 +489,6 @@ jobs:
           done
           test "$tested" -gt 0
 
-  # The daily run owns the three Desktop packages, so a failure opens a repair issue.
-  desktop:
-    name: Daily Desktop
-    needs: selection
-    if: needs.selection.outputs.mode == 'daily'
-    uses: ./.github/workflows/desktop.yml
-
   required:
     name: Required / CI
     if: always() && github.event_name == 'pull_request'

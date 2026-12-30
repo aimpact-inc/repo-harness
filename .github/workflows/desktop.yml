@@ -2,22 +2,23 @@ name: Desktop
 
 # Desktop packages include the CLI from this checkout.
 # A PR that changes desktop/ runs the Linux checks and builds no package. The three
-# packages run in the daily CI run, which calls this workflow, and on a manual dispatch
-# for a release head.
+# packages run on the daily schedule, where ci-report.yml opens a repair issue for a
+# failure, and on a manual dispatch for a release head. ci.yml must not call this
+# workflow: merge readiness cannot place the jobs of a workflow that has a `uses` job.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'desktop/**'
       - '.github/workflows/desktop.yml'
-  workflow_call:
+  schedule:
+    - cron: '47 19 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # The daily run calls this workflow, and there github.workflow names the caller.
   group: desktop-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

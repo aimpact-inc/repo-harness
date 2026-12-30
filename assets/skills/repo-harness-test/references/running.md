@@ -94,9 +94,9 @@ An unknown path without a consumer fails selection. In a mixed diff, a path that
 passes `isDocumentationPath` selects every test that
 `scripts/ci-documentation-consumers.ts` finds. A documentation-only diff selects
 only the tests that name a changed document; with none, selection outputs mode
-`documentation` and no build or test job runs. The HOME matrix, the Windows
-jobs and the Desktop packages run in the daily run on `main`, not on a PR. A
-manual dispatch of `desktop.yml` also builds the packages.
+`documentation` and no build or test job runs. The HOME matrix and the
+Windows jobs run in the daily run on `main`, not on a PR. `desktop.yml` builds the
+Desktop packages on its own daily schedule and on a manual dispatch.
 
 Replay the selector over recent history before claiming a lane split works:
 

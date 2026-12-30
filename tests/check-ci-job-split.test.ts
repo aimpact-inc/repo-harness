@@ -758,12 +758,13 @@ describe('single affected verification and daily fallback', () => {
     for (const id of ['projection-provider-windows', 'test-projection']) expect(jobs[id].if).toBe("needs.selection.outputs.mode == 'daily'");
   });
 
-  test('the Desktop packages run in the daily run and a PR that changes desktop/ runs only the Linux checks', () => {
+  test('the Desktop packages run on a daily schedule and a PR that changes desktop/ runs only the Linux checks', () => {
     const desktop = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/desktop.yml'), 'utf8')) as any;
-    expect(workflow.jobs.desktop).toMatchObject({ needs: 'selection', if: "needs.selection.outputs.mode == 'daily'", uses: './.github/workflows/desktop.yml' });
-    expect(Object.keys(desktop.on)).toEqual(['pull_request', 'workflow_call', 'workflow_dispatch']);
+    expect(Object.keys(desktop.on)).toEqual(['pull_request', 'schedule', 'workflow_dispatch']);
+    expect(desktop.on.schedule).toHaveLength(1);
+    const reporter = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/ci-report.yml'), 'utf8')) as any;
+    expect(reporter.on.workflow_run.workflows).toEqual([workflow.name, desktop.name]);
     expect(desktop.on.pull_request.paths).toEqual(['desktop/**', '.github/workflows/desktop.yml']);
-    // The called workflow must not share a concurrency group with the CI run that calls it.
     expect(desktop.concurrency.group).toBe('desktop-${{ github.event.pull_request.number || github.run_id }}');
     const notPr = "github.event_name != 'pull_request'";
     expect(desktop.jobs.macos.if).toBe(notPr);

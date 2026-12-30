@@ -385,7 +385,7 @@ The macOS `native-oar` job and its `native_oar` selection output are removed wit
 
 ## 2026-12-31 Platform jobs move to the daily run
 
-A code PR started 19 jobs, and the account runs at most 20 at once. The PR waited for runners, not for tests. The four static jobs and TestBudget are now steps of `static-checks`. HOME isolation, the Windows suites and the Desktop packages run in the daily run, and `ci.yml` calls `desktop.yml`, so a Desktop failure opens a repair issue. The `home_isolation` selection output is removed. A platform fault can reach `main` and stay until the next daily run; `probe.yml` runs named tests on one system before the merge.
+A code PR started 19 jobs, and the account runs at most 20 at once. The PR waited for runners, not for tests. The four static jobs and TestBudget are now steps of `static-checks`. HOME isolation and the Windows suites run in the daily run. The Desktop packages run on the daily schedule of `desktop.yml`, and `ci-report.yml` reports both workflows, so a Desktop failure opens a repair issue. `ci.yml` does not call `desktop.yml`: `parseWorkflowGraph` gives no graph for a workflow with a `uses` job, and merge readiness then cannot place a failed job. The `home_isolation` selection output is removed. A platform fault can reach `main` and stay until the next daily run; `probe.yml` runs named tests on one system before the merge.
 
 ## 2026-10-11 之前的 §3 原文（移入历史）
 
