@@ -29,7 +29,8 @@ The `repo-harness-issue-flow` skill owns the lifecycle, the seats, the
 comment board and the templates. Read `SKILL.md` and its `references/`
 files; this page does not repeat them.
 
-Product intent lives in `docs/prds/*.prd.md`. Durable architecture lives in
+Durable product intent lives in `docs/spec.md`. A PRD (`docs/prds/*.prd.md`) and
+its parent issue hold the intent of one batch. Durable architecture lives in
 `docs/architecture/archimap.html` and the capability pages that it links.
 A repeated mistake lives in `tasks/lessons.md`.
 

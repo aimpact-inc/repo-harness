@@ -44,7 +44,8 @@ Any host's long-lived top-level session may hold any claim role under `~/.repo-h
 | Fact | Authority |
 |---|---|
 | Module map and boundaries | `docs/architecture/archimap.html` (`repo-harness-archimap`), backed by the architecture model |
-| Product intent | PRD or source document named in the parent issue |
+| Durable product intent | `docs/spec.md` |
+| Batch intent | The parent issue and the PRD or source document that it names |
 | Requirement, scope, boundaries, acceptance | Child issue body |
 | Parent membership, dependencies, milestone, optional tier | GitHub sub-issue, blocked-by link, milestone, `tier:` label (`references/templates.md`) |
 | Optional merge order, holds, seat limit | Plan block in the parent's newest `plan` comment (optional; blocked-by order applies when absent) |
