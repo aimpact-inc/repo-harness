@@ -8,9 +8,9 @@
 //   it, mounts, in `mount.order`. archctx guarantees one namespace per process
 //   and one mounter per mount.
 // - mounts: one box for each mounter that lists its mounts in `mount.order`.
-// The layout gives one placed scene for each segment: dagre places the process
-// boxes and the top-level namespace frames, and their edges follow the dagre
-// routes; mounters are columns. This module adds no fact to the map.
+// The layout gives one placed scene for each segment: `placeLayered` places the
+// process boxes and the top-level namespace frames with their edges; mounters
+// are columns. This module adds no fact to the map.
 
 import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
 import { DASHED_KINDS } from './architecture-map-layout';
@@ -29,7 +29,6 @@ const TOPOLOGY_MOUNT_HEIGHT = 72;
 const NAMESPACE_TITLE = 32;
 const NAMESPACE_PADDING = 16;
 const NAMESPACE_GAP = 12;
-const COLUMN_GAP = 72;
 const MOUNTER_WIDTH = 320;
 const MOUNTER_GAP = 32;
 const MARGIN = 24;
@@ -166,8 +165,7 @@ function layoutProcesses(map: ArchitectureMapV1, placement: (nodeId: string) => 
   const height = (node: ArchitectureMapNodeV1) => { const count = members.get(node.id)?.length ?? 0; return TOPOLOGY_BOX_HEADER + count * TOPOLOGY_MEMBER + (count > 0 ? 8 : 0); };
   const placed = placeLayered({
     nodes: boxes.map(node => ({ id: node.id, width: TOPOLOGY_BOX_WIDTH, height: height(node), kind: boxKind(node, null) })),
-    edges: [...edges.values()].map(edge => ({ ...routeOf(edge), weight: edge.relations.length })),
-    nodesep: 32, ranksep: 72, margin: MARGIN,
+    edges: [...edges.values()].map(routeOf), margin: MARGIN,
   });
   const topology = boxes.map((node): TopologyBox => ({ node, members: members.get(node.id) ?? [], group: false, tone: null }));
   return { base: 'process', boxes: topology, edges: [...edges.values()], unplaced, scene: sceneOf(topology, placed.boxes, placed.routes, [...edges.values()]) };
@@ -265,13 +263,13 @@ function layoutNamespaces(map: ArchitectureMapV1, visible: Visible): TopologyLay
     return rect;
   };
   const tops = children(undefined).map(node => place(node, 0, 0));
-  // dagre places the top-level frames and loose mounts; an edge runs between the top-level boxes that hold its ends.
+  // `placeLayered` places the top-level frames and loose mounts; an edge runs between the top-level boxes that hold its ends.
   const top = (id: string): string => { let cursor = id; while (container.has(cursor)) cursor = container.get(cursor)!; return cursor; };
   const crossing = [...edges.values()].filter(edge => top(edge.source) !== top(edge.target));
   const placed = placeLayered({
     nodes: tops.map(rect => ({ id: rect.id, width: rect.width, height: rect.height, kind: rect.kind })),
-    edges: crossing.map(edge => ({ ...routeOf(edge), source: top(edge.source), target: top(edge.target), weight: edge.relations.length })),
-    nodesep: COLUMN_GAP, ranksep: 72, margin: MARGIN,
+    edges: crossing.map(edge => ({ ...routeOf(edge), source: top(edge.source), target: top(edge.target) })),
+    margin: MARGIN,
   });
   const origin = new Map(placed.boxes.map(box => [box.id, box]));
   const rects = new Map(local.map(rect => {

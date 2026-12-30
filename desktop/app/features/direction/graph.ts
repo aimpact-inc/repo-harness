@@ -24,6 +24,8 @@ export interface DirectionEdge {
   readonly from: string;
   readonly to: string;
   readonly label?: string;
+  /** The line has an arrow at each end. */
+  readonly both?: boolean;
 }
 
 /** A module: a frame with a title around its nodes. */

@@ -66,8 +66,11 @@ links to the page that owns the data.
 ## Architecture module map
 
 The sidebar "Architecture" entry opens the module map. It shows the 28
-capabilities in their groups, with external systems around them. Edge width is
-the import count; a red dashed edge is an undeclared dependency. Five layers
+capabilities in their groups, with the external systems in one group of their
+own. One line joins two groups, with an arrow at each group that the other one
+uses. Line width is the import count; a red dashed line is an undeclared
+dependency. A press on a module opens its focus: the module with its parts in
+the middle, what only uses it on the left, and what it uses on the right. Five layers
 switch on top of the base map: today's changes, violations and drift, the
 impact of one PR, test coverage, and decisions. The decision layer stays
 disabled until archctx exports ADR `appliesTo` (#407). A side panel shows the

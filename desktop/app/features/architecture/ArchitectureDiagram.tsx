@@ -37,8 +37,8 @@ interface SceneNode extends DiagramNode {
   readonly visual: SceneBoxVisual;
 }
 
-/** The zoom of the first view of a map that does not fit: a 12 px title shows at 10 px. */
-const READABLE_ZOOM = 0.85;
+/** The least zoom of the first view, as on the direction board. A map that needs less opens from its top left corner. */
+const READABLE_ZOOM = 0.72;
 
 const MARK_CLASS: Readonly<Record<SceneMark["tone"], string>> = {
   change: "bg-rh-accent-tint text-brand-text",

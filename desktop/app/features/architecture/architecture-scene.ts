@@ -1,10 +1,9 @@
 // The placed scene of an architecture view: boxes, point routes and label
 // boxes in canvas pixels. `ArchitectureDiagram` draws it and `sceneSvg` writes
 // it as a file. Both take the line of a route from `routePath` of Dev UI, so
-// the file matches the screen. `placeLayered` places a free graph with dagre.
+// the file matches the screen. `placeLayered` places a free graph with the
+// layout engine of the direction board.
 
-import "../../contracts/shims/runtime-polyfills";
-import * as dagre from '@dagrejs/dagre';
 import { routeGeometry, routePath } from 'dev-ui';
 import type { Point } from 'nsh';
 import {
@@ -13,6 +12,7 @@ import {
   SCENE_SVG_STYLE,
   SCENE_SVG_VIEW_STYLE,
 } from '../../theme/architecture-palette';
+import { layoutDirectionGraph } from '../direction/layout';
 
 export interface SceneBox {
   readonly id: string;
@@ -241,32 +241,66 @@ export function sceneExtent(boxes: readonly SceneBox[], routes: readonly SceneRo
 
 export interface LayeredGraph {
   readonly nodes: readonly Omit<SceneBox, 'x' | 'y' | 'parent'>[];
-  /** `weight`: dagre keeps a heavier edge shorter and straighter. */
-  readonly edges: readonly (Omit<SceneRoute, 'points'> & { readonly weight: number })[];
-  readonly nodesep: number;
-  readonly ranksep: number;
+  readonly edges: readonly Omit<SceneRoute, 'points'>[];
+  /** Where the edges lead. */
+  readonly direction?: 'down' | 'right';
   readonly margin: number;
 }
 
+/** Space between the graph and the boxes that no edge joins, and between those boxes. */
+const LOOSE_GAP = 24;
+/** The width that a row of loose boxes fills when the graph is not wider. */
+const LOOSE_WIDTH = 1040;
+/** `routePath` rounds a corner halfway to the next point, so the points beside a corner stand at twice the radius. */
+const CORNER_REACH = 12;
+
+/** The turns of a line with a point close to each side of a corner, so that `routePath` draws straight runs and small corners. */
+function roundTurns(turns: readonly Point[]): Point[] {
+  return turns.flatMap((at, index) => {
+    const before = turns[index - 1], after = turns[index + 1];
+    if (before === undefined || after === undefined) return [at];
+    const beside = (other: Point): Point => {
+      const share = Math.min(CORNER_REACH / distance(at, other), 1 / 3);
+      return { x: at.x + (other.x - at.x) * share, y: at.y + (other.y - at.y) * share };
+    };
+    return [beside(before), at, beside(after)];
+  });
+}
+
 /**
- * A free graph placed top to bottom by a dagre multigraph: every node is a top-level box, and every edge keeps its
- * own route from the dagre points, rounded to 0.1 px. `repair` false leaves a drawn route that goes through a third box.
+ * Places a free graph in layers with the engine of the direction board: every node is a top-level box, and every edge
+ * runs in straight pieces on a track of its own, through no box. The boxes that no edge joins fill rows below the graph.
  */
-export function placeLayered(input: LayeredGraph, repair = true): PlacedScene {
-  const graph = new dagre.graphlib.Graph({ multigraph: true });
-  graph.setGraph({ rankdir: 'TB', nodesep: input.nodesep, ranksep: input.ranksep, marginx: input.margin, marginy: input.margin });
-  for (const node of input.nodes) graph.setNode(node.id, { width: node.width, height: node.height });
-  for (const edge of input.edges) graph.setEdge(edge.source, edge.target, { weight: edge.weight }, edge.id);
-  dagre.layout(graph);
-  const boxes = input.nodes.map((node): SceneBox => {
-    const { x, y } = graph.node(node.id) as { x: number; y: number };
-    return { id: node.id, parent: null, x: round1(x - node.width / 2), y: round1(y - node.height / 2), width: node.width, height: node.height, kind: node.kind };
+export function placeLayered(input: LayeredGraph): PlacedScene {
+  const joined = new Set(input.edges.flatMap(edge => [edge.source, edge.target]));
+  const nodes = input.nodes.filter(node => joined.has(node.id));
+  const place = new Map(nodes.map((node, index) => [node.id, index]));
+  const layout = nodes.length === 0 ? null : layoutDirectionGraph({
+    direction: input.direction ?? 'down', groups: [], groupOf: nodes.map(() => undefined),
+    nodes: nodes.map(node => ({ id: node.id, label: node.id })),
+    edges: input.edges.map(edge => ({ from: edge.source, to: edge.target, both: edge.arrows.start && edge.arrows.end })),
+    links: input.edges.map(edge => [place.get(edge.source)!, place.get(edge.target)!] as const),
+  }, {
+    node: index => nodes[index]!,
+    edge: () => ({ width: 0, height: 0 }),
+    group: () => ({ width: 0, height: 0 }),
   });
-  const routes = input.edges.map(({ weight: _weight, ...edge }): SceneRoute => {
-    const placed = (graph.edge(edge.source, edge.target, edge.id) as { points: readonly { x: number; y: number }[] }).points.map(({ x, y }): Point => ({ x: round1(x), y: round1(y) }));
-    const obstacles = boxes.filter(box => box.id !== edge.source && box.id !== edge.target);
-    return { ...edge, points: repair ? repairRoute(placed, obstacles) : placed };
-  });
+  const moved = (at: Point): Point => ({ x: round1(at.x + input.margin), y: round1(at.y + input.margin) });
+  const boxOf = (node: LayeredGraph['nodes'][number], at: Point, size: Rect | null): SceneBox =>
+    ({ id: node.id, parent: null, ...moved(at), width: round1(size?.width ?? node.width), height: round1(size?.height ?? node.height), kind: node.kind });
+  const placed = new Map(nodes.map((node, index) => [node.id, boxOf(node, layout!.nodes[index]!, layout!.nodes[index]!)]));
+
+  const limit = Math.max(LOOSE_WIDTH, layout?.size.width ?? 0);
+  let x = 0, y = layout === null ? 0 : layout.size.height + 2 * LOOSE_GAP, row = 0;
+  for (const node of input.nodes) {
+    if (joined.has(node.id)) continue;
+    if (x > 0 && x + node.width > limit) { x = 0; y += row + LOOSE_GAP; row = 0; }
+    placed.set(node.id, boxOf(node, { x, y }, null));
+    x += node.width + LOOSE_GAP;
+    row = Math.max(row, node.height);
+  }
+  const boxes = input.nodes.map(node => placed.get(node.id)!);
+  const routes = input.edges.map((edge, index): SceneRoute => ({ ...edge, points: roundTurns(layout!.edges[index]!.turns).map(moved) }));
   return { boxes, routes, labels: [], extent: sceneExtent(boxes, routes, input.margin) };
 }
 

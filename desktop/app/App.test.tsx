@@ -1096,8 +1096,7 @@ describe("Batch 3C pure helpers", () => {
 
   test("architecture layout, sceneSvg and historyShape work end-to-end", () => {
     const modLayout = layoutModules(MIN_MAP);
-    expect(modLayout.capabilities.length).toBe(2);
-    expect(modLayout.scene.boxes.length).toBeGreaterThanOrEqual(2);
+    expect(modLayout.scene.boxes.map((box) => box.id)).toEqual(["domain:core", "capability.core.a", "capability.core.b"]);
 
     const layerLayout = layoutLayers(MIN_MAP, ["interface", "domain"]);
     expect(layerLayout.bands.length).toBe(2);
@@ -1106,7 +1105,7 @@ describe("Batch 3C pure helpers", () => {
       nodes: [{ id: "capability.core.a", kind: "capability", name: "Alpha", parent: null }],
       relations: [],
     });
-    const svg = sceneSvg(mapLayout.scene, (box) => [box.id]);
+    const svg = sceneSvg(mapLayout, (box) => [box.id]);
     expect(svg).toContain("<svg");
     expect(svg).toContain("capability.core.a");
 

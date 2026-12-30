@@ -280,7 +280,7 @@ function MilestoneMap(props: {
   const focus = signal(false);
   const highlight = () => props.milestone.delta.baseRev !== null;
   const quiet = () => highlight() && focus();
-  const layout = computed(() => layoutArchitectureMap(historyLayoutInput(props.shape, props.marks.edges)));
+  const scene = computed(() => layoutArchitectureMap(historyLayoutInput(props.shape, props.marks.edges)));
   const nodes = computed(() => new Map(props.shape.input.nodes.map((node) => [node.id, node])));
   const members = computed(() => {
     const count = new Map<string, number>();
@@ -315,7 +315,7 @@ function MilestoneMap(props: {
       <ArchitectureDiagram
         sceneKey={`history:${props.milestone.rev}`}
         label={t("architecture.history.map")}
-        scene={layout().scene}
+        scene={scene()}
         view={boxView}
         selected={props.selected}
         onSelect={props.onSelect}

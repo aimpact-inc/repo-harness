@@ -97,6 +97,8 @@ interface Edge {
   readonly lower: number;
   /** The arrow is at the upper box. */
   readonly up: boolean;
+  /** There is an arrow at each box. */
+  readonly both: boolean;
   /** One for each layer between the boxes. An edge of a box to itself has one, beside it. */
   readonly stops: Stop[];
   /** Where dagre leads it across next to the upper and the lower box: the order of the edges at a box. */
@@ -273,6 +275,7 @@ function place(graph: DirectionGraph, right: boolean, measure: Measure): Chart {
       upper: up ? to : from,
       lower: up ? from : to,
       up,
+      both: graph.edges[link]!.both === true,
       stops: inner.map(at => ({
         layer: layerAt(at.y),
         across: at.x,
@@ -570,7 +573,7 @@ function stack({ right, boxes, edges, groups }: Chart, { layers }: Order, gaps: 
     const { track, count } = tracks(gap);
     const arrowAt = (end: 0 | 1) => gap.some(({ link, own }) => {
       const edge = edges[link]!;
-      return end ? !edge.up && own === edge.stops.length : edge.up && own === 0;
+      return end ? (edge.both || !edge.up) && own === edge.stops.length : (edge.both || edge.up) && own === 0;
     });
     const lead = (end: 0 | 1) => (arrowAt(end) ? LEAD_IN : LEAD_OUT);
     const first = at + after + lead(0);
@@ -598,6 +601,7 @@ function route(chart: Chart, link: number, along: Along): Point[] {
   ];
   if (edge.up) points.reverse();
   points.at(-1)!.y += edge.up ? TIP_GAP : -TIP_GAP;
+  if (edge.both) points[0]!.y += edge.up ? -TIP_GAP : TIP_GAP;
   return points;
 }
 
