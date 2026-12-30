@@ -25,6 +25,7 @@ import {
   TabsTrigger,
   type BadgeVariant,
 } from "../../ui";
+import type { EntryPlan } from "../architecture/architecture-plan";
 import { layoutBoard, type PlacedBoard } from "./board-layout";
 import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from "./board-text";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
@@ -225,10 +226,24 @@ function EntryLinks(props: {
   );
 }
 
+function PlaceIds(props: { readonly title: string; readonly ids: readonly string[] }) {
+  return (
+    <If when={props.ids.length > 0}>
+      <View class="gap-0.5">
+        <Text class="text-xs text-muted-foreground">{props.title}</Text>
+        <Each of={props.ids} key={(id) => id}>
+          {(id) => <Text class="font-mono text-xs text-foreground">{id()}</Text>}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
 function Inspector(props: {
   readonly board: DirectionBoard;
   readonly selected: string | null;
   readonly onSelect: (id: string) => void;
+  readonly onPlan?: (plan: EntryPlan) => void;
 }) {
   const entry = () => props.board.entries.find((each) => each.id === props.selected) ?? null;
   const goal = () => ({ id: GOAL, title: t("direction.goal") });
@@ -278,6 +293,26 @@ function Inspector(props: {
               <Text class="text-base font-semibold text-strong">{own().title}</Text>
               <Markdown markdown={own().sentence} onLinkPress={openLink} />
               <ExternalLink testID="direction-source" href={own().source} label={t("direction.source")} />
+              <If when={own().places}>
+                {(places) => (
+                  <View testID="direction-places" class="gap-1.5">
+                    <PlaceIds title={t("direction.places.lands")} ids={places().lands === null ? [] : [places().lands!]} />
+                    <PlaceIds title={t("direction.places.meets")} ids={places().meets} />
+                    <If when={props.onPlan}>
+                      {(show) => (
+                        <Button
+                          testID="direction-show-plan"
+                          size="sm"
+                          variant="outline"
+                          onPress={() => show()({ id: own().id, title: own().title, ...places() })}
+                        >
+                          {t("direction.places.show")}
+                        </Button>
+                      )}
+                    </If>
+                  </View>
+                )}
+              </If>
               <EntryLinks title={t("direction.parent")} entries={parent()} onSelect={props.onSelect} />
               <EntryLinks title={t("direction.children")} entries={children()} onSelect={props.onSelect} />
             </View>
@@ -343,9 +378,13 @@ function BoardText(props: { readonly text: string }) {
   );
 }
 
-function Board(props: { readonly snapshot: DirectionSnapshotV1 }) {
+function Board(props: {
+  readonly snapshot: DirectionSnapshotV1;
+  readonly initialEntry?: string | null;
+  readonly onPlan?: (plan: EntryPlan) => void;
+}) {
   const shown = signal<"graph" | "text">("graph");
-  const picked = signal<string | null>(null);
+  const picked = signal<string | null>(props.initialEntry ?? null);
   const drawing = computed(() => draw(props.snapshot.issue.body));
   const drawn = () => {
     const now = drawing();
@@ -415,7 +454,7 @@ function Board(props: { readonly snapshot: DirectionSnapshotV1 }) {
                   selected={selected()}
                   onSelect={select}
                 />
-                <Inspector board={now().board} selected={selected()} onSelect={select} />
+                <Inspector board={now().board} selected={selected()} onSelect={select} onPlan={props.onPlan} />
               </View>
             </If>
           </View>
@@ -434,6 +473,10 @@ export function DirectionView(props: {
   readonly repositoryId: string;
   readonly refreshGeneration: number;
   readonly read?: DirectionReader;
+  /** The entry to open first, on the way back from the map. */
+  readonly initialEntry?: string | null;
+  /** Shows the places of an entry on the architecture map. */
+  readonly onPlan?: (plan: EntryPlan) => void;
 }) {
   const result = signal<{ readonly key: string; readonly read: DirectionRead } | null>(null);
   const key = () => JSON.stringify([props.origin, props.repositoryId]);
@@ -491,7 +534,7 @@ export function DirectionView(props: {
           </If>
         }
       >
-        {(now) => <Board snapshot={now()} />}
+        {(now) => <Board snapshot={now()} initialEntry={props.initialEntry} onPlan={props.onPlan} />}
       </If>
     </View>
   );
