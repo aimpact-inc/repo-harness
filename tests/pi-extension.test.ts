@@ -262,7 +262,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
       await f.tool('write', { path: 'second.txt', content: 'two' });
       const messages = customMessages(f.session);
       expect(messages.every(message => message.role === 'custom' && message.display === false)).toBe(true);
-      expect(messages.filter(message => JSON.stringify(message).includes('[HarnessState]'))).toHaveLength(1);
+      expect(messages.filter(message => JSON.stringify(message).includes('[EditGuardScope]'))).toHaveLength(1);
       const bridge = f.bridges[0]!;
       expect(bridge.requests.filter(request => request.event === 'SessionStart')).toHaveLength(1);
       expect(bridge.requests.filter(request => request.event === 'UserPromptSubmit')).toHaveLength(2);
@@ -270,7 +270,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
       await f.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'reload' });
       await f.session.extensionRunner.emit({ type: 'session_start', reason: 'reload' });
       await f.tool('write', { path: 'after-reload.txt', content: 'three' });
-      expect(customMessages(f.session).filter(message => JSON.stringify(message).includes('[HarnessState]'))).toHaveLength(2);
+      expect(customMessages(f.session).filter(message => JSON.stringify(message).includes('[EditGuardScope]'))).toHaveLength(2);
       expect(f.bridges).toHaveLength(2);
     } finally { await f.close(); }
   });

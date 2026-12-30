@@ -3,18 +3,9 @@ import * as path from 'path';
 import { getRoute, routeSupportsHost, type HookEvent, type HookHandlerId, type RouteHost, type RouteId } from './route-registry';
 import { AntigravityToolInputError, HOST_ADAPTERS, antigravityEnvironment, resolveAntigravityRepository } from './host-adapter';
 import { getHandlerForRoute } from './handler-registry';
-import { budgetSessionContext, errorHash } from './session-context-budget';
+import { budgetSessionContext } from './session-context-budget';
 import { writeAllSync } from '../../effects/write-all-sync';
-import {
-  createStateInputCollector,
-  type EffectiveStateResolution,
-} from '../../effects/loop/state-input-collector';
 import { createHookEventTelemetry } from './event-telemetry';
-import {
-  resolveEffectiveStateReadOnly,
-  StateResolutionUnstableError,
-} from '../../effects/state/resolve-effective-state';
-import type { EffectiveState } from '../../core/state/types';
 import type { HookHandlerResult, HookPermission } from './handler-contract';
 import { HookPayloadError, hookIdentity, payloadString, type HookIdentity, type HookPayload } from './hook-input';
 import type { HookOutcome } from './hook-protocol';
@@ -76,50 +67,6 @@ export function isOptIn(repoRoot: string): boolean {
   return fs.existsSync(path.join(repoRoot, POLICY_PATH));
 }
 
-const EFFECTIVE_STATE_RESOLUTION_MAX_ATTEMPTS = 3;
-
-/**
- * The transient throw signature of the read-only resolution: the stability
- * contract's re-read exhaustion under concurrent authority writes. A bounded
- * retry can clear it. The read-only resolution takes no lock, so lock
- * contention cannot reach this classifier. It checks the error type, never
- * message text.
- */
-function isTransientResolutionInstability(error: unknown): boolean {
-  return error instanceof StateResolutionUnstableError;
-}
-
-type EffectiveStateResolver = (repoRoot: string, nowMs: number) => EffectiveState;
-
-/**
- * The single Effective State policy for every hook event: the read-only
- * resolution, one timestamp, at most three attempts for transient instability,
- * and a hashed failure that each handler renders in its own advisory. A hook
- * writes no state. It reports the last published `state_version`; only
- * `rh state resolve` publishes one.
- */
-export function resolveHookEffectiveState(
-  repoRoot: string,
-  nowMs: number,
-  resolve: EffectiveStateResolver = resolveEffectiveStateReadOnly,
-): EffectiveStateResolution {
-  let failure: unknown = null;
-  for (let attempt = 1; attempt <= EFFECTIVE_STATE_RESOLUTION_MAX_ATTEMPTS; attempt += 1) {
-    try {
-      return { ok: true, state: resolve(repoRoot, nowMs) };
-    } catch (error) {
-      failure = error;
-      if (!isTransientResolutionInstability(error)) break;
-    }
-  }
-  return {
-    ok: false,
-    reason_code: isTransientResolutionInstability(failure) ? 'state_resolution_unstable' : 'state_resolution_failed',
-    error_hash: errorHash(failure),
-    message: failure instanceof Error ? failure.message : String(failure),
-  };
-}
-
 function hostFrom(env: NodeJS.ProcessEnv): RouteHost | null {
   const host = env.HOOK_HOST;
   return host && Object.hasOwn(HOST_ADAPTERS, host) ? host as RouteHost : null;
@@ -146,7 +93,6 @@ interface PreparedHook {
   readonly handler: ReturnType<typeof getHandlerForRoute>;
   readonly telemetry: ReturnType<typeof createHookEventTelemetry>;
   readonly now: Date;
-  readonly collector: ReturnType<typeof createStateInputCollector>;
   readonly emit: (outcome: HookOutcome) => number;
 }
 
@@ -223,12 +169,7 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
   const handler = getHandlerForRoute(route);
   const telemetry = createHookEventTelemetry({ repoRoot, event: opts.event, routeId: opts.routeId, pathValue: env.PATH });
   const now = new Date();
-  const collector = createStateInputCollector({
-    repoRoot,
-    resolveEffectiveState: () =>
-      resolveHookEffectiveState(repoRoot, now.getTime()),
-  });
-  return { ready: { route, host, adapter, antigravity, env, repoRoot, payload, handler, telemetry, now, collector, emit } };
+  return { ready: { route, host, adapter, antigravity, env, repoRoot, payload, handler, telemetry, now, emit } };
 }
 
 function failureResult(prepared: PreparedHook, error: unknown): { readonly result: HookHandlerResult; readonly reason: string } {
@@ -290,7 +231,7 @@ export function runHook(opts: RunHookOptions): RunHookResult {
     identity = hookIdentity(payload, prepared.host);
     if (!prepared.antigravity && opts.event === 'PreToolUse') shellCommand = payloadString(payload, 'tool_input.command');
     result = prepared.handler.run({
-      event: opts.event, repoRoot: prepared.repoRoot, payload, identity, env: prepared.env, now: prepared.now, collector: prepared.collector,
+      event: opts.event, repoRoot: prepared.repoRoot, payload, identity, env: prepared.env, now: prepared.now,
     });
     reason = outcomeReason(result);
   } catch (error) {
@@ -313,7 +254,7 @@ export async function runHookAsync(opts: RunHookOptions): Promise<RunHookResult>
     identity = hookIdentity(payload, prepared.host);
     if (!prepared.antigravity && opts.event === 'PreToolUse') shellCommand = payloadString(payload, 'tool_input.command');
     const context = {
-      event: opts.event, repoRoot: prepared.repoRoot, payload, identity, env: prepared.env, now: prepared.now, collector: prepared.collector,
+      event: opts.event, repoRoot: prepared.repoRoot, payload, identity, env: prepared.env, now: prepared.now,
     };
     result = prepared.handler.runAsync ? await prepared.handler.runAsync(context) : prepared.handler.run(context);
     reason = outcomeReason(result);

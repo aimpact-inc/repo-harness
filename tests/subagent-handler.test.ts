@@ -20,8 +20,7 @@ import { payloadIdentityField, type HookIdentity, type HookPayload } from '../sr
 import { HOST_RENDERERS } from '../src/cli/hook/hook-protocol';
 import type { HookHandlerResult } from '../src/cli/hook/handler-contract';
 import type { RouteHost, RouteId } from '../src/cli/hook/route-registry';
-import { resolveHookEffectiveState, runHook } from '../src/cli/hook/runtime';
-import { createStateInputCollector } from '../src/effects/loop/state-input-collector';
+import { runHook } from '../src/cli/hook/runtime';
 
 type SubagentEvent = 'PreToolUse' | 'SubagentStart';
 
@@ -29,14 +28,6 @@ const SUBAGENT_ROUTE: Readonly<Record<SubagentEvent, RouteId>> = {
   PreToolUse: 'subagent',
   SubagentStart: 'context',
 };
-
-/** The real collector wiring the runtime builds for one hook event. */
-function collectorFor(repoRoot: string, event: SubagentEvent, env: NodeJS.ProcessEnv) {
-  return createStateInputCollector({
-    repoRoot,
-    resolveEffectiveState: () => resolveHookEffectiveState(repoRoot, Date.now()),
-  });
-}
 
 /**
  * Runs the route's typed handler with the identity the runtime derives (host
@@ -59,10 +50,9 @@ function invokeSubagent(opts: {
     runId: payloadIdentityField(opts.payload, 'run_id'),
     turnId: payloadIdentityField(opts.payload, 'turn_id'),
   };
-  const collector = collectorFor(opts.repoRoot, opts.event, env);
   const result: HookHandlerResult = opts.event === 'PreToolUse'
-    ? runReturnChannel({ collector, payload: opts.payload })
-    : runSubagentContext({ collector, payload: opts.payload, identity, env, now: opts.now });
+    ? runReturnChannel({ repoRoot: opts.repoRoot, payload: opts.payload })
+    : runSubagentContext({ repoRoot: opts.repoRoot, payload: opts.payload, identity, env, now: opts.now });
   const rendered = HOST_RENDERERS[host]({
     event: opts.event,
     routeId: SUBAGENT_ROUTE[opts.event],
@@ -205,15 +195,10 @@ async function spawnDirectSubagentStart(
 ): Promise<{ exitCode: number; result: Record<string, unknown>; stderr: string }> {
   const source = [
     `import { runSubagentContext } from ${JSON.stringify(join(import.meta.dir, '../src/cli/hook/subagent-context.ts'))};`,
-    `import { resolveHookEffectiveState } from ${JSON.stringify(join(import.meta.dir, '../src/cli/hook/runtime.ts'))};`,
-    `import { createStateInputCollector } from ${JSON.stringify(join(import.meta.dir, '../src/effects/loop/state-input-collector.ts'))};`,
     'const repoRoot = process.argv[1];',
     'const payload = JSON.parse(process.argv[2]);',
     'const result = runSubagentContext({',
-    '  collector: createStateInputCollector({',
-    '    repoRoot,',
-    '    resolveEffectiveState: () => resolveHookEffectiveState(repoRoot, Date.now()),',
-    '  }),',
+    '  repoRoot,',
     '  payload,',
     '  identity: { host: "codex", sessionId: payload.session_id, runId: null, turnId: payload.turn_id },',
     '  env: process.env,',

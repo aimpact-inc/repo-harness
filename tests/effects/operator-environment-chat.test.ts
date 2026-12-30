@@ -186,7 +186,7 @@ describe('environment chat doc whitelist', () => {
     return placeEnvironmentDoc({ home, requested, resolved: `${home}/${relative}`, code_roots: [], in_git_work_tree: false, ...overrides });
   };
 
-  test('allows rh state and each runtime hook and skill file', () => {
+  test('allows rh install state and each runtime hook and skill file', () => {
     for (const path of ['~/.repo-harness/config.json', '~/.claude/settings.json', '~/.claude/skills/a/SKILL.md', '~/.claude/hooks/x.sh',
       '~/.codex/hooks.json', '~/.codex/skills/a/SKILL.md', '~/.agents/skills/a/SKILL.md', '~/.pi/agent/skills/a/SKILL.md', `${home}/.claude/skills/b/SKILL.md`]) {
       const result = place(path);

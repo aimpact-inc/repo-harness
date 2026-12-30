@@ -42,11 +42,11 @@ function oneLine(message: string, limit = MESSAGE_LIMIT): string {
 function fixFor(diagnostic: CapabilityRegistryDiagnostic, mode: CapabilitySourceMode): string {
   switch (diagnostic.code) {
     case 'ARCHCONTEXT_RESOLVE_FAILED':
-      if (diagnostic.archctxErrorCode === 'RH_ARCHCTX_RESOLVE_CORRUPT_JSON') return 'rh state resolve --json';
+      if (diagnostic.archctxErrorCode === 'RH_ARCHCTX_RESOLVE_CORRUPT_JSON') return 'rh doctor --json';
       return PACKAGE_ERROR_CODES.has(diagnostic.archctxErrorCode ?? '') ? 'rh update' : 'rh doctor --json';
     case 'ARCHCONTEXT_RESOLVE_TIMEOUT':
     case 'ARCHCONTEXT_RESOLVE_UNAVAILABLE':
-      return 'rh state resolve --json';
+      return 'rh doctor --json';
     case 'ARCHCONTEXT_MODEL_REJECTED':
       return 'edit .archcontext/model/nodes, then run rh capability resolve match --path <path>';
     case 'AMBIGUOUS_MATCH':

@@ -87,10 +87,7 @@ function createFixture(): string {
     cpSync(join(ROOT, path), join(root, path), { recursive: true });
   }
   write(root, 'src/effects/state/placeholder.ts', 'export {};\n');
-  cpSync(
-    join(ROOT, 'src/cli/hook/state-snapshot.ts'),
-    join(root, 'src/cli/hook/state-snapshot.ts'),
-  );
+  write(root, 'src/cli/hook/placeholder.ts', 'export {};\n');
   cpSync(
     join(ROOT, 'scripts/capability-resolver.ts'),
     join(root, 'scripts/capability-resolver.ts'),
@@ -200,7 +197,7 @@ describe('state architecture boundary checker', () => {
           "let target = 'node:path';",
           'export async function loadForbiddenModules(): Promise<void> {',
           "  await import('node:fs');",
-          "  await import('../../cli/hook/state-snapshot');",
+          "  await import('../../cli/hook/placeholder');",
           "  await import('../../effects/state/placeholder');",
           '  await import(target);',
           '}',
@@ -240,8 +237,8 @@ describe('state architecture boundary checker', () => {
         root,
         'src/effects/state/reverse-cli.ts',
         [
-          "import '../../cli/hook/state-snapshot';",
-          "export async function load(): Promise<void> { await import('../../cli/hook/state-snapshot'); }",
+          "import '../../cli/hook/placeholder';",
+          "export async function load(): Promise<void> { await import('../../cli/hook/placeholder'); }",
           '',
         ].join('\n'),
       );
@@ -265,14 +262,14 @@ describe('state architecture boundary checker', () => {
   test('resolves a module const through the normal reverse CLI rule', async () => {
     const path = 'src/effects/setup/const-import.ts';
     const { result } = await checkWith((root) => {
-      write(root, path, "const target = '../../cli/hook/state-snapshot';\nexport const load = () => import(target);\n");
+      write(root, path, "const target = '../../cli/hook/placeholder';\nexport const load = () => import(target);\n");
     });
     expect(result.ok).toBe(false);
     expect(result.violations.map(item => [item.code, item.file])).toEqual([
       ['EFFECTS_REVERSE_IMPORT', path],
     ]);
     expect(messages(result, 'EFFECTS_REVERSE_IMPORT')).toEqual([
-      expect.stringContaining('../../cli/hook/state-snapshot'),
+      expect.stringContaining('../../cli/hook/placeholder'),
     ]);
   });
 
@@ -321,7 +318,7 @@ describe('state architecture boundary checker', () => {
     const path = 'src/effects/pi-capability-child.ts';
     const { result } = await checkWith((root) => {
       write(root, path, readFileSync(join(ROOT, path), 'utf8')
-        .replace("'dist/config.js'", "'../../cli/hook/state-snapshot.ts'"));
+        .replace("'dist/config.js'", "'../../cli/hook/placeholder.ts'"));
     });
     expect(result.violations.map(item => [item.code, item.file])).toEqual([
       ['EFFECTS_DYNAMIC_IMPORT_UNRESOLVED', path],
@@ -332,7 +329,7 @@ describe('state architecture boundary checker', () => {
     const { result } = await checkWith((root) => {
       const path = 'src/effects/pi-capability-child.ts';
       const source = readFileSync(join(ROOT, path), 'utf8');
-      write(root, path, `${source}\nlet target = '../../cli/hook/state-snapshot'; await import(target);\n`);
+      write(root, path, `${source}\nlet target = '../../cli/hook/placeholder'; await import(target);\n`);
       write(root, 'src/effects/copied-probe.ts', source);
     });
     expect(result.violations.map(item => [item.code, item.file])).toEqual([
@@ -495,25 +492,6 @@ describe('state architecture boundary checker', () => {
       );
     });
     expect(codes(result)).toContain('RETIRED_ADAPTER_PATH');
-  });
-
-  test('keeps state-snapshot free of parser, Git, lock, cache, and host-I/O authority', async () => {
-    const { result } = await checkWith((root) => {
-      write(
-        root,
-        'src/cli/hook/state-snapshot.ts',
-        [
-          "import { readFileSync } from 'node:fs';",
-          "const stateCache = readFileSync('cache.json', 'utf8');",
-          'export function runStateSnapshotCli(): boolean {',
-          '  return /allowed_paths/.test(stateCache);',
-          '}',
-          '',
-        ].join('\n'),
-      );
-    });
-    expect(result.ok).toBe(false);
-    expect(messages(result, 'STATE_SNAPSHOT_AUTHORITY').length).toBeGreaterThanOrEqual(4);
   });
 
   test('recomputes the generated helper source hash and requires one exact marker', async () => {

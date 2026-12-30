@@ -27,7 +27,7 @@ function fixture(): { root: string; registry: string; tarball: string; installed
   writeFileSync(join(root, 'package.json'), '{"name":"repo-harness","version":"1.2.3"}\n');
   writeFileSync(join(packageDir, 'package.json'), '{"name":"repo-harness","version":"1.2.3","bin":{"rh":"bin/rh","repo-harness-hook":"bin/repo-harness-hook"}}\n');
   writeFileSync(join(packageDir, 'bin', 'rh'), '#!/usr/bin/env bun\nconsole.log("1.2.3");\n');
-  writeFileSync(join(packageDir, 'bin', 'repo-harness-hook'), '#!/usr/bin/env bun\nconsole.log(JSON.stringify({ protocol: 1, kind: "repo-harness-state-snapshot", state_version: 1 }));\n');
+  writeFileSync(join(packageDir, 'bin', 'repo-harness-hook'), '#!/usr/bin/env bun\nconsole.log("1.2.3");\n');
   chmodSync(join(packageDir, 'bin', 'rh'), 0o755);
   chmodSync(join(packageDir, 'bin', 'repo-harness-hook'), 0o755);
   const tarball = join(root, 'repo-harness-1.2.3.tgz');
@@ -77,7 +77,7 @@ describe('release runtime evidence', () => {
     const externalCli = join(value.root, 'external-cli');
     const externalHook = join(value.root, 'external-hook');
     writeFileSync(externalCli, '#!/usr/bin/env bun\nconsole.log("1.2.3");\n');
-    writeFileSync(externalHook, '#!/usr/bin/env bun\nconsole.log(JSON.stringify({ protocol: 1, kind: "repo-harness-state-snapshot", state_version: 1 }));\n');
+    writeFileSync(externalHook, '#!/usr/bin/env bun\nconsole.log("1.2.3");\n');
     chmodSync(externalCli, 0o755);
     chmodSync(externalHook, 0o755);
     expect(() => collectRuntimeEvidence({

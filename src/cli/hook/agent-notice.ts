@@ -8,7 +8,8 @@ import type { CapabilityOwnership } from '../../core/capabilities/registry';
 import { capabilitySource, changedSinceReviewBase, checkpointArchitectureDebt, prepareArchitectureTask, remainingTimeout } from '../../effects/architecture/archctx-provider';
 import { readGlobalArchitectureConfiguration } from '../../effects/architecture/projection-config';
 import { assertSafeRepoWritePath, writeHookStateFile } from '../../effects/hook-state-file';
-import { CapabilityOwnershipError, loadRegistryAuthority, parseIssueBranch, policyReviewBase, readWorkflowPolicy } from '../../effects/state/resolve-effective-state';
+import { parseIssueBranch, policyReviewBase, readWorkflowPolicy } from '../../effects/state/state-policy';
+import { CapabilityOwnershipError, loadRegistryAuthority } from '../../effects/state/state-capability-ownership';
 import { boundedHookDiagnostic } from './hook-protocol';
 import { gitExecFileSync } from '../../effects/git/runner';
 

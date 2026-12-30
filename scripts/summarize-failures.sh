@@ -44,7 +44,7 @@ const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
 const [packageRoot, explicitFile, filterRunId] = process.argv.slice(1);
-const { FAILURE_LOG_FILE } = await import(pathToFileURL(path.join(packageRoot, "src/effects/state/resolve-effective-state.ts")).href);
+const { FAILURE_LOG_FILE } = await import(pathToFileURL(path.join(packageRoot, "src/effects/state/state-policy.ts")).href);
 const file = explicitFile || FAILURE_LOG_FILE;
 
 if (!fs.existsSync(file)) {

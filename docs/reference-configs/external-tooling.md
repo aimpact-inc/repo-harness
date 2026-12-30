@@ -518,7 +518,7 @@ summarize, or gate on these manifests yet.
 For the CLI/npm release surface, `runtime-evidence-receipt.ts verify` is the
 bounded exception: it records a separate `RuntimeEvidenceReceipt v1` only when
 a registry readback binds the published tarball and a clean install returns the
-expected CLI version and `repo-harness-state-snapshot` hook contract. The
+expected CLI version and `repo-harness-hook --version` matching the package version. The
 installed package manifest must declare `repo-harness` and `repo-harness-hook`
 bin targets; supplied executable paths resolve to those in-package targets
 (including `.bin` symlinks), and the installed manifest plus both bin contents
@@ -916,16 +916,11 @@ never call the export. They take capability identity from the node id:
 `capability.<domain>.<name>` gives `<domain>-<name>` and its module document.
 Path ownership under `archcontext` comes only from the
 package-local archctx `resolve --paths-from` command. One process resolves one batch of
-paths. It runs in-process and reads no code-facts index. The pre-edit hook,
-Effective State, `rh capability resolve match` and `rh capability context` all use
-this route. If archctx cannot run, Effective State reports the
+paths. It runs in-process and reads no code-facts index. `SessionStart`
+architecture notices, `rh capability resolve match`, and `rh capability context`
+all use this route. If archctx cannot run, ownership reports the
 `capability_ownership:unavailable` blocker. A model fault or an ownership fault
-reports the `capability_registry:invalid` blocker. `profile_reasons` names the
-first diagnostic as `capability:diagnostic:<CODE>`. `next_action` and the edit
-hook show the message and the fix command. `state resolve --json` reports the
-same ownership answer in `capability_ownership`: `capability_ids`, each
-capability's `module_document` and owned paths, and `unowned_paths`. The field
-is `null` when ownership was not computed. Under `registry`, a committed
+reports the `capability_registry:invalid` blocker. Under `registry`, a committed
 `docs/architecture/.projection-manifest.json` owns the module pages: a
 capability's `architecture_module` and `module_document` are the
 `entity-summary` page that the manifest projects for `capability.<domain>.<name>`,
@@ -939,9 +934,8 @@ in `assets/templates/helpers/` has no package-local archctx. Under `archcontext`
 it refuses every command with `capability_source "archcontext" needs the
 packaged resolver; run rh capability resolve`. From archctx
 0.8.1, `resolve` rejects a node that parses but breaks the node schema with
-`AC_SCHEMA_INVALID`, as the export readers do. The pre-edit hook and
-`state resolve` then report the `capability_registry:invalid` blocker. A model
-ChangeSet can repair that node.
+`AC_SCHEMA_INVALID`, as the export readers do. Ownership resolution then reports
+the `capability_registry:invalid` blocker. A model ChangeSet can repair that node.
 
 Architecture projection execution is user-level configuration in
 `~/.repo-harness/config.json#architecture`. `rh install` and
@@ -1136,8 +1130,7 @@ line, and other failures give one `[Architecture] notice unavailable` line. The 
 classification or severity. "New" in the header means a new notice set.
 The full PR comparison remains the source for introduced debt.
 
-The old manifest-based owed rule is removed from hooks. `state resolve` keeps
-its existing ownership subject. No hook projects architecture or changes the
+The old manifest-based owed rule is removed from hooks. No hook projects architecture or changes the
 model. A failed observation emits no notice and one operator diagnostic on
 stderr at exit 0.
 CI checks architecture in two jobs. The PR advisory reports new debt relative

@@ -34,7 +34,7 @@ import { FS_TRANSACTION_BACKUP_ROOT } from './checkout-filesystem';
 import { isSelfIgnoreGuard, SELF_IGNORE_NAME } from './self-ignoring-directory';
 import { ensureRepoRelativePath, resolveInsideRepo } from './path-safety';
 import { gitExecFileSync, gitSpawnSync } from './git/runner';
-import { readWorkflowPolicyDocument } from './state/resolve-effective-state';
+import { readWorkflowPolicyDocument } from './state/state-policy';
 import { POLICY_ABSENT, POLICY_PATH, isPolicyObject, policyValue } from '../core/workflow/policy-schema';
 
 export const RUNS_DIR = '.ai/harness/runs';

@@ -1,15 +1,13 @@
 schemaVersion: archcontext.flow/v1
 id: flow.hook-adapters.stop
 capabilityId: capability.runtime-harness.hook-adapters
-name: "Render the Stop recovery views"
+name: "Emit Stop notices and seat reset advisories"
 applicability: required
 participants:
   - id: route-runtime
     nodeId: component.hook-adapters.primary
   - id: session-lifecycle
     nodeId: component.hook-adapters.session-lifecycle
-  - id: evidence
-    nodeId: capability.runtime-harness.evidence-ledger
 steps:
   - id: bind-stop
     from: route-runtime
@@ -22,31 +20,31 @@ steps:
 outcomes:
   - id: success
     kind: success
-    label: "The checkpoint is published and the recovery views are rendered"
+    label: "Protected path notices and seat reset advisories are evaluated"
     steps:
-      - id: publish-checkpoint
+      - id: collect-protected-notice
         from: session-lifecycle
-        to: evidence
-        label: "Publish the evidence checkpoint from the ledger"
+        to: session-lifecycle
+        label: "Report changes under _ops/ and _ref/"
         evidence:
           entrypointId: entrypoint.hook-adapters.stop
           sourceSymbol: "runStopHandler"
-          sinkId: sink.hook-adapters.evidence-checkpoint
+          sinkId: sink.hook-adapters.protected-path-notice
     terminal:
       participant: session-lifecycle
-      label: "Render handoff and resume and exit 0"
+      label: "Return notices and exit 0"
   - id: error
     kind: error
-    label: "A failed publish leaves the last published checkpoint in place"
+    label: "A notice error does not block the turn"
     steps:
-      - id: keep-last-checkpoint
+      - id: skip-protected-notice
         from: session-lifecycle
-        to: evidence
-        label: "Catch the publish error and keep the last published checkpoint"
+        to: session-lifecycle
+        label: "Skip the failing notice and keep Stop non-blocking"
         evidence:
           entrypointId: entrypoint.hook-adapters.stop
           sourceSymbol: "runStopHandler"
-          sinkId: sink.hook-adapters.evidence-checkpoint
+          sinkId: sink.hook-adapters.protected-path-notice
     terminal:
       participant: session-lifecycle
-      label: "Render handoff and resume from the last published checkpoint and exit 0"
+      label: "Exit 0 without blocking the turn"

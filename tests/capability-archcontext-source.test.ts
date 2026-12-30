@@ -366,7 +366,7 @@ describe("capability source: archctx resolve envelope checks", () => {
       expect(action).toContain(`stdout tail ${JSON.stringify(Buffer.from(stdout).subarray(-128).toString('utf8'))}`);
       expect(action).toContain(`stderr tail ${JSON.stringify(Buffer.from(stderr).subarray(-128).toString('utf8'))}`);
       expect(action).toContain('parse error ');
-      expect(action).toEndWith('; fix: rh state resolve --json');
+      expect(action).toEndWith('; fix: rh doctor --json');
       expect(action).not.toContain('discarded-stderr-head');
       expect(action.length).toBeLessThan(4096);
     }
@@ -480,12 +480,14 @@ describe("capability source: no fallback in either direction", () => {
 
   test("a process with no architecture provider fails closed at each core port consumer, and an unselected plugin is not a failure", () => {
     const cwd = archcontextWorkspace("capability-source-no-provider");
+    mkdirSync(join(cwd, "apps/web"), { recursive: true });
+    writeFileSync(join(cwd, "apps/web/page.tsx"), "export {};\n");
     // A bare bun process has no test preload, so it registers no provider.
     const script = `
       const { ARCHITECTURE_CONTRACT_VERSION, architecturePort, declareArchitectureAbsent, registerArchitecturePorts } = await import(${JSON.stringify(join(ROOT, "src/core/architecture/contracts.ts"))});
       const { checkArchitectureProjectionSelection } = await import(${JSON.stringify(join(ROOT, "src/cli/commands/doctor.ts"))});
       const { pathOwners } = await import(${JSON.stringify(join(ROOT, "src/effects/board/collect.ts"))});
-      const { capabilityOwnersForPaths } = await import(${JSON.stringify(join(ROOT, "src/effects/state/resolve-effective-state.ts"))});
+      const { resolveCapabilityOwnership } = await import(${JSON.stringify(join(ROOT, "src/effects/state/state-capability-ownership.ts"))});
       const { runCapabilityContextStatus } = await import(${JSON.stringify(join(ROOT, "src/cli/commands/capability.ts"))});
       const { collectArchitectureNotice } = await import(${JSON.stringify(join(ROOT, "src/cli/hook/hook-protocol.ts"))});
       const message = (run) => { try { run(); return "returned"; } catch (error) { return error.message; } };
@@ -493,7 +495,7 @@ describe("capability source: no fallback in either direction", () => {
       const otherVersion = message(() => registerArchitecturePorts({ ownership: { ...ownership, contractVersion: ARCHITECTURE_CONTRACT_VERSION + 1 } }));
       const consumers = () => ({
         stillUnavailable: architecturePort("ownership").status,
-        effectiveState: message(() => capabilityOwnersForPaths(process.cwd(), ["apps/web/page.tsx"])),
+        effectiveState: message(() => resolveCapabilityOwnership(process.cwd())),
         capabilityContext: message(() => runCapabilityContextStatus(process.cwd())),
         notice: collectArchitectureNotice(process.cwd(), () => null, {}),
         doctor: checkArchitectureProjectionSelection({ HOME: process.cwd() }),
