@@ -212,7 +212,7 @@ echo "[rehearsal] 2/5 age the parent install"
 cat >"$WORK/host.ts" <<'TS_EOF'
 import assert from "node:assert/strict";
 import { appendFileSync, lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isManagedEntry, type HookEntry, type HooksByEvent } from "./src/src/cli/installer/managed-entries";
 import type { DoctorReport } from "./src/src/cli/commands/doctor";
@@ -232,7 +232,10 @@ const userLine = "Keep my rehearsal notes.";
 const userAgent = Buffer.from("---\nname: rehearsal-user\ndescription: Keep my notes.\n---\nRead my notes.\n");
 const watched = join(import.meta.dir, "watched.json");
 const baseline = join(import.meta.dir, "baseline.json");
+const retiring = join(import.meta.dir, "retiring.json");
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+/** The skills that the candidate no longer ships. */
+const retiredNames = new Set<string>(json(join(import.meta.dir, "src/assets/skill-commands/manifest.json")).retiredPackages.map((entry: { name: string }) => entry.name));
 const state = (message: string) => console.log(`[rehearsal] state: ${message}`);
 
 function outsideRules() {
@@ -254,7 +257,7 @@ function age() {
   const ledger = readLedger(layout);
   const records = { ...ledger.paths };
   const entries = (root: string, type: string) => Object.keys(records).sort().filter(path =>
-    dirname(path) === root && records[path].host === "claude" && records[path].kind === "created" && records[path].committed.type === type);
+    !retiredNames.has(basename(path)) && dirname(path) === root && records[path].host === "claude" && records[path].kind === "created" && records[path].committed.type === type);
   const [unrecorded, restored] = entries(join(claude, "skills"), "symlink");
   const [fleet, recordedFleet] = entries(agents, "file");
   assert(unrecorded && restored, `need two recorded Claude skill links in ${layout.ledger}`);
@@ -294,6 +297,11 @@ function age() {
   assert.notEqual(observeEntryIdentity(restored), records[restored].identity, `link was not restored: ${restored}`);
   state(`restored skill link: ${restored}`);
 
+  // Each one is unchanged here, so the update must remove the entry and its record.
+  const unchanged = Object.keys(records).filter(path => retiredNames.has(basename(path)) && pathRecordIsCurrent(path, records[path]));
+  writeFileSync(retiring, JSON.stringify(unchanged));
+  state(`retired skills that the update must remove: ${unchanged.join(", ") || "none"}`);
+
   if (process.platform === "darwin") {
     let changed = 0;
     for (const [path, record] of Object.entries(records)) {
@@ -322,8 +330,19 @@ function age() {
 
 function snapshot(path: string) {
   // A digest alone misses a same-byte rewrite or a link recreated with the same target.
-  const stat = lstatSync(path, { bigint: true });
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return null;
   return { entry: observePathEntry(path), identity: observeEntryIdentity(path), mtime: String(stat.mtimeNs) };
+}
+
+function checkRetired(paths: string[]) {
+  const expected: string[] = json(retiring);
+  const present = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  const records = readLedger(hostConfigPaths(process.env)).paths;
+  const stay = expected.filter(path => present(path) || records[path]);
+  assert(!stay.length, `unchanged retired skills or their records stay: ${stay.join(", ")}`);
+  const lost = paths.filter(path => !present(path) && !expected.includes(path));
+  assert(!lost.length, `update removed: ${lost.join(", ")}`);
 }
 
 function checkUpdate() {
@@ -339,6 +358,7 @@ function checkUpdate() {
     const path = paths.find(path => new RegExp(RegExp.escape(relative(home, path)) + "(?![\\w.-])").test(details));
     assert(!path, `doctor failed for ${path}: ${check.id} ${check.detail}`);
   }
+  checkRetired(paths);
   writeFileSync(baseline, JSON.stringify(Object.fromEntries(paths.map(path => [path, snapshot(path)]))));
 }
 
