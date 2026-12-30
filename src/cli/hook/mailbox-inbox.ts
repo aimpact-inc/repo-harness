@@ -3,7 +3,9 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AskQuestionError, pendingCardAnswer, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
-import { SEAT_ENV, SEAT_REPOSITORY_ENV, seatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
+import {
+  SEAT_ENV, SEAT_REPOSITORY_ENV, seatResetIdentity, seatSoftRestartBytes, type SeatResetIdentity,
+} from '../../core/board/seats-dispatch/seat-reset';
 import { isWorkerSeat } from '../../core/board/seats-settings';
 import { mailboxClientRequest } from '../../effects/board/mailbox-client';
 import {
@@ -13,7 +15,9 @@ import {
   readAskQuestionStore,
   recoverAskQuestions,
 } from '../../effects/board/attention-inbox/ask-question';
+import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { recordOrchestratorSubmit } from '../../effects/board/seats-dispatch/orchestrator-input';
+import { readSeatSession, readTranscriptBytes, seatResetRequestState } from '../../effects/board/seats-dispatch/seat-reset-store';
 import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { HOST_ADAPTERS } from './host-adapter';
@@ -187,19 +191,41 @@ function seatQuestionContext(context: HookHandlerContext): string | null {
 }
 
 /**
- * Every submission of an orchestrator that can restart needs an explicit check. The hook keeps only the session and
- * the sequence, and it never reads the prompt text. A failed write keeps the restart on hold and does not block the prompt.
+ * Below the soft-restart watermark with no open reset or handoff request, decideOrchestratorRestart always holds
+ * with below_watermark, so skip the LLM prompt until restart eligibility requires a pane check. Any missing,
+ * non-interactive, or unreadable fact fails closed and emits the prompt.
+ */
+function needsOrchestratorInputCheck(identity: SeatResetIdentity, env: NodeJS.ProcessEnv): boolean {
+  try {
+    const session = readSeatSession(identity);
+    if (session === null || session.host === 'codex') return true;
+    if (seatResetRequestState(identity, session.transcriptPath, session).state === 'open') return true;
+    const bytes = session.host === 'antigravity'
+      ? (session.sessionId === null ? null : readAntigravityTranscriptBytes(session.sessionId, session.transcriptPath, env))
+      : readTranscriptBytes(session.transcriptPath);
+    return bytes === null || bytes >= seatSoftRestartBytes(session.host);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Every submission of an orchestrator that can restart advances the sequence without reading prompt text.
+ * A failed write keeps the restart on hold and does not block the prompt; below the soft watermark the check
+ * prompt is deferred until restart eligibility requires it.
  */
 function orchestratorInputContext(context: HookHandlerContext): string | null {
   const identity = seatResetIdentity(context.env);
   if (identity?.seat !== 'orchestrator' || HOST_ADAPTERS[context.identity.host].capabilities.handoff === false) return null;
   if (context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload)) return null;
+  let sequence: number;
   try {
-    const sequence = recordOrchestratorSubmit(identity, context.identity.sessionId);
-    return `repo-harness: input sequence ${sequence} is unchecked, so an automatic restart of this seat waits. As the last command of this turn, read your own pane with \`hc read\`, handle every owner line, then run \`rh seats input-checked ${sequence}\`. Add \`--pending-input none --open-interaction none\` only when the pane shows no unsent owner text and no open question or dialog. Confirm at most once per turn.`;
+    sequence = recordOrchestratorSubmit(identity, context.identity.sessionId);
   } catch (error) {
     return `repo-harness: input sequence not recorded, so an automatic restart of this seat waits: ${(error as { readonly code?: string }).code ?? (error as Error).message}`;
   }
+  if (!needsOrchestratorInputCheck(identity, context.env)) return null;
+  return `repo-harness: input sequence ${sequence} is unchecked, so an automatic restart of this seat waits. As the last command of this turn, read your own pane with \`hc read\`, handle every owner line, then run \`rh seats input-checked ${sequence}\`. Add \`--pending-input none --open-interaction none\` only when the pane shows no unsent owner text and no open question or dialog. Confirm at most once per turn.`;
 }
 
 /**

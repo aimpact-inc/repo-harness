@@ -179,7 +179,10 @@ the card and every orchestrator launch brief show. Change the text there and do
 not copy it into a document.
 
 The card asks for `rh seats input-checked <sequence>` only when rh issued an input
-sequence in that turn. Codex has no automatic restart.
+sequence in that turn. `UserPromptSubmit.inbox` records every sequence silently
+below the 62.5 percent soft-restart watermark and prompts only at or above that
+watermark, with an open reset or handoff request, or when session or transcript
+size facts are unavailable. Codex has no automatic restart.
 
 The hook tests check the hook output. They do not prove that a live host shows the
 card to its model.

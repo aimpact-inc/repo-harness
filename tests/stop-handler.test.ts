@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync, mkdirSync } from 'fs';
+import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync, mkdirSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'path';
@@ -19,7 +19,7 @@ import {
 import { HOST_ADAPTERS, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { HookPayloadError, type HookIdentity } from '../src/cli/hook/hook-input';
 import { runMailboxInbox } from '../src/cli/hook/mailbox-inbox';
-import { readSeatSession, recordSeatSession } from '../src/effects/board/seats-dispatch/seat-reset';
+import { readSeatSession, recordSeatSession, writeSeatResetRequest } from '../src/effects/board/seats-dispatch/seat-reset';
 import { confirmOrchestratorInput, orchestratorInputPath, readOwner, type OwnerFact, type OwnerInputRead } from '../src/effects/board/seats-dispatch/orchestrator-input';
 import type { HcTerminal } from '../src/effects/terminal/herdr-core';
 import { resolveCheckpointMarkerPath, resolveLastPublishedCheckpoint } from '../src/effects/evidence/checkpoint-store';
@@ -432,6 +432,37 @@ describe.skipIf(process.platform === 'win32')('orchestrator input evidence and r
     expect(() => confirm(1, clean)).toThrow('was not recorded');
     expect(submit()).toContain('rh seats input-checked 2`');
     expect(read()).toEqual(facts(2));
+  });
+
+  test('emits input-checked prompt only at soft watermark, open reset request, or missing session/transcript', () => {
+    setTerminal(terminal(4, 'working'));
+    const claudePath = join(root, 's1.jsonl');
+    const claudeSoft = 20 * 1024 * 1024;
+    writeFileSync(claudePath, '');
+    truncateSync(claudePath, claudeSoft - 1);
+    expect(submit()).toBeUndefined();
+    confirm(1, clean);
+    expect(submit('s1', 'pi')).toBeUndefined();
+    expect(read()).toEqual(facts(2));
+    truncateSync(claudePath, claudeSoft);
+    expect(submit()).toContain('rh seats input-checked 3`');
+    truncateSync(claudePath, 10);
+    writeSeatResetRequest(identity, now, { host: 'claude', transcriptPath: claudePath, transcriptBytes: 10, action: 'reset' });
+    expect(submit()).toContain('rh seats input-checked 4`');
+    rmSync(seatResetRequestPath(identity));
+    rmSync(seatSessionPath(identity));
+    expect(submit()).toContain('rh seats input-checked 5`');
+    const agyPath = join(env.HOME!, '.gemini/antigravity-cli/brain/s1/.system_generated/logs/transcript_full.jsonl');
+    const agySoft = 2.5 * 1024 * 1024;
+    mkdirSync(dirname(agyPath), { recursive: true });
+    writeFileSync(agyPath, '');
+    truncateSync(agyPath, agySoft - 1);
+    recordSeatSession(identity, { sessionId: 's1', transcriptPath: agyPath, source: 'startup', model: null, effort: null, host: 'antigravity' }, now);
+    expect(submit('s1', 'antigravity')).toBeUndefined();
+    truncateSync(agyPath, agySoft);
+    expect(submit('s1', 'antigravity')).toContain('rh seats input-checked 7`');
+    rmSync(agyPath);
+    expect(submit('s1', 'antigravity')).toContain('rh seats input-checked 8`');
   });
 
   test('only the orchestrator in its own working pane confirms', () => {
