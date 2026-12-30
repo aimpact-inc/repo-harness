@@ -50,11 +50,15 @@ function safePath(repoRoot: string, path: string): string {
   return target;
 }
 
-function fileContent(repoRoot: string, path: string): string | undefined {
+function fileBytes(repoRoot: string, path: string): Buffer | undefined {
   const target = safePath(repoRoot, path);
   if (!existsSync(target)) return undefined;
   if (!lstatSync(target).isFile()) throw new Error(`adoption file target is not a regular file: ${path}`);
-  return readFileSync(target, "utf-8");
+  return readFileSync(target);
+}
+
+function fileContent(repoRoot: string, path: string): string | undefined {
+  return fileBytes(repoRoot, path)?.toString("utf8");
 }
 
 /** The sha256 of the file's bytes, as the apply and the host-config gate compare them (#2903). */
@@ -264,12 +268,14 @@ function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): Ad
 }
 
 export function planProjectIgnore(repoRoot: string, onlyExistingBlock = false) {
-  const existing = fileContent(repoRoot, ".gitignore");
+  // One read gives the text, the UTF-8 check and the expected hash.
+  const bytes = fileBytes(repoRoot, ".gitignore");
+  const existing = bytes?.toString("utf8");
   const operation = gitignoreManagedBlockOperation("planned");
   const update = onlyExistingBlock && projectIgnoreBlock(existing ?? "").kind === "none"
     ? { ok: true, changed: false } : upsertManagedBlock(existing ?? "", operation, ignoreBlockProof(operation));
   // Apply writes UTF-8 text only. Refuse here too, so the preview gives the same answer.
-  if (update.ok && update.changed && existing !== undefined) decode(readFileSync(safePath(repoRoot, ".gitignore")), ".gitignore");
+  if (update.ok && update.changed && bytes !== undefined) decode(bytes, ".gitignore");
   const warnings: AdoptionWarning[] = update.editedBlock ? [{
     code: "replace-edited-block",
     message: `would replace edited ${operation.marker} in .gitignore after a whole-file copy`,
@@ -278,8 +284,8 @@ export function planProjectIgnore(repoRoot: string, onlyExistingBlock = false) {
   return { operation: {
     ...operation,
     status: update.ok && !update.changed ? "skipped" as const : "planned" as const,
-    expectedAbsent: existing === undefined,
-    expectedContentHash: existing === undefined ? undefined : fileHash(repoRoot, ".gitignore"),
+    expectedAbsent: bytes === undefined,
+    expectedContentHash: bytes === undefined ? undefined : sha256Prefixed(bytes),
   }, warnings, update };
 }
 

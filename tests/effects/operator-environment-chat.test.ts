@@ -108,7 +108,8 @@ describe('environment chat contract', () => {
     }
     for (const header of ['-H "x-api-key: hunter2"', "--header 'X-Auth-Token:hunter2'", '-H "Authorization: token hunter2"', String.raw`-H \"x-api-key: hunter2\"`,
       '-sH "x-api-key: hunter2"', "-H $'X-Auth-Key: hunter2'", '-H "X-Access-Key: hunter2"', '-H "Authorization: hunter2"', '-H x-api-key:hunter2',
-      '-H "X-Auth-Token: Bearer hunter2"', '-H "x-api-key: Basic hunter2"']) {
+      '-H "X-Auth-Token: Bearer hunter2"', '-H "x-api-key: Basic hunter2"', '-4H "X-Authorization: hunter2"', '--proxy-header "X-PAT: hunter2"',
+      '-H \\\n  "X-AuthToken: hunter2"']) {
       expect(publicEnvironmentChatText(`curl ${header} "$URL"`, home)).toBe(`curl ${header.replace('hunter2', '[REDACTED]')} "$URL"`);
     }
     for (const [header, masked] of [
@@ -117,10 +118,23 @@ describe('environment chat contract', () => {
       [String.raw`-H "x-api-key: a\"hunter2"`, '-H "x-api-key: [REDACTED]"'],
       ['-H "x-api-key: ${KEY:-hunter2}"', '-H "x-api-key: [REDACTED]"'],
       ['-H "X-Auth-Token: Bearer Basic hunter2"', '-H "X-Auth-Token: Bearer [REDACTED]"'],
+      ['-H x-api-key:"hunter2"', '-H x-api-key:[REDACTED]'],
+      ['-H "x-api-key":hunter2', '-H "x-api-key":[REDACTED]'],
+      ['-H "x-api-key: "hunter2', '-H "x-api-key: [REDACTED]"'],
+      ["-H 'x-api-key: '\"hunter2\"", "-H 'x-api-key: [REDACTED]'"],
+      [String.raw`-H x-api-key:\ "hunter2"`, '-H x-api-key:[REDACTED]'],
+      ['-H "X-Auth: Bearer hunter2" -H x-api-key:hunter2', '-H "X-Auth: Bearer [REDACTED]" -H x-api-key:[REDACTED]'],
       [String.raw`-H x-api-key:\ hunter2`, '-H x-api-key:[REDACTED]'],
     ] as const) expect(publicEnvironmentChatText(`curl ${header} "$URL"`, home)).toBe(`curl ${masked} "$URL"`);
-    for (const plain of ['curl -H "x-api-key: $KEY" "$URL"', 'curl -H "Authorization: token ${KEY}" "$URL"', 'curl -H "X-Auth-Token: Bearer $(cat key)" "$URL"', 'curl -H "Content-Type: application/json" "$URL"']) {
+    for (const plain of ['curl -H "x-api-key: $KEY" "$URL"', 'curl -H "Authorization: token ${KEY}" "$URL"', 'curl -H "X-Auth-Token: Bearer $(cat key)" "$URL"', 'curl -H x-api-key:"$KEY" "$URL"', 'curl -H "Content-Type: application/json" "$URL"']) {
       expect(publicEnvironmentChatText(plain, home)).toBe(plain);
+    }
+    // A header mask does not make a text readable that the shared rules withhold.
+    expect(publicEnvironmentChatText('curl "$URL" -H "X-Auth: Bearer hunter2" -H X-TOKEN:example_value\n', home)).toBe('[withheld]');
+    for (const command of ['curl -H "X-Auth-Token: Bearer hunter2"', "curl -H 'x-api-key: hunter2'", 'curl -H x-api-key:hunter2', 'curl -H x-api-key:"hunter2"']) {
+      const shown = publicEnvironmentChatText(JSON.stringify({ command, timeout: 5 }), home);
+      expect(shown).not.toContain('hunter2');
+      expect(JSON.parse(shown)).toMatchObject({ timeout: 5 });
     }
     expect(publicEnvironmentChatText('notify --token "$TOKEN" --token <token> --token-file a', home)).toBe('notify --token "$TOKEN" --token <token> --token-file a');
   });
