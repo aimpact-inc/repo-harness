@@ -1,7 +1,7 @@
 import { describe, expect, test } from "nsh/test";
 import type { Point } from "nsh";
 import { checkDirectionGraph, type DirectionGraph, type DirectionGroup, type DirectionNode, type DirectionSpec } from "./graph";
-import { layoutDirectionGraph, type DirectionLayout, type Rect } from "./layout";
+import { layoutDirectionGraph, type DirectionLayout, type Rect, type Size } from "./layout";
 
 type Link = readonly [from: string, to: string, label?: string];
 
@@ -16,13 +16,13 @@ function graph(direction: DirectionSpec["direction"], ids: string, links: readon
 }
 
 /** Boxes as wide as their labels. */
-function place(own: DirectionGraph): DirectionLayout {
+function place(own: DirectionGraph, room?: Size): DirectionLayout {
   const size = (text: string) => ({ width: 20 + 10 * text.length, height: 30 });
   return layoutDirectionGraph(own, {
     node: index => size(own.nodes[index]!.label),
     edge: index => size(own.edges[index]!.label!),
     group: index => size(own.groups[index]!.label),
-  });
+  }, room);
 }
 
 const overlap = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
@@ -135,6 +135,38 @@ describe("direction graph layout", () => {
       expect(across).toEqual([...across].sort((a, b) => a - b));
       expect(faults(own, layout)).toEqual([]);
       expect(crossings(layout)).toBe(0);
+    });
+
+    test(`a chart fills its room, and no line that leads ${direction} turns back`, () => {
+      // Every node joins the next two, so each needs a row of its own.
+      const ids = [..."abcdefgh"];
+      const links = ids.flatMap((id, at) => ids.slice(at + 1, at + 3).map((next): Link => [id, next]));
+      const own = graph(direction, ids.join(" "), links, [], Object.fromEntries(ids.map(id => [id, `module ${id}`])));
+      const room = { width: 600, height: 300 };
+      const zoom = ({ size }: DirectionLayout) => Math.min(1, room.width / size.width, room.height / size.height);
+      const [plain, filled] = [place(own), place(own, room)];
+      expect(faults(own, filled)).toEqual([]);
+      expect(place(own, room)).toEqual(filled);
+      expect(zoom(filled)).toBeGreaterThan(zoom(plain));
+      const middle = (rect: Rect) => rect[along] + rect[along === "y" ? "height" : "width"] / 2;
+      const rows = own.links.map(([from, to]) => middle(filled.nodes[to]!) - middle(filled.nodes[from]!));
+      expect(Math.min(...rows)).toBeGreaterThan(-0.001);
+      // At least one line joins two boxes side by side, straight across.
+      const beside = filled.edges.filter((_, link) => Math.abs(rows[link]!) < 0.001);
+      expect(beside.length).toBeGreaterThan(0);
+      expect(beside.every(edge => edge.turns.length === 2)).toBe(true);
+    });
+
+    test(`many charts in a room keep their lines apart (${direction})`, () => {
+      let seed = 5;
+      const pick = (count: number) => Math.floor((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648 * count);
+      for (let chart = 0; chart < 12; chart++) {
+        const ids = Array.from({ length: 4 + pick(7) }, (_, at) => `n${at}`);
+        const links = Array.from({ length: ids.length + pick(ids.length) }, (): Link => [ids[pick(ids.length)]!, ids[pick(ids.length)]!]);
+        const drawn = graph(direction, ids.join(" "), links);
+        const own = { ...drawn, edges: drawn.edges.map(edge => ({ ...edge, both: pick(3) === 0 })) };
+        expect(faults(own, place(own, { width: 420, height: 260 }))).toEqual([]);
+      }
     });
 
     test(`a frame holds its own nodes and no other (${direction})`, () => {

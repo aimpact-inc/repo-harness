@@ -239,12 +239,16 @@ export function sceneExtent(boxes: readonly SceneBox[], routes: readonly SceneRo
   return { width: Math.max(0, bounds.x + bounds.width) + margin, height: Math.max(0, bounds.y + bounds.height) + margin };
 }
 
+/** The size in px of the view that a scene should fill. With it, two boxes that an edge joins can stand side by side. */
+export type Room = Pick<SceneBox, 'width' | 'height'>;
+
 export interface LayeredGraph {
   readonly nodes: readonly Omit<SceneBox, 'x' | 'y' | 'parent'>[];
   readonly edges: readonly Omit<SceneRoute, 'points'>[];
   /** Where the edges lead. */
   readonly direction?: 'down' | 'right';
   readonly margin: number;
+  readonly room?: Room;
 }
 
 /** Space between the graph and the boxes that no edge joins, and between those boxes. */
@@ -274,6 +278,9 @@ function roundTurns(turns: readonly Point[]): Point[] {
 export function placeLayered(input: LayeredGraph): PlacedScene {
   const joined = new Set(input.edges.flatMap(edge => [edge.source, edge.target]));
   const nodes = input.nodes.filter(node => joined.has(node.id));
+  const loose = input.nodes.filter(node => !joined.has(node.id));
+  // One row of loose boxes, which most graphs have at most.
+  const below = loose.length === 0 ? 0 : 2 * LOOSE_GAP + Math.max(...loose.map(node => node.height));
   const place = new Map(nodes.map((node, index) => [node.id, index]));
   const layout = nodes.length === 0 ? null : layoutDirectionGraph({
     direction: input.direction ?? 'down', groups: [], groupOf: nodes.map(() => undefined),
@@ -284,7 +291,7 @@ export function placeLayered(input: LayeredGraph): PlacedScene {
     node: index => nodes[index]!,
     edge: () => ({ width: 0, height: 0 }),
     group: () => ({ width: 0, height: 0 }),
-  });
+  }, input.room && { width: input.room.width, height: Math.max(input.room.height - below, input.room.height / 2) });
   const moved = (at: Point): Point => ({ x: round1(at.x + input.margin), y: round1(at.y + input.margin) });
   const boxOf = (node: LayeredGraph['nodes'][number], at: Point, size: Rect | null): SceneBox =>
     ({ id: node.id, parent: null, ...moved(at), width: round1(size?.width ?? node.width), height: round1(size?.height ?? node.height), kind: node.kind });
@@ -292,8 +299,7 @@ export function placeLayered(input: LayeredGraph): PlacedScene {
 
   const limit = Math.max(LOOSE_WIDTH, layout?.size.width ?? 0);
   let x = 0, y = layout === null ? 0 : layout.size.height + 2 * LOOSE_GAP, row = 0;
-  for (const node of input.nodes) {
-    if (joined.has(node.id)) continue;
+  for (const node of loose) {
     if (x > 0 && x + node.width > limit) { x = 0; y += row + LOOSE_GAP; row = 0; }
     placed.set(node.id, boxOf(node, { x, y }, null));
     x += node.width + LOOSE_GAP;

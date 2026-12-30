@@ -34,7 +34,7 @@ import {
   type ArchitectureConditionalReader,
 } from "./architecture-api";
 import { layoutArchitectureMap, type MapLayoutInput } from "./architecture-map-layout";
-import type { SceneBox } from "./architecture-scene";
+import type { Room, SceneBox } from "./architecture-scene";
 
 const HISTORY_PAGE = 25;
 
@@ -280,7 +280,8 @@ function MilestoneMap(props: {
   const focus = signal(false);
   const highlight = () => props.milestone.delta.baseRev !== null;
   const quiet = () => highlight() && focus();
-  const scene = computed(() => layoutArchitectureMap(historyLayoutInput(props.shape, props.marks.edges)));
+  const room = signal<Room | undefined>(undefined);
+  const scene = computed(() => layoutArchitectureMap(historyLayoutInput(props.shape, props.marks.edges), room()));
   const nodes = computed(() => new Map(props.shape.input.nodes.map((node) => [node.id, node])));
   const members = computed(() => {
     const count = new Map<string, number>();
@@ -319,6 +320,7 @@ function MilestoneMap(props: {
         view={boxView}
         selected={props.selected}
         onSelect={props.onSelect}
+        onRoom={(next) => room.set(next)}
         legend={historyLegend()}
         actions={
           <Toggle

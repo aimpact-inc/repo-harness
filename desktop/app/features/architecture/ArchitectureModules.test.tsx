@@ -3,6 +3,8 @@ import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from "@rh/core/operator
 import { EXTERNALS, layoutModules, markUndeclared, moduleOf } from "./architecture-modules-layout";
 import { layoutArchitectureMap } from "./architecture-map-layout";
 import type { PlacedScene, SceneBox } from "./architecture-scene";
+import { runtimePlacement } from "./architecture-runtime";
+import { layoutTopology } from "./architecture-topology-layout";
 import { layoutModuleGraph } from "./module-graph-layout";
 
 const node = (id: string, domain: string | null, kind = "capability", parent: string | null = null): ArchitectureMapNodeV1 => ({
@@ -60,6 +62,16 @@ describe("the module map", () => {
     // Both directions of the external systems are one line for each domain, and the one that nothing uses stays in the frame.
     expect(pairs.filter((pair) => pair.includes(EXTERNALS)).length).toBe(2);
     expect(box(scene, "idle").parent).toBe(EXTERNALS);
+  });
+
+  test("fills the room of its canvas, with every line still there", () => {
+    const room = { width: 1000, height: 600 };
+    const zoom = ({ extent }: PlacedScene) => Math.min(1, room.width / extent.width, room.height / extent.height);
+    const [plain, filled] = [layoutModules(denseMap(true)).scene, layoutModules(denseMap(true), null, room).scene];
+    expectClear(filled);
+    expect(zoom(filled)).toBeGreaterThan(zoom(plain) * 1.1);
+    const lines = (scene: PlacedScene) => scene.routes.map((route) => [route.id, route.arrows, route.width]);
+    expect(lines(filled)).toEqual(lines(plain));
   });
 
   test("has the same lines and places without import counts", () => {
@@ -155,4 +167,32 @@ describe("Architecture page", () => {
     expect(app.shows(frame)).toBe(true);
     expect(app.shows("id:arch-module-details")).toBe(false);
   });
+});
+
+test("the process map has one line for each pair of boxes and one stack for boxes that join the same ones", () => {
+  const relation = (source: string, kind: string, target: string) => ({ id: `${source} ${kind} ${target}`, kind, source, target, intent: "", protocol: null });
+  const map = {
+    nodes: [
+      node("cli", null, "process"), node("server", null, "process"), node("collector", null, "process"), node("github", null, "external-system"),
+      node("git", null, "external-system"), node("alone", null, "external-system"), node("one.0", "one"), node("two.0", "two"),
+    ],
+    relations: [
+      relation("one.0", "deployed-on", "cli"), relation("two.0", "deployed-on", "server"),
+      relation("one.0", "calls", "two.0"), relation("cli", "spawns", "server"), relation("two.0", "publishes", "one.0"),
+      relation("server", "spawns", "collector"), relation("two.0", "reads", "github"), relation("two.0", "calls", "git"),
+    ],
+  } as unknown as ArchitectureMapV1;
+  const { scene, edges } = layoutTopology(map, runtimePlacement(map), "process", true, { width: 900, height: 500 });
+  expectClear(scene);
+  expect(edges.map(({ source, target, both, dashed, relations }) => [source, target, both, dashed, relations.length])).toEqual([
+    // A call makes the line of a pair solid.
+    ["cli", "server", true, false, 3],
+    ["server", "stack:collector", false, true, 2],
+    ["server", "git", false, false, 1],
+  ]);
+  expect(scene.boxes.filter((each) => each.parent === "stack:collector").map((each) => each.id)).toEqual(["collector", "github"]);
+  // A box follows the box that holds it, and each node of the model is there once.
+  scene.boxes.forEach((each, index) => expect(each.parent === null || scene.boxes.findIndex((other) => other.id === each.parent) < index).toBe(true));
+  expect(new Set(scene.boxes.map((each) => each.id)).size).toBe(scene.boxes.length);
+  expect(box(scene, "alone").parent).toBe(null);
 });

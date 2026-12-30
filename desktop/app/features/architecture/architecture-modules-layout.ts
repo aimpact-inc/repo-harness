@@ -9,7 +9,7 @@
 
 import type { ArchitectureMapImportV1, ArchitectureMapNodeV1, ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
 import { capabilityOwners } from './architecture-map-layers';
-import { placeLayered, type PlacedScene, type SceneBox, type SceneRoute } from './architecture-scene';
+import { placeLayered, type PlacedScene, type Room, type SceneBox, type SceneRoute } from './architecture-scene';
 
 interface Grid { readonly width: number; readonly height: number; readonly gap: number; readonly columns: number }
 
@@ -88,6 +88,7 @@ function placeFrames(
   frames: readonly { readonly frame: ModulesFrame; readonly grid: Grid; readonly header: number; readonly kind?: string }[],
   lines: readonly Line[],
   direction: 'down' | 'right',
+  room?: Room,
 ): PlacedScene {
   const placed = placeLayered({
     nodes: frames.map(({ frame, grid, header, kind = 'frame' }) => {
@@ -98,7 +99,7 @@ function placeFrames(
       };
     }),
     edges: lines.map(line => ({ ...line, id: `${line.source}->${line.target}`, kind: 'relation', dashed: false })),
-    direction, margin: MARGIN,
+    direction, margin: MARGIN, room,
   });
   // A card follows its frame, so the shell can give each child a position inside its parent.
   const boxes = frames.flatMap(({ frame, grid, header }, at) => {
@@ -119,7 +120,7 @@ const externalGrid = (columns: number): Grid => ({ width: EXTERNAL_WIDTH, height
 /** Stroke width from 1 px to 2.5 px by the square root of the share of the largest import count. */
 const importWidth = (imports: number, most: number) => Math.round((1 + 1.5 * Math.sqrt(imports / Math.max(1, most))) * 100) / 100;
 
-function layoutOverview({ nodes, uses }: Cards): ModulesLayout {
+function layoutOverview({ nodes, uses }: Cards, room?: Room): ModulesLayout {
   const frames = framesOf(nodes.values(), domain => domain === null ? EXTERNALS : `domain:${domain}`);
   const home = new Map(frames.flatMap(frame => frame.nodes.map(node => [node.id, frame.id] as const)));
   const order = new Map(frames.map((frame, index) => [frame.id, index]));
@@ -141,12 +142,12 @@ function layoutOverview({ nodes, uses }: Cards): ModulesLayout {
     const [source, target] = there >= back ? [a, b] : [b, a];
     return { source, target, arrows: { start: Math.min(there, back) > 0, end: true }, width: importWidth(imports, most) };
   });
-  const columns = (count: number) => count === 1 ? 1 : count <= 4 ? 2 : 3;
+  const columns = (count: number) => count === 1 ? 1 : count <= 4 ? 2 : 4;
   return {
     focus: null, frames: new Map(frames.map(frame => [frame.id, frame])), neighbours: new Map(),
     scene: placeFrames(frames.map(frame => ({
-      frame, header: FRAME_HEADER, grid: frame.domain === null ? externalGrid(5) : cardGrid(columns(frame.nodes.length)),
-    })), lines, 'down'),
+      frame, header: FRAME_HEADER, grid: frame.domain === null ? externalGrid(3) : cardGrid(columns(frame.nodes.length)),
+    })), lines, 'down', room),
   };
 }
 
@@ -185,10 +186,10 @@ export function moduleOf(map: ArchitectureMapV1, id: string | null): string | nu
   return capabilityOwners(map).get(id) ?? (map.nodes.some(node => node.id === id && node.kind === 'external-system') ? id : null);
 }
 
-/** The overview, or with `focus` (the id of a card) the focus on that card. */
-export function layoutModules(map: ArchitectureMapV1, focus: string | null = null): ModulesLayout {
+/** The overview, which fills `room`, or with `focus` (the id of a card) the focus on that card. */
+export function layoutModules(map: ArchitectureMapV1, focus: string | null = null, room?: Room): ModulesLayout {
   const cards = cardsOf(map);
-  return focus === null ? layoutOverview(cards) : layoutFocus(map, cards, focus);
+  return focus === null ? layoutOverview(cards, room) : layoutFocus(map, cards, focus);
 }
 
 /**

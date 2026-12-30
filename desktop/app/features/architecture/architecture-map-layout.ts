@@ -7,7 +7,7 @@
 // and adds no fact to the map.
 
 import type { ArchitectureMapNodeV1, ArchitectureMapRelationV1 } from '@rh/core/operator/architecture-map';
-import { placeLayered, type PlacedScene, type SceneBox } from './architecture-scene';
+import { placeLayered, type PlacedScene, type Room, type SceneBox } from './architecture-scene';
 
 export const MAP_NODE_HEIGHT = 48;
 export const MAP_NODE_WIDTH = 160;
@@ -53,7 +53,7 @@ function grid(own: readonly Size[], gap: number): { readonly cells: readonly { x
  * Boxes: every input node once, by its id; a group (kind `frame`) comes before its members, a node with no members has kind `box`.
  * Routes: one per top-level owner pair and relation kind.
  */
-export function layoutArchitectureMap(map: MapLayoutInput): PlacedScene {
+export function layoutArchitectureMap(map: MapLayoutInput, room?: Room): PlacedScene {
   const members = new Map<string, MapLayoutInputNode[]>();
   for (const node of map.nodes) if (node.parent !== null) members.set(node.parent, [...(members.get(node.parent) ?? []), node]);
 
@@ -93,7 +93,7 @@ export function layoutArchitectureMap(map: MapLayoutInput): PlacedScene {
     edges: [...pairs].map(([id, { source, target, kind, both }]) => ({
       id, source, target, kind, arrows: { start: both, end: true }, dashed: kind === DASHED_KIND, width: kind === 'relation' ? 1.5 : 2,
     })),
-    margin: MAP_MARGIN,
+    margin: MAP_MARGIN, room,
   });
   const topBoxes = new Map(placed.boxes.map(box => [box.id, box]));
 

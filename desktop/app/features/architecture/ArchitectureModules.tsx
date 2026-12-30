@@ -1,4 +1,4 @@
-import { computed, Scroll, Text, View, type JSX } from "nsh";
+import { computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import { flowSteps, type ArchitectureMapNodeV1, type ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Badge, Button, Card, Icon, Separator } from "../../ui";
@@ -36,7 +36,7 @@ import {
   type ModulesLayout,
   type Neighbour,
 } from "./architecture-modules-layout";
-import type { SceneBox } from "./architecture-scene";
+import type { Room, SceneBox } from "./architecture-scene";
 import { graphKey, worktreeModuleMarks } from "./architecture-worktree";
 
 type Direction = "in" | "out";
@@ -498,7 +498,8 @@ export function ArchitectureModules(props: {
   readonly onOpenDoc?: (path: string) => void;
 }) {
   const focus = computed(() => moduleOf(props.map, props.selectedId));
-  const layout = computed(() => layoutModules(props.map, focus()));
+  const room = signal<Room | undefined>(undefined);
+  const layout = computed(() => layoutModules(props.map, focus(), room()));
   const view = computed((): ModulesLayerView =>
     props.plan
       ? { available: props.plan.size > 0, marks: new Map(), edges: [] }
@@ -580,6 +581,7 @@ export function ArchitectureModules(props: {
         selected={props.selectedId}
         emphasis={layout().focus}
         onSelect={props.onSelect}
+        onRoom={(next) => room.set(next)}
         legend={modulesLegend(layout(), marks(), props.layer)}
         actions={
           <If when={layout().focus !== null}>

@@ -27,8 +27,13 @@ const CROSSING = 300;
 /** How many other orders the search starts from. */
 const STARTS = 4;
 
+/** What it costs when something stands between two items that must be neighbours. */
+const PARTED = 1000;
+
 interface Plan {
   readonly items: readonly Item[];
+  /** The items that must be neighbours in their layer. */
+  readonly beside: readonly (readonly [number, number])[];
   /** The joins of each item to the layer above (0) and below (1): the other item and the join. */
   readonly near: readonly (readonly [above: Near[], below: Near[]])[];
   /** The items of each layer in their order, and the place of each item in it. */
@@ -37,8 +42,8 @@ interface Plan {
 }
 interface Near { readonly other: number; readonly join: number; readonly weight: number }
 
-/** Moves the items across. The same input always gives the same places. */
-export function arrange(items: readonly Item[], joins: readonly Join[], layerCount: number): void {
+/** Moves the items across. The same input always gives the same places. It returns what the crossings and the sideways runs cost. */
+export function arrange(items: readonly Item[], joins: readonly Join[], beside: Plan["beside"], layerCount: number): number {
   const near = items.map((): [Near[], Near[]] => [[], []]);
   joins.forEach(({ upper, lower, weight }, join) => {
     near[upper]![1].push({ other: lower, join, weight });
@@ -51,7 +56,7 @@ export function arrange(items: readonly Item[], joins: readonly Join[], layerCou
     layer.sort((a, b) => items[a]!.across - items[b]!.across);
     layer.forEach((item, at) => { place[item] = at; });
   }
-  const plan: Plan = { items, near, layers, place };
+  const plan: Plan = { items, beside, near, layers, place };
   // The search ends in the best order near its start, so it also starts from other orders and keeps the best places.
   let best: readonly number[] = [];
   let least = Infinity;
@@ -60,12 +65,25 @@ export function arrange(items: readonly Item[], joins: readonly Join[], layerCou
     sift(plan);
     inOrder(plan);
     const aside = shorten(plan);
-    const cost = tangle(plan) * CROSSING + aside;
+    const cost = (tangle(plan) + PARTED * parted(plan)) * CROSSING + aside;
     if (cost >= least - 1e-6) continue;
     least = cost;
     best = items.map(item => item.across);
   }
   items.forEach((item, index) => { item.across = best[index]!; });
+  return least;
+}
+
+/** How many items stand between two that must be neighbours, when `own` moves to another place in its layer. */
+function parted({ items, beside, place }: Plan, own?: number, to = 0): number {
+  const at = (item: number) => {
+    if (own === undefined || items[item]!.layer !== items[own]!.layer) return place[item]!;
+    if (item === own) return to;
+    const from = place[own]!;
+    if (from < to) return place[item]! > from && place[item]! <= to ? place[item]! - 1 : place[item]!;
+    return place[item]! >= to && place[item]! < from ? place[item]! + 1 : place[item]!;
+  };
+  return beside.reduce((all, [a, b]) => all + Math.abs(at(a) - at(b)) - 1, 0);
 }
 
 /** The crossings between the lines of two items when `first` is before `later`. */
@@ -103,6 +121,7 @@ function sift(plan: Plan): void {
     for (const layer of round % 2 ? [...layers].reverse() : layers) {
       for (const own of [...layer]) {
         const from = place[own]!;
+        const apart = plan.beside.length ? parted(plan) : 0;
         let best = 0;
         let to = from;
         for (const step of [-1, 1]) {
@@ -110,7 +129,8 @@ function sift(plan: Plan): void {
           for (let at = from + step; at >= 0 && at < layer.length; at += step) {
             const [first, later] = step < 0 ? [layer[at]!, own] : [own, layer[at]!];
             change += crossings(plan, later, first) - crossings(plan, first, later);
-            if (change < best) [best, to] = [change, at];
+            const all = plan.beside.length ? change + PARTED * (parted(plan, own, at) - apart) : change;
+            if (all < best) [best, to] = [all, at];
           }
         }
         if (to === from) continue;
@@ -124,10 +144,11 @@ function sift(plan: Plan): void {
 }
 
 /** Puts the items of a layer that join the same ones in the order of the input: they can change places at no cost. */
-function inOrder({ near, layers, place }: Plan): void {
+function inOrder({ beside, near, layers, place }: Plan): void {
   for (const layer of layers) {
     const alike = new Map<string, number[]>();
     for (const own of layer) {
+      if (beside.some(pair => pair.includes(own))) continue;
       const key = near[own]!.map(side => side.map(({ other }) => other).sort((a, b) => a - b).join()).join(" ");
       alike.set(key, [...(alike.get(key) ?? []), own]);
     }
