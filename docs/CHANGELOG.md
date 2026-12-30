@@ -9,6 +9,7 @@ All notable changes to this skill are documented here.
 - A review publishes one `repo-harness acceptance record` comment that holds the seat and the tier. The separate `acceptance claim` comment is gone, and an older pair of comments no longer accepts a pull request. (#4605)
 - The plugins `colab` and `strategy-memory` (Obsidian), the `rh strategy` command and the option `--with-obsidian-skills` are gone. The skills `repo-harness-sharpen`, `repo-harness-reframe` and `repo-harness-ship` are gone too. `repo-harness-test` now runs only when you name it. (#4643)
 - The `rh mcp` command, the `mcp` plugin and the MCP panel of the Operator and Desktop are gone. `rh mail mcp`, the mailbox of Claude seats, stays. (#4646)
+- `rh state` and `repo-harness-hook state-snapshot` are gone, and the package has no `interfaces/` directory. The harness keeps no effective state, so its task, phase and revision fields have no replacement. (#4652)
 
 ### Added
 
@@ -43,6 +44,8 @@ All notable changes to this skill are documented here.
 - The orchestrator gets the `rh seats input-checked` prompt only from the restart watermark on, or when the state cannot be read. Before, it came on every turn. (#4605)
 - `rh board review` reports `evidence_unavailable` when it cannot read the review evidence. `scope_growth` now means only a high-risk path that the issue does not list. (#4605)
 - Three hooks that serve only seats exit in the shell when the session is not a seat: `PreToolUse.question`, `PreToolUse.seat-tools` and `UserPromptSubmit.inbox`. Other sessions no longer start Git or Bun for them. (#4637)
+- Desktop draws the architecture map with straight lines on tracks of their own, through no box. The module map joins two domains with one line, keeps its shape without import counts, and opens a module between what uses it and what it uses. The topology map, the history map and the graph on the page of one module use the same engine. The engine now looks for the order with the fewest crossings and the shortest lines, which halves the crossings of the topology map. The overview, the topology map and the history map fill the canvas: boxes that a line joins can stand side by side, and the rows follow the shape of the window. The process map draws one line for each pair of boxes and puts the boxes with the same connections in one stack. (#4640)
+- The hooks do less work: `SessionStart` prints no `[HarnessState]` section, an allowed edit prints no `[CapabilityOwner]` line, and `Stop` publishes no checkpoint. (#4652)
 
 ### Fixed
 
@@ -63,6 +66,7 @@ All notable changes to this skill are documented here.
 - `rh init` works on a `.gitignore` that is not UTF-8 when its block is current, and its preview now refuses what apply refuses. (#4627)
 - A benchmark run no longer leaves copies of the Codex `auth.json` in the temporary directory. It deletes each copy when it passes, fails or gets a stop signal. A run whose provider cannot start now ends instead of waiting forever.
 - `rh update` and `rh install` now remove the unchanged skills of the retired `colab` and `strategy-memory` plugins from Claude, Codex, Pi, Antigravity and the staged root through one shared step. An edited copy stays, keeps its ownership record, is named in the output, and does not stop the command. A failed run puts the copies and the records back. The refusal of a plugin switch now gives the next step.
+- The environment chat masks a header credential or a secret flag value in a nested `bash -c` command, in JSON text and in an argument list. (#4648)
 
 ### Removed
 
@@ -79,6 +83,7 @@ All notable changes to this skill are documented here.
 - The Codex command of `UserPromptSubmit.inbox` changes. Run `/hooks` in Codex after the update and trust it again. (#4637)
 - `rh update` removes the installed copies of the retired skills that rh recorded and that did not change. If you edited one, the update keeps it and names its path. rh no longer ships that skill, so delete the copy if you do not need it. (#4643, #4645)
 - `rh update` drops the `mcp` plugin from the install state. It does not change an MCP server that you registered by hand. If you did that, remove the `repo-harness` server from `~/.claude.json` and `~/.codex/config.toml`, because its command no longer exists. (#4646)
+- Change a script that calls `rh state` to `rh status --json` for the install status or `rh doctor --json` for the health checks. The CLI answers the old command with an unknown command error and names no replacement. (#4652)
 
 ## [0.45.0] - 2026-12-26
 

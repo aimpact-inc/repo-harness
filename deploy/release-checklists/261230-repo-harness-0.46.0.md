@@ -8,6 +8,7 @@ The previous release is `v0.45.0` at `d8fd32eb236a9ad6c5336e76b660cf2605264400`.
 - Direct Development is the default way to work (#4605).
 - A review publishes one acceptance record. The separate claim comment is gone (#4605).
 - Busy Claude Code and Pi seats get a mail hint after a tool batch (#4615, #4616). The owner approved the exact `PostToolBatch` entry for `~/.claude/settings.json` on 2026-12-30.
+- `rh state`, `repo-harness-hook state-snapshot` and the `interfaces/` directory of the package are gone (#4652). The owner confirmed this for 0.46.0 on 2026-12-31.
 - `rh mcp`, its plugin and the Operator and Desktop MCP panel are gone (#4646). `rh mail mcp` stays.
 - Colab, Obsidian, `rh strategy` and three skills are gone (#4643). The owner confirmed on 2026-12-30 that the Obsidian skills can go.
 - Three seat-only hooks exit early in other sessions (#4637). The owner accepted the POSIX and Windows forms at `4725d343` for this release on 2026-12-30.
@@ -20,7 +21,7 @@ See the [changelog](../../docs/CHANGELOG.md) for the full scope.
 
 ## Why a minor version
 
-It adds commands, a document and a hook. Three contracts break: an older pair of review comments no longer accepts an open pull request, the retired plugins, skills and `rh strategy` are gone, and `rh mcp` is gone.
+It adds commands, a document and a hook. Four contracts break: an older pair of review comments no longer accepts an open pull request, the retired plugins, skills and `rh strategy` are gone, `rh mcp` is gone, and `rh state` is gone.
 
 ## Upgrade
 
@@ -29,8 +30,9 @@ It adds commands, a document and a hook. Three contracts break: an older pair of
 3. Publish again the review of each open pull request that was accepted with the older two comments.
 4. The update removes the unchanged copies of the retired skills. It keeps an edited copy and names its path. Delete that copy if you do not need it.
 5. If you registered the `rh mcp` server by hand, remove the `repo-harness` server from `~/.claude.json` and `~/.codex/config.toml`. The update does not change that entry.
-6. In Codex, run `/hooks` and trust the changed `UserPromptSubmit.inbox` command.
-7. Check `rh --version`, `rh doctor` and `rh setup check`. Restart open Claude Code sessions, so that they load the new hook.
+6. Change a script that calls `rh state` to `rh status --json` or `rh doctor --json`. The old command fails and names no replacement.
+7. In Codex, run `/hooks` and trust the changed `UserPromptSubmit.inbox` command.
+8. Check `rh --version`, `rh doctor` and `rh setup check`. Restart open Claude Code sessions, so that they load the new hook.
 
 ## Acceptance environment
 
