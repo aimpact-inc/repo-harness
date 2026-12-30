@@ -413,7 +413,16 @@ async function deliverWorktreeChanges(input: {
   const ref = `refs/heads/${branch}`;
   const message = `chore(architecture): ${input.action.replaceAll('_', ' ')}`;
   await git(input.worktreePath, 'add', '-A');
-  await git(input.worktreePath, '-c', 'user.name=repo-harness', '-c', 'user.email=repo-harness@local.invalid', 'commit', '--quiet', '-m', message);
+  const author = ['-c', 'user.name=repo-harness', '-c', 'user.email=repo-harness@local.invalid'];
+  try {
+    await git(input.worktreePath, ...author, 'commit', '--quiet', '-m', message);
+  } catch {
+    // A commit hook of the repository can fail in this bare worktree. Keep the result locally and publish nothing.
+    const tree = (await git(input.worktreePath, 'write-tree')).trim();
+    const saved = (await git(input.worktreePath, ...author, 'commit-tree', tree, '-p', 'HEAD', '-m', message)).trim();
+    await git(input.worktreePath, 'update-ref', ref, saved, '');
+    return { ok: false, delivery: 'local_branch', prUrl: null, branch, commitSha: saved, note: `The commit hook refused the result. It is on the local branch ${branch}, without the hook checks.` };
+  }
   const commitSha = (await git(input.worktreePath, 'rev-parse', '--verify', 'HEAD^{commit}')).trim();
   await git(input.worktreePath, 'update-ref', ref, commitSha, '');
   const local = { delivery: 'local_branch', prUrl: null, branch, commitSha } as const;

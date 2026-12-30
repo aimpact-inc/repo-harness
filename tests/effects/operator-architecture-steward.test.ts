@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import {
   CONTRACT_DRIFT_PACKET_SCHEMA_VERSION,
   contractDriftFindingId,
@@ -717,6 +717,19 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       const noGh = await waitRun(((await noGhRes.json()) as { run_id: string }).run_id);
       expect(noGh).toMatchObject({ state: 'failed', delivery: 'local_branch', pr_url: null });
       expect(revision(noGh.branch!)).toBe(noGh.commit_sha!);
+
+      // A commit hook that fails keeps the result on the local branch and publishes nothing.
+      const hook = join(repo, '.git', 'hooks', 'pre-commit');
+      mkdirSync(dirname(hook), { recursive: true });
+      writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      const hookRes = await postRun('sync_projection');
+      const hookView = await waitRun(((await hookRes.json()) as { run_id: string }).run_id);
+      expect(hookView).toMatchObject({ state: 'failed', delivery: 'local_branch', pr_url: null });
+      expect(revision(hookView.branch!)).toBe(hookView.commit_sha!);
+      expect(revision(`${hookView.branch!}^`)).toBe(revision('HEAD'));
+      expect(git('show', `${hookView.branch!}:projected.md`).stdout.toString()).toBe(`generated-${cliRun}\n`);
+      expect(git('ls-remote', '--heads', 'origin').stdout.toString()).not.toContain(hookView.branch!);
+      rmSync(hook);
 
       rmSync(remote, { recursive: true, force: true });
       const headBefore = git('rev-parse', 'HEAD').stdout.toString().trim();

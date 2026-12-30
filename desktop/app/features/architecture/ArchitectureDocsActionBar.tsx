@@ -90,6 +90,8 @@ export function ArchitectureDocsActionBar(props: {
           schedule(ARCHITECTURE_DOCS_POLL_MS * 2 ** failedReads);
           return;
         }
+        // The server can lose a run on a restart. Release the button for the next run.
+        activeRun.update((last) => last?.run_id === runId ? { ...last, state: "failed" } : last);
         dispatchError.set(
           read.state === "refused" ? docsRefusal(read.error.code) : t("architecture.map.unavailable.unreachable"),
         );

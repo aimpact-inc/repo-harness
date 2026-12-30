@@ -354,6 +354,40 @@ describe("Architecture page: working tree", () => {
     expect(app.shows("id:arch-docs-run-merge")).toBe(false);
   });
 
+  test("a docs run that the server lost releases the button", async () => {
+    const run = "11111111-1111-4111-8111-111111111111";
+    let lost = false;
+    const app = await open("../../test-entries/Batch3CEntry.tsx", {
+      width: 1440,
+      height: 1100,
+      clock: {},
+      network: {
+        "http://127.0.0.1:43123/api/v1/repositories/*/architecture/docs-status": () => ({
+          body: {
+            protocol: 1, kind: "architecture_docs_status", repository_id: "repo_0123456789abcdef", head_sha: HEAD, adopted: true, projection_fresh: true,
+            archimap_present: true, stale_anchors: 0, unapplied_adrs: 0, recommended_action: "up_to_date", active_run_id: run,
+          },
+        }),
+        "http://127.0.0.1:43123/api/v1/architecture/docs-runs/*": () => lost
+          ? { status: 404, body: { protocol: 1, kind: "error", error: { code: "run_not_found", message: "run not found" } } }
+          : {
+            body: {
+              protocol: 1, kind: "architecture_docs_run_view", run_id: run, repository_id: "repo_0123456789abcdef", action: "refresh_docs", mode: "agent",
+              state: "running", delivery: "none", pr_url: null, branch: null, commit_sha: null, summary: "",
+            },
+          },
+      },
+    });
+    await app.press("id:switch-arch-live");
+    await app.waitFor("id:arch-docs-action-button");
+    await app.clock!.runFor(1_600);
+    expect(app.shows("id:arch-docs-run-result")).toBe(false);
+    lost = true;
+    await app.clock!.runFor(120_000);
+    await app.waitFor("id:arch-docs-run-result");
+    expect(app.shows("id:arch-docs-action-error")).toBe(true);
+  });
+
   test("a commit check that did not run never counts as zero violations", async () => {
     const { app, text } = await openLive({ worktree: constraints(), directionMissing: true });
     const name = translate("en", "architecture.layer.violations");
