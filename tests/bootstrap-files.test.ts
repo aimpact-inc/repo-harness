@@ -187,7 +187,7 @@ describe("Bootstrap Script Contracts", () => {
   test("release gates enforce unpublished gate and registry evidence", () => {
     const dir = mkdtempSync(join(tmpdir(), "release-gate-"));
     try {
-      for (const file of ["scripts/check-npm-release.sh", "scripts/check-release-published.sh", "package.json", "src/core/skill-surface/plugin-manifest.ts"]) {
+      for (const file of ["scripts/check-npm-release.sh", "scripts/check-release-published.sh", "scripts/lib/npm-json.ts", "package.json", "src/core/skill-surface/plugin-manifest.ts"]) {
         mkdirSync(join(dir, file, ".."), { recursive: true });
         copyFileSync(join(ROOT, file), join(dir, file));
       }
@@ -195,7 +195,7 @@ describe("Bootstrap Script Contracts", () => {
       mkdirSync(join(dir, "bin"));
       const bun = Bun.which("bun")!;
       writeFileSync(join(dir, "bin/bun"), `#!/bin/bash\nif [[ "\${1:-}" == run && "\${2:-}" == check:helpers ]] || [[ "\${1:-}" == scripts/runtime-evidence-receipt.ts || "\${1:-}" == scripts/check-skill-version.ts ]]; then exit 0; fi\nexec "${bun}" "$@"\n`, { mode: 0o755 });
-      writeFileSync(join(dir, "bin/npm"), `#!/bin/bash\necho "$*" >> "$CALLS"\nif [[ "$1" == view && "$2" == *@* ]]; then\n  if [[ "$PUBLISHED" == "$2" || "$PUBLISHED" == both ]]; then printf '{"version":"%s","dist.integrity":"sha512-x","dist.shasum":"abc","dist.tarball":"url"}\\n' "\${VIEW_VERSION:-${version}}"; exit 0; fi\n  echo 'E404 not in this registry' >&2; exit 1\nfi\nif [[ "$1" == view ]]; then printf '{"latest":"%s"}\\n' "\${LATEST:-${version}}"; exit 0; fi\nif [[ "$1" == pack ]]; then name="\${2%@*}"; echo "[{\\\"filename\\\":\\\"$name-${version}.tgz\\\",\\\"integrity\\\":\\\"\${INTEGRITY:-sha512-x}\\\",\\\"shasum\\\":\\\"abc\\\"}]"; exit 0; fi\nexit 0\n`, { mode: 0o755 });
+      writeFileSync(join(dir, "bin/npm"), `#!/bin/bash\necho "$*" >> "$CALLS"\nif [[ "$1" == view && "$2" == *@* ]]; then\n  if [[ "$PUBLISHED" == "$2" || "$PUBLISHED" == both ]]; then printf '%s{"version":"%s","dist.integrity":"sha512-x","dist.shasum":"abc","dist.tarball":"url"}%s\\n' "\${NPM12:+[}" "\${VIEW_VERSION:-${version}}" "\${NPM12:+]}"; exit 0; fi\n  echo 'E404 not in this registry' >&2; exit 1\nfi\nif [[ "$1" == view ]]; then printf '%s{"latest":"%s"}%s\\n' "\${NPM12:+[}" "\${LATEST:-${version}}" "\${NPM12:+]}"; exit 0; fi\nif [[ "$1" == pack ]]; then name="\${2%@*}"; entry="{\\\"filename\\\":\\\"$name-${version}.tgz\\\",\\\"integrity\\\":\\\"\${INTEGRITY:-sha512-x}\\\",\\\"shasum\\\":\\\"abc\\\"}"; if [[ -n "$NPM12" ]]; then echo "{\\\"$name\\\":$entry}"; else echo "[$entry]"; fi; exit 0; fi\nexit 0\n`, { mode: 0o755 });
       writeFileSync(join(dir, "bin/git"), "#!/bin/bash\n[[ \"$1\" == rev-parse && -n \"$NO_TAG\" ]] && exit 1\nexit 0\n", { mode: 0o755 });
       writeFileSync(join(dir, "scripts/check-ci.sh"), "#!/bin/bash\nexit 0\n");
       const calls = join(dir, "calls");
@@ -213,6 +213,7 @@ describe("Bootstrap Script Contracts", () => {
       const verified = runGate("check-release-published.sh", [version], { PUBLISHED: "both" });
       expect(verified.status).toBe(0);
       expect(verified.stdout).toContain(`checking repo-harness@${version}`);
+      expect(runGate("check-release-published.sh", [version], { PUBLISHED: "both", NPM12: "1" }).status).toBe(0);
       const beforeTag = runGate("check-release-published.sh", [version, "--before-tag"], { PUBLISHED: "both" });
       expect(beforeTag.status).toBe(0);
       expect(beforeTag.stdout).toContain("the tag is not checked");

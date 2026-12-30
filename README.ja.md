@@ -51,7 +51,7 @@ rh init
 
 このページは概要です。仕組み、設計原則、コマンド一覧、オペレーターコンソール、skills、対応ホストの全文は英語の [README.md](README.md) を参照してください。
 
-- 導入詳細、アップグレード、アンインストール、hooks、MCP、メンテナー向け情報: [利用ガイド](docs/usage.md)
+- 導入詳細、アップグレード、アンインストール、hooks、メンテナー向け情報: [利用ガイド](docs/usage.md)
 - リリース履歴: [`docs/CHANGELOG.md`](docs/CHANGELOG.md)
 
 ## ライセンス

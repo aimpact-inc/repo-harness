@@ -64,22 +64,21 @@ trap cleanup EXIT
 
 PACK_JSON="$TMP_DIR/pack.json"
 npm pack --json --pack-destination "$TMP_DIR" >"$PACK_JSON"
-TARBALL="$(bun - "$PACK_JSON" <<'JS_EOF'
-const [, , path] = process.argv;
-const pack = await Bun.file(path).json();
-const entry = Array.isArray(pack) ? pack[0] : pack;
-console.log(entry.filename);
+TARBALL="$(bun - "$PACK_JSON" "$PACKAGE_NAME" <<'JS_EOF'
+import { npmPackEntry } from './scripts/lib/npm-json';
+const [, , path, name] = process.argv;
+console.log(npmPackEntry(await Bun.file(path).json(), name).filename);
 JS_EOF
 )"
 TARBALL_PATH="$TMP_DIR/$TARBALL"
 APP_DIR="$TMP_DIR/app"
 TARGET_REPO="$TMP_DIR/target-repo"
 
-bun - "$PACK_JSON" <<'JS_EOF'
+bun - "$PACK_JSON" "$PACKAGE_NAME" <<'JS_EOF'
 import { listHelperFiles } from './src/effects/runtime/helper-runner';
-const [, , path] = process.argv;
-const pack = await Bun.file(path).json();
-const entry = Array.isArray(pack) ? pack[0] : pack;
+import { npmPackEntry } from './scripts/lib/npm-json';
+const [, , path, name] = process.argv;
+const entry = npmPackEntry(await Bun.file(path).json(), name);
 const files = new Set((entry.files ?? []).map((file) => file.path));
 const readme = await Bun.file('README.md').text();
 for (const [image] of readme.matchAll(/docs\/images\/[^\s"'<>)]+/gu)) {
@@ -544,6 +543,51 @@ start_operator_smoke
 assert_operator_runtime
 stop_operator_smoke
 
+# `rh mail mcp` is the one MCP server that ships. It needs no plugin and no
+# running Supervisor to list its tools.
+(cd "$APP_DIR" && bun - "$CLI" "$TARGET_REPO" <<'JS_EOF'
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+const [, , cli, repo] = process.argv;
+const client = new Client({ name: "repo-harness-tarball-smoke", version: "0" }, { capabilities: {} });
+try {
+  await client.connect(new StdioClientTransport({ command: cli, args: ["mail", "mcp"], cwd: repo, stderr: "inherit" }));
+  const names = (await client.listTools()).tools.map((tool) => tool.name).sort().join(" ");
+  if (names !== "mail_ack mail_read mail_send") throw new Error(`rh mail mcp lists: ${names}`);
+  console.log(`[tarball-smoke] OK: rh mail mcp lists ${names}`);
+} catch (error) {
+  console.error(`[tarball-smoke] ERROR: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+} finally {
+  await client.close().catch(() => undefined);
+}
+JS_EOF
+)
+
+# The plugin checks below run on selection []. `status --json` loads no MCP
+# module there: the #1833 require.cache probe.
+MCP_LOAD_PROBE="$TMP_DIR/mcp-load-probe.ts"
+cat >"$MCP_LOAD_PROBE" <<'JS_EOF'
+process.on("exit", () => process.stderr.write(`mcp-modules:${Object.keys(require.cache).filter((path) => /@modelcontextprotocol[\\/]/.test(path)).length}\n`));
+JS_EOF
+bun - "$INSTALLED_ROOT" "$SMOKE_HOME" "$TARGET_REPO" "$MCP_LOAD_PROBE" <<'JS_EOF'
+const [, , installedRoot, home, repo, probe] = process.argv;
+const { readFileSync, writeFileSync } = await import('node:fs');
+const { join } = await import('node:path');
+const statePath = join(home, '.repo-harness', 'install-state.json');
+writeFileSync(statePath, JSON.stringify({ ...JSON.parse(readFileSync(statePath, 'utf8')), plugins: [], selection: [] }));
+const result = Bun.spawnSync([process.execPath, '--preload', probe, `${installedRoot}/src/cli/index.ts`, 'status', '--json'], {
+  cwd: repo, stdin: 'ignore', env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
+});
+const loaded = Number(/mcp-modules:(\d+)/.exec(result.stderr.toString())?.[1]);
+if (result.exitCode !== 0 || loaded !== 0) {
+  console.error(`[tarball-smoke] ERROR: status --json with selection [] returned ${result.exitCode} and loaded ${loaded} MCP modules`);
+  process.exit(1);
+}
+console.log('[tarball-smoke] OK: status --json loads 0 MCP modules with selection [].');
+JS_EOF
+
 # Pi defaults to /bin/bash, which is Bash 3.2 on macOS.
 if [[ -x /bin/bash ]] && /bin/bash -c '(( BASH_VERSINFO[0] < 4 ))'; then
   smoke_bash=""
@@ -693,7 +737,7 @@ JS_EOF
 
 # The selection gates the Operator code in the installed package. The owner
 # paths are the model nodes of capability.runtime-harness.operator; the command
-# shells are in the CLI root. The state is selection [] from the MCP step.
+# shells are in the CLI root. The state is selection [] from the step above.
 OPERATOR_OWNED='[\\/]src[\\/](?:effects[\\/](?:operator|setup|dev-activity)[\\/]|core[\\/](?:operator|setup|dev-activity)[\\/]|effects[\\/]configuration[\\/]agents-configuration\.ts|cli[\\/]commands[\\/](?:(?:operator|worktrees|catch-up)-actions|architecture-thread|setup-(?:snapshot|check-child))\.ts)'
 OPERATOR_LOAD_PROBE="$TMP_DIR/operator-load-probe.ts"
 cat >"$OPERATOR_LOAD_PROBE" <<JS_EOF
@@ -935,9 +979,10 @@ const { readSegmentedLog } = await import(`${installedRoot}/src/effects/segmente
 const config = join(home, '.gemini', 'config');
 const hooks = (await Bun.file(join(config, 'hooks.json')).json())['repo-harness'];
 const conversationId = 'tarball-smoke-antigravity';
-function invoke(event, handler, extra = {}) {
+function invoke(event, handler, extra = {}, env = {}) {
   const result = Bun.spawnSync(['/bin/sh', '-c', handler.command], {
     cwd: config,
+    env: { ...process.env, REPO_HARNESS_SEAT: undefined, REPO_HARNESS_SEAT_MAILBOX_KEY: undefined, ...env },
     stdin: Buffer.from(JSON.stringify({ hookEventName: event, cwd: repo, conversationId, ...extra })),
   });
   if (result.exitCode !== 0 || result.stderr.length) {
@@ -958,13 +1003,15 @@ for (const [handler, toolCall, decision] of [
     throw new Error(`Expected Antigravity ${toolCall.name} to return ${decision}`);
   }
 }
+const recorded = (event, route) => [...readSegmentedLog(join(repo, HOOK_EVENT_TELEMETRY_PATH), repo) ?? []]
+  .map(line => JSON.parse(line))
+  .some(row => row.host === 'antigravity' && row.session_id === conversationId && row.event === event && row.route_id === route && row.exit_code === 0);
+if (!recorded('SessionStart', 'default')) throw new Error('Missing successful Antigravity hook event SessionStart.default');
+// The inbox command serves only seats: its shell guard exits before Bun in any other session.
 invoke('PreInvocation', hooks.PreInvocation[0], { invocationNum: 0 });
-const events = [...readSegmentedLog(join(repo, HOOK_EVENT_TELEMETRY_PATH), repo) ?? []].map(line => JSON.parse(line));
-for (const [event, route] of [['SessionStart', 'default'], ['UserPromptSubmit', 'inbox']]) {
-  if (!events.some(row => row.host === 'antigravity' && row.session_id === conversationId && row.event === event && row.route_id === route && row.exit_code === 0)) {
-    throw new Error(`Missing successful Antigravity hook event ${event}.${route}`);
-  }
-}
+if (recorded('UserPromptSubmit', 'inbox')) throw new Error('The Antigravity inbox hook ran in a session that is not a seat');
+invoke('PreInvocation', hooks.PreInvocation[0], { invocationNum: 0 }, { REPO_HARNESS_SEAT: 'worker' });
+if (!recorded('UserPromptSubmit', 'inbox')) throw new Error('Missing successful Antigravity hook event UserPromptSubmit.inbox in a seat');
 JS_EOF
     # Other installed hosts and repo checks can set doctor's exit status to 1.
     doctor_status=0
