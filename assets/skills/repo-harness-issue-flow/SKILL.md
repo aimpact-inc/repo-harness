@@ -53,7 +53,7 @@ Any host's long-lived top-level session may hold any claim role under `~/.repo-h
 | Claim, status, handoff, scope changes, decisions | Issue comments (`references/board.md`) |
 | Change, verification, risk | PR body (`Rollback:` defaults to `git revert --no-edit <squash-commit>`) |
 | Verification result | `Required / CI` checks on the PR head |
-| Acceptance claim, findings, verdict | PR review threads and acceptance comments (when review applies) |
+| Acceptance record, findings, verdict | PR review threads and acceptance comments (when review applies) |
 | Durable architecture decisions | `docs/adr/` (`archcontext.adr/v1`, no `status` field; rewrite or `git rm` on supersession; `docs/plans/` is banned) |
 | Research evidence / repeated mistakes | `docs/researches/` (`docs/verification/` for release checks only) / `tasks/lessons.md` |
 
