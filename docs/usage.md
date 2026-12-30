@@ -2,7 +2,7 @@
 
 The [README](../README.md) is the landing page. This guide holds the operational
 detail: install in depth, update and cleanup, cross-session work, acceptance
-review, hooks, the operator console, MCP, skills and maintainer notes.
+review, hooks, the operator console, skills and maintainer notes.
 
 ## Contents
 
@@ -14,7 +14,6 @@ review, hooks, the operator console, MCP, skills and maintainer notes.
 - [Bot merge](#bot-merge)
 - [Hooks](#hooks)
 - [Local operator console](#local-operator-console)
-- [MCP connector](#mcp-connector)
 - [Seat mailbox](#seat-mailbox)
 - [Reviewing work](#reviewing-work)
 - [Skills](#skills)
