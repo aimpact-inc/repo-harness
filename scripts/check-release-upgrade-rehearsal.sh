@@ -236,6 +236,10 @@ const baseline = join(import.meta.dir, "baseline.json");
 const retiring = join(import.meta.dir, "retiring.json");
 const installState = join(home, ".repo-harness/install-state.json");
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+const pluginIds = (): string[] => json(installState).plugins.map((plugin: { id: string }) => {
+  assert.equal(typeof plugin.id, "string", `unexpected plugin entry in ${installState}`);
+  return plugin.id;
+});
 /** The skills that the candidate no longer ships. */
 const retiredNames = new Set<string>(json(join(import.meta.dir, "src/assets/skill-commands/manifest.json")).retiredPackages.map((entry: { name: string }) => entry.name));
 const state = (message: string) => console.log(`[rehearsal] state: ${message}`);
@@ -302,7 +306,7 @@ function age() {
   // Each one is unchanged here, so the update must remove the entry and its record.
   const unchanged = Object.keys(records).filter(path => retiredNames.has(basename(path)) && pathRecordIsCurrent(path, records[path]));
   writeFileSync(retiring, JSON.stringify(unchanged));
-  const retiredPlugins = json(installState).plugins.filter(isRetiredPluginId);
+  const retiredPlugins = pluginIds().filter(isRetiredPluginId);
   state(`retired plugins that the update must drop: ${retiredPlugins.join(", ") || "none"}`);
   state(`retired skills that the update must remove: ${unchanged.join(", ") || "none"}`);
 
@@ -345,7 +349,7 @@ function checkRetired(paths: string[]) {
   const records = readLedger(hostConfigPaths(process.env)).paths;
   const stay = expected.filter(path => present(path) || records[path]);
   assert(!stay.length, `unchanged retired skills or their records stay: ${stay.join(", ")}`);
-  const plugins: string[] = json(installState).plugins;
+  const plugins = pluginIds();
   assert(plugins.length > 0 && !plugins.some(isRetiredPluginId), `retired plugins stay: ${plugins.join(", ")}`);
   const lost = paths.filter(path => !present(path) && !expected.includes(path));
   assert(!lost.length, `update removed: ${lost.join(", ")}`);
