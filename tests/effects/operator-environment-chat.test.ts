@@ -107,16 +107,19 @@ describe('environment chat contract', () => {
       expect(publicEnvironmentChatText(`notify ${secret} --quiet`, home)).toMatch(/^notify --[a-z-]+[= ]\[REDACTED\] --quiet$/u);
     }
     for (const header of ['-H "x-api-key: hunter2"', "--header 'X-Auth-Token:hunter2'", '-H "Authorization: token hunter2"', String.raw`-H \"x-api-key: hunter2\"`,
-      '-sH "x-api-key: hunter2"', "-H $'X-Auth-Key: hunter2'", '-H "X-Access-Key: hunter2"', '-H "Authorization: hunter2"', '-H x-api-key:hunter2']) {
+      '-sH "x-api-key: hunter2"', "-H $'X-Auth-Key: hunter2'", '-H "X-Access-Key: hunter2"', '-H "Authorization: hunter2"', '-H x-api-key:hunter2',
+      '-H "X-Auth-Token: Bearer hunter2"', '-H "x-api-key: Basic hunter2"']) {
       expect(publicEnvironmentChatText(`curl ${header} "$URL"`, home)).toBe(`curl ${header.replace('hunter2', '[REDACTED]')} "$URL"`);
     }
     for (const [header, masked] of [
       ['-H "Authorization: ApiKey hunter2"', '-H "Authorization: [REDACTED]"'],
       ['-H "x-api-key:  hunter2 hunter2"', '-H "x-api-key:  [REDACTED]"'],
       [String.raw`-H "x-api-key: a\"hunter2"`, '-H "x-api-key: [REDACTED]"'],
+      ['-H "x-api-key: ${KEY:-hunter2}"', '-H "x-api-key: [REDACTED]"'],
+      ['-H "X-Auth-Token: Bearer Basic hunter2"', '-H "X-Auth-Token: Bearer [REDACTED]"'],
       [String.raw`-H x-api-key:\ hunter2`, '-H x-api-key:[REDACTED]'],
     ] as const) expect(publicEnvironmentChatText(`curl ${header} "$URL"`, home)).toBe(`curl ${masked} "$URL"`);
-    for (const plain of ['curl -H "x-api-key: $KEY" "$URL"', 'curl -H "Authorization: token ${KEY}" "$URL"', 'curl -H "Content-Type: application/json" "$URL"']) {
+    for (const plain of ['curl -H "x-api-key: $KEY" "$URL"', 'curl -H "Authorization: token ${KEY}" "$URL"', 'curl -H "X-Auth-Token: Bearer $(cat key)" "$URL"', 'curl -H "Content-Type: application/json" "$URL"']) {
       expect(publicEnvironmentChatText(plain, home)).toBe(plain);
     }
     expect(publicEnvironmentChatText('notify --token "$TOKEN" --token <token> --token-file a', home)).toBe('notify --token "$TOKEN" --token <token> --token-file a');

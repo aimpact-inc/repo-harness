@@ -156,9 +156,11 @@ const PRIVATE_PATH = '[private path]';
 // `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
 const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\?")?\$[a-z_{(]|[<[])(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
 // The credential of a curl header, for example `-H "x-api-key: x"` or `-sH "Authorization: token x"`. The mask covers a
-// quoted value to its closing quote. The shared token rules mask Bearer and Basic.
+// quoted value to its closing quote. Only a value that is one variable, `<placeholder>` or mask stays readable.
 const HEADER_FLAG = String.raw`(?<![\w-])(?:-[a-z]*H|--header)(?:=|[ \t]*)`;
-const HEADER_NAME = String.raw`(?:(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|(?:api)?key|credentials?|auth|jwt)|(?:proxy-)?authorization)[ \t]*:[ \t]*(?:token[ \t]+)?(?!(?:bearer|basic|token)[ \t]|[ \t]|\$[a-z_{(]|[<[])`;
+const HEADER_REFERENCE = String.raw`(?:\$[a-z_]\w*|\$\{[a-z_]\w*\}|\$\([^)\r\n]*\)|<[^<>\r\n]*>|\[[^[\]\r\n]*\])(?=\\?["'\s]|$)`;
+const HEADER_SCHEME = String.raw`(?:(?:token|bearer|basic)[ \t]+)?`;
+const HEADER_NAME = String.raw`(?:(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|(?:api)?key|credentials?|auth|jwt)|(?:proxy-)?authorization)[ \t]*:[ \t]*(?![ \t]|${HEADER_SCHEME}${HEADER_REFERENCE})${HEADER_SCHEME}`;
 const SECRET_HEADER_QUOTED = new RegExp(String.raw`(${HEADER_FLAG}\$?(\\?["'])${HEADER_NAME})(?:(?!\2)(?:\\.|[^\r\n]))+`, 'giu');
 const SECRET_HEADER_BARE = new RegExp(String.raw`(${HEADER_FLAG}${HEADER_NAME})(?:\\.|[^\s"'\\])+`, 'giu');
 
