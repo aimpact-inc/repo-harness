@@ -76,9 +76,9 @@ function pack(name: string, write: (root: string) => void): string {
   const root = join(home, `pack-${name}`, "package");
   mkdirSync(root, { recursive: true });
   write(root);
-  const archive = join(home, `${name}.tgz`);
-  expect(spawnSync("tar", ["-czf", archive, "-C", join(root, ".."), "package"]).status).toBe(0);
-  return archive;
+  // GNU tar on Windows reads the colon of an absolute path as a remote host.
+  expect(spawnSync("tar", ["-czf", `../${name}.tgz`, "package"], { cwd: join(root, "..") }).status).toBe(0);
+  return join(home, `${name}.tgz`);
 }
 
 function installGlobalCli(): void {
