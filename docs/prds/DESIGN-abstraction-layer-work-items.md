@@ -1,58 +1,30 @@
-# Abstraction layer: work items
+# Work outside the proposed text trial
 
-> **Draft for review, not in force.** Companion of the [abstraction layer PRD](20261230-1730-abstraction-layer.prd.md). No issue is open for these items.
->
-> All scope here is Proposed. Code facts are static readings of `main` `1f9a7ca`; the listed files did not change up to `a4218851`, unless an item says so. Sizes are counts or estimates, not measurements of effort. The full issue text comes after this review.
+> **Draft for review.** This is a disposition of [the original work items](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-work-items.md). It assigns no work. The [trial](20261230-1730-abstraction-layer.prd.md#trial-and-success-criteria) requires no new code.
 
-Merge order: W1, W3 and W4 each change ADR-0008, so merge one before you update the next. W5 and W6 both change `src/cli/index.ts`; the same rule applies.
+## W1 · Busy-session notification
 
-## W1: tell a busy session about new mail (Pi, Claude Code)
+**Independent investigation.** [The original idea](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-work-items.md?plain=1#L9-L19) could reduce wasted work even without a board. [M2](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L73) requires a notice before the next tool call. A two-second poll can miss that call. A hook after a batch cannot intervene inside that batch. Retain M2 as an unmet requirement unless the owner revises it.
 
-- **Goal:** a busy seat sees "new mail" after the current batch of tool calls and before the next model request. It then reads the mail itself.
-- **Now:** Pi waits while `state.agentRunning` is true (`src/pi/extension.ts`). Claude Code reads the inbox only on `UserPromptSubmit` (`src/cli/hook/route-registry.ts`). `agy` appears to have it already through `PreInvocation`.
-- **Do, Pi:** while the agent runs, send the notice with `deliverAs: 'steer'` and no `triggerTurn`. Check every 2 seconds, not every 250 ms.
-- **Do, Claude Code:** add a `PostToolBatch` route that returns `additionalContext`. Exit at once without a mailbox key or inside a subagent.
-- **Wake state:** a notice is not a wake. It claims no wake and takes no execution slot. Mail without `rh mail ack` still wakes the seat after the turn, so a lost notice must lose no mail. Both routes share one cursor, so nothing shows twice.
-- **Precedent:** #4588 sent mid-turn text to Pi. #4603 removed it together with the Observer, a feature that advised running agents. The recorded reason was the Observer's hit rate, not delivery.
-- **Accept:** one notice for each mail; an acknowledged mail starts no extra turn; an error or timeout stays silent with exit code 0; one live run on each runtime.
-- **Stop:** measure 100 empty hook runs first. Above p95 300 ms, ship only the Pi part, because #766 removed a hook that cost about 5 seconds for each call.
-- **Not included:** Codex. Its documentation does not say when the model sees such text. Interrupting a running tool call is not possible.
+Before scheduling implementation, define the arrival time, the next eligible delivery point and the effect of a long-running call. Show an end-to-end trace for each runtime. Report missed deadlines separately from receipt and handling.
 
-## W2: read-only whiteboard view in rh Desktop
+- Keep mid-turn notification deduplication separate from the normal inbox cursor. A hint must never acknowledge a message or consume the normal recovery path. The [inbox](../../src/cli/hook/mailbox-format.ts) shows metadata. The recipient reads the body from the mailbox.
+- Exercise an ignored hint followed by a normal wake, a handled message with no redundant wake, and a failed hint with the message still recoverable. Preserve the Supervisor's existing assignment, receipt and execution-slot rules.
+- For Pi, measure steering during an active turn and after it ends. For Claude Code, test [PostToolBatch](https://code.claude.com/docs/en/hooks#posttoolbatch) with ordinary and large tool results. Skip unbound sessions before starting the full hook runtime. Check subagents separately. Compare with the hook disabled. Report p95 for at least 100 samples per case against the proposed 300 ms budget.
+- [Antigravity](https://antigravity.google/docs/hooks/) defines `PreInvocation` before each model invocation. Verify delivery during a real turn before claiming support.
 
-- **Goal:** open the project board, enter a part, and open the source of a pin. The issue body stays the only source.
-- **Now:** `desktop/app/features/board/TaskMap.tsx` draws only tasks, and positions live in memory. The `Whiteboard` component of dev-ui 0.9.0 supports dashed connections, selection and moves, so dev-ui needs no change.
-- **Do:** a read route for the one open issue with the label `whiteboard`; a pure parser for the small Mermaid subset that the board uses; a tab in the Architecture page that reuses the layout of `TaskMap`. Positions stay on the local machine.
-- **Portable part:** the parser knows only the board format. The route and the page are rh code.
-- **Accept:** the first board shows 3 solid lines, 1 dashed line and 1 loose pin in the overall view, and 6 solid and 2 dashed lines in the expansion. An unknown line shows its line number and no graph. Two labelled issues show an error. Only `https` links open.
-- **Not included:** editing on the graph, full Mermaid syntax, a graph made from the architecture model.
+## W2 · Desktop view
 
-## W3: one question for each document, and a line for each dropped decision
+**Defer until the text has demonstrated value.** Keep the [existing component choice](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L74) and [read-only design](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-work-items.md?plain=1#L21-L28). Revisit when readers struggle to see relationships or navigate to sources.
 
-- **Goal:** a reader knows which document to open, and can find why something was dropped.
-- **Now:** three documents disagree on where product intent lives. `docs/decisions.md` is still listed beside `docs/adr/`. Four of eight ADRs have no `Retired Options`. PRDs have no exit rule.
-- **Do:** put the table from the PRD into `document-generation.md`. Durable intent lives in `docs/spec.md`; batch intent lives in the PRD and the parent issue. A dropped decision keeps one line with four facts: name; why, with the part that failed and the part that was fine; when to look again; a link to a fixed version. The `Why` of a `decision` comment names the option not chosen and the assumption. Correct the stale statements found on the way.
-- **Accept:** the documents agree; every `Retired Options` link opens; no new document type and no new check script.
-- **Not included:** deleting old PRDs and research files. The owner sees that list first.
+Use the local Operator read path. Specify repository selection and permission boundaries before implementation. No GitHub credentials belong in the view. Check per-entry status, parent, title and HTTPS source. Test a swapped edge, ambiguous board selection and unavailable rendering. Keep the text usable without the graph.
 
-## W4: show what the person typed mid-turn, and open the worker's pane
+## W3 · Document responsibilities
 
-- **Goal:** the person sees a worker's chat complete with their own mid-turn text, and reaches its Herdr pane with one press. Desktop itself types nothing.
-- **Now:** Desktop lists worker chats. It drops the record type that Claude Code uses for text typed during a turn (`src/effects/operator/conversation-session.ts`). Only the orchestrator has an "open window" action.
-- **Do:** first compare a real record on a current Claude Code. Then show only entries that are certainly from the person. Reuse the existing focus request for bound workers. Feedback still goes only to the orchestrator.
-- **Accept:** the text shows once and in the right place; text from agents or without an origin does not show as the person's; a closed pane gives a reason and keeps the page.
-- **Not included:** typing to a worker from Desktop; Codex, Pi and `agy` records.
+**Separate corrections from adoption.** [Original scope](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-work-items.md?plain=1#L30-L36). Resolve stale document references and clarify the diagram rule in the owning guidance separately. Use the example as a decision view for review only. Adopt board responsibilities in formal guidance only after the trial and the usual review.
 
-## W5: remove strategy reflection
+## W4 · Worker conversation and focus
 
-- **Goal:** no `rh strategy` command and no `repo-harness-strategy` skill. The board is meant to hold goals and assumptions; the removal does not depend on it, because no use was found.
-- **Evidence:** the Git history of rh never held `docs/strategy/context.json`. Apart from its own skill, no hook, skill, CI job or Desktop page was found to call the command. Private repositories and the owner's machine were not checked.
-- **Do:** first check on the owner's machine for use, and stop if there is any. Then delete the code, skill, documents and model nodes (about 2,100 lines), retire the skill name, and let the upgrade remove only broken links that point into the rh package. Keep the `strategy-memory` plugin and its Obsidian skills.
-- **Record of the drop:** nobody was found to write the goal file. It assumed that the owner maintains one by hand and that an external program decides when to wake an agent. The good part was finding stale evidence by file fingerprint. Look again if the board often misses stale assumptions. Source: #604, #4319.
+**Independent Desktop proposal.** [Original scope](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-work-items.md?plain=1#L38-L44). Check actual host records before attributing text to the owner. Verify the current assignment, session and terminal before opening a worker pane. Keep feedback limited to the orchestrator. Test a closed or reassigned pane and an entry of unknown origin.
 
-## W6: remove `rh arch slice`, `snapshot-diff` and `fitness`
-
-- **Goal:** `rh arch verify`, `projection` and `module` stay as they are. The three others go. The board does not replace them; the inventory found no use.
-- **Evidence:** #4073 added them on 2026-12-06. Apart from code, tests, the model and release notes, only one feature row in `README.md` mentions slices and fitness rules. Correct that row too. The rule file of `fitness` never existed in rh.
-- **Do:** the same check for use first. Then delete about 3,600 lines of source and 1,500 lines of tests. `rh arch projection slice` is a different command and stays.
-- **Record of the drop:** the idea was a short architecture index for workers and automatic architecture rules. Look again if workers call the module pages too long, or if CI must block an architecture violation. Source: #4073.
+The [archive](DESIGN-abstraction-layer-archive.md#outside-the-trial) preserves the two unrelated removal proposals and their reconsideration conditions.

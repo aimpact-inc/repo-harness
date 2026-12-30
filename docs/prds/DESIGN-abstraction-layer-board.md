@@ -1,18 +1,27 @@
-# Abstraction layer: first board
+# Project direction for the abstraction layer
 
-> **Draft for review, not in force.** Companion of the [abstraction layer PRD](20261230-1730-abstraction-layer.prd.md). An agent must not follow this file as a rule.
->
-> Text for the body of the board issue. The owner has not checked it. Solid lines show what the PRD's decision record marks as Decided.
+> **Draft example. No instructions here are in force.** The original decision record supplies the owner choices. P14 and the revised format are proposals.
 
-**Abstract only:** read details in the source. In this first version, the source of each pin is its row in the [decision record](20261230-1730-abstraction-layer.prd.md#decision-record).
+**[Goal](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L48)** Keep a person and agents aligned and correct course with little owner attention.
 
-## Overall v1
+**[Order](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L71)** Try the contract on itself in rh. Consider a plugin only after the trial works.
 
-**Goal:** align the goal of a person and an agent runtime, and correct course in time, with the least human attention and the highest efficiency.
+## Open & Disputed
 
-**What it is:** the project's shared memory for its architecture and plan.
+- Owner choices · [P5 Memory levels](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L81) · [P8 PM discretion](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L83) · [P12 ArchCtx](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L85) · [P13 Delivery route](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L86)
+- Delivery gap · [M2 timing requirement](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L73) and [the proposed W1 timing](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-work-items.md?plain=1#L11-L18) differ. No live timing proof.
+- No active trial. In use, link unresolved proposals and direction-related holds here.
 
-**Order:** try it in repo-harness, then extract a plugin. In the long term, make it a building block for open-source agent harnesses.
+## Overall v2
+
+- **M1** [Decided] G · [Contract](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L72) — Define how participants write, read and challenge the board.
+- **M2** [Decided] G · [Communication](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L73) — A busy agent should receive notice before its next tool call. Delivery remains unverified.
+- **M3** [Decided] G · [View](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L74) — Use the existing rh whiteboard component when a view is built.
+- **P1** [Decided] G · [Portability](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L75) — Keep the contract usable across runtimes.
+- **P6** [Decided] G · [Read on change](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L82) — Read before your part starts and again when direction changes.
+- **P12** [Open] G · [ArchCtx](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L85) — Should project intent and code structure share a model?
+- **P13** [Open] M2 · [Delivery route](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L86) — Which channel records decisions and which wakes a busy worker?
+- **P14** [Assumed] M2 · [Manual trial](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L168) — The contract can be tested without live push. Revisit if a missed change invalidates a result.
 
 ```mermaid
 flowchart TD
@@ -20,38 +29,39 @@ flowchart TD
   G --> M1["M1 Contract"]
   G --> M2["M2 Communication"]
   G --> M3["M3 View"]
-  M2 -.-> P13["P13 Messages use the mailbox"]
-  P12["P12 ArchCtx: merge or keep apart"]
+  G --> P1["P1 Portability"]
+  G --> P6["P6 Read on change"]
+  P12["P12 ArchCtx"]
+  P13["P13 Delivery route"]
+  M2 -.-> P14["P14 Manual trial"]
 ```
 
-- **M1:** how to write the board, who writes, when to read. See the expansion below.
-- **M2:** an agent learns of a new version, before its next tool call when it is busy. See [W1](DESIGN-abstraction-layer-work-items.md).
-- **M3:** draw the board with the whiteboard component that rh has. Display only. See [W2](DESIGN-abstraction-layer-work-items.md).
-- **P12:** no direction yet. The agents suggest two components joined by links.
-- **P13:** not confirmed. Comments for all, mailbox between PM and worker, Herdr to watch and type. Look again if the mailbox is too slow.
+## Expansion · M1 Contract v2
 
-## Expansion: M1 Contract v1
+- **P2** [Decided] M1 · [One writer](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L76) — One PM maintains the board. Workers read and propose.
+- **P2a** [Decided] P2 · [Direct answers](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L77) — A worker the owner addresses answers directly.
+- **P2b** [Decided] P2 · [Direct input](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L78) — A new idea can reach a worker from the owner or through the PM.
+- **P3** [Decided] M1 · [Text and Mermaid](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L79) — Keep a text board with Mermaid views.
+- **P4** [Decided] M1 · [Recovery](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L80) — Keep dropped factors, reasons and assumptions available for another look.
+- **P5** [Open] P4 · [Memory levels](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L81) — What record should connect current intent to lasting decisions?
+- **P8** [Open] P2 · [PM discretion](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L83) — Which changes may the PM make alone?
+- **P11** [Decided] M1 · [Two levels](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L84) — Everyone reads the overview. Readers expand the part they work on.
 
 ```mermaid
 flowchart LR
-  M1(["M1 Contract"])
-  M1 --> P1["P1 Works on any runtime"]
-  M1 --> P2["P2 All may propose, only the PM writes"]
-  M1 --> P3["P3 Text plus Mermaid"]
-  M1 --> P4["P4 Factors enter and leave"]
-  P2 --> P6["P6 Read first, read again on change"]
-  P3 --> P11["P11 Two levels"]
-  P4 -.-> P5["P5 Three memory levels, then ADR"]
-  P2 -.-> P8["P8 What the PM may write alone"]
+  M1(["Contract"])
+  M1 --> P2["P2 One writer"]
+  P2 --> P2a["P2a Direct answers"]
+  P2 --> P2b["P2b Direct input"]
+  M1 --> P3["P3 Text and Mermaid"]
+  M1 --> P4["P4 Recovery"]
+  P5["P5 Memory levels"]
+  P8["P8 PM discretion"]
+  M1 --> P11["P11 Two levels"]
 ```
 
-- **P1:** the contract holds nothing that only one runtime has. Look again if a runtime needs its own wording.
-- **P2:** workers read and propose; the PM talks to the person and then writes. Look again if proposals pile up.
-- **P3:** agents read the text, people see the graph, and each fact stands in one place. Look again if the automatic layout makes people lose things.
-- **P4:** keep adding and removing; a dropped factor can return. Look again if the graph only grows.
-- **P5:** not confirmed. The board on every read, comments on demand, ADRs for good. Look again if something needed is on no level.
-- **P6:** read once before your own part, and again on a change. Look again if work arrives on an old version.
-- **P8:** not confirmed. The PM writes facts, dashed lines and loose pins alone, and asks before the goal, solid lines and main parts. Look again after one wrong write.
-- **P11:** everybody reads the overall view; only the workers on a part read its expansion. Look again if they keep needing other expansions.
+## Earlier options
 
-Dropped pins: the [archive](DESIGN-abstraction-layer-archive.md).
+[Revision history and reconsideration conditions](https://github.com/aimpact-inc/repo-harness/blob/archive/abstraction-layer-prd/docs/prds/DESIGN-abstraction-layer-archive.md)
+
+[First board](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-board.md) · [Original dropped factors](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-archive.md?plain=1#L5-L9) · [Original work proposals](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-work-items.md)
