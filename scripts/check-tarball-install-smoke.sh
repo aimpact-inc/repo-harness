@@ -63,24 +63,22 @@ cleanup() {
 trap cleanup EXIT
 
 PACK_JSON="$TMP_DIR/pack.json"
-# npm 12 prints an object keyed by package name; older versions print an array.
 npm pack --json --pack-destination "$TMP_DIR" >"$PACK_JSON"
-TARBALL="$(bun - "$PACK_JSON" <<'JS_EOF'
-const [, , path] = process.argv;
-const pack = await Bun.file(path).json();
-const entry = Array.isArray(pack) ? pack[0] : Object.values(pack)[0];
-console.log(entry.filename);
+TARBALL="$(bun - "$PACK_JSON" "$PACKAGE_NAME" <<'JS_EOF'
+import { npmPackEntry } from './scripts/lib/npm-json';
+const [, , path, name] = process.argv;
+console.log(npmPackEntry(await Bun.file(path).json(), name).filename);
 JS_EOF
 )"
 TARBALL_PATH="$TMP_DIR/$TARBALL"
 APP_DIR="$TMP_DIR/app"
 TARGET_REPO="$TMP_DIR/target-repo"
 
-bun - "$PACK_JSON" <<'JS_EOF'
+bun - "$PACK_JSON" "$PACKAGE_NAME" <<'JS_EOF'
 import { listHelperFiles } from './src/effects/runtime/helper-runner';
-const [, , path] = process.argv;
-const pack = await Bun.file(path).json();
-const entry = Array.isArray(pack) ? pack[0] : Object.values(pack)[0];
+import { npmPackEntry } from './scripts/lib/npm-json';
+const [, , path, name] = process.argv;
+const entry = npmPackEntry(await Bun.file(path).json(), name);
 const files = new Set((entry.files ?? []).map((file) => file.path));
 const readme = await Bun.file('README.md').text();
 for (const [image] of readme.matchAll(/docs\/images\/[^\s"'<>)]+/gu)) {
