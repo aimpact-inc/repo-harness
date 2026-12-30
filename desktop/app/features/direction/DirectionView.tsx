@@ -25,10 +25,9 @@ import {
   TabsTrigger,
   type BadgeVariant,
 } from "../../ui";
-import { boardSpec, GOAL, readBoardText, type BoardEntry, type DirectionBoard } from "./board-text";
+import { layoutBoard, type PlacedBoard } from "./board-layout";
+import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from "./board-text";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
-import { checkDirectionGraph, type DirectionGraph } from "./graph";
-import { layoutDirectionGraph, type DirectionLayout } from "./layout";
 
 const REFRESH_MS = 60_000;
 const PENDING_RETRY_MS = 4_000;
@@ -51,25 +50,25 @@ const STANDING_BADGE: Readonly<Record<StandingKey, BadgeVariant>> = {
 const textWidth = (text: string) => [...text].reduce((sum, glyph) => sum + (glyph.charCodeAt(0) >= 0x2e80 ? 14 : 8), 0);
 
 const NODE_HEIGHT = 50;
-const nodeWidth = (id: string, title: string) => Math.min(280, Math.max(148, textWidth(title) + textWidth(id) + 36));
+const nodeWidth = (id: string, title: string) => Math.min(360, Math.max(148, textWidth(title) + textWidth(id) + 36));
 
-interface Drawing {
+interface Drawing extends PlacedBoard {
   readonly board: DirectionBoard;
-  readonly graph: DirectionGraph;
-  readonly layout: DirectionLayout;
 }
 
 /** The drawing of the board text, or the fault that prevents it. */
 function draw(text: string): Drawing | string {
   try {
     const board = readBoardText(text);
-    const graph = checkDirectionGraph(boardSpec(board, { goal: t("direction.goal"), shared: t("direction.shared") }));
-    const layout = layoutDirectionGraph(graph, {
-      node: (index) => ({ width: nodeWidth(graph.nodes[index]!.id, graph.nodes[index]!.label), height: NODE_HEIGHT }),
-      edge: () => ({ width: 0, height: 0 }),
-      group: (index) => ({ width: textWidth(graph.groups[index]!.label) + 8, height: 20 }),
-    });
-    return { board, graph, layout };
+    const placed = layoutBoard(
+      board,
+      { goal: t("direction.goal"), shared: t("direction.shared"), open: t("direction.open") },
+      {
+        node: (id, title) => ({ width: nodeWidth(id, title), height: NODE_HEIGHT }),
+        group: (label) => ({ width: textWidth(label) + 8, height: 20 }),
+      },
+    );
+    return { board, ...placed };
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -132,15 +131,16 @@ function BoardCanvas(props: {
     return [
       ...under("frame"),
       ...under("title"),
-      ...layout.nodes.map((rect, index): BoardNode => {
-        const { id, label } = graph.nodes[index]!;
+      // The keyboard goes through the boxes in text order.
+      ...[GOAL, ...board.entries.map((entry) => entry.id)].map((id): BoardNode => {
+        const index = graph.nodes.findIndex((node) => node.id === id);
+        const { label } = graph.nodes[index]!;
         const entry = entries.get(id) ?? null;
         return {
-          id, part: "box", entry, title: label, ...rect,
+          id, part: "box", entry, title: label, ...layout.nodes[index]!,
           accessibilityLabel: entry ? `${id}, ${label}, ${standingText(entry)}` : label,
         };
-        // The keyboard goes through the boxes in text order.
-      }).reverse(),
+      }),
     ];
   });
   const edges = computed(() => {
@@ -236,6 +236,7 @@ function Inspector(props: {
     const id = entry()?.parent;
     return id === GOAL ? [goal()] : props.board.entries.filter((each) => each.id === id);
   };
+  const unsettled = () => props.board.entries.filter((each) => each.standing === "open");
   const children = () => props.board.entries.filter((each) => each.parent === props.selected);
   return (
     <Card size="xs" class="w-80 shrink-0">
@@ -248,13 +249,18 @@ function Inspector(props: {
                 <View testID="direction-goal-entry" class="gap-2.5">
                   <Text class="text-base font-semibold text-strong">{t("direction.goal")}</Text>
                   <Text class="text-sm text-foreground">{props.board.goal.sentence}</Text>
-                  <ExternalLink testID="direction-source" href={props.board.goal.source} label={t("direction.source")} />
+                  <If when={props.board.goal.source}>
+                    {(source) => <ExternalLink testID="direction-source" href={source()} label={t("direction.source")} />}
+                  </If>
                 </View>
               </If>
-              <If when={props.selected === null && props.board.open !== ""}>
+              <If when={props.selected === null && (props.board.open !== "" || unsettled().length > 0)}>
                 <View testID="direction-open" class="gap-1.5">
                   <Text class="text-base font-semibold text-strong">{t("direction.open")}</Text>
-                  <Markdown markdown={props.board.open} onLinkPress={openLink} />
+                  <EntryLinks title={t("direction.standing.open")} entries={unsettled()} onSelect={props.onSelect} />
+                  <If when={props.board.open !== ""}>
+                    <Markdown markdown={props.board.open} onLinkPress={openLink} />
+                  </If>
                 </View>
               </If>
               <If when={props.selected === null}>

@@ -1,18 +1,22 @@
 import { describe, expect, open, test } from "nsh/test";
-import { boardSpec, readBoardText } from "./board-text";
+import { boardSpec, layoutBoard } from "./board-layout";
+import { readBoardText } from "./board-text";
 import { BOARD_TEXT } from "./direction-board.fixture";
 import { checkDirectionGraph } from "./graph";
-import { layoutDirectionGraph } from "./layout";
 
 const OPEN = { platform: "macos", width: 1400, height: 860, colorScheme: "light" } as const;
-const names = { goal: "Goal", shared: "Whole project" };
+const names = { goal: "Goal", shared: "Whole project", open: "Open & disputed" };
 
 describe("direction board text", () => {
   test("gives the goal, the open matters and every entry", () => {
     const board = readBoardText(BOARD_TEXT);
     expect(board.goal).toEqual({ source: "https://example.com/goal", sentence: "Let one person steer many agents with little attention." });
-    expect(board.open).toContain("P7 waits for a measurement.");
-    expect(board.entries.length).toBe(10);
+    expect(board.open).toBe("- P7 waits for a measurement. See [the thread](https://example.com/thread).");
+    expect(board.entries.length).toBe(11);
+    expect(board.entries.find((entry) => entry.id === "P9")).toEqual({
+      id: "P9", standing: "open", parent: null, title: "Second board", source: "https://example.com/p9",
+      sentence: "Does a large project need two? One full board would settle it.",
+    });
     expect(board.entries.find((entry) => entry.id === "P1")!.decidedBy).toBe("pm");
     expect(board.entries.find((entry) => entry.id === "P14")!.standing).toBe("assumed");
     expect(board.entries.find((entry) => entry.id === "P2")).toEqual({
@@ -25,24 +29,31 @@ describe("direction board text", () => {
   test("frames each module, and gives an open entry no edge", () => {
     const graph = checkDirectionGraph(boardSpec(readBoardText(BOARD_TEXT), names));
     expect(graph.groups).toEqual([
-      { label: "Whole project", nodes: ["M3", "P1"] },
-      { label: "Communication", nodes: ["M2", "P13", "P14", "P7"] },
       { label: "Contract", nodes: ["M1", "P2", "P8", "P4"] },
+      { label: "Communication", nodes: ["M2", "P13", "P14", "P7"] },
+      { label: "Open & disputed", nodes: ["P9"] },
+      { label: "Whole project", nodes: ["M3", "P1"] },
     ]);
     expect(graph.edges.length).toBe(9);
-    expect(graph.edges.some((edge) => edge.to === "P7")).toBe(false);
+    expect(graph.edges.some((edge) => edge.to === "P7" || edge.to === "P9")).toBe(false);
   });
 
-  test("draws the modules and their entries in text order", () => {
-    const graph = checkDirectionGraph(boardSpec(readBoardText(BOARD_TEXT), names));
-    const size = (width: number, height: number) => () => ({ width, height });
-    const layout = layoutDirectionGraph(graph, { node: size(150, 50), edge: size(0, 0), group: size(80, 20) });
-    const downward = (ids: readonly string[], y: (id: string) => number) => [...ids].sort((a, b) => y(a) - y(b));
-    const modules = ["Contract", "Communication", "Whole project"];
-    expect(downward([...modules].reverse(), (id) => layout.groups[graph.groups.findIndex((group) => group.label === id)]!.rect.y)).toEqual(modules);
-    const box = (id: string) => layout.nodes[graph.nodes.findIndex((node) => node.id === id)]!.y;
-    expect(downward(["P1", "M3", "M2", "M1"], box)).toEqual(["M1", "M2", "M3", "P1"]);
-    expect(downward(["P4", "P2"], box)).toEqual(["P2", "P4"]);
+  test("draws entries of one parent in text order, whichever way dagre settles a tie", () => {
+    const entry = (id: string, parent: string) => `- **${id}** [Decided · Owner] ${parent} · [${id}](https://example.com/${id}): Text.`;
+    // The shape of the first real board: a module after two single entries, and a single entry after it.
+    const second = [
+      "**Goal** Steer.", "## Open & Disputed v1", "- **O1** [Open] · [O1](https://example.com/o1): Why?", "## Overall v1",
+      entry("A1", "G"), entry("A2", "G"), entry("B", "G"), entry("B1", "B"), entry("B2", "B"), entry("A3", "G"), entry("B3", "B"), entry("B4", "B"),
+    ].join("\n");
+    for (const [text, runs] of [
+      [BOARD_TEXT, [["M1", "M2", "M3", "P1"], ["P2", "P4"], ["P13", "P14"]]],
+      [second, [["A1", "A2", "A3"], ["B1", "B2", "B3", "B4"]]],
+    ] as const) {
+      const size = (width: number, height: number) => () => ({ width, height });
+      const { graph, layout } = layoutBoard(readBoardText(text), names, { node: size(150, 50), group: size(80, 20) });
+      const y = (id: string) => layout.nodes[graph.nodes.findIndex((node) => node.id === id)]!.y;
+      for (const run of runs) expect([...run].sort((a, b) => y(a) - y(b))).toEqual([...run]);
+    }
   });
 
   test("names where the board's own graph differs from the text", () => {
@@ -50,6 +61,8 @@ describe("direction board text", () => {
     expect(faults("P2 --> P8", "M1 --> P8")).toEqual(["P8"]);
     expect(faults("M2 -.-> P14", "M2 --> P14")).toEqual(["P14"]);
     expect(faults('P7["P7 Retry limit"]', 'M2 --> P7["P7 Retry limit"]')).toEqual(["P7"]);
+    expect(faults('P9["P9 Second board"]', 'G --> P9["P9 Second board"]')).toEqual(["P9"]);
+    expect(faults('  P9["P9 Second board"]\n', "")).toEqual([]);
     expect(faults('"P4 Recovery"', '"P4 Memory"')).toEqual(["P4"]);
     expect(faults("flowchart LR", "sequenceDiagram")).toEqual([`line ${BOARD_TEXT.split("\n").indexOf("flowchart LR") + 1}`]);
   });
@@ -62,8 +75,10 @@ describe("direction board text", () => {
     expect(read("[Decided · PM] G", "[Decided] G")).toThrow("this is not an entry");
     expect(read("(https://example.com/m3)", "(http://example.com/m3)")).toThrow("this is not an entry");
     expect(read("## Overall v3", "## Overall")).toThrow('the section "Overall" has no version');
-    expect(read("## Expansion · M1 Contract v2", "## Extra v2")).toThrow('"Extra" is not a section of a board');
-    expect(read("**[Goal]", "[Goal]")).toThrow("no goal line");
+    expect(read("## Expansion: M1 Contract v2", "## Extra v2")).toThrow('"Extra" is not a section of a board');
+    expect(read("**P2** [Decided · Owner] M1", "**P2** [Decided · Owner]")).toThrow("the entry P2 has no parent");
+    expect(read("(https://example.com/p9): Does", "(https://example.com/p9) Does")).toThrow("this is not an entry");
+    expect(read("**Goal**", "Goal")).toThrow("no goal line");
     expect(() => readBoardText("")).toThrow("no goal line");
   });
 });
