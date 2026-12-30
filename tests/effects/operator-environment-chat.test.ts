@@ -150,6 +150,24 @@ describe('environment chat contract', () => {
         expect(shown).toMatch(/\[REDACTED\].*(?: u|--quiet)/u);
       }
     }
+    // A nested command that ends with a quoted header does not hide the start of the next header.
+    for (const shell of nested.filter(command => command.startsWith('bash'))) {
+      for (const next of ['-H "X-Auth: hunter2 b"', "--header 'Cookie: s=hunter2'", '-qfsSL4giNH "x-api-key: hunter2"', '-H \\\n  "X-Auth: hunter2"']) {
+        const last = shell.replace(' -H \\"Accept: a\\" u', '').replace(' -H "Accept: a" u', '');
+        expect(last).not.toBe(shell);
+        for (const text of [`${last} ${next}`, JSON.stringify({ command: `${last} ${next}` })]) expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
+      }
+    }
+    const mixed = 'bash -c "curl u -H \\"x-api-key: $KEY\\"" && curl --header "x-api-key: hunter2" u';
+    const lines = ['-H', '\t-H', '\t--header\t'].map(flag => `curl u \\\n${flag} "x-api-key: hunter2" \\\n--token hunter2`);
+    for (const command of [mixed, ...lines, 'curl -H " x-api-key: hunter2" u', 'curl -H "x-api-key:\\\n hunter2" u', `sh -c ${quoted("notify --token 'hunter2 hunter2'")}`]) {
+      for (const text of [command, JSON.stringify({ command })]) expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
+    }
+    expect(publicEnvironmentChatText('{"args":["--header", "x-api-key: hunter2","-H","X-Auth: $KEY"],"timeout":5}', home))
+      .toBe('{"args":["--header", "x-api-key: [REDACTED]","-H","X-Auth: $KEY"],"timeout":5}');
+    // A value that ends in a nested command keeps the JSON text after it.
+    expect(publicEnvironmentChatText(JSON.stringify({ command: 'bash -c "curl -H \\"x-api-key: hunter2\\""', timeout: 5 }), home))
+      .toBe(JSON.stringify({ command: 'bash -c "curl -H \\"x-api-key: [REDACTED]\\""', timeout: 5 }));
     expect(publicEnvironmentChatText('notify --token "$TOKEN" --token <token> --token-file a', home)).toBe('notify --token "$TOKEN" --token <token> --token-file a');
   });
 
