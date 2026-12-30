@@ -133,10 +133,6 @@ export function validateBoardEnvelope(board: Partial<BoardV1>): void {
   if (decisions !== undefined && (!Array.isArray(decisions) || decisions.length === 0 || !decisions.every(isDecisionComment))) {
     throw new Error('invalid board decisions');
   }
-  const limit: unknown = board.review_scope_line_limit;
-  if (limit !== undefined && limit !== null && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1)) {
-    throw new Error('invalid board review_scope_line_limit');
-  }
   const i3: unknown = board.review_i3_paths;
   if (i3 !== undefined && i3 !== null && (!Array.isArray(i3) || !i3.every(path => typeof path === 'string'))) {
     throw new Error('invalid board review_i3_paths');

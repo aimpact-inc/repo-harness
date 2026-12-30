@@ -61,7 +61,7 @@ function mergeText(result: BoardMergeResultV1, requested: number | null, dryRun:
   return `${lines.join('\n')}\n`;
 }
 
-const REVIEW_FRICTION: ReadonlySet<ReviewSkipReason> = new Set(['acceptance_unknown', 'writer_family_unknown', 'review_family_unavailable', 'plan_unavailable', 'launch_circuit_broken']);
+const REVIEW_FRICTION: ReadonlySet<ReviewSkipReason> = new Set(['acceptance_unknown', 'evidence_unavailable', 'writer_family_unknown', 'review_family_unavailable', 'plan_unavailable', 'launch_circuit_broken']);
 
 function reviewEvents(result: ReviewResultV1): LifecycleEvent[] {
   return [...result.started.map(entry => seatEvent('launch', entry.seat, { pr: entry.pr })),
