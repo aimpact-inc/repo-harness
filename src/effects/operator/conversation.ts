@@ -26,7 +26,8 @@ const noAccess = () => new OperatorWriteRefusal(403, 'conversation_access_ended'
 const feedbackNotAllowed = () => new OperatorWriteRefusal(403, 'conversation_feedback_not_allowed',
   'Only the orchestrator accepts feedback.', 'Send feedback to the orchestrator.');
 const workerPaneUnavailable = () => new OperatorWriteRefusal(409, 'conversation_pane_unavailable',
-  'This worker pane closed or belongs to another assignment.', 'Check the current worker threads.');
+  'This worker window cannot be confirmed. It may have closed or belong to another task.',
+  'Check the current worker threads.');
 const unavailable = () => new OperatorWriteRefusal(503, 'conversation_unavailable',
   'The conversation is unavailable.', 'Check the local Supervisor and the registered repository.');
 const d = decodeReaders(() => { throw unavailable(); });
@@ -265,12 +266,17 @@ export function createOperatorConversation(options: {
 
   async function roster(view: View, grant: Grant): Promise<Target[]> {
     const fresh = await fetchRoster(view, grant);
-    // A pane can disappear between polls while its assignment still exists in the Supervisor.
-    // A view that opened on an empty roster pins the first non-empty one. Today a seat that registers or binds also
-    // revokes the grant, so that view ends and a new open shows the seat.
+    // A view that opened on an empty roster pins the first non-empty one. Workers that leave the live list are
+    // removed from the pinned list; a new, changed or returning target or a missing pinned orchestrator ends the view.
     const pinned = view.targets;
-    if (!pinned?.length) view.targets = fresh;
-    else if (fresh.length !== pinned.length || fresh.some((t, i) => !sameTarget(t, pinned[i]!))) throw noAccess();
+    if (pinned === undefined) {
+      if (fresh.length > 0) view.targets = fresh;
+      return fresh;
+    }
+    const allPinned = fresh.every(t => pinned.some(p => sameTarget(t, p)));
+    const onlyWorkersMissing = pinned.every(p => p.seat.role === 'worker' || fresh.some(t => sameTarget(t, p)));
+    if (!allPinned || !onlyWorkersMissing) throw noAccess();
+    view.targets = fresh;
     return fresh;
   }
 
@@ -314,8 +320,10 @@ export function createOperatorConversation(options: {
         seat_ref: hc_address === null ? null : conversationSeatRef(view.id, hc_address),
         host: host === 'antigravity' ? 'agy' as const : host,
       };
+      const targetCurrent = async () => await isCurrent()
+        && (view.targets ?? []).some(entry => sameTarget(entry, target));
       const session = bound(target) ? await ports.readSession({
-        repositoryId: grant.repository_id, repoRoot: view.registration.root, target, signal, env, isCurrent,
+        repositoryId: grant.repository_id, repoRoot: view.registration.root, target, signal, env, isCurrent: targetCurrent,
       }) : null;
       if (!session || session.source === 'unavailable') return {
         ...identity, availability: { state: 'unavailable', reason: session ? 'source_unavailable' : 'session_unbound' },
@@ -334,15 +342,19 @@ export function createOperatorConversation(options: {
     }
     const recipient = targets[index];
     const proven = recipient !== undefined && bound(recipient) && await provenTerminal(view, recipient);
+    const live = view.targets ?? [];
+    const isLive = (entry: Target) => live.some(currentTarget => sameTarget(currentTarget, entry));
+    const liveWorkers = targets
+      .map((entry, i) => ({ entry, thread: threads[i]! }))
+      .filter(({ entry }, i) => i !== index && isLive(entry));
     const result = buildOperatorConversation({
-      repository_id: view.id, orchestrator: proven ? threads[index]! : null,
-      workers: threads.filter((_, i) => i !== index),
+      repository_id: view.id,
+      orchestrator: proven && recipient !== undefined && isLive(recipient) ? threads[index]! : null,
+      workers: liveWorkers.map(({ thread }) => thread),
     });
     const displayed = new Map<string, Target>();
     if (result.orchestrator && recipient) displayed.set(result.orchestrator.binding, recipient);
-    targets.forEach((entry, i) => {
-      if (i !== index) displayed.set(threads[i]!.binding, entry);
-    });
+    for (const { entry, thread } of liveWorkers) displayed.set(thread.binding, entry);
     check(view);
     view.displayed = displayed;
     return result;

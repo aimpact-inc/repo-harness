@@ -367,12 +367,14 @@ focus request sends only the displayed binding, never a terminal address.
 Before focusing, the Operator proves the current assignment, session, bound
 host and checkout terminal again. Feedback stays limited to the orchestrator; a
 feedback request with a worker binding is refused before execution. A worker
-pane that closed or belongs to another assignment returns a 409
-`conversation_pane_unavailable` refusal and keeps the conversation view and
-draft in place. A `busy` or `audit_unavailable` refusal happens before focus
-and allows a deliberate retry. A missing confirmation leaves the focus result
-uncertain and is not retried. The owner gives any authority or direct input in
-the focused pane.
+window that cannot be confirmed (it may have closed or belong to another task)
+returns a 409 `conversation_pane_unavailable` refusal and keeps the
+conversation view and draft in place. A worker that leaves the list is removed
+from the page, and a new or changed target or a lost orchestrator ends the
+view. A `busy` or `audit_unavailable` refusal happens before focus and allows a
+deliberate retry. A missing confirmation leaves the focus result uncertain and
+is not retried. The owner gives any authority or direct input in the focused
+pane.
 
 ### Orchestrator input evidence and restart authority
 

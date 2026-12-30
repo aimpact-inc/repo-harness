@@ -312,12 +312,23 @@ test('four parallel sessions share a live proof and get a separate post-read pro
     expect(calls('grant_conversation')).toHaveLength(1);
   }
   const missing = live.pop()!;
-  expect((await post('read', refreshRead)).status).toBe(403);
+  const afterWorkerLeft = await post('read', refreshRead);
+  expect(afterWorkerLeft.status).toBe(200);
+  expect(decodeOperatorConversation(afterWorkerLeft.data).workers.map(t => t.host)).toEqual(['codex', 'pi']);
+  expect(decodeOperatorConversation(afterWorkerLeft.data).orchestrator).not.toBeNull();
+  expect(calls('revoke_conversation')).toHaveLength(0);
+  expect(state.sessions).toBe(11);
+  // A worker pane that returns after leaving still ends the view.
   live.push(missing);
   expect((await post('read', refreshRead)).status).toBe(403);
-  expect(state.sessions).toBe(8);
+  expect(state.sessions).toBe(11);
   expect(calls('revoke_conversation')).toHaveLength(1);
   expect(state.keyReads).toBe(1);
+  // A pinned orchestrator that disappears ends the view.
+  expect((await post('read', openRead)).status).toBe(200);
+  live.shift();
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect(calls('revoke_conversation')).toHaveLength(2);
 });
 
 test('only a pane that runs its bound host is in the roster, can take feedback or can get focus', async () => {
@@ -763,10 +774,53 @@ test('a closed, unbound or reassigned worker pane returns 409 and keeps the conv
 
   expect(state.focus).toEqual([]);
   expect(calls('revoke_conversation')).toEqual([]);
-  // The conversation view stayed alive, so orchestrator feedback still works.
-  state.targets = [target];
+  // After the closed worker returns 409, a real refresh removes that worker and keeps the view alive.
+  state.targets = [unbound, target];
+  expect(await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).toMatchObject({
+    status: 409, data: { error: { code: 'conversation_pane_unavailable' } },
+  });
+  const refreshed = await post('read', refreshRead);
+  expect(refreshed.status).toBe(200);
+  const refreshedPage = decodeOperatorConversation(refreshed.data);
+  expect(refreshedPage.orchestrator?.binding).toBe(orchBinding);
+  expect(refreshedPage.workers.map(item => item.issue)).toEqual([4359]);
+  expect(calls('revoke_conversation')).toEqual([]);
+  // The removed worker binding is no longer a focus target, and orchestrator feedback still works.
+  expect((await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).status).toBe(403);
   expect((await post('feedback', { ...selected, binding: orchBinding, request_id: randomUUID(), body: 'still here' })).data).toEqual({ status: 'sent' });
   expect(calls('revoke_conversation')).toEqual([]);
+  expect(state.focus).toEqual([]);
+});
+
+test('a worker that leaves during a read is omitted from the published page and cannot be focused', async () => {
+  const { state, ports, post, calls } = fixture();
+  state.targets = [worker, target];
+  const opened = decodeOperatorConversation((await post('read', openRead)).data);
+  const orchBinding = opened.orchestrator!.binding;
+  const workerBinding = opened.workers[0]!.binding;
+
+  const originalRead = ports.readSession;
+  let dropAfterWorkerRead = true;
+  Object.assign(ports, {
+    readSession: async (input: Parameters<ConversationPorts['readSession']>[0]) => {
+      const session = await originalRead(input);
+      if (dropAfterWorkerRead && input.target.seat.role === 'worker') {
+        dropAfterWorkerRead = false;
+        state.targets = [target];
+        return { source: 'pane' as const, text: 'stale worker output' };
+      }
+      return session;
+    },
+  });
+  const reply = await post('read', refreshRead);
+  expect(reply.status).toBe(200);
+  expect(reply.content).not.toContain('stale worker output');
+  const page = decodeOperatorConversation(reply.data);
+  expect(page.orchestrator?.binding).toBe(orchBinding);
+  expect(page.workers).toEqual([]);
+  expect(calls('revoke_conversation')).toEqual([]);
+  expect((await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).status).toBe(403);
+  expect(state.focus).toEqual([]);
 });
 
 test('an unconfirmed worker focus stays uncertain and never retries', async () => {

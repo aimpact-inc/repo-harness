@@ -842,7 +842,7 @@ describe("Repository conversation", () => {
 
   test("keeps the page and draft when a worker pane closed, and never retries an uncertain worker focus", async () => {
     const answers = [
-      refuse(409, "conversation_pane_unavailable", "This worker pane closed or belongs to another assignment."),
+      refuse(409, "conversation_pane_unavailable", "This worker window cannot be confirmed. It may have closed or belong to another task."),
       refuse(503, "busy", "Another write to this target is running."),
       refuse(409, "reconcile_required"),
       refuse(403, "conversation_access_ended"),
