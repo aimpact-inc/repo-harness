@@ -2462,6 +2462,10 @@ describe('install selection', () => {
     expect(existsSync(obsidianDir)).toBe(true);
     const actions = new Map(retirePluginSkills(env, tx.backup_root).map((entry) => [entry.path, entry.action]));
     expect(actions.get(pathRecordKey(env, edited))).toBe('kept_edited');
+    // A repeat that finds only the kept copy does not write the ledger again.
+    const ledgerFile = observeEntryIdentity(hostConfigPaths(env).ledger);
+    expect(retirePluginSkills(env, tx.backup_root).map((entry) => entry.action)).toEqual(['kept_edited']);
+    expect(observeEntryIdentity(hostConfigPaths(env).ledger)).toBe(ledgerFile);
     expect([obsidianDir, colabLink, stagedMd, piLink].map((path) => actions.get(pathRecordKey(env, path)))).toEqual(['removed', 'removed', 'removed', 'removed']);
     applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'), tx);
     commitInstallHostTransaction(tx);

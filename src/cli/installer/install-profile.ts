@@ -1055,7 +1055,12 @@ export function retirePluginSkills(env: NodeJS.ProcessEnv, transaction: string) 
   // Current plugins refresh a device number that changed at a reboot. A retired one has no writer, so do it here before the exact proof.
   const stale = retired.filter((key) => !pathRecordIsCurrent(key, records[key]!) && pathRecordIsCurrent(key, records[key]!, 'refresh'));
   if (stale.length) gate.delegate(stale.map((path) => ({ path, owner: records[path]!.owner })), () => {}, { transaction });
-  const entries = gate.revertPaths(retired, { transaction });
+  // An update that only finds kept copies writes nothing.
+  const current = stale.length ? readPathRecords(env) : records;
+  const kept = retired.filter((key) => planPathRevert(key, current[key]!) === 'kept_edited');
+  const removable = retired.filter((key) => !kept.includes(key));
+  const entries: HostConfigRevertEntry[] = kept.map((path) => ({ path, action: 'kept_edited' }));
+  if (removable.length) entries.push(...gate.revertPaths(removable, { transaction }));
   removeOwnedSkillLockEntries(env, new Set(entries
     .filter((entry) => entry.action !== 'kept_edited' && records[entry.path]?.host === 'staged')
     .map((entry) => basename(entry.path))));
