@@ -50,7 +50,7 @@ export type EntryIdentityMatch = 'exact' | 'refresh';
 
 /**
  * APFS can assign a new device number at mount, so each reboot can change it. On Darwin a record refresh and a read-only
- * report use `refresh`, which ignores it. A removal or a revert uses `exact`.
+ * report use `refresh`, which ignores it. A removal or a revert uses `exact`, except a revert with `allowDeviceChange`.
  */
 export function matchesRecordedEntryIdentity(observed: string | null, recorded: string | undefined, match: EntryIdentityMatch = 'exact'): boolean {
   const key = recordedEntryKey(recorded);

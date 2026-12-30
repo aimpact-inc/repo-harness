@@ -1575,6 +1575,12 @@ function resolveRevertLedgerKey(paths: HostConfigPaths, ledger: HostConfigLedger
   return Object.keys(ledger.paths).find(matchesAlias) ?? canonical;
 }
 
+/** The record with the identity that the entry has now, when only the device number differs. */
+function withCurrentDevice(key: string, record: PathRecord): PathRecord {
+  const identity = observeEntryIdentity(pathRecordEntry(key, record));
+  return identity !== null && pathRecordIsCurrent(key, record, 'refresh') ? { ...record, identity } : record;
+}
+
 function revertWholePaths(paths: HostConfigPaths, only: readonly string[], options: WholePathRevertOptions, antigravity?: AntigravityGuardedPaths): HostConfigRevertEntry[] {
   let ledger = readLedger(paths);
   const report: HostConfigRevertEntry[] = [];
@@ -1597,8 +1603,9 @@ function revertWholePaths(paths: HostConfigPaths, only: readonly string[], optio
     }
   }
   for (const key of new Set(only.map((path) => resolveRevertLedgerKey(paths, ledger, path)))) {
-    const record = ledger.paths[key];
-    if (!record) continue;
+    const recorded = ledger.paths[key];
+    if (!recorded) continue;
+    const record = options.allowDeviceChange ? withCurrentDevice(key, recorded) : recorded;
     if (record.host === 'antigravity' && antigravity) checkAntigravityGuardedRecord(key, antigravity);
     const ignore = projectIgnoreRemoval(paths, key, record);
     const planned: HostConfigRevertEntry = ignore?.entry ?? planUnmarkedPathRevert(paths, key, record, options.retire);

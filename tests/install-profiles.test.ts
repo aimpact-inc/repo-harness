@@ -5,7 +5,7 @@ import { configureRequiredHerdrSkill } from '../src/cli/commands/herdr-skill';
 import { ownedSkillIsIntact } from '../src/effects/host-config/herdr-skill-marker';
 import { loadSkillSurfaceCatalog } from '../src/core/skill-surface/bundled-catalog';
 import { describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { spawnSync, type SpawnSyncReturns } from 'child_process';
 import { createHash } from 'crypto';
 import { tmpdir } from 'os';
@@ -25,6 +25,7 @@ import {
   installStateStatus,
   planInstallSelection,
   prepareInParentTransaction,
+  planSkillSync,
   retirePluginSkills,
   prepareInstallSelectionSwitch,
   previewWazaHostConfigRetirement,
@@ -2389,8 +2390,14 @@ describe('install selection', () => {
     });
   }));
 
-  test.skipIf(process.platform !== 'darwin')('a device number that changed at a reboot does not keep an unchanged retired skill, and a rollback puts it back', () => withHome((env) => {
+  test.skipIf(process.platform !== 'darwin').each([false, true])('a device number that changed at a reboot does not keep an unchanged retired skill (linked skill root: %s), and a rollback puts it back', (linked) => withHome((env) => {
     const link = join(env.HOME!, '.claude', 'skills', 'obsidian-memory');
+    if (linked) {
+      const dotfiles = join(env.HOME!, 'dotfiles');
+      mkdirSync(dotfiles);
+      mkdirSync(dirname(dirname(link)), { recursive: true });
+      symlinkSync(dotfiles, dirname(link), 'dir');
+    }
     mkdirSync(dirname(link), { recursive: true });
     symlinkSync(env.HOME!, link, 'dir');
     const key = pathRecordKey(env, link);
@@ -2405,6 +2412,23 @@ describe('install selection', () => {
     rollbackInstallHostTransaction(tx);
     expect(readlinkSync(link)).toBe(env.HOME!);
     expect(ownedPath(env, link)?.owner).toBe('strategy-memory');
+  }));
+
+  test('skill sync does not adopt a retired Pi link that the user recreated with the same target, so the cleanup keeps it', () => withHome((env) => {
+    const link = join(hostSkillRoot(env.HOME!, 'pi', env), 'obsidian-memory');
+    const target = join(env.HOME!, 'gone', 'obsidian-memory');
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(target, link, 'dir');
+    seedPathRecords(env, { [pathRecordKey(env, link)]: {
+      owner: 'pi', host: 'pi', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target }, identity: observeEntryIdentity(link)!,
+    } });
+    renameSync(link, join(env.HOME!, 'previous-link'));
+    symlinkSync(target, link, 'dir');
+    expect(planSkillSync(['pi'], env).declared.map((entry) => entry.path)).not.toContain(link);
+    const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
+    expect(retirePluginSkills(env, tx.backup_root).map((entry) => entry.action)).toEqual(['kept_edited']);
+    expect(readlinkSync(link)).toBe(target);
+    commitInstallHostTransaction(tx);
   }));
 
   test('retired plugin skills go when unchanged, stay when edited, and never stop a selection switch', () => withHome((env) => {

@@ -68,7 +68,7 @@ import { hashManagedTree } from '../../effects/managed-tree';
 import { readWorkflowPolicyDocument } from '../../effects/state/resolve-effective-state';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { capabilitySourceModeOf } from '../../effects/architecture/capability-resolver';
-import { ownedPiPackages, piPackagePresent, piPackageRemoval, planPiPackage, recordedPiPackages, removePiPackage, type PiPackageStep } from './pi-package';
+import { ownedPiPackages, piPackagePresent, piPackageRemoval, piSettingsPath, planPiPackage, recordedPiPackages, removePiPackage, type PiPackageStep } from './pi-package';
 import { piExecutable } from '../../effects/pi-executable';
 import { loadSkillSurfaceCatalog } from '../../core/skill-surface/bundled-catalog';
 import { version as PACKAGE_VERSION } from '../../../package.json';
@@ -628,6 +628,7 @@ export function planSkillSync(
     }
   }
   const declared = new Map<string, { path: string; owner: SurfaceOwner; adopt?: string }>();
+  const isRetiredPluginSkill = retiredPluginSkillRecordCheck(env);
   const roots = syncSkillRoots(env, requireHome(env), plugins);
   const linkMode = env.REPO_HARNESS_LINK_INSTALLED_COPIES || (roots.overridden ? '0' : '1');
   let currentLinks: HostConfigPathWrite[] | undefined = linkMode === '1' ? [] : undefined;
@@ -650,6 +651,8 @@ export function planSkillSync(
       const projects = name === 'repo-harness' || selectedForHost(host, name);
       // An unrecorded entry can be declared for projection only. Retirement needs a ledger record.
       if ((!entry || !record) && !projects) continue;
+      // Adoption would make a link that the user recreated look like the one that rh wrote.
+      if (record && isRetiredPluginSkill(key, record)) continue;
       const target = entry?.isSymbolicLink() ? readlinkSync(path) : undefined;
       const adopt = projects ? linkSources.get(name) : undefined;
       // A restored link or a changed device number still needs ledger reconciliation.
@@ -1034,7 +1037,9 @@ function removeRetiredOwnedSurfaces(
   // Only an entry that the ledger records under owner `pi`, as rh wrote it, is rh's to remove.
   const piPackages: ReadonlyMap<string, string> = plugins.includes('pi') ? new Map() : recordedPiPackages(env);
   const editedPi = [...piPackages].find(([source, recorded]) => piPackageRemoval(source, recorded, env) === 'edited');
-  if (editedPi) throw refusal(editedPi[0]);
+  if (editedPi) {
+    throw new Error(`refusing plugin switch because managed surface drifted: ${editedPi[0]}. rh does not delete an edited entry. Remove its entry from packages in ${piSettingsPath(env)} and run the command again.`);
+  }
   for (const [source, recorded] of piPackages) removePiPackage(source, recorded, env);
   const changed = openHostConfigGate({ env }).revertPaths(retired, { transaction }).find((entry) => entry.action === 'kept_edited');
   if (changed) throw refusal(changed.path);
@@ -1051,16 +1056,12 @@ export function retirePluginSkills(env: NodeJS.ProcessEnv, transaction: string) 
   const records = readPathRecords(env);
   const retired = Object.keys(records).filter((key) => isRetired(key, records[key]!));
   if (!retired.length) return [];
-  const gate = openHostConfigGate({ env });
-  // Current plugins refresh a device number that changed at a reboot. A retired one has no writer, so do it here before the exact proof.
-  const stale = retired.filter((key) => !pathRecordIsCurrent(key, records[key]!) && pathRecordIsCurrent(key, records[key]!, 'refresh'));
-  if (stale.length) gate.delegate(stale.map((path) => ({ path, owner: records[path]!.owner })), () => {}, { transaction });
   // An update that only finds kept copies writes nothing.
-  const current = stale.length ? readPathRecords(env) : records;
-  const kept = retired.filter((key) => planPathRevert(key, current[key]!) === 'kept_edited');
+  const kept = retired.filter((key) => lstatExists(key) && !pathRecordIsCurrent(key, records[key]!, 'refresh'));
   const removable = retired.filter((key) => !kept.includes(key));
   const entries: HostConfigRevertEntry[] = kept.map((path) => ({ path, action: 'kept_edited' }));
-  if (removable.length) entries.push(...gate.revertPaths(removable, { transaction }));
+  // Current plugins refresh a device number that changed at a reboot. A retired one has no writer.
+  if (removable.length) entries.push(...openHostConfigGate({ env }).revertPaths(removable, { transaction, allowDeviceChange: true }));
   removeOwnedSkillLockEntries(env, new Set(entries
     .filter((entry) => entry.action !== 'kept_edited' && records[entry.path]?.host === 'staged')
     .map((entry) => basename(entry.path))));
