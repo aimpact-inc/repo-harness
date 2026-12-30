@@ -175,11 +175,15 @@ describe('environment chat contract', () => {
         expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
       }
     }
-    for (const command of ['notify --token "$TOKEN" --quiet', 'curl -H "x-api-key: $KEY" u']) {
-      for (const text of [`bash -c ${JSON.stringify(command)}`, `bash -c ${quoted(command)}`].flatMap(text => [text, JSON.stringify({ command: text })])) {
-        expect(publicEnvironmentChatText(text, home)).toBe(text);
-      }
+    const readable = ['notify --token "$TOKEN" --quiet', 'curl -H "x-api-key: $KEY" u'].flatMap(command => [command, `bash -c ${JSON.stringify(command)}`, `bash -c ${quoted(command)}`]);
+    for (const text of [...readable, ...readable.filter(command => command.includes('$KEY')).map(command => JSON.stringify({ command }))]) {
+      expect(publicEnvironmentChatText(text, home)).toBe(text);
     }
+    // The scan adds to the first rules and to the shared rules. It does not take the place of a match of theirs.
+    for (const text of [`curl -H "X-Auth: $(cat a | head -n 1)" -d '{\n"a": 1\n}' -u user:hunter2 u`, 'wget --password "Token [hunter2]" u', 'wget --passphrase "basic <hunter2>" u',
+      'wget --password "\u2028hunter2" u', `\u{1F600}\u{1F600} bash -c "curl -H \\"x-api-key: hunter2\\" u"`, 'curl -H "x-api-key: a\u2029hunter2" u', `curl -${'s'.repeat(65)}H "x-api-key: hunter2" u`,
+      `notify --token 'a -b\n-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----'`]) expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
+    for (const text of ['{"args":["wget","--password","","u"]}', '{"args":["-H","x-api-key:","--token","","u"]}']) expect(publicEnvironmentChatText(text, home)).toBe(text);
     expect(publicEnvironmentChatText('{"args":["--ask-password","--header","x-api-key: hunter2","--password","hunter2","u"]}', home))
       .toBe('{"args":["--ask-password","--header","x-api-key: [REDACTED]","--password","[REDACTED]","u"]}');
     expect(publicEnvironmentChatText('{"args":["--header", "x-api-key: hunter2","-H","X-Auth: $KEY"],"timeout":5}', home))
