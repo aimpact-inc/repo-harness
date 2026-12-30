@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import { buildSessionStartSections, EDIT_GUARD_SCOPE_SECTION, orchestratorCardSection } from './session-context';
+import { EDIT_GUARD_SCOPE_SECTION, orchestratorCardSection } from './session-context';
 import { runMutationGuard } from './mutation-guard';
 import { runBashMutationGuard } from './mutation-bash';
 import { runMailboxHint, runMailboxHintAsync, runMailboxInbox } from './mailbox-inbox';
@@ -23,6 +23,7 @@ import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../effects/board/mailbox-client';
 import { seatMailboxKey } from '../../effects/seat-mailbox-key';
+import { resolveCapabilityOwnership } from '../../effects/state/state-capability-ownership';
 
 /**
  * A text handler's result. Successful stdout is the model-facing advisory, so
@@ -161,18 +162,22 @@ function runSessionContext(context: HookHandlerContext): HookHandlerResult {
   const binding = bindSeatSession(context);
   const identity = sessionSeat(context, binding);
   const seatDiagnostic = seatSessionDiagnostic(context, binding, identity);
-  const resolution = context.collector.getEffectiveState();
-  const sections: SessionContextSection[] = [...buildSessionStartSections(resolution), EDIT_GUARD_SCOPE_SECTION];
+  const sections: SessionContextSection[] = [EDIT_GUARD_SCOPE_SECTION];
   const withCard = identity?.seat === 'orchestrator'
     && !(context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload));
   if (withCard) sections.push(orchestratorCardSection(context.identity.host));
   const seatBrief = antigravitySeatBrief(context, withCard);
   if (seatBrief) sections.push(seatBrief);
-  const notice = resolution.ok ? collectArchitectureNotice(context.repoRoot, () => resolution.state.capability_ownership, { env: context.env }, 'session-start') : {};
+  const notice = collectArchitectureNotice(
+    context.repoRoot,
+    (opts) => resolveCapabilityOwnership(context.repoRoot, undefined, opts),
+    { env: context.env },
+    'session-start',
+  );
   if (notice.content) sections.push({ id: 'architecture-debt', priority: 2, mandatory: true, content: notice.content, source: 'rh arch debt --json', systemMessage: notice.systemMessage });
   const systemMessage = sections.map((section) => section.systemMessage).filter(Boolean).join('\n');
   const diagnostics = `${notice.diagnostics ?? ''}${seatDiagnostic}`;
-  return { exitCode: 0, sessionContexts: sections, ...(systemMessage ? { systemMessage } : {}), ...(diagnostics ? { diagnostics } : {}), ...(resolution.ok ? {} : { reason: 'context-unavailable' }) };
+  return { exitCode: 0, sessionContexts: sections, ...(systemMessage ? { systemMessage } : {}), ...(diagnostics ? { diagnostics } : {}) };
 }
 
 const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freeze({
@@ -198,7 +203,7 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
   'return-channel': {
     id: 'return-channel',
     run: (context: HookHandlerContext) => runReturnChannel({
-      collector: context.collector,
+      repoRoot: context.repoRoot,
       payload: context.payload,
     }),
   },
@@ -213,7 +218,7 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
   'subagent-context': {
     id: 'subagent-context',
     run: (context: HookHandlerContext) => runSubagentContext({
-      collector: context.collector,
+      repoRoot: context.repoRoot,
       payload: context.payload,
       identity: context.identity,
       env: context.env,
@@ -226,7 +231,7 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
   stop: {
     id: 'stop',
     run: (context: HookHandlerContext) => textResult(runStopHandler({
-      collector: context.collector,
+      repoRoot: context.repoRoot,
       payload: context.payload,
       identity: context.identity,
       env: context.env,

@@ -23,7 +23,7 @@ import { SETUP_FLEET_SOURCE_DIR, readFleetRoles } from '../../src/cli/commands/s
 import { HOOK_EVENT_TELEMETRY_PATH, HOOK_EVENT_TELEMETRY_PROTOCOL } from '../../src/cli/hook/event-telemetry';
 import { appendSegmentedLog } from '../../src/effects/segmented-log';
 import { readHookUsage, readTailLines } from '../../src/effects/setup/hook-usage';
-import { FAILURE_LOG_FILE } from '../../src/effects/state/resolve-effective-state';
+import { FAILURE_LOG_FILE } from '../../src/effects/state/state-policy';
 import { parseSkillSurfaceCatalog } from '../../src/core/skill-surface/catalog';
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
 import { agyProbeEnvOverlay } from '../../src/effects/board/seats-catalog';

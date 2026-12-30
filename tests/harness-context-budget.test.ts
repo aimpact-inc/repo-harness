@@ -34,17 +34,17 @@ describe('global SessionStart context budget', () => {
 
   test('an earlier large section becomes a pointer while a later small one still fits', () => {
     const context = budgetSessionContext([
-      section({ id: 'state', priority: 1, content: '[HarnessState] {}', mandatory: true }),
+      section({ id: 'guard', priority: 1, content: '[EditGuardScope] {}', mandatory: true }),
       section({ id: 'resume', priority: 2, content: 'r'.repeat(SESSION_CONTEXT_TOKEN_BUDGET * 4), source: '.ai/harness/handoff/resume.md' }),
       section({ id: 'active-sprint', priority: 3, content: '# Active Sprint' }),
     ]);
-    expect(context).toBe('[HarnessState] {}\n[ContextRef:resume] .ai/harness/handoff/resume.md\n# Active Sprint');
+    expect(context).toBe('[EditGuardScope] {}\n[ContextRef:resume] .ai/harness/handoff/resume.md\n# Active Sprint');
   });
 
   test('a mandatory section over the budget is kept verbatim', () => {
-    const large = `[HarnessState] ${JSON.stringify({ allowed_paths: Array.from({ length: 2_000 }, (_, index) => `src/${index}/**`) })}`;
+    const large = `[Notice] ${JSON.stringify({ allowed_paths: Array.from({ length: 2_000 }, (_, index) => `src/${index}/**`) })}`;
     const context = budgetSessionContext([
-      section({ id: 'effective-state', priority: 1, content: large, mandatory: true }),
+      section({ id: 'notice', priority: 1, content: large, mandatory: true }),
       section({ id: 'resume', priority: 5, content: 'resume body', source: '.ai/harness/handoff/resume.md' }),
     ]);
     expect(context).toBe(`${large}\n[ContextRef:resume] .ai/harness/handoff/resume.md`);

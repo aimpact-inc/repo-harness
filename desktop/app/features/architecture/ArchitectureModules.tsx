@@ -1,7 +1,7 @@
-import { computed, Scroll, Text, View, type JSX } from "nsh";
+import { computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import { flowSteps, type ArchitectureMapNodeV1, type ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { Badge, Button, Card, Separator } from "../../ui";
+import { Badge, Button, Card, Icon, Separator } from "../../ui";
 import {
   atCommit,
   FixCommand,
@@ -30,16 +30,16 @@ import {
   type ModulesLayerView,
 } from "./architecture-map-layers";
 import {
-  domainId,
   layoutModules,
   markUndeclared,
+  moduleOf,
   type ModulesLayout,
+  type Neighbour,
 } from "./architecture-modules-layout";
-import type { SceneBox } from "./architecture-scene";
+import type { Room, SceneBox } from "./architecture-scene";
 import { graphKey, worktreeModuleMarks } from "./architecture-worktree";
 
 type Direction = "in" | "out";
-type Neighbour = Direction | "both";
 
 const GLYPH: Readonly<Record<Neighbour, string>> = { in: "←", out: "→", both: "⇄" };
 /** Marks a module that archctx says depends on a changed module. */
@@ -72,7 +72,7 @@ function modulesLegend(
   marks: {
     readonly routes: boolean;
     readonly cards: boolean;
-    readonly selection: boolean;
+    readonly widths: boolean;
     readonly layer: boolean;
     readonly dependents: boolean;
     readonly worktree: boolean;
@@ -106,15 +106,15 @@ function modulesLegend(
     ...(marks.dependents
       ? [{ key: "dependent", swatch: "text" as const, sampleText: "↳", text: t("architecture.modules.legend.dependent") }]
       : []),
-    ...(layout.edges.length > 0
+    ...(marks.widths
       ? [{ key: "width", swatch: "text" as const, sampleText: "→", text: t("architecture.modules.legend.width") }]
       : []),
     ...(marks.routes
       ? [{ key: "undeclared", swatch: "undeclared" as const, text: t("architecture.layer.legend.undeclared") }]
       : []),
-    ...(marks.selection ? stateRows("neighbour") : []),
+    ...(layout.neighbours.size > 0 ? stateRows("neighbour") : []),
     ...(marks.cards ? stateRows("undeclared") : []),
-    ...(layout.externals.length > 0
+    ...(layout.scene.boxes.some((box) => box.kind === "external")
       ? [{ key: "external", swatch: "external" as const, text: t("architecture.map.legend.external") }]
       : []),
   ];
@@ -153,27 +153,6 @@ function cardRelations(map: ArchitectureMapV1, selected: string): CardRelation[]
       },
     ];
   });
-}
-
-function neighboursOf(
-  map: ArchitectureMapV1,
-  layout: ModulesLayout,
-  selected: string,
-): ReadonlyMap<string, Neighbour> {
-  const owners = capabilityOwners(map);
-  const drawn = new Set([...layout.capabilities, ...layout.externals].map((node) => node.id));
-  const lift = (id: string) => owners.get(id) ?? id;
-  const result = new Map<string, Neighbour>();
-  for (const relation of map.relations) {
-    const source = lift(relation.source);
-    const target = lift(relation.target);
-    const direction: Direction | null =
-      source === target ? null : source === selected ? "out" : target === selected ? "in" : null;
-    const other = direction === "out" ? target : source;
-    if (direction === null || !drawn.has(other)) continue;
-    result.set(other, result.has(other) && result.get(other) !== direction ? "both" : direction);
-  }
-  return result;
 }
 
 function TodayCommits(props: { readonly map: ArchitectureMapV1; readonly ids: ReadonlySet<string> }) {
@@ -518,7 +497,9 @@ export function ArchitectureModules(props: {
   readonly onModule: (id: string) => void;
   readonly onOpenDoc?: (path: string) => void;
 }) {
-  const layout = computed(() => layoutModules(props.map));
+  const focus = computed(() => moduleOf(props.map, props.selectedId));
+  const room = signal<Room | undefined>(undefined);
+  const layout = computed(() => layoutModules(props.map, focus(), room()));
   const view = computed((): ModulesLayerView =>
     props.plan
       ? { available: props.plan.size > 0, marks: new Map(), edges: [] }
@@ -527,11 +508,6 @@ export function ArchitectureModules(props: {
   const layerMarks = computed(() => props.plan ?? cardMarks(props.map, props.layer, view()));
   const worktreeMarks = computed(() => worktreeModuleMarks(props.map, props.refreshed));
   const marked = computed(() => markUndeclared(layout(), view().edges));
-  const members = computed(() => {
-    const count = new Map<string, number>();
-    for (const node of layout().capabilities) count.set(node.domain!, (count.get(node.domain!) ?? 0) + 1);
-    return count;
-  });
   const nodes = computed(() => new Map(props.map.nodes.map((node) => [node.id, node])));
   const lines = computed(
     () => new Map(props.map.sizes.state === "ok" ? props.map.sizes.nodes.map((entry) => [entry.id, entry.lines]) : []),
@@ -541,25 +517,21 @@ export function ArchitectureModules(props: {
     const sel = selected();
     return sel === null ? [] : cardRelations(props.map, sel.id);
   };
-  const neighbours = computed(() => {
-    const sel = selected();
-    return sel === null ? new Map<string, Neighbour>() : neighboursOf(props.map, layout(), sel.id);
-  });
-
   const boxView = (box: SceneBox): SceneBoxVisual => {
-    if (box.parent === null && box.kind === "frame") {
-      const domain = box.id.slice(domainId("").length);
-      return { role: "group", title: `${domain} · ${members().get(domain) ?? 0}` };
+    const frame = layout().frames.get(box.id);
+    if (frame !== undefined && box.id !== layout().focus) {
+      return { role: "group", title: `${frame.domain ?? t("architecture.map.legend.external")} · ${frame.nodes.length}` };
     }
     const node = nodes().get(box.id)!;
-    const neighbour = neighbours().get(node.id) ?? null;
+    if (node.kind !== "capability" && node.kind !== "external-system") return { role: "member", selectable: true, title: node.name };
+    const neighbour = layout().neighbours.get(node.id) ?? null;
     const mark = layerMarks().get(node.id) ?? null;
     const placed = mark?.tone === "change" || mark?.tone === "info" ? mark.tone : null;
     const worktree = worktreeMarks().get(node.id) ?? null;
-    // A selection lights its neighbours. Without one, the active layer and the working tree light the cards that they mark.
+    // The focus holds only the module and its neighbours. In the overview, the active layer and the working tree light the cards that they mark.
     const dimmed =
-      props.selectedId !== null
-        ? node.id !== props.selectedId && neighbour === null
+      layout().focus !== null
+        ? false
         : props.plan
           ? view().available && mark === null
           : view().available && mark === null && worktree === null && node.kind === "capability";
@@ -578,7 +550,7 @@ export function ArchitectureModules(props: {
     const undeclared = marked().cards.get(node.id) ?? null;
     const size = lines().get(node.id);
     return {
-      role: "card",
+      role: box.kind === "frame" ? "group" : "card",
       selectable: true,
       title: node.name,
       detail: size === undefined ? null : t("architecture.map.lines", { lines: compactLines(size) }),
@@ -592,30 +564,33 @@ export function ArchitectureModules(props: {
 
   const marks = () => ({
     routes: marked().scene !== layout().scene,
-    cards: marked().cards.size > 0,
-    selection: neighbours().size > 0,
+    cards: layout().focus === null && marked().cards.size > 0,
+    widths: layout().focus === null && props.map.dependencies.state === "ok",
     layer: view().available && !props.plan,
     worktree: worktreeMarks().size > 0,
     dependents: [...layerMarks().values()].some((mark) => mark.label === DEPENDENT),
   });
 
-  const emphasis = () => {
-    const sel = selected();
-    if (sel === null) return null;
-    return sel.kind === "capability" ? domainId(sel.domain!) : sel.id;
-  };
-
   return (
     <View testID="arch-view-modules" class="flex-1 flex-row gap-3 min-h-0">
       <ArchitectureDiagram
-        sceneKey={`modules:${graphKey(props.map)}`}
+        sceneKey={`modules:${graphKey(props.map)}:${layout().focus ?? ""}`}
         label={t("architecture.map.label")}
         scene={marked().scene}
         view={boxView}
         selected={props.selectedId}
-        emphasis={emphasis()}
+        emphasis={layout().focus}
         onSelect={props.onSelect}
+        onRoom={(next) => room.set(next)}
         legend={modulesLegend(layout(), marks(), props.layer)}
+        actions={
+          <If when={layout().focus !== null}>
+            <Button testID="arch-modules-all" size="sm" variant="outline" onPress={() => props.onSelect(null)}>
+              <Icon name="arrow-left" class="size-4" />
+              {t("architecture.modules.all")}
+            </Button>
+          </If>
+        }
       />
       <Card size="xs" class="w-80 shrink-0">
         <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">

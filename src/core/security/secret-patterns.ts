@@ -6,7 +6,7 @@ import {
   SECRET_ASSIGNMENT_HEADER,
   SECRET_TOKEN_PATTERNS,
 } from './secret-tokens';
-import { applyRedactionSpans } from './secret-text-utils';
+import { applyRedactionSpans, type RedactionSpan } from './secret-text-utils';
 import { collectCurlAuthSpans, visitCurlBasicAuth } from './secret-shell-curl';
 import {
   collectSecretAssignmentSpans,
@@ -57,11 +57,16 @@ export function containsSecret(text: string): boolean {
   return found;
 }
 
+/** The token rules in their order. Each one reads the text that the rule before it returns. */
+export const SECRET_STEPS: readonly ((text: string) => readonly RedactionSpan[])[] = [
+  ...SECRET_TOKEN_PATTERNS.map(({ pattern, replacement }) => (text: string) =>
+    Array.from(text.matchAll(new RegExp(pattern.source, pattern.flags)), match => ({ start: match.index, end: match.index + match[0].length, replacement }))),
+  collectCurlAuthSpans,
+];
+
 /** Replace each token rule match with the rule's replacement. */
 export function replaceSecrets(text: string): string {
-  let out = text;
-  for (const { pattern, replacement } of SECRET_TOKEN_PATTERNS) out = out.replace(new RegExp(pattern.source, pattern.flags), replacement);
-  return applyRedactionSpans(out, collectCurlAuthSpans(out));
+  return SECRET_STEPS.reduce((out, spans) => applyRedactionSpans(out, spans(out)), text);
 }
 
 // Some replacements still match their own rule (`Authorization: Bearer [REDACTED]`),

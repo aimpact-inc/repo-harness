@@ -1,13 +1,7 @@
 import { assertObservationPath, observationReadFileSync as readFileSync } from '../readonly-observation';
-import { sha256Prefixed } from '../../core/evidence/sha256';
 import { lstatSync, realpathSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep, win32 } from 'path';
 import { stripWrappingQuotes } from '../../core/state/artifact-parsers';
-
-export interface CollectedStateInputs {
-  readonly sourceHashes: Readonly<Record<string, string>>;
-  readonly stateRevision: string;
-}
 
 function lexicallyUnsafe(candidate: string): boolean {
   return !candidate
@@ -143,34 +137,4 @@ export function safeRealpath(path: string): string {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return path;
     throw error;
   }
-}
-
-export function sourceHash(cwd: string, relPath: string): string {
-  const content = readText(cwd, relPath);
-  return content === null ? sha256Prefixed(`missing:${relPath}`) : sha256Prefixed(content);
-}
-
-export function contentRevision(sourceHashes: Readonly<Record<string, string>>): string {
-  const sorted = Object.fromEntries(
-    Object.entries(sourceHashes).sort(([left], [right]) => (
-      left < right ? -1 : left > right ? 1 : 0
-    )),
-  );
-  return sha256Prefixed(JSON.stringify(sorted));
-}
-
-/** Collect the versioned source-hash input bundle consumed by the pure projector. */
-export function collectStateInputs(
-  cwd: string,
-  sourcePaths: readonly string[],
-  additionalHashes: Readonly<Record<string, string>> = {},
-): CollectedStateInputs {
-  const sourceHashes = Object.fromEntries(
-    Array.from(new Set(sourcePaths)).sort().map((path) => [path, sourceHash(cwd, path)]),
-  );
-  Object.assign(sourceHashes, additionalHashes);
-  return {
-    sourceHashes,
-    stateRevision: contentRevision(sourceHashes),
-  };
 }

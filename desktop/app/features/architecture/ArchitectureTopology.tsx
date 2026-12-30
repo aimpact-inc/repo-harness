@@ -11,7 +11,7 @@ import {
 import { saveSceneSvg } from "./architecture-api";
 import { mapLayerView, type MapLayerId } from "./architecture-map-layers";
 import { runtimePlacement } from "./architecture-runtime";
-import type { SceneBox } from "./architecture-scene";
+import type { Room, SceneBox } from "./architecture-scene";
 import { graphKey } from "./architecture-worktree";
 import {
   defaultTopologyBase,
@@ -61,7 +61,9 @@ const rowsOf = (layout: TopologyLayout) =>
 
 function sceneLines(rows: ReadonlyMap<string, Row>): (box: SceneBox) => readonly string[] {
   return (box) => {
-    const { box: owner, member } = rows.get(box.id)!;
+    const row = rows.get(box.id);
+    if (row === undefined) return [];
+    const { box: owner, member } = row;
     return member === null ? [owner.node.name, boxDetail(owner)] : [memberText(member)];
   };
 }
@@ -198,9 +200,10 @@ export function ArchitectureTopology(props: {
 }) {
   const picked = signal<TopologyBase | null>(null);
   const legacy = signal(false);
+  const room = signal<Room | undefined>(undefined);
   const base = computed(() => picked() ?? defaultTopologyBase(props.map));
   const placement = computed(() => runtimePlacement(props.map));
-  const layout = computed(() => layoutTopology(props.map, placement(), base(), legacy()));
+  const layout = computed(() => layoutTopology(props.map, placement(), base(), legacy(), room()));
   const rows = computed(() => rowsOf(layout()));
   const names = computed(() => new Map(props.map.nodes.map((node) => [node.id, node.name])));
   const view = computed(() => mapLayerView(props.map, props.layer, props.pullRequest));
@@ -242,8 +245,11 @@ export function ArchitectureTopology(props: {
   });
 
   const boxView = (sceneBox: SceneBox): SceneBoxVisual => {
-    const { box, member } = rows().get(sceneBox.id)!;
     const { marks, available, lit: litNodes } = view();
+    const row = rows().get(sceneBox.id);
+    // The frame of a stack.
+    if (row === undefined) return { role: "fragment", title: "", dimmed: available && !lit().has(sceneBox.id) };
+    const { box, member } = row;
     if (member !== null) {
       return {
         role: "member",
@@ -347,10 +353,12 @@ export function ArchitectureTopology(props: {
             scene={layout().scene}
             view={boxView}
             selected={selectedScene()}
-            emphasis={selectedRow()?.member ? selectedRow()!.box.node.id : null}
+            emphasis={layout().scene.boxes.find((box) => box.id === selectedScene())?.parent ?? null}
             onSelect={props.onSelect}
             legend={topologyLegend(base())}
             actions={tools()}
+            actionRow
+            onRoom={(next) => room.set(next)}
           />
         }
       >

@@ -1,12 +1,10 @@
-/** Stop publishes the evidence checkpoint and reports notices; it never grants publication permission. */
+/** Stop reports notices and seat reset advisories; it never grants publication permission. */
 import { createHash } from 'crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { join, relative } from 'path';
 import { HOST_ADAPTERS } from './host-adapter';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { collectProtectedPathNotice } from './protected-path-notice';
-import { publishCheckpointFromLedger } from '../../effects/evidence/checkpoint-store';
-import type { StateInputCollector } from '../../effects/loop/state-input-collector';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
 import { A12_NO_PR_MS } from '../../core/board/attention-constants';
@@ -34,14 +32,12 @@ export const WORKER_METER_ELAPSED_MS = Math.floor(A12_NO_PR_MS / 2);
 /** Single-authority WorkerMeter ceiling in minutes (derived from A12_NO_PR_MS = 120 min). */
 export const WORKER_METER_CEILING_MIN = Math.floor(A12_NO_PR_MS / 60_000);
 
-export type StopCollector = Pick<StateInputCollector, 'getRepoRoot'>;
-
 export interface StopHandlerDependencies {
   readonly now?: () => Date;
 }
 
 export interface StopHandlerInput {
-  readonly collector: StopCollector;
+  readonly repoRoot: string;
   readonly payload: HookPayload;
   readonly identity: HookIdentity;
   readonly env?: NodeJS.ProcessEnv;
@@ -62,9 +58,7 @@ export function isAntigravityChildConversation(payload: HookPayload, sessionId =
 }
 
 /**
- * Stop publishes the evidence checkpoint, then reports changes under _ops/ and
- * _ref/. A failed publish must not block
- * the turn: the next Stop publishes again from the same ledger.
+ * Stop reports changes under _ops/ and _ref/ plus seat reset and worker meter notices.
  */
 export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
   const env = opts.env ?? process.env;
@@ -77,14 +71,13 @@ export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
     }
     if (isAntigravityChildConversation(opts.payload)) return { exitCode: 0, stdout: '', stderr: '' };
   }
-  const repoRoot = opts.collector.getRepoRoot();
+  const { repoRoot } = opts;
   const dependencies = opts.dependencies ?? {};
   const now = dependencies.now?.() ?? new Date();
   const stopHookActive = payloadValue(opts.payload, 'stop_hook_active');
   if (stopHookActive === true || stopHookActive === 'true') {
     return { exitCode: 0, stdout: '', stderr: '' };
   }
-  try { publishCheckpointFromLedger(repoRoot, () => now); } catch { /* a failed publish never blocks the turn */ }
   const { handoff } = HOST_ADAPTERS[opts.identity.host].capabilities;
   if (!handoff) return codexNotices(repoRoot, env);
   const relaunch = handoff === 'relaunch';

@@ -5,10 +5,10 @@ name: Session Lifecycle Handlers
 status: active
 parent: capability.runtime-harness.hook-adapters
 layer: cli
-summary: "Typed handlers for session context, the architecture notice point, Stop recovery and subagent routes."
+summary: "Typed handlers for session context, the architecture notice point, Stop notices and subagent routes."
 responsibilities:
-  - Build SessionStart sections from Effective State and the session providers.
-  - Publish the evidence checkpoint and render handoff and resume at Stop, including the _ops and _ref manifest notice.
+  - Provide the static edit guard scope and orchestrator card sections for SessionStart.
+  - Report _ops and _ref manifest notices and seat reset advisories at Stop.
   - Inject the new mailbox message delta with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane and recover the asking seat's unfinished questions, and keep the Antigravity soft-watermark advisory in the UserPromptSubmit inbox output while preserving the installed tuple.
   - Record the input sequence of each orchestrator prompt in the UserPromptSubmit inbox route without its text, and ask the seat to confirm the pane check.
   - Record native subagent starts and stamp the return-channel contract and standing orders onto subagent prompts.
@@ -21,7 +21,6 @@ source:
     - src/cli/hook/standing-orders-context.ts
     - src/cli/hook/mailbox-format.ts
     - src/cli/hook/mailbox-inbox.ts
-    - src/cli/hook/state-snapshot.ts
     - src/cli/hook/stop-handler.ts
     - src/cli/hook/subagent-context.ts
   entrypoints:
@@ -30,17 +29,9 @@ source:
       symbols:
         - name: runStopHandler
           sinks:
-            - id: sink.hook-adapters.evidence-checkpoint
-              path: src/effects/evidence/checkpoint-store.ts
-              symbol: publishCheckpointFromLedger
-    - id: entrypoint.hook-adapters.session-context
-      path: src/cli/hook/session-context.ts
-      symbols:
-        - name: buildSessionStartSections
-          sinks:
-            - id: sink.hook-adapters.session-state-section
-              path: src/cli/hook/session-context.ts
-              symbol: projectEffectiveStateSessionSection
+            - id: sink.hook-adapters.protected-path-notice
+              path: src/cli/hook/protected-path-notice.ts
+              symbol: collectProtectedPathNotice
     - id: entrypoint.hook-adapters.return-channel
       path: src/cli/hook/return-channel.ts
       symbols:

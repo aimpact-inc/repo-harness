@@ -1,61 +1,16 @@
 /**
- * SessionStart context. The handler resolves Effective State once. This module
- * owns the state section, or `[HarnessStateUnavailable]`, the edit guard scope
- * and the orchestrator card section. It names no local handoff or resume file.
+ * SessionStart context. Owns the edit guard scope and the orchestrator card
+ * section. It names no local handoff or resume file.
  */
 
 import type { SessionContextSection } from './session-context-budget';
-import type { EffectiveStateResolution } from '../../effects/loop/state-input-collector';
-import type { EffectiveState } from '../../core/state/types';
 import { ORCHESTRATOR_CARD } from '../../core/board/orchestrator-card';
 import type { RouteHost } from './route-registry';
 
-const STATE_SOURCE = 'rh state resolve --json';
-
-export function projectEffectiveStateSessionSection(state: EffectiveState): SessionContextSection {
-  const compact = {
-    task_id: state.task_id,
-    phase: state.phase,
-    state_version: state.state_version,
-    state_revision: state.state_revision,
-    workflow_profile: state.workflow_profile,
-    next_action: state.next_action,
-    guidance: state.guidance,
-    blockers: state.blockers,
-  };
-  return {
-    id: 'effective-state',
-    priority: 1,
-    content: `[HarnessState] ${JSON.stringify(compact)}`,
-    mandatory: true,
-    source: STATE_SOURCE,
-  };
-}
-
-/** Names the failure by code and hash only; the raw error can carry private paths. */
-export function projectUnavailableStateSessionSection(
-  failure: Pick<Extract<EffectiveStateResolution, { ok: false }>, 'reason_code' | 'error_hash'>,
-): SessionContextSection {
-  const content = `[HarnessStateUnavailable] ${JSON.stringify({
-    fail_closed: true,
-    reason_code: failure.reason_code,
-    error_hash: failure.error_hash,
-    guidance: 'Do not infer task, scope, or edit permission.',
-    required_action: STATE_SOURCE,
-  })}`;
-  return {
-    id: 'effective-state',
-    priority: 1,
-    content,
-    mandatory: true,
-    source: STATE_SOURCE,
-  };
-}
-
 /**
  * The safety hook runs on PreToolUse.edit (Edit|Write and Codex apply_patch)
- * and on the Claude and Pi Bash route; Codex has no Bash route. Every host and
- * every state gets this line, because the limit does not depend on state.
+ * and on the Claude and Pi Bash route; Codex has no Bash route. Every host
+ * gets this line because the limit is static.
  */
 export const EDIT_GUARD_SCOPE_SECTION: SessionContextSection = Object.freeze({
   id: 'edit-guard-scope',
@@ -77,10 +32,4 @@ export function orchestratorCardSection(host: RouteHost): SessionContextSection 
     mandatory: host === 'antigravity',
     source: 'repo-harness-issue-flow references/orchestrator.md',
   };
-}
-
-/** The state, or its fail-closed unavailability notice. The runtime budgets it once. */
-export function buildSessionStartSections(resolution: EffectiveStateResolution): SessionContextSection[] {
-  if (!resolution.ok) return [projectUnavailableStateSessionSection(resolution)];
-  return [projectEffectiveStateSessionSection(resolution.state)];
 }

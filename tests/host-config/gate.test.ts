@@ -1329,7 +1329,7 @@ test.each([
   { label: 'P2 edited', change: 'edited' },
   { label: 'P3 planned bytes changed', change: 'planned' },
   { label: 'D10 the user ledger records it', change: 'user-recorded' },
-  { label: 'rh state is never a repository record (#2903)', change: 'outside' },
+  { label: 'rh settings are never a repository record (#2903)', change: 'outside' },
   { label: 'P6 a link on the way', change: 'link' },
   { label: 'P6 a nested checkout on the way', change: 'nested' },
 ] as const)('repository record: $label', ({ change }) => {

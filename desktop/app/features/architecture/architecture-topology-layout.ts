@@ -1,22 +1,23 @@
 // Layout of the topology base map (the ArchTopology artboard). It has three
 // segments, each read from the model on the map:
 // - processes: the process boxes with the code nodes `deployed-on` them, and
-//   the external systems. A model relation between nodes of two different
-//   boxes is drawn between those boxes.
+//   the external systems. All model relations between nodes of two different
+//   boxes are one line between those boxes. The boxes with no rows that join
+//   the same boxes in the same way are in one stack, with one line.
 // - namespaces: the namespace frames, sub-namespaces nested by `parent`. A
 //   frame holds the mounts that the namespace, or a process that `runs-in`
 //   it, mounts, in `mount.order`. archctx guarantees one namespace per process
 //   and one mounter per mount.
 // - mounts: one box for each mounter that lists its mounts in `mount.order`.
-// The layout gives one placed scene for each segment: dagre places the process
-// boxes and the top-level namespace frames, and their edges follow the dagre
-// routes; mounters are columns. This module adds no fact to the map.
+// The layout gives one placed scene for each segment: `placeLayered` places the
+// process boxes and the top-level namespace frames with their edges; mounters
+// are columns. This module adds no fact to the map.
 
 import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
 import { DASHED_KINDS } from './architecture-map-layout';
 import { runtimePlacement, type RuntimePlacement } from './architecture-runtime';
 import type { Point } from 'nsh';
-import { borderPoint, labelAt, placeLayered, repairRoute, routeMiddle, sceneExtent, type PlacedScene, type SceneBox, type SceneRoute } from './architecture-scene';
+import { borderPoint, labelAt, placeLayered, repairRoute, routeMiddle, sceneExtent, type PlacedScene, type Room, type SceneBox, type SceneRoute } from './architecture-scene';
 
 export type TopologyBase = 'process' | 'namespace' | 'mount';
 export const TOPOLOGY_BASES: readonly TopologyBase[] = ['process', 'namespace', 'mount'];
@@ -26,10 +27,10 @@ const TOPOLOGY_BOX_WIDTH = 220;
 const TOPOLOGY_BOX_HEADER = 44;
 const TOPOLOGY_MEMBER = 26;
 const TOPOLOGY_MOUNT_HEIGHT = 72;
+const STACK_PADDING = 8;
 const NAMESPACE_TITLE = 32;
 const NAMESPACE_PADDING = 16;
 const NAMESPACE_GAP = 12;
-const COLUMN_GAP = 72;
 const MOUNTER_WIDTH = 320;
 const MOUNTER_GAP = 32;
 const MARGIN = 24;
@@ -57,6 +58,8 @@ export interface TopologyEdge {
   readonly target: string;
   readonly kind: string;
   readonly dashed: boolean;
+  /** The relations lead both ways. */
+  readonly both: boolean;
   /** The model relations behind the edge. */
   readonly relations: readonly string[];
   /** The distinct `protocol` values of those relations, in model order. */
@@ -88,11 +91,11 @@ const touches = (visible: Visible, relation: { readonly source: string; readonly
  * One segment of the topology map. The layout reads the whole map and leaves the hidden nodes out itself, so a kept
  * node never names a removed parent: a box whose namespace is hidden goes into the nearest shown namespace.
  */
-export function layoutTopology(map: ArchitectureMapV1, placement: (nodeId: string) => RuntimePlacement, base: TopologyBase, legacy: boolean): TopologyLayout {
+export function layoutTopology(map: ArchitectureMapV1, placement: (nodeId: string) => RuntimePlacement, base: TopologyBase, legacy: boolean, room?: Room): TopologyLayout {
   const deprecated = new Set(legacy ? [] : map.nodes.filter(node => node.status === 'deprecated').map(node => node.id));
   const visible: Visible = id => !deprecated.has(id);
-  if (base === 'process') return layoutProcesses(map, placement, visible);
-  if (base === 'namespace') return layoutNamespaces(map, visible);
+  if (base === 'process') return layoutProcesses(map, placement, visible, room);
+  if (base === 'namespace') return layoutNamespaces(map, visible, room);
   return layoutMounters(map, visible);
 }
 
@@ -115,7 +118,7 @@ export function processNamespace(map: Pick<ArchitectureMapV1, 'nodes' | 'relatio
 }
 
 function edgeOf(id: string, source: string, target: string, kind: string, dashed: boolean): TopologyEdge {
-  return { id, source, target, kind, dashed, relations: [], protocols: [] };
+  return { id, source, target, kind, dashed, both: false, relations: [], protocols: [] };
 }
 
 function addRelation(edge: TopologyEdge, relation: ArchitectureMapV1['relations'][number]): TopologyEdge {
@@ -125,7 +128,7 @@ function addRelation(edge: TopologyEdge, relation: ArchitectureMapV1['relations'
   };
 }
 
-function layoutProcesses(map: ArchitectureMapV1, placement: (nodeId: string) => RuntimePlacement, visible: Visible): TopologyLayout {
+function layoutProcesses(map: ArchitectureMapV1, placement: (nodeId: string) => RuntimePlacement, visible: Visible, room?: Room): TopologyLayout {
   const byId = new Map(map.nodes.map(node => [node.id, node]));
   const boxes = map.nodes.filter(node => (node.kind === 'process' || node.kind === 'external-system') && visible(node.id));
   const isBox = (id: string) => { const kind = byId.get(id)?.kind; return kind === 'process' || kind === 'external-system'; };
@@ -157,27 +160,64 @@ function layoutProcesses(map: ArchitectureMapV1, placement: (nodeId: string) => 
     }
     if (source === target) continue;
     const dashed = DASHED_KINDS.has(relation.kind);
-    const lifted = !(isBox(relation.source) && isBox(relation.target));
-    const kind = lifted ? (dashed ? 'io' : 'code') : relation.kind;
-    const key = `${source}\n${target}\n${kind}`;
-    edges.set(key, addRelation(edges.get(key) ?? edgeOf(`topology:${key}`, source, target, kind, dashed), relation));
+    // The line of a pair leads as its first relation does, and it is dashed when no relation of the pair is one of code.
+    const back = `${target}\n${source}`;
+    const key = edges.has(back) ? back : `${source}\n${target}`;
+    const edge = edges.get(key) ?? edgeOf(`topology:${key}`, source, target, 'io', true);
+    edges.set(key, addRelation({ ...edge, both: edge.both || key === back, dashed: edge.dashed && dashed, kind: edge.dashed && dashed ? 'io' : 'code' }, relation));
   }
 
   const height = (node: ArchitectureMapNodeV1) => { const count = members.get(node.id)?.length ?? 0; return TOPOLOGY_BOX_HEADER + count * TOPOLOGY_MEMBER + (count > 0 ? 8 : 0); };
+  const stacks = stacksOf(boxes.filter(node => !members.has(node.id)).map(node => node.id), [...edges.values()]);
+  const stackOf = new Map([...stacks].flatMap(([stack, ids]) => ids.map(id => [id, stack] as const)));
+  const lines = new Map<string, TopologyEdge>();
+  for (const edge of edges.values()) {
+    const [source, target] = [stackOf.get(edge.source) ?? edge.source, stackOf.get(edge.target) ?? edge.target];
+    const id = `topology:${source}\n${target}`;
+    const line = lines.get(id);
+    lines.set(id, {
+      ...edge, id, source, target, relations: [...line?.relations ?? [], ...edge.relations],
+      protocols: [...new Set([...line?.protocols ?? [], ...edge.protocols])],
+    });
+  }
+  const size = (node: ArchitectureMapNodeV1) => ({ id: node.id, width: TOPOLOGY_BOX_WIDTH, height: height(node), kind: boxKind(node, null) });
   const placed = placeLayered({
-    nodes: boxes.map(node => ({ id: node.id, width: TOPOLOGY_BOX_WIDTH, height: height(node), kind: boxKind(node, null) })),
-    edges: [...edges.values()].map(edge => ({ ...routeOf(edge), weight: edge.relations.length })),
-    nodesep: 32, ranksep: 72, margin: MARGIN,
+    nodes: [
+      ...boxes.filter(node => !stackOf.has(node.id)).map(size),
+      ...[...stacks].map(([id, own]) => ({
+        id, width: TOPOLOGY_BOX_WIDTH + 2 * STACK_PADDING, height: own.length * (TOPOLOGY_BOX_HEADER + STACK_PADDING) + STACK_PADDING, kind: 'frame',
+      })),
+    ],
+    edges: [...lines.values()].map(routeOf), margin: MARGIN, room,
   });
+  // A stack comes before its boxes: the canvas places a box relative to a parent that it has already seen.
+  const all = placed.boxes.flatMap(box => [box, ...(stacks.get(box.id) ?? []).map((id, index): SceneBox => ({
+    ...size(byId.get(id)!), parent: box.id, x: box.x + STACK_PADDING, y: box.y + STACK_PADDING + index * (TOPOLOGY_BOX_HEADER + STACK_PADDING),
+  }))]);
   const topology = boxes.map((node): TopologyBox => ({ node, members: members.get(node.id) ?? [], group: false, tone: null }));
-  return { base: 'process', boxes: topology, edges: [...edges.values()], unplaced, scene: sceneOf(topology, placed.boxes, placed.routes, [...edges.values()]) };
+  const scene = sceneOf(topology, all, placed.routes, [...lines.values()]);
+  return {
+    base: 'process', boxes: topology, edges: [...lines.values()], unplaced,
+    scene: { ...scene, boxes: [...all.filter(box => stacks.has(box.id)), ...scene.boxes] },
+  };
+}
+
+/** The boxes, by the id of their stack, that join the same boxes in the same way. */
+function stacksOf(ids: readonly string[], edges: readonly TopologyEdge[]): ReadonlyMap<string, readonly string[]> {
+  const alike = new Map<string, string[]>();
+  for (const id of ids) {
+    const joins = edges.filter(edge => edge.source === id || edge.target === id)
+      .map(edge => [edge.source === id ? '>' : '<', edge.source === id ? edge.target : edge.source, edge.both, edge.dashed].join(' ')).sort();
+    if (joins.length > 0) alike.set(joins.join('\n'), [...(alike.get(joins.join('\n')) ?? []), id]);
+  }
+  return new Map([...alike.values()].filter(own => own.length > 1).map(own => [`stack:${own[0]!}`, own]));
 }
 
 /** The drawing class of a box in the SVG file. */
 const boxKind = (node: ArchitectureMapNodeV1, tone: MountTone | null) => tone ?? (node.kind === 'namespace' ? 'frame' : node.kind === 'external-system' ? 'external' : 'box');
 
 const routeOf = (edge: TopologyEdge): Omit<SceneRoute, 'points'> => ({
-  id: edge.id, source: edge.source, target: edge.target, arrows: { start: false, end: true }, kind: edge.kind, dashed: edge.dashed, width: ROUTE_WIDTH,
+  id: edge.id, source: edge.source, target: edge.target, arrows: { start: edge.both, end: true }, kind: edge.kind, dashed: edge.dashed, width: ROUTE_WIDTH,
 });
 
 /** The scene of a segment: each box followed by its member rows, the routes, and a protocol label at the middle of each route that has one. */
@@ -198,7 +238,7 @@ function sceneOf(boxes: readonly TopologyBox[], placed: readonly SceneBox[], rou
 /** Mounts in `mount.order`; the decoder sets `mount` on every mount node. */
 const byOrder = (a: ArchitectureMapNodeV1, b: ArchitectureMapNodeV1) => a.mount!.order - b.mount!.order;
 
-function layoutNamespaces(map: ArchitectureMapV1, visible: Visible): TopologyLayout {
+function layoutNamespaces(map: ArchitectureMapV1, visible: Visible, room?: Room): TopologyLayout {
   const byId = new Map(map.nodes.map(node => [node.id, node]));
   const kind = (id: string) => byId.get(id)!.kind;
   const shown = map.nodes.filter(node => (node.kind === 'namespace' || node.kind === 'mount') && visible(node.id));
@@ -265,13 +305,13 @@ function layoutNamespaces(map: ArchitectureMapV1, visible: Visible): TopologyLay
     return rect;
   };
   const tops = children(undefined).map(node => place(node, 0, 0));
-  // dagre places the top-level frames and loose mounts; an edge runs between the top-level boxes that hold its ends.
+  // `placeLayered` places the top-level frames and loose mounts; an edge runs between the top-level boxes that hold its ends.
   const top = (id: string): string => { let cursor = id; while (container.has(cursor)) cursor = container.get(cursor)!; return cursor; };
   const crossing = [...edges.values()].filter(edge => top(edge.source) !== top(edge.target));
   const placed = placeLayered({
     nodes: tops.map(rect => ({ id: rect.id, width: rect.width, height: rect.height, kind: rect.kind })),
-    edges: crossing.map(edge => ({ ...routeOf(edge), source: top(edge.source), target: top(edge.target), weight: edge.relations.length })),
-    nodesep: COLUMN_GAP, ranksep: 72, margin: MARGIN,
+    edges: crossing.map(edge => ({ ...routeOf(edge), source: top(edge.source), target: top(edge.target) })),
+    margin: MARGIN, room,
   });
   const origin = new Map(placed.boxes.map(box => [box.id, box]));
   const rects = new Map(local.map(rect => {

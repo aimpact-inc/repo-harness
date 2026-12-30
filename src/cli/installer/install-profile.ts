@@ -65,7 +65,7 @@ import {
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot, syncSkillRoots, type SkillHost } from '../../effects/host-skill-roots';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { hashManagedTree } from '../../effects/managed-tree';
-import { readWorkflowPolicyDocument } from '../../effects/state/resolve-effective-state';
+import { readWorkflowPolicyDocument } from '../../effects/state/state-policy';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { capabilitySourceModeOf } from '../../effects/architecture/capability-resolver';
 import { ownedPiPackages, piPackagePresent, piPackageRemoval, piSettingsPath, planPiPackage, recordedPiPackages, removePiPackage, type PiPackageStep } from './pi-package';
@@ -1496,7 +1496,6 @@ function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: 
   const coreFacades = ownedProbeSkills(catalog, 'core', profile).filter(pkg => pkg.kind === 'facade');
   return probe({
     'cli': executableEvidence('rh', env),
-    'effective-state': canonicalEvidence(home, hosts, ['src/cli/commands/state.ts'], env),
     // The mutation guard is an in-process handler bundled in the canonical copy.
     'guards': allOrNone(home, hosts, ['src/cli/hook/mutation-guard.ts', 'scripts/contract-worktree.sh'], env),
     'handoff': canonicalEvidence(home, hosts, ['references/handoff.md'], env),

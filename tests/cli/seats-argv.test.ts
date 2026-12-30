@@ -693,7 +693,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "orchestrator", reposit
       ...[
         "rh arch projection status", "rh arch projection slice", "rh arch prepare", "rh arch checkpoint", "rh arch complete",
         "rh arch verify", "rh arch debt", "rh arch refactor verify", "rh arch refactor resolve", "rh capability resolve",
-        "rh state", "rh doctor", "rh quota", "rh seats pool", "rh mail", "rh ask", "rh run", "bash scripts/check-ci.sh",
+        "rh doctor", "rh quota", "rh seats pool", "rh mail", "rh ask", "rh run", "bash scripts/check-ci.sh",
         "git worktree list", "git merge-tree",
         "git restore --staged -- ./", "git mv -- ./", "git stash push", "git stash list", "git stash show",
       ].map(command => `command(${command})`),

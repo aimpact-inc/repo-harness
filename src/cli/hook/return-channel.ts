@@ -3,13 +3,12 @@
  * Claude Agent spawn prompt. The runtime decides which hosts run this route.
  */
 
-import type { StateInputCollector } from '../../effects/loop/state-input-collector';
 import type { HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookPayload } from './hook-input';
 import { appendStandingOrders } from './standing-orders-context';
 
 export interface ReturnChannelInput {
-  readonly collector: Pick<StateInputCollector, 'getRepoRoot'>;
+  readonly repoRoot: string;
   readonly payload: HookPayload;
 }
 
@@ -32,7 +31,7 @@ export function runReturnChannel(input: ReturnChannelInput): HookHandlerResult {
   const withContract = prompt.includes(RETURN_CONTRACT_MARKER)
     ? prompt
     : `${prompt}\n\n${RETURN_CONTRACT_TEXT}`;
-  const updatedPrompt = appendStandingOrders(input.collector.getRepoRoot(), withContract);
+  const updatedPrompt = appendStandingOrders(input.repoRoot, withContract);
   if (updatedPrompt === prompt) return NO_OUTPUT;
   return {
     exitCode: 0,

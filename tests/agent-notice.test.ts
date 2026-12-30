@@ -10,7 +10,8 @@ import { ArchctxClient, checkpointArchitectureDebt, resolveCompatibleNodeRuntime
 import { ARCHCTX_REQUIRED_VERSION } from '../src/core/architecture/projection';
 import type { ArchctxProviderOptions } from '../src/core/architecture/contracts';
 import type { CapabilityOwnership } from '../src/core/capabilities/registry';
-import { CapabilityOwnershipError, resolveCapabilityOwnership, parseIssueBranch } from '../src/effects/state/resolve-effective-state';
+import { parseIssueBranch } from '../src/effects/state/state-policy';
+import { CapabilityOwnershipError, resolveCapabilityOwnership } from '../src/effects/state/state-capability-ownership';
 import { agentNoticeFixture, noticeOwnership, noticeEnv, registryNoticeFixture, registryProjectedFixture, unignoreNoticeState, writeNoticeRegistry, NOTICE_CAPABILITY } from './helpers/agent-notice';
 import { fixtureCommit, fixtureGit, fixtureWrite, writeStateMachine, STATE_MACHINE_ID } from './helpers/module-repository';
 
@@ -786,7 +787,7 @@ describe('AgentNotice', () => {
     expect(failed.systemMessage).toBe(ARCHIMAP_MESSAGE);
     expect(failed.diagnostics).toBe(`${NOTICE_TIMEOUT}\n`);
     // #1429: the ownership reader still asks for a retry, not an update.
-    expect(() => ownership(options)).toThrow('ARCHCONTEXT_RESOLVE_TIMEOUT: archctx resolve timed out; the architecture notice is skipped for this turn; fix: rh state resolve --json');
+    expect(() => ownership(options)).toThrow('ARCHCONTEXT_RESOLVE_TIMEOUT: archctx resolve timed out; the architecture notice is skipped for this turn; fix: rh doctor --json');
     expect(existsSync(join(root, ARCHIMAP_MARKER))).toBe(true);
     // The map line has its own marker, so the repeated failure prints neither line again.
     const repeated = collectAgentNotice(root, ownership, options);

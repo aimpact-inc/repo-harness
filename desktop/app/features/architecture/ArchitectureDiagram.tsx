@@ -1,9 +1,9 @@
 import { Diagram, type Connection, type DiagramNode } from "dev-ui";
-import { computed, signal, Text, View, type JSX } from "nsh";
+import { cleanup, computed, signal, Text, View, type JSX } from "nsh";
 import { t } from "../../i18n";
 import { Button, cn, popupSurface } from "../../ui";
 import type { MapMarkTone } from "./architecture-map-layers";
-import type { PlacedScene, SceneBox, SceneRoute } from "./architecture-scene";
+import type { PlacedScene, Room, SceneBox, SceneRoute } from "./architecture-scene";
 
 export interface SceneLegendEntry {
   readonly key: string;
@@ -37,8 +37,15 @@ interface SceneNode extends DiagramNode {
   readonly visual: SceneBoxVisual;
 }
 
-/** The zoom of the first view of a map that does not fit: a 12 px title shows at 10 px. */
-const READABLE_ZOOM = 0.85;
+/** The least zoom of the first view, as on the direction board. A map that needs less opens from its top left corner. */
+const READABLE_ZOOM = 0.72;
+
+/** What `Diagram` keeps free around a scene that it fits: the insets and the zoom bar. */
+const FRAMING: Room = { width: 48, height: 96 };
+/** The room changes in steps, so that a small change of the window moves no box. */
+const ROOM_STEP = 40;
+/** How long the window keeps its size before the boxes move, in ms. */
+const ROOM_DELAY = 200;
 
 const MARK_CLASS: Readonly<Record<SceneMark["tone"], string>> = {
   change: "bg-rh-accent-tint text-brand-text",
@@ -178,7 +185,30 @@ export function ArchitectureDiagram(props: {
   readonly legend: readonly SceneLegendEntry[];
   /** Controls at the top right of the canvas. */
   readonly actions?: JSX.Element;
+  /** The controls have a row above the canvas, for a scene with boxes in its top right corner. */
+  readonly actionRow?: boolean;
+  /** Takes the room that the canvas has for a scene, for a layout that fills it. */
+  readonly onRoom?: (room: Room) => void;
 }) {
+  let room: Room | undefined;
+  // The scene waits for its room, so that no other one shows first.
+  const ready = signal(false);
+  let waiting: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => clearTimeout(waiting));
+  const measured = (canvas: Room) => {
+    if (!props.onRoom || !canvas.width || !canvas.height) return;
+    const step = (size: number, free: number) => Math.max(ROOM_STEP, Math.floor((size - free) / ROOM_STEP) * ROOM_STEP);
+    const next = { width: step(canvas.width, FRAMING.width), height: step(canvas.height, FRAMING.height) };
+    clearTimeout(waiting);
+    if (room?.width === next.width && room.height === next.height) return;
+    const give = () => {
+      room = next;
+      props.onRoom?.(next);
+      ready.set(true);
+    };
+    if (room === undefined) give();
+    else waiting = setTimeout(give, ROOM_DELAY);
+  };
   const nodes = computed(() =>
     props.scene.boxes.map((box): SceneNode => {
       const visual = props.view(box);
@@ -224,25 +254,33 @@ export function ArchitectureDiagram(props: {
       accessibilityLabel={props.label}
       class="relative min-h-96 flex-1 overflow-hidden rounded-md border border-border"
     >
-      <Diagram
-        testID="arch-canvas"
-        nodes={nodes()}
-        edges={edges()}
-        selected={props.selected ?? undefined}
-        onSelect={props.onSelect}
-        onSelectEdge={props.routeSelectable ? props.onSelect : undefined}
-        onSurfacePress={() => props.onSelect(null)}
-        fitKey={props.sceneKey}
-        readableZoom={READABLE_ZOOM}
-        wheel="pan"
-        labels={{
-          zoomIn: t("architecture.map.zoomIn"),
-          zoomOut: t("architecture.map.zoomOut"),
-          fit: t("architecture.map.fitLabel"),
-        }}
-        renderNode={(node, { selected }) => <SceneBoxView visual={node().visual} selected={selected()} />}
-      />
-      <If when={props.actions}>
+      <If when={props.actionRow && props.actions}>
+        {(actions) => <View class="flex-row justify-end gap-1.5 border-b border-border p-2">{actions()}</View>}
+      </If>
+      <View class="flex-1" onLayout={({ bounds }) => measured(bounds.size)}>
+        <If when={!props.onRoom || ready()}>
+          <Diagram
+            testID="arch-canvas"
+            nodes={nodes()}
+            edges={edges()}
+            selected={props.selected ?? undefined}
+            onSelect={props.onSelect}
+            onSelectEdge={props.routeSelectable ? props.onSelect : undefined}
+            onSurfacePress={() => props.onSelect(null)}
+            // A scene of another size opens again, so it fills the canvas.
+            fitKey={`${props.sceneKey}:${props.scene.extent.width}x${props.scene.extent.height}`}
+            readableZoom={READABLE_ZOOM}
+            wheel="pan"
+            labels={{
+              zoomIn: t("architecture.map.zoomIn"),
+              zoomOut: t("architecture.map.zoomOut"),
+              fit: t("architecture.map.fitLabel"),
+            }}
+            renderNode={(node, { selected }) => <SceneBoxView visual={node().visual} selected={selected()} />}
+          />
+        </If>
+      </View>
+      <If when={!props.actionRow && props.actions}>
         {(actions) => <View class="absolute top-3 right-3 flex-row gap-1.5">{actions()}</View>}
       </If>
       <If when={props.legend.length > 0}>
