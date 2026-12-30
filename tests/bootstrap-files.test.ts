@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { readFileSync, readdirSync, existsSync, lstatSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, realpathSync, openSync, closeSync } from "fs";
+import { readFileSync, readdirSync, existsSync, lstatSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, realpathSync, symlinkSync, openSync, closeSync } from "fs";
 import { basename, join } from "path";
 import { tmpdir } from "os";
 import { spawnSync } from "child_process";
@@ -272,18 +272,26 @@ exec "${Bun.which("git")!}" "$@"
   }
 
   // gh answers for the Desktop files. Run 1 is a pull_request run of the release tree and run 2 built another tree, so
-  // only run 3 may be downloaded. The release serves the files in $HOME/release-assets with the digests of their bytes.
+  // only run 3 may be downloaded. $HOME/release-assets holds the complete files of the GitHub Release and
+  // $HOME/release-open the unfinished uploads. Every call must name the repository of the release remote.
+  const releaseGhDesktop = `
+if [[ -n "$GH_REPO" || "$GH_HOST" != github.com ]]; then echo 'AMBIENT_GH_REPOSITORY' >&2; exit 1; fi
+if [[ "$1 $2 $5 $7" == "release view owner/repo assets" ]]; then
+  { for file in "$HOME/release-assets/"*; do
+      [[ ! -f "$file" ]] || echo "{\\"name\\":\\"$(basename "$file")\\",\\"state\\":\\"uploaded\\",\\"digest\\":\\"sha256:$(shasum -a 256 "$file" | cut -d' ' -f1)\\"}"
+    done
+    for file in "$HOME/release-open/"*; do
+      [[ ! -f "$file" ]] || echo "{\\"name\\":\\"$(basename "$file")\\",\\"state\\":\\"starter\\",\\"digest\\":null}"
+    done; } | jq -rs "{assets: .} | $9"
+  exit
+fi`;
   const releaseGhDesktopCases = `
   "api repos/owner/repo/actions/workflows/desktop.yml/runs?"*)
     runs='{"workflow_runs":[{"id":1,"event":"pull_request","head_commit":{"tree_id":"'$DESKTOP_TREE'"}},{"id":2,"event":"push","head_commit":{"tree_id":"other"}}'
     [[ -n "$NO_DESKTOP_RUN" ]] || runs+=',{"id":3,"event":"workflow_dispatch","head_commit":{"tree_id":"'$DESKTOP_TREE'"}}'
     jq -r "$4" <<<"$runs]}" ;;
-  "run download") [[ "$3" == 3 ]] || exit 1; cp -R "$HOME/desktop-build/." "$7" ;;
-  "release download") cp "$HOME/release-assets/"*.sha256 "$9" ;;
-  "api repos/owner/repo/releases/tags/"*)
-    for file in "$HOME/release-assets/"*; do
-      echo "{\\"name\\":\\"$(basename "$file")\\",\\"state\\":\\"uploaded\\",\\"digest\\":\\"sha256:$(shasum -a 256 "$file" | cut -d' ' -f1)\\"}"
-    done | jq -rs "{assets: .} | $4" ;;`;
+  "run download") [[ "$3 $5" == "3 owner/repo" ]] || exit 1; mkdir -p "$7"; cp -R "$HOME/desktop-build/." "$7" ;;
+  "release download") mkdir -p "$9"; cp "$HOME/release-assets/"*.sha256 "$9" ;;`;
 
   test("release owner steps bind the command list and the tag readback to the release commit (#2006)", () => {
     const dir = mkdtempSync(join(tmpdir(), "release-owner-"));
@@ -339,7 +347,7 @@ exec "${Bun.which("git")!}" "$@"
       // The real npm config loader runs with the script's env; it needs no network.
       const realNpm = Bun.which("npm")!;
       writeFileSync(join(dir, "bin/npm"), `#!/bin/bash\n[[ -f \"$npm_config_userconfig\" && ! -s \"$npm_config_userconfig\" && -f \"$npm_config_globalconfig\" && ! -s \"$npm_config_globalconfig\" && \"$npm_config_globalconfig\" != \"$npm_config_userconfig\" ]] && echo \"$npm_config_userconfig\" >> \"$HOME/npm-config\"\n${realNpm} config get registry >/dev/null && echo loaded >> \"$HOME/npm-loader\"\n[[ \"$NPM_VIEW\" == published ]] && exit 0\n[[ \"$NPM_VIEW\" == third ]] && { n=$(( $(cat \"$HOME/npm-polls\" 2>/dev/null || echo 0) + 1 )); echo $n > \"$HOME/npm-polls\"; (( n >= 3 )) && { echo \"$2\" | sed 's/.*@//'; exit 0; }; }\n[[ \"$NPM_VIEW\" == error ]] && { echo 'npm error code ETIMEDOUT' >&2; exit 1; }\necho 'npm error code E404 not in this registry' >&2\nexit 1\n`, { mode: 0o755 });
-      writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\ncase "$1 $2" in\n  "repo view") echo owner/repo ;;\n  "api repos/owner/repo") echo 42 ;;${releaseGhDesktopCases}\n  "release view") case "$RELEASE_STATE" in missing) exit 1 ;; draft) d=true p=false ;; prerelease) d=false p=true ;; *) d=false p=false ;; esac; echo "{\\"tagName\\":\\"$3\\",\\"isDraft\\":$d,\\"isPrerelease\\":$p}" ;;\n  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
+      writeFileSync(join(dir, "bin/gh"), `#!/bin/bash${releaseGhDesktop}\ncase "$1 $2" in\n  "api repos/owner/repo") echo 42 ;;${releaseGhDesktopCases}\n  "release view") case "$RELEASE_STATE" in missing) exit 1 ;; draft) d=true p=false ;; prerelease) d=false p=true ;; *) d=false p=false ;; esac; echo "{\\"tagName\\":\\"$3\\",\\"isDraft\\":$d,\\"isPrerelease\\":$p}" ;;\n  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
       const runIn = (cwd: string, args: string[], env: Record<string, string> = {}) => spawnSync("bash", ["scripts/release-owner-steps.sh", ...args], {
         cwd, encoding: "utf8", env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", PATH: `${join(dir, "bin")}:${process.env.PATH}`, ...env },
       });
@@ -355,17 +363,16 @@ exec "${Bun.which("git")!}" "$@"
       expect(existsSync(worktree)).toBe(false);
       expect(plan.stderr).toBe("");
       expect(plan.stdout).toContain(`Release GO: repo-harness ${planVersion} at ${third}`);
-      expect(plan.stdout).toContain(`git worktree add --detach ${worktree} ${third}`);
+      expect(plan.stdout).toContain(`1. git fetch origin && RELEASE_REMOTE=origin bash ${realpathSync(repo)}/scripts/release-owner-steps.sh desktop ${planVersion} ${third} && git worktree add --detach ${worktree} ${third}`);
       expect(plan.stdout).toContain(`2. RELEASE_REMOTE=origin bash ${realpathSync(repo)}/scripts/release-owner-steps.sh guard ${planVersion} ${third} && npm publish --auth-type=web`);
       expect(plan.stdout).toContain(`Skip if repo-harness@${planVersion} is already on npm.`);
-      expect(plan.stdout).toContain(`cd ${worktree} && bun install --frozen-lockfile && RELEASE_REMOTE=origin bash ${realpathSync(repo)}/scripts/release-owner-steps.sh desktop ${planVersion} ${third}\n`);
+      expect(plan.stdout).toContain(`cd ${worktree} && bun install --frozen-lockfile\n`);
       expect(plan.stdout).toContain("mark a step when its command exits 0. A marked step is done and never runs again. An unmarked step is unknown in a continued run.");
       expect(plan.stdout).toContain("Settle npm first: a continued run first runs bash scripts/release-owner-steps.sh wait <package> <version> for each package whose publish step has no mark, and only then reads the states of steps 1 and 2.");
       expect(plan.stdout).toContain(`Done state: a package of ${planVersion} is on npm. Step 1 passed on ${third} before the first publish, so a continued run skips it and runs only: cd ${worktree}`);
       expect(plan.stdout).toContain(`3. bash scripts/release-owner-steps.sh wait repo-harness ${planVersion} && bash scripts/release-owner-steps.sh check published ${planVersion}`);
       expect(plan.stdout).toContain(`4. RELEASE_REMOTE=origin bash ${realpathSync(repo)}/scripts/release-owner-steps.sh tag ${planVersion} ${third}`);
-      expect(plan.stdout).toContain(`5. bash scripts/release-owner-steps.sh notes ${planVersion} ${third} > ${worktree}.notes.md && gh release create v${planVersion}`);
-      expect(plan.stdout).toContain(` --notes-file ${worktree}.notes.md ${worktree}.desktop/*\n`);
+      expect(plan.stdout).toContain(`5. RELEASE_REMOTE=origin bash ${realpathSync(repo)}/scripts/release-owner-steps.sh release ${planVersion} ${third}\n`);
       expect(plan.stdout).toContain(`6. bash scripts/release-owner-steps.sh check tagged ${planVersion} ${third}`);
       // #3830: release prep records managed values from the prepared commit, so plan omits any post-tag record PR step.
       expect(plan.stdout).not.toContain("check-released-managed-values.ts --write");
@@ -393,13 +400,39 @@ exec "${Bun.which("git")!}" "$@"
       addWorktree(worktree, third);
       addWorktree(otherWorktree, third);
       expect(runIn(worktree, ["guard", planVersion, third]).stderr).toContain(`the Desktop archives are missing: ${worktree}.desktop does not exist`);
-      writeDesktopArchives(`${worktree}.desktop`);
+      const desktopDir = `${worktree}.desktop`;
+      const prepareDesktop = (version: string, sha: string, env: Record<string, string> = {}) =>
+        runIn(repo, ["desktop", version, sha], { DESKTOP_TREE: git("rev-parse", `${sha}^{tree}`), ...env });
+      writeDesktopArchives(join(dir, "desktop-build"), true);
+      // Archives without the manifest of a download are not evidence.
+      writeDesktopArchives(join(desktopDir, "files"));
+      expect(runIn(worktree, ["guard", planVersion, third]).stderr).toContain(`${desktopDir} has no manifest`);
+      rmSync(desktopDir, { recursive: true });
+      // The release remote selects the repository, not the environment of gh.
+      expect(prepareDesktop(planVersion, third, { GH_REPO: "fork/repo", GH_HOST: "example.invalid" }).stderr).toBe("");
+      expect(readFileSync(join(desktopDir, "manifest"), "utf8")).toStartWith(`repository owner/repo\ntree ${git("rev-parse", `${third}^{tree}`)}\nrun 3\nsha256:`);
       expect(runIn(worktree, ["guard", planVersion, third]).status).toBe(0);
-      const windowsArchive = join(`${worktree}.desktop`, desktopArchives[3]!);
+      expect(prepareDesktop(planVersion, third, { NO_DESKTOP_RUN: "1" }).status).toBe(0);
+      const windowsArchive = join(desktopDir, "files", desktopArchives[3]!);
+      const windowsBytes = readFileSync(windowsArchive);
+      const windowsSidecar = readFileSync(`${windowsArchive}.sha256`);
+      const guardFiles = (message: string) => expect(runIn(worktree, ["guard", planVersion, third]).stderr).toContain(message);
       writeFileSync(windowsArchive, "changed");
-      expect(runIn(worktree, ["guard", planVersion, third]).stderr).toContain(`${desktopArchives[3]} has the digest`);
+      guardFiles(`${desktopArchives[3]} has the digest`);
+      // An archive of another build with its own matching .sha256 file.
+      writeFileSync(`${windowsArchive}.sha256`, `${new Bun.CryptoHasher("sha256").update("changed").digest("hex")}\n`);
+      guardFiles("differ from the downloaded build");
+      writeFileSync(`${windowsArchive}.sha256`, windowsSidecar);
       rmSync(windowsArchive);
-      expect(runIn(worktree, ["guard", planVersion, third]).stderr).toContain(`has no ${desktopArchives[3]} with its .sha256 file`);
+      guardFiles(`has no regular file ${desktopArchives[3]}`);
+      symlinkSync(join(dir, "desktop-build", `artifact-${desktopArchives[3]}`, desktopArchives[3]!), windowsArchive);
+      guardFiles(`has no regular file ${desktopArchives[3]}`);
+      rmSync(windowsArchive);
+      writeFileSync(windowsArchive, windowsBytes);
+      writeFileSync(join(desktopDir, "files/extra"), "");
+      guardFiles("holds other files than the 4 archives");
+      rmSync(join(desktopDir, "files/extra"));
+      expect(runIn(worktree, ["guard", planVersion, third]).status).toBe(0);
       const guardRefusals: Array<[string, string[], string]> = [
         [repo, [planVersion, third], "the checkout is"],
         [repo, [`9.${process.pid}.0`, third], `/tmp/repo-harness-wt-release-9.${process.pid}.0 does not exist`],
@@ -419,6 +452,10 @@ exec "${Bun.which("git")!}" "$@"
       expect(run("check", "tagged", "1.0.0", first).stdout).toContain(`[release-owner] OK: step 6. Tag v1.0.0 and its GitHub Release are at ${first}`);
       writeFileSync(join(dir, "release-assets", desktopArchives[0]!), "changed");
       expect(run("check", "tagged", "1.0.0", first).stderr).toContain(`has no ${desktopArchives[0]} with the digest of its .sha256 file`);
+      writeDesktopArchives(join(dir, "release-assets"));
+      const releasedSidecar = join(dir, "release-assets", `${desktopArchives[1]}.sha256`);
+      writeFileSync(releasedSidecar, `${readFileSync(releasedSidecar, "utf8")}extra\n`);
+      expect(run("check", "tagged", "1.0.0", first).stderr).toContain(`${desktopArchives[1]}.sha256 holds no lowercase SHA-256 digest`);
       writeDesktopArchives(join(dir, "release-assets"));
       const missingShaTag = run("check", "tagged", "1.0.0");
       expect(missingShaTag.status).toBe(2);
@@ -488,7 +525,7 @@ exec "${Bun.which("git")!}" "$@"
       const amendedPlan = run("plan", "1.8.0");
       expect(amendedPlan.status).toBe(0);
       expect(amendedPlan.stdout).toContain(`Release GO: repo-harness 1.8.0 at ${amendedSha}`);
-      expect(amendedPlan.stdout).toContain(`5. bash scripts/release-owner-steps.sh notes 1.8.0 ${amendedSha} > /tmp/repo-harness-wt-release-1.8.0.notes.md`);
+      expect(amendedPlan.stdout).toContain(`/scripts/release-owner-steps.sh release 1.8.0 ${amendedSha}\n`);
       expect(amendedPlan.stdout).toContain(`6. bash scripts/release-owner-steps.sh check tagged 1.8.0 ${amendedSha}`);
       expect(run("notes", "1.8.0").stdout).toContain("- Amended.");
       expect(run("notes", "1.8.0", amendedSha).stdout).toContain("- Amended.");
@@ -528,7 +565,7 @@ exec "${Bun.which("git")!}" "$@"
       addWorktree(guardWorktree, prepGuard);
       git("push", "-q", "origin", "main");
       git("fetch", "-q", "origin");
-      writeDesktopArchives(`${guardWorktree}.desktop`);
+      expect(prepareDesktop(guardVersion, prepGuard).status).toBe(0);
       expect(runIn(guardWorktree, ["guard", guardVersion, prepGuard]).status).toBe(0);
       writeFileSync(join(repo, "docs/CHANGELOG.md"), `# Changelog\n\n## [${guardVersion}] - 2026-11-14\n\nAmended guard.\n\n### Upgrade\n\nRun step ${guardVersion}.\n\n### Changed\n\n- Amended.\n`);
       git("commit", "-qam", "amend guard release notes");
@@ -537,6 +574,8 @@ exec "${Bun.which("git")!}" "$@"
       git("fetch", "-q", "origin");
       const supersededGuard = runIn(guardWorktree, ["guard", guardVersion, prepGuard]);
       expect(supersededGuard.status).toBe(1);
+      // The archives of the superseded commit do not serve the amended release.
+      expect(prepareDesktop(guardVersion, amendedGuard).stderr).toContain("holds the archives of another commit or repository");
       expect(supersededGuard.stderr).toContain(`saved release commit ${prepGuard} is superseded by ${amendedGuard} on origin/main`);
       // The wait polls npm until it shows the version; one that never shows fails with the package name.
       const waitEnv = { RELEASE_WAIT_INTERVAL: "0", RELEASE_WAIT_POLLS: "5" };
@@ -633,7 +672,7 @@ print(json.dumps({
     const version = `2.${slot}.${process.pid}-${nonce}`;
     const worktree = `/tmp/repo-harness-wt-release-${version}`;
     const repo = join(dir, "repo");
-    expect(existsSync(worktree)).toBe(false);
+    expect(existsSync(worktree) || existsSync(`${worktree}.desktop`)).toBe(false);
     try {
       const calls = join(dir, "calls");
       writeFileSync(calls, "");
@@ -693,7 +732,7 @@ print(json.dumps({
       );
       writeFileSync(
         join(dir, "bin/gh"),
-        `#!/bin/bash\ncase "$1 $2" in\n  "repo view") echo owner/repo ;;\n  "api repos/owner/repo") echo 42 ;;${releaseGhDesktopCases}\n  "release create")\n    echo "gh $*" >> "$CALLS"\n    prev=""\n    for arg in "$@"; do\n      if [[ "$prev" == --notes-file ]]; then cp "$arg" "$HOME/release-notes.txt"; fi\n      if [[ "$arg" == */repo-harness-desktop-* ]]; then mkdir -p "$HOME/release-assets"; cp "$arg" "$HOME/release-assets/"; fi\n      prev="$arg"\n    done\n    if [[ "\${FAIL_STEP:-}" == gh-release ]]; then echo 'SIMULATED_GH_RELEASE_FAIL' >&2; exit 1; fi\n    : >"$HOME/release-created"\n    exit 0\n    ;;\n  "release view")\n    [[ -f "$HOME/release-created" ]] || exit 1\n    echo "{\\"tagName\\":\\"$3\\",\\"isDraft\\":false,\\"isPrerelease\\":false}"\n    ;;\n  *) exit 1 ;;\nesac\n`,
+        `#!/bin/bash${releaseGhDesktop}\ncase "$1 $2" in\n  "api repos/owner/repo") echo 42 ;;${releaseGhDesktopCases}\n  "release create")\n    echo "gh $*" >> "$CALLS"\n    prev=""\n    for arg in "$@"; do\n      if [[ "$prev" == --notes-file ]]; then cp "$arg" "$HOME/release-notes.txt"; fi\n      prev="$arg"\n    done\n    if [[ "\${FAIL_STEP:-}" == gh-release ]]; then echo 'SIMULATED_GH_RELEASE_FAIL' >&2; exit 1; fi\n    echo true >"$HOME/release-draft"\n    ;;\n  "release upload")\n    name="$(basename "$4")"; echo "gh release upload $name" >> "$CALLS"\n    mkdir -p "$HOME/release-assets" "$HOME/release-open"\n    if [[ "\${FAIL_UPLOAD:-}" == "$name" ]]; then : >"$HOME/release-open/$name"; echo 'SIMULATED_UPLOAD_FAIL' >&2; exit 1; fi\n    rm -f "$HOME/release-open/$name"; cp "$4" "$HOME/release-assets/"\n    ;;\n  "release edit") echo "gh $*" >> "$CALLS"; echo false >"$HOME/release-draft" ;;\n  "release view")\n    [[ -f "$HOME/release-draft" ]] || { echo 'release not found' >&2; exit 1; }\n    if [[ "$7" == isDraft ]]; then cat "$HOME/release-draft"; else echo "{\\"tagName\\":\\"$3\\",\\"isDraft\\":$(<"$HOME/release-draft"),\\"isPrerelease\\":false}"; fi\n    ;;\n  *) exit 1 ;;\nesac\n`,
         { mode: 0o755 },
       );
 
@@ -834,7 +873,9 @@ print(json.dumps({
       const damaged = runReleaseTty("yes");
       expect(damaged.status).toBe(1);
       expect(damaged.stderr).toContain(`${desktopArchives[0]} has the digest`);
-      expect(readCalls()).toEqual(["bun install --frozen-lockfile", "bun install --frozen-lockfile"]);
+      // Both stop before the local release setup.
+      expect(readCalls()).toEqual([]);
+      expect(existsSync(worktree)).toBe(false);
       expect(existsSync(`${worktree}.desktop`)).toBe(false);
       expect(git("tag", "-l", `v${version}`)).toBe("");
     });
@@ -880,9 +921,11 @@ print(json.dumps({
         `npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=`,
         `check-release-published ${version} --before-tag`,
       ]);
-      expect(callList).toHaveLength(4);
-      expect(callList[3]).toContain(`gh release create v${version} --repo owner/repo --verify-tag --title repo-harness ${version} --notes-file `);
-      for (const name of desktopArchives) expect(callList[3]).toContain(`/${name} `);
+      expect(callList[3]).toContain(`gh release create v${version} --repo owner/repo --draft --verify-tag --title repo-harness ${version} --notes-file `);
+      expect(callList.slice(4)).toEqual([
+        ...desktopArchives.flatMap((name) => [`gh release upload ${name}`, `gh release upload ${name}.sha256`]),
+        `gh release edit v${version} --repo owner/repo --verify-tag --draft=false --latest`,
+      ]);
       expect(readFileSync(join(dir, "release-notes.txt"), "utf8")).toContain(`Run step ${version}.`);
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
     });
@@ -892,7 +935,7 @@ print(json.dumps({
       const res = runReleaseTty("yes");
       expect(res.status).toBe(0);
       expect(res.stdout).toContain(`[release-owner] step: reuse worktree ${worktree} at ${sha}`);
-      expect(readCalls()).toHaveLength(4);
+      expect(readCalls()).toHaveLength(13);
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
     });
   });
@@ -921,10 +964,10 @@ print(json.dumps({
   });
 
   test("the release guard accepts HTTPS fetch and SSH push for the same GitHub repository (#4020)", () => {
-    withReleaseRunFixture(8, ({ sha, worktree, git, runPrintedPublishStep, readCalls }) => {
+    withReleaseRunFixture(8, ({ version, sha, worktree, git, runPrintedPublishStep, runShellCommand, readCalls }) => {
       git("worktree", "add", "-q", "--detach", worktree, sha);
       git("remote", "set-url", "--push", "origin", releaseSshUrl);
-      writeDesktopArchives(`${worktree}.desktop`);
+      expect(runShellCommand(`bash scripts/release-owner-steps.sh desktop ${version} ${sha}`).status).toBe(0);
 
       expect(runPrintedPublishStep().status).toBe(0);
       expect(readCalls()).toEqual(["npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED="]);
@@ -957,6 +1000,43 @@ print(json.dumps({
       ]);
       expect(git("tag", "-l", `v${version}`)).toBe("");
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+    });
+  });
+
+  test("release owner step 5 resumes an interrupted draft and publishes only the files of the Desktop build", () => {
+    withReleaseRunFixture(13, ({ dir, version, sha, readPrintedStep, runShellCommand, readCalls }) => {
+      // plan refuses once the tag exists, so the saved list supplies the later steps.
+      const [step4, step5, step6] = [4, 5, 6].map(readPrintedStep) as [string, string, string];
+      expect(runShellCommand(`bash scripts/release-owner-steps.sh desktop ${version} ${sha}`).status).toBe(0);
+      expect(runShellCommand(step5).stderr).toContain(`tag v${version} on origin is not at the release commit`);
+      expect(runShellCommand(step4).status).toBe(0);
+
+      const interrupted = runShellCommand(step5, { FAIL_UPLOAD: desktopArchives[1]! });
+      expect(interrupted.status).toBe(1);
+      expect(interrupted.stderr).toContain(`the upload of ${desktopArchives[1]} failed. Run this step again`);
+      expect(readFileSync(join(dir, "release-draft"), "utf8")).toBe("true\n");
+
+      // A complete file with other bytes is never replaced, and an unknown file keeps the draft unpublished.
+      const uploaded = join(dir, "release-assets", desktopArchives[0]!);
+      const bytes = readFileSync(uploaded);
+      writeFileSync(uploaded, "other");
+      expect(runShellCommand(step5).stderr).toContain(`the draft v${version} has another ${desktopArchives[0]}`);
+      writeFileSync(uploaded, bytes);
+      writeFileSync(join(dir, "release-assets/extra"), "");
+      expect(runShellCommand(step5).stderr).toContain(`the files of the GitHub Release v${version} differ from the Desktop build`);
+      rmSync(join(dir, "release-assets/extra"));
+      expect(readFileSync(join(dir, "release-draft"), "utf8")).toBe("true\n");
+
+      const resumed = runShellCommand(step5);
+      expect(resumed.stderr).toBe("");
+      expect(resumed.status).toBe(0);
+      expect(readFileSync(join(dir, "release-draft"), "utf8")).toBe("false\n");
+      const calls = readCalls();
+      expect(calls.filter((call) => call.startsWith("gh release create"))).toHaveLength(1);
+      expect(calls.filter((call) => call === `gh release upload ${desktopArchives[0]}`)).toHaveLength(1);
+      expect(runShellCommand(step5).status).toBe(0);
+      expect(readCalls()).toEqual(calls);
+      expect(runShellCommand(step6).status).toBe(0);
     });
   });
 

@@ -156,8 +156,8 @@ export function checkConsistency(repoRoot: string = REPO_ROOT): ConsistencyResul
     }
   }
 
-  // The npm package has no desktop/ directory, so its copy of this script skips the check.
-  if (usingLocalSkillManifest && pkg.name === "repo-harness" && existsSync(join(repoRoot, "desktop"))) {
+  // Only a checkout has tsconfig.json and the Desktop manifests. The npm package and the CLI inside Desktop have neither.
+  if (usingLocalSkillManifest && pkg.name === "repo-harness" && existsSync(join(repoRoot, "tsconfig.json"))) {
     for (const file of ["desktop/nsh.json", "desktop/package.json"]) {
       const { version } = JSON.parse(readFileSync(join(repoRoot, file), "utf-8"));
       if (version !== packageJsonVersion) {
