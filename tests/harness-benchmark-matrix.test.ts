@@ -899,6 +899,18 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     }, 30_000);
   });
 
+  test('a scenario id cannot place an arm outside the run root', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-scenario-id-'));
+    try {
+      const manifest = loadHarnessScenarioManifest('evals/harness/regressions.json');
+      const path = join(dir, 'manifest.json');
+      for (const id of ['../../victim', '..', '.', 'a/b', 'a\\b', '/victim']) {
+        writeFileSync(path, JSON.stringify({ ...manifest, scenarios: [{ ...manifest.scenarios[0], id }] }));
+        expect(() => loadHarnessScenarioManifest(path), id).toThrow('not a single path component');
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('lessons-derived regression manifest validates and every scenario fails on the unmodified seed', () => {
     const manifest = loadHarnessScenarioManifest('evals/harness/regressions.json');
     expect(manifest.protocol).toBe('repo-harness-profile-benchmark/scenarios/v1');

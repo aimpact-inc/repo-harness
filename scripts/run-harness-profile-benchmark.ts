@@ -434,6 +434,10 @@ export function loadHarnessScenarioManifest(path = DEFAULT_MANIFEST): HarnessSce
       || scenario.expected_paths.some((entry) => typeof entry !== 'string' || entry.trim().length === 0)) {
       throw new Error('benchmark manifest scenario entry is invalid');
     }
+    // The id is a directory name in the run root, and the exit hook deletes the home in that directory.
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(scenario.id)) {
+      throw new Error(`benchmark scenario id is not a single path component: ${scenario.id}`);
+    }
     if (seenIds.has(scenario.id)) {
       throw new Error(`duplicate benchmark scenario id: ${scenario.id}`);
     }
