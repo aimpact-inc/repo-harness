@@ -153,7 +153,7 @@ sequenceDiagram
 ## 3. P3：设计决策与不变量
 ### 3.1 必须保持的不变量
 
-1. **PR 只跑 typecheck 和受影响测试，main 每天跑全量。** `ci.yml` 的 `affected` 模式运行 `bash scripts/check-ci.sh affected`（`.github/workflows/ci.yml:154`）。`schedule` 每天触发一次（`ci.yml:8`）。来源：PR #483、PR #625。文档路径只选 `scripts/ci-documentation-consumers.ts` 扫出的测试。HOME isolation 任务按 `home_isolation` 输出触发：它读取测试 import 与 bunfig preload，CI 实现变更也触发这个任务。只有标志为 `false` 时 Required / CI 才接受该 job 的 skip；daily 仍然覆盖。
+1. **PR 只跑 typecheck 和受影响测试，main 每天跑全量。** `ci.yml` 的 `affected` 模式运行 `bash scripts/check-ci.sh affected`（`.github/workflows/ci.yml:154`）。`schedule` 每天触发一次（`ci.yml:8`）。来源：PR #483、PR #625。文档路径只选 `scripts/ci-documentation-consumers.ts` 扫出的测试。PR 的类型、边界、架构和 ledger 检查在一个 `static-checks` job 里运行。HOME isolation、Windows 和 Desktop 打包 job 只在 daily 运行。
 2. **覆盖选择不确定时失败。** `selectCoverage` 是纯函数（`scripts/select-ci-coverage.ts`）。缺少端点、diff 不可用和 checkout 不匹配时，selection 失败。没有消费者的未知路径也失败（`selectAffectedTests`）。selection 不用全量覆盖代替未知覆盖。
 3. **一个测试清单和一个分片计划。** `scripts/select-test-suite.ts` 拥有本地和 CI 的测试清单与分片计划（PR #504、#2242）。selection job 只计算一次计划：`scripts/select-ci-coverage.ts` 把 `.ci-affected-tests.json` 写成 `CI_SHARD_TOTAL` 个数组，各数组互不重叠，并集等于选中的测试，否则以 `Invalid shard plan` 失败。权重来自 daily `functional` job 存入 `actions/cache` 的实测时长（`test-durations-<run_id>-<run_attempt>`，只在 `refs/heads/main` 保存），selection 用 `TEST_DURATIONS_FILE` 读取；没有记录的文件取中位数，没有表时权重相等。时长只改变平衡和运行顺序，不改变运行的文件。PR 的 `verify` 是三个 matrix shard，每个 shard 只跑计划里自己的数组，shard 0 另跑 typecheck（`CI_SHARD`，`scripts/check-ci.sh`）；测试后每个 shard 用 JUnit 报告证明自己的文件都已运行，缺报告时以 `[ci] missing test report: <file>` 失败。
 4. **每个测试文件都在隔离的 HOME 和 TMPDIR 里运行。** `bunfig.toml` 预加载 `tests/preload-home-isolation.ts`。HOME 或 TMPDIR 不在临时目录时，预加载拒绝运行（`preload-home-isolation.ts:37`）。来源：PR #518。
@@ -382,6 +382,10 @@ outside the trigger sets can be found only by the daily full run.
 ## 2026-12-20 Retire the native OAR acceptance job (#4359)
 
 The macOS `native-oar` job and its `native_oar` selection output are removed with the OAR review host. `select-ci-coverage.ts` selects only the `home_isolation` platform job from workflow test imports and configured preloads. `tests/acceptance-receipt.test.ts` runs in the normal lanes; tests for the retired review round are removed. `scripts/select-ci-coverage.ts`, `scripts/check-ci.sh` and `.github/workflows/ci.yml` follow the reduced job set.
+
+## 2026-12-31 Platform jobs move to the daily run
+
+A code PR started 19 jobs, and the account runs at most 20 at once. The PR waited for runners, not for tests. The four static jobs and TestBudget are now steps of `static-checks`. HOME isolation, the Windows suites and the Desktop packages run in the daily run, and `ci.yml` calls `desktop.yml`, so a Desktop failure opens a repair issue. The `home_isolation` selection output is removed. A platform fault can reach `main` and stay until the next daily run; `probe.yml` runs named tests on one system before the merge.
 
 ## 2026-10-11 之前的 §3 原文（移入历史）
 

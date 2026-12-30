@@ -48,7 +48,7 @@ The `architecture` lane runs `rh arch projection check --json`
 and fails when the status is not `noop`. When `ARCHITECTURE_SUMMARY` names a
 file, the lane writes the JSON summary there. The daily report puts it in the
 repair issue. `architecture-advisory --base <ref>` is the PR lane, and
-`Required / CI` reads its job. It first runs the package-local archctx
+`Required / CI` reads the `Static checks` job that runs it. It first runs the package-local archctx
 `constraints check --json` and fails unless `constraint.surface.plugin-internals` (ADR-0002 rule 5) was
 evaluated with 0 violations, `coverage: complete`, no reason codes and no
 unresolved imports. It does not read the archctx exit code or the global status.
@@ -94,13 +94,8 @@ An unknown path without a consumer fails selection. In a mixed diff, a path that
 passes `isDocumentationPath` selects every test that
 `scripts/ci-documentation-consumers.ts` finds. A documentation-only diff selects
 only the tests that name a changed document; with none, selection outputs mode
-`documentation` and no build or test job runs. The HOME platform job has its own
-output: `home_isolation`.
-The HOME matrix uses its workflow test imports and the configured test preloads.
-CI implementation changes trigger the job. It skips only when its output is
-`false`. Required / CI accepts a skip only with that exact output. Daily runs
-the job.
-Documentation paths select scanned consumers and usually skip the platform job.
+`documentation` and no build or test job runs. The HOME matrix, the Windows
+jobs and the Desktop packages run only in the daily run on `main`.
 
 Replay the selector over recent history before claiming a lane split works:
 

@@ -22,7 +22,10 @@ prep runs `bun scripts/changelog-fragments.ts assemble --version <x.y.z> --date 
 to move those entries into `## [x.y.z]` and delete the fragment files.
 
 A release depends on green CI for the release SHA. The daily functional CI
-lane runs the expensive benchmark tests and tarball install smoke. Use
+lane runs the expensive benchmark tests and tarball install smoke. Pull requests
+run no macOS, Windows or Desktop package job, so the daily run on the release SHA
+is the only evidence for them. When the last daily run is older than the release
+SHA, start one with `gh workflow run ci.yml --ref main`. Use
 `bun run check:release` to repeat those checks locally on an unpublished
 candidate when needed. Both lanes set `REPO_HARNESS_TEST_EXPENSIVE=1` to enable
 the real install cases.

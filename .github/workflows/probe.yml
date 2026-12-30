@@ -116,8 +116,6 @@ jobs:
             bun scripts/select-test-suite.ts reports "$BUN_TEST_JUNIT_DIR" "${files[@]}"
             if [[ "$status" -ne 0 ]]; then exit "$status"; fi
           done
-      - run: sudo apt-get update && sudo apt-get install -y jq rsync
-        if: inputs.lane == 'affected-shard'
       - if: inputs.lane == 'affected-shard'
         run: |
           git config --global user.name 'github-actions[bot]'
