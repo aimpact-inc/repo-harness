@@ -564,7 +564,7 @@ describe('Pi package and skill installation', () => {
       expect(installPiPackage(f.source, true, f.env).created).toBe(true);
       editRecordedText(f, piAliases(f).entry);
       const before = readFileSync(f.settings);
-      expect(() => prepareInstallSelectionSwitch(away, f.env, join(f.root, 'transaction'), 'local')).toThrow(`refusing plugin switch because managed surface drifted: ${f.source}`);
+      expect(() => prepareInstallSelectionSwitch(away, f.env, join(f.root, 'transaction'), 'local')).toThrow(`${f.source}. rh does not delete an edited entry. Remove its entry from packages in ${f.settings} `);
       expect(readFileSync(f.settings).equals(before)).toBe(true);
     });
   });

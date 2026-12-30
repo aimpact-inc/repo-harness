@@ -5,7 +5,7 @@ import { configureRequiredHerdrSkill } from '../src/cli/commands/herdr-skill';
 import { ownedSkillIsIntact } from '../src/effects/host-config/herdr-skill-marker';
 import { loadSkillSurfaceCatalog } from '../src/core/skill-surface/bundled-catalog';
 import { describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { spawnSync, type SpawnSyncReturns } from 'child_process';
 import { createHash } from 'crypto';
 import { tmpdir } from 'os';
@@ -25,6 +25,8 @@ import {
   installStateStatus,
   planInstallSelection,
   prepareInParentTransaction,
+  planSkillSync,
+  retirePluginSkills,
   prepareInstallSelectionSwitch,
   previewWazaHostConfigRetirement,
   readInstallState,
@@ -2378,7 +2380,48 @@ describe('install selection', () => {
     });
   }));
 
-  test('selection switch removes intact retired colab and strategy-memory skill records before dropping them', () => withHome((env) => {
+  test.skipIf(process.platform !== 'darwin').each([false, true])('a device number that changed at a reboot does not keep an unchanged retired skill (linked skill root: %s), and a rollback puts it back', (linked) => withHome((env) => {
+    const link = join(env.HOME!, '.claude', 'skills', 'obsidian-memory');
+    if (linked) {
+      const dotfiles = join(env.HOME!, 'dotfiles');
+      mkdirSync(dotfiles);
+      mkdirSync(dirname(dirname(link)), { recursive: true });
+      symlinkSync(dotfiles, dirname(link), 'dir');
+    }
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(env.HOME!, link, 'dir');
+    const key = pathRecordKey(env, link);
+    const [device, ...rest] = observeEntryIdentity(link)!.split(':');
+    seedPathRecords(env, { [key]: {
+      owner: 'strategy-memory', host: 'claude', kind: 'created', baseline: { state: 'unknown' },
+      committed: { type: 'symlink', target: env.HOME! }, identity: [Number(device) + 1, ...rest].join(':'),
+    } });
+    const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
+    expect(retirePluginSkills(env, tx.backup_root).map((entry) => entry.action)).toEqual(['removed']);
+    expect(lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
+    rollbackInstallHostTransaction(tx);
+    expect(readlinkSync(link)).toBe(env.HOME!);
+    expect(ownedPath(env, link)?.owner).toBe('strategy-memory');
+  }));
+
+  test('skill sync does not adopt a retired Pi link that the user recreated with the same target, so the cleanup keeps it', () => withHome((env) => {
+    const link = join(hostSkillRoot(env.HOME!, 'pi', env), 'obsidian-memory');
+    const target = join(env.HOME!, 'gone', 'obsidian-memory');
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(target, link, 'dir');
+    seedPathRecords(env, { [pathRecordKey(env, link)]: {
+      owner: 'pi', host: 'pi', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target }, identity: observeEntryIdentity(link)!,
+    } });
+    renameSync(link, join(env.HOME!, 'previous-link'));
+    symlinkSync(target, link, 'dir');
+    expect(planSkillSync(['pi'], env).declared.map((entry) => entry.path)).not.toContain(link);
+    const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
+    expect(retirePluginSkills(env, tx.backup_root).map((entry) => entry.action)).toEqual(['kept_edited']);
+    expect(readlinkSync(link)).toBe(target);
+    commitInstallHostTransaction(tx);
+  }));
+
+  test('retired plugin skills go when unchanged, stay when edited, and never stop a selection switch', () => withHome((env) => {
     writeManagedHostSurfaces(env, []);
     applyInstallSelection([], [], env, new Date('2026-01-01T00:00:00Z'));
     const obsidianDir = join(env.HOME!, '.codex', 'skills', 'obsidian-memory');
@@ -2390,6 +2433,14 @@ describe('install selection', () => {
     mkdirSync(dirname(colabLink), { recursive: true });
     symlinkSync(colabTarget, colabLink, 'dir');
     writePath(join(stagedMd, 'SKILL.md'), '# obsidian-markdown\n');
+    const piLink = join(hostSkillRoot(env.HOME!, 'pi', env), 'obsidian-memory');
+    mkdirSync(dirname(piLink), { recursive: true });
+    // The package that held the target is already replaced, so the link is broken.
+    symlinkSync(join(env.HOME!, 'gone', 'obsidian-memory'), piLink, 'dir');
+    const edited = join(env.HOME!, '.claude', 'skills', 'obsidian-cli');
+    writePath(join(edited, 'SKILL.md'), '# obsidian-cli\n');
+    const editedHash = hashManagedTree(edited);
+    writePath(join(edited, 'SKILL.md'), '# my edit\n');
     const unrelated = join(env.HOME!, '.codex', 'skills', 'unrelated-skill');
     seedPathRecords(env, {
       ...readPathRecords(env),
@@ -2405,6 +2456,14 @@ describe('install selection', () => {
         owner: 'strategy-memory', host: 'staged', kind: 'created', baseline: { state: 'unknown' },
         committed: { type: 'directory', sha256: hashManagedTree(stagedMd) },
       },
+      [pathRecordKey(env, piLink)]: {
+        owner: 'pi', host: 'pi', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'symlink', target: join(env.HOME!, 'gone', 'obsidian-memory') },
+      },
+      [pathRecordKey(env, edited)]: {
+        owner: 'strategy-memory', host: 'claude', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: editedHash },
+      },
       [pathRecordKey(env, unrelated)]: {
         owner: 'strategy-memory', host: 'codex', kind: 'created', baseline: { state: 'unknown' },
         committed: { type: 'directory', sha256: 'sha256:' + '0'.repeat(64) },
@@ -2414,12 +2473,23 @@ describe('install selection', () => {
 
     const tx = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
     prepareInstallSelectionSwitch([], env, tx.backup_root, 'local');
+    expect(existsSync(obsidianDir)).toBe(true);
+    const actions = new Map(retirePluginSkills(env, tx.backup_root).map((entry) => [entry.path, entry.action]));
+    expect(actions.get(pathRecordKey(env, edited))).toBe('kept_edited');
+    // A repeat that finds only the kept copy does not write the ledger again.
+    const ledgerFile = observeEntryIdentity(hostConfigPaths(env).ledger);
+    expect(retirePluginSkills(env, tx.backup_root).map((entry) => entry.action)).toEqual(['kept_edited']);
+    expect(observeEntryIdentity(hostConfigPaths(env).ledger)).toBe(ledgerFile);
+    expect([obsidianDir, colabLink, stagedMd, piLink].map((path) => actions.get(pathRecordKey(env, path)))).toEqual(['removed', 'removed', 'removed', 'removed']);
     applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'), tx);
     commitInstallHostTransaction(tx);
 
     expect(existsSync(obsidianDir)).toBe(false);
     expect(lstatSync(colabLink, { throwIfNoEntry: false })).toBeUndefined();
     expect(existsSync(stagedMd)).toBe(false);
+    expect(lstatSync(piLink, { throwIfNoEntry: false })).toBeUndefined();
+    expect(readFileSync(join(edited, 'SKILL.md'), 'utf8')).toBe('# my edit\n');
+    expect(ownedPath(env, edited)?.owner).toBe('strategy-memory');
     expect(ownedPath(env, obsidianDir)).toBeNull();
     expect(ownedPath(env, colabLink)).toBeNull();
     expect(ownedPath(env, stagedMd)).toBeNull();
