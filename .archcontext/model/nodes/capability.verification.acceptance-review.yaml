@@ -7,7 +7,7 @@ layer: "effects"
 summary: "Verifies and publishes structured acceptance receipts under policy-scoped review admissions and collects receipts from review seats."
 responsibilities:
   - "Record and verify the structured AcceptanceReceipt against the current protected review admission, a fresh provider issue-goal observation, policy base, required check coverage and verification evidence."
-  - "Publish acceptance claims, one COMMENT PR review and acceptance records, and collect review seat receipts through the same path."
+  - "Publish one COMMENT PR review and one acceptance record for each receipt, and collect review seat receipts through the same path."
   - "Prepare the deterministic change assessment for the review subject."
   - "Provide shared protected admission storage, exact current source selection and provider goal reobservation to task sessions, evidence and external bindings independently of review execution."
   - "Verify one local cosign against the live decision, scope, evidence and PR head. Keep its receipt separate from review acceptance."
