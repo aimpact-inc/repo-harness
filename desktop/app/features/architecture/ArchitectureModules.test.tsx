@@ -121,7 +121,8 @@ describe("Architecture page", () => {
   test("a press on a module opens its focus, and the way back shows every module", async () => {
     const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-arch");
-    const frame = "id:arch-canvas-node-domain:coordination";
+    // The overview frames every domain; the focus has the module itself in place of its domain.
+    const frame = "operator · 1";
     expect(app.shows(frame)).toBe(true);
     expect(app.shows("id:arch-modules-all")).toBe(false);
     await app.press("id:arch-canvas-node-capability.core.operator");
