@@ -1,0 +1,50 @@
+/** A direction board in the format of the board rules, with every standing. The text is made up. */
+export const BOARD_TEXT = `# Project direction
+
+**[Goal](https://example.com/goal)** Let one person steer many agents with little attention.
+
+## Open & Disputed v2
+
+- P7 waits for a measurement. See [the thread](https://example.com/thread).
+
+## Overall v3
+
+- **M1** [Decided · Owner] G · [Contract](https://example.com/m1) — Define how people write, read and challenge the board.
+- **M2** [Decided · Owner] G · [Communication](https://example.com/m2) — A busy agent reads its mail after the current tools.
+- **M3** [Decided · Owner] G · [View](https://example.com/m3) — Show the board for reading only.
+- **P1** [Decided · PM] G · [Portability](https://example.com/p1) — Keep the contract usable across runtimes.
+- **P13** [Decided · Owner] M2 · [Delivery route](https://example.com/p13) — The mailbox queues notices.
+- **P14** [Assumed] M2 · [Manual trial](https://example.com/p14) — The contract can be tested without live push.
+- **P7** [Open] M2 · [Retry limit](https://example.com/p7) — How often a notice is sent again.
+
+\`\`\`mermaid
+flowchart TD
+  G(["Goal"])
+  G --> M1["M1 Contract"]
+  G --> M2["M2 Communication"]
+  G --> M3["M3 View"]
+  G --> P1["P1 Portability"]
+  M2 --> P13["P13 Delivery route"]
+  M2 -.-> P14["P14 Manual trial"]
+  P7["P7 Retry limit"]
+\`\`\`
+
+## Expansion · M1 Contract v2
+
+- **P2** [Decided · Owner] M1 · [One writer](https://example.com/p2) — Only the PM writes.
+  Workers read and ask the PM.
+- **P8** [Decided · Owner] P2 · [PM discretion](https://example.com/p8) — The PM may change the board without asking, then reports.
+- **P4** [Decided · Owner] M1 · [Recovery](https://example.com/p4) — Keep dropped factors and their reasons.
+
+\`\`\`mermaid
+flowchart LR
+  M1(["Contract"])
+  M1 --> P2["P2 One writer"]
+  P2 --> P8["P8 PM discretion"]
+  M1 --> P4["P4 Recovery"]
+\`\`\`
+
+## Earlier options
+
+[History](https://example.com/history)
+`;

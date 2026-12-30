@@ -4,6 +4,7 @@
 //
 // Everything here is for a chart that leads down: `across` is x and `along` is y. A chart that leads right is the same
 // with the two exchanged.
+import "../../contracts/shims/runtime-polyfills";
 import * as dagre from "@dagrejs/dagre";
 import type { Point } from "nsh";
 import type { DirectionGraph } from "./graph";
