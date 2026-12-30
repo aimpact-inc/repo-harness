@@ -512,6 +512,27 @@ function releaseActiveExpensiveRunLock(): void {
   ACTIVE_EXPENSIVE_RUN_LOCK = null;
 }
 
+// Every home that can hold a copy of the Codex auth.json. The exit hook deletes
+// them after a pass, an error and a signal.
+const BENCHMARK_HOMES = new Set<string>();
+
+function trackBenchmarkHome(home: string): void {
+  if (BENCHMARK_HOMES.size === 0) process.once('exit', removeBenchmarkHomes);
+  BENCHMARK_HOMES.add(home);
+}
+
+function removeBenchmarkHomes(): void {
+  for (const home of BENCHMARK_HOMES) {
+    try {
+      rmSync(home, { recursive: true, force: true });
+      BENCHMARK_HOMES.delete(home);
+    } catch (error) {
+      console.error(`benchmark home not deleted, it can hold a credential copy: ${home}: ${(error as Error).message}`);
+      process.exitCode = 1;
+    }
+  }
+}
+
 export function installProducerSignalCleanup(): void {
   let terminating = false;
   for (const [signal, exitCode] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]] as const) {
@@ -1130,6 +1151,7 @@ function prepareProfileBase(
   const workspace = join(baseRoot, 'workspace');
   const home = join(baseRoot, 'home');
   initializeBenchmarkWorkspace(seed, workspace);
+  trackBenchmarkHome(home);
   mkdirSync(home, { recursive: true });
   if (provider === 'codex') copyCodexAuthOnly(home);
   projectHarnessBase(baseInstallProfile(profile), provider, workspace, home, runtimeArtifact);
@@ -2250,6 +2272,7 @@ async function executeRun(
   codexProjectDocMaxBytes?: number,
 ): Promise<BenchmarkRunRecord> {
   const runRoot = dirname(layout.workspace);
+  trackBenchmarkHome(layout.home);
   createRunOverlay(base, layout, scenario, provider);
   const workspace = realpathSync(layout.workspace);
   const hostRoot = realpathSync(layout.home);
@@ -2269,9 +2292,9 @@ async function executeRun(
   const poll = setInterval(() => {
     if (firstEdit === null && benchmarkChangedFiles(workspace, baselineRevision).length > 0) firstEdit = Date.now() - started;
   }, 50);
-  const providerResult = await providerPromise;
+  // An active poll keeps the process alive, so clear it also when the provider cannot start.
+  const providerResult = await providerPromise.finally(() => clearInterval(poll));
   const { stdout, stderr, exitCode } = providerResult;
-  clearInterval(poll);
   const duration = Date.now() - started;
   mkdirSync(runRoot, { recursive: true });
   writeFileSync(join(runRoot, 'provider.jsonl'), stdout);
