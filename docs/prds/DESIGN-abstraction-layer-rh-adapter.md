@@ -7,10 +7,20 @@
 | Mode | Board writer | Coordination |
 | --- | --- | --- |
 | Direct | The current lead also does the work. | No mandatory coordination comments or separate PM session. |
-| Collaborative | The lead maintains direction. | Writers raise changes through their existing channel. Preserve file ownership. |
-| Batch | The orchestrator maintains direction. | Use existing claims, issue records, holds and mailbox delivery. |
+| Collaborative | The lead maintains direction. | Writers propose board changes in the board issue and raise other changes through their existing channel. Preserve file ownership. |
+| Batch | The orchestrator maintains direction. | Workers propose board changes in the board issue. Use existing claims, issue records, holds and mailbox delivery. |
 
 Use the [current development flow](../reference-configs/agentic-development-flow.md#daily-flow). The board does not change the mode. A solo reader can compare versions at start and hand-in without a Supervisor.
+
+## Propose a board change
+
+The shared thread (BBS) is the comment section of the board issue. The existing `BBS` status page in rh is a different, read-only view and takes no proposals. The worker posts one comment and then wakes the PM with its link:
+
+```sh
+rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body '<comment URL>' --message-id <id>
+```
+
+The PM discusses the proposal with the owner and answers in a new comment that links to it, because issue comments have no reply threads. A comment under the owner's account does not show the owner's approval. A worker without a mailbox posts the comment, and the PM finds it in the comment backlog. A worker that cannot write to GitHub sends the text to the PM through its existing report route, and the PM posts it unchanged with the worker's name.
 
 ## Change an active task
 

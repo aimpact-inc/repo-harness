@@ -1,7 +1,7 @@
 # Abstraction layer for project direction
 
-> **Revision 2 · Draft for review.** No rule, trial or implementation is approved by this text.
-> [Read the original proposal](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Find a deferred idea](DESIGN-abstraction-layer-archive.md) · [Compare the six work items](DESIGN-abstraction-layer-work-items.md)
+> **Revision 3 · Draft for review.** No rule, trial or implementation is approved by this text.
+> [Read the original proposal](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Revision 2](https://github.com/aimpact-inc/repo-harness/blob/b671d6c28c6e89763d63ca8cc98076cd2af2b103/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Find a deferred idea](DESIGN-abstraction-layer-archive.md) · [Compare the six work items](DESIGN-abstraction-layer-work-items.md)
 
 ## AI Quick-Read Card
 
@@ -20,18 +20,36 @@ The hypothesis is that a short index reduces search time and prevents work on ob
 
 The [original record](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L62-L88) preserves the owner's decisions, the authors' suggestions and missing reasons. The board links to the individual rows. A draft revision does not change their standing.
 
-- **Decided.** Abstract and link. Read from the overall view into the relevant part. Use text and Mermaid. Keep one PM writer. Workers may propose. The owner may speak to a worker directly. Keep discarded factors recoverable.
+- **Decided.** Abstract and link. Read from the overall view into the relevant part. Use text and Mermaid. Keep one PM writer for each project. Workers read the board and propose changes. The owner may speak to a worker directly, and both routes count. Keep discarded factors recoverable.
 - **Decided order.** Try this layer on itself inside rh first. Consider a plugin only after a successful trial.
 - **Decided need, unverified delivery.** M2 calls for a busy agent to receive notice before its next tool call. The trial cannot establish this guarantee. M3 selects the existing whiteboard component for a future view.
 
-The four choices below remain **Open**. The trial design and all other changes here are proposals.
+### Owner clarifications, 2026-12-30
+
+The owner gave these after revision 2. They are **Decided**. They add to the original rows and replace nothing in them.
+
+| ID | Decision | Reason |
+| --- | --- | --- |
+| P2 | Each project has one PM. Only the PM writes the board. Workers have read access. A worker who wants a change asks the PM. The PM discusses it with the owner and then writes the result. | Missing |
+| P2b | An idea counts when the owner gives it to a worker directly or through the PM. It reaches the board only through the PM. | Follows from P2 |
+| P5 | Three levels hold the project's memory. The shared thread (BBS) keeps the chain from an idea to a decision. The board is the fact layer: it shows the current result. ADRs keep lasting decisions. A Decided entry on the board is a candidate for an ADR. | Lasting decisions go to ADRs, and short-term ones stay in a middle layer until they settle. |
+| P15 | A worker posts a proposal where every participant can read it. The mailbox carries only its link to the PM. The owner accepted this route on the agents' suggestion. | Others can see the proposal and add evidence. The message wakes the PM. |
+
+The chain in the thread is: proposal, evidence or objection, discussion with the owner, then the answer. Each board entry links back to its source. Entries marked Assumed or Open are not facts yet and are not ADR candidates.
+
+Proposed test for promotion: the decision outlives the current work, affects more than one module and is costly to reverse. The project's normal ADR process still applies. After the merge, the board entry keeps only a link to the ADR.
+
+The owner decides direction. The PM decides how and when to write it.
+
+### Open questions
+
+The three choices below remain **Open**. The trial design and all other changes here are proposals.
 
 | ID | Question for the owner | Proposed treatment during the trial |
 | --- | --- | --- |
-| P5 | Where should intermediate decisions live? | Link the current board to working records and lasting decisions. Keep a short archive index. |
-| P8 | What may the PM change alone? | Maintain links, attributed facts and provisional entries. Ask before changing the goal, a main part, an owner-raised commitment or a decision. |
+| P8 | Worker proposals go to the owner first (P2). What may the PM change without asking? | Repair links, correct facts, tidy wording and add entries marked Assumed. Ask before changing the goal, a main part, an owner-raised commitment or a decision. |
 | P12 | Should the board and ArchCtx share a model? | Keep intent separate from observed code structure. Link the relevant module when useful. |
-| P13 | How should a change travel? | Use existing project records and mailbox delivery. Reserve the terminal for direct interaction. |
+| P13 | P15 settles the route for proposals. How should notice of a change reach a busy worker? | Use existing project records and mailbox delivery. Reserve the terminal for direct interaction. |
 
 ## Authority and change of direction
 
@@ -45,13 +63,13 @@ Only a change to direction, an assumption, a decision or its evidence merits a b
 
 ## Trial and success criteria
 
-Proposed limit of ten working days. Before starting, record the owner's trial choices, the cases, the baseline material and the pass conditions. Keep measurements private and count time spent creating, correcting and reading the board. Use the same tasks and access for each comparison. Keep unanswered questions and unavailable measurements visible.
+Proposed limit of ten working days. The first approval covers stages 1 and 2 only. Stage 3 needs its own decision after their results. Before starting, record the owner's trial choices, the cases, the baseline material and the pass conditions. Keep measurements private and count time spent creating, correcting and reading the board. Use the same tasks and access for each comparison. Keep unanswered questions and unavailable measurements visible.
 
 ### 1. Try the contract on itself
 
-Use **M1 Contract** as the subject. Give two readers the same M1 question. Exercise one change to an assumption, one disputed proposal and one pause after hand-in. Use a simulated publication for the pause. Do not trigger a real merge. A new PM must recover the unresolved items from links alone. Have a reader outside rh repeat the exercise without mailbox access.
+Use **M1 Contract** as the subject. Give two readers the same M1 question. Exercise one change to an assumption, one disputed proposal and one pause after hand-in. Use a simulated publication for the pause. Do not trigger a real merge. One reader raises the disputed proposal through the P15 route, and the other adds one objection. A new PM must recover the unresolved items from links alone. Have a reader outside rh repeat the exercise without mailbox access.
 
-Pass only if both readers adjust the work correctly, the pause prevents the stale result from proceeding and the new PM can identify the evidence and the unresolved disagreement. A receipt alone proves none of these. A simulation tests the instructions only.
+Pass only if both readers adjust the work correctly, neither writes the board, the proposal gets a visible answer after the owner is asked, the pause prevents the stale result from proceeding and the new PM can identify the evidence and the unresolved disagreement. A receipt alone proves none of these. A simulation tests the instructions only.
 
 ### 2. Compare historical recovery
 
@@ -63,7 +81,7 @@ Advance only if the index preserves accuracy on every case and reduces total loo
 
 ### 3. Test an unrelated decision in progress
 
-Use a feature whose direction is still open. Compare similar decisions with and without the index. Count all owner minutes, including upkeep and corrections, and record worker waiting time, extra messages and rework. Include direct owner input and a change after hand-in. Check what was actually delivered.
+Start this stage only on a separate owner decision. Use a feature whose direction is still open. Compare similar decisions with and without the index. Count all owner minutes, including upkeep and corrections, and record worker waiting time, extra messages and rework. Include direct owner input and a change after hand-in. Check what was actually delivered.
 
 To pass, comparable work must require less total owner time and average at most ten owner minutes per working day. Wrong-direction deliveries must not increase. A missing comparison, missing required scenario or insufficient evidence gives **no result**. A small trial supports a local adoption decision only.
 
@@ -78,4 +96,4 @@ Stop the affected trial immediately for unauthorized action, publication of priv
 
 ## Developer handoff
 
-Keep the [archive](DESIGN-abstraction-layer-archive.md) and both draft commits reachable on `archive/abstraction-layer-prd` when the PR branch closes. Append revisions without rewriting this history. Before retiring a document, verify its replacement links from a fresh session. Keep independent work and future view requirements in the [work item disposition](DESIGN-abstraction-layer-work-items.md). No item starts automatically.
+Keep the [archive](DESIGN-abstraction-layer-archive.md) and every draft commit reachable on `archive/abstraction-layer-prd` when the PR branch closes. Append revisions without rewriting this history. Before retiring a document, verify its replacement links from a fresh session. Keep independent work and future view requirements in the [work item disposition](DESIGN-abstraction-layer-work-items.md). No item starts automatically.
