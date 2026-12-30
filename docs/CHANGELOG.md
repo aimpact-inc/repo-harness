@@ -8,6 +8,7 @@ All notable changes to this skill are documented here.
 
 - A review publishes one `repo-harness acceptance record` comment that holds the seat and the tier. The separate `acceptance claim` comment is gone, and an older pair of comments no longer accepts a pull request. (#4605)
 - The plugins `colab` and `strategy-memory` (Obsidian), the `rh strategy` command and the option `--with-obsidian-skills` are gone. The skills `repo-harness-sharpen`, `repo-harness-reframe` and `repo-harness-ship` are gone too. `repo-harness-test` now runs only when you name it. (#4643)
+- The `rh mcp` command, the `mcp` plugin and the MCP panel of the Operator and Desktop are gone. `rh mail mcp`, the mailbox of Claude seats, stays. (#4646)
 
 ### Added
 
@@ -27,6 +28,7 @@ All notable changes to this skill are documented here.
 - Desktop opens the Herdr pane of a bound worker from its conversation view without typing in the pane. Feedback stays limited to the orchestrator, and an unconfirmed worker window returns a refusal without ending the conversation page or losing the draft. (#4618)
 - A project can keep a whiteboard: one GitHub issue that shows its goal, decisions, assumptions and open choices. The PM changes it without waiting for the owner and reports what changed and why. Workers read it and propose changes in its comments. Read `rh docs show whiteboard`. (#4620)
 - Desktop shows the whiteboard read-only: Architecture has a Direction tab that reads the open issue with the label `whiteboard`, draws it by module and opens an entry with its sentence and source. (#4620)
+- A whiteboard entry can name the architecture modules that it lands in and meets. Desktop lights them on the architecture map, lists their relations and marks what a chosen pull request touches outside the plan. (#4620)
 
 ### Changed
 
@@ -60,6 +62,7 @@ All notable changes to this skill are documented here.
 - `rh upgrade --apply` accepts global rules that rh wrote through a linked `~/.codex/AGENTS.md`. (#4627)
 - `rh init` works on a `.gitignore` that is not UTF-8 when its block is current, and its preview now refuses what apply refuses. (#4627)
 - A benchmark run no longer leaves copies of the Codex `auth.json` in the temporary directory. It deletes each copy when it passes, fails or gets a stop signal. A run whose provider cannot start now ends instead of waiting forever.
+- `rh update` and `rh install` now remove the unchanged skills of the retired `colab` and `strategy-memory` plugins from Claude, Codex, Pi, Antigravity and the staged root through one shared step. An edited copy stays, keeps its ownership record, is named in the output, and does not stop the command. A failed run puts the copies and the records back. The refusal of a plugin switch now gives the next step.
 
 ### Removed
 
@@ -74,7 +77,8 @@ All notable changes to this skill are documented here.
 
 - Publish the review of each open pull request again if it was accepted with the older two comments. Use `rh review publish` or `rh review collect` on the current head. (#4605)
 - The Codex command of `UserPromptSubmit.inbox` changes. Run `/hooks` in Codex after the update and trust it again. (#4637)
-- `rh update` removes the installed copies of the retired skills that rh recorded and that did not change. If you edited a `colab` or `strategy-memory` skill, the update stops with `managed surface drifted` and names the path. Move that directory out of the skill folder and run the update again. (#4643)
+- `rh update` removes the installed copies of the retired skills that rh recorded and that did not change. If you edited one, the update keeps it and names its path. rh no longer ships that skill, so delete the copy if you do not need it. (#4643, #4645)
+- `rh update` drops the `mcp` plugin from the install state. It does not change an MCP server that you registered by hand. If you did that, remove the `repo-harness` server from `~/.claude.json` and `~/.codex/config.toml`, because its command no longer exists. (#4646)
 
 ## [0.45.0] - 2026-12-26
 
