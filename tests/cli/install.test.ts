@@ -1725,7 +1725,10 @@ describe('Windows native hook rendering (#3939)', () => {
       const codexCmds = Object.values(codexHooks as Record<string, { hooks: { command: string }[] }[]>).flat().map((e) => e.hooks[0]!.command);
       expect(codexCmds).toHaveLength(5);
       for (const cmd of codexCmds) {
-        expect(cmd.startsWith('<# repo-harness-managed-hook-v1 #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git ')).toBe(true);
+        const prefix = cmd.endsWith(' UserPromptSubmit --route inbox; exit $LASTEXITCODE')
+          ? '<# repo-harness-managed-hook-v1 #> if (-not $env:REPO_HARNESS_SEAT -and -not $env:REPO_HARNESS_SEAT_MAILBOX_KEY) { exit 0 }; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git '
+          : '<# repo-harness-managed-hook-v1 #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git ';
+        expect(cmd.startsWith(prefix)).toBe(true);
         // PowerShell -Command reports Bun's exit 2 as 1 unless the command returns it.
         expect(cmd).toMatch(/ --route [a-z-]+; exit \$LASTEXITCODE$/);
         expect(cmd).toContain("$env:HOOK_HOST = 'codex'");

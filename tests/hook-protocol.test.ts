@@ -427,7 +427,8 @@ process.exit(runHookCli(process.argv.slice(2)));
       'seat-tools': { name: 'schedule', args: {} },
     };
     for (const route of ['bash', 'edit', 'seat-tools'] as const) {
-      expectAntigravityDeny(f.run('PreToolUse', route, { cwd: f.cwd, toolCall: toolCalls[route] }, [], entry),
+      const seatEnv = route === 'seat-tools' ? ['REPO_HARNESS_SEAT=orchestrator'] : [];
+      expectAntigravityDeny(f.run('PreToolUse', route, { cwd: f.cwd, toolCall: toolCalls[route] }, seatEnv, entry),
         `rh hook failed: ${route} (handler-failed); the call is refused`);
     }
   }));
@@ -517,7 +518,7 @@ process.exit(runHookCli(process.argv.slice(2)));
     );
 
     // PreInvocation and Stop resolve the opted-in checkout too instead of skipping as not-in-git-repo.
-    const inbox = f.run('UserPromptSubmit', 'inbox', { ...multi, hookEventName: 'PreInvocation', invocationNum: 0 });
+    const inbox = f.run('UserPromptSubmit', 'inbox', { ...multi, hookEventName: 'PreInvocation', invocationNum: 0 }, ['REPO_HARNESS_SEAT=worker-astra-medium']);
     expect([inbox.status, inbox.stderr]).toEqual([0, '']);
     const stop = f.run('Stop', 'default', { ...multi, hookEventName: 'Stop', executionNum: 0 });
     expect([stop.status, stop.stderr]).toEqual([0, '']);
