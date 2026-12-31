@@ -2176,3 +2176,20 @@ describe('agent runtime probe', () => {
     expect(JSON.stringify(probe)).not.toContain('/Users/');
   });
 });
+
+test('PM Brain catalog is read-only and does not expand worker/review agent registration', async () => {
+  const harness = await startHarness({ agents: { enabled: ['claude'], uses: { review: ['claude'] } } });
+  const before = readFileSync(harness.configPath, 'utf8');
+  const path = harness.server.url + '/api/v1/settings/pm-brains';
+  const response = await fetch(path);
+  expect(response.status).toBe(200);
+  const data = await response.json() as { kind: string; eligibility: string; entries: readonly { id: string }[] };
+  expect(data.kind).toBe('pm_brain_catalog');
+  expect(data.eligibility).toBe('not_checked');
+  expect(data.entries).toHaveLength(26);
+  expect(data.entries.some(entry => entry.id === 'cursor')).toBe(true);
+  expect((await settings(harness)).runtimes.entries.map(entry => entry.id)).toEqual(PROBE.entries.map(entry => entry.id));
+  expect((await fetch(path + '?x=1')).status).toBe(400);
+  expect((await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken }, body: '{}'})).status).toBe(405);
+  expect(readFileSync(harness.configPath, 'utf8')).toBe(before);
+});

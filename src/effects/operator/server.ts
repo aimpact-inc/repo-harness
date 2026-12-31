@@ -42,6 +42,7 @@ import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSe
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
+import { OPERATOR_PM_BRAIN_CATALOG_PATH } from '../../core/operator/pm-brain-catalog';
 import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
 import { isLeftoverShell } from '../terminal/herdr-board-ports';
 import { hcGetAsync, hcKillAsync, hcSendAsync } from '../terminal/herdr-core';
@@ -131,6 +132,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   // An ordinary choice on a question card. The question service refuses every restricted boundary.
   Object.freeze({ id: 'question_answers', method: 'POST', pattern: OPERATOR_QUESTION_ANSWERS_ROUTE.source, write: true }),
   Object.freeze({ id: 'settings_agents', method: 'GET', pattern: OPERATOR_SETTINGS_AGENTS_PATH, write: false }),
+  Object.freeze({ id: 'settings_pm_brains', method: 'GET', pattern: OPERATOR_PM_BRAIN_CATALOG_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language', method: 'GET', pattern: OPERATOR_REPORT_LANGUAGE_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language_write', method: 'POST', pattern: OPERATOR_REPORT_LANGUAGE_ROUTE.source, write: true }),
   Object.freeze({ id: 'repository_documentation_language', method: 'GET', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: false }),

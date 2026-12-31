@@ -1,0 +1,165 @@
+{
+  "protocol": 1,
+  "kind": "pm_brain_catalog",
+  "source": "@botiverse/oar",
+  "version": "0.161.0",
+  "eligibility": "not_checked",
+  "entries": [
+    {
+      "id": "antigravity",
+      "label": "Antigravity",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "bottega",
+      "label": "Bottega",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "bub",
+      "label": "Bub",
+      "group": "community",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "claude",
+      "label": "Claude Code",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "codebuddy",
+      "label": "CodeBuddy Code",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "codex",
+      "label": "Codex",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "cursor",
+      "label": "Cursor",
+      "group": "opt_in",
+      "deployment": "host_dependency"
+    },
+    {
+      "id": "cybion",
+      "label": "Cybion",
+      "group": "community",
+      "deployment": "host_configuration"
+    },
+    {
+      "id": "devin",
+      "label": "Devin",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "dim",
+      "label": "Dim",
+      "group": "community",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "dsh",
+      "label": "DeepSeek Harness",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "factory",
+      "label": "Factory Droid",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "fx",
+      "label": "fx",
+      "group": "community",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "grok",
+      "label": "Grok Build",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "kimi",
+      "label": "Kimi Code",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "minimax-code",
+      "label": "MiniMax Code",
+      "group": "community",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "morph",
+      "label": "Mister Morph",
+      "group": "community",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "muse",
+      "label": "Muse Code",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "oi",
+      "label": "oi",
+      "group": "community",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "omp",
+      "label": "Oh My Pi",
+      "group": "community",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "opencode",
+      "label": "OpenCode",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "pi",
+      "label": "Pi",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "pi-durable",
+      "label": "Pi Durable",
+      "group": "opt_in",
+      "deployment": "host_dependency"
+    },
+    {
+      "id": "qoder",
+      "label": "Qoder",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "qwen",
+      "label": "Qwen Code",
+      "group": "default",
+      "deployment": "adapter_in_package"
+    },
+    {
+      "id": "vibe",
+      "label": "Mistral Vibe",
+      "group": "community",
+      "deployment": "adapter_in_package"
+    }
+  ]
+}

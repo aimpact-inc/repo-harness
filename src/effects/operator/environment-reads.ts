@@ -15,6 +15,7 @@ import { OPERATOR_SETTINGS_SEATS_PATH, OPERATOR_SETTINGS_SEAT_OVERRIDES_PATH, SE
 import { SeatsConfigurationError, readSeatsConfigurationAsync } from '../board/seats-dispatch/seats-configuration';
 import { AgentsConfigurationError } from '../configuration/agents-configuration';
 import type { AgentRuntimesCacheV1 } from '../../core/board/seats-dispatch/agents-settings';
+import { OPERATOR_PM_BRAIN_CATALOG_PATH, readPmBrainCatalog } from '../../core/operator/pm-brain-catalog';
 import type { OperatorServerOptions } from './server';
 
 export const OPERATOR_SETUP_PATH = '/api/v1/setup' as const;
@@ -80,6 +81,12 @@ export function createEnvironmentRead(
         if (!(error instanceof OperatorWriteRefusal)) throw error;
         sendRefusal(request, response, error.status, errorBody(error.code, error.message, error.next_action), headOnly);
       }
+      return true;
+    }
+
+    if (pathname === OPERATOR_PM_BRAIN_CATALOG_PATH) {
+      if (rejectQuery(read, 'PM Brain catalog accepts no query selectors.')) return true;
+      sendJson(response, 200, readPmBrainCatalog(), headOnly);
       return true;
     }
 

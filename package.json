@@ -98,11 +98,15 @@
     "check:context-files": "rh run check-context-files",
     "check:deploy-sql": "rh run check-deploy-sql-order",
     "build:hook-bundle": "bun build src/cli/hook-entry.ts --target=bun --outfile dist/hook-entry.js --define REPO_HARNESS_SINGLE_FILE_BUNDLE=true && bun -e \"const t=await Bun.file('dist/hook-entry.js').text();if(!/^#!\\/usr\\/bin\\/env bun\\r?\\n/.test(t)||t.includes('REPO_HARNESS_SINGLE_FILE_BUNDLE'))process.exit(1)\"",
-    "prepack": "bun run build:hook-bundle 1>&2",
+    "build:pm-brain-catalog": "bun --no-env-file scripts/build-pm-brain-catalog.ts --write",
+    "check:pm-brain-catalog": "bun --no-env-file scripts/build-pm-brain-catalog.ts",
+    "prepack": "bun run check:pm-brain-catalog && bun run build:hook-bundle 1>&2",
     "prepublishOnly": "bash scripts/check-npm-release.sh --prepublish",
     "sync:codex-installed": "bash scripts/sync-codex-installed-copies.sh"
   },
   "devDependencies": {
+    "@botiverse/oar": "0.161.0",
+    "@earendil-works/pi-ai": "1.9.0",
     "@earendil-works/pi-coding-agent": "^1.9.0",
     "bun-types": "1.5.0",
     "typescript": "^7.0.2"
