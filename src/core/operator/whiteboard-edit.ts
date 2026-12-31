@@ -1,6 +1,7 @@
 // Changes the text of a whiteboard in the format of docs/reference-configs/whiteboard.md. The writer changes the words;
 // this module gives the changed sections their versions, draws the graphs from the text and words the change report, so
 // none of these can differ from the change itself.
+import { isPrivateBoardText, withoutSecrets } from './public-board-text';
 import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from './whiteboard';
 
 /** One exact replacement. `old_text` occurs once in the board. */
@@ -199,16 +200,18 @@ export function changedEntries(before: string, after: string): ChangedEntry[] {
   ];
 }
 
+const WITHHELD = '[withheld]';
+
 export interface BoardReason {
   readonly why: string;
   readonly decided_by: 'owner' | 'pm';
   readonly affects: string;
 }
 
-/** The lines that a writer can change: no first line, no version, no graph and no blank line. */
+/** The lines that a writer can change: no first line, no version, no drawn graph and no blank line. */
 const ownLines = (text: string): string[] => sectionsOf(text)
-  .flatMap(({ name, lines }) => [...(name === null ? [] : [`## ${name}`]), ...wordsOf(lines)])
-  .filter((line) => line.trim() !== '' && !/^PM: /u.test(line));
+  .flatMap(({ name, lines }) => (name === null ? lines.filter((line) => !/^PM: /u.test(line)) : [`## ${name}`, ...(hasEntries(name) ? wordsOf(lines) : lines)]))
+  .filter((line) => line.trim() !== '');
 
 /** The exact lines that differ, in order, each group below the line before it. Read backwards, it gives the old text. */
 export function lineDifferences(before: string, after: string): string[] {
@@ -236,10 +239,10 @@ export function lineDifferences(before: string, after: string): string[] {
 }
 
 /** What differs between two boards in the words of the format. Null when one text has a fault, so it has no entries. */
-function entryDifferences(before: string, after: string): readonly string[] | null {
+function entryDifferences(before: string, after: string, quote: (text: string) => string = JSON.stringify): readonly string[] | null {
   const lines: string[] = [];
   const changed = (name: string, from: string, to: string) => {
-    if (from !== to) lines.push(`Changed: ${name} from ${JSON.stringify(from)} to ${JSON.stringify(to)}`);
+    if (from !== to) lines.push(`Changed: ${name} from ${quote(from)} to ${quote(to)}`);
   };
   let old: DirectionBoard;
   let now: DirectionBoard;
@@ -256,10 +259,10 @@ function entryDifferences(before: string, after: string): readonly string[] | nu
     const text = entryText(entry);
     const last = left.get(entry.id);
     left.delete(entry.id);
-    if (last === undefined) lines.push(`Added: ${entry.id} ${JSON.stringify(text)}`);
+    if (last === undefined) lines.push(`Added: ${entry.id} ${quote(text)}`);
     else changed(entry.id, last, text);
   }
-  for (const [id, text] of left) lines.push(`Removed: ${id} ${JSON.stringify(text)}`);
+  for (const [id, text] of left) lines.push(`Removed: ${id} ${quote(text)}`);
   changed('the text of Open & Disputed', old.open, now.open);
   changed('the text of Earlier options', old.earlier, now.earlier);
   return lines;
@@ -275,13 +278,20 @@ export function boardDifferences(before: string, after: string): readonly string
 /**
  * The change report, or null when the two texts say the same. It names each change in the words of the format, and then
  * holds the exact lines, because it is the way back: a source, an unknown section or a broken line is in no entry.
+ * It withholds old text that cannot be public, so a change can take such a text off the board.
  */
 export function boardReport(before: string, after: string, reason: BoardReason): string | null {
-  const exact = lineDifferences(before, after);
-  if (exact.length === 0) return null;
-  const lines = entryDifferences(before, after) ?? [];
+  const differences = lineDifferences(before, after);
+  if (differences.length === 0) return null;
+  // A key block holds lines that look like nothing alone.
+  const secret = new Set([before, after].flatMap((text) => {
+    const kept = new Set(withoutSecrets(text).split('\n'));
+    return text.split('\n').filter((line) => !kept.has(line));
+  }));
+  const exact = differences.map((line) => (secret.has(line.slice(1)) || isPrivateBoardText(line.slice(1)) ? `${line[0]}${WITHHELD}` : line));
+  const lines = entryDifferences(before, after, (text) => (isPrivateBoardText(text) ? WITHHELD : JSON.stringify(text))) ?? [];
   // Longer than each fence in the lines, so none of them ends this block.
-  const fence = '`'.repeat(Math.max(3, ...exact.map((line) => /`{3,}/u.exec(line)?.[0].length ?? 0)) + 1);
+  const fence = '`'.repeat(Math.max(3, ...exact.flatMap((line) => line.match(/`{3,}/gu) ?? []).map((run) => run.length)) + 1);
   const versions = new Map(sectionsOf(before).map((section) => [section.name, section.version]));
   const raised = sectionsOf(after).filter(({ name, version }) => version !== null && versions.get(name) !== version).map(({ name, version }) => `${name} v${version}`);
   return [

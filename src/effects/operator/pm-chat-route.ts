@@ -38,7 +38,7 @@ export const PM_CHAT_REFUSALS: Readonly<Record<PmChatRefusalCode, Refusal>> = Ob
   goal_changed: { status: 409, message: 'The goal changed since the page read it.', next_action: 'Read the goal again, then change it.' },
   goal_same: { status: 409, message: 'The goal already says this.', next_action: 'There is nothing to change.' },
   goal_invalid: { status: 422, message: 'The whiteboard cannot hold this goal.', next_action: 'Use at most 8 short lines and 600 characters, without headings or code.' },
-  goal_private: { status: 422, message: 'The goal holds a local path, an email address or a secret, and the whiteboard is as public as the repository.', next_action: 'Take it out.' },
+  goal_private: { status: 422, message: 'The goal holds a local path, an email address, a secret or a link that can hold one, and the whiteboard is as public as the repository.', next_action: 'Take it out. A link needs no user name, port or query.' },
   report_failed: { status: 503, message: 'GitHub did not take the change report, so nothing was changed.', next_action: 'Check `gh auth status`, then retry.' },
   write_failed: { status: 503, message: 'GitHub did not take the change of the whiteboard.', next_action: 'Read the whiteboard again, then retry.' },
 });

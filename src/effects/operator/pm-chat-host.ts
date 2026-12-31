@@ -232,7 +232,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     const served = await serveHostTools(PM_CHAT_MCP_SERVER, pmChatTools({
       repository_id: id, env: options.env, store: options.store, run_process: options.run_process,
       // Another project can take the folder while the session is open. The session keeps to its own.
-      github: () => (options.read_github(id) === own.github ? own.github : null), docs: () => options.read_docs(id),
+      github: () => (options.read_github(id)?.toLowerCase() === own.github.toLowerCase() ? own.github : null), docs: () => options.read_docs(id),
       seen: () => own.seen, saw: (text) => { own.seen = text; },
       may_change: () => own.active?.source === 'typed',
       changed: (change) => { own.active?.changes.push(change); },

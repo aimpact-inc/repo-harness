@@ -1,10 +1,10 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
+import { holdsSecret, withoutSecrets } from '../../core/operator/public-board-text';
 import { changedQuote, type PM_CHAT_TOOLS, type PmChatChange } from '../../core/operator/pm-chat';
 import { applyBoardEdits, BoardEditError, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { isRecord } from '../../core/evidence/is-record';
-import { hasUnredactedSecret, replaceSecrets } from '../../core/security/secret-patterns';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { repoHarnessHome } from '../repo-harness-home';
 import { ghChildEnv, GH_TIMEOUT_MS } from './direction-collector';
@@ -43,8 +43,8 @@ export interface PmChatToolContext {
 
 /** The model gets no credential that somebody left in an issue or a document. */
 const readable = (text: string): string | CallToolResult => {
-  const shown = replaceSecrets(text);
-  return hasUnredactedSecret(shown) ? refuse('holds_secret', 'This text holds a credential, so it is not shown.') : cut(shown);
+  const shown = withoutSecrets(text);
+  return holdsSecret(shown) ? refuse('holds_secret', 'This text holds a credential, so it is not shown.') : cut(shown);
 };
 const cut = (text: string) => ([...text].length > TEXT_MAX_CHARS ? `${[...text].slice(0, TEXT_MAX_CHARS).join('')}\n[cut]` : text);
 const answer = (value: unknown) => JSON.stringify(value);
@@ -112,7 +112,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
           context.changed({ report: result.report, entries: result.entries.map(changedQuote) });
           return answer({ changed: true, report: result.report });
         }
-        if (result.code === 'private') return refuse('private_text', 'The board is public. Leave out credentials, local and network paths, and email addresses.');
+        if (result.code === 'private') return refuse('private_text', 'The board is public. Leave out credentials, local, home and network paths, and email addresses. A link is a plain https address of a public page, without a user name, a port or a query, and with a fragment only on github.com.');
         if (result.code !== 'changed') return refuse(result.code);
         context.saw(result.text);
         return refuse('board_changed', `Somebody changed the board. Compare again. The board now:\n${result.text}`);

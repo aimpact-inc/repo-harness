@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -231,6 +231,7 @@ test('a message brings the state of the work when it is new or changed, and name
 
 test('the session has only the served tools, and they reach one repository and one issue', async () => {
   const answers: Record<string, string> = {};
+  const key = `ghs_${'k'.repeat(36)}`;
   const h = await start(async ({ call }) => {
     for (const [name, input] of [
       ['search_issues', { query: 'is:open repo:other/private' }], ['search_issues', { query: 'is:open' }], ['read_issue', { number: 7 }], ['read_issue', { number: '7/../8' }],
@@ -241,13 +242,15 @@ test('the session has only the served tools, and they reach one repository and o
   h.github.extra = (argv) => {
     const path = argv[3] ?? '';
     if (path === 'search/issues') return { total: 2, items: [{ number: 7, url: 'https://github.com/owner/repo/pull/7' }, { number: 1, url: 'https://github.com/owner/repo-private/issues/1' }] };
-    if (path === 'repos/owner/repo/issues/7') return { number: 7, comments: 45, body: 'text' };
+    if (path === 'repos/owner/repo/issues/7') return { number: 7, comments: 45, body: `text https://example.com/hook?token=${key}&secret=synthetic-rest and ${key}` };
     return path.startsWith('repos/owner/repo/issues/7/comments') ? [{ body: path }] : null;
   };
   await h.say('Look around.');
   expect(answers['search_issues {"query":"is:open repo:other/private"}']).toContain('invalid_input');
   expect(answers['search_issues {"query":"is:open"}']).not.toContain('repo-private');
   expect(answers['read_issue {"number":7}']).toContain('per_page=20&page=3');
+  // The PM gets no credential that somebody left there, and not the rest of a link that held one.
+  expect(answers['read_issue {"number":7}']).toContain('text [ENDPOINT REDACTED] and [REDACTED]');
   expect(answers['read_issue {"number":"7/../8"}']).toContain('invalid_input');
   expect(answers['list_documents {}']).toContain('docs_pending');
   expect(answers['Bash {}']).toBe('Unknown tool');
@@ -279,7 +282,9 @@ test('nothing goes on the board unseen, private, broken or without its report', 
     expect(await refused(say(text))).toContain('private_text');
     expect(await refused({ affects: text })).toContain('private_text');
   }
-  expect(await refused({ why: `https://user:${'p'.repeat(12)}@example.com/x` })).toContain('private_text');
+  for (const why of [`https://user:${'p'.repeat(12)}@example.com/x`, 'See https://example.com/x?session=synthetic', '--token synthetic-value', '~/plan.md']) expect(await refused({ why })).toContain('private_text');
+  // More text than the check reads stops before anything is public.
+  for (const input of [say('more '.repeat(5_000)), { why: 'word '.repeat(5_000) }]) expect(await refused(input)).toContain('Change less at once');
   expect(h.github.comments).toEqual([]);
 
   // Another writer came first: the PM gets the new text and nothing is written.
@@ -309,7 +314,7 @@ test('nothing goes on the board unseen, private, broken or without its report', 
 
 test('a change can cite its evidence, and the report never shows a credential that it takes off the board', async () => {
   const key = `AIza${'k'.repeat(35)}`;
-  const why = 'See https://github.com/owner/repo/issues/7#issuecomment-9 and https://example.com/a/b?c=d.';
+  const why = 'See https://github.com/owner/repo/issues/7#issuecomment-9 and https://example.com/a/b.';
   const h = await start(async ({ call }) => {
     const answer = await call('change_board', { ...reason, why, edits: [{ old_text: `The mailbox queues notices ${key}.`, new_text: 'The mailbox queues notices.' }, { ...live, new_text: `${live.new_text}({report})` }, { old_text: '(https://example.com/p14)', new_text: '' }] });
     return answer.isError ? answer.text : 'See https://github.com/owner/repo/issues/7.';
@@ -318,11 +323,21 @@ test('a change can cite its evidence, and the report never shows a credential th
   expect(await h.say('Take the key off.')).toMatchObject({ reply: 'See https://github.com/owner/repo/issues/7.', changes: [{ report: `${URL_41}#issuecomment-1` }] });
   const [report] = h.github.comments;
   expect(report).toContain(`Why: ${why}`);
-  expect(report).toContain('AIza[REDACTED]');
+  expect(report).toContain('[withheld]');
   expect(report).not.toContain(key);
   expect(report).toContain('[Live trial](this report)');
   expect(h.github.body).not.toContain(key);
   expect(h.github.body).toContain(`[Live trial](${URL_41}#issuecomment-1)`);
+});
+
+test('a crash that left an empty lock does not close the conversation', async () => {
+  const h = await start(() => 'ok');
+  await h.say('first');
+  const lock = join(h.harness, 'operator', 'pm-chat', h.id, 'owner__repo', 'caller.lock');
+  mkdirSync(lock);
+  expect(await h.say('too early')).toEqual([409, 'turn_active']);
+  utimesSync(lock, new Date(0), new Date(0));
+  expect(await h.say('second')).toMatchObject({ prompt: 'second', state: 'completed' });
 });
 
 test('two operators share one conversation, and another project in the same folder has its own', async () => {

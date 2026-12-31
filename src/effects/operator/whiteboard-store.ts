@@ -9,9 +9,8 @@ import { join } from 'node:path';
 
 import { isRecord } from '../../core/evidence/is-record';
 import { decodeDirectionSnapshot, type DirectionSnapshotV1, type DirectionUnavailableReason } from '../../core/operator/direction';
-import { isPrivateBoardText } from '../../core/operator/public-board-text';
+import { holdsSecret, isPrivateBoardText } from '../../core/operator/public-board-text';
 import { BoardEditError, boardReport, changedEntries, finishBoard, REPORT_TO_COME, type BoardReason } from '../../core/operator/whiteboard-edit';
-import { hasUnredactedSecret, replaceSecrets } from '../../core/security/secret-patterns';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { ExclusiveLockContentionError, withCallerLock } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
@@ -50,11 +49,10 @@ export interface WhiteboardStoreOptions {
 
 /** GitHub's limit of a comment, in characters. */
 const COMMENT_MAX_CHARS = 65_536;
+/** The check for private text reads no longer text. */
+const PART_MAX_CHARS = 20_000;
 /** Another change takes a few calls to GitHub. */
 const LOCK_WAIT_MS = 60_000;
-
-/** The report repeats old text of the board. A credential in it is taken off the board, so the report hides it. */
-const withoutSecrets = (report: string) => (hasUnredactedSecret(report) ? replaceSecrets(report) : report);
 
 /** GitHub's web editor writes CRLF, and blank lines at the end say nothing. */
 export const boardLines = (text: string) => `${text.replace(/\r\n?/gu, '\n').trimEnd()}\n`;
@@ -102,12 +100,13 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
     const next = (report: string) => finishBoard(before, draft(report), { pm: WHITEBOARD_PM, checked: now(), report });
     // The first pass finds every fault before anything is public.
     const planned = next(`${issue.url}#issuecomment-${REPORT_TO_COME}`);
-    const words = boardReport(before, planned, reason);
-    if (words === null) return { ok: false, code: 'same' };
-    const report = withoutSecrets(words);
+    const report = boardReport(before, planned, reason);
+    if (report === null) return { ok: false, code: 'same' };
     const known = new Set(before.split('\n'));
     const added = planned.split('\n').filter(line => !known.has(line)).join('\n');
-    if ([added, reason.why, reason.affects].some(isPrivateBoardText) || hasUnredactedSecret(report) || (hasUnredactedSecret(planned) && !hasUnredactedSecret(before))) return { ok: false, code: 'private' };
+    const parts = [added, reason.why, reason.affects];
+    if (parts.some(part => [...part].length > PART_MAX_CHARS)) throw new BoardEditError('This change has more text than the check for private text reads. Change less at once.');
+    if (parts.some(isPrivateBoardText) || holdsSecret(report) || (holdsSecret(planned) && !holdsSecret(before))) return { ok: false, code: 'private' };
     if ([...report].length > COMMENT_MAX_CHARS) throw new BoardEditError('The report of this change is longer than a comment can hold. Change less at once.');
     const [, github] = /^https:\/\/github\.com\/(.+)\/issues\/\d+$/u.exec(issue.url)!;
     const comments = `repos/${github}/issues/${issue.number}/comments`;
