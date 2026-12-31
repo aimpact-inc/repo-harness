@@ -1,10 +1,9 @@
+import { PM_CHAT_MAX_QUOTES, PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { batch, signal, untracked, type Accessor } from "nsh";
 import {
   decodePmChatAccepted,
   decodePmChatView,
   decodeWhiteboardGoal,
-  PM_CHAT_MAX_QUOTES,
-  PM_CHAT_TEXT_MAX_CHARS,
   pmChatPath,
   whiteboardGoalPath,
   type PmChatAcceptedV1,

@@ -1,3 +1,5 @@
+import { decodeReaders } from '../evidence/decode-readers';
+
 export type MailboxSeatRole = 'worker' | 'orchestrator' | 'gatekeeper';
 
 export const ROLES: readonly MailboxSeatRole[] = ['worker', 'orchestrator', 'gatekeeper'];
@@ -73,7 +75,7 @@ export type MailboxOperation =
   | { readonly kind: 'conversation_roster'; readonly repository_id: string }
   | { readonly kind: 'conversation_feedback' | 'conversation_reports'; readonly recipient: MailboxSeatBinding }
   | { readonly kind: 'read_projection' | 'read_execution_slots' | 'bbs_context' | 'bbs_match' | 'board_cosign'; readonly repository_id: string }
-  | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'grant_bbs_home' | 'grant_conversation' };
+  | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'manage_pm_inputs' | 'grant_bbs_home' | 'grant_conversation' };
 
 export type MailboxAuthorizationError = 'mail_caller_unbound' | 'mail_scope_denied';
 
@@ -105,6 +107,7 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
   switch (operation.kind) {
     case 'manage_assignments':
     case 'manage_delivery':
+    case 'manage_pm_inputs':
     case 'grant_bbs_home':
     case 'grant_conversation':
       return binding.kind === 'supervisor' ? null : 'mail_scope_denied';
@@ -233,4 +236,26 @@ export function canReleaseMailboxExecutionSlot(slot: MailboxExecutionSlot, confi
     && slot.wake_id === confirmedEnd.wake_id
     && slot.assignment_id === confirmedEnd.assignment_id
     && slot.session_id === confirmedEnd.session_id;
+}
+
+export const PM_CHAT_TEXT_MAX_CHARS = 8000;
+export const PM_CHAT_MAX_QUOTES = 12;
+/** What the owner can point at: an entry of the board, or `feature:<id>` of the feature tree. */
+export const PM_CHAT_QUOTE_ID = /^(?:[A-Za-z][A-Za-z0-9-]{0,63}|feature:[a-z0-9-]{1,64})$/u;
+export const PM_CHAT_CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/u;
+const failPm = (what: string): never => { throw new Error(`pm chat invalid: ${what}`); };
+const { obj: pmObj, array: pmArray, match: pmMatch } = decodeReaders(failPm);
+export interface PmChatMessage {
+  readonly text: string;
+  /** Ids of entries or features, or the goal. */
+  readonly quotes: readonly string[];
+}
+
+/** The closed message decoder. The text length is a separate rule with its own answer. */
+export function decodePmChatMessage(fields: Readonly<Record<string, unknown>>): PmChatMessage {
+  const { text, quotes } = pmObj(fields, ['text', 'quotes'], 'message');
+  if (typeof text !== 'string' || text.trim() === '' || PM_CHAT_CONTROL.test(text)) return failPm('text');
+  const ids = pmArray(quotes, 'quotes').map(id => pmMatch(id, PM_CHAT_QUOTE_ID, 'quote'));
+  if (ids.length > PM_CHAT_MAX_QUOTES || new Set(ids).size !== ids.length) failPm('quotes');
+  return { text, quotes: ids };
 }

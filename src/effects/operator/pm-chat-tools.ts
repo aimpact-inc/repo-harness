@@ -1,6 +1,7 @@
+import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
-import { holdsSecret, withoutSecrets } from '../../core/operator/public-board-text';
+import { withoutSecrets } from '../../core/operator/public-board-text';
 import { changedQuote, type PM_CHAT_TOOLS, type PmChatChange, type PmChatSource } from '../../core/operator/pm-chat';
 import { applyBoardEdits, BoardEditError, pinNote, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import type { BoardNote } from '../../core/operator/whiteboard';

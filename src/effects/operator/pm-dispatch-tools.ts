@@ -1,3 +1,4 @@
+import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import { carriedPassContext } from '../../core/board/acceptance-gate/review-rules';
@@ -11,7 +12,6 @@ import { isRecord } from '../../core/evidence/is-record';
 import { DIRECTION_BOARD_LABEL } from '../../core/operator/direction';
 import type { PM_CHAT_TOOLS, PmChatAction, PmChatSource, PmChatTurnV1 } from '../../core/operator/pm-chat';
 import { changeNotice, renderInstruction, renderIssueChange, trackedIssues, type PmStatement } from '../../core/operator/pm-dispatch';
-import { holdsSecret } from '../../core/operator/public-board-text';
 import { applyBoardEdits, BoardEditError, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import { parseClosingReferences } from '../../core/publication/closing-references';
 import { errorMessage } from '../../core/evidence/error-message';

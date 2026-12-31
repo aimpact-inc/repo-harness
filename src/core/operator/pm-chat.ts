@@ -4,6 +4,7 @@
  * message carries the state that the model needs: the board when it is new or
  * changed, the quoted entries, and in a new session the last turns.
  */
+import { PM_CHAT_QUOTE_ID as QUOTE_ID, PM_CHAT_CONTROL as CONTROL } from '../board/mailbox';
 import { decodeReaders } from '../evidence/decode-readers';
 import { isPublicPmText } from './public-board-text';
 import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
@@ -14,8 +15,6 @@ export const PM_CHAT_PROTOCOL = 1 as const;
 export const PM_CHAT_VIEW_KIND = 'operator_pm_chat' as const;
 export const PM_CHAT_ACCEPTED_KIND = 'operator_pm_chat_accepted' as const;
 export const WHITEBOARD_GOAL_KIND = 'operator_whiteboard_goal' as const;
-export const PM_CHAT_TEXT_MAX_CHARS = 8000;
-export const PM_CHAT_MAX_QUOTES = 12;
 /** The view serves the newest turns; the record keeps every turn. */
 export const PM_CHAT_VIEW_TURNS = 100;
 /** What a new session gets of the turns before it. */
@@ -124,15 +123,12 @@ const { obj, array, match, oneOf, nullable, count } = decodeReaders(fail);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const ENTRY_ID = /^[A-Za-z][A-Za-z0-9-]{0,63}$/u;
-/** What the owner can point at: an entry of the board, or `feature:<id>` of the feature tree. */
-const QUOTE_ID = /^(?:[A-Za-z][A-Za-z0-9-]{0,63}|feature:[a-z0-9-]{1,64})$/u;
 const TITLE = /^[^\x00-\x1f\x7f]{1,600}$/u;
 const TOOL = /^[a-z][a-z0-9_]{0,63}$/u;
 const REPORT = /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/issues\/\d{1,10}#issuecomment-\d{1,20}$/u;
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 const GITHUB_ITEM = /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/(?:issues|pull)\/\d{1,10}(?:#[a-z]+-?\d{1,20})?$/u;
 const BOARD_WORDS = /^[^\x00-\x08\x0b-\x1f\x7f]{1,65536}$/u;
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/u;
 
 const publicText = (value: unknown, what: string): string => (isPublicPmText(value) ? value : fail(what));
 const reportUrl = (value: unknown) => match(value, REPORT, 'report');
@@ -201,21 +197,6 @@ export function decodeWhiteboardGoal(value: unknown): WhiteboardGoalV1 {
   if (body.protocol !== PM_CHAT_PROTOCOL || body.kind !== WHITEBOARD_GOAL_KIND || typeof body.pm_started !== 'boolean') fail('protocol');
   reportUrl(body.report);
   return value as WhiteboardGoalV1;
-}
-
-export interface PmChatMessage {
-  readonly text: string;
-  /** Ids of entries or features, or the goal. */
-  readonly quotes: readonly string[];
-}
-
-/** The closed message decoder. The text length is a separate rule with its own answer. */
-export function decodePmChatMessage(fields: Readonly<Record<string, unknown>>): PmChatMessage {
-  const { text, quotes } = obj(fields, ['text', 'quotes'], 'message');
-  if (typeof text !== 'string' || text.trim() === '' || CONTROL.test(text)) return fail('text');
-  const ids = array(quotes, 'quotes').map(id => match(id, QUOTE_ID, 'quote'));
-  if (ids.length > PM_CHAT_MAX_QUOTES || new Set(ids).size !== ids.length) fail('quotes');
-  return { text, quotes: ids };
 }
 
 /** `before` is the goal that the owner saw, so a goal that changed meanwhile is not overwritten. */

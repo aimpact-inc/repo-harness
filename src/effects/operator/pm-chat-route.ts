@@ -1,14 +1,13 @@
+import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import type { JsonValue } from '../../core/evidence/types';
 import {
   decodeGoalChange,
-  decodePmChatMessage,
   OPERATOR_PM_CHAT_ABORT_ROUTE,
   OPERATOR_PM_CHAT_MESSAGES_ROUTE,
   OPERATOR_PM_CHAT_ROUTE,
   OPERATOR_WHITEBOARD_GOAL_ROUTE,
   PM_CHAT_ACCEPTED_KIND,
   PM_CHAT_PROTOCOL,
-  PM_CHAT_TEXT_MAX_CHARS,
   WHITEBOARD_GOAL_KIND,
   type PmChatAcceptedV1,
   type WhiteboardGoalV1,

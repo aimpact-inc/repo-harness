@@ -69,3 +69,11 @@ export function hasUnredactedSecret(text: string): boolean {
   for (const { replacement } of SECRET_TOKEN_PATTERNS) rest = rest.split(replacement).join('');
   return containsSecret(rest);
 }
+
+/**
+ * Tokens that the shared rules do not know. They run after the shared rules, so they never cut a text that one of those
+ * hides whole. A letter after a backslash is an escape of JSON text and no part of a word.
+ */
+export const ADDITIONAL_PUBLIC_TOKEN_PATTERN = /(?<!(?<!\\)[A-Za-z0-9])(?:gh[ousr]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36,}|AIza[A-Za-z0-9_-]{35,}|ya29\.[A-Za-z0-9_-]{20,}|[sr]k_live_[A-Za-z0-9]{16,}|ASIA(?=[A-Z]*[0-9])[0-9A-Z]{16}(?![A-Za-z0-9]))/gu;
+
+export const holdsSecret = (text: string): boolean => hasUnredactedSecret(text) || text.search(ADDITIONAL_PUBLIC_TOKEN_PATTERN) >= 0;

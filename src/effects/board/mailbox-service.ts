@@ -12,6 +12,11 @@ import {
 } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
+import { canonicalize } from '../../core/evidence/canonical-json';
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
+import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
+import { holdsSecret } from '../../core/security/secret-patterns';
+import { verifiedPmInputScope } from './pm-input-scope';
 import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
 import { MAX_TAGS, operatorId } from '../../core/board/bbs/contract';
 import { isMatchTag } from '../../core/board/bbs/tags';
@@ -69,6 +74,8 @@ import {
   type MailboxRelaunchReservation,
   type MailboxWakeRecord,
   type MailboxWorkerThread,
+  type PmInputRow,
+  type PmInputScope,
 } from './mailbox-store';
 import {
   MAILBOX_WAKE_MESSAGE,
@@ -91,6 +98,9 @@ const BBS_ERRORS = ['bbs_cursor_invalid', 'bbs_cursor_expired', 'bbs_not_ready']
 export type MailboxServiceErrorCode =
   | MailboxAuthorizationError
   | typeof BBS_ERRORS[number]
+  | 'pm_project_unverified'
+  | 'pm_input_conflict'
+  | 'pm_input_private'
   | 'mail_request_invalid'
   | 'mail_message_id_invalid'
   | 'mail_thread_id_invalid'
@@ -150,6 +160,8 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readonly paths: MailboxServicePaths;
   /** The producer handle lives only in the Supervisor process while the service owns the lock. */
   readonly bbsCache: T | null;
+  claimPmInput(registrationId: string, signal: AbortSignal): Promise<PmInputRow | null>;
+  settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, state: 'completed' | 'unknown'): boolean;
   verifyBbsContext(repositoryId: string, signal: AbortSignal): Promise<boolean>;
   readBbsCounts(repositoryId: string): BbsCountsV1 | null;
   /**
@@ -979,13 +991,46 @@ async function desktopRequest(
 
 function executeRequest(
   store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>, signal: AbortSignal,
-  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign?: MailboxCosignPort,
+  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign: MailboxCosignPort | undefined, env: NodeJS.ProcessEnv,
 ): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
   if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal, readTargets);
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
+    case 'pm_input_accept':
+    case 'pm_input_status': {
+      authorize(store, binding, { kind: 'manage_pm_inputs' });
+      assertExactFields(request, 'registration_id', 'request_id', ...(op === 'pm_input_accept' ? ['text', 'quotes'] : []));
+      const registrationId = stringField(request, 'registration_id');
+      const requestId = parseOperatorRequestId(request.request_id);
+      if (!requestId) throw new MailboxServiceError('mail_request_invalid');
+      let payload: string | undefined;
+      if (op === 'pm_input_accept') {
+        let message: ReturnType<typeof decodePmChatMessage>;
+        try { message = decodePmChatMessage({ text: request.text, quotes: request.quotes }); }
+        catch { throw new MailboxServiceError('mail_request_invalid'); }
+        if ([...message.text].length > PM_CHAT_TEXT_MAX_CHARS) throw new MailboxServiceError('mail_request_invalid');
+        // The durable RH-owned input is not a filter on native conversation or tools.
+        // Never persist known credentials or silently replace the accepted input.
+        if (holdsSecret(message.text)) throw new MailboxServiceError('pm_input_private');
+        payload = canonicalize(message);
+      }
+      return (async () => {
+        let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
+        try { verified = await verifiedPmInputScope(registrationId, env, signal); }
+        catch { throw new MailboxServiceError('pm_project_unverified'); }
+        if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
+        // Distinguish an authorized status lookup with no receipt from failed admission.
+        const current = verified.withCurrent(scope => ({
+          receipt: payload === undefined ? store.readPmInput(scope, requestId)
+            : store.acceptPmInput(scope, requestId, payload, new Date().toISOString()),
+        }));
+        if (!current) throw new MailboxServiceError('pm_project_unverified');
+        if (payload !== undefined && !current.receipt) throw new MailboxServiceError('pm_input_conflict');
+        return current.receipt;
+      })();
+    }
     case 'board_cosign':
       return boardCosign(store, binding, request, signal, cosign);
     case 'grant_bbs_home':
@@ -1091,6 +1136,7 @@ function attachConnection(
   readExecutionSlots: ExecutionSlotReader,
   serviceClosing: AbortSignal,
   readTargets: ConversationReader,
+  env: NodeJS.ProcessEnv,
 ): void {
   sockets.add(socket);
   socket.setEncoding('utf8');
@@ -1168,7 +1214,7 @@ function attachConnection(
           continue;
         }
         if (parsed.op === 'board_cosign' && Buffer.byteLength(line) > 1024) throw new MailboxServiceError('mail_request_invalid');
-        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign);
+        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env);
         if (result instanceof Promise) {
           void result.then(
             value => {
@@ -1252,6 +1298,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
 
     store = new MailboxStore(paths.databasePath);
     chmodSync(paths.databasePath, 0o600);
+    store.recoverPmInputs();
 
     if (!options.bbs && options.openBbsCache) {
       try {
@@ -1282,7 +1329,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     const activeServer = createServer((socket) => {
       attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, op => {
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
-      }, options, readExecutionSlots, closing.signal, readTargets);
+      }, options, readExecutionSlots, closing.signal, readTargets, env);
     });
     server = activeServer;
     await new Promise<void>((resolve, reject) => {
@@ -1317,6 +1364,15 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
   return {
     paths,
     get bbsCache() { return closed ? null : bbsCache; },
+    async claimPmInput(registrationId, signal) {
+      if (closed) return null;
+      const verified = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !verified) return null;
+      return verified.withCurrent(scope => openStore.claimPmInput(scope, randomUUID()));
+    },
+    settlePmInput(scope, requestId, attemptId, state) {
+      return !closed && openStore.settlePmInput(scope, requestId, attemptId, state);
+    },
     async verifyBbsContext(repositoryId, signal) {
       if (closed || !bbsCache) return false;
       const scope = await access.verifiedScope(signal, [repositoryId]);

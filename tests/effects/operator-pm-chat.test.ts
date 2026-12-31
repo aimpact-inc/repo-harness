@@ -1,3 +1,4 @@
+import { decodePmChatMessage } from '../../src/core/board/mailbox';
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,7 +11,7 @@ import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board
 import { unavailableDevActivitySnapshot } from '../../src/core/dev-activity/decode';
 import type { DevActivityPullRequest, DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
 import { decodeDirectionSnapshot, directionRoutePath, type DirectionSnapshotV1 } from '../../src/core/operator/direction';
-import { decodePmChatAccepted, decodePmChatMessage, decodePmChatView, decodeWhiteboardGoal, PM_CHAT_TOOLS, pmChatClaudeLaunchArgs, pmChatPath, whiteboardGoalPath, type PmChatTurnV1, type PmChatViewV1 } from '../../src/core/operator/pm-chat';
+import { decodePmChatAccepted, decodePmChatView, decodeWhiteboardGoal, PM_CHAT_TOOLS, pmChatClaudeLaunchArgs, pmChatPath, whiteboardGoalPath, type PmChatTurnV1, type PmChatViewV1 } from '../../src/core/operator/pm-chat';
 import { readBoardText } from '../../src/core/operator/whiteboard';
 import { pinNote } from '../../src/core/operator/whiteboard-edit';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';

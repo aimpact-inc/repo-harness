@@ -13,15 +13,20 @@ import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-l
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
+import { verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { mailboxClientRequest, mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
 import {
   MailboxServiceError, startMailboxService, type MailboxBbsPort, type MailboxBbsScope,
   type MailboxServiceOptions, type StartedMailboxService,
 } from '../../src/effects/board/mailbox-service';
-import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore } from '../../src/effects/board/mailbox-store';
+import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore, type PmInputReceipt, type PmInputScope, type PmInputRow } from '../../src/effects/board/mailbox-store';
 import { gitExecFileSync } from '../../src/effects/git/runner';
-import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix } from '../../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+
+import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
+import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
+import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const DAEMON_SCRIPT = join(ROOT, 'src/effects/board/mailbox-daemon.ts');
@@ -3519,5 +3524,125 @@ describe('mailbox store schema version', () => {
     } finally {
       database.close();
     }
+  });
+});
+
+describe('persistent project PM input queue', () => {
+  test('store settles the matching attempt, retains only a receipt and digest, and isolates projects', () => {
+    const daemon = makeDaemon();
+    const dbPath = join(daemon.home, 'pm-input.sqlite');
+    const store = new MailboxStore(dbPath);
+    const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'root', config_revision: 'revision' };
+    const other = { ...scope, repository_id: '202' };
+    const now = '2027-01-01T00:00:00Z';
+    const id = randomUUID(), next = randomUUID();
+    const first = store.acceptPmInput(scope, id, 'first', now);
+    expect(first?.state).toBe('queued');
+    expect(store.acceptPmInput(scope, id, 'first', now)).toEqual(first);
+    expect(store.acceptPmInput(scope, id, 'conflict', now)).toBeNull();
+    expect(store.readPmInput({ ...scope, repo_key: 'foreign' }, id)).toBeNull();
+    expect(store.acceptPmInput(other, id, 'other', now)?.repository_id).toBe('202');
+    expect(store.acceptPmInput(scope, next, 'second', now)?.state).toBe('queued');
+    const attempt = randomUUID();
+    expect(store.claimPmInput({ ...scope, config_revision: 'new' }, attempt)).toBeNull();
+    expect(store.claimPmInput(scope, attempt)?.payload).toBe('first');
+    expect(store.claimPmInput(scope, randomUUID())).toBeNull();
+    expect(store.claimPmInput(other, randomUUID())?.payload).toBe('other');
+    expect(store.settlePmInput(scope, id, randomUUID(), 'completed')).toBe(false);
+    expect(store.settlePmInput(scope, id, attempt, 'completed')).toBe(true);
+    expect(store.acceptPmInput(scope, id, 'first', now)?.state).toBe('completed');
+    expect(store.settlePmInput(scope, id, attempt, 'completed')).toBe(false);
+    expect(store.claimPmInput(scope, randomUUID())?.request_id).toBe(next);
+    store.recoverPmInputs();
+    expect(store.readPmInput(scope, next)?.state).toBe('unknown');
+    expect(store.claimPmInput(scope, randomUUID())).toBeNull();
+    store.close();
+    const reopened = new MailboxStore(dbPath);
+    expect(reopened.readPmInput(scope, next)?.state).toBe('unknown');
+    expect(reopened.claimPmInput(scope, randomUUID())).toBeNull();
+    reopened.close();
+    const observed = new Database(dbPath, { readonly: true });
+    try {
+      const receipt = observed.query<{ payload: string | null; payload_sha256: string }, [string, string]>('SELECT payload,payload_sha256 FROM pm_inputs WHERE repository_id=? AND request_id=?').get(scope.repository_id, id);
+      expect(receipt?.payload).toBeNull();
+      expect(receipt?.payload_sha256).toMatch(/^sha256:[0-9a-f]{64}$/);
+    } finally { observed.close(); }
+  });
+
+  function pmProject(daemon: MailboxDaemon) {
+    const { env } = daemon;
+    const path = join(daemon.home, 'project');
+    mkdirSync(path);
+    gitExecFileSync(['init', '-q', path], { env });
+    gitExecFileSync(['-C', path, 'remote', 'add', 'origin', 'https://github.com/example/pm.git'], { env });
+    mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
+    writeFileSync(join(path, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
+    expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
+    expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
+    const registration_id = repoHarnessRepoIdFor(path);
+    const repoKey = hostConfigRepositoryKey(resolveGitCommonDirectory(path, undefined, undefined, env));
+    const dir = join(repoHarnessHome(env), 'repos', repoKey);
+    mkdirSync(dir, { recursive: true });
+    const config = { pm: { repository_database_id: 101, repository: 'example/pm', pm_id: 'pm', bot_id: null, brains: [{ harness: 'pi', model: 'test-model' }] } };
+    writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
+    env.REPO_HARNESS_GH_BIN = join(daemon.home, 'gh');
+    writeFileSync(env.REPO_HARNESS_GH_BIN, `#!${process.execPath}\nif(process.argv.slice(2).join(' ')!=='api --hostname github.com repos/example/pm'|| process.env.GH_REPO)process.exit(1); console.log(JSON.stringify({id:101,full_name:'example/pm',default_branch:'main'}));\n`, { mode: 0o755 });
+    env.GH_REPO = 'example/foreign';
+    return { registration_id, dir, config, path };
+  }
+
+  test.skipIf(process.platform === 'win32')('admission checks registered origin and numeric identity, including changed local config', async () => {
+    const daemon = makeDaemon();
+    const { registration_id, dir, config, path } = pmProject(daemon);
+    const signal = new AbortController().signal;
+    const accepted = await verifiedPmInputScope(registration_id, daemon.env, signal);
+    expect(accepted?.scope).toMatchObject({ repository_id: '101', pm_id: 'pm' });
+    expect(accepted?.withCurrent(scope => scope.repository_id)).toBe('101');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ pm: { ...config.pm, repository_database_id: 102 } }));
+    expect(accepted?.withCurrent(() => 'old')).toBeNull();
+    expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
+    writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
+    setRepoHarnessAccessMode(path, 'read_only', { env: daemon.env });
+    expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
+  });
+
+  test.skipIf(process.platform === 'win32')('supervisor socket keeps accepted inputs durable across restart and refuses unverified identity', async () => {
+    const daemon = makeDaemon();
+    const { registration_id, dir, config } = pmProject(daemon);
+    const first = { op: 'pm_input_accept', registration_id, request_id: randomUUID(), text: 'first', quotes: [] };
+    const second = { ...first, request_id: randomUUID(), text: 'second' };
+    const status = (r: typeof first) => ({ op: 'pm_input_status', registration_id, request_id: r.request_id });
+    let earlier: PmInputRow | null = null;
+    await withService(daemon, {}, async service => {
+      const key = daemon.supervisorKey();
+      const socket = daemon.paths.socketPath;
+      const a = await rpcOk<PmInputReceipt>(socket, key, first);
+      expect(a.state).toBe('queued');
+      expect(await rpcOk(socket, key, first)).toEqual(a);
+      expect(await rpc(socket, key, { ...first, text: 'conflict' })).toMatchObject({ ok: false, error: 'pm_input_conflict' });
+      const privateInput = { ...first, request_id: randomUUID(), text: 'API_KEY=synthetic-test-value' };
+      expect(await rpc(socket, key, privateInput)).toMatchObject({ ok: false, error: 'pm_input_private' });
+      expect(await rpcOk(socket, key, status(privateInput))).toBeNull();
+      expect(await rpc(socket, key, { ...first, registration_id: 'unregistered' })).toMatchObject({ ok: false, error: 'pm_project_unverified' });
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ pm: { ...config.pm, repository_database_id: 102 } }));
+      expect(await rpc(socket, key, status(first))).toMatchObject({ ok: false, error: 'pm_project_unverified' });
+      writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
+      earlier = await service.claimPmInput(registration_id, new AbortController().signal);
+      expect(earlier?.request_id).toBe(first.request_id);
+      const b = await rpcOk<PmInputReceipt>(socket, key, second);
+      expect(b.state).toBe('queued');
+      expect(b.seq).toBeGreaterThan(a.seq);
+      expect(await service.claimPmInput(registration_id, new AbortController().signal)).toBeNull();
+      expect(service.settlePmInput(earlier!, first.request_id, randomUUID(), 'completed')).toBe(false);
+    });
+    await withService(daemon, {}, async service => {
+      const key = daemon.supervisorKey();
+      const socket = daemon.paths.socketPath;
+      expect(await rpcOk(socket, key, status(first))).toMatchObject({ state: 'unknown', attempt_id: earlier!.attempt_id });
+      expect(await rpcOk(socket, key, status(second))).toMatchObject({ state: 'queued' });
+      expect(await service.claimPmInput(registration_id, new AbortController().signal)).toBeNull();
+      expect(service.settlePmInput(earlier!, first.request_id, earlier!.attempt_id!, 'completed')).toBe(false);
+      expect(await rpcOk(socket, key, first)).toMatchObject({ state: 'unknown' });
+    });
   });
 });

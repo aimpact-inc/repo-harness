@@ -1,3 +1,4 @@
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { sha256Hex } from '../../core/evidence/sha256';
 
 import { canonicalize } from '../../core/evidence/canonical-json';
@@ -51,7 +52,6 @@ export class OperatorWriteRefusal extends Error {
   }
 }
 
-const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const OPERATION = /^[a-z][a-z0-9_]{0,63}$/u;
 // A target is a logical name plus at most two ids, for example `docs_session:<sid>`; the shape keeps paths out of the audit log.
 const TARGET = /^[a-z][a-z0-9_]{0,63}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127}){0,2}$/u;
@@ -64,11 +64,6 @@ export const OPERATOR_RECONCILE_ACTION = 'Check the target state before you retr
 
 export function operatorWriteError(code: string, message: string, nextAction: string): OperatorWriteErrorBodyV1 {
   return { error: { code, message, next_action: nextAction } };
-}
-
-/** Lower-case canonical UUID only, so one request has exactly one spelling. */
-export function parseOperatorRequestId(value: unknown): string | null {
-  return typeof value === 'string' && REQUEST_ID.test(value) ? value : null;
 }
 
 /** The one hash that binds a request_id to its operation, target and input; the audit records carry it as `binding_sha256`. */
@@ -129,7 +124,7 @@ export async function runOperatorWrite(
   operation: OperatorWriteOperation,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<OperatorWriteResponse> {
-  if (!REQUEST_ID.test(requestId) || !OPERATION.test(operation.operation) || !TARGET.test(operation.target)) {
+  if (parseOperatorRequestId(requestId) === null || !OPERATION.test(operation.operation) || !TARGET.test(operation.target)) {
     throw new Error('operator write operation is malformed');
   }
   const binding = operatorWriteBinding(operation.operation, operation.target, operation.input);

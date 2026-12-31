@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite';
+import { sha256Prefixed } from '../../core/evidence/sha256';
 import type { BbsCountsV1 } from '../../core/board/bbs';
 import {
   isMailboxNonSeatSender,
@@ -267,6 +268,22 @@ CREATE TABLE IF NOT EXISTS execution_slots (
   wake_id TEXT NOT NULL,
   PRIMARY KEY (assignment_id, session_id)
 );
+CREATE TABLE IF NOT EXISTS pm_inputs (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  repository_id TEXT NOT NULL,
+  pm_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  repo_key TEXT NOT NULL,
+  config_revision TEXT NOT NULL,
+  payload_sha256 TEXT NOT NULL,
+  payload TEXT,
+  state TEXT NOT NULL CHECK (state IN ('queued','running','completed','unknown')),
+  attempt_id TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(repository_id, request_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pm_inputs_one_running
+  ON pm_inputs(repository_id) WHERE state = 'running';
 `;
 
 function seatFromAssignment(row: AssignmentRow): MailboxSeatBinding {
@@ -396,6 +413,30 @@ export interface InsertMessageInput {
   readonly created_at: string;
 }
 
+export interface PmInputScope {
+  readonly repository_id: string;
+  readonly pm_id: string;
+  readonly repo_key: string;
+  readonly config_revision: string;
+}
+export interface PmInputRow extends PmInputScope {
+  readonly seq: number;
+  readonly request_id: string;
+  readonly payload_sha256: string;
+  readonly payload: string | null;
+  readonly state: 'queued' | 'running' | 'completed' | 'unknown';
+  readonly attempt_id: string | null;
+  readonly created_at: string;
+}
+export type PmInputReceipt = Pick<PmInputRow, 'seq' | 'repository_id' | 'pm_id' | 'request_id' | 'state' | 'attempt_id'>;
+function pmReceipt({ seq, repository_id, pm_id, request_id, state, attempt_id }: PmInputRow): PmInputReceipt {
+  return { seq, repository_id, pm_id, request_id, state, attempt_id };
+}
+const samePmIdentity = (a: PmInputScope, b: PmInputScope): boolean =>
+  a.repository_id === b.repository_id && a.pm_id === b.pm_id && a.repo_key === b.repo_key;
+const samePmScope = (a: PmInputScope, b: PmInputScope): boolean =>
+  samePmIdentity(a, b) && a.config_revision === b.config_revision;
+
 export class MailboxStore {
   private readonly db: Database;
   private dispatcherError: MailboxDispatcherErrorRecord | null = null;
@@ -427,6 +468,55 @@ export class MailboxStore {
 
   close(): void {
     this.db.close();
+  }
+
+  /** Called only by the Supervisor after acquiring its daemon lock. Uncertain effects cannot replay. */
+  recoverPmInputs(): void {
+    this.db.exec("UPDATE pm_inputs SET state='unknown' WHERE state='running'");
+  }
+
+  private pmInput(repositoryId: string, requestId: string): PmInputRow | null {
+    return this.db.query<PmInputRow, [string, string]>('SELECT * FROM pm_inputs WHERE repository_id=? AND request_id=?').get(repositoryId, requestId);
+  }
+
+  acceptPmInput(scope: PmInputScope, requestId: string, payload: string, now: string): PmInputReceipt | null {
+    const digest = sha256Prefixed(payload);
+    return this.db.transaction(() => {
+      const old = this.pmInput(scope.repository_id, requestId);
+      if (old) return samePmIdentity(old, scope) && old.payload_sha256 === digest ? pmReceipt(old) : null;
+      this.db.query<null, [string, string, string, string, string, string, string, string]>(
+        "INSERT INTO pm_inputs (repository_id,pm_id,request_id,repo_key,config_revision,payload_sha256,payload,state,created_at) VALUES (?,?,?,?,?,?,?,'queued',?)",
+      ).run(scope.repository_id, scope.pm_id, requestId, scope.repo_key, scope.config_revision, digest, payload, now);
+      return pmReceipt(this.pmInput(scope.repository_id, requestId)!);
+    })();
+  }
+
+  readPmInput(scope: PmInputScope, requestId: string): PmInputReceipt | null {
+    const row = this.pmInput(scope.repository_id, requestId);
+    return row && samePmIdentity(row, scope) ? pmReceipt(row) : null;
+  }
+
+  claimPmInput(scope: PmInputScope, attemptId: string): PmInputRow | null {
+    return this.db.transaction(() => {
+      const next = this.db.query<PmInputRow, [string]>(
+        "SELECT * FROM pm_inputs WHERE repository_id=? AND state<>'completed' ORDER BY seq LIMIT 1",
+      ).get(scope.repository_id);
+      if (!next || next.payload === null || next.state !== 'queued' || !samePmScope(next, scope)) return null;
+      this.db.query<null, [string, number]>("UPDATE pm_inputs SET state='running',attempt_id=? WHERE seq=? AND state='queued'").run(attemptId, next.seq);
+      return this.pmInput(scope.repository_id, next.request_id);
+    })();
+  }
+
+  /** Completion means settled lifecycle, not success of a model or project action. */
+  settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, state: 'completed' | 'unknown'): boolean {
+    return this.db.transaction(() => {
+      const row = this.pmInput(scope.repository_id, requestId);
+      if (!row || !samePmScope(scope, row) || row.state !== 'running' || row.attempt_id !== attemptId) return false;
+      this.db.query<null, [string, string, number]>(
+        "UPDATE pm_inputs SET state=?,payload=CASE WHEN ?='completed' THEN NULL ELSE payload END WHERE seq=?",
+      ).run(state, state, row.seq);
+      return true;
+    })();
   }
 
   /** Count every outstanding lease, including those of replaced assignments. */

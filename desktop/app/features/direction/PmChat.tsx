@@ -1,5 +1,6 @@
+import { PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { List, openUrl, platform, Text, View } from "nsh";
-import { PM_CHAT_TEXT_MAX_CHARS, type PmChatAction, type PmChatChange, type PmChatQuote, type PmChatTurnV1 } from "@rh/core/operator/pm-chat";
+import { type PmChatAction, type PmChatChange, type PmChatQuote, type PmChatTurnV1 } from "@rh/core/operator/pm-chat";
 import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
 import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
 import { refusalText } from "../../api/refusal-text";

@@ -1,3 +1,4 @@
+import { holdsSecret } from '../../core/security/secret-patterns';
 // The one writer of a whiteboard issue in the operator. It changes only the body of the open issue with the board label,
 // and every change has its report comment. It reads GitHub again directly before a write, so it never writes over a text
 // that its caller has not seen. The operators of one account write one after the other. GitHub has no conditional edit, so
@@ -8,7 +9,7 @@ import { join } from 'node:path';
 
 import { isRecord } from '../../core/evidence/is-record';
 import { decodeDirectionSnapshot, type DirectionSnapshotV1, type DirectionUnavailableReason } from '../../core/operator/direction';
-import { holdsSecret, isPrivateBoardText } from '../../core/operator/public-board-text';
+import { isPrivateBoardText } from '../../core/operator/public-board-text';
 import { BoardEditError, boardReport, changedEntries, finishBoard, REPORT_TO_COME, type BoardReason } from '../../core/operator/whiteboard-edit';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { ExclusiveLockContentionError, withCallerLock } from '../locking/exclusive-directory-lock';
