@@ -5,6 +5,8 @@ PM: Session "Lead" · Checked: 2026-12-30T00:00Z · Last report: https://example
 
 **Goal** Let one person steer many agents with little attention. [Source](https://example.com/goal)
 
+**Order** The view first, then the plugin.
+
 ## Open & Disputed v2
 
 - P9 [Open] · [Second board](https://example.com/p9): Does a large project need two? One full board would settle it.
@@ -52,5 +54,5 @@ flowchart LR
 
 ## Earlier options
 
-[History](https://example.com/history)
+- **P5** Vector search: one project does not need it. Look again if a search fails. [History](https://example.com/history)
 `;

@@ -1,6 +1,7 @@
 import { Diagram, type Connection, type DiagramNode } from "dev-ui";
 import { computed, effect, openUrl, Scroll, signal, Text, View } from "nsh";
 import type { DirectionSnapshotV1 } from "@rh/core/operator/direction";
+import { CopyButton } from "../../components/CommandLine";
 import { CodeText } from "../../components/CodeText";
 import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
@@ -26,6 +27,7 @@ import {
   type BadgeVariant,
 } from "../../ui";
 import type { EntryPlan } from "../architecture/architecture-plan";
+import { boardChanges, hasChanges, readSeen, writeSeen, type BoardChanges, type EntryChange } from "./board-changes";
 import { layoutBoard, type PlacedBoard } from "./board-layout";
 import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from "./board-text";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
@@ -81,7 +83,7 @@ interface BoardNode extends DiagramNode {
   readonly entry: BoardEntry | null;
 }
 
-function NodeBox(props: { readonly node: BoardNode; readonly selected: boolean }) {
+function NodeBox(props: { readonly node: BoardNode; readonly selected: boolean; readonly changed: boolean }) {
   const entry = () => props.node.entry;
   const standing = () => entry()?.standing;
   return (
@@ -107,7 +109,7 @@ function NodeBox(props: { readonly node: BoardNode; readonly selected: boolean }
               standing() === "decided" ? "text-muted-foreground" : standing() === "open" ? "text-info-text" : "text-warning-text",
             )}
           >
-            {standingText(own())}
+            {props.changed ? `${standingText(own())} · ${t("direction.changed")}` : standingText(own())}
           </Text>
         )}
       </If>
@@ -119,6 +121,7 @@ function BoardCanvas(props: {
   readonly fitKey: string;
   readonly drawing: Drawing;
   readonly selected: string | null;
+  readonly changed: ReadonlySet<string>;
   readonly onSelect: (id: string | null) => void;
 }) {
   const nodes = computed((): BoardNode[] => {
@@ -187,7 +190,7 @@ function BoardCanvas(props: {
               </If>
             }
           >
-            <NodeBox node={node()} selected={selected()} />
+            <NodeBox node={node()} selected={selected()} changed={props.changed.has(node().id)} />
           </If>
         )}
       />
@@ -239,8 +242,62 @@ function PlaceIds(props: { readonly title: string; readonly ids: readonly string
   );
 }
 
+/** What the board said before, so that the reader can judge a change without the issue's comments. */
+function Before(props: { readonly text: string }) {
+  return (
+    <Text class="text-xs text-muted-foreground">
+      {props.text === "" ? t("direction.changes.none") : t("direction.changes.before", { text: props.text })}
+    </Text>
+  );
+}
+
+function ChangedEntry(props: { readonly change: EntryChange; readonly onSelect: (id: string) => void }) {
+  const kind = () => (props.change.before === null ? "added" : props.change.after === null ? "removed" : "changed");
+  const shown = () => (props.change.after ?? props.change.before)!;
+  return (
+    <View testID={`direction-change-${props.change.id}`} class="gap-0.5">
+      <View class="flex-row items-center gap-1.5">
+        <Badge variant={kind() === "removed" ? "warning" : "info"}>{t(`direction.changes.${kind()}` as OperatorMessageKey)}</Badge>
+        <If when={props.change.after !== null} else={<Text class="flex-1 text-sm text-foreground">{`${props.change.id} ${shown().title}`}</Text>}>
+          <Button size="sm" variant="ghost" class="flex-1 justify-start" onPress={() => props.onSelect(props.change.id)}>
+            {`${props.change.id} ${shown().title}`}
+          </Button>
+        </If>
+      </View>
+      <If when={props.change.before}>
+        {(before) => <Before text={`${standingText(before())} · ${before().title}: ${before().sentence}`} />}
+      </If>
+    </View>
+  );
+}
+
+function Changes(props: { readonly changes: BoardChanges; readonly onSelect: (id: string) => void; readonly onSeen: () => void }) {
+  return (
+    <View testID="direction-changes" class="gap-2">
+      <Text class="text-base font-semibold text-strong">{t("direction.changes.title")}</Text>
+      <If when={props.changes.goal !== null}>
+        <Text class="text-sm text-foreground">{t("direction.changes.goal")}</Text>
+        <Before text={props.changes.goal!} />
+      </If>
+      <If when={props.changes.order !== null}>
+        <Text class="text-sm text-foreground">{t("direction.changes.order")}</Text>
+        <Before text={props.changes.order!} />
+      </If>
+      <Each of={props.changes.entries} key={(change) => change.id}>
+        {(change) => <ChangedEntry change={change()} onSelect={props.onSelect} />}
+      </Each>
+      <Button testID="direction-seen" size="sm" variant="outline" onPress={props.onSeen}>{t("direction.changes.seen")}</Button>
+    </View>
+  );
+}
+
 function Inspector(props: {
   readonly board: DirectionBoard;
+  readonly issueUrl: string;
+  readonly changes: BoardChanges | null;
+  /** The last look could not be read or compared. */
+  readonly changesUnknown: boolean;
+  readonly onSeen: () => void;
   readonly selected: string | null;
   readonly onSelect: (id: string) => void;
   readonly onPlan?: (plan: EntryPlan) => void;
@@ -269,6 +326,15 @@ function Inspector(props: {
                   </If>
                 </View>
               </If>
+              <If when={props.selected === null && props.changesUnknown}>
+                <View testID="direction-changes-unknown" class="gap-1.5">
+                  <Text class="text-sm text-warning-text">{t("direction.changes.unknown")}</Text>
+                  <Button size="sm" variant="outline" onPress={props.onSeen}>{t("direction.changes.restart")}</Button>
+                </View>
+              </If>
+              <If when={props.selected === null ? props.changes : null}>
+                {(changes) => <Changes changes={changes()} onSelect={props.onSelect} onSeen={props.onSeen} />}
+              </If>
               <If when={props.selected === null && (props.board.open !== "" || unsettled().length > 0)}>
                 <View testID="direction-open" class="gap-1.5">
                   <Text class="text-base font-semibold text-strong">{t("direction.open")}</Text>
@@ -278,8 +344,20 @@ function Inspector(props: {
                   </If>
                 </View>
               </If>
+              <If when={props.selected === null && props.board.earlier !== ""}>
+                <View testID="direction-earlier" class="gap-1.5">
+                  <Text class="text-base font-semibold text-strong">{t("direction.earlier")}</Text>
+                  <Markdown markdown={props.board.earlier} onLinkPress={openLink} />
+                </View>
+              </If>
               <If when={props.selected === null}>
-                <Text class="text-xs text-muted-foreground">{t("direction.pick")}</Text>
+                <View testID="direction-correct" class="gap-1">
+                  <Text class="text-xs text-muted-foreground">{t("direction.pick")}</Text>
+                  <Text class="text-xs text-muted-foreground">{t("direction.correct")}</Text>
+                  <If when={props.board.pm}>
+                    {(pm) => <Text class="text-xs text-muted-foreground">{t("direction.pm", { name: pm() })}</Text>}
+                  </If>
+                </View>
               </If>
             </View>
           }
@@ -293,6 +371,11 @@ function Inspector(props: {
               <Text class="text-base font-semibold text-strong">{own().title}</Text>
               <Markdown markdown={own().sentence} onLinkPress={openLink} />
               <ExternalLink testID="direction-source" href={own().source} label={t("direction.source")} />
+              <CopyButton
+                testID="direction-copy"
+                label={t("direction.copy")}
+                value={t("direction.copy.text", { id: own().id, title: own().title, url: props.issueUrl })}
+              />
               <If when={own().places}>
                 {(places) => (
                   <View testID="direction-places" class="gap-1.5">
@@ -390,6 +473,45 @@ function Board(props: {
     const now = drawing();
     return typeof now === "string" ? null : now;
   };
+  // The text of the last look. The first look on this computer has nothing to compare, so it becomes the last one.
+  const seen = signal<{ readonly url: string; readonly text: string | null } | null>(null);
+  effect(() => {
+    const { url } = props.snapshot.issue;
+    if (drawn() === null || seen()?.url === url) return;
+    let ended = false;
+    const settle = (text: string | null) => {
+      if (!ended) seen.set({ url, text });
+    };
+    readSeen(url).then(async (text) => {
+      if (ended) return;
+      const { body } = props.snapshot.issue;
+      if (text === null) await writeSeen(url, body);
+      settle(text ?? body);
+    }).catch(() => settle(null));
+    return () => {
+      ended = true;
+    };
+  });
+  const markSeen = () => {
+    const { url, body } = props.snapshot.issue;
+    writeSeen(url, body).then(() => seen.set({ url, text: body }), () => seen.set({ url, text: null }));
+  };
+  const compared = computed((): BoardChanges | "unknown" | null => {
+    const [last, now] = [seen(), drawn()];
+    if (last === null || now === null || last.url !== props.snapshot.issue.url) return null;
+    if (last.text === null) return "unknown";
+    try {
+      const changes = boardChanges(readBoardText(last.text), now.board);
+      return hasChanges(changes) ? changes : null;
+    } catch {
+      return "unknown";
+    }
+  });
+  const changes = () => {
+    const found = compared();
+    return found === "unknown" ? null : found;
+  };
+  const changed = computed((): ReadonlySet<string> => new Set(changes()?.entries.map((change) => change.id)));
   // An entry that left the board is no selection.
   const selected = () => (drawn()?.graph.nodes.some((node) => node.id === picked()) ? picked() : null);
   const select = (id: string | null) => picked.set(id);
@@ -398,9 +520,18 @@ function Board(props: {
       <View class="flex-row items-center gap-3">
         <If when={drawn()} else={<View class="flex-1" />}>
           {(now) => (
-            <Text testID="direction-goal" class="flex-1 text-sm font-medium text-strong line-clamp-2">
-              {`${t("direction.goal")}: ${now().board.goal.sentence}`}
-            </Text>
+            <View class="flex-1 gap-0.5">
+              <Text testID="direction-goal" class="text-sm font-medium text-strong line-clamp-2">
+                {`${t("direction.goal")}: ${now().board.goal.sentence}`}
+              </Text>
+              <If when={now().board.order}>
+                {(order) => (
+                  <Text testID="direction-order" class="text-sm text-foreground line-clamp-3">
+                    {`${t("direction.order")}: ${order()}`}
+                  </Text>
+                )}
+              </If>
+            </View>
           )}
         </If>
         <Text class="text-xs text-muted-foreground">
@@ -452,9 +583,19 @@ function Board(props: {
                   fitKey={`${props.snapshot.issue.url} ${props.snapshot.issue.updated_at}`}
                   drawing={now()}
                   selected={selected()}
+                  changed={changed()}
                   onSelect={select}
                 />
-                <Inspector board={now().board} selected={selected()} onSelect={select} onPlan={props.onPlan} />
+                <Inspector
+                  board={now().board}
+                  issueUrl={props.snapshot.issue.url}
+                  changes={changes()}
+                  changesUnknown={compared() === "unknown"}
+                  onSeen={markSeen}
+                  selected={selected()}
+                  onSelect={select}
+                  onPlan={props.onPlan}
+                />
               </View>
             </If>
           </View>
