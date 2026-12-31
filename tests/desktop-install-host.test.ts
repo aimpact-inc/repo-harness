@@ -101,18 +101,19 @@ function installGlobalCli(): void {
 }
 
 const LOCK = ".rh-install.lock";
+const BACKUPS = ".rh-backups.json";
 const journal = () => join(home, ".bun/install/.rh-exchange.json");
 const phase = () => existsSync(journal()) ? JSON.parse(readFileSync(journal(), "utf8")).phase : null;
 const leftovers = () => readdirSync(join(home, ".bun/install")).filter(name => name.startsWith(".rh-") && name !== LOCK);
 const appVersion = (app: string) => existsSync(app) ? JSON.parse(readFileSync(join(app, "rh/package.json"), "utf8")).version : null;
 const inode = (path: string) => lstatSync(path, { bigint: true }).ino;
 
-/** Every path, link target and file below the Bun directory, except its download cache and the empty lock file. */
+/** Every path, link target and file below the Bun directory, except its download cache, the empty lock file and the list of backups. */
 function snapshot(root = join(home, ".bun")): string[] {
   if (!existsSync(root)) return [];
   return readdirSync(root).sort().flatMap(name => {
     const path = join(root, name);
-    if (name === "cache" || name === LOCK) return [];
+    if (name === "cache" || name === LOCK || name === BACKUPS) return [];
     const entry = lstatSync(path);
     if (entry.isSymbolicLink()) return [`${path} -> ${readlinkSync(path)}`];
     return entry.isDirectory() ? [path, ...snapshot(path)] : [`${path} ${Bun.hash(readFileSync(path))}`];
@@ -164,16 +165,18 @@ const changed = Object.fromEntries(["chmodSync", "cpSync", "linkSync", "mkdirSyn
   }
   if (name === "rmSync" && real.lstatSync(args[0], { throwIfNoEntry: false })?.isDirectory()) {
     for (const child of real.readdirSync(args[0]).slice(0, 1)) real.rmSync(join(args[0], child), { recursive: true });
+    if (process.env.FAKE_DISK === "stuck") throw new Error("the disk is stuck");
     count();
   }
   const result = real[name](...args);
   count();
   return result;
 }]));
-// "reuse": no time of creation, and one number for every directory. "moving": a rename gives a directory a new time.
+// "stuck": the deletion of a directory stops in the middle. "reuse": no time of creation, and one number for every directory. "restarted": the disk has another device number. "moving": a rename gives a directory a new time.
 const lstatSync = (path, options) => {
   const entry = real.lstatSync(path, options);
   if (options?.bigint && process.env.FAKE_DISK === "reuse") { entry.ino = 1n; entry.birthtimeNs = 0n; }
+  if (options?.bigint && process.env.FAKE_DISK === "restarted") entry.dev += 1n;
   if (options?.bigint && process.env.FAKE_DISK === "moving") entry.birthtimeNs = BigInt(Bun.hash.crc32(path));
   return entry;
 };
@@ -245,8 +248,10 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     // A later global install must not remove the link or the app.
     bunGlobal("add", "-g", pack("later", root => writeFileSync(join(root, "package.json"), '{"name":"later","version":"1.0.0"}')));
     expect(rh()).toBe("0.46.0");
-    const migrated = snapshot();
+    const migrated = snapshot().filter(line => !line.startsWith(saved));
+    expect(existsSync(saved)).toBe(true);
     expect(install()).toMatchObject({ status: 0 });
+    // The next update keeps the app from before it, and the earlier CLI goes.
     expect(snapshot()).toEqual(migrated);
   }, 60_000);
 
@@ -546,7 +551,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     try {
       const { status, output } = install();
       expect(status).not.toBe(0);
-      expect(output).toContain("Another installation is running. Wait until it ends, then retry.");
+      expect(output).toBe("Another installation is running. Wait until it ends, then retry.\n");
       expect(snapshot()).toEqual(before);
       expect(existsSync(target)).toBe(false);
     } finally { lock.close(); }
@@ -634,6 +639,125 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     expect(rh()).toBe("0.46.0");
     expect(snapshot()).toEqual(before);
   }, 60_000);
+
+  describe("older backups", () => {
+    const apps = () => readdirSync(join(home, "apps")).filter(name => name.startsWith(".rh-install-")).map(name => join(home, "apps", name)).sort();
+    const versions = () => apps().map(path => appVersion(join(path, "previous")));
+    const update = (version: string) => {
+      stageApp(version);
+      const result = install();
+      expect(result.status, result.output).toBe(0);
+      return result.output;
+    };
+
+    test("three updates leave only the app from directly before the last one", () => {
+      for (const version of ["0.46.0", "0.47.0", "0.48.0", "0.49.0"]) update(version);
+      expect(versions()).toEqual(["0.48.0"]);
+      expect(rh()).toBe("0.49.0");
+    }, 60_000);
+
+    test("the removal of an earlier CLI does not follow the links in it", () => {
+      installGlobalCli();
+      // `bun link` puts such a link to a checkout of the user in the global directory.
+      const checkout = join(home, "checkout");
+      mkdirSync(join(checkout, "src"), { recursive: true });
+      writeFileSync(join(checkout, "src/mine.txt"), "mine");
+      symlinkSync(checkout, join(global, "node_modules/linked"), WINDOWS ? "junction" : "dir");
+      const saved = /Previous CLI from bun add -g preserved at (.*)/.exec(update("0.46.0"))![1]!;
+      expect(lstatSync(join(saved, "global/node_modules/linked")).isSymbolicLink()).toBe(true);
+      expect(update("0.47.0")).toContain(`Removed the older backup ${saved}\n`);
+      expect(existsSync(saved)).toBe(false);
+      expect(readFileSync(join(checkout, "src/mine.txt"), "utf8")).toBe("mine");
+      expect(readFileSync(join(link, "../linked/src/mine.txt"), "utf8")).toBe("mine");
+    }, 60_000);
+
+    test("a directory without a record and a backup that changed stay, and the output names them", () => {
+      for (const version of ["0.46.0", "0.47.0"]) update(version);
+      const [changed] = apps();
+      writeFileSync(join(changed!, "previous/mine.txt"), "mine");
+      // A copy of a real backup has the same files, but this installer did not make it.
+      const copy = join(home, "apps/.rh-install-copy");
+      cpSync(changed!, copy, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+      const cli = join(home, ".bun/install/.rh-previous-old");
+      mkdirSync(cli);
+      const before = [changed!, copy, cli].map(path => snapshot(path));
+      for (const version of ["0.48.0", "0.49.0"]) {
+        const output = update(version);
+        for (const path of [changed!, copy, cli]) expect(output).toContain(`Delete it when you do not need it: ${path}\n`);
+      }
+      expect([changed!, copy, cli].map(path => snapshot(path))).toEqual(before);
+      expect(versions().sort()).toEqual(["0.46.0", "0.46.0", "0.48.0"]);
+    }, 60_000);
+
+    test("a directory that takes the path of a recorded backup stays", () => {
+      for (const version of ["0.46.0", "0.47.0"]) update(version);
+      const [path] = apps();
+      cpSync(path!, join(home, "copy"), { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+      clear(path!);
+      cpSync(join(home, "copy"), path!, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+      expect(update("0.48.0")).toContain(`This older backup changed, so the installer does not remove it. Delete it when you do not need it: ${path}\n`);
+      expect(versions().sort()).toEqual(["0.46.0", "0.47.0"]);
+    }, 60_000);
+
+    test("a restart that gives the disk another device number keeps the proof of a backup and of a stopped installation", () => {
+      for (const version of ["0.46.0", "0.47.0"]) update(version);
+      stageApp("0.48.0");
+      expect(stopAfter(0, "restarted")).toMatchObject({ status: 0 });
+      expect(versions()).toEqual(["0.47.0"]);
+      stageApp("0.49.0");
+      let count = 1;
+      while (appVersion(target) !== "0.49.0") stopAfter(count++);
+      expect(phase()).toBe("exchange");
+      const { status, output } = stopAfter(0, "restarted");
+      expect(status, output).toBe(0);
+      expect(output).toContain("This run completes the setup.");
+      expect(versions()).toEqual(["0.49.0"]);
+    }, 60_000);
+
+    test("a failed installation removes no backup", () => {
+      for (const version of ["0.46.0", "0.47.0"]) update(version);
+      const before = snapshot(join(home, "apps"));
+      stageApp("0.48.0");
+      writeFileSync(join(home, "fail"), "install");
+      expect(install().status).not.toBe(0);
+      expect(snapshot(join(home, "apps"))).toEqual(before);
+    }, 60_000);
+
+    test("a backup that cannot go gives a message, and the next update removes it", () => {
+      for (const version of ["0.46.0", "0.47.0"]) update(version);
+      const [path] = apps();
+      stageApp("0.48.0");
+      const { status, output } = stopAfter(0, "stuck");
+      expect(status, output).toBe(0);
+      expect(output).toContain(`An older backup could not be removed (the disk is stuck). Delete it, or the next update tries again: ${path}\n`);
+      expect(apps()).toContain(path!);
+      update("0.49.0");
+      expect(versions()).toEqual(["0.48.0"]);
+    }, 60_000);
+
+    test("a stop at any change of a file loses no backup before the update is complete, and the next update cleans up", () => {
+      let inRemoval = 0;
+      let done = false;
+      for (let count = 1; count < 200 && !done; count++) {
+        // A copy of a backup is not the recorded one, so each round starts with real updates.
+        clear(join(home, "apps"));
+        clear(join(home, ".bun"));
+        for (const version of ["0.46.0", "0.47.0"]) update(version);
+        const [backup] = apps();
+        stageApp("0.48.0");
+        done = stopAfter(count).ended;
+        const label = `stop ${count}`;
+        if (phase() !== null) expect(appVersion(join(backup!, "previous")), label).toBe("0.46.0");
+        else if (!done && appVersion(target) === "0.48.0") inRemoval += 1;
+        const inUse = appVersion(target) ?? "0.47.0";
+        update("0.49.0");
+        expect(versions(), label).toEqual([inUse]);
+        expect(leftovers(), label).toEqual([BACKUPS]);
+      }
+      expect(done).toBe(true);
+      expect(inRemoval).toBeGreaterThan(1);
+    }, 240_000);
+  });
 
   test("installs again after the user deletes the app", () => {
     expect(install()).toMatchObject({ status: 0 });
