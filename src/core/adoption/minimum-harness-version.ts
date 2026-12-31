@@ -12,7 +12,8 @@ const MINIMUM_HARNESS_VERSION_FIELD = "minimum_harness_version";
 /**
  * The opt-in marker before the policy file. A hook refuses a repository that has
  * only this file, so its guards never turn off without notice.
- * TODO(#4447): remove after the release that deletes this file from repositories (ADR-0009 slice 7).
+ * The writer is retired. Keep this diagnostic until legacy consumer cleanup
+ * can prove that older host installations and markers have been migrated.
  */
 export const FORMER_OPT_IN_MARKER_PATH = ".ai/harness/workflow-contract.json";
 

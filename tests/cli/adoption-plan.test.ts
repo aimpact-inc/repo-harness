@@ -124,7 +124,7 @@ describe("canonical adoption plan", () => {
     } finally { cleanup(repo); }
   });
 
-  test("rh init writes only policy, the former marker, the registry and the ignore block", () => {
+  test("rh init writes only policy, the registry and the ignore block", () => {
     const repo = tempRepo();
     try {
       const plan = planAdoption({ repoRoot: repo, mode: "standard" });
@@ -140,7 +140,6 @@ describe("canonical adoption plan", () => {
       writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture" }));
       expect(planAdoption({ repoRoot: repo, mode: "standard" }).operations.map((operation) => `${operation.kind} ${operation.path}`)).toEqual([
         "writeFile .ai/harness/policy.json",
-        "writeFile .ai/harness/workflow-contract.json",
         "appendManagedBlock .gitignore",
         "writeFile .ai/context/capabilities.json",
       ]);
@@ -182,7 +181,7 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test("standard apply leaves an empty repository with four workflow files and a recoverable transaction", () => {
+  test("standard apply leaves an empty repository with three workflow files and a recoverable transaction", () => {
     const repo = tempRepo();
     try {
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER);
@@ -191,8 +190,7 @@ describe("canonical adoption plan", () => {
       expect(JSON.parse(readFileSync(join(repo, '.ai/harness/policy.json'), 'utf8')).agent_runtime).toBeUndefined();
       expect(apply.restore).toBe(`rh config restore --repo ${shellQuote(realpathSync(repo))}`);
       expect(readdirSync(repo).sort()).toEqual([".ai", ".git", ".gitignore"]);
-      // The hooks that release 0.43.0 installed guard only a repository with the former marker.
-      expect(readdirSync(join(repo, ".ai/harness")).sort()).toEqual(["backups", "policy.json", "workflow-contract.json"]);
+      expect(readdirSync(join(repo, ".ai/harness")).sort()).toEqual(["backups", "policy.json"]);
       expect(readdirSync(join(repo, ".ai/context"))).toEqual(["capabilities.json"]);
       expect(planAdoption({ repoRoot: repo }).summary.plannedTotal).toBe(0);
       // The evidence rule lives in the user-level runtime-state block, not the tracked block.
@@ -698,7 +696,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
     }
   });
 
-  test("adoption writes the policy, keeps the former marker and stays undoable", () => {
+  test("adoption repairs a marker-only repository, preserves its existing marker and stays undoable", () => {
     const repo = tempRepo();
     try {
       const legacy = RELEASED_PROJECT[".ai/harness/workflow-contract.json"]!;
@@ -708,7 +706,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
       writeFileSync(marker, legacy);
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "minimal", apply: true }), LEDGER);
       expect(apply.ok).toBe(true);
-      // The installed hooks of an earlier release guard nothing without this file.
+      // Keep the existing marker; only the new policy is authoritative for supported hooks.
       expect([readFileSync(marker, "utf8") === legacy, existsSync(policy)]).toEqual([true, true]);
       // The run directory ignores itself before its first entry, with no exclude block and no user-level Git ignore (#3228).
       expect(stagedBackupPaths(repo)).toEqual([]);
@@ -723,6 +721,35 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
       expect(existsSync(policy)).toBe(false);
     } finally {
       cleanup(repo);
+    }
+  });
+
+  test.each([false, true])("init, upgrade and reinit never generate or remove a former marker (existing=%s)", (existing) => {
+    const repo = realpathSync(tempRepo());
+    const home = tempDir();
+    const env = cleanGitEnv(home);
+    try {
+      const marker = join(repo, ".ai/harness/workflow-contract.json");
+      const legacy = RELEASED_PROJECT[".ai/harness/workflow-contract.json"]!;
+      if (existing) {
+        mkdirSync(dirname(marker), { recursive: true });
+        writeFileSync(marker, legacy);
+      }
+      const options = { repo, mode: "minimal" as const, explicitRepo: true, env };
+      expect(runAdoptionApply(options).report.ok).toBe(true);
+      const policy = join(repo, ".ai/harness/policy.json");
+      const content = readFileSync(policy, "utf8");
+      expect(existsSync(marker)).toBe(existing);
+      const upgrade = runUpgrade({ cwd: repo, home, env, scope: "project", apply: true });
+      expect(upgrade.exitCode, upgrade.error).toBe(0);
+      expect(runAdoptionApply(options).report.ok).toBe(true);
+      expect(readFileSync(policy, "utf8")).toBe(content);
+      expect(existsSync(marker)).toBe(existing);
+      if (existing) expect(readFileSync(marker, "utf8")).toBe(legacy);
+      expect(planAdoption({ repoRoot: repo, mode: "minimal" }).summary.plannedTotal).toBe(0);
+    } finally {
+      cleanup(repo);
+      cleanup(home);
     }
   });
 
@@ -1193,7 +1220,7 @@ describe("init command cutover", () => {
       expect(result.status).toBe(0);
       const payload = JSON.parse(result.stdout) as { apply: boolean; operations: unknown[] };
       expect(payload.apply).toBe(false);
-      expect(payload.operations).toHaveLength(4);
+      expect(payload.operations).toHaveLength(3);
       expect(existsSync(join(repo, ".ai"))).toBe(false);
     } finally {
       cleanup(repo);

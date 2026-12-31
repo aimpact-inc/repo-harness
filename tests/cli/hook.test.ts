@@ -400,7 +400,7 @@ describe('typed hook runtime', () => {
     expect(result.stderr).toContain("unknown command 'hook'");
   });
 
-  test('the managed command skips non-opt-in repos and starts the bound hook without PATH in opt-in repos', () => {
+  test('the managed command skips non-opt-in repos and starts the bound hook without PATH in policy-only repos', () => {
     const bin = mkdtempSync(join(tmpdir(), 'hrd09-no-hook-bin-'));
     const active = repo();
     const inactive = repo(false);
