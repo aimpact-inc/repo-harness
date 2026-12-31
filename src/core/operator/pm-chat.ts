@@ -102,6 +102,8 @@ const { obj, array, match, oneOf, nullable } = decodeReaders(fail);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const ENTRY_ID = /^[A-Za-z][A-Za-z0-9-]{0,63}$/u;
+/** What the owner can point at: an entry of the board, or `feature:<id>` of the feature tree. */
+const QUOTE_ID = /^(?:[A-Za-z][A-Za-z0-9-]{0,63}|feature:[a-z0-9-]{1,64})$/u;
 const TITLE = /^[^\x00-\x1f\x7f]{1,600}$/u;
 const TOOL = /^[a-z][a-z0-9_]{0,63}$/u;
 const REPORT = /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/issues\/\d{1,10}#issuecomment-\d{1,20}$/u;
@@ -114,7 +116,7 @@ const reportUrl = (value: unknown) => match(value, REPORT, 'report');
 
 function decodeQuote(value: unknown): void {
   const quote = obj(value, ['id', 'title'], 'quote');
-  match(quote.id, ENTRY_ID, 'quote id');
+  match(quote.id, QUOTE_ID, 'quote id');
   match(quote.title, TITLE, 'quote title');
 }
 
@@ -166,7 +168,7 @@ export function decodeWhiteboardGoal(value: unknown): WhiteboardGoalV1 {
 
 export interface PmChatMessage {
   readonly text: string;
-  /** Ids of entries, or the goal. */
+  /** Ids of entries or features, or the goal. */
   readonly quotes: readonly string[];
 }
 
@@ -174,7 +176,7 @@ export interface PmChatMessage {
 export function decodePmChatMessage(fields: Readonly<Record<string, unknown>>): PmChatMessage {
   const { text, quotes } = obj(fields, ['text', 'quotes'], 'message');
   if (typeof text !== 'string' || text.trim() === '' || CONTROL.test(text)) return fail('text');
-  const ids = array(quotes, 'quotes').map(id => match(id, ENTRY_ID, 'quote'));
+  const ids = array(quotes, 'quotes').map(id => match(id, QUOTE_ID, 'quote'));
   if (ids.length > PM_CHAT_MAX_QUOTES || new Set(ids).size !== ids.length) fail('quotes');
   return { text, quotes: ids };
 }
@@ -253,6 +255,8 @@ export interface PmPromptInput {
   readonly last_turn: string | null;
   readonly history: string | null;
   readonly quotes: readonly string[];
+  /** The quoted features, as text. */
+  readonly features: readonly string[];
   readonly source: PmChatSource;
   readonly text: string;
 }
@@ -265,9 +269,8 @@ export function pmChatPrompt(input: PmPromptInput): string {
   if (input.board_changes.length > 0) parts.push(`# What changed on the whiteboard since the last turn (data)\n\n${input.board_changes.join('\n')}`);
   if (input.work !== null) parts.push(`# The work now (data)\n\nRead at ${input.now}.${input.last_turn === null ? '' : ` The last turn was at ${input.last_turn}.`}\n\n${input.work}`);
   if (input.history) parts.push(`# Earlier turns of this conversation (data)\n\n${input.history}`);
-  if (input.quotes.length > 0 && board !== null) {
-    parts.push(`# ${input.source === 'note' ? 'The note' : 'What the owner points at'} (data)\n\n${input.quotes.map(id => quoted(board, id).join('\n')).join('\n\n')}`);
-  }
+  const pointed = [...(board === null ? [] : input.quotes.map(id => quoted(board, id).join('\n')).filter(text => text !== '')), ...input.features];
+  if (pointed.length > 0) parts.push(`# ${input.source === 'note' ? 'The note' : 'What the owner points at'} (data)\n\n${pointed.join('\n\n')}`);
   parts.push(input.source === 'goal'
     ? `# The owner changed the goal on the page\n\nThe new goal is on the board:\n\n${input.text}\n\nCompare every entry with it. Tell the owner in a few sentences which entries no longer fit or are missing, and what you propose. Change nothing in this turn.`
     : input.source === 'note' ? `# The condition of this note is met\n\n${input.text}\n\nThe service checked the condition on GitHub. Move the note into the chart with one change: take its line out of Notes, and write one entry for it under the part where it belongs. Nobody has decided it, so it is Open, or Assumed for a working hypothesis. If it no longer matters, only take it out. Then tell the owner in one or two sentences what you did and why.`

@@ -36,7 +36,7 @@ describe('the format of the feature tree', () => {
     expect(need!.journey).toEqual([{ step: 'The work follows the new text', features: ['pm-chat', 'notes'] }]);
     expect(need!.features[0]).toMatchObject({ id: 'pm-chat', excludes: ['merging'], cancelled: null });
     expect(need!.features[0]!.scenarios[0]!.then).toBe('its title is above the input');
-    expect(need!.features[1]).toEqual({ id: 'notes', name: 'Pin a note', story: null, scenarios: [], excludes: [], cancelled: null, features: [] });
+    expect(need!.features[1]).toEqual({ id: 'notes', name: 'Pin a note', story: null, scenarios: [], excludes: [], cancelled: null, package: null, features: [] });
   });
 
   test('five levels pass and a sixth fails', () => {

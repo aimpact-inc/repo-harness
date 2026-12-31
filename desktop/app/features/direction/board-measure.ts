@@ -12,7 +12,7 @@ const PADDING_Y = 7;
 const WIDTHS = [240, 168, 188] as const;
 const TITLE_LINES = 2;
 
-const linesOf = (text: string, width: number) =>
+export const linesOf = (text: string, width: number) =>
   text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(textWidth(line) / (width - 2 * PADDING_X))), 0);
 
 /** Every box is as high as its text needs: a small line, then the title, or the whole goal. */

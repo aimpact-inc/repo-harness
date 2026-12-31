@@ -1,6 +1,7 @@
 import { Diagram, type Connection, type DiagramNode } from "dev-ui";
 import { computed, effect, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
 import type { DirectionSnapshotV1 } from "@rh/core/operator/direction";
+import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
 import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from "@rh/core/operator/whiteboard";
 import { CodeText } from "../../components/CodeText";
 import { ExternalLink } from "../../components/ExternalLink";
@@ -28,6 +29,9 @@ import {
   type BadgeVariant,
 } from "../../ui";
 import type { EntryPlan } from "../architecture/architecture-plan";
+import { createFeatureTree, fetchFeatureTree, type FeatureTreeRead, type FeatureTreeReader } from "../feature-tree/feature-tree-api";
+import { FeatureTotals, FeatureTreeView } from "../feature-tree/FeatureTreeView";
+import { GOAL_BOX } from "../feature-tree/tree-layout";
 import { boardChanges, hasChanges, readSeen, writeSeen, type BoardChanges, type EntryChange } from "./board-changes";
 import { layoutBoard, type PlacedBoard, type Sides } from "./board-layout";
 import { measureBoard } from "./board-measure";
@@ -48,6 +52,7 @@ const standingText = (entry: BoardEntry) => t(`direction.standing.${standingKey(
 const ROOM_FOR_BOTH = 1000;
 
 type Shown = "graph" | "rest" | "text";
+type Page = "board" | "features";
 
 interface Drawing extends PlacedBoard {
   readonly board: DirectionBoard;
@@ -325,7 +330,24 @@ function BoardText(props: { readonly text: string }) {
   );
 }
 
+/** The whiteboard shows what is not settled, the feature tree what the product does. */
+function PageSwitch(props: { readonly page: Page; readonly onPage: (page: Page) => void }) {
+  return (
+    <View class="flex-row">
+      <Tabs value={props.page} onValueChange={(next) => props.onPage(next as Page)}>
+        <TabsList testID="direction-page" accessibilityLabel={t("features.view")}>
+          <TabsTrigger testID="direction-page-board" value="board">{t("features.view.board")}</TabsTrigger>
+          <TabsTrigger testID="direction-page-features" value="features">{t("features.view.features")}</TabsTrigger>
+        </TabsList>
+      </Tabs>
+    </View>
+  );
+}
+
 function Board(props: {
+  readonly page: Page;
+  readonly onPage: (page: Page) => void;
+  readonly tree: FeatureTreeRead | null;
   readonly snapshot: DirectionSnapshotV1;
   readonly entry: string | null;
   readonly onEntry: (id: string | null) => void;
@@ -441,18 +463,22 @@ function Board(props: {
       folded.set(false);
     }
   };
+  const onBoard = () => props.page === "board";
+  const quotedBoxes = () => chat.quotes().map((id) => (id === GOAL ? GOAL_BOX : id.startsWith(FEATURE_LABEL_PREFIX) ? id.slice(FEATURE_LABEL_PREFIX.length) : ""));
+  const quoteBox = (box: string) => {
+    const id = box === GOAL_BOX ? GOAL : `${FEATURE_LABEL_PREFIX}${box}`;
+    if (chat.quotes().includes(id)) return chat.unquote(id);
+    chat.quote(id);
+    folded.set(false);
+  };
   return (
     <View class="relative min-h-0 flex-1 flex-row gap-4" onLayout={({ bounds }) => measure(bounds.size.width)}>
-      <View class="min-h-0 min-w-0 flex-1 gap-3">
-        <If when={drawn()?.board.order}>
-          {(order) => (
-            <Text testID="direction-order" class="text-sm text-foreground line-clamp-3">
-              {`${t("direction.order")}: ${order()}`}
-            </Text>
-          )}
-        </If>
+      {/* The tree draws fewer columns in a narrow room, so it stays clear of the panel that covers the whiteboard. */}
+      <View class={cn("min-h-0 min-w-0 flex-1 gap-3", !onBoard() && !folded() && "pr-96 xl:pr-0")}>
         <View class="flex-row flex-wrap items-center gap-x-3 gap-y-2">
-          <If when={drawn()}>
+          <PageSwitch page={props.page} onPage={props.onPage} />
+          <If when={!onBoard()}><FeatureTotals tree={props.tree} /></If>
+          <If when={onBoard() ? drawn() : null}>
             <View class="flex-row">
               <Tabs value={shown()} onValueChange={(next) => shown.set(next as Shown)}>
                 <TabsList testID="direction-shown" accessibilityLabel={t("direction.shown")}>
@@ -463,58 +489,74 @@ function Board(props: {
               </Tabs>
             </View>
           </If>
-          <Text class="text-xs text-muted-foreground">
-            {t("direction.updated", { time: new Date(props.snapshot.issue.updated_at).toLocaleString() })}
-          </Text>
-          <View>
-            <ExternalLink
-              testID="direction-issue"
-              href={props.snapshot.issue.url}
-              label={t("direction.issue", { number: props.snapshot.issue.number })}
-            />
-          </View>
+          <If when={onBoard()}>
+            <Text class="text-xs text-muted-foreground">
+              {t("direction.updated", { time: new Date(props.snapshot.issue.updated_at).toLocaleString() })}
+            </Text>
+            <View>
+              <ExternalLink
+                testID="direction-issue"
+                href={props.snapshot.issue.url}
+                label={t("direction.issue", { number: props.snapshot.issue.number })}
+              />
+            </View>
+          </If>
           <If when={folded()}>
             <Button testID="pm-unfold" size="sm" variant="outline" class="ml-auto" onPress={() => folded.set(false)}>{t("pm.title")}</Button>
           </If>
         </View>
-        <If when={fault()}>
-          {(why) => (
-            <Alert testID="direction-broken" variant="warning">
-              <AlertTitle>{t("direction.broken.title")}</AlertTitle>
+        <If
+          when={onBoard()}
+          else={
+            <FeatureTreeView tree={props.tree} goal={drawn()?.board.goal.sentence ?? null} quoted={quotedBoxes()} onQuote={quoteBox} />
+          }
+        >
+          <If when={drawn()?.board.order}>
+            {(order) => (
+              <Text testID="direction-order" class="text-sm text-foreground line-clamp-3">
+                {`${t("direction.order")}: ${order()}`}
+              </Text>
+            )}
+          </If>
+          <If when={fault()}>
+            {(why) => (
+              <Alert testID="direction-broken" variant="warning">
+                <AlertTitle>{t("direction.broken.title")}</AlertTitle>
+                <AlertDescription>
+                  <Text class="font-mono text-xs">{why()}</Text>
+                </AlertDescription>
+              </Alert>
+            )}
+          </If>
+          <If when={(drawn()?.board.graphFaults.length ?? 0) > 0}>
+            <Alert testID="direction-differs" variant="warning">
+              <AlertTitle>{t("direction.differs.title")}</AlertTitle>
               <AlertDescription>
-                <Text class="font-mono text-xs">{why()}</Text>
+                {t("direction.differs.body", { places: drawn()?.board.graphFaults.join(", ") ?? "" })}
               </AlertDescription>
             </Alert>
-          )}
-        </If>
-        <If when={(drawn()?.board.graphFaults.length ?? 0) > 0}>
-          <Alert testID="direction-differs" variant="warning">
-            <AlertTitle>{t("direction.differs.title")}</AlertTitle>
-            <AlertDescription>
-              {t("direction.differs.body", { places: drawn()?.board.graphFaults.join(", ") ?? "" })}
-            </AlertDescription>
-          </Alert>
-        </If>
-        <If when={fault() !== null || (drawn() !== null && shown() === "text")}>
-          <BoardText text={props.snapshot.issue.body} />
-        </If>
-        <If when={shown() === "rest" ? drawn() : null}>
-          {(now) => <Rest board={now().board} onSelect={select} />}
-        </If>
-        <If when={shown() === "graph" ? drawn() : null}>
-          {(now) => (
-            <BoardCanvas
-              fitKey={props.snapshot.issue.url}
-              drawing={now()}
-              selected={selected()}
-              quoted={chat.quotes()}
-              changed={changed()}
-              onSelect={select}
-            />
-          )}
-        </If>
-        <If when={shown() === "graph" && (drawn()?.board.notes.length ?? 0) > 0 ? drawn() : null}>
-          {(now) => <Notes board={now().board} quoted={chat.quotes()} onNote={select} />}
+          </If>
+          <If when={fault() !== null || (drawn() !== null && shown() === "text")}>
+            <BoardText text={props.snapshot.issue.body} />
+          </If>
+          <If when={shown() === "rest" ? drawn() : null}>
+            {(now) => <Rest board={now().board} onSelect={select} />}
+          </If>
+          <If when={shown() === "graph" ? drawn() : null}>
+            {(now) => (
+              <BoardCanvas
+                fitKey={props.snapshot.issue.url}
+                drawing={now()}
+                selected={selected()}
+                quoted={chat.quotes()}
+                changed={changed()}
+                onSelect={select}
+              />
+            )}
+          </If>
+          <If when={shown() === "graph" && (drawn()?.board.notes.length ?? 0) > 0 ? drawn() : null}>
+            {(now) => <Notes board={now().board} quoted={chat.quotes()} onNote={select} />}
+          </If>
         </If>
       </View>
       <If when={!folded()}>
@@ -531,6 +573,7 @@ function Board(props: {
           <PmChatPanel
             chat={chat}
             board={drawn()?.board ?? null}
+            tree={props.tree}
             selected={selected()}
             onSelect={select}
             onPlan={props.onPlan}
@@ -552,6 +595,7 @@ export function DirectionView(props: {
   readonly repositoryId: string;
   readonly refreshGeneration: number;
   readonly read?: DirectionReader;
+  readonly readTree?: FeatureTreeReader;
   readonly chatPorts?: (origin: string, repositoryId: string) => PmChatPorts;
   /** The selected entry. The page address holds it, so the way back from the map finds it again. */
   readonly entry: string | null;
@@ -559,6 +603,10 @@ export function DirectionView(props: {
   /** Shows the places of an entry on the architecture map. */
   readonly onPlan?: (plan: EntryPlan) => void;
 }) {
+  const page = signal<Page>("board");
+  const tree = createFeatureTree(() => ({
+    origin: props.origin, repositoryId: props.repositoryId, refreshGeneration: props.refreshGeneration, read: props.readTree ?? fetchFeatureTree,
+  }));
   const result = signal<{ readonly key: string; readonly read: DirectionRead } | null>(null);
   const key = () => JSON.stringify([props.origin, props.repositoryId]);
   const changedAgain = signal(0);
@@ -613,7 +661,15 @@ export function DirectionView(props: {
               </View>
             }
           >
-            {(why) => <Unavailable reason={why()} />}
+            {(why) => (
+              // Without a whiteboard there is no conversation, and the tree still shows what the product does.
+              <View class="min-h-0 flex-1 gap-3">
+                <PageSwitch page={page()} onPage={(next) => page.set(next)} />
+                <If when={page() === "board"} else={<FeatureTreeView tree={tree()} goal={null} quoted={[]} onQuote={() => {}} />}>
+                  <Unavailable reason={why()} />
+                </If>
+              </View>
+            )}
           </If>
         }
       >
@@ -622,6 +678,9 @@ export function DirectionView(props: {
           <Each of={[key()]} key={(own) => own}>
             {(own) => (
               <Board
+                page={page()}
+                onPage={(next) => page.set(next)}
+                tree={tree()}
                 snapshot={now()}
                 entry={props.entry}
                 onEntry={props.onEntry}
