@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { canonicalize } from '../../core/evidence/canonical-json';
-import { decodePmInputSettlement, unknownPmInput, type PmInputSettlement } from '../../core/board/pm-input-result';
+import { decodePmInputSettlement, unknownPmInput, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { isRecord } from '../../core/evidence/is-record';
 import { publicPmText } from '../../core/security/public-board-text';
@@ -433,32 +433,12 @@ export interface PmInputRow extends PmInputScope {
   readonly request_id: string;
   readonly payload_sha256: string;
   readonly payload: string | null;
-  readonly state: 'queued' | 'running' | 'completed' | 'unknown' | 'cancelled';
+  readonly state: PmInputState;
   readonly attempt_id: string | null;
   readonly created_at: string;
   /** Internal receipt serialization; public receipts use the validated typed value. */
   readonly settlement_json: string | null;
   readonly settled_at: string | null;
-}
-export type PmInputBlockedReason = 'configuration_changed' | 'earlier_configuration_changed' | 'outcome_unknown'
-  | 'earlier_outcome_unknown' | 'earlier_identity_changed' | null;
-export type PmInputReceipt = Pick<PmInputRow, 'seq' | 'repository_id' | 'pm_id' | 'request_id' | 'state' | 'attempt_id' | 'config_revision'>
-  & { readonly blocked_reason: PmInputBlockedReason; readonly settlement: PmInputSettlement | null; readonly settled_at: string | null };
-/** A projection from existing accepted inputs; no second Thread record or native Session identity. */
-export interface PmThreadEntry {
-  readonly receipt: PmInputReceipt;
-  readonly created_at: string;
-  readonly prompt: string | null;
-  readonly quotes: readonly string[];
-}
-export interface PmThreadView {
-  readonly repository_id: string;
-  readonly pm_id: string;
-  readonly thread_id: 'main';
-  readonly entries: readonly PmThreadEntry[];
-  readonly first_unresolved: PmInputReceipt | null;
-  readonly blocked_by_other_identity: boolean;
-  readonly next_before_seq: number | null;
 }
 const samePmIdentity = (a: PmInputScope, b: PmInputScope): boolean =>
   a.repository_id === b.repository_id && a.pm_id === b.pm_id && a.repo_key === b.repo_key;

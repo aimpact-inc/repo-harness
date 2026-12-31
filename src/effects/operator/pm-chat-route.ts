@@ -20,6 +20,7 @@ import { DIRECTION_UNAVAILABLE } from './unavailable-responses';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 import type { OperatorWriteRoute } from './write-channel';
 import { OperatorWriteRefusal } from './write-run';
+import type { PmSupervisorClient } from './pm-supervisor-client';
 
 type Refusal = { readonly status: number; readonly message: string; readonly next_action: string };
 type PmChatRefusalCode = PmChatFailure | 'text_too_long' | 'runtime_not_enabled' | 'agents_config_unavailable' | 'goal_changed' | 'goal_invalid' | 'goal_same' | 'goal_private' | 'report_failed' | 'write_failed';
@@ -51,6 +52,8 @@ export interface PmChatRouteInput {
   readonly host: () => PmChatHost;
   readonly store: WhiteboardStore;
   readonly enabled_runtimes: () => readonly string[];
+  /** The durable Supervisor path, supplied only when the complete execution integration is available. */
+  readonly queue?: PmSupervisorClient;
 }
 
 const accepted = ({ turn_id }: { readonly turn_id: string }) => {
@@ -82,6 +85,7 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
     decode(fields, params) {
       const message = decodePmChatMessage(fields);
       const id = params[0]!;
+      if (input.queue) return input.queue.inputOperation(id, message);
       return {
         operation: 'pm_chat_message', target: `pm_chat:${id}`, input: message as unknown as JsonValue,
         execute: async () => {

@@ -2,6 +2,7 @@ import type { PmInputSettlement } from '../../src/core/board/pm-input-result';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
+import type { PmInputReceipt } from '../../src/core/board/pm-input-result';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -24,7 +25,7 @@ import {
   MailboxServiceError, startMailboxService, type MailboxBbsPort, type MailboxBbsScope,
   type MailboxServiceOptions, type StartedMailboxService,
 } from '../../src/effects/board/mailbox-service';
-import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore, type PmInputReceipt, type PmInputScope, type PmInputRow } from '../../src/effects/board/mailbox-store';
+import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore, type PmInputScope, type PmInputRow } from '../../src/effects/board/mailbox-store';
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
 

@@ -1,0 +1,85 @@
+import { canonicalize } from '../../core/evidence/canonical-json';
+import { sha256Prefixed } from '../../core/evidence/sha256';
+import type { JsonValue } from '../../core/evidence/types';
+import type { PmChatMessage } from '../../core/board/mailbox';
+import { decodePmInputReceipt, decodePmThreadView, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
+import { PM_CHAT_PROTOCOL, PM_CHAT_ACCEPTED_KIND } from '../../core/operator/pm-chat';
+import { mailboxClientRequestAsync, type MailboxClientResponse } from '../board/mailbox-client';
+import { ensureSupervisor, readSupervisorKey } from '../board/supervisor-start';
+import { OperatorWriteRefusal, type OperatorWriteOperation } from './write-run';
+
+type Request = (request: Readonly<Record<string, unknown>>, signal?: AbortSignal) => Promise<MailboxClientResponse>;
+const accepted = (id: string) => ({ status: 202, body: { protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_ACCEPTED_KIND, turn_id: id } });
+const refusal = (error: string): OperatorWriteRefusal | null => {
+  // These are explicit service admission refusals, not transport failures or an unknown model outcome.
+  switch (error) {
+    case 'mail_request_invalid': return new OperatorWriteRefusal(400, error, 'The PM input is invalid.', 'Check the message and retry.');
+    case 'pm_input_private': return new OperatorWriteRefusal(422, error, 'The durable request contains a recognized credential.', 'Remove the credential and send the intended request.');
+    case 'pm_project_unverified': return new OperatorWriteRefusal(503, error, 'The registered project or PM could not be verified.', 'Verify the project configuration.');
+    case 'pm_input_conflict': return new OperatorWriteRefusal(409, error, 'This request identity already belongs to a different input.', 'Inspect the existing request; do not replay it automatically.');
+    case 'supervisor_unavailable_before_request': return new OperatorWriteRefusal(503, error, 'The Supervisor could not be reached before submitting the input.', 'Check the Supervisor and send again.');
+    default: return null;
+  }
+};
+
+/** Native-local client only. The Supervisor key stays inside this transport. */
+export function createPmSupervisorClient(options: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly cliArgv: readonly string[];
+  /** Existing protocol fixture seam; production uses the authenticated local mailbox. */
+  readonly request?: Request;
+}) {
+  const request: Request = options.request ?? (async (body, signal) => {
+    signal?.throwIfAborted();
+    let key: string | null;
+    try {
+      await ensureSupervisor(options.env, { cliArgv: options.cliArgv, signal });
+      key = readSupervisorKey(options.env);
+    } catch { return { ok: false, error: 'supervisor_unavailable_before_request' }; }
+    if (key === null || signal?.aborted) return { ok: false, error: 'supervisor_unavailable_before_request' };
+    return mailboxClientRequestAsync(options.env, key, body);
+  });
+
+  async function status(registration: string, id: string, expectedPayload?: string, signal?: AbortSignal): Promise<PmInputReceipt | null> {
+    const result = await request({ op: 'pm_input_status', registration_id: registration, request_id: id,
+      ...(expectedPayload === undefined ? {} : { expected_payload_sha256: expectedPayload }) }, signal);
+    if (!result.ok) throw new Error('pm_status_unavailable');
+    if (result.result === null) return null;
+    const receipt = decodePmInputReceipt(result.result);
+    if (receipt === null || receipt.request_id !== id) throw new Error('pm_status_unverified');
+    return receipt;
+  }
+
+  async function thread(registration: string, beforeSeq: number | null, signal?: AbortSignal): Promise<PmThreadView> {
+    const result = await request({ op: 'pm_thread_view', registration_id: registration, before_seq: beforeSeq }, signal);
+    const view = result.ok ? decodePmThreadView(result.result) : null;
+    if (!view) throw new Error('pm_thread_unavailable');
+    return view;
+  }
+
+  /** Bind both the UUID and actual canonical payload in read-only lost-response reconciliation. */
+  function inputOperation(registration: string, message: PmChatMessage): OperatorWriteOperation {
+    const expected = sha256Prefixed(canonicalize(message as unknown as JsonValue));
+    return {
+      operation: 'pm_chat_message', target: `pm_chat:${registration}`, input: message as unknown as JsonValue,
+      async execute(id) {
+        const result = await request({ op: 'pm_input_accept', registration_id: registration, request_id: id, text: message.text, quotes: message.quotes });
+        if (!result.ok) {
+          const denied = refusal(result.error);
+          if (denied !== null) throw denied;
+          // A missing/invalid socket answer cannot prove whether the durable input was accepted.
+          throw new Error('pm_admission_unknown');
+        }
+        const receipt = decodePmInputReceipt(result.result);
+        if (!receipt || receipt.request_id !== id) throw new Error('pm_admission_unverified');
+        return accepted(receipt.request_id);
+      },
+      async reconcile(id) {
+        const receipt = await status(registration, id, expected);
+        return receipt === null ? null : accepted(receipt.request_id);
+      },
+    };
+  }
+  return { status, thread, inputOperation };
+}
+export type PmSupervisorClient = ReturnType<typeof createPmSupervisorClient>;

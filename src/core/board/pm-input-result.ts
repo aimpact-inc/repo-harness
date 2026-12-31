@@ -1,4 +1,6 @@
 import { isRecord } from '../evidence/is-record';
+import { parseOperatorRequestId } from '../evidence/idempotency';
+import { PM_CHAT_MAX_QUOTES, PM_CHAT_QUOTE_ID } from './mailbox';
 import { isPrivateBoardText, isPublicPmText, publicPmText } from '../security/public-board-text';
 
 /** The executor asserts readback, not the shape decoder. No new source of project truth. */
@@ -68,3 +70,88 @@ export function decodePmInputSettlement(value: unknown): PmInputSettlement | nul
 
 export const unknownPmInput = (reason: string): PmInputSettlement =>
   ({ state: 'unknown', reason, cleanup: 'unknown' });
+
+
+/** Project-scoped durable admission projection; no internal payload digest or raw native transcript. */
+export type PmInputState = 'queued' | 'running' | 'completed' | 'unknown' | 'cancelled';
+export type PmInputBlockedReason = 'configuration_changed' | 'earlier_configuration_changed' | 'outcome_unknown'
+  | 'earlier_outcome_unknown' | 'earlier_identity_changed' | null;
+export interface PmInputReceipt {
+  readonly seq: number;
+  readonly repository_id: string;
+  readonly pm_id: string;
+  readonly request_id: string;
+  readonly state: PmInputState;
+  readonly attempt_id: string | null;
+  readonly config_revision: string;
+  readonly blocked_reason: PmInputBlockedReason;
+  readonly settlement: PmInputSettlement | null;
+  readonly settled_at: string | null;
+}
+export interface PmThreadEntry {
+  readonly receipt: PmInputReceipt;
+  readonly created_at: string;
+  readonly prompt: string | null;
+  readonly quotes: readonly string[];
+}
+export interface PmThreadView {
+  readonly repository_id: string;
+  readonly pm_id: string;
+  readonly thread_id: 'main';
+  readonly entries: readonly PmThreadEntry[];
+  readonly first_unresolved: PmInputReceipt | null;
+  readonly blocked_by_other_identity: boolean;
+  readonly next_before_seq: number | null;
+}
+
+const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+const repositoryId = (value: unknown): value is string => typeof value === 'string' && /^[1-9][0-9]*$/u.test(value) && Number.isSafeInteger(Number(value));
+const pmId = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(value) && isPublicPmText(value);
+const time = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
+const revision = (value: unknown): value is string => typeof value === 'string' && /^sha256:[0-9a-f]{64}$/u.test(value);
+const states: readonly unknown[] = ['queued','running','completed','unknown','cancelled'];
+const reasons: readonly unknown[] = [null,'configuration_changed','earlier_configuration_changed','outcome_unknown','earlier_outcome_unknown','earlier_identity_changed'];
+
+export function decodePmInputReceipt(value: unknown): PmInputReceipt | null {
+  if (!isRecord(value) || !keys(value, 'attempt_id,blocked_reason,config_revision,pm_id,repository_id,request_id,seq,settled_at,settlement,state')
+    || !positive(value.seq) || !repositoryId(value.repository_id) || !pmId(value.pm_id) || !parseOperatorRequestId(value.request_id)
+    || !states.includes(value.state) || !revision(value.config_revision) || !reasons.includes(value.blocked_reason)) return null;
+  const attempted = value.state === 'running' || value.state === 'completed' || value.state === 'unknown';
+  if (attempted ? !parseOperatorRequestId(value.attempt_id) : value.attempt_id !== null) return null;
+  const settled = value.state === 'completed' || value.state === 'unknown';
+  const result = decodePmInputSettlement(value.settlement);
+  if (settled ? result?.state !== value.state || !time(value.settled_at) : value.settlement !== null || value.settled_at !== null) return null;
+  if (value.state === 'unknown' && value.blocked_reason !== 'outcome_unknown') return null;
+  return {
+    seq: value.seq, repository_id: value.repository_id, pm_id: value.pm_id, request_id: value.request_id as string,
+    state: value.state as PmInputState, attempt_id: value.attempt_id as string | null, config_revision: value.config_revision,
+    blocked_reason: value.blocked_reason as PmInputBlockedReason, settlement: result, settled_at: value.settled_at as string | null,
+  };
+}
+
+/** Strict bounded transport projection for native-only readers, not another history store. */
+export function decodePmThreadView(value: unknown): PmThreadView | null {
+  if (!isRecord(value) || !keys(value, 'blocked_by_other_identity,entries,first_unresolved,next_before_seq,pm_id,repository_id,thread_id')
+    || !repositoryId(value.repository_id) || !pmId(value.pm_id) || value.thread_id !== 'main'
+    || typeof value.blocked_by_other_identity !== 'boolean' || (value.next_before_seq !== null && !positive(value.next_before_seq))
+    || !Array.isArray(value.entries) || value.entries.length > 100) return null;
+  const same = (receipt: PmInputReceipt) => receipt.repository_id === value.repository_id && receipt.pm_id === value.pm_id;
+  const entries: PmThreadEntry[] = [];
+  let prior = 0;
+  for (const row of value.entries) {
+    if (!isRecord(row) || !keys(row, 'created_at,prompt,quotes,receipt') || !time(row.created_at)
+      || (row.prompt !== null && !isPublicPmText(row.prompt)) || !Array.isArray(row.quotes)
+      || row.quotes.length > PM_CHAT_MAX_QUOTES || new Set(row.quotes).size !== row.quotes.length
+      || !row.quotes.every(quote => typeof quote === 'string' && PM_CHAT_QUOTE_ID.test(quote))) return null;
+    const receipt = decodePmInputReceipt(row.receipt);
+    if (!receipt || !same(receipt) || receipt.seq <= prior) return null;
+    prior = receipt.seq;
+    entries.push({ receipt, created_at: row.created_at, prompt: row.prompt as string | null, quotes: row.quotes as string[] });
+  }
+  const first = decodePmInputReceipt(value.first_unresolved);
+  if (value.first_unresolved !== null && (!first || !same(first) || first.state === 'completed' || first.state === 'cancelled')) return null;
+  if (value.blocked_by_other_identity && first !== null) return null;
+  if (value.next_before_seq !== null && value.next_before_seq !== entries[0]?.receipt.seq) return null;
+  return { repository_id: value.repository_id, pm_id: value.pm_id, thread_id: 'main', entries,
+    first_unresolved: first, blocked_by_other_identity: value.blocked_by_other_identity, next_before_seq: value.next_before_seq as number | null };
+}

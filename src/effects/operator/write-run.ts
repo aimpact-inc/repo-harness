@@ -36,7 +36,9 @@ export interface OperatorWriteOperation {
   /** The closed decoded request without request_id; it is bound to the request_id. */
   readonly input: JsonValue;
   /** Returns the outcome, or throws OperatorWriteRefusal when nothing was applied. */
-  readonly execute: () => Promise<OperatorWriteResponse>;
+  readonly execute: (requestId: string) => Promise<OperatorWriteResponse>;
+  /** Optional read-only exact durable admission lookup; never executes the action again. */
+  readonly reconcile?: (requestId: string) => Promise<OperatorWriteResponse | null>;
 }
 
 /** A typed failure that proves the action applied nothing, so it is safe to record and replay. */
@@ -158,20 +160,26 @@ export async function runOperatorWrite(
       return 'admitted';
     });
     if (admission === null) return auditUnavailable(requestId);
+    let outcome: OperatorWriteResponse;
     if (admission !== 'admitted') {
       const recordedBinding = admission.intent?.binding_sha256 ?? admission.result?.binding_sha256;
       if (recordedBinding !== binding) return requestMismatch(requestId);
       if (admission.result !== null) return { status: admission.result.status, body: admission.result.body };
-      return reconcileRequired(requestId);
-    }
-
-    let outcome: OperatorWriteResponse;
-    try {
-      targetLock.assertOwned();
-      outcome = await operation.execute();
-    } catch (error) {
-      if (!(error instanceof OperatorWriteRefusal)) return reconcileRequired(requestId);
-      outcome = failure(error.status, error.code, error.message, error.next_action);
+      if (!operation.reconcile) return reconcileRequired(requestId);
+      try {
+        targetLock.assertOwned();
+        const proof = await operation.reconcile(requestId);
+        if (proof === null) return reconcileRequired(requestId);
+        outcome = proof;
+      } catch { return reconcileRequired(requestId); }
+    } else {
+      try {
+        targetLock.assertOwned();
+        outcome = await operation.execute(requestId);
+      } catch (error) {
+        if (!(error instanceof OperatorWriteRefusal)) return reconcileRequired(requestId);
+        outcome = failure(error.status, error.code, error.message, error.next_action);
+      }
     }
     const recorded = withAuditLock(root, () => {
       appendOperatorAuditRecord(auditPath, {
