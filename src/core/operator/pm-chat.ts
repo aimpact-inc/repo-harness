@@ -44,7 +44,8 @@ export function pmChatClaudeLaunchArgs(): readonly string[] {
 export const PM_CHAT_TURN_STATES = ['running', 'completed', 'aborted', 'failed'] as const;
 export type PmChatTurnState = typeof PM_CHAT_TURN_STATES[number];
 /** `goal`: the owner changed the goal on the page, and the PM looks for what no longer fits. */
-export const PM_CHAT_SOURCES = ['typed', 'goal'] as const;
+/** `note`: the service found that the condition of a note is met. */
+export const PM_CHAT_SOURCES = ['typed', 'goal', 'note'] as const;
 export type PmChatSource = typeof PM_CHAT_SOURCES[number];
 
 /** An entry that the owner quoted, with its title at that time. */
@@ -192,16 +193,27 @@ export const changedQuote = ({ before, ...quote }: ChangedEntry): ChangedEntry =
 
 /** The title of a quoted entry, or null when the board has no such entry. */
 export function quoteOf(board: DirectionBoard, id: string): PmChatQuote | null {
-  const title = id === GOAL ? board.goal.sentence.split('\n')[0] : board.entries.find(entry => entry.id === id)?.title;
+  const title = id === GOAL ? board.goal.sentence.split('\n')[0] : (board.entries.find(entry => entry.id === id)?.title ?? board.notes.find(note => note.id === id)?.text);
   return title === undefined ? null : shortQuote({ id, title });
 }
 
 const standing = (entry: BoardEntry) => (entry.standing === 'decided' ? `decided by the ${entry.decidedBy === 'owner' ? 'owner' : 'PM'}` : entry.standing);
 const entryLine = (entry: BoardEntry) => `${entry.id} (${standing(entry)}) ${entry.title}: ${entry.sentence} Source: ${entry.source}`;
 
+const NOTE_ATTEMPTS = 3;
+
+/** True when a met note had its turn: the PM finished it or the owner stopped it. A broken turn is tried again, but not for ever. */
+export function noteAnswered(turns: readonly Pick<PmChatTurnV1, 'source' | 'quotes' | 'state'>[], note: PmChatQuote): boolean {
+  // The title too: a new note can get the id of one that is long gone.
+  const tried = turns.filter(turn => turn.source === 'note' && turn.quotes.some(quote => quote.id === note.id && quote.title === note.title));
+  return tried.some(turn => turn.state !== 'failed') || tried.length >= NOTE_ATTEMPTS;
+}
+
 /** A quoted module covers everything that hangs on it. */
 function quoted(board: DirectionBoard, id: string): string[] {
   if (id === GOAL) return [`The goal: ${board.goal.sentence}`];
+  const note = board.notes.find(each => each.id === id);
+  if (note) return [`The note ${note.id}${note.on === null ? '' : ` on ${note.on}`}: ${note.text}${note.when === null ? '' : ` It moves into the chart when: ${note.when}`}`];
   const below = (parent: string, depth: number): string[] => board.entries.filter(entry => entry.parent === parent)
     .flatMap(entry => [`${'  '.repeat(depth)}- ${entryLine(entry)}`, ...below(entry.id, depth + 1)]);
   return board.entries.filter(entry => entry.id === id).flatMap(entry => [entryLine(entry), ...below(id, 1)]);
@@ -216,7 +228,8 @@ export function pmChatHistory(turns: readonly PmChatTurnV1[]): string {
   for (const turn of turns.filter(each => each.state !== 'running').slice(-HISTORY_TURNS).reverse()) {
     const quotes = turn.quotes.length === 0 ? '' : ` (about ${turn.quotes.map(quote => `${quote.id} ${quote.title}`).join('; ')})`;
     const text = [
-      turn.source === 'goal' ? `The owner changed the goal on the page to: ${turn.prompt}` : `Owner${quotes}, ${turn.at}: ${cut(turn.prompt, HISTORY_TEXT_MAX_CHARS)}`,
+      turn.source === 'goal' ? `The owner changed the goal on the page to: ${turn.prompt}`
+        : turn.source === 'note' ? `The condition of the note${quotes} was met.` : `Owner${quotes}, ${turn.at}: ${cut(turn.prompt, HISTORY_TEXT_MAX_CHARS)}`,
       `PM${turn.state === 'completed' ? '' : ` (${turn.state})`}: ${cut(turn.reply, HISTORY_TEXT_MAX_CHARS)}`,
       ...turn.changes.map(change => `Board change of ${change.entries.map(entry => entry.id).join(', ')}: ${change.report}`),
     ].join('\n');
@@ -253,10 +266,11 @@ export function pmChatPrompt(input: PmPromptInput): string {
   if (input.work !== null) parts.push(`# The work now (data)\n\nRead at ${input.now}.${input.last_turn === null ? '' : ` The last turn was at ${input.last_turn}.`}\n\n${input.work}`);
   if (input.history) parts.push(`# Earlier turns of this conversation (data)\n\n${input.history}`);
   if (input.quotes.length > 0 && board !== null) {
-    parts.push(`# What the owner points at (data)\n\n${input.quotes.map(id => quoted(board, id).join('\n')).join('\n\n')}`);
+    parts.push(`# ${input.source === 'note' ? 'The note' : 'What the owner points at'} (data)\n\n${input.quotes.map(id => quoted(board, id).join('\n')).join('\n\n')}`);
   }
   parts.push(input.source === 'goal'
     ? `# The owner changed the goal on the page\n\nThe new goal is on the board:\n\n${input.text}\n\nCompare every entry with it. Tell the owner in a few sentences which entries no longer fit or are missing, and what you propose. Change nothing in this turn.`
-    : `# The owner says\n\n${input.text}`);
+    : input.source === 'note' ? `# The condition of this note is met\n\n${input.text}\n\nThe service checked the condition on GitHub. Move the note into the chart with one change: take its line out of Notes, and write one entry for it under the part where it belongs. Nobody has decided it, so it is Open, or Assumed for a working hypothesis. If it no longer matters, only take it out. Then tell the owner in one or two sentences what you did and why.`
+      : `# The owner says\n\n${input.text}`);
   return parts.join('\n\n');
 }

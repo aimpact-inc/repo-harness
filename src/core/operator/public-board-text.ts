@@ -48,8 +48,8 @@ function withoutPages(text: string): string {
 }
 
 const SECRET_NAME = '(?:token|secret(?:[ _-]?key)?|pass(?:word|wd|phrase|code)|pwd|(?:api|access|private)[ _-]?key|credentials?|密[码碼钥鑰匙]|口令|令牌|私[钥鑰]|金鑰|[凭憑][证證据據]|授权码)';
-/** What can stand between a name and its value: signs, a word in brackets before `:`, and line breaks before no new list entry or heading. */
-const NAME_END = `${SECRET_NAME}[^\\p{L}\\p{N}\\n(]{0,12}(?:\\([^()\\n]{0,40}\\)[^\\p{L}\\p{N}\\n]{0,12})?[^\\p{L}\\p{N}\\n]{0,12}[:=]`;
+/** What can stand between a name and its value: signs, a word in brackets before `:` (not the target of a link), and line breaks before no new list entry or heading. */
+const NAME_END = `${SECRET_NAME}[^\\p{L}\\p{N}\\n(]{0,12}(?:(?<!\\])\\([^()\\n]{0,40}\\)[^\\p{L}\\p{N}\\n]{0,12})?[^\\p{L}\\p{N}\\n]{0,12}[:=]`;
 const ENTRY = '[ \\t]*(?:[-+>|]|#{1,6}|\\d{1,3}[.)])[ \\t]';
 const NAMED_VALUES = [
   // The forms are for the text of `plain`. The shared assignment rule knows no Chinese name. `#12` is an issue.

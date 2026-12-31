@@ -20,6 +20,16 @@ export interface BoardEntry {
   readonly places?: { readonly lands: string | null; readonly meets: readonly string[] };
 }
 
+/** A reminder beside the chart. It is no decision, and nobody acts on it. */
+export interface BoardNote {
+  readonly id: string;
+  /** The entry that it is pinned to, or null for the whole board. */
+  readonly on: string | null;
+  readonly text: string;
+  /** When it moves into the chart; null for a note that stays until someone removes it. */
+  readonly when: string | null;
+}
+
 export interface DirectionBoard {
   /** The one writer of the board, as its first line names it. */
   readonly pm: string | null;
@@ -30,6 +40,7 @@ export interface DirectionBoard {
   /** The Markdown of the "Open & Disputed" section without its open entries. */
   readonly open: string;
   readonly entries: readonly BoardEntry[];
+  readonly notes: readonly BoardNote[];
   /** The Markdown of "Earlier options": what was dropped, why, and when to look again. */
   readonly earlier: string;
   /** Entries and lines where the board's Mermaid graph says something else than the text. */
@@ -45,6 +56,8 @@ const EARLIER = 'Earlier options';
 const SECTION = /^## (.+?)(?: v([1-9]\d*))?\s*$/u;
 const ENTRY =
   /^- (\*\*)?([A-Za-z][A-Za-z0-9-]*)\1 \[(?:Decided · (Owner|PM)|(Assumed)|(Open))\](?: ([A-Za-z][A-Za-z0-9-]*))? · \[([^\]]+)\]\((https:\/\/[^\s)]+)\): (\S.*)$/u;
+const NOTE = /^- (\*\*)?([A-Za-z][A-Za-z0-9-]*)\1(?: ([A-Za-z][A-Za-z0-9-]*))?: (\S.*)$/u;
+const NOTE_WHEN = /^(\S.*?)\s+When: (\S.*)$/u;
 const OPEN_ENTRY = /^- (\*\*)?[A-Za-z][A-Za-z0-9-]*\1 \[Open\]/u;
 // A line under an entry: "Lands in `node`; meets `node`, `node`." or "Meets `node`." for a new module.
 const PLACE = "`([A-Za-z0-9][A-Za-z0-9._:-]*)`";
@@ -57,7 +70,7 @@ const GRAPH_EDGE = new RegExp(`^${NODE} (-->|-\\.->) ${NODE}$`, 'u');
 const GRAPH_NODE = new RegExp(`^${NODE}$`, 'u');
 const GRAPH_HEAD = /^flowchart (?:TD|TB|LR)$/u;
 
-type Kind = 'open' | 'entries';
+type Kind = 'open' | 'entries' | 'notes';
 interface Section {
   readonly kind: Kind;
   readonly entries: BoardEntry[];
@@ -66,6 +79,7 @@ interface Section {
 
 function sectionKind(name: string): Kind | null {
   if (name === 'Open & Disputed') return 'open';
+  if (name === 'Notes') return 'notes';
   return name === 'Overall' || name.startsWith('Expansion: ') ? 'entries' : null;
 }
 
@@ -82,6 +96,7 @@ export function readBoardText(text: string): DirectionBoard {
   let pm: string | null = null;
   const open: string[] = [];
   const earlier: string[] = [];
+  const notes: BoardNote[] = [];
   let dropped = false;
   const sections: Section[] = [];
   const lines = new Map<string, number>();
@@ -138,6 +153,16 @@ export function readBoardText(text: string): DirectionBoard {
       return;
     }
     if (!section || !raw.trim()) return;
+    if (section.kind === 'notes') {
+      const found = NOTE.exec(raw);
+      if (!found) return fault('this is not a note: id, the entry that it is pinned to, colon and text');
+      const [, , id, on, words] = found;
+      if (id === GOAL || lines.has(id!)) fault(`the id ${id} is already in use`);
+      lines.set(id!, line);
+      const parts = NOTE_WHEN.exec(words!);
+      notes.push({ id: id!, on: on ?? null, text: parts?.[1] ?? words!, when: parts?.[2] ?? null });
+      return;
+    }
     prose = false;
     if (/^\s+\S/u.test(raw)) {
       const last = section.entries.pop();
@@ -192,9 +217,12 @@ export function readBoardText(text: string): DirectionBoard {
       passed.add(at);
     }
   }
+  for (const { id, on } of notes) {
+    if (on !== null && on !== GOAL && !parents.has(on)) throw new Error(`line ${lines.get(id)}: the entry ${on} of the note ${id} is not on the board`);
+  }
   const loose = entries.filter((entry) => entry.parent === null);
   return {
-    pm, goal, order, open: open.join('\n').trim(), entries, earlier: earlier.join('\n').trim(),
+    pm, goal, order, open: open.join('\n').trim(), entries, notes, earlier: earlier.join('\n').trim(),
     graphFaults: sections.flatMap((each) => graphFaults(each, loose)),
   };
 }

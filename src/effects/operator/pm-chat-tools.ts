@@ -1,8 +1,9 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import { holdsSecret, withoutSecrets } from '../../core/operator/public-board-text';
-import { changedQuote, type PM_CHAT_TOOLS, type PmChatChange } from '../../core/operator/pm-chat';
-import { applyBoardEdits, BoardEditError, type BoardEdit } from '../../core/operator/whiteboard-edit';
+import { changedQuote, type PM_CHAT_TOOLS, type PmChatChange, type PmChatSource } from '../../core/operator/pm-chat';
+import { applyBoardEdits, BoardEditError, pinNote, type BoardEdit } from '../../core/operator/whiteboard-edit';
+import type { BoardNote } from '../../core/operator/whiteboard';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { isRecord } from '../../core/evidence/is-record';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
@@ -36,8 +37,8 @@ export interface PmChatToolContext {
   /** The board text that this session saw last; the PM changes only a text that it saw. */
   readonly seen: () => string | null;
   readonly saw: (text: string) => void;
-  /** Records a change in the turn that runs. False between turns and in a turn that only answers. */
-  readonly may_change: () => boolean;
+  /** What started the turn that runs; null between turns. A turn about a new goal only answers. */
+  readonly source: () => PmChatSource | null;
   readonly changed: (change: PmChatChange) => void;
 }
 
@@ -54,6 +55,15 @@ const refuse = (code: string, detail?: string): CallToolResult =>
 function edits(value: unknown): BoardEdit[] | null {
   if (!Array.isArray(value) || value.length > 40) return null;
   return value.every(each => isRecord(each) && typeof each.old_text === 'string' && typeof each.new_text === 'string') ? value as BoardEdit[] : null;
+}
+
+/** Null without a note, undefined for one that is not a note. */
+function noteOf(value: unknown): Omit<BoardNote, 'id'> | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value) || typeof value.text !== 'string') return undefined;
+  const line = (text: unknown) => (typeof text === 'string' && text.trim() !== '' ? text.replace(/\s+/gu, ' ').trim() : null);
+  const text = line(value.text);
+  return text === null ? undefined : { on: line(value.on), text, when: line(value.when) };
 }
 
 export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
@@ -87,25 +97,36 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
 
   const changeBoard: HostTool = {
     name: 'change_board',
-    description: `Changes the whiteboard and posts the change report. Each edit replaces one exact text, which occurs once in the board. Write ${REPORT_LINK} where an entry links to the report of this change, for example when the owner decided it here. The tool itself writes the section versions, the graphs, the first line and the old and new texts of the report: do not edit them.`,
+    description: `Changes the whiteboard and posts the change report. Each edit replaces one exact text, which occurs once in the board. Write ${REPORT_LINK} where an entry links to the report of this change, for example when the owner decided it here. The tool itself writes the section versions, the graphs, the first line and the old and new texts of the report: do not edit them. Pin a note with \`note\`; take one off with an edit that removes its line.`,
     inputSchema: toolInput({
-      edits: { type: 'array', minItems: 1, items: toolInput({ old_text: { type: 'string' }, new_text: { type: 'string' } }, ['old_text', 'new_text']) },
+      note: toolInput({
+        on: { type: 'string', description: 'The id of the entry that it is pinned to, or G for the goal. Without it the note belongs to the whole board.' },
+        text: { type: 'string', description: 'One line of at most 280 characters.' },
+        when: { type: 'string', description: 'When it moves into the chart, for example `#12 merged` or `v1.2.0 released`, which the app checks on GitHub.' },
+      }, ['text']),
+      edits: { type: 'array', items: toolInput({ old_text: { type: 'string' }, new_text: { type: 'string' } }, ['old_text', 'new_text']) },
       why: { type: 'string', description: 'The reason, with the link to the evidence. It is public: quote no conversation, and name no person, customer or local branch that is not public already.' },
       decided_by: { type: 'string', enum: ['owner', 'pm'], description: '`owner` only for what the owner said in this conversation.' },
       affects: { type: 'string', description: 'The work that changes, or "nothing".' },
-    }, ['edits', 'why', 'decided_by', 'affects']),
+    }, ['why', 'decided_by', 'affects']),
     handler: async (input, { signal }) => {
-      if (!context.may_change()) return refuse('no_change_in_this_turn');
+      const source = context.source();
+      if (source !== 'typed' && source !== 'note') return refuse('no_change_in_this_turn');
       if (github() === null) return refuse('github_unknown');
-      const list = edits(input.edits);
+      const list = edits(input.edits ?? []);
+      const note = noteOf(input.note);
       const { why, affects, decided_by: decidedBy } = input;
-      if (list === null || typeof why !== 'string' || typeof affects !== 'string' || why.trim() === '' || affects.trim() === '' || (decidedBy !== 'owner' && decidedBy !== 'pm')) return refuse('invalid_input');
+      if (list === null || note === undefined || (list.length === 0 && note === null) || typeof why !== 'string' || typeof affects !== 'string' || why.trim() === '' || affects.trim() === '' || (decidedBy !== 'owner' && decidedBy !== 'pm')) return refuse('invalid_input');
+      if (source === 'note' && decidedBy === 'owner') return refuse('invalid_input', 'The owner said nothing in this turn, so you decide.');
       const line = (text: string) => text.replace(/\s+/gu, ' ').trim();
       const seen = context.seen();
       if (seen === null) return refuse('board_not_read', 'Call read_board first.');
       try {
         const result = await context.store.change(
-          context.repository_id, seen, report => applyBoardEdits(boardLines(seen), list.map(edit => ({ ...edit, new_text: edit.new_text.replaceAll(REPORT_LINK, report) }))), { why: line(why), affects: line(affects), decided_by: decidedBy }, signal,
+          context.repository_id, seen, (report) => {
+            const edited = list.length === 0 ? boardLines(seen) : applyBoardEdits(boardLines(seen), list.map(edit => ({ ...edit, new_text: edit.new_text.replaceAll(REPORT_LINK, report) })));
+            return note === null ? edited : pinNote(edited, note);
+          }, { why: line(why), affects: line(affects), decided_by: decidedBy }, signal,
         );
         if (result.ok) {
           context.saw(result.text);

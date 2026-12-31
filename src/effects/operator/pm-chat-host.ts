@@ -9,6 +9,7 @@ import type { DirectionUnavailableReason } from '../../core/operator/direction';
 import { publicPmText } from '../../core/operator/public-board-text';
 import {
   decodePmChatView,
+  noteAnswered,
   PM_CHAT_MCP_SERVER,
   PM_CHAT_PROTOCOL,
   PM_CHAT_VIEW_KIND,
@@ -65,6 +66,7 @@ How you talk:
 - The owner can also ask you to write the goal. Afterwards name the entries that no longer fit it, and what you propose for them.
 - When the owner thinks aloud or asks, answer and change nothing. Say what you would change if they agree.
 - When a change makes other entries wrong, change them too, or name them.
+- A note keeps a thought for later beside the chart. When the owner wants to remember something that is not decided or not yet due, pin it, with the condition that they name or a fitting one. Compare their conditions with the facts whenever you read about them. When a condition is met, move the note into the chart and say so. A note is no decision, and no work follows from it.
 - Never write "Decided · Owner" for something that the owner did not say.
 
 What you can do: read this repository's issues, pull requests and committed documents, and change the whiteboard. You cannot change code, start work, merge, release or read credentials. When the owner asks for one of these, say so in one sentence.
@@ -234,7 +236,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       // Another project can take the folder while the session is open. The session keeps to its own.
       github: () => (options.read_github(id)?.toLowerCase() === own.github.toLowerCase() ? own.github : null), docs: () => options.read_docs(id),
       seen: () => own.seen, saw: (text) => { own.seen = text; },
-      may_change: () => own.active?.source === 'typed',
+      source: () => own.active?.source ?? null,
       changed: (change) => { own.active?.changes.push(change); },
     }), 'The whiteboard and the sources of one project.');
     try {
@@ -276,6 +278,8 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       if (found === null) throw new PmChatError('quote_missing');
       return found;
     });
+    // Only the watch starts such a turn. Another operator can have given the note its turn since the watch looked.
+    if (input.source === 'note' && quotes.some(note => noteAnswered(own.turns, note))) throw new Error('the note had its turn');
     if (own.session === null || own.session.native.closed) {
       await detach(own);
       await attach(own);

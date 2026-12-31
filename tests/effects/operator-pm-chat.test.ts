@@ -9,10 +9,14 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { unavailableDevActivitySnapshot } from '../../src/core/dev-activity/decode';
 import type { DevActivityPullRequest, DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
-import { decodeDirectionSnapshot, directionRoutePath } from '../../src/core/operator/direction';
-import { decodePmChatAccepted, decodePmChatMessage, decodePmChatView, decodeWhiteboardGoal, PM_CHAT_TOOLS, pmChatClaudeLaunchArgs, pmChatPath, whiteboardGoalPath, type PmChatViewV1 } from '../../src/core/operator/pm-chat';
+import { decodeDirectionSnapshot, directionRoutePath, type DirectionSnapshotV1 } from '../../src/core/operator/direction';
+import { decodePmChatAccepted, decodePmChatMessage, decodePmChatView, decodeWhiteboardGoal, PM_CHAT_TOOLS, pmChatClaudeLaunchArgs, pmChatPath, whiteboardGoalPath, type PmChatTurnV1, type PmChatViewV1 } from '../../src/core/operator/pm-chat';
 import { readBoardText } from '../../src/core/operator/whiteboard';
+import { pinNote } from '../../src/core/operator/whiteboard-edit';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
+import { startNoteWatch } from '../../src/effects/operator/note-watch';
+import { createPmChatHost } from '../../src/effects/operator/pm-chat-host';
+import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
 import type { ClaudeSession, ClaudeSessionOptions } from '../../src/effects/operator/restricted-claude-session';
 import { startOperatorServer } from '../../src/effects/operator/server';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
@@ -80,7 +84,7 @@ function activity(id: string, github: string | null = null): DevActivitySnapshot
   };
 }
 
-async function start(script: Script) {
+async function start(script: Script, noteInterval?: number) {
   const world = { github: 'owner/repo' as string | null | undefined, fault: null as string | null };
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'pm-chat-')));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -123,7 +127,7 @@ async function start(script: Script) {
   };
   const serve = async () => {
     const server = await startOperatorServer({
-      port: 0, env, read_dev_activity: () => activity(id, world.fault), pm_chat: { home, open_session, run_process: github.run, read_github: () => world.github },
+      port: 0, env, read_dev_activity: () => activity(id, world.fault), pm_chat: { home, open_session, run_process: github.run, read_github: () => world.github, note_interval_ms: noteInterval },
       read_direction: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_direction', repository_id: id, collected_at: at, issue: { number: 41, title: 'Direction', url: URL_41, updated_at: '2026-12-30T00:00:00Z', body: BOARD_TEXT } } }),
     });
     cleanups.push(() => server.close());
@@ -398,6 +402,102 @@ test('the owner changes the goal on the page, and the PM compares the entries wi
   expect(await errorCode(await h.goal(goal, 'One.\n## Two'))).toEqual([422, 'goal_invalid']);
   for (const text of [`See ${h.home}/plan.`, `Key AIza${'g'.repeat(35)}`]) expect(await errorCode(await h.goal(goal, text))).toEqual([422, 'goal_private']);
   expect(h.github.comments).toHaveLength(1);
+});
+
+test('the PM pins a note and takes it off, and gets it when the owner points at it', async () => {
+  let change: Record<string, unknown> = {};
+  const h = await start(async ({ call }) => (await call('change_board', { ...reason, ...change })).text);
+  const say = async (next: Record<string, unknown>, quotes: string[] = []) => { change = next; return await h.say('Note it.', quotes) as PmChatTurnV1; };
+  const note = { on: 'P14', text: ' Ask two\nusers first. ', when: '#12 merged' };
+  expect((await say({ note })).changes).toEqual([{ report: `${URL_41}#issuecomment-1`, entries: [{ id: 'N1', title: 'Ask two users first.', before: null }] }]);
+  expect(readBoardText(h.github.body).notes).toEqual([{ id: 'N1', on: 'P14', text: 'Ask two users first.', when: '#12 merged' }]);
+  for (const [bad, why] of [
+    [{ note: { ...note, on: 'P99' } }, 'P99 is not on the board'], [{ note: { ...note, text: 'x'.repeat(281) } }, 'at most 280'],
+    [{ note: { ...note, when: `after ${h.home}/x` } }, 'private_text'], [{ note: { on: 'P14' } }, 'invalid_input'], [{}, 'invalid_input'],
+  ] as const) expect((await say(bad)).reply).toContain(why);
+  const line = '- **N1** P14: Ask two users first. When: #12 merged\n';
+  const removed = await say({ edits: [{ old_text: line, new_text: '' }] }, ['N1']);
+  expect(removed).toMatchObject({ quotes: [{ id: 'N1', title: 'Ask two users first.' }], changes: [{ entries: [{ id: 'N1', before: 'Ask two users first. When: #12 merged' }] }] });
+  expect(h.prompts.at(-1)).toContain('The note N1 on P14: Ask two users first. It moves into the chart when: #12 merged');
+  expect(readBoardText(h.github.body).notes).toEqual([]);
+  expect(h.github.comments).toHaveLength(2);
+});
+
+test('a met condition starts one turn, in which the PM decides and never the owner', async () => {
+  const moved = '- **P20** [Open] M2 · [First users]({report}): Ask two users first?';
+  const h = await start(async ({ input, call }) => {
+    const pin = /^# The owner says\n\n(.*)$/mu.exec(input);
+    if (pin !== null) return (await call('change_board', { ...reason, note: JSON.parse(pin[1]!) })).text;
+    const edits = [{ old_text: '- **N1** P14: Ask two users first. When: #12 merged\n', new_text: '' }, { old_text: '- **P14** [Assumed]', new_text: `${moved}\n- **P14** [Assumed]` }];
+    expect((await call('change_board', { edits, ...reason })).text).toContain('you decide');
+    expect((await call('change_board', { edits, ...reason, decided_by: 'pm' })).isError).toBe(false);
+    return 'The note is in the chart.';
+  }, 5);
+  // Nobody merged it yet.
+  h.github.extra = argv => (argv[1] === 'repos/owner/repo/issues/12' ? 'false' : null);
+  await h.say(JSON.stringify({ on: 'P14', text: 'Ask two users first.', when: '#12 merged' }));
+  await h.say(JSON.stringify({ text: 'Look at the price.', when: 'somebody asks' }));
+  const board = await h.direction();
+  await Bun.sleep(30);
+  expect((await h.view()).turns).toHaveLength(2);
+  h.github.extra = argv => (argv[1] === 'repos/owner/repo/issues/12' ? true : null);
+  while ((await h.view()).turns.length === 2) await Bun.sleep(5);
+  const turn = (await h.ended()).turns[2];
+  const asked: string[] = [];
+  const run: DevActivityProcessRunner = async (_command, argv) => { asked.push(argv[1]!); return { ok: true, stdout: 'true\n' }; };
+  const cycle = async (view: PmChatViewV1) => {
+    const started: string[] = [];
+    const watch = startNoteWatch({
+      env: { REPO_HARNESS_HOME: h.harness }, read_board: () => ({ state: 'ready', snapshot: board }), read_github: () => 'owner/repo',
+      view: () => view, start: async (_id, note) => { started.push(note.id); }, run_process: run,
+    });
+    await watch.settled();
+    await watch.close();
+    return started;
+  };
+  expect(turn).toMatchObject({ source: 'note', state: 'completed', quotes: [{ id: 'N1' }], changes: [{ entries: [{ id: 'P20', title: 'First users', before: null }, { id: 'N1' }] }] });
+  expect(h.github.comments.at(-1)).toContain('Decided by: PM');
+  expect(readBoardText(h.github.body).notes.map(note => note.id)).toEqual(['N2']);
+  // The answered note starts nothing again, also when its line is still there; a broken turn is tried three times.
+  const view = await h.view();
+  const failed = (count: number): PmChatViewV1 => ({ ...view, turns: Array.from({ length: count }, (): PmChatTurnV1 => ({ ...turn!, state: 'failed' })) });
+  expect(await cycle(view)).toEqual([]);
+  expect(asked).toEqual([]);
+  expect(await cycle(failed(2))).toEqual(['N1']);
+  expect(await cycle(failed(3))).toEqual([]);
+  // A new note that got the id of one that is gone has had no turn.
+  expect(await cycle({ ...view, turns: [{ ...turn!, quotes: [{ id: 'N1', title: 'An older note.' }] }] })).toEqual(['N1']);
+});
+
+test('a second operator gives a met note no second turn', async () => {
+  const harness = realpathSync(mkdtempSync(join(tmpdir(), 'pm-note-')));
+  cleanups.push(() => rmSync(harness, { recursive: true, force: true }));
+  const text = pinNote(BOARD_TEXT, { on: 'P14', text: 'Ask two users first.', when: '#12 merged' });
+  const issue = { number: 41, title: 'Direction', url: URL_41, updated_at: '2026-12-30T00:00:00Z', body: text };
+  const snapshot: DirectionSnapshotV1 = { protocol: 1, kind: 'operator_direction', repository_id: 'one', collected_at: '2026-12-30T00:00:00.000Z', issue };
+  const prompts: string[] = [];
+  const host = () => {
+    const env = { ...process.env, HOME: harness, REPO_HARNESS_HOME: harness };
+    const own = createPmChatHost({
+      env, home: harness, read_github: () => 'owner/repo', read_docs: () => ({ state: 'unavailable', reason: 'docs_pending' }), read_work: async () => 'none',
+      store: { ...createWhiteboardStore({ env, read_github: () => 'owner/repo' }), read: async () => ({ state: 'ready', snapshot }) },
+      open_session: async () => ({
+        id: randomUUID(), closed: false, view: () => ({ text: [], tools: [], model: null }), dispose: async () => {},
+        prompt: async (prompt) => { prompts.push(prompt); return { text: ['It stays a note.'], tools: [], model: null, state: 'completed' }; },
+      }),
+    });
+    cleanups.push(() => own.close());
+    return own;
+  };
+  const id = repoHarnessRepoIdFor(harness);
+  const [first, second] = [host(), host()];
+  const met = { source: 'note', text: 'Ask two users first. (#12 merged)', quotes: ['N1'] } as const;
+  // Both looked before either one began.
+  expect([first.view(id).turns, second.view(id).turns]).toEqual([[], []]);
+  await first.start(id, met);
+  await first.settled();
+  await expect(second.start(id, met)).rejects.toThrow('the note had its turn');
+  expect(prompts).toHaveLength(1);
 });
 
 test('the owner has the PM write the goal, and the turn keeps the goal before it', async () => {
