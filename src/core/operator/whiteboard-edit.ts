@@ -1,7 +1,7 @@
 // Changes the text of a whiteboard in the format of docs/reference-configs/whiteboard.md. The writer changes the words;
 // this module gives the changed sections their versions, draws the graphs from the text and words the change report, so
 // none of these can differ from the change itself.
-import { isPrivateBoardText, privateBoardLines } from './public-board-text';
+import { isPrivateBoardText } from './public-board-text';
 import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from './whiteboard';
 
 /** One exact replacement. `old_text` occurs once in the board. */
@@ -278,15 +278,15 @@ export function boardDifferences(before: string, after: string): readonly string
 /**
  * The change report, or null when the two texts say the same. It names each change in the words of the format, and then
  * holds the exact lines, because it is the way back: a source, an unknown section or a broken line is in no entry.
- * It withholds old text that cannot be public, so a change can take such a text off the board.
+ * When the old board holds a text that cannot be public, the report names the entries and withholds the old text.
  */
 export function boardReport(before: string, after: string, reason: BoardReason): string | null {
   const differences = lineDifferences(before, after);
   if (differences.length === 0) return null;
-  const hidden = new Set([before, after].flatMap((text) => [...privateBoardLines(text)]));
-  const exact = differences.map((line) => (hidden.has(line.slice(1)) || isPrivateBoardText(line.slice(1)) ? `${line[0]}${WITHHELD}` : line));
-  const held = [...hidden].join('\n');
-  const lines = entryDifferences(before, after, (text) => ((text !== '' && held.includes(text)) || isPrivateBoardText(text) ? WITHHELD : JSON.stringify(text))) ?? [];
+  // A part of a private text can look like nothing alone, so then the report repeats no old line. The writer checks the new ones.
+  const old = isPrivateBoardText(before) ? new Set(before.split('\n')) : null;
+  const exact = old === null ? differences : differences.map((line) => (line[0] !== '+' || old.has(line.slice(1)) ? `${line[0]}${WITHHELD}` : line));
+  const lines = entryDifferences(before, after, old === null ? JSON.stringify : () => WITHHELD) ?? [];
   // Longer than each fence in the lines, so none of them ends this block.
   const fence = '`'.repeat(Math.max(3, ...exact.flatMap((line) => line.match(/`{3,}/gu) ?? []).map((run) => run.length)) + 1);
   const versions = new Map(sectionsOf(before).map((section) => [section.name, section.version]));

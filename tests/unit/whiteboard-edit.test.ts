@@ -74,16 +74,16 @@ describe('whiteboard change', () => {
 
   test('the report withholds old text that cannot be public, also next to the change', () => {
     const key = ['-----BEGIN PRIVATE KEY-----', 'c3ludGhldGlj', '-----END PRIVATE KEY-----'];
-    const old = ['someone@example.com', '~/plans/next.md', 'API_TOKEN=synthetic-value', '--token synthetic-value', 'curl --token \\', '  synthetic-below', '', 'API_TOKEN: |', '  synthetic-scalar', '', 'password: |', '  synthetic-lower', '', '- run it with --token', '- synthetic-item', '- name: API_TOKEN', '  value: synthetic-named', '', ...key];
+    const old = ['A plain old line.', 'someone@example.com', '~/plans/next.md', 'API_TOKEN=synthetic-value', '--token synthetic-value', 'curl --token \\', '  synthetic-below', '', 'API_TOKEN: |', '  synthetic-scalar', '', 'password: |', '  synthetic-lower', '', '- run it with --token', '- synthetic-item', '- name: API_TOKEN', '  value: synthetic-named', '', ...key];
     const before = `${BOARD_TEXT}\n## Private notes\n\n${old.map(line => `${line}\n`).join('')}`;
-    for (const taken of [old, old.slice(0, 1), ['c3ludGhldGlj']]) {
+    for (const taken of [old, old.slice(0, 2), old.slice(0, 1), ['c3ludGhldGlj']]) {
       const report = boardReport(before, before.replace(`${taken.join('\n')}\n`, ''), reason)!;
       expect(report).toContain('\n-[withheld]');
-      for (const line of [...old.slice(0, 4), 'synthetic-below', 'synthetic-scalar', 'synthetic-lower', 'synthetic-item', 'synthetic-named', key[1]!]) expect(report).not.toContain(line);
+      for (const line of old.filter(line => line.trim() !== '')) expect(report).not.toContain(line);
     }
     const entry = BOARD_TEXT.replace('The mailbox queues notices.', 'The mailbox of someone@example.com queues notices.');
     const report = boardReport(entry, BOARD_TEXT, reason)!;
-    expect(report).toMatch(/\nChanged: \w+ from \[withheld\] to ".*The mailbox queues notices\. /u);
+    expect(report).toMatch(/\nChanged: \w+ from \[withheld\] to \[withheld\]\n[\s\S]*\n-\[withheld\]\n\+.*The mailbox queues notices\./u);
     expect(report).not.toContain('someone@');
   });
 
@@ -103,6 +103,7 @@ describe('public whiteboard text', () => {
       'See https://github.com/owner/repo/issues/7#issuecomment-9, [the plan](https://github.com/owner/repo/blob/main/docs/plan.md#next-step): done.',
       '**P1** 见https://example.com/a/b。下一步', 'Is it https://docs.example.com/guide?', 'Clone git@github.com:owner/repo.git, then read `src/core/a.ts` and and/or.',
       '见[设计](https://github.com/owner/repo/issues/1)的说明，**[甲](https://example.com/a)**和[乙](https://example.com/b)。', '前端/后端，设计/UI/交互，密钥遮盖：聊天里，密码：由所有者输入',
+      '合并后（[#12](https://github.com/owner/repo/issues/12)已合并）再看 https://example.com/x，然后看#12。', '|https://example.com/a|https://example.com/b|', 'https://github.com/owner/repo/blob/main/app/[[...slug]]/page.tsx',
       'About ~5/10, _https://example.com/x_ and https://example.com/x，见#12。', '"https://example.com/a", (https://example.com/a(b)/c) and `https://example.com/@scope/x`.',
       '[a](https://github.com/owner/repo/blob/main/app/[id]/page.tsx),[b](https://github.com/owner/repo/blob/main/app/(auth)/C++/README.md#%E7%9B%AE%E6%A0%87)',
       '[设计](https://github.com/owner/repo/blob/main/docs/%E8%AE%BE%E8%AE%A1.md)：完成', 'https://github.com/owner/repo/blob/main/a.ts#L1-L9',
@@ -122,14 +123,21 @@ describe('public whiteboard text', () => {
       'https://docs.example.com/白板#access_token=synthetic', 'https://docs.example.com/白板?session=synthetic', 'https://docs.example.com/白板?t%6fken=synthetic',
       'https://github.com/owner/repo/blob/main/docs/设计.md#access_token=synthetic', "https://example.com/team/O'Brien?token=synthetic", 'https://example.com/a\u200b?t=synthetic',
       'Login owner, password: synthetic', 'api_key=synthetic', 'api-key: synthetic', '{"password": "synthetic"}', '密码：synthetic', 'password：synthetic', '计划写在/Users/someone/plan.md里', '写在/Users/张三', '写在C:\\x',
+      ...['（草稿）#synthetic', '（草稿）?synthetic', '，草稿#synthetic', '—b#synthetic', '’b?auth[token]=synthetic', ')(#synthetic)', '·@github.com/x', '。?a==synthetic', '|?synthetic'].map(rest => `https://docs.example.com/plan${rest}`),
+      'https://evil.co—m/Users/someone/.env', 'docs.example.com/plan#synthetic', '写信给某人@example.com', 'git@github.com.中国', '--token $https://example.com/a', '\ue000',
+      'curl --token "\nsynthetic" x', 'curl -H "x-api-key:\n# synthetic" x', 'password: |\n  synthetic', '- name: API_TOKEN\n  value: synthetic',
       '[a](https://example.com/x)?session=synthetic', '[a](https://example.com/x)/Users/someone', 'https://example.com/a%40b.com', 'https://example.com/%252Fx', 'https://x.localdomain/a', 'https://box.ts.net/a',
       'https://evil.coм/Users/someone/.env', 'https://evil.coм:8443/x', 'https://name.token中文@github.com/owner/repo', 'https://example.com/a)?session=synthetic', 'https://example.com/x)/Users/someone',
       'https://example.com/%2FUsers%2Fsomeone', 'https://github.com/x#access_token%3Dsynthetic', 'https://example.com/x%3Fsession%3Dsynthetic', 'https://example.com/x,https://localhost/y',
     ]) expect([text, isPrivateBoardText(`First line.\n${text}`)]).toEqual([text, true]);
   });
 
-  test('a chat text that no view takes is withheld whole', () => {
-    expect(publicPmText(`${token('ghs_')}/x`, null)).toBe('[withheld]');
+  test('a chat text shows links and names whole and loses only the masked word', () => {
+    expect(publicPmText(`Read ${token('ghs_')}/x now`, null)).toBe('Read [REDACTED] now');
+    for (const text of [
+      'See claude/task-whiteboard-chat-feature/plan.md and task-4687-whiteboard-pm-chat.', '[a](https://github.com/o/r/tree/task-4687-whiteboard-pm-chat/app/[id]/page.tsx),[b](https://example.com/b)。',
+    ]) expect(publicPmText(text, null)).toBe(text);
+    expect(publicPmText(`ta${token('sk-')} https://example.com/a)/Users/someone/x`, null)).toBe('task-[REDACTED] https://example.com/a)[private path]');
     expect(publicPmText('See https://example.com/x?tab=1.', null)).toBe('See https://example.com/x?tab=1.');
   });
 

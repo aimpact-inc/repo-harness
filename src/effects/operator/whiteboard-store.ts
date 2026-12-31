@@ -106,7 +106,7 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
     const added = planned.split('\n').filter(line => !known.has(line)).join('\n');
     const parts = [added, reason.why, reason.affects];
     if (parts.some(part => [...part].length > PART_MAX_CHARS)) throw new BoardEditError('This change has more text than the check for private text reads. Change less at once.');
-    if (parts.some(isPrivateBoardText) || holdsSecret(report) || (holdsSecret(planned) && !holdsSecret(before))) return { ok: false, code: 'private' };
+    if (parts.some(isPrivateBoardText) || holdsSecret(report) || (isPrivateBoardText(planned) && !isPrivateBoardText(before))) return { ok: false, code: 'private' };
     if ([...report].length > COMMENT_MAX_CHARS) throw new BoardEditError('The report of this change is longer than a comment can hold. Change less at once.');
     const [, github] = /^https:\/\/github\.com\/(.+)\/issues\/\d+$/u.exec(issue.url)!;
     const comments = `repos/${github}/issues/${issue.number}/comments`;
