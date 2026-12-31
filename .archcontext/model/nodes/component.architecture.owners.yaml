@@ -5,10 +5,9 @@ name: ArchContext Path Owners
 status: active
 parent: capability.runtime-harness.architecture
 layer: effects
-summary: Resolves path ownership through archctx resolve and caches the answers of one worktree model.
+summary: Resolves path ownership directly through archctx resolve from the current worktree model.
 responsibilities:
-  - Resolves path ownership through archctx resolve and caches the answers of one worktree model.
+  - Resolves path ownership directly through archctx resolve from the current worktree model.
 source:
   include:
     - src/effects/architecture/archcontext-owners.ts
-    - src/effects/architecture/archcontext-resolve-cache.ts
