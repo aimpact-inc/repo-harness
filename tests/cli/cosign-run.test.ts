@@ -157,7 +157,7 @@ function fixture(gatekeeper: 'codex' | 'pi' = 'codex') {
         const route = options.planned;
         if (!route?.id || seat !== 'gatekeeper' || route.seat.runtime !== 'codex') return unused();
         return {
-          effective: route.seat, effectiveId: route.id, modeKnown: true, agentArgv: [], sandboxWrap: unused,
+          effective: route.seat, effectiveId: route.id, modeKnown: true, agentArgv: [],
           launch: { protocol: 1, kind: 'seat_launch', seat, runtime: 'codex', source: 'seats', brief: '', limits: [], labels: [],
             name: null, tab: 'cosign', ownerException: null, argv: restricted(cwd) },
         };

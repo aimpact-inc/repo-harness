@@ -56,8 +56,6 @@ needs:
     features:
       - id: guard-secrets-files
         name: "rh 自己的操作不泄露密钥、不误删文件"
-      - id: agent-sandbox
-        name: "每个 agent 关在沙箱里"
       - id: chat-masking
         name: "聊天里自动遮住密钥"
         package: repo-harness-desktop

@@ -62,16 +62,15 @@ At `2026-12-20 06:31:57 UTC`, `bwrap_claude`, `bwrap_codex`, `bwrap_pi` and `bwr
 
 ## Reproduce
 
-Stage the Python fixture and the bundled production policy builder from the checkout root with Bun.
+The wrapped measurements above used the production `bwrap` policy builder, which RH no longer has. Copy the two Python files from the checkout root.
 
 ```sh
 d=$(mktemp -d)
-bun build scripts/seat-mailbox-a0-linux.mjs --target=node --outfile "$d/seat-mailbox-a0-linux.mjs"
 cp scripts/seat-mailbox-a0.py scripts/seat-mailbox-a0-linux.py "$d/"
 printf '%s\n' "$d"
 ```
 
-Copy those three files together. Run as an ordinary Linux user in that directory. The control needs only the two Python files and Ubuntu package `python3`. The full probe also needs `node` and `bwrap` on `PATH` (Ubuntu packages `nodejs` and `bubblewrap`) and a host that permits unprivileged bubblewrap. The probe resolves both binaries before it clears the child environment.
+Run as an ordinary Linux user in that directory. The probe needs only the two Python files and Ubuntu package `python3`.
 
 ```sh
 python3 -I seat-mailbox-a0-linux.py --control-only

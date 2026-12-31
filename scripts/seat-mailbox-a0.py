@@ -123,7 +123,8 @@ def seat_prefix(host):
     if plan["runtime"] != host or argv[:1] != ["env"]:
         log("launch", host=host, seat=seat, result="unexpected_route_or_wrapper", runtime=plan["runtime"])
         return None
-    runtime_index = argv.index(host, 1)
+    # agy starts by its checked absolute path.
+    runtime_index = next(index for index, value in enumerate(argv) if index and "=" not in value and os.path.basename(value) == host)
     host_args = argv[runtime_index + 1:]
     log("launch", host=host, seat=seat, result="native_argv",
         pi_no_mcp="--no-mcp" in host_args, pi_builtin_mcp="builtin:mcp" in host_args,
