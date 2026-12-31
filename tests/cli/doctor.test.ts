@@ -1,3 +1,5 @@
+import { desktopInstallerCommand } from '../../src/cli/installer/desktop';
+import { PACKAGE_ROOT } from '../../src/cli/installer/package-root';
 import { buildProgram, CLI_PORTS } from '../../src/cli/index';
 import { localOnlyCommandPaths } from '../../src/cli/installer/command-environment';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
@@ -243,13 +245,10 @@ test.skipIf(process.platform === 'win32')('doctor reports Antigravity activation
     fs.writeFileSync(hooks, JSON.stringify(installed));
     doctor('warn');
     installed['repo-harness'].enabled = true;
-    const guards = installed['repo-harness'].PreToolUse as { matcher: string }[];
-    const editIndex = guards.findIndex(entry => entry.matcher === 'write_file|edit_file');
-    expect(editIndex).toBeGreaterThanOrEqual(0);
-    const [originalEdit] = guards.splice(editIndex, 1);
+    const [start] = installed['repo-harness'].SessionStart.splice(0, 1);
     fs.writeFileSync(hooks, JSON.stringify(installed));
     doctor('fail');
-    guards.splice(editIndex, 0, originalEdit!);
+    installed['repo-harness'].SessionStart.unshift(start!);
     fs.writeFileSync(hooks, JSON.stringify(installed));
     doctor('ok');
     fs.writeFileSync(hooks, '{}');
@@ -1036,7 +1035,7 @@ describe('doctor command (Phase 1C)', () => {
       const r = runDoctor(CLI_PORTS.doctor, repoRoot);
       const hooks = r.checks.find((c) => c.id === 'typed-hook-routes')!;
       expect(hooks.status).toBe('ok');
-      expect(hooks.detail).toContain('all 9 public routes');
+      expect(hooks.detail).toContain('all 6 public routes');
       expect(hooks.detail).toContain('typed in-process handler');
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
@@ -1125,6 +1124,19 @@ describe('doctor command (Phase 1C)', () => {
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
+  test('cli-update names the Desktop installer when Desktop supplies the CLI', () => {
+    const runtime = process.execPath;
+    withTempHome('repo-harness-doctor', () => {
+      withEnv({ REPO_HARNESS_CHECK_UPDATES: '1', REPO_HARNESS_LATEST_VERSION: '99.0.0' }, () => {
+        process.execPath = path.join(PACKAGE_ROOT, 'bin', 'bun');
+        try {
+          const update = runDoctor(CLI_PORTS.doctor).checks.find((c) => c.id === 'cli-update')!;
+          expect(update.detail).toEndWith(`latest=99.0.0; agent_action=${desktopInstallerCommand()}`);
+        } finally { process.execPath = runtime; }
+      });
+    });
+  }, DOCTOR_CHECK_TIMEOUT_MS);
+
   test('compareVersions orders a pre-release before its release', () => {
     expect(compareVersions('0.26.0-rc.1', '0.26.0')).toBe(-1);
     expect(compareVersions('0.26.0', '0.26.0-rc.1')).toBe(1);
@@ -1195,11 +1207,11 @@ describe('doctor command (Phase 1C)', () => {
 
   // An old hash in config.toml proves nothing: Codex skips a hook whose content changed after the user trusted it.
   test.each([
-    { answer: 'trusted', trust: ['trusted'], status: 'ok', detail: 'Codex trusts 5 repo-harness hooks.' },
+    { answer: 'trusted', trust: ['trusted'], status: 'ok', detail: 'Codex trusts 4 repo-harness hooks.' },
     { answer: 'one changed and one new hook', trust: ['modified', 'untrusted', 'trusted'], status: 'warn',
-      detail: 'Codex skips 2 of 5 repo-harness hooks: sessionStart (modified), preToolUse (untrusted). Start interactive codex, enter /hooks' },
-    { answer: 'a disabled hook', trust: ['disabled', 'trusted'], status: 'warn', detail: 'Codex skips 1 of 5 repo-harness hooks: sessionStart (disabled).' },
-    { answer: 'fewer hooks than installed', trust: ['trusted'], drop: 1, status: 'warn', detail: 'Trust status unknown: Codex lists 4 of 5 repo-harness hooks.' },
+      detail: 'Codex skips 2 of 4 repo-harness hooks: sessionStart (modified), userPromptSubmit (untrusted). Start interactive codex, enter /hooks' },
+    { answer: 'a disabled hook', trust: ['disabled', 'trusted'], status: 'warn', detail: 'Codex skips 1 of 4 repo-harness hooks: sessionStart (disabled).' },
+    { answer: 'fewer hooks than installed', trust: ['trusted'], drop: 1, status: 'warn', detail: 'Trust status unknown: Codex lists 3 of 4 repo-harness hooks.' },
     { answer: 'no hook list', trust: null, status: 'warn', detail: 'Trust status unknown: Codex did not report the hook status.' },
   ])('codex-trust-state follows the answer of Codex: $answer', ({ trust, drop = 0, status, detail }) => {
     withTempHome('repo-harness-doctor-trust', home => {

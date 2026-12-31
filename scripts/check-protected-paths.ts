@@ -2,7 +2,9 @@
 /** Git is the authority: NUL-delimited paths, with rename detection disabled. */
 import { execFileSync } from 'node:child_process';
 import { REFACTOR_DECISION_DIRECTORY, REFACTOR_DECISION_FILE_PATTERN } from 'archctx-contracts';
+import { protectedPathChanges } from '../src/cli/hook/protected-path-notice';
 import { protectedRepoDir, PROTECTED_REPO_DIRS } from '../src/cli/hook/mutation-protected-dirs';
+import { writeAllSync } from '../src/effects/write-all-sync';
 
 const DECISION_GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const DECISION_DIR_PREFIX = `${REFACTOR_DECISION_DIRECTORY}/`;
@@ -14,13 +16,23 @@ function nonCanonicalDecisionPath(path: string): boolean {
 }
 
 export function checkProtectedPaths(args: readonly string[], cwd = process.cwd(), env = process.env): number {
-  if (args.length > 1 || (args.length === 1 && !['--staged', '--tracked'].includes(args[0]!))) {
-    process.stderr.write('Usage: rh run check-protected-paths [--staged|--tracked]\n');
+  if (args.length > 1 || (args.length === 1 && !['--staged', '--tracked', '--changes'].includes(args[0]!))) {
+    process.stderr.write('Usage: rh run check-protected-paths [--staged|--tracked|--changes]\n');
     return 2;
   }
   const trackedMode = args[0] === '--tracked';
   try {
     const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    if (args[0] === '--changes') {
+      try {
+        // The entry point exits at once, which drops output that a pipe still queues.
+        writeAllSync(1, protectedPathChanges(root, env) + '\n');
+        return 0;
+      } catch (error) {
+        process.stderr.write(`Protected path check unavailable: ${(error as Error).message}\n`);
+        return 2;
+      }
+    }
     const gitArgs = trackedMode
       ? ['--literal-pathspecs', 'ls-files', '--cached', '--full-name', '-z', '--', ...PROTECTED_REPO_DIRS]
       : ['--literal-pathspecs', '-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '--no-renames', '-z', '--', ...PROTECTED_REPO_DIRS];

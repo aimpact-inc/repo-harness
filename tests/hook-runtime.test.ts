@@ -5,24 +5,19 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'fs';
 import { fixtureCommit, fixtureGit, fixtureWrite } from './helpers/module-repository';
 import { recordPluginSelection } from './helpers/install-ownership';
-import { agentNoticeFixture, registryNoticeFixture, registryProjectedFixture, repeatUndeliveredNotice, streamNoticeAttempt, unignoreNoticeState } from './helpers/agent-notice';
+import { registryNoticeFixture, registryProjectedFixture, repeatUndeliveredNotice, streamNoticeAttempt, unignoreNoticeState } from './helpers/agent-notice';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { resolveCompatibleNodeRuntime } from '../src/effects/architecture/archctx-provider';
-import { ANTIGRAVITY_SEAT_TOOL_DENIAL, ANTIGRAVITY_SEND_MESSAGE_DENIAL } from '../src/cli/hook/handler-registry';
-import { ANTIGRAVITY_GUARD_DENIAL, HOST_ADAPTERS } from '../src/cli/hook/host-adapter';
+import { HOST_ADAPTERS } from '../src/cli/hook/host-adapter';
 import { runHook } from '../src/cli/hook/runtime';
 import { agySeatBrief } from '../src/core/board/seats-dispatch/seat-launch';
-
-const RUNTIME_MODULE = join(import.meta.dir, '../src/cli/hook/runtime.ts');
-const GUARD_MODULE = join(import.meta.dir, '../src/cli/hook/mutation-guard.ts');
 
 function fixture(): string {
   const root = mkdtempSync(join(tmpdir(), 'hrd09-hook-'));
@@ -46,63 +41,7 @@ function telemetry(root: string): Array<Record<string, unknown>> {
     .trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
-const EDIT_PAYLOAD = JSON.stringify({ tool_name: 'Write', tool_input: { file_path: 'README.md', content: 'safe' } });
-
-/** Run PreToolUse.edit in a child whose mutation guard throws. */
-function crashGuard(root: string, host: 'claude' | 'codex'): {
-  readonly result: Record<string, unknown>;
-  readonly hostStdout: string;
-  readonly hostStderr: string;
-} {
-  const worker = `
-    import { mock } from 'bun:test';
-    const guard = await import(process.env.GUARD_MODULE);
-    mock.module(process.env.GUARD_MODULE, () => ({
-      ...guard,
-      runMutationGuard() { throw new Error('injected guard crash'); },
-    }));
-    const { runHook } = await import(process.env.RUNTIME_MODULE);
-    const result = runHook({
-      event: 'PreToolUse',
-      routeId: 'edit',
-      cwd: process.env.FIXTURE_ROOT,
-      input: process.env.FIXTURE_INPUT,
-      env: { ...process.env, HOOK_REPO_ROOT: process.env.FIXTURE_ROOT, HOOK_HOST: process.env.FIXTURE_HOST },
-    });
-    process.stdout.write('@@RESULT@@' + JSON.stringify(result) + '\\n');
-  `;
-  const child = spawnSync(process.execPath, ['-e', worker], {
-    cwd: root,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      FIXTURE_ROOT: root,
-      FIXTURE_HOST: host,
-      FIXTURE_INPUT: EDIT_PAYLOAD,
-      GUARD_MODULE,
-      RUNTIME_MODULE,
-      REPO_HARNESS_WORKFLOW_PROFILE: 'routine',
-    },
-  });
-  if (child.status !== 0) throw new Error(child.stderr || child.stdout);
-  const [hostStdout, resultText] = child.stdout.split('@@RESULT@@');
-  return { result: JSON.parse(resultText.trim()), hostStdout, hostStderr: child.stderr };
-}
-
 describe('hook runtime typed dispatch', () => {
-  test('an edit guard crash exits 2 on Claude and Codex', () => {
-    const root = fixture();
-    try {
-      for (const host of ['claude', 'codex'] as const) {
-        const crashed = crashGuard(root, host);
-        expect(crashed.result).toMatchObject({ exitCode: 2, reason: 'handler-failed', handler: 'mutation-guard' });
-        expect(crashed.hostStderr).toContain('repo-harness-hook: mutation-guard failed (handler-failed)');
-        expect(crashed.hostStderr).not.toContain('injected guard crash');
-        expect(crashed.hostStdout).toBe('');
-      }
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  }, 60_000);
-
   test('a Stop with a symlinked retired handoff directory stays non-blocking and writes nothing', () => {
     const root = fixture();
     const outside = mkdtempSync(join(tmpdir(), 'hrd09-stop-outside-'));
@@ -124,25 +63,11 @@ describe('hook runtime typed dispatch', () => {
     }
   }, 30_000);
 
-  test.skipIf(process.platform === 'win32')('telemetry gives a policy denial and a crash different reasons', () => {
-    const root = fixture();
-    try {
-      const denied = runHook({ event: 'PreToolUse', routeId: 'edit', cwd: root, env: env(root),
-        input: JSON.stringify({ tool_name: 'Write', tool_input: { file_path: '/etc/hosts', content: 'forbidden' } }) });
-      expect(denied).toMatchObject({ exitCode: 2, reason: 'blocked' });
-      crashGuard(root, 'claude');
-      const [denial, crash] = telemetry(root);
-      expect(denial).toMatchObject({ exit_code: 2, blocked: true, reason: 'blocked' });
-      expect(crash).toMatchObject({ exit_code: 2, blocked: true, reason: 'handler-failed' });
-      expect(denial.fingerprint).not.toBe(crash.fingerprint);
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  }, 60_000);
-
   test('a malformed payload is refused before any handler runs', () => {
     const root = fixture();
     try {
-      const result = runHook({ event: 'PreToolUse', routeId: 'edit', cwd: root, env: env(root), input: 'not json{' });
-      expect(result).toMatchObject({ exitCode: 2, reason: 'invalid-payload' });
+      const result = runHook({ event: 'SessionStart', routeId: 'default', cwd: root, env: { ...env(root), HOOK_HOST: 'antigravity' }, input: 'not json{' });
+      expect(result).toMatchObject({ exitCode: 0, reason: 'invalid-payload' });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -168,12 +93,12 @@ describe('hook runtime typed dispatch', () => {
     try {
       const result = runHook({
         event: 'PreToolUse',
-        routeId: 'edit',
+        routeId: 'subagent',
         cwd: root,
-        input: EDIT_PAYLOAD,
+        input: JSON.stringify({ tool_name: 'Agent', tool_input: { prompt: 'inspect' } }),
         env: env(root),
       });
-      expect(result.handler).toBe('mutation-guard');
+      expect(result.handler).toBe('return-channel');
       const [record] = telemetry(root);
       expect(Object.keys(record).sort()).toEqual([
         'blocked', 'command_names', 'completed_at', 'elapsed_ms', 'event', 'event_id', 'exit_code', 'fingerprint', 'host',
@@ -297,11 +222,11 @@ describe('host envelopes on the real hook entry (#678)', () => {
       const lean = run({ ...worker, REPO_HARNESS_SEAT_HARNESS: 'lean' });
       expect(lean).toContain('You are a worker seat.');
       expect(lean).toContain('Read the owning code and trace one real input before editing;');
-      expect(lean).toContain('Do not call `send_message`; run `rh mail send` via `run_command`.');
+      expect(lean).not.toContain('Do not call `send_message`; run `rh mail send` via `run_command`.');
       expect(lean).toContain('--role orchestrator --purpose report');
       expect(lean).not.toContain(guided);
       expect(Buffer.byteLength(lean, 'utf8')).toBeLessThan(Buffer.byteLength(workerBrief, 'utf8'));
-      expect(workerBrief).toContain('Do not call the native `send_message` tool; run `rh mail send` through `run_command`.');
+      expect(workerBrief).not.toContain('Do not call the native `send_message` tool; run `rh mail send` through `run_command`.');
       expect(workerBrief).toContain('Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id "$REPO_HARNESS_SEAT_REPOSITORY" --role orchestrator --purpose report --body \'<message>\'`.');
       expect(workerBrief).toContain('Before push or handoff, run the required local checks once in your own worktree:');
       const noShellBrief = run({ REPO_HARNESS_SEAT: 'worker-neon-high', REPO_HARNESS_SEAT_TOOLS: 'edit,read' });
@@ -309,7 +234,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
       expect(noShellBrief).not.toContain('with shell `rh mail send`');
       for (const env of [{}, { REPO_HARNESS_SEAT_TOOLS: tools.join(',') }, { REPO_HARNESS_SEAT: 'orchestrator' }]) {
         const context = run(env);
-        expect(context).toContain('[EditGuardScope]');
+        expect(context).toContain('[RepoHarness]');
         expect(context).not.toContain('You are the orchestrator seat.');
         expect(context).not.toContain('[SeatBrief]');
       }
@@ -344,116 +269,17 @@ describe('host envelopes on the real hook entry (#678)', () => {
     }
   });
 
-  test('Antigravity seat-tools unconditionally denies schedule and permits research subagent with inherit workspace on eligible seats (#3795)', () => {
-    const root = fixture();
-    try {
-      const seatToolsTuple = { event: 'PreToolUse', routeId: 'seat-tools' } as const;
-      // decodeAntigravity forwards only TypeName and Workspace, dropping opaque prompt text.
-      expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({
-        cwd: root,
-        toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Workspace: 'inherit', Prompt: 'OPAQUE-PROMPT-3795', Role: 'Explorer' } },
-      }), seatToolsTuple)).toEqual({
-        cwd: root,
-        session_id: undefined,
-        transcript_path: undefined,
-        tool_name: 'invoke_subagent',
-        tool_input: { TypeName: 'research', Workspace: 'inherit' },
-      });
-      expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({
-        cwd: root,
-        toolCall: { name: 'invoke_subagent', args: { TypeName: 'research' } },
-      }), seatToolsTuple)).toMatchObject({
-        tool_name: 'invoke_subagent',
-        tool_input: { TypeName: 'research' },
-      });
-
-      const run = (name: string, args: Record<string, unknown>, extraEnv: NodeJS.ProcessEnv = {}) =>
-        host(root, 'antigravity', 'PreToolUse', 'seat-tools', { cwd: root, toolCall: { name, args } }, extraEnv);
-      const denied = `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_SEAT_TOOL_DENIAL })}\n`;
-      const sendMessageDenied = `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_SEND_MESSAGE_DENIAL })}\n`;
-
-      // Eligible seats allow research with absent or inherit Workspace.
-      const eligible: readonly (readonly [string, string?])[] = [['orchestrator'], ['worker-astra-medium'], ['worker-astra-xhigh', 'deep'], ['worker-opus-xhigh', 'deep'], ['worker-neon-high', 'normal'], ['worker-helium-xhigh', 'normal']];
-      for (const [seat, route] of eligible) {
-        for (const args of [{ TypeName: 'research' }, { TypeName: 'research', Workspace: 'inherit' }]) {
-          const allowed = run('invoke_subagent', args, { REPO_HARNESS_SEAT: seat, ...(route === undefined ? {} : { REPO_HARNESS_SEAT_ROUTE: route }) });
-          expect([seat, args, allowed.status, allowed.stdout, allowed.stderr]).toEqual([seat, args, 0, '', '']);
-        }
-      }
-
-      // A worker on a fast route, the review seats and an empty seat name deny even read-only research subagent.
-      const ineligible: readonly (readonly [string, string?])[] = [['worker-helium-xhigh', 'fast'], ['gatekeeper'], ['gatekeeper-fallback'], ['reviewer'], ['council'], ['']];
-      for (const [seat, route] of ineligible) {
-        const res = run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, { REPO_HARNESS_SEAT: seat, ...(route === undefined ? {} : { REPO_HARNESS_SEAT_ROUTE: route }) });
-        expect([seat, res.status, res.stdout, res.stderr]).toEqual([seat, 0, denied, '']);
-      }
-
-      // schedule is denied unconditionally on managed seats even when REPO_HARNESS_SEAT_TOOLS includes schedule.
-      for (const seat of ['orchestrator', 'worker-astra-medium']) {
-        const res = run('schedule', { DurationSeconds: 60 }, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
-        expect([seat, res.status, res.stdout, res.stderr]).toEqual([seat, 0, denied, '']);
-      }
-
-      // Non-research subagent types, non-inherit workspaces, and other native delegation tools stay denied.
-      for (const [name, args] of [
-        ['invoke_subagent', {}],
-        ['invoke_subagent', { TypeName: 'self' }],
-        ['invoke_subagent', { TypeName: 'browser' }],
-        ['invoke_subagent', { TypeName: 'research', Workspace: 'branch' }],
-        ['invoke_subagent', { TypeName: 'research', Workspace: 'share' }],
-        ['invoke_subagent', { TypeName: 'research', Workspace: '' }],
-        ['invoke_subagent', { TypeName: 'research', Workspace: null }],
-        ['define_subagent', {}],
-        ['manage_subagents', {}],
-        ['send_message', {}],
-        ['run_workflow', {}],
-        ['swarm', {}],
-      ] as const) {
-        const expected = name === 'send_message' ? sendMessageDenied : denied;
-        for (const seat of ['orchestrator', 'worker-astra-medium']) {
-          const res = run(name, args, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
-          expect([seat, name, args, res.status, res.stdout, res.stderr]).toEqual([seat, name, args, 0, expected, '']);
-        }
-      }
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  });
-
   test('Antigravity tool and Stop advisories emit no decision', () => {
     const outcome = { exitCode: 0, reason: 'ok', repoRoot: null, diagnostics: '' };
     const render = HOST_ADAPTERS.antigravity.render;
-    expect(render({ ...outcome, event: 'PreToolUse', routeId: 'edit', additionalContext: '[CapabilityOwner] source file owner' }))
-      .toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(render({ ...outcome, event: 'Stop', routeId: 'default', additionalContext: null, systemMessage: 'Protected paths changed' }))
       .toEqual({ exitCode: 0, stdout: '', stderr: '' });
   });
 
-  test('Antigravity adapter disables ask and renders guard ask or deny decisions as fixed deny', () => {
-    expect(HOST_ADAPTERS.antigravity.capabilities.ask).toBe(false);
-    const render = HOST_ADAPTERS.antigravity.render;
-    const base = { event: 'PreToolUse' as const, repoRoot: null, exitCode: 0, reason: 'ok', additionalContext: null, diagnostics: '' };
-    const fixedDeny = { exitCode: 0, stdout: `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_GUARD_DENIAL })}\n`, stderr: '' };
-    {
-      const routeId = 'edit';
-      expect(render({ ...base, routeId, permission: { decision: 'ask', reason: 'OPAQUE-ASK-REASON' } })).toEqual(fixedDeny);
-      expect(render({ ...base, routeId, permission: { decision: 'deny', reason: 'OPAQUE-DENY-REASON' } })).toEqual(fixedDeny);
-      expect(render({ ...base, routeId, exitCode: 2, reason: 'blocked' })).toEqual(fixedDeny);
-    }
-    expect(render({
-      ...base, routeId: 'edit', exitCode: 1, reason: 'invalid-payload',
-      permission: { decision: 'deny', reason: 'rh hook: malformed write_file input' },
-    })).toEqual({
-      exitCode: 0, stdout: `${JSON.stringify({ decision: 'deny', reason: 'rh hook: malformed write_file input' })}\n`, stderr: '',
-    });
-  });
-
-  test('session advisories reach Claude and PreToolUse.edit emits no CapabilityOwner stdout', () => {
+  test('session advisories reach Claude', () => {
     const root = owedFixture();
     try {
       for (const hostName of ['claude', 'codex'] as const) {
-        const edit = host(root, hostName, 'PreToolUse', 'edit', { tool_name: 'Edit', tool_input: { file_path: 'src/owned/a.ts' } });
-        expect(edit.status).toBe(0);
-        expect(edit.stdout).toBe('');
-
         const session = sessionStart(root, hostName, { session_id: `owed-${hostName}` });
         expect(session.status).toBe(0);
         const sessionContext = context(session.stdout, 'SessionStart', hostName === 'claude' ? HUMAN_DEBT : undefined);
@@ -502,7 +328,6 @@ process.exit(child.status ?? 1);
         if (checkout === 'dirty-main') writeFileSync(join(root, 'src/owned/new.ts'), 'export const added = 1;\n');
         for (const hostName of ['claude', 'codex'] as const) {
           for (const [event, route, input] of [
-            ['PreToolUse', 'edit', { tool_name: 'Edit', tool_input: { file_path: 'src/owned/a.ts' } }],
             ['SessionStart', 'default', { session_id: `archcontext-${hostName}` }],
             ['Stop', 'default', { stop_hook_active: false }],
             ['UserPromptSubmit', 'inbox', { prompt: 'continue' }],
@@ -517,10 +342,6 @@ process.exit(child.status ?? 1);
             const resolves = calls.filter((argv) => argv.includes('resolve')).length;
             expect(exports, `${hostName} ${event}`).toBe(0);
             expect(resolves, `${hostName} ${event}`).toBeLessThanOrEqual(1);
-            if (event === 'PreToolUse') {
-              expect(resolves, `${checkout} ${hostName} edit`).toBe(0);
-              expect(stdout).toBe('');
-            }
             // Only SessionStart runs the architecture notice.
             if (event === 'SessionStart') expect(resolves).toBe(1);
             if (event === 'Stop' || event === 'UserPromptSubmit') expect(resolves).toBe(0);

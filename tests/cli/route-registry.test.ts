@@ -15,7 +15,7 @@ function matchers(event: HookEvent): (string | undefined)[] {
 describe('typed hook route registry', () => {
   test('routes are frozen, ordered, and carry no legacy script field', () => {
     expect(Object.isFrozen(ROUTES)).toBe(true);
-    expect(ROUTES).toHaveLength(9);
+    expect(ROUTES).toHaveLength(6);
     for (const route of ROUTES) {
       expect(Object.isFrozen(route)).toBe(true);
       expect('scripts' in route).toBe(false);
@@ -26,38 +26,29 @@ describe('typed hook route registry', () => {
   test('host-scoped route views preserve the public adapter contract', () => {
     expect(routesForHost('codex').map((route) => `${route.event}.${route.routeId}`)).toEqual([
       'SessionStart.default',
-      'PreToolUse.edit',
       'UserPromptSubmit.inbox',
       'SubagentStart.context',
       'Stop.default',
     ]);
     expect(routesForHost('claude').map((route) => `${route.event}.${route.routeId}`)).toEqual([
       'SessionStart.default',
-      'PreToolUse.edit',
       'PreToolUse.subagent',
-      'PreToolUse.question',
       'UserPromptSubmit.inbox',
       'Stop.default',
       'PostToolBatch.mail-hint',
     ]);
     expect(routesForHost('pi').map((route) => `${route.event}.${route.routeId}`)).toEqual([
       'SessionStart.default',
-      'PreToolUse.edit',
-      'PreToolUse.question',
       'UserPromptSubmit.inbox',
       'Stop.default',
     ]);
     expect(routeSupportsHost(getRoute('SubagentStart', 'context')!, 'codex')).toBe(true);
     expect(routeSupportsHost(getRoute('SubagentStart', 'context')!, 'claude')).toBe(false);
-    expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'claude')).toBe(true);
-    expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'pi')).toBe(true);
-    expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'codex')).toBe(false);
-    expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'antigravity')).toBe(true);
-    expect(getRoute('PreToolUse', 'seat-tools')).toMatchObject({ hosts: ['antigravity'], handler: 'antigravity-seat-tools' });
+    expect(getRoute('PreToolUse', 'question')).toBeUndefined();
+    expect(getRoute('PreToolUse', 'seat-tools')).toBeUndefined();
     const postToolBatch = getRoute('PostToolBatch', 'mail-hint');
     expect(postToolBatch).toMatchObject({ hosts: ['claude'], handler: 'mail-hint', silentOnError: true });
     expect(postToolBatch?.matcher).toBeUndefined();
-    expect(postToolBatch?.failClosed).toBeUndefined();
     expect(routeSupportsHost(postToolBatch!, 'claude')).toBe(true);
     expect(routeSupportsHost(postToolBatch!, 'codex')).toBe(false);
     expect(routeSupportsHost(postToolBatch!, 'pi')).toBe(false);
@@ -65,11 +56,11 @@ describe('typed hook route registry', () => {
   });
 
   test('matcher partitions remain disjoint', () => {
-    expect(matchers('PreToolUse')).toEqual(['Edit|Write', 'Agent', 'AskUserQuestion', undefined]);
+    expect(matchers('PreToolUse')).toEqual(['Agent']);
   });
 
   test('every route has exactly one exhaustive typed handler binding', () => {
-    expect(new Set(ROUTES.map((route) => `${route.event}.${route.routeId}`)).size).toBe(9);
+    expect(new Set(ROUTES.map((route) => `${route.event}.${route.routeId}`)).size).toBe(6);
     for (const route of ROUTES) expect(getHandlerForRoute(route).id).toBe(route.handler);
   });
 
@@ -81,11 +72,6 @@ describe('typed hook route registry', () => {
       'return-channel',
       'subagent-context',
     ]);
-  });
-
-  test('only the edit and Antigravity seat tool guards fail closed', () => {
-    expect(ROUTES.filter((route) => route.failClosed).map((route) => `${route.event}.${route.routeId}`))
-      .toEqual(['PreToolUse.edit', 'PreToolUse.seat-tools']);
   });
 
   test('events and unknown tuples stay stable', () => {

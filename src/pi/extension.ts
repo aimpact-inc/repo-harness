@@ -1,24 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {
-  ExtensionRunner, VERSION, getPackageDir,
+  ExtensionRunner, VERSION,
   type ContextEvent, type ContextEventResult, type ExtensionAPI, type ExtensionContext, type TurnEndEvent,
 } from '@earendil-works/pi-coding-agent';
 import { probePiCapability, type PiCapability } from './compat';
 import { PiHookBridge, type PiHookRequest } from './hook-bridge';
 import type { BridgeHookOutput } from '../cli/hook/hook-protocol';
 import { formatMailboxInboxDelta, type MailboxMessageView } from '../cli/hook/mailbox-format';
-import { writeThroughPath } from '../cli/hook/write-through-path';
 import { isMailboxNonSeatSender } from '../core/board/mailbox';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../core/board/seats-dispatch/seat-reset';
 import { MAILBOX_WAKE_MESSAGE, wakeRetryDelayMs } from '../core/board/mailbox-wake';
 import { FORMER_OPT_IN_MARKER_PATH } from '../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../core/workflow/policy-schema';
 import { mailboxClientRequestAsync } from '../effects/board/mailbox-client';
-import { isReviewSeat } from '../core/board/seats-settings';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../effects/git/runner';
-import { isPathInside } from '../effects/path-containment';
 
 const REPO_PROBE_FAILED = 'PI_HOST_REPO_PROBE_FAILED' as const;
 const PI_MAILBOX_POLL_MS = 250;
@@ -99,7 +96,6 @@ type Session = {
   stopBlocked: boolean;
   stopSettled: boolean;
   runId: string | null;
-  readonly calls: Map<string, string>;
   prunedBytes: number;
   prunedCount: number;
   pruneBatches: number;
@@ -698,59 +694,6 @@ function probeRepoOptIn(cwd: string): { readonly status: 'opted-in'; readonly re
   }
 }
 
-function reviewToolSearchDenial(
-  state: Session | undefined,
-  ctx: ExtensionContext,
-  input: Record<string, unknown>,
-  env: NodeJS.ProcessEnv = process.env,
-): { block: true; reason: string } | undefined {
-  const seat = env[SEAT_ENV];
-  if (typeof seat !== 'string' || !isReviewSeat(seat)) return;
-  if (!state || state.capability.state !== 'ready') return;
-  const rawPath = input.path;
-  if (typeof rawPath !== 'string' || rawPath.trim() === '') return;
-  const root = state.repoRoot ?? ctx.cwd;
-  let realRoot = root;
-  try { realRoot = realpathSync(root); } catch { /* keep literal root */ }
-  const resolved = state.capability.resolveToCwd(rawPath, ctx.cwd);
-  let realInside = false;
-  try { realInside = isPathInside(realRoot, writeThroughPath(resolved)); } catch { realInside = false; }
-  if (!realInside) {
-    return {
-      block: true,
-      reason: '[ReviewSearchScopeGuard] Review seats cannot run recursive searches outside the PR worktree.\n  Fix: Scope grep and find to paths inside the PR worktree.',
-    };
-  }
-}
-
-type HookCaller = (state: Session, ctx: ExtensionContext, event: PiHookRequest['event'], routeId: PiHookRequest['routeId'], payload?: Record<string, unknown>) => Promise<BridgeHookOutput>;
-
-async function guardQuestionCall(
-  state: Session | undefined,
-  ctx: ExtensionContext,
-  toolCallId: string,
-  parentToolCallId: string | undefined,
-  active: (state: Session, ctx: ExtensionContext) => boolean,
-  call: HookCaller,
-): Promise<{ block: true; reason: string } | undefined> {
-  if (!state || !active(state, ctx) || state.capability.state !== 'ready' || !state.runId) return;
-  const runId = state.runId;
-  state.calls.set(toolCallId, runId);
-  try {
-    const output = await call(state, ctx, 'PreToolUse', 'question', {
-      tool_name: 'ask_user_question',
-      tool_call_id: toolCallId,
-      parent_tool_call_id: parentToolCallId ?? null,
-      tool_input: {},
-    });
-    if (active(state, ctx) && state.runId === runId && state.calls.get(toolCallId) === runId && output.decision === 'block') {
-      return { block: true, reason: output.diagnostics || output.reason };
-    }
-  } catch { /* Question guard is non-I1/I2 and fails open on bridge errors. */ }
-  finally { state.calls.delete(toolCallId); }
-}
-
-/** Options supply deterministic capability and transport seams for SDK fixtures. */
 export function registerPiHooks(pi: ExtensionAPI, options: {
   readonly probe?: () => Promise<PiCapability>;
   readonly bridge?: () => PiHookBridge;
@@ -890,7 +833,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
       id: ctx.sessionManager.getSessionId(), bridge: options.bridge?.() ?? new PiHookBridge(),
       repoRoot: null,
       capability: { state: 'inactive' }, start: Promise.resolve(null), contextDelivered: false,
-      stopBlocked: false, stopSettled: false, runId: null, calls: new Map(),
+      stopBlocked: false, stopSettled: false, runId: null,
       prunedBytes: 0, prunedCount: 0, pruneBatches: 0, prunedPlaceholders: new Map(),
       agentRunning: false, mailbox: null,
     };
@@ -902,8 +845,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
       return;
     }
     state.repoRoot = repoProbe.repoRoot;
-    state.capability = { state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' };
-    const capability = await (options.probe?.() ?? probePiCapability(VERSION, getPackageDir()));
+    const capability = await (options.probe?.() ?? probePiCapability(VERSION));
     if (!active(state, ctx)) return;
     state.capability = capability;
     if (capability.state === 'unavailable') return;
@@ -944,46 +886,9 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     try {
       const notice = await call(state, ctx, 'UserPromptSubmit', 'inbox', event.messageType === 'user' ? { prompt: event.prompt } : {});
       if (notice.additional_context) texts.push(notice.additional_context);
-    } catch { /* Advisory delivery cannot admit a tool. Tool guards run separately. */ }
+    } catch { /* Advisory delivery must not interrupt a turn. */ }
     if (!active(state, ctx) || state.runId !== runId) return;
     if (texts.length) return { message: { customType: 'repo-harness', content: texts.join('\n\n'), display: false } };
-  });
-
-  pi.on('tool_call', async (event, ctx) => {
-    if (event.toolName === 'ask_user_question') {
-      return guardQuestionCall(current, ctx, event.toolCallId, event.parentToolCallId, active, call);
-    }
-    if (event.toolName === 'grep' || event.toolName === 'find') {
-      const state = current;
-      if (state && active(state, ctx) && state.capability.state === 'ready') {
-        const denial = reviewToolSearchDenial(state, ctx, (event.input ?? {}) as Record<string, unknown>);
-        if (denial) return denial;
-      }
-      return;
-    }
-    if (!['edit', 'write'].includes(event.toolName)) return;
-    const state = current;
-    if (!state || !active(state, ctx)) return { block: true, reason: 'PI_HOOK_STALE_SESSION' };
-    if (state.capability.state === 'inactive') return;
-    if (state.capability.state === 'unavailable' || state.capability.state === 'unknown') return { block: true, reason: state.capability.code };
-    const runId = state.runId;
-    if (!runId) return { block: true, reason: 'PI_HOOK_MISSING_RUN' };
-    state.calls.set(event.toolCallId, runId);
-    try {
-      const input = event.input as Record<string, unknown>;
-      if (typeof input.path !== 'string') throw new Error('PI_HOOK_INVALID_INPUT');
-      const output = await call(state, ctx, 'PreToolUse', 'edit', {
-        tool_name: event.toolName === 'write' ? 'Write' : 'Edit',
-        tool_call_id: event.toolCallId, parent_tool_call_id: event.parentToolCallId ?? null,
-        tool_input: { file_path: state.capability.resolveToCwd(input.path, ctx.cwd) },
-      });
-      if (!active(state, ctx) || state.runId !== runId || state.calls.get(event.toolCallId) !== runId) throw new Error('PI_HOOK_STALE_SESSION');
-      // A block is the only allowed outcome until Pi can apply the requested input change.
-      if (output.updated_input) throw new Error('PI_HOST_UPDATED_INPUT_UNSUPPORTED');
-      if (output.decision === 'block' || output.exit_code !== 0) return { block: true, reason: output.diagnostics || output.reason };
-    } catch (error) {
-      return { block: true, reason: error instanceof Error ? error.message : String(error) };
-    } finally { state.calls.delete(event.toolCallId); }
   });
 
   pi.on('turn_end', async (event, ctx) => {

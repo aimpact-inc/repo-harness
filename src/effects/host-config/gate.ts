@@ -1701,7 +1701,9 @@ function revertFragments(fileFormat: FileFormat | undefined, content: string, re
       atInverse += 1;
       continue;
     }
-    const intact = record.inserted !== '' && located === record.inserted;
+    // Same rule as `planFile`: a hook entry whose JSON keys another program put in a new order is still rh's.
+    const intact = record.inserted !== '' && located !== null
+      && (located === record.inserted || format.strategy.sameValue?.(record.selector, located, record.inserted) === true);
     if (!marked && (!intact || (record.kind !== 'add' && backup === null))) {
       kept.push(record.selector);
       continue;

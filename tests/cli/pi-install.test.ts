@@ -274,6 +274,34 @@ describe('Pi package and skill installation', () => {
     } });
   }));
 
+  test.each([
+    ['the text that rh wrote', (entry: object) => entry, true],
+    ['its JSON keys in another order', ({ matcher, hooks: [hook] }: any) => ({ hooks: [Object.fromEntries(Object.entries(hook).reverse())], matcher }), true],
+    ['a user edit', (entry: object) => ({ ...entry, description: 'user note' }), false],
+  ])('an update takes out the 0.45.0 entry of a retired route that holds %s', (_name, rewrite, removed) => fixture(f => {
+    const claude = join(f.home, '.claude/settings.json');
+    const user = { matcher: 'Bash', hooks: [{ type: 'command', command: 'echo user' }] };
+    f.write(claude, JSON.stringify({ theme: 'user', hooks: { PreToolUse: [user] } }));
+    applyManagedHooks(claude, 'claude', [], f.env);
+    const managed = buildManagedHooks('claude', f.env);
+    const [{ matcher: _matcher, hooks: [hook] }] = managed.PreToolUse!;
+    const selector = 'hooks.PreToolUse[bash]';
+    const retired = { hooks: [{ ...hook!, command: hook!.command.replace(' --route subagent', ' --route bash') }], matcher: 'Bash' };
+    const gate = openHostConfigGate({ env: f.env });
+    gate.apply([{ path: claude, fragments: [{ owner: 'core', selector, kind: 'add', strategy: jsonFragment, value: retired }] }]);
+    const document = JSON.parse(readFileSync(claude, 'utf8'));
+    const index = document.hooks.PreToolUse.findIndex((entry: any) => entry.hooks[0].command.endsWith(' --route bash'));
+    const left = document.hooks.PreToolUse[index] = rewrite(document.hooks.PreToolUse[index]);
+    f.write(claude, JSON.stringify(document));
+
+    applyManagedHooks(claude, 'claude', [], f.env);
+    const after = JSON.parse(readFileSync(claude, 'utf8')).hooks.PreToolUse;
+    expect(after).toHaveLength(managed.PreToolUse!.length + (removed ? 1 : 2));
+    expect(after).toContainEqual(user);
+    expect(after.some((entry: any) => Bun.deepEquals(entry, left))).toBe(!removed);
+    expect(gate.recorded(claude).some(record => record.selector === selector)).toBe(!removed);
+  }));
+
   test('reinstalling all Claude hooks into a reset settings file preserves that file on revert', () => fixture(f => {
     const claude = join(f.home, '.claude/settings.json');
     applyManagedHooks(claude, 'claude', [], f.env);
@@ -721,7 +749,7 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
     });
   }));
 
-  test('setup checks the PATH Pi version and resolver without loading its public SDK entry', () => fixture(f => {
+  test('setup checks the PATH Pi version without loading its public SDK entry', () => fixture(f => {
     f.write(join(f.host, 'dist/index.js'), 'throw new Error("public SDK entry loaded");');
     const checks = checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.10.0' });
     expect(checks.find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'ok', version: '1.10.0' });
@@ -753,14 +781,10 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.8.0' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'fail', detail: expect.stringContaining('PI_HOST_UNSUPPORTED_VERSION: 1.8.0; minimum 1.9.0; upgrade the PATH pi') });
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '2.0.0' }).find(c => c.id === 'pi-cli-version')?.status).toBe('ok');
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '2.0.0-beta+build' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'ok', version: '2.0.0-beta+build' });
-    f.write(join(f.host, 'dist/core/tools/path-utils.js'), 'export const resolveToCwd = null;');
-    expect(checkPiHost(f.env).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' } });
     const empty = join(f.root, 'empty-package');
     mkdirSync(empty);
     expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_UNSUPPORTED_VERSION' } });
     f.write(join(empty, 'package.json'), JSON.stringify({ version: '1.9.0' }));
-    expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' } });
-    f.write(join(empty, 'dist/core/tools/path-utils.js'), 'export function resolveToCwd(path) { return path; }');
     expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'ok', capability: { state: 'ready' } });
     expect(checkPiHost({ ...f.env, PATH: '' }).every(c => c.status === 'na')).toBe(true);
   }));

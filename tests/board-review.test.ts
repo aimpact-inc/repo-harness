@@ -1272,11 +1272,10 @@ test('executeReview checks Pi review startup after placement: releases marker an
 test('Codex restricted-folder startup confirmation requires untrusted project override and confirms OSC 7501 startup/trust once (#4286)', async () => {
   const cwd = '/private/tmp/wt.with-dot';
   const untrustedOverride = `projects={${JSON.stringify(cwd)}={trust_level="untrusted"}}`;
-  const codexBase = ['codex', '-m', 'gpt-6.2-sol', '-s', 'danger-full-access', '--cd', cwd, '-c', untrustedOverride, '-c', 'developer_instructions="hi"'];
+  const codexBase = ['codex', '-m', 'gpt-6.2-sol', '-s', 'read-only', '--cd', cwd, '-c', untrustedOverride, '-c', 'developer_instructions="hi"'];
   const darwinLaunchArgv = seatLoginShell([
     '/bin/sh', '-c', 'export PATH="$PATH"; "$0" "$1" seats label gatekeeper --repository-id 1 --pr 1 && shift 2 && exec "$@"',
     '/usr/local/bin/bun', '/repo/src/cli/index.ts', '/usr/local/bin',
-    '/usr/bin/sandbox-exec', '-f', '/tmp/policy.sb',
     'env', '-u', 'REPO_HARNESS_SEAT', 'REPO_HARNESS_SEAT_EDIT_SCOPE=none',
     ...codexBase,
   ]);
@@ -1284,7 +1283,7 @@ test('Codex restricted-folder startup confirmation requires untrusted project ov
   const ownerExceptionWrapped = [
     '/bin/sh', '-c', 'export PATH="$PATH"; "$0" "$1" seats label gatekeeper --repository-id 1 --pr 1 --owner-exception "$3" && shift 3 && exec "$@"',
     '/usr/local/bin/bun', '/repo/src/cli/index.ts', '/usr/local/bin', 'https://github.com/o/r/issues/1',
-    'bwrap', '--ro-bind', '/', '/', '--', 'env', 'FOO=bar', ...codexBase, '--', 'Review PR #1',
+    'env', 'FOO=bar', ...codexBase, '--', 'Review PR #1',
   ];
   expect(hasCodexUntrustedProjectOverride(codexBase)).toBe(true);
   expect(hasCodexUntrustedProjectOverride(darwinWrapped)).toBe(true);

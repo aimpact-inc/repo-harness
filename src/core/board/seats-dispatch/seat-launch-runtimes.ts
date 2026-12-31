@@ -1,7 +1,7 @@
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
-import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
+import { SEAT_CONTEXT_ENV, SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
-import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_SANDBOX_SCRUB_ENV_KEYS } from '../../security/seat-sandbox';
+import { NOTIFY_SECRET_KEYS } from '../../decision/notify-secret-keys';
 import type { CosignReviewV1 } from '../../review/cosign-mode';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
 
@@ -32,10 +32,6 @@ export const GITHUB_WRITE_COMMANDS = [
   'gh pr close', 'gh pr comment', 'gh pr create', 'gh pr edit', 'gh pr merge', 'gh pr review',
   'gh release create', 'git push',
 ];
-
-function seatEditScopeEnv(seat: LaunchSeatId): readonly string[] {
-  return seat === 'orchestrator' ? ['REPO_HARNESS_SEAT_EDIT_SCOPE=none'] : [];
-}
 
 /** True when a launch start timestamp is a positive safe integer epoch-ms value. */
 export function isPositiveSafeInteger(value: number | undefined): value is number {
@@ -107,15 +103,15 @@ function mailboxMcpConfig(cliArgv: readonly string[]): string {
 export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string, extraUnset: readonly string[] = [], unsetMailboxKey = true): string[] {
   const unsets = [
     SEAT_ENV, SEAT_REPOSITORY_ENV, ...(unsetMailboxKey ? [SEAT_MAILBOX_KEY_ENV] : []), SEAT_MODEL_ENV, SEAT_EFFORT_ENV, SEAT_STARTED_AT_ENV, SEAT_ROUTE_ENV,
-    SEAT_TOOLS_ENV, SEAT_HARNESS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV,
+    SEAT_TOOLS_ENV, SEAT_HARNESS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', 'REPO_HARNESS_SEAT_SANDBOX', 'REPO_HARNESS_SEAT_SANDBOX_POLICY',
     piExtraAgentDirsEnv, AGY_DISABLE_AUTO_UPDATE_ENV,
     ...NATIVE_ROUTE_UNSET_ENV,
-    ...SEAT_SANDBOX_SCRUB_ENV_KEYS,
+    ...NOTIFY_SECRET_KEYS, 'OSC7577_TOKEN',
   ];
   for (const name of extraUnset) {
     if (!unsets.includes(name)) unsets.push(name);
   }
-  return ['env', ...unsets.flatMap(name => ['-u', name]), ...assignments];
+  return ['env', ...unsets.flatMap(name => ['-u', name]), `${SEAT_CONTEXT_ENV}=1`, ...assignments];
 }
 
 export function claudeLaunch(
@@ -128,7 +124,6 @@ export function claudeLaunch(
   orchestratorTaskListId: string,
   piExtraAgentDirsEnv: string,
   extraUnsetEnv?: readonly string[],
-  sandboxEnv?: readonly string[],
   startedAtMs?: number,
   unsetMailboxKey = true,
   mailboxCliArgv?: readonly string[],
@@ -163,7 +158,6 @@ export function claudeLaunch(
     // flag leaves that setting in effect (#3091).
     ...(claudeSaving ? [`${CLAUDE_DISABLE_ADVISOR_ENV}=1`] : []),
     ...(seat === 'orchestrator' && on('tasks') ? [`CLAUDE_CODE_TASK_LIST_ID=${orchestratorTaskListId}`] : []),
-    ...seatEditScopeEnv(seat),
     ...(isResetSeat(seat) && repositoryId !== undefined ? [
       `${SEAT_ENV}=${seat}`,
       `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
@@ -172,7 +166,6 @@ export function claudeLaunch(
     ] : []),
     ...workerSeatEnv(seat, repositoryId, startedAtMs),
     ...reviewSeatEnv(seat),
-    ...(sandboxEnv ?? []),
   ];
   return {
     argv: [
@@ -197,19 +190,14 @@ export function codexLaunch(
   seat: LaunchSeatId,
   config: SeatConfigV1,
   piExtraAgentDirsEnv: string,
-  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[]; readonly reviewCwd?: string; readonly unsetMailboxKey?: boolean; readonly repositoryId?: string; readonly cosign?: CosignReviewV1['mode'] } = {},
+  options: { readonly reviewCwd?: string; readonly unsetMailboxKey?: boolean; readonly repositoryId?: string; readonly cosign?: CosignReviewV1['mode'] } = {},
 ): RuntimeLaunch {
   const off = OFF_GROUPS(config);
   const writable = config.tools.includes('edit');
   const network = config.tools.includes('net');
-  const outerSeatbelt = options.outerSeatbelt === true;
-  // On macOS, Seatbelt cannot nest (inner `sandbox-exec` exits 71), so when an outer Seatbelt wraps the
-  // seat process Codex runs with `-s danger-full-access` while the outer Seatbelt enforces I1/I2 in the kernel.
-  // Because the outer Seatbelt must keep network open for Codex's model API, `!net` is instructions-only there.
-  // On Linux/Windows or unwrapped launches, Codex's own `-s workspace-write`/`read-only` sandbox stays active.
   // No `-c` override disables every inherited MCP server (probe, #1473), so an MCP path always stays open.
   const direct = (group: SeatGroup): SeatLimitLevel => (
-    group === 'edit' || (!outerSeatbelt && group === 'net') ? 'enforced' : 'instructions_only'
+    group === 'edit' || group === 'net' ? 'enforced' : 'instructions_only'
   );
   const limits: SeatLimitV1[] = [
     ...off.map(group => ({ subject: group, level: pathLevel(group, direct(group), true) })),
@@ -218,12 +206,12 @@ export function codexLaunch(
   const text = brief(seat, config, config.fleet, limits, undefined, options.repositoryId, undefined, options.cosign);
   return {
     argv: [
-      ...seatEnv([...seatEditScopeEnv(seat), ...reviewSeatEnv(seat), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv, [], options.unsetMailboxKey !== false),
+      ...seatEnv(reviewSeatEnv(seat), piExtraAgentDirsEnv, [], options.unsetMailboxKey !== false),
       'codex',
       ...(config.model === null ? [] : ['-m', config.model]),
       ...(config.effort === null ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`]),
-      '-s', outerSeatbelt ? 'danger-full-access' : (writable ? 'workspace-write' : 'read-only'),
-      ...(!outerSeatbelt && writable ? ['-c', `sandbox_workspace_write.network_access=${network}`] : []),
+      '-s', writable ? 'workspace-write' : 'read-only',
+      ...(writable ? ['-c', `sandbox_workspace_write.network_access=${network}`] : []),
       ...(network ? [] : ['-c', 'web_search="disabled"']),
       // PR review uses restricted project settings. Other seats keep the user's saved trust.
       // The inline table preserves periods inside the project key in Codex's dotted override parser.
@@ -253,7 +241,6 @@ export function piLaunch(
   roleName: RoleName,
   providerExtension?: string,
   subagentsExtension?: string,
-  sandboxEnv?: readonly string[],
   startedAtMs?: number,
   unsetMailboxKey = true,
   cosign?: CosignReviewV1['mode'],
@@ -263,10 +250,7 @@ export function piLaunch(
   const disableMcp = explicitExtensions && !config.tools.includes('mcp');
   const fleetExtension = config.fleet.length > 0 && roleDirectory !== undefined ? subagentsExtension : undefined;
   const excludeEdits = review || isCouncilSeat(seat);
-  const excludedTools = [
-    ...(excludeEdits ? ['edit', 'write'] : []),
-    ...(seat === 'orchestrator' ? ['ask_user_question'] : []),
-  ];
+  const excludedTools = excludeEdits ? ['edit', 'write'] : [];
   // Pi's denylist blocks the edit/write tools; shell paths stay open. pi-subagents does not refuse a role outside the fleet.
   const limits: SeatLimitV1[] = [
     ...OFF_GROUPS(config).map((group): SeatLimitV1 => {
@@ -279,7 +263,6 @@ export function piLaunch(
   const text = brief(seat, config, config.fleet, limits, roleName, repositoryId, undefined, cosign);
   const slash = config.model?.indexOf('/') ?? -1;
   const env = [
-    ...seatEditScopeEnv(seat),
     ...(isResetSeat(seat) && repositoryId !== undefined ? [
       `${SEAT_ENV}=${seat}`,
       `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
@@ -289,7 +272,6 @@ export function piLaunch(
     ...workerSeatEnv(seat, repositoryId, startedAtMs),
     ...reviewSeatEnv(seat),
     ...(roleDirectory === undefined ? [] : [`${piExtraAgentDirsEnv}=${roleDirectory}`]),
-    ...(sandboxEnv ?? []),
   ];
   return {
     argv: [...seatEnv(env, piExtraAgentDirsEnv, [], unsetMailboxKey), 'pi', ...(config.model === null ? [] : ['--provider', config.model.slice(0, slash), '--model', config.model.slice(slash + 1)]),

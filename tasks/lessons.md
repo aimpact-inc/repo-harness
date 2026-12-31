@@ -273,10 +273,10 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Seen: 1×
 
 - Date: 2026-11-19
-- Name: Recheck hook exemption ownership
+- Name: Recheck ownership when retiring a managed hook
 - Mistake pattern: recheck-hook-exemption-ownership
-- Prevention rule: Grant the mutation-guard exemption only when the shared ledger proof still identifies the current entry.
-- Enforced by: tests/mutation-guard.test.ts
+- Prevention rule: Retire only the unchanged RH entry on update. Preserve edits and user hooks beside it.
+- Enforced by: tests/cli/configuration-ownership.test.ts
 - Missed by: unknown
 - Why: A recorded path alone bypassed the guard after the user edited or replaced the entry. The original verification record does not show a hook check after a user replacement.
 - Triggered by correction: #3272
@@ -295,8 +295,8 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Date: 2026-11-19
 - Name: Keep commands out of refusals
 - Mistake pattern: omit-command-text-from-hook-refusals
-- Prevention rule: Render refusal and repair text from fixed fields. Omit raw command text from both the hook response and failure log.
-- Enforced by: tests/mutation-guard.test.ts
+- Prevention rule: Use a fixed reason in seat tool refusals. Do not copy the tool input to the response.
+- Enforced by: tests/hook-protocol.test.ts
 - Missed by: unknown
 - Why: A denial copied the command into the repair line and failure log. The original verification record does not show a check with an opaque user value in the command.
 - Triggered by correction: #3273
@@ -423,10 +423,10 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Seen: 6×
 
 - Date: 2026-11-25
-- Name: Deny what the host auto-approves
+- Name: Do not use a host confirmation as a refusal
 - Mistake pattern: never-ask-when-host-auto-approves
-- Prevention rule: Return `deny` from a guard when its question cannot reach the user. Set `capabilities.ask: false` for a host that approves a confirmation without a prompt, and test each prompt-skipping mode.
-- Enforced by: tests/mutation-guard.test.ts
+- Prevention rule: Return deny for a refused seat tool. Leave file edits and shell commands to the host.
+- Enforced by: tests/hook-protocol.test.ts
 - Missed by: self-verify
 - Why: The Antigravity `UserFileGuard` returned `force_ask`, and the guard assumed that agy shows it. The #3487 probe record found that agy 1.5.16 approves the confirmation without a prompt under `--dangerously-skip-permissions`, `auto` and `always-proceed`. An ordinary `run_command` then overwrote a user file outside the allowed roots (I2). No test ran the real confirmation path.
 - Triggered by correction: a1a07470b, #3489
@@ -714,12 +714,12 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Seen: 4×
 
 - Date: 2026-12-27
-- Name: Grant the runtime's real writes
+- Name: Leave runtime writes to the host
 - Mistake pattern: grant-runtime-write-patterns-in-seat-sandbox
-- Prevention rule: Before you limit where a host CLI can write, probe its real write pattern under the generated profile for each seat role: the temporary sibling and rename, and the per-project temporary folder.
+- Prevention rule: Use native runtime permissions for agent operations. Do not infer a host's internal write paths or inject a second sandbox.
 - Enforced by: judgment
 - Missed by: self-verify
-- Why: #4106 let Claude write only the literal `~/.claude.json`. Claude saves through a temporary sibling, so a seat asked for folder trust at each launch (#4238). The reviewer role could not create its temporary folder, so its Bash never ran (#4256). The live check in #4106 started four hosts and finished one task; it did not save a trust answer or run Bash in a reviewer seat. `tests/unit/seat-sandbox.test.ts` covers these two grants, but no check finds a write pattern of another host CLI.
+- Why: #4106 let Claude write only the literal `~/.claude.json`. Claude saves through a temporary sibling, so a seat asked for folder trust at each launch (#4238). The reviewer role could not create its temporary folder, so its Bash never ran (#4256). The live check in #4106 started four hosts and finished one task; it did not save a trust answer or run Bash in a reviewer seat. Tests for two grants did not establish a general host contract.
 - Triggered by correction: a77bd7acf, #4259, 666008acd, #4284
 - Seen: 2×
 

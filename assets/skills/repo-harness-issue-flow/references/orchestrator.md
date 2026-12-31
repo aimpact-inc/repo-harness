@@ -89,7 +89,7 @@ Follow `coordinator-gh.md` §8. Local Herdr-seat follow-up:
 - **Review watcher & collection:** Start `rh board attention start --parent <n> --review` (auto-publishes `PASS` receipts; holds `FAIL` receipts for `rh review collect`). Close PASS review panes immediately; keep FAIL panes only for round-2/3 fix checks. A19 flags uncollected receipts `> 10m`.
 - **Trigger challenge (once per seat per head):** If a `FAIL` P0/P1 trigger falls outside `acceptor.md` §3, post a `decision` citing the bar sentence and send the `templates.md` challenge text to the review seat with `rh mail send --repository-id <repository_id> --thread-id pr:<pr>:<seat> --role gatekeeper --purpose coordinate --body '<challenge text>' --message-id <id>` (`<seat>` is `gatekeeper` or `reviewer`). Reviewer's reply is final.
 - **Stalled worker (A12):** Read pane (`hc read`), branch status, and last comment; send one message with `rh mail send --repository-id <repository_id> --thread-id issue:<n> --role worker --purpose coordinate --body '<text>' --message-id <id>` (use `issue:<n>:<qualifier>` when launched with a qualifier), then re-route via `handoff` if non-convergent.
-- **No blocking modals:** Never call `AskUserQuestion` / `ask_user_question` / `request_user_input` (blocks `hc` notices). Park only the waiting `I1`/`I2`/deployment task, ask in plain text, finish ready work, and end the turn. Relaunch unlabeled sessions with `rh seats launch orchestrator --repository-id <id> --cwd <repo> --task <prompt>`.
+- When one task needs the owner, report its decision and continue other ready work. The host handles how the question reaches the owner.
 
 ### 8.1 Triage queue
 

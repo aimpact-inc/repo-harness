@@ -237,6 +237,7 @@ jobs:
             tests/effects/operator-runtime-status.test.ts
             tests/effects/operator-worktrees.test.ts
             tests/effects/windows-private-acl.test.ts
+            tests/desktop-install-host.test.ts
             tests/install-scripts.test.ts
             tests/maintenance-triage.test.ts
             tests/cli/doctor.test.ts
@@ -282,15 +283,32 @@ jobs:
         env:
           EXPECTED_SHA: ${{ needs.selection.outputs.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      # Read the same validated plan and shard the runner will use. An invalid or
+      # missing artifact fails this step; only a proven empty shard skips setup.
+      - name: Check affected shard
+        id: shard
+        env:
+          CI_SHARD: ${{ matrix.shard }}/4
+        run: |
+          set -euo pipefail
+          files="$(bun scripts/select-test-suite.ts shard "$CI_SHARD")"
+          if [[ -n "$files" ]]; then
+            echo "has_tests=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "[ci] No affected tests in shard $CI_SHARD."
+            echo "has_tests=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install pinned herdr-core runtime
+        if: steps.shard.outputs.has_tests == 'true'
         uses: ./.github/actions/install-pinned-herdr-core
       - run: bash scripts/check-ci.sh affected
+        if: steps.shard.outputs.has_tests == 'true'
         env:
           CI_SHARD: ${{ matrix.shard }}/4
           BUN_TEST_JOBS: '4'
       # Per-file JUnit reports from scripts/lib/ci-run-tests.sh. A shard with no selected file has none.
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.shard.outputs.has_tests == 'true' }}
         with:
           # scripts/report-ci.ts reads this report to key repair issues by test.
           name: junit-affected-shard-${{ matrix.shard }}-${{ github.run_attempt }}
@@ -494,7 +512,9 @@ jobs:
           test "$tested" -gt 0
 
   required:
-    name: Required / CI
+    # Draft reports its fast checks under a distinct provider context. Only Ready
+    # evaluates and publishes the exact Required / CI check.
+    name: Required / CI${{ github.event.pull_request.draft && ' (draft-fast only)' || '' }}
     if: always() && github.event_name == 'pull_request'
     needs: [selection, static-checks, verify]
     runs-on: ubuntu-latest
@@ -507,10 +527,17 @@ jobs:
           COVERAGE_MODE: ${{ needs.selection.outputs.mode }}
           VERIFY_RESULT: ${{ needs.verify.result }}
         run: |
-          # Draft PRs run only fast checks and never pass Required / CI.
+          # Draft reports only the fast-check result under its distinct name.
           # A documentation-only ready diff selects no test job; the static job still
           # runs LedgerEnforcement.
-          [ "$PR_DRAFT" != true ] \
-            && [ "$SELECTION_RESULT" = success ] \
-            && [ "$STATIC_RESULT" = success ] \
-            && { { [ "$COVERAGE_MODE" = affected ] && [ "$VERIFY_RESULT" = success ]; } || { [ "$COVERAGE_MODE" = documentation ] && [ "$VERIFY_RESULT" = skipped ]; }; }
+          if [ "$PR_DRAFT" = true ]; then
+            [ "$SELECTION_RESULT" = success ] \
+              && [ "$STATIC_RESULT" = success ] \
+              && { [ "$COVERAGE_MODE" = affected ] || [ "$COVERAGE_MODE" = documentation ]; } \
+              && [ "$VERIFY_RESULT" = skipped ]
+          else
+            [ "$PR_DRAFT" != true ] \
+              && [ "$SELECTION_RESULT" = success ] \
+              && [ "$STATIC_RESULT" = success ] \
+              && { { [ "$COVERAGE_MODE" = affected ] && [ "$VERIFY_RESULT" = success ]; } || { [ "$COVERAGE_MODE" = documentation ] && [ "$VERIFY_RESULT" = skipped ]; }; }
+          fi

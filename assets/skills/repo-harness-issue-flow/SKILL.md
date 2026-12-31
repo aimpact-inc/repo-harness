@@ -17,7 +17,7 @@ issue ─▶ worktree + worker (targeted local checks) ─▶ ready PR + Require
 Keep three guardrails strict and everything else fast:
 
 1. **Worktree isolation:** every parallel writer runs in `/tmp/<repo>-wt-<slug>` (Windows `os.tmpdir()`), one writer per file.
-2. **OS sandbox + safety hooks:** `I1` (credentials, tokens, secrets) and `I2` (unauthorized file deletion or overwrite) fail closed.
+2. **RH's own actions:** `I1` (credentials, tokens, secrets) and `I2` (unauthorized file deletion or overwrite) fail closed. The host runtime controls edits and shell commands.
 3. **Green `Required / CI` + owner approval boundaries:** merge only on green `Required / CI` through `rh publication merge`, and require explicit owner approval for `I1`/`I2` changes, npm releases, and production deployments.
 
 Open PRs **ready** by default (`gh pr create`); use `--draft` only for stacked PRs waiting on an unmerged producer branch. Ordinary features, refactors, file splits, bug fixes, tests, and docs of **any line count** outside High/ADR/I1/I2/I3 are **Low**: 0 review seats, merging on green `Required / CI` + author checks + answered review-bot comments (no `tier:low` label required, inside and outside auto-pilot).
@@ -32,7 +32,7 @@ Default active roles are **Orchestrator**, **Worker**, and (**High/ADR/I1/I2/I3 
 
 | Agent | Suggested model | Claim roles | Never does |
 |---|---|---|---|
-| Orchestrator | `claude` / `opus` (`high`), started from `rh seats argv orchestrator` | Coordinator, integrator (`REPO_HARNESS_SEAT_EDIT_SCOPE=none`); dispatches workers, launches required reviews, merges | Implements child issues, edits repo files, or runs code review as a sub-agent |
+| Orchestrator | `claude` / `opus` (`high`), started from `rh seats argv orchestrator` | Coordinator, integrator; dispatches workers, launches required reviews, merges | Implements child issues, edits repo files, or runs code review as a sub-agent |
 | Worker | The owner's lists `deep`, `normal`, `fast` and `frontend` (`references/orchestrator.md#71-quota-check`); a worker seat is named by its model and effort, such as `worker-opus-xhigh` | Writer, head owner (except native `codex` sandbox workers, where the coordinator pushes) | Posts its own claim, merges, or pushes to another owner's branch |
 | Acceptor *(High/ADR/I1/I2/I3 only)* | `gatekeeper` (`astra` `high`, or `gatekeeper-fallback` / `--gatekeeper-light`) and `reviewer` (`opus` `high`), read-only ([references/acceptor.md §1](references/acceptor.md#1-who-accepts), [§2.2](references/acceptor.md#22-rounds)) | Acceptor (`Seat: gatekeeper` or `Seat: reviewer`) | Reviews its own code, edits files, or pushes |
 | Council / Gap reviewer *(optional, large batches)* | `rh seats council` (`{fable, carbon, astra}`) / different-family draft reviewer | None; read-only proposals or draft gap notes | Edits source, writes GitHub, or decides scope |

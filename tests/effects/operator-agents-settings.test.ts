@@ -1497,13 +1497,10 @@ ${catalog}`, { mode: 0o755 });
       expect(launch.runtime).toBe('codex');
       expect(launch.argv).toEqual(expect.arrayContaining([
         'codex', '-m', route.model, 'model_reasoning_effort="high"',
-        process.platform === 'darwin' ? 'danger-full-access' : mode,
+        mode,
       ]));
-      if (process.platform === 'darwin') {
-        expect(launch.argv.slice(0, 2)).toEqual(['/usr/bin/sandbox-exec', '-f']);
-        expect(launch.argv).toContain('REPO_HARNESS_SEAT_SANDBOX=darwin');
-        expect(launch.argv.filter((arg: string) => arg.startsWith('REPO_HARNESS_SEAT_EDIT_SCOPE='))).toEqual(id === 'orchestrator' ? ['REPO_HARNESS_SEAT_EDIT_SCOPE=none'] : []);
-      }
+      expect(launch.argv).not.toContain('danger-full-access');
+      expect(launch.argv.filter((arg: string) => arg.startsWith('REPO_HARNESS_SEAT_EDIT_SCOPE='))).toEqual([]);
     }
   });
 
