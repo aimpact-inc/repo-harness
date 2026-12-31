@@ -33,10 +33,12 @@ import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../src/core/se
 import type { SetupCheck, SetupSnapshotV2 } from '../../src/core/setup/types';
 import { createEnvironmentChatHost, type EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
 import { environmentChatTools, slashPath, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from '../../src/effects/operator/environment-chat-tools';
+import { sharedSettingsRefusal } from '../../src/effects/operator/global-cli';
 import { openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSessionOptions } from '../../src/effects/operator/restricted-claude-session';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { processExists } from '../../src/effects/process-group-termination';
+import { version as PACKAGE_VERSION } from '../../package.json';
 import { seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { FIXED_SEATS } from '../helpers/seat-config-fixture';
 
@@ -333,9 +335,33 @@ function toolPorts(checks: () => readonly SetupCheck[], ran: (readonly string[])
   return {
     check: async () => ({ ok: true, snapshot: snapshot(checks()) }),
     run_rh: async (argv) => { ran.push(argv); return { ok: true, stdout: '' }; },
-    code_roots: () => roots,
+    shared_settings_refusal: async () => null, code_roots: () => roots,
   };
 }
+
+/** A global rh on the PATH; `answer` is the shell line that runs for \`rh --version\`. */
+function globalRh(bin: string, answer: string): void {
+  writeFileSync(join(bin, 'rh'), `#!/bin/sh\n${answer}\n`, { mode: 0o755 });
+}
+
+describe('settings that Desktop shares with the global rh (#4695)', () => {
+  test.skipIf(process.platform === 'win32')('refuses an older rh and an rh without a readable version, and accepts the same, a newer and no rh', async () => {
+    const bin = temporary('rh-global-cli-');
+    const read = () => sharedSettingsRefusal({ PATH: bin });
+    expect(await read()).toBeNull();
+    for (const version of [PACKAGE_VERSION, '999.0.0']) {
+      globalRh(bin, `echo ${version}`);
+      expect(await read()).toBeNull();
+    }
+    const command = `bun add -g repo-harness@${PACKAGE_VERSION} --no-cache && rh update --version ${PACKAGE_VERSION}`;
+    globalRh(bin, 'echo 0.44.1');
+    expect(await read()).toMatchObject({ code: 'global_cli_outdated', message: expect.stringContaining('0.44.1'), next_action: command });
+    for (const answer of ['exit 1', 'echo unknown', 'exec /missing/bun']) {
+      globalRh(bin, answer);
+      expect(await read()).toMatchObject({ code: 'global_cli_version_unknown', next_action: command });
+    }
+  });
+});
 
 describe('environment chat served tools', () => {
   async function call(tools: ReturnType<typeof environmentChatTools>, name: string, input: Record<string, unknown>): Promise<{ text: string; error: boolean }> {
@@ -443,6 +469,31 @@ describe('environment chat served tools', () => {
     expect(init.ran).toEqual([]);
   });
 
+  test('an older global rh stops the repair and each write of the shared configuration, and the answer has the command', async () => {
+    const home = temporary('rh-envchat-home-');
+    const turn = ledger(REPAIR.id);
+    const ran: (readonly string[])[] = [];
+    const blocked = { code: 'global_cli_outdated', message: 'older', next_action: 'bun add -g repo-harness@1.0.0' } as const;
+    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), proposal_dir: home, turn: () => turn,
+      ports: { ...toolPorts(() => [REPAIR], ran), shared_settings_refusal: async () => blocked } });
+    const config = join(home, '.repo-harness', 'config.json');
+    mkdirSync(join(home, '.repo-harness'));
+    writeFileSync(config, '{"note":"before"}');
+    const refused = { refused: blocked.code, message: blocked.message, command_for_user: blocked.next_action };
+    for (const [name, input] of [
+      ['run_repair_action', { action_id: REPAIR.id }],
+      ['write_config_file', { path: '~/.repo-harness/config.json', content: '{}' }],
+      ['update_config_keys', { path: '~/.repo-harness/config.json', values: { note: 'after' } }],
+    ] as const) {
+      const answer = await call(tools, name, input);
+      expect(answer.error).toBe(true);
+      expect(JSON.parse(answer.text)).toEqual(refused);
+    }
+    expect(ran).toEqual([]);
+    expect(readFileSync(config, 'utf8')).toBe('{"note":"before"}');
+    expect(turn.entries.map(entry => entry.refusal)).toEqual([blocked.code, blocked.code, blocked.code]);
+  });
+
   test('a write outside a turn is refused', async () => {
     const home = temporary('rh-envchat-home-');
     const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), proposal_dir: home, ports: toolPorts(() => []), turn: () => null });
@@ -481,7 +532,7 @@ interface FakeLaunch {
 type Script = (turn: ScriptedTurn) => void | Promise<void>;
 
 /** Ports that replace the default fake check and rh runner; the factory gets the temporary HOME. */
-type PortOverrides = (home: string) => Partial<Pick<EnvironmentChatToolPorts, 'check' | 'run_rh'>>;
+type PortOverrides = (home: string) => Partial<Pick<EnvironmentChatToolPorts, 'check' | 'run_rh' | 'shared_settings_refusal'>>;
 
 function fakeClaude(directory: string, script: Script) {
   const peer = Bun.serve({
@@ -598,7 +649,7 @@ async function startChat(script: Script, enabled: readonly string[] = ['claude']
       tools: {
         check: ports.check ?? (async () => harness.recheck === null ? { ok: false } : { ok: true, snapshot: snapshot(harness.recheck()) }),
         run_rh: async (argv, signal) => { ran.push(argv); return ports.run_rh === undefined ? { ok: true, stdout: '' } : ports.run_rh(argv, signal); },
-        code_roots: () => [],
+        shared_settings_refusal: async () => null, code_roots: () => [],
       },
     },
   });
@@ -618,7 +669,7 @@ function directChat(script: Script, timeoutMs?: number, options: { readonly port
         opened.push(options);
         return openRestrictedClaudeSession({ ...options, env }, fake);
       } },
-      tools: { check: async () => ({ ok: true, snapshot: snapshot([]) }), run_rh: async () => ({ ok: false, stderr: '' }), code_roots: () => [], ...options.ports?.(home) },
+      tools: { check: async () => ({ ok: true, snapshot: snapshot([]) }), run_rh: async () => ({ ok: false, stderr: '' }), shared_settings_refusal: async () => null, code_roots: () => [], ...options.ports?.(home) },
     });
     cleanups.push(chat.close);
     return chat;
@@ -1029,13 +1080,15 @@ describe('environment chat seat tiers', () => {
   /** A HOME with worker seats that have no harness choice, and the real rh CLI. The PATH has no agent CLI, so no probe leaves the fixture. */
   function tiersChat(script: (served: (name: string, args?: Record<string, unknown>) => Promise<string>) => Script) {
     let refreshed = 0;
+    const globalBin = temporary('rh-envchat-global-');
     const real: { env?: NodeJS.ProcessEnv } = {};
     const chat = directChat(turn => script((name, args = {}) => callServed(chat.opened.at(-1)?.mcpServer, name, args))(turn), undefined, {
       refresh_setup: () => { refreshed += 1; },
       ports: (home) => {
-        real.env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, '.repo-harness'), PATH: '/usr/bin:/bin', TMPDIR: process.env.TMPDIR };
+        real.env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, '.repo-harness'), PATH: `${globalBin}:/usr/bin:/bin`, TMPDIR: process.env.TMPDIR };
         return {
           run_rh: realRh(real.env),
+          shared_settings_refusal: () => sharedSettingsRefusal(real.env),
           check: async () => {
             const { status, detail } = checkSeatTiers(real.env);
             return { ok: true, snapshot: snapshot(status === 'ok' ? [] : [{ id: 'doctor.seat-tiers', status: 'needs_agent', title: 'Worker seats', detail, command: 'rh seats pool --json' }]) };
@@ -1046,7 +1099,7 @@ describe('environment chat seat tiers', () => {
     const config = join(chat.home, '.repo-harness', 'config.json');
     mkdirSync(join(chat.home, '.repo-harness'), { recursive: true });
     writeFileSync(config, JSON.stringify({ agents: { enabled: ['antigravity', 'claude', 'codex', 'pi'], uses: { review: [] } }, seats: FIXED_SEATS }));
-    return { host: chat.host(), reopen: chat.host, config, check: () => checkSeatTiers(real.env), refreshed: () => refreshed };
+    return { host: chat.host(), reopen: chat.host, config, globalBin, check: () => checkSeatTiers(real.env), refreshed: () => refreshed };
   }
 
   /** Adds a harness choice to each entry of the tiers that `read_seat_tiers` returned. */
@@ -1090,6 +1143,31 @@ describe('environment chat seat tiers', () => {
     expect(h.check().status).toBe('ok');
     // The page reads the new state now, although a typed turn has no recheck.
     expect(h.refreshed()).toBe(refreshed + 1);
+  }, 60_000);
+
+  test('a confirmed table waits while an older global rh is installed, and is written after its update', async () => {
+    const refusals: { refused: string; message: string }[] = [];
+    const h = tiersChat(served => async ({ input }) => {
+      if (input === 'confirmed') await served('apply_seat_tiers').catch((error: Error) => { refusals.push(JSON.parse(error.message)); });
+      else await served('preview_seat_tiers', withChoices(await served('read_seat_tiers')));
+    });
+    globalRh(h.globalBin, 'echo 0.44.1');
+    const before = readFileSync(h.config, 'utf8');
+    const { session_id: id } = await h.host.start(repair);
+    await h.host.settled();
+    await h.host.start(typed(id, 'confirmed'));
+    await h.host.settled();
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]!.refused).toBe('global_cli_outdated');
+    expect(refusals[0]!.message).toContain(`bun add -g repo-harness@${PACKAGE_VERSION} --no-cache && rh update --version ${PACKAGE_VERSION}`);
+    expect(readFileSync(h.config, 'utf8')).toBe(before);
+
+    // The preview stays, so the next confirmation needs no new one.
+    globalRh(h.globalBin, `echo ${PACKAGE_VERSION}`);
+    await h.host.start(typed(id, 'confirmed'));
+    await h.host.settled();
+    expect(refusals).toHaveLength(1);
+    expect(h.check().status).toBe('ok');
   }, 60_000);
 
   test('a confirmed table is not written when the configuration changed after the preview', async () => {
