@@ -30,12 +30,11 @@ Measure `Stop.default` using
 time is the whole turn, not the duration of its currently displayed hook.
 
 <!-- hook-routes:table:begin -->
-This table is the one route inventory. It lists the 9 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 7 routes, Pi uses 5, Codex installs 5 and Antigravity installs 6. Other documents link here. They do not copy this table.
+This table is the one route inventory. It lists the 8 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 6 routes, Pi uses 4, Codex installs 4 and Antigravity installs 5. Other documents link here. They do not copy this table.
 
 | Route | Matcher | Host | Typed handler | Responsibility |
 | --- | --- | --- | --- | --- |
-| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit edit-guard-scope, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state. |
-| `PreToolUse.edit` | `Edit\|Write` (Antigravity: `write_file\|edit_file`) | Claude, Codex, Pi, Antigravity | `mutation-guard` | Safety hook: enforce seat edit scope and block an `Edit`, `Write`, Codex `apply_patch`, or Antigravity `write_file`/`edit_file` removal or overwrite of an existing user file outside the worktree and temp roots (I2), or input without a parseable target path. See [Safety hook coverage](#safety-hook-coverage). |
+| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the worktree convention, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state. |
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
 | `PreToolUse.question` | `AskUserQuestion` (Pi: `ask_user_question`, Antigravity: `ask_question`) | Claude, Pi, Antigravity | `question-guard` | Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices. |
 | `PreToolUse.seat-tools` | `^(?:invoke_subagent\|define_subagent\|manage_subagents\|send_message\|run_workflow\|swarm\|schedule)$` | Antigravity | `antigravity-seat-tools` | Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on orchestrator and non-light worker seats, and deny all other matched delegation and `schedule` tools. |
@@ -92,8 +91,7 @@ a host file descriptor.
 
 No shell operator library exists. Product changes to handler behavior belong
 in `src/cli/hook/` and its tests. Run packaged helpers with
-`rh run <helper>`. `summarize-failures` reads the same
-`FAILURE_LOG_FILE` that the edit guard writes.
+`rh run <helper>`. `summarize-failures` reads `FAILURE_LOG_FILE`.
 
 Init and upgrade preserve an old `.ai/hooks/lib/workflow-state.sh`, including
 edits. No command reads, reports or removes it. Change its callers to
@@ -103,7 +101,7 @@ manual removal. Review local changes first.
 No hook answers `/delegate` or `/parallel`. `.ai/harness/delegation/` holds
 only the native-role evidence.
 
-`SessionStart` emits `[EditGuardScope]`, the orchestrator card on orchestrator
+`SessionStart` emits the `[RepoHarness]` worktree convention, the orchestrator card on orchestrator
 seats, the Antigravity seat brief when present, and an optional
 `architecture-debt` notice section at priority 2 (mandatory when present,
 bounded to 800 bytes). Each section names its source. The only local
@@ -122,8 +120,7 @@ The hook identity is the payload `session_id`, `run_id` and `turn_id`. A missing
 value stays null. No hook mints an id. The seat session record copies the session
 id that the host supplies.
 
-`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). `PreToolUse.edit`
-blocks invalid edit targets and enforces seat edit scope. The runtime handles shell commands.
+`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). The runtime handles file edits and shell commands.
 `PreToolUse.question` denies blocking question modals (`AskUserQuestion`, `ask_user_question`,
 `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`.
 `PreToolUse.seat-tools` denies disallowed Antigravity delegation and `schedule`
@@ -150,12 +147,12 @@ seat. Every host gets the same text. The proof of the seat depends on the host.
 Every other session gets no card. This covers a session without its proof and
 the worker, council, gatekeeper and reviewer seats.
 
-The edit guard scope comes first and the card comes second. On Antigravity the
+The worktree convention comes first and the card comes second. On Antigravity the
 seat brief follows and omits the text that the card states. The architecture
 notice comes last.
 
 The card is short and counts toward the one SessionStart budget. The mandatory
-sections count first, so the card never removes a guard or a notice.
+sections count first, so the card never removes a mandatory notice.
 
 - On Claude, Codex and Pi the card is optional. If it does not fit, the session
   gets `[ContextRef:orchestrator-card] repo-harness-issue-flow references/orchestrator.md`.
@@ -333,19 +330,11 @@ When a hook blocks work:
    and elapsed time of each hook event.
 4. Use the external runbook for extended examples and historical failure modes.
 
-### Safety hook coverage
+### Runtime and file changes
 
-`UserFileGuard` checks edit targets, not shell commands. It refuses an overwrite
-or deletion of an existing file outside the worktree, temp roots and the host's
-own memory and plan directories unless the install ledger identifies it as
-a current RH creation. Use a managed worktree for the change. The edit hook
-also checks the seat's scope. The runtime handles commands and scripts.
-
-`rh doctor` checks Antigravity routes on disk. It does not run a shell probe
-or confirm that a live session reloaded them.
-
-The `edit-guard-scope` SessionStart section tells the Agent this scope on every
-host.
+The host handles file edits and shell commands. RH does not intercept them.
+After an upgrade, update managed hooks and reload the host.
+`rh doctor` checks Antigravity configuration on disk, not live activation.
 
 Stop reports a change under `_ops/` or `_ref/` after the fact. Agent edits,
 Bash, scripts and the person can all change these directories. The report
@@ -490,7 +479,6 @@ the repository's `.git/info/exclude`.
 | Point | Hosts | Behavior |
 | --- | --- | --- |
 | `SessionStart.default` | Claude, Codex, Pi, Antigravity | Runs `collectArchitectureNotice(..., 'session-start')` once per session using `resolveCapabilityOwnership`; emits `[ArchitectureDebt]`, `[Archimap]`, or status notices under the 800-byte notice cap and 1,500-token session budget, including worker sessions |
-| `PreToolUse.edit` | Claude, Codex, Pi, Antigravity | Enforces seat edit scope and file safety guards; makes no ownership, debt, or checkpoint call |
 | `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `inbox`; injects mailbox message lines, settles an id-addressed owner answer in the worker or orchestrator pane, recovers the asking seat's unfinished questions, and carries the Antigravity soft-watermark advisory; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
 | `Stop.default` | Claude, Codex, Pi, Antigravity | Makes no ownership lookup, checkpoint, or architecture notice call |
 | `PostToolBatch.mail-hint` | Claude | Bound to `mail-hint`; emits a mid-turn mailbox metadata hint after a tool batch using a separate hint cursor; makes no ownership lookup, checkpoint, or architecture notice call |

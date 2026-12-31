@@ -38,7 +38,6 @@ export type AdapterHost = 'claude' | 'codex';
 /** Stable route id within an event. Public contract — never rename without coordinated adapter migration. */
 export type RouteId =
   | 'default'
-  | 'edit'
   | 'subagent'
   | 'question'
   | 'seat-tools'
@@ -49,7 +48,6 @@ export type RouteId =
 /** The in-process authority bound to a public route. */
 export type HookHandlerId =
   | 'session-context'
-  | 'mutation-guard'
   | 'return-channel'
   | 'question-guard'
   | 'antigravity-seat-tools'
@@ -103,17 +101,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     handler: 'session-context',
     docMatcher: 'all sessions',
     responsibility:
-      'Emit edit-guard-scope, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state.',
-  }),
-  Object.freeze({
-    event: 'PreToolUse' as const,
-    routeId: 'edit' as const,
-    matcher: 'Edit|Write',
-    // HRD-03: mutation decisions are owned by the in-process guard handler.
-    handler: 'mutation-guard',
-    failClosed: true as const,
-    responsibility:
-      'Safety hook: enforce seat edit scope and block an `Edit`, `Write`, Codex `apply_patch`, or Antigravity `write_file`/`edit_file` removal or overwrite of an existing user file outside the worktree and temp roots (I2), or input without a parseable target path. See [Safety hook coverage](#safety-hook-coverage).',
+      'Emit the worktree convention, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state.',
   }),
   Object.freeze({
     event: 'PreToolUse' as const,

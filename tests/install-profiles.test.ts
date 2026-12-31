@@ -368,8 +368,8 @@ describe('install selection', () => {
 
   test('install state protocol 5 names the plugins, and every hook route is core', () => withHome((env) => {
     expect(PLUGIN_IDS).toEqual(['architecture', 'cross-review', 'operator', 'peer-runtime', 'pi', 'platform', 'product']);
-    expect(Object.values(buildManagedHooks('codex', env)).flat()).toHaveLength(5);
-    expect(Object.values(buildManagedHooks('claude', env)).flat()).toHaveLength(7);
+    expect(Object.values(buildManagedHooks('codex', env)).flat()).toHaveLength(4);
+    expect(Object.values(buildManagedHooks('claude', env)).flat()).toHaveLength(6);
     expect(planInstallSelection('all', { run: ALL_PLUGINS, record: ALL_PLUGINS }, null, env).protocol).toBe(5);
   }));
 
@@ -980,7 +980,7 @@ describe('install selection', () => {
     writeFileSync(adapter, JSON.stringify(edited));
     expect(installStateStatus(applied.state, env).probes.core?.missing).toContain('host-adapters');
     const config = JSON.parse(original);
-    delete config.hooks.PreToolUse;
+    delete config.hooks.SessionStart;
     writeFileSync(adapter, JSON.stringify(config));
     const status = installStateStatus(applied.state, env);
     expect(status.probes.core?.missing).toContain('host-adapters');

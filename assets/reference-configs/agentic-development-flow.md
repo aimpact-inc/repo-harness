@@ -149,8 +149,7 @@ runtime or task authority.
 The orchestrator seat is the long-lived coordinator and integrator seat of
 `repo-harness-issue-flow`. Start it with the argv that
 `rh seats argv orchestrator` prints. It dispatches work and follows
-PRs and CI. It edits no product code (`REPO_HARNESS_SEAT_EDIT_SCOPE=none`
-across Claude, Pi, Codex, and Antigravity). It may call the read-only role
+PRs and CI. It edits no product code. It may call the read-only role
 `explorer` (and `research` with `Workspace: inherit` on Antigravity). Writes, the
 gatekeeper review and the Codex cross-review never run as its sub-agents: they
 run in Herdr seats, for worktree isolation and one writer per file.
