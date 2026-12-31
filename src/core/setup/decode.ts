@@ -142,12 +142,11 @@ export function decodeSetupSnapshot(value: unknown): SetupSnapshotV2 {
   const roots = array(v.skill_roots, 'skill roots');
   if (roots.length !== 0 && (!hasData || roots.length !== SETUP_HOSTS.length)) fail('skill roots');
   roots.forEach((raw, index) => {
-    const r = obj(raw, ['host', 'root', 'other_skills'], 'skill root');
+    const r = obj(raw, ['host', 'other_skills'], 'skill root');
     if (r.host !== SETUP_HOSTS[index]) fail('skill root order');
-    text(r.root, 'skill root path');
     nullable(r.other_skills, x => {
-      const names = array(x, 'other skills').map(name => text(name, 'other skill name'));
-      if (names.join('\n') !== [...names].sort().join('\n')) fail('other skills order');
+      const names = array(x, 'other skills').map(name => id(text(name, 'other skill name'), 'other skill name'));
+      if (names.join('\n') !== [...new Set(names)].sort().join('\n')) fail('other skills order');
       return names;
     });
   });

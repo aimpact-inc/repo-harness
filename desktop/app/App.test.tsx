@@ -433,7 +433,7 @@ describe("Batch 3B pure helpers", () => {
     expect(ordered.map((c) => c.id)).toEqual(["f1", "n1", "w1", "w2"]);
   });
 
-  test("skillCell distinguishes drift, not_supported, not_installed, and not_judged", () => {
+  test("skillCell distinguishes observed drift, unsupported catalog host and unknown projection", () => {
     expect(
       skillCell(
         {
@@ -471,7 +471,7 @@ describe("Batch 3B pure helpers", () => {
         },
         "codex",
       ),
-    ).toBe("not_installed");
+    ).toBe("not_judged");
   });
 
   test("setSeatRuntime updates runtime and resets unsupported options safely", () => {

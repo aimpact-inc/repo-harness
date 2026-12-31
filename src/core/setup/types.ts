@@ -105,12 +105,10 @@ export interface SetupSkill {
   hosts: SetupPerHost<SetupSkillHostRow | null>;
 }
 
-/** One host skill root and the entries in it that are not catalog packages. Nothing in it is managed. */
+/** Standard global directory observation; does not establish native source, version or project availability. */
 export interface SetupHostSkillRoot {
   host: SetupHost;
-  /** The root with HOME written as `~`; `[private path]` when it is outside HOME. */
-  root: string;
-  /** Sorted directory and link names that no catalog package owns; dot entries are left out. Null when the root does not exist. */
+  /** Sorted safe noncatalog names; null when the global root could not be inspected. */
   other_skills: string[] | null;
 }
 
