@@ -53,7 +53,8 @@ curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/insta
 irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex
 ```
 
-Rerun the terminal installer to replace Desktop and its bundled CLI. Set
+Rerun the terminal installer to replace Desktop and its bundled CLI. If an
+installation is stopped and `rh` is missing, run the installer again. Set
 `REPO_HARNESS_VERSION` to pin a release. A release must include the native
 archive and its SHA-256 file. If the installer reports a PATH instruction,
 apply it before using `rh` in a new shell. Review pending hooks in your Agent.

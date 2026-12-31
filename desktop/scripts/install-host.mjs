@@ -36,10 +36,10 @@ const real = path => { try { return realpathSync(path); } catch { return null; }
 // destination alone tells if the installation is complete, and a later run never has to move an app away from there.
 const store = dirname(bunGlobal);
 const journal = join(store, ".rh-exchange.json");
-const journalDraft = `${journal}.draft`;
-function writeJournal(record) {
-  writeFileSync(journalDraft, JSON.stringify(record));
-  renameSync(journalDraft, journal);
+const draftOf = path => `${path}.draft`;
+function writeRecord(path, record) {
+  writeFileSync(draftOf(path), JSON.stringify(record));
+  renameSync(draftOf(path), path);
 }
 /** One run at a time. The system holds this lock for the process and drops it when the process ends in any way. */
 function acquire() {
@@ -50,8 +50,11 @@ function acquire() {
     lock.exec("PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE");
     return lock;
   } catch (error) {
-    throw new Error(error.code === "SQLITE_BUSY" ? "Another installation is running. Wait until it ends, then retry."
-      : `Cannot lock ${path}: ${error.message}. Nothing was installed. Make the directory writable, then retry.`);
+    if (error.code === "SQLITE_BUSY") {
+      console.error("Another installation is running. Wait until it ends, then retry.");
+      process.exit(1);
+    }
+    throw new Error(`Cannot lock ${path}: ${error.message}. Nothing was installed. Make the directory writable, then retry.`);
   }
 }
 /** What a global Bun command changes: the manifest, the lock and the installed names. The Desktop link does not count. */
@@ -182,9 +185,65 @@ function restore(record) {
 const FOREIGN = "Another app is at the destination. It stays at";
 const report = kept => { for (const [text, path] of kept) console.error(`${text} ${path}`); };
 
+// This file names the directories that complete installations left as backups. A name alone does not prove who made a
+// directory, so an entry also holds its identity and its files, and only a directory that still has both can go.
+const backups = join(store, ".rh-backups.json");
+const isBackup = path => isAbsolute(path) && (basename(path).startsWith(".rh-install-") || (dirname(path) === store && basename(path).startsWith(".rh-previous-")));
+function recordedBackups() {
+  const entries = json(backups);
+  return Array.isArray(entries) ? entries.filter(entry => typeof entry?.path === "string" && isBackup(entry.path)) : [];
+}
+/** Returns the recorded directories. The installation is complete here, so an error is only a message. */
+function recordBackups(paths) {
+  const fresh = paths.filter(path => path && stat(path));
+  if (!fresh.length) return fresh;
+  try {
+    writeRecord(backups, [...recordedBackups().filter(({ path }) => !fresh.includes(path)),
+      ...fresh.map(path => ({ path, identity: identity(path, false), contents: contents(path) }))]);
+    return fresh;
+  } catch (error) {
+    report(fresh.map(path => [`This backup is not recorded (${error.message}), so no later installation removes it. Delete it when you do not need it:`, path]));
+    return [];
+  }
+}
+/** Removes the backups from before the newest one. A backup without proof stays, and the output names it. */
+function removeOldBackups(newest) {
+  if (!newest.length) return;
+  const kept = [];
+  let entries = recordedBackups().filter(({ path }) => stat(path));
+  const save = () => writeRecord(backups, entries);
+  for (const entry of entries.filter(({ path }) => !newest.includes(path))) {
+    const { path } = entry;
+    try {
+      // An entry without files belongs to a removal that did not come to its end.
+      if (identity(path, false) !== entry.identity || (entry.contents && contents(path) !== entry.contents)) {
+        kept.push(["This older backup changed, so the installer does not remove it. Delete it when you do not need it:", path]);
+        continue;
+      }
+      delete entry.contents;
+      save();
+      rmSync(path, { recursive: true, force: true });
+      entries = entries.filter(other => other !== entry);
+      console.log(`Removed the older backup ${path}`);
+    } catch (error) {
+      kept.push([`An older backup could not be removed (${error.message}). Delete it, or the next update tries again:`, path]);
+    }
+  }
+  try {
+    save();
+    for (const dir of new Set([dirname(target), store])) for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (isBackup(path) && stat(path)?.isDirectory() && !entries.some(entry => entry.path === path)) {
+        kept.push(["The installer has no record of this directory, so it does not remove it. Delete it when you do not need it:", path]);
+      }
+    }
+  } catch (error) { console.error(`The older backups are not fully checked: ${error.message}`); }
+  report(kept);
+}
+
 /** Ends an earlier run that stopped. */
 function recover() {
-  rmSync(journalDraft, { force: true });
+  for (const path of [journal, backups]) rmSync(draftOf(path), { force: true });
   if (!stat(journal)) return;
   const record = json(journal);
   const child = (path, parent, prefix) => typeof path === "string" && dirname(path) === parent && basename(path).startsWith(prefix);
@@ -199,6 +258,7 @@ function recover() {
     removeEmpty(dirname(record.candidate));
     console.log("An earlier installation stopped during the host setup. This run completes the setup.");
     report([record.saved, record.backup].filter(path => path && stat(path)).map(path => ["Preserved from that installation:", path]));
+    recordBackups([record.saved, dirname(record.backup)]);
     unlinkSync(journal);
   } else {
     const failures = restore(record);
@@ -312,7 +372,7 @@ const record = {
   ...(migrate && { saved, next: join(store, `.rh-next-${randomUUID()}`) }),
 };
 mkdirSync(dirname(target), { recursive: true });
-writeJournal(record);
+writeRecord(journal, record);
 try {
   mkdirSync(recovery, { mode: 0o700 });
   let original;
@@ -329,7 +389,7 @@ try {
   record.app = { identity: own, contents: contents(candidate) };
   if (migrate) record.packages = identity(record.next, false);
   record.phase = "exchange";
-  writeJournal(record);
+  writeRecord(journal, record);
   if (migrate) {
     for (const name of oldBins) renameSync(join(bin, name), join(saved, "bin", name));
     renameSync(bunGlobal, join(saved, "global"));
@@ -363,7 +423,9 @@ console.log(`Installed ${target} with rh ${pkg.version}.`);
 if (migrate) console.log(`Previous CLI from bun add -g preserved at ${saved}`);
 if (previous) console.log(`Previous Desktop preserved at ${backup}`);
 removeEmpty(recovery);
+const newest = recordBackups([saved, recovery]);
 unlinkSync(journal);
+removeOldBackups(newest);
 lock.close();
 
 // The installer ran the CLI with its own PATH. The next terminal has only the PATH of the user.
