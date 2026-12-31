@@ -567,12 +567,15 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
         const status = await readArchitectureDocsStatus({ repository_id: 'repo.demo', repository_path: repo }, {
           run_cli: async (_cwd, argv) => (argv.includes('freshness') ? projection : citations),
         });
+        expect(status.delivery).toBe('local_branch');
         return [status.projection_fresh, status.stale_anchors, status.unapplied_adrs, status.recommended_action];
       };
       expect(await read(freshness([]), anchors)).toEqual([true, 0, 0, 'up_to_date']);
       expect(await read(freshness(['projection-output-changed']), anchors)).toEqual([false, 0, 0, 'sync_projection']);
       expect(await read(failed, anchors)).toEqual([null, 0, 0, 'sync_projection']);
       expect(await read(freshness([]), failed)).toEqual([true, null, 0, 'sync_projection']);
+      git('remote', 'add', 'origin', join(repo, 'missing.git'));
+      expect((await readArchitectureDocsStatus({ repository_id: 'repo.demo', repository_path: repo }, { run_cli: async () => failed })).delivery).toBe('pull_request');
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
@@ -603,11 +606,12 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
 
     const opened: ClaudeSessionOptions[] = [];
     const cliCalls: { cwd: string; argv: readonly string[] }[] = [];
+    const statusPaths: string[] = [];
     let cliRun = 0;
     let releaseAgent!: () => void;
     const agentGate = new Promise<void>(resolve => { releaseAgent = resolve; });
     const statusBody: ArchitectureDocsStatusV1 = {
-      protocol: 1, kind: 'architecture_docs_status', repository_id: repoId, head_sha: null,
+      protocol: 1, kind: 'architecture_docs_status', repository_id: repoId, head_sha: null, delivery: 'local_branch',
       adopted: true, projection_fresh: false, archimap_present: true, stale_anchors: 0, unapplied_adrs: 0,
       recommended_action: 'sync_projection', active_run_id: null,
     };
@@ -615,7 +619,7 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       port: 0,
       env,
       architecture_docs: {
-        read_status: () => statusBody,
+        read_status: target => { statusPaths.push(target.repository_path); return statusBody; },
         run_cli: async (cwd, argv) => {
           cliCalls.push({ cwd, argv });
           if (argv[2] === 'apply') writeFileSync(join(cwd, 'projected.md'), `generated-${++cliRun}\n`);
@@ -684,20 +688,22 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       expect(revision(cliView.branch!)).toBe(cliView.commit_sha!);
       expect(opened).toHaveLength(1);
       expect(opened[0]!.cwd).not.toBe(repo);
+      // The agent gets the facts of the commit that it works on.
+      expect(statusPaths.at(-1)).toBe(opened[0]!.cwd);
 
       const remote = join(root, 'remote.git');
       Bun.spawnSync(['git', 'init', '--bare', '-b', 'main', remote]);
       git('remote', 'add', 'origin', remote);
       git('push', 'origin', 'main');
       git('remote', 'set-head', 'origin', 'main');
-      // A commit that is not on GitHub stays local: a pull request would publish it.
-      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'private');
-      const unpublishedRes = await postRun('sync_projection');
-      const unpublished = await waitRun(((await unpublishedRes.json()) as { run_id: string }).run_id);
-      expect(unpublished).toMatchObject({ state: 'completed', delivery: 'local_branch' });
-      expect(git('ls-remote', '--heads', 'origin').stdout.toString()).not.toContain('docs-steward');
-
+      // GitHub is one commit ahead of the checkout, and the checkout holds a commit that GitHub does not have.
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'merged on GitHub');
+      const latest = revision('HEAD');
+      git('push', 'origin', 'main');
       git('reset', '--hard', 'HEAD~1');
+      git('update-ref', 'refs/remotes/origin/main', base);
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'private');
+      const checkout = revision('HEAD');
       writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho https://github.com/example/demo/pull/7\n', { mode: 0o755 });
       const delivered: string[] = [];
       for (let i = 0; i < 2; i += 1) {
@@ -705,6 +711,10 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
         const view = await waitRun(((await response.json()) as { run_id: string }).run_id);
         expect(view).toMatchObject({ state: 'completed', delivery: 'pull_request', pr_url: 'https://github.com/example/demo/pull/7' });
         expect(git('branch', '--list', view.branch!).stdout.toString()).toBe('');
+        // The pull request starts from the default branch on GitHub, holds no private commit and moves no local ref.
+        expect(revision(`${view.commit_sha!}^`)).toBe(latest);
+        expect(revision('HEAD')).toBe(checkout);
+        expect(revision('refs/remotes/origin/main')).toBe(base);
         delivered.push(`${view.commit_sha}\trefs/heads/${view.branch}`);
       }
       // The second run leaves the branch of the first pull request as it was.
@@ -726,13 +736,13 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       const hookView = await waitRun(((await hookRes.json()) as { run_id: string }).run_id);
       expect(hookView).toMatchObject({ state: 'failed', delivery: 'local_branch', pr_url: null });
       expect(revision(hookView.branch!)).toBe(hookView.commit_sha!);
-      expect(revision(`${hookView.branch!}^`)).toBe(revision('HEAD'));
+      expect(revision(`${hookView.branch!}^`)).toBe(latest);
       expect(git('show', `${hookView.branch!}:projected.md`).stdout.toString()).toBe(`generated-${cliRun}\n`);
       expect(git('ls-remote', '--heads', 'origin').stdout.toString()).not.toContain(hookView.branch!);
       rmSync(hook);
 
-      rmSync(remote, { recursive: true, force: true });
-      const headBefore = git('rev-parse', 'HEAD').stdout.toString().trim();
+      // A push that GitHub refuses.
+      writeFileSync(join(remote, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
       const remoteFailRes = await postRun('sync_projection');
       expect(remoteFailRes.status).toBe(202);
       const remoteFailAccepted = (await remoteFailRes.json()) as { run_id: string };
@@ -741,7 +751,17 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       expect(failedView.commit_sha).toMatch(/^[0-9a-f]{40}$/u);
       // A branch keeps the commit of a failed push, so git cannot collect it.
       expect(revision(failedView.branch!)).toBe(failedView.commit_sha!);
-      expect(git('rev-parse', 'HEAD').stdout.toString().trim()).toBe(headBefore);
+      expect(revision('HEAD')).toBe(checkout);
+
+      // Without an answer from GitHub, nothing starts: the checkout can be old.
+      rmSync(remote, { recursive: true, force: true });
+      const callsBefore = cliCalls.length;
+      for (let i = 0; i < 2; i += 1) {
+        const refused = await postRun('sync_projection');
+        expect(refused.status).toBe(503);
+        expect(((await refused.json()) as { error: { code: string } }).error.code).toBe('default_branch_unreachable');
+      }
+      expect(cliCalls).toHaveLength(callsBefore);
     } finally {
       releaseAgent();
       await server.close();

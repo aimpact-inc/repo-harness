@@ -1,5 +1,5 @@
 import type { BoardMeasure } from "./board-layout";
-import { GOAL, type DirectionBoard } from "@rh/core/operator/whiteboard";
+import { GOAL, type DirectionBoard } from "./board-text";
 
 /** The width of `text` at 14 px in the UI font, estimated from above: a CJK glyph is 1 em. */
 const textWidth = (text: string) => [...text].reduce((sum, glyph) => sum + (glyph.charCodeAt(0) >= 0x2e80 ? 14 : 7.5), 0);
@@ -12,8 +12,7 @@ const PADDING_Y = 7;
 const WIDTHS = [240, 168, 188] as const;
 const TITLE_LINES = 2;
 
-const linesOf = (text: string, width: number) =>
-  text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(textWidth(line) / (width - 2 * PADDING_X))), 0);
+const linesOf = (text: string, width: number) => Math.ceil(textWidth(text) / (width - 2 * PADDING_X));
 
 /** Every box is as high as its text needs: a small line, then the title, or the whole goal. */
 export function measureBoard(board: DirectionBoard): BoardMeasure {

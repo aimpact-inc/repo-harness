@@ -1,7 +1,7 @@
 import { describe, expect, open, test } from "nsh/test";
 import { boardChanges, hasChanges } from "./board-changes";
 import { boardSides, layoutBoard } from "./board-layout";
-import { readBoardText } from "@rh/core/operator/whiteboard";
+import { readBoardText } from "./board-text";
 import { BOARD_TEXT } from "./direction-board.fixture";
 
 const OPEN = { platform: "macos", width: 1400, height: 860, colorScheme: "light" } as const;
@@ -190,30 +190,31 @@ describe("Desktop direction board", () => {
       expect(first).toContain(text);
     }
     expect(first).toContain("Let one person steer many agents with little attention.");
+    expect(first).toContain("waits for a measurement");
     expect(first).not.toContain("Only the PM writes.");
     await app.press("label:P2, One writer, Decided · Owner");
     await app.waitFor("id:direction-entry");
     expect(app.texts().join("\n")).toContain("Only the PM writes. Workers read and ask the PM.");
     expect(app.shows("id:direction-source")).toBe(true);
-    // What the graph cannot show has its own view, and a press there goes back to the graph.
-    await app.press("id:direction-shown-rest");
-    await app.waitFor("id:direction-earlier");
-    expect(app.texts().join("\n")).toContain("waits for a measurement");
-    await app.press("id:direction-go-P7");
-    await app.waitFor("id:direction-canvas");
-    expect(app.texts().join("\n")).toContain("How often a notice is sent again.");
+    // The way up and down the board stays inside the panel.
+    await app.press("id:direction-go-P8");
+    expect(app.texts().join("\n")).toContain("The PM may change the board without asking, then reports.");
+    await app.press("id:direction-go-P2");
+    await app.press("id:direction-go-M1");
+    expect(app.texts().join("\n")).toContain("Define how people write, read and challenge the board.");
     await app.press("id:direction-shown-text");
     await app.waitFor("id:direction-text");
     expect(app.shows("id:direction-canvas")).toBe(false);
   });
 
-  test("shows what changed since the last look until the reader has seen it", async () => {
+  test("shows what changed since the last look until the reader has seen it, and how to correct an entry", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:direction-canvas-node-P2");
-    await app.waitFor("id:pm-chat");
+    await app.waitFor("id:direction-earlier");
     // The first look has nothing to compare.
     expect(app.shows("id:direction-changes")).toBe(false);
     expect(app.texts().join("\n")).toContain("Order of work: The view first, then the plugin.");
+    expect(app.texts().join("\n")).toContain('PM: Session "Lead"');
     await app.press("id:fixture-changed");
     await app.waitFor("id:direction-changes");
     const changed = app.texts().join("\n");
@@ -221,6 +222,8 @@ describe("Desktop direction board", () => {
     expect(changed).toContain("Before: Decided · Owner · PM discretion: The PM may change the board without asking, then reports.");
     expect(changed).toContain("Decided · PM · changed");
     for (const id of ["P8", "P6", "P4"]) expect(app.shows(`id:direction-change-${id}`)).toBe(true);
+    await app.press("label:P8, PM asks first, Decided · PM");
+    await app.waitFor("id:direction-copy");
     // The last look stays the first text until the reader says "seen".
     await app.press("id:fixture-board");
     await app.waitFor("id:direction-canvas-node-P4");
@@ -247,63 +250,6 @@ describe("Desktop direction board", () => {
     await app.waitFor("id:direction-differs");
     expect(app.texts().join("\n")).toContain("Check: P8");
     expect(app.shows("id:direction-canvas")).toBe(true);
-  });
-
-  test("points at the pressed boxes, sends them with the message, and marks what the PM changed", async () => {
-    const app = await open("./Direction.fixture.tsx", OPEN);
-    await app.waitFor("id:direction-canvas-node-P2");
-    // An empty message follows the last press. A begun message collects.
-    await app.press("id:direction-canvas-node-P2");
-    await app.waitFor("id:pm-quote-P2");
-    await app.press("id:direction-canvas-node-P8");
-    await app.waitFor("id:pm-quote-P8");
-    expect(app.shows("id:pm-quote-P2")).toBe(false);
-    await app.type("id:pm-input", "Ask me first");
-    await app.press("id:direction-canvas-node-M1");
-    await app.waitFor("id:pm-quote-M1");
-    expect(app.shows("id:pm-quote-P8")).toBe(true);
-    expect(app.texts().join("\n")).toContain("Includes the 3 entries below it.");
-    await app.press("id:pm-unquote-M1");
-    await app.waitUntil(() => !app.shows("id:pm-quote-M1"));
-    await app.press("id:pm-send");
-    await app.waitFor("id:pm-changed-P8");
-    expect(app.shows("id:pm-quote-P8")).toBe(false);
-    expect(app.texts().join("\n")).toContain("Before: Decided · Owner · PM discretion:");
-    // The graph has the new text at once.
-    await app.waitFor("label:P8, PM asks first, Decided · Owner");
-    await app.press("id:pm-changed-P8");
-    await app.waitFor("id:pm-quote-P8");
-  });
-
-  test("keeps the message and names the reason when the service refuses it, and stops the PM", async () => {
-    const app = await open("./Direction.fixture.tsx", OPEN);
-    await app.waitFor("id:pm-input");
-    await app.type("id:pm-input", "refuse");
-    await app.press("id:pm-send");
-    await app.waitFor("id:pm-failure");
-    expect(app.texts().join("\n")).toContain("Claude Code is not enabled.");
-    await app.type("id:pm-input", "wait");
-    await app.press("id:pm-send");
-    await app.waitFor("id:pm-stop");
-    expect(app.texts().join("\n")).toContain("Reading the whiteboard");
-    await app.press("id:pm-stop");
-    await app.waitUntil(() => !app.shows("id:pm-stop"));
-    expect(app.texts().join("\n")).toContain("Stopped.");
-  });
-
-  test("changes the goal in place, and hides the conversation until a box is pressed", async () => {
-    const app = await open("./Direction.fixture.tsx", OPEN);
-    await app.waitFor("id:direction-canvas-node-G");
-    await app.press("id:direction-canvas-node-G");
-    await app.press("id:pm-goal-edit");
-    await app.type("id:pm-goal-input", "A board for one owner.\nOne look gives the direction.");
-    await app.press("id:pm-goal-save");
-    await app.waitUntil(() => !app.shows("id:pm-goal-editor"));
-    await app.waitUntil(() => app.texts().join("\n").includes("One look gives the direction."));
-    await app.press("id:pm-fold");
-    await app.waitUntil(() => !app.shows("id:pm-chat"));
-    await app.press("id:direction-canvas-node-P2");
-    await app.waitFor("id:pm-quote-P2");
   });
 
   test("says why there is no board, and offers no edit", async () => {

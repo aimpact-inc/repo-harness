@@ -249,15 +249,11 @@ The page has two views: the map and the history. The map switches between four b
 
 ### Whiteboard (`app/features/direction/`)
 
-The whiteboard is a page of its own and stands first among the pages of a project. The goal stands in the middle with its whole text. The modules open to the left and to the right of it, so the reader moves sideways and hardly up or down. Both sides hold about the same number of entries, and a module keeps its side on this computer when entries come and go. Open entries without a parent stand below the goal. Each box shows the id, the standing in words and the title. The panel beside the canvas is the conversation with the PM, and it folds. In a small window it begins folded and lies over the canvas, so the whole graph shows first. A press on a box points at it: the panel shows its sentence and its source above the message, and the page address holds the selection. An empty message follows the last press; a begun message collects every pressed box. A press never sends. A pointed box keeps the selected border until the message is sent or the reader takes it out. An answer names the entries that it changed under a green line, each with the words before the change; they are the same ones that the graph marks. The goal is edited in place on its card. An entry that names modules links to the architecture map. A third view beside the graph and the text holds the open matters and the dropped options.
+The whiteboard is a page of its own and stands first among the pages of a project. The goal stands in the middle with its whole text. The modules open to the left and to the right of it, so the reader moves sideways and hardly up or down. Both sides hold about the same number of entries, and a module keeps its side on this computer when entries come and go. Open entries without a parent stand below the goal. Each box shows the id, the standing in words and the title. A selection opens the sentence and the source in the panel beside the canvas; the page address holds the selection. An entry that names modules links to the architecture map.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Entry selected or pointed at, new board text | Instant border and edge tone, the other edges dim; an equal read draws nothing again | Identical |
-| PM at work | `Spinner` with the step that runs, `Stop` beside `Send`; the answer replaces it at once | The spinner stops turning |
-| New message or answer | The list stays at its end while the reader is there, and keeps its place while they read above | Identical |
-| Panel folded or opened, goal editor | Instant swap | Identical |
-| Refused message or goal | `Alert` `destructive` `live`; the text stays in the field | Identical |
+| Entry selected, new board text | Instant border and edge tone, the other edges dim; an equal read draws nothing again | Identical |
 
 ### Agent settings and tool catalog motion inventory (`app/features/settings/`, `app/components/ToolGroup.tsx`, #4110 b6)
 
