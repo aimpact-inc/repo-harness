@@ -1,5 +1,5 @@
 import { MODEL_FAMILY_LABELS } from '../board/seats-settings';
-import { hasUnredactedSecret, SECRET_STEPS } from '../security/secret-patterns';
+import { hasUnredactedSecret, SECRET_STEPS, SECRET_TOKEN_PATTERNS } from '../security/secret-patterns';
 import type { RedactionSpan } from '../security/secret-text-utils';
 import { collectCurlAuthSpans } from '../security/secret-shell-curl';
 import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
@@ -287,6 +287,8 @@ const secretName = (name: string) => {
 // A list can also have a plural name. `keys` and `tokens` alone are usual words.
 const SECRET_NAMES = /(?:passwords|passphrases|secrets|connection[-_]?strings|(?:api|secret|access|private|auth|signing|encryption)[-_]?keys|(?:api|access|auth|refresh|bearer|bot|session)[-_]?tokens)$/iu;
 const secretList = (name: string) => secretName(name) || SECRET_NAMES.test(name.slice(-128));
+/** A plural name can also hold a count, and `secrets: inherit` is a word of a workflow file. */
+const secretEntry = (name: string, value: string) => secretName(name) || secretList(name) && !/^\s*(["']?)(?:\d*|inherit)\1[\s,;)\]}]*(?:[ \t]#.*)?$/u.test(value);
 // A flag with one of these words can stand alone, for example `--ask-password`.
 const FLAG_ALONE = /^--?(?:ask|get|no|print|prompt|read|require|reset|show|skip|use|with|without)[-_]/iu;
 const FLAG_NAME = String.raw`--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)`;
@@ -308,6 +310,11 @@ const LINE_ENTRY = /(?:"(?<double>(?:[^"\\\n]|\\[^\n]){1,256})"|'(?<single>[^'\n
 const LINE_PREFIX = /[ \t]*(?:[-*+<>|→•]|\[(?=[\w-]+:[ \t])|\[[^[\]\n]{0,64}\]|[^\s:"'[\]{}]{1,256}:\d+[:-]|\d[\dTZ:.,+-]*[)→|]?|(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR)\b:?)[ \t]*/uy;
 // The line number or diff marker before the indentation of a quoted file.
 const LINE_GUTTER = /[ \t]*\d+(?:→|\t|:|[ \t]*\|)|[+>]/uy;
+const LINE_INDENT = /^([ \t]*\d+(?:→|\t|:|[ \t]*\|)|[-+>])?([ \t]*)(\S?)/u;
+// The same text at the start of each line of a comment or a log.
+const LINE_LABEL = /^[ \t]*(?:#+|\/\/+|\*|;+|(?:(?:\[[^[\]\n]{0,64}\]|\d[\dTZ:.,+-]*)[ \t]+){0,3}(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR)\b:?)(?=[ \t])/u;
+// The entries that describe an object in a list, for example `{name: x, value: y}`.
+const PLAIN_ENTRY = /^(?:name|id|type|kind|title|description)$/iu;
 // A template with only names, for example `{{ .Values.token | quote }}`.
 const TEMPLATE = /^\{\{-?\s*[\w.$]+(?:\s*\|\s*\w+)*\s*-?\}\}[,;]?$/u;
 // A value without quotes that is not a credential: an empty value, a workflow expression, an environment variable of code, or a type.
@@ -567,12 +574,19 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
     return depth;
   };
   let http: Line['http'] = '';
+  // `-password:` is a removed line of a diff. The next lines with `-` are then no list.
+  let [removed, label] = [false, ''];
   for (let start = 0; start <= text.length;) {
     const next = text.indexOf('\n', start);
     const end = next === -1 ? text.length : next;
     LINE_GUTTER.lastIndex = start;
-    const body = Math.min(end, start + (LINE_GUTTER.exec(text)?.[0].length ?? 0));
     const line = text.slice(start, Math.min(end, start + 4096));
+    removed = line.startsWith('-') && (removed || text[end + 1] === '-' && /^-["'\w][^:]*["'\w]:(?:\s|$)/u.test(line));
+    if (label === '' || !line.startsWith(label) || /^\S/u.test(line.slice(label.length))) {
+      label = LINE_LABEL.exec(line)?.[0] ?? '';
+      if (!text.startsWith(label, end + 1) || /\S/u.test(text[end + 1 + label.length] ?? '')) label = '';
+    }
+    const body = Math.min(end, start + (label.length || (removed ? 1 : LINE_GUTTER.exec(text)?.[0].length ?? 0)));
     if (HTTP_START.test(line)) http = 'request';
     else if (!/\S/u.test(text.slice(body, end))) http = '';
     lines.push({ start, body, end, http, enclosed: depthAt(start) > 0 });
@@ -637,17 +651,19 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
     if (entryAt(start, lines[at]!.end)?.spaced === true) return;
     const end = last > at ? lines[last]!.end : start + item.length;
     if (LIST_OR_OBJECT.test(content)) {
-      if (!REFERENCES.test(content) && !MASKED.test(content)) values.push({ name, start, end, literal: true });
+      if (last > at || !REFERENCES.test(content) && !MASKED.test(content)) values.push({ name, start, end, literal: true });
       return;
     }
-    if (last === at && oddWord(line)) odd(name, start, item);
+    if (last === at && oddWord(line) && !(/^["']/u.test(line) && closedLength(line) === -1)) odd(name, start, item);
     else add(name, start, last > at ? end : lines[at]!.end);
   };
   /** Finds the items of a list below its name, or the text of a value that starts below its name. The result is the last line, or -1. */
+  // The lines of an object below a secret name. In a list of objects, an entry such as `name` stays.
+  const scopes: { name: string; last: number; listed: boolean }[] = [];
   const below = (name: string, index: number, column: number, gutter: boolean, prose: boolean) => {
     // An empty line or a comment can stand before the value and between the items.
     const filled = (at: number) => {
-      while (at < lines.length && /^(?:#|$)/u.test(text.slice(firstOf(lines[at]!, gutter, column), lines[at]!.end))) at++;
+      while (at < lines.length && /^(?:#+(?:\s|$)|$)/u.test(text.slice(firstOf(lines[at]!, gutter, column), lines[at]!.end))) at++;
       return at;
     };
     let at = filled(index + 1);
@@ -658,8 +674,12 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
     if (!listed(head)) {
       if (dash <= column) return -1;
       const start = firstOf(head, gutter, column);
-      if (!secretName(name) || prose && PROSE.test(text.slice(start, head.end)) || entryAt(start, head.end)?.spaced === true) return index;
       const last = lastLine(index, column, gutter);
+      if (entryAt(start, head.end)?.spaced === true) {
+        scopes.push({ name, last, listed: false });
+        return index;
+      }
+      if (!secretEntry(name, text.slice(start, lines[last]!.end)) || prose && PROSE.test(text.slice(start, head.end))) return index;
       addBelow(name, start, at, last);
       return last;
     }
@@ -677,6 +697,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
       } else if (!(prose && PROSE.test(text.slice(start, end)))) addBelow(name, start, at, last);
       at = filled(last + 1);
     }
+    scopes.push({ name, last: at - 1, listed: true });
     return index;
   };
 
@@ -688,9 +709,12 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
     let bracket = false;
     let base = first;
     let labelled = false;
+    while (scopes.length > 0 && scopes.at(-1)!.last < index) scopes.pop();
+    const scope = scopes.at(-1);
     for (let step = 0; step < 8 && place < end; step++) {
       const entry = entryAt(place, end);
-      if (entry === null || !secretList(entry.name)) {
+      const scoped = entry?.spaced === true && !secretList(entry.name) && scope !== undefined && !(scope.listed && PLAIN_ENTRY.test(entry.name));
+      if (entry === null || !scoped && !secretList(entry.name)) {
         LINE_PREFIX.lastIndex = place;
         // A name that is not secret can also be a label before the entry, for example `header: x-api-key: x`.
         const label = entry?.spaced === true ? entry.value - place : LINE_PREFIX.exec(text)?.[0].length ?? 0;
@@ -702,7 +726,8 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
         if (!labelled) base = place;
         continue;
       }
-      const { name, quoted, spaced, value: start } = entry;
+      const { quoted, spaced, value: start } = entry;
+      const name = scoped ? scope!.name : entry.name;
       if (start > end || inside(start - 1)) break;
       const column = (labelled ? base : place) - body;
       // `ApiKey` and `db_password` are names. `Password` can also start a sentence.
@@ -712,9 +737,9 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
       if (alone) value = value.slice(0, -1);
       const shown = withoutComment(value);
       const plain = withoutNote(value);
-      const header = !quoted && isHeader(name);
+      const header = !quoted && !scoped && isHeader(name);
       const last = alone || !header && !spaced ? index : lastLine(index, column, gutter);
-      if (http !== '' && !quoted && secretName(name)) {
+      if (http !== '' && !quoted && !scoped && secretName(name)) {
         // The whole line is the value of a header.
         const field = http === 'field' ? value.replace(/[,;]$/u, '') : value;
         if (last > index) add(name, value === '' ? firstOf(lines[index + 1]!, gutter, column) : start, lines[last]!.end, true);
@@ -725,7 +750,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
       if (plain.replace(PROPERTIES, '') === '') {
         // The value starts below its name. In a header, a `#` starts no comment.
         const next = spaced ? below(name, index, column, gutter, !compound) : -1;
-        if (secretName(name) && value !== '' && (header || shown !== '' && (next === -1 || !/^!!(?:str|seq|map)$/u.test(plain)))) {
+        if ((scoped || secretEntry(name, value)) && value !== '' && (header || !spaced || shown !== '' && (next === -1 || !/^!!(?:str|seq|map)$/u.test(plain)))) {
           // The lines after `#x` can also be a part of the value.
           const through = value.startsWith('#') && shown !== '' || header && next === -1 ? last : index;
           values.push({ name, start, end: through > index ? lines[through]!.end : start + value.length, literal: true });
@@ -733,7 +758,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
         index = Math.max(index, next);
         break;
       }
-      if (!secretName(name)) break;
+      if (!scoped && !secretEntry(name, value)) break;
       if (BLOCK_SCALAR.test(value) && spaced) {
         const last = lastLine(index, column, gutter);
         if (header && !/^[|>][-+\d]{0,2}$/u.test(value)) add(name, start, start + value.length, true);
@@ -745,7 +770,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
       if (header) {
         const field = value.replace(/[,;]$/u, '');
         // In an HTTP header, a `#` starts no comment.
-        const literal = /^(?:x|proxy|set)-|^(?:authorization|cookie)$/iu.test(name) ? field : plain.replace(/[,;]$/u, '');
+        const literal = /^(?:x|proxy|set)-|^(?:authorization|cookie)$/iu.test(name) ? field : shown.replace(/[,;]$/u, '');
         if (last === index && (headerPlain(field) || readableField(literal))
           || !name.includes('-') && first !== place && PROSE.test(value)) break;
       } else {
@@ -761,12 +786,22 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
         const next = length === -1 ? null : pair.next?.exec(rest) ?? null;
         const closed = length !== -1 && (next !== null || (inQuotes ? pair.end.test(rest) : /^[;)\]}, \t]*$/u.test(shown.slice(length))));
         if (closed && inQuotes) values.push({ name, start: start + 1, end: start + length - 1 });
+        if (closed && !literal && last > index && !/,\s*$/u.test(rest)) {
+          // Text below a string or a list that has more indentation.
+          const from = firstOf(lines.slice(index + 1).find(line => firstOf(line, gutter, column) < line.end)!, gutter, column);
+          const below = text.slice(from, lines[last]!.end);
+          if (/[\p{L}\p{N}]/u.test(below) && entryAt(from, lines[last]!.end)?.spaced !== true && !/^(?:#|\/[/*])/u.test(below)) values.push({ name, start: from, end: lines[last]!.end, literal: true });
+        }
         if (closed && next !== null) {
           place = start + length + next[0].length;
           continue;
         }
         if (!(closed && inQuotes) && (spaced || whole) && oddWord(value) && !(inQuotes && length === -1)) {
           odd(name, start, shown);
+          break;
+        }
+        if (scoped && LIST_OR_OBJECT.test(shown)) {
+          addBelow(name, start, index, last);
           break;
         }
         if (closed && !literal || length === -1 && LIST_OR_OBJECT.test(shown)) break;
@@ -792,13 +827,16 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
   const items = new Set<number>();
   const values: NamedValue[] = [];
   // The open brackets. A list has the secret name that it belongs to, or `''`. `owner` is the secret name before the bracket.
-  let stack: { list: boolean; name: string; owner: string }[] = [];
+  // An object below a secret name has that name in `object`, and each value in it is secret. `indent` is the indentation of its line.
+  let stack: { list: boolean; name: string; owner: string; object: string; listed: boolean; gutter: boolean; indent: number }[] = [];
   let [string, comment, from] = [0, 0, 0];
   // The text before the last comments, which can hold a name, and the place where it starts.
   let [carry, origin] = ['', 0];
   // The value without quotes that is open, and its name.
   let name = '';
   let value = -1;
+  // In an object, the name of the open entry was read.
+  let keyed = false;
   const close = (at: number) => {
     const shown = value === -1 ? '' : text.slice(value, at).trimEnd();
     const start = value + /^\s*/u.exec(shown)![0].length;
@@ -831,6 +869,7 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
         string++;
         continue;
       }
+      const waits = value !== -1;
       close(at);
       origin = from = at = next.end + next.size;
       carry = '';
@@ -841,6 +880,9 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
           items.add(string);
           [name, value] = [top.name, at];
         }
+      } else if (top !== undefined && top.object !== '' && (waits || !keyed) && !/^\s*[:=]/u.test(text.slice(at, at + 64))) {
+        items.add(string);
+        [name, value] = [top.object, at];
       }
       string++;
       continue;
@@ -869,6 +911,15 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
     if (char === '\n' && top?.list === true && top.name !== '' && /^\n[ \t]*[\w.-]+(?::[ \t\n]|[ \t]+=[ \t])/u.test(text.slice(at, at + 256))) {
       close(at);
       stack = [];
+    } else if (char === '\n' && top !== undefined && top.object !== '') {
+      close(at);
+      const [, gutter = '', indent, first] = (top.gutter ? LINE_INDENT : /^((?!))?([ \t]*)(\S?)/u).exec(text.slice(at + 1, at + 257))!;
+      // The end of the object was not found.
+      if (first !== '' && (indent!.length < top.indent || indent!.length === top.indent && !/["'}\])]/u.test(first!))) stack = [];
+      else [name, value, keyed] = [top.object, at + 1 + gutter.length, false];
+    } else if (char === '{' && TEMPLATE.test(/^\{\{[^{}\n]*\}\}/u.exec(text.slice(at, at + 256))?.[0] ?? '')) {
+      at = text.indexOf('}}', at) + 2;
+      continue;
     } else if (char === '{' && value !== -1 && text[at - 1] === '$') {
       // `${PW}` is a part of the value. Without its end, the value takes the rest of the line.
       const rest = /^\{[^{}\n]*\}/u.exec(text.slice(at))?.[0].length;
@@ -877,9 +928,18 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
     } else if (char === '[' || char === '{') {
       const list = MASKED.test(text.slice(at, at + 16)) ? '' : named(at);
       close(at);
-      const inner = char === '{' ? '' : secretList(list) ? list : top?.list === true ? top.name : '';
-      stack.push({ list: char === '[', name: inner, owner: secretName(list) ? list : top?.list === true ? top.name : inner });
-      if (inner !== '') [name, value] = [inner, at + 1];
+      const secret = secretList(list) ? list : top?.object ?? '';
+      const inner = char === '{' ? '' : secret !== '' ? secret : top?.list === true ? top.name : '';
+      // `token => {` starts a function.
+      const listed = char === '{' && secret === '' && top?.list === true && top.name !== '';
+      const object = listed ? top!.name : char === '{' && !/=>\s*$/u.test(text.slice(Math.max(0, at - 16), at)) ? secret : '';
+      const [, gutter, indent] = LINE_INDENT.exec(text.slice(text.lastIndexOf('\n', at) + 1, at))!;
+      stack.push({ list: char === '[', name: inner, owner: secretName(list) ? list : top?.list === true ? top.name : inner, object, listed, gutter: gutter !== undefined, indent: indent!.length });
+      if (inner + object !== '') [name, value, keyed] = [inner + object, at + 1, false];
+    } else if (char === '}' && top !== undefined && top.object !== '' && value !== -1 && /[^\s{]$/u.test(text.slice(value, at)) && /[\p{L}\p{N}]/u.test(text[at + 1] ?? '')) {
+      // In `a}b`, the bracket is a part of the value.
+      at++;
+      continue;
     } else if (char === ']' || char === '}') {
       close(at);
       const owner = stack.pop()?.owner ?? '';
@@ -888,9 +948,21 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
     } else if (char === ',') {
       close(at);
       if (top?.list === true && top.name !== '') [name, value] = [top.name, at + 1];
+      else if (top !== undefined && top.object !== '') [name, value, keyed] = [top.object, at + 1, false];
+    } else if (/[:=]/u.test(char) && top !== undefined && top.object !== '' && !keyed && (value === -1 || /^\s*[\w.$/@-]*\??\s*$/u.test(text.slice(value, at)))) {
+      // The text before is the name of an entry.
+      if (top.listed && PLAIN_ENTRY.test(named(at + 1))) {
+        [value, keyed] = [-1, true];
+        at++;
+        continue;
+      }
+      [name, value, keyed] = [top.object, at + (text.startsWith('=>', at) ? 2 : 1), true];
+      at = value;
+      continue;
     } else if (char === ':' && top?.list === false && /\s/u.test(text[at + 1] ?? '')) {
       const entry = named(at + 1);
       if (secretName(entry)) [name, value] = [entry, at + 1];
+      else if (secretEntry(entry, /^[^\n,}]*/u.exec(text.slice(at + 1, at + 257))![0])) [name, value] = [entry, at + 1];
     } else if (char === '\n' && top?.list !== true && (text[at - 1] === ';' || !/^\s*\n[ \t]+(?![^\n,]*[\w"'?][ \t]*:(?:\s|$))[^\s}\]]/u.test(text.slice(at, at + 256)))) {
       // A value goes on in the next line, unless that line has its own entry.
       close(at);
@@ -1026,7 +1098,7 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
       if (names.has(reading)) return;
       names.add(reading);
       if (Array.isArray(value)) {
-        // An object in a list, such as `{name: x, value: y}`, has names of its own.
+        // An object in a list, such as `{name: x, value: y}`, has a name that is no secret.
         for (const item of value) walk(item, name, secret, true);
         return;
       }
@@ -1037,7 +1109,7 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
           continue;
         }
         const full = `${name}.${own}`;
-        walk(item, own, secret && (!listed || own === 'value') || secretName(own) || secretName(full) || typeof item === 'object' && secretList(own));
+        walk(item, own, secret && !(listed && PLAIN_ENTRY.test(own)) || secretName(own) || secretName(full) || (typeof item === 'string' ? secretEntry(own, original(item)) : secretList(own)));
       }
     };
     walk(parsed, '', false);
@@ -1133,7 +1205,7 @@ function entrySpans(text: string): RedactionSpan[] {
       const flag = separator === ',' && quoted && LISTED_FLAG.test(name.slice(0, 256)) && !(FLAG_ALONE.test(name) && value.startsWith('-'));
       // `"a"'b'c"d"` is one value in a shell command.
       const joined = hidden && previous !== undefined && /^[^\s"',;:)}\]]*$/u.test(next);
-      hidden = joined || flag || items.has(index) || separator !== '' && separator !== ',' && secretName(name);
+      hidden = joined || flag || items.has(index) || separator !== '' && separator !== ',' && secretEntry(name, value);
       if (hidden) {
         // No shell reads an argument list, so `$x` in it is not a variable.
         hide(name, string.start, value, flag);
@@ -1172,7 +1244,7 @@ function entrySpans(text: string): RedactionSpan[] {
           if (secretList(name)) hide('', start + from, /^(?:(?!["']\s*\]\s*(?:[,}\]]|$))[^\n])*/u.exec(line.slice(from))![0]);
           continue;
         }
-        if (!secretName(name) || SHELL_COMMAND.test(line.slice(from - 1))) continue;
+        if (!secretList(name) || SHELL_COMMAND.test(line.slice(from - 1))) continue;
         if (quote.length === 3) {
           hide('', start + from, view.slice(start + from).split(quote, 1)[0]!);
           continue;
@@ -1266,7 +1338,9 @@ function hideAlso({ text, origin }: Redaction, spans: readonly RedactionSpan[]):
       end++;
     }
     if (end > at) {
-      out += hides ? mask || '[REDACTED]' : text.slice(at, end);
+      // A mask such as `sk-[REDACTED]` is complete.
+      const shown = text.slice(at, end);
+      out += hides && !SECRET_TOKEN_PATTERNS.some(({ replacement }) => replacement === shown) ? mask || '[REDACTED]' : shown;
       at = end;
     } else out += text[at++];
   }

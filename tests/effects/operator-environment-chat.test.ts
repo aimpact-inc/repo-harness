@@ -396,8 +396,9 @@ describe('environment chat contract', () => {
       [`api_key="it"'s hunter2'`, `api_key="[REDACTED]"'[REDACTED]'`],
       ['password="a"b"hunter2"', 'password="[REDACTED]"[REDACTED]"[REDACTED]"'],
       ["client_secret = '''a hunter2 token=", "client_secret = '''[REDACTED]"],
+      ['token: {value:\n  a: hunter2', 'token: {value:\n  a: [REDACTED]'],
     ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
-    for (const plain of ['{"hotkey":"ctrl+k","monkey":"example"}', `a = 'token=' # c\nn = "password: "`, 'token: [$a,$b]', 'token: {{ .Values.token | quote }}', '"api_key": [{\n', 'token: {value:\n  a: b', 'failed: token=[redacted]. Run: rh upgrade', 'token: [redacted]. Run it again', "'home.problem.key': 'Problem'"]) {
+    for (const plain of ['{"hotkey":"ctrl+k","monkey":"example"}', `a = 'token=' # c\nn = "password: "`, 'token: [$a,$b]', 'token: {{ .Values.token | quote }}', '"api_key": [{\n', 'token: {value:', 'failed: token=[redacted]. Run: rh upgrade', 'token: [redacted]. Run it again', "'home.problem.key': 'Problem'"]) {
       expect(publicEnvironmentChatText(plain, null)).toBe(plain);
     }
     const start = performance.now();
@@ -456,7 +457,7 @@ describe('environment chat contract', () => {
       ["passwords = [ # it's [\n  'hunter2\\', # c ]\n  \"hunter2\",\n]\nb = \"c\"", "passwords = [ # it's [\n  '[REDACTED]', # c ]\n  \"[REDACTED]\",\n]\nb = \"c\""],
       ['token: [hunter2, a hunter2]\nb: [c]', 'token: [[REDACTED], [REDACTED]]\nb: [c]'],
       ['api_keys:\n  # c\n\n  - hunter2\n  # d\n  - hunter2\nb: c', 'api_keys:\n  # c\n\n  - [REDACTED]\n  # d\n  - [REDACTED]\nb: c'],
-      ['api_keys:\n- hunter2\n- "hunter2"\n- a: b\nc:\n- d', 'api_keys:\n- [REDACTED]\n- "[REDACTED]"\n- a: b\nc:\n- d'],
+      ['api_keys:\n- hunter2\n- "hunter2"\n- a: b\nc:\n- d', 'api_keys:\n- [REDACTED]\n- "[REDACTED]"\n- a: [REDACTED]\nc:\n- d'],
     ]);
     // The text ends or starts inside a list.
     for (const text of ['{"db_password":["a","hunter2', '{"db_password":["a", hunter2"]}', 'x","api_keys":["hunter2","hunter2"],"b']) expect(publicEnvironmentChatText(text, null)).not.toContain('hunter2');
@@ -498,6 +499,14 @@ describe('environment chat contract', () => {
       'apikey: [], user:hunter2', 'apikey: [a], [b] hunter2', 'apikey: "a", user:hunter2', 'token:\n  [a], [b] hunter2', 'Send these headers\nContent-Type: application/json\nx-api-key:\n- hunter2', http('Token:\r\n- hunter2'),
       ...['+', '> ', '1\t', '12: '].flatMap(prefix => [`${prefix}token:\n${prefix}  ["hunter2"]`, `${prefix}x-api-key:\n${prefix}  ["a",\n${prefix}   hunter2]`, `${prefix}token:\n${prefix}  {value: hunter2}`]),
       'password: {dev: hunter2}\nb: 1', '{"api_key": {"dev": "hunter2", "test": ["a", "hunter2"]}}', '[api]\nkey = "\\u0068unter2"\nb = "[REDACTED]"',
+      // An object below a secret name, in a text that no parser reads.
+      'api_key: {value: "hunter2"};', 'token: {value: "hunter2"}\n}', '+password: {value: "hunter2"}', 'INFO password: {value: hunter2}', 'Api-Key:\npassword:{ hunter2', 'password: {a: {b: "hunter2"}, "c":[hunter2]', 'password: {a: x:hunter2}}',
+      'password:\n  dev: hunter2\n}', 'password:\n  a:\n    b: hunter2\n  c:\n  - hunter2\n}', 'passwords: [{name: a, value: "hunter2"}, {name: b, c: hunter2}', 'passwords:\n  - name: a\n    value: hunter2\n}', 'password:\n-\n "n": hunter2',
+      ...['+', '-', '> ', '1\t'].flatMap(prefix => ['password: {\n  a: 1,\n  "b": "hunter2"\n}', 'password:\n  a: hunter2'].map(text => text.replace(/^/gmu, prefix))),
+      // The same text before each line, and text below a complete value.
+      'INFO Password:\nINFO   hunter2', '# token:\n#   hunter2', '// token:\n//   a: hunter2', 'Client-Secret:\n []\n hunter2', 'Password: ""\n  hunter2', 'Client-Secret: 7 #hunter2', 'password:\n- # hunter2', 'token:# hunter2', 'secret:\n #hunter2',
+      // A plural name with one value.
+      'passwords: hunter2', 'api_tokens: "hunter2"', '{"passwords": "hunter2"}', 'secrets: hunter2 # c\n}', 'x: {api_keys: hunter2, b: c',
       // Escapes and parts of a name.
       '"pass\\U00000077ord" = "hunter2"', '"pass\\x77ord": hunter2', '"pass\\x77ord" = "hunter2"', '"password\\U00000073" = ["a", "hunter2"]', 'aws.secret . key = "hunter2"', 'aws."secret".key = "hunter2"', '"api"."key" = "hunter2"', '[aws.secret]\nkey = "hunter2"',
       // A document in a text.
@@ -512,6 +521,7 @@ describe('environment chat contract', () => {
     }
     for (const text of [
       ...['true', 'false', 'null', '12', '[]', '{}', '["${A}"]', '{"a": 1}'].map(value => `{\n  "password": ${value}, "n": 1\n}`),
+      'api_keys: 4096', '{"api_keys": "4096"}', 'secrets: inherit', 'tokens: 4096', 'list.map(token => { return ok; })', 'token: {type: string, max: 12}', 'password: {a: $x, b: "${y}"}', 'passwords: [{name: "ok", id: 12}]', 'Client-Secret: 7 # note',
       'Api-Key: ${VAR},', 'Client-Secret: 5,', 'x-api-key: ${VAR},', 'x-api-key: true,', 'x-api-key: 5,', 'db-password: $PW;', 'authorization: $PW,', 'db-password: 25 # note', 'x-api-key: {{ .Values.token | quote }}',
       'password: $PW #comment', 'password: true #comment', 'password: 5 #comment', 'Password: the password of the account', 'Password:\n- see the docs', 'RECOVER_KEY="$2"',
       'a: &x\n  b: 1\nc: *x', '- Authorization: the owner approved pinning archctx 0.5.13 and preparing this release.',
@@ -523,6 +533,9 @@ describe('environment chat contract', () => {
       [JSON.stringify({ password: { value: '\\hunter2' } }), '{"password":{"value":"[REDACTED]"}}'], [JSON.stringify({ password: { value: '"hunter2\\' } }), '{"password":{"value":"[REDACTED]"}}'],
       ['[api]\nkey = "\\\\hunter2"', '[api]\nkey = "[REDACTED]"'], ['password = [1, 4068]', 'password = [1, 4068]'],
     ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
+    // A complete mask of the shared rules stays, so the text is not withheld.
+    expect(publicEnvironmentChatText(`TOKEN='sk-${'hunter2'.repeat(4)}'`, null)).toBe("TOKEN='sk-[REDACTED]'");
+    expect(publicEnvironmentChatText('INFO a: 1\nINFO: Proxy-Authorization: hunter2', null)).toBe('INFO a: 1\nINFO: Proxy-Authorization: [REDACTED]');
     // The line numbers of a file are no part of a value.
     expect(publicEnvironmentChatText('  1:password: a\n  2:  hunter2\n  3:b: c', null)).toBe('  1:password: [REDACTED]\n  3:b: c');
   });
