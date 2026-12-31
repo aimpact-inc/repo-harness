@@ -1,9 +1,10 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
-import type {
-  ArchitectureDocsActionKind,
-  ArchitectureDocsRunViewV1,
-  ArchitectureDocsStatusV1,
+import {
+  architectureDocsModeForAction,
+  type ArchitectureDocsActionKind,
+  type ArchitectureDocsRunViewV1,
+  type ArchitectureDocsStatusV1,
 } from "@rh/core/operator/architecture-docs-action";
 import { refusalText } from "../../api/refusal-text";
 import { CopyButton } from "../../components/CommandLine";
@@ -36,6 +37,7 @@ const isUnknown = (status: ArchitectureDocsStatusV1) =>
 
 const docsRefusal = (code: string) =>
   refusalText(code, {
+    default_branch_unreachable: "architecture.docsAction.refused.defaultBranch",
     agents_config_unavailable: "architecture.docsAction.refused.runtime",
     runtime_not_enabled: "architecture.docsAction.refused.runtime",
     runtime_unavailable: "architecture.docsAction.refused.runtime",
@@ -183,7 +185,7 @@ export function ArchitectureDocsActionBar(props: {
   };
 
   return (
-    <View testID="arch-docs-action-bar" class="flex-row flex-wrap items-center gap-2">
+    <View testID="arch-docs-action-bar" class="min-w-0 shrink flex-row flex-wrap items-center gap-2">
       <If when={currentStatus()}>
         {(status) => (
           <>
@@ -220,6 +222,13 @@ export function ArchitectureDocsActionBar(props: {
           </>
         )}
       </If>
+      <If when={running() ? null : currentStatus()}>
+        {(status) => (
+          <Text testID="arch-docs-action-hint" class="min-w-0 max-w-full text-xs text-muted-foreground">
+            {t(`architecture.docsAction.hint.${architectureDocsModeForAction(buttonAction())}.${status().delivery}` as OperatorMessageKey)}
+          </Text>
+        )}
+      </If>
       <If when={activeRun()}>
         {(run) => (
           <If when={run().state !== "running"}>
@@ -235,7 +244,7 @@ export function ArchitectureDocsActionBar(props: {
                 {run().state === "completed" && run().delivery === "local_branch"
                   ? t("architecture.docsAction.result.local")
                   : run().delivery === "up_to_date"
-                    ? t("architecture.docsAction.result.upToDate")
+                    ? t(`architecture.docsAction.result.upToDate.${currentStatus()?.delivery ?? "local_branch"}` as OperatorMessageKey)
                     : t("architecture.docsAction.result.failed")}
               </Badge>
               <If when={run().branch}>

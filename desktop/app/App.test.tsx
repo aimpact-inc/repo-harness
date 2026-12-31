@@ -1260,12 +1260,24 @@ describe("Batch 3C headless native views", () => {
     await app.waitFor("id:office-conversation-opened");
   });
 
+  test("the text beside the docs run button stays on the page at the minimum window size", async () => {
+    const app = await open("./test-entries/Batch3CEntry.tsx", { width: 920, height: 620 });
+    await app.press("id:switch-arch");
+    const page = app.layout("id:architecture-workspace")!;
+    for (const id of ["arch-docs-action-bar", "arch-docs-action-hint"]) {
+      const box = app.layout(`id:${id}`)!;
+      expect(box.x + box.width).toBeLessThanOrEqual(page.x + page.width);
+    }
+  });
+
   test("ArchitectureWorkspace navigates the map, its decision layer, history and the module drawer", async () => {
     const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-arch");
     expect(app.shows("id:architecture-workspace")).toBe(true);
     expect(app.shows("id:arch-docs-action-bar")).toBe(true);
     expect(app.shows("id:arch-docs-action-button")).toBe(true);
+    // The page says before the start what the button does.
+    expect(app.texts("id:arch-docs-action-hint").join(" ")).toBe(translate("en", "architecture.docsAction.hint.cli.pull_request"));
     expect(app.shows("id:arch-open-archimap")).toBe(true);
     expect(app.shows("id:arch-view-modules")).toBe(true);
     expect(app.shows("id:arch-tab-map")).toBe(true);
