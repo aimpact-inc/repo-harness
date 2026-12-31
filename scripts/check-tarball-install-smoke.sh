@@ -101,8 +101,12 @@ const scripts = new Set([
   "scripts/skill-surface-select.ts",
   "scripts/sync-codex-installed-copies.sh",
 ]);
+const manifest = await Bun.file("package.json").json();
+const referenceDocs = manifest.files.filter((path) => path.startsWith("docs/reference-configs/"));
 const required = [
   ...scripts,
+  ...referenceDocs,
+  "references/tech-stacks.md",
   "AGENTS.md",
   "CLAUDE.md",
   "src/pi/extension.ts",
@@ -135,10 +139,12 @@ const retired = [
   "scripts/factor-lab-reject.sh",
   "scripts/factor-lab-check.sh",
   "scripts/heartbeat-triage.sh",
-  "assets/reference-configs/heartbeat-triage.md",
+  "docs/reference-configs/heartbeat-triage.md",
 ];
 const missing = required.filter((file) => !files.has(file));
-const leaked = [...files].filter(file => file.startsWith("scripts/") ? !scripts.has(file) : retired.includes(file));
+const leaked = [...files].filter(file => file.startsWith("scripts/") ? !scripts.has(file) : retired.includes(file)
+  || file.startsWith("assets/reference-configs/")
+  || (file.startsWith("docs/reference-configs/") && !referenceDocs.includes(file)));
 const aiHooks = [...files].filter((file) => file.startsWith(".ai/hooks/"));
 if (missing.length > 0 || leaked.length > 0 || aiHooks.length > 0) {
   if (missing.length > 0) {

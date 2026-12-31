@@ -1252,8 +1252,8 @@ rh docs show harness-overview
 
 Hook handler changes go to `src/cli/hook/`. Operator helpers live in
 `scripts/` and run through `rh run <helper>`. Reference docs are canonical under
-`assets/reference-configs/` and projected into `docs/reference-configs/`;
-`bun run check:reference-configs` verifies that projection.
+`docs/reference-configs/`; `package.json` lists the shipped subset.
+`bun run check:reference-configs` verifies the generated regions.
 
 ## Acknowledgements and dependency shape
 

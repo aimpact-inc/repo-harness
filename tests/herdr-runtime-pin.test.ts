@@ -189,7 +189,7 @@ test("Herdr skill renderer loads from an npm package path under Node", () => {
   const root = mkdtempSync(join(tmpdir(), "herdr-render-package-"));
   try {
     const packageRoot = join(root, "node_modules", "repo-harness");
-    for (const file of ["src/cli/commands/herdr-skill-render.mjs", "assets/reference-configs/herdr-skill-context.md"]) {
+    for (const file of ["src/cli/commands/herdr-skill-render.mjs", "docs/reference-configs/herdr-skill-context.md"]) {
       const target = join(packageRoot, file);
       mkdirSync(join(target, ".."), { recursive: true });
       writeFileSync(target, readFileSync(join(ROOT, file)));

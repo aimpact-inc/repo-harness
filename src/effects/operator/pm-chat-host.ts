@@ -60,7 +60,7 @@ export class PmChatError extends Error {
   }
 }
 
-const RULES = fileURLToPath(new URL('../../../assets/reference-configs/whiteboard.md', import.meta.url));
+const RULES = fileURLToPath(new URL('../../../docs/reference-configs/whiteboard.md', import.meta.url));
 
 const systemPrompt = () => `You are the PM of one software project. The owner sees the project's whiteboard on a page and talks with you beside it. The whiteboard gives a person the abstract view of the project, and this conversation is how you two align. The whiteboard is also your only long-term memory: what is not on it or in a linked source is lost.
 

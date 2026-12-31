@@ -394,7 +394,7 @@ describe("repo-harness action command skills", () => {
     expect(triage).not.toContain("This reference adds privacy, billing");
 
     const archEv = flat(readFileSync(join(COMMAND_ROOT, "repo-harness-check/references/architecture-evidence.md"), "utf-8"));
-    const extTooling = flat(readFileSync(join(ROOT, "assets/reference-configs/external-tooling.md"), "utf-8"));
+    const extTooling = flat(readFileSync(join(ROOT, "docs/reference-configs/external-tooling.md"), "utf-8"));
     expect(archEv).not.toContain("waits for the owner's GO");
     expect(archEv).toContain("merges on green CI");
     expect(extTooling).not.toContain("owner's GO to merge the rolling PR");
@@ -409,9 +409,9 @@ describe("repo-harness action command skills", () => {
     const acceptor = flat(readReference("repo-harness-issue-flow", "acceptor.md"));
     expect(orchestrator).toContain("autopilot_park_required");
     expect(acceptor).toContain("Dual High (2 parallel reviews)");
-    const flow = flat(readFileSync(join(ROOT, "assets/reference-configs/agentic-development-flow.md"), "utf-8"));
-    const globalRules = flat(readFileSync(join(ROOT, "assets/reference-configs/global-working-rules.md"), "utf-8"));
-    const overview = flat(readFileSync(join(ROOT, "assets/reference-configs/harness-overview.md"), "utf-8"));
+    const flow = flat(readFileSync(join(ROOT, "docs/reference-configs/agentic-development-flow.md"), "utf-8"));
+    const globalRules = flat(readFileSync(join(ROOT, "docs/reference-configs/global-working-rules.md"), "utf-8"));
+    const overview = flat(readFileSync(join(ROOT, "docs/reference-configs/harness-overview.md"), "utf-8"));
     expect(flow).toContain("merge_outcome_unknown");
     expect(globalRules).not.toContain("Security stays with the owner: credentials, tokens and secrets; permissions");
     expect(globalRules).toContain("list narrowed 2026-11-16");

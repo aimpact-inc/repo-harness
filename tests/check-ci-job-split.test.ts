@@ -439,7 +439,7 @@ describe('single affected verification and daily fallback', () => {
   });
 
   test('a root parameter of an exported entry with no local caller keeps the real global rules consumer', async () => {
-    const rules = 'assets/reference-configs/global-working-rules.md';
+    const rules = 'docs/reference-configs/global-working-rules.md';
     const sources = new Map([
       [rules, '# Rules'],
       ['src/cli/installer/global-context.ts', readFileSync(join(ROOT, 'src/cli/installer/global-context.ts'), 'utf8')],

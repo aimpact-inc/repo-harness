@@ -111,8 +111,8 @@ After `rh update` installs both host blocks, `rh upgrade --apply` can remove
 released root rules when Git HEAD and the index hold the same file bytes.
 `assets/workflow-contract.v1.json` is the contract.
 
-- Reference docs: `assets/reference-configs/` is the canonical set.
-  `docs/reference-configs/` is its byte-identical projection. Run
+- Reference docs: `docs/reference-configs/` is the canonical set.
+  `package.json` lists the shipped subset. Run
   `bun scripts/sync-reference-configs.ts --check` after an edit.
 - Install, update and package managers: [External tooling](external-tooling.md).
 - Documentation profile: `minimal-agentic` by default. Required docs are

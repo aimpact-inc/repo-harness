@@ -24,7 +24,6 @@ import { buildProgram } from "../src/cli/index";
 const SCANNED = [
   /^assets\/skills\/.+\.md$/,
   /^assets\/skill-commands\/.+\.md$/,
-  /^assets\/reference-configs\/.+\.md$/,
   /^docs\/reference-configs\/.+\.md$/,
   /^docs\/(?:usage|bot-onboarding|control-bot-boundary|kanban-runtime-status)\.md$/,
   /^docs\/architecture\/overview\.md$/,

@@ -403,10 +403,10 @@ describe('setup check command', () => {
       });
       expect(report.checks.find((entry) => entry.id === 'global-rules.codex')?.status).toBe('ok');
       const crlfSource = join(repo, 'crlf-source');
-      mkdirSync(join(crlfSource, 'assets', 'reference-configs'), { recursive: true });
+      mkdirSync(join(crlfSource, 'docs', 'reference-configs'), { recursive: true });
       for (const name of ['global-working-rules.md', 'harness-workflow.md']) {
-        const raw = readFileSync(join(ROOT, 'assets', 'reference-configs', name), 'utf8');
-        writeFileSync(join(crlfSource, 'assets', 'reference-configs', name), raw.replace(/\r?\n/g, '\r\n'));
+        const raw = readFileSync(join(ROOT, 'docs', 'reference-configs', name), 'utf8');
+        writeFileSync(join(crlfSource, 'docs', 'reference-configs', name), raw.replace(/\r?\n/g, '\r\n'));
       }
       expect(currentRulesBlock(crlfSource)).toBe(currentRulesBlock());
     });

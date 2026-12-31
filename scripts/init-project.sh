@@ -82,7 +82,7 @@ create_project() {
             esac
             ;;
         structure)
-            echo -e "${YELLOW}Plan $STACK: structure only. Writing the harness structure; the stack is not installed. Build the stack from references/tech-stacks.md.${NC}"
+            echo -e "${YELLOW}Plan $STACK: structure only. Writing the harness structure; the stack is not installed. Build the stack from $SCRIPT_DIR/../references/tech-stacks.md.${NC}"
             mkdir "$PROJECT_NAME"
             cd "$PROJECT_NAME"
             ;;

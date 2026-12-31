@@ -133,7 +133,7 @@ describe("Bootstrap Script Contracts", () => {
     for (const line of RETIRED_CLI_LINES.excluded) expect([line, namesRetiredCli(line)]).toEqual([line, false]);
     // The shipped rules name this repository by its slug outside the markers, so a user who pastes that
     // profile must not get a notice on every update (#2799).
-    const shipped = read("assets/reference-configs/global-working-rules.md").split("\n");
+    const shipped = read("docs/reference-configs/global-working-rules.md").split("\n");
     expect(shipped.some((line) => line.includes("aimpact-inc/repo-harness"))).toBe(true);
     expect(shipped.filter((line) => /[A-Za-z0-9-]+\/repo-harness/u.test(line)).filter(namesRetiredCli)).toEqual([]);
   });
@@ -147,7 +147,7 @@ describe("Bootstrap Script Contracts", () => {
     expect(pkg.bin.rh).toBe("src/cli/index.ts");
     expect(pkg.bin["repo-harness-hook"]).toBe("dist/hook-entry.js");
     expect(pkg.files).toContain("assets/");
-    expect(pkg.files).not.toContain("docs/reference-configs/");
+    expect(pkg.files.filter((file: string) => file.startsWith("docs/reference-configs/"))).toHaveLength(24);
     const version = spawnSync(process.execPath, [pkg.bin.rh, "--version"], { cwd: ROOT, encoding: "utf8" });
     expect(version.status, version.stderr).toBe(0);
     expect(version.stdout.trim()).toBe(pkg.version);
