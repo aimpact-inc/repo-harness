@@ -309,7 +309,7 @@ const LINE_PREFIX = /[ \t]*(?:[-*+<>|→•]|\[(?=[\w-]+:[ \t])|\[[^[\]\n]{0,64}
 // The line number or diff marker before the indentation of a quoted file.
 const LINE_GUTTER = /[ \t]*\d+(?:→|\t|:|[ \t]*\|)|[+>]/uy;
 // A value without quotes that is not a credential: an empty value, a workflow or template expression, an environment variable of code, or a type.
-const PLAIN_VALUE = /^(?:~|null|none|redacted|true|false|yes|no|on|off|undefined|\d{1,3}|\$?\{\{[^{}]*\}\}|(?:process\.|import\.meta\.)?env\.\w+|(?:readonly )?(?:string|number|boolean|unknown|object|any|str|String)(?:\[\])?(?: \| (?:string|number|null|undefined|None))*)[,;]?$/iu;
+const PLAIN_VALUE = /^(?:~|null|none|redacted|true|false|yes|no|on|off|undefined|\d{1,3}|\$\{\{[^{}]*\}\}|\{\{-?\s*[\w.$]+(?:\s*\|\s*\w+)*\s*-?\}\}|(?:process\.|import\.meta\.)?env\.\w+|(?:readonly )?(?:string|number|boolean|unknown|object|any|str|String)(?:\[\])?(?: \| (?:string|number|null|undefined|None))*)[,;]?$/iu;
 // JSON text has no other values without quotes.
 const JSON_PLAIN = /^(?:-?\d[\d.e+-]*|true|false|null)[\s,}\]]*$/iu;
 // An explanation after a usual word, for example `password: the password of the account`.
@@ -468,11 +468,49 @@ function bracketed(value: string): boolean {
   return true;
 }
 
-/** A value with its name. `start` and `end` are places in the text. */
+// The text after a string or a bracket pair that ends a value: the end, or the next pair of compact JSON.
+const WORD_END = /^[;)\]}]*(?:$|,(?:$|["'[{]|[\w$.-]+:))/u;
+const WORD_PART = /"(?:[^"\\]|\\.)*"|'[^']*'|[[\]{},:]|\$\w+|\$\{\w+\}|[\w.+-]+/uy;
+/** True for a value of one word that starts with a bracket or a quote but is no list, object or string, for example `[{x` or `""x`. */
+function oddWord(value: string): boolean {
+  const word = withoutComment(value);
+  // In `"a # b"`, the `#` starts no comment.
+  if (/\s/u.test(word) || MASKED.test(word) || word !== value.trimEnd() && /["']/u.test(value.slice(word.length))) return false;
+  if (/^["']/u.test(word)) {
+    const end = word.startsWith("'") ? /^'(?:[^']|'')*'/u.exec(word)?.[0].length ?? 0 : stringEnd(word, 0, '"') + 1;
+    return end === 0 ? word.length > 1 : !WORD_END.test(word.slice(end));
+  }
+  if (!/^[[{]/u.test(word) || word.startsWith('{') && readable(word)) return false;
+  const stack: string[] = [];
+  let reference = false;
+  let previous = '';
+  WORD_PART.lastIndex = 0;
+  for (let part = WORD_PART.exec(word)?.[0]; part !== undefined; part = WORD_PART.exec(word)?.[0]) {
+    const next = word[WORD_PART.lastIndex];
+    if (part === '[' || part === '{') {
+      if (/[^[{,:]$/u.test(previous)) return true;
+      stack.push(part);
+    } else if (part === ']' || part === '}') {
+      if (stack.pop() !== (part === ']' ? '[' : '{')) return true;
+      if (stack.length === 0) return !WORD_END.test(word.slice(WORD_PART.lastIndex));
+    } else if (part !== ',' && part !== ':') {
+      if (/[^[{,:]$/u.test(previous)) return true;
+      const key = stack.at(-1) === '{' && previous !== ':';
+      if (key ? next !== ':' || part.startsWith('$') : !/^["'$]/u.test(part) && stack.includes('{') && !JSON_PLAIN.test(part)) return true;
+      if (part.startsWith('$')) reference = true;
+    }
+    previous = part;
+    if (next === undefined) return reference;
+  }
+  return true;
+}
+
+/** A value with its name. `start` and `end` are places in the text. A `literal` value is not a reference. */
 interface NamedValue {
   readonly name: string;
   readonly start: number;
   readonly end: number;
+  readonly literal?: boolean;
 }
 
 /** Finds each value without quotes that a line gives to a secret name, as in YAML and in a header, with the lines that continue it. */
@@ -508,7 +546,7 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
   };
   const add = (name: string, start: number, end: number, header = false) => {
     if (header) {
-      values.push({ name, start, end });
+      values.push({ name, start, end, literal: oddWord(text.slice(start, end)) });
       return;
     }
     // The quotes of a value stay.
@@ -517,8 +555,14 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
     const from = start + quote.length;
     const to = end - close;
     const value = quote === '' ? withoutComment(text.slice(from, to)) : text.slice(from, to).trim();
-    if (readable(value)) return;
-    values.push({ name, start: from, end: to });
+    // In `"$x`, the quote has no pair, so the value is not a reference.
+    const literal = quote !== '' && close === 0 && value !== '';
+    if (!literal && readable(value)) return;
+    values.push({ name, start: from, end: to, literal });
+  };
+  // A last comma stays.
+  const odd = (name: string, start: number, word: string) => {
+    values.push({ name, start, end: start + word.length - (word.endsWith(',') ? 1 : 0), literal: true });
   };
   /** Finds the items of a list below its name, or the text of a value that starts below its name. */
   const below = (name: string, index: number, column: number) => {
@@ -543,7 +587,9 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
       const { first, end } = lines[at]!;
       const start = first + /^(?:-[ \t]+)*/u.exec(text.slice(first, end))![0].length;
       const last = lastLine(at, dash);
-      if (start < end && entryAt(start, end)?.spaced !== true && !bracketed(withoutComment(text.slice(start, end)))) add(name, start, lines[last]!.end);
+      const item = withoutComment(text.slice(start, end));
+      if (oddWord(text.slice(start, end)) && last === at) odd(name, start, item);
+      else if (start < end && entryAt(start, end)?.spaced !== true && !bracketed(item)) add(name, start, lines[last]!.end);
       at = filled(last + 1);
     }
     return index;
@@ -594,6 +640,12 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
         const word = HEADER_WORD.test(value) || name.length === 6 && /^[^\s=]+=/u.test(value);
         if (HEADER_PLAIN.test(value) && !/^\d{4}/u.test(value) && lastLine(index, column) === index || usual && !word && first !== place && !(nested && index === 0) || !name.includes('-') && first !== place && PROSE.test(value)) break;
       } else {
+        // `check:token` is not an entry. A line such as `apikey:x` is a header.
+        const whole = /^[\w-]+$/u.test(name) && /^[ \t]*(?:(?:[-*<>+]|\d+\.)[ \t]+)*$/u.test(text.slice(lines[index]!.start, place));
+        if ((spaced || usual || whole) && oddWord(value) && !(/^["']/u.test(shown) && stringEnd(shown, 0, shown[0]!) === -1)) {
+          odd(name, start, shown);
+          break;
+        }
         if (bracketed(shown)) break;
         const quote = /^["']/u.exec(value)?.[0];
         YAML_SINGLE.lastIndex = start;
@@ -603,8 +655,6 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
           values.push({ name, start: start + 1, end: close });
           break;
         }
-        // `check:token` is not an entry. A line such as `apikey:x` is a header.
-        const whole = /^[\w-]+$/u.test(name) && /^[ \t]*(?:(?:[-*<>+]|\d+\.)[ \t]+)*$/u.test(text.slice(lines[index]!.start, place));
         if (quoted && JSON_PLAIN.test(value) || !spaced && !((usual || whole) && HEADER_WORD.test(shown)) || usual && !HEADER_WORD.test(shown) || !compound && PROSE.test(shown)) break;
         if (value.endsWith(',')) to--;
       }
@@ -755,7 +805,7 @@ function entrySpans(text: string): RedactionSpan[] {
       return low < strings.length && strings[low]!.start <= place ? strings[low]!.size : 0;
     };
 
-    for (const { name, start, end } of [...values, ...lineValues(view, place => around(place) === 3, nested)]) hide(name, start, view.slice(start, end));
+    for (const { name, start, end, literal } of [...values, ...lineValues(view, place => around(place) === 3, nested)]) hide(name, start, view.slice(start, end), literal);
 
     let last = 0;
     let hidden = false;
@@ -814,7 +864,7 @@ function entrySpans(text: string): RedactionSpan[] {
       if (!secretName(name) || around(start - 1) > 0) continue;
       const value = view.slice(start).split('`', 1)[0]!.split('\n', 1)[0]!.trimEnd();
       if (HEADER_PLAIN.test(value)) continue;
-      if (/-|^authorization$/iu.test(name) || (!readable(value) || /^(?:[A-Z]|authorization$)/u.test(name)) && HEADER_WORD.test(value) || /^[^A-Z].*:[ \t]+$/u.test(match[0].slice(1).trimStart()) && !readable(value) && !PROSE.test(value)) hide(name, start, value);
+      if (/-|^authorization$/iu.test(name) || (!readable(value) || /^(?:[A-Z]|authorization$)/u.test(name)) && HEADER_WORD.test(value) || /^[^A-Z].*:[ \t]+$/u.test(match[0].slice(1).trimStart()) && !readable(value) && !PROSE.test(value)) hide(name, start, value, oddWord(value));
     }
 
     for (const { start, end } of unsure) {

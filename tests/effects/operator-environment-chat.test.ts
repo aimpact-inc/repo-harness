@@ -373,6 +373,15 @@ describe('environment chat contract', () => {
         [`a: b\ntoken: ${start}hunter2\nc: d`, 'a: b\ntoken: [REDACTED]\nc: d'],
         [JSON.stringify({ headers: [`apikey: ${start}hunter2`] }), '{"headers":["apikey: [REDACTED]"]}'],
       ] as const),
+      ...['[{hunter2', '[$hunter2', "{'hunter2", '{"hunter2', '{$:hunter2', '[1{hunter2~', '""]hunter2', "''${x}hunter2", '{{#k!hunter2}}', '[{hunter2}]'].flatMap(value => [
+        [`Host: a\r\npassword: ${value}\r\n\r\n`, 'Host: a\npassword: [REDACTED]\n\n'],
+        [JSON.stringify({ headers: [`password: ${value}`] }), '{"headers":["password: [REDACTED]"]}'],
+      ] as const),
+      ...['"$hunter2', '"<hunter2>', "'$hunter2"].flatMap(value => [
+        [`password: ${value}\na: b`, `password: ${value[0]}[REDACTED]\na: b`],
+        [`Authorization: ${value}`, 'Authorization: [REDACTED]'],
+      ] as const),
+      ['secrets:\n  - "{hunter2 # hunter2"\n  - b', 'secrets:\n  - "[REDACTED]"\n  - [REDACTED]'],
       ['token: [redacted]hunter2', 'token: [REDACTED]'],
       ['password: {a: b}hunter2', 'password: [REDACTED]'],
       ['{token: []hunter2, a: b}', '{token: [][REDACTED], a: b}'],
@@ -384,7 +393,7 @@ describe('environment chat contract', () => {
       ['password="a"b"hunter2"', 'password="[REDACTED]"[REDACTED]"[REDACTED]"'],
       ["client_secret = '''a hunter2 token=", "client_secret = '''[REDACTED]"],
     ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
-    for (const plain of ['{"hotkey":"ctrl+k","monkey":"example"}', `a = 'token=' # c\nn = "password: "`, 'failed: token=[redacted]. Run: rh upgrade', 'token: [redacted]. Run it again', "'home.problem.key': 'Problem'"]) {
+    for (const plain of ['{"hotkey":"ctrl+k","monkey":"example"}', `a = 'token=' # c\nn = "password: "`, 'token: [$a,$b]', 'token: {{ .Values.token | quote }}', '"api_key": [{\n', 'token: {value:\n  a: b', 'failed: token=[redacted]. Run: rh upgrade', 'token: [redacted]. Run it again', "'home.problem.key': 'Problem'"]) {
       expect(publicEnvironmentChatText(plain, null)).toBe(plain);
     }
     const start = performance.now();
