@@ -318,6 +318,9 @@ describe('safety hook: edit route', () => {
       mkdirSync(cwd, { recursive: true }); mkdirSync(home, { recursive: true });
       initRepo(cwd);
       const patch = (body: string) => ({ command: `*** Begin Patch\n${body}\n*** End Patch` });
+      symlinkSync(OUTSIDE, join(cwd, 'external-link'));
+      expect(hostEdit(cwd, home, patch('*** Update File: external-link\n@@\n-a\n+b'), 'codex').status).toBe(2);
+      expect(hostEdit(cwd, home, patch('*** Delete File: external-link'), 'codex').status).toBe(0);
       for (const host of ['claude', 'codex'] as const) {
         for (const toolInput of [
           { file_path: OUTSIDE }, patch(`*** Update File: ${OUTSIDE}\n@@\n-a\n+b`), patch(`*** Delete File: ${OUTSIDE}`),

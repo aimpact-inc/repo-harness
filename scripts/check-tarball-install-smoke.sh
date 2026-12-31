@@ -987,11 +987,10 @@ function invoke(event, handler, extra = {}, env = {}) {
   return result.stdout.length ? JSON.parse(result.stdout.toString()) : null;
 }
 
-const bash = hooks.PreToolUse.find(group => group.matcher === 'run_command').hooks[0];
+if (hooks.PreToolUse.some(group => group.matcher.split('|').includes('run_command'))) throw new Error('Unexpected Antigravity command hook');
 const edit = hooks.PreToolUse.find(group => group.matcher.split('|').includes('write_file')).hooks[0];
 invoke('SessionStart', hooks.SessionStart[0]);
 for (const [handler, toolCall, decision] of [
-  [bash, { name: 'run_command', args: { CommandLine: 'cat .env' } }, 'deny'],
   // The hook only judges the target path. It never opens or edits this file.
   [edit, { name: 'write_file', args: { Path: '/etc/hosts' } }, 'deny'],
 ]) {
