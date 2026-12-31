@@ -121,6 +121,7 @@ Reuse the canonical bundled Repo-Harness skill catalog, role boundary and existi
 | Identify affected responsibilities, architecture constraints and ADRs; choose a long-term refactor | Architecture skill and feature-tree map-reading guidance; read the relevant project capability and ADR rather than the entire model |
 | Split work, link dependencies, dispatch or correct a worker, inspect reports and accept delivery | Issue-flow skill and its coordinator, board, replan and acceptor references; use current authorized RH tools and the existing approval contract |
 | Read capability, availability, quota and waiting facts | Existing seat capability/dispatch guidance and current observed resource facts |
+| Configure or understand Herdr collaborators, connected machines and execution direction | Canonical Herdr skill/context and machine setup reference; inspect existing authorized topology and choose the relevant direction |
 
 Keep a single maintained routing index as the implementation replaces the old orchestrator model. Reconcile obsolete instructions with the new role and tool contracts, including old role names, required routing fields and historical entrypoints; do not leave two conflicting instructions in different harnesses. When the user's request concerns multiple domains, open their relevant guides in order and retain source references for the decision, not the text of every manual as long-term memory.
 
@@ -164,6 +165,19 @@ Compare [the OAR harness plan #4733](https://github.com/aimpact-inc/repo-harness
 - **One project registry/configuration.** The project-scoped PM identifier and eligible/default harness/model choices are separate from a transport identity, account identity and native session. OAR reports capability and quota; RH applies its existing policies and preserves unknown readings. The same account's known shared allowance is not a separate quota per project.
 - **Compatibility evidence.** Claude reports successful Mac probes for Claude, Pi and Antigravity with the PM read-only tool, with duplicate read calls observed in Pi. Codex session opened but no PM turn ran because quota was exhausted. These are author-reported probes, not independent verified acceptance. Require repeatable deterministic contract tests on the exact pinned dependency and a built/packaged smoke under RH's supported runtime (OAR declares Node 24+, not Bun). Real read-only harness acceptance is separate, on authorized devices with available capacity; include failed/unknown outcomes, cancel, cleanup and stale events. Do not use the user's exhausted Codex quota to verify this plan.
 - **Later entrances.** A messenger may later be a client of the same authorized project Bot after Step 2, not another manager. Do not introduce Telegram or other messenger copying, credentials, owner claims or a new message store in the harness slice. Evaluate the owner's chosen channel separately and use project-scoped access and the same accepted input lifecycle.
+
+### Herdr execution fabric and machine collaboration
+
+The Brain runs the PM turn; herdr-core is the existing execution fabric for workers, terminal observations and the owner's connected machines. These are different capabilities. A PM must know which machines are already connected, which connection direction and project/task purpose the owner configured, their observed readiness, and which operations can actually be performed. Reuse RH's existing Herdr integration, capacity observation, labels, worktree and mailbox sources; do not invent a second machine registry or bypass the current dispatch and receipt boundaries.
+
+The owner may ask the PM to configure a named machine using the canonical Herdr skill. Resolve the source, target, alias, purpose (e.g. test or self-host CI), approved project/scope and direction. Use the installed herdr-core version's manual and official [Herdr machine documentation](https://github.com/herdrdev/herdr-core/blob/master/docs/machines.md) for supported setup; check the existing connection first and use the authorized setup path. Do not infer authority or set up credentials, installs, reverse connections, CI runner registration or unrelated machine changes without the corresponding owner authorization.
+
+| Topology | Meaning |
+| --- | --- |
+| One-way | A may call B for the specified purpose. A designated test machine can return its result/CI evidence over the approved path; that is not permission for B to initiate work on A. |
+| Mutual | Both A → B and B → A are explicitly configured and independently verified. A connected endpoint or a successful return message does not prove a reverse call is configured. Each direction retains its own scope, identities and authorization. |
+
+The current RH `capacity.allowed_machine_aliases` is an observation allowlist, not a remote execution grant. At the current code baseline the remote capacity projection lists connection status, but does not establish installed runtimes or available slots, and local board dispatch excludes remote terminals. Treat those as unknown until a verified appropriate adapter supplies the facts. The first scope for one-way machines is explicitly authorized test/CI work, not automatic cross-project or remote worker dispatch. Check the desired topology by source and direction, then validate with a harmless read-only status/identity check and an authorized bounded test fixture when available. Disconnection and unknown outcomes are not successful dispatch or proof that a job did not run; reconcile the task and receipt before retrying. The PM reports unavailable directions and keeps decisions at their authorizing source.
 
 ### Where the Bot runs
 
@@ -261,4 +275,4 @@ Run this once with real harnesses after step 4:
 ## Not in this plan
 
 - A new task database, model runtime, sandbox, command filter or review scheduler.
-- Worker-runtime changes, workers on other computers, or enabling unverified harnesses merely because they appear in the catalog.
+- Replacing the worker-runtime integration, automatic cross-project or remote worker dispatch, or enabling unverified harnesses merely because they appear in the catalog. Owner-authorized connected test/CI machines are a distinct Herdr capability.
