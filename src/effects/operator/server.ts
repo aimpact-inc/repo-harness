@@ -586,7 +586,7 @@ export async function startOperatorServer(
     ? startTestsCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot })
     : null;
   const direction = options.direction_collector && !options.read_direction
-    ? startDirectionCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot })
+    ? startDirectionCollector({ env: options.env, read_github: devActivity?.read_github ?? (() => undefined) })
     : null;
   const architectureMap = options.architecture_map_collector && !options.read_architecture_map
     ? startArchitectureMapCollector({

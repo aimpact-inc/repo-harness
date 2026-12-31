@@ -246,8 +246,8 @@ describe("workspace location round-trip and validation", () => {
     expect(parseWorkspaceLocation("#pages/demo/extra")).toEqual(DEFAULT_LOCATION);
   });
 
-  test("lists exactly the six sidebar pages in sidebar order", () => {
-    expect(WORKSPACES.map((entry) => entry.id)).toEqual(["home", "chat", "board", "architecture", "docs", "environment"]);
+  test("lists exactly the sidebar pages in sidebar order", () => {
+    expect(WORKSPACES.map((entry) => entry.id)).toEqual(["home", "whiteboard", "chat", "board", "architecture", "docs", "environment"]);
   });
 
   test("falls back to DEFAULT_LOCATION for the removed Worktrees workspace", () => {
@@ -345,7 +345,7 @@ describe("NSH desktop shell rendering", () => {
     expect(app.shows("id:nav-item-repositories")).toBe(false);
     expect(app.shows("id:header-repository")).toBe(true);
     expect(app.shows("id:rail-chats")).toBe(true);
-    for (const page of ["home", "chat", "board", "architecture", "docs", "environment"]) {
+    for (const page of ["home", "whiteboard", "chat", "board", "architecture", "docs", "environment"]) {
       expect(app.shows(`id:nav-item-${page}`)).toBe(true);
     }
     expect(app.shows("id:nav-item-pages")).toBe(false);

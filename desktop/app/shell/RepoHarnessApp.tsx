@@ -157,6 +157,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
       hydrateThemePreference(),
       hydrateOperatorLocale(),
       rail.hydrate(),
+      store.hydrateRepository(),
     ]);
     launchHost();
   }

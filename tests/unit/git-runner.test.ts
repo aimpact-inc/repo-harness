@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, relative } from 'node:path';
+import { join, parse, relative } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { initGitRepo, tmpWorkspace } from '../helpers/repo-fixture';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
 import { runGit } from '../../src/effects/git/run-git';
@@ -329,6 +330,17 @@ exit 3
     }
   });
 
+  test('an async git child starts outside its repository, so a macOS access dialog cannot hold the parent', async () => {
+    const root = realpathSync(tmpWorkspace('git-runner-directory'));
+    try {
+      const gitBin = writeGit(root, `#!${process.execPath}\nconsole.log(JSON.stringify([process.cwd(), ...process.argv.slice(2)]));\n`);
+      const started = [parse(process.execPath).root, '-C', root, 'status'];
+      expect(JSON.parse(await gitExecFile(['status'], { gitBin, cwd: root }))).toEqual(started);
+      const child = spawnGit(['status'], { gitBin, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] });
+      expect(JSON.parse(await text(child.stdout!))).toEqual(started);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   test('an async git abort waits until the child exits and an already aborted read starts no child', async () => {
     const root = tmpWorkspace('git-runner-abort');
     const ready = join(root, 'ready');
@@ -357,11 +369,11 @@ exit 3
     const gate = tmpWorkspace('operator-doc-session-git-hang');
     const wrapper = join(gate, 'git');
     writeFileSync(wrapper, ['#!/bin/sh',
-      'if [ "$1" = hang ]; then',
+      'case "$*" in *hang)',
       "  trap '' TERM",
       `  echo $$ > '${gate}/pid'`,
-      '  exec sleep 30',
-      'fi',
+      '  exec sleep 30;;',
+      'esac',
       `exec '${realGit}' "$@"`, ''].join('\n'), { mode: 0o755 });
     const repo = tmpWorkspace('operator-doc-session-hang-repo');
     try {

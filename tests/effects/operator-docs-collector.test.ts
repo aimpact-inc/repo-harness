@@ -93,7 +93,7 @@ test('the listing comes from the remote-tracking ref of the GitHub default branc
   expect(JSON.stringify(cache.tree)).not.toContain(f.root);
   // Read-only argv: the remote lookup and one resident cat-file; no fetch, no ref or index write.
   const argv = readFileSync(f.log, 'utf8').trim().split('\n');
-  expect(argv).toEqual(['config --local --null --get-regexp ^remote\\..*\\.url$', '--no-optional-locks cat-file --batch-command']);
+  expect(argv).toEqual([`-C ${f.root} config --local --null --get-regexp ^remote\\..*\\.url$`, `-C ${f.root} --no-optional-locks cat-file --batch-command`]);
   expect(docs.read('repo_unknown')).toEqual({ state: 'unavailable', reason: 'repository_not_found' });
 });
 
@@ -182,12 +182,12 @@ test('a dead cat-file process stays dead for reads until the next cycle restarts
 test('a close during the remote lookup starts no cat-file process and no scan', async () => {
   const f = fixture();
   const slow = join(dirname(f.gitBin), 'git-slow');
-  writeFileSync(slow, `#!/bin/sh\ncase "$*" in config*) sleep 1;; esac\nexec '${f.gitBin}' "$@"\n`);
+  writeFileSync(slow, `#!/bin/sh\ncase "$*" in *' config '*) sleep 1;; esac\nexec '${f.gitBin}' "$@"\n`);
   chmodSync(slow, 0o755);
   const docs = startDocsCollector({ env: f.env, read_dev_activity: () => activity(f.id, 'owner/repo', 'main'), git_bin: slow, interval_ms: 60_000 });
   // The lookup is spawned before startDocsCollector returns, and close() waits for the cycle to end.
   await docs.close();
-  expect(readFileSync(f.log, 'utf8').trim().split('\n')).toEqual(['config --local --null --get-regexp ^remote\\..*\\.url$']);
+  expect(readFileSync(f.log, 'utf8').trim().split('\n')).toEqual([`-C ${f.root} config --local --null --get-regexp ^remote\\..*\\.url$`]);
   expect(existsSync(f.pids)).toBe(false);
 });
 

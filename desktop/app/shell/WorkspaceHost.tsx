@@ -1,10 +1,12 @@
-import { cleanup, computed, effect, View } from "nsh";
+import { cleanup, computed, effect, signal, View } from "nsh";
 import type { OperatorStore } from "../api/client";
 import { createSnapshotLoader, PENDING_READ_MS } from "../api/observation";
 import { registeredLabel } from "../api/reads";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
+import type { EntryPlan } from "../features/architecture/architecture-plan";
 import { BoardPage } from "../features/board/BoardPage";
 import { ConversationPage } from "../features/conversation/ConversationPage";
+import { DirectionView } from "../features/direction/DirectionView";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { HomePage } from "../features/home/HomePage";
@@ -71,6 +73,10 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
       ? { id, label: registeredLabel(repositories, id) }
       : null;
   });
+
+  // The entry of the whiteboard that the architecture map shows, for the repository that has it.
+  const planned = signal<{ readonly repositoryId: string; readonly plan: EntryPlan } | null>(null);
+  const plan = () => (planned()?.repositoryId === props.store.selectedRepoId() ? planned()!.plan : null);
 
   const setupPending = computed(() => {
     const d = setupLoader.data();
@@ -155,6 +161,24 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
+      <If when={workspace() === "whiteboard" ? props.store.selectedRepoId() : null}>
+        {(repositoryId) => (
+          <View testID="whiteboard-page" class="flex-1 min-h-0 p-4">
+            <DirectionView
+              origin={props.origin}
+              repositoryId={repositoryId()}
+              refreshGeneration={props.store.refreshTick()}
+              entry={loc().item}
+              onEntry={(id) => props.store.navigate({ workspace: "whiteboard", module: null, item: id })}
+              onPlan={(next) => {
+                planned.set({ repositoryId: repositoryId(), plan: next });
+                props.store.navigate({ workspace: "architecture", module: null, item: null });
+              }}
+            />
+          </View>
+        )}
+      </If>
+
       <If when={workspace() === "architecture"}>
         <ArchitectureWorkspace
           repositoryId={props.store.selectedRepoId()}
@@ -172,6 +196,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             props.store.navigate({ workspace: "docs", module: null, item: path })
           }
           refreshGeneration={props.store.refreshTick()}
+          plan={plan()}
+          onPlanEnd={() => planned.set(null)}
+          onBoard={() => props.store.navigate({ workspace: "whiteboard", module: null, item: plan()?.id ?? null })}
         />
       </If>
     </View>

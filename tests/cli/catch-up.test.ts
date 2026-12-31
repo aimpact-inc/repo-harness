@@ -42,6 +42,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const argv = process.argv.slice(2);
 const command = path.basename(process.argv[1]);
+if (command === 'git' && argv[0] === '-C') process.chdir(argv.splice(0, 2)[1]);
 fs.appendFileSync(process.env.CATCH_UP_ARGV_LOG, JSON.stringify({ command, argv, cwd: process.cwd() }) + '\\n');
 const config = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'fixture.json'), 'utf8'));
 if (command === 'git') {

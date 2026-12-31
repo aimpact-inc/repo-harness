@@ -1,9 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
 import { decodeDirectionSnapshot, directionRoutePath, type DirectionSnapshotV1 } from '../../src/core/operator/direction';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 import { startDirectionCollector, type DirectionCollectorHandle, type DirectionRepositoryCache } from '../../src/effects/operator/direction-collector';
@@ -32,16 +31,14 @@ function fixture() {
   return { id, home, env: { ...process.env, REPO_HARNESS_HOME: home } };
 }
 
-const activity = (id: string, github: string | null = 'owner/repo', collected_at: string | null = AT) =>
-  ({ collected_at, repositories: collected_at === null ? [] : [{ repository_id: id, github }] }) as unknown as DevActivitySnapshotV2;
-
-async function read(f: ReturnType<typeof fixture>, answer: unknown, source = activity(f.id)) {
+async function read(f: ReturnType<typeof fixture>, answer: unknown, ...name: [github?: string | null]) {
+  const github = name.length === 0 ? 'owner/repo' : name[0];
   const calls: { argv: readonly string[]; cwd: string }[] = [];
   const run: DevActivityProcessRunner = async (command, argv, options) => {
     calls.push({ argv: [command, ...argv], cwd: options.cwd });
     return answer === null ? { ok: false, code: 'failed' } : { ok: true, stdout: typeof answer === 'string' ? answer : JSON.stringify(answer) };
   };
-  const handle = startDirectionCollector({ env: f.env, read_dev_activity: () => source, run_process: run, now: () => new Date(AT) });
+  const handle = startDirectionCollector({ env: f.env, read_github: () => github, run_process: run, now: () => new Date(AT) });
   collectors.push(handle);
   const first = handle.read(f.id);
   await handle.settled();
@@ -78,11 +75,39 @@ test('never picks a board: none, several, a failed read and a foreign answer eac
 
 test('asks GitHub nothing until Dev Activity names the repository', async () => {
   const f = fixture();
-  for (const [source, reason] of [[activity(f.id, null), 'github_unknown'], [activity(f.id, 'owner/repo', null), 'direction_pending']] as const) {
-    const { cache, calls } = await read(f, [issue(41)], source);
+  for (const [github, reason] of [[null, 'github_unknown'], [undefined, 'direction_pending']] as const) {
+    const { cache, calls } = await read(f, [issue(41)], github);
     expect(cache).toEqual({ state: 'unavailable', reason });
     expect(calls).toHaveLength(0);
   }
+});
+
+test('serves a board while the read of another repository still runs', async () => {
+  const f = fixture();
+  const slow = 'repo-slow';
+  const registry = JSON.parse(readFileSync(join(f.home, 'registered-repos.json'), 'utf8'));
+  const second = join(f.home, 'second');
+  mkdirSync(second);
+  const secondId = repoHarnessRepoIdFor(second);
+  registry.repos.push({ ...registry.repos[0], id: secondId, path: second });
+  writeFileSync(join(f.home, 'registered-repos.json'), JSON.stringify(registry));
+  const held = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  const handle = startDirectionCollector({
+    env: f.env, now: () => new Date(AT),
+    read_github: id => (id === f.id ? 'owner/repo' : `owner/${slow}`),
+    run_process: async (_command, argv) => {
+      if (argv[1]!.includes(slow)) { asked.resolve(); await held.promise; }
+      return { ok: true, stdout: JSON.stringify([issue(41, argv[1]!.includes(slow) ? `owner/${slow}` : 'owner/repo')]) };
+    },
+  });
+  collectors.push(handle);
+  await asked.promise;
+  expect(handle.read(f.id).state).toBe('ready');
+  expect(handle.read(secondId)).toEqual({ state: 'unavailable', reason: 'direction_pending' });
+  held.resolve();
+  await handle.settled();
+  expect(handle.read(secondId).state).toBe('ready');
 });
 
 test('the decoder refuses another key set, a URL of another issue and a text over the limit', () => {

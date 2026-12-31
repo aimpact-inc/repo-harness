@@ -21,6 +21,7 @@ const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   pages: "nav.pages",
   environment: "nav.environment",
   architecture: "nav.architecture",
+  whiteboard: "nav.whiteboard",
 };
 
 export interface OperatorHeaderProps {

@@ -1,12 +1,10 @@
 import { describe, expect, open, test } from "nsh/test";
 import { boardChanges, hasChanges } from "./board-changes";
-import { boardSpec, layoutBoard } from "./board-layout";
+import { boardSides, layoutBoard } from "./board-layout";
 import { readBoardText } from "./board-text";
 import { BOARD_TEXT } from "./direction-board.fixture";
-import { checkDirectionGraph } from "./graph";
 
 const OPEN = { platform: "macos", width: 1400, height: 860, colorScheme: "light" } as const;
-const names = { goal: "Goal", shared: "Whole project", open: "Open & disputed" };
 
 describe("direction board text", () => {
   test("gives the goal, the open matters and every entry", () => {
@@ -47,33 +45,58 @@ describe("direction board text", () => {
     expect(read(`${LINE}\n${LINE}`)).toThrow("already names its places");
   });
 
-  test("frames each module, and gives an open entry no edge", () => {
-    const graph = checkDirectionGraph(boardSpec(readBoardText(BOARD_TEXT), names));
-    expect(graph.groups).toEqual([
-      { label: "Contract", nodes: ["M1", "P2", "P8", "P4"] },
-      { label: "Communication", nodes: ["M2", "P13", "P14", "P7"] },
-      { label: "Open & disputed", nodes: ["P9"] },
-      { label: "Whole project", nodes: ["M3", "P1"] },
-    ]);
-    expect(graph.edges.length).toBe(9);
-    expect(graph.edges.some((edge) => edge.to === "P7" || edge.to === "P9")).toBe(false);
+  const boardOf = (...entries: readonly string[]) =>
+    readBoardText(["**Goal** Steer.", "## Overall v1", ...entries.map((entry) => {
+      const [id, parent] = entry.split("<");
+      return `- **${id}** [Decided · Owner] ${parent} · [${id}](https://example.com/${id}): Text.`;
+    })].join("\n"));
+  const measure = { box: (_id: string, depth: number) => ({ width: depth === 0 ? 240 : 160, height: depth === 0 ? 90 : 50 }) };
+
+  test("cuts the modules once where both sides have the most equal number of entries, in text order", () => {
+    const board = boardOf("A<G", "A1<A", "A2<A", "A3<A", "B<G", "C<G", "D<G", "D1<D");
+    expect(boardSides(board, {})).toEqual({ A: "left", B: "right", C: "right", D: "right" });
+    // Two modules are open on both sides, and the text of the real board stays whole.
+    const real = readBoardText(BOARD_TEXT);
+    expect(boardSides(real, {})).toEqual({ M1: "left", M2: "right", M3: "right", P1: "right" });
   });
 
-  test("draws entries of one parent in text order, whichever way dagre settles a tie", () => {
-    const entry = (id: string, parent: string) => `- **${id}** [Decided · Owner] ${parent} · [${id}](https://example.com/${id}): Text.`;
-    // The shape of the first real board: a module after two single entries, and a single entry after it.
-    const second = [
-      "**Goal** Steer.", "## Open & Disputed v1", "- **O1** [Open] · [O1](https://example.com/o1): Why?", "## Overall v1",
-      entry("A1", "G"), entry("A2", "G"), entry("B", "G"), entry("B1", "B"), entry("B2", "B"), entry("A3", "G"), entry("B3", "B"), entry("B4", "B"),
-    ].join("\n");
-    for (const [text, runs] of [
-      [BOARD_TEXT, [["M1", "M2", "M3", "P1"], ["P2", "P4"], ["P13", "P14"]]],
-      [second, [["A1", "A2", "A3"], ["B1", "B2", "B3", "B4"]]],
-    ] as const) {
-      const size = (width: number, height: number) => () => ({ width, height });
-      const { graph, layout } = layoutBoard(readBoardText(text), names, { node: size(150, 50), group: size(80, 20) });
-      const y = (id: string) => layout.nodes[graph.nodes.findIndex((node) => node.id === id)]!.y;
-      for (const run of runs) expect([...run].sort((a, b) => y(a) - y(b))).toEqual([...run]);
+  test("a module keeps its side when entries come and go, and a new one goes to the side with fewer entries", () => {
+    const kept = { A: "left", B: "right" } as const;
+    expect(boardSides(boardOf("B<G", "B1<B", "B2<B", "B3<B", "A<G"), kept)).toEqual({ A: "left", B: "right" });
+    expect(boardSides(boardOf("A<G", "B<G", "B1<B", "C<G"), kept)).toEqual({ A: "left", B: "right", C: "left" });
+    expect(boardSides(boardOf("B<G"), kept)).toEqual({ B: "right" });
+  });
+
+  test("opens the modules to both sides of the goal, in text order and without an overlap", () => {
+    for (const board of [readBoardText(BOARD_TEXT), boardOf("A<G", "A1<A", "A2<A", "X<A1", "Y<A1", "B<G", "C<G", "C1<C")]) {
+      const { sides, boxes, edges } = layoutBoard(board, {}, measure);
+      const goal = boxes.get("G")!;
+      expect(boxes.size).toBe(board.entries.length + 1);
+      expect(goal.x + goal.width / 2).toBe(0);
+      const all = [...boxes];
+      all.forEach(([id, a], index) => {
+        for (const [other, b] of all.slice(index + 1)) {
+          const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+          expect(apart ? "" : `${id} covers ${other}`).toBe("");
+        }
+      });
+      for (const entry of board.entries) {
+        const own = boxes.get(entry.id)!;
+        if (entry.parent === null) {
+          expect(own.y).toBeGreaterThan(goal.y + goal.height);
+          continue;
+        }
+        let top = entry;
+        while (top.parent !== "G") top = board.entries.find((each) => each.id === top.parent)!;
+        const parent = boxes.get(entry.parent)!;
+        if (sides[top.id] === "right") expect(own.x).toBeGreaterThan(parent.x + parent.width);
+        else expect(own.x + own.width).toBeLessThan(parent.x);
+        for (const later of board.entries.slice(board.entries.indexOf(entry) + 1)) {
+          if (later.parent === entry.parent && sides[later.id] === sides[entry.id]) expect(boxes.get(later.id)!.y).toBeGreaterThan(own.y);
+        }
+      }
+      // An open entry has no edge, because nobody has settled where it leads.
+      expect(edges.map((edge) => edge.to).sort()).toEqual(board.entries.filter((entry) => entry.standing !== "open").map((entry) => entry.id).sort());
     }
   });
 
@@ -134,7 +157,7 @@ describe("Desktop direction board", () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:direction-canvas-node-P2");
     const first = app.texts().join("\n");
-    for (const text of ["Contract", "Communication", "Whole project", "One writer", "Decided · Owner", "Decided · PM", "Assumed", "Open"]) {
+    for (const text of ["Contract", "Communication", "One writer", "Decided · Owner", "Decided · PM", "Assumed", "Open"]) {
       expect(first).toContain(text);
     }
     expect(first).toContain("Let one person steer many agents with little attention.");
@@ -204,8 +227,8 @@ describe("Desktop direction board", () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:direction-canvas");
     for (const [name, id, text] of [
-      ["missing", "direction-missing", "No direction board yet"],
-      ["ambiguous", "direction-ambiguous", "More than one direction board"],
+      ["missing", "direction-missing", "No whiteboard yet"],
+      ["ambiguous", "direction-ambiguous", "More than one whiteboard"],
       ["github", "direction-unavailable", "GitHub did not answer."],
     ] as const) {
       await app.press(`id:fixture-${name}`);

@@ -103,6 +103,24 @@ function prJson(head: string, overrides: Record<string, unknown> = {}): Record<s
 }
 
 describe('dev activity collector on real repositories', () => {
+  test('names every repository before the first pull request query, and one that it cannot read at once', async () => {
+    const f = fixture(['alpha', 'beta']);
+    try {
+      const order: string[] = [];
+      const run: DevActivityProcessRunner = (command, argv, options) => {
+        if (command === 'gh') order.push(argv.slice(0, 2).join(' '));
+        return runDevActivityProcess(command, argv, options);
+      };
+      await collectDevActivity({ env: f.env, run_process: run, max_concurrency: 1, on_named: (id, github) => order.push(`${id} ${github}`) });
+      expect(order[0]).toBe(`${repoHarnessRepoIdFor(join(f.root, 'gone-0'))} null`);
+      // The ids come from the paths, so either repository can be the first.
+      const named = [f.repos.alpha!, f.repos.beta!].map(path => `${repoHarnessRepoIdFor(path)} acme/widgets`);
+      expect([order[1], order[3]]).toEqual(['repo view', 'repo view']);
+      expect([order[2], order[4]].sort()).toEqual(named.sort());
+      expect(order.slice(5).every(entry => entry === 'pr list')).toBe(true);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  });
+
   test('collects worktrees and PRs, isolates one failing gh repository, and leaks no paths', async () => {
     const f = fixture(['alpha', 'beta']);
     try {
