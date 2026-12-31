@@ -96,3 +96,48 @@ test('the actual operator native read route requires token and never audits/star
     expect(existsSync(operatorAuditPath(env))).toBe(false);
   } finally { await server.close(); store.close(); rmSync(home, { recursive: true, force: true }); }
 });
+
+test('the CLI uses the actual registered checkout and same audit/queue contract', async () => {
+  const { performOperatorPm } = await import('../../src/cli/commands/operator-actions');
+  const { gitExecFileSync } = await import('../../src/effects/git/runner');
+  const { registerRepoHarnessRepo, setRepoHarnessAccessMode, repoHarnessRepoIdFor, canonicalRepoPath } = await import('../../src/effects/repo-registry');
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const home = mkdtempSync(join(tmpdir(), 'rh-pm-cli-'));
+  const env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh'), PATH: process.env.PATH };
+  const project = join(home, 'project');
+  mkdirSync(project);
+  gitExecFileSync(['init', '-q', project], { env });
+  mkdirSync(join(project, '.ai', 'harness'), { recursive: true });
+  writeFileSync(join(project, '.ai', 'harness', 'policy.json'), '{"version":1}');
+  const store = new MailboxStore(':memory:');
+  try {
+    expect(registerRepoHarnessRepo(project, 'manual', { env }).registered).toBe(true);
+    expect(setRepoHarnessAccessMode(project, 'read_write', { env }).registered).toBe(true);
+    const registration = repoHarnessRepoIdFor(canonicalRepoPath(project));
+    const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
+    let accepted = 0;
+    const client = createPmSupervisorClient({ env, cliArgv: [],
+      async request(request) {
+        expect(request.registration_id).toBe(registration);
+        if (request.op === 'pm_input_accept') {
+          accepted++;
+          return { ok: true, result: store.acceptPmInput(scope, request.request_id as string,
+            canonicalize({ text: request.text as string, quotes: request.quotes as string[] }), '2027-01-01T00:00:00Z') };
+        }
+        if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string) };
+        if (request.op === 'pm_thread_view') return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null) };
+        return { ok: false, error: 'mail_request_invalid' };
+      },
+    });
+    const ports = { env, cwd: project, client };
+    const requestId = randomUUID();
+    const command = { action: 'send', text: 'CLI owner input', quotes: [], requestId } as const;
+    const first = await performOperatorPm(command, ports);
+    expect(first).toMatchObject({ status: 202, body: { turn_id: requestId } });
+    expect(await performOperatorPm(command, ports)).toEqual(first);
+    expect((await performOperatorPm({ ...command, text: 'not the same input' }, ports)).status).toBe(409);
+    expect(accepted).toBe(1);
+    expect(await performOperatorPm({ action: 'status', requestId }, ports)).toMatchObject({ body: { request_id: requestId, state: 'queued' } });
+    expect(await performOperatorPm({ action: 'history', beforeSeq: null }, ports)).toMatchObject({ body: { entries: [{ prompt: 'CLI owner input', receipt: { request_id: requestId } }] } });
+  } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
+});

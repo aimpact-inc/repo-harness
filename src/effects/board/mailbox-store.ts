@@ -594,6 +594,14 @@ export class MailboxStore {
     };
   }
 
+  /** Prior conversation for an exact live claim; not another conversation store or queue. */
+  readPmRunningThread(scope: PmInputScope, requestId: string, attemptId: string, payloadSha256: string): PmThreadView | null {
+    const row = this.pmInput(scope.repository_id, requestId);
+    if (!row || !samePmScope(scope, row) || row.state !== 'running' || row.attempt_id !== attemptId
+      || row.payload_sha256 !== payloadSha256) return null;
+    return this.readPmThread(scope, row.seq);
+  }
+
   claimPmInput(scope: PmInputScope, attemptId: string): PmInputRow | null {
     return this.db.transaction(() => {
       const next = this.firstUnsettledPmInput(scope.repository_id);

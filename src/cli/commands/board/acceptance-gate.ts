@@ -87,7 +87,10 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
           ...(options.pr === undefined ? {} : { pr: Number(options.pr) }), gatekeeper_light: options.gatekeeperLight === true,
           launch: (seat, labels, cwd, route, probes) => seatLaunch(seat, labels, process.env, cwd, route, { probes }),
         });
-        process.stdout.write(reviewText(result));
+        const display = reviewText(result);
+        if (command.optsWithGlobals<BoardOptions>().json === true) {
+          process.stdout.write(JSON.stringify({ kind: 'repo-harness.review-result', text: display, started: result.started.map(({ pr, seat, marker_url }) => ({ pr, seat, marker_url })), refused: result.refused }) + '\n');
+        } else process.stdout.write(display);
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), reviewEvents(result), process.env);
       } catch (error) {
         if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof SeatProviderUnavailableError || error instanceof AutopilotError || error instanceof HerdrSpaceMissingError)) throw error;

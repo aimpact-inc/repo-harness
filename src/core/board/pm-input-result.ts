@@ -12,6 +12,13 @@ export type PmInputEffects =
   | { readonly kind: 'none' }
   | { readonly kind: 'resolved'; readonly references: readonly string[] };
 
+export interface PmPendingEvidence {
+  readonly reply: string;
+  readonly effects: PmInputEffects;
+  /** Confirmed canonical source references available so far; may be empty if extraction failed before a write. */
+  readonly distillation_refs: readonly string[];
+}
+
 /** One exact turn attempt's outcome; cleanup and evidence must not be inferred from a reply. */
 export type PmInputSettlement =
   | {
@@ -25,38 +32,53 @@ export type PmInputSettlement =
     readonly state: 'unknown';
     readonly reason: string;
     readonly cleanup: 'confirmed' | 'unknown';
+    readonly pending?: PmPendingEvidence;
   };
 
 const keys = (record: Record<string, unknown>, expected: string) => Object.keys(record).sort().join(',') === expected;
 const code = /^[a-z][a-z0-9_]{0,95}$/u;
-function references(item: Record<string, unknown>): readonly string[] | null {
-  if (!keys(item, 'kind,references') || !Array.isArray(item.references)
-    || item.references.length === 0 || item.references.length > 32
-    || !item.references.every(ref => typeof ref === 'string' && ref.trim() === ref && ref.length > 0 && ref.length <= 512
+function readReferences(value: unknown, allowEmpty = false): readonly string[] | null {
+  if (!Array.isArray(value) || (!allowEmpty && value.length === 0) || value.length > 32
+    || !value.every(ref => typeof ref === 'string' && ref.trim() === ref && ref.length > 0 && ref.length <= 512
       && !/[\r\n]/u.test(ref) && isPublicPmText(ref) && !isPrivateBoardText(ref))
-    || new Set(item.references).size !== item.references.length) return null;
-  return [...item.references];
+    || new Set(value).size !== value.length) return null;
+  return [...value];
+}
+function references(item: Record<string, unknown>): readonly string[] | null {
+  return keys(item, 'kind,references') ? readReferences(item.references) : null;
+}
+function decodeEffects(effect: unknown): PmInputEffects | null {
+  if (!isRecord(effect)) return null;
+  if (effect.kind === 'none' && keys(effect, 'kind')) return { kind: 'none' };
+  if (effect.kind === 'resolved') {
+    const refs = references(effect);
+    if (refs !== null) return { kind: 'resolved', references: refs };
+  }
+  return null;
 }
 
 /** Validate and sanitize before any durable write, including untrusted native replies. */
 export function decodePmInputSettlement(value: unknown): PmInputSettlement | null {
   if (!isRecord(value)) return null;
   if (value.state === 'unknown') {
-    if (!keys(value, 'cleanup,reason,state') || typeof value.reason !== 'string' || !code.test(value.reason)
+    const hasPending = 'pending' in value;
+    if (!keys(value, hasPending ? 'cleanup,pending,reason,state' : 'cleanup,reason,state')
+      || typeof value.reason !== 'string' || !code.test(value.reason)
       || !isPublicPmText(value.reason) || (value.cleanup !== 'unknown' && value.cleanup !== 'confirmed')) return null;
-    return { state: 'unknown', reason: value.reason, cleanup: value.cleanup };
+    if (!hasPending) return { state: 'unknown', reason: value.reason, cleanup: value.cleanup };
+    if (value.cleanup !== 'confirmed' || !isRecord(value.pending) || !keys(value.pending, 'distillation_refs,effects,reply')
+      || typeof value.pending.reply !== 'string') return null;
+    const effects = decodeEffects(value.pending.effects);
+    const refs = readReferences(value.pending.distillation_refs, true);
+    if (effects === null || refs === null) return null;
+    return { state: 'unknown', reason: value.reason, cleanup: value.cleanup,
+      pending: { reply: publicPmText(value.pending.reply), effects, distillation_refs: refs } };
   }
   if (value.state !== 'completed' || !keys(value, 'cleanup,distillation,effects,reply,state')
     || typeof value.reply !== 'string' || value.cleanup !== 'confirmed'
     || !isRecord(value.distillation) || !isRecord(value.effects)) return null;
-  const effect = value.effects;
-  let effects: PmInputEffects;
-  if (effect.kind === 'none' && keys(effect, 'kind')) effects = { kind: 'none' };
-  else if (effect.kind === 'resolved') {
-    const refs = references(effect);
-    if (refs === null) return null;
-    effects = { kind: 'resolved', references: refs };
-  } else return null;
+  const effects = decodeEffects(value.effects);
+  if (effects === null) return null;
   const item = value.distillation;
   let distillation: PmInputDistillation;
   if (item.kind === 'no_change' && keys(item, 'kind')) distillation = { kind: 'no_change' };

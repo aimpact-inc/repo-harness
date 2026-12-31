@@ -27,6 +27,7 @@ import type { DocsRepositoryCache } from './docs-collector';
 import type { FeatureTreeCache } from './feature-tree-collector';
 import { serveHostTools } from './host-tools';
 import { pmChatTools } from './pm-chat-tools';
+import { readPmToolEffects } from './pm-tool-audit';
 import type { PmWorkPorts } from './pm-dispatch-tools';
 import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 import { type WhiteboardStore } from './whiteboard-store';
@@ -61,6 +62,8 @@ interface Turn {
   readonly actions: PmChatAction[];
   /** The writes that the tools of this turn have begun. */
   readonly writes: Set<Promise<unknown>>;
+  effect_unknown: boolean;
+  effect_audited: boolean;
   readonly controller: AbortController;
 }
 
@@ -122,6 +125,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       reply: live ? publicPmText(live.text.join('\n\n')) : turn.reply,
       tool: running?.startsWith(SERVED_PREFIX) ? running.slice(SERVED_PREFIX.length) : null,
       changes: [...turn.changes],
+      ...(turn.effect_unknown ? { effect_status: 'unknown' as const } : {}),
       ...(turn.actions.length === 0 ? {} : { actions: [...turn.actions] }),
     };
   };
@@ -160,14 +164,17 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       // An unreadable record is a failure, never an empty conversation: the next write would replace it.
       try {
         own.turns = decoded(own.repository_id, JSON.parse(readFileSync(recordPath(own), 'utf8')) as PmChatTurnV1[]).turns
-          .map(turn => ({ ...turn, changes: [...turn.changes], actions: [...turn.actions ?? []], writes: new Set(), controller: new AbortController() }));
+          .map(turn => ({ ...turn, changes: [...turn.changes], actions: [...turn.actions ?? []], writes: new Set(), effect_unknown: turn.effect_status === 'unknown', effect_audited: false, controller: new AbortController() }));
       } catch {
         throw new PmChatError('history_unreadable');
       }
     }
     own.record = record;
     // The operator of a running turn holds the lock. Without it, the turn ended with its process.
-    if (!running) for (const turn of own.turns) if (turn.state === 'running') turn.state = 'failed';
+    if (!running) for (const turn of own.turns) if (turn.state === 'running') {
+      turn.state = 'failed';
+      if (readPmToolEffects(own.repository_id, turn.turn_id, env).kind !== 'none') turn.effect_unknown = true;
+    }
   };
 
   const conversation = (id: string): Conversation => {
@@ -216,6 +223,9 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       github: () => (options.read_github(id)?.toLowerCase() === own.github.toLowerCase() ? own.github : null), docs: () => options.read_docs(id),
       seen: () => own.seen, saw: (text) => { own.seen = text; },
       source: () => own.active?.source ?? null,
+      attempt_id: () => own.active?.turn_id ?? null,
+      effect_unknown: attempt => { if (own.active?.turn_id === attempt) own.active.effect_unknown = true; },
+      effect_audited: attempt => { if (own.active?.turn_id === attempt) own.active.effect_audited = true; },
       changed: (change) => { own.active?.changes.push(change); },
       home: env.HOME ?? homedir(), ports: options.work_ports(id), turns: () => own.turns.map(turn => publicTurn(turn, null)),
       acted: (action) => { own.active?.actions.push({ ...action, text: publicPmText(action.text) }); },
@@ -245,6 +255,14 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     while (turn.writes.size > 0) await Promise.allSettled([...turn.writes]);
     if (native.closed) await detach(own);
     turn.state = run?.state ?? 'failed';
+    const effects = turn.effect_audited ? readPmToolEffects(own.repository_id, turn.turn_id, env) : { kind: 'none' as const };
+    if (turn.effect_unknown || effects.kind === 'unknown' || (turn.state === 'failed' && effects.kind === 'resolved')) {
+      turn.effect_unknown = true;
+      if (turn.state === 'completed') turn.state = 'failed';
+      turn.reply = publicPmText(`${turn.reply}
+
+An operation's outcome is not fully verified. Check its actual state before repeating it.`.trim());
+    }
     own.active = null;
     own.last_used = Date.now();
     persist(own);
@@ -276,7 +294,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     const prompt = context.compile(last, at, own.turns.map(turn => publicTurn(turn, null)));
     const turn: Turn = {
       turn_id: randomUUID(), at, source: input.source, quotes, prompt: publicPmText(input.text),
-      state: 'running', reply: '', changes: [], actions: [], writes: new Set(), controller: new AbortController(),
+      state: 'running', reply: '', changes: [], actions: [], writes: new Set(), effect_unknown: false, effect_audited: false, controller: new AbortController(),
     };
     own.turns.push(turn);
     own.active = turn;

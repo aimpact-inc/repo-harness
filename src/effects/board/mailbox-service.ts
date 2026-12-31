@@ -1,4 +1,4 @@
-import type { PmInputSettlement } from '../../core/board/pm-input-result';
+import type { PmInputSettlement, PmThreadView } from '../../core/board/pm-input-result';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -165,6 +165,7 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
   claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
   settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement): boolean;
+  readPmHistory(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<PmThreadView | null>;
   verifyBbsContext(repositoryId: string, signal: AbortSignal): Promise<boolean>;
   readBbsCounts(repositoryId: string): BbsCountsV1 | null;
   /**
@@ -1413,6 +1414,14 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     },
     settlePmInput(scope, requestId, attemptId, result) {
       return !closed && openStore.settlePmInput(scope, requestId, attemptId, result);
+    },
+    async readPmHistory(row, registrationId, signal) {
+      if (closed || signal.aborted || row.attempt_id === null) return null;
+      const verified = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !verified) return null;
+      return verified.withCurrent(scope => scope.repository_id !== row.repository_id || scope.pm_id !== row.pm_id
+        || scope.repo_key !== row.repo_key || scope.config_revision !== row.config_revision ? null
+        : openStore.readPmRunningThread(scope, row.request_id, row.attempt_id!, row.payload_sha256));
     },
     async verifyBbsContext(repositoryId, signal) {
       if (closed || !bbsCache) return false;

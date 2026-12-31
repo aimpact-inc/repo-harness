@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { canonicalize } from '../../core/evidence/canonical-json';
+import { sha256Hex } from '../../core/evidence/sha256';
+import type { JsonValue } from '../../core/evidence/types';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
@@ -16,6 +20,8 @@ import { createGithubWrite } from './github-write';
 import { toolInput, type HostTool } from './host-tools';
 import { pmDispatchTools, type PmDispatchContext } from './pm-dispatch-tools';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
+import { runOperatorWrite } from './write-run';
+import { pmToolReference, pmToolTarget } from './pm-tool-audit';
 
 /**
  * The tools of one PM chat session. The PM reads the issues, the pull requests
@@ -30,7 +36,7 @@ const SEARCH_RESULTS = 20;
 /** An entry whose only source is this conversation links to the public report of its change. */
 const REPORT_LINK = '{report}';
 
-export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'ports' | 'turns' | 'acted' | 'settle'> {
+export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'ports' | 'turns' | 'acted'> {
   readonly repository_id: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly github: () => string | null | undefined;
@@ -43,6 +49,12 @@ export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'por
   /** What started the turn that runs; null between turns. A turn about a new goal only answers. */
   readonly source: () => PmChatSource | null;
   readonly changed: (change: PmChatChange) => void;
+  readonly attempt_id: () => string | null;
+  /** One tracked settlement covers the whole tool, including board writes. */
+  readonly settle: <T>(run: (signal: AbortSignal) => Promise<T>) => Promise<T>;
+  /** Covers an unavailable audit result as well as a persisted unknown. */
+  readonly effect_unknown: (attemptId: string) => void;
+  readonly effect_audited: (attemptId: string) => void;
 }
 
 /** The model gets no credential that somebody left in an issue or a document. */
@@ -78,6 +90,126 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     const name = context.github();
     return typeof name === 'string' && GITHUB_REPOSITORY.test(name) ? name : null;
   };
+
+  // The factory is per project. Mutations share one queue; each has its own audited intent.
+  type Observation = { writes: boolean; runtime_pending: number; runtime_resolved: number; uncertain: boolean; references: Set<string> };
+  let observation: Observation | null = null;
+  let last: Promise<unknown> = Promise.resolve();
+  const uncertainCalls = new Set<string>();
+  let observedAttempt: string | null = null;
+  const possible = () => { if (observation !== null) observation.writes = true; };
+  const uncertain = () => { if (observation !== null) observation.uncertain = true; };
+  const reference = (value: unknown) => {
+    const repo = github();
+    if (observation !== null && repo !== null && pmToolReference(value, repo)) observation.references.add(value);
+  };
+  const rawGithubWrite = createGithubWrite({ env, run });
+  const trackedWrite: ReturnType<typeof createGithubWrite> = async (method, path, input, jq, signal) => {
+    let submitted = false;
+    const result = await rawGithubWrite(method, path, input, jq, signal, () => { submitted = true; possible(); });
+    if (result === null && submitted) uncertain();
+    else if (isRecord(result)) reference(result.url);
+    return result;
+  };
+  const runtimeBegin = () => { if (observation !== null) observation.runtime_pending++; };
+  const runtimeObserved = (value: string | readonly string[]) => {
+    const repo = github();
+    const urls = typeof value === 'string' ? [value] : value;
+    if (observation === null || observation.runtime_pending === 0 || repo === null || urls.length === 0 || !urls.every(url => pmToolReference(url, repo))) return false;
+    for (const url of urls) reference(url);
+    observation.runtime_pending--;
+    observation.runtime_resolved++;
+    return true;
+  };
+  const runtimeNone = () => { if (observation !== null && observation.runtime_pending > 0) observation.runtime_pending--; };
+  // Native operational acknowledgement is distinct from business/task completion.
+  const ports: PmDispatchContext['ports'] = {
+    ...context.ports,
+    run_rh: async (argv, signal) => {
+      if (!argv.includes('--dry-run') && argv.join(' ') !== 'board seats --json') runtimeBegin();
+      return context.ports.run_rh(argv, signal);
+    },
+    send: async (...args) => {
+      runtimeBegin();
+      const result = await context.ports.send(...args);
+      // Exact native send acknowledgement, never the worker's later confirmation.
+      if (observation !== null && isRecord(result) && result.started === true && Number.isSafeInteger(result.turn)) {
+        observation.runtime_pending--;
+        observation.runtime_resolved++;
+      }
+      return result;
+    },
+    stop: async (...args) => {
+      runtimeBegin();
+      const result = await context.ports.stop(...args);
+      // The command's observed terminal is finished; this is not removal or worktree cleanup.
+      if (observation !== null && isRecord(result) && result.address === args[0] && result.state === 'finished'
+        && result.pid === null && result.foreground === null) {
+        observation.runtime_pending--;
+        observation.runtime_resolved++;
+      }
+      return result;
+    },
+  };
+
+  const audited = (tool: HostTool): HostTool => ({
+    ...tool,
+    handler(input, { signal }) {
+      const attempt = context.attempt_id();
+      if (attempt === null || signal.aborted) return refuse('no_change_in_this_turn');
+      // Track the queued write before the native response can end the turn.
+      const lastBefore = last;
+      const next = context.settle(async settlementSignal => {
+        await lastBefore;
+        if (context.attempt_id() !== attempt || signal.aborted || settlementSignal.aborted) return refuse('no_change_in_this_turn');
+        if (observedAttempt !== attempt) { observedAttempt = attempt; uncertainCalls.clear(); }
+        const inputValue = input as JsonValue;
+        const binding = sha256Hex(canonicalize({ tool: tool.name, input: inputValue }));
+        if (uncertainCalls.has(binding)) return refuse('reconcile_required', 'This exact tool action has an unresolved effect. Read the target before retrying.');
+        const request = randomUUID();
+        const effect: Observation = { writes: false, runtime_pending: 0, runtime_resolved: 0, uncertain: false, references: new Set() };
+        const execution: { reply: string | CallToolResult | null; entered: boolean } = { reply: null, entered: false };
+        const result = await runOperatorWrite(request, {
+          operation: `pm_${tool.name}`, target: pmToolTarget(context.repository_id, attempt),
+          input: inputValue,
+          execute: async () => {
+            execution.entered = true;
+            context.effect_audited(attempt);
+            observation = effect;
+            try {
+              execution.reply = await tool.handler(input, { signal: settlementSignal });
+            } catch {
+              execution.reply = refuse('tool_failed');
+              if (effect.writes || effect.runtime_pending > 0 || effect.runtime_resolved > 0) effect.uncertain = true;
+            } finally { observation = null; }
+            const error = execution.reply === null || (typeof execution.reply !== 'string' && execution.reply.isError === true);
+            const attempted = effect.writes || effect.runtime_pending > 0 || effect.runtime_resolved > 0;
+            if (effect.runtime_pending > 0 || (attempted && (error || effect.references.size === 0 || effect.references.size > 32))) effect.uncertain = true;
+            const status = effect.uncertain ? 409 : error ? 400 : 200;
+            return { status, body: { effect: effect.uncertain ? 'unknown' : attempted ? 'resolved' : 'none', references: attempted ? [...effect.references].slice(0, 32) : [] } };
+          },
+        }, context.env);
+        const reply = execution.reply;
+        const auditBody = result.body;
+        const known = isRecord(auditBody) && (auditBody.effect === 'none' || auditBody.effect === 'resolved' || auditBody.effect === 'unknown');
+        if (effect.uncertain || (execution.entered && !known)) {
+          uncertainCalls.add(binding);
+          context.effect_unknown(attempt);
+          // Keep the tool's original details (including partial successes), but never advertise a complete outcome.
+          const extra = { effect_status: 'unknown', next_action: 'Read the actual target before retrying; this attempt may have changed it.' };
+          if (typeof reply === 'string') {
+            const parsed: unknown = JSON.parse(reply);
+            return answer(isRecord(parsed) ? { ...parsed, ...extra } : extra);
+          }
+          return refuse('reconcile_required', reply === null ? extra.next_action : JSON.stringify({ result: reply, ...extra }));
+        }
+        if (!known || reply === null) return refuse('audit_unavailable', 'The tool was not admitted; nothing was submitted.');
+        return reply;
+      });
+      last = next.catch(() => {});
+      return next;
+    },
+  });
 
   const readBoard: HostTool = {
     name: 'read_board',
@@ -124,10 +256,11 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
           context.repository_id, seen, (report) => {
             const edited = list.length === 0 ? boardLines(seen) : applyBoardEdits(boardLines(seen), list.map(edit => ({ ...edit, new_text: edit.new_text.replaceAll(REPORT_LINK, report) })));
             return note === null ? edited : pinNote(edited, note);
-          }, { why: line(why), affects: line(affects), decided_by: decidedBy }, signal,
+          }, { why: line(why), affects: line(affects), decided_by: decidedBy }, signal, { begin: possible, report: reference },
         );
         if (result.ok) {
           context.saw(result.text);
+          reference(result.report);
           context.changed({ report: result.report, entries: result.entries.map(changedQuote) });
           return answer({ changed: true, report: result.report });
         }
@@ -205,9 +338,12 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
   };
 
   const tools: readonly (HostTool & { readonly name: typeof PM_CHAT_TOOLS[number] })[] = [
-    { ...readBoard, name: 'read_board' }, { ...changeBoard, name: 'change_board' }, { ...readIssue, name: 'read_issue' },
+    { ...readBoard, name: 'read_board' }, { ...audited(changeBoard), name: 'change_board' }, { ...readIssue, name: 'read_issue' },
     { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' },
-    ...pmDispatchTools({ ...context, github, get, write: createGithubWrite({ env, run }) }),
+    ...pmDispatchTools({
+      ...context, github, get, write: trackedWrite, ports, runtime_observed: runtimeObserved, runtime_none: runtimeNone,
+      acted: action => { reference(action.url); context.acted(action); },
+    }).map(tool => ({ ...audited(tool), name: tool.name })),
   ];
   return Object.freeze(tools);
 }

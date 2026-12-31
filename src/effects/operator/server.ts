@@ -44,9 +44,9 @@ import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './proj
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
 import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
 import { isLeftoverShell } from '../terminal/herdr-board-ports';
-import { hcGetAsync, hcKillAsync, hcSendAsync } from '../terminal/herdr-core';
+import { hcGetAsync } from '../terminal/herdr-core';
 import { startNoteWatch } from './note-watch';
-import type { PmWorkPorts } from './pm-dispatch-tools';
+import { pmWorkPorts } from './pm-work-ports';
 import { startWorkWatch } from './work-watch';
 import { createPmChatHost, type PmChatHost, type PmChatHostOptions } from './pm-chat-host';
 import { createPmWorkRead } from './pm-work';
@@ -268,24 +268,6 @@ function environmentChatToolPorts(env: NodeJS.ProcessEnv | undefined): Environme
     },
     shared_settings_refusal: () => sharedSettingsRefusal(childEnv),
     code_roots: () => readRepoHarnessRegistrySnapshot({ env: childEnv }).repos.map(repo => repo.path),
-  };
-}
-
-/** A dispatch opens a worktree and a terminal, and a merge waits for GitHub. */
-const PM_WORK_TIMEOUT_MS = 10 * 60_000;
-
-/** The production ports of the PM's work: the rh CLI in the primary checkout, and the terminals that carry its label. */
-function pmWorkPorts(env: NodeJS.ProcessEnv, checkout: () => string | null): PmWorkPorts {
-  return {
-    run_rh: async (argv, signal) => {
-      const cwd = checkout();
-      if (cwd === null) return { ok: false, stdout: '', stderr: 'The repository is not registered.' };
-      const result = await runSetupProcess([RH_CLI_ENTRY, ...argv], { cwd, env, timeout_ms: PM_WORK_TIMEOUT_MS, signal, service: 'pm-chat', capture_stderr: true });
-      return result.ok ? { ok: true, stdout: result.stdout, stderr: '' } : { ok: false, stdout: result.stdout ?? '', stderr: result.stderr ?? `rh did not finish (${result.code}). Its work can still go on.` };
-    },
-    agent_ended: async terminal => isLeftoverShell(await hcGetAsync(terminal, { env })),
-    send: (terminal, text) => hcSendAsync(terminal, text, { env }),
-    stop: terminal => hcKillAsync(terminal, { env }),
   };
 }
 

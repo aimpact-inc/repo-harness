@@ -3577,6 +3577,31 @@ describe('persistent project PM input queue', () => {
   });
 
   const completed: PmInputSettlement = { state: 'completed', reply: 'Done', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } };
+  test('running PM history is bound to the exact claim and excludes the current input', () => {
+    const store = new MailboxStore(':memory:');
+    try {
+      const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
+      const prior = randomUUID(), current = randomUUID(), attempt = randomUUID();
+      const at = '2027-01-01T00:00:00Z';
+      const first = canonicalize({ text: 'earlier', quotes: [] });
+      const next = canonicalize({ text: 'current', quotes: [] });
+      store.acceptPmInput(scope, prior, first, at);
+      const priorAttempt = randomUUID();
+      expect(store.claimPmInput(scope, priorAttempt)?.request_id).toBe(prior);
+      expect(store.settlePmInput(scope, prior, priorAttempt, { state: 'completed', reply: 'previous answer', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } })).toBe(true);
+      store.acceptPmInput(scope, current, next, at);
+      expect(store.claimPmInput(scope, attempt)?.request_id).toBe(current);
+      const history = store.readPmRunningThread(scope, current, attempt, sha256Prefixed(next));
+      expect(history?.entries).toMatchObject([{ receipt: { request_id: prior, state: 'completed' }, prompt: 'earlier' }]);
+      expect(history?.first_unresolved?.request_id).toBe(current);
+      expect(store.readPmRunningThread(scope, current, randomUUID(), sha256Prefixed(next))).toBeNull();
+      expect(store.readPmRunningThread(scope, current, attempt, sha256Prefixed(first))).toBeNull();
+      expect(store.readPmRunningThread({ ...scope, config_revision: 'other' }, current, attempt, sha256Prefixed(next))).toBeNull();
+      store.recoverPmInputs();
+      expect(store.readPmRunningThread(scope, current, attempt, sha256Prefixed(next))).toBeNull();
+    } finally { store.close(); }
+  });
+
   test('store settles the matching attempt atomically, retains input and evidence, and isolates projects', () => {
     const daemon = makeDaemon();
     const dbPath = join(daemon.home, 'pm-input.sqlite');

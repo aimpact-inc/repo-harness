@@ -60,7 +60,7 @@ export function untold(turns: Turns, lines: readonly string[], from = 0): readon
   const news = turns.slice(from).filter(turn => turn.source === 'work');
   return lines.filter((line) => {
     const had = news.filter(turn => turn.prompt.split('\n').includes(line));
-    return had.length < NEWS_ATTEMPTS && had.every(turn => turn.state === 'failed');
+    return had.length < NEWS_ATTEMPTS && had.every(turn => turn.state === 'failed' && turn.effect_status !== 'unknown');
   });
 }
 

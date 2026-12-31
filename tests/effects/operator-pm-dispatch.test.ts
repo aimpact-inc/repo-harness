@@ -9,10 +9,11 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import type { BoardV1 } from '../../src/core/board/board-contract';
 import type { DirectionSnapshotV1 } from '../../src/core/operator/direction';
-import type { PmChatSource, PmChatTurnV1 } from '../../src/core/operator/pm-chat';
+import { noteAnswered, type PmChatSource, type PmChatTurnV1 } from '../../src/core/operator/pm-chat';
 import { changeNews, issueNews, openChanges, trackedIssues, untold } from '../../src/core/operator/pm-dispatch';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 import { createPmChatHost } from '../../src/effects/operator/pm-chat-host';
+import { readPmToolEffects } from '../../src/effects/operator/pm-tool-audit';
 import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
 import { startWorkWatch } from '../../src/effects/operator/work-watch';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
@@ -210,7 +211,7 @@ test('a dispatch goes through rh with one issue number, and the instruction is o
   h.world.rh = () => answers.shift()!;
   const { actions } = await h.use('dispatch_issue', { ...order, command: 'rm -rf /', permission_mode: 'bypassPermissions' });
   const plan = ['board', 'dispatch', '--parent', '5', '--issues', '7'];
-  expect(h.world.argv).toEqual([[...plan, '--dry-run'], [...plan, '--dry-run'], plan]);
+  expect(h.world.argv).toEqual([[...plan, '--dry-run'], [...plan, '--dry-run'], [...plan, '--json']]);
   expect(h.comments(5)).toHaveLength(1);
   expect(h.comments(5)[0]).toStartWith('repo-harness issue claim\nStatus: active\nRole: coordinator\n');
   const instruction = `**Instruction from the PM**\n\nGoal: Keep a thought for later. ([source](${REPO}/issues/41))\n\nLimits:\n- P2: only the PM writes. ([source](${source}))\n\nDone when:\n- A pinned note is on the page after a restart. ([source](${source}))\n\nModules:\n- desktop.direction`;
@@ -218,6 +219,39 @@ test('a dispatch goes through rh with one issue number, and the instruction is o
   expect(actions).toEqual([{ kind: 'dispatched', number: 7, url: `${REPO}/issues/7#issuecomment-71`, text: instruction, parent: 5, issues: [] }]);
 });
 
+test('verified dispatch claim is an operational receipt, not an unknown or task completion', async () => {
+  const h = await start();
+  const claim = `${REPO}/issues/7#issuecomment-72`;
+  h.world.rh = argv => argv.includes('--dry-run') ? ok('#7 ready on worker-a: normal\n') : ok(JSON.stringify({
+    kind: 'repo-harness.dispatch-result', text: '#7 started on worker-a: normal\n', started: [{ issue: 7, seat: 'worker-a', claim_url: claim }],
+  }));
+  h.world.rh = (original => argv => { if (!argv.includes('--dry-run')) expect(h.post(7, 'repo-harness issue claim\nStatus: active\nRole: writer')).toBe(claim); return original(argv); })(h.world.rh);
+  const turn = await h.turn(async call => { expect(JSON.parse(await call('dispatch_issue', order)).started).toBe(7); return 'Worker started.'; });
+  expect(turn.state).toBe('completed');
+  expect(turn.effect_status).toBeUndefined();
+  expect(readPmToolEffects(h.id, turn.turn_id, h.env)).toEqual({ kind: 'resolved', references: [`${REPO}/issues/7#issuecomment-71`, claim] });
+});
+
+test('a partially created issue records the known receipt, refuses duplicate retry and remains unknown', async () => {
+  const h = await start();
+  h.world.refuse = '/sub_issues';
+  const args = { title: 'Draft', body: 'Owner request', parent: 5 };
+  const turn = await h.turn(async call => {
+    expect(await call('create_issue', args)).toContain('parent_failed');
+    expect(await call('create_issue', args)).toContain('reconcile_required');
+    return 'Check the actual issue.';
+  });
+  expect(turn.state).toBe('failed');
+  expect(turn.effect_status).toBe('unknown');
+  expect(h.world.issues.get(99)?.parent).toBeNull();
+  expect(readPmToolEffects(h.id, turn.turn_id, h.env)).toEqual({ kind: 'unknown', references: [`${REPO}/issues/99`] });
+  const failedNews = { ...turn, source: 'work' as const, prompt: 'Ready' };
+  expect(untold([failedNews], ['Ready'])).toEqual([]);
+  expect(untold([{ ...failedNews, effect_status: undefined }], ['Ready'])).toEqual(['Ready']);
+  const quote = { id: 'N1', title: 'Due' };
+  expect(noteAnswered([{ ...turn, source: 'note', quotes: [quote] }], quote)).toBe(true);
+  expect(noteAnswered([{ ...turn, source: 'note', quotes: [quote], effect_status: undefined }], quote)).toBe(false);
+});
 test('a dispatch that rh or its form refuses starts nothing and writes nothing', async () => {
   const h = await start();
   const say = async (input: Record<string, unknown>) => (await h.use('dispatch_issue', { ...order, ...input })).said;
@@ -276,7 +310,7 @@ test('a worker whose agent has ended is not told, and the answer says so', async
 
 test('a review is started once by rh, and its result is collected when the reviewer has ended', async () => {
   const h = await start();
-  const review = ['board', 'review', '--parent', '5', '--pr', '12'];
+  const review = ['board', 'review', '--parent', '5', '--pr', '12', '--json'];
   h.world.rh = argv => ok(argv[0] === 'review' ? JSON.stringify({ ok: true, record_url: `${REPO}/pull/12#issuecomment-9` }) : 'PR #12 started on gatekeeper (full review)\n');
   expect((await h.use('review_pull_request', { number: 12 })).actions).toMatchObject([{ kind: 'review_started', number: 12, text: 'started on gatekeeper (full review)' }]);
   h.world.seats = [{ seat: 'gatekeeper', issue: 7, pr: 12, address: 't3', status: 'working' }];
@@ -286,6 +320,20 @@ test('a review is started once by rh, and its result is collected when the revie
   h.world.rh = argv => (argv[0] === 'review' ? ok(JSON.stringify({ ok: true, record_url: `${REPO}/pull/12#issuecomment-9` })) : ok('PR #12 skipped (accepted): it is accepted\n'));
   expect((await h.use('review_pull_request', { number: 12 })).actions).toEqual([{ kind: 'review_recorded', number: 12, url: `${REPO}/pull/12#issuecomment-9`, text: '', parent: null, issues: [] }]);
   expect(h.world.argv.slice(1)).toEqual([['review', 'collect', '--seat', 't3', '--pr', '12', '--json'], review]);
+});
+
+test('a completed review-start command carries all exact marker receipts; a proven skip adds no effect', async () => {
+  const h = await start();
+  const a = `${REPO}/pull/12#issuecomment-91`, b = `${REPO}/pull/12#issuecomment-92`;
+  h.world.rh = () => ok(JSON.stringify({ kind: 'repo-harness.review-result', text: 'PR #12 started on gatekeeper (full review); started on reviewer (full review)\n', started: [
+    { pr: 12, seat: 'gatekeeper', marker_url: a }, { pr: 12, seat: 'reviewer', marker_url: b },
+  ], refused: [] }));
+  const started = await h.turn(async call => { expect(JSON.parse(await call('review_pull_request', { number: 12 })).review).toContain('started on gatekeeper'); return 'Review started.'; });
+  expect(started.effect_status).toBeUndefined();
+  expect(readPmToolEffects(h.id, started.turn_id, h.env)).toEqual({ kind: 'resolved', references: [a, b, `${REPO}/pull/12`] });
+  h.world.rh = () => ok(JSON.stringify({ kind: 'repo-harness.review-result', text: 'PR #12 skipped (accepted): accepted\n', started: [], refused: [] }));
+  const skipped = await h.turn(async call => { await call('review_pull_request', { number: 12 }); return 'No new review.'; });
+  expect(readPmToolEffects(h.id, skipped.turn_id, h.env)).toEqual({ kind: 'none' });
 });
 
 test('only rh decides about a merge: no comment and no older acceptance does', async () => {

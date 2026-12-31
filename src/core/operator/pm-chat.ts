@@ -91,6 +91,8 @@ export interface PmChatTurnV1 {
   readonly quotes: readonly PmChatQuote[];
   readonly prompt: string;
   readonly state: PmChatTurnState;
+  /** An effect did not reconcile. A failed native turn is not safe to re-run. */
+  readonly effect_status?: 'unknown';
   readonly reply: string;
   /** The tool that runs now. */
   readonly tool: string | null;
@@ -157,7 +159,9 @@ const TURN_FIELDS = ['turn_id', 'at', 'source', 'quotes', 'prompt', 'state', 're
 
 function decodeTurn(value: unknown): PmChatTurnV1 {
   const acted = typeof value === 'object' && value !== null && 'actions' in value;
-  const turn = obj(value, acted ? [...TURN_FIELDS, 'actions'] : TURN_FIELDS, 'turn');
+  const uncertain = typeof value === 'object' && value !== null && 'effect_status' in value;
+  const turn = obj(value, [...TURN_FIELDS, ...(acted ? ['actions'] : []), ...(uncertain ? ['effect_status'] : [])], 'turn');
+  if (uncertain && turn.effect_status !== 'unknown') fail('effect_status');
   if (acted) array(turn.actions, 'actions').forEach(decodeAction);
   match(turn.turn_id, UUID, 'turn_id');
   match(turn.at, TIME, 'at');
@@ -227,10 +231,10 @@ const entryLine = (entry: BoardEntry) => `${entry.id} (${standing(entry)}) ${ent
 const NOTE_ATTEMPTS = 3;
 
 /** True when a met note had its turn: the PM finished it or the owner stopped it. A broken turn is tried again, but not for ever. */
-export function noteAnswered(turns: readonly Pick<PmChatTurnV1, 'source' | 'quotes' | 'state'>[], note: PmChatQuote): boolean {
+export function noteAnswered(turns: readonly Pick<PmChatTurnV1, 'source' | 'quotes' | 'state' | 'effect_status'>[], note: PmChatQuote): boolean {
   // The title too: a new note can get the id of one that is long gone.
   const tried = turns.filter(turn => turn.source === 'note' && turn.quotes.some(quote => quote.id === note.id && quote.title === note.title));
-  return tried.some(turn => turn.state !== 'failed') || tried.length >= NOTE_ATTEMPTS;
+  return tried.some(turn => turn.state !== 'failed' || turn.effect_status === 'unknown') || tried.length >= NOTE_ATTEMPTS;
 }
 
 /** A quoted module covers everything that hangs on it. */

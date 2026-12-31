@@ -22,5 +22,22 @@ export function buildOperatorCommand(): Command {
     .description('Draw one eraser-diagram block and print its PNG path, or the errors (needs the optional render capability)')
     .argument('<file>', 'File with the block JSON, or - for stdin')
     .action(async (file: string) => (await actions()).diagram(file));
+  const pm = operator.command('pm').description('Send to and read the durable project PM Bot');
+  declareCommandEnvironment(pm.command('send'), 'local')
+    .description('Accept one PM message from a file or stdin; print the durable request ID')
+    .argument('<file>', 'Message file, or - for stdin')
+    .option('--project <root>', 'Registered project checkout (defaults to the current checkout)')
+    .option('--request-id <uuid>', 'Reuse the exact request ID if retrying the same input')
+    .action(async (file: string, raw: { project?: string; requestId?: string }) => (await actions()).pmSend(file, raw));
+  declareCommandEnvironment(pm.command('status'), 'local')
+    .description('Read the durable receipt of one exact PM request')
+    .argument('<request-id>', 'Request UUID')
+    .option('--project <root>', 'Registered project checkout (defaults to the current checkout)')
+    .action(async (id: string, raw: { project?: string }) => (await actions()).pmStatus(id, raw));
+  declareCommandEnvironment(pm.command('history'), 'local')
+    .description('Read one bounded page of the project Bot main Thread')
+    .option('--project <root>', 'Registered project checkout (defaults to the current checkout)')
+    .option('--before-seq <sequence>', 'Read the page before a returned cursor')
+    .action(async (raw: { project?: string; beforeSeq?: string }) => (await actions()).pmHistory(raw));
   return operator;
 }

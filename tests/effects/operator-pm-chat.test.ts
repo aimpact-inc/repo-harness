@@ -17,6 +17,8 @@ import { pinNote } from '../../src/core/operator/whiteboard-edit';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 import { startNoteWatch } from '../../src/effects/operator/note-watch';
 import { createPmChatHost } from '../../src/effects/operator/pm-chat-host';
+import { readPmToolEffects } from '../../src/effects/operator/pm-tool-audit';
+import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
 import type { ClaudeSession, ClaudeSessionOptions } from '../../src/effects/operator/restricted-claude-session';
 import { startOperatorServer } from '../../src/effects/operator/server';
@@ -38,7 +40,7 @@ function printed(argv: readonly string[], { html_url }: { readonly html_url: str
 
 /** GitHub with one whiteboard issue. Each write is on record. */
 function fakeGitHub(home: string) {
-  const state = { body: BOARD_TEXT.replaceAll('\n', '\r\n'), comments: [] as string[], fail: null as 'comment' | 'body' | null, at: 0, argv: [] as string[][], extra: null as ((argv: readonly string[]) => unknown) | null, after: null as (() => void) | null };
+  const state = { body: BOARD_TEXT.replaceAll('\n', '\r\n'), comments: [] as string[], fail: null as 'comment' | 'body' | 'comment_after_effect' | 'body_after_effect' | null, at: 0, argv: [] as string[][], extra: null as ((argv: readonly string[]) => unknown) | null, after: null as (() => void) | null };
   const issue = () => ({ number: 41, title: 'Direction', url: URL_41, updated_at: new Date(Date.UTC(2026, 11, 30, 0, 0, state.at)).toISOString().replace('.000Z', 'Z'), body: state.body });
   const run: DevActivityProcessRunner = async (_command, argv, options) => {
     expect(options.cwd).toBe(home);
@@ -55,12 +57,14 @@ function fakeGitHub(home: string) {
       if (state.fail === 'comment') return { ok: false, code: 'failed' };
       const url = `${URL_41}#issuecomment-${state.comments.push(body)}`;
       state.after?.();
+      if (state.fail === 'comment_after_effect') return { ok: false, code: 'timeout' };
       return printed(argv, { html_url: url });
     }
     expect(argv.slice(0, 4)).toEqual(['api', '--method', 'PATCH', 'repos/owner/repo/issues/41']);
     if (state.fail === 'body') return { ok: false, code: 'timeout' };
     // GitHub drops the line break at the end.
     state.body = body.trimEnd();
+    if (state.fail === 'body_after_effect') return { ok: false, code: 'timeout' };
     return ok(issue());
   };
   return { state, run };
@@ -373,6 +377,36 @@ test('nothing goes on the board unseen, private, broken or without its report', 
   expect(await refused({})).toContain('write_failed');
   expect(h.github.comments.at(-1)).toBe(`The change in ${URL_41}#issuecomment-1 did not go on the whiteboard.`);
   expect(readBoardText(h.github.body).entries.find(entry => entry.id === 'P14')?.title).toBe('Manual trial');
+});
+
+test('a lost report response is not a pre-effect refusal; a verified lost PATCH response is resolved', async () => {
+  let step: Script = () => '';
+  const h = await start(turn => step(turn));
+  const env = { ...process.env, HOME: h.home, REPO_HARNESS_HOME: h.harness };
+  step = async ({ call }) => { expect((await call('change_board', { ...reason, edits: [] })).isError).toBe(true); return 'Refused'; };
+  const refusal = await h.say('Check only.') as PmChatTurnV1;
+  expect(readPmToolEffects(h.id, refusal.turn_id, env)).toEqual({ kind: 'none' });
+  expect(h.github.comments).toHaveLength(0);
+  const input = { edits: [live], ...reason };
+  h.github.fail = 'comment_after_effect';
+  step = async ({ call }) => {
+    expect((await call('change_board', input)).text).toContain('effect_status');
+    expect((await call('change_board', input)).text).toContain('reconcile_required');
+    return 'Unknown.';
+  };
+  const lost = await h.say('Change it.') as PmChatTurnV1;
+  expect(lost.effect_status).toBe('unknown');
+  expect(lost.state).toBe('failed');
+  expect(h.github.comments).toHaveLength(1);
+  expect(readPmToolEffects(h.id, lost.turn_id, env)).toEqual({ kind: 'unknown', references: [] });
+  expect(readFileSync(operatorAuditPath(env), 'utf8')).not.toContain(live.new_text);
+  await h.restart();
+  expect((await h.view()).turns.find(turn => turn.turn_id === lost.turn_id)?.effect_status).toBe('unknown');
+  h.github.fail = 'body_after_effect';
+  step = async ({ call }) => { expect((await call('change_board', input)).isError).toBe(false); return 'Verified.'; };
+  const verified = await h.say('Read the board and change it.') as PmChatTurnV1;
+  expect(verified.effect_status).toBeUndefined();
+  expect(readPmToolEffects(h.id, verified.turn_id, env)).toEqual({ kind: 'resolved', references: [`${URL_41}#issuecomment-2`] });
 });
 
 test('a change can cite its evidence, and the report never shows a credential that it takes off the board', async () => {

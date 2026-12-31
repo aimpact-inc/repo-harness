@@ -45,8 +45,10 @@ export interface PmDispatchContext {
   readonly source: () => PmChatSource | null;
   readonly turns: () => readonly PmChatTurnV1[];
   readonly acted: (action: PmChatAction) => void;
-  /** Runs a write to its end: stopping the turn must not leave half of it. */
-  readonly settle: <T>(run: (signal: AbortSignal) => Promise<T>) => Promise<T>;
+  /** One actual runtime call may be reconciled by its existing durable source receipt. */
+  readonly runtime_observed: (urls: string | readonly string[]) => boolean;
+  /** The returned command result proves there was no new runtime mutation. */
+  readonly runtime_none: () => void;
 }
 
 interface Issue {
@@ -171,7 +173,7 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
 
   const setParent = async (parent: number, child: Issue, signal: AbortSignal): Promise<void> => {
     const linked = await write('POST', `repos/${name()}/issues/${parent}/sub_issues`, { sub_issue_id: child.id, replace_parent: true }, '{id}', signal);
-    if (!isRecord(linked) || linked.id !== child.id) throw new Refusal('parent_failed', `#${child.number} exists, but GitHub did not put it under #${parent}. Set the parent again with change_issue.`);
+    if (!isRecord(linked) || linked.id !== child.id || (await issueOf(child.number, signal)).parent !== parent) throw new Refusal('parent_failed', `#${child.number} exists, but GitHub did not put it under #${parent}. Set the parent again with change_issue.`);
   };
   const openParent = async (number: number, signal: AbortSignal) => {
     if ((await issueOf(number, signal)).state !== 'open') throw new Refusal('parent_closed');
@@ -258,7 +260,11 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     } else if (words !== null) url = await comment(number, publicText(words), signal);
     let incomplete: string | undefined;
     try {
-      if (relabel && await write('PATCH', `repos/${name()}/issues/${number}`, { labels }, '{number}', signal) === null) throw new Refusal('write_failed', 'GitHub did not take the labels.');
+      if (relabel) {
+        const result = await write('PATCH', `repos/${name()}/issues/${number}`, { labels }, '{number}', signal);
+        const observed = result === null ? null : await issueOf(number, signal);
+        if (observed === null || observed.labels.length !== labels.length || labels.some(label => !observed.labels.includes(label))) throw new Refusal('write_failed', 'GitHub did not take the labels.');
+      }
       if (parent !== null) await setParent(parent, issue, signal);
     } catch (error) {
       // The words are on the issue, so its workers must still get them.
@@ -291,10 +297,20 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     }
     if (!plan.ok || !new RegExp(`^#${number} ready on `, 'mu').test(plan.stdout)) throw new Refusal('not_started', said(plan));
     const url = await comment(number, instruction, signal);
-    const run = await ports.run_rh(dispatch, signal);
-    if (!run.ok || !new RegExp(`^#${number} started on `, 'mu').test(run.stdout)) throw new Refusal('not_started', `The instruction is on the issue: ${url}\n${said(run)}`);
+    const run = await ports.run_rh([...dispatch, '--json'], signal);
+    let receipt: unknown;
+    try { receipt = JSON.parse(run.stdout); } catch { receipt = null; }
+    const decoded = isRecord(receipt) && receipt.kind === 'repo-harness.dispatch-result' && typeof receipt.text === 'string' && Array.isArray(receipt.started) ? receipt : null;
+    const display = decoded === null ? said(run) : String(decoded.text).trim();
+    if (!run.ok || !new RegExp(`^#${number} started on `, 'mu').test(display)) throw new Refusal('not_started', `The instruction is on the issue: ${url}\n${display}`);
+    // The CLI returns claim_url from runDispatch only when startup completed. No need to infer it from a seat's name.
+    const started = decoded?.started as readonly unknown[] | undefined;
+    if (started?.length === 1 && isRecord(started[0]) && started[0].issue === number && typeof started[0].seat === 'string'
+      && typeof started[0].claim_url === 'string' && started[0].claim_url.startsWith(`${itemUrl('issues', number)}#issuecomment-`)) {
+      context.runtime_observed(started[0].claim_url);
+    }
     context.acted({ kind: 'dispatched', number, url, text: instruction, parent, issues: [] });
-    return { started: number, instruction: url, rh: said(run) };
+    return { started: number, instruction: url, rh: display };
   };
 
   const stopWork = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
@@ -334,15 +350,31 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
       let record: unknown;
       try { record = JSON.parse(result.stdout); } catch { record = null; }
       if (result.ok && isRecord(record) && typeof record.record_url === 'string') {
+        if (record.record_url.startsWith(`${itemUrl('pull', number)}#issuecomment-`) || record.record_url.startsWith(`${itemUrl('issues', number)}#issuecomment-`)) context.runtime_observed(record.record_url);
         context.acted({ kind: 'review_recorded', number, url: record.record_url, text: '', parent: null, issues: [] });
       }
     }
     if (reviewers.some(each => seatTurnState(each.status) !== 'over')) return { review: 'A reviewer still works. You get the end as news.', collected };
     // rh knows whether the head still needs a review, and who may give it.
-    const run = await ports.run_rh(['board', 'review', '--parent', String(parent), '--pr', String(number)], signal);
-    const started = run.ok ? /^PR #\d+ (.*\bstarted on .*)$/mu.exec(run.stdout)?.[1] : undefined;
+    const run = await ports.run_rh(['board', 'review', '--parent', String(parent), '--pr', String(number), '--json'], signal);
+    let receipt: unknown;
+    try { receipt = JSON.parse(run.stdout); } catch { receipt = null; }
+    const decoded = isRecord(receipt) && receipt.kind === 'repo-harness.review-result' && typeof receipt.text === 'string'
+      && Array.isArray(receipt.started) && Array.isArray(receipt.refused) ? receipt : null;
+    const display = decoded === null ? said(run) : String(decoded.text).trim();
+    const started = run.ok ? /^PR #\d+ (.*\bstarted on .*)$/mu.exec(display)?.[1] : undefined;
+    if (run.ok && decoded !== null) {
+      const markers = decoded.started as readonly unknown[];
+      if (markers.length === 0 && (decoded.refused as readonly unknown[]).length === 0) context.runtime_none();
+      else if (markers.length > 0 && (decoded.refused as readonly unknown[]).length === 0
+        && markers.every(marker => isRecord(marker) && marker.pr === number && typeof marker.marker_url === 'string'
+          && (marker.marker_url.startsWith(`${itemUrl('pull', number)}#issuecomment-`) || marker.marker_url.startsWith(`${itemUrl('issues', number)}#issuecomment-`)))) {
+        // One review command may launch more than one seat; all marker references need to land.
+        context.runtime_observed(markers.map(marker => (marker as { marker_url: string }).marker_url));
+      }
+    }
     if (started !== undefined) context.acted({ kind: 'review_started', number, url, text: started, parent: null, issues: [] });
-    return { review: said(run), collected };
+    return { review: display, collected };
   };
 
   /** Who accepted the head, from the records that rh writes. Null for a pull request that rh merges without one. */
@@ -364,30 +396,35 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     const after = await get([`repos/${name()}/pulls/${number}`, '--jq', '{merged, head: .head.sha}'], signal);
     // rh answers yes only after its own readback, so a failed read here does not hide a merge.
     if (isRecord(after) ? after.merged !== true : !run.ok) throw new Refusal('not_merged', said(run));
+    if (isRecord(after) && after.merged === true) context.runtime_observed(itemUrl('pull', number));
     const by = await acceptedBy(number, isRecord(after) ? String(after.head) : head, signal).catch(() => 'not readable now');
     context.acted({ kind: 'merged', number, url: itemUrl('pull', number), text: by ?? '', parent: null, issues });
     const cleanup = await ports.run_rh(['board', 'closeout', '--pr', String(number)], signal);
+    let cleanupReceipt: unknown;
+    try { cleanupReceipt = JSON.parse(cleanup.stdout); } catch { cleanupReceipt = null; }
+    if (cleanup.ok && isRecord(cleanupReceipt) && cleanupReceipt.kind === 'repo-harness.board-closeout'
+      && cleanupReceipt.pr === number && isRecord(cleanupReceipt.worktree) && cleanupReceipt.worktree.outcome === 'removed'
+      && cleanupReceipt.worktree.checkout_present === false && cleanupReceipt.worktree.branch_present === false
+      && Array.isArray(cleanupReceipt.panes) && cleanupReceipt.panes.every(pane => isRecord(pane) && pane.outcome === 'closed')
+      && Array.isArray(cleanupReceipt.stale_terminals) && cleanupReceipt.stale_terminals.every(pane => isRecord(pane) && pane.outcome === 'closed')) {
+      context.runtime_observed(itemUrl('pull', number));
+    }
     return { merged: number, accepted_by: by ?? 'Nobody: rh merges a change of low risk on green checks, without a review.', ...(cleanup.ok ? {} : { cleanup_incomplete: said(cleanup) }) };
   };
 
-  /** One write at a time: the model can call several tools at once. */
-  let last: Promise<unknown> = Promise.resolve();
+  // The shared PM tool factory serializes and settles mutating calls, including board changes.
   const tool = <N extends Name>(own: N, description: string, inputSchema: HostTool['inputSchema'], run: (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<unknown>): HostTool & { readonly name: N } => ({
     name: own, description, inputSchema,
-    handler: (input) => {
-      const next = last.then(async (): Promise<string | CallToolResult> => {
-        const source = context.source();
-        if (source !== 'typed' && source !== 'work') return refused('no_change_in_this_turn');
-        try {
-          return answer(await context.settle(signal => run(input, signal)));
-        } catch (error) {
-          if (error instanceof Refusal) return refused(error.code, error.detail);
-          if (error instanceof BoardEditError) return refused('invalid_edit', error.message.replaceAll('the board', 'the issue'));
-          throw error;
-        }
-      });
-      last = next.catch(() => {});
-      return next;
+    handler: async (input, { signal }) => {
+      const source = context.source();
+      if (source !== 'typed' && source !== 'work') return refused('no_change_in_this_turn');
+      try {
+        return answer(await run(input, signal));
+      } catch (error) {
+        if (error instanceof Refusal) return refused(error.code, error.detail);
+        if (error instanceof BoardEditError) return refused('invalid_edit', error.message.replaceAll('the board', 'the issue'));
+        throw error;
+      }
     },
   });
   const refused = (code: string, detail?: string): CallToolResult =>

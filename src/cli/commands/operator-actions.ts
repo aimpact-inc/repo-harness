@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderPassResult } from '../../effects/operator/diagram-readback';
 import { hostConfigurationRoot } from '../installer/configuration-ownership';
 import { SETUP_HOSTS } from '../../core/setup/types';
@@ -8,7 +9,12 @@ import { readRecordedInstallState } from '../../effects/host-config/install-stat
 import { PACKAGE_ROOT } from '../installer/package-root';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
 import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects/host-config/gate';
-import { OperatorWriteRefusal } from '../../effects/operator/write-run';
+import { OperatorWriteRefusal, runOperatorWrite } from '../../effects/operator/write-run';
+import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
+import { createPmSupervisorClient, type PmSupervisorClient } from '../../effects/operator/pm-supervisor-client';
+import { canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot, repoHarnessRepoIdFor } from '../../effects/repo-registry';
+import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../../effects/git/runner';
 import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../effects/locking/runtime-transaction-lock';
 import { ExclusiveLockContentionError } from '../../effects/locking/exclusive-directory-lock';
 import { OPERATOR_SERVER_PROTOCOL, OperatorServerError, startOperatorServer, type OperatorLanguageSettingsAdapter, type OperatorServerOptions } from '../../effects/operator/server';
@@ -219,4 +225,67 @@ export async function diagram(file: string, deps: { readonly env?: NodeJS.Proces
   } finally {
     for (const name of READBACK_SIGNALS) process.off(name, abort);
   }
+}
+
+interface Common { readonly project?: string }
+type CliPorts = { readonly env: NodeJS.ProcessEnv; readonly cwd: string; readonly client: PmSupervisorClient };
+
+/** Select the exact registered local checkout, never a guessed GitHub name or another clone. */
+function registration(project: string | undefined, ports: CliPorts): string {
+  const cwd = resolve(ports.cwd, project ?? '.');
+  const root = canonicalRepoPath(gitExecFileSync(['-C', cwd, 'rev-parse', '--show-toplevel'], {
+    env: withoutRepositorySelectingGitEnv(ports.env), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim());
+  const id = repoHarnessRepoIdFor(root);
+  const entries = readRepoHarnessRegistryStrictSnapshot({ env: ports.env }).repos.filter(repo => repo.id === id && repo.path === root);
+  if (entries.length !== 1) throw new Error('pm_project_not_registered');
+  return id;
+}
+
+export type OperatorPmCommand =
+  | { readonly action: 'send'; readonly project?: string; readonly text: string; readonly quotes: readonly string[]; readonly requestId: string }
+  | { readonly action: 'status'; readonly project?: string; readonly requestId: string }
+  | { readonly action: 'history'; readonly project?: string; readonly beforeSeq: number | null };
+
+export async function performOperatorPm(command: OperatorPmCommand, ports: CliPorts) {
+  const id = registration(command.project, ports);
+  if (command.action === 'send') {
+    if (!parseOperatorRequestId(command.requestId)) throw new Error('pm_request_id_invalid');
+    const message = decodePmChatMessage({ text: command.text, quotes: command.quotes });
+    if ([...message.text].length > PM_CHAT_TEXT_MAX_CHARS) throw new Error('pm_input_too_long');
+    return runOperatorWrite(command.requestId, ports.client.inputOperation(id, message), ports.env);
+  }
+  if (command.action === 'status') {
+    if (!parseOperatorRequestId(command.requestId)) throw new Error('pm_request_id_invalid');
+    return { status: 200, body: await ports.client.status(id, command.requestId) };
+  }
+  if (command.beforeSeq !== null && (!Number.isSafeInteger(command.beforeSeq) || command.beforeSeq < 1)) throw new Error('pm_cursor_invalid');
+  return { status: 200, body: await ports.client.thread(id, command.beforeSeq) };
+}
+
+function actualPorts(): CliPorts {
+  const env = process.env;
+  return { env, cwd: process.cwd(), client: createPmSupervisorClient({ env, cliArgv: [process.execPath, process.argv[1]!] }) };
+}
+
+async function run(command: OperatorPmCommand) {
+  const result = await performOperatorPm(command, actualPorts());
+  console.log(JSON.stringify(result.body));
+  if (result.status >= 400) process.exitCode = 1;
+}
+
+export async function pmSend(file: string, raw: Common & { readonly requestId?: string }) {
+  const requestId = raw.requestId ?? randomUUID();
+  if (!parseOperatorRequestId(requestId)) throw new Error('pm_request_id_invalid');
+  // The caller has the exact retry ID even if the response is lost. Content is stdin/file, not shell argv.
+  process.stderr.write(`PM request: ${requestId}\n`);
+  const text = readFileSync(file === '-' ? 0 : file, 'utf8');
+  await run({ action: 'send', text, quotes: [], project: raw.project, requestId });
+}
+export async function pmStatus(requestId: string, raw: Common) {
+  await run({ action: 'status', project: raw.project, requestId });
+}
+export async function pmHistory(raw: Common & { readonly beforeSeq?: string }) {
+  const beforeSeq = raw.beforeSeq === undefined ? null : Number(raw.beforeSeq);
+  await run({ action: 'history', project: raw.project, beforeSeq });
 }

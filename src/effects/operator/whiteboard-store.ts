@@ -29,13 +29,20 @@ export type WhiteboardChange =
   | { readonly ok: false; readonly code: 'changed'; readonly text: string }
   | { readonly ok: false; readonly code: 'same' | 'private' | 'report_failed' | 'write_failed' | DirectionUnavailableReason };
 
+export interface WhiteboardEffectObserver {
+  /** The first possible external mutation, after validation and the current board check. */
+  readonly begin: () => void;
+  /** A report that GitHub returned; not proof the board body changed. */
+  readonly report: (url: string) => void;
+}
+
 export interface WhiteboardStore {
   readonly read: (repositoryId: string, signal: AbortSignal) => Promise<DirectionRepositoryCache>;
   /**
    * `draft` gets the address of the report and returns the changed text. It throws `BoardEditError` for a change that
    * cannot go on the board; nothing is written then.
    */
-  readonly change: (repositoryId: string, seen: string, draft: (report: string) => string, reason: BoardReason, signal: AbortSignal) => Promise<WhiteboardChange>;
+  readonly change: (repositoryId: string, seen: string, draft: (report: string) => string, reason: BoardReason, signal: AbortSignal, effect?: WhiteboardEffectObserver) => Promise<WhiteboardChange>;
   /** The board of the collector, or the newer one that this store wrote. */
   readonly latest: (repositoryId: string, collected: DirectionRepositoryCache) => DirectionRepositoryCache;
 }
@@ -70,15 +77,15 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
   };
 
   const write = createGithubWrite({ env, run });
-  const send = (method: 'POST' | 'PATCH', path: string, body: string, jq: string, signal: AbortSignal) => write(method, path, { body }, jq, signal);
+  const send = (method: 'POST' | 'PATCH', path: string, body: string, jq: string, signal: AbortSignal, beforeSubmit?: () => void) => write(method, path, { body }, jq, signal, beforeSubmit);
 
   /** `gh` prints the text of a jq string without quotes, so each filter here selects an object. */
-  const comment = async (path: string, body: string, signal: AbortSignal): Promise<string | null> => {
-    const answer = await send('POST', path, body, '{url: .html_url}', signal);
+  const comment = async (path: string, body: string, signal: AbortSignal, beforeSubmit?: () => void): Promise<string | null> => {
+    const answer = await send('POST', path, body, '{url: .html_url}', signal, beforeSubmit);
     return isRecord(answer) && typeof answer.url === 'string' ? answer.url : null;
   };
 
-  const change = async (id: string, seen: string, draft: (report: string) => string, reason: BoardReason, signal: AbortSignal): Promise<WhiteboardChange> => {
+  const change = async (id: string, seen: string, draft: (report: string) => string, reason: BoardReason, signal: AbortSignal, effect?: WhiteboardEffectObserver): Promise<WhiteboardChange> => {
     const current = await read(id, signal);
     if (current.state !== 'ready') return { ok: false, code: current.reason };
     const { issue } = current.snapshot;
@@ -97,8 +104,9 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
     if ([...report].length > COMMENT_MAX_CHARS) throw new BoardEditError('The report of this change is longer than a comment can hold. Change less at once.');
     const [, github] = /^https:\/\/github\.com\/(.+)\/issues\/\d+$/u.exec(issue.url)!;
     const comments = `repos/${github}/issues/${issue.number}/comments`;
-    const url = await comment(comments, report, signal);
+    const url = await comment(comments, report, signal, effect?.begin);
     if (url === null || !url.startsWith(`${issue.url}#issuecomment-`)) return { ok: false, code: 'report_failed' };
+    effect?.report(url);
     const text = next(url);
     // From here on an abort must not leave a report without its change.
     const settle = AbortSignal.timeout(4 * GH_TIMEOUT_MS);
