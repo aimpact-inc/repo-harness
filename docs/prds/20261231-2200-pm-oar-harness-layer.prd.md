@@ -48,7 +48,7 @@ Not tested: Windows, Linux, the packaged Desktop app, a long turn, stop, and a c
 - One execution driver, owned by the Supervisor PM turn path, imports OAR or the Pi RPC client. It receives the configured Brain, composed context, project-scoped tools and attempt identity, and reports native events, acknowledgements, reply and outcome. No Desktop lifecycle or separate task store owns the adapter. No other module knows OAR types.
 - This layer runs PM turns only. Workers stay in `hc` terminals, where the user can see them and take over.
 - RH gives the harness one message at a time. RH does not use the input queue of OAR or Pi, because the durable queue of RH is the only one.
-- RH keeps the native session ID as an optimization. If resume fails, RH opens a new session with the composed context.
+- The PM Bot always starts a fresh authorized execution with current composed context and does not require a native Session ID or native resume. Only a worker-side Thread may retain a verified supported native resume reference for explicit continuation in a new process. Reclaim the Bot execution after durable turn settlement; the Supervisor is deterministic and does not make PM reasoning decisions.
 - The environment chat, the architecture steward and the architecture documents keep the current Claude driver and their own tool rules. This plan does not change them.
 
 ### Permissions
@@ -105,7 +105,7 @@ The Brain adapter lands with the real Supervisor entry, repo-local config, durab
 
 ## Verification
 
-- Test the actual Supervisor service entry with a simulated harness: each row of the result table, failed resume, unknown outcome, cancelled/late events, and a harness that does not start. Add interactive authorization-relay fixtures (wrong project/owner, duplicate/late answers, cancellation, missing acknowledgement) with the separate P39 follow-up slice.
+- Test the actual Supervisor service entry with a simulated harness: each row of the result table, fresh composed-context PM activation after confirmed process reclamation, interruption between durable result and cleanup, unknown outcome, cancelled/late events, and a harness that does not start. Verify valid/invalid worker-only resume separately. Add interactive authorization-relay fixtures (wrong project/owner, duplicate/late answers, cancellation, missing acknowledgement) with the separate P39 follow-up slice.
 - Keep the two-turn probe as a script that a person starts. It uses real accounts, so CI does not run it.
 - Run the affected tests, `bun run check:type`, `bun run check:state-boundaries` and `bun run check:cli-manifest`.
 
