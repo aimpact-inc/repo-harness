@@ -34,6 +34,11 @@ source:
       symbols:
         - name: "runHook"
           sinks:
+            - id: sink.hook-adapters.runtime-prepare
+              path: "src/cli/hook/runtime.ts"
+              symbol: "prepareHook"
+        - name: "prepareHook"
+          sinks:
             - id: sink.hook-adapters.runtime-handler
               path: "src/cli/hook/handler-registry.ts"
               symbol: "getHandlerForRoute"

@@ -8,6 +8,10 @@ participants:
     nodeId: component.hook-adapters.primary
   - id: session-lifecycle
     nodeId: component.hook-adapters.session-lifecycle
+  - id: session-lifecycle-effects
+    nodeId: component.hook-adapters.session-lifecycle-effects
+  - id: contracts
+    nodeId: component.hook-adapters.contracts
 steps:
   - id: bind-stop
     from: route-runtime
@@ -24,12 +28,12 @@ outcomes:
     steps:
       - id: collect-protected-notice
         from: session-lifecycle
-        to: session-lifecycle
-        label: "Report changes under _ops/ and _ref/"
+        to: session-lifecycle-effects
+        label: "Persist the updated _ops/ and _ref/ manifest and report changes"
         evidence:
-          entrypointId: entrypoint.hook-adapters.stop
-          sourceSymbol: "runStopHandler"
-          sinkId: sink.hook-adapters.protected-path-notice
+          entrypointId: entrypoint.hook-adapters.protected-path-notice
+          sourceSymbol: "writeState"
+          sinkId: sink.hook-adapters.hook-state-file
     terminal:
       participant: session-lifecycle
       label: "Return notices and exit 0"
@@ -39,12 +43,12 @@ outcomes:
     steps:
       - id: skip-protected-notice
         from: session-lifecycle
-        to: session-lifecycle
-        label: "Skip the failing notice and keep Stop non-blocking"
+        to: contracts
+        label: "Format the failing notice with boundedHookDiagnostic and keep Stop non-blocking"
         evidence:
-          entrypointId: entrypoint.hook-adapters.stop
-          sourceSymbol: "runStopHandler"
-          sinkId: sink.hook-adapters.protected-path-notice
+          entrypointId: entrypoint.hook-adapters.protected-path-notice
+          sourceSymbol: "collectProtectedPathNotice"
+          sinkId: sink.hook-adapters.protected-path-diagnostic
     terminal:
       participant: session-lifecycle
       label: "Exit 0 without blocking the turn"

@@ -1,13 +1,13 @@
 # workflow-engine/workflow-state 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e361ec885a488707f70d4fa0e4f8743579974e1b9041811baa98df176515b071" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:d340ec06ab8e821e21e8a5018cb9dc521b8134ba681b22c2c7bb3f8a019501bf" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.workflow-state`(kind `capability`)
-> **Matched Prefixes**:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`interfaces/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/state.ts`、`src/cli/commands/project-profile.ts`
+> **Matched Prefixes**:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/project-profile.ts`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
-Resolves deterministic Effective State and enforces worktree safety.
+Owns workflow policy, project profile, capability ownership helpers, and worktree topology safety.
 
 ## 1. P1:能力架構地圖
 
@@ -15,37 +15,29 @@ Resolves deterministic Effective State and enforces worktree safety.
 
 ```mermaid
 flowchart LR
-  p1_capability_workflow_engine_execution_primitives_b3033934["Execution Primitives"]:::component
   p1_capability_workflow_engine_workflow_state_c0df5f05["Workflow State"]:::component
   p1_component_workflow_state_coordination_plane_01b22a1b["Task Session Admission and Historical Worktree Safety"]:::component
   p1_component_workflow_state_coordination_plane_core_3d2e2fd5["Task Session Admission and Historical Worktree Safety (core)"]:::component
-  p1_component_workflow_state_primary_d0fb4045["Effective State Resolver"]:::component
-  p1_component_workflow_state_primary_cli_1f36a09d["Effective State Resolver (cli)"]:::component
-  p1_component_workflow_state_primary_effects_8c542428["Effective State Resolver (effects)"]:::component
+  p1_component_workflow_state_primary_d0fb4045["Workflow State Core"]:::component
+  p1_component_workflow_state_primary_cli_1f36a09d["Workflow State Commands (cli)"]:::component
+  p1_component_workflow_state_primary_effects_8c542428["Workflow State Helpers (effects)"]:::component
   p1_component_workflow_state_primary_scripts_401176d3["Effective State Resolver (scripts)"]:::component
   p1_capability_workflow_engine_workflow_state_c0df5f05 -->|"Observe task session admission and retain explicit historical task parsing and exact worktree safety"| p1_component_workflow_state_coordination_plane_01b22a1b
-  p1_component_workflow_state_coordination_plane_01b22a1b -->|"Take task and backlog locks#44; read the worktree topology#44; and write coordination records durably"| p1_capability_workflow_engine_execution_primitives_b3033934
   p1_component_workflow_state_coordination_plane_01b22a1b -->|"Read artifacts and owner Effective State through the shared resolver"| p1_component_workflow_state_primary_d0fb4045
-  p1_capability_workflow_engine_workflow_state_c0df5f05 -->|"Resolve Effective State under the state lock"| p1_component_workflow_state_primary_d0fb4045
-  p1_component_workflow_state_primary_d0fb4045 -->|"Take the state lock and commit the version owner under the Git common dir"| p1_capability_workflow_engine_execution_primitives_b3033934
+  p1_capability_workflow_engine_workflow_state_c0df5f05 -->|"Parse workflow artifacts#44; decode workflow policy#44; and schedule worktree sweeps"| p1_component_workflow_state_primary_d0fb4045
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
   classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
   classDef datastore fill:#3f6212,color:#ffffff,stroke:#d9f99d,stroke-width:2px
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:7ce4f4238dc71b169897f73ca8d52c35f00e58172b9bb0df6e4867441665e105`).
-- Semantic nodes: `8`; declared relations: `5`.
+- Proof: `proven` (`sha256:bf50e39ca81777c5006205d0fb8ea42b3b4da2634cce269c363e02d264afe877`).
+- Semantic nodes: `7`; declared relations: `3`.
 
 ### 1.2 模組職責表
 
 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- |
-| `entrypoint.workflow-state.primary` | `src/effects/state/resolve-effective-state.ts#resolveEffectiveState` | `sink.workflow-state.primary` → `src/effects/state/state-lock.ts#withStateLock` |
-| `entrypoint.workflow-state.primary` | `src/effects/state/resolve-effective-state.ts#resolveEffectiveStateUnlocked` | `sink.workflow-state.project` → `src/core/state/project-effective-state.ts#projectEffectiveState` |
-| `entrypoint.workflow-state.primary` | `src/effects/state/resolve-effective-state.ts#resolveAndCommitEffectiveState` | `sink.workflow-state.version-commit` → `src/effects/state/git-state-version-store.ts#commitStateVersionAfter` |
-| `entrypoint.workflow-state.state-lock` | `src/effects/state/state-lock.ts#withStateLock` | `sink.workflow-state.directory-lock` → `src/effects/locking/exclusive-directory-lock.ts#withExclusiveDirectoryLock` |
-| `entrypoint.workflow-state.version-owner` | `src/effects/state/git-state-version-store.ts#commitStateVersionAfter` | `sink.workflow-state.git-common-dir` → `src/effects/git/common-directory.ts#resolveGitCommonDirectory` |
 | `entrypoint.workflow-state.policy-file` | `src/effects/state/policy-file.ts#readWorkflowPolicyFile` | `sink.workflow-state.policy-decode` → `src/core/workflow/policy-schema.ts#decodeWorkflowPolicy` |
 | `entrypoint.workflow-state.policy-update` | `src/effects/state/policy-update.ts#updatePolicy` | `sink.workflow-state.policy-ledger-write` → `src/effects/fs-transaction.ts#applyAdoptionPlan` |
 
@@ -55,8 +47,8 @@ flowchart LR
 
 ### 1.3 規模信號
 
-- 規模量級:`20–50` 個文件 / `5000–10000` 行
-- 匹配前綴:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`interfaces/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/state.ts`、`src/cli/commands/project-profile.ts`
+- 規模量級:`10–20` 個文件 / `2000–5000` 行
+- 匹配前綴:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/project-profile.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
 ### 1.4 依賴邊界
@@ -65,9 +57,10 @@ flowchart LR
 
 - `calls` → `component.workflow-state.coordination-plane` — Observe task session admission and retain explicit historical task parsing and exact worktree safety
 - `depends-on` → `capability.verification.acceptance-review` — Read the diff fingerprint for Effective State.
+- `depends-on` → `capability.public-surface.adoption` — Apply validated policy updates through the adoption filesystem transaction boundary.
 - `depends-on` → `capability.runtime-harness.evidence-ledger` — Hash workflow state inputs and projections.
 - `depends-on` → `capability.runtime-harness.global-runtime-reconciliation` — Resolve the helper platform for coordination worktrees.
-- `calls` → `component.workflow-state.primary` — Resolve Effective State under the state lock
+- `calls` → `component.workflow-state.primary` — Parse workflow artifacts, decode workflow policy, and schedule worktree sweeps
 
 入向關係:
 
@@ -80,13 +73,11 @@ flowchart LR
 - `reads` ← `component.architecture.archctx-closure` — Read the capability ownership type for archctx resolve results
 - `calls` ← `component.global-runtime-reconciliation.cli-diagnostics` — Read the workflow policy and the capability registry authority for the doctor report
 - `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the state command
-- `calls` ← `component.hook-adapters.edit-guards` — Canonicalize edit paths and resolve the owners of edited paths
-- `calls` ← `component.hook-adapters.primary` — Resolve effective state read-only at most once per hook event
-- `calls` ← `component.hook-adapters.session-lifecycle` — Read Effective State snapshots and capability ownership for session context
-- `reads` ← `component.mcp-sidecar.primary` — Resolve effective state read-only for the state MCP tools
+- `calls` ← `component.hook-adapters.edit-guards` — Resolve failure log and canonical repository paths
+- `calls` ← `component.hook-adapters.primary` — Resolve capability ownership for SessionStart architecture notices
+- `reads` ← `component.inspection-migration.primary` — Read the canonical workflow policy path constant during read-only repository inspection
 - `depends-on` ← `component.operator.console-collectors` — Reuse inspectWorktree and the sweep merge predicates for the read-only worktree inventory.
 - `depends-on` ← `capability.runtime-harness.operator` — Read state types and artifacts for Operator projections.
-- `reads` ← `component.strategy-reflection.primary` — Resolve effective state read-only for strategy context
 
 組件出向關係:
 
@@ -111,9 +102,9 @@ flowchart LR
 | --- | --- | --- | --- |
 | `component.workflow-state.coordination-plane` | Task Session Admission and Historical Worktree Safety | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.workflow-state.coordination-plane-core` | Task Session Admission and Historical Worktree Safety (core) | `2–5` 個文件 / `20–50` 行 | 未宣告 |
-| `component.workflow-state.primary` | Effective State Resolver | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.workflow-state.primary-cli` | Effective State Resolver (cli) | `2–5` 個文件 / `100–200` 行 | 未宣告 |
-| `component.workflow-state.primary-effects` | Effective State Resolver (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.workflow-state.primary` | Workflow State Core | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
+| `component.workflow-state.primary-cli` | Workflow State Commands (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
+| `component.workflow-state.primary-effects` | Workflow State Helpers (effects) | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.workflow-state.primary-scripts` | Effective State Resolver (scripts) | 未宣告 `source.include` | 未宣告 |
 
 ### 1.6 架構決策 (ADR)
@@ -122,24 +113,21 @@ flowchart LR
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:7ce4f4238dc71b169897f73ca8d52c35f00e58172b9bb0df6e4867441665e105`); selectors `5/5`.
+> **Proof**: `proven` (`sha256:bf50e39ca81777c5006205d0fb8ea42b3b4da2634cce269c363e02d264afe877`); selectors `2/2`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
 sequenceDiagram
   autonumber
   participant p2_capability_4262990f as Workflow State
-  participant p2_resolver_55db5581 as Effective State Resolver
-  participant p2_primitives_8dae000d as Execution Primitives
-  p2_capability_4262990f->>p2_resolver_55db5581: Serialize resolution under the repository state lock
-  p2_resolver_55db5581->>p2_primitives_8dae000d: Take the canonical-ancestor directory-token lock
-  p2_capability_4262990f->>p2_resolver_55db5581: Collect artifacts with a stability re-read and project the pure state
-  alt Sources stay stable and the version commit succeeds
-  p2_resolver_55db5581->>p2_primitives_8dae000d: Confirm the sources and commit the shared version owner under the Git common dir
-    Note over p2_resolver_55db5581: Return the Effective State with its state_version
-  else Owner commit fails or sources move after the stability loop
-  p2_capability_4262990f->>p2_resolver_55db5581: Retry the whole round once on a source mismatch
-    Note over p2_capability_4262990f: Throw a typed failure and expose no consumed version
+  participant p2_core_ae6e9157 as Workflow State Core
+  p2_capability_4262990f->>p2_core_ae6e9157: Read .ai/harness/policy.json and decode its schema
+  alt Valid or absent policy decodes cleanly
+  p2_capability_4262990f->>p2_core_ae6e9157: Apply validated policy updates through the transaction ledger
+    Note over p2_capability_4262990f: Return the decoded policy or committed update
+  else Malformed policy JSON or invalid root fails closed
+  p2_capability_4262990f->>p2_core_ae6e9157: Reject invalid policy input without modifying state
+    Note over p2_capability_4262990f: Throw a typed policy validation error
   end
 ```
 <!-- END ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" -->
@@ -152,9 +140,9 @@ Effective State 的决定、冻结不变量与 P2 解析轨迹已并入本章。
 
 1. **GitHub issue/PR 拥有当前任务身份。** Effective State 投影 Git、worktree 和 capability 事实。Handoff/resume 指针和 review/verification evidence 是 recovery 或 acceptance 输入，不授予任务所有权。Effective State 没有持久化的 JSON 读模型，旧 `.ai/harness/state/effective.json` 没有 reader。
 2. **纯核心不做 IO。** `src/core/state`、`src/core/workflow` 与 `src/core/capabilities` 在纯核心 `src/core` 内（`src/core/ci/state-boundaries.ts#CORE_ROOTS`）。它们不能导入 `fs`、`child_process` 等运行时模块（`#FORBIDDEN_CORE_MODULES`），也不能导入 `src/cli` 或 `src/effects`（`src/effects/rules/code-boundaries.ts#checkStateBoundaries` 的 `CORE_REVERSE_IMPORT`）。门禁命令是 `bun run check:state-boundaries`，即 `rh rules check StateBoundaries`。
-3. **版本 owner 是唯一的持久化输出。** `commitStateVersionAfter` 在 Git common dir 的锁内先重读权威源哈希，再写版本记录。revision 未变时它不写文件（`src/effects/state/git-state-version-store.ts:125-143`）。写入失败不会暴露已消耗的版本号。
-4. **写路径在仓库状态锁内串行。** 生产代码里只有 `rh state resolve` 调用 `resolveEffectiveState`。它先取 `.ai/harness/state/effective.lock`（`src/effects/state/state-lock.ts:3-7`）。锁目录从 canonical repository root 起逐级创建并验证；任何 symlink、非目录或 identity 变化都 fail closed。artifact 路径必须同时按 POSIX 与 Win32 语法保持在仓库内。源在稳定性循环之后又变化时，整轮只重试一次，第二次仍不一致就抛 `StateResolutionUnstableError`（`src/effects/state/resolve-effective-state.ts#resolveStableEffectiveState`）。
-5. **只读路径不写任何东西。** `resolveEffectiveStateReadOnly` 走同一个稳定性循环，但不取锁，也不分配版本。它不取版本锁，直接报告最后发布的 `state_version`（`src/effects/state/resolve-effective-state.ts#resolveEffectiveStateReadOnly`）。每个 hook 事件、MCP `summarize_repo_harness_state` 和 Strategy 都只用这条路径。
+3. **Effective State 版本存储已退役（#4652）。** 原 Git common dir 版本 owner 与 `rh state` 已随 #4652 删除；当前仓库策略由 `src/effects/state/policy-file.ts` 只读解码并由 `src/effects/state/policy-update.ts` 统一更新。
+4. **策略写入走单一事务路径。** `src/effects/state/policy-update.ts#updatePolicy` 先校验常规文件与无 symlink 路径，再经 `src/effects/fs-transaction.ts#applyAdoptionPlan` 写入 `.ai/harness/policy.json`；原 Effective State 状态锁与稳定性重试解析器已随 #4652 删除。
+5. **策略读取保持只读并 fail closed。** `src/effects/state/policy-file.ts#readWorkflowPolicyFile` 通过 `src/core/workflow/policy-schema.ts#decodeWorkflowPolicy` 解码策略且不产生写入；原只读 Effective State 解析路径已随 #4652 删除。
 6. **身份来自 GitHub issue/PR。** `task_id` 只是一个 64 位小写十六进制路径片段。Sprint 行解析已删除。
 7. **任务锁保护保留的写入。** manual inbox 在任务锁中校验历史 owner。lease transition 和 cleanup writer 已删除。
 8. **board 不取锁，也不授予执行权限。** 双采样暴露 torn read。GitHub issue 和 PR 保存当前任务 authority。
@@ -212,8 +200,6 @@ coordination-plane 用文件名通配符声明 footprint（例如 `src/effects/s
 以下是回边与边界缺口。它们是重构证据，不是声明的关系。
 
 - **coordination-plane 读取 task session 记录。** `src/effects/state/coordination-worktree-topology.ts:14` 从 `src/effects/terminal/task-session-record.ts`（execution-primitives）读取 `taskWorktreeRuntimeClosed`，在 prune 前确认 task runtime 已关闭。#1402 后 workflow-state 不导入 task-agent-host，模型也不再声明 coordination-plane → task-agent-host。coordination-plane 拥有 `src/effects/terminal/task-session-admission.ts`。
-- **`diff-fingerprint.ts` 的归属（after arch-context#296）。** 早期设计把 Git review-subject 观察记为 Effective State 的实现边界，`resolve-effective-state.ts:11` 导入它。现在它归 acceptance-review。exclude 可用后，再决定是否把这一个文件移回本 capability。
-- **primary 的跨 capability 依赖。** `resolve-effective-state.ts:6-7` 导入 `scripts/acceptance-receipt.ts` 与 `src/effects/evidence/verification-execution.ts`。集成按边数决定方向。acceptance-review → workflow-state 有 38 条边（主要是 `readonly-observation.ts`），反向只有 7 条。模型声明 acceptance-review → workflow-state。primary → acceptance-review 是回边，不声明。`verification-execution.ts` 归 evidence-ledger，所以没有 workflow-state → evals-checks 的边。模型声明 primary → evidence-ledger。
 - **workflow-state 不导入 publication（#907）。** `observeProviderBranchMergeCommit` 只被 worktree prune 调用，它在 `src/effects/state/coordination-provider-merge.ts`。模型中没有 `relation.workflow-state.imports.publication`。
 - **coordination-plane footprint 用文件名 glob。** 它包含 `src/effects/state/coordination-*.ts` 与 `src/core/worktree-*`。新增同名模式的文件自动进入组件。
 - **证据与状态分开。** 事件追加和只读观察使用 execution-primitives 的实现。状态解析不读取历史尝试记录。

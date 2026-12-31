@@ -1,13 +1,13 @@
 # runtime-harness/evidence-ledger 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:d65181a39708bb1d86d124bbce356f60de216c5e7ff738f7ea67397f43fda371" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:70bd714d5a8d15330d5c256485e0c0171979608861a07338084b9ebe86a095a9" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.evidence-ledger`(kind `capability`)
 > **Matched Prefixes**:`src/core/evidence/**`、`src/effects/evidence/**`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
-Appends and folds the per-worktree harness evidence event log, stores write-once blobs and checkpoints, and imports attested evidence.
+Appends and folds the per-worktree harness evidence event log, stores write-once blobs, and imports attested evidence.
 
 ## 1. P1:能力架構地圖
 
@@ -18,8 +18,6 @@ flowchart LR
   p1_capability_runtime_harness_evidence_ledger_2fe63ef5["Evidence Ledger"]:::component
   p1_component_evidence_ledger_primary_1ca47146["Evidence Event Store"]:::component
   p1_component_evidence_ledger_primary_core_90537d7c["Evidence Event Store (core)"]:::component
-  p1_component_evidence_ledger_primary_scripts_c1f867de["Evidence Event Store (scripts)"]:::component
-  p1_component_evidence_ledger_scripts_layer_18a83ed8["Evidence Ledger (scripts)"]:::component
   p1_capability_runtime_harness_evidence_ledger_2fe63ef5 -->|"Append fold and checkpoint evidence events through one writer path"| p1_component_evidence_ledger_primary_1ca47146
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
   classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
@@ -27,15 +25,14 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:5783a6e8e27c7a9e93a38b1f4073f1c32c955c39b6b5ca1f2e90af9519307698`).
-- Semantic nodes: `5`; declared relations: `1`.
+- Proof: `proven` (`sha256:c957ff32566a108007cf5ee40176ed2af9026d43f94e02c68f04c7801a23e834`).
+- Semantic nodes: `3`; declared relations: `1`.
 
 ### 1.2 模組職責表
 
 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- |
 | `entrypoint.evidence-ledger.attested-import` | `src/effects/evidence/attested-import.ts#importAttestedEvidence` | `sink.evidence-ledger.append` → `src/effects/evidence/event-log.ts#appendEvidenceEvent` |
-| `entrypoint.evidence-ledger.checkpoint` | `src/effects/evidence/checkpoint-store.ts#publishCheckpointFromLedger` | `sink.evidence-ledger.accepted-events` → `src/effects/evidence/event-log.ts#readAcceptedEvents` |
 | `entrypoint.evidence-ledger.log-read` | `src/effects/evidence/event-log.ts#readLogSnapshot` | `sink.evidence-ledger.corrupt-tail` → `src/core/evidence/fold.ts#findCorruptTail` |
 
 組件入口:
@@ -44,7 +41,7 @@ flowchart LR
 
 ### 1.3 規模信號
 
-- 規模量級:`20–50` 個文件 / `5000–10000` 行
+- 規模量級:`20–50` 個文件 / `2000–5000` 行
 - 匹配前綴:`src/core/evidence/**`、`src/effects/evidence/**`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
@@ -69,14 +66,11 @@ flowchart LR
 - `depends-on` ← `capability.workflow-engine.contract-assets` — Decode shared tool catalog records.
 - `calls` ← `component.evals-checks.primary` — Validate and execute verification plans through the evidence verification modules
 - `depends-on` ← `capability.workflow-engine.execution-primitives` — Use shared canonical JSON and SHA-256 digests for Git, task-session, registry and host records.
-- `depends-on` ← `capability.runtime-mcp.general-repo-access` — Decode and hash repository access authority and tool records.
 - `depends-on` ← `capability.runtime-harness.global-runtime-reconciliation` — Hash runtime candidates and reconciliation evidence.
-- `calls` ← `component.hook-adapters.session-lifecycle` — Publish the evidence checkpoint and render handoff and resume from it
-- `depends-on` ← `capability.runtime-harness.mcp-sidecar` — Hash MCP audit and guarded write evidence.
+- `depends-on` ← `capability.runtime-harness.hook-adapters` — Use shared pure JSON/TOML syntax, record-guard, object-update, and SHA-256 helpers from evidence core.
 - `depends-on` ← `capability.runtime-harness.operator` — Plugin → core: canonicalize digests and use the JSON value types for worktree cleanup and the operator write audit
 - `depends-on` ← `capability.organization.publication` — Decode and hash publication readiness evidence.
 - `calls` ← `component.refactor-program.archctx-provider` — Canonicalize refactor provider records
-- `depends-on` ← `capability.public-surface.strategy-reflection` — Hash strategy context evidence.
 - `calls` ← `capability.runtime-harness.task-agent-host` — Hash secret and redaction values with the shared evidence sha256 helper
 - `depends-on` ← `capability.workflow-engine.workflow-state` — Hash workflow state inputs and projections.
 
@@ -86,10 +80,6 @@ flowchart LR
   - `calls` → `capability.workflow-engine.execution-primitives` — Hold exclusive directory locks under the Git common directory and read the virtual tree
 - `component.evidence-ledger.primary-core`:
   - 無。
-- `component.evidence-ledger.primary-scripts`:
-  - 無。
-- `component.evidence-ledger.scripts-layer`:
-  - 無。
 
 ### 1.5 組件結構
 
@@ -97,8 +87,6 @@ flowchart LR
 | --- | --- | --- | --- |
 | `component.evidence-ledger.primary` | Evidence Event Store | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.evidence-ledger.primary-core` | Evidence Event Store (core) | `20–50` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.evidence-ledger.primary-scripts` | Evidence Event Store (scripts) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
-| `component.evidence-ledger.scripts-layer` | Evidence Ledger (scripts) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 
 ### 1.6 架構決策 (ADR)
 
@@ -106,7 +94,7 @@ flowchart LR
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:5783a6e8e27c7a9e93a38b1f4073f1c32c955c39b6b5ca1f2e90af9519307698`); selectors `3/3`.
+> **Proof**: `proven` (`sha256:c957ff32566a108007cf5ee40176ed2af9026d43f94e02c68f04c7801a23e834`); selectors `2/2`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
@@ -115,9 +103,9 @@ sequenceDiagram
   participant p2_evidence_edecec53 as Evidence Ledger
   participant p2_store_52b5e20f as Evidence Event Store
   p2_evidence_edecec53->>p2_store_52b5e20f: Import one attested receipt through the closed trust mapping and the writer path
-  alt The accepted set folds into a validated checkpoint
-  p2_evidence_edecec53->>p2_store_52b5e20f: Fold accepted events and publish a validated content-addressed checkpoint
-    Note over p2_evidence_edecec53: The last-published marker names the validated checkpoint
+  alt The receipt is appended to the validated event log
+  p2_evidence_edecec53->>p2_store_52b5e20f: Append the validated event under the log lock
+    Note over p2_store_52b5e20f: The event log contains the accepted receipt
   else The last write was truncated or a record does not parse
   p2_evidence_edecec53->>p2_store_52b5e20f: Treat every line from the first bad record onward as corrupt tail
     Note over p2_store_52b5e20f: Quarantine the tail under the log lock and fold only the valid prefix
@@ -136,7 +124,7 @@ sequenceDiagram
 5. **信任等级默认拒绝。** 没有显式允许时，`external_attested` 对门禁等同 `observed`（`src/core/evidence/types.ts:13`）。Attested import 只有两条映射：`external_pass` → `external_attested`，`user_waiver` → `human_acceptance`（`src/effects/evidence/attested-import.ts:2-7`）。
 6. **Payload 与 blob 二选一。** 每个事件恰好有其中一个（`types.ts:41-45`）。Blob 按 sha256 命名，只写一次，不解引用 symlink（`src/effects/evidence/blob-store.ts:2-5`、`:32`）。
 7. **秘密从不以原文落盘。** 脱敏按构造拒绝（`src/core/evidence/redaction.ts:2-6`）。
-8. **Checkpoint 只经 marker 解析。** 发布在一个 staged 事务中验证后原子 rename。`last-published` marker 是唯一权威。读者从不按 mtime 或文件名扫描（`src/effects/evidence/checkpoint-store.ts:1-22`）。
+8. **Era-1 Checkpoint 已退役（#4657）。** 原 checkpoint 发布与 `last-published` marker 读取路径已随 #4657 删除；当前账本权威为事件日志与只读 fold（`src/effects/evidence/event-log.ts`、`src/core/evidence/fold.ts`）。
 9. **恢复视图单跳。** 视图中的每条证据都来自已验证的 checkpoint 投影。工作流上下文每次从仓库重新读取。Handoff 已有两个 producer，禁止第三个（[PRD](https://github.com/Ancienttwo/repo-harness/blob/1072bbfb91fac8a9f26bdd4feb09fd933a4e1437/docs/prds/20260822-0405-fleet-acquire-publication-readiness.prd.md#L53)）。
 
 ### 3.2 关键权衡
@@ -180,4 +168,3 @@ sequenceDiagram
 - **After arch-context#296：拆出 verification-plan。** 把 `src/core/evidence/verification-plan.ts` 与 `src/effects/evidence/verification-execution.ts` 移给 evals-checks（ownership proposal §4.6）。pipeline-ledger 已由 #769 退役。
 - **与 workflow-state 的依赖方向（重构证据）。** #907 之前，`event-log.ts` 通过 state 目录中的只读观察原语读文件，State 代码通过 evidence 目录中的原子追加原语持久写。集成按边数决定方向：workflow-state → evidence-ledger 28 条边，evidence-ledger → workflow-state 21 条边。模型只声明 workflow-state → evidence-ledger。#907 把这两个原语移到 execution-primitives（`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`）。声明的方向需要复审。
 - **共享的 path-safety 原语。** `src/effects/path-safety.ts` 属于 adoption，本能力有 6 个导入。候选：移到 execution-primitives。
-- **到 hook-adapters 的回边。** `scripts/evidence-gc.ts:22`、`:190` 动态导入 `src/effects/run-summary-retention.ts`。这是一个版本的一次性清理，下一个版本删除。hook-adapters 的 session-lifecycle 调用本 capability。模型不声明本方向。

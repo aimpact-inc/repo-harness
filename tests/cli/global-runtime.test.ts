@@ -841,6 +841,40 @@ describe('CodeGraph host-config retirement gate in rh install and rh update', ()
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('a first rh install that is killed at the Herdr step can run again', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-killed-first-install-')));
+    const home = join(root, 'home');
+    const bin = join(root, 'bin');
+    const stop = join(root, 'stop');
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:/usr/bin:/bin` };
+    delete env.CLAUDE_CONFIG_DIR;
+    const install = () => spawnSync(process.execPath, ['--no-env-file', join(import.meta.dir, '../../src/cli/index.ts'),
+      'install', '--no-cli', '--no-plugins', '--no-external-skills'], { cwd: root, env, encoding: 'utf8' });
+    try {
+      mkdirSync(home, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      symlinkSync(process.execPath, join(bin, 'bun'));
+      const cli = join(seedGlobalPackageFixture(env), 'src/cli/index.ts');
+      mkdirSync(join(env.BUN_INSTALL!, 'bin'), { recursive: true });
+      symlinkSync(cli, join(env.BUN_INSTALL!, 'bin', 'rh'));
+      writeFakeHc(bin);
+      const hc = readFileSync(join(bin, 'hc'), 'utf8');
+      writeFileSync(stop, '');
+      writeFileSync(join(bin, 'hc'), hc.replace('#!/bin/sh\n', `#!/bin/sh\nif [ -e '${stop}' ]; then rm '${stop}'; kill -9 $PPID; exit 1; fi\n`));
+
+      const killed = install();
+      expect(killed.signal, killed.stdout + killed.stderr).toBe('SIGKILL');
+      const paths = hostConfigPaths(env);
+      expect(Object.keys(readLedger(paths).paths).length).toBeGreaterThan(0);
+
+      const again = install();
+      expect(again.status, again.stdout + again.stderr).toBe(0);
+      expect(Object.keys(readLedger(paths).codegraph_retired ?? {}).sort()).toEqual(['claude', 'codex']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe('one-shot Waza host-surface retirement in rh update', () => {
