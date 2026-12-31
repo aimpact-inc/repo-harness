@@ -18,8 +18,6 @@ const TOOL_TAG_LIMIT = 6;
 const TOOL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 /** SPDX license expression: one or more ids joined by AND or OR. No parentheses, no WITH. */
 const TOOL_LICENSE = /^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}(?: (?:AND|OR) [A-Za-z0-9][A-Za-z0-9.+-]{0,63}){0,3}$/u;
-/** `docs_anchor` values are anchors in this document. */
-export const EXTERNAL_TOOLING_DOC_URL = 'https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/external-tooling.md';
 
 export type ToolKind = typeof TOOL_KINDS[number];
 export type ToolCategory = typeof TOOL_CATEGORIES[number];

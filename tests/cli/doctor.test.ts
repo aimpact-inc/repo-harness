@@ -1,3 +1,5 @@
+import { desktopInstallerCommand } from '../../src/cli/installer/desktop';
+import { PACKAGE_ROOT } from '../../src/cli/installer/package-root';
 import { buildProgram, CLI_PORTS } from '../../src/cli/index';
 import { localOnlyCommandPaths } from '../../src/cli/installer/command-environment';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
@@ -243,13 +245,10 @@ test.skipIf(process.platform === 'win32')('doctor reports Antigravity activation
     fs.writeFileSync(hooks, JSON.stringify(installed));
     doctor('warn');
     installed['repo-harness'].enabled = true;
-    const guards = installed['repo-harness'].PreToolUse as { matcher: string }[];
-    const questionIndex = guards.findIndex(entry => entry.matcher === 'ask_question');
-    expect(questionIndex).toBeGreaterThanOrEqual(0);
-    const [originalQuestion] = guards.splice(questionIndex, 1);
+    const [start] = installed['repo-harness'].SessionStart.splice(0, 1);
     fs.writeFileSync(hooks, JSON.stringify(installed));
     doctor('fail');
-    guards.splice(questionIndex, 0, originalQuestion!);
+    installed['repo-harness'].SessionStart.unshift(start!);
     fs.writeFileSync(hooks, JSON.stringify(installed));
     doctor('ok');
     fs.writeFileSync(hooks, '{}');
@@ -1036,7 +1035,7 @@ describe('doctor command (Phase 1C)', () => {
       const r = runDoctor(CLI_PORTS.doctor, repoRoot);
       const hooks = r.checks.find((c) => c.id === 'typed-hook-routes')!;
       expect(hooks.status).toBe('ok');
-      expect(hooks.detail).toContain('all 8 public routes');
+      expect(hooks.detail).toContain('all 6 public routes');
       expect(hooks.detail).toContain('typed in-process handler');
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
@@ -1121,6 +1120,19 @@ describe('doctor command (Phase 1C)', () => {
         expect(update.detail).toContain('current=');
         expect(update.detail).toContain('latest=99.0.0');
         expect(update.detail).toContain('agent_action=rh update --target both');
+      });
+    });
+  }, DOCTOR_CHECK_TIMEOUT_MS);
+
+  test('cli-update names the Desktop installer when Desktop supplies the CLI', () => {
+    const runtime = process.execPath;
+    withTempHome('repo-harness-doctor', () => {
+      withEnv({ REPO_HARNESS_CHECK_UPDATES: '1', REPO_HARNESS_LATEST_VERSION: '99.0.0' }, () => {
+        process.execPath = path.join(PACKAGE_ROOT, 'bin', 'bun');
+        try {
+          const update = runDoctor(CLI_PORTS.doctor).checks.find((c) => c.id === 'cli-update')!;
+          expect(update.detail).toEndWith(`latest=99.0.0; agent_action=${desktopInstallerCommand()}`);
+        } finally { process.execPath = runtime; }
       });
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);

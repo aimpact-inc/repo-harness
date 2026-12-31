@@ -22,12 +22,15 @@ review, hooks, the operator console, skills and maintainer notes.
 
 ## Install in depth
 
-### 1. Install the CLI
+### 1. Install Desktop or the CLI
 
-Prerequisites: a Git working tree, `bun`, and `hc` (herdr-core) >= the `min_version` in the package file `src/core/terminal/herdr-core-pin.json` for host readiness; macOS/Linux also require `bash`,
+Prerequisites: a Git working tree and `hc` (herdr-core) >= the `min_version` in the package file `src/core/terminal/herdr-core-pin.json` for host readiness; macOS/Linux also require `bash`,
 while Windows requires Git for Windows (including its Bash and `usr/bin`
-tools). `jq` is optional. No Node.js required — the installer uses Bun >=
-1.4.0 as the runtime, installing or upgrading Bun first when needed.
+tools). `jq` is optional.
+
+The terminal installer installs Desktop, which includes Bun and the CLI. It moves
+a CLI from `bun add -g` aside and restores it if the installation fails. See
+[Desktop installation](../desktop/README.md#install).
 
 ```bash
 # macOS / Linux
@@ -37,9 +40,10 @@ curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/insta
 irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex
 ```
 
-With Bun >= 1.4.0 already on PATH, skip the shell installer. Package-manager-owned
-Bun installs fail closed with the matching upgrade command (`brew upgrade bun`)
-instead of overwriting manager-owned files.
+For a host without Desktop, such as a cloud session or Linux on arm64, install
+only the CLI. This needs Bun >= 1.4.0. Package-manager-owned Bun installs fail
+closed with the matching upgrade command (`brew upgrade bun`) instead of
+overwriting manager-owned files.
 
 ```bash
 bunx -p repo-harness@latest rh install     # Bun one-shot bootstrap
@@ -56,6 +60,9 @@ endpoints. See [runtime cutover](https://github.com/aimpact-inc/repo-harness/blo
 
 ### 2. Bootstrap the host runtime
 
+The Desktop installer runs this step. Run it yourself after an installation of
+only the CLI, or to change the selected plugins.
+
 ```bash
 rh install
 ```
@@ -66,7 +73,7 @@ PATH, install and update register the installed repo-harness directory with
 Missing Pi skips this step. Preview with `rh install --dry-run --json`.
 The minimum Pi version is [MIN_PI_VERSION](../src/pi/compat.ts); there is no upper bound.
 `rh setup check` reports the version,
-path resolver capability, package entry and skill projection.
+package entry and skill projection.
 
 Catalog skills use `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills` and the
 same profile selection and ownership rules as the other hosts. Uninstall removes
@@ -83,7 +90,8 @@ the install account's absolute `TEMP` directory plus native `System32` tools in 
 helpers do not rediscover tools from a caller's `PATH`; rerun
 `rh update` after relocating or replacing Git for Windows.
 
-The global bootstrap: installs the npm package as the global CLI, refreshes
+The global bootstrap: installs the npm package as the global CLI (Desktop
+supplies its own CLI and skips this part), refreshes
 repo-harness skill aliases, installs user-level hook adapters, and records the
 plugin selection. With no flag it installs core and the hard-dependency plugins
 that the host can run. Select optional plugins with `--plugins <ids>` and include
@@ -482,8 +490,7 @@ A local Herdr Bot runs `rh publication merge` in its shell. A cloud-only Bot run
 
 ## Hooks
 
-`src/cli/hook/route-registry.ts` defines the public hook routes. Claude and
-Antigravity install 7, Pi installs 6 and Codex installs 5. The route tuple `event + routeId + matcher` is
+`src/cli/hook/route-registry.ts` defines the public hook routes. The route tuple `event + routeId + matcher` is
 the stable contract; each tuple binds exactly one typed in-process handler. The
 route table, with a Host column, is in
 [`docs/reference-configs/hook-operations.md`](reference-configs/hook-operations.md#hook-authority-map).

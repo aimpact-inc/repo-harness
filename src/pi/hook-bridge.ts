@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   BRIDGE_HOOK_INPUT_BYTES,
@@ -17,6 +18,12 @@ export const PI_HOOK_OUTPUT_BYTES = BRIDGE_HOOK_OUTPUT_BYTES;
 
 const HOOK_ENTRY = fileURLToPath(new URL('../../dist/hook-entry.js', import.meta.url));
 
+/** Desktop carries its own Bun beside the package. A host with only Desktop has no `bun` on PATH. */
+export function packagedBun(root: URL = new URL('../../', import.meta.url)): string | undefined {
+  const bun = fileURLToPath(new URL(process.platform === 'win32' ? 'bin/bun.exe' : 'bin/bun', root));
+  return existsSync(bun) ? bun : undefined;
+}
+
 export type PiHookRequest = BridgeHookRequest;
 
 export function piHookEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -34,7 +41,7 @@ export class PiHookBridge extends HookBridge {
       host: 'pi',
       codePrefix: 'PI',
       entry: options.entry ?? HOOK_ENTRY,
-      bun: options.bun,
+      bun: options.bun ?? packagedBun(),
       timeoutMs: options.timeoutMs,
       env: options.env,
     });

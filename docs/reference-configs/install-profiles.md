@@ -263,7 +263,8 @@ protocol 3, so the cutover cannot run under it.
 
 The published 0.21.2 updater checks new dependencies in the old process and
 rejects the 0.22.x renderer. Bootstrap once with a direct install, then run the
-installed CLI:
+installed CLI. On a host with Desktop, run the Desktop installer again instead:
+`bun add -g repo-harness` there replaces the package link of the app.
 
 ```bash
 bun add -g repo-harness@latest --no-cache

@@ -190,7 +190,7 @@ test('requires the same explicit orchestrator, repository, local working termina
   expect(String(failure)).not.toContain(session.transcriptPath);
 });
 
-test('an isolated Pi profile records a staged path, and only the native transcript supplies the actor', () => {
+test('refuses a Pi transcript that a linked profile directory or a linked file supplies', () => {
   const { home, cwd, path, input, ports, session, write } = fixture('pi');
   write({ type: 'session', id, version: 3, cwd, timestamp }, { type: 'message', timestamp, message: { role: 'user', content: privateText } },
     { type: 'message', timestamp, message: { role: 'assistant', model: 'deepseek-v4', stopReason: 'toolUse', content: [{ type: 'toolCall', name: 'bash', arguments: {} }] } });
@@ -198,13 +198,12 @@ test('an isolated Pi profile records a staged path, and only the native transcri
   mkdirSync(staged);
   symlinkSync(join(home, '.pi/agent/sessions'), join(staged, 'sessions'));
   const staging = { ...ports, readSeatSession: () => ({ ...session, transcriptPath: join(staged, 'sessions', basename(dirname(path)), basename(path)) }) };
-  const isolated = { ...input, env: { ...input.env, PI_CODING_AGENT_DIR: staged, REPO_HARNESS_NATIVE_PI_AGENT_DIR: join(home, '.pi/agent') } };
-  expect(readCosignInitiator(isolated, staging)).toEqual({ session_id: id, harness: 'pi', actual_model: 'deepseek-v4' });
+  expect(readCosignInitiator(input, ports)).toEqual({ session_id: id, harness: 'pi', actual_model: 'deepseek-v4' });
   expect(() => readCosignInitiator({ ...input, env: { ...input.env, PI_CODING_AGENT_DIR: staged } }, staging)).toThrow();
   const outside = join(home, basename(path));
   renameSync(path, outside);
   symlinkSync(outside, path);
-  expect(() => readCosignInitiator(isolated, staging)).toThrow();
+  expect(() => readCosignInitiator(input, ports)).toThrow();
 });
 
 test('refuses a redirected or linked transcript even when the contents match', () => {

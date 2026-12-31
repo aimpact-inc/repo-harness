@@ -2,6 +2,102 @@
 
 All notable changes to this skill are documented here.
 
+## [0.46.0] - 2027-01-01
+
+### Breaking
+
+- `rh capability` is gone. In place of `rh capability resolve`, use `rh run capability-resolver list|match|validate|export` for a capability registry and `rh arch` for an architecture model. In place of `rh capability register`, edit `.ai/context/capabilities.json`. `rh capability blocks`, `rh capability context status` and `rh capability context sync` have no replacement: edit the `AGENTS.md` and `CLAUDE.md` of a capability directly. (#4664)
+- These helpers of `rh run` are gone: `capability-config`, `cutover-closure`, `decision-trail`, `evidence-gc`, `new-spec` and `select-agent-context-blocks`. None has a replacement, except `capability-config`: edit `.ai/context/capabilities.json`. The package also no longer writes evidence checkpoints or removes old ones. (#4664)
+- `rh update` no longer removes the retired `pi-antigravity-acp-provider` package from the Pi settings. It gives up its record of the package and prints the `pi remove` command. If the package is still installed, run that command. (#4664)
+- RH no longer wraps seats with Seatbelt, bwrap or Landlock, grants lists of agy shell commands or stages Google AI Ultra tokens. Codex uses its native read-only or workspace-write mode. Pi uses its native profile. Antigravity can prompt for commands. Review the host permissions before unattended use. After all old Ultra seats exit, delete `~/.repo-harness/pi-seats`: an old launcher that was killed can leave a short-lived access token there.
+- RH no longer registers a Bash or run_command hook. Run `rh update` without `--no-hooks` and restart the agents to refresh managed hook registrations. Old sessions can continue to run shell commands during the update.
+- RH no longer intercepts Edit, Write, apply_patch or Antigravity file edits. The host controls these operations. Run `rh update` from a terminal and reload agent sessions to remove old managed hooks.
+
+### Added
+
+- Desktop includes its own CLI and Bun runtime. The standalone npm CLI remains available.
+- The architecture map compares the layer violations of the working tree with the clean commit and names both files of each violation. The background collector refreshes the archctx code-facts index of a changed checkout once when the projection provider is on. (#4557)
+- An architecture repair is `verified_green` only with a complete layer evaluation of the same checkout state. Without one it is `unavailable`. (#4557)
+- While the architecture page is open, an edit, a revert or a commit in that checkout starts a map cycle for that repository alone. The other repositories keep the 5 minute cycle. (#4557)
+- The architecture drift view reports the intent state of archctx: `evaluated`, `unconfigured` or `unavailable`. Only `evaluated` can make a repair `verified_green`. RH.app and its operator must run the same version, so restart RH.app after the update. (#4557)
+- The Architecture page shows the layer violations of the working tree over the commit map: a directed edge on the layer map, a mark on each affected module, and both file paths, the rule and the severity in the inspector. A missing, incomplete or old check is never green. (#4558)
+- The architecture page offers the sequence and topology maps again, beside modules and layers.
+- The sidebar lists the live chats by project. Press a project to open or close it, and a chat to open it.
+- Desktop opens the Herdr pane of a bound worker from its conversation view without typing in the pane. Feedback stays limited to the orchestrator, and an unconfirmed worker window returns a refusal without ending the conversation page or losing the draft. (#4618)
+- A project can keep a whiteboard: one GitHub issue that shows its goal, decisions, assumptions and open choices. The PM changes it without waiting for the owner and reports what changed and why. Workers read it and propose changes in its comments. Read `rh docs show whiteboard`. (#4620)
+- Desktop shows the whiteboard read-only: Architecture has a Direction tab that reads the open issue with the label `whiteboard`, draws it by module and opens an entry with its sentence and source. (#4620)
+- A whiteboard entry can name the architecture modules that it lands in and meets. Desktop lights them on the architecture map, lists their relations and marks what a chosen pull request touches outside the plan. (#4620)
+- The whiteboard in Desktop shows the order of work, what changed since your last look with the earlier text, and the options that were dropped. Copy an entry to correct it.
+- The whiteboard rules name the owner as the reader: the text uses the language of the owner, covers the main parts of the product and has a line for the order of work.
+- Desktop: the whiteboard page has one continuous conversation with the project's PM. Press a box to point at it and say what is wrong. The PM writes the change, posts the report and shows the old words; the page has the new text at once. Each message brings the PM the whiteboard, what changed on it, the issues, the pull requests and the local branches, so the owner never explains the background.
+- Desktop: the owner can edit the goal of the whiteboard on the page, or have the PM write it. It can hold up to eight short lines.
+- Desktop: the whiteboard page shows pinned notes below the graph, for thoughts that are not decided yet. Tell the PM to pin one, with a condition if you like. The app checks conditions such as `#123 merged` and `v1.2.0 released`; the PM judges the others. When a condition is met, the PM moves the thought into the graph and posts a report.
+- A project can keep a feature tree in `docs/feature-tree.yaml`: the user needs, the features in up to five levels, their scenarios and limits, and one user journey for a need. Only the PM changes it. A pull request can change the tree and the implementation together. A check refuses malformed trees, broken references and deletion of the tree file. The skill `repo-harness-feature-tree` teaches agents to use and change the tree beside the architecture map. A settled whiteboard entry moves to the tree or to an ADR. Read `rh docs show feature-tree`. (#4698)
+- The whiteboard page of Desktop also shows the feature tree of `docs/feature-tree.yaml`: the user needs on both sides of the goal, up to five levels that open and close, and the state of each feature. The states come from the GitHub label `feature:<id>` on issues and pull requests and from the newest release, so nobody writes them. A press on a feature points at it in the chat with the PM. A need or a feature can name its release file with `package`. (#4699)
+- Desktop: the PM on the whiteboard page can write issues, start and stop coding agents, have pull requests reviewed and merge them. It uses the commands of rh, so a merge still needs the acceptance and the green checks that rh reads from GitHub. The conversation shows each instruction and who accepted a merge, and the PM reports by itself when work is done or blocked. Text in a public issue can still lead the PM to start an agent.
+- Run `rh run check-protected-paths --changes` to compare `_ops/` and `_ref/` with the previous observation on demand. Stop no longer scans or reports these directories.
+
+### Changed
+
+- `rh publication merge` and `rh board merge` merge on the cloud install profile. The merge reads the closing issues over REST, from the keywords that GitHub marks in the rendered PR body and from the Development sidebar links. It still refuses before any write when REST cannot prove the set, for example a closing keyword after a base change (#3880).
+- `rh publication readiness` and `rh publication merge` name `rh install --target claude --profile cloud` when GitHub refuses GraphQL in a Claude cloud session that does not record the cloud profile (#3880).
+- Terminal installers now verify and install Repo Harness Desktop. The app supplies Bun and the CLI for global commands and Agent integration. An existing `bun add -g repo-harness` installation moves to a recovery directory, and a failed installation restores it. `bun add -g repo-harness` stays available for hosts without Desktop.
+- The Architecture page shows the intent state of archctx on its own badge. Only an evaluated intent has a color; not configured, not evaluated and not read are neutral, and the page says how to add an intent profile. The open page reads the map every 5 s instead of 15 s. (#4558)
+- Update `archctx` and `archctx-contracts` together to `0.22.0`. The intent drift packet now states whether it was measured, and code facts use the `builtin-v5` index. repo-harness sends path lists to `archctx resolve` through stdin, because 0.22.0 refuses a file outside the repository.
+- The repository switch moved from the sidebar to the title bar.
+- Desktop draws the architecture map with straight lines on tracks of their own, through no box. The module map joins two domains with one line, keeps its shape without import counts, and opens a module between what uses it and what it uses. The topology map, the history map and the graph on the page of one module use the same engine. The engine now looks for the order with the fewest crossings and the shortest lines, which halves the crossings of the topology map. The overview, the topology map and the history map fill the canvas: boxes that a line joins can stand side by side, and the rows follow the shape of the window. The process map draws one line for each pair of boxes and puts the boxes with the same connections in one stack. (#4640)
+- The Desktop app draws its icons from Kubai Icons (line style) in place of Lucide. An icon in a button, tab, menu row or sidebar row plays its motion while the pointer is over that control. The app builds with NSH 0.12.0. Plan F recommends NSH 0.12; `rh` does not install NSH. (#4656)
+- `rh board review` starts a required review while `Required / CI` still runs. It skips a pull request whose `Required / CI` failed (`ci_failed`) or cannot be read (`ci_unavailable`). A merge still needs the review and green CI. (#4658)
+- Remove stale Effective State, `[CapabilityOwner]`, Stop checkpoint, `rh mcp`, `rh run decision-trail`, `capability-config`, and Obsidian setup texts and unused functions; refresh `docs/architecture/archimap.html`, rename the daily native path CI matrix, restore the bot-access cache test assertion, and name `rh verify plan evaluate` in damaged evidence-log errors. (#4661)
+- A release now ships Desktop: the GitHub Release holds the macOS, Linux and Windows archives with their SHA-256 files, and the npm package is published only together with them. Desktop has the same version as the CLI (#4671).
+- The whiteboard is a page of its own in the Desktop app, no longer a tab of Architecture. The goal stands in the middle with its text, and the modules open to both sides of it, so the first view shows the whole board (#4689).
+- The module list of the architecture page has one row for each module, with its number of components. A module gets a mark only when its model, summary or §3 needs work.
+- **The Desktop installer keeps one backup.** After a complete update it removes the older backups that it recorded itself and prints the path of each other one. A second installer that runs at the same time now shows only one clear sentence. (#4705)
+- `rh doctor` and Desktop setup check adapter configuration without scanning hook commands or VS Code tasks. Use `rh security scan --json` for an explicit review.
+- `merge-gate fingerprint` reports the identity of a local candidate and no longer refuses it. The new `merge-gate pre-push` scans the candidate for credentials, and `rh` publication runs it before each push.
+
+### Fixed
+
+- Desktop Home says how many repositories reported when none has, and shows the command that starts a report. Before, it said that the app had no access. (#4546)
+- The inspector of the architecture map keeps its text when the language or theme changes after a map switch.
+- The architecture documents run saves each result on its own branch. It no longer replaces the commits of an open pull request, moves your checked-out branch, or loses the result of a failed push.
+- The agent of an architecture documents run can no longer read a file outside its worktree through an archctx command, and it edits only `docs/architecture/` and `docs/adr/`.
+- `rh rules risk` starts at the merge-base, so a branch behind its base reports its own changes and nothing from the base. (#4626)
+- `rh review publish` finds its earlier record when the model name contains parentheses, so a retry posts no second record. (#4626)
+- `rh publication merge` and `rh publication readiness` read the required checks of a base that only a ruleset protects. (#4626)
+- The Desktop docs bar shows a stale projection, and a failed check is unknown instead of fresh. Each repository has its own bar, and the button works again after the server loses a run. (#4626)
+- A docs run keeps its result on a local branch when a commit hook fails. (#4626)
+- The environment chat masks a credential in a `-H` or `--header` value. (#4627)
+- Desktop checks and writes managed hooks with the Bun of a separate global CLI, not with its own bundled Bun. (#4627)
+- `rh upgrade --apply` accepts global rules that rh wrote through a linked `~/.codex/AGENTS.md`. (#4627)
+- `rh init` works on a `.gitignore` that is not UTF-8 when its block is current, and its preview now refuses what apply refuses. (#4627)
+- A benchmark run no longer leaves copies of the Codex `auth.json` in the temporary directory. It deletes each copy when it passes, fails or gets a stop signal. A run whose provider cannot start now ends instead of waiting forever.
+- `rh update` and `rh install` now remove the unchanged skills of the retired `colab` and `strategy-memory` plugins from Claude, Codex, Pi, Antigravity and the staged root through one shared step. An edited copy stays, keeps its ownership record, is named in the output, and does not stop the command. A failed run puts the copies and the records back. The refusal of a plugin switch now gives the next step.
+- The environment chat masks a header credential or a secret flag value in a nested `bash -c` command, in JSON text and in an argument list. (#4648)
+- Desktop archives now include the license files of the linked Rust crates, the npm packages, the fonts and Bun. The package build fails if a file is missing from the extracted archive.
+- `rh run capability-resolver` runs the packaged resolver, so it works in a repository without a `scripts/` directory. `rh doctor`, the ownership blocker and the shipped skills name this command. (#4664)
+- `rh install --dry-run` and `rh update --dry-run` list each skill of a removed plugin that the run deletes. Before, install listed only links with a missing target, and update listed none. (#4664)
+- `rh install --plugins <list> --dry-run` without `pi` shows what the plugin switch does with each recorded Pi package entry: remove it, or refuse an edited one. Before, it said that the Pi settings stay unchanged. The JSON output has the list as `switched_pi_packages`. (#4677)
+- Desktop places a large chart in about half the time, with the same result. A slow Mac could lose a chart of 60 boxes, because the app stops a call after 2 seconds. (#4677)
+- A first `rh install` that is stopped midway, for example during the Herdr download, can now run again. Before, each later run stopped with a message about CodeGraph.
+- An architecture documents run starts from the default branch that GitHub has now, not from the commit of the local checkout. When that branch cannot be read, the run does not start and the page says why. A repository without the remote `origin` still starts from its checkout and saves the result on a local branch. (#4688)
+- The Architecture page says before the start that the button starts a Claude agent and opens a pull request. (#4688)
+- The Desktop app shows the whiteboard and the pull requests also while macOS asks for access to an external disk. Before, one git child that waited for that dialog stopped every read of the app (#4689).
+- The Desktop app reads the GitHub names of all repositories first, and shows each whiteboard as soon as its own read returns. Before, a whiteboard waited for the pull requests of every repository (#4689).
+- The Desktop app opens the repository that you selected last (#4689).
+- Desktop does not write the settings that it shares with an older global `rh`. The seat settings and the repair actions of the Environment chat stop before the write, and they name the command that updates that `rh`. A global `rh` whose version cannot be read stops the write too. Without a global `rh`, or with the same version, nothing changes. (#4695)
+- Keep paths, task IDs and links readable in PM conversations. Whiteboard entries and reports accept ordinary HTTPS ports, query parameters and fragments, API routes and token usage. Credentials, private paths and private links still cannot go on the board.
+
+### Removed
+
+- Host runtimes handle questions, Antigravity delegation and Pi searches. RH no longer installs these tool guards or injects execution rules into native child sessions. Run `rh update` and reload agents to refresh the managed routes.
+
+### Documentation
+
+- The workflow documents now match the shipped review and launch behavior: a review publishes one acceptance record and no separate claim, and a `lean` worker brief keeps a short form of the engineering steps.
+- The document rules now agree. `docs/spec.md` holds durable product intent, a PRD and its parent issue hold the intent of one batch, and `docs/adr/` holds in-force architecture decisions. The ban on hand-written diagrams covers code structure and architecture only.
+- The README, the usage guide, the product spec and ADR-0002 no longer describe the removed `rh mcp` sidecar. (#4651)
+
 ## [0.45.0] - 2026-12-26
 
 ### Breaking

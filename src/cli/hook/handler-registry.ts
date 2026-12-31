@@ -4,16 +4,15 @@ import { runMailboxHint, runMailboxHintAsync, runMailboxInbox } from './mailbox-
 import { isAntigravityChildConversation, runStopHandler } from './stop-handler';
 import { HOST_ADAPTERS } from './host-adapter';
 import { runReturnChannel } from './return-channel';
-import { runQuestionGuard } from './question-guard';
 import { runSubagentContext } from './subagent-context';
 import type { HookHandlerId, Route } from './route-registry';
 import type { HookHandlerContext, HookHandlerResult, HookPermission, TypedHookHandler } from './handler-contract';
 import type { SessionContextSection } from './session-context-budget';
 import { collectArchitectureNotice } from './hook-protocol';
-import { payloadString, payloadValue } from './hook-input';
+import { payloadString } from './hook-input';
 import { isRecord } from '../../core/evidence/is-record';
 import { ORCHESTRATOR_THREAD_ID } from '../../core/board/mailbox';
-import { isSeatSessionSource, SEAT_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, seatLaunchModel, seatResetIdentity, type SeatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
+import { isSeatSessionSource, SEAT_ENV, SEAT_REPOSITORY_ENV, seatLaunchModel, seatResetIdentity, type SeatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
 import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
 import { SEAT_HARNESS_ENV } from '../../core/board/seats-dispatch/seat-launch-runtimes';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerHarness, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
@@ -95,30 +94,6 @@ function parseAntigravitySeatTools(value: string | undefined): readonly SeatTool
   return tools.every((tool): tool is SeatTool => SEAT_TOOLS.includes(tool as SeatTool)) ? tools : null;
 }
 
-function isAllowedAntigravityResearchSubagent(seat: string, routeClass: string | undefined, payload: HookHandlerContext['payload']): boolean {
-  if (seat !== 'orchestrator' && !(isWorkerSeat(seat) && routeClass !== 'fast')) return false;
-  if (payloadString(payload, 'tool_name') !== 'invoke_subagent') return false;
-  if (payloadValue(payload, 'tool_input.TypeName') !== 'research') return false;
-  const workspace = payloadValue(payload, 'tool_input.Workspace');
-  return workspace === undefined || workspace === 'inherit';
-}
-
-export const ANTIGRAVITY_SEAT_TOOL_DENIAL = 'rh hook: the native seat tool scope forbids this tool';
-export const ANTIGRAVITY_SEND_MESSAGE_DENIAL = 'rh hook: native send_message is forbidden on managed seats; report via run_command with `rh mail send --repository-id "$REPO_HARNESS_SEAT_REPOSITORY" --role orchestrator --purpose report --body \'<message>\'` (use `--purpose review_result` for a gatekeeper) instead';
-
-function runAntigravitySeatTools({ env, payload }: HookHandlerContext): HookHandlerResult {
-  const seat = env[SEAT_ENV];
-  if (seat === undefined) return { exitCode: 0 };
-  if (isAllowedAntigravityResearchSubagent(seat, env[SEAT_ROUTE_ENV], payload)) return { exitCode: 0 };
-  const reason = payloadString(payload, 'tool_name') === 'send_message'
-    ? ANTIGRAVITY_SEND_MESSAGE_DENIAL
-    : ANTIGRAVITY_SEAT_TOOL_DENIAL;
-  return {
-    exitCode: 2,
-    reason: 'seat-tool-scope',
-    permission: { decision: 'deny', reason },
-  };
-}
 
 function sessionSeat(context: HookHandlerContext, binding: MailboxClientResponse | null): SeatResetIdentity | null {
   if (context.identity.host !== 'codex') return seatResetIdentity(context.env);
@@ -187,14 +162,6 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
       payload: context.payload,
     }),
   },
-  'question-guard': {
-    id: 'question-guard',
-    run: (context: HookHandlerContext) => runQuestionGuard({
-      payload: context.payload,
-      env: context.env,
-    }),
-  },
-  'antigravity-seat-tools': { id: 'antigravity-seat-tools', run: runAntigravitySeatTools },
   'subagent-context': {
     id: 'subagent-context',
     run: (context: HookHandlerContext) => runSubagentContext({

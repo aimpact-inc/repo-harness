@@ -10,9 +10,7 @@ import {
 import { tmpWorkspace } from './helpers/repo-fixture';
 import { join } from "path";
 import { spawnSync } from "child_process";
-import { ANTIGRAVITY_SEAT_TOOL_DENIAL, ANTIGRAVITY_SEND_MESSAGE_DENIAL } from "../src/cli/hook/handler-registry";
 import { renderAntigravityHookCommand } from "../src/cli/hook/host-adapter";
-import { ORCHESTRATOR_QUESTION_DENIAL } from "../src/cli/hook/question-guard";
 import type { HookEvent, RouteId } from "../src/cli/hook/route-registry";
 
 // Some fixtures resolve full effective state and can exceed the default under
@@ -50,7 +48,7 @@ function antigravityFixture(root: string) {
   expect(init.status, init.stderr).toBe(0);
   mkdirSync(join(repo, '.ai/harness'), { recursive: true });
   writeFileSync(join(repo, '.ai/harness/policy.json'), '{}\n');
-  function run(event: HookEvent, route: RouteId, input: unknown, extraEnv: string[] = route === 'seat-tools' ? ['REPO_HARNESS_SEAT=orchestrator'] : [], entry = HOOK_ENTRY) {
+  function run(event: HookEvent, route: RouteId, input: unknown, extraEnv: string[] = [], entry = HOOK_ENTRY) {
     const command = renderAntigravityHookCommand(process.execPath, entry, event, route);
     return spawnSync('/usr/bin/env', ['-i', ...env, ...extraEnv, '/bin/sh', '-c', command], {
       cwd: config, env: {}, input: JSON.stringify(input), encoding: 'utf8',
@@ -59,10 +57,10 @@ function antigravityFixture(root: string) {
   return { root, config, repo, cwd, run };
 }
 
-function expectAntigravityDeny(result: { status: number | null; stdout: string; stderr: string }, reason: string) {
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toBe(`${JSON.stringify({ decision: 'deny', reason })}\n`);
-  expect(result.stderr).toBe('');
+function expectWorkspace(result: { status: number | null; stdout: string; stderr: string }, found: boolean) {
+  expect(result.status).toBe(0);
+  if (found) expect(result.stdout).toContain('[RepoHarness]');
+  else expect(result.stdout).toBe('');
 }
 
 describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () => {
@@ -70,21 +68,21 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     const link = join(f.root, 'nested-link');
     symlinkSync(f.cwd, link);
     const toolCall = { name: 'schedule', args: {} };
-    expectAntigravityDeny(f.run('PreToolUse', 'seat-tools', { cwd: link, toolCall }, ['REPO_HARNESS_SEAT=orchestrator', `HOOK_REPO_ROOT=${f.config}`]), ANTIGRAVITY_SEAT_TOOL_DENIAL);
+    expectWorkspace(f.run('SessionStart', 'default', { cwd: link, toolCall }, ['REPO_HARNESS_SEAT=orchestrator', `HOOK_REPO_ROOT=${f.config}`]), true);
 
     const broken = join(f.root, 'broken-cwd');
     symlinkSync(join(f.root, 'missing'), broken);
     for (const cwd of [broken, join(f.root, 'missing'), join(f.repo, '.git/HEAD')]) {
-      expectAntigravityDeny(f.run('PreToolUse', 'seat-tools', { cwd, toolCall }), 'rh hook failed: seat-tools (repo-lookup-failed); the call is refused');
+      expectWorkspace(f.run('SessionStart', 'default', { cwd, toolCall }), false);
     }
-    const noGit = f.run('PreToolUse', 'seat-tools', { cwd: f.config, toolCall }, ['REPO_HARNESS_SEAT=orchestrator', `HOOK_REPO_ROOT=${f.repo}`]);
+    const noGit = f.run('SessionStart', 'default', { cwd: f.config, toolCall }, ['REPO_HARNESS_SEAT=orchestrator', `HOOK_REPO_ROOT=${f.repo}`]);
     expect([noGit.status, noGit.stdout, noGit.stderr]).toEqual([0, '', '']);
     rmSync(join(f.repo, '.ai/harness/policy.json'));
-    const noMarker = f.run('PreToolUse', 'seat-tools', { cwd: link, toolCall });
+    const noMarker = f.run('SessionStart', 'default', { cwd: link, toolCall });
     expect([noMarker.status, noMarker.stdout, noMarker.stderr]).toEqual([0, '', '']);
     rmSync(join(f.repo, '.ai/harness'), { recursive: true });
     writeFileSync(join(f.repo, '.ai/harness'), 'not a directory');
-    expectAntigravityDeny(f.run('PreToolUse', 'seat-tools', { cwd: link, toolCall }), 'rh hook failed: seat-tools (repo-lookup-failed); the call is refused');
+    expectWorkspace(f.run('SessionStart', 'default', { cwd: link, toolCall }), false);
   }));
 
   test('a repository with only the former marker is refused by name from cwd and from a second workspace folder', () => withAntigravityFixture(f => {
@@ -99,71 +97,13 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     initGitRepo(optedIn);
     writeFileSync(join(optedIn, '.ai/harness/policy.json'), '{}\n');
     for (const input of [{ cwd: f.cwd, toolCall }, { cwd: plain, workspacePaths: [plain, f.repo], toolCall }, { cwd: optedIn, workspacePaths: [optedIn, f.repo], toolCall }]) {
-      const refused = JSON.parse(f.run('PreToolUse', 'seat-tools', input).stdout);
-      expect(refused.decision).toBe('deny');
-      expect(refused.reason).toContain('Run: rh init --repo ');
-      expect(refused.reason).toContain(realpathSync(f.repo));
+      const refused = f.run('SessionStart', 'default', input);
+      expect(refused.status).toBe(0);
+      expect(refused.stderr).toContain('Run: rh init --repo ');
+      expect(refused.stderr).toContain(realpathSync(f.repo));
     }
     const stop = f.run('Stop', 'default', { cwd: f.cwd, executionNum: 0 });
     expect([stop.status, stop.stdout]).toEqual([0, '']);
-  }));
-
-  test('Antigravity question modals are denied only for the orchestrator seat', () => withAntigravityFixture(f => {
-    const input = { cwd: f.cwd, toolCall: { name: 'ask_question', args: {} } };
-    const run = (seat?: string) => f.run('PreToolUse', 'question', input, seat ? [`REPO_HARNESS_SEAT=${seat}`] : []);
-    expectAntigravityDeny(run('orchestrator'), ORCHESTRATOR_QUESTION_DENIAL);
-    for (const seat of [undefined, 'worker-astra-medium']) {
-      const allowed = run(seat);
-      expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, '', '']);
-    }
-  }));
-
-  test('Antigravity seat tool scope denies schedule and native delegation while allowing research subagent', () => withAntigravityFixture(f => {
-    const run = (name: string, args: Record<string, unknown>, ...env: string[]) => f.run('PreToolUse', 'seat-tools', {
-      cwd: f.cwd, toolCall: { name, args },
-    }, env);
-    const denial = ANTIGRAVITY_SEAT_TOOL_DENIAL;
-    for (const name of ['invoke_subagent', 'define_subagent', 'manage_subagents', 'run_workflow', 'swarm']) {
-      expectAntigravityDeny(run(name, { prompt: 'opaque-payload' }, 'REPO_HARNESS_SEAT=worker-astra-medium', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'), denial);
-    }
-    expectAntigravityDeny(
-      run('send_message', { prompt: 'opaque-payload' }, 'REPO_HARNESS_SEAT=worker-astra-medium', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'),
-      ANTIGRAVITY_SEND_MESSAGE_DENIAL,
-    );
-    expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT='), denial);
-    for (const tools of [[], ['REPO_HARNESS_SEAT_TOOLS='], ['REPO_HARNESS_SEAT_TOOLS=read,schedule,opaque-invalid'], ['REPO_HARNESS_SEAT_TOOLS=read,shell'], ['REPO_HARNESS_SEAT_TOOLS=read,schedule']]) {
-      expectAntigravityDeny(run('schedule', {}, 'REPO_HARNESS_SEAT=orchestrator', ...tools), denial);
-    }
-    for (const args of [{ TypeName: 'self' }, { TypeName: 'browser' }, { TypeName: 'research', Workspace: 'branch' }, { TypeName: 'research', Workspace: 'share' }]) {
-      expectAntigravityDeny(run('invoke_subagent', args, 'REPO_HARNESS_SEAT=orchestrator'), denial);
-    }
-    expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=worker-helium-xhigh', 'REPO_HARNESS_SEAT_ROUTE=fast'), denial);
-    for (const allowed of [
-      run('run_workflow', {}),
-      run('send_message', {}),
-      run('schedule', {}),
-      run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=orchestrator'),
-      run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, 'REPO_HARNESS_SEAT=orchestrator'),
-      run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, 'REPO_HARNESS_SEAT=worker-astra-xhigh', 'REPO_HARNESS_SEAT_ROUTE=deep'),
-    ]) {
-      expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, '', '']);
-    }
-  }));
-
-  test('guard exceptions deny tool calls with fixed text', () => withAntigravityFixture(f => {
-    const entry = join(f.config, 'throwing-guard.ts');
-    const hook = join(import.meta.dir, '../src/cli/hook');
-    // Inject a fault at the actual handler call in a separate process.
-    writeFileSync(entry, `
-import { runHookCli } from ${JSON.stringify(HOOK_ENTRY)};
-import { getHandlerForRoute } from ${JSON.stringify(join(hook, 'handler-registry.ts'))};
-import { getRoute } from ${JSON.stringify(join(hook, 'route-registry.ts'))};
-const tuple = getRoute(process.argv[2], process.argv[4]);
-Object.defineProperty(getHandlerForRoute(tuple), 'run', { value() { throw new Error('OPAQUE-CRASH-MARKER-3251'); } });
-process.exit(runHookCli(process.argv.slice(2)));
-`);
-    expectAntigravityDeny(f.run('PreToolUse', 'seat-tools', { cwd: f.cwd, toolCall: { name: 'schedule', args: {} } }, ['REPO_HARNESS_SEAT=orchestrator'], entry),
-      'rh hook failed: seat-tools (handler-failed); the call is refused');
   }));
 
   test('rendered command isolates Bun startup and ambient environment before bootstrap', () => withAntigravityFixture(f => {
@@ -175,8 +115,8 @@ process.exit(runHookCli(process.argv.slice(2)));
     writeFileSync(join(f.config, 'bunfig.toml'), `preload = [${JSON.stringify(preload)}]\n`);
     const toolCall = { name: 'schedule', args: {} };
     const extraEnv = ['REPO_HARNESS_SEAT=orchestrator', `AMBIENT_SECRET=${ambient}`, 'REPO_HARNESS_WORKTREE_ROOT=/etc'];
-    const result = f.run('PreToolUse', 'seat-tools', { cwd: f.cwd, toolCall }, extraEnv);
-    expectAntigravityDeny(result, ANTIGRAVITY_SEAT_TOOL_DENIAL);
+    const result = f.run('SessionStart', 'default', { cwd: f.cwd, toolCall }, extraEnv);
+    expectWorkspace(result, true);
     // An allowlisted seat variable would survive bootstrap if Bun loaded .env.
     const auditEntry = join(f.config, 'audit-entry.ts');
     writeFileSync(auditEntry, `
@@ -186,13 +126,13 @@ for (const key of ['REPO_HARNESS_SEAT_STARTUP', 'AMBIENT_SECRET']) {
 }
 process.exit(runHookCli(process.argv.slice(2)));
 `);
-    const audit = f.run('PreToolUse', 'seat-tools', { cwd: f.cwd, toolCall }, extraEnv, auditEntry);
-    expectAntigravityDeny(audit, ANTIGRAVITY_SEAT_TOOL_DENIAL);
+    const audit = f.run('SessionStart', 'default', { cwd: f.cwd, toolCall }, extraEnv, auditEntry);
+    expectWorkspace(audit, true);
     const output = [result, audit].map(({ stdout, stderr }) => stdout + stderr).join('');
     for (const marker of [startup, ambient]) expect(output).not.toContain(marker);
   }));
 
-  test('resolves an opted-in checkout from workspacePaths when cwd is an agent dir, and fails closed on ambiguity or invalid entries', () => withAntigravityFixture(f => {
+  test('resolves an opted-in checkout from workspacePaths when cwd is an agent dir, and sends no context on ambiguity or invalid entries', () => withAntigravityFixture(f => {
     const agentDir = join(f.root, '.repo-harness', 'seats', 'agy', 'fa283333');
     const otherRepo = join(f.root, 'other-repo');
     const repoLink = join(f.root, 'repo-link');
@@ -211,9 +151,9 @@ process.exit(runHookCli(process.argv.slice(2)));
       injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining('[RepoHarness]') } }],
     });
 
-    expectAntigravityDeny(
-      f.run('PreToolUse', 'seat-tools', { ...multi, toolCall: { name: 'schedule', args: {} } }, ['REPO_HARNESS_SEAT=orchestrator']),
-      ANTIGRAVITY_SEAT_TOOL_DENIAL,
+    expectWorkspace(
+      f.run('SessionStart', 'default', { ...multi, toolCall: { name: 'schedule', args: {} } }, ['REPO_HARNESS_SEAT=orchestrator']),
+      true,
     );
 
     // PreInvocation and Stop resolve the opted-in checkout too instead of skipping as not-in-git-repo.
@@ -223,77 +163,77 @@ process.exit(runHookCli(process.argv.slice(2)));
     expect([stop.status, stop.stderr]).toEqual([0, '']);
     const events = readFileSync(join(f.repo, '.ai/harness/runs/hook-events.jsonl'), 'utf8')
       .trim().split('\n').map(line => JSON.parse(line) as { host: string; event: string; session_id: string });
-    expect(events.map(entry => entry.event)).toEqual(expect.arrayContaining(['SessionStart', 'PreToolUse', 'UserPromptSubmit', 'Stop']));
+    expect(events.map(entry => entry.event)).toEqual(expect.arrayContaining(['SessionStart', 'UserPromptSubmit', 'Stop']));
     expect(events.every(entry => entry.host === 'antigravity')).toBe(true);
 
     // Same opted-in repository repeated via subdir/root/symlink is unambiguous.
     const okTool = { name: 'invoke_subagent', args: { TypeName: 'research' } };
-    const dedup = f.run('PreToolUse', 'seat-tools', { cwd: f.cwd, workspacePaths: [f.cwd, f.repo, repoLink], toolCall: okTool });
-    expect([dedup.status, dedup.stdout, dedup.stderr]).toEqual([0, '', '']);
+    const dedup = f.run('SessionStart', 'default', { cwd: f.cwd, workspacePaths: [f.cwd, f.repo, repoLink], toolCall: okTool });
+    expectWorkspace(dedup, true);
 
-    // One opted-in repo alongside a non-opt-in git repo runs guards for the opted-in repo.
-    const mixed = f.run('PreToolUse', 'seat-tools', {
+    // One opted-in repo alongside a non-opt-in git repo shows context for the opted-in repo.
+    const mixed = f.run('SessionStart', 'default', {
       cwd: otherRepo, workspacePaths: [otherRepo, f.repo], toolCall: { name: 'schedule', args: {} },
     });
-    expectAntigravityDeny(mixed, ANTIGRAVITY_SEAT_TOOL_DENIAL);
+    expectWorkspace(mixed, true);
 
     // Two distinct opted-in repos are ambiguous and must fail closed on the seat-tools route.
     mkdirSync(join(otherRepo, '.ai/harness'), { recursive: true });
     writeFileSync(join(otherRepo, '.ai/harness/policy.json'), '{}\n');
     for (const cwd of [agentDir, f.repo]) {
-      expectAntigravityDeny(
-        f.run('PreToolUse', 'seat-tools', { cwd, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),
-        'rh hook failed: seat-tools (repo-lookup-failed); the call is refused',
+      expectWorkspace(
+        f.run('SessionStart', 'default', { cwd, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),
+        false,
       );
     }
-    expectAntigravityDeny(
-      f.run('PreToolUse', 'seat-tools', { cwd: f.repo, workspacePaths: [f.repo, otherRepo], toolCall: { name: 'invoke_subagent', args: { TypeName: 'research' } } }),
-      'rh hook failed: seat-tools (repo-lookup-failed); the call is refused',
+    expectWorkspace(
+      f.run('SessionStart', 'default', { cwd: f.repo, workspacePaths: [f.repo, otherRepo], toolCall: { name: 'invoke_subagent', args: { TypeName: 'research' } } }),
+      false,
     );
 
     // Corrupted marker in a sibling workspace fails closed rather than silently skipping.
     rmSync(join(otherRepo, '.ai/harness'), { recursive: true });
     writeFileSync(join(otherRepo, '.ai/harness'), 'not a directory');
-    expectAntigravityDeny(
-      f.run('PreToolUse', 'seat-tools', { cwd: agentDir, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),
-      'rh hook failed: seat-tools (repo-lookup-failed); the call is refused',
+    expectWorkspace(
+      f.run('SessionStart', 'default', { cwd: agentDir, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),
+      false,
     );
     rmSync(join(otherRepo, '.ai/harness'));
 
-    // A deleted workspace folder holds no files: it is skipped, and the guards still run for the opted-in checkout.
+    // A deleted workspace folder holds no files: it is skipped, and the session hooks still run for the opted-in checkout.
     const deleted = join(f.root, 'missing-workspace');
     const brokenLink = join(f.root, 'broken-workspace-link');
     symlinkSync(join(f.root, 'gone'), brokenLink);
     for (const missing of [deleted, brokenLink]) {
-      const skipped = f.run('PreToolUse', 'seat-tools', { cwd: f.repo, workspacePaths: [f.repo, missing], toolCall: okTool });
-      expect([skipped.status, skipped.stdout, skipped.stderr]).toEqual([0, '', '']);
-      expectAntigravityDeny(
-        f.run('PreToolUse', 'seat-tools', { cwd: agentDir, workspacePaths: [agentDir, missing, f.repo], toolCall: { name: 'schedule', args: {} } }),
-        ANTIGRAVITY_SEAT_TOOL_DENIAL,
+      const skipped = f.run('SessionStart', 'default', { cwd: f.repo, workspacePaths: [f.repo, missing], toolCall: okTool });
+      expectWorkspace(skipped, true);
+      expectWorkspace(
+        f.run('SessionStart', 'default', { cwd: agentDir, workspacePaths: [agentDir, missing, f.repo], toolCall: { name: 'schedule', args: {} } }),
+        true,
       );
     }
 
-    // Malformed or unresolvable workspacePaths entries fail closed.
+    // Malformed or unresolvable workspacePaths entries suppress context.
     for (const workspacePaths of ['not-an-array', null, ['relative/path'], [f.repo, join(f.repo, '.git/HEAD')], [f.repo, join(f.repo, '.git/HEAD/below')]]) {
-      expectAntigravityDeny(
-        f.run('PreToolUse', 'seat-tools', { cwd: f.repo, workspacePaths, toolCall: okTool }),
-        'rh hook failed: seat-tools (repo-lookup-failed); the call is refused',
+      expectWorkspace(
+        f.run('SessionStart', 'default', { cwd: f.repo, workspacePaths, toolCall: okTool }),
+        false,
       );
     }
 
     // agy sends an empty cwd when the conversation has no workspace: no repository, so the call passes like any non-repo cwd.
     for (const noWorkspace of [{ cwd: '' }, { cwd: '', workspacePaths: [] }]) {
-      const unbound = f.run('PreToolUse', 'seat-tools', { ...noWorkspace, toolCall: okTool });
+      const unbound = f.run('SessionStart', 'default', { ...noWorkspace, toolCall: okTool });
       expect([unbound.status, unbound.stdout, unbound.stderr]).toEqual([0, '', '']);
     }
-    // An empty cwd beside workspace entries is not the no-workspace shape and still fails closed.
-    expectAntigravityDeny(
-      f.run('PreToolUse', 'seat-tools', { cwd: '', workspacePaths: [f.repo], toolCall: okTool }),
-      'rh hook failed: seat-tools (repo-lookup-failed); the call is refused',
+    // An empty cwd beside workspace entries is not the no-workspace shape and still supplies no context.
+    expectWorkspace(
+      f.run('SessionStart', 'default', { cwd: '', workspacePaths: [f.repo], toolCall: okTool }),
+      false,
     );
 
     // Confirmed absence of any opted-in repo across cwd and workspacePaths passes silently.
-    const noOptIn = f.run('PreToolUse', 'seat-tools', {
+    const noOptIn = f.run('SessionStart', 'default', {
       cwd: agentDir, workspacePaths: [agentDir, otherRepo], toolCall: { name: 'schedule', args: {} },
     });
     expect([noOptIn.status, noOptIn.stdout, noOptIn.stderr]).toEqual([0, '', '']);

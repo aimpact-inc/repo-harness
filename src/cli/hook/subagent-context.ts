@@ -55,25 +55,6 @@ interface NativeRoleRouting {
 
 /** Native-role evidence lives here; scripts/check-agent-tooling.sh reads it. */
 export const DELEGATION_EVIDENCE_RELATIVE = '.ai/harness/delegation';
-export const LONG_COMMAND_GUARDRAIL_MARKER = '[repo-harness:long-command-guardrail]';
-const LONG_COMMAND_GUARDRAIL_TEXT = `${LONG_COMMAND_GUARDRAIL_MARKER} Do not foreground-wait on any command you expect to exceed roughly five minutes; the host stream watchdog terminates an agent after 600 seconds of silence. The default action is to hand that command back to the orchestrator: name the command and return BLOCKED on your role's machine-readable first line (RESULT:/VERDICT:/RECOMMENDATION:) instead of waiting on it. Run it yourself only when you can start it in the background and poll a log that keeps producing output.`;
-export const EXECUTION_BOUNDARY_MARKER = '[repo-harness:execution-boundary/v1]';
-/**
- * The single runtime owner of the anti-extras clause on the Codex native-child
- * path. Personas and the delegation advisor deliberately carry none: a child
- * that reads the same authority two or three times reads it as boilerplate.
- * `SubagentStart` is the only injection site that sees the real child start,
- * its scanned `sandbox_mode`, and the current role at once, so it is the
- * only site that can render the clause exactly when it applies. The marker
- * makes composed-stack occurrence counting deterministic.
- */
-const EXECUTION_BOUNDARY_BLOCK = [
-  `${EXECUTION_BOUNDARY_MARKER} Execution boundary: implement exactly the parent brief Goal/Scope/Verify/Rollback. Treat absent requirements as forbidden design space, not as permission to improve.`,
-  'Unrequested extras are forbidden. Do not add features, integrations, migrations, compatibility, fallback behavior, telemetry, cleanup, refactors, abstractions, docs, or polish beyond that Scope.',
-  'This clause grants no write permissions. Follow the original host-granted role and permissions.',
-  'Report useful out-of-scope findings to the parent. If the Goal requires a missing decision or broader Scope, identify it before proceeding.',
-].join('\n');
-const READ_ONLY_SCOPE_NOTE = 'Read-only scope: inspect, verify, and report against the parent brief. Do not implement, edit files, or run write commands; hand any required change back to the parent.';
 const NATIVE_ROLE_ROUTING_STATE_FILE = 'native-role-routing.json';
 const NATIVE_ROLE_ROUTING_LOCK_RELATIVE = `${DELEGATION_EVIDENCE_RELATIVE}/native-role-routing.lock`;
 const MAX_NATIVE_ROLE_OBSERVATIONS = 32;
@@ -401,13 +382,6 @@ function persistNativeRoleRoutingEvidence(
   });
 }
 
-/** Append the standing long-command advisory once; marker presence is authoritative. */
-export function appendLongCommandGuardrail(context: string): string {
-  return context.includes(LONG_COMMAND_GUARDRAIL_MARKER)
-    ? context
-    : `${context}\n\n${LONG_COMMAND_GUARDRAIL_TEXT}`;
-}
-
 export function runSubagentContext(input: SubagentContextInput): HookHandlerResult {
   const { repoRoot } = input;
   const now = input.now?.() ?? new Date();
@@ -424,31 +398,19 @@ export function runSubagentContext(input: SubagentContextInput): HookHandlerResu
     };
   }
 
-  // Permission observation controls scope constraints. A parent brief needs
-  // no workflow artifact; unknown routing never fabricates a writable grant.
-  const scopeMode: SandboxMode | null = routing.status === 'verified' ? routing.sandbox_mode : null;
-  const startContext = appendLongCommandGuardrail([
+  const startContext = [
     appendStandingOrders(repoRoot, '[repo-harness:subagent-context]'),
     '',
     `[repo-harness:native-role-routing] ${routing.status}: ${routing.reason}`,
     routing.status === 'verified'
       ? 'Custom-agent model routing is verified for this child; reasoning-effort routing remains unverified because SubagentStart does not expose it.'
-      : 'Do not claim custom-agent model or reasoning-effort routing. Return this routing status to the parent. Continue only within the host-granted role and permissions.',
-    '',
-    'Stay within the assigned role and permission scope.',
-    'Do not broaden the task.',
-    'Explorer and reviewer roles are read-only unless the parent prompt explicitly assigns a writable worker scope.',
-    '',
+      : 'Report the observed model routing status and any uncertainty to the parent.',
     'Return complete findings in your final response, including:',
     '- files and symbols inspected',
     '- evidence',
     '- risks or uncertainty',
     '- tests or commands run when relevant',
     '- recommended parent action',
-    '',
-    'Do not claim overall task completion.',
-    ...(scopeMode === 'workspace-write' ? ['', EXECUTION_BOUNDARY_BLOCK] : []),
-    ...(scopeMode === 'read-only' ? ['', READ_ONLY_SCOPE_NOTE] : []),
-  ].join('\n'));
+  ].join('\n');
   return { exitCode: 0, additionalContext: startContext };
 }

@@ -369,7 +369,7 @@ describe('install selection', () => {
   test('install state protocol 5 names the plugins, and every hook route is core', () => withHome((env) => {
     expect(PLUGIN_IDS).toEqual(['architecture', 'cross-review', 'operator', 'peer-runtime', 'pi', 'platform', 'product']);
     expect(Object.values(buildManagedHooks('codex', env)).flat()).toHaveLength(4);
-    expect(Object.values(buildManagedHooks('claude', env)).flat()).toHaveLength(6);
+    expect(Object.values(buildManagedHooks('claude', env)).flat()).toHaveLength(5);
     expect(planInstallSelection('all', { run: ALL_PLUGINS, record: ALL_PLUGINS }, null, env).protocol).toBe(5);
   }));
 
@@ -1089,6 +1089,32 @@ describe('install selection', () => {
     expect(readFileSync(host, 'utf8')).toBe('user after\n');
     expect(readFileSync(join(legacy, '0'), 'utf8')).toBe('retained earlier copy\n');
     expect(existsSync(hostConfigPaths(env).vault)).toBe(false);
+  }));
+
+  test('a rollback under Desktop keeps what another process did to the global Bun packages', () => withHome((env) => {
+    const bunRoot = join(env.HOME!, '.bun');
+    const global = join(bunRoot, 'install/global');
+    const env2 = { ...env, BUN_INSTALL: bunRoot };
+    const files = [join(global, 'package.json'), join(global, 'bun.lock'), join(global, 'node_modules/archctx/package.json')];
+    const statePath = installProfileStatePath(env2);
+    const run = (runtime: string) => {
+      for (const file of files.slice(0, 2)) writePath(file, 'before\n');
+      rmSync(join(global, 'node_modules'), { recursive: true, force: true });
+      writePath(statePath, 'before\n');
+      const actual = process.execPath;
+      process.execPath = runtime;
+      try {
+        const transaction = beginInstallHostTransaction(installProfileTransactionPaths(env2), env2);
+        // `bun add -g archctx` in another terminal, while the host setup runs and then fails.
+        for (const file of [...files, statePath]) writePath(file, 'during\n');
+        rollbackInstallHostTransaction(transaction);
+      } finally { process.execPath = actual; }
+      expect(readFileSync(statePath, 'utf8')).toBe('before\n');
+      return files.map(file => existsSync(file) ? readFileSync(file, 'utf8') : null);
+    };
+    expect(run(join(ROOT, 'bin', 'bun'))).toEqual(['during\n', 'during\n', 'during\n']);
+    // The CLI from `bun add -g` owns these files, because its update runs Bun.
+    expect(run(process.execPath)).toEqual(['before\n', 'before\n', null]);
   }));
 
   test('a rollback keeps a host path whose backup is missing and reports it', () => withHome((env) => {

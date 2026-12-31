@@ -26,6 +26,30 @@ function check(root: string, args: string[] = [], override?: string, pathspecEnv
 }
 
 describe('Git protected path boundary', () => {
+  test('explicit checks report each change since the previous observation, including repeat edits', () => fixture(root => {
+    const changes = () => check(root, ['--changes']);
+    expect(changes().status).toBe(2);
+    writeFileSync(join(root, '.gitignore'), '_ops/\n_ref/\n.ai/harness/state/\n');
+    expect(changes().stdout).toContain('Baseline recorded');
+    mkdirSync(join(root, '_ops'));
+    const file = join(root, '_ops', 'temp');
+    writeFileSync(file, 'one');
+    expect(changes().stdout).toContain('added "_ops/temp"');
+    writeFileSync(file, 'longer');
+    expect(changes().stdout).toContain('modified "_ops/temp"');
+    rmSync(file);
+    expect(changes().stdout).toContain('deleted "_ops/temp"');
+    expect(changes().stdout).toContain('No changes');
+  }));
+  test('a scan over the entry limit does not advance the baseline', () => fixture(root => {
+    writeFileSync(join(root, '.gitignore'), '.ai/harness/state/\n');
+    expect(check(root, ['--changes']).status).toBe(0);
+    mkdirSync(join(root, '_ref'));
+    for (let i = 0; i < 5001; i++) writeFileSync(join(root, '_ref', String(i)), '');
+    expect(check(root, ['--changes']).status).toBe(2);
+    rmSync(join(root, '_ref'), { recursive: true });
+    expect(check(root, ['--changes']).stdout).toContain('No changes');
+  }));
   test('ignored local state is allowed, forced staging is rejected and only exact override 1 permits it', () => {
     fixture((root, git) => {
       mkdirSync(join(root, '_ops')); writeFileSync(join(root, '_ops/private env'), 'fixture');

@@ -15,8 +15,7 @@ import { registryNoticeFixture, registryProjectedFixture, repeatUndeliveredNotic
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { resolveCompatibleNodeRuntime } from '../src/effects/architecture/archctx-provider';
-import { ANTIGRAVITY_SEAT_TOOL_DENIAL, ANTIGRAVITY_SEND_MESSAGE_DENIAL } from '../src/cli/hook/handler-registry';
-import { ANTIGRAVITY_GUARD_DENIAL, HOST_ADAPTERS } from '../src/cli/hook/host-adapter';
+import { HOST_ADAPTERS } from '../src/cli/hook/host-adapter';
 import { runHook } from '../src/cli/hook/runtime';
 import { agySeatBrief } from '../src/core/board/seats-dispatch/seat-launch';
 
@@ -67,7 +66,7 @@ describe('hook runtime typed dispatch', () => {
   test('a malformed payload is refused before any handler runs', () => {
     const root = fixture();
     try {
-      const result = runHook({ event: 'PreToolUse', routeId: 'seat-tools', cwd: root, env: { ...env(root), HOOK_HOST: 'antigravity' }, input: 'not json{' });
+      const result = runHook({ event: 'SessionStart', routeId: 'default', cwd: root, env: { ...env(root), HOOK_HOST: 'antigravity' }, input: 'not json{' });
       expect(result).toMatchObject({ exitCode: 0, reason: 'invalid-payload' });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
@@ -94,12 +93,12 @@ describe('hook runtime typed dispatch', () => {
     try {
       const result = runHook({
         event: 'PreToolUse',
-        routeId: 'question',
+        routeId: 'subagent',
         cwd: root,
-        input: JSON.stringify({ tool_name: 'AskUserQuestion' }),
+        input: JSON.stringify({ tool_name: 'Agent', tool_input: { prompt: 'inspect' } }),
         env: env(root),
       });
-      expect(result.handler).toBe('question-guard');
+      expect(result.handler).toBe('return-channel');
       const [record] = telemetry(root);
       expect(Object.keys(record).sort()).toEqual([
         'blocked', 'command_names', 'completed_at', 'elapsed_ms', 'event', 'event_id', 'exit_code', 'fingerprint', 'host',
@@ -223,11 +222,11 @@ describe('host envelopes on the real hook entry (#678)', () => {
       const lean = run({ ...worker, REPO_HARNESS_SEAT_HARNESS: 'lean' });
       expect(lean).toContain('You are a worker seat.');
       expect(lean).toContain('Read the owning code and trace one real input before editing;');
-      expect(lean).toContain('Do not call `send_message`; run `rh mail send` via `run_command`.');
+      expect(lean).not.toContain('Do not call `send_message`; run `rh mail send` via `run_command`.');
       expect(lean).toContain('--role orchestrator --purpose report');
       expect(lean).not.toContain(guided);
       expect(Buffer.byteLength(lean, 'utf8')).toBeLessThan(Buffer.byteLength(workerBrief, 'utf8'));
-      expect(workerBrief).toContain('Do not call the native `send_message` tool; run `rh mail send` through `run_command`.');
+      expect(workerBrief).not.toContain('Do not call the native `send_message` tool; run `rh mail send` through `run_command`.');
       expect(workerBrief).toContain('Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id "$REPO_HARNESS_SEAT_REPOSITORY" --role orchestrator --purpose report --body \'<message>\'`.');
       expect(workerBrief).toContain('Before push or handoff, run the required local checks once in your own worktree:');
       const noShellBrief = run({ REPO_HARNESS_SEAT: 'worker-neon-high', REPO_HARNESS_SEAT_TOOLS: 'edit,read' });
@@ -270,100 +269,11 @@ describe('host envelopes on the real hook entry (#678)', () => {
     }
   });
 
-  test('Antigravity seat-tools unconditionally denies schedule and permits research subagent with inherit workspace on eligible seats (#3795)', () => {
-    const root = fixture();
-    try {
-      const seatToolsTuple = { event: 'PreToolUse', routeId: 'seat-tools' } as const;
-      // decodeAntigravity forwards only TypeName and Workspace, dropping opaque prompt text.
-      expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({
-        cwd: root,
-        toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Workspace: 'inherit', Prompt: 'OPAQUE-PROMPT-3795', Role: 'Explorer' } },
-      }), seatToolsTuple)).toEqual({
-        cwd: root,
-        session_id: undefined,
-        transcript_path: undefined,
-        tool_name: 'invoke_subagent',
-        tool_input: { TypeName: 'research', Workspace: 'inherit' },
-      });
-      expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({
-        cwd: root,
-        toolCall: { name: 'invoke_subagent', args: { TypeName: 'research' } },
-      }), seatToolsTuple)).toMatchObject({
-        tool_name: 'invoke_subagent',
-        tool_input: { TypeName: 'research' },
-      });
-
-      const run = (name: string, args: Record<string, unknown>, extraEnv: NodeJS.ProcessEnv = {}) =>
-        host(root, 'antigravity', 'PreToolUse', 'seat-tools', { cwd: root, toolCall: { name, args } }, extraEnv);
-      const denied = `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_SEAT_TOOL_DENIAL })}\n`;
-      const sendMessageDenied = `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_SEND_MESSAGE_DENIAL })}\n`;
-
-      // Eligible seats allow research with absent or inherit Workspace.
-      const eligible: readonly (readonly [string, string?])[] = [['orchestrator'], ['worker-astra-medium'], ['worker-astra-xhigh', 'deep'], ['worker-opus-xhigh', 'deep'], ['worker-neon-high', 'normal'], ['worker-helium-xhigh', 'normal']];
-      for (const [seat, route] of eligible) {
-        for (const args of [{ TypeName: 'research' }, { TypeName: 'research', Workspace: 'inherit' }]) {
-          const allowed = run('invoke_subagent', args, { REPO_HARNESS_SEAT: seat, ...(route === undefined ? {} : { REPO_HARNESS_SEAT_ROUTE: route }) });
-          expect([seat, args, allowed.status, allowed.stdout, allowed.stderr]).toEqual([seat, args, 0, '', '']);
-        }
-      }
-
-      // A worker on a fast route, the review seats and an empty seat name deny even read-only research subagent.
-      const ineligible: readonly (readonly [string, string?])[] = [['worker-helium-xhigh', 'fast'], ['gatekeeper'], ['gatekeeper-fallback'], ['reviewer'], ['council'], ['']];
-      for (const [seat, route] of ineligible) {
-        const res = run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, { REPO_HARNESS_SEAT: seat, ...(route === undefined ? {} : { REPO_HARNESS_SEAT_ROUTE: route }) });
-        expect([seat, res.status, res.stdout, res.stderr]).toEqual([seat, 0, denied, '']);
-      }
-
-      // schedule is denied unconditionally on managed seats even when REPO_HARNESS_SEAT_TOOLS includes schedule.
-      for (const seat of ['orchestrator', 'worker-astra-medium']) {
-        const res = run('schedule', { DurationSeconds: 60 }, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
-        expect([seat, res.status, res.stdout, res.stderr]).toEqual([seat, 0, denied, '']);
-      }
-
-      // Non-research subagent types, non-inherit workspaces, and other native delegation tools stay denied.
-      for (const [name, args] of [
-        ['invoke_subagent', {}],
-        ['invoke_subagent', { TypeName: 'self' }],
-        ['invoke_subagent', { TypeName: 'browser' }],
-        ['invoke_subagent', { TypeName: 'research', Workspace: 'branch' }],
-        ['invoke_subagent', { TypeName: 'research', Workspace: 'share' }],
-        ['invoke_subagent', { TypeName: 'research', Workspace: '' }],
-        ['invoke_subagent', { TypeName: 'research', Workspace: null }],
-        ['define_subagent', {}],
-        ['manage_subagents', {}],
-        ['send_message', {}],
-        ['run_workflow', {}],
-        ['swarm', {}],
-      ] as const) {
-        const expected = name === 'send_message' ? sendMessageDenied : denied;
-        for (const seat of ['orchestrator', 'worker-astra-medium']) {
-          const res = run(name, args, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
-          expect([seat, name, args, res.status, res.stdout, res.stderr]).toEqual([seat, name, args, 0, expected, '']);
-        }
-      }
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  });
-
   test('Antigravity tool and Stop advisories emit no decision', () => {
     const outcome = { exitCode: 0, reason: 'ok', repoRoot: null, diagnostics: '' };
     const render = HOST_ADAPTERS.antigravity.render;
-    expect(render({ ...outcome, event: 'PreToolUse', routeId: 'seat-tools', additionalContext: '[CapabilityOwner] source file owner' }))
-      .toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(render({ ...outcome, event: 'Stop', routeId: 'default', additionalContext: null, systemMessage: 'Protected paths changed' }))
       .toEqual({ exitCode: 0, stdout: '', stderr: '' });
-  });
-
-  test('Antigravity adapter disables ask and renders guard ask or deny decisions as fixed deny', () => {
-    expect(HOST_ADAPTERS.antigravity.capabilities.ask).toBe(false);
-    const render = HOST_ADAPTERS.antigravity.render;
-    const base = { event: 'PreToolUse' as const, repoRoot: null, exitCode: 0, reason: 'ok', additionalContext: null, diagnostics: '' };
-    const fixedDeny = { exitCode: 0, stdout: `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_GUARD_DENIAL })}\n`, stderr: '' };
-    {
-      const routeId = 'seat-tools';
-      expect(render({ ...base, routeId, permission: { decision: 'ask', reason: 'OPAQUE-ASK-REASON' } })).toEqual(fixedDeny);
-      expect(render({ ...base, routeId, permission: { decision: 'deny', reason: 'OPAQUE-DENY-REASON' } })).toEqual(fixedDeny);
-      expect(render({ ...base, routeId, exitCode: 2, reason: 'blocked' })).toEqual(fixedDeny);
-    }
   });
 
   test('session advisories reach Claude', () => {

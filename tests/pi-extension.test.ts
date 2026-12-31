@@ -1,10 +1,10 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer, type Server, type Socket } from 'node:net';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import {
-  createAgentSession, createCodemodeExtension, DefaultResourceLoader, getPackageDir,
+  createAgentSession, createCodemodeExtension, DefaultResourceLoader,
   ModelRuntime, SessionManager, SettingsManager, VERSION,
   type AgentSession, type ExtensionAPI,
 } from '@earendil-works/pi-coding-agent';
@@ -274,8 +274,8 @@ describe('Pi real SDK with scripted provider fixture', () => {
     } finally { await f.close(); }
   });
 
-  test('PreToolUse.question blocks ask_user_question in orchestrator and allows it in worker', async () => {
-    for (const [seat, blocked] of [['orchestrator', true], ['worker', false]] as const) {
+  test('the runtime handles questions on both seats', async () => {
+    for (const seat of ['orchestrator', 'worker'] as const) {
       let executed = 0;
       const f = await fixture({
         extraEnv: { REPO_HARNESS_SEAT: seat },
@@ -295,11 +295,9 @@ describe('Pi real SDK with scripted provider fixture', () => {
       });
       try {
         const result = await f.tool('ask_user_question', {});
-        expect(result.isError, seat).toBe(blocked);
-        expect(executed, seat).toBe(blocked ? 0 : 1);
-        const questionRequests = f.bridges.flatMap(bridge => bridge.requests).filter(request => request.event === 'PreToolUse' && request.routeId === 'question');
-        expect(questionRequests).toHaveLength(1);
-        expect(questionRequests[0]?.payload.tool_name).toBe('ask_user_question');
+        expect(result.isError, seat).toBe(false);
+        expect(executed, seat).toBe(1);
+        expect(f.bridges.flatMap(bridge => bridge.requests).filter(request => request.event === 'PreToolUse')).toHaveLength(0);
       } finally { await f.close(); }
     }
   });
@@ -385,19 +383,16 @@ describe('Pi real SDK with scripted provider fixture', () => {
     }
   });
 
-  test('Pi extension blocks native grep/find outside repoRoot for review seats (ReviewSearchScopeGuard)', async () => {
+  test('Pi owns native grep and find for reviewer seats', async () => {
     const prevSeat = process.env.REPO_HARNESS_SEAT;
     process.env.REPO_HARNESS_SEAT = 'reviewer';
     const f = await fixture({ extraEnv: { REPO_HARNESS_SEAT: 'reviewer' }, extraTools: ['grep', 'find'] });
     try {
       const outsideGrep = await f.tool('grep', { pattern: 'original', path: dirname(f.root) });
-      expect(outsideGrep.isError).toBe(true);
-      expect(JSON.stringify(outsideGrep)).toContain('ReviewSearchScopeGuard');
+      expect(outsideGrep.isError, JSON.stringify(outsideGrep)).toBe(false);
       const outsideFind = await f.tool('find', { pattern: '*.txt', path: dirname(f.root) });
-      expect(outsideFind.isError).toBe(true);
-      expect(JSON.stringify(outsideFind)).toContain('ReviewSearchScopeGuard');
-      const insideGrep = await f.tool('grep', { pattern: 'original', path: '.' });
-      expect(insideGrep.isError, JSON.stringify(insideGrep)).toBe(false);
+      expect(outsideFind.isError, JSON.stringify(outsideFind)).toBe(false);
+      expect((await f.tool('grep', { pattern: 'original', path: '.' })).isError).toBe(false);
     } finally {
       if (prevSeat === undefined) delete process.env.REPO_HARNESS_SEAT;
       else process.env.REPO_HARNESS_SEAT = prevSeat;
@@ -418,8 +413,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
   });
 
   test.each([
-    ['old version', () => probePiCapability('1.3.9', getPackageDir()), 'PI_HOST_UNSUPPORTED_VERSION'],
-    ['missing resolver', () => probePiCapability(VERSION, getPackageDir(), async () => ({})), 'PI_HOST_PATH_RESOLVER_UNAVAILABLE'],
+    ['old version', async () => probePiCapability('1.3.9'), 'PI_HOST_UNSUPPORTED_VERSION'],
   ] as const)('%s is reported without blocking edits', async (_name, probe, code) => {
     const f = await fixture({ probe });
     try {
@@ -472,7 +466,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
     let probes = 0;
     const f = await fixture({ gitProbe, probe: async () => {
       probes++;
-      return probePiCapability(VERSION, getPackageDir());
+      return probePiCapability(VERSION);
     } });
     try {
       expect((await f.tool('write', { path: f.protected, content: 'written' })).isError).toBe(false);
@@ -779,15 +773,10 @@ describe('Pi context batch pruning (#4186)', () => {
       onPruneStats: (read) => { readStats = read; },
     });
     expect(handlers.has('session_start')).toBe(true);
-    expect(handlers.has('tool_call')).toBe(true);
+    expect(handlers.has('tool_call')).toBe(false);
     expect(handlers.has('context_with_system')).toBe(false);
     expect(handlers.has('context')).toBe(false);
     expect(readStats()).toEqual({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
-    const toolCallHandler = handlers.get('tool_call')!;
-    expect(await toolCallHandler(
-      { type: 'tool_call', toolCallId: 'c1', toolName: 'write', input: { path: 'a.txt', content: 'x' } },
-      { cwd: process.cwd(), sessionManager: { getSessionId: () => 'missing' } },
-    )).toBeUndefined();
 
     // Inactive (non-opt-in) repo skips context pruning.
     const inactive = await fixture({ optIn: false });
@@ -1618,8 +1607,8 @@ describe('Pi hook child boundary', () => {
     writeFileSync(entry, code);
     return entry;
   }
-  const request: PiHookRequest = { event: 'PreToolUse', routeId: 'question', cwd: buildRoot, payload: {} };
-  const wire: BridgeHookOutput = { protocol: 1, event: 'PreToolUse', route_id: 'question', exit_code: 0, reason: 'ok',
+  const request: PiHookRequest = { event: 'SessionStart', routeId: 'default', cwd: buildRoot, payload: {} };
+  const wire: BridgeHookOutput = { protocol: 1, event: 'SessionStart', route_id: 'default', exit_code: 0, reason: 'ok',
     decision: 'none', additional_context: null, system_message: null, diagnostics: '' };
 
   test('identity and target environment is removed; hook configuration remains', async () => {
@@ -1668,6 +1657,27 @@ describe('Pi hook child boundary', () => {
     child.close();
     expect((await pending)?.message).toBe('PI_HOOK_CANCELLED');
     await expect(child.call(request)).rejects.toThrow('PI_HOOK_CANCELLED');
+  });
+
+  test.skipIf(process.platform === 'win32')('the Desktop package runs its hooks with its own Bun when PATH has none', () => {
+    const root = tmpWorkspace('pi-desktop-package');
+    const repo = join(import.meta.dir, '..');
+    cpSync(join(repo, 'src'), join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), readFileSync(join(repo, 'package.json')));
+    symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'), 'dir');
+    mkdirSync(join(root, 'bin'));
+    mkdirSync(join(root, 'dist'));
+    symlinkSync(realpathSync(process.execPath), join(root, 'bin/bun'));
+    writeFileSync(join(root, 'dist/hook-entry.js'), `await Bun.stdin.text(); console.log(${JSON.stringify(JSON.stringify(wire))});`);
+    // The Pi extension creates its bridge in this way, without options.
+    writeFileSync(join(root, 'call.ts'), `import { PiHookBridge } from './src/pi/hook-bridge';
+const bridge = new PiHookBridge();
+console.log(JSON.stringify(await bridge.call(${JSON.stringify({ ...request, cwd: root })})));
+bridge.close();
+`);
+    const result = spawnSync(process.execPath, [join(root, 'call.ts')], { cwd: root, encoding: 'utf8', env: { HOME: root, PATH: '/nonexistent' } });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(wire);
   });
 
   test('a missing Bun binary reports a bridge error', async () => {

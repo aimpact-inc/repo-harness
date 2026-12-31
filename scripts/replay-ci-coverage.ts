@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDocumentationPath } from '../src/core/ci/documentation-path';
-import { analyzeAffectedTests } from './select-ci-coverage';
+import { analyzeAffectedTests, parseRawDiff } from './select-ci-coverage';
 import { auditDroppedTests, type RemovedEdge, type DroppedWitness } from './ci-edge-audit';
+import type { PathReference } from './ci-path-consumers';
 import { discoverDocumentationConsumers } from './ci-documentation-consumers';
 
 function git(args: string[], input?: string): Buffer {
@@ -97,7 +98,14 @@ async function loadBaseline(baselineSha: string, directory: string, cache: Map<s
     writeFileSync(tracedFile, baselineCode.replace(returnStatement, 'return { tests: [...tests].sort(), reverse };'));
     baselineGraphSelector = (await import(pathToFileURL(tracedFile).href)).selectAffectedTests;
   }
-  return { select: oldSelector, trace: baselineGraphSelector };
+  // Baseline graph alone is insufficient to classify a newly pruned edge.
+  // Read source-bound references from its own immutable scanner if available.
+  const scanner = 'scripts/ci-path-consumers.ts';
+  const baselineScanner = copied.has(scanner) ? await import(pathToFileURL(join(directory, scanner)).href) : null;
+  const references = typeof baselineScanner?.discoverPathReferences === 'function'
+    ? (entries: readonly (readonly [string, string])[]): Promise<ReadonlyMap<string, readonly PathReference[]>> => baselineScanner.discoverPathReferences(entries)
+    : undefined;
+  return { select: oldSelector, trace: baselineGraphSelector, references };
 }
 
 export async function replayCoverage(count: number, ref = 'origin/main', baseline?: string) {
@@ -113,13 +121,15 @@ export async function replayCoverage(count: number, ref = 'origin/main', baselin
     const old = directory && baselineSha ? await loadBaseline(baselineSha, directory, cache) : undefined;
     for (const sha of commits) {
       const parent = text(['rev-parse', '--verify', `${sha}^`]);
-      const paths = git(['diff', '--name-only', '--no-renames', '-z', parent, sha]).toString().split('\0').filter(Boolean);
+      const records = parseRawDiff(git(['diff', '--raw', '--no-abbrev', '--no-renames', '-z', parent, sha]).toString());
+      if (!records) throw new Error(`Invalid historical diff at ${sha}`);
+      const paths = records.map(record => record.path);
       const sources = historicalSources(sha, cache);
       const base = historicalSources(parent, cache);
       const previous = new Map(paths.filter(path => base.has(path)).map(path => [path, base.get(path)!]));
       const documentationConsumers = paths.some(isDocumentationPath)
         ? await discoverDocumentationConsumers('/__repo_harness_history__', undefined, sources) : [];
-      const result = await analyzeAffectedTests(paths, sources, documentationConsumers, previous);
+      const result = await analyzeAffectedTests(paths, sources, documentationConsumers, previous, new Set(), records);
       const before = old ? await old.select(paths, sources, documentationConsumers, previous) : undefined;
       const selected = new Set(result.tests);
       const dropped = before?.filter(file => !selected.has(file)) ?? [];
@@ -128,7 +138,8 @@ export async function replayCoverage(count: number, ref = 'origin/main', baselin
       if (before && old) {
         const trace = await old.trace(paths, sources, documentationConsumers, previous);
         if (JSON.stringify(trace.tests) !== JSON.stringify(before)) throw new Error(`Baseline trace changed selection at ${sha}`);
-        ({ witnesses, edges } = await auditDroppedTests(paths.filter(path => !isDocumentationPath(path)), dropped, trace.reverse, result.graph, sources, previous));
+        const baselineReferences = await old.references?.([...sources, ...previous]);
+        ({ witnesses, edges } = await auditDroppedTests(paths.filter(path => !isDocumentationPath(path)), dropped, trace.reverse, result.graph, sources, previous, baselineReferences));
       }
       const code = paths.some(path => !isDocumentationPath(path));
       rows.push({ sha, code, selected: selected.size, unknown: result.uncovered, dropped, witnesses, edges });

@@ -8,8 +8,7 @@ layer: cli
 summary: "Typed handlers for session context, the architecture notice point, Stop notices and subagent routes."
 responsibilities:
   - Provide the worktree convention and orchestrator card sections for SessionStart.
-  - Keep the orchestrator available for notices by declining blocking question modals.
-  - Report _ops and _ref manifest notices and seat reset advisories at Stop.
+  - Report seat reset advisories at Stop. Compare _ops and _ref manifests only on request.
   - Inject the new mailbox message delta with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane and recover the asking seat's unfinished questions, and keep the Antigravity soft-watermark advisory in the UserPromptSubmit inbox output while preserving the installed tuple.
   - Record the input sequence of each orchestrator prompt in the UserPromptSubmit inbox route without its text, and ask the seat to confirm the pane check.
   - Record native subagent starts and stamp the return-channel contract and standing orders onto subagent prompts.
@@ -17,7 +16,6 @@ responsibilities:
 source:
   include:
     - src/cli/hook/protected-path-notice.ts
-    - src/cli/hook/question-guard.ts
     - src/cli/hook/return-channel.ts
     - src/cli/hook/session-context.ts
     - src/cli/hook/standing-orders-context.ts
@@ -31,30 +29,14 @@ source:
       symbols:
         - name: runStopHandler
           sinks:
-            - id: sink.hook-adapters.claude-notices
-              path: src/cli/hook/stop-handler.ts
-              symbol: claudeNotices
-        - name: claudeNotices
+            - id: sink.hook-adapters.stop-active
+              path: src/cli/hook/hook-input.ts
+              symbol: payloadValue
+        - name: seatReset
           sinks:
-            - id: sink.hook-adapters.protected-path-notice
-              path: src/cli/hook/protected-path-notice.ts
-              symbol: collectProtectedPathNotice
-    - id: entrypoint.hook-adapters.protected-path-notice
-      path: src/cli/hook/protected-path-notice.ts
-      symbols:
-        - name: collectProtectedPathNotice
-          sinks:
-            - id: sink.hook-adapters.protected-path-write-state
-              path: src/cli/hook/protected-path-notice.ts
-              symbol: writeState
-            - id: sink.hook-adapters.protected-path-diagnostic
-              path: src/cli/hook/hook-protocol.ts
-              symbol: boundedHookDiagnostic
-        - name: writeState
-          sinks:
-            - id: sink.hook-adapters.hook-state-file
-              path: src/effects/hook-state-file.ts
-              symbol: writeHookStateFile
+            - id: sink.hook-adapters.transcript-path
+              path: src/cli/hook/hook-input.ts
+              symbol: payloadString
     - id: entrypoint.hook-adapters.return-channel
       path: src/cli/hook/return-channel.ts
       symbols:

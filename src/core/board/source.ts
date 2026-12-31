@@ -291,11 +291,6 @@ export function decodeRestPrCandidateMeta(rows: readonly unknown[], repository: 
   });
 }
 
-/** Same-repository PRs with provider-recorded cross-references to the issue. */
-export function decodeRestPrCandidates(rows: readonly unknown[], repository: string): readonly number[] {
-  return decodeRestPrCandidateMeta(rows, repository).map(entry => entry.number);
-}
-
 export function decodeRestRepairCandidates(value: unknown): BoardParentReadV1['repair_candidates'] {
   const search = obj(value, 'repairs');
   const total = count(search.total_count, 'repair issue count');

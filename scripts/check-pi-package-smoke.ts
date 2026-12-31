@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { npmPackEntry } from './lib/npm-json';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const work = mkdtempSync(join(tmpdir(), 'pi-package-smoke-'));
@@ -18,8 +19,8 @@ function run(command: string, args: string[]): string {
 }
 try {
   assert.ok(existsSync(join(root, 'dist/hook-entry.js')), 'Run bun run build:hook-bundle first.');
-  const [pack] = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', work]));
-  const files = new Set<string>(pack.files.map((file: { path: string }) => file.path));
+  const pack = npmPackEntry(JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', work])), 'repo-harness');
+  const files = new Set<string>(pack.files?.map((file) => file.path));
   const required = ['package.json', 'src/pi/extension.ts', 'src/pi/hook-bridge.ts', 'src/pi/compat.ts',
     'src/cli/hook/hook-protocol.ts', 'dist/hook-entry.js'];
   for (const file of required) assert.ok(files.has(file), `Missing tarball file: ${file}`);
