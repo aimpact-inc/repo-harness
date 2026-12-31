@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { writeFakeHc } from '../helpers/fake-hc';
 import { writeShellExecutableFixture } from '../helpers/repo-fixture';
-import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture, withTempHome } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPiEntry, recordPluginSelection, seedGlobalPackageFixture, withTempHome } from '../helpers/install-ownership';
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync, type SpawnSyncReturns } from 'child_process';
@@ -228,7 +228,7 @@ test.skipIf(process.platform === 'win32')('Antigravity fresh install leaves user
     const dryRun = antigravityCli(home, ['update', '--target', 'antigravity', '--dry-run', '--json']);
     expect(dryRun.status, dryRun.stdout + dryRun.stderr).toBe(0);
     const preview = JSON.parse(dryRun.stdout).host_config;
-    expect(preview.items).toContainEqual({ path: agyHunt, selector: 'waza-skill', action: 'record' });
+    expect(preview.items.filter((item: { path: string }) => item.path === agyHunt)).toEqual([{ path: agyHunt, selector: 'waza-skill', action: 'record' }]);
     expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeDefined();
 
     const update = antigravityCli(home, ['update', '--target', 'antigravity']);
@@ -952,15 +952,21 @@ describe('install command (Phase 1B)', () => {
       fs.writeFileSync(path.join(edited, 'SKILL.md'), 'user text\n');
       fs.rmSync(absent);
       const liveKey = pathRecordKey(env, live);
+      const provider = 'npm:pi-antigravity-acp-provider@0.1.23';
+      const settings = path.join(home, '.pi/agent/settings.json');
+      fs.mkdirSync(path.dirname(settings), { recursive: true });
+      fs.writeFileSync(settings, JSON.stringify({ packages: [provider] }));
+      recordPiEntry(provider, env);
       const ledgerBefore = fs.readFileSync(hostConfigPaths(env).ledger);
       for (const args of [['install', '--plugins', 'architecture'], ['update', '--no-cli']]) {
         const run = (...extra: string[]) => spawnSync(process.execPath, [CLI, ...args, '--dry-run', ...extra], { cwd: home, encoding: 'utf-8', env });
         const json = run('--json');
         expect(json.status, json.stderr).toBe(0);
-        expect(JSON.parse(json.stdout).removed_plugin_skills).toEqual([liveKey]);
+        expect(JSON.parse(json.stdout)).toMatchObject({ removed_plugin_skills: [liveKey], released_pi_packages: [{ source: provider, command: `pi remove ${provider}` }] });
         const text = run();
         expect(text.status, text.stderr).toBe(0);
         expect(text.stdout).toContain(`would remove the skill of a removed plugin: ${liveKey}`);
+        expect(text.stdout).toContain(`run: pi remove ${provider}`);
         for (const link of [edited, absent]) expect(text.stdout).not.toContain(path.basename(link));
         expect(fs.readlinkSync(live)).toBe(path.join(home, 'packages', names[0]));
         expect(fs.readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);

@@ -67,6 +67,7 @@ import { formatSecurityScan, recordReviewedFindings, runSecurityScan, SecurityRe
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
 import { formatRetiredPluginSkillPreview, formatRetiredWazaHostSurfaceEntry, installStateStatus, previewRetiredPluginSkills, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
+import { formatRetiredPiProviderPreview, planRetiredPiProvider } from './installer/pi-package';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { runAdoptionPlan } from './commands/adoption-plan';
@@ -363,7 +364,8 @@ export function buildProgram(): Command {
           const waza = previewWazaHostConfigRetirement(env, target);
           const hostConfig = {
             ...adapters,
-            items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement), ...waza.items],
+            // The update releases the Waza records before the adapter runs, so the adapter leaves those links.
+            items: [...adapters.items.filter(item => !waza.items.some(released => released.path === item.path)), ...antigravitySeatAgentUpdateItems(retirement), ...waza.items],
             unplanned: [...adapters.unplanned, ...waza.unplanned],
           };
           if (rawOpts.json) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
@@ -407,10 +409,11 @@ export function buildProgram(): Command {
           unplanned: [...adapters.unplanned, ...waza.unplanned],
         };
         const retiredPluginSkills = previewRetiredPluginSkills(process.env);
-        if (rawOpts.json === true) console.log(JSON.stringify({ host_config: hostConfig, removed_plugin_skills: retiredPluginSkills, candidate_changes: 'unavailable' }, null, 2));
+        const retiredPiProvider = planRetiredPiProvider(process.env);
+        if (rawOpts.json === true) console.log(JSON.stringify({ host_config: hostConfig, removed_plugin_skills: retiredPluginSkills, released_pi_packages: retiredPiProvider, candidate_changes: 'unavailable' }, null, 2));
         else {
           for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
-          for (const line of formatRetiredPluginSkillPreview(retiredPluginSkills)) console.log(line);
+          for (const line of [...formatRetiredPluginSkillPreview(retiredPluginSkills), ...formatRetiredPiProviderPreview(retiredPiProvider)]) console.log(line);
           console.log('[update] dry run: the current local host changes only; candidate-version changes are unavailable in a dry run');
         }
         process.exit(0);

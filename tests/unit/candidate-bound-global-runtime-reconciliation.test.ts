@@ -9,7 +9,7 @@ import { copyPackageRuntimeFixture, writeShellExecutableFixture } from '../helpe
 import { startFakeHcRelease, writeFakeHc } from '../helpers/fake-hc';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
-import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPiEntry, recordPluginSelection, seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { beginInstallHostTransaction, commitInstallHostTransaction, readInstallState, versions, rollbackInstallHostTransaction } from '../../src/cli/installer/install-profile';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
@@ -35,6 +35,7 @@ import { antigravityMcpConfigPath, openHostConfigGate, planPathRevertEntry } fro
 import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
+import { RETIRED_PI_PROVIDER_STEP } from '../../src/cli/installer/pi-package';
 import { RETIRED_PLUGIN_SKILLS_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
@@ -1472,7 +1473,7 @@ function checkpoint(step: string) {
   test.each([
     { label: 'missing hc, ~/.local/bin off PATH', hcBefore: null, requests: 1,
       lines: (dir: string) => [`[runtime] ok: ensure herdr-core (hc) - installed hc ${HC_MIN_VERSION} (sha256 verified) into ${dir}`, `add ${dir} to PATH to use hc; this run uses it for its later steps`] },
-    { label: 'hc below the floor', hcBefore: '0.1.15', requests: 0,
+    { label: 'hc below the floor, and a record of the retired Pi provider', hcBefore: '0.1.15', requests: 0, retiredProvider: 'npm:pi-antigravity-acp-provider@0.1.23',
       lines: (_dir: string, hc: string) => [`[runtime] ok: ensure herdr-core (hc) - hc client 0.1.15 was below the repo-harness floor ${HC_MIN_VERSION}; hc update --version ${HC_MIN_VERSION} updated it to ${HC_MIN_VERSION} at ${hc}`] },
     { label: 'hc at the floor, and the changes of a retired seat', hcBefore: HC_MIN_VERSION, requests: 0, retiredSeat: true,
       lines: (_dir: string, hc: string) => ['[runtime] ok: migrate seats configuration - Wrote the migrated seat configuration. seats.gatekeeper.model: gpt-6.2-sol is now gpt-6.3-astra.', `[runtime] ok: ensure herdr-core (hc) - hc ${HC_MIN_VERSION} at ${hc} is at or above ${HC_MIN_VERSION}; no change`] },
@@ -1522,15 +1523,20 @@ function checkpoint(step: string) {
       }
       writeCandidateSwitchingBun(root, join(bin, 'bun'), bunLog, globalPackagePath, candidateRoot);
 
-      const result = spawnSync(process.execPath, [
-        join(parentRoot, 'src', 'cli', 'index.ts'),
-        'update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', '--json',
-      ], {
-        cwd: repo,
-        encoding: 'utf-8',
-        // An explicit PATH: the fake hc dir or no hc, and never ~/.local/bin.
-        env: { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:${hcBin}:/usr/bin:/bin`, REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') },
-      });
+      // An explicit PATH: the fake hc dir or no hc, and never ~/.local/bin.
+      const env = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:${hcBin}:/usr/bin:/bin`, REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun'), PI_CODING_AGENT_DIR: join(home, '.pi', 'agent') };
+      const update = (...output: string[]) => {
+        if ('retiredProvider' in row && row.retiredProvider) {
+          mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true });
+          writeFileSync(join(env.PI_CODING_AGENT_DIR, 'settings.json'), JSON.stringify({ packages: [row.retiredProvider] }));
+          recordPiEntry(row.retiredProvider, env);
+        }
+        return spawnSync(process.execPath, [
+          join(parentRoot, 'src', 'cli', 'index.ts'),
+          'update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', ...output,
+        ], { cwd: repo, encoding: 'utf-8', env });
+      };
+      const result = update('--json');
 
       expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
       const runtime = JSON.parse(result.stdout) as { steps: Array<{ step: string; status: string; detail?: string }> };
@@ -1539,6 +1545,16 @@ function checkpoint(step: string) {
       for (const line of lines(join(home, '.local', 'bin'), join(hcBin, 'hc'))) expect(reconcile?.detail).toContain(line);
       expect(reconcile?.detail?.includes('migrate seats configuration')).toBe('retiredSeat' in row);
       expect(server.requests()).toHaveLength(requests);
+      if ('retiredProvider' in row && row.retiredProvider) {
+        const command = `[runtime] ok: ${RETIRED_PI_PROVIDER_STEP} - `;
+        expect(reconcile?.detail).toContain(command);
+        expect(reconcile?.detail).toContain(`pi remove ${row.retiredProvider}`);
+        const text = update();
+        expect(text.status, `${text.stderr}\n${text.stdout}`).toBe(0);
+        expect(text.stdout).toContain(command);
+        expect(text.stdout).toContain(`pi remove ${row.retiredProvider}`);
+        expect(JSON.parse(readFileSync(join(env.PI_CODING_AGENT_DIR, 'settings.json'), 'utf8'))).toEqual({ packages: [row.retiredProvider] });
+      }
       if ('profile' in row) expect(existsSync(join(home, '.codex', 'hooks.json'))).toBe(false);
     } finally {
       server.stop();

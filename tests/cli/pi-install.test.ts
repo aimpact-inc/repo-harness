@@ -550,6 +550,16 @@ describe('Pi package and skill installation', () => {
     expect(f.packages()).toEqual([RETIRED_PROVIDER]);
   }));
 
+  test('a restore of a settings file that rh created keeps the released provider entry', () => fixture(f => {
+    rmSync(f.settings);
+    openHostConfigGate({ env: f.env }).delegate([{ path: f.settings, owner: 'pi', selectors: ['packages[npm:own-package]', `packages[${RETIRED_PROVIDER}]`] }],
+      () => f.write(f.settings, `${JSON.stringify({ packages: ['npm:own-package', RETIRED_PROVIDER] }, null, 2)}\n`));
+    expect(Object.values(readLedger(hostConfigPaths(f.env)).files)).toMatchObject([{ kind: 'created', external_change: false }]);
+    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('ok');
+    openHostConfigGate({ env: f.env }).revert([f.settings]);
+    expect([f.packages(), ownedPiPackages(f.env)]).toEqual([[RETIRED_PROVIDER], []]);
+  }));
+
   test('a provider entry that the user installs after a rolled back update stays', () => fixture(f => {
     f.setPackages([f.source, RETIRED_PROVIDER]);
     recordPiEntries([f.source, RETIRED_PROVIDER], f.env);

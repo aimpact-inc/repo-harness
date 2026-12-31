@@ -2013,6 +2013,8 @@ function releaseFragments(paths: HostConfigPaths, path: string, owner: string, s
   const last = !fragments.some((entry) => entry.file === path);
   const released = last ? materialOf(files[path]!) : [];
   if (last) delete files[path];
+  // The file now holds text that is not rh's, so a revert must not remove or restore it as a whole.
+  else files[path] = { ...files[path]!, external_change: true };
   writeLedger(paths, { ...ledger, files, fragments, retired: retire(ledger.retired, released) });
 }
 

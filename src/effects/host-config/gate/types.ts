@@ -271,7 +271,8 @@ export interface HostConfigGate {
   /**
    * Give up the owner's records at `selectors` without a read or a write of the
    * host file: the text there is the user's from now on. A file with no record
-   * left loses its file record.
+   * left loses its file record; another one counts as changed by the user, so
+   * a revert never removes or restores the whole file.
    */
   releaseFragments(path: string, owner: string, selectors: readonly string[]): void;
   /**
