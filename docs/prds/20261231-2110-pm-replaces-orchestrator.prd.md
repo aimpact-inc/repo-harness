@@ -183,6 +183,12 @@ The current RH `capacity.allowed_machine_aliases` is an observation allowlist, n
 
 The Bot runs in the local Supervisor, which already owns the mailbox. Desktop and terminal are clients. When Desktop closes, the Bot continues. After a restart of the computer, the next Desktop or terminal entry starts the Supervisor, and the Bot continues with its queue. A turn runs in a child process, so it does not block mail delivery. The Supervisor composes, starts and records turns. It does not become a model runtime. Amend ADR-0008 for this duty.
 
+### Reserved Desktop Herdr view integration (later)
+
+A later Desktop slice should give the user an Alma-like integrated worker workspace: the project PM conversation and Brain turn status, the project's current workers and their task/PR links, and the existing Herdr terminal/work view for inspecting a worker's progress. OAR supplies PM Brain execution facts; herdr-core owns worker terminal and lifecycle facts. Use RH's existing scoped Herdr runtime source/transport and authoritative work records, rather than building a second terminal runtime, worker store or UI state authority.
+
+For now preserve a narrow boundary that provides the project-scoped worker identity, task/PR correlation, terminal handle, status and observed freshness to a future UI. A disconnected or unobserved terminal remains unknown. Desktop is a client: opening or closing the view neither changes project PM identity nor interrupts Supervisor work. Any terminal attachment or action must respect the existing project and user authorization boundary; do not expose unrelated terminals or unrestricted terminal output. Keep the initial contract separate from rendering and do not build or integrate the full Herdr UI in this PM implementation batch. The owner explicitly deferred the UI work.
+
 ### Messages during a turn
 
 - RH stores each user message with a stable request identity and accepted order before confirming receipt. A repeated submission of that identity returns the same receipt, not a second queued message; conflicting content is refused. A busy PM does not itself cause message loss.
