@@ -1,4 +1,4 @@
-import { agentNoticeFixture, handlerNoticeAttempt, NOTICE_CAPABILITY, repeatUndeliveredNotice, streamNoticeAttempt } from './helpers/agent-notice';
+import { agentNoticeFixture, handlerNoticeAttempt, NOTICE_CAPABILITY, repeatUndeliveredNotice, streamNoticeAttempt, withHeldNoticeClock } from './helpers/agent-notice';
 import { fixtureWrite, fixtureGit, fixtureCommit } from './helpers/module-repository';
 import { describe, expect, spyOn, test } from "bun:test";
 import * as childProcess from "child_process";
@@ -579,10 +579,10 @@ describe("architecture debt section", () => {
   test('review round 1: a large mandatory section cannot replace a consumed notice with a pointer', () => {
     const root = realpathSync(agentNoticeFixture());
     try {
-      const result = repeatUndeliveredNotice(() => getHandlerForRoute(getRoute('SessionStart', 'default')!).run({
+      const result = repeatUndeliveredNotice(() => withHeldNoticeClock(() => getHandlerForRoute(getRoute('SessionStart', 'default')!).run({
         event: 'SessionStart', repoRoot: root, payload: {}, identity: hookIdentity({ host: 'codex' }),
         env: { ...process.env, HOME: join(root, 'home') }, now: new Date(),
-      }), handlerNoticeAttempt);
+      })), handlerNoticeAttempt);
       const notice = result.sessionContexts!.find(section => section.id === 'architecture-debt')!;
       expect(notice.content).toContain('[ArchitectureDebt]');
       const oversized = { id: 'oversized-mandatory', priority: 1, mandatory: true, content: 'x'.repeat(7_000), source: 'test' };
