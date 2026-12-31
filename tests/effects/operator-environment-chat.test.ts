@@ -418,6 +418,8 @@ describe('environment chat contract', () => {
       let [raw, shown] = [text, masked];
       for (let depth = 0; depth < 3; depth++) {
         expect(publicEnvironmentChatText(raw, null)).toBe(shown);
+        // An agent can quote a masked text: a second pass changes nothing.
+        expect(publicEnvironmentChatText(shown, null)).toBe(shown);
         [raw, shown] = [JSON.stringify({ text: raw }), JSON.stringify({ text: shown })];
       }
     }
@@ -592,14 +594,29 @@ describe('environment chat contract', () => {
       ['[db.password]\nvalue = "[REDACTED] hunter2"', '[db.password]\nvalue = "[REDACTED]"'],
       [`{"token":"'$hunter2'"}`, '{"token":"[REDACTED]"}'],
       ['password: "[]"', 'password: "[REDACTED]"'],
+      // A name can have more than three words, and a place after it.
+      ...['hunter2', 'correct horse battery staple'].flatMap(value => ['AWS Secret Access Key', 'secret access key for the db'].map(name => [`${name}: ${value}`, `${name}: [REDACTED]`] as const)),
+      ['GitHub Personal Access Token:\n  - "hunter2"', 'GitHub Personal Access Token:\n  - "[REDACTED]"'],
+      ['Read the docs for the token: "it was expired yesterday"', 'Read the docs for the token: "[REDACTED]"'],
+      ['{"secret access key for s3":"it was expired yesterday"}', '{"secret access key for s3":"[REDACTED]"}'],
+      ['"API key (prod)" = "hunter2"', '"API key (prod)" = "[REDACTED]"'],
+      // The state of a credential is a value in quotes, and below a name without a space.
+      ['GitHub token: "missing"', 'GitHub token: "[REDACTED]"'],
+      ['password: missing', 'password: [REDACTED]'],
+      ['GitHub token: missing hunter2', 'GitHub token: [REDACTED]'],
     ]);
-    for (const plain of ['authorization: Basic', 'secrets: "inherit"', 'password: []', '[api]\nkey = "$API_KEY"', 'api_key: "<your-key>"', 'Read the docs for the token: here it stands', 'let heldKey: string | null = null;']) {
+    // A mask that keeps a prefix.
+    for (const [value, mask] of [[`sk-${'a1'.repeat(12)}`, 'sk-[REDACTED]'], [`ghp_${'a1'.repeat(12)}`, 'ghp_[REDACTED]']] as const) {
+      expectMasked([`api_key: ${mask}`, `api_key = "${mask}"`, `{"api_key":"${mask}"}`, `passwords:\n  - ${mask}\n  - ${mask}`, `Your file:\n\n\`\`\`yaml\napi_key: ${mask}\nport: 1\n\`\`\`\nIt is set.`]
+        .map(shown => [shown.replaceAll(mask, value), shown] as const));
+    }
+    for (const plain of ['authorization: Basic', 'secrets: "inherit"', 'password: []', '[api]\nkey = "$API_KEY"', 'api_key: "<your-key>"', 'Read the docs for the token: here it stands', 'Rotated the GitHub token: it was expired', 'Codex auth: expired', '- GitHub token: not set\n- API key: signed in.', 'GitHub token: 已过期', 'let heldKey: string | null = null;']) {
       expect(publicEnvironmentChatText(plain, null)).toBe(plain);
     }
   });
 
   test('the last check finds a value that the masks leave in a complete document', () => {
-    for (const text of ['API Key: hunter2', 'a: b\napi:\n  key: "!!!!"', '[db.password]\nvalue = "basic"', '{"passwords":["inherit"]}']) {
+    for (const text of ['API Key: hunter2', 'a: b\napi:\n  key: "!!!!"', '[db.password]\nvalue = "basic"', '{"passwords":["inherit"]}', 'AWS Secret Access Key: hunter2']) {
       for (const raw of [text, JSON.stringify({ text })]) {
         expect(environmentChatShowsSecret(raw, raw)).toBe(true);
         expect(environmentChatShowsSecret(raw, publicEnvironmentChatText(raw, null))).toBe(false);
@@ -607,8 +624,59 @@ describe('environment chat contract', () => {
     }
     // The shown text is no document, but the value is still in it.
     expect(environmentChatShowsSecret('token: hunter2-abc\na: b', 'token: [REDACTED] x\na: hunter2-abc')).toBe(true);
-    expect(environmentChatShowsSecret('token: hunter2-abc\na: b', 'token: [REDACTED] x\na: b')).toBe(false);
-    for (const text of ['token: $TOKEN', 'token: null', 'user: hunter2', '{"api_key":"<your-key>"}', 'tokens: 12k', 'authorization: Basic']) expect(environmentChatShowsSecret(text, text)).toBe(false);
+    // A value after a mask is not masked.
+    expect(environmentChatShowsSecret('token: hunter2-abc\na: b', 'token: [REDACTED] x\na: b')).toBe(true);
+    expect(environmentChatShowsSecret('token: hunter2-abc\na: b', 'token: [REDACTED]\na: b')).toBe(false);
+    for (const text of ['token: $TOKEN', 'token: null', 'user: hunter2', '{"api_key":"<your-key>"}', 'tokens: 12k', 'authorization: Basic', 'api_key: sk-[REDACTED]', '{"api_key":"ghp_[REDACTED]"}', 'GitHub token: missing']) expect(environmentChatShowsSecret(text, text)).toBe(false);
+  });
+
+  test('the forms of a complete document do not change what the parser finds', () => {
+    const [key, symbols] = [String.raw`"\x70\x61\x73\x73\x77\x6f\x72\x64"`, '!!!!'];
+    for (const text of [
+      // A name with escapes, with quotes and brackets, or with an apostrophe at the end of a word.
+      `s: &p hunter2\n${key}: *p`, '"\\x61\\x70\\x69":\n  key: hunter2', '? "[prod] my api key"\n: hunter2', 's: &p hunter2\n"[prod] my api key": *p', '? \'"prod" api_key\'\n: hunter2', 's: &p hunter2\n" let api_key": *p', "users' password: hunter2",
+      // A colon without a space, and YAML that is almost JSON.
+      "{'api':{'key':'hunter2'}}", '{"api":{"key":"hunter2"},}', '{"api":{"key":hunter2}}', '# config\n{"api":{"key":"hunter2"}}', '{"api":{"key":"hunter2"}} # note', '{"s":&p "hunter2","password":*p}', '[{"api":{"key":"hunter2"},}]', '{"API Key":hunter2}',
+      // A value on more than one line.
+      `s: &p "${symbols}\n  hunter2"\npassword: *p`, `s: &p\n  - '${symbols}\n    hunter2'\npassword: *p`, `api:\n  key:\n    alpha\n    hunter2`, `api:\n  key: ["alpha\n    hunter2"]`, `password: >-\n\n  hunter2\n`,
+      // A value after a mask, and a reference in a block scalar.
+      'password: [REDACTED] hunter2', 's: &p |\n  $hunter2\npassword: *p', `s: &p | # ${'c'.repeat(260)}\n  [hunter2]\npassword: *p`,
+      // A TOML part with a comment that has quotes.
+      '```yaml\ncommand: /usr/local/bin/tool --flag\n```\n\n```toml\n[api]\nfoo = 1# use """ for multiline text\nkey = "hunter2"\nnote = """line"""\n```',
+      // Plural names and names in parts.
+      '{"api":{"keys":["hunter2"]}}', '[api]\nkeys = ["hunter2"]', 'api:\n  keys:\n    - hunter2', 'api.keys = ["hunter2"]', '{"api.keys":["hunter2"]}', '{"private":{"keys":["hunter2"]}}', '{"signing":{"keys":["hunter2"]}}', '{"connection":{"string":"hunter2"}}', '[connection]\nstring = "hunter2"',
+      'connection:\n  string: hunter2', 'connection.string = "hunter2"', '{"connection.string":"hunter2"}', 'connection.strings = ["hunter2"]', '{"api.keys":"hunter2"}',
+    ]) {
+      for (const raw of [text, JSON.stringify({ text }), JSON.stringify({ text: JSON.stringify({ text }) })]) {
+        const shown = publicEnvironmentChatText(raw, null);
+        expect(shown).not.toContain('hunter2');
+        expect(shown).toContain('[REDACTED]');
+        if (raw !== text) JSON.parse(shown);
+        expect(publicEnvironmentChatText(shown, null)).toBe(shown);
+      }
+    }
+    // The words of these values can also stand in a readable text.
+    for (const [text, value] of [['api:\n  key: "\n    string"', 'string'], ['api:\n  key: "\n    the password of the account"', 'the password'], ['api:\n  key: "alpha\n    !!!!"', '!!!!'], ['s: &p |\n  $1\npassword: *p', '$1'], ['s: &p |\n  basic\nauthorization: *p', 'basic'], ['api:\n  key: "sec\\\n    \\x72\\x65\\x74"', '\\x72'], ['s: &p\n  ++++\n  ????\npassword: *p', '????'], ['x-api-key: """"""', '""""']] as const) {
+      const shown = publicEnvironmentChatText(text, null);
+      expect(shown).not.toContain(value);
+      expect(shown).toContain('[REDACTED]');
+    }
+    for (const text of ['x-api-key: ""', 'password = """"""', 'note: "\\U000FFFFFa"', '"a\\U000FFFFF": 1', 'a: &x\n  - *x']) expect(publicEnvironmentChatText(text, null)).toBe(text);
+  });
+
+  test('a document that the masks cannot repair is written again as JSON', () => {
+    // The alias gives the value two names, and `other` has the same value.
+    const shown = publicEnvironmentChatText('Notes:\n\n```yaml\nport: 8080 # the port\nname: &p hunter2\npassword: *p\nother: hunter2\n```\nEnd.', null);
+    expect(shown).not.toContain('hunter2');
+    expect(shown).toStartWith('Notes:\n\n```yaml\n');
+    expect(shown).toEndWith('\n```\nEnd.');
+    // The JSON text around the document stays complete, also with a header at its end.
+    const text = JSON.stringify({ t: '1\tCookie: [`hunter2`];\r\n2\tHost: example.org\r\n3\tAuthorization: Basic hunter2 # c\n' });
+    expect(JSON.parse(publicEnvironmentChatText(text, null)).t).not.toContain('hunter2');
+    // The normal rules read each other string, and a part that they hid stays hidden.
+    expect(publicEnvironmentChatText('{Cookie: Digest a=hunter2, b1 hunter2, n: 1}', null)).not.toContain('hunter2');
+    // No JSON text can hold a cycle.
+    expect(publicEnvironmentChatText('a: &x\n  password: hunter2\n  s: hunter2\n  next: *x', null)).toBe('[withheld]');
   });
 
   test('usual YAML, code and prose lines stay readable', () => {

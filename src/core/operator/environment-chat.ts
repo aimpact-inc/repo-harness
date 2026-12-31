@@ -161,7 +161,7 @@ const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|pa
 const HEADER_FLAG = String.raw`(?<![\w-])(?:-[a-z0-9]*H|--(?:proxy-)?header)(?:=|(?:[ \t]|\\\n)*)`;
 const HEADER_NAME = String.raw`(?:[a-z0-9]+[-_])*(?:[a-z0-9]*(?:token|secret|password|passwd|passphrase|key|credentials?|authorization|auth|jwt)|pat)[ \t]*`;
 // The names of the later scans, which can only add masks: the header names and these stores of a credential.
-const ENTRY_NAME = String.raw`(?:${HEADER_NAME}|(?:[a-z0-9]+[-_])*(?:[a-z0-9]*(?:cookies?|connection[-_ ]?string)|bearer)[ \t]*)`;
+const ENTRY_NAME = String.raw`(?:${HEADER_NAME}|(?:[a-z0-9]+[-_])*(?:[a-z0-9]*(?:cookies?|connection[-_. ]?string)|bearer)[ \t]*)`;
 // The rest of a shell word. A `"` before `,`, `}`, `]` or the end of the text ends a JSON string and opens no segment.
 const HEADER_SEGMENT = String.raw`(?:\$\([^)\n]*\)|\\"(?:(?!\\")[^\n])*(?:\\")?|"(?!\s*(?:[,}\]]|$))(?:\\.|[^"\\\n])*"?|'[^'\n]*'?|\\[^\n]|[^\s"'\\])`;
 const HEADER_QUOTED = new RegExp(String.raw`(${HEADER_FLAG}\$?(\\?["'])${HEADER_NAME}:[ \t]*)((?:(?!\2)(?:\\.|[^\n]))*)(\2?)(${HEADER_SEGMENT}*)`, 'giu');
@@ -176,6 +176,10 @@ const HEADER_STEPS: readonly ((text: string) => readonly RedactionSpan[])[] = [
     : `${head}${HEADER_SCHEME.exec(value!)?.[0] ?? ''}[REDACTED]${tail === '' ? close : quote}`),
   text => matchSpans(text, HEADER_BARE, ([all, head, , value]) => readableHeader(value!) ? all : `${head}[REDACTED]`),
 ];
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
 
 // JSON text and a nested `bash -c` put more backslashes and quotes before a value. An argument list has the flag and the
 // value in two strings.
@@ -280,16 +284,19 @@ const KEY_OF_SECRET = /(?:api|secret|private|access|auth|signing|encryption|mast
 const WORD_START = String.raw`(?:^|[^A-Za-z0-9]|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))`;
 const anyCase = (words: string) => words.replace(/[a-z]/gu, letter => `[${letter}${letter.toUpperCase()}]`);
 const OPEN_KEY = new RegExp(`${WORD_START}(?:${anyCase('(?:pub|public|foreign|cache|env|sort|stable|idempotency|journal|partition|theme|version)[-_]?key|(?:hot|shortcut)key')}|${anyCase('(?:turn|mon|don|tur|whis|joc|hoc)')}(?:key|KEY))$`, 'u');
-const secretName = (name: string) => {
+const NAME_PLACE = /\s+(?:(?:at|for|from|in|of|on)\s|\()/giu;
+/** In a name with spaces, the secret name can also stand before a place, for example `secret access key for s3`. */
+const anyName = (name: string, test: (end: string) => boolean) => {
   const end = name.slice(-128);
-  return SECRET_NAME.test(end) && !(KEY_ALONE.test(end) && !KEY_OF_SECRET.test(end)) && !OPEN_KEY.test(end);
+  return test(end) || Array.from(end.matchAll(NAME_PLACE)).some(({ index }) => test(end.slice(0, index)));
 };
+const secretName = (name: string) => anyName(name, end => SECRET_NAME.test(end) && !(KEY_ALONE.test(end) && !KEY_OF_SECRET.test(end)) && !OPEN_KEY.test(end));
 // A list can also have a plural name. `keys` alone is a usual word.
-const SECRET_NAMES = /(?:passwords|passphrases|secrets|connection[-_ ]?strings|(?:api|secret|access|private|auth|signing|encryption)[-_ ]?keys|(?:api|access|auth|refresh|bearer|bot|session)[-_ ]?tokens)$/iu;
+const SECRET_NAMES = /(?:passwords|passphrases|secrets|connection[-_. ]?strings|(?:api|secret|access|private|auth|signing|encryption)[-_. ]?keys|(?:api|access|auth|refresh|bearer|bot|session)[-_. ]?tokens)$/iu;
 // `tokens` alone can also be a count or an object, for example of a design system.
 const TOKENS = /^tokens$/iu;
 const TOKEN_COUNT = /^\s*(["']?)\d[\d.,_]*[ \t]*(?:[kmb]|tokens?)?\1[\s,;)\]}]*(?:[ \t]#.*)?$/iu;
-const secretObject = (name: string) => secretName(name) || SECRET_NAMES.test(name.slice(-128));
+const secretObject = (name: string) => secretName(name) || anyName(name, end => SECRET_NAMES.test(end));
 const secretList = (name: string) => secretObject(name) || TOKENS.test(name);
 /** `secrets: inherit` is a word of a workflow file. */
 const secretEntry = (name: string, value: string) => secretName(name)
@@ -337,7 +344,7 @@ const TEMPLATE = /^\{\{-?\s*[\w.$]+(?:\s*\|\s*\w+)*\s*-?\}\}[,;]?$/u;
 // `ApiKey` and `db_password` are names. `Password` can also start a sentence.
 const COMPOUND = /[._$/@-]|[a-z\d][A-Z]/u;
 // A value without quotes that is not a credential: an empty value, a workflow expression, an environment variable of code, or a type.
-const PLAIN_VALUE = /^(?:~|null|none|redacted|true|false|yes|no|on|off|undefined|\d{1,3}|\$\{\{[^{}]*\}\}|(?:process\.|import\.meta\.)?env\.\w+|(?:readonly )?(?:string|number|boolean|unknown|object|any|str|String)(?:\[\])?(?: \| (?:string|number|null|undefined|None))*)[,;]?$/iu;
+const PLAIN_VALUE = /^(?:~|null|none|(?:[a-z]+ ){0,2}redacted|private path|true|false|yes|no|on|off|undefined|\d{1,3}|\$\{\{[^{}]*\}\}|(?:process\.|import\.meta\.)?env\.\w+|(?:readonly )?(?:string|number|boolean|unknown|object|any|str|String)(?:\[\])?(?: \| (?:string|number|null|undefined|None))*)[,;]?$/iu;
 // JSON text has no other values without quotes.
 const JSON_PLAIN = /^(?:-?\d[\d.e+-]*|true|false|null)[\s,}\]]*$/iu;
 // An explanation after a usual word, for example `password: the password of the account`.
@@ -360,8 +367,24 @@ const NEXT_QUOTED_KEY = nextKey(QUOTED_KEY);
 const NEXT_KEY = nextKey(ANY_KEY);
 const MARK_AT_END = /(?<=[\s:=])[!&][^\s,[\]{}]*(?<!:)$/u;
 const BLOCK_SCALAR = /^(?:[!&][\w!:/.-]*[ \t]+)*[|>][-+\d]{0,2}(?:[ \t]+#[^\\]*)?$/u;
-// The text before the first line of a block scalar.
-const BLOCK_START = /(?:^|[\s:-])[|>][-+\d]{0,2}[ \t]*(?:[ \t]#[^\n]*)?\n\s*$/u;
+// A mask of an earlier redaction, also one that keeps a prefix such as `sk-[REDACTED]`, and the end of its sentence, for example `token=[redacted]. Run: x`.
+const MASK = `(?:${['[REDACTED]', ...SECRET_TOKEN_PATTERNS.map(({ replacement }) => replacement)].map(escapeRegExp).join('|')})`;
+const MASKED = new RegExp(String.raw`^${MASK}(?:\.(?=\s)|\.?\s*$)`, 'iu');
+const FLOW_MASK = /^\[(?:redacted|private path)\]/iu;
+/** True for a value that holds only masks, so a second redaction does not change it. */
+const isMasked = (value: string) => ONLY_MASKS.test(value);
+const ONLY_MASKS = new RegExp(String.raw`^[\s[({<]*(?:(?:token|bearer|basic)[ \t]+)?${MASK}(?:[\s"',]+${MASK})*[\])}>]*[.,;]?\s*$`, 'iu');
+// Lines that an earlier redaction masked one by one: the names in them and the comments after the first line stay, and each value is a mask.
+const MASKED_NOTE = String.raw`(?<=(?:\n|^[ \t]*(?:\{|\[(?=[ \t]*["'{[])))[^\n]*)(?<=\s)#[^\n]*`;
+const MASKED_NAME = new RegExp(String.raw`(?:"[^"\n]{1,64}"|'[^'\n]{1,64}'|[\p{L}\p{N}_.$/@+~-][\p{L}\p{N}_.$/@+~ -]{0,63})[ \t]*:(?=(?:[\s"'{[|>+-]|(?:token|bearer|basic) |(?<=\s)#[^\n]*\n)*${MASK})`, 'giu');
+const MASKED_PART = new RegExp(String.raw`(?:\b(?:token|bearer|basic) )?${MASK}|\[private path\]|<[^<>\d=\n]+>|${MASKED_NOTE}`, 'giu');
+const masksOnly = (value: string) => {
+  if (!/(?:REDACTED|private path)\]/u.test(value)) return false;
+  // Each step removes the names next to a mask, so a name can also hold other names.
+  let rest = value;
+  for (let step = 0, before = ''; step < 8 && rest !== before; step++) [before, rest] = [rest, rest.replace(MASKED_NAME, '')];
+  return /^[\s"'{}[\],|>+-]*$/u.test(rest.replace(MASKED_PART, ''));
+};
 const ESCAPE = /^\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|([nrtbf"'\\/]))/u;
 const ESCAPES: Readonly<Record<string, string>> = { n: '\n', r: '\n', t: '\t', b: ' ', f: ' ' };
 
@@ -532,8 +555,6 @@ const withoutNote = (value: string) => {
 /** A list with only references, for example `[$a, "${b}"]`, or an empty list. */
 const REFERENCES = /^\[\s*(?:(["']?)(?:\$\w+|\$\{\w+\}|<[^<>"'\n]*>)\1\s*(?:,\s*|(?=\])))*\]$/u;
 
-// A mask of an earlier redaction and the end of its sentence, for example `token=[redacted]. Run: x`.
-const MASKED = /^\[redacted\]\.?(?=\s|$)/iu;
 const LIST_OR_OBJECT = /^(?:\[|\{(?:$|[\s"'}]|[\w.$-]+[ \t]*:))/u;
 /** The length of the string, list, object or JSON literal at the start of a value, or -1 when it does not end there. */
 function closedLength(value: string): number {
@@ -978,8 +999,12 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
       const rest = /^\{[^{}\n]*\}/u.exec(text.slice(at))?.[0].length;
       at = rest === undefined ? lineRest(at) : at + rest;
       continue;
+    } else if (char === '[' && FLOW_MASK.test(text.slice(at, at + 16))) {
+      // A mask is no list.
+      at = text.indexOf(']', at) + 1;
+      continue;
     } else if (char === '[' || char === '{') {
-      const list = MASKED.test(text.slice(at, at + 16)) ? '' : named(at);
+      const list = named(at);
       close(at);
       const secret = secretObject(list) || char === '[' && !top?.object && TOKENS.test(list) ? list : top?.object ?? '';
       const inner = char === '{' ? '' : secret !== '' ? secret : top?.list === true ? top.name : '';
@@ -1041,16 +1066,7 @@ const textParsers = (): TextParsers => {
 const FIRST_MARK = 0xf0000;
 const MARKS = /[\u{f0000}-\u{10fffd}]/gu;
 const MARKS_START = /^[\u{f0000}-\u{10fffd}]/u;
-const WORDS = /[\p{L}\p{N}]+/gu;
 const JSON_STRING = /"(?:[^"\\\n]|\\.)*"/gu;
-const TEXT_ESCAPE = String.raw`\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}|[^\n])`;
-const ESCAPES_ONLY = new RegExp(String.raw`^(?:${TEXT_ESCAPE}|[^\p{L}\p{N}\\])*$`, 'u');
-// The size of a block scalar and a directive are no words. A tag, an anchor and an alias are words only in a text.
-const YAML_WORDS = new RegExp(String.raw`(?<=[ \t])[|>][-+]?\d[-+]?(?=[ \t]*(?:#|$))|^%.*$|${TEXT_ESCAPE}|[\p{L}\p{N}]+`, 'gmu');
-// A value without words: after its name, a list mark or an anchor, or a line of a block scalar.
-const YAML_SYMBOLS = /(?<=(?::|^[ \t]*-|[ \t]-)(?:[ \t]+[!&]\S*)*(?:[ \t]+|[ \t]*\n[ \t]+))(?!~?[ \t]*(?:#|$)|[-?:](?:[ \t]|$)|[\s"'|>[\]{}&*!#%@\x60,])(?:(?!:(?:\s|$)|[ \t]#)[^\p{L}\p{N}\n])+?(?=[ \t]*(?:$|[ \t]#))/gmu;
-const YAML_BLOCK = /^([ \t]*)(?:.*[ \t])?(?:[|>][-+\d]{0,2})[ \t]*(?:[ \t]#.*)?\n((?:(?:[ \t]*\n|\1[ \t]+\S.*(?:\n|$)))+)/gmu;
-const YAML_PLAIN_WORDS = new RegExp(String.raw`(?<=^|[\s,[{])[!&*][^\s,[\]{}]*|${YAML_WORDS.source}`, 'gmu');
 // The places where a text can change from prose to a document: a fence or a document marker, and an empty line.
 const DOCUMENT_BREAKS = Object.freeze([/^[ \t]*(?:```|~~~|---[ \t]*$).*$/gmu, /^[ \t]*$/gmu]);
 
@@ -1077,9 +1093,8 @@ function documents(text: string, { TOML, YAML }: TextParsers): TextDocument[] {
   const split = (from: number, to: number, level: number) => {
     const part = text.slice(from, to);
     if (!/[:=]/u.test(part)) return;
-    const formats = [['json', /^\s*[{[]/u, JSON.parse], ['toml', /[=]/u, TOML.parse], ['yaml', /:(?:\s|$)/u, YAML.parse]] as const;
-    for (const [format, sign, parse] of formats) {
-      const value = sign.test(part) ? parsedObject(parse, part) : null;
+    for (const [format, parse] of [['json', JSON.parse], ['toml', TOML.parse], ['yaml', YAML.parse]] as const) {
+      const value = parsedObject(parse, part);
       if (value === null) continue;
       found.push({ part, offset: from, format, value });
       return;
@@ -1097,173 +1112,385 @@ function documents(text: string, { TOML, YAML }: TextParsers): TextDocument[] {
 }
 
 /** The one rule for an entry `own` below `name`: `value` is its text when it is a string, with the quotes that are certain. */
-const secretItem = (name: string, secret: boolean, own: string, item: unknown, value: string) =>
-  secret && !TOKENS.test(name) && !plainEntry(own, value) || secretName(own) || secretName(`${name}.${own}`)
-  || (typeof item === 'string' ? secretEntry(own, value) : (Array.isArray(item) ? secretList : secretObject)(own));
+const secretItem = (name: string, secret: boolean, own: string, item: unknown, value: string) => secret && !TOKENS.test(name) && !plainEntry(own, value)
+  || [own, `${name}.${own}`].some(path => secretName(path) || (typeof item === 'string' ? secretEntry(path, value) : (Array.isArray(item) ? secretList : secretObject)(path)));
 /** `tokens` in an object with a secret name has no rule of its own. */
 const itemName = (name: string, secret: boolean, own: string) => secret && TOKENS.test(own) ? name : own;
 /** The one list of the strings that stay readable below a secret name, whatever quotes they have. */
-const readableLeaf = (name: string, value: string) => value === '' || /^\[redacted\]\.?$/iu.test(value) || /^\$\{?\d\}?$/u.test(value) || schemeAlone(name, value) || TOKENS.test(name) && TOKEN_COUNT.test(value);
-/** A value without quotes can also be a type, a template or a sentence. */
-const readablePlain = (name: string, value: string) => readable(value) || !COMPOUND.test(name) && PROSE.test(value);
-// `curl -H "token: x"`, `Read the docs for the token: x` and `let token: string` are lines that YAML also reads.
-const isPlainKey = (name: string) => !/^(?:const|export|let|var)\s|["`]|(?<!\p{L})'|'(?!\p{L})/u.test(name) && name.split(/\s+/u).length <= 3;
+const readableLeaf = (name: string, value: string) => value === '' || isMasked(value) || /^\$\{?\d\}?$/u.test(value) || schemeAlone(name, value) || TOKENS.test(name) && TOKEN_COUNT.test(value) || isExactReference(value);
+// The state of a credential in a report, for example `GitHub token: missing`. The list is closed.
+const STATE = /^(?:(?:not |un)?(?:available|authenticated|authorized|configured|connected|found|required|set|verified)|(?:not )?(?:logged in|present|signed in|valid)|logged out|signed out|absent|active|disabled|empty|enabled|expired|failed|inactive|invalid|(?:found |saved |stored )?in the keychain|missing|none|needs (?:login|refresh|renewal)|ok|okay|optional|pending|ready|revoked|unknown|已?过期|缺失|未设置|已设置|未配置|已配置|未登录|已登录|有效|无效|正常|未知)[.。]?$/iu;
+const SENTENCE = /^\p{L}[\p{L}'’-]*(?:,? \p{L}[\p{L}'’-]*){2,}[.!?]?$/u;
+/** `Rotated the GitHub token` reads as a part of a sentence. `AWS Secret Access Key` and `API key for the db` are labels. */
+const sentenceName = (name: string) => {
+  const place = Array.from(name.matchAll(NAME_PLACE)).map(({ index }) => name.slice(0, index)).find(secretName) ?? name;
+  return name.split(/\s+/u).length > 3 && /(?:^|\s)(?:an?|and|for|from|in|its|my|of|on|our|that|the|their|this|to|with|your)\s/u.test(place);
+};
+/** A value without quotes can also be a type, a template or a sentence, and in a report the state of a credential. */
+const readablePlain = (name: string, value: string) => readable(value) || !COMPOUND.test(name) && PROSE.test(value)
+  || /\s/u.test(name) && STATE.test(value) || SENTENCE.test(value) && sentenceName(name);
+// `curl -H "token: x"` and `let token: string` are lines that YAML also reads.
+const isPlainKey = (name: string) => !/^(?:const|export|let|var)\s|["`]|(?<!\p{L})'/u.test(name);
 
 /** Finds the values of secret names with the parser of each format. The scans read a text that is no valid document. */
-function parsedValues(text: string, strings: readonly TextString[], parsers: TextParsers): NamedValue[] {
-  const { TOML, YAML } = parsers;
-  const values: NamedValue[] = [];
-  for (const { part, offset, format, value: whole } of documents(text, parsers)) {
-    const yaml = format === 'yaml';
-    // Each string of JSON and TOML and each word of YAML becomes one character of its own, so a parsed value shows its place in the text.
-    const words: { start: number; end: number }[] = [];
-    const mark = (start: number, end: number) => {
-      if (FIRST_MARK + words.length > 0x10fffd) return part.slice(start, end);
-      words.push({ start, end });
-      return String.fromCodePoint(FIRST_MARK + words.length - 1);
-    };
-    const markStrings = (places: readonly { start: number; end: number }[]) => {
-      let out = '';
-      let from = 0;
-      for (const { start, end } of places) {
-        out += part.slice(from, start) + mark(start, end);
-        from = end;
+function parsedValues(text: string, parsers: TextParsers, depth = 0): NamedValue[] {
+  return documents(text, parsers).flatMap(document => {
+    const { part, offset, format, value } = document;
+    const located = locatedTree(document, parsers);
+    // A document whose values have no certain place is masked whole.
+    if (located === null) return secretLeaves(value, format).some(isSecretLeaf) ? [{ name: '', start: offset, end: offset + part.length, literal: true }] : [];
+    const { tree, tokens } = located;
+    const values = secretLeaves(tree, format, tokens).flatMap(({ name, token }) => token === undefined || readableToken(name, token) ? [] : [{ name, start: offset + token.start, end: offset + token.end, literal: true }]);
+    // The text of a block scalar can be a document too.
+    for (const token of depth < 4 ? tokens : []) {
+      if (token.kind !== 'block' || !/[:=]/u.test(token.text)) continue;
+      const places: number[] = [];
+      let content = '';
+      for (const line of part.slice(token.start, token.end).matchAll(/([ \t]*)([^\n]*\n?)/gu)) {
+        const cut = line.index === 0 ? 0 : Math.min(line[1]!.length, token.indent);
+        content += line[0].slice(cut);
+        for (let at = cut; at < line[0].length; at++) places.push(offset + token.start + line.index + at);
       }
-      return out + part.slice(from);
-    };
-    const quotes = strings.filter(({ start, end }) => start >= offset && end <= offset + part.length).map(({ start, end }) => ({ start: start - offset, end: end - offset }));
-    const markWords = (pattern: RegExp, symbols: readonly { start: number; end: number }[]) => {
-      const places = Array.from(part.matchAll(pattern)).filter(([word]) => /^[\p{L}\p{N}]/u.test(word)).map(({ index, 0: word }) => ({ start: index, end: index + word.length }));
-      let from = 0;
-      return markStrings([...symbols, ...places].sort((a, b) => a.start - b.start || b.end - a.end).filter(({ start, end }) => {
-        if (start < from) return false;
-        from = end;
-        return true;
-      }));
-    };
-    /** The values of YAML without words, which the marks of words do not show. */
-    const symbols = () => {
-      const wordless = ({ start, end }: { start: number; end: number }) => /\S/u.test(part.slice(start, end)) && ESCAPES_ONLY.test(part.slice(start, end));
-      const blocks = Array.from(part.matchAll(YAML_BLOCK)).flatMap(({ index, 0: all, 2: lines }) => Array.from(lines!.matchAll(/\S.*/gu), line => ({ start: index + all.length - lines!.length + line.index, end: index + all.length - lines!.length + line.index + line[0].trimEnd().length })));
-      return [...quotes, ...blocks, ...Array.from(part.matchAll(YAML_SYMBOLS), ({ index, 0: value }) => ({ start: index, end: index + value.length }))].filter(wordless);
-    };
-    let parsed: object | null = null;
-    if (format === 'json') {
-      parsed = parsedObject(JSON.parse, markStrings(Array.from(part.matchAll(JSON_STRING), ({ index, 0: string }) => ({ start: index + 1, end: index + string.length - 1 }))));
-    } else if (format === 'toml') {
-      parsed = parsedObject(TOML.parse, markStrings(quotes));
-    } else {
-      const others = symbols();
-      for (const [pattern, places] of [[YAML_WORDS, others], [YAML_PLAIN_WORDS, others], [YAML_WORDS, []], [YAML_PLAIN_WORDS, []]] as const) {
-        words.length = 0;
-        parsed ??= parsedObject(YAML.parse, markWords(pattern, places));
-        if (parsed !== null) break;
-      }
+      for (const { name, start, end, literal } of parsedValues(content, parsers, depth + 1)) values.push({ name, start: places[start]!, end: places[end - 1]! + 1, literal: literal ?? false });
     }
-    const marks = parsed !== null;
-    // Some documents have a form that the marks break. Then each value is found by its text.
-    parsed ??= whole;
-    const original = (marked: string) => marked.replace(MARKS, mark => {
-      const { start, end } = words[mark.codePointAt(0)! - FIRST_MARK]!;
-      return !yaml && part[start - 1] === '"' ? unescaped(part, start, end)[0] : part.slice(start, end);
-    });
-    const isName = (marked: string, name: string) => {
-      const first = MARKS_START.exec(marked)?.[0];
-      return !yaml || isPlainKey(name) || first !== undefined && /["']/u.test(part[words[first.codePointAt(0)! - FIRST_MARK]!.start - 1] ?? '');
-    };
-    const leaf = (text: string, name: string) => {
-      const marked = text.trim();
-      const found = Array.from(marked.matchAll(MARKS));
-      const value = original(marked);
-      if (readableLeaf(name, value)) return;
-      const places: { start: number; end: number }[] = [];
-      if (found.length === 0) {
-        places.push(...quotes.filter(({ start, end }) => unescaped(part, start, end)[0].trim() === value));
-        for (let at = part.indexOf(value); at !== -1; at = part.indexOf(value, at + value.length)) {
-          if (!/[\p{L}\p{N}]/u.test((part[at - 1] ?? '') + (part[at + value.length] ?? ''))) places.push({ start: at, end: at + value.length });
+    return values;
+  });
+}
+
+/** One string of a document. `kind` tells if it has quotes, and `text` is its value. */
+interface DocumentToken {
+  readonly start: number;
+  readonly end: number;
+  readonly kind: 'string' | 'plain' | 'block';
+  readonly text: string;
+  /** The indentation of a block scalar. */
+  readonly indent: number;
+}
+
+const COLLAPSED = /\s+/gu;
+/** Finds each scalar of a complete YAML text. `locatedTree` compares the result with the parser. */
+function yamlTokens(text: string, parse: (text: string) => unknown): DocumentToken[] {
+  const tokens: DocumentToken[] = [];
+  const add = (start: number, end: number, kind: DocumentToken['kind'], indent = 0) => {
+    const raw = text.slice(start, end);
+    let value = kind === 'plain' ? raw.trim().replace(COLLAPSED, ' ') : raw;
+    if (kind === 'string') {
+      const quote = text[start - 1]!;
+      if (/[\\\n]/u.test(raw)) {
+        const decoded = parsedObject(source => [parse(source)], quote + raw + quote) as [unknown] | null;
+        value = typeof decoded?.[0] === 'string' ? decoded[0] : raw;
+      } else if (quote === "'") value = raw.replaceAll("''", "'");
+    }
+    if (start < end) tokens.push({ start, end, kind, text: value, indent });
+  };
+  const lineEnd = (at: number) => {
+    const end = text.indexOf('\n', at);
+    return end === -1 ? text.length : end;
+  };
+  const columnOf = (at: number) => at - (text.lastIndexOf('\n', at - 1) + 1);
+  const ends = (at: number) => at >= text.length || /\s/u.test(text[at]!);
+  // The number of open brackets, the column of the last name or list mark, and the start of the node, which can be its anchor.
+  let [flow, parent, node] = [0, -1, -1];
+  // After a quote or a bracket, a colon needs no space.
+  let [closed, typed] = [false, false];
+  for (let at = 0; at < text.length;) {
+    const char = text[at]!;
+    if (/\s/u.test(char)) {
+      if (char === '\n' && flow === 0) node = -1;
+      at++;
+      continue;
+    }
+    if (char === '#' && (at === 0 || /\s/u.test(text[at - 1]!)) || char === '%' && columnOf(at) === 0 && flow === 0) {
+      at = lineEnd(at);
+      continue;
+    }
+    if (flow === 0 && columnOf(at) === 0 && /^(?:---|\.\.\.)(?=\s|$)/u.test(text.slice(at, at + 4))) {
+      at += 3;
+      parent = -1;
+      continue;
+    }
+    if (/[[\]{},]/u.test(char) && (flow > 0 || /[[{]/u.test(char))) {
+      if (/[[{]/u.test(char)) {
+        flow++;
+        if (node === -1) node = at;
+      } else if (char !== ',') flow--;
+      closed = /[\]}]/u.test(char);
+      typed = false;
+      at++;
+      continue;
+    }
+    if (/[-?]/u.test(char) && ends(at + 1)) {
+      if (flow === 0) [parent, node] = [columnOf(at), -1];
+      at++;
+      continue;
+    }
+    if (char === ':' && (ends(at + 1) || flow > 0 && (closed || /[,[\]{}]/u.test(text[at + 1]!)))) {
+      if (flow === 0 && node !== -1) parent = columnOf(node);
+      [node, closed, typed] = [-1, false, false];
+      at++;
+      continue;
+    }
+    if (node === -1) node = at;
+    if (/[!&*]/u.test(char)) {
+      const mark = (flow > 0 ? /^[^\s,[\]{}]+/u : /^\S+/u).exec(text.slice(at, at + 1024))![0];
+      typed ||= /^!!(?:int|float|bool|null|binary|timestamp)$/u.test(mark);
+      at += mark.length;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      let end = at + 1;
+      while (end < text.length && (text[end] !== char || char === "'" && text[end + 1] === "'")) end += text[end] === char || char === '"' && text[end] === '\\' ? 2 : 1;
+      add(at + 1, Math.min(end, text.length), 'string');
+      at = end + 1;
+      [closed, typed] = [true, false];
+      continue;
+    }
+    const block = flow === 0 ? /^[|>](?:[-+]?([1-9])?[-+]?)[ \t]*(?:(?<=[ \t])#[^\n]*)?(?:\n|$)/u.exec(text.slice(at, lineEnd(at) + 1)) : null;
+    if (block !== null) {
+      let [start, end, indent] = [-1, -1, block[1] === undefined ? 0 : Math.max(parent, 0) + Number(block[1])];
+      for (at += block[0].length; at < text.length;) {
+        const stop = lineEnd(at);
+        const spaces = /^ */u.exec(text.slice(at, stop))![0].length;
+        if (at + spaces < stop) {
+          if (spaces <= parent || spaces < indent) break;
+          if (indent === 0) indent = spaces;
+          if (start === -1) start = at + spaces;
+          end = stop;
         }
-        if (!marks && places.length === 0) places.push({ start: 0, end: part.length });
-      } else {
-        let { start } = words[found[0]![0].codePointAt(0)! - FIRST_MARK]!;
-        let { end } = words[found.at(-1)![0].codePointAt(0)! - FIRST_MARK]!;
-        // The other characters of the value before its first word and after its last word.
-        for (let at = found[0]!.index - 1; at >= 0 && start > 0 && part[start - 1] === marked[at]; at--) start--;
-        for (let at = found.at(-1)!.index + 2; at < marked.length && part[end] === marked[at]; at++) end++;
-        // The mask of a string goes to its quotes, so it cannot cut an escape.
-        const around = quotes.find(quote => quote.start <= start && end <= quote.end);
-        const only = around !== undefined && [part.slice(around.start, start), part.slice(end, around.end)].every(text => ESCAPES_ONLY.test(text));
-        places.push(only ? around : { start, end });
+        at = Math.min(stop + 1, text.length);
       }
-      for (const { start, end } of places) {
-        // The content of a block scalar is text, so nothing in it is a reference.
-        const block = yaml && BLOCK_START.test(part.slice(Math.max(0, start - 256), start));
-        if (!block && (isExactReference(value) || yaml && !/["']/u.test(part[start - 1] ?? '') && readablePlain(name, value))) continue;
-        values.push({ name, start: offset + start, end: offset + end, literal: block });
-      }
-    };
-    // An alias gives the same object again.
-    const seen = new Map<object, Set<string>>();
-    const walk = (value: unknown, name: string, secret: boolean) => {
-      if (typeof value === 'string') {
-        if (secret) leaf(value, name);
-        return;
-      }
-      if (typeof value !== 'object' || value === null) return;
-      const names = seen.get(value) ?? new Set();
-      seen.set(value, names);
-      const reading = `${secret} ${name}`;
-      if (names.has(reading)) return;
-      names.add(reading);
-      if (Array.isArray(value)) {
-        // Each item has the name of the list.
-        for (const item of value) walk(item, name, secret);
-        return;
-      }
-      for (const [key, item] of Object.entries(value)) {
-        const own = original(key).trim();
-        if (!isName(key, own)) {
-          walk(item, '', secret);
-          continue;
-        }
-        const shown = typeof item === 'string' ? yaml ? original(item) : `"${original(item)}"` : '';
-        walk(item, itemName(name, secret, own), secretItem(name, secret, own, item, shown));
-      }
-    };
-    walk(parsed, '', false);
+      if (start !== -1) add(start, end, 'block', indent);
+      [node, typed] = [-1, false];
+      continue;
+    }
+    // A scalar without quotes goes on in each next line with more indentation than its name.
+    const start = at;
+    let end = at;
+    for (;;) {
+      const stop = lineEnd(at);
+      while (at < stop && !(text[at] === ':' && (ends(at + 1) || flow > 0 && /[,[\]{}]/u.test(text[at + 1]!))) && !(text[at] === '#' && /\s/u.test(text[at - 1] ?? ' ')) && !(flow > 0 && /[,[\]{}]/u.test(text[at]!))) at++;
+      if (at > start && /\S/u.test(text.slice(end, at))) end = start + text.slice(start, at).trimEnd().length;
+      if (at < stop) break;
+      const next = at + /^\s*/u.exec(text.slice(at))![0].length;
+      if (next >= text.length || text[next] === '#' || flow === 0 && (columnOf(next) <= parent || columnOf(next) === 0 && /^(?:---|\.\.\.)(?=\s|$)/u.test(text.slice(next, next + 4)))) break;
+      at = next;
+    }
+    // `<<` merges an object into this one.
+    if (!typed && !(text.slice(start, end) === '<<' && text[at] === ':')) add(start, end, 'plain');
+    [closed, typed] = [false, false];
   }
-  return values;
+  return tokens;
+}
+
+/** The parsed document with one private-use character for each string, so each string shows its place, or null when a place is not certain. */
+function locatedTree({ part, format, value }: TextDocument, { TOML, YAML }: TextParsers): { tree: object; tokens: readonly DocumentToken[] } | null {
+  const quoted = (places: readonly { start: number; end: number }[]) => places.filter(({ start, end }) => start < end)
+    .map(({ start, end }): DocumentToken => ({ start, end, kind: 'string', text: part[start - 1] === '"' ? unescaped(part, start, end)[0] : part.slice(start, end), indent: 0 }));
+  const tokens = format === 'yaml' ? yamlTokens(part, YAML.parse)
+    : quoted(format === 'toml' ? textStrings(part, true).strings : Array.from(part.matchAll(JSON_STRING), ({ index, 0: string }) => ({ start: index + 1, end: index + string.length - 1 })));
+  if (FIRST_MARK + tokens.length > 0x10fffd) return null;
+  let marked = '';
+  let from = 0;
+  tokens.forEach(({ start, end }, index) => {
+    marked += part.slice(from, start) + String.fromCodePoint(FIRST_MARK + index);
+    from = end;
+  });
+  const tree = parsedObject(format === 'json' ? JSON.parse : format === 'toml' ? TOML.parse : YAML.parse, marked + part.slice(from));
+  if (tree === null || format !== 'yaml') return tree === null ? null : { tree, tokens };
+  // The scan of YAML is right only when each value is the value of the parser.
+  const seen = new Set<object>();
+  const agrees = (located: unknown, item: unknown): boolean => {
+    if (typeof located === 'string') {
+      const token = tokenOf(located, tokens);
+      return typeof item !== 'string' ? typeof item !== 'object' || item === null : (token?.text ?? located).replace(COLLAPSED, '') === item.replace(COLLAPSED, '');
+    }
+    if (typeof located !== 'object' || located === null) return typeof item !== 'object' || item === null;
+    if (typeof item !== 'object' || item === null || Array.isArray(located) !== Array.isArray(item)) return false;
+    if (seen.has(located)) return true;
+    seen.add(located);
+    if (Array.isArray(located)) return located.length === (item as unknown[]).length && located.every((entry, index) => agrees(entry, (item as unknown[])[index]));
+    // The last one of two equal names counts.
+    const entries = new Map(Object.entries(located).map(([key, entry]) => [(tokenOf(key, tokens)?.text ?? key).replace(COLLAPSED, ''), entry]));
+    const names = Object.entries(item).map(([key, entry]) => [key.replace(COLLAPSED, ''), entry] as const);
+    return names.length === entries.size && names.every(([key, entry]) => !entries.has(key) ? /^-?[\d.]+(?:e[+-]?\d+)?$|^(?:null|true|false|NaN|-?Infinity)$/u.test(key) : agrees(entries.get(key), entry));
+  };
+  return agrees(tree, value) ? { tree, tokens } : null;
+}
+
+/** Finds the token of a marked string. A folded block scalar can have line ends before its text. */
+const tokenOf = (marked: string, tokens: readonly DocumentToken[]) => MARKS_START.test(marked.trimStart()) ? tokens[marked.trimStart().codePointAt(0)! - FIRST_MARK] : undefined;
+
+/** A value below a secret name. The place of the value is known only with its token. */
+interface SecretLeaf {
+  readonly name: string;
+  readonly value: string;
+  readonly token?: DocumentToken;
+}
+
+/** Finds the strings below a secret name in a parsed document, and in YAML also the numbers. */
+function secretLeaves(tree: unknown, format: TextDocument['format'], tokens?: readonly DocumentToken[]): SecretLeaf[] {
+  const leaves: SecretLeaf[] = [];
+  // An alias gives the same object again.
+  const seen = new Map<object, Set<string>>();
+  const walk = (value: unknown, name: string, secret: boolean) => {
+    if (typeof value !== 'object' || value === null) {
+      if (!secret || typeof value !== 'string' && (format !== 'yaml' || typeof value !== 'number' || Math.abs(value) < 1_000)) return;
+      const token = tokens === undefined ? undefined : tokenOf(String(value), tokens);
+      leaves.push({ name, value: (token?.text ?? String(value)).trim(), ...token === undefined ? {} : { token } });
+      return;
+    }
+    const names = seen.get(value) ?? new Set();
+    const reading = `${secret} ${name}`;
+    if (names.has(reading)) return;
+    seen.set(value, names.add(reading));
+    if (Array.isArray(value)) {
+      // Each item has the name of the list.
+      for (const item of value) walk(item, name, secret);
+      return;
+    }
+    for (const [key, item] of Object.entries(value)) {
+      const token = tokens === undefined ? undefined : tokenOf(key, tokens);
+      const own = (token?.text ?? key).trim();
+      if (token?.kind === 'plain' && !isPlainKey(own)) {
+        walk(item, '', secret);
+        continue;
+      }
+      const entry = typeof item === 'string' && tokens !== undefined ? tokenOf(item, tokens) : undefined;
+      const shown = typeof item !== 'string' ? '' : entry?.kind === 'plain' ? entry.text : `"${entry?.text ?? item}"`;
+      walk(item, itemName(name, secret, own), secretItem(name, secret, own, item, shown));
+    }
+  };
+  walk(tree, '', false);
+  return leaves;
+}
+
+/** The text of a block scalar is never a reference, and only a value without quotes can be a type or a sentence. */
+const readableToken = (name: string, { kind, text }: DocumentToken) => {
+  const value = text.trim();
+  return kind === 'block' ? value === '' || isMasked(value) : readableLeaf(name, value) || kind === 'plain' && readablePlain(name, value);
+};
+
+const isSecretLeaf = ({ name, value, token }: SecretLeaf) => token === undefined ? !readableLeaf(name, value) : !readableToken(name, token);
+
+/** A mask is no value of YAML everywhere, for example `[private path] --flag`. The check reads it as a word. */
+const maskWords = (shown: string) => shown.replace(/\[((?:[A-Z]+ ){0,2}REDACTED|private path)\]/gu, (mask, words: string) => ` ${words}`.padEnd(mask.length));
+const MASK_WORD = /^(?:[A-Z]+ ){0,2}REDACTED$/u;
+
+/**
+ * The last check: finds the documents of `first` that still show a value below a secret name in `shown`. It reads the
+ * output as a reader does, so it does not use the places of the masks.
+ */
+function exposedDocuments(first: string, shown: string, parsers: TextParsers, depth = 0): TextDocument[] {
+  const before = documents(first, parsers);
+  const after = documents(shown, parsers);
+  const others = after.length === before.length ? after : documents(maskWords(shown), parsers);
+  const visible = (document: TextDocument) => {
+    const located = locatedTree(document, parsers);
+    const leaves = secretLeaves(located?.tree ?? document.value, document.format, located?.tokens);
+    return leaves.some(leaf => !MASK_WORD.test(leaf.value) && isSecretLeaf(leaf));
+  };
+  return before.filter((document, index) => {
+    const { value, format, part } = document;
+    const located = locatedTree(document, parsers);
+    const secrets = secretLeaves(located?.tree ?? value, format, located?.tokens).filter(isSecretLeaf).map(({ value: leaf }) => leaf);
+    // Without the same documents, there is nothing to compare.
+    if (others.length !== before.length) return secrets.length > 0;
+    const other = others[index]!;
+    if (visible(other)) return true;
+    // The value of an alias can also stand at its anchor.
+    if (secrets.length > 0 && format === 'yaml' && /[&*]/u.test(part) && scalars(other.value).some(text => secrets.includes(text.trim()))) return true;
+    return depth < 4 && nestedTexts(value, other.value).some(([text, next]) => exposedDocuments(text, next, parsers, depth + 1).length > 0);
+  });
+}
+
+/** Each string of a parsed value. */
+function scalars(root: unknown): string[] {
+  const found: string[] = [];
+  const seen = new Set<object>();
+  const walk = (value: unknown) => {
+    if (typeof value === 'string' || typeof value === 'number') found.push(String(value));
+    if (typeof value !== 'object' || value === null || seen.has(value)) return;
+    seen.add(value);
+    Object.values(value).forEach(walk);
+  };
+  walk(root);
+  return found;
+}
+
+/** The strings at the same path of two parsed values that can hold a document. */
+function nestedTexts(root: unknown, shown: unknown): [string, string][] {
+  const found: [string, string][] = [];
+  const seen = new Set<object>();
+  const walk = (value: unknown, other: unknown) => {
+    if (typeof value === 'string' && typeof other === 'string' && value.length > 3 && /[:=]/u.test(value)) found.push([value, other]);
+    if (typeof value !== 'object' || value === null || typeof other !== 'object' || other === null || seen.has(value)) return;
+    seen.add(value);
+    for (const [key, item] of Object.entries(value)) walk(item, (other as Record<string, unknown>)[key]);
+  };
+  walk(root, shown);
+  return found;
 }
 
 /**
- * The last check: true when a complete document in `first` has a string below a secret name that `shown` still has. It
- * compares the parsed values by their path, so it does not use the places that the masks use.
+ * Writes a document that shows a value again as JSON, with a mask for each secret value. `read` applies the normal
+ * rules to each other string. A word that `shown` does not have was hidden before, so it stays hidden. The result is
+ * null for a document with a cycle or too many values.
  */
-export function environmentChatShowsSecret(first: string, shown: string, depth = 0): boolean {
-  const parsers = textParsers();
-  const [before, after] = [documents(first, parsers), documents(shown, parsers)];
-  const compared = before.length === after.length;
-  const seen = new Map<object, Set<string>>();
-  const same = (value: unknown, other: unknown, name: string, secret: boolean, yaml: boolean): boolean => {
-    if (typeof value === 'string') {
-      if (secret) return (compared ? value === other : value.length > 7 && /\d/u.test(value) && shown.includes(value)) && !readableLeaf(name, value.trim()) && !isExactReference(value.trim()) && !(yaml && readablePlain(name, value.trim()));
-      return typeof other === 'string' && value.length > 3 && depth < 4 && environmentChatShowsSecret(value, other, depth + 1);
+function rebuiltDocument({ value, format, part }: TextDocument, shown: string, read: (text: string) => string): string | null {
+  let budget = 20_000;
+  const secrets = new Set(secretLeaves(value, format).filter(isSecretLeaf).map(({ value: leaf }) => leaf));
+  const aliases = format === 'yaml' && /[&*]/u.test(part);
+  const words = new Set(shown.match(WORD));
+  const known = (text: string) => (text.match(WORD) ?? []).every(word => words.has(word) || shown.includes(word)) ? text : '[REDACTED]';
+  const open = new Set<object>();
+  const build = (item: unknown, name: string, secret: boolean): unknown => {
+    if (--budget < 0) throw new Error('environment_chat_document_size');
+    if (typeof item === 'string' || typeof item === 'number' && Math.abs(item) >= 1_000) {
+      const text = String(item).trim();
+      if ((format === 'yaml' || typeof item === 'string') && (secret && !readableLeaf(name, text) || aliases && secrets.has(text))) return '[REDACTED]';
+      if (typeof item === 'number') return known(text) === text ? item : '[REDACTED]';
+      const next = read(item);
+      return known(next.replaceAll(/REDACTED|private path|withheld/gu, '')) === '[REDACTED]' ? '[REDACTED]' : next;
     }
-    if (typeof value !== 'object' || value === null || compared && (typeof other !== 'object' || other === null)) return false;
-    const reading = `${secret} ${name}`;
-    const names = seen.get(value) ?? new Set();
-    if (names.has(reading)) return false;
-    seen.set(value, names.add(reading));
-    return Object.entries(value).some(([key, item]) => {
-      const next = compared ? (other as Record<string, unknown>)[key] : null;
-      if (Array.isArray(value)) return same(item, next, name, secret, yaml);
-      const own = key.trim();
-      if (yaml && !isPlainKey(own)) return same(item, next, '', secret, yaml);
-      return same(item, next, itemName(name, secret, own), secretItem(name, secret, own, item, typeof item === 'string' ? yaml ? item : `"${item}"` : ''), yaml);
-    });
+    if (typeof item !== 'object' || item === null) return item;
+    if (open.has(item)) throw new Error('environment_chat_document_cycle');
+    open.add(item);
+    const built = Array.isArray(item) ? item.map(entry => build(entry, name, secret))
+      : Object.fromEntries(Object.entries(item).map(([key, entry]) => [known(key), build(entry, itemName(name, secret, key.trim()), secretItem(name, secret, key.trim(), entry, typeof entry === 'string' ? `"${entry}"` : ''))]));
+    open.delete(item);
+    return built;
   };
-  if (compared) return before.some(({ value, format }, index) => same(value, after[index]!.value, '', false, format === 'yaml'));
-  // Without the same documents, there is no path to compare. Then a longer value with a digit must not be in the text.
-  return before.some(({ value, format }) => same(value, null, '', false, format === 'yaml'));
+  try {
+    return JSON.stringify(build(value, '', false), null, part.trim().includes('\n') ? 2 : 0);
+  } catch {
+    return null;
+  }
+}
+const WORD = /[\p{L}\p{N}]+/gu;
+
+/** The redacted text with each of `parts` written again, or null. The masks in the other parts stay. */
+function rebuiltText({ text, origin }: Redaction, parts: readonly TextDocument[], read: (text: string) => string): string | null {
+  let out = '';
+  let from = 0;
+  for (const document of parts) {
+    const built = rebuiltDocument(document, text, read);
+    if (built === null) return null;
+    const { part, offset } = document;
+    let next = from;
+    for (; next < text.length && origin[next]! < offset + part.length; next++) {
+      if (origin[next] === -1 || origin[next]! >= offset) continue;
+      out += text.slice(from, next + 1);
+      from = next + 1;
+    }
+    out += /^\s*/u.exec(part)![0].replace(/[^\n]/gu, '') + built + /\n?\s*$/u.exec(part)![0];
+    from = next;
+  }
+  return out + text.slice(from);
+}
+
+/** True when a complete document in `first` has a value below a secret name that `shown` still shows. */
+export function environmentChatShowsSecret(first: string, shown: string): boolean {
+  return exposedDocuments(first, shown, textParsers()).length > 0;
 }
 
 /**
@@ -1276,20 +1503,21 @@ function entrySpans(text: string): RedactionSpan[] {
   const spans: RedactionSpan[] = [];
   let budget = 64 * (text.length + 1024);
   // `at` holds the place of each character in the first text, and the end.
-  const read = (view: string, at: readonly number[], nested = false) => {
+  const read = (view: string, at: readonly number[]) => {
     if (view.length < 4) return;
     budget -= view.length;
     if (budget < 0) return;
     // `exact` is a value with certain ends, so its quotes are a part of it.
+    // The two quotes of an empty value are no value. More than three quotes in a row are one, unless it is an empty string of TOML.
     const hide = (name: string, start: number, value: string, literal = false, exact = false, into = spans) => {
-      if ((exact ? /^\s*$/u : /^["'\s]*$/u).test(value) || !literal && (exact ? isExactReference : isReference)(value)) return;
+      if ((exact ? /^\s*$/u : toml ? /^["'\s]*$/u : /^(?!.*["']{4})["'\s]*$/su).test(value) || (exact ? isMasked : masksOnly)(value) || !literal && (exact ? isExactReference : isReference)(value)) return;
       const scheme = /auth|^x-/iu.test(name) ? HEADER_SCHEME.exec(value)?.[0].length ?? 0 : 0;
       into.push({ start: at[start + scheme]!, end: at[start + value.length]! });
     };
-    const part = (start: number, end: number) => read(view.slice(start, end), at.slice(start, end + 1), true);
+    const part = (start: number, end: number) => read(view.slice(start, end), at.slice(start, end + 1));
     const decoded = (start: number, end: number) => {
       const [out, places] = unescaped(view, start, end);
-      if (out.length < end - start) read(out, [...places, end].map(place => at[place]!), true);
+      if (out.length < end - start) read(out, [...places, end].map(place => at[place]!));
       else if (start > 0 || end < view.length) part(start, end);
     };
     // In a complete JSON text, each value is a string, a list or an object, or a number that must stay, as in TOML, because a mask is no value there.
@@ -1299,7 +1527,7 @@ function entrySpans(text: string): RedactionSpan[] {
     const found = textStrings(view, toml);
     const { strings, unsure, comments } = found;
     const { items, values } = flowValues(view, found, complete);
-    for (const { name, start, end, literal } of parsedValues(view.replace(MARKS, 'xx'), strings, parsers)) hide(name, start, view.slice(start, end), literal, true, parsed);
+    for (const { name, start, end, literal } of parsedValues(view.replace(MARKS, 'xx'), parsers)) hide(name, start, view.slice(start, end), literal, true, parsed);
     for (const { start, end } of comments) part(start + /^[#/\s]*/u.exec(view.slice(start, end))![0].length, end);
     const around = (place: number) => {
       let [low, high] = [0, strings.length];
@@ -1419,11 +1647,8 @@ function entrySpans(text: string): RedactionSpan[] {
   if (budget < 0) return [{ start: 0, end: text.length }];
   const hidden = new Uint8Array(text.length);
   for (const { start, end } of spans) hidden.fill(1, start, end);
-  // The parsers add a mask only where the scans leave a word of the value, or a character of a value without words.
-  return [...spans, ...parsed.filter(({ start, end }) => {
-    const value = text.slice(start, end);
-    return Array.from(value.matchAll(/[\p{L}\p{N}]/u.test(value) ? WORDS : /\S+/gu)).some(({ index, 0: word }) => hidden.subarray(start + index, start + index + word.length).includes(0));
-  })];
+  // The parsers add a mask only where the scans leave a character of the value.
+  return [...spans, ...parsed.filter(({ start, end }) => Array.from(text.slice(start, end).matchAll(/\S+/gu)).some(({ index, 0: word }) => hidden.subarray(start + index, start + index + word.length).includes(0)))];
 }
 
 /** A text during redaction. `origin` holds the index of each character in the first text, or -1 for a character of a mask. */
@@ -1465,11 +1690,12 @@ const matchSpans = (text: string, pattern: RegExp, replacement: (match: RegExpMa
   Array.from(text.matchAll(pattern), match => ({ start: match.index!, end: match.index! + match[0].length, replacement: replacement(match) }));
 
 /** Hides also the characters of `spans`, which are places in the first text. One hidden part shows one mask. */
-function hideAlso({ text, origin }: Redaction, spans: readonly RedactionSpan[], first: string): string {
+function hideAlso({ text, origin }: Redaction, spans: readonly RedactionSpan[], first: string): Redaction {
   const json = parsedObject(JSON.parse, first) !== null;
   const hidden = new Uint8Array(spans.reduce((length, span) => Math.max(length, span.end), 0));
   for (const { start, end } of spans) hidden.fill(1, start, end);
   let out = '';
+  const kept: number[] = [];
   for (let at = 0; at < text.length;) {
     let end = at;
     let mask = '';
@@ -1491,13 +1717,13 @@ function hideAlso({ text, origin }: Redaction, spans: readonly RedactionSpan[], 
       // A mask of the shared rules can take the backslash before a quote. Without it, the JSON text is not valid.
       const escape = json && text[at] === '"' ? /\\+$/u.exec(first.slice(Math.max(0, origin[at]! - 64), origin[at]))?.[0] ?? '' : '';
       if (escape.length % 2 === 1 && !out.endsWith('\\')) out += escape;
-    } else out += text[at++];
+      while (kept.length < out.length) kept.push(-1);
+    } else {
+      kept.push(origin[at]!);
+      out += text[at++];
+    }
   }
-  return out;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  return { text: out, origin: kept };
 }
 
 /**
@@ -1506,6 +1732,10 @@ function escapeRegExp(value: string): string {
  * still holds a secret, or is too long, is withheld whole.
  */
 export function publicEnvironmentChatText(text: string, home: string | null): string {
+  return publicText(text, home, 3);
+}
+
+function publicText(text: string, home: string | null, rebuilds: number): string {
   let out = text.replace(/\r\n?/gu, '\n').replace(new RegExp(CONTROL.source, 'gu'), '');
   if (home !== null && home.length > 1 && home.startsWith('/')) {
     const root = home.endsWith('/') ? home.slice(0, -1) : home;
@@ -1520,8 +1750,16 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
   const shown = steps(flags, [...HEADER_STEPS, ...shared]);
   if (hasUnredactedSecret(shown.text) || [...shown.text].length > PUBLIC_TEXT_MAX_CHARS) return ENVIRONMENT_CHAT_WITHHELD;
   // The scan reads the first text, so it can only hide more than the rules above.
-  out = hideAlso(shown, [...valueSpans(first.text, FLAG_VALUE), ...valueSpans(first.text, HEADER_VALUE), ...curlSpans(first.text), ...entrySpans(first.text)], first.text);
-  return hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS || environmentChatShowsSecret(first.text, out) ? ENVIRONMENT_CHAT_WITHHELD : out;
+  const masked = hideAlso(shown, [...valueSpans(first.text, FLAG_VALUE), ...valueSpans(first.text, HEADER_VALUE), ...curlSpans(first.text), ...entrySpans(first.text)], first.text);
+  out = masked.text;
+  if (hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS) return ENVIRONMENT_CHAT_WITHHELD;
+  const parsers = textParsers();
+  const exposed = exposedDocuments(first.text, out, parsers);
+  if (exposed.length === 0) return out;
+  // The masks are not complete, so each of these documents is written again from its parsed value.
+  const rebuilt = rebuilds === 0 ? null : rebuiltText(masked, exposed, value => publicText(value, home, rebuilds - 1));
+  if (rebuilt === null) return ENVIRONMENT_CHAT_WITHHELD;
+  return isPublicEnvironmentChatText(rebuilt) && exposedDocuments(rebuilt, rebuilt, parsers).length === 0 ? rebuilt : publicText(rebuilt, home, rebuilds - 1);
 }
 
 /** True when the text passes the view decoder: no absolute path, no control character and no unredacted secret. */
