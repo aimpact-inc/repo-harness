@@ -480,6 +480,41 @@ describe('environment chat contract', () => {
     }
   });
 
+  test('a value that a JSON, TOML or YAML parser finds under a secret name is masked, and other values stay readable', () => {
+    const http = (field: string) => `GET / HTTP/1.1\r\nHost: example.org\r\n${field}\r\n\r\n`;
+    for (const text of [
+      // A capital name.
+      'Password:\n  hunter2', 'Token:\n- hunter2', 'Token:\n  - hunter2', 'Password: first hunter2', 'Password: first\n  hunter2', 'Password: "first\n  hunter2"', 'Password: !!str hunter2', 'Password: hunter2 #note',
+      'Authorization:\n  Token hunter2', 'headers:\n  Authorization:\n    - Token hunter2\n  Token:\n  - "a hunter2"\nb: 1',
+      // Comments, tags, anchors and nested lists between a name and its value.
+      'passwords:\n  - [a, hunter2]', 'passwords:\n  - [[a, "b # hunter2"]]', 'api_keys: #items\n  - hunter2', '{password: # note\n  hunter2}', '{password: # note\n  "hunter2"}', '{password: # note\n  [hunter2]}',
+      'password: # note\n  [a, hunter2]', 'api_keys: &items\n  - hunter2', 'passwords: &items [hunter2]', 'passwords: !!seq [hunter2]', 'a: &x hunter2\npassword: *x', 'api_key:\n  value: hunter2',
+      // A number that is a part of the value, not the line number of a file.
+      'password: |\n  12:hunter2', 'password: a\n  12:hunter2', 'password: >\n  12|hunter2', 'password: |\n  12\thunter2', 'password:\n  12→hunter2', 'password: |\n  a\n  12:hunter2\nb: c', 'passwords:\n  - a\n    12:hunter2',
+      // The complete field of an HTTP header.
+      ...['apikey: "a", "hunter2"', 'apikey: # hunter2', 'Token: prefix hunter2', 'token: > #hunter2', 'apikey: "a" hunter2'].map(http), 'Content-Type: a\napikey: # hunter2', 'INFO apikey:hunter2', http('token:\r\n  - a]\r\n  Authorization : hunter2'), 'Password: !hunter2\n  apikey: >\n  a', 'password: null, hunter2: a',
+      // Escapes and parts of a name.
+      '"pass\\U00000077ord" = "hunter2"', '"pass\\x77ord": hunter2', '"pass\\x77ord" = "hunter2"', '"password\\U00000073" = ["a", "hunter2"]', 'aws.secret . key = "hunter2"', 'aws."secret".key = "hunter2"', '"api"."key" = "hunter2"', '[aws.secret]\nkey = "hunter2"',
+      // A document in a text.
+      'I read it:\n\n```yaml\npasswords:\n  - [a, hunter2]\n```\nIt is ok.', '---\napi_keys: &x\n  - hunter2\n---\nThe text: it is ok: yes',
+    ]) {
+      for (const raw of [text, JSON.stringify({ text }), JSON.stringify({ text: JSON.stringify({ text }) })]) {
+        const shown = publicEnvironmentChatText(raw, null);
+        expect(shown).not.toContain('hunter2');
+        expect(shown).toContain('[REDACTED]');
+        if (raw !== text) JSON.parse(shown);
+      }
+    }
+    for (const text of [
+      ...['true', 'false', 'null', '12', '[]', '{}', '["${A}"]', '{"a": 1}'].map(value => `{\n  "password": ${value}, "n": 1\n}`),
+      'x-api-key: ${VAR},', 'x-api-key: true,', 'x-api-key: 5,', 'db-password: $PW;', 'authorization: $PW,', 'db-password: 25 # note', 'x-api-key: {{ .Values.token | quote }}',
+      'password: $PW #comment', 'password: true #comment', 'password: 5 #comment', 'Password: the password of the account', 'Password:\n- see the docs', 'RECOVER_KEY="$2"',
+      'a: &x\n  b: 1\nc: *x', '- Authorization: the owner approved pinning archctx 0.5.13 and preparing this release.',
+    ]) for (const raw of [text, JSON.stringify({ text })]) expect(publicEnvironmentChatText(raw, null)).toBe(raw);
+    // The line numbers of a file are no part of a value.
+    expect(publicEnvironmentChatText('  1:password: a\n  2:  hunter2\n  3:b: c', null)).toBe('  1:password: [REDACTED]\n  3:b: c');
+  });
+
   test('usual YAML, code and prose lines stay readable', () => {
     for (const text of ['api_key: $API_KEY # from the shell', 'password: ${{ secrets.PASSWORD }}', 'token: null', 'token: true', 'password: ""', 'secrets: inherit', 'secrets:\n  deploy:\n    required: true',
       'key: value', 'keys:\n- a', 'cache_key: a', 'max_tokens: 4096', 'tokens: many', 'hotkey: ctrl+k', 'token: string;', 'token: options.token,', 'use `token: string` here', 'apiKey: process.env.API_KEY,', 'pnpm check:token a',
