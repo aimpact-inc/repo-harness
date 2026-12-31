@@ -880,6 +880,7 @@ function Batch3CTestRoot() {
             kind: "architecture_docs_status",
             repository_id: REPO_ID,
             head_sha: null,
+            delivery: "pull_request",
             adopted: true,
             projection_fresh: false,
             archimap_present: true,
