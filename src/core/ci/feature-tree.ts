@@ -26,6 +26,7 @@ export interface Feature {
   readonly scenarios: readonly FeatureScenario[];
   readonly excludes: readonly string[];
   readonly cancelled: { readonly reason: string; readonly removed_by: number | null; readonly look_again: string | null } | null;
+  readonly package: string | null;
   readonly features: readonly Feature[];
 }
 
@@ -37,6 +38,8 @@ export interface JourneyStep {
 export interface UserNeed {
   readonly id: string;
   readonly name: string;
+  /** The start of the name of the release file that brings it to users. It counts for everything below. */
+  readonly package: string | null;
   readonly journey: readonly JourneyStep[];
   readonly features: readonly Feature[];
 }
@@ -87,7 +90,7 @@ export function parseFeatureTree(source: string): FeatureTree {
 
   const readFeature = (raw: unknown, level: number, path: string): Feature => {
     if (level > FEATURE_TREE_MAX_LEVEL) fail(path, `is on level ${level}, and the tree has at most ${FEATURE_TREE_MAX_LEVEL} levels`);
-    const item = record(raw, ['id', 'name'], ['story', 'scenarios', 'excludes', 'cancelled', 'features'], path);
+    const item = record(raw, ['id', 'name'], ['story', 'scenarios', 'excludes', 'cancelled', 'package', 'features'], path);
     const id = readId(item.id, path);
     featureIds.add(id);
     const scenarios = list(item, 'scenarios', id).map((entry, index): FeatureScenario => {
@@ -112,16 +115,17 @@ export function parseFeatureTree(source: string): FeatureTree {
     }
     return {
       id, name: text(item.name, `${id}.name`), story: 'story' in item ? text(item.story, `${id}.story`) : null, scenarios,
-      excludes: list(item, 'excludes', id).map((entry, index) => text(entry, `${id}.excludes[${index}]`)), cancelled, features,
+      excludes: list(item, 'excludes', id).map((entry, index) => text(entry, `${id}.excludes[${index}]`)), cancelled,
+      package: 'package' in item ? text(item.package, `${id}.package`) : null, features,
     };
   };
 
   const needs = list(root, 'needs', 'file').map((raw, index): UserNeed => {
     const path = `needs[${index}]`;
-    const need = record(raw, ['id', 'name', 'features'], ['journey'], path);
+    const need = record(raw, ['id', 'name', 'features'], ['package', 'journey'], path);
     const id = readId(need.id, path);
     return {
-      id, name: text(need.name, `${id}.name`),
+      id, name: text(need.name, `${id}.name`), package: 'package' in need ? text(need.package, `${id}.package`) : null,
       journey: list(need, 'journey', id).map((entry, step): JourneyStep => {
         const where = `${id}.journey[${step}]`;
         const item = record(entry, ['step', 'features'], [], where);

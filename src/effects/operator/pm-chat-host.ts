@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import type { DirectionUnavailableReason } from '../../core/operator/direction';
+import { FEATURE_LABEL_PREFIX, featureText, findFeature, type FoundFeature } from '../../core/operator/feature-tree-view';
 import { publicPmText } from '../../core/operator/public-board-text';
 import {
   decodePmChatView,
@@ -18,6 +19,7 @@ import {
   pmChatHistory,
   pmChatPrompt,
   quoteOf,
+  shortQuote,
   type PmChatChange,
   type PmChatSource,
   type PmChatTurnV1,
@@ -29,6 +31,7 @@ import { publishFileByRename } from '../atomic-append';
 import type { DevActivityProcessRunner } from '../dev-activity/collector';
 import { exclusiveDirectoryLockOwnerLiveness, ExclusiveLockContentionError, readExclusiveDirectoryLockOwner, withCallerLock } from '../locking/exclusive-directory-lock';
 import type { DocsRepositoryCache } from './docs-collector';
+import type { FeatureTreeCache } from './feature-tree-collector';
 import { serveHostTools } from './host-tools';
 import { pmChatTools } from './pm-chat-tools';
 import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
@@ -67,6 +70,7 @@ How you talk:
 - When the owner thinks aloud or asks, answer and change nothing. Say what you would change if they agree.
 - When a change makes other entries wrong, change them too, or name them.
 - A note keeps a thought for later beside the chart. When the owner wants to remember something that is not decided or not yet due, pin it, with the condition that they name or a fitting one. Compare their conditions with the facts whenever you read about them. When a condition is met, move the note into the chart and say so. A note is no decision, and no work follows from it.
+- The owner can also point at a feature of the feature tree, which shows what the product does for its users and how far each feature is. You cannot change the tree here. When they correct it, put the correction on the whiteboard as an entry that names the feature and its id, and say that it waits there until the tree is changed. The state of a feature is computed, so a wrong state means that an issue or a pull request lacks the label of the feature.
 - Never write "Decided · Owner" for something that the owner did not say.
 
 What you can do: read this repository's issues, pull requests and committed documents, and change the whiteboard. You cannot change code, start work, merge, release or read credentials. When the owner asks for one of these, say so in one sentence.
@@ -119,6 +123,7 @@ export interface PmChatHostOptions {
   readonly store: WhiteboardStore;
   readonly read_github: (repositoryId: string) => string | null | undefined;
   readonly read_docs: (repositoryId: string) => DocsRepositoryCache;
+  readonly read_features: (repositoryId: string) => FeatureTreeCache;
   /** The open issues, the pull requests and the branches of the repository, as text for the PM. */
   readonly read_work: (repositoryId: string, signal: AbortSignal) => Promise<string>;
   readonly run_process?: DevActivityProcessRunner;
@@ -273,7 +278,18 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     // A board with a fault can still be repaired in the conversation; it has no entries to quote.
     let board: DirectionBoard | null = null;
     try { board = readBoardText(text); } catch { /* the model gets the text */ }
+    const features: string[] = [];
+    const featureOf = (label: string): FoundFeature | null => {
+      const tree = options.read_features(id);
+      return tree.state === 'ready' ? findFeature(tree.snapshot.needs, label.slice(FEATURE_LABEL_PREFIX.length)) : null;
+    };
     const quotes = input.quotes.map((quote) => {
+      if (quote.startsWith(FEATURE_LABEL_PREFIX)) {
+        const feature = featureOf(quote);
+        if (feature === null) throw new PmChatError('quote_missing');
+        features.push(featureText(feature));
+        return shortQuote({ id: quote, title: feature.node.name });
+      }
       const found = board === null ? null : quoteOf(board, quote);
       if (found === null) throw new PmChatError('quote_missing');
       return found;
@@ -292,7 +308,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     const last = own.seen ?? (own.turns.length > 0 && existsSync(boardPath(own)) ? readFileSync(boardPath(own), 'utf8') : null);
     const at = new Date().toISOString();
     const prompt = pmChatPrompt({
-      board_text: own.seen === text ? null : text, board, quotes: input.quotes, source: input.source, text: input.text,
+      board_text: own.seen === text ? null : text, board, quotes: input.quotes, features, source: input.source, text: input.text,
       board_changes: last === null || last === text ? [] : boardDifferences(last, text),
       work: own.work === facts ? null : facts, now: at, last_turn: own.turns.at(-1)?.at ?? null,
       history: fresh ? pmChatHistory(own.turns.map(turn => publicTurn(turn, null))) : null,

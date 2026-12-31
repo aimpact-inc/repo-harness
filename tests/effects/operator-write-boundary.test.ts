@@ -120,6 +120,7 @@ describe('operator structural write boundary', () => {
       'docs_tree',
       'docs_file',
       'direction',
+      'feature_tree',
       'pm_chat',
       'pm_chat_messages',
       'pm_chat_abort',
