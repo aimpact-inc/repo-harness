@@ -244,6 +244,9 @@ function issueTier(labels: readonly string[]): BoardTier | null {
   }
 }
 
+/** The words of the refusal of a dispatch without a coordinator; the PM chat posts its claim on them. */
+export const NO_COORDINATOR_CLAIM = 'has no active coordinator claim';
+
 export function missingDispatchCoordinator(plan: DispatchPlanV1): boolean {
   return plan.coordinator === null && plan.decisions.some(decision => decision.action === 'dispatch');
 }
