@@ -23,7 +23,7 @@ In a project with a [feature tree](feature-tree.md), the whiteboard leads to it:
 Each project has one PM. Only the PM writes the whiteboard. Everybody else reads it and may propose a change.
 
 - The PM role belongs to the project, not to a task. The `PM` field in the whiteboard names the one writer. Every other session is a worker for the whiteboard, also when it leads its own task.
-- In Batch Development the orchestrator is normally the PM. In Direct Development one session can be the PM and also do the work.
+- In Batch Development the orchestrator is normally the PM. In Direct Development it is the session that aligns the direction with the owner. In both, the PM coordinates and writes no code: it gives the work to a worker or a lead.
 - In the Desktop app, the owner talks with the PM on the whiteboard page. The answering session holds the PM role for the changes that it makes: it names `PM chat (rh app)` in the field, and the rules below apply to it. There the PM also coordinates the work: it writes issues, and it dispatches, reviews and merges through the commands of rh. It writes no code, and it cannot release or deploy.
 - If the field names nobody, or the named session has ended, the next lead or orchestrator that needs a change takes over. Do not stop to ask the owner. The owner can name another PM at any time.
 - To take over, post a report first, then change the field and read it back. If two sessions do this at the same time, the earlier report wins and the other session steps back. Keep every hold and every open entry.
