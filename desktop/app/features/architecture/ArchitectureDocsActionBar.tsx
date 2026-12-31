@@ -185,7 +185,7 @@ export function ArchitectureDocsActionBar(props: {
   };
 
   return (
-    <View testID="arch-docs-action-bar" class="flex-row flex-wrap items-center gap-2">
+    <View testID="arch-docs-action-bar" class="min-w-0 shrink flex-row flex-wrap items-center gap-2">
       <If when={currentStatus()}>
         {(status) => (
           <>
@@ -224,7 +224,7 @@ export function ArchitectureDocsActionBar(props: {
       </If>
       <If when={running() ? null : currentStatus()}>
         {(status) => (
-          <Text testID="arch-docs-action-hint" class="text-xs text-muted-foreground">
+          <Text testID="arch-docs-action-hint" class="min-w-0 max-w-full text-xs text-muted-foreground">
             {t(`architecture.docsAction.hint.${architectureDocsModeForAction(buttonAction())}.${status().delivery}` as OperatorMessageKey)}
           </Text>
         )}
