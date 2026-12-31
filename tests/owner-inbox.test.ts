@@ -1408,7 +1408,7 @@ describe('human-channel immediate push gating and urgent producers', () => {
         pullRequests: [{
           ...makePr(401, page([])),
           closes: [301],
-          files: ['src/effects/evidence/secret-env.ts'],
+          files: ['src/cli/installer/uninstall.ts'],
           tier: 'high',
         }],
       }),
