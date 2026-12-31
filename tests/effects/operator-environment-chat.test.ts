@@ -382,6 +382,7 @@ describe('environment chat contract', () => {
         [`Authorization: ${value}`, 'Authorization: [REDACTED]'],
       ] as const),
       ['secrets:\n  - "{hunter2 # hunter2"\n  - b', 'secrets:\n  - "[REDACTED]"\n  - [REDACTED]'],
+      ['Host: a\napikey:hunter2 b, hunter2\nc: d', 'Host: a\napikey:[REDACTED]\nc: d'],
       ['token: [redacted]hunter2', 'token: [REDACTED]'],
       ['password: {a: b}hunter2', 'password: [REDACTED]'],
       ['{token: []hunter2, a: b}', '{token: [][REDACTED], a: b}'],

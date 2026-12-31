@@ -655,7 +655,7 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
           values.push({ name, start: start + 1, end: close });
           break;
         }
-        if (quoted && JSON_PLAIN.test(value) || !spaced && !((usual || whole) && HEADER_WORD.test(shown)) || usual && !HEADER_WORD.test(shown) || !compound && PROSE.test(shown)) break;
+        if (quoted && JSON_PLAIN.test(value) || !spaced && !(whole || usual && HEADER_WORD.test(shown)) || usual && !HEADER_WORD.test(shown) || !compound && PROSE.test(shown)) break;
         if (value.endsWith(',')) to--;
       }
       const last = bracket || !header && (!spaced || usual) ? index : lastLine(index, column);
