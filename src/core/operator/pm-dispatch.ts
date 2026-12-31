@@ -117,10 +117,14 @@ export function issueNews(board: BoardV1, { issue, at }: TrackedIssue, ended: Re
     if (pr.open_questions.status === 'observed') lines.push(...pr.open_questions.questions.map(({ url }) => `A question to you on ${name.toLowerCase()}: ${url}`));
     if (pr.is_draft) continue;
     const head = pr.head_sha.slice(0, 9);
-    const reviewed = (terminals ?? []).flatMap(each => (each.seat_status === 'observed' && isReviewSeat(each.seat) && each.pr === pr.number && seatTurnState(each.status) === 'over' ? [each.seat] : []));
+    // A review terminal stays open after its result is on the pull request.
+    const records = pr.review_records;
+    const recorded = (seat: string) => records.status === 'observed' && records.head[seat === 'reviewer' ? 'reviewer' : 'gatekeeper'];
+    const reviewed = (terminals ?? []).flatMap(each => (each.seat_status === 'observed' && isReviewSeat(each.seat) && each.pr === pr.number && seatTurnState(each.status) === 'over' && !recorded(each.seat)
+      ? [`${name}, head ${head}: the ${each.seat} in terminal ${each.address} has finished and its result is not collected.`] : []));
     if (pr.review_fail !== null) lines.push(`${name}, head ${head}: the review found problems: ${pr.review_fail.url}`);
-    else if (reviewed.length > 0) lines.push(...reviewed.map(seat => `${name}, head ${head}: the ${seat} has finished and its result is not collected.`));
-    else if (pr.required_check.status === 'success') lines.push(`${name}, head ${head}: the checks are green and it is ${pr.acceptance.status === 'accepted' ? 'accepted' : 'not accepted yet'}.`);
+    lines.push(...reviewed);
+    if (pr.review_fail === null && reviewed.length === 0 && pr.required_check.status === 'success') lines.push(`${name}, head ${head}: the checks are green and it is ${pr.acceptance.status === 'accepted' ? 'accepted' : 'not accepted yet'}.`);
   }
   if (item.open_questions.status === 'observed') lines.push(...item.open_questions.questions.map(({ url }) => `A question to you on issue #${issue}: ${url}`));
   if (item.claim_status.status_kind === 'observed' && item.claim_status.status.startsWith('blocked')) lines.push(`The worker of issue #${issue} is blocked: ${item.claim_status.url}`);
@@ -143,8 +147,9 @@ const confirmedLine = ({ issue, url }: OpenChange) => `The worker of issue #${is
 
 /** The changes that a worker was told of and has not confirmed, as far as the PM knows. */
 export function openChanges(turns: Turns, now: number): readonly OpenChange[] {
+  const over = (issue: number, from: number) => turns.slice(from).some(turn => (turn.actions ?? []).some(({ kind, number, issues }) => (kind === 'stopped' && number === issue) || (kind === 'merged' && issues.includes(issue))));
   return turns.flatMap((turn, index) => (now - Date.parse(turn.at) > GIVE_UP_MS ? [] : (turn.actions ?? []).filter(action => action.kind === 'issue_changed')
-    .flatMap(action => action.issues.map(issue => ({ issue, url: action.url, turn: index, at: turn.at })))))
+    .flatMap(action => action.issues.filter(issue => !over(issue, index)).map(issue => ({ issue, url: action.url, turn: index, at: turn.at })))))
     .filter(change => untold(turns, [confirmedLine(change)], change.turn).length > 0);
 }
 

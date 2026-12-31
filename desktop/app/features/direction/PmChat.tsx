@@ -113,7 +113,7 @@ function Turn(props: { readonly turn: PmChatTurnV1; readonly onSelect: (id: stri
       <Each of={props.turn.changes} key={(change) => change.report}>
         {(change) => <ChangeNote change={change()} onSelect={props.onSelect} />}
       </Each>
-      <Each of={props.turn.actions ?? []} key={(action) => `${action.kind} ${action.number} ${action.url}`}>
+      <Each of={props.turn.actions ?? []} key={(action) => `${action.kind} ${action.number} ${action.url} ${action.text}`}>
         {(action) => <ActionNote action={action()} />}
       </Each>
       <If when={state() === "running"}>

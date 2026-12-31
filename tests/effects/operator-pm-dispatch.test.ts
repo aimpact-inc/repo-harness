@@ -322,6 +322,35 @@ test('after a merge the conversation names who accepted it, or that nobody did',
   }
 });
 
+test('an old PASS is not named as the acceptance of a newer commit, and a failed read does not hide a merge', async () => {
+  const h = await start();
+  h.post(12, `repo-harness acceptance record\nSeat: gatekeeper\nTier: high\n\n| Round | Role | Subject | Verdict |\n|---|---|---|---|\n| 1 | codex (gpt-5) | \`${'b'.repeat(40)}\` | PASS |`);
+  h.world.rh = (argv) => {
+    if (argv[1] === 'merge') h.world.pulls.delete(12);
+    return ok('merged');
+  };
+  const { said, actions } = await h.use('merge_pull_request', { number: 12 });
+  expect(JSON.parse(said)).toMatchObject({ merged: 12, accepted_by: expect.stringContaining('Nobody') });
+  expect(actions).toMatchObject([{ kind: 'merged', text: '', issues: [7] }]);
+});
+
+test('the workers get the new words also when the labels fail, and a stop leaves an open shell alone', async () => {
+  const h = await start();
+  h.world.seats = [{ seat: 'worker-a', issue: 7, pr: null, address: 't1', status: 'working' }];
+  h.world.refuse = '/issues/7';
+  const { said, actions } = await h.use('change_issue', { number: 7, comment: 'Use the new title.', tier: 'high', parent: 5 });
+  expect(JSON.parse(said)).toMatchObject({ told: [7], incomplete: 'GitHub did not take the labels.' });
+  expect(actions).toMatchObject([{ kind: 'issue_changed', issues: [7] }]);
+  h.world.refuse = null;
+  expect(openChanges(h.host.turns(h.id), Date.now())).toHaveLength(1);
+  await dispatched(h);
+  h.world.ended.add('t1');
+  expect(JSON.parse((await h.use('stop_work', { number: 7 })).said)).toMatchObject({ stopped: 7, terminals: 0 });
+  expect(h.world.stopped).toEqual([]);
+  // Nobody waits for the confirmation of a worker that was stopped.
+  expect(openChanges(h.host.turns(h.id), Date.now())).toEqual([]);
+});
+
 test('stopping the PM does not cut a write in two', async () => {
   const h = await start();
   const reached = Promise.withResolvers<void>();
@@ -344,7 +373,7 @@ test('stopping the PM does not cut a write in two', async () => {
 const board = (more: { item?: object; pr?: object | null; seats?: object[]; at?: string } = {}) => ({
   observed_at: more.at ?? new Date(Date.now() + 60_000).toISOString(),
   items: [{ number: 7, state: 'open', pull_requests: [12], open_questions: { status: 'observed', questions: [] }, claim_status: { status_kind: 'none' }, ...more.item }],
-  pull_requests: more.pr === null ? [] : [{ number: 12, state: 'open', is_draft: false, head_sha: HEAD, open_questions: { status: 'observed', questions: [] }, review_fail: null, required_check: { status: 'pending' }, acceptance: { status: 'not_accepted' }, ...more.pr }],
+  pull_requests: more.pr === null ? [] : [{ number: 12, state: 'open', is_draft: false, head_sha: HEAD, open_questions: { status: 'observed', questions: [] }, review_fail: null, review_records: { status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } }, required_check: { status: 'pending' }, acceptance: { status: 'not_accepted' }, ...more.pr }],
   execution: { status: 'observed', terminals: (more.seats ?? []).map(seat => ({ state: 'live', seat_status: 'observed', issue: null, pr: null, status: 'working', ...seat })) },
 }) as unknown as BoardV1;
 
@@ -358,7 +387,7 @@ test('the news name what needs the PM, and say nothing while the worker goes on'
   expect(news({ pr: { required_check: { status: 'failure' } } })).toEqual([]);
   expect(news({ pr: green })).toEqual([`${pr} the checks are green and it is not accepted yet.`]);
   expect(news({ pr: { ...green, acceptance: { status: 'accepted' } } })).toEqual([`${pr} the checks are green and it is accepted.`]);
-  expect(news({ pr: green, seats: [{ seat: 'gatekeeper', pr: 12, status: 'idle' }] })).toEqual([`${pr} the gatekeeper has finished and its result is not collected.`]);
+  expect(news({ pr: green, seats: [{ seat: 'gatekeeper', pr: 12, status: 'idle', address: 't3' }] })).toEqual([`${pr} the gatekeeper in terminal t3 has finished and its result is not collected.`]);
   expect(news({ pr: { ...green, review_fail: { url: `${REPO}/pull/12#issuecomment-1` } } })).toEqual([`${pr} the review found problems: ${REPO}/pull/12#issuecomment-1`]);
   expect(news({ item: { claim_status: { status_kind: 'observed', status: 'blocked; claim remains active', url: source } } })).toEqual([`The worker of issue #7 is blocked: ${source}`]);
   expect(news({ item: { open_questions: { status: 'observed', questions: [{ url: source }] } } })).toEqual([`A question to you on issue #7: ${source}`]);
@@ -370,8 +399,13 @@ test('the news name what needs the PM, and say nothing while the worker goes on'
   // The terminal stays open after the agent ended.
   expect(news({ pr: null, at: late, seats: [{ seat: 'worker-a', issue: 7, address: 't9' }] })).toEqual(['The worker of issue #7 has ended without a pull request.']);
   // Each of two reviewers is news of its own.
-  expect(news({ pr: green, seats: [{ seat: 'gatekeeper', pr: 12, status: 'idle' }, { seat: 'reviewer', pr: 12, status: 'done' }] }))
-    .toEqual(['gatekeeper', 'reviewer'].map(seat => `${pr} the ${seat} has finished and its result is not collected.`));
+  const both = [{ seat: 'gatekeeper', pr: 12, status: 'idle', address: 't3' }, { seat: 'reviewer', pr: 12, status: 'done', address: 't4' }];
+  const end = (seat: string, terminal: string) => `${pr} the ${seat} in terminal ${terminal} has finished and its result is not collected.`;
+  expect(news({ pr: green, seats: both })).toEqual([end('gatekeeper', 't3'), end('reviewer', 't4')]);
+  // A terminal that stays open after its result is recorded hides neither the other reviewer nor the acceptance.
+  const records = (reviewer: boolean) => ({ review_records: { status: 'observed', gatekeeper: late, reviewer: reviewer ? late : null, head: { gatekeeper: true, reviewer } } });
+  expect(news({ pr: { ...green, ...records(false) }, seats: both })).toEqual([end('reviewer', 't4')]);
+  expect(news({ pr: { ...green, ...records(true), acceptance: { status: 'accepted' } }, seats: both })).toEqual([`${pr} the checks are green and it is accepted.`]);
 });
 
 test('the same words are news again after a second dispatch', async () => {

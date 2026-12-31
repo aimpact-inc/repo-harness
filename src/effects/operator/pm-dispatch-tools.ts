@@ -1,5 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
+import { carriedPassContext } from '../../core/board/acceptance-gate/review-rules';
 import { ACCEPTANCE_RECORD_HEADER } from '../../core/board/board-contract';
 import { decodeBoardSeats, type BoardParentsSeatV1 } from '../../core/board/board-snapshot/parents';
 import { CLAIM_HEADER, closedClaimUrls, issueClaim, parseAcceptanceRecord, protocolComments, type BoardCommentPageV1 } from '../../core/board/source';
@@ -116,8 +117,8 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     // A moved issue answers with its new repository.
     if (String(own.url).toLowerCase() !== itemUrl('issues', number).toLowerCase()) throw new Refusal('other_repository');
     if (own.labels.includes(DIRECTION_BOARD_LABEL)) throw new Refusal('whiteboard_issue', 'This is the whiteboard. Only change_board changes it, and no work starts from it.');
-    const parent = typeof own.parent_url === 'string' ? new RegExp(`/repos/${name()}/issues/(\\d+)$`, 'iu').exec(own.parent_url) : null;
-    return { id: own.id, number, url: itemUrl('issues', number), state: own.state, body: own.body, labels: own.labels.map(String), parent: parent === null ? null : Number(parent[1]) };
+    const parent = typeof own.parent_url === 'string' ? /\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/u.exec(own.parent_url) : null;
+    return { id: own.id, number, url: itemUrl('issues', number), state: own.state, body: own.body, labels: own.labels.map(String), parent: parent?.[1]!.toLowerCase() === name().toLowerCase() ? Number(parent[2]) : null };
   };
 
   const comment = async (number: number, body: string, signal: AbortSignal): Promise<string> => {
@@ -221,10 +222,11 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     const number = id(input.number);
     const edits = optional(input.edits, value => rows(value, edit)) ?? [];
     const words = optional(input.comment, text);
-    const parent = optional(input.parent, id);
+    const under = optional(input.parent, id);
     const affects = unique([number, ...(optional(input.affects, value => rows(value, id)) ?? [])]);
     const issue = await issueOf(number, signal);
     const labels = labelsOf(input, issue.labels);
+    const parent = under === issue.parent ? null : under;
     const relabel = labels.length !== issue.labels.length || labels.some(label => !issue.labels.includes(label));
     if (edits.length === 0 && words === null && parent === null && !relabel) invalid('Nothing changes.');
     if (parent !== null) {
@@ -254,12 +256,19 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
         throw new Refusal('write_failed', 'GitHub did not take the new text of the issue.');
       }
     } else if (words !== null) url = await comment(number, publicText(words), signal);
-    if (relabel && await write('PATCH', `repos/${name()}/issues/${number}`, { labels }, '{number}', signal) === null) throw new Refusal('write_failed', 'GitHub did not take the labels.');
-    if (parent !== null) await setParent(parent, issue, signal);
+    let incomplete: string | undefined;
+    try {
+      if (relabel && await write('PATCH', `repos/${name()}/issues/${number}`, { labels }, '{number}', signal) === null) throw new Refusal('write_failed', 'GitHub did not take the labels.');
+      if (parent !== null) await setParent(parent, issue, signal);
+    } catch (error) {
+      // The words are on the issue, so its workers must still get them.
+      if (url === null || !(error instanceof Refusal)) throw error;
+      incomplete = error.detail ?? error.code;
+    }
     // Labels and the parent are for the coordination. Only new words concern a worker.
     const notice = url === null ? { told: [], not_told: [] } : await tell(affects, number, url, signal);
     context.acted({ kind: 'issue_changed', number, url: url ?? issue.url, text: written ?? [...(relabel ? labels : []), ...(parent === null ? [] : [`#${parent}`])].join(', '), parent, issues: notice.told });
-    return { changed: number, url: url ?? issue.url, ...notice, ...(notice.told.length === 0 ? {} : { note: 'Nobody has confirmed yet. You get the confirmation, or its absence, as news.' }) };
+    return { changed: number, url: url ?? issue.url, ...notice, ...(incomplete === undefined ? {} : { incomplete }), ...(notice.told.length === 0 ? {} : { note: 'Nobody has confirmed yet. You get the confirmation, or its absence, as news.' }) };
   };
 
   const dispatchIssue = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
@@ -299,13 +308,18 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     const instructed = page.comments.findIndex(each => each.url === work.url);
     const first = protocolComments({ ...page, comments: page.comments.slice(instructed + 1) }, CLAIM_HEADER)[0];
     if (claim.status === 'active' && first !== undefined && first.url !== claim.url && closedClaimUrls(page).has(first.url)) throw new Refusal('not_yours', `Your work on #${number} has ended, and somebody else works on it: ${claim.url}`);
-    const own = workers(await seats(signal), number);
-    for (const worker of own) {
-      try { await ports.stop(worker.address); } catch (error) { throw new Refusal('not_stopped', errorMessage(error)); }
+    let terminals = 0;
+    for (const worker of workers(await seats(signal), number)) {
+      try {
+        // A shell that outlived its agent can be in use by the owner.
+        if (await ports.agent_ended(worker.address)) continue;
+        await ports.stop(worker.address);
+        terminals += 1;
+      } catch (error) { throw new Refusal('not_stopped', errorMessage(error)); }
     }
     const url = claim.status === 'active' ? await comment(number, `repo-harness issue claim status\nClaim: ${claim.url}\nStatus: released`, signal) : itemUrl('issues', number);
     context.acted({ kind: 'stopped', number, url, text: '', parent: null, issues: [] });
-    return { stopped: number, terminals: own.length, code: 'What the worker wrote stays in its worktree on this computer.' };
+    return { stopped: number, terminals, code: 'What the worker wrote stays in its worktree on this computer.' };
   };
 
   const reviewPullRequest = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
@@ -333,23 +347,25 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
 
   /** Who accepted the head, from the records that rh writes. Null for a pull request that rh merges without one. */
   const acceptedBy = async (number: number, head: string, signal: AbortSignal): Promise<string | null> => {
-    const passed = protocolComments(await comments(number, signal), ACCEPTANCE_RECORD_HEADER)
-      .flatMap(record => (parseAcceptanceRecord(record) ?? []).filter(row => row.verdict === 'PASS').map(row => ({ ...row, url: record.url })));
-    // rh can carry a PASS over to a head with the same change.
-    const subject = passed.some(row => row.subject_sha === head) ? head : passed.at(-1)?.subject_sha;
-    const names = passed.filter(row => row.subject_sha === subject).map(row => `${row.seat ?? 'reviewer'}${row.model === null ? '' : ` (${row.model})`}: ${row.url}`);
+    const page = await comments(number, signal);
+    // In a fix round only the seat that failed reviews again, and rh carries the PASS of the other one.
+    const carried = new Set(carriedPassContext({ head_sha: head, comments: page }).rows.map(row => JSON.stringify(row)));
+    const names = protocolComments(page, ACCEPTANCE_RECORD_HEADER)
+      .flatMap(record => (parseAcceptanceRecord(record) ?? []).map(row => ({ row, url: record.url })))
+      .filter(({ row }) => row.verdict === 'PASS' && (row.subject_sha === head || carried.has(JSON.stringify(row)))).map(({ row, url }) => `${row.seat ?? 'reviewer'}${row.model === null ? '' : ` (${row.model})`}: ${url}`);
     return names.length === 0 ? null : names.join('\n');
   };
 
   const mergePullRequest = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
     const number = id(input.number);
-    const { parent } = await openPullRequest(number, signal);
+    const { parent, issues, head } = await openPullRequest(number, signal);
     // rh reads the acceptance record and the checks of the head from GitHub now, and it pins the head that it merges.
     const run = await ports.run_rh(['board', 'merge', '--parent', String(parent), '--pr', String(number)], signal);
-    const after = await pullRequest(number, signal);
-    if (!after.merged) throw new Refusal('not_merged', said(run));
-    const by = await acceptedBy(number, after.head, signal).catch(() => 'not readable now');
-    context.acted({ kind: 'merged', number, url: itemUrl('pull', number), text: by ?? '', parent: null, issues: after.issues });
+    const after = await get([`repos/${name()}/pulls/${number}`, '--jq', '{merged, head: .head.sha}'], signal);
+    // rh answers yes only after its own readback, so a failed read here does not hide a merge.
+    if (isRecord(after) ? after.merged !== true : !run.ok) throw new Refusal('not_merged', said(run));
+    const by = await acceptedBy(number, isRecord(after) ? String(after.head) : head, signal).catch(() => 'not readable now');
+    context.acted({ kind: 'merged', number, url: itemUrl('pull', number), text: by ?? '', parent: null, issues });
     const cleanup = await ports.run_rh(['board', 'closeout', '--pr', String(number)], signal);
     return { merged: number, accepted_by: by ?? 'Nobody: rh merges a change of low risk on green checks, without a review.', ...(cleanup.ok ? {} : { cleanup_incomplete: said(cleanup) }) };
   };
