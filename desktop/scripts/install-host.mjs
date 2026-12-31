@@ -71,10 +71,11 @@ function fingerprint(dir) {
  * The directory itself. A rename keeps it, and a directory that takes the same path later has another one. Linux gives the
  * number of a deleted directory to a new one, so the time of creation is a part of it. Bun gives 0 if the disk has no such
  * time, and then the files take its place. Their change time is new in each copy, also where a copy keeps the other times.
+ * The number of the device is not a part of it, because macOS can give a disk another number after a restart.
  */
 function identity(dir, files = true) {
-  const { dev, ino, birthtimeNs } = lstatSync(dir, { bigint: true });
-  return `${dev}:${ino}:${birthtimeNs || !files ? birthtimeNs : contents(dir, "ctimeNs")}`;
+  const { ino, birthtimeNs } = lstatSync(dir, { bigint: true });
+  return `${ino}:${birthtimeNs || !files ? birthtimeNs : contents(dir, "ctimeNs")}`;
 }
 /** The files of an app: a file that someone adds, replaces or removes changes this. */
 function contents(dir, time = "mtimeNs") {
@@ -424,6 +425,7 @@ if (migrate) console.log(`Previous CLI from bun add -g preserved at ${saved}`);
 if (previous) console.log(`Previous Desktop preserved at ${backup}`);
 removeEmpty(recovery);
 const newest = recordBackups([saved, recovery]);
+if (newest.length) console.log("The next update removes this backup. Take what you need from it before then.");
 unlinkSync(journal);
 removeOldBackups(newest);
 lock.close();

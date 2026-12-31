@@ -172,10 +172,11 @@ const changed = Object.fromEntries(["chmodSync", "cpSync", "linkSync", "mkdirSyn
   count();
   return result;
 }]));
-// "stuck": the deletion of a directory stops in the middle. "reuse": no time of creation, and one number for every directory. "moving": a rename gives a directory a new time.
+// "stuck": the deletion of a directory stops in the middle. "reuse": no time of creation, and one number for every directory. "restarted": the disk has another device number. "moving": a rename gives a directory a new time.
 const lstatSync = (path, options) => {
   const entry = real.lstatSync(path, options);
   if (options?.bigint && process.env.FAKE_DISK === "reuse") { entry.ino = 1n; entry.birthtimeNs = 0n; }
+  if (options?.bigint && process.env.FAKE_DISK === "restarted") entry.dev += 1n;
   if (options?.bigint && process.env.FAKE_DISK === "moving") entry.birthtimeNs = BigInt(Bun.hash.crc32(path));
   return entry;
 };
@@ -655,6 +656,21 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
       expect(rh()).toBe("0.49.0");
     }, 60_000);
 
+    test("the removal of an earlier CLI does not follow the links in it", () => {
+      installGlobalCli();
+      // `bun link` puts such a link to a checkout of the user in the global directory.
+      const checkout = join(home, "checkout");
+      mkdirSync(join(checkout, "src"), { recursive: true });
+      writeFileSync(join(checkout, "src/mine.txt"), "mine");
+      symlinkSync(checkout, join(global, "node_modules/linked"), WINDOWS ? "junction" : "dir");
+      const saved = /Previous CLI from bun add -g preserved at (.*)/.exec(update("0.46.0"))![1]!;
+      expect(lstatSync(join(saved, "global/node_modules/linked")).isSymbolicLink()).toBe(true);
+      expect(update("0.47.0")).toContain(`Removed the older backup ${saved}\n`);
+      expect(existsSync(saved)).toBe(false);
+      expect(readFileSync(join(checkout, "src/mine.txt"), "utf8")).toBe("mine");
+      expect(readFileSync(join(link, "../linked/src/mine.txt"), "utf8")).toBe("mine");
+    }, 60_000);
+
     test("a directory without a record and a backup that changed stay, and the output names them", () => {
       for (const version of ["0.46.0", "0.47.0"]) update(version);
       const [changed] = apps();
@@ -681,6 +697,21 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
       cpSync(join(home, "copy"), path!, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
       expect(update("0.48.0")).toContain(`This older backup changed, so the installer does not remove it. Delete it when you do not need it: ${path}\n`);
       expect(versions().sort()).toEqual(["0.46.0", "0.47.0"]);
+    }, 60_000);
+
+    test("a restart that gives the disk another device number keeps the proof of a backup and of a stopped installation", () => {
+      for (const version of ["0.46.0", "0.47.0"]) update(version);
+      stageApp("0.48.0");
+      expect(stopAfter(0, "restarted")).toMatchObject({ status: 0 });
+      expect(versions()).toEqual(["0.47.0"]);
+      stageApp("0.49.0");
+      let count = 1;
+      while (appVersion(target) !== "0.49.0") stopAfter(count++);
+      expect(phase()).toBe("exchange");
+      const { status, output } = stopAfter(0, "restarted");
+      expect(status, output).toBe(0);
+      expect(output).toContain("This run completes the setup.");
+      expect(versions()).toEqual(["0.49.0"]);
     }, 60_000);
 
     test("a failed installation removes no backup", () => {
