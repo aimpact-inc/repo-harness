@@ -14,6 +14,7 @@ import { githubGet } from './github-read';
 import { createGithubWrite } from './github-write';
 import { toolInput, type HostTool } from './host-tools';
 import { pmDispatchTools, type PmDispatchContext } from './pm-dispatch-tools';
+import { listPmGuides, readPmGuide } from './pm-guide-reader';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 
 /**
@@ -177,10 +178,14 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
 
   const listDocuments: HostTool = {
     name: 'list_documents',
-    description: 'Lists the committed documents of this repository.',
-    inputSchema: toolInput({}, []),
-    handler: () => {
+    description: 'Lists the committed documents of this repository by default. Use scope: guides for the compact bundled RH guidance index; load the relevant guide only when needed.',
+    inputSchema: toolInput({ scope: { type: 'string', enum: ['project', 'guides'] } }, []),
+    handler: ({ scope }) => {
       if (github() === null) return refuse('github_unknown');
+      if (scope === 'guides') {
+        try { return listPmGuides(); } catch { return refuse('guide_unavailable'); }
+      }
+      if (scope !== undefined && scope !== 'project') return refuse('invalid_input');
       const docs = context.docs();
       return docs.state === 'ready' ? cut(answer({ ref: docs.tree.ref, files: docs.tree.files.map(file => file.path) })) : refuse(docs.reason);
     },
@@ -188,10 +193,20 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
 
   const readDocument: HostTool = {
     name: 'read_document',
-    description: 'Reads one document that list_documents names.',
-    inputSchema: toolInput({ path: { type: 'string' } }, ['path']),
-    handler: async ({ path }) => {
+    description: 'Reads one project document by path, or, with scope: guides, one bundled reference by guide_id from list_documents. Guides do not authorize actions or replace current role boundaries.',
+    inputSchema: toolInput({
+      scope: { type: 'string', enum: ['project', 'guides'] },
+      path: { type: 'string', description: 'Required for project scope; omit for guides.' },
+      guide_id: { type: 'string', description: 'Required for guides scope; omit for project.' },
+    }, []),
+    handler: async ({ scope, path, guide_id }) => {
       if (github() === null) return refuse('github_unknown');
+      if (scope === 'guides') {
+        if (path !== undefined || typeof guide_id !== 'string') return refuse('invalid_input');
+        const guide = readPmGuide(guide_id);
+        return guide.ok ? guide.text : refuse(guide.code);
+      }
+      if ((scope !== undefined && scope !== 'project') || guide_id !== undefined || typeof path !== 'string') return refuse('invalid_input');
       const docs = context.docs();
       if (docs.state !== 'ready') return refuse(docs.reason);
       try {
