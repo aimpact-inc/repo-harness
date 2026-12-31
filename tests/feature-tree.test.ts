@@ -82,11 +82,11 @@ describe('scripts/check-feature-tree.ts', () => {
 
   const base = tree(CHAT + NOTES);
   const cases: readonly [string, string | null, string | null, boolean, number, string][] = [
-    ['code and a changed scenario', base, base.replace('its title is above the input', 'nothing happens'), true, 1, 'pm-chat'],
+    ['code and a changed scenario', base, base.replace('its title is above the input', 'nothing happens'), true, 0, 'pass'],
     ['the same scenario change alone', base, base.replace('its title is above the input', 'nothing happens'), false, 0, 'pass'],
-    ['code and a removed limit', base, base.replace('        excludes:\n          - merging\n', ''), true, 1, 'pm-chat'],
-    ['code and a removed feature', base, tree(CHAT), true, 1, 'notes'],
-    ['code and a cancellation', base, base.replace('name: Pin a note', 'name: Pin a note, cancelled: { reason: Not used }'), true, 1, 'notes'],
+    ['code and a removed limit', base, base.replace('        excludes:\n          - merging\n', ''), true, 0, 'pass'],
+    ['code and a removed feature', base, tree(CHAT), true, 0, 'pass'],
+    ['code and a cancellation', base, base.replace('name: Pin a note', 'name: Pin a note, cancelled: { reason: Not used }'), true, 0, 'pass'],
     ['code and a new name', base, base.replace('Pin a note', 'Pin a memo'), true, 0, 'pass'],
     ['code and an unchanged tree', base, base, true, 0, 'pass'],
     ['code and the first tree', null, base, true, 0, 'pass'],

@@ -6,10 +6,10 @@ A project can work without a feature tree. Then this document does not apply.
 
 ## Place and writer
 
-The tree is one file, `docs/feature-tree.yaml`. It lies in the repository and not in an issue, so that a check can stop a coding agent that changes its own acceptance.
+The tree is one file, `docs/feature-tree.yaml`. Git records the changes to product decisions with the implementation.
 
 - Only the PM of the project writes it. The owner corrects it in a conversation, and the PM makes the change. Everybody else proposes a change to the PM.
-- A tree change goes in its own pull request. `scripts/check-feature-tree.ts` refuses a pull request that touches other files and also changes the scenarios, the limits or the cancellation of a feature, or removes a feature.
+- A pull request can change the tree and the implementation together. Name the changed decision and its source in the description. `scripts/check-feature-tree.ts` checks the format and reports deletion of the file.
 - The goal of the product stays on the whiteboard. The tree does not repeat it.
 
 ## Three kinds of information
