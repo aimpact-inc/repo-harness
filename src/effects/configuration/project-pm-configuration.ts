@@ -1,4 +1,5 @@
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
+import { isAgentRuntimeId } from '../../core/board/seats-dispatch/agents-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { containsSecret } from '../../core/security/secret-patterns';
 import { readBotRegistry } from '../bot-registry';
@@ -29,7 +30,6 @@ export interface ProjectPmConfiguration {
 }
 
 const ID = /^[a-z][a-z0-9-]{0,62}$/u;
-const HARNESS_ID = /^[a-z][a-z0-9._-]{0,63}$/u;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,255}$/u;
 const FIELDS = ['bot_id', 'brains', 'pm_id'];
 const BRAIN_FIELDS = ['harness', 'model'];
@@ -51,7 +51,7 @@ function decodeBrain(value: unknown): ProjectPmBrain {
   // Shape only: do not limit the persisted ID to today's harness catalog.
   // Installation, available model, capability and authorization checks belong
   // to the eventual execution boundary and must never be inferred from this list.
-  if (typeof harness !== 'string' || !HARNESS_ID.test(harness) || containsSecret(harness)
+  if (!isAgentRuntimeId(harness) || containsSecret(harness)
     || typeof model !== 'string' || !MODEL_ID.test(model) || containsSecret(model)) return invalid();
   return Object.freeze({ harness, model });
 }

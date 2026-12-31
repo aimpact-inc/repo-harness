@@ -124,6 +124,8 @@ test('invalid project config fails rather than selecting an inferred or default 
       { 'owner/repo': { ...pm, brains: [claude, claude] } },
       { 'owner/repo': { ...pm, brains: Array.from({ length: 33 }, (_, i) => ({ ...claude, model: `m-${i}` })) } },
       { 'owner/repo': { ...pm, brains: [{ ...claude, harness: '../escape' }] } },
+      { 'owner/repo': { ...pm, brains: [{ ...claude, harness: 'future.harness' }] } },
+      { 'owner/repo': { ...pm, brains: [{ ...claude, harness: 'future_harness' }] } },
       { 'owner/repo': { ...pm, brains: [{ ...claude, model: '--flag' }] } },
       { 'owner/repo': { ...pm, brains: [{ ...claude, model: `ghp_${'A'.repeat(36)}` }] } },
       { 'owner/repo': { ...pm, brains: [{ ...claude, granted: true }] } },
