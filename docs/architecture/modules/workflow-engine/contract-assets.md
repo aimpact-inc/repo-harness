@@ -1,8 +1,8 @@
 # workflow-engine/contract-assets 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-contract-assets" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:efd50e163e8f4d5b15246f2ef583d86b85a44ab35e5383d04c3e593167e31f2a" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-contract-assets" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:7cf042074daeb3e5ee0af3c70c8bb760044d2650ea3de3c15fae2159cf46d668" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.contract-assets`(kind `capability`)
-> **Matched Prefixes**:`agents/fleet/**`、`.codex/agents/**`、`scripts/install-agent-fleet.sh`、`assets/workflow-contract.v1.json`、`assets/released-managed-values.v1.json`、`scripts/check-released-managed-values.ts`、`.archcontext/model/nodes/**`、`scripts/capability-resolver.ts`、`scripts/capability-config.ts`、`scripts/contract-worktree.sh`、`scripts/merge-gate.ts`、`scripts/ship-worktrees.sh`、`assets/templates/**`、`assets/reference-configs/**`、`docs/reference-configs/**`、`assets/AGENTS.md`、`assets/CLAUDE.md`、`.archcontext/**`、`docs/adr/**`、`src/core/capabilities/**`、`assets/project-structures/**`、`assets/plan-map.json`、`assets/versions.json`、`scripts/workflow-contract.ts`、`scripts/check-context-files.sh`、`scripts/select-agent-context-blocks.sh`、`scripts/sync-reference-configs.ts`、`scripts/contract-worktree-runtime.ts`、`scripts/cutover-closure.ts`、`scripts/new-spec.sh`、`scripts/summarize-failures.sh`、`scripts/check-deploy-sql-order.sh`
+> **Matched Prefixes**:`agents/fleet/**`、`.codex/agents/**`、`scripts/install-agent-fleet.sh`、`assets/workflow-contract.v1.json`、`assets/released-managed-values.v1.json`、`scripts/check-released-managed-values.ts`、`.archcontext/model/nodes/**`、`scripts/capability-resolver.ts`、`scripts/contract-worktree.sh`、`scripts/merge-gate.ts`、`scripts/ship-worktrees.sh`、`assets/templates/**`、`assets/reference-configs/**`、`docs/reference-configs/**`、`assets/AGENTS.md`、`assets/CLAUDE.md`、`.archcontext/**`、`docs/adr/**`、`src/core/capabilities/**`、`assets/project-structures/**`、`assets/plan-map.json`、`assets/versions.json`、`scripts/workflow-contract.ts`、`scripts/check-context-files.sh`、`scripts/sync-reference-configs.ts`、`scripts/contract-worktree-runtime.ts`、`scripts/summarize-failures.sh`、`scripts/check-deploy-sql-order.sh`
 > **Local Contracts**:`assets/AGENTS.md`、`assets/CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
@@ -20,7 +20,6 @@ flowchart LR
   p1_component_contract_assets_agent_fleet_installer_5c94d58e["Agent Fleet Installer"]:::component
   p1_component_contract_assets_architecture_contracts_06002ce4["Architecture Contracts (core)"]:::component
   p1_component_contract_assets_capability_registry_87c3dd18["Capability Registry"]:::component
-  p1_component_contract_assets_capability_registry_cli_2b3df796["Capability Registry (cli)"]:::component
   p1_component_contract_assets_capability_registry_core_31561a08["Capability Registry (core)"]:::component
   p1_component_contract_assets_capability_registry_effects_691a8423["Capability Registry (effects)"]:::component
   p1_component_contract_assets_cli_layer_90bb6fa4["Contract Assets (cli)"]:::component
@@ -53,8 +52,8 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:a3a1e256664c124ff7b655dcce7d47a0cad46661594857d72278cae887511e36`).
-- Semantic nodes: `25`; declared relations: `8`.
+- Proof: `proven` (`sha256:3edb882f7639e4c82a94b49d14a77ee97d46903eea39f5f254e63a02629a2007`).
+- Semantic nodes: `24`; declared relations: `8`.
 
 ### 1.2 模組職責表
 
@@ -70,7 +69,7 @@ flowchart LR
 ### 1.3 規模信號
 
 - 規模量級:`500–1000` 個文件 / `20k–50k` 行
-- 匹配前綴:`agents/fleet/**`、`.codex/agents/**`、`scripts/install-agent-fleet.sh`、`assets/workflow-contract.v1.json`、`assets/released-managed-values.v1.json`、`scripts/check-released-managed-values.ts`、`.archcontext/model/nodes/**`、`scripts/capability-resolver.ts`、`scripts/capability-config.ts`、`scripts/contract-worktree.sh`、`scripts/merge-gate.ts`、`scripts/ship-worktrees.sh`、`assets/templates/**`、`assets/reference-configs/**`、`docs/reference-configs/**`、`assets/AGENTS.md`、`assets/CLAUDE.md`、`.archcontext/**`、`docs/adr/**`、`src/core/capabilities/**`、`assets/project-structures/**`、`assets/plan-map.json`、`assets/versions.json`、`scripts/workflow-contract.ts`、`scripts/check-context-files.sh`、`scripts/select-agent-context-blocks.sh`、`scripts/sync-reference-configs.ts`、`scripts/contract-worktree-runtime.ts`、`scripts/cutover-closure.ts`、`scripts/new-spec.sh`、`scripts/summarize-failures.sh`、`scripts/check-deploy-sql-order.sh`
+- 匹配前綴:`agents/fleet/**`、`.codex/agents/**`、`scripts/install-agent-fleet.sh`、`assets/workflow-contract.v1.json`、`assets/released-managed-values.v1.json`、`scripts/check-released-managed-values.ts`、`.archcontext/model/nodes/**`、`scripts/capability-resolver.ts`、`scripts/contract-worktree.sh`、`scripts/merge-gate.ts`、`scripts/ship-worktrees.sh`、`assets/templates/**`、`assets/reference-configs/**`、`docs/reference-configs/**`、`assets/AGENTS.md`、`assets/CLAUDE.md`、`.archcontext/**`、`docs/adr/**`、`src/core/capabilities/**`、`assets/project-structures/**`、`assets/plan-map.json`、`assets/versions.json`、`scripts/workflow-contract.ts`、`scripts/check-context-files.sh`、`scripts/sync-reference-configs.ts`、`scripts/contract-worktree-runtime.ts`、`scripts/summarize-failures.sh`、`scripts/check-deploy-sql-order.sh`
 - 排除前綴:`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`docs/reference-configs/chatgpt-coding-mcp.md`、`docs/architecture/**`、`docs/researches/**`、`.ai/harness/**`、`docs/design/**`、`references/plugins-core.md`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
@@ -111,8 +110,6 @@ flowchart LR
 - `component.contract-assets.architecture-contracts`:
   - 無。
 - `component.contract-assets.capability-registry`:
-  - 無。
-- `component.contract-assets.capability-registry-cli`:
   - 無。
 - `component.contract-assets.capability-registry-core`:
   - 無。
@@ -165,21 +162,20 @@ flowchart LR
 | `component.contract-assets.agent-fleet-assets` | Agent Fleet Assets | `5–10` 個文件 / `100–200` 行 | 未宣告 |
 | `component.contract-assets.agent-fleet-installer` | Agent Fleet Installer | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.contract-assets.architecture-contracts` | Architecture Contracts (core) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
-| `component.contract-assets.capability-registry` | Capability Registry | `500–1000` 個文件 / `10k–20k` 行 | 未宣告 |
-| `component.contract-assets.capability-registry-cli` | Capability Registry (cli) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
+| `component.contract-assets.capability-registry` | Capability Registry | `500–1000` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.contract-assets.capability-registry-core` | Capability Registry (core) | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.contract-assets.capability-registry-effects` | Capability Registry (effects) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.contract-assets.cli-layer` | Contract Assets (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
-| `component.contract-assets.contract-worktree-lifecycle` | Worktree Safety and Branch Delivery | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.contract-assets.contract-worktree-lifecycle` | Worktree Safety and Branch Delivery | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.contract-assets.effects-layer` | Contract Assets (effects) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.contract-assets.fleet-role-profiles` | Fleet Role Profiles | `1–2` 個文件 / `50–100` 行 | 未宣告 |
-| `component.contract-assets.planning-helpers` | Operations Helpers | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
+| `component.contract-assets.planning-helpers` | Operations Helpers | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.contract-assets.planning-helpers-cli` | Planning Helpers (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.contract-assets.planning-helpers-effects` | Planning Helpers (effects) | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.contract-assets.primary` | Workflow Contract And Policy | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.contract-assets.primary-assets` | Workflow Contract And Policy (assets) | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.contract-assets.resolver-root` | Capability Resolver Process Roots | `2–5` 個文件 / `200–500` 行 | 未宣告 |
-| `component.contract-assets.template-projection` | Template Projection | `50–100` 個文件 / `10k–20k` 行 | 未宣告 |
+| `component.contract-assets.resolver-root` | Capability Resolver Process Roots | `1–2` 個文件 / `50–100` 行 | 未宣告 |
+| `component.contract-assets.template-projection` | Template Projection | `50–100` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.contract-assets.template-projection-cli` | Template Projection (cli) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.contract-assets.template-projection-effects` | Template Projection (effects) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.contract-assets.template-projection-scripts` | Template Projection (scripts) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
@@ -193,7 +189,7 @@ flowchart LR
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:a3a1e256664c124ff7b655dcce7d47a0cad46661594857d72278cae887511e36`); selectors `2/2`.
+> **Proof**: `proven` (`sha256:3edb882f7639e4c82a94b49d14a77ee97d46903eea39f5f254e63a02629a2007`); selectors `2/2`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%

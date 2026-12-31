@@ -1,5 +1,5 @@
 # public-surface/adoption 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-adoption" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:9cf87a8623a13cdf02933e3944015138f1daa69e95c90e34c30b2ea8a8ff0d82" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-adoption" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:1d4726b560cdf211aa79c2fe9979b9a8d79078cbcba4d27e0a6095dfc70e697e" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.public-surface.adoption`(kind `capability`)
 > **Matched Prefixes**:`src/core/adoption/**`、`src/effects/adoption/**`、`src/effects/fs-transaction.ts`、`src/cli/commands/adoption-plan.ts`、`src/cli/repo-adoption/**`
@@ -70,6 +70,7 @@ flowchart LR
 - `calls` ← `component.hook-adapters.host-installer` — Share the managed hook command fingerprints with the adoption migration
 - `calls` ← `component.hook-adapters.session-lifecycle` — Check the one-release run summary cleanup paths with the shared path safety rules
 - `depends-on` ← `capability.runtime-harness.operator` — Build the adoption plan for language settings.
+- `depends-on` ← `capability.workflow-engine.workflow-state` — Apply validated policy updates through the adoption filesystem transaction boundary.
 
 組件出向關係:
 
@@ -80,7 +81,7 @@ flowchart LR
 - `component.adoption.primary`:
   - 無。
 - `component.adoption.tests-layer`:
-  - 無。
+  - `depends-on` → `component.evals-checks.test-suite` — Use shared upgrade fixture builders in the adoption-plan test suite.
 
 ### 1.5 組件結構
 

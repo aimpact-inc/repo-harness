@@ -6,7 +6,6 @@ flowchart TB
     process_herdr_app["Herdr.app"]
     process_herdr_core_server["herdr-core server"]
     process_hook["Hook process"]
-    process_mcp_server["MCP server"]
     process_notify_relay["Notify relay"]
     process_operator_collector["Operator collector"]
     process_operator_server["Operator server"]
@@ -14,13 +13,11 @@ flowchart TB
     process_process_supervisor["Process supervisor"]
   end
   capability_runtime_harness_hook_adapters["Hook Adapters"]
-  capability_runtime_harness_mcp_sidecar["MCP Sidecar"]
   capability_runtime_harness_operator["Operator Board"]
   capability_runtime_harness_task_agent_host["Herdr Notify Relay and Events"]
   capability_workflow_engine_execution_primitives["Execution Primitives"]
   component_global_runtime_reconciliation_cli_root["CLI Composition Root"]
   process_agent_host -->|"spawns"| process_hook
-  process_agent_host -->|"spawns"| process_mcp_server
   component_global_runtime_reconciliation_cli_root -->|"deployed-on"| process_cli
   process_cli -->|"spawns"| process_process_supervisor
   capability_workflow_engine_execution_primitives -->|"deployed-on"| process_process_supervisor
@@ -28,8 +25,6 @@ flowchart TB
   process_herdr_core_server -->|"spawns"| process_notify_relay
   capability_runtime_harness_hook_adapters -->|"deployed-on"| process_hook
   process_hook -->|"spawns"| process_process_supervisor
-  process_mcp_server -->|"spawns"| process_process_supervisor
-  capability_runtime_harness_mcp_sidecar -->|"deployed-on"| process_mcp_server
   process_operator_server -->|"spawns"| process_operator_collector
   capability_runtime_harness_operator -->|"deployed-on"| process_operator_server
   process_process_supervisor -->|"spawns"| process_process_group_launcher
