@@ -282,7 +282,17 @@ describe('environment chat contract', () => {
       const masked = JSON.stringify({ headers: [`${name}: [REDACTED]`] });
       expect(publicEnvironmentChatText(text, null)).toBe(masked);
       expect(publicEnvironmentChatText(JSON.stringify({ text }), null)).toBe(JSON.stringify({ text: masked }));
+      const lines = `GET / HTTP/1.1\r\nAccept: text/plain\r\n${name}: hunter2\r\nHost: a`;
+      const expected = lines.replace('hunter2', '[REDACTED]');
+      expect(publicEnvironmentChatText(JSON.stringify({ lines }), null)).toBe(JSON.stringify({ lines: expected }));
+      for (const [start, end] of [['"', '"'], ['"""\n', '"""'], ["'''\n", "'''"], ['"""\nHost: a\n', '\nb: c"""']] as const) {
+        const toml = `header = ${start}${name}: hunter2${end}\nn = 1`;
+        expect(publicEnvironmentChatText(toml, null)).toBe(toml.replace('hunter2', '[REDACTED]'));
+        expect(publicEnvironmentChatText(JSON.stringify({ toml }), null)).toBe(JSON.stringify({ toml: toml.replace('hunter2', '[REDACTED]') }));
+      }
     }
+    const code = JSON.stringify({ text: 'interface A {\n  token: string;\n  auth: {\n    pat: number;\n  }\n}' });
+    expect(publicEnvironmentChatText(code, null)).toBe(code);
   });
 
   test('only a complete word before key makes a name public', () => {
@@ -342,12 +352,14 @@ describe('environment chat contract', () => {
       ["const dir = 'a\\\\'; const apiKey = '-hunter2';", "const dir = 'a\\\\'; const apiKey = '[REDACTED]';"],
       ["`config.toml`'s password = '!hunter2'", "`config.toml`'s password = '[REDACTED]'"],
       ['{"db-password":"basic hunter2"}', '{"db-password":"[REDACTED]"}'],
+      ["**x**'s password = '!hunter2'", "**x**'s password = '[REDACTED]'"],
       [`"config.toml"'s password = '!hunter2'`, `"config.toml"'s password = '[REDACTED]'`],
       ["password: 'it''s hunter2'", "password: '[REDACTED]'"],
       ['aws.secret."key" = "hunter2"', 'aws.secret."key" = "[REDACTED]"'],
       ['"password": # the login\n  "hunter2"', '"password": # the login\n  "[REDACTED]"'],
       ['"deploy key": "hunter2"', '"deploy key": "[REDACTED]"'],
       ['x-api-key: # hunter2', 'x-api-key: [REDACTED]'],
+      ['Host: a\napikey:hunter2', 'Host: a\napikey:[REDACTED]'],
       ['x-api-key: |#hunter2', 'x-api-key: [REDACTED]'],
       ['x-api-key: | # hunter2', 'x-api-key: [REDACTED]'],
       [`ab''", env._authToken = '# hunter2:' }`, `ab''", env._authToken = '[REDACTED]' }`],

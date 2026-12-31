@@ -309,7 +309,7 @@ const LINE_PREFIX = /[ \t]*(?:[-*+<>|→•]|\[(?=[\w-]+:[ \t])|\[[^[\]\n]{0,64}
 // The line number or diff marker before the indentation of a quoted file.
 const LINE_GUTTER = /[ \t]*\d+(?:→|\t|:|[ \t]*\|)|[+>]/uy;
 // A value without quotes that is not a credential: an empty value, a workflow or template expression, an environment variable of code, or a type.
-const PLAIN_VALUE = /^(?:~|null|none|redacted|true|false|yes|no|on|off|undefined|\d{1,3}|\$?\{\{[^{}]*\}\}|(?:process\.|import\.meta\.)?env\.\w+|(?:readonly )?(?:string|number|boolean|unknown|object|str|String)(?:\[\])?(?: \| (?:string|number|null|undefined|None))*)[,;]?$/iu;
+const PLAIN_VALUE = /^(?:~|null|none|redacted|true|false|yes|no|on|off|undefined|\d{1,3}|\$?\{\{[^{}]*\}\}|(?:process\.|import\.meta\.)?env\.\w+|(?:readonly )?(?:string|number|boolean|unknown|object|any|str|String)(?:\[\])?(?: \| (?:string|number|null|undefined|None))*)[,;]?$/iu;
 // JSON text has no other values without quotes.
 const JSON_PLAIN = /^(?:-?\d[\d.e+-]*|true|false|null)[\s,}\]]*$/iu;
 // An explanation after a usual word, for example `password: the password of the account`.
@@ -380,8 +380,8 @@ function textStrings(text: string): { strings: TextString[]; unsure: { start: nu
     // An escape outside a string shows that the text is a part of a string.
     if (char === '\\') lineAt(at++);
     if (char !== '"' && (char !== "'" || /[\p{L}\p{N}]$/u.test(text.slice(Math.max(0, at - 1), at)) && !/(?:^|[^\w'"])[bfru]{1,2}$/iu.test(text.slice(Math.max(0, at - 3), at)))) continue;
-    // The `'s` after `config.toml` in backticks or brackets opens no string. After a quote it can be a part of a value.
-    if (char === "'" && /^[`"')\]}]'s(?![\w'])/u.test(text.slice(Math.max(0, at - 1), at + 3))) {
+    // The `'s` after `config.toml` in backticks, brackets or bold text opens no string. After a quote it can be a part of a value.
+    if (char === "'" && /^[`"'*)\]}]'s(?![\w'])/u.test(text.slice(Math.max(0, at - 1), at + 3))) {
       lineAt(at);
       if (!/["']/u.test(text[at - 1]!)) continue;
     }
@@ -588,8 +588,8 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
           values.push({ name, start: start + 1, end: close });
           break;
         }
-        // `check:token` is not an entry. A complete string such as `apikey:x` is a header.
-        const whole = nested && place === 0 && !text.trimEnd().includes('\n');
+        // `check:token` is not an entry. A line such as `apikey:x` is a header.
+        const whole = /^[\w-]+$/u.test(name) && /^[ \t]*(?:(?:[-*<>+]|\d+\.)[ \t]+)*$/u.test(text.slice(lines[index]!.start, place)) && /[\p{L}\p{N}]/u.test(shown);
         if (quoted && JSON_PLAIN.test(value) || !spaced && !((usual || whole) && HEADER_WORD.test(shown)) || usual && !HEADER_WORD.test(shown) || !compound && PROSE.test(shown)) break;
         if (value.endsWith(',')) to--;
       }
@@ -792,7 +792,7 @@ function entrySpans(text: string): RedactionSpan[] {
       if (!secretName(name) || around(start - 1) > 0) continue;
       const value = view.slice(start).split('`', 1)[0]!.split('\n', 1)[0]!.trimEnd();
       if (HEADER_PLAIN.test(value)) continue;
-      if (name.includes('-') || /^(?:[A-Z]|authorization$)/u.test(name) && HEADER_WORD.test(value) || /^[^A-Z].*:[ \t]+$/u.test(match[0].slice(1).trimStart()) && !readable(value) && !PROSE.test(value)) hide(name, start, value);
+      if (name.includes('-') || (nested && /[\p{L}\p{N}]/u.test(value) && !readable(value) || /^(?:[A-Z]|authorization$)/u.test(name)) && HEADER_WORD.test(value) || /^[^A-Z].*:[ \t]+$/u.test(match[0].slice(1).trimStart()) && !readable(value) && !PROSE.test(value)) hide(name, start, value);
     }
 
     for (const { start, end } of unsure) {
