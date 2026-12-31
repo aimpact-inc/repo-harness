@@ -452,7 +452,7 @@ describe('environment chat contract', () => {
   test('each item of a list with a secret name is masked', () => {
     expectMasked([
       ['{"db_password":["hunter2",["hunter2"],"$KEY",7],"b":["c"]}', '{"db_password":["[REDACTED]",["[REDACTED]"],"$KEY",7],"b":["c"]}'],
-      ['{"api_keys":["hunter2"],"keys":["ctrl","k"],"tokens":["a"]}', '{"api_keys":["[REDACTED]"],"keys":["ctrl","k"],"tokens":["a"]}'],
+      ['{"api_keys":["hunter2"],"keys":["ctrl","k"],"tokens":["hunter2"]}', '{"api_keys":["[REDACTED]"],"keys":["ctrl","k"],"tokens":["[REDACTED]"]}'],
       ['{"credentials":[{"name":"a","password":"hunter2"}]}', '{"credentials":[{"name":"a","password":"[REDACTED]"}]}'],
       ["passwords = [ # it's [\n  'hunter2\\', # c ]\n  \"hunter2\",\n]\nb = \"c\"", "passwords = [ # it's [\n  '[REDACTED]', # c ]\n  \"[REDACTED]\",\n]\nb = \"c\""],
       ['token: [hunter2, a hunter2]\nb: [c]', 'token: [[REDACTED], [REDACTED]]\nb: [c]'],
@@ -510,6 +510,9 @@ describe('environment chat contract', () => {
       // The next lines of an object with the same or less indentation.
       'auth: {\n+  user: a, password: hunter2', ' auth: {\n-  user: hunter2, password: hunter2\n+  user: a, password: hunter2\n }', 'app.yml:12: auth: {\napp.yml:13:  user: a, password: hunter2', 'auth: { user: a,\nhost: b, password: hunter2 }', 'passwords: [{ a: b,\nc: d }, hunter2]', 'token: {a: b\npassword: hunter2',
       'token: {name: a, type: "Bearer hunter2"}', '{"token":{"type":"Bearer hunter2"}}', 'passwords: "12345hunter2"',
+      'tokens: hunter2', 'tokens:\n  - hunter2', '{"tokens":"hunter2"}', 'tokens = ["hunter2"]', 'tokens: [hunter2, b', '{"password":{"tokens":{"a":"hunter2"}}}', 'password: {tokens: {a: hunter2}', 'password:\n  tokens:\n    a: hunter2\n}',
+      // A placeholder has no digit and stands on the line of its name.
+      'password: "[hunter2]"', 'x-api-key: <hunter2>', 'Client-Secret: |\n  [hunter2]\n}',
       'passwords:\n  - {name: a, value: hunter2}', 'token:\n  {name: a, b: "hunter2, c"}', '{"token":{"name":\n"a","b":\n"hunter2"}', 'use `Api-Key: 123456hunter2` here',
       // A plural name with one value.
       'passwords: hunter2', 'api_tokens: "hunter2"', '{"passwords": "hunter2"}', 'secrets: hunter2 # c\n}', 'x: {api_keys: hunter2, b: c',
@@ -527,7 +530,7 @@ describe('environment chat contract', () => {
     }
     for (const text of [
       ...['true', 'false', 'null', '12', '[]', '{}', '["${A}"]', '{"a": 1}'].map(value => `{\n  "password": ${value}, "n": 1\n}`),
-      'api_keys: 4096', 'secrets: inherit', 'tokens: 4096', 'list.map(token => { return ok; })', 'token: {type: string, max: 12}', 'password: {a: $x, b: "${y}"}', 'passwords: [{name: "ok", id: 12}]', 'imagePullSecrets:\n- name: regcred', 'imagePullSecrets:\n  - {name: regcred}', 'token:\n  {name: "a b", id: 5}', '{"token":{"name":\n  "a"}}', 'password = { value = "$x", a = 1_000, b = +1, c = 0xff, d = inf, e = 10:20:30 }', 'password = [1_000, 2026-01-01]', '{"token":{"type":"string","description":"The key"}}', 'token: {name: "a b", id: x', 'token:\n  name: a\n  id: b\n}', 'auth: # note\n  name: a', 'Client-Secret: 7 # note',
+      'api_keys: 12', 'secrets: inherit', 'tokens: 4096', 'list.map(token => { return ok; })', 'token: {type: string, max: 12}', 'password: {a: $x, b: "${y}"}', 'passwords: [{name: "ok", id: 12}]', 'imagePullSecrets:\n- name: regcred', 'imagePullSecrets:\n  - {name: regcred}', 'token:\n  {name: "a b", id: 5}', '{"token":{"name":\n  "a"}}', 'password = { value = "$x", a = 1_000, b = +1, c = 0xff, d = inf, e = 10:20:30 }', 'password = [1_000, 2026-01-01]', '{"token":{"type":"string","description":"The key"}}', 'token: {name: "a b", id: x', 'token:\n  name: a\n  id: b\n}', 'auth: # note\n  name: a', 'Client-Secret: 7 # note',
       'Api-Key: ${VAR},', 'Client-Secret: 5,', 'x-api-key: ${VAR},', 'x-api-key: true,', 'x-api-key: 5,', 'db-password: $PW;', 'authorization: $PW,', 'db-password: 25 # note', 'x-api-key: {{ .Values.token | quote }}',
       'password: $PW #comment', 'password: true #comment', 'password: 5 #comment', 'Password: the password of the account', 'Password:\n- see the docs', 'RECOVER_KEY="$2"',
       'a: &x\n  b: 1\nc: *x', '- Authorization: the owner approved pinning archctx 0.5.13 and preparing this release.',
@@ -539,7 +542,7 @@ describe('environment chat contract', () => {
       [JSON.stringify({ password: { value: '\\hunter2' } }), '{"password":{"value":"[REDACTED]"}}'], [JSON.stringify({ password: { value: '"hunter2\\' } }), '{"password":{"value":"[REDACTED]"}}'],
       ['[api]\nkey = "\\\\hunter2"', '[api]\nkey = "[REDACTED]"'], ['password = [1, 4068]', 'password = [1, 4068]'],
     ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
-    for (const text of ['passwords: "1234567890"', '{"api_keys": "1234567890"}']) expect(publicEnvironmentChatText(text, null)).toContain(': "[REDACTED]"');
+    for (const text of ['passwords: "1234567890"', '{"api_keys": "1234567890"}', 'api_keys: 874354194', 'passwords:\n  679594145', 'a: {passwords: 679594145}']) expect(publicEnvironmentChatText(text, null)).not.toMatch(/\d/u);
     expect(publicEnvironmentChatText("[api]\nauthorization = [''''\nhunter2password: , ''', 'b']", null)).toBe("[api]\nauthorization = ['''[REDACTED]''', '[REDACTED]']");
     // The mask of a path or a cookie keeps the escape after it.
     for (const text of ['/x"y', 'Cookie: "hunter2"', '{"path":"/x"}', '  cookie: &a\n    - "hunter2"']) for (const raw of [JSON.stringify({ text }), JSON.stringify({ text: JSON.stringify({ text }) })]) {
@@ -557,7 +560,7 @@ describe('environment chat contract', () => {
 
   test('usual YAML, code and prose lines stay readable', () => {
     for (const text of ['api_key: $API_KEY # from the shell', 'password: ${{ secrets.PASSWORD }}', 'token: null', 'token: true', 'password: ""', 'secrets: inherit', 'secrets:\n  deploy:\n    required: true',
-      'key: value', 'keys:\n- a', 'cache_key: a', 'max_tokens: 4096', 'tokens: many', 'hotkey: ctrl+k', 'token: string;', 'token: options.token,', 'use `token: string` here', 'apiKey: process.env.API_KEY,', 'pnpm check:token a',
+      'key: value', 'keys:\n- a', 'cache_key: a', 'max_tokens: 4096', 'tokens: 12k', 'tokens: 4,096 # c', 'tokens: [4096, 12k]', 'tokens:\n  color: {a: red}\n  b: c', '{"tokens":[{"a":"b"}]}', 'tokens: string[]', 'keys: many', 'hotkey: ctrl+k', 'token: string;', 'token: options.token,', 'use `token: string` here', 'apiKey: process.env.API_KEY,', 'pnpm check:token a',
       'Password: see the docs.', 'password: the password of the account', 'Set the token: it is in the file.', 'pallbearer: a', 'a: b # password: ']) {
       for (const raw of [text, JSON.stringify({ a: { text } })]) expect(publicEnvironmentChatText(raw, null)).toBe(raw);
     }

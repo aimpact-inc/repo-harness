@@ -284,11 +284,16 @@ const secretName = (name: string) => {
   const end = name.slice(-128);
   return SECRET_NAME.test(end) && !(KEY_ALONE.test(end) && !KEY_OF_SECRET.test(end)) && !OPEN_KEY.test(end);
 };
-// A list can also have a plural name. `keys` and `tokens` alone are usual words.
+// A list can also have a plural name. `keys` alone is a usual word.
 const SECRET_NAMES = /(?:passwords|passphrases|secrets|connection[-_]?strings|(?:api|secret|access|private|auth|signing|encryption)[-_]?keys|(?:api|access|auth|refresh|bearer|bot|session)[-_]?tokens)$/iu;
-const secretList = (name: string) => secretName(name) || SECRET_NAMES.test(name.slice(-128));
-/** A plural name can also hold a count, and `secrets: inherit` is a word of a workflow file. */
-const secretEntry = (name: string, value: string) => secretName(name) || secretList(name) && !/^\s*(?:\d*|(["']?)inherit\1)[\s,;)\]}]*(?:[ \t]#.*)?$/u.test(value);
+// `tokens` alone can also be a count or an object, for example of a design system.
+const TOKENS = /^tokens$/iu;
+const TOKEN_COUNT = /^\s*(["']?)\d[\d.,_]*[ \t]*(?:[kmb]|tokens?)?\1[\s,;)\]}]*(?:[ \t]#.*)?$/iu;
+const secretObject = (name: string) => secretName(name) || SECRET_NAMES.test(name.slice(-128));
+const secretList = (name: string) => secretObject(name) || TOKENS.test(name);
+/** `secrets: inherit` is a word of a workflow file. */
+const secretEntry = (name: string, value: string) => secretName(name)
+  || secretList(name) && !/^\s*(?:(["']?)inherit\1)?[\s,;)\]}]*(?:[ \t]#.*)?$/u.test(value) && !(TOKENS.test(name) && TOKEN_COUNT.test(value));
 // A flag with one of these words can stand alone, for example `--ask-password`.
 const FLAG_ALONE = /^--?(?:ask|get|no|print|prompt|read|require|reset|show|skip|use|with|without)[-_]/iu;
 const FLAG_NAME = String.raw`--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)`;
@@ -479,7 +484,8 @@ function bareName(text: string): string {
 }
 
 /** True for a value that is only a reference or a placeholder. `[a` and `b]` on two lines are not a placeholder. */
-const isReference = (value: string) => HEADER_VALUE_REFERENCE.test(value) && !/[<[][^\]>]*\n/u.test(value);
+// A placeholder such as `<your-key>` has no digit and no `=`.
+const isReference = (value: string) => HEADER_VALUE_REFERENCE.test(value) && !/^(?:\\*["'])*(?:(?:token|bearer|basic)[ \t]+)?[<[][^\]>]*[\d=]/iu.test(value) && !/[<[][^\]>]*\n/u.test(value);
 const MEMBER = /^(?:[a-z_$][\w$]*\??\.)+(?<last>[a-z_$][\w$]*)[,;)]*$/iu;
 /** True for a value without quotes that is not a credential: also a bracket that opens a block. In code, `options.token` is a name. */
 const readable = (value: string) => /^[[{(|>]?$/u.test(value) || PLAIN_VALUE.test(value) || TEMPLATE.test(value) || isReference(value.replace(/[,;]$/u, '')) || secretName(MEMBER.exec(value)?.groups!.last ?? '');
@@ -658,7 +664,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
     // A `#` in a list can be a part of a string.
     const item = line.replace(PROPERTIES, '').startsWith('[') ? line.trimEnd() : withoutComment(line);
     const content = item.replace(PROPERTIES, '');
-    if (entryAt(start, lines[at]!.end)?.spaced === true) return;
+    if (entryAt(start, lines[at]!.end)?.spaced === true || TOKENS.test(name) && (content.startsWith('{') || TOKEN_COUNT.test(content))) return;
     const end = last > at ? lines[last]!.end : start + item.length;
     const object = last === at && FLAT_OBJECT.test(content) ? start + item.length - content.length : -1;
     if (object !== -1) {
@@ -694,7 +700,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
       const start = firstOf(head, gutter, column);
       const last = lastLine(index, column, gutter);
       if (entryAt(start, head.end)?.spaced === true) {
-        scopes.push({ name, last });
+        if (secretObject(name)) scopes.push({ name, last });
         return index;
       }
       if (!secretEntry(name, text.slice(start, lines[last]!.end)) || prose && PROSE.test(text.slice(start, head.end))) return index;
@@ -715,7 +721,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
       } else if (!(prose && PROSE.test(text.slice(start, end)))) addBelow(name, start, at, last);
       at = filled(last + 1);
     }
-    scopes.push({ name, last: at - 1 });
+    if (secretObject(name)) scopes.push({ name, last: at - 1 });
     return index;
   };
 
@@ -731,7 +737,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
     const scope = scopes.at(-1);
     for (let step = 0; step < 8 && place < end; step++) {
       const entry = entryAt(place, end);
-      const scoped = entry?.spaced === true && !secretList(entry.name) && scope !== undefined && !plainEntry(entry.name, text.slice(entry.value, end));
+      const scoped = entry?.spaced === true && !secretObject(entry.name) && scope !== undefined && !plainEntry(entry.name, text.slice(entry.value, end));
       if (entry === null || !scoped && !secretList(entry.name)) {
         LINE_PREFIX.lastIndex = place;
         // A name that is not secret can also be a label before the entry, for example `header: x-api-key: x`.
@@ -781,7 +787,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
       if (BLOCK_SCALAR.test(value) && spaced) {
         const last = lastLine(index, column, gutter);
         if (header && !/^[|>][-+\d]{0,2}$/u.test(value)) add(name, start, start + value.length, true);
-        if (last > index) values.push({ name, start: firstOf(lines.slice(index + 1).find(line => firstOf(line, gutter, column) < line.end)!, gutter, column), end: lines[last]!.end });
+        if (last > index) values.push({ name, start: firstOf(lines.slice(index + 1).find(line => firstOf(line, gutter, column) < line.end)!, gutter, column), end: lines[last]!.end, literal: true });
         index = last;
         break;
       }
@@ -859,7 +865,7 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
   const close = (at: number) => {
     const shown = value === -1 ? '' : text.slice(value, at).trimEnd();
     const start = value + /^\s*/u.exec(shown)![0].length;
-    if (!readable(shown.trim()) && !complete) values.push({ name, start, end: value + shown.length });
+    if (!readable(shown.trim()) && !complete && secretEntry(name, shown)) values.push({ name, start, end: value + shown.length });
     value = -1;
   };
   const uncertain = (at: number) => unsure.some(({ start, end }) => start <= at && at <= end);
@@ -951,10 +957,10 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
     } else if (char === '[' || char === '{') {
       const list = MASKED.test(text.slice(at, at + 16)) ? '' : named(at);
       close(at);
-      const secret = secretList(list) ? list : top?.object ?? '';
+      const secret = secretObject(list) || char === '[' && !top?.object && TOKENS.test(list) ? list : top?.object ?? '';
       const inner = char === '{' ? '' : secret !== '' ? secret : top?.list === true ? top.name : '';
       // `token => {` starts a function.
-      const listed = char === '{' && secret === '' && top?.list === true && top.name !== '';
+      const listed = char === '{' && secret === '' && top?.list === true && secretObject(top.name);
       const object = listed ? top!.name : char === '{' && !/=>\s*$/u.test(text.slice(Math.max(0, at - 16), at)) ? secret : '';
       const [, gutter, indent] = LINE_INDENT.exec(text.slice(text.lastIndexOf('\n', at) + 1, at))!;
       stack.push({ list: char === '[', name: inner, owner: secretName(list) ? list : top?.list === true ? top.name : inner, object, gutter: gutter !== undefined, indent: indent!.length });
@@ -1078,6 +1084,7 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
       const marked = text.trim();
       const found = Array.from(marked.matchAll(MARKS));
       const value = original(marked);
+      if (TOKENS.test(name) && TOKEN_COUNT.test(value)) return;
       if (!/[\p{L}\p{N}]/u.test(value) || isReference(value) || MASKED.test(value) || /^(?:\$\{?\d\}?|Bearer|Basic|Token)$/iu.test(value)) return;
       const places: { start: number; end: number }[] = [];
       if (found.length === 0) {
@@ -1128,7 +1135,8 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
           continue;
         }
         const full = `${name}.${own}`;
-        walk(item, own, secret && !plainEntry(own, typeof item === 'string' ? original(item) : '') || secretName(own) || secretName(full) || (typeof item === 'string' ? secretEntry(own, yaml ? original(item) : `"${original(item)}"`) : secretList(own)));
+        // `tokens` in an object with a secret name has no rule of its own.
+        walk(item, secret && TOKENS.test(own) ? name : own, secret && !TOKENS.test(name) && !plainEntry(own, typeof item === 'string' ? original(item) : '') || secretName(own) || secretName(full) || (typeof item === 'string' ? secretEntry(own, yaml ? original(item) : `"${original(item)}"`) : (Array.isArray(item) ? secretList : secretObject)(own)));
       }
     };
     walk(parsed, '', false);
