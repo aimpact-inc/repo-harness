@@ -44,6 +44,8 @@ const ARCHIMAP_MEASURE_ENTRY = fileURLToPath(new URL('../../../assets/skills/rep
 const STATUS_COMMAND_TIMEOUT_MS = 30_000;
 const RUN_COMMAND_TIMEOUT_MS = 5 * 60_000;
 const DISPOSE_TIMEOUT_MS = 10_000;
+/** Desktop waits 30 seconds for the answer to a start. */
+const DEFAULT_BRANCH_TIMEOUT_MS = 20_000;
 export const ARCHITECTURE_DOCS_TURN_TIMEOUT_MS = 15 * 60_000;
 const MAX_RETAINED_RUNS = 32;
 
@@ -58,6 +60,7 @@ export type ArchitectureDocsHostFailure =
   | 'run_not_found'
   | 'docs_run_active'
   | 'status_unavailable'
+  | 'default_branch_unreachable'
   | 'runtime_unavailable'
   | 'runtime_not_supported';
 
@@ -131,6 +134,21 @@ function readHeadSha(repoPath: string): string | null {
   return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(sha) ? sha : null;
 }
 
+/** Whether the repository has the remote `origin`: a run then starts from its default branch and opens a pull request. */
+function hasOrigin(repoPath: string): boolean {
+  return gitExecFileSync(['-C', repoPath, 'remote'], { encoding: 'utf8' }).split(/\r?\n/u).includes('origin');
+}
+
+/** The commit that the default branch of `origin` has now. The local refs can be older, so none is read. */
+async function readOriginDefaultSha(repoPath: string, env: NodeJS.ProcessEnv | undefined, signal: AbortSignal): Promise<string> {
+  const refs = await gitExecFile(['-C', repoPath, 'ls-remote', 'origin', 'HEAD'], {
+    env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: '0' }, timeout: DEFAULT_BRANCH_TIMEOUT_MS, signal,
+  });
+  const sha = /^([0-9a-f]{40}|[0-9a-f]{64})\tHEAD$/mu.exec(refs)?.[1];
+  if (sha === undefined) throw new Error('origin names no default branch');
+  return sha;
+}
+
 function listExistingAdrPaths(repoPath: string): string[] {
   const dir = join(repoPath, 'docs', 'adr');
   if (!existsSync(dir)) return [];
@@ -186,6 +204,7 @@ export async function readArchitectureDocsStatus(
 ): Promise<ArchitectureDocsStatusV1> {
   const root = target.repository_path;
   const headSha = readHeadSha(root);
+  const delivery = hasOrigin(root) ? 'pull_request' as const : 'local_branch' as const;
   const adopted = existsSync(join(root, '.archcontext', 'manifest.yaml')) && existsSync(join(root, '.archcontext', 'product.yaml'));
   const archimapPresent = existsSync(join(root, 'docs', 'architecture', 'archimap.html'));
   let projectionFresh: boolean | null = null;
@@ -237,6 +256,7 @@ export async function readArchitectureDocsStatus(
     repository_id: target.repository_id,
     head_sha: headSha,
     ...facts,
+    delivery,
     recommended_action: recommendArchitectureDocsAction(facts),
     active_run_id: options.activeRunId ?? null,
   });
@@ -392,14 +412,14 @@ interface DocsDeliveryResult {
 }
 
 /**
- * Commits the result to the branch of this run and never touches the checkout. The branch goes to GitHub as a pull
- * request when the run started from a commit of the default branch there; from another commit, a push would publish
- * commits that the user did not push. The local branch stays until a pull request holds the commit.
+ * Commits the result to the branch of this run and never touches the checkout. With `origin`, the run started from its
+ * default branch, so the branch goes there as a pull request and publishes no commit that the user did not push. The
+ * local branch stays until a pull request holds the commit.
  */
 async function deliverWorktreeChanges(input: {
   readonly repoPath: string;
   readonly worktreePath: string;
-  readonly baseSha: string;
+  readonly toOrigin: boolean;
   readonly runId: string;
   readonly action: ArchitectureDocsActionKind;
   readonly env?: NodeJS.ProcessEnv;
@@ -427,8 +447,7 @@ async function deliverWorktreeChanges(input: {
   await git(input.worktreePath, 'update-ref', ref, commitSha, '');
   const local = { delivery: 'local_branch', prUrl: null, branch, commitSha } as const;
 
-  const published = await git(input.repoPath, 'merge-base', '--is-ancestor', input.baseSha, 'refs/remotes/origin/HEAD').then(() => true, () => false);
-  if (!published) return { ...local, ok: true, note: `Saved on the local branch ${branch}.` };
+  if (!input.toOrigin) return { ...local, ok: true, note: `Saved on the local branch ${branch}.` };
   try {
     await git(input.worktreePath, 'push', '--quiet', 'origin', `${commitSha}:${ref}`);
   } catch {
@@ -475,10 +494,20 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
         if (activeByRepo.get(input.repository_id) === claim) activeByRepo.delete(input.repository_id);
       };
 
-      const baseSha = readHeadSha(input.repository_path);
-      if (baseSha === null) {
+      let toOrigin: boolean;
+      let baseSha: string;
+      try {
+        const head = readHeadSha(input.repository_path);
+        if (head === null) throw new ArchitectureDocsHostError('status_unavailable');
+        toOrigin = hasOrigin(input.repository_path);
+        baseSha = toOrigin
+          ? await readOriginDefaultSha(input.repository_path, options.env, claim.controller.signal)
+              .catch(() => { throw new ArchitectureDocsHostError(closed ? 'runtime_unavailable' : 'default_branch_unreachable'); })
+          : head;
+        if (closed) throw new ArchitectureDocsHostError('runtime_unavailable');
+      } catch (error) {
         release();
-        throw new ArchitectureDocsHostError('status_unavailable');
+        throw error instanceof ArchitectureDocsHostError ? error : new ArchitectureDocsHostError('status_unavailable');
       }
 
       const record: DocsRunRecord = {
@@ -501,6 +530,12 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
         let mcp: { readonly server: ClaudeMcpServer; readonly close: () => Promise<void> } | null = null;
         let session: ClaudeSession | null = null;
         try {
+          if (toOrigin) {
+            // Gets the commit when the checkout is behind. It moves no ref of the user.
+            await gitExecFile(['-C', input.repository_path, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', 'HEAD'], {
+              env: { ...process.env, ...options.env, GIT_TERMINAL_PROMPT: '0' }, timeout: RUN_COMMAND_TIMEOUT_MS, signal: claim.controller.signal,
+            });
+          }
           worktree = createIsolatedWorktree(input.repository_path, baseSha, runId);
           if (mode === 'cli') {
             await runCli(worktree.worktreePath, ['arch', 'index', 'seed', '--json'], claim.controller.signal);
@@ -513,7 +548,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
             const delivered = await deliverWorktreeChanges({
               repoPath: input.repository_path,
               worktreePath: worktree.worktreePath,
-              baseSha,
+              toOrigin,
               runId,
               action: input.action,
               env: options.env,
@@ -527,9 +562,11 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
             return;
           }
 
+          // The facts of the prompt are those of the commit that the agent works on, not of the checkout.
+          const target = { repository_id: input.repository_id, repository_path: worktree.worktreePath };
           const status = options.read_status
-            ? await options.read_status(input)
-            : await readArchitectureDocsStatus(input, { env: options.env, activeRunId: runId, run_cli: runCli });
+            ? await options.read_status(target)
+            : await readArchitectureDocsStatus(target, { env: options.env, activeRunId: runId, run_cli: runCli });
           mcp = await serveArchitectureDocsTools({
             worktreePath: worktree.worktreePath, modulesPath: join(worktree.parentDir, 'modules.json'), runCli, env: options.env });
           session = await options.runtime.open(input.runtime, {
@@ -568,7 +605,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
           const delivered = await deliverWorktreeChanges({
             repoPath: input.repository_path,
             worktreePath: worktree.worktreePath,
-            baseSha,
+            toOrigin,
             runId,
             action: input.action,
             env: options.env,
