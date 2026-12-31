@@ -189,7 +189,7 @@ export function checkPiHost(env: NodeJS.ProcessEnv = process.env, cwd: string = 
     checks.push({ id: 'pi-cli-version', describe: 'Pi CLI version', status: piVersionSupported(version) ? 'ok' : 'fail',
       detail: piVersionSupported(version) ? `${version} >= ${MIN_PI_VERSION}` : `PI_HOST_UNSUPPORTED_VERSION: ${version}; minimum ${MIN_PI_VERSION}; ${PI_UPGRADE_HINT}`,
       ...(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version) ? { version } : {}) });
-    checks.push({ id: 'pi-capability', describe: 'Pi path resolver capability', status: capability.state === 'ready' ? 'ok' : 'fail',
+    checks.push({ id: 'pi-capability', describe: 'Pi extension compatibility', status: capability.state === 'ready' ? 'ok' : 'fail',
       detail: capability.state === 'ready' ? capability.state : `${capability.state}: ${capability.code}`, capability });
   } catch (error) {
     const timedOut = error instanceof PiProbeTimeoutError;

@@ -714,12 +714,12 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Seen: 4×
 
 - Date: 2026-12-27
-- Name: Grant the runtime's real writes
+- Name: Leave runtime writes to the host
 - Mistake pattern: grant-runtime-write-patterns-in-seat-sandbox
-- Prevention rule: Before you limit where a host CLI can write, probe its real write pattern under the generated profile for each seat role: the temporary sibling and rename, and the per-project temporary folder.
+- Prevention rule: Use native runtime permissions for agent operations. Do not infer a host's internal write paths or inject a second sandbox.
 - Enforced by: judgment
 - Missed by: self-verify
-- Why: #4106 let Claude write only the literal `~/.claude.json`. Claude saves through a temporary sibling, so a seat asked for folder trust at each launch (#4238). The reviewer role could not create its temporary folder, so its Bash never ran (#4256). The live check in #4106 started four hosts and finished one task; it did not save a trust answer or run Bash in a reviewer seat. `tests/unit/seat-sandbox.test.ts` covers these two grants, but no check finds a write pattern of another host CLI.
+- Why: #4106 let Claude write only the literal `~/.claude.json`. Claude saves through a temporary sibling, so a seat asked for folder trust at each launch (#4238). The reviewer role could not create its temporary folder, so its Bash never ran (#4256). The live check in #4106 started four hosts and finished one task; it did not save a trust answer or run Bash in a reviewer seat. Tests for two grants did not establish a general host contract.
 - Triggered by correction: a77bd7acf, #4259, 666008acd, #4284
 - Seen: 2×
 

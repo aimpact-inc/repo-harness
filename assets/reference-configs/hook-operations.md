@@ -30,14 +30,12 @@ Measure `Stop.default` using
 time is the whole turn, not the duration of its currently displayed hook.
 
 <!-- hook-routes:table:begin -->
-This table is the one route inventory. It lists the 8 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 6 routes, Pi uses 4, Codex installs 4 and Antigravity installs 5. Other documents link here. They do not copy this table.
+This table is the one route inventory. It lists the 6 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 5 routes, Pi uses 3, Codex installs 4 and Antigravity installs 3. Other documents link here. They do not copy this table.
 
 | Route | Matcher | Host | Typed handler | Responsibility |
 | --- | --- | --- | --- | --- |
 | `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the worktree convention, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state. |
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
-| `PreToolUse.question` | `AskUserQuestion` (Pi: `ask_user_question`, Antigravity: `ask_question`) | Claude, Pi, Antigravity | `question-guard` | Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices. |
-| `PreToolUse.seat-tools` | `^(?:invoke_subagent\|define_subagent\|manage_subagents\|send_message\|run_workflow\|swarm\|schedule)$` | Antigravity | `antigravity-seat-tools` | Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on orchestrator and non-light worker seats, and deny all other matched delegation and `schedule` tools. |
 | `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Record the orchestrator session id and monotone input sequence without the prompt text, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
 | `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Request a seat handoff reset when a reset seat reaches the transcript size bound (or emit a soft-watermark context/worker meter advisory), and report protected path changes. |
@@ -48,10 +46,10 @@ After upgrading the package, reinstall the host adapters. Codex skips a hook who
 content changed until the user trusts it again. `rh update` prints this step when it
 changes the hooks, and `rh doctor` (`codex-trust-state`) asks Codex for the trust
 status of each repo-harness hook. rh never writes a trust entry.
-Old adapters invoke removed routes and get exit 2.
+Old adapters that invoke a retired `PreToolUse` route get exit 0 and no decision.
 `repo-harness hook` is removed. Use `repo-harness-hook` for direct hook calls.
 Doctor reports projection mismatch and a missing hook bin. The new runtime
-returns exit 2 for a removed tuple or an unsupported host route.
+returns exit 2 for any other unknown tuple or an unsupported host route.
 
 Publication-command architecture and `[PostBash]` advisories no longer reach
 the Agent. Every host gets the architecture notice once, at SessionStart. No
@@ -121,11 +119,7 @@ value stays null. No hook mints an id. The seat session record copies the sessio
 id that the host supplies.
 
 `UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). The runtime handles file edits and shell commands.
-`PreToolUse.question` denies blocking question modals (`AskUserQuestion`, `ask_user_question`,
-`ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`.
-`PreToolUse.seat-tools` denies disallowed Antigravity delegation and `schedule`
-tools in seat sessions. No policy mode changes them. Stop never spawns an LLM
-or a long-running worker.
+The host handles questions, delegation and scheduling. Stop never starts a worker.
 
 ### Orchestrator judgment card
 

@@ -353,23 +353,23 @@ describe('setup hook usage reader', () => {
   test('counts Pi telemetry only on routes that declare Pi', () => {
     const root = tmpWorkspace('setup-pi-usage');
     try {
-      const record = { protocol: HOOK_EVENT_TELEMETRY_PROTOCOL, started_at: '2026-10-10T11:00:00.000Z', host: 'pi', event: 'PreToolUse', route_id: 'question', blocked: true };
+      const record = { protocol: HOOK_EVENT_TELEMETRY_PROTOCOL, started_at: '2026-10-10T11:00:00.000Z', host: 'pi', event: 'PreToolUse', route_id: 'subagent', blocked: true };
       appendSegmentedLog(join(root, HOOK_EVENT_TELEMETRY_PATH), `${JSON.stringify(record)}\n`, root);
       const usage = readHookUsage(root, { path: HOOK_EVENT_TELEMETRY_PATH, protocol: HOOK_EVENT_TELEMETRY_PROTOCOL },
-        [{ event: 'PreToolUse', routeId: 'question', hosts: ['claude', 'pi', 'antigravity'] }], Date.parse('2026-10-10T12:00:00.000Z'));
-      expect(usage.routes).toEqual([{ host: 'pi', event: 'PreToolUse', route_id: 'question', calls: 1, blocked: 1, last_blocked_at: '2026-10-10T11:00:00.000Z' }]);
+        [{ event: 'PreToolUse', routeId: 'subagent', hosts: ['claude', 'pi', 'antigravity'] }], Date.parse('2026-10-10T12:00:00.000Z'));
+      expect(usage.routes).toEqual([{ host: 'pi', event: 'PreToolUse', route_id: 'subagent', calls: 1, blocked: 1, last_blocked_at: '2026-10-10T11:00:00.000Z' }]);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
   test('reads the telemetry log and the failure log tail of one repository', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'setup-hook-usage-')));
     try {
       expect(readHookUsage(root, { path: HOOK_EVENT_TELEMETRY_PATH, protocol: HOOK_EVENT_TELEMETRY_PROTOCOL }, ROUTES, Date.parse('2026-10-10T12:00:00.000Z'))).toEqual({ window_hours: 24, routes: [], recent_denials: [] });
-      const record = { protocol: HOOK_EVENT_TELEMETRY_PROTOCOL, started_at: '2026-10-10T11:00:00.000Z', host: 'claude', event: 'PreToolUse', route_id: 'question', blocked: true };
+      const record = { protocol: HOOK_EVENT_TELEMETRY_PROTOCOL, started_at: '2026-10-10T11:00:00.000Z', host: 'claude', event: 'PreToolUse', route_id: 'subagent', blocked: true };
       appendSegmentedLog(join(root, HOOK_EVENT_TELEMETRY_PATH), `${JSON.stringify(record)}\n`, root);
       mkdirSync(join(root, '.ai/harness/failures'), { recursive: true });
       writeFileSync(join(root, FAILURE_LOG_FILE), `${JSON.stringify({ ts: '2026-10-10T11:00:00Z', guard: 'EditScopeGuard', action: 'block', reason: `${root}/src/a.ts is outside scope` })}\n`);
       const usage = readHookUsage(root, { path: HOOK_EVENT_TELEMETRY_PATH, protocol: HOOK_EVENT_TELEMETRY_PROTOCOL }, ROUTES, Date.parse('2026-10-10T12:00:00.000Z'));
-      expect(usage.routes).toEqual([{ host: 'claude', event: 'PreToolUse', route_id: 'question', calls: 1, blocked: 1, last_blocked_at: '2026-10-10T11:00:00.000Z' }]);
+      expect(usage.routes).toEqual([{ host: 'claude', event: 'PreToolUse', route_id: 'subagent', calls: 1, blocked: 1, last_blocked_at: '2026-10-10T11:00:00.000Z' }]);
       expect(usage.recent_denials).toEqual([{ at: '2026-10-10T11:00:00.000Z', guard: 'EditScopeGuard', reason: '[private path] is outside scope' }]);
     } finally {
       rmSync(root, { recursive: true, force: true });

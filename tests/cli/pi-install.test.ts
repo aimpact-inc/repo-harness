@@ -721,7 +721,7 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
     });
   }));
 
-  test('setup checks the PATH Pi version and resolver without loading its public SDK entry', () => fixture(f => {
+  test('setup checks the PATH Pi version without loading its public SDK entry', () => fixture(f => {
     f.write(join(f.host, 'dist/index.js'), 'throw new Error("public SDK entry loaded");');
     const checks = checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.10.0' });
     expect(checks.find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'ok', version: '1.10.0' });
@@ -753,14 +753,10 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.8.0' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'fail', detail: expect.stringContaining('PI_HOST_UNSUPPORTED_VERSION: 1.8.0; minimum 1.9.0; upgrade the PATH pi') });
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '2.0.0' }).find(c => c.id === 'pi-cli-version')?.status).toBe('ok');
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '2.0.0-beta+build' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'ok', version: '2.0.0-beta+build' });
-    f.write(join(f.host, 'dist/core/tools/path-utils.js'), 'export const resolveToCwd = null;');
-    expect(checkPiHost(f.env).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' } });
     const empty = join(f.root, 'empty-package');
     mkdirSync(empty);
     expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_UNSUPPORTED_VERSION' } });
     f.write(join(empty, 'package.json'), JSON.stringify({ version: '1.9.0' }));
-    expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' } });
-    f.write(join(empty, 'dist/core/tools/path-utils.js'), 'export function resolveToCwd(path) { return path; }');
     expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'ok', capability: { state: 'ready' } });
     expect(checkPiHost({ ...f.env, PATH: '' }).every(c => c.status === 'na')).toBe(true);
   }));

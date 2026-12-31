@@ -11,9 +11,6 @@ import {
   STANDING_ORDERS_MAX_BYTES,
 } from '../src/cli/hook/standing-orders-context';
 import {
-  appendLongCommandGuardrail,
-  EXECUTION_BOUNDARY_MARKER,
-  LONG_COMMAND_GUARDRAIL_MARKER,
   runSubagentContext,
 } from '../src/cli/hook/subagent-context';
 import { payloadIdentityField, type HookIdentity, type HookPayload } from '../src/cli/hook/hook-input';
@@ -67,7 +64,7 @@ function invokeSubagent(opts: {
 }
 
 const REPO_ROOT = join(import.meta.dir, '..');
-const BOUNDARY_MARKER = EXECUTION_BOUNDARY_MARKER;
+const BOUNDARY_MARKER = '[repo-harness:execution-boundary/v1]';
 const BOUNDARY_SENTENCE = 'Execution boundary: implement exactly the parent brief Goal/Scope/Verify/Rollback.';
 
 /** A real git repository, so Effective State resolves exactly as it does under the runtime. */
@@ -487,30 +484,6 @@ describe('typed subagent hook handlers', () => {
     }
   });
 
-  test('injects the long-command guardrail advisory once into SubagentStart context', () => {
-    const repoRoot = tempRepo();
-    try {
-      writeWorkerProfile(repoRoot);
-      const output = startSubagent(repoRoot, {
-        session_id: 'session-guardrail',
-        turn_id: 'turn-guardrail',
-        agent_id: 'agent-guardrail',
-        agent_type: 'fast-worker',
-        model: 'gpt-5.6-sol',
-      });
-      expect(output.exitCode).toBe(0);
-      const context = additionalContext(output.stdout);
-      expect(context.split(LONG_COMMAND_GUARDRAIL_MARKER).length - 1).toBe(1);
-      expect(context).toMatch(/hand[^.]*back[^.]*orchestrator/i);
-      expect(context).toContain('BLOCKED');
-      expect(context).toContain('600 seconds');
-
-      expect(appendLongCommandGuardrail(context)).toBe(context);
-    } finally {
-      rmSync(repoRoot, { recursive: true, force: true });
-    }
-  });
-
   test('preserves verified, mismatch, malformed-profile, and malformed-authority routing evidence', () => {
     const cases = [
       {
@@ -690,17 +663,17 @@ describe('typed subagent hook handlers', () => {
   // SubagentStart context. Each row of the decision table is
   // asserted against that whole stack, because "exactly once" is a property of the
   // composition, not of any single injection site.
-  describe('composed native-child stack owns the execution boundary exactly once', () => {
-    test('active contract + workspace-write child: the boundary appears once, without contract instructions', () => {
+  describe('composed native-child stack reports routing without adding execution rules', () => {
+    test('active contract + workspace-write child: no duplicate scope instructions', () => {
       const repoRoot = tempRepo();
       const home = tempDir();
       try {
         seedActiveContract(repoRoot);
         const stack = composedChildStack(repoRoot, 'fast-worker', 'gpt-6.2-sol', codexEnv({ HOME: home }));
         expect(stack.startContext).toContain('[repo-harness:native-role-routing] verified');
-        expect(occurrences(stack.composed, BOUNDARY_MARKER)).toBe(1);
-        expect(occurrences(stack.composed, BOUNDARY_SENTENCE)).toBe(1);
-        expect(occurrences(stack.startContext, BOUNDARY_MARKER)).toBe(1);
+        expect(occurrences(stack.composed, BOUNDARY_MARKER)).toBe(0);
+        expect(occurrences(stack.composed, BOUNDARY_SENTENCE)).toBe(0);
+        expect(occurrences(stack.startContext, BOUNDARY_MARKER)).toBe(0);
         expect(stack.personaInstructions).not.toContain(BOUNDARY_SENTENCE);
         expect(stack.startContext).not.toContain('Read the active repo-harness contract');
         expect(stack.startContext).not.toContain('Read-only scope:');
@@ -710,7 +683,7 @@ describe('typed subagent hook handlers', () => {
       }
     });
 
-    test('active contract + read-only child: zero implementation boundary, read-only scope note instead', () => {
+    test('active contract + read-only child: no duplicate read-only instructions', () => {
       const repoRoot = tempRepo();
       const home = tempDir();
       try {
@@ -719,7 +692,7 @@ describe('typed subagent hook handlers', () => {
         expect(stack.startContext).toContain('[repo-harness:native-role-routing] verified');
         expect(occurrences(stack.composed, BOUNDARY_MARKER)).toBe(0);
         expect(occurrences(stack.composed, BOUNDARY_SENTENCE)).toBe(0);
-        expect(stack.startContext).toContain('Read-only scope:');
+        expect(stack.startContext).not.toContain('Read-only scope:');
         expect(stack.startContext).not.toContain('Read the active repo-harness contract');
       } finally {
         rmSync(repoRoot, { recursive: true, force: true });
@@ -727,18 +700,17 @@ describe('typed subagent hook handlers', () => {
       }
     });
 
-    test('no active contract: writable child receives exactly one boundary from its parent brief', () => {
+    test('no active contract: writable child gets no injected boundary', () => {
       const repoRoot = tempRepo();
       const home = tempDir();
       try {
         const stack = composedChildStack(repoRoot, 'fast-worker', 'gpt-6.2-sol', codexEnv({ HOME: home }));
         expect(stack.startContext).toContain('[repo-harness:native-role-routing] verified');
-        expect(occurrences(stack.composed, BOUNDARY_MARKER)).toBe(1);
-        expect(occurrences(stack.composed, BOUNDARY_SENTENCE)).toBe(1);
+        expect(occurrences(stack.composed, BOUNDARY_MARKER)).toBe(0);
+        expect(occurrences(stack.composed, BOUNDARY_SENTENCE)).toBe(0);
         expect(stack.startContext).not.toContain('Read the active repo-harness contract');
         expect(stack.startContext).not.toContain('Read-only scope:');
-        expect(stack.startContext).toContain('Stay within the assigned role and permission scope.');
-        expect(stack.startContext).toContain('Do not claim overall task completion.');
+        expect(stack.startContext).toContain('Return complete findings');
       } finally {
         rmSync(repoRoot, { recursive: true, force: true });
         rmSync(home, { recursive: true, force: true });
@@ -750,7 +722,7 @@ describe('typed subagent hook handlers', () => {
       try {
         const stack=composedChildStack(repoRoot,'explorer','gpt-6.3-astra',codexEnv({HOME:home}));
         expect(occurrences(stack.composed,BOUNDARY_MARKER)).toBe(0);
-        expect(stack.startContext).toContain('Read-only scope:');
+        expect(stack.startContext).not.toContain('Read-only scope:');
         expect(stack.startContext).not.toContain('Read the active repo-harness contract');
       } finally { rmSync(repoRoot,{recursive:true,force:true});rmSync(home,{recursive:true,force:true}); }
     });
@@ -762,7 +734,7 @@ describe('typed subagent hook handlers', () => {
         seedActiveContract(repoRoot);
         const stack = composedChildStack(repoRoot, 'fast-worker', 'gpt-5.6-sol', codexEnv({ HOME: home }));
         expect(stack.startContext).toContain('[repo-harness:native-role-routing] mismatch');
-        expect(stack.startContext).toContain('Do not claim custom-agent model or reasoning-effort routing.');
+        expect(stack.startContext).toContain('Report the observed model routing status');
         expect(occurrences(stack.composed, BOUNDARY_MARKER)).toBe(0);
         expect(occurrences(stack.composed, BOUNDARY_SENTENCE)).toBe(0);
         expect(stack.startContext).not.toContain('Read-only scope:');

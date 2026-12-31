@@ -102,13 +102,13 @@ export function seatResetTarget(identity: SeatResetIdentity, env: NodeJS.Process
 export async function seatResetLaunch(identity: SeatResetIdentity, env: NodeJS.ProcessEnv, checkout: string, crossRuntime: boolean): Promise<SeatRelaunch> {
   // The terminal already has a waiting shell. Run only the agent command to keep one shell across resets.
   const labels = { repositoryId: identity.repository };
-  const { launch, agentArgv, sandboxWrap, effective, modeKnown } = await effectiveSeatLaunch(identity.seat, labels, env, checkout,
+  const { launch, agentArgv, effective, modeKnown } = await effectiveSeatLaunch(identity.seat, labels, env, checkout,
     { terminal: 'existing', checkAvailability: true, providerUnavailable });
   let argv = launch.argv;
   if (crossRuntime) {
     if (launch.runtime !== 'claude') throw new Error('The prepared runtime provides no pre-exit SessionStart readiness evidence');
     const bound = await probeClaudeResetStartup(agentArgv, env, checkout);
-    argv = labeledSeatArgv(identity.seat, labels, sandboxWrap(bound), env, 'existing');
+    argv = labeledSeatArgv(identity.seat, labels, bound, env, 'existing');
   }
   return { argv, runtime: launch.runtime, model: effective.model, effort: effective.effort, modeKnown };
 }
@@ -624,17 +624,11 @@ export function buildSeatsCommand(): Command {
           dry_run: dryRun,
         }, {
           launch: async (member, labels, cwd, isDryRun) => {
-            const councilExtraWritableDirs = options.outDir !== undefined
-              ? [resolve(options.outDir)]
-              : options.out !== undefined
-                ? [dirname(resolve(options.out))]
-                : undefined;
             const { launch, effective } = await effectiveSeatLaunch('council', labels, env, cwd, {
               ...(hasCouncilOverride ? {} : {
                 configuredOverride: resolveCouncilMemberSeat(member, decodedSeats, env, { probes, enabledRuntimes: enabled_runtimes, astraRuntime }),
               }),
               ...(probes === undefined ? {} : { preflight: { probes, agyProbe: agy_probe } }),
-              ...(councilExtraWritableDirs === undefined ? {} : { extraWritableDirs: councilExtraWritableDirs }),
               prepareFleet: !isDryRun,
               providerUnavailable,
             });

@@ -73,9 +73,12 @@ needs:
     name: "守住安全底线"
     features:
       - id: guard-secrets-files
-        name: "拦住偷看密钥、误删文件"
+        name: "rh 自己的操作不泄露密钥、不误删文件"
       - id: agent-sandbox
         name: "每个 agent 关在沙箱里"
+        cancelled:
+          reason: "运行时隔离由各原生工具负责；RH 不再提供外层沙箱"
+          removed_by: 4724
       - id: chat-masking
         name: "聊天里自动遮住密钥"
         package: repo-harness-desktop

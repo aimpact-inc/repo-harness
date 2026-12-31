@@ -243,13 +243,10 @@ test.skipIf(process.platform === 'win32')('doctor reports Antigravity activation
     fs.writeFileSync(hooks, JSON.stringify(installed));
     doctor('warn');
     installed['repo-harness'].enabled = true;
-    const guards = installed['repo-harness'].PreToolUse as { matcher: string }[];
-    const questionIndex = guards.findIndex(entry => entry.matcher === 'ask_question');
-    expect(questionIndex).toBeGreaterThanOrEqual(0);
-    const [originalQuestion] = guards.splice(questionIndex, 1);
+    const [start] = installed['repo-harness'].SessionStart.splice(0, 1);
     fs.writeFileSync(hooks, JSON.stringify(installed));
     doctor('fail');
-    guards.splice(questionIndex, 0, originalQuestion!);
+    installed['repo-harness'].SessionStart.unshift(start!);
     fs.writeFileSync(hooks, JSON.stringify(installed));
     doctor('ok');
     fs.writeFileSync(hooks, '{}');
@@ -1036,7 +1033,7 @@ describe('doctor command (Phase 1C)', () => {
       const r = runDoctor(CLI_PORTS.doctor, repoRoot);
       const hooks = r.checks.find((c) => c.id === 'typed-hook-routes')!;
       expect(hooks.status).toBe('ok');
-      expect(hooks.detail).toContain('all 8 public routes');
+      expect(hooks.detail).toContain('all 6 public routes');
       expect(hooks.detail).toContain('typed in-process handler');
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);

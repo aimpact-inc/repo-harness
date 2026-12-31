@@ -39,8 +39,6 @@ export type AdapterHost = 'claude' | 'codex';
 export type RouteId =
   | 'default'
   | 'subagent'
-  | 'question'
-  | 'seat-tools'
   | 'inbox'
   | 'context'
   | 'mail-hint';
@@ -49,8 +47,6 @@ export type RouteId =
 export type HookHandlerId =
   | 'session-context'
   | 'return-channel'
-  | 'question-guard'
-  | 'antigravity-seat-tools'
   | 'subagent-context'
   | 'inbox'
   | 'stop'
@@ -69,14 +65,8 @@ export interface Route {
   /** Exactly one typed in-process handler owns this route. */
   readonly handler: HookHandlerId;
   /**
-   * A handler crash exits 2, so the host blocks the tool call. Only an
-   * admission route sets this: exit 2 on Stop or UserPromptSubmit would trap
-   * the user. Installer projections do not read this field.
-   */
-  readonly failClosed?: true;
-  /**
    * Errors, refusals, or invalid payloads exit 0 silently so the route never
-   * blocks or disrupts an active turn. Mutually exclusive with `failClosed`.
+   * blocks or disrupts an active turn.
    * Installer projections do not read this field.
    */
   readonly silentOnError?: true;
@@ -110,26 +100,6 @@ export const ROUTES: readonly Route[] = Object.freeze([
     hosts: ['claude'] as const,
     handler: 'return-channel',
     responsibility: 'Append the return-channel contract and standing orders to a Claude `Agent` prompt.',
-  }),
-  Object.freeze({
-    event: 'PreToolUse' as const,
-    routeId: 'question' as const,
-    matcher: 'AskUserQuestion',
-    hosts: Object.freeze(['claude', 'pi', 'antigravity'] as const),
-    handler: 'question-guard',
-    docMatcher: 'Pi: `ask_user_question`',
-    responsibility:
-      'Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices.',
-  }),
-  Object.freeze({
-    event: 'PreToolUse' as const,
-    routeId: 'seat-tools' as const,
-    // The Antigravity adapter supplies its host-specific matcher.
-    hosts: ['antigravity'] as const,
-    handler: 'antigravity-seat-tools',
-    failClosed: true as const,
-    responsibility:
-      'Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on orchestrator and non-light worker seats, and deny all other matched delegation and `schedule` tools.',
   }),
   Object.freeze({
     event: 'UserPromptSubmit' as const,

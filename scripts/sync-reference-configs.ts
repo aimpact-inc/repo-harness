@@ -11,7 +11,6 @@ import {
 } from "../src/effects/source-projection";
 import { TOOL_CATALOG, type ToolCatalogV1 } from "../src/core/tools/catalog";
 import { REVIEW_HAZARDS, REVIEW_HIGH_LIST, type ReviewHazardsV1, type ReviewHighListV1, type ReviewPathEntry } from "../src/core/board/acceptance-gate/hazards";
-import { antigravityHookMatcher } from "../src/cli/hook/host-adapter";
 import {
   ROUTE_HOSTS,
   ROUTES,
@@ -126,25 +125,8 @@ function escapeMarkdownCell(value: string): string {
   return value.replace(/\|/g, "\\|");
 }
 
-function antigravityRouteMatcher(route: Route): string | undefined {
-  if (route.event !== "PreToolUse" || !routeSupportsHost(route, "antigravity")) return undefined;
-  if (route.routeId === "question" || route.routeId === "seat-tools") {
-    return antigravityHookMatcher(route.routeId);
-  }
-  return undefined;
-}
-
 function routeMatcherCell(route: Route): string {
-  const agyMatcher = antigravityRouteMatcher(route);
-  if (route.matcher === undefined) {
-    if (agyMatcher !== undefined) return escapeMarkdownCell(`\`${agyMatcher}\``);
-    return escapeMarkdownCell(route.docMatcher ?? "all");
-  }
-  const parts: string[] = [];
-  if (route.docMatcher) parts.push(route.docMatcher);
-  if (agyMatcher) parts.push(`Antigravity: \`${agyMatcher}\``);
-  const base = `\`${route.matcher}\``;
-  return escapeMarkdownCell(parts.length > 0 ? `${base} (${parts.join(", ")})` : base);
+  return escapeMarkdownCell(route.docMatcher ?? (route.matcher ? `\`${route.matcher}\`` : "all"));
 }
 
 function routeHostsCell(route: Route): string {

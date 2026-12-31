@@ -17,7 +17,7 @@ issue ─▶ worktree + worker (targeted local checks) ─▶ ready PR + Require
 Keep three guardrails strict and everything else fast:
 
 1. **Worktree isolation:** every parallel writer runs in `/tmp/<repo>-wt-<slug>` (Windows `os.tmpdir()`), one writer per file.
-2. **OS sandbox + safety hooks:** `I1` (credentials, tokens, secrets) and `I2` (unauthorized file deletion or overwrite) fail closed.
+2. **RH's own actions:** `I1` (credentials, tokens, secrets) and `I2` (unauthorized file deletion or overwrite) fail closed. The host runtime controls edits and shell commands.
 3. **Green `Required / CI` + owner approval boundaries:** merge only on green `Required / CI` through `rh publication merge`, and require explicit owner approval for `I1`/`I2` changes, npm releases, and production deployments.
 
 Open PRs **ready** by default (`gh pr create`); use `--draft` only for stacked PRs waiting on an unmerged producer branch. Ordinary features, refactors, file splits, bug fixes, tests, and docs of **any line count** outside High/ADR/I1/I2/I3 are **Low**: 0 review seats, merging on green `Required / CI` + author checks + answered review-bot comments (no `tier:low` label required, inside and outside auto-pilot).

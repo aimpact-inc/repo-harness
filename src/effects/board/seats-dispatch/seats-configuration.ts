@@ -35,8 +35,6 @@ import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-updat
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from '../../configuration/global-configuration';
 import { hasInheritedZaiKey, piProviderAuthStatus } from '../../pi-host-probe';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../core/board/google-ai-ultra-models';
-import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv } from '../../pi-agent-dir';
-import { hasStagedPiUltraBearer } from './pi-ultra-launcher';
 import { runProcess } from '../../process-runner';
 import { resolveWindowsPathCommand } from '../../process-windows-launcher.mjs';
 import { HerdrCoreError, hcList } from '../../terminal/herdr-core';
@@ -431,16 +429,15 @@ export function resolveSeatRuntimeCommand(
 export function collectSeatPoolSnapshot(env: NodeJS.ProcessEnv = process.env, includeAgy = false): SeatPoolSnapshot {
   const which = (id: SeatRuntime) => resolveSeatRuntimeCommand(id, env);
   const piCommand = which('pi');
-  const hostCanCheckAuth = env[NATIVE_PI_AGENT_DIR_ENV] === undefined;
   const zaiEnvAuth = hasInheritedZaiKey(env);
   const pi: SeatPoolProbe = {
     ...emptySeatPoolProbe('pi', piCommand === null ? 'not_installed' : 'available'),
     platform: process.platform,
     zaiEnvAuth,
     ...(piCommand === null ? {} : { piProviders: {
-      zai: hostCanCheckAuth ? zaiPiProvider(env) : (zaiEnvAuth ? 'available' : 'signed_out'),
-      magpie: magpiePiProvider(nativePiAgentEnv(env)),
-      [PI_GOOGLE_AI_ULTRA_PROVIDER]: hostCanCheckAuth ? googleAiUltraPiProvider(env) : (hasStagedPiUltraBearer(env) ? 'available' : 'unknown'),
+      zai: zaiPiProvider(env),
+      magpie: magpiePiProvider(env),
+      [PI_GOOGLE_AI_ULTRA_PROVIDER]: googleAiUltraPiProvider(env),
     } }),
   };
   const commands = CATALOG_RUNTIMES.map(id => which(id) ?? '');
