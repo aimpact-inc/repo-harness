@@ -830,6 +830,7 @@ reviewed-through: d47f585bea3e428479eb82c250e5e94e9207a7f1
 - Mistake pattern: prove-update-across-a-removal
 - Prevention rule: In the pull request that removes a surface that a release installed, test the update from the published version: rh's unchanged entry and its record go, an edited one stays with its record, and old settings still load.
 - Enforced by: judgment
+- Promoted: #4784
 - Missed by: ci
 - Why: Three removals for 0.46.0 passed CI and broke the update from 0.45.0 or the release gate. #4643 left the copies of retired skills and dropped their records. #4657 removed migrations that the readers still needed. #4646 left the tarball smoke and the docs on the removed command. Late reviews found all three. The release rehearsal cannot run on such a pull request, because it needs a version that npm does not have.
 - Triggered by correction: bebeb18d2, #4647, 85080c867, #4675, 34f5d0786, #4653
