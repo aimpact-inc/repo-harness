@@ -52,6 +52,7 @@ Do not adopt Mingle's default long-lived conversation, shared memory across all 
 ### Roles
 
 - **PM Bot** is the persistent coordination identity and long-term maintainer configured for a project. The identity and configuration do not depend on a harness session, a conversation, or which entrance the user opens. The Bot may be idle without a running model. The existing owner-authorized configuration determines its harness and model; opening a page or a terminal does not change them.
+- **Brain (大脑)** is the product term for the Bot's replaceable execution configuration: harness and model, with the selected settings and eligible configured alternatives. Discover all OAR-provided harnesses as candidate Brains; do not maintain a four-harness whitelist. Eligibility to start is a separate capability, allowance and authorization determination. Switching the Brain never changes the project PM identity, knowledge, task or mail lifecycle. Do not build a second store or expose native sessions as Brain identities.
 - **Worker** is a role. The harness of the worker owns its permissions, sandbox, sub-agents and method.
 - **Review** is a task that the PM can dispatch. It is not a permanent seat.
 
@@ -150,7 +151,7 @@ A change of harness does not change what the PM knows, which tools it has or whe
 - **One contract.** All eligible configured harnesses use the same turn contract and the same MCP tools. Claude, Codex, Pi and Antigravity are the initial acceptance matrix, not a permanent whitelist. Harness differences stay behind the PM execution adapter. No PM rule, tool or prompt names a harness.
 - **Native sessions.** Resume is an optimization only. If a native session is lost, a new one with composed context continues the work.
 - **No tools-only condition.** The PM does not require a harness to run without its built-in tools. That condition is the reason why only Claude can run it now. The PM instructions say that workers write the code, and RH does not enforce this. A change to Claude Code tool grants still needs owner approval of the exact change. The environment chat keeps its own rule.
-- **Selection.** Each project names a default harness and model, and can name others in order. If one is definitively unavailable before a turn is submitted, the next eligible configured choice may run and the reply names it. If submission or an external effect is unknown, first reconcile durable records and project facts; never automatically replay the effect on another harness. The use of a listed harness is not a change of configuration. If none can start, the request and the mail stay queued, and the user sees the reason.
+- **Selection.** Each project configures a default Brain (harness and model), and can name other eligible Brains in order. If one is definitively unavailable before a turn is submitted, the next eligible configured choice may run and the reply names it. If submission or an external effect is unknown, first reconcile durable records and project facts; never automatically replay the effect on another harness. The use of a listed harness is not a change of configuration. If none can start, the request and the mail stay queued, and the user sees the reason.
 
 It is not verified that all four harnesses can use the PM tools through MCP in a non-interactive turn. Step 1 proves this first.
 
