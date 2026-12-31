@@ -14,7 +14,7 @@ import type { ArchctxProviderOptions } from '../src/core/architecture/contracts'
 import type { CapabilityOwnership } from '../src/core/capabilities/registry';
 import { parseIssueBranch } from '../src/effects/state/state-policy';
 import { CapabilityOwnershipError, resolveCapabilityOwnership } from '../src/effects/state/state-capability-ownership';
-import { agentNoticeFixture, noticeOwnership, noticeEnv, handlerNoticeAttempt, registryNoticeFixture, registryProjectedFixture, repeatUndeliveredNotice, unignoreNoticeState, writeNoticeRegistry, NOTICE_CAPABILITY } from './helpers/agent-notice';
+import { agentNoticeFixture, noticeOwnership, noticeEnv, handlerNoticeAttempt, registryNoticeFixture, registryProjectedFixture, repeatUndeliveredNotice, unignoreNoticeState, withHeldNoticeClock, writeNoticeRegistry, NOTICE_CAPABILITY } from './helpers/agent-notice';
 import { fixtureCommit, fixtureGit, fixtureWrite, writeStateMachine, STATE_MACHINE_ID } from './helpers/module-repository';
 
 const roots: string[] = [];
@@ -279,14 +279,14 @@ describe('AgentNotice', () => {
     collectAgentNotice(root, ownership, options, 'turn');
     expect(calls).toEqual([]);
     // End-to-end SessionStart handler on the missing-base checkout also preserves the task context section.
-    const handled = repeatUndeliveredNotice(() => getHandlerForRoute(getRoute('SessionStart', 'default')!).run({
+    const handled = repeatUndeliveredNotice(() => withHeldNoticeClock(() => getHandlerForRoute(getRoute('SessionStart', 'default')!).run({
       event: 'SessionStart',
       repoRoot: root,
       payload: { source: 'startup' },
       identity: { host: 'claude', sessionId: 'sess-missing-base', runId: 'run-missing-base', turnId: 'turn-missing-base' },
       env,
       now: new Date(),
-    }), handlerNoticeAttempt);
+    })), handlerNoticeAttempt);
     expect(handled.exitCode).toBe(0);
     expect(handled.sessionContexts?.find((section) => section.id === 'architecture-debt')?.content).toContain('[Architecture] posture:');
     // Negative: when the provider is disabled or the model manifest is absent, prepare does not run without a review base.
