@@ -53,11 +53,11 @@ function fixFor(diagnostic: CapabilityRegistryDiagnostic, mode: CapabilitySource
     case 'ARCHCONTEXT_OWNER_UNKNOWN':
       return mode === 'archcontext'
         ? 'rh arch validate'
-        : `bun scripts/capability-resolver.ts match --path ${diagnostic.path}`;
+        : `rh run capability-resolver match --path ${diagnostic.path}`;
     default:
       return mode === 'archcontext'
         ? 'rh arch validate'
-        : 'bun scripts/capability-resolver.ts validate';
+        : 'rh run capability-resolver validate';
   }
 }
 

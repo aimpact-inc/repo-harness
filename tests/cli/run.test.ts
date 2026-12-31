@@ -119,24 +119,40 @@ describe("run command", () => {
     }
   }, 30_000);
 
-  test("capability-resolver stays internal and runs nothing via rh run", () => {
+  test("rh run capability-resolver validates an adopted repository that has no scripts directory", () => {
     const tmp = mkdtempSync(join(tmpdir(), "repo-harness-capability-routes-"));
     try {
-      const marker = join(tmp, "ran");
-      const sourceRoot = writeSourceHelper(
-        tmp,
-        "capability-resolver.ts",
-        'require("fs").writeFileSync("ran", ""); process.exit(17);\n',
-        ["capability-resolver"],
+      expect(spawnSync("git", ["init", "-q"], { cwd: tmp }).status).toBe(0);
+      mkdirSync(join(tmp, ".ai/context"), { recursive: true });
+      mkdirSync(join(tmp, "src"), { recursive: true });
+      const registry = join(tmp, ".ai/context/capabilities.json");
+      const capability = {
+        id: "app-core",
+        domain: "app",
+        name: "core",
+        prefixes: ["src"],
+        architecture_module: "app/core",
+        contract_files: { agents: "src/AGENTS.md", claude: "src/CLAUDE.md" },
+        lsp_profile: "typescript-lsp",
+        verification_hints: [],
+      };
+      writeFileSync(registry, `${JSON.stringify({ version: 1, capabilities: [capability] }, null, 2)}\n`);
+      const run = (...args: string[]) => spawnSync(
+        "bun",
+        [CLI, "run", "capability-resolver", ...args],
+        { cwd: tmp, encoding: "utf-8" },
       );
-      const env = { ...process.env, REPO_HARNESS_SOURCE_ROOT: sourceRoot };
-      for (const id of ["capability-resolver", "capability-resolver.ts"]) {
-        const refused = spawnSync("bun", [CLI, "run", id, "list"], { cwd: tmp, encoding: "utf-8", env });
-        expect(refused.status).toBe(2);
-        expect(refused.stderr).toContain("Use `bun scripts/capability-resolver.ts`.");
-        expect(existsSync(marker)).toBe(false);
-      }
-      expect(listHelpers(packageRuntimeEnv()).map(item => item.id)).not.toContain("capability-resolver");
+
+      expect(existsSync(join(tmp, "scripts"))).toBe(false);
+      const valid = run("validate", "--format", "text");
+      expect(valid.status, valid.stderr).toBe(0);
+      const matched = run("match", "--path", "src/index.ts", "--format", "json");
+      expect(matched.status, matched.stderr).toBe(0);
+      expect(matched.stdout).toContain("app-core");
+
+      writeFileSync(registry, "{\n");
+      expect(run("validate", "--format", "text").status).not.toBe(0);
+      expect(listHelpers(packageRuntimeEnv()).map(item => item.id)).toContain("capability-resolver");
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }, 30_000);
 
