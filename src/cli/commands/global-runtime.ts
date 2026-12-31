@@ -2,7 +2,7 @@ import { requireHome } from "../../effects/repo-harness-home";
 import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { importBunBootstrapRecord } from "../../effects/host-config/tools";
 import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
-import { desktopInstallerCommand, hasDesktopArchive, isDesktopRuntime } from "../installer/desktop";
+import { desktopInstallerCommand, isDesktopRuntime } from "../installer/desktop";
 import { PACKAGE_ROOT } from "../installer/package-root";
 import { bunGlobalPackageRoot } from "../installer/skill-projection";
 import { installPiPackage, retirePiAntigravityAcpPackage } from '../installer/pi-package';
