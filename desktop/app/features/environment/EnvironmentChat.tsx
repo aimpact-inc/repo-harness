@@ -22,6 +22,7 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupTextarea,
+  Markdown,
   SheetContent,
   SheetDescription,
   SheetFooter,
@@ -93,7 +94,12 @@ function ToolRow(props: { readonly tool: EnvironmentChatToolV1 }) {
   );
 }
 
-function TurnRow(props: { readonly turn: EnvironmentChatTurnV1 }) {
+function TurnRow(props: {
+  readonly turn: EnvironmentChatTurnV1;
+  readonly pendingConfirmation: boolean;
+  readonly canPrepareConfirmation: boolean;
+  readonly onPrepareConfirmation: () => void;
+}) {
   // The calls show while the turn runs and fold when it ends; a press decides from then on.
   const pressed = signal<boolean | null>(null);
   const toolsShown = () => pressed() ?? props.turn.state === "running";
@@ -102,7 +108,9 @@ function TurnRow(props: { readonly turn: EnvironmentChatTurnV1 }) {
       <Card variant="muted" size="xs">
         <Text class="text-sm text-foreground">{props.turn.prompt}</Text>
       </Card>
-      <If when={props.turn.reply}>{(reply) => <Text class="text-sm text-foreground">{reply()}</Text>}</If>
+      <If when={props.turn.reply}>
+        {(reply) => <View testID={`environment-chat-reply-${props.turn.turn_id}`} class="min-w-0"><Markdown markdown={reply()} /></View>}
+      </If>
       <If when={props.turn.tools.length > 0}>
         <View class="items-start gap-1">
           <Button
@@ -124,9 +132,19 @@ function TurnRow(props: { readonly turn: EnvironmentChatTurnV1 }) {
         </View>
       </If>
       <View class="flex-row flex-wrap items-center gap-2">
-        <Badge variant={TURN_BADGE[props.turn.state]}>
-          {t(`environment.chat.turn.${props.turn.state}` as OperatorMessageKey)}
-        </Badge>
+        <If when={props.pendingConfirmation} else={
+          <Badge variant={props.turn.state === "completed" && props.turn.action_id !== null && props.turn.recheck === null ? "outline" : TURN_BADGE[props.turn.state]}>
+            {t(props.turn.state === "completed" && props.turn.action_id !== null && props.turn.recheck === null
+              ? "environment.chat.turn.noRepair"
+              : `environment.chat.turn.${props.turn.state}` as OperatorMessageKey)}
+          </Badge>
+        }>
+          <Badge variant="warning">{t("environment.chat.confirmation.waiting")}</Badge>
+          <Button testID={`environment-chat-confirm-${props.turn.turn_id}`} size="sm" variant="outline"
+            disabled={!props.canPrepareConfirmation} onPress={props.onPrepareConfirmation}>
+            {t("environment.chat.confirmation.prepare")}
+          </Button>
+        </If>
         <If when={props.turn.recheck}>
           {(recheck) => (
             <Badge
@@ -182,6 +200,7 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
   };
   const running = () => view()?.active_turn != null;
   const tooLong = () => environmentChatTextTooLongForSend(chat.draft());
+  const canPrepareConfirmation = () => !running() && !chat.sending() && chat.draft().trim() === "" && chat.repair() === null;
   const canSend = () =>
     !chat.sending() &&
     !running() &&
@@ -310,7 +329,17 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
                 }
               >
                 <Each of={view()?.turns ?? []} key={(turn) => turn.turn_id}>
-                  {(turn) => <TurnRow turn={turn()} />}
+                  {(turn) => (
+                    <TurnRow turn={turn()}
+                      pendingConfirmation={view()?.pending_seat_tiers_turn === turn().turn_id}
+                      canPrepareConfirmation={canPrepareConfirmation()}
+                      onPrepareConfirmation={() => {
+                        if (view()?.pending_seat_tiers_turn === turn().turn_id && canPrepareConfirmation()) {
+                          chat.setDraft(t("environment.chat.confirmation.message"));
+                        }
+                      }}
+                    />
+                  )}
                 </Each>
               </If>
             )}
