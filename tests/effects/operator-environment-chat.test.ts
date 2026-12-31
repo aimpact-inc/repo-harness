@@ -15,6 +15,7 @@ import {
   ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
   ENVIRONMENT_DOC_ZONES,
   environmentChatClaudeLaunchArgs,
+  environmentChatShowsSecret,
   environmentRecheckState,
   environmentRepairPlan,
   environmentRepairPrefill,
@@ -38,6 +39,7 @@ import { openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSessionOp
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { processExists } from '../../src/effects/process-group-termination';
+import { assertLinearRedactionScaling } from '../helpers/redaction-scaling';
 import { seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { FIXED_SEATS } from '../helpers/seat-config-fixture';
 
@@ -401,10 +403,14 @@ describe('environment chat contract', () => {
     for (const plain of ['{"hotkey":"ctrl+k","monkey":"example"}', `a = 'token=' # c\nn = "password: "`, 'token: [$a,$b]', 'token: {{ .Values.token | quote }}', '"api_key": [{\n', 'token: {value:', 'failed: token=[redacted]. Run: rh upgrade', 'token: [redacted]. Run it again', "'home.problem.key': 'Problem'"]) {
       expect(publicEnvironmentChatText(plain, null)).toBe(plain);
     }
-    const start = performance.now();
-    publicEnvironmentChatText(`${'a_'.repeat(9_900)}: "a"`, null);
-    expect(performance.now() - start).toBeLessThan(1_000);
+    expectLinear('a_', ': "a"');
   });
+
+  // Four times the text takes less than eight times the CPU time.
+  const expectLinear = (unit: string, end = '') => {
+    const run = (length: number) => () => { publicEnvironmentChatText(unit.repeat(length / unit.length | 0) + end, null); };
+    assertLinearRedactionScaling(JSON.stringify(unit), run(4_900), run(19_600));
+  };
 
   // Each text also comes as JSON text, one and two levels deep. The mask is the same at each level.
   const expectMasked = (cases: readonly (readonly [string, string])[]) => {
@@ -558,6 +564,53 @@ describe('environment chat contract', () => {
     expect(publicEnvironmentChatText('  1:password: a\n  2:  hunter2\n  3:b: c', null)).toBe('  1:password: [REDACTED]\n  3:b: c');
   });
 
+  test('a complete document hides each string below a secret name', () => {
+    expectMasked([
+      // Names with a space and other letters.
+      ...['API Key', 'client secret', 'DB Password', 'deploy key', '数据库_password', 'müller_password', 'db+password', 'db~password', 'db:password', "Bob's password", 'Connection String'].map(name => [`${name}: hunter2`, `${name}: [REDACTED]`] as const),
+      ['env:\n  API Key: hunter2', 'env:\n  API Key: [REDACTED]'],
+      ['env: {API Key: hunter2}', 'env: {API Key: [REDACTED]}'],
+      ['API Keys:\n  - hunter2', 'API Keys:\n  - [REDACTED]'],
+      ['API Key: |\n  hunter2', 'API Key: |\n  [REDACTED]'],
+      ['# Setup\n\nAPI Key: hunter2', '# Setup\n\nAPI Key: [REDACTED]'],
+      // A comment next to a TOML value, with quotes in it.
+      ['[api]\nfoo = 1# use """ for text\nkey = "hunter2"\nnote = """line"""', '[api]\nfoo = 1# use """ for text\nkey = "[REDACTED]"\nnote = """line"""'],
+      ['password = "hunter2"# it\'s old\nb = "c"', 'password = "[REDACTED]"# it\'s old\nb = "c"'],
+      // Values without a letter or a digit.
+      ['[api]\nkey = "!!!!!!!!"', '[api]\nkey = "[REDACTED]"'],
+      ['{"api":{"key":"!!!!!!!!"}}', '{"api":{"key":"[REDACTED]"}}'],
+      [`{"db_password":["''''''"]}`, '{"db_password":["[REDACTED]"]}'],
+      ['s: &p "🔑🔑"\npassword: *p', 's: &p "[REDACTED]"\npassword: [REDACTED]'],
+      ['s: &p |\n  !!!!\n  ####\npassword: *p', 's: &p |\n  [REDACTED]\npassword: [REDACTED]'],
+      // Words and placeholders that are values here.
+      ['[api]\nkey = "basic"', '[api]\nkey = "[REDACTED]"'],
+      ['[db.password]\nvalue = "Bearer"', '[db.password]\nvalue = "[REDACTED]"'],
+      ['x-api-key: Basic', 'x-api-key: [REDACTED]'],
+      ['{"passwords":"inherit"}', '{"passwords":"[REDACTED]"}'],
+      ['api_keys: inherit', 'api_keys: [REDACTED]'],
+      ['s: &p |\n  [hunter]\npassword: *p', 's: &p |\n  [REDACTED]\npassword: [REDACTED]'],
+      ['[db.password]\nvalue = "[REDACTED] hunter2"', '[db.password]\nvalue = "[REDACTED]"'],
+      [`{"token":"'$hunter2'"}`, '{"token":"[REDACTED]"}'],
+      ['password: "[]"', 'password: "[REDACTED]"'],
+    ]);
+    for (const plain of ['authorization: Basic', 'secrets: "inherit"', 'password: []', '[api]\nkey = "$API_KEY"', 'api_key: "<your-key>"', 'Read the docs for the token: here it stands', 'let heldKey: string | null = null;']) {
+      expect(publicEnvironmentChatText(plain, null)).toBe(plain);
+    }
+  });
+
+  test('the last check finds a value that the masks leave in a complete document', () => {
+    for (const text of ['API Key: hunter2', 'a: b\napi:\n  key: "!!!!"', '[db.password]\nvalue = "basic"', '{"passwords":["inherit"]}']) {
+      for (const raw of [text, JSON.stringify({ text })]) {
+        expect(environmentChatShowsSecret(raw, raw)).toBe(true);
+        expect(environmentChatShowsSecret(raw, publicEnvironmentChatText(raw, null))).toBe(false);
+      }
+    }
+    // The shown text is no document, but the value is still in it.
+    expect(environmentChatShowsSecret('token: hunter2-abc\na: b', 'token: [REDACTED] x\na: hunter2-abc')).toBe(true);
+    expect(environmentChatShowsSecret('token: hunter2-abc\na: b', 'token: [REDACTED] x\na: b')).toBe(false);
+    for (const text of ['token: $TOKEN', 'token: null', 'user: hunter2', '{"api_key":"<your-key>"}', 'tokens: 12k', 'authorization: Basic']) expect(environmentChatShowsSecret(text, text)).toBe(false);
+  });
+
   test('usual YAML, code and prose lines stay readable', () => {
     for (const text of ['api_key: $API_KEY # from the shell', 'password: ${{ secrets.PASSWORD }}', 'token: null', 'token: true', 'password: ""', 'secrets: inherit', 'secrets:\n  deploy:\n    required: true',
       'key: value', 'keys:\n- a', 'cache_key: a', 'max_tokens: 4096', 'tokens: 12k', 'tokens: 4,096 # c', 'tokens: [4096, 12k]', 'tokens:\n  color: {a: red}\n  b: c', '{"tokens":[{"a":"b"}]}', 'tokens: string[]', 'keys: many', 'hotkey: ctrl+k', 'token: string;', 'token: options.token,', 'use `token: string` here', 'apiKey: process.env.API_KEY,', 'pnpm check:token a',
@@ -567,9 +620,7 @@ describe('environment chat contract', () => {
     // An empty comment does not stop the scan.
     expect(publicEnvironmentChatText('#\na #\nb: c', null)).toBe('#\na #\nb: c');
     for (const unit of ['a', 'password: ', 'password:\n- a\n', '1-', '{token: ', '["', 'password: [']) {
-      const start = performance.now();
-      publicEnvironmentChatText(unit.repeat(19_900 / unit.length | 0), null);
-      expect(performance.now() - start).toBeLessThan(1_000);
+      expectLinear(unit);
     }
   });
 
