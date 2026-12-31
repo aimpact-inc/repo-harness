@@ -73,14 +73,33 @@ describe("herdr runtime pin has one source of truth", () => {
 
   test("each CI job installs hc from the pin before its tests", () => {
     const workflow = Bun.YAML.parse(readFileSync(CI_PATH, 'utf8')) as {
-      jobs: Record<string, { steps: Array<{ name?: string; uses?: string; if?: string; run?: string }> }>;
+      jobs: Record<string, { steps: Array<{ id?: string; name?: string; uses?: string; if?: string; run?: string }> }>;
     };
     for (const job of ['verify', 'test']) {
       const steps = workflow.jobs[job]!.steps;
       const core = steps.findIndex(step => step.name === 'Install pinned herdr-core runtime'
         && step.uses === './.github/actions/install-pinned-herdr-core');
+      const runner = steps.findIndex(step => step.run === (job === 'verify' ? 'bash scripts/check-ci.sh affected' : 'bash scripts/check-ci.sh functional'));
       expect(core, job).toBeGreaterThan(-1);
-      expect(steps[core]!.if, job).toBeUndefined();
+      expect(runner, job).toBeGreaterThan(core);
+      if (job === 'verify') {
+        // Only the SHA-bound, validated empty affected shard may skip both steps.
+        const download = steps.findIndex(step => step.uses === 'actions/download-artifact@v4');
+        const checkout = steps.findIndex(step => step.name === 'Verify selected checkout');
+        const shard = steps.findIndex(step => step.id === 'shard');
+        expect(download, job).toBeGreaterThan(-1);
+        expect(checkout, job).toBeGreaterThan(download);
+        expect(shard, job).toBeGreaterThan(checkout);
+        expect(core, job).toBeGreaterThan(shard);
+        expect(steps[shard]!.if, job).toBeUndefined();
+        expect(steps[shard]!.run, job).toContain('set -euo pipefail');
+        expect(steps[shard]!.run, job).toContain('bun scripts/select-test-suite.ts shard "$CI_SHARD"');
+        expect(steps[core]!.if, job).toBe("steps.shard.outputs.has_tests == 'true'");
+        expect(steps[runner]!.if, job).toBe("steps.shard.outputs.has_tests == 'true'");
+      } else {
+        expect(steps[core]!.if, job).toBeUndefined();
+        expect(steps[runner]!.if, job).toBeUndefined();
+      }
     }
     const step = herdrInstallStep();
     expect(step).toContain(`pin='${PIN_FILE}'`);
