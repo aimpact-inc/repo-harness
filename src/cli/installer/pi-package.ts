@@ -33,7 +33,7 @@ export function piPackagePresent(
 }
 
 export interface PiPackageStep {
-  readonly step: 'install Pi package' | 'remove retired Pi provider package';
+  readonly step: 'install Pi package' | 'release retired Pi provider package';
   readonly status: 'ok' | 'skipped' | 'failed';
   readonly detail: string;
   readonly command?: readonly string[];
@@ -193,22 +193,19 @@ export function removePiPackage(source: string, recorded: string, env: NodeJS.Pr
 }
 
 /**
- * `rh update` takes the antigravity-acp provider entry out of the Pi settings, because the owner retired that provider.
- * It removes only an entry that the ledger records as rh's, by the same rule as an uninstall; an absent entry releases
- * its record. An entry that changed since rh wrote it stops the step, and the detail names the Pi command to remove it.
+ * `rh update` gives up its record of the antigravity-acp provider, because the owner retired that provider. It does not
+ * change the Pi settings: rh can't tell its own entry from the same entry that the user installed later, and the rollback
+ * of an older parent can bring the record back (#4664). The detail names the Pi command that removes the package.
  */
 export function retirePiAntigravityAcpPackage(env: NodeJS.ProcessEnv = process.env): PiPackageStep {
-  const base = { step: 'remove retired Pi provider package' as const, created: false };
+  const base = { step: 'release retired Pi provider package' as const, created: false };
   try {
-    const retired = [...recordedPiPackages(env)].filter(([source]) => RETIRED_ANTIGRAVITY_ACP_PACKAGE.test(source));
+    const gate = openHostConfigGate({ env });
+    const retired = ownedPiPackages(env, gate).filter((source) => RETIRED_ANTIGRAVITY_ACP_PACKAGE.test(source));
     if (retired.length === 0) return { ...base, source: '', status: 'skipped', detail: 'no recorded entry of the retired provider' };
-    const sources = retired.map(([source]) => source).join(', ');
-    const edited = retired.find(([source, recorded]) => piPackageRemoval(source, recorded, env) === 'edited');
-    if (edited !== undefined) {
-      return { ...base, source: sources, status: 'failed', detail: `the Pi package entry changed since rh wrote it; run pi remove ${edited[0]}, then rh update` };
-    }
-    for (const [source, recorded] of retired) removePiPackage(source, recorded, env);
-    return { ...base, source: sources, status: 'ok', detail: 'removed the retired provider entry from the Pi settings' };
+    gate.releaseFragments(piSettingsPath(env), 'pi', retired.map((source) => piPackageSelector(source, env)));
+    const commands = retired.map((source) => `pi remove ${source}`).join('; ');
+    return { ...base, source: retired.join(', '), status: 'ok', detail: `rh no longer uses this provider and left the Pi settings unchanged. If the package is still installed, run: ${commands}` };
   } catch (error) {
     return { ...base, source: '', status: 'failed', detail: (error as Error).message };
   }

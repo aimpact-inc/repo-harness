@@ -9,14 +9,14 @@ import { installStateStatus, prepareInstallSelectionSwitch, readInstallState, ve
 import { ownedPath } from '../../src/effects/host-config/path-records';
 import { openHostConfigGate, rollbackHostConfigTransaction } from '../../src/effects/host-config/gate';
 import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
-import { hostConfigPaths } from '../../src/effects/host-config/store';
+import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { applyManagedHooks, buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { hostSkillRoot } from '../../src/effects/host-skill-roots';
 import { checkPiHost } from '../../src/cli/commands/doctor';
 import { dependencies } from '../../package.json';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
-import { installStateFixturePath, recordInstallOwnership, recordPiEntry, seedGlobalPackageFixture } from '../helpers/install-ownership';
+import { installStateFixturePath, recordInstallOwnership, recordPiEntries, recordPiEntry, seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
 import { bunGlobalPackageRoot } from '../../src/cli/installer/skill-projection';
 import { piAgentDir } from '../../src/effects/pi-agent-dir';
@@ -520,58 +520,48 @@ describe('Pi package and skill installation', () => {
     });
   });
 
-  test('the retirement removes the recorded antigravity-acp provider entry and releases an absent one', () => fixture(f => {
-    const retired = 'npm:pi-antigravity-acp-provider@0.1.23';
-    f.setPackages(['npm:other-package', retired]);
-    recordPiEntry(retired, f.env);
-    expect(ownedPiPackages(f.env)).toEqual([retired]);
-    expect(retirePiAntigravityAcpPackage(f.env)).toMatchObject({ status: 'ok', source: retired });
-    expect([f.packages(), ownedPiPackages(f.env)]).toEqual([['npm:other-package'], []]);
-    f.setPackages(['npm:other-package', retired]);
-    recordPiEntry(retired, f.env);
-    f.setPackages(['npm:other-package']);
-    expect(retirePiAntigravityAcpPackage(f.env)).toMatchObject({ status: 'ok', source: retired });
-    expect(ownedPiPackages(f.env)).toEqual([]);
+  const RETIRED_PROVIDER = 'npm:pi-antigravity-acp-provider@0.1.23';
+
+  test.each<[string, (f: ReturnType<typeof createFixture>) => void]>([
+    ['present', () => undefined],
+    ['absent', f => f.setPackages([f.source])],
+    ['edited', f => f.setPackages([f.source, { source: RETIRED_PROVIDER, extensions: [] }])],
+    ['in a file that is gone', f => rmSync(f.settings)],
+    ['in a malformed file', f => writeFileSync(f.settings, '{ "packages": [')],
+  ])('the retirement releases only the record of the antigravity-acp provider and leaves the settings unchanged (entry %s)', (_state, change) => fixture(f => {
+    f.setPackages([f.source, RETIRED_PROVIDER]);
+    recordPiEntries([f.source, RETIRED_PROVIDER], f.env);
+    change(f);
+    const before = existsSync(f.settings) ? readFileSync(f.settings, 'utf8') : null;
+    const step = retirePiAntigravityAcpPackage(f.env);
+    expect(step).toMatchObject({ status: 'ok', source: RETIRED_PROVIDER });
+    expect(step.detail).toContain(`pi remove ${RETIRED_PROVIDER}`);
+    expect(existsSync(f.settings) ? readFileSync(f.settings, 'utf8') : null).toBe(before);
+    expect(ownedPiPackages(f.env)).toEqual([f.source]);
     expect(retirePiAntigravityAcpPackage(f.env).status).toBe('skipped');
     expect(f.argv().some(args => args[0] === 'remove')).toBe(false);
   }));
 
-  test.each(['the entry', 'the settings file'])('a rollback after the retirement does not claim the provider entry that the user installs later (gone: %s)', gone => fixture(f => {
-    const retired = 'npm:pi-antigravity-acp-provider@0.1.23';
-    f.setPackages([f.source, retired]);
-    const content = readFileSync(f.settings, 'utf8');
-    openHostConfigGate({ env: f.env }).adopt(f.settings, { backup: null, externalChange: false, fragments: [f.source, retired].map((source) => {
-      const selector = `packages[${source}]`;
-      const range = jsonFragment.locate(content, selector)!;
-      return { owner: 'pi', selector, kind: 'add' as const, inserted: content.slice(range.start, range.end) };
-    }) });
-    if (gone === 'the entry') f.setPackages([f.source]);
-    else rmSync(f.settings);
-    const paths = hostConfigPaths(f.env);
-    const snapshot = readFileSync(paths.ledger);
+  test('the retirement of the only Pi record drops the file record and keeps the entry', () => fixture(f => {
+    f.setPackages([RETIRED_PROVIDER]);
+    recordPiEntry(RETIRED_PROVIDER, f.env);
     expect(retirePiAntigravityAcpPackage(f.env).status).toBe('ok');
-    // A later step of the update fails here. The entry of rh itself keeps its record.
-    rollbackHostConfigTransaction(paths, snapshot, mkdtempSync(join(f.env.HOME!, 'tx-')));
-    expect(ownedPiPackages(f.env)).toEqual([f.source]);
-    f.setPackages([f.source, retired]);
-    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('skipped');
-    expect(f.packages()).toEqual([f.source, retired]);
+    expect(readLedger(hostConfigPaths(f.env)).files).toEqual({});
+    expect(f.packages()).toEqual([RETIRED_PROVIDER]);
   }));
 
-  test.each(['malformed', 'a directory'])('a rollback keeps the claim when the settings are %s, because that does not prove that the entry is gone', state => fixture(f => {
+  test('a provider entry that the user installs after a rolled back update stays', () => fixture(f => {
+    f.setPackages([f.source, RETIRED_PROVIDER]);
+    recordPiEntries([f.source, RETIRED_PROVIDER], f.env);
     f.setPackages([f.source]);
-    recordPiEntry(f.source, f.env);
     const paths = hostConfigPaths(f.env);
-    const snapshot = readFileSync(paths.ledger);
-    const ledger = JSON.parse(snapshot.toString('utf8'));
-    // A step of the update released the record, and the file changed after that.
-    writeFileSync(paths.ledger, `${JSON.stringify({ ...ledger, fragments: [] }, null, 2)}\n`);
-    rmSync(f.settings);
-    if (state === 'malformed') writeFileSync(f.settings, '{ "packages": [');
-    else mkdirSync(f.settings);
-    const { unresolved } = rollbackHostConfigTransaction(paths, snapshot, mkdtempSync(join(f.env.HOME!, 'tx-')));
-    expect(unresolved).toHaveLength(1);
-    expect(readFileSync(paths.ledger).equals(snapshot)).toBe(true);
+    const ledger = readFileSync(paths.ledger);
+    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('ok');
+    // The parent of a failed update from an older release puts back the whole ledger, with the record of the provider.
+    writeFileSync(paths.ledger, ledger);
+    f.setPackages([f.source, RETIRED_PROVIDER]);
+    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('ok');
+    expect([f.packages(), ownedPiPackages(f.env)]).toEqual([[f.source, RETIRED_PROVIDER], [f.source]]);
   }));
 
   test('a failed staged write of the Pi settings keeps their bytes and the ownership record', () => fixture(f => {

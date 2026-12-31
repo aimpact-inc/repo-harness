@@ -2005,16 +2005,18 @@ function adoptFile(paths: HostConfigPaths, target: string, adoption: HostConfigA
   return 'adopted';
 }
 
-const fragmentKey = (record: FragmentRecord): string => `${record.owner}\0${record.selector}`;
-
-/** True when the file, or its text at `selector`, is absent. A file that rh can't read proves nothing. */
-function fragmentIsGone(path: HostPath, fileFormat: FileFormat | undefined, selector: string): boolean {
-  try {
-    const { observation, bytes } = observeFile(path);
-    if (!observation.existed) return true;
-    return bytes !== null && fragmentFormat(fileFormat, selector)?.strategy.locate(decode(bytes, path), selector) === null;
-  } catch { return false; }
+function releaseFragments(paths: HostConfigPaths, path: string, owner: string, selectors: readonly string[]): void {
+  const ledger = readLedger(paths);
+  const fragments = ledger.fragments.filter((entry) => entry.file !== path || entry.owner !== owner || !selectors.includes(entry.selector));
+  if (fragments.length === ledger.fragments.length) return;
+  const files = { ...ledger.files };
+  const last = !fragments.some((entry) => entry.file === path);
+  const released = last ? materialOf(files[path]!) : [];
+  if (last) delete files[path];
+  writeLedger(paths, { ...ledger, files, fragments, retired: retire(ledger.retired, released) });
 }
+
+const fragmentKey = (record: FragmentRecord): string => `${record.owner}\0${record.selector}`;
 
 /**
  * The rollback of the gate writes of one transaction on the ledger at `paths`,
@@ -2037,9 +2039,7 @@ function fragmentIsGone(path: HostPath, fileFormat: FileFormat | undefined, sele
  * fragment change) gets its record before the transaction only when the
  * caller already put the file back to that backup; otherwise the record
  * stays. A dropped file record stays dropped with its fragments and the
- * retirement of its vault copies (P4, #3227). An added fragment whose record
- * the transaction dropped stays dropped when the file or its text is absent,
- * also when other fragments of the file keep their records.
+ * retirement of its vault copies (P4, #3227).
  */
 export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: Buffer | null, transaction: string, options: Pick<HostConfigPathOptions, 'stage'> & {
   readonly piRules?: HostPath;
@@ -2051,7 +2051,6 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
   const releasedFiles = new Set(Object.keys(before.files).filter(path => !now.files[path] && !snapshotted.has(path)));
   const files = Object.fromEntries(Object.entries(before.files).filter(([path]) => !releasedFiles.has(path)));
   const releasedMaterial = new Set([...releasedFiles].flatMap((path) => materialOf(before.files[path]!)));
-  const releasedFragments = new Set<FragmentRecord>();
   for (const path of Object.keys(now.files) as HostPath[]) {
     if (snapshotted.has(path)) continue;
     const record = now.files[path]!;
@@ -2064,10 +2063,6 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
     if (path === options.piRules) {
       try { checkPiRulesPath(path); }
       catch (error) { unresolved.push((error as Error).message); continue; }
-    }
-    // An added entry that is gone has no text to own. Its claim stays released, so that a later entry of the user is not rh's.
-    for (const old of dropped) {
-      if (old.kind === 'add' && fragmentIsGone(path, previous?.format ?? fileFormatOf(path), old.selector)) releasedFragments.add(old);
     }
     if (!changed.length && !dropped.length && record.external_backup && record.external_backup !== previous?.external_backup) {
       const current = expectedOf(observeFile(path).observation, path);
@@ -2136,7 +2131,7 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
   const restored: HostConfigLedger = withDirectoryIdentities({
     ...before,
     files,
-    fragments: before.fragments.filter((entry) => !releasedFiles.has(entry.file) && !releasedFragments.has(entry)),
+    fragments: before.fragments.filter((entry) => !releasedFiles.has(entry.file)),
     retired: [...before.retired.filter((entry) => !releasedMaterial.has(entry.sha256)), ...now.retired.filter((entry) => releasedMaterial.has(entry.sha256))],
     paths: pathRecords,
     tools: rollbackTools(before.tools, now.tools),
@@ -2324,7 +2319,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
       keepUserPaths: refusePreview, adopt: refusePreview,
       revert: (only, revertOptions) => revertFiles(paths, only, { ...revertOptions, dryRun: true }, user),
       recordCodegraphRetired: refusePreview,
-      recorded,
+      recorded, releaseFragments: refusePreview,
     };
   }
   return {
@@ -2347,6 +2342,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     revert: (only, revertOptions) => revertFiles(paths, only, revertOptions ?? {}, user),
     adopt: (path, adoption) => adoptFile(paths, path, adoption, scope),
     recorded,
+    releaseFragments: (path, owner, selectors) => releaseFragments(paths, resolveFile(path), owner, selectors),
     recordCodegraphRetired: (host, release, recordOptions) => recordCodegraphRetired(paths, host, release, recordOptions),
   };
 }
