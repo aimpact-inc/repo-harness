@@ -1,15 +1,6 @@
 $ErrorActionPreference = "Stop"
-
-$PackageName = "repo-harness"
 $PackageVersion = if ($env:REPO_HARNESS_VERSION) { $env:REPO_HARNESS_VERSION } else { "latest" }
-$MinimumBunVersion = [Version]"1.4.0"
-# The Bun installer version whose writes were measured on Windows: a fresh Bun gets a bootstrap record only at this version.
-$BunBootstrapVersion = "1.5.0"
-$BunUninstallKey = "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Bun"
-$BunInstall = if ($env:BUN_INSTALL) { $env:BUN_INSTALL } else { Join-Path $HOME ".bun" }
-$BunBin = Join-Path $BunInstall "bin"
 $RepoHarnessHome = if ($env:REPO_HARNESS_HOME) { $env:REPO_HARNESS_HOME } else { Join-Path $HOME ".repo-harness" }
-$BunBootstrapRecord = Join-Path $HOME ".repo-harness\bootstrap\bun.json"
 # Official Node.js LTS zip for archctx (>=24 <27): kept private under ~/.repo-harness/runtime/node without touching user PATH or registry.
 $MinimumNodeVersion = [Version]"24.0.0"
 $MaximumNodeVersion = [Version]"27.0.0"
@@ -19,65 +10,6 @@ $NodeBootstrapShasums = @{
   "arm64" = "aae1d7736df4a9ba8d29aa4e15690b067f3444d19c1988ffddc9edfa7e9fc348"
 }
 $NodeBootstrapRoot = Join-Path $RepoHarnessHome "runtime\node"
-$OriginalPath = $env:PATH
-
-function Add-BunToPath {
-  if (Test-Path $BunBin) {
-    $env:PATH = "$BunBin$([System.IO.Path]::PathSeparator)$env:PATH"
-  }
-}
-
-function Test-Command($Name) {
-  return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
-}
-
-# The user Path value as text, unexpanded, with its registry kind.
-function Get-UserPath {
-  $Key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
-  try {
-    $Existed = $Key.GetValueNames() -contains "Path"
-    $Raw = if ($Existed) { [string]$Key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } else { "" }
-    $Kind = if ($Existed) { $Key.GetValueKind("Path").ToString() } else { $null }
-    return @{ Existed = $Existed; Raw = $Raw; Kind = $Kind }
-  } finally { $Key.Close() }
-}
-
-# The record that the first rh install moves into the host-config ledger: the Bun path, version and sha256, the directory,
-# the user Path entry and the registry key that the Bun installer created. rh never removes Bun.
-function Write-BunBootstrapRecord($Before) {
-  $Bun = Join-Path $BunBin "bun.exe"
-  $Record = [ordered]@{
-    installed_by = "rh-bootstrap"
-    version = $BunBootstrapVersion
-    path = $Bun
-    sha256 = "sha256:" + (Get-FileHash -Algorithm SHA256 -LiteralPath $Bun).Hash.ToLower()
-    directories = @(if ($Before.DirCreated) { $BunInstall })
-  }
-  $After = Get-UserPath
-  if ($After.Raw -ne $Before.Path.Raw -or $After.Existed -ne $Before.Path.Existed) {
-    $Inserted = if ($After.Raw.StartsWith($Before.Path.Raw, [StringComparison]::Ordinal)) { $After.Raw.Substring($Before.Path.Raw.Length) } else { "" }
-    $Entry = $Inserted.TrimStart(";")
-    if ($Entry -eq "" -or $Entry.Contains(";") -or ($Inserted -cne $Entry -and $Inserted -cne ";$Entry")) {
-      throw "bun_bootstrap_path_changed: the Bun installer changed the user Path other than by one appended entry; no bootstrap record written"
-    }
-    $Record.path_entry = [ordered]@{ entry = $Entry; inserted = $Inserted; kind = $After.Kind; value_existed = $Before.Path.Existed }
-  }
-  if (-not $Before.KeyExisted -and (Test-Path "Registry::$BunUninstallKey")) { $Record.registry_keys = @($BunUninstallKey) }
-  New-Item -ItemType Directory -Force -Path (Split-Path $BunBootstrapRecord) | Out-Null
-  [System.IO.File]::WriteAllText($BunBootstrapRecord, ($Record | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))
-}
-
-function Get-BunVersion {
-  if (-not (Test-Command "bun")) {
-    return $null
-  }
-  $RawVersion = (& bun --version 2>$null)
-  if ($RawVersion -match '^(\d+)\.(\d+)\.(\d+)') {
-    return [Version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
-  }
-  return $null
-}
-
 function Test-NodeVersionCompatible($Version) {
   return $null -ne $Version -and $Version -ge $MinimumNodeVersion -and $Version -lt $MaximumNodeVersion
 }
@@ -193,61 +125,54 @@ function Install-CompatibleNode {
   return $TargetNode
 }
 
+
+$Base = "https://github.com/aimpact-inc/repo-harness/releases"
+if ($PackageVersion -eq "latest") {
+  $Url = "$Base/latest/download"
+} elseif ($PackageVersion -match '^[0-9]+\.[0-9]+\.[0-9]+$') {
+  $Url = "$Base/download/v$PackageVersion"
+} else {
+  throw "Expected a release version such as 0.46.0"
+}
+$Cli = "The CLI alone, for a host without Desktop: bun add -g repo-harness; rh install"
+if ((Get-NodeBootstrapArch) -ne "x64") { throw "No Desktop archive for Windows on arm64. $Cli" }
+$Asset = "repo-harness-desktop-windows-x64.zip"
+$Destination = Join-Path $env:LOCALAPPDATA "Programs\Repo Harness"
 if ($env:REPO_HARNESS_DRY_RUN -eq "1") {
-  Write-Host "DRY RUN: would ensure Bun >= $MinimumBunVersion, ensure Node >= $MinimumNodeVersion and < $MaximumNodeVersion for archctx, install $PackageName@$PackageVersion, and verify rh --version."
-  exit 0
+  Write-Host "DRY RUN: $Url/$Asset -> $Destination"
+  return
 }
-
-Add-BunToPath
-
-$BunVersion = Get-BunVersion
-if ($null -eq $BunVersion -or $BunVersion -lt $MinimumBunVersion) {
-  $BunAction = if ($null -eq $BunVersion) { "Installing" } else { "Upgrading" }
-  # What the Bun installer can change, before it runs: the record of a fresh Bun names only what this run created.
-  $BunBefore = @{ DirCreated = -not (Test-Path $BunInstall); Path = Get-UserPath; KeyExisted = Test-Path "Registry::$BunUninstallKey" }
-  Write-Host "$BunAction Bun runtime $BunBootstrapVersion..."
-  & ([scriptblock]::Create((Invoke-RestMethod https://bun.sh/install.ps1))) -Version $BunBootstrapVersion
-  Add-BunToPath
-  if ($BunAction -eq "Installing") {
-    $InstalledBunVersion = Get-BunVersion
-    if ($null -eq $InstalledBunVersion -or $InstalledBunVersion.ToString() -ne $BunBootstrapVersion) {
-      throw "bun_bootstrap_version_mismatch: the Bun installer gave $InstalledBunVersion, and only $BunBootstrapVersion was measured; no bootstrap record written"
-    }
-    Write-BunBootstrapRecord $BunBefore
+# One release for all downloads, also when a new one appears between them.
+if ($PackageVersion -eq "latest") {
+  try {
+    $Response = (Invoke-WebRequest -UseBasicParsing -Method Head -Uri "$Base/latest").BaseResponse
+  } catch {
+    throw "Cannot find the latest release: $($_.Exception.Message) Nothing was installed. Run this installer again."
   }
+  # Windows PowerShell and PowerShell 7 name the final address differently.
+  $Final = if ($Response.ResponseUri) { $Response.ResponseUri } else { $Response.RequestMessage.RequestUri }
+  if ("$Final" -notmatch '/v([0-9]+\.[0-9]+\.[0-9]+)$') { throw "Cannot read a release version from $Final. Nothing was installed." }
+  $PackageVersion = $Matches[1]
+  $Url = "$Base/download/v$PackageVersion"
 }
-
-$BunVersion = Get-BunVersion
-if ($null -eq $BunVersion -or $BunVersion -lt $MinimumBunVersion) {
-  $FoundBunVersion = if ($null -eq $BunVersion) { "unknown" } else { $BunVersion.ToString() }
-  throw "Bun >= $MinimumBunVersion is required (found: $FoundBunVersion)."
-}
-
-$null = Install-CompatibleNode
-
-$PackageSpec = "$PackageName@$PackageVersion"
-Write-Host "Installing $PackageSpec with Bun..."
-& bun add -g $PackageSpec
-
-Add-BunToPath
-if (-not (Test-Command "rh")) {
-  throw "rh is not on PATH after installation."
-}
-
-$Version = (& rh --version)
-if (-not $Version) {
-  throw "rh installed, but version readback failed."
-}
-
-Write-Host "repo-harness $Version installed."
-Write-Host ""
-Write-Host "Next:"
-Write-Host "  rh install"
-Write-Host "  rh init --dry-run"
-
-$PathSep = [System.IO.Path]::PathSeparator
-if ("$PathSep$OriginalPath$PathSep" -notlike "*$PathSep$BunBin$PathSep*") {
-  Write-Host ""
-  Write-Host "To use rh in new shells, add to your PATH:"
-  Write-Host "  $BunBin"
+$Work = Join-Path ([IO.Path]::GetTempPath()) ("rh-desktop-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $Work | Out-Null
+try {
+  $Zip = Join-Path $Work $Asset
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri "$Url/$Asset.sha256" -OutFile "$Zip.sha256"
+    Invoke-WebRequest -UseBasicParsing -Uri "$Url/$Asset" -OutFile $Zip
+  } catch {
+    throw "Cannot download $Asset of release ${PackageVersion}: $($_.Exception.Message) Nothing was installed. Run this installer again. Releases before 0.46.0 have no Desktop archive. $Cli"
+  }
+  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash -ne (Get-Content "$Zip.sha256" -Raw).Trim()) {
+    throw "Desktop archive checksum mismatch"
+  }
+  Expand-Archive -LiteralPath $Zip -DestinationPath $Work
+  $Runtime = Join-Path $Work "Repo Harness\rh"
+  $env:REPO_HARNESS_NODE_BIN = Install-CompatibleNode
+  & "$Runtime\bin\bun.exe" --no-install --no-env-file "$Runtime\desktop\install-host.mjs" $Destination $PackageVersion
+  if ($LASTEXITCODE -ne 0) { throw "Desktop integration failed" }
+} finally {
+  Remove-Item -LiteralPath $Work -Recurse -Force
 }
