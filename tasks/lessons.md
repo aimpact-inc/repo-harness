@@ -1,6 +1,6 @@
 # Lessons
 
-reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
+reviewed-through: d47f585bea3e428479eb82c250e5e94e9207a7f1
 
 - Date: 2026-10-03
 - Name: Verify live state
@@ -628,9 +628,9 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Prevention rule: Before a release, run `rh update` from the published version on a host with old state: reordered hook fields, skill links and fleet files with no record, restored links and a new device number.
 - Enforced by: scripts/check-release-upgrade-rehearsal.sh
 - Missed by: ci
-- Why: `rh update` rolled back on the owner's Macs at 0.39.0, 0.39.1, 0.39.2, 0.40.0 and 0.44.0 because each release met host state that a fresh install does not have (#3984, #4015, #4023, #4034, #4108, #4492). The hosted rehearsal passed for 0.39.0 and 0.39.1, because it aged nothing on the parent install. #4036 added the device-number match at the host-config gate only; the fleet installer and four other callers kept the exact match, so the same fault stopped 0.44.0 and needed 0.44.1. #4534 added these states to the rehearsal, which runs by dispatch before a release and not on each PR. It covers only the states in its list, so a fix for a new state must add that state.
-- Triggered by correction: aecb30639, #4005, ad92acc73, #4017, 137233c40, #4025, c891f01f7, #4036, e81de6c2c, #4113, 7e50233a1, #4494
-- Seen: 6×
+- Why: `rh update` rolled back on the owner's Macs at 0.39.0, 0.39.1, 0.39.2, 0.40.0 and 0.44.0 because each release met host state that a fresh install does not have (#3984, #4015, #4023, #4034, #4108, #4492). The hosted rehearsal passed for 0.39.0 and 0.39.1, because it aged nothing on the parent install. #4036 added the device-number match at the host-config gate only; the fleet installer and four other callers kept the exact match, so the same fault stopped 0.44.0 and needed 0.44.1. #4534 added these states to the rehearsal, which runs by dispatch before a release and not on each PR. It covers only the states in its list, so a fix for a new state must add that state. For 0.46.0 the reordered hook fields in the rehearsal found that the update kept retired hook entries (#4756), after the pull requests that retired them had merged.
+- Triggered by correction: aecb30639, #4005, ad92acc73, #4017, 137233c40, #4025, c891f01f7, #4036, e81de6c2c, #4113, 7e50233a1, #4494, a2a3d2d97, #4756
+- Seen: 7×
 
 - Date: 2026-12-27
 - Name: Answer bot threads before merge
@@ -824,3 +824,23 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Why: Three offered repairs could not work. The seat migration error named `rh seats use <worker>`, which the newly installed CLI refuses for a worker seat (#4480). Ask agent to fix could not finish the worker tiers check, because the chat refused the offered command and had no tool that writes the table (#4548). It also could not finish the security config check until #4550 added a review command. The chat tests before #4548 used the Claude adapter and repository init checks, not these two. `tests/effects/operator-environment-chat.test.ts` covers both checks now, but not each check that offers a repair.
 - Triggered by correction: bbd4c05f3, #4480, a7caf08c1, #4548, 8972ee9eb, #4550
 - Seen: 3×
+
+- Date: 2026-12-31
+- Name: Update across a removal
+- Mistake pattern: prove-update-across-a-removal
+- Prevention rule: In the pull request that removes a surface that a release installed, test the update from the published version: rh's unchanged entry and its record go, an edited one stays with its record, and old settings still load.
+- Enforced by: judgment
+- Missed by: ci
+- Why: Three removals for 0.46.0 passed CI and broke the update from 0.45.0 or the release gate. #4643 left the copies of retired skills and dropped their records. #4657 removed migrations that the readers still needed. #4646 left the tarball smoke and the docs on the removed command. Late reviews found all three. The release rehearsal cannot run on such a pull request, because it needs a version that npm does not have.
+- Triggered by correction: bebeb18d2, #4647, 85080c867, #4675, 34f5d0786, #4653
+- Seen: 3×
+
+- Date: 2026-12-31
+- Name: Start the packed product
+- Mistake pattern: start-packed-server-not-only-version
+- Prevention rule: When `src/` imports a new package, name it as a runtime dependency and start the server from the packed file, not from the repository.
+- Enforced by: tests/bootstrap-files.test.ts
+- Missed by: ci
+- Why: `src/core/ci/feature-tree.ts` imported `yaml`, which only a development dependency installed. Every repository test passed, but an installed CLI could not start `rh serve` and no Desktop archive could be built from main (#4703, #4715). The test compares the imports of `src/` with the runtime dependencies.
+- Triggered by correction: 035676de5, #4722
+- Seen: 1×
