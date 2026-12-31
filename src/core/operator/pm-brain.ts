@@ -12,8 +12,16 @@ export interface PmToolBinding {
   readonly project_id: string;
   readonly binding_id: string;
   readonly transport: 'http' | 'stdio';
+  /** Whether the project tool server itself requires credentials. */
   readonly credential_required: boolean;
 }
+
+/** Actual adapter entry shape for this request; never credential values.
+ * A bridge can use stdio even when the target project server uses HTTP.
+ */
+export type PmAdapterRequest =
+  | { readonly kind: 'oar_mcp_entry'; readonly transport: PmToolBinding['transport']; readonly carries_credentials: boolean; readonly options: readonly string[] }
+  | { readonly kind: 'native_binding' };
 
 export interface PmRequestScope {
   readonly project_id: string;
@@ -23,6 +31,8 @@ export interface PmRequestScope {
   readonly policy_revision: string;
   readonly brain: PmBrain;
   readonly tools: PmToolBinding;
+  /** Requested adapter path and extra OAR option names, if any. */
+  readonly adapter: PmAdapterRequest;
 }
 
 /** A turn gets the current composed context. Context is not a grant. */
@@ -32,7 +42,7 @@ export interface PmHarnessRequest extends PmRequestScope {
 
 /** A read-only projection of the registered adapter and its OAR
  * InstallationSnapshot / SessionCapabilityDeclaration. Registration does
- * not establish that a harness can run a restricted PM turn.
+ * not establish that a harness can run an authorized PM turn.
  */
 export interface PmBrainCandidate {
   readonly id: string;
@@ -50,7 +60,9 @@ export interface PmBrainCandidate {
 export interface PmBrainEvidence {
   readonly scope: PmRequestScope;
   readonly configured: 'confirmed' | 'refused' | 'unknown';
-  readonly permissions: 'verified_current_pm_policy' | 'wider' | 'unknown';
+  readonly permissions: 'verified_authorized_policy' | 'not_authorized' | 'unknown';
+  /** Direct native binding evidence (e.g. installed Pi RPC), not OAR declarations. */
+  readonly native_binding?: { readonly installation: Readiness; readonly capability: Readiness };
   readonly tool_scope: 'verified_project_binding' | 'wrong' | 'unknown';
   readonly allowance: 'available' | 'unavailable' | 'unknown';
 }
@@ -67,38 +79,60 @@ export interface PmBrainReadiness {
   readonly status: 'evidence_complete' | 'unavailable' | 'unknown';
 }
 
+function identicalAdapter(a: PmAdapterRequest, b: PmAdapterRequest): boolean {
+  if (!isRecord(b)) return false;
+  if (a.kind === 'native_binding') return b.kind === 'native_binding';
+  return b.kind === 'oar_mcp_entry' && Array.isArray(b.options) && a.transport === b.transport && a.carries_credentials === b.carries_credentials
+    && a.options.length === b.options.length && a.options.every((option, index) => option === b.options[index]);
+}
+
 function identicalScope(a: PmRequestScope, b: PmRequestScope): boolean {
   return a.project_id === b.project_id && a.request_id === b.request_id && a.context_id === b.context_id
     && a.policy_revision === b.policy_revision && a.brain.harness === b.brain.harness && a.brain.model === b.brain.model
     && a.tools.project_id === b.tools.project_id && a.tools.binding_id === b.tools.binding_id
-    && a.tools.transport === b.tools.transport && a.tools.credential_required === b.tools.credential_required;
+    && a.tools.transport === b.tools.transport && a.tools.credential_required === b.tools.credential_required
+    && identicalAdapter(a.adapter, b.adapter);
 }
 
 function validScope(scope: PmRequestScope): boolean {
   return [scope.project_id, scope.request_id, scope.context_id, scope.policy_revision, scope.brain.model, scope.tools.binding_id]
     .every(value => typeof value === 'string' && value.trim() !== '')
-    && isAgentRuntimeId(scope.brain.harness) && scope.project_id === scope.tools.project_id;
+    && isAgentRuntimeId(scope.brain.harness) && scope.project_id === scope.tools.project_id
+    && (scope.tools.transport === 'http' || scope.tools.transport === 'stdio') && typeof scope.tools.credential_required === 'boolean'
+    && isRecord(scope.adapter) && (scope.adapter.kind === 'native_binding' || (scope.adapter.kind === 'oar_mcp_entry'
+      && (scope.adapter.transport === 'http' || scope.adapter.transport === 'stdio')
+      && typeof scope.adapter.carries_credentials === 'boolean'
+      && Array.isArray(scope.adapter.options)
+      && scope.adapter.options.every(option => typeof option === 'string' && /^[a-zA-Z][a-zA-Z0-9]*$/u.test(option)
+        && option !== 'mcpServers' && option !== 'mcpServerCredentials')
+      && new Set(scope.adapter.options).size === scope.adapter.options.length));
 }
 
-/** OAR's documented refusals apply at open. No declared refusal is not
- * evidence of effective restrictions. PM requires the existing scoped tools,
- * current instructions and native permission protection; a runtime that
- * cannot attach them through this adapter needs another verified path.
+/** OAR's documented refusals apply only to the adapter entry and
+ * options actually requested at open. They neither grant a permission
+ * nor establish effective policy. Native bindings have their own evidence.
  */
 export function pmBrainReadiness(request: PmHarnessRequest, candidate: PmBrainCandidate | null, evidence: PmBrainEvidence | null): PmBrainReadiness {
   const scopeValid = validScope(request) && request.context.trim() !== '';
+  const adapter = request.adapter;
+  const native = adapter.kind === 'native_binding';
   const bound = scopeValid && candidate?.id === request.brain.harness;
-  const mapped = bound && evidence !== null && identicalScope(request, evidence.scope) ? evidence : null;
-  const installation: Readiness = !bound || candidate.installation === null ? 'unknown'
-    : candidate.installation === 'available' ? 'observed' : 'unavailable';
+  const mapped = scopeValid && (native || bound) && evidence !== null && identicalScope(request, evidence.scope) ? evidence : null;
+  const installation: Readiness = native ? mapped?.native_binding?.installation ?? 'unknown'
+    : !bound || candidate.installation === null ? 'unknown'
+      : candidate.installation === 'available' ? 'observed' : 'unavailable';
   const caps = bound ? candidate.capabilities : null;
   const refusals = caps?.refusedSessionOptions;
-  const required = ['mcpServers', 'nativePermissions', 'userConfiguration', 'appendSystemPrompt', ...(request.tools.credential_required ? ['mcpServerCredentials'] : [])];
-  const capability: Readiness = required.some(name => refusals !== undefined && Object.hasOwn(refusals, name))
-    ? 'unavailable' : caps?.mcpTransports === undefined ? 'unknown'
-      : caps.mcpTransports.includes(request.tools.transport) ? 'observed' : 'unavailable';
+  const required = adapter.kind === 'oar_mcp_entry'
+    ? ['mcpServers', ...adapter.options, ...(adapter.carries_credentials ? ['mcpServerCredentials'] : [])]
+    : [];
+  const capability: Readiness = adapter.kind === 'native_binding' ? mapped?.native_binding?.capability ?? 'unknown'
+    : !scopeValid ? 'unknown'
+      : required.some(name => refusals !== undefined && Object.hasOwn(refusals, name)) ? 'unavailable'
+        : caps?.mcpTransports === undefined ? 'unknown'
+          : caps.mcpTransports.includes(adapter.transport) ? 'observed' : 'unavailable';
   const configuration: Readiness = mapped?.configured === 'confirmed' ? 'observed' : mapped?.configured === 'refused' ? 'unavailable' : 'unknown';
-  const permissions: Readiness = mapped?.permissions === 'verified_current_pm_policy' ? 'observed' : mapped?.permissions === 'wider' ? 'unavailable' : 'unknown';
+  const permissions: Readiness = mapped?.permissions === 'verified_authorized_policy' ? 'observed' : mapped?.permissions === 'not_authorized' ? 'unavailable' : 'unknown';
   const tool_scope: Readiness = mapped?.tool_scope === 'verified_project_binding' ? 'observed'
     : !scopeValid || mapped?.tool_scope === 'wrong' ? 'unavailable' : 'unknown';
   const allowance: Readiness = mapped?.allowance === 'available' ? 'observed' : mapped?.allowance === 'unavailable' ? 'unavailable' : 'unknown';

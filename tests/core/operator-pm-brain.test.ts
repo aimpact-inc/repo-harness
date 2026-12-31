@@ -5,11 +5,12 @@ const scope = {
   project_id: 'project-a', request_id: 'accepted-request-1', context_id: 'current-context-1', policy_revision: 'current-policy',
   brain: { harness: 'future-oar-runtime', model: 'native/model-v2' },
   tools: { project_id: 'project-a', binding_id: 'project-a-pm-server', transport: 'http', credential_required: true },
+  adapter: { kind: 'oar_mcp_entry', transport: 'http', carries_credentials: true, options: [] },
 } as const;
 const work: PmHarnessRequest = { ...scope, context: 'Current project facts and owner request.' };
 const candidate: PmBrainCandidate = { id: scope.brain.harness, installation: 'available', capabilities: { mcpTransports: ['http'] } };
 const proof: PmBrainEvidence = {
-  scope, configured: 'confirmed', permissions: 'verified_current_pm_policy', tool_scope: 'verified_project_binding', allowance: 'available',
+  scope, configured: 'confirmed', permissions: 'verified_authorized_policy', tool_scope: 'verified_project_binding', allowance: 'available',
 };
 
 test('open catalog registration, installation, MCP transport and owner-policy evidence are distinct', () => {
@@ -19,12 +20,54 @@ test('open catalog registration, installation, MCP transport and owner-policy ev
   expect(pmBrainReadiness(work, { ...candidate, installation: 'not_found' }, proof)).toMatchObject({ installation: 'unavailable', status: 'unavailable' });
   expect(pmBrainReadiness(work, { ...candidate, capabilities: null }, proof)).toMatchObject({ capability: 'unknown', status: 'unknown' });
   expect(pmBrainReadiness(work, { ...candidate, capabilities: { mcpTransports: [] } }, proof)).toMatchObject({ capability: 'unavailable', status: 'unavailable' });
-  for (const option of ['mcpServers', 'mcpServerCredentials', 'nativePermissions', 'userConfiguration', 'appendSystemPrompt']) {
+  for (const option of ['mcpServers', 'mcpServerCredentials']) {
     expect(pmBrainReadiness(work, { ...candidate, capabilities: { mcpTransports: ['http'], refusedSessionOptions: { [option]: 'not supported' } } }, proof).status).toBe('unavailable');
   }
-  expect(pmBrainReadiness(work, candidate, { ...proof, permissions: 'wider' })).toMatchObject({ permissions: 'unavailable', status: 'unavailable' });
+  expect(pmBrainReadiness(work, candidate, { ...proof, permissions: 'not_authorized' })).toMatchObject({ permissions: 'unavailable', status: 'unavailable' });
   expect(pmBrainReadiness(work, candidate, { ...proof, allowance: 'unavailable' })).toMatchObject({ allowance: 'unavailable', status: 'unavailable' });
   expect(pmBrainReadiness(work, candidate, { ...proof, allowance: 'unknown' })).toMatchObject({ allowance: 'unknown', status: 'unknown' });
+});
+
+test('only actually requested options affect OAR adapter capability; policy proof stays independent', () => {
+  for (const option of ['nativePermissions', 'userConfiguration', 'appendSystemPrompt']) {
+    const refused: PmBrainCandidate = {
+      ...candidate, capabilities: { mcpTransports: ['http'], refusedSessionOptions: { [option]: 'not supported' } },
+    };
+    expect(pmBrainReadiness(work, refused, proof).status).toBe('evidence_complete');
+    expect(pmBrainReadiness(work, refused, { ...proof, permissions: 'unknown' }).status).toBe('unknown');
+    expect(pmBrainReadiness(work, refused, { ...proof, permissions: 'not_authorized' }).status).toBe('unavailable');
+    const requested: PmHarnessRequest = { ...work, adapter: { ...scope.adapter, options: [option] } };
+    expect(pmBrainReadiness(requested, candidate, proof)).toMatchObject({ permissions: 'unknown', status: 'unknown' });
+    expect(pmBrainReadiness(requested, refused, { ...proof, scope: requested })).toMatchObject({ capability: 'unavailable', status: 'unavailable' });
+  }
+});
+
+test('an explicitly described stdio entry is checked independently of its credential-requiring project server', () => {
+  const bridged: PmHarnessRequest = { ...work, adapter: { ...scope.adapter, transport: 'stdio', carries_credentials: false } };
+  const stdio: PmBrainCandidate = {
+    ...candidate, capabilities: { mcpTransports: ['stdio'], refusedSessionOptions: { mcpServerCredentials: 'not supported' } },
+  };
+  expect(pmBrainReadiness(bridged, stdio, proof)).toMatchObject({ capability: 'observed', permissions: 'unknown', status: 'unknown' });
+  expect(pmBrainReadiness(bridged, stdio, { ...proof, scope: bridged }).status).toBe('evidence_complete');
+  expect(pmBrainReadiness(bridged, stdio, { ...proof, scope: bridged, tool_scope: 'wrong' })).toMatchObject({ tool_scope: 'unavailable', status: 'unavailable' });
+  const withCredentials: PmHarnessRequest = { ...bridged, adapter: { ...scope.adapter, transport: 'stdio', carries_credentials: true } };
+  expect(pmBrainReadiness(withCredentials, stdio, { ...proof, scope: withCredentials })).toMatchObject({ capability: 'unavailable', status: 'unavailable' });
+  expect(pmBrainReadiness(bridged, { ...stdio, capabilities: { mcpTransports: ['http'] } }, { ...proof, scope: bridged })).toMatchObject({ capability: 'unavailable', status: 'unavailable' });
+});
+
+test('direct native binding uses its own installation and tool capability evidence rather than OAR declarations', () => {
+  const direct: PmHarnessRequest = { ...work, brain: { harness: 'pi', model: 'provider/model' }, adapter: { kind: 'native_binding' } };
+  const wrongCatalog: PmBrainCandidate = {
+    id: 'pi', installation: 'not_found', capabilities: { mcpTransports: [], refusedSessionOptions: { mcpServers: 'not supported' } },
+  };
+  const nativeProof: PmBrainEvidence = {
+    ...proof, scope: direct, native_binding: { installation: 'observed', capability: 'observed' },
+  };
+  expect(pmBrainReadiness(direct, wrongCatalog, nativeProof).status).toBe('evidence_complete');
+  expect(pmBrainReadiness(direct, null, nativeProof).status).toBe('evidence_complete');
+  expect(pmBrainReadiness(direct, wrongCatalog, { ...proof, scope: direct })).toMatchObject({ installation: 'unknown', capability: 'unknown', status: 'unknown' });
+  expect(pmBrainReadiness(direct, wrongCatalog, { ...nativeProof, permissions: 'not_authorized' })).toMatchObject({ permissions: 'unavailable', status: 'unavailable' });
+  expect(pmBrainReadiness(direct, null, { ...nativeProof, native_binding: { installation: 'observed', capability: 'unavailable' } })).toMatchObject({ capability: 'unavailable', status: 'unavailable' });
 });
 
 test('a switched Brain retains project identity but needs its own current evidence', () => {
@@ -35,6 +78,7 @@ test('a switched Brain retains project identity but needs its own current eviden
   expect(pmBrainReadiness({ ...work, tools: { ...work.tools, binding_id: 'other-server' } }, candidate, proof).status).toBe('unknown');
   expect(pmBrainReadiness({ ...work, policy_revision: 'new-policy' }, candidate, proof).status).toBe('unknown');
   expect(pmBrainReadiness({ ...work, context_id: 'new-context' }, candidate, proof).status).toBe('unknown');
+  expect(pmBrainReadiness({ ...work, adapter: { ...scope.adapter, carries_credentials: false } }, candidate, proof).status).toBe('unknown');
 });
 
 /** Native OAR records retain the prompt's caller-provided inputId and
@@ -56,6 +100,7 @@ const ended = (kind: string) => ({ kind: 'ended', result: control, outcome: { ki
 test('withhold alone before calling prompt is confirmed not submitted; accepted completion is not a business result', () => {
   expect(classifyPmAttempt(work, { kind: 'withheld_before_prompt', scope })).toEqual({ delivery: 'not_submitted', turn: 'not_started' });
   expect(classifyPmAttempt(work, { kind: 'withheld_before_prompt', scope: { ...scope, request_id: 'other' } })).toEqual({ delivery: 'uncertain', turn: 'unknown' });
+  expect(classifyPmAttempt(work, { kind: 'withheld_before_prompt', scope: { ...scope, adapter: { ...scope.adapter, carries_credentials: false } } })).toEqual({ delivery: 'uncertain', turn: 'unknown' });
   expect(observe(ended('completed'))).toEqual({ delivery: 'accepted', turn: 'completed' });
   expect(observe({ ...ended('completed'), result: { ...control, response: { ...response, body: { kind: 'accepted', queued: 'adapter' } } } })).toEqual({ delivery: 'accepted', turn: 'unknown' });
   expect(observe({ kind: 'handled', result: control, disposition: { kind: 'handled', requestId: request.id, inputId: work.request_id, seq: 4 } })).toEqual({ delivery: 'accepted', turn: 'handled' });
