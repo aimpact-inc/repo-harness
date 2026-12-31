@@ -365,6 +365,7 @@ export async function startOperatorServer(
       ...options.pm_chat, store: whiteboard, read_github: readGithub, read_docs: readDocsCache, read_features: readFeatureTreeCache,
       read_work: createPmWorkRead({
         env: options.env, read_github: readGithub, run_process: options.pm_chat?.run_process,
+        read_boards: boardReads,
         read_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot,
       }),
     });

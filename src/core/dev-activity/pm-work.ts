@@ -7,6 +7,7 @@ export interface PmIssue {
   readonly labels: readonly string[];
   readonly updated_at: string;
   readonly closed_at: string | null;
+  readonly comments?: number;
 }
 
 /** `null` when GitHub did not answer. */

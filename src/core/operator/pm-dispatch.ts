@@ -48,8 +48,11 @@ const CONFIRMED_HEADER = `${SCOPE_CHANGE_HEADER} confirmed`;
 export const changeNotice = (issue: number, changed: number, url: string): string =>
   `The PM wrote on issue #${changed}: ${url} Read it before you go on. Then post a comment on issue #${issue} with these two lines, so that the PM knows that you have it:\n${CONFIRMED_HEADER}\nRe: ${url}`;
 
+export const changeConfirmation = (page: BoardCommentPageV1, url: string) =>
+  protocolComments(page, CONFIRMED_HEADER).find(comment => field(comment.body, 'Re') === url);
+
 export const confirmsChange = (page: BoardCommentPageV1, url: string): boolean =>
-  protocolComments(page, CONFIRMED_HEADER).some(comment => field(comment.body, 'Re') === url);
+  changeConfirmation(page, url) !== undefined;
 
 type Turns = readonly PmChatTurnV1[];
 /** A line of news that broke off with its turn is told again, but not for ever. */
