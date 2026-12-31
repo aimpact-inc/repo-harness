@@ -292,11 +292,13 @@ const SHELL_COMMAND = /^"\$\((?:[^()"\n]|(?<=[ =])"[^"\n]*"(?=[ )]))*\)"/u;
 const LISTED_HEADER = /^(?:-[a-z0-9]{0,64}H|--(?:proxy-)?header)$/iu;
 const HEADER_ITEM = new RegExp(String.raw`^(?<flag>-[a-z0-9]{0,64}H|--(?:proxy-)?header=)?[ \t]*${HEADER_NAME}:[ \t]*`, 'iu');
 // A header line, also after a list or quote marker or a backtick. A name without `-` needs a value of one word,
-// and a capital when the line is not a complete string.
+// and a capital when the line is not in a string.
 const HEADER_LINE = /(?:^[ \t]*(?<marks>(?:(?:[-*<>+]|\d+\.)[ \t]+)*)|(?<=^|[\s,[({=:"'])(?<tick>`)[ \t]*)(?<name>[\w-]+)[ \t]*:[ \t]*/gmu;
 const HEADER_WORD = /^(?:(?:token|bearer|basic|digest|apikey)[ \t]+)?\S+$/iu;
 // A scheme that is alone, a number, a boolean or a workflow expression in a header line stays readable.
 const HEADER_PLAIN = /^(?:bearer|basic|true|false|null|\d+|\$\{\{[^{}]*\}\})$/iu;
+// A line of code in a string, for example `token: string;` or `auth: {`.
+const TYPE_WORD = /^(?:(?:string|number|boolean|unknown|object|any)[,;]?|[^\p{L}\p{N}]*)$/u;
 const ESCAPE = /^\\(?:u([0-9a-f]{4})|([nrtbf"'\\/]))/iu;
 const ESCAPES: Readonly<Record<string, string>> = { n: '\n', r: '\n', t: '\t', b: ' ', f: ' ' };
 
@@ -356,8 +358,8 @@ function textStrings(text: string): { strings: TextString[]; unsure: { start: nu
     // An escape outside a string shows that the text is a part of a string.
     if (char === '\\') lineAt(at++);
     if (char !== '"' && (char !== "'" || /[\p{L}\p{N}]$/u.test(text.slice(Math.max(0, at - 1), at)) && !/(?:^|[^\w'"])[bfru]{1,2}$/iu.test(text.slice(Math.max(0, at - 3), at)))) continue;
-    // The `'s` after `config.toml` in backticks or brackets opens no string. After a quote it can be a part of a value.
-    if (char === "'" && /^[`"')\]}]'s(?![\w'])/u.test(text.slice(Math.max(0, at - 1), at + 3))) {
+    // The `'s` after `config.toml` in backticks, brackets or bold text opens no string. After a quote it can be a part of a value.
+    if (char === "'" && /^[`"'*)\]}]'s(?![\w'])/u.test(text.slice(Math.max(0, at - 1), at + 3))) {
       lineAt(at);
       if (!/["']/u.test(text[at - 1]!)) continue;
     }
@@ -490,7 +492,7 @@ function entrySpans(text: string): RedactionSpan[] {
       const value = view.slice(start).split(tick ?? '\n', 1)[0]!.split('\n', 1)[0]!.trimEnd();
       if (HEADER_PLAIN.test(value)) continue;
       const whole = name!.includes('-') || /^authorization$/iu.test(name!) && ((marks ?? '') === '' || nested && match.index === 0);
-      const capital = /^(?:[A-Z]|authorization$)/u.test(name!) || nested && match.index === 0 && !view.trimEnd().includes('\n');
+      const capital = /^(?:[A-Z]|authorization$)/u.test(name!) || nested && !TYPE_WORD.test(value);
       if (whole || capital && HEADER_WORD.test(value)) hide(name!, start, value);
     }
 
