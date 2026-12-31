@@ -22,6 +22,7 @@ import type { SeatPoolV1 } from '../../core/board/seats-dispatch/seat-pool';
 import type { SetupSnapshotV2 } from '../../core/setup/types';
 import type { SecurityFinding, SecurityScanReport } from '../../core/security/scan-report';
 import { publishFileByRename } from '../atomic-append';
+import type { SharedSettingsRefusal } from './global-cli';
 import { toolInput, type HostTool } from './host-tools';
 
 /**
@@ -46,6 +47,8 @@ export interface EnvironmentChatToolPorts {
   readonly check: (signal: AbortSignal) => Promise<EnvironmentSetupRead>;
   /** Runs `rh <argv>` with no shell; `ok` when it exited 0. The directory is HOME, or the one that `check` reads. */
   readonly run_rh: (argv: readonly string[], signal: AbortSignal, directory?: 'home' | 'setup_check') => Promise<EnvironmentRhResult>;
+  /** Why the settings that the global rh also reads may not change now; null when they may. */
+  readonly shared_settings_refusal: () => Promise<SharedSettingsRefusal | null>;
   /** The roots of the registered repositories; a write under one is refused. */
   readonly code_roots: () => readonly string[];
 }
@@ -202,6 +205,8 @@ function confirmedCommand(context: EnvironmentChatToolContext, note: RecordTool,
       if (turn === null || turn.action_id !== null || turn.turn_id === proposal.turn_id) {
         return refuse('repair', options.apply, 'confirmation_required', 'The user must confirm the previewed list in a later message.');
       }
+      const blocked = await context.ports.shared_settings_refusal();
+      if (blocked !== null) return refuse('repair', options.apply, blocked.code, `${blocked.message} Give the user this command: ${blocked.next_action}`);
       clear();
       const result = await run(proposal.input, ['--expected-revision', proposal.revision], signal);
       if (!result.ok) return failed('repair', options.apply, result.stderr);
@@ -396,6 +401,8 @@ export function environmentChatTools(context: EnvironmentChatToolContext): reado
       if (plan.kind === 'seat_tiers') return refuse('use_seat_tiers_tools');
       if (plan.kind === 'security_review') return refuse('use_security_review_tools');
       if (plan.kind === 'command_only') return refuse(plan.reason, { command_for_user: check.command });
+      const blocked = await context.ports.shared_settings_refusal();
+      if (blocked !== null) return refuse(blocked.code, { message: blocked.message, command_for_user: blocked.next_action });
       const { ok } = await context.ports.run_rh(plan.argv, signal);
       note('repair', 'run_repair_action', ok ? 'ok' : 'failed');
       return ok ? reply({ result: 'ran' }) : { content: [{ type: 'text', text: reply({ result: 'command_failed' }) }], isError: true };
@@ -422,18 +429,22 @@ export function environmentChatTools(context: EnvironmentChatToolContext): reado
    * of the old file, then an atomic rename. `contentOf` makes the new content
    * from the old file, or names the refusal.
    */
-  const writeDoc = (
+  const writeDoc = async (
     name: string,
     path: unknown,
     contentOf: (zone: EnvironmentDocZone, before: string | null) => { readonly ok: true; readonly content: string } | { readonly ok: false; readonly code: string },
   ) => {
-    const refuse = (code: string, file: string | null = null) => {
+    const refuse = (code: string, file: string | null = null, extra: Readonly<Record<string, unknown>> = {}) => {
       note('write', name, 'refused', file, code);
-      return { content: [{ type: 'text' as const, text: reply({ refused: code }) }], isError: true };
+      return { content: [{ type: 'text' as const, text: reply({ refused: code, ...extra }) }], isError: true };
     };
     if (context.turn() === null) return refuse('no_active_turn');
     const place = placeRequestedDoc(context, path);
     if (!place.ok) return refuse(place.code);
+    if (place.zone.id === 'repo_harness_config') {
+      const blocked = await context.ports.shared_settings_refusal();
+      if (blocked !== null) return refuse(blocked.code, place.display, { message: blocked.message, command_for_user: blocked.next_action });
+    }
     const target = join(realpathSync(context.home), place.relative);
     let before: string | null;
     try { before = readExisting(target); } catch { return refuse('not_a_file', place.display); }
