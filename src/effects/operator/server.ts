@@ -40,6 +40,8 @@ import { assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expe
 import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute } from './write-channel';
 import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute } from './agents-settings-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
+import { OPERATOR_PM_CONFIGURATION_READ_ROUTE, OPERATOR_PM_CONFIGURATION_APPLY_ROUTE } from '../../core/operator/pm-configuration';
+import { admitPmConfigurationChannel, pmConfigurationWriteRoute, readPmConfiguration } from './pm-configuration-route';
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
 import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
@@ -125,6 +127,8 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'pm_chat', method: 'GET', pattern: OPERATOR_PM_CHAT_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_thread_read', method: 'POST', pattern: OPERATOR_PM_THREAD_READ_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_input_status', method: 'POST', pattern: OPERATOR_PM_INPUT_STATUS_ROUTE.source, write: false }),
+  Object.freeze({ id: 'pm_configuration_read', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_READ_ROUTE.source, write: false }),
+  Object.freeze({ id: 'pm_configuration_apply', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true }),
   Object.freeze({ id: 'whiteboard_goal', method: 'POST', pattern: OPERATOR_WHITEBOARD_GOAL_ROUTE.source, write: true }),
@@ -444,6 +448,7 @@ export async function startOperatorServer(
     reportingLanguageWriteRoute(options.language_settings),
     documentationLanguageWriteRoute(options.env),
     projectProfileWriteRoute(options.env),
+    pmConfigurationWriteRoute(options.env),
     seatsSettingsWriteRoute(options.env),
     seatOverridesWriteRoute(options.env),
     seatOverridesRevokeWriteRoute(options.env),
@@ -535,6 +540,12 @@ export async function startOperatorServer(
       });
       return;
     }
+    if (OPERATOR_PM_CONFIGURATION_READ_ROUTE.test(pathname)) {
+      if (write) await readPmConfiguration({ request, response, url, headOnly }, writeToken, options.env);
+      else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, { Allow: OPERATOR_WRITE_ALLOWED_METHODS });
+      return;
+    }
+    if (OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.test(pathname) && !admitPmConfigurationChannel({ request, response, url, headOnly })) return;
     const writeMatch = matchWriteRoute(pathname);
     if (pathname === OPERATOR_CONVERSATION_READ_PATH || pathname === OPERATOR_CONVERSATION_CLOSE_PATH
       || (writeMatch && conversation.writeRoutes.includes(writeMatch.route))) {

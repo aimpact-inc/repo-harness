@@ -282,9 +282,11 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-send");
     await app.waitFor("id:pm-failure");
     expect(app.texts().join("\n")).toContain("The message has a recognized credential.");
+    await app.clear("id:pm-input");
     await app.type("id:pm-input", "wait");
     await app.press("id:pm-send");
     await app.waitFor("id:pm-stop-unavailable");
+    expect(app.texts("id:pm-turn-1").join("\n")).toContain("wait");
     expect(app.shows("id:pm-stop")).toBe(false);
     await app.type("id:pm-input", "second request");
     await app.press("id:pm-send");

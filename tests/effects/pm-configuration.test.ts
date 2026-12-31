@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { pmConfigurationPath, decodePmConfigurationView, decodePmConfigurationResult } from '../../src/core/operator/pm-configuration';
+import { startOperatorServer } from '../../src/effects/operator/server';
 import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -222,4 +225,48 @@ test.skipIf(process.platform === 'win32')('identical configured PM sections keep
     expect(changed.pm_config_revision).not.toBe(created.pm_config_revision);
     expect(readFileSync(f.file)).toEqual(bytes);
   } finally { f.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('native PM settings channel verifies owner token, exact selected clone, CAS and audited replay', async () => {
+  const f = fixture();
+  const server = await startOperatorServer({ host: '127.0.0.1', port: 0, env: f.env });
+  try {
+    const path = pmConfigurationPath(f.registration);
+    const post = (suffix: string, body: unknown, headers: Record<string,string> = {}) => fetch(server.url + path + suffix, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-repo-harness-write-token': server.write_token, ...headers }, body: JSON.stringify(body),
+    });
+    expect((await fetch(server.url + path + '/read')).status).toBe(405);
+    expect((await post('/read', {}, {'x-repo-harness-write-token':'wrong'})).status).toBe(403);
+    expect((await post('/read', {}, {origin: server.url})).status).toBe(403);
+    expect((await post('/read', {extra:true})).status).toBe(400);
+    expect((await post('/read?extra=true', {})).status).toBe(400);
+    const read = await post('/read', {});
+    expect(read.status).toBe(200);
+    const initial = decodePmConfigurationView(await read.json(), f.registration);
+    expect(initial.pm).toBeNull();
+    expect(existsSync(f.file)).toBe(false);
+    const payload = { request_id: randomUUID(), expected_revision: initial.config_revision, brains };
+    expect((await post('/apply', payload, {origin: server.url})).status).toBe(403);
+    expect((await post('/apply', payload, {'x-repo-harness-write-token':'wrong'})).status).toBe(403);
+    expect((await post('/apply', {...payload, permission: 'disabled'})).status).toBe(400);
+    expect((await post('/apply?extra=true', payload)).status).toBe(400);
+    expect(existsSync(f.file)).toBe(false);
+    const applied = await post('/apply', payload);
+    expect(applied.status).toBe(200);
+    const result = decodePmConfigurationResult(await applied.json(), f.registration);
+    expect(result).toMatchObject({changed:true, pm:{pm_id:'pm-101',brains}});
+    const saved = readFileSync(f.file,'utf8');
+    const replay = await post('/apply',payload);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(result);
+    expect(readFileSync(f.file,'utf8')).toBe(saved);
+    expect((await post('/apply',{...payload,request_id:randomUUID()})).status).toBe(409);
+    expect((await post('/apply',{...payload,brains:otherBrains})).status).toBe(409);
+    const fresh = decodePmConfigurationView(await (await post('/read',{})).json(),f.registration);
+    expect(fresh.config_revision).toBe(result.config_revision);
+    expect(fresh.pm?.brains).toEqual(brains);
+    expect(() => decodePmConfigurationView(fresh,'another-clone')).toThrow();
+    expect(() => decodePmConfigurationView({...fresh,config_file:f.file},f.registration)).toThrow();
+    expect(JSON.stringify(fresh)).not.toContain(f.home);
+  } finally { await server.close(); f.close(); }
 });
