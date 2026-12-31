@@ -65,7 +65,7 @@ function orchestratorDefault(config: Record<string, unknown>, section: Record<st
     const launch = launched ?? { ...seat, fleet };
     const restriction = piUltraSeatRestriction(launch, { ...host, piSubAgentModels });
     // Another sub-agent list does not help a seat that is blocked.
-    const blocked = restriction === 'pi_ultra_sandbox_required' ? SEAT_POOL_REASONS[restriction] : unavailablePiSeat(launch, { unavailable_pi_providers });
+    const blocked = unavailablePiSeat(launch, { unavailable_pi_providers });
     return { seat, fits: launched !== null, restriction, blocked };
   });
   const { seat, fits, restriction, blocked } = routes.find(route => route.fits && route.blocked === null) ?? routes.find(route => route.fits) ?? routes[0]!;

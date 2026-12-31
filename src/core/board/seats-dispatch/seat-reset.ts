@@ -7,6 +7,8 @@ export type ResetSeat = 'orchestrator';
 
 /** The env of a reset seat, set only by `rh seats argv` with `--repository-id`. */
 export const SEAT_ENV = 'REPO_HARNESS_SEAT';
+/** Every seat launch sets this, also one without a label or a mailbox key. */
+export const SEAT_CONTEXT_ENV = 'REPO_HARNESS_SEAT_CONTEXT';
 export const SEAT_REPOSITORY_ENV = 'REPO_HARNESS_SEAT_REPOSITORY';
 /** The mailbox binding key of this seat process, given only through the environment. */
 export const SEAT_MAILBOX_KEY_ENV = 'REPO_HARNESS_SEAT_MAILBOX_KEY';

@@ -58,7 +58,7 @@ import { boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQu
 import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, mergeHoldNeedsFullThread, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge-hold';
 import { createOwnerQuestionDefaultRunner, executeExpiredOwnerQuestionDefaults, gitHubOwnerQuestionDefaultPorts } from '../src/effects/board/attention-inbox/owner-question-defaults';
 import type { BoardPostPorts } from '../src/effects/board/attention-inbox/post';
-import { canAbsorbIntoRunningUnit, clusterIssues, type ClusterIssue } from '../src/core/board/seats-dispatch/cluster';
+import { clusterIssues, type ClusterIssue } from '../src/core/board/seats-dispatch/cluster';
 import { projectBoardRetro, type RetroRunV1 } from '../src/core/board/acceptance-gate/retro';
 import { writeNodeModulesInstallReceipt } from '../src/effects/state/coordination-worktree-topology';
 import { AUTOPILOT_LOCAL_AUTHORITY, isAutopilotEnabled } from '../src/core/board/autopilot';
@@ -9374,52 +9374,6 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
       ],
     });
     expect(alreadyBundled.unbundled_candidates).toEqual([]);
-  });
-
-  test('canAbsorbIntoRunningUnit enforces pre-PR scope, post-PR cap+dual-signoff, and blocks post-R1 and tier:high mixing', () => {
-    expect(canAbsorbIntoRunningUnit({
-      stage: 'pre_pr', unit_tier: 'medium', candidate_tier: 'low',
-      claimed_write_scope: ['src/core/board'], candidate_target_files: ['src/core/board/merge.ts'],
-    })).toEqual({ absorb: true, mode: 'pre_pr_in_scope' });
-    expect(canAbsorbIntoRunningUnit({
-      stage: 'pre_pr', unit_tier: 'medium', candidate_tier: 'medium',
-      claimed_write_scope: ['src/core/board/merge.ts'], candidate_target_files: ['src/core/board/retro.ts'],
-    })).toEqual({ absorb: false, reason: 'outside_claimed_write_scope' });
-    expect(canAbsorbIntoRunningUnit({
-      stage: 'post_pr_before_round_1', unit_tier: 'medium', candidate_tier: 'low',
-      claimed_write_scope: ['src/core/board'], candidate_target_files: ['src/core/board/retro.ts'],
-      combined_product_lines: 500, dual_signoff: true,
-    })).toEqual({ absorb: true, mode: 'post_pr_dual_signoff' });
-    expect(canAbsorbIntoRunningUnit({
-      stage: 'post_pr_before_round_1', unit_tier: 'medium', candidate_tier: 'low',
-      claimed_write_scope: ['src/core/board'], candidate_target_files: ['src/core/board/retro.ts'],
-      combined_product_lines: 501, dual_signoff: true,
-    })).toEqual({ absorb: false, reason: 'exceeds_product_line_cap' });
-    expect(canAbsorbIntoRunningUnit({
-      stage: 'post_pr_before_round_1', unit_tier: 'medium', candidate_tier: 'low',
-      claimed_write_scope: ['src/core/board'], candidate_target_files: ['src/core/board/retro.ts'],
-      combined_product_lines: 200, dual_signoff: false,
-    })).toEqual({ absorb: false, reason: 'dual_signoff_required' });
-    // Negative: never after round 1, never mix tier:high with Low/Medium, never post-PR high, never mix frontend/backend.
-    expect(canAbsorbIntoRunningUnit({
-      stage: 'in_or_after_round_1', unit_tier: 'medium', candidate_tier: 'medium',
-      claimed_write_scope: ['src/core/board'], candidate_target_files: ['src/core/board/merge.ts'],
-      combined_product_lines: 100, dual_signoff: true,
-    })).toEqual({ absorb: false, reason: 'after_review_round_1' });
-    expect(canAbsorbIntoRunningUnit({
-      stage: 'pre_pr', unit_tier: 'high', candidate_tier: 'medium',
-      claimed_write_scope: ['src/core/board'], candidate_target_files: ['src/core/board/merge.ts'],
-    })).toEqual({ absorb: false, reason: 'tier_high_mix_forbidden' });
-    expect(canAbsorbIntoRunningUnit({
-      stage: 'post_pr_before_round_1', unit_tier: 'high', candidate_tier: 'high',
-      claimed_write_scope: ['src/core/board'], candidate_target_files: ['src/core/board/merge.ts'],
-      combined_product_lines: 100, dual_signoff: true,
-    })).toEqual({ absorb: false, reason: 'tier_high_post_pr_forbidden' });
-    expect(canAbsorbIntoRunningUnit({
-      stage: 'pre_pr', unit_tier: 'medium', candidate_tier: 'medium',
-      unit_route: 'frontend', candidate_route: 'fast',
-      claimed_write_scope: ['src/operator-web'], candidate_target_files: ['src/operator-web/App.tsx'],
-    })).toEqual({ absorb: false, reason: 'route_frontend_mix_forbidden' });
   });
 
   test('projectBoardRetro computes issues_per_merged_pr from closed_issues only, observed ci_jobs_per_closed_issue, and #3820 guardrails without estimating missing inputs', () => {

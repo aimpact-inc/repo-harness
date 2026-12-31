@@ -684,8 +684,8 @@ describe('worker pane questions through the inbox route', () => {
   });
 });
 
-describe('seat sandbox mailbox reach', () => {
-  test('the seat sandbox allowlist discovers the live mailbox socket path', async () => {
+describe('seat mailbox reach', () => {
+  test('the launcher discovers the live mailbox socket path', async () => {
     const home = makeHome();
     const env = baseEnv(home);
     mkdirSync(join(home, '.repo-harness', 'mailbox'), { recursive: true });

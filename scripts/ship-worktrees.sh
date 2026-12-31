@@ -881,7 +881,7 @@ ship_linked_pr() {
   if [[ "$DRY_RUN" -eq 0 ]]; then
     [[ "$(git rev-parse "$gate_base_ref^{commit}")" == "$(closeout_journal_field "$closeout_journal_dir/meta.json" base_sha)" ]] || fail "base changed before push"
     local scanned_head
-    scanned_head="$("$BUN_BIN" "$helper_dir/merge-gate.ts" fingerprint --base "$gate_base_ref" --format sha)" || fail "candidate security scan failed"
+    scanned_head="$("$BUN_BIN" "$helper_dir/merge-gate.ts" pre-push --base "$gate_base_ref" --format sha)" || fail "candidate security scan failed"
     [[ "$scanned_head" == "$verified_sha" ]] || fail "candidate changed during security scan"
   fi
   ship_transaction_phase candidate_frozen "$verified_sha"

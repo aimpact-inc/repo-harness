@@ -3,11 +3,11 @@ import { resolve, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { API } from 'typescript/unstable/async';
 import { createVirtualFileSystem } from 'typescript/unstable/fs';
-import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isObjectLiteralExpression, isPropertyAssignment, isShorthandPropertyAssignment, isPropertyAccessExpression, isIdentifier, isVariableDeclaration, isNewExpression, isStringLiteralLikeNode, SyntaxKind, type Node } from 'typescript/unstable/ast';
+import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isImportDeclaration, isExportDeclaration, NodeFlags, isObjectLiteralExpression, isPropertyAssignment, isShorthandPropertyAssignment, isPropertyAccessExpression, isIdentifier, isVariableDeclaration, isNewExpression, isStringLiteralLikeNode, SyntaxKind, type Node } from 'typescript/unstable/ast';
 import { getLeadingCommentRanges, getTrailingCommentRanges } from 'typescript/unstable/ast/scanner';
 import { createPathEvaluator, walk } from './lib/path-values';
 
-export type PathReference = { path: string; operation: 'data' | 'execute' | 'literal' | 'constructed'; rooted: boolean; start: number; end: number };
+export type PathReference = { path: string; operation: 'data' | 'execute' | 'literal' | 'constructed' | 'module' | 'metadata-kind'; rooted: boolean; start: number; end: number; specifier?: string };
 export type SourceEvidence = { start: number; end: number; reason: string; paths?: string[] };
 export const sourceEvidence = new Map<string, SourceEvidence[]>();
 const cache = new Map<string, PathReference[]>();
@@ -21,7 +21,8 @@ export const sourceKey = (file: string, source: string) => file + ':' + createHa
 type CacheFile = { analyzer: string; entries: Record<string, { references: PathReference[]; evidence: SourceEvidence[] }> };
 const range = (value: any) => Number.isInteger(value?.start) && Number.isInteger(value?.end);
 const validReference = (value: any) => range(value) && typeof value.path === 'string' && typeof value.rooted === 'boolean'
-  && ['data', 'execute', 'literal', 'constructed'].includes(value.operation);
+  && ['data', 'execute', 'literal', 'constructed', 'module', 'metadata-kind'].includes(value.operation)
+  && (value.operation === 'module' ? typeof value.specifier === 'string' && value.specifier.startsWith('./') : value.specifier === undefined);
 const validEvidence = (value: any) => range(value) && typeof value.reason === 'string'
   && (value.paths === undefined || (Array.isArray(value.paths) && value.paths.every((path: unknown) => typeof path === 'string')));
 
@@ -101,6 +102,7 @@ export async function discoverPathReferences(entries: readonly (readonly [string
       sourceEvidence.set(key, evidence);
       const found = new Map<string, PathReference>();
       const add = (value: string, operation: PathReference['operation'], node: Node, proven = certain(node), filesystemRead = false) => {
+        const specifier = operation === 'module' ? value : undefined;
         value = value.replaceAll('\\', '/');
         const rooted = proven && value.startsWith(root + '/') && !value.startsWith(root + '/*');
         if (product && !filesystemRead && !value.startsWith(root + '/')) return;
@@ -109,8 +111,8 @@ export async function discoverPathReferences(entries: readonly (readonly [string
         value = value.replace(/^(?:\.\/|\*\/)+/, '').replace(/\/$/, '');
         if (filesystemRead) value = value.replace(/^(?:\.\.\/)+/, '');
         if (!value || value === '*' || value === '.' || value.startsWith('../') || value.includes('\n')) return;
-        const reference = { path: value, operation, rooted, start: node.getStart(), end: node.getEnd() };
-        found.set(operation + ':' + rooted + ':' + value, reference);
+        const reference = { path: value, operation, rooted, start: node.getStart(), end: node.getEnd(), ...(specifier === undefined ? {} : { specifier }) };
+        found.set(operation + ':' + rooted + ':' + value + (specifier === undefined ? '' : ':' + specifier), reference);
       };
       // Prune only a proven intermediate directory. Returned, exported, spread,
       // defaulted or otherwise opaque values retain their conservative data edge.
@@ -151,6 +153,36 @@ export async function discoverPathReferences(entries: readonly (readonly [string
           && entry.name.getText().replace(/['"]/g, '') === name);
         return entry && isPropertyAssignment(entry) ? entry.initializer : entry && isShorthandPropertyAssignment(entry) ? entry.name : undefined;
       };
+      // Type-only metadata use is narrower than a filesystem stat. Require an
+      // actual named node:fs import, a const result, and every captured use to
+      // be a missing-value check or a zero-argument file-kind predicate.
+      const metadataKindOnly = (node: Node): boolean => {
+        if (!isCallExpression(node) || !isIdentifier(node.expression) || !['lstatSync', 'statSync'].includes(node.expression.text)) return false;
+        const name = node.expression.text;
+        const imported = nodes.some(candidate => isImportDeclaration(candidate)
+          && isStringLiteralLikeNode(candidate.moduleSpecifier) && ['node:fs', 'fs'].includes(candidate.moduleSpecifier.text)
+          && nodes.some(part => isIdentifier(part) && part.text === name && part.parent.kind === SyntaxKind.ImportSpecifier
+            && part.parent.getText() === name && part.parent.parent.parent.parent === candidate));
+        if (!imported || !nodes.filter(candidate => isIdentifier(candidate) && candidate.text === name).every(candidate =>
+          candidate.parent.kind === SyntaxKind.ImportSpecifier || (isCallExpression(candidate.parent) && candidate.parent.expression === candidate))) return false;
+        const declaration = node.parent;
+        if (!isVariableDeclaration(declaration) || declaration.initializer !== node || !isIdentifier(declaration.name)
+          || !(declaration.parent.flags & NodeFlags.Const) || /^export\b/.test(declaration.parent.parent.getText())) return false;
+        const refs = nodes.filter(candidate => isIdentifier(candidate) && candidate !== declaration.name
+          && bindingFor(candidate) === declaration);
+        const equality = new Set([SyntaxKind.EqualsEqualsEqualsToken, SyntaxKind.ExclamationEqualsEqualsToken]);
+        return refs.length > 0 && refs.every(ref => {
+          const parent = ref.parent;
+          if (isBinaryExpression(parent) && equality.has(parent.operatorToken.kind)) {
+            const other = parent.left === ref ? parent.right : parent.right === ref ? parent.left : undefined;
+            return !!other && (other.kind === SyntaxKind.NullKeyword || (isIdentifier(other) && other.text === 'undefined'));
+          }
+          return isPropertyAccessExpression(parent) && parent.expression === ref
+            && ['isDirectory', 'isSymbolicLink', 'isFile'].includes(parent.name.text)
+            && isCallExpression(parent.parent) && parent.parent.expression === parent
+            && parent.parent.arguments.length === 0;
+        });
+      };
       const launcherArguments = new Set<Node>();
       const enclosedByLauncher = (node: Node): boolean => {
         for (let parent: Node | undefined = node; parent; parent = parent.parent) {
@@ -179,7 +211,7 @@ export async function discoverPathReferences(entries: readonly (readonly [string
               for (const path of [target, `${target}.ts`, `${target}.tsx`, `${target}/index.ts`, `${target}/index.tsx`]) add(path, 'execute', node, certain(node.arguments?.[0]));
             }
           }
-          if (readers.has(operation)) for (const value of values(node.arguments?.[0])) add(value, 'data', node, certain(node.arguments?.[0]), true);
+          if (readers.has(operation)) for (const value of values(node.arguments?.[0])) add(value, metadataKindOnly(node) ? 'metadata-kind' : 'data', node, certain(node.arguments?.[0]), true);
           if (launchers.has(operation)) {
             const args = [...(node.arguments ?? [])];
             const options = args.find(arg => object(arg));
@@ -215,7 +247,14 @@ export async function discoverPathReferences(entries: readonly (readonly [string
           }
         }
         if (!product && isStringLiteralLikeNode(node) && !rootedFragment(node) && !enclosedByLauncher(node)
-          && (/[\/\\]/.test(node.text) || /^[\w.-]+\.[\w]+$/.test(node.text))) add(node.text, 'literal', node);
+          && (/[\/\\]/.test(node.text) || /^[\w.-]+\.[\w]+$/.test(node.text))) {
+          const parent = node.parent;
+          const moduleSpecifier = node.text.startsWith('./') && (isImportDeclaration(parent) || isExportDeclaration(parent))
+            && parent.moduleSpecifier === node;
+          // The selector resolves the module against its exact source tree. An
+          // unresolved module remains the original conservative path literal.
+          add(node.text, moduleSpecifier ? 'module' : 'literal', node);
+        }
       }
       cache.set(key, [...found.values()]);
     }

@@ -50,7 +50,7 @@ function piShell(env: NodeJS.ProcessEnv, cwd: string, defaultShell: string, trus
   const agentDirectory = env.PI_CODING_AGENT_DIR ? absolute(env.PI_CODING_AGENT_DIR, 'PI_CODING_AGENT_DIR') : join(env.HOME ?? homedir(), '.pi', 'agent');
   const projectFile = join(cwd, '.pi', 'settings.json');
   const project = settingsShellPath(projectFile);
-  // The probe runs before the seat sandbox exists, so a program that a pull request names must never reach it.
+  // This probe starts a process on behalf of RH. A review checkout cannot choose the executable.
   if (project && !trustProject) {
     throw new PiShellError('pi_shell_refused', `${projectFile} selects a shell, and a review seat does not run a shell that the reviewed checkout names. Use another review route.`);
   }

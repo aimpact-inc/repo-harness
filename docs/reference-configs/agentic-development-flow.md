@@ -7,7 +7,7 @@
 ## Daily Flow
 Direct Development in the current session is the default for single-writer features, refactors, and bug fixes, including work that delegates read-only research or diff review. Read-only assistance, concurrent writers, and persistent IPDD are independent axes: read-only helpers do not force PR splitting or coordination issues. Explore core contracts and prove one vertical path before adding file-disjoint concurrent writers (Collaborative Development) or multiple PRs. Enter `repo-harness-issue-flow` (Batch Development, with a dedicated `orchestrator` seat) only for multi-writer file-disjoint batches, cross-session handoff or recovery, or unattended auto-pilot queues. Mode selection uses no new config file, enum, or state machine.
 
-1. Read the current request and `AGENTS.md`. If the repository has a [whiteboard](whiteboard.md), read its goal and the sections of your part. Load architecture or worker techniques only when relevant.
+1. Read the current request and `AGENTS.md`. If the repository has a [whiteboard](whiteboard.md), read its goal and the sections of your part. Load architecture or worker techniques only when relevant. In Evidence-Driven Development (EDD), scope the work to the intended observable outcome or affected code. For user-visible changes, use `repo-harness-feature-tree` and read only the relevant feature branch and scenarios, if present. For changes that affect an architecture decision or responsibility, read the relevant ADRs and trace the owning code and architecture facts. Do not load the full feature tree or architecture model for routine fixes.
 2. Open a branch; isolate a worktree when concurrent edits overlap. Preserve unrelated work.
 3. Make small, bounded commits. Record the goal, scope, changes, verification, risk and rollback in the PR description. Ordinary tasks need no separate plan, contract, review, notes or approval file. Record a one-time decision in the issue.
 4. Freeze the candidate and run the required checks once. For code, use the project typecheck and affected tests where applicable. For prose only, check the changed documents. Keep checks that the project requires for every change. Reviewers and closeout consume the same evidence. Reopen acceptance only for blocking defects or changed inputs that affect the result. Record non-blocking improvements separately; do not change the frozen candidate for them.
@@ -22,8 +22,18 @@ Direct Development in the current session is the default for single-writer featu
 - Prefer the platform and its standard library, then installed dependencies.
   Use the smallest direct solution. Remove obsolete code before adding layers.
 - Keep comments that explain active invariants, race windows and failure modes.
-- For a bug, prefer a focused regression that fails before the fix. Select tests
-  by observable risk at the runtime boundary. Include error and recovery paths.
+- For a bug, reproduce the failure before the fix when feasible, then verify
+  the correction. A focused regression is preferred, not a mandatory test-first
+  order. Select the smallest affected tests by observable risk at the runtime
+  boundary. Include relevant error and recovery paths. For user-visible changes,
+  use the affected scenarios and independent real-application evidence where
+  applicable under the feature-tree skill. A model's simulated user response
+  is not evidence from real users.
+- Treat intent as a hypothesis that can improve with evidence. If evidence
+  contradicts the expected outcome, propose the correction to the decision
+  owner. Do not change a scenario or assertion just to pass. Record actual
+  evidence and limits in the existing PR or issue. EDD adds no gate, checklist,
+  approval or artifact; routine fixes need no new feature-tree entry or ADR.
 - Use the project test runner. Extend existing coverage first. Leave full suites
   to CI unless the project or task requires a local run.
 - Report added test lines, added product lines and added test files in the PR.

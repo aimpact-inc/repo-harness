@@ -1,9 +1,8 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { parseJsonText } from '../../core/evidence/file-syntax';
 import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seats-dispatch/seat-launch';
-import { PI_GOOGLE_AI_ULTRA_PREFIX } from '../../core/board/google-ai-ultra-models';
 import { AGY_GATEWAY_ENV_PREFIX, usesExplicitPiExtensions } from '../../core/board/seats-dispatch/seat-launch-runtimes';
 import type { SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/seats-dispatch/seat-pane-name';
@@ -24,36 +23,17 @@ import {
 import { RETIRED_SEAT_FLEET_ROLES, SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/seats-dispatch/claude-agent-types';
-import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
-import { pageStoreDirectory } from '../../effects/git/repository-identity';
-import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv, piAgentDir } from '../../effects/pi-agent-dir';
+import { piAgentDir } from '../../effects/pi-agent-dir';
 import { hasInheritedZaiKey, runPiAsync } from '../../effects/pi-host-probe';
 import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
 import { SupervisorStartError, ensureSupervisor } from '../../effects/board/supervisor-start';
-import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
-import {
-  SeatSandboxError,
-  discoverLinuxGhConfigReadOnlyPath,
-  discoverLinuxHerdrSocketPath,
-  discoverLinuxHomeReadOnlyPaths,
-  discoverOptionalHostWritableDirs,
-  isSeatSandboxSupportedPlatform,
-  prepareSeatSandboxWrapper,
-  repoHarnessSandboxWritableDirs,
-  resolveCanonicalSandboxPath,
-  resolveHostConfigDirOverride,
-  type SeatSandboxEditScope,
-  type SeatSandboxHost,
-  type PrepareSeatSandboxWrapperInput,
-} from '../../effects/runtime/seat-sandbox';
 import { HERDR_APP_NOT_SENT, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, recordPendingTabPlacement, resolveRepositorySpace, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-app';
 import { boardHostPorts } from '../../effects/terminal/herdr-board-ports';
 import { HerdrCoreError, hcLabelPairs } from '../../effects/terminal/herdr-core';
 import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/acceptance-gate/review';
 import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/seats-dispatch/pi-fleet-roles';
 import { PiShellError, assertPiShell } from '../../effects/board/seats-dispatch/pi-shell';
-import { piUltraLaunchArgv } from '../../effects/board/seats-dispatch/pi-ultra-launcher';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { CouncilConsultError } from '../../core/board/seats-dispatch/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/seats-dispatch/pi-seat-startup';
@@ -108,21 +88,6 @@ export interface SeatLaunchPreflight {
   readonly routeClass?: RoutingClass;
 }
 
-function sandboxHostForRuntime(runtime: SeatConfigV1['runtime']): SeatSandboxHost {
-  return runtime === 'agy' ? 'antigravity' : runtime;
-}
-
-function sandboxEditScopeForSeat(seat: SeatId, config: SeatConfigV1): SeatSandboxEditScope {
-  return isWorkerSeat(seat) && config.tools.includes('edit') ? 'workspace' : 'tmp_only';
-}
-
-function canonicalPosixTmp(): string | null {
-  try {
-    return realpathSync('/tmp');
-  } catch {
-    return null;
-  }
-}
 
 async function installedPiSubagentsExtension(env: NodeJS.ProcessEnv, cwd: string): Promise<string | undefined> {
   // Pi resolves npm, git and local sources, including trusted project packages.
@@ -145,14 +110,13 @@ async function installedPiSubagentsExtension(env: NodeJS.ProcessEnv, cwd: string
 
 /** The launch and the effective seat config that it starts. */
 export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, env: NodeJS.ProcessEnv, cwd: string,
-  { planned, preflight, terminal = 'new', prepareFleet = true, checkAvailability = false, configuredOverride, providerUnavailable, platform = process.platform, extraWritableDirs, startedAtMs }: {
+  { planned, preflight, terminal = 'new', prepareFleet = true, checkAvailability = false, configuredOverride, providerUnavailable, platform = process.platform, startedAtMs }: {
     readonly planned?: SeatRouteV1; readonly preflight?: SeatLaunchPreflight; readonly terminal?: 'new' | 'existing';
     readonly prepareFleet?: boolean; readonly checkAvailability?: boolean;
     readonly configuredOverride?: SeatConfigV1; readonly providerUnavailable: (message: string) => Error;
-    readonly platform?: string; readonly extraWritableDirs?: readonly string[]; readonly startedAtMs?: number;
+    readonly platform?: string; readonly startedAtMs?: number;
   }): Promise<{
   readonly launch: SeatLaunchResult; readonly agentArgv: readonly string[];
-  readonly sandboxWrap: (innerArgv: readonly string[]) => readonly string[];
   readonly effective: SeatConfigV1; readonly effectiveId: SeatId; readonly modeKnown: boolean;
 }> {
   const id = seatId(seat);
@@ -229,11 +193,9 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     if (reason !== null) throw new SeatsCommandError('seat_provider_unavailable', `The ${id} seat cannot launch: ${reason}. See the quota routes.`);
   }
   const explicitPiExtensions = effective.runtime === 'pi' && usesExplicitPiExtensions(id);
-  const piUltra = effective.runtime === 'pi' && effective.model?.startsWith(PI_GOOGLE_AI_ULTRA_PREFIX) === true;
-  const nativeEnv = nativePiAgentEnv(env);
   const piEnv = explicitPiExtensions
-    ? { ...nativeEnv, PI_CODING_AGENT_DIR: piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), nativeEnv) }
-    : nativeEnv;
+    ? { ...env, PI_CODING_AGENT_DIR: piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), env) }
+    : env;
   if (effective.runtime === 'pi') await assertPiShell(piEnv, cwd, { trustProject: !isReviewSeat(effectiveId) });
   // The pane name needs the registry prefix, so it comes only with the seat labels; the base tab name does not.
   const name = labels.repositoryId === undefined ? null : seatPaneName({
@@ -254,124 +216,31 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     ? { executable: prepareFleet ? agyProbe!.installation.command : 'agy', cwd }
     : undefined;
   const extraUnsetEnv = Object.keys(env).filter(key => key.startsWith(AGY_GATEWAY_ENV_PREFIX)).sort();
-  let sandboxWrap: (innerArgv: readonly string[]) => readonly string[] = innerArgv => innerArgv;
-  let outerSeatbelt = false;
-  let sandboxEnv: readonly string[] | undefined;
-  let sandboxRepoRoot: string | null = null;
-  // Only a live launch may start the service. `seats argv` and dry runs inspect.
   const liveLaunch = checkAvailability && prepareFleet;
   const needsMailbox = launchMailboxAddress(id, labels) !== null;
-  let mailboxSocketMissing = false;
   if (liveLaunch && needsMailbox) await requireLaunchSupervisor(env);
-  if (isSeatSandboxSupportedPlatform(platform)) {
-    const host = sandboxHostForRuntime(effective.runtime);
-    const editScope = sandboxEditScopeForSeat(id, effective);
-    const homeDir = env.HOME && env.HOME.length > 0 ? env.HOME : homedir();
-    const canonicalHome = resolveCanonicalSandboxPath(homeDir, 'homeDir');
-    const tmpDir = env.TMPDIR && env.TMPDIR.length > 0 ? env.TMPDIR : tmpdir();
-    const canonicalTmp = resolveCanonicalSandboxPath(tmpDir, 'tmpDir');
-    const rhHomeDir = repoHarnessHome(env);
-    let gitCommonDir: string | null = null;
-    try {
-      gitCommonDir = resolveGitCommonDirectory(cwd, undefined, undefined, repoCheckoutProbeEnv(env));
-    } catch {
-      gitCommonDir = null;
-    }
-    const needsWritableGitCommonDir = editScope === 'workspace' || id === 'orchestrator';
-    const posixTmp = canonicalPosixTmp();
-    const explicitWorktreeRoot = env.REPO_HARNESS_WORKTREE_ROOT && env.REPO_HARNESS_WORKTREE_ROOT.length > 0
-      ? env.REPO_HARNESS_WORKTREE_ROOT
-      : null;
-    const managedWorktreeRoot = explicitWorktreeRoot ?? posixTmp;
-    const pageStore = needsWritableGitCommonDir && gitCommonDir !== null ? pageStoreDirectory(rhHomeDir, gitCommonDir) : null;
-    // Seatbelt cannot create the parents of a granted directory, so the store exists before the policy that grants it.
-    if (prepareFleet && pageStore !== null) mkdirSync(pageStore, { recursive: true, mode: 0o700 });
-    const seatExtraWritableDirs: string[] = [
-      ...repoHarnessSandboxWritableDirs(rhHomeDir),
-      ...(pageStore === null ? [] : [pageStore]),
-      ...discoverOptionalHostWritableDirs(host, canonicalHome, platform),
-      ...(needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
-      ...(id === 'orchestrator' && managedWorktreeRoot !== null ? [managedWorktreeRoot] : []),
-      ...(extraWritableDirs ?? []),
-    ];
-    const hostConfigDir = resolveHostConfigDirOverride(host, canonicalHome, nativeEnv);
-    const linuxGhConfigDir = platform === 'linux' ? discoverLinuxGhConfigReadOnlyPath(canonicalHome, env) : null;
-    const linuxHerdrSocket = platform === 'linux' ? discoverLinuxHerdrSocketPath(canonicalHome, env) : null;
-    const mailboxSocket = platform === 'linux' ? discoverMailboxSocketPath(env) : null;
-    mailboxSocketMissing = platform === 'linux' && needsMailbox && mailboxSocket === null;
-    if (liveLaunch && mailboxSocketMissing) {
-      throw new SeatsCommandError('seat_mailbox_unavailable', 'The seat sandbox cannot mount the mailbox socket: its path is not a regular UNIX socket. No seat started.');
-    }
-    const runtimeSocketPaths = [...new Set([linuxHerdrSocket, mailboxSocket].filter((path): path is string => path !== null))];
-    const linuxPiRolePaths = platform === 'linux' && piRoleDirectory !== undefined ? [piRoleDirectory] : [];
-    const protectedDirs = [
-      ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
-      ...(linuxGhConfigDir === null ? [] : [linuxGhConfigDir]),
-      ...linuxPiRolePaths,
-    ];
-    const extraProtectedWriteDirs = protectedDirs.length > 0 ? protectedDirs : undefined;
-    const extraReadOnlyPaths = platform === 'linux'
-      ? [
-        ...discoverLinuxHomeReadOnlyPaths(canonicalHome, env, {
-          executables: [effective.runtime, ...(agy ? [agy.executable] : []), process.execPath],
-        }),
-        ...(linuxGhConfigDir === null ? [] : [linuxGhConfigDir]),
-        ...linuxPiRolePaths,
-        ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
-      ]
-      : undefined;
-    const sandbox: Omit<PrepareSeatSandboxWrapperInput, 'env'> = {
-      host,
-      editScope,
-      homeDir: canonicalHome,
-      tmpDir: canonicalTmp,
-      repoRoot: cwd,
-      managedWorktreeRoot: editScope === 'workspace'
-        ? (platform === 'linux' ? explicitWorktreeRoot : managedWorktreeRoot)
-        : null,
-      extraWritableDirs: seatExtraWritableDirs,
-      extraProtectedWriteDirs,
-      extraReadOnlyPaths,
-      runtimeSocketPaths: runtimeSocketPaths.length === 0 ? undefined : runtimeSocketPaths,
-      repoHarnessHomeDir: rhHomeDir,
-      hostConfigDir,
-      platform,
-      dryRun: !prepareFleet,
-    };
-    if (piUltra) {
-      const agentDirectory = piAgentDir(canonicalHome, nativeEnv);
-      sandboxWrap = argv => piUltraLaunchArgv({ sandbox, agentDirectory, piIndex: argv.indexOf('--provider') - 1,
-        requiresZaiEnvAuth: effective.fleet.length > 0 }, argv);
-    } else {
-      const wrapper = prepareSeatSandboxWrapper({ ...sandbox, env });
-      outerSeatbelt = wrapper.platform === 'darwin';
-      sandboxEnv = wrapper.sandboxEnv;
-      sandboxWrap = wrapper.wrapArgv;
-      sandboxRepoRoot = wrapper.profile.repoRoot;
-    }
+  if (liveLaunch && needsMailbox && platform === 'linux' && discoverMailboxSocketPath(env) === null) {
+    throw new SeatsCommandError('seat_mailbox_unavailable', 'The mailbox service has no active socket. No seat started.');
   }
-  if (nativeEnv !== env && !piUltra) sandboxEnv = [...(sandboxEnv ?? []), `PI_CODING_AGENT_DIR=${nativeEnv.PI_CODING_AGENT_DIR}`];
   const codexReviewCwd = effective.runtime === 'codex' && isReviewSeat(id)
-    ? sandboxRepoRoot ?? realpathSync(cwd)
+    ? realpathSync(cwd)
     : undefined;
   // Live launches (seatTabLaunch and board dispatch's seatLaunch) check availability and stamp worker start time;
   // `rh seats argv` leaves checkAvailability false so its printed argv stays deterministic.
   const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
-    outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs, routeClass: preflight?.routeClass, unsetMailboxKey: labelSet === undefined, mailboxCliArgv: seatCliArgv(),
+    codexReviewCwd, startedAtMs: effectiveStartedAtMs, routeClass: preflight?.routeClass, unsetMailboxKey: labelSet === undefined, mailboxCliArgv: seatCliArgv(),
     cosign: seatCosignMode(id, labels),
   });
   const argv = [...launch.argv];
-  if (nativeEnv !== env) argv.splice(1, 0, '-u', NATIVE_PI_AGENT_DIR_ENV);
   if (terminal === 'existing' && effective.runtime !== 'agy' && effective.runtime !== 'codex') {
     const executable = Bun.which(effective.runtime, { PATH: env.PATH ?? '' });
     if (executable === null) throw new SeatsCommandError('seat_runtime_missing', `${effective.runtime} is missing from the launch PATH.`);
     // Run the checked executable even when the requester's parent shell has a different PATH.
     argv[argv.indexOf(effective.runtime)] = executable;
   }
-  const sandboxedArgv = [...sandboxWrap(argv)];
-  const labeledArgv = labelSet === undefined ? sandboxedArgv : selfLabelingArgv(id, labels, sandboxedArgv, env, mailboxSocketMissing);
+  const labeledArgv = labelSet === undefined ? argv : selfLabelingArgv(id, labels, argv, env);
   const activeOverride = configuredOverride === undefined ? launchOverrides?.[effectiveId] : undefined;
   const ownerOverride: SeatLaunchOverrideV1 | undefined = activeOverride === undefined ? undefined : {
     seat: effectiveId,
@@ -380,9 +249,9 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     effort: activeOverride.effort,
     authorized_at: activeOverride.authorized_at,
   };
-  return { effective, effectiveId, modeKnown, agentArgv: argv, sandboxWrap, launch: {
+  return { effective, effectiveId, modeKnown, agentArgv: argv, launch: {
     ...launch,
-    argv: labelSet === undefined ? sandboxedArgv : (terminal === 'new' ? seatLoginShell(labeledArgv) : labeledArgv),
+    argv: labelSet === undefined ? argv : (terminal === 'new' ? seatLoginShell(labeledArgv) : labeledArgv),
     labels: labelSet === undefined ? [] : hcLabelPairs(labelSet), name, tab, ownerException: labels.ownerException ?? null,
     ...(ownerOverride === undefined ? {} : { ownerOverride }),
   } };
@@ -546,7 +415,7 @@ export function writeLaunchError(error: unknown): void {
   const code = error instanceof SeatsCommandError || error instanceof ClaudeAgentTypesError || error instanceof PiFleetRolesError || error instanceof PiShellError || error instanceof SeatPaneNameError
     || error instanceof RepoHarnessRegistryStrictError || error instanceof SeatsConfigMigrationRequiredError || error instanceof CouncilConsultError
     || error instanceof SeatsConfigurationError || error instanceof AgySeatSettingsError
-    || error instanceof AntigravityHooksPathError || error instanceof HerdrSpaceMissingError || error instanceof SeatSandboxError ? error.code : 'seat_launch_failed';
+    || error instanceof AntigravityHooksPathError || error instanceof HerdrSpaceMissingError ? error.code : 'seat_launch_failed';
   process.stderr.write(`${JSON.stringify({ ok: false, error: code, message: (error as Error).message,
     ...(error instanceof SeatsConfigMigrationRequiredError ? { next_action: error.next_action } : {}) })}\n`);
   process.exitCode = 1;

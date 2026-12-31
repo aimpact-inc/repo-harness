@@ -79,9 +79,9 @@ def launch_args(host, scratch):
     argv = plan.get("argv")
     if (not isinstance(seat, str) or plan.get("source") != "seat_argv" or plan.get("runtime") != host
             or not isinstance(argv, list) or not all(isinstance(value, str) for value in argv)
-            or argv[:2] != ["/usr/bin/sandbox-exec", "-f"]):
+            or argv[:1] != ["env"]):
         raise ValueError("expected the production macOS seat argv")
-    runtime = argv.index(host, 3)
+    runtime = argv.index(host, 1)
     args = argv[runtime + 1:]
     if host == "claude":
         consent_options = {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--permission-mode"}

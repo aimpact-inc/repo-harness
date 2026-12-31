@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import { spawnSync } from 'node:child_process';
 import { dirname, join, posix } from 'node:path';
 import { createHash } from 'node:crypto';
-import { discoverPathReferences, loadPathReferences, savePathReferences, sourceKey } from './ci-path-consumers';
+import { discoverPathReferences, loadPathReferences, savePathReferences, sourceKey, type PathReference } from './ci-path-consumers';
 import { isDocumentationPath, PROJECTION_DIRECTORY, PROJECTION_MANIFEST, projectionOutputs } from '../src/core/ci/documentation-path';
 import { loadTestDurations, planShards } from './select-test-suite';
 
@@ -10,8 +10,12 @@ const DESKTOP_WORKFLOW = '.github/workflows/desktop.yml';
 
 export type CoverageInput = {
   eventName: string; event: unknown; headSha: string; actualHead: string; diffRaw: string | null;
+  /** Present for PRs only after the checkout's ordered merge parents were verified. */
+  testedBase?: string;
 };
-export type CoverageSelection = { mode: 'affected' | 'documentation' | 'daily' | 'report' | 'invalid'; reason: string; paths: string[] };
+export type RawDiffRecord = { path: string; oldMode: string; newMode: string; oldSha: string; newSha: string; status: 'A' | 'M' | 'D' };
+export type CoverageSelection = { mode: 'affected' | 'documentation' | 'daily' | 'report' | 'invalid'; reason: string; paths: string[]; records: RawDiffRecord[] };
+export type ExcludedReference = { source: string; start: number; end: number; reason: 'resolved-static-import' | 'unchanged-directory-kind'; record?: RawDiffRecord };
 export function validSha(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) && value !== '0'.repeat(40);
 }
@@ -24,30 +28,48 @@ export function diffBase(eventName: string, event: unknown): unknown {
 function validPath(path: string): boolean {
   return !path.split('/').some(part => !part || part === '.' || part === '..') && !/[\r\n]/.test(path);
 }
+export function parseRawDiff(diffRaw: string): RawDiffRecord[] | null {
+  if (diffRaw === '') return [];
+  if (!diffRaw.endsWith('\0')) return null;
+  const fields = diffRaw.slice(0, -1).split('\0');
+  if (fields.length % 2) return null;
+  const records: RawDiffRecord[] = [];
+  const paths = new Set<string>();
+  for (let index = 0; index < fields.length; index += 2) {
+    const metadata = /^:(\d{6}) (\d{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([AMD])$/.exec(fields[index]!);
+    const path = fields[index + 1]!;
+    if (!metadata || !validPath(path) || paths.has(path)) return null;
+    paths.add(path);
+    const [, oldMode, newMode, oldSha, newSha, status] = metadata;
+    const modes = ['100644', '100755', '120000', '160000'];
+    if (status === 'A' ? oldMode !== '000000' || oldSha !== '0'.repeat(40) || !modes.includes(newMode!)
+      : status === 'D' ? newMode !== '000000' || newSha !== '0'.repeat(40) || !modes.includes(oldMode!)
+      : !modes.includes(oldMode!) || !modes.includes(newMode!)) return null;
+    records.push({ path, oldMode: oldMode!, newMode: newMode!, oldSha: oldSha!, newSha: newSha!, status: status as RawDiffRecord['status'] });
+  }
+  return records;
+}
+
 export function selectCoverage(input: CoverageInput): CoverageSelection {
-  const result = (mode: CoverageSelection['mode'], reason: string, paths: string[] = []): CoverageSelection => ({ mode, reason, paths });
+  const result = (mode: CoverageSelection['mode'], reason: string, records: RawDiffRecord[] = []): CoverageSelection =>
+    ({ mode, reason, paths: records.map(record => record.path), records });
   const { eventName, event, headSha, actualHead, diffRaw } = input;
   if (!validSha(headSha) || headSha !== actualHead) return result('invalid', 'checkout-mismatch');
   if (eventName === 'schedule' || eventName === 'workflow_dispatch') return result('daily', 'fixed-main-snapshot');
   if (!['pull_request', 'push', 'local'].includes(eventName)) return result('invalid', 'unknown-event');
   if (!validSha(diffBase(eventName, event))) return result('invalid', 'invalid-diff-endpoint');
+  if (eventName === 'pull_request' && !validSha(input.testedBase)) return result('invalid', 'pull-request-base-unverified');
   if (eventName === 'local' && diffRaw === '') return result('affected', 'complete-diff');
-  if (diffRaw === null || !diffRaw || !diffRaw.endsWith('\0')) return result('invalid', 'diff-unavailable-or-empty');
-  const records = diffRaw.slice(0, -1).split('\0');
-  if (records.length % 2) return result('invalid', 'invalid-diff');
-  const paths: string[] = [];
-  for (let index = 0; index < records.length; index += 2) {
-    const metadata = /^:(\d{6}) (\d{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([AMD])$/.exec(records[index]!);
-    const path = records[index + 1]!;
-    if (!metadata || !validPath(path)) return result('invalid', 'invalid-diff');
-    const [, oldMode, newMode, oldSha, newSha, status] = metadata;
-    const modes = ['100644', '100755', '120000', '160000'];
-    if (status === 'A' ? oldMode !== '000000' || oldSha !== '0'.repeat(40) || !modes.includes(newMode!)
-      : status === 'D' ? newMode !== '000000' || newSha !== '0'.repeat(40) || !modes.includes(oldMode!)
-      : !modes.includes(oldMode!) || !modes.includes(newMode!)) return result('invalid', 'invalid-diff');
-    paths.push(path);
-  }
-  return result(eventName === 'push' ? 'report' : 'affected', 'complete-diff', paths);
+  if (diffRaw === null || !diffRaw) return result('invalid', 'diff-unavailable-or-empty');
+  const records = parseRawDiff(diffRaw);
+  return records ? result(eventName === 'push' ? 'report' : 'affected', 'complete-diff', records) : result('invalid', 'invalid-diff');
+}
+
+/** The actual import graph and static-specifier proof use the same path
+ * candidates, including exact files and directory index modules. */
+function importCandidates(file: string, specifier: string): string[] {
+  const path = posix.normalize(posix.join(dirname(file), specifier));
+  return [path, `${path}.ts`, `${path}.tsx`, `${path}/index.ts`, `${path}/index.tsx`];
 }
 
 /** Imports and exact paths propagate; directory content edges apply to direct changes only. */
@@ -68,7 +90,7 @@ export function configuredTestPreloads(sources: ReadonlyMap<string, string>): st
   return preload.map((path: string) => path.replace(/^\.\//, ''));
 }
 
-export async function analyzeAffectedTests(paths: readonly string[], sources: ReadonlyMap<string, string>, documentationConsumers: readonly string[], previousSources: ReadonlyMap<string, string> = new Map(), outputs: ReadonlySet<string> = new Set()) {
+export async function analyzeAffectedTests(paths: readonly string[], sources: ReadonlyMap<string, string>, documentationConsumers: readonly string[], previousSources: ReadonlyMap<string, string> = new Map(), outputs: ReadonlySet<string> = new Set(), records: readonly RawDiffRecord[] = []) {
   const files = [...sources.keys()];
   const allTests = files.filter(file => /^tests\/.*\.test\.tsx?$/.test(file)).sort();
   const globalInputs = localImportClosure(configuredTestPreloads(sources), sources).add(CI_TEST_RUNNER);
@@ -79,6 +101,20 @@ export async function analyzeAffectedTests(paths: readonly string[], sources: Re
   const fullReasons = paths.filter(path => ['package.json', 'bun.lock', 'bunfig.toml', 'tsconfig.json'].includes(path) || globalInputs.has(path));
   const reverse = new Map<string, Set<string>>();
   const data = new Map<string, Set<string>>();
+  const excluded = new Map<string, ExcludedReference[]>();
+  // A same-mode ordinary tracked file at the same path in both exact Git
+  // endpoints proves its ancestor directories exist as trees on both sides.
+  // Local/untracked/unknown/symlink/type/mode/rename changes retain coverage.
+  const contentOnly = new Map(records.filter(record => record.status === 'M'
+    && ['100644', '100755'].includes(record.oldMode) && record.oldMode === record.newMode
+    && validSha(record.oldSha) && validSha(record.newSha) && record.oldSha !== record.newSha
+    && sources.has(record.path) && previousSources.has(record.path)).map(record => [record.path, record]));
+  const exclude = (dependency: string, consumer: string, source: string, reference: PathReference, reason: ExcludedReference['reason'], record?: RawDiffRecord) => {
+    const key = dependency + '\0' + consumer;
+    const entries = excluded.get(key) ?? [];
+    entries.push({ source: sourceKey(consumer, source), start: reference.start, end: reference.end, reason, ...(record ? { record } : {}) });
+    excluded.set(key, entries);
+  };
   const add = (graph: Map<string, Set<string>>, dependency: string, consumer: string) => {
     if (dependency === consumer) return;
     const entries = graph.get(dependency) ?? new Set<string>(); entries.add(consumer); graph.set(dependency, entries);
@@ -104,8 +140,7 @@ export async function analyzeAffectedTests(paths: readonly string[], sources: Re
     if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
     const imports = new Bun.Transpiler({ loader: file.endsWith('x') ? 'tsx' : 'ts', tsconfig: { compilerOptions: { jsx: 'react' } } }).scanImports(source.replace(/^#![^\n]*$/gm, '')).map(entry => entry.path);
     for (const raw of imports) {
-      const relativePath = posix.normalize(posix.join(dirname(file), raw));
-      for (const dependency of [relativePath, `${relativePath}.ts`, `${relativePath}.tsx`, `${relativePath}/index.ts`, `${relativePath}/index.tsx`]) {
+      for (const dependency of importCandidates(file, raw)) {
         if (candidates.has(dependency)) add(reverse, dependency, file);
       }
     }
@@ -113,11 +148,29 @@ export async function analyzeAffectedTests(paths: readonly string[], sources: Re
       const wildcard = entry.path.indexOf('*');
       const literal = wildcard >= 0 ? entry.path.slice(0, wildcard).replace(/\/$/, '') : entry.path;
       if (!literal) continue;
+      // Static import specifiers are already resolved by the real import
+      // graph above. Only an unambiguous existing module target can remove
+      // its duplicate filesystem aliases; an unresolved/ambiguous one keeps
+      // the old conservative path edges.
+      const moduleTargets = entry.operation === 'module' && entry.specifier !== undefined
+        ? importCandidates(file, entry.specifier).filter(path => candidates.has(path)) : [];
+      const target = moduleTargets[0];
+      const resolvedModule = moduleTargets.length === 1 && target !== undefined && sources.has(target)
+        && (!paths.includes(target) || previousSources.has(target)) && reverse.get(target)?.has(file);
       for (const [dependency, directory] of (entry.rooted ? rootedReferences : references).get(literal) ?? []) {
         if (directory && entry.operation === 'constructed') continue;
+        if (resolvedModule) {
+          exclude(dependency, file, source, entry, 'resolved-static-import');
+          continue;
+        }
+        const proof = directory && entry.operation === 'metadata-kind' ? contentOnly.get(dependency) : undefined;
+        if (proof) {
+          exclude(dependency, file, source, entry, 'unchanged-directory-kind', proof);
+          continue;
+        }
         add(directory && entry.operation !== 'execute' ? data : reverse, dependency, file);
       }
-      if (entry.rooted) continue;
+      if (entry.rooted || resolvedModule) continue;
       const relativePath = posix.normalize(posix.join(dirname(file), literal));
       for (const dependency of [relativePath, `${relativePath}.ts`, `${relativePath}.tsx`, `${relativePath}/index.ts`, `${relativePath}/index.tsx`]) {
         if (candidates.has(dependency)) add(reverse, dependency, file);
@@ -161,7 +214,7 @@ export async function analyzeAffectedTests(paths: readonly string[], sources: Re
     if (previousSources.has(path) && !sources.has(path) && path.startsWith('evals/skill-routing/') && !/\.[cm]?[jt]sx?$/.test(path)) { retired.push(path); continue; }
     uncovered.push(path);
   }
-  return { graph: { reverse, data }, tests: fullReasons.length ? allTests : [...tests].sort(), uncovered, dailyOnly, retired, fullReasons };
+  return { graph: { reverse, data, excluded }, tests: fullReasons.length ? allTests : [...tests].sort(), uncovered, dailyOnly, retired, fullReasons };
 }
 
 /** Explicit daily commands are evidence of deferred execution, never a claimed PR pass. */
@@ -224,6 +277,47 @@ function git(args: string[]): string {
   if (result.status !== 0) throw new Error(result.stderr || `git ${args[0]} failed`);
   return result.stdout;
 }
+/** A pull_request workflow tests the immutable GitHub merge candidate, not
+ * the event's possibly stale base, a moving main ref, or the PR head alone.
+ * Only a proved first parent is a safe diff/previous-source endpoint. */
+export function testedPullRequestBase(event: unknown, headSha: string, actualHead: string, ref: string | undefined): string {
+  if (!validSha(headSha) || actualHead !== headSha) throw new Error('checkout-mismatch');
+  const payload = event as any;
+  const number = payload?.number;
+  const pr = payload?.pull_request;
+  const eventBase = pr?.base?.sha, eventHead = pr?.head?.sha;
+  if (!Number.isSafeInteger(number) || number < 1 || (pr?.number !== undefined && pr.number !== number)
+    || !validSha(eventBase) || !validSha(eventHead) || eventBase === eventHead
+    || ref !== `refs/pull/${number}/merge`) throw new Error('pull-request-identity-unverified');
+
+  let parents: string[];
+  try {
+    parents = git(['rev-list', '--parents', '-n', '1', headSha]).trim().split(/\s+/);
+  } catch {
+    throw new Error('pull-request-merge-parents-unverified');
+  }
+  const [candidate, first, second] = parents;
+  if (parents.length !== 3 || candidate !== headSha || !validSha(first) || !validSha(second)
+    || first === second || first === headSha || second === headSha || second !== eventHead) {
+    throw new Error('pull-request-merge-parents-unverified');
+  }
+  try {
+    // Shallow, missing, or rewritten objects cannot furnish proof.
+    if (git(['rev-parse', '--verify', `${first}^{commit}`]).trim() !== first
+      || git(['rev-parse', '--verify', `${second}^{commit}`]).trim() !== second) {
+      throw new Error('missing merge parent');
+    }
+  } catch {
+    throw new Error('pull-request-merge-parents-unverified');
+  }
+  try {
+    git(['merge-base', '--is-ancestor', eventBase, first]);
+  } catch {
+    throw new Error('pull-request-base-ancestry-unverified');
+  }
+  return first;
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const local = args.length === 2 && args[0] === '--base' && !!args[1] && !args[1].startsWith('-');
@@ -233,10 +327,12 @@ if (import.meta.main) {
   const headSha = local ? actualHead : process.env.GITHUB_SHA ?? '';
   const event = local ? { before: git(['rev-parse', '--verify', `${args[1]}^{commit}`]).trim() }
     : JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH!, 'utf8'));
-  const base = diffBase(eventName, event);
+  const eventBase = diffBase(eventName, event);
+  const base = eventName === 'pull_request' ? testedPullRequestBase(event, headSha, actualHead, process.env.GITHUB_REF) : eventBase;
+  const testedBase = eventName === 'pull_request' && validSha(base) ? base : undefined;
   const diffRaw = validSha(base) && validSha(headSha) && actualHead === headSha
     ? git(['diff', '--raw', '--no-abbrev', '--no-renames', '-z', base, ...(local ? [] : [headSha]), '--']) : null;
-  const input = { eventName, event, headSha, actualHead, diffRaw };
+  const input = { eventName, event, headSha, actualHead, diffRaw, testedBase };
   const selection = selectCoverage(input);
   if (selection.mode === 'invalid') throw new Error(selection.reason);
   if (selection.mode === 'daily' && process.env.GITHUB_REF !== 'refs/heads/main') throw new Error('Daily validation requires the fixed main snapshot');
@@ -278,7 +374,7 @@ if (import.meta.main) {
         const old = spawnSync('git', ['show', `${base}:${file}`], { encoding: 'utf8' });
         if (old.status === 0) previousSources.set(file, old.stdout);
       }
-      const coverage = await analyzeAffectedTests(selection.paths, sources, documentationConsumers, previousSources, outputs);
+      const coverage = await analyzeAffectedTests(selection.paths, sources, documentationConsumers, previousSources, outputs, local ? [] : selection.records);
       if (coverage.uncovered.length) throw new Error(`Affected coverage is unknown for: ${coverage.uncovered.join(', ')}`);
       for (const path of coverage.dailyOnly) console.log(`daily-only=${path}; not verified by this PR`);
       const tests = coverage.tests;
@@ -294,5 +390,6 @@ if (import.meta.main) {
     if (referenceCache) savePathReferences(referenceCache, analyzer, [...sources, ...previousSources]);
   }
   console.log(`mode=${selection.mode}\nreason=${selection.reason}\nhead=${headSha}\nbase=${base ?? headSha}`);
+  if (eventName === 'pull_request') console.log(`event_base=${eventBase}`);
   if (!local) appendFileSync(process.env.GITHUB_OUTPUT!, `mode=${selection.mode}\nsha=${headSha}\n`);
 }

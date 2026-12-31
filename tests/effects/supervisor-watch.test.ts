@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { join } from 'node:path';
 import { labelOwnTerminal, selfLabelingArgv } from '../../src/cli/commands/seats-labels';
 import { AUTOPILOT_LOCAL_AUTHORITY } from '../../src/core/board/autopilot';
-import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
-import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV } from '../../src/core/security/seat-sandbox';
+import { SEAT_CONTEXT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
+const SEAT_SANDBOX_ENV = 'REPO_HARNESS_SEAT_SANDBOX';
+const SEAT_SANDBOX_POLICY_ENV = 'REPO_HARNESS_SEAT_SANDBOX_POLICY';
 import { AttentionWatchError } from '../../src/effects/board/attention-inbox/attention-watch';
 import { mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
 import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
@@ -70,7 +71,7 @@ test('Supervisor guards the file, daemon and watcher before host access even whe
     await expect(attachAttentionWatch(target, cli, seat, new AbortController().signal)).rejects.toMatchObject({ code: 'supervisor_seat_forbidden' });
     await expect(ensureSupervisor(seat, { cliArgv: [process.execPath, cli] })).rejects.toMatchObject({ code: 'supervisor_not_running' });
   };
-  for (const name of [SEAT_ENV, SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_MAILBOX_KEY_ENV]) {
+  for (const name of [SEAT_CONTEXT_ENV, SEAT_ENV, SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_MAILBOX_KEY_ENV]) {
     const seat = { ...env, [name]: 'fixture' };
     await refused(seat);
     await expect(assertAttentionCaller(seat, 123)).rejects.toThrow('mail_caller_unbound');

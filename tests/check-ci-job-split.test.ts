@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { analyzeAffectedTests, discoverDailyInputs, localImportClosure, selectAffectedTests, selectCoverage } from '../scripts/select-ci-coverage';
+import { analyzeAffectedTests, discoverDailyInputs, localImportClosure, selectAffectedTests, selectCoverage, parseRawDiff, type RawDiffRecord } from '../scripts/select-ci-coverage';
 import { auditDroppedTests } from '../scripts/ci-edge-audit';
+import { sourceKey, type PathReference } from '../scripts/ci-path-consumers';
 import { replayNeedsSource } from '../scripts/replay-ci-coverage';
 import { changelogPreamble, checkReleasedSections, fragmentMessage, releasedSections, sectionDrift, unreleasedHeading, withoutUnreleasedSection } from '../scripts/check-changelog-released-sections';
 import { assemble, FRAGMENT_PATH_FORM, fragmentPaths, isFragmentPath, KEPT_FILE, parseFragment, renderSection } from '../scripts/changelog-fragments';
@@ -17,7 +18,7 @@ import { fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository 
 const ROOT = resolve(import.meta.dir, '..');
 const workflow = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8')) as any;
 const sha = '1'.repeat(40);
-const input = { eventName: 'pull_request', event: { pull_request: { draft: true, base: { sha } } }, headSha: sha, actualHead: sha };
+const input = { eventName: 'pull_request', event: { pull_request: { draft: true, base: { sha } } }, headSha: sha, actualHead: sha, testedBase: sha };
 
 function writeSelectionFixture(write: (path: string, content: string) => void) {
   write('bunfig.toml', '[test]\npreload = ["./tests/preload.ts"]\n');
@@ -38,6 +39,158 @@ describe('single affected verification and daily fallback', () => {
     expect(binding.env.EXPECTED_SHA).toBe('${{ needs.selection.outputs.sha }}');
     expect(binding.run).toBe('test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"');
     expect(workflow.jobs.verify.steps.indexOf(binding)).toBeLessThan(workflow.jobs.verify.steps.findIndex((step: any) => step.run === 'bash scripts/check-ci.sh affected'));
+  });
+
+  test('only a validated empty affected shard skips runtime setup and the test runner', () => {
+    const steps = workflow.jobs.verify.steps;
+    const gate = steps.find((step: any) => step.id === 'shard');
+    const runner = steps.find((step: any) => step.run === 'bash scripts/check-ci.sh affected');
+    const install = steps.find((step: any) => step.name === 'Install pinned herdr-core runtime');
+    const checkout = steps.find((step: any) => step.name === 'Verify selected checkout');
+    const upload = steps.find((step: any) => step.uses === 'actions/upload-artifact@v4');
+    expect(gate.env.CI_SHARD).toBe(runner.env.CI_SHARD);
+    expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(gate));
+    expect(steps.indexOf(gate)).toBeLessThan(steps.indexOf(install));
+    expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(runner));
+    expect(install.if).toBe("steps.shard.outputs.has_tests == 'true'");
+    expect(runner.if).toBe(install.if);
+    expect(upload.if).toBe("${{ !cancelled() && steps.shard.outputs.has_tests == 'true' }}");
+    const dir = mkdtempSync(join(tmpdir(), 'rh-ci-empty-shard-'));
+    try {
+      mkdirSync(join(dir, 'scripts'));
+      writeFileSync(join(dir, 'scripts/select-test-suite.ts'), readFileSync(join(ROOT, 'scripts/select-test-suite.ts')));
+      const output = join(dir, 'output');
+      const plan = join(dir, '.ci-affected-tests.json');
+      const realPlan = [['tests/second.test.ts', 'tests/first.test.ts'], [], [], []];
+      const run = (value: string | null, shard: string) => {
+        if (value === null) rmSync(plan, { force: true });
+        else writeFileSync(plan, value);
+        writeFileSync(output, '');
+        const result = spawnSync('/bin/bash', ['-e', '-o', 'pipefail', '-c', gate.run], {
+          cwd: dir, encoding: 'utf8',
+          env: { ...process.env, CI_SHARD: shard, GITHUB_OUTPUT: output, PATH: resolve(process.execPath, '..') + ':' + (process.env.PATH ?? '') },
+        });
+        return { result, output: readFileSync(output, 'utf8') };
+      };
+      const nonempty = run(JSON.stringify(realPlan), '0/4');
+      expect(nonempty.result.status, nonempty.result.stderr).toBe(0);
+      expect(nonempty.output).toBe('has_tests=true\n');
+      // The normal runner reads the same plan unchanged and in the same order.
+      const selected = spawnSync(process.execPath, ['scripts/select-test-suite.ts', 'shard', '0/4'], { cwd: dir, encoding: 'utf8' });
+      expect(selected.status, selected.stderr).toBe(0);
+      expect(selected.stdout.trim().split('\n')).toEqual(realPlan[0]!);
+      const empty = run(JSON.stringify(realPlan), '1/4');
+      expect(empty.result.status, empty.result.stderr).toBe(0);
+      expect(empty.output).toBe('has_tests=false\n');
+      expect(empty.result.stdout).toContain('No affected tests');
+      for (const value of [null, '{', '[[]]', JSON.stringify([['tests/a.test.ts'], ['tests/a.test.ts'], [], []]),
+        JSON.stringify([['../tests/a.test.ts'], [], [], []])]) {
+        const invalid = run(value, '1/4');
+        expect(invalid.result.status).not.toBe(0);
+        expect(invalid.output).toBe('');
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('resolved static import specifiers do not read a different directory with the same name', async () => {
+    const root = 'docs/feature-tree.yaml';
+    const module = 'scripts/i18n/docs.ts';
+    const consumer = 'scripts/i18n/index.ts';
+    const moduleTest = 'tests/module.test.ts';
+    const dataTest = 'tests/data.test.ts';
+    const sources = new Map([
+      [root, 'schema: fixture'], [module, 'export {};'],
+      [consumer, "import './docs';"],
+      [moduleTest, "import '../scripts/i18n/index';"],
+      [dataTest, "readFileSync(join(import.meta.dir, '../docs/feature-tree.yaml'));"],
+    ]);
+    const selected = await analyzeAffectedTests([root], sources, []);
+    expect(selected.tests).toEqual([dataTest]);
+    const baseline = new Map([[root, new Set([consumer, dataTest])], [consumer, new Set([moduleTest])]]);
+    const moduleSource = sources.get(consumer)!;
+    const baselineReference = { path: 'docs', operation: 'literal' as const, rooted: false, start: moduleSource.indexOf("'./docs'"), end: moduleSource.indexOf("'./docs'") + "'./docs'".length };
+    const baselineRefs = new Map([[sourceKey(consumer, moduleSource), [baselineReference]]]);
+    const cut = await auditDroppedTests([root], [moduleTest], baseline, selected.graph, sources, new Map(), baselineRefs);
+    expect(cut.witnesses[0]?.reason).toBe('resolved-static-import');
+    expect(cut.edges[0]?.evidence?.[0]?.text).toBe("'./docs'");
+    // A legacy edge without the exact old source span, or with an additional
+    // old reference, cannot be excused solely by the new graph proof.
+    const opaque = await auditDroppedTests([root], [moduleTest], baseline, selected.graph, sources, new Map());
+    expect(opaque.witnesses[0]?.reason).not.toBe('resolved-static-import');
+    const competing = new Map([[sourceKey(consumer, moduleSource), [baselineReference, { ...baselineReference, start: 0, end: 5 }]]]);
+    const competingCut = await auditDroppedTests([root], [moduleTest], baseline, selected.graph, sources, new Map(), competing);
+    expect(competingCut.witnesses[0]?.reason).not.toBe('resolved-static-import');
+    const genuine = await analyzeAffectedTests([module], sources, []);
+    expect(genuine.tests).toContain(moduleTest);
+    // Directory-index imports keep the real module; unresolved or ambiguous
+    // targets preserve conservative aliases. A second real path literal is not
+    // removed merely because the same text appears in an import.
+    const directory = new Map(sources); directory.delete(module);
+    directory.set('scripts/i18n/docs/index.ts', 'export {};');
+    expect((await analyzeAffectedTests([root], directory, [])).tests).toEqual([dataTest]);
+    expect((await analyzeAffectedTests(['scripts/i18n/docs/index.ts'], directory, [])).tests).toContain(moduleTest);
+    const ambiguous = new Map(directory); ambiguous.set(module, 'export {};');
+    expect((await analyzeAffectedTests([root], ambiguous, [])).tests).toContain(moduleTest);
+    const unresolved = new Map(sources); unresolved.delete(module);
+    expect((await analyzeAffectedTests([root], unresolved, [])).tests).toContain(moduleTest);
+    const actualData = new Map(sources); actualData.set(consumer, "import './docs'; readdirSync('./docs');");
+    expect((await analyzeAffectedTests([root], actualData, [])).tests).toContain(moduleTest);
+    const wildcard = new Map(sources); wildcard.set(consumer, "import './docs'; import './docs/*';");
+    expect((await analyzeAffectedTests([root], wildcard, [])).tests).toContain(moduleTest);
+  });
+
+  test('directory-kind checks omit only ordinary content changes with exact Git endpoint evidence', async () => {
+    const root = 'docs/feature-tree.yaml';
+    const meta = 'src/effects/meta.ts';
+    const metaTest = 'tests/meta.test.ts';
+    const dataTest = 'tests/data.test.ts';
+    const source = "import { lstatSync } from 'node:fs'; import { join } from 'node:path'; export function check(worktree: string) { const docs = join(worktree, 'docs'); const stat = lstatSync(docs, { throwIfNoEntry: false }); return stat === undefined || stat.isSymbolicLink() || !stat.isDirectory(); }";
+    const sources = new Map([
+      [root, 'new'], [meta, source], [metaTest, "import '../src/effects/meta';"],
+      [dataTest, "readFileSync(join(import.meta.dir, '../docs/feature-tree.yaml'));"],
+    ]);
+    const previous = new Map([[root, 'old']]);
+    const raw = `:100644 100644 ${sha} ${'2'.repeat(40)} M\0${root}\0`;
+    const records = parseRawDiff(raw)!;
+    const selected = await analyzeAffectedTests([root], sources, [], previous, new Set(), records);
+    expect(selected.tests).toEqual([dataTest]);
+    expect(selected.uncovered).toEqual([]);
+    const baselineStart = source.indexOf('lstatSync(docs');
+    const baselineEnd = source.indexOf('); return', baselineStart) + 1;
+    const baselineReference: PathReference = { path: 'docs', operation: 'data', rooted: false, start: baselineStart, end: baselineEnd };
+    const baselineRefs = new Map([[sourceKey(meta, source), [baselineReference]]]);
+    const cut = await auditDroppedTests([root], [metaTest], new Map([
+      [root, new Set([meta, dataTest])], [meta, new Set([metaTest])],
+    ]), selected.graph, sources, previous, baselineRefs);
+    expect(cut.witnesses[0]?.reason).toBe('unchanged-directory-kind');
+    expect(cut.edges[0]?.evidence?.[0]?.record).toEqual(records[0]);
+    expect(cut.edges[0]?.evidence?.[0]?.text).toContain('lstatSync(docs');
+    const unsafe: RawDiffRecord[] = [
+      { ...records[0]!, status: 'A', oldMode: '000000', oldSha: '0'.repeat(40) },
+      { ...records[0]!, status: 'D', newMode: '000000', newSha: '0'.repeat(40) },
+      { ...records[0]!, newMode: '120000' },
+      { ...records[0]!, newMode: '100755' },
+      { ...records[0]!, oldMode: '120000', newMode: '120000' },
+      { ...records[0]!, newSha: '0'.repeat(40) },
+      { ...records[0]!, newSha: records[0]!.oldSha },
+    ];
+    for (const record of unsafe) {
+      expect((await analyzeAffectedTests([root], sources, [], previous, new Set(), [record])).tests).toContain(metaTest);
+    }
+    expect((await analyzeAffectedTests([root], sources, [], previous)).tests).toContain(metaTest);
+    expect((await analyzeAffectedTests([root], sources, [], new Map(), new Set(), records)).tests).toContain(metaTest);
+    for (const code of [
+      source.replace('stat.isSymbolicLink()', 'stat.size > 0'),
+      source.replace('return stat === undefined', 'consume(stat); return stat === undefined'),
+      source.replace('return stat === undefined', 'const other = stat; return stat === undefined'),
+      source.replace('const stat =', 'let stat ='),
+      source.replace("'node:fs'", "'custom-fs'"),
+      source.replace('stat.isSymbolicLink()', 'stat.isSymbolicLink(true)'),
+      source.replace('return stat === undefined', "readdirSync(docs); return stat === undefined"),
+    ]) {
+      const retained = new Map(sources); retained.set(meta, code);
+      expect((await analyzeAffectedTests([root], retained, [], previous, new Set(), records)).tests).toContain(metaTest);
+    }
   });
 
   test('rooted paths do not select suffix collisions and unknown roots keep consumers', async () => {
@@ -514,14 +667,15 @@ describe('single affected verification and daily fallback', () => {
   }, 60_000);
 
   test('exact complete diff is required, including draft candidates', () => {
-    expect(selectCoverage({ ...input, diffRaw: record })).toEqual({ mode: 'affected', reason: 'complete-diff', paths: ['src/feature.ts'] });
+    expect(selectCoverage({ ...input, diffRaw: record })).toEqual({ mode: 'affected', reason: 'complete-diff', paths: ['src/feature.ts'], records: [{ path: 'src/feature.ts', oldMode: '100644', newMode: '100644', oldSha: sha, newSha: sha, status: 'M' }] });
     for (const diffRaw of [null, '', record.slice(0, -1), record + '\0', record.replace(' M\0', ' R100\0'), record.replace(sha, 'bad'), record.replace('src/feature.ts', 'src/../feature.ts')]) {
       expect(selectCoverage({ ...input, diffRaw }).mode).toBe('invalid');
     }
     expect(selectCoverage({ ...input, actualHead: '2'.repeat(40), diffRaw: record }).mode).toBe('invalid');
+    expect(selectCoverage({ ...input, testedBase: undefined, diffRaw: record }).reason).toBe('pull-request-base-unverified');
     expect(selectCoverage({ ...input, eventName: 'schedule', diffRaw: null }).mode).toBe('daily');
     expect(selectCoverage({ ...input, eventName: 'push', event: { before: sha }, diffRaw: record }).mode).toBe('report');
-    expect(selectCoverage({ ...input, eventName: 'merge_group', event: { merge_group: { base_sha: sha } }, diffRaw: record })).toEqual({ mode: 'invalid', reason: 'unknown-event', paths: [] });
+    expect(selectCoverage({ ...input, eventName: 'merge_group', event: { merge_group: { base_sha: sha } }, diffRaw: record })).toEqual({ mode: 'invalid', reason: 'unknown-event', paths: [], records: [] });
   });
 
   test('real dependency and runtime consumers expand transitively; unknown coverage fails instead of full-suite', async () => {
@@ -568,7 +722,7 @@ describe('single affected verification and daily fallback', () => {
   test('workflow confines full and matrix jobs to fixed main daily snapshots', () => {
     const { jobs } = workflow;
     expect(workflow.on.schedule).toEqual([{ cron: '17 19 * * *' }]);
-    expect(jobs.required.name).toBe('Required / CI');
+    expect(jobs.required.name).toBe("Required / CI${{ github.event.pull_request.draft && ' (draft-fast only)' || '' }}");
     expect(jobs.required.needs).toEqual(['selection', 'static-checks', 'verify']);
     // One job holds the static checks. A failed check does not hide the later checks.
     const statics = jobs['static-checks'];
@@ -723,29 +877,47 @@ describe('single affected verification and daily fallback', () => {
     expect(jobs['native-path-matrix'].strategy.matrix.os).toEqual(['macos-15-intel', 'windows-latest']);
   });
 
-  test('real aggregate shell rejects failure, cancellation, omission, draft PRs and invalid coverage', () => {
+  test('real aggregate shell reports distinct Draft fast and unchanged Ready results', () => {
     const command = workflow.jobs.required.steps[0].run;
     const run = (selection: string, verification: string, mode: string, statics = 'success', draft = 'false') =>
-      spawnSync('/bin/bash', ['-c', command], { encoding: 'utf8', env: { ...process.env,
+      spawnSync('/bin/bash', ['-e', '-o', 'pipefail', '-c', command], { encoding: 'utf8', env: { ...process.env,
         PR_DRAFT: draft, SELECTION_RESULT: selection, STATIC_RESULT: statics, COVERAGE_MODE: mode, VERIFY_RESULT: verification,
       } }).status;
-    // Negative assertion: Required / CI never passes while the PR is draft (code or docs-only).
-    expect(run('success', 'success', 'affected', 'success', 'true')).not.toBe(0);
-    expect(run('success', 'skipped', 'affected', 'success', 'true')).not.toBe(0);
-    expect(run('success', 'skipped', 'documentation', 'success', 'true')).not.toBe(0);
-    for (const selection of ['success', 'failure', 'cancelled', 'skipped']) {
-      for (const verification of ['success', 'failure', 'cancelled', 'skipped']) {
-        for (const mode of ['affected', 'documentation', 'daily', 'invalid', '']) {
-          // A documentation-only diff passes with its verify job skipped.
-          const pass = selection === 'success' && ((verification === 'success' && mode === 'affected') || (verification === 'skipped' && mode === 'documentation'));
-          expect(run(selection, verification, mode) === 0).toBe(pass);
+    // A Draft result belongs to the distinct draft-fast check. The exact Required / CI
+    // context is only evaluated when the PR is Ready.
+    for (const draft of ['true', 'false']) {
+      for (const selection of ['success', 'failure', 'cancelled', 'skipped', '']) {
+        for (const verification of ['success', 'failure', 'cancelled', 'skipped', '']) {
+          for (const mode of ['affected', 'documentation', 'daily', 'invalid', '']) {
+            const pass = selection === 'success' && (draft === 'true'
+              ? verification === 'skipped' && (mode === 'affected' || mode === 'documentation')
+              : (verification === 'success' && mode === 'affected') || (verification === 'skipped' && mode === 'documentation'));
+            expect(run(selection, verification, mode, 'success', draft) === 0).toBe(pass);
+          }
         }
       }
     }
-    // The static job must succeed in each mode: LedgerEnforcement also runs on a documentation-only diff.
+    // The static job must succeed in each mode; LedgerEnforcement is not optional.
     for (const statics of ['success', 'failure', 'cancelled', 'skipped', '']) {
       expect(run('success', 'success', 'affected', statics) === 0).toBe(statics === 'success');
       expect(run('success', 'skipped', 'documentation', statics) === 0).toBe(statics === 'success');
+      expect(run('success', 'skipped', 'affected', statics, 'true') === 0).toBe(statics === 'success');
+      expect(run('success', 'skipped', 'documentation', statics, 'true') === 0).toBe(statics === 'success');
+    }
+  });
+
+  test('the actual workflow graph keeps the literal Required / CI prefix and existing needs', async () => {
+    const { parseWorkflowGraph, placeFailedJobs } = await import('../src/core/evidence/workflow-needs');
+    const graph = parseWorkflowGraph(readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8'));
+    expect(graph).not.toBeNull();
+    expect(graph!.jobs.find(job => job.id === 'required')).toEqual({ id: 'required', prefix: 'Required / CI', exact: null });
+    expect(graph!.needs.get('required')).toEqual(['selection', 'static-checks', 'verify']);
+    for (const context of ['Required / CI', 'Required / CI (draft-fast only)']) {
+      const placement = placeFailedJobs(graph!, context, ['Select test coverage', 'Static checks', 'Affected tests (shard 0/4)']);
+      expect(placement!.direct).toBe(false);
+      expect([...placement!.failed]).toEqual([
+        ['Select test coverage', 'needed'], ['Static checks', 'needed'], ['Affected tests (shard 0/4)', 'needed'],
+      ]);
     }
   });
 
@@ -806,15 +978,99 @@ describe('single affected verification and daily fallback', () => {
       write('src/feature.ts', 'export const feature=1;');
       write('tests/feature.test.ts', "import { feature } from '../src/feature';");
       git('add', '.'); git('commit', '-qm', 'base'); const base = git('rev-parse', 'HEAD');
-      write('src/feature.ts', 'export const feature=2;'); git('add', '.'); git('commit', '-qm', 'candidate'); const head = git('rev-parse', 'HEAD');
+      write('src/feature.ts', 'export const feature=2;'); git('add', '.'); git('commit', '-qm', 'candidate'); const prHead = git('rev-parse', 'HEAD');
+      const head = git('commit-tree', git('rev-parse', `${prHead}^{tree}`), '-p', base, '-p', prHead, '-m', 'GitHub merge candidate');
+      git('checkout', '-q', '--detach', head);
       const event = join(repo, '.git/event.json'); const output = join(repo, '.git/output');
-      writeFileSync(event, JSON.stringify({ pull_request: { draft: true, base: { sha: base } } })); writeFileSync(output, '');
-      const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
+      writeFileSync(event, JSON.stringify({ number: 42, pull_request: { number: 42, draft: true, base: { sha: base }, head: { sha: prHead } } })); writeFileSync(output, '');
+      const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/42/merge', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
       expect(result.status).toBe(0);
       expect(JSON.parse(readFileSync(join(repo, '.ci-affected-tests.json'), 'utf8'))).toEqual([['tests/feature.test.ts']]);
       expect(readFileSync(output, 'utf8')).toBe(`mode=affected\nsha=${head}\n`);
     } finally { rmSync(repo, { recursive: true, force: true }); }
   });
+
+  test('stale event base cannot add merged changes or hide a reversal on the tested first parent', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'rh-ci-tested-pr-base-'));
+    const git = (...args: string[]) => { const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' }); if (result.status !== 0) throw Error(result.stderr); return result.stdout.trim(); };
+    const write = (path: string, content: string) => { mkdirSync(resolve(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), content); };
+    try {
+      writeSelectionFixture(write);
+      git('init', '-q'); git('config', 'user.name', 'CI fixture'); git('config', 'user.email', 'ci@example.invalid'); git('config', 'commit.gpgsign', 'false');
+      for (const name of ['feature', 'reader', 'unrelated']) {
+        write(`src/${name}.ts`, 'export const value=1;');
+        write(`tests/${name}.test.ts`, `import { value } from '../src/${name}';`);
+      }
+      git('add', '.'); git('commit', '-qm', 'event base'); const stale = git('rev-parse', 'HEAD');
+      // Main introduces work after the event. The PR reverses a main change
+      // and deletes the file that only the actual base reader imported.
+      write('src/unrelated.ts', 'export const value=2;');
+      write('src/reader.ts', "import { value } from './temporary'; export { value };");
+      write('src/temporary.ts', 'export const value=3;');
+      git('add', '.'); git('commit', '-qm', 'current main'); const first = git('rev-parse', 'HEAD');
+      write('src/feature.ts', 'export const value=2;');
+      write('src/reader.ts', 'export const value=1;'); rmSync(join(repo, 'src/temporary.ts'));
+      git('add', '.'); git('commit', '-qm', 'PR head'); const second = git('rev-parse', 'HEAD');
+      const tree = git('rev-parse', `${second}^{tree}`);
+      const candidate = git('commit-tree', tree, '-p', first, '-p', second, '-m', 'GitHub merge candidate');
+      const wrongOrder = git('commit-tree', tree, '-p', second, '-p', first, '-m', 'wrong parent order');
+      const unrelated = git('commit-tree', tree, '-m', 'rewritten base lineage');
+      const extra = git('commit-tree', tree, '-p', first, '-p', second, '-p', unrelated, '-m', 'extra merge parent');
+      expect(git('diff', '--name-only', stale, candidate).split('\n')).toEqual(['src/feature.ts', 'src/unrelated.ts']);
+      expect(git('diff', '--name-only', first, candidate).split('\n')).toEqual(['src/feature.ts', 'src/reader.ts', 'src/temporary.ts']);
+      const event = join(repo, '.git/event.json'), output = join(repo, '.git/output'), plan = join(repo, '.ci-affected-tests.json');
+      const payload = (base: string, head: string, number: number | string = 42) => ({ number, pull_request: { number, base: { sha: base }, head: { sha: head } } });
+      const run = (checkout: string, body: unknown, ref = 'refs/pull/42/merge', sha = checkout) => {
+        git('checkout', '-q', '--detach', checkout);
+        rmSync(plan, { force: true });
+        writeFileSync(event, JSON.stringify(body)); writeFileSync(output, '');
+        return spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8',
+          env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: ref, GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: sha, CI_SHARD_TOTAL: '1' } });
+      };
+      const result = run(candidate, payload(stale, second));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(`base=${first}\nevent_base=${stale}`);
+      expect(readFileSync(output, 'utf8')).toBe(`mode=affected\nsha=${candidate}\n`);
+      // Reading the old source from the stale event base would miss the
+      // removed main-only file's previous import and fail unknown coverage.
+      expect(JSON.parse(readFileSync(plan, 'utf8'))).toEqual([['tests/feature.test.ts', 'tests/reader.test.ts']]);
+      const same = run(candidate, payload(first, second));
+      expect(same.status, same.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(plan, 'utf8'))).toEqual([['tests/feature.test.ts', 'tests/reader.test.ts']]);
+
+      const invalid: [string, string, unknown, string, string?, string?][] = [
+        ['wrong ref', candidate, payload(stale, second), 'refs/pull/43/merge', undefined, 'pull-request-identity-unverified'],
+        ['missing ref', candidate, payload(stale, second), '', undefined, 'pull-request-identity-unverified'],
+        ['head ref instead of merge ref', candidate, payload(stale, second), 'refs/pull/42/head', undefined, 'pull-request-identity-unverified'],
+        ['noncanonical number', candidate, payload(stale, second, '42'), 'refs/pull/42/merge', undefined, 'pull-request-identity-unverified'],
+        ['mismatched number', candidate, { ...payload(stale, second), number: 43 }, 'refs/pull/43/merge', undefined, 'pull-request-identity-unverified'],
+        ['missing head', candidate, { number: 42, pull_request: { base: { sha: stale } } }, 'refs/pull/42/merge', undefined, 'pull-request-identity-unverified'],
+        ['bad base', candidate, payload('bad', second), 'refs/pull/42/merge', undefined, 'pull-request-identity-unverified'],
+        ['checkout mismatch', candidate, payload(stale, second), 'refs/pull/42/merge', second, 'checkout-mismatch'],
+        ['single parent', second, payload(stale, second), 'refs/pull/42/merge', undefined, 'pull-request-merge-parents-unverified'],
+        ['wrong order', wrongOrder, payload(stale, second), 'refs/pull/42/merge', undefined, 'pull-request-merge-parents-unverified'],
+        ['wrong event head', candidate, payload(stale, first), 'refs/pull/42/merge', undefined, 'pull-request-merge-parents-unverified'],
+        ['extra parent', extra, payload(stale, second), 'refs/pull/42/merge', undefined, 'pull-request-merge-parents-unverified'],
+        ['rewritten base', candidate, payload(unrelated, second), 'refs/pull/42/merge', undefined, 'pull-request-base-ancestry-unverified'],
+        ['unknown base', candidate, payload('f'.repeat(40), second), 'refs/pull/42/merge', undefined, 'pull-request-base-ancestry-unverified'],
+      ];
+      for (const [name, checkout, body, ref, sha, error] of invalid) {
+        const rejected = run(checkout, body, ref, sha);
+        expect({ name, failed: rejected.status !== 0, classified: rejected.stderr.includes(error!) }).toEqual({ name, failed: true, classified: true });
+        expect(readFileSync(output, 'utf8'), name).toBe('');
+        expect(existsSync(plan), name).toBe(false);
+      }
+      // Unknown changed file still fails even with a fully verified parent.
+      git('checkout', '-q', '--detach', second);
+      write('unknown/product.conf', 'unknown'); git('add', '.'); git('commit', '-qm', 'unowned change'); const unowned = git('rev-parse', 'HEAD');
+      const unownedMerge = git('commit-tree', git('rev-parse', `${unowned}^{tree}`), '-p', first, '-p', unowned, '-m', 'unknown candidate');
+      const rejected = run(unownedMerge, payload(stale, unowned));
+      expect(rejected.status).not.toBe(0);
+      expect(rejected.stderr).toContain('coverage is unknown');
+      expect(readFileSync(output, 'utf8')).toBe('');
+      expect(existsSync(plan)).toBe(false);
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  }, 120_000);
 
   test('documentation diffs select named readers; root-process consumers run daily; program-input documents select their readers', () => {
     const repo = mkdtempSync(join(tmpdir(), 'rh-ci-documentation-selection-'));
@@ -846,7 +1102,6 @@ describe('single affected verification and daily fallback', () => {
       write('tests/root.test.ts', "import { join } from 'node:path'; import { spawnSync } from 'node:child_process'; const ROOT = join(import.meta.dir, '..'); spawnSync('bun', ['scripts/check.ts'], { cwd: ROOT });");
       git('add', '.'); git('commit', '-qm', 'base'); const base = git('rev-parse', 'HEAD');
       const event = join(repo, '.git/event.json'); const output = join(repo, '.git/output'); const selected = join(repo, '.ci-affected-tests.json');
-      writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: base } } }));
       const rows: [string, string[], string, string[] | null, string?, string?][] = [
         ['named read', ['docs/guide.md', 'tasks/lessons.md'], 'affected', ['tests/guide.test.ts']],
         ['helper import', ['docs/helper.md'], 'affected', ['tests/helper.test.ts']],
@@ -876,9 +1131,12 @@ describe('single affected verification and daily fallback', () => {
           if (path.startsWith('-')) rmSync(join(repo, path.slice(1)));
           else write(path, path.endsWith('.json') ? (manifestText ?? manifest({ changed: true })) : `${readFileSync(join(repo, path), 'utf8')}\nchanged\n`);
         }
-        git('add', '.'); git('commit', '-qm', name); const head = git('rev-parse', 'HEAD');
+        git('add', '.'); git('commit', '-qm', name); const prHead = git('rev-parse', 'HEAD');
+        const head = git('commit-tree', git('rev-parse', `${prHead}^{tree}`), '-p', base, '-p', prHead, '-m', 'GitHub merge candidate');
+        git('checkout', '-q', '--detach', head);
+        writeFileSync(event, JSON.stringify({ number: 42, pull_request: { number: 42, base: { sha: base }, head: { sha: prHead } } }));
         writeFileSync(output, '');
-        const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
+        const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/42/merge', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
         if (mode === 'error') { expect({ name, failed: result.status !== 0, stderr: result.stderr.includes(message!) }).toEqual({ name, failed: true, stderr: true }); continue; }
         expect({ name, status: result.status }, result.stderr).toEqual({ name, status: 0 });
         expect({ name, output: readFileSync(output, 'utf8') }).toEqual({ name, output: `mode=${mode}\nsha=${head}\n` });
