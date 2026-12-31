@@ -40,7 +40,7 @@ async function start() {
   const item = (number: number, more: Partial<Item> = {}): [number, Item] => [number, { id: 1000 + number, body: `Body of ${number}.`, labels: [], state: 'open', parent: null, comments: [], ...more }];
   const issues = new Map<number, Item>([item(5), item(7, { parent: 5, body: 'Goal: notes.\r\nThe note stays.', labels: ['bug', 'tier:low'] }), item(8, { parent: 5 }), item(41, { labels: ['whiteboard'] }), item(12)]);
   const pulls = new Map<number, Pull>([[12, { state: 'open', merged: false, head: HEAD, body: 'Closes #7' }]]);
-  const world = { issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as [string, string][], stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
+  const world = { issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as [string, string][], ended: new Set<string>(), stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
   const post = (number: number, body: string, association = 'OWNER') => {
     const own = issues.get(number)!;
     const url = `${REPO}/issues/${number}#issuecomment-${number}${own.comments.length + 1}`;
@@ -91,6 +91,7 @@ async function start() {
         world.argv.push([...argv]);
         return world.rh(argv);
       },
+      agent_ended: async terminal => world.ended.has(terminal),
       send: async (terminal, text) => { if (terminal === 't9') throw new Error('the program is blocked'); world.sent.push([terminal, text]); },
       stop: async (terminal) => { world.stopped.push(terminal); },
     }),
@@ -112,9 +113,9 @@ async function start() {
     },
   });
   cleanups.push(() => host.close());
-  const turn = async (next: typeof script, source: PmChatSource = 'typed', text = 'Go.') => {
+  const turn = async (next: typeof script, source: PmChatSource = 'typed', text = 'Go.', seen?: number) => {
     script = next;
-    await host.start(id, { source, text, quotes: [] });
+    await host.start(id, { source, text, quotes: [], ...(seen === undefined ? {} : { seen }) });
     await host.settled();
     return host.turns(id).at(-1)!;
   };
@@ -161,7 +162,7 @@ test('a correction changes the issue, keeps the old words and reaches the worker
   expect(changeNews(change!, false, Date.now() + 31 * 60_000)).toEqual([`The worker of issue #7 has not confirmed the change ${url}`]);
   const news: string[] = [];
   const cycle = async () => {
-    const watch = startWorkWatch({ env: h.env, read_github: () => 'owner/repo', read_board: () => ({ state: 'pending' }), turns: h.host.turns, run_process: h.run, start: async (_id, text) => { news.push(text); await h.turn(async () => 'It confirmed.', 'work', text); } });
+    const watch = startWorkWatch({ env: h.env, read_github: () => 'owner/repo', read_board: () => ({ state: 'pending' }), turns: h.host.turns, run_process: h.run, agent_ended: async () => false, start: async (_id, text) => { news.push(text); await h.turn(async () => 'It confirmed.', 'work', text); } });
     await watch.settled();
     await watch.close();
   };
@@ -249,6 +250,30 @@ test('the PM stops only the work that it dispatched, and the claim is free again
   expect((await h.use('stop_work', { number: 8 })).said).toContain('not_yours');
 });
 
+test('the PM does not stop somebody else who took the issue after its own work ended', async () => {
+  const h = await start();
+  h.world.seats = [{ seat: 'worker-a', issue: 7, pr: null, address: 't1', status: 'working' }];
+  await dispatched(h);
+  const own = h.post(7, 'repo-harness issue claim\nStatus: active\nRole: writer');
+  h.post(7, `repo-harness issue claim status\nClaim: ${own}\nStatus: released`);
+  const other = h.post(7, 'repo-harness issue claim\nStatus: active\nRole: writer');
+  const { said, actions } = await h.use('stop_work', { number: 7 });
+  expect(said).toContain('not_yours');
+  expect(said).toContain(other);
+  expect(h.world.stopped).toEqual([]);
+  expect(actions).toEqual([]);
+});
+
+test('a worker whose agent has ended is not told, and the answer says so', async () => {
+  const h = await start();
+  h.world.seats = [{ seat: 'worker-a', issue: 7, pr: null, address: 't1', status: null }];
+  h.world.ended.add('t1');
+  const { said, actions } = await h.use('change_issue', { number: 7, comment: 'Use the new title.' });
+  expect(h.world.sent).toEqual([]);
+  expect(JSON.parse(said)).toMatchObject({ told: [], not_told: [{ issue: 7, why: 'The worker has ended. Only its shell is open.' }] });
+  expect(actions).toMatchObject([{ kind: 'issue_changed', issues: [] }]);
+});
+
 test('a review is started once by rh, and its result is collected when the reviewer has ended', async () => {
   const h = await start();
   const review = ['board', 'review', '--parent', '5', '--pr', '12'];
@@ -324,8 +349,8 @@ const board = (more: { item?: object; pr?: object | null; seats?: object[]; at?:
 }) as unknown as BoardV1;
 
 test('the news name what needs the PM, and say nothing while the worker goes on', () => {
-  const tracked = { issue: 7, parent: 5, turn: 0, at: new Date().toISOString() };
-  const news = (more: Parameters<typeof board>[0]) => issueNews(board(more), tracked);
+  const tracked = { issue: 7, parent: 5, url: source, turn: 0, at: new Date().toISOString() };
+  const news = (more: Parameters<typeof board>[0]) => issueNews(board(more), tracked, new Set(['t9']));
   const pr = 'Pull request #12 of issue #7, head aaaaaaaaa:';
   const green = { required_check: { status: 'success' } };
   expect(news({})).toEqual([]);
@@ -333,7 +358,7 @@ test('the news name what needs the PM, and say nothing while the worker goes on'
   expect(news({ pr: { required_check: { status: 'failure' } } })).toEqual([]);
   expect(news({ pr: green })).toEqual([`${pr} the checks are green and it is not accepted yet.`]);
   expect(news({ pr: { ...green, acceptance: { status: 'accepted' } } })).toEqual([`${pr} the checks are green and it is accepted.`]);
-  expect(news({ pr: green, seats: [{ seat: 'gatekeeper', pr: 12, status: 'idle' }] })).toEqual([`${pr} a reviewer has finished and its result is not collected.`]);
+  expect(news({ pr: green, seats: [{ seat: 'gatekeeper', pr: 12, status: 'idle' }] })).toEqual([`${pr} the gatekeeper has finished and its result is not collected.`]);
   expect(news({ pr: { ...green, review_fail: { url: `${REPO}/pull/12#issuecomment-1` } } })).toEqual([`${pr} the review found problems: ${REPO}/pull/12#issuecomment-1`]);
   expect(news({ item: { claim_status: { status_kind: 'observed', status: 'blocked; claim remains active', url: source } } })).toEqual([`The worker of issue #7 is blocked: ${source}`]);
   expect(news({ item: { open_questions: { status: 'observed', questions: [{ url: source }] } } })).toEqual([`A question to you on issue #7: ${source}`]);
@@ -342,6 +367,32 @@ test('the news name what needs the PM, and say nothing while the worker goes on'
   expect(news({ pr: null })).toEqual([]);
   expect(news({ pr: null, at: late, seats: [{ seat: 'worker-a', issue: 7 }] })).toEqual([]);
   expect(news({ pr: null, at: late })).toEqual(['The worker of issue #7 has ended without a pull request.']);
+  // The terminal stays open after the agent ended.
+  expect(news({ pr: null, at: late, seats: [{ seat: 'worker-a', issue: 7, address: 't9' }] })).toEqual(['The worker of issue #7 has ended without a pull request.']);
+  // Each of two reviewers is news of its own.
+  expect(news({ pr: green, seats: [{ seat: 'gatekeeper', pr: 12, status: 'idle' }, { seat: 'reviewer', pr: 12, status: 'done' }] }))
+    .toEqual(['gatekeeper', 'reviewer'].map(seat => `${pr} the ${seat} has finished and its result is not collected.`));
+});
+
+test('the same words are news again after a second dispatch', async () => {
+  const h = await start();
+  const cycle = async () => {
+    const watch = startWorkWatch({
+      env: h.env, read_github: () => 'owner/repo', turns: h.host.turns, run_process: h.run, agent_ended: async () => true,
+      read_board: () => ({ state: 'ready', value: board({ pr: null, at: new Date(Date.now() + 11 * 60_000).toISOString(), seats: [{ seat: 'worker-a', issue: 7, address: 't1' }] }), etag: 'x' }),
+      start: (_id, text, seen) => h.turn(async () => 'It ended.', 'work', text, seen),
+    });
+    await watch.settled();
+    await watch.close();
+    return h.host.turns(h.id).filter(turn => turn.source === 'work').map(turn => turn.prompt);
+  };
+  const ended = 'The worker of issue #7 has ended without a pull request.';
+  await dispatched(h);
+  expect(await cycle()).toEqual([ended]);
+  expect(await cycle()).toEqual([ended]);
+  await dispatched(h);
+  expect(await cycle()).toEqual([ended, ended]);
+  expect(await cycle()).toEqual([ended, ended]);
 });
 
 test('each news starts one turn, until the work is closed; a broken turn is tried again, but not for ever', async () => {
@@ -352,7 +403,8 @@ test('each news starts one turn, until the work is closed; a broken turn is trie
   const cycle = async () => {
     const watch = startWorkWatch({
       env: h.env, read_github: () => 'owner/repo', turns: h.host.turns, run_process: h.run,
-      read_board: (id, parent) => { asked.push([id, parent]); return { state: 'ready', value: now, etag: 'x' }; }, start: (_id, text) => h.turn(async () => 'It is ready.', 'work', text),
+      read_board: (id, parent) => { asked.push([id, parent]); return { state: 'ready', value: now, etag: 'x' }; }, agent_ended: async terminal => h.world.ended.has(terminal),
+      start: (_id, text, seen) => h.turn(async () => 'It is ready.', 'work', text, seen),
     });
     await watch.settled();
     await watch.close();

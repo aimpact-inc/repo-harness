@@ -146,7 +146,8 @@ export interface PmChatHostOptions {
 }
 
 export interface PmChatHost {
-  readonly start: (repositoryId: string, input: { readonly source: PmChatSource; readonly text: string; readonly quotes: readonly string[] }) => Promise<{ readonly turn_id: string }>;
+  /** `seen`: the number of turns that news of the work follow from. */
+  readonly start: (repositoryId: string, input: { readonly source: PmChatSource; readonly text: string; readonly quotes: readonly string[]; readonly seen?: number }) => Promise<{ readonly turn_id: string }>;
   readonly abort: (repositoryId: string) => { readonly turn_id: string };
   readonly view: (repositoryId: string) => PmChatViewV1;
   /** Every turn, where the view serves the newest ones. */
@@ -333,7 +334,8 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     });
     // Only the watch starts such a turn. Another operator can have given the note its turn since the watch looked.
     if (input.source === 'note' && quotes.some(note => noteAnswered(own.turns, note))) throw new Error('the note had its turn');
-    if (input.source === 'work' && untold(own.turns.map(turn => publicTurn(turn, null)), input.text.split('\n')).length === 0) throw new Error('the news had their turn');
+    // The watch judged the turns that it saw: after a new dispatch, the same words are news again.
+    if (input.source === 'work' && untold(own.turns.map(turn => publicTurn(turn, null)), input.text.split('\n'), input.seen).length === 0) throw new Error('the news had their turn');
     if (own.session === null || own.session.native.closed) {
       await detach(own);
       await attach(own);

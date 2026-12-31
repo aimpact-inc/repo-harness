@@ -4,7 +4,7 @@
 
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import type { PmChatTurnV1 } from '../../core/operator/pm-chat';
-import { changeNews, confirmsChange, issueNews, openChanges, trackedIssues, untold } from '../../core/operator/pm-dispatch';
+import { changeNews, confirmsChange, issueNews, openChanges, trackedIssues, untold, workerTerminals } from '../../core/operator/pm-dispatch';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { replaceObservation, startObservationLoop } from '../observation-loop';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
@@ -20,8 +20,10 @@ export interface WorkWatchOptions {
   readonly read_board: BoardObserverReads['board'];
   /** Every turn of the conversation, oldest first. */
   readonly turns: (repositoryId: string) => readonly PmChatTurnV1[];
-  /** Starts the turn; it rejects when the PM is busy or cannot start, and the next cycle tries again. */
-  readonly start: (repositoryId: string, news: string) => Promise<unknown>;
+  /** True when only the shell of a terminal is left. */
+  readonly agent_ended: (terminal: string) => Promise<boolean>;
+  /** Starts the turn; it rejects when the PM is busy or cannot start, and the next cycle tries again. `seen` is the number of turns that the news follow from. */
+  readonly start: (repositoryId: string, news: string, seen: number) => Promise<unknown>;
   readonly interval_ms?: number;
   readonly first_cycle_after?: Promise<void>;
   readonly run_process?: DevActivityProcessRunner;
@@ -47,13 +49,16 @@ export function startWorkWatch(options: WorkWatchOptions): WorkWatchHandle {
     const news: string[] = [];
     for (const issue of tracked) {
       const board = options.read_board(id, issue.parent);
-      if (board.state === 'ready') news.push(...untold(turns, issueNews(board.value, issue), issue.turn));
+      if (board.state !== 'ready') continue;
+      const ended = new Set<string>();
+      for (const terminal of workerTerminals(board.value, issue.issue)) if (await options.agent_ended(terminal).catch(() => false)) ended.add(terminal);
+      news.push(...untold(turns, issueNews(board.value, issue, ended), issue.turn));
     }
     for (const change of changes) {
       const page = await newestComments(get, github, change.issue, signal);
       if (page !== null) news.push(...untold(turns, changeNews(change, confirmsChange(page, change.url), now), change.turn));
     }
-    if (news.length > 0 && !signal.aborted) await options.start(id, [...new Set(news)].join('\n'));
+    if (news.length > 0 && !signal.aborted) await options.start(id, [...new Set(news)].join('\n'), turns.length);
   };
 
   const loop = startObservationLoop<null, 'work_watch_failed'>({

@@ -482,7 +482,7 @@ test('a second operator gives a met note no second turn', async () => {
     const env = { ...process.env, HOME: harness, REPO_HARNESS_HOME: harness };
     const own = createPmChatHost({
       env, home: harness, read_github: () => 'owner/repo', read_docs: () => ({ state: 'unavailable', reason: 'docs_pending' }), read_features: () => ({ state: 'unavailable', reason: 'direction_pending' }), read_work: async () => 'none',
-      work_ports: () => ({ run_rh: async () => ({ ok: false, stdout: '', stderr: '' }), send: async () => {}, stop: async () => {} }),
+      work_ports: () => ({ run_rh: async () => ({ ok: false, stdout: '', stderr: '' }), agent_ended: async () => false, send: async () => {}, stop: async () => {} }),
       store: { ...createWhiteboardStore({ env, read_github: () => 'owner/repo' }), read: async () => ({ state: 'ready', snapshot }) },
       open_session: async () => ({
         id: randomUUID(), closed: false, view: () => ({ text: [], tools: [], model: null }), dispose: async () => {},

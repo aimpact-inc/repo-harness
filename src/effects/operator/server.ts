@@ -43,7 +43,8 @@ import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
 import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
-import { hcKillAsync, hcSendAsync } from '../terminal/herdr-core';
+import { isShellAtPrompt } from '../terminal/herdr-board-ports';
+import { hcGetAsync, hcKillAsync, hcSendAsync } from '../terminal/herdr-core';
 import { startNoteWatch } from './note-watch';
 import type { PmWorkPorts } from './pm-dispatch-tools';
 import { startWorkWatch } from './work-watch';
@@ -278,6 +279,7 @@ function pmWorkPorts(env: NodeJS.ProcessEnv, checkout: () => string | null): PmW
       const result = await runSetupProcess([RH_CLI_ENTRY, ...argv], { cwd, env, timeout_ms: PM_WORK_TIMEOUT_MS, signal, service: 'pm-chat', capture_stderr: true });
       return result.ok ? { ok: true, stdout: result.stdout, stderr: '' } : { ok: false, stdout: result.stdout ?? '', stderr: result.stderr ?? `rh did not finish (${result.code}). Its work can still go on.` };
     },
+    agent_ended: async terminal => isShellAtPrompt(await hcGetAsync(terminal, { env })),
     send: (terminal, text) => hcSendAsync(terminal, text, { env }),
     stop: terminal => hcKillAsync(terminal, { env }),
   };
@@ -703,9 +705,10 @@ export async function startOperatorServer(
   const workWatch = devActivity === null && options.pm_chat?.work_interval_ms === undefined ? null : startWorkWatch({
     env: options.env, read_github: readGithub, read_board: (id, parent) => boardReads.board(id, parent), run_process: options.pm_chat?.run_process,
     turns: id => pmChatHost().turns(id),
-    start: async (id, news) => {
+    agent_ended: async terminal => isShellAtPrompt(await hcGetAsync(terminal, { env: options.env })),
+    start: async (id, news, seen) => {
       if (!readAgentsConfiguration(options.env).agents.enabled.includes('claude')) return;
-      await pmChatHost().start(id, { source: 'work', text: news, quotes: [] });
+      await pmChatHost().start(id, { source: 'work', text: news, quotes: [], seen });
     },
     first_cycle_after: devActivity?.settled(), interval_ms: options.pm_chat?.work_interval_ms,
   });

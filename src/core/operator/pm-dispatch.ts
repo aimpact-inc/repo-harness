@@ -67,6 +67,8 @@ export function untold(turns: Turns, lines: readonly string[], from = 0): readon
 export interface TrackedIssue {
   readonly issue: number;
   readonly parent: number;
+  /** The instruction of its dispatch. */
+  readonly url: string;
   /** The index of the turn that dispatched it. */
   readonly turn: number;
   readonly at: string;
@@ -82,7 +84,7 @@ export function trackedIssues(turns: Turns): readonly TrackedIssue[] {
       for (const issue of [...tracked.keys()]) if (turn.prompt.split('\n').includes(closedLine(issue))) tracked.delete(issue);
     }
     for (const action of turn.actions ?? []) {
-      if (action.kind === 'dispatched' && action.parent !== null) tracked.set(action.number, { issue: action.number, parent: action.parent, turn: index, at: turn.at });
+      if (action.kind === 'dispatched' && action.parent !== null) tracked.set(action.number, { issue: action.number, parent: action.parent, url: action.url, turn: index, at: turn.at });
       else if (action.kind === 'stopped') tracked.delete(action.number);
       else if (action.kind === 'merged') for (const issue of action.issues) tracked.delete(issue);
     }
@@ -93,8 +95,16 @@ export function trackedIssues(turns: Turns): readonly TrackedIssue[] {
 /** A worker needs time to open its terminal and to appear on the board. */
 const START_MS = 10 * 60_000;
 
-/** What the board says about one tracked issue that needs the PM. A state that the worker goes on from is no news. */
-export function issueNews(board: BoardV1, { issue, at }: TrackedIssue): readonly string[] {
+/** The live terminals of the workers of one issue. One can outlive its agent as an open shell. */
+export const workerTerminals = (board: BoardV1, issue: number): readonly string[] =>
+  (board.execution.status === 'observed' ? board.execution.terminals : [])
+    .filter(each => each.state === 'live' && each.seat_status === 'observed' && isWorkerSeat(each.seat) && each.issue === issue).map(each => each.address);
+
+/**
+ * What the board says about one tracked issue that needs the PM. A state that the worker goes on from is no news.
+ * `ended` holds the terminals whose agent is gone.
+ */
+export function issueNews(board: BoardV1, { issue, at }: TrackedIssue, ended: ReadonlySet<string>): readonly string[] {
   const item = board.items.find(each => each.number === issue);
   if (item === undefined) return [];
   if (item.state === 'closed') return [closedLine(issue)];
@@ -107,15 +117,15 @@ export function issueNews(board: BoardV1, { issue, at }: TrackedIssue): readonly
     if (pr.open_questions.status === 'observed') lines.push(...pr.open_questions.questions.map(({ url }) => `A question to you on ${name.toLowerCase()}: ${url}`));
     if (pr.is_draft) continue;
     const head = pr.head_sha.slice(0, 9);
-    const reviewed = terminals?.some(each => each.seat_status === 'observed' && isReviewSeat(each.seat) && each.pr === pr.number && seatTurnState(each.status) === 'over');
+    const reviewed = (terminals ?? []).flatMap(each => (each.seat_status === 'observed' && isReviewSeat(each.seat) && each.pr === pr.number && seatTurnState(each.status) === 'over' ? [each.seat] : []));
     if (pr.review_fail !== null) lines.push(`${name}, head ${head}: the review found problems: ${pr.review_fail.url}`);
-    else if (reviewed) lines.push(`${name}, head ${head}: a reviewer has finished and its result is not collected.`);
+    else if (reviewed.length > 0) lines.push(...reviewed.map(seat => `${name}, head ${head}: the ${seat} has finished and its result is not collected.`));
     else if (pr.required_check.status === 'success') lines.push(`${name}, head ${head}: the checks are green and it is ${pr.acceptance.status === 'accepted' ? 'accepted' : 'not accepted yet'}.`);
   }
   if (item.open_questions.status === 'observed') lines.push(...item.open_questions.questions.map(({ url }) => `A question to you on issue #${issue}: ${url}`));
   if (item.claim_status.status_kind === 'observed' && item.claim_status.status.startsWith('blocked')) lines.push(`The worker of issue #${issue} is blocked: ${item.claim_status.url}`);
-  const working = terminals?.some(each => each.seat_status === 'observed' && isWorkerSeat(each.seat) && each.issue === issue);
-  if (prs.length === 0 && working === false && Date.parse(board.observed_at) - Date.parse(at) > START_MS) lines.push(`The worker of issue #${issue} has ended without a pull request.`);
+  const working = terminals === null || workerTerminals(board, issue).some(address => !ended.has(address));
+  if (prs.length === 0 && !working && Date.parse(board.observed_at) - Date.parse(at) > START_MS) lines.push(`The worker of issue #${issue} has ended without a pull request.`);
   return lines;
 }
 

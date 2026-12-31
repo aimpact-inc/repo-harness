@@ -2,7 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import { ACCEPTANCE_RECORD_HEADER } from '../../core/board/board-contract';
 import { decodeBoardSeats, type BoardParentsSeatV1 } from '../../core/board/board-snapshot/parents';
-import { issueClaim, parseAcceptanceRecord, protocolComments, type BoardCommentPageV1 } from '../../core/board/source';
+import { CLAIM_HEADER, closedClaimUrls, issueClaim, parseAcceptanceRecord, protocolComments, type BoardCommentPageV1 } from '../../core/board/source';
 import { NO_COORDINATOR_CLAIM, ROUTE_LABEL_PREFIX } from '../../core/board/seats-dispatch/dispatch';
 import { seatTurnState } from '../../core/board/seats-dispatch/desk';
 import { isReviewSeat, isWorkerSeat, ROUTING_CLASSES } from '../../core/board/seats-settings';
@@ -29,6 +29,8 @@ import { WHITEBOARD_PM } from './whiteboard-store';
 export interface PmWorkPorts {
   /** `rh <argv>` in the primary checkout of the repository. The output of a refused command stays readable. */
   readonly run_rh: (argv: readonly string[], signal: AbortSignal) => Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string }>;
+  /** True when the agent of a terminal is gone and only its shell is left. */
+  readonly agent_ended: (terminal: string) => Promise<boolean>;
   readonly send: (terminal: string, text: string) => Promise<unknown>;
   readonly stop: (terminal: string) => Promise<unknown>;
 }
@@ -152,6 +154,10 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
       if (own.length === 0) not_told.push({ issue, why: 'No worker runs for this issue.' });
       for (const worker of own) {
         try {
+          if (await ports.agent_ended(worker.address)) {
+            not_told.push({ issue, why: 'The worker has ended. Only its shell is open.' });
+            continue;
+          }
           await ports.send(worker.address, changeNotice(issue, changed, url));
           told.push(issue);
         } catch (error) {
@@ -269,7 +275,7 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     let plan = await ports.run_rh([...dispatch, '--dry-run'], signal);
     if (!plan.ok && plan.stderr.includes(NO_COORDINATOR_CLAIM)) {
       await comment(parent, [
-        'repo-harness issue claim', 'Status: active', 'Role: coordinator', `Agent: claude, session ${WHITEBOARD_PM}`, 'Branch: none',
+        CLAIM_HEADER, 'Status: active', 'Role: coordinator', `Agent: claude, session ${WHITEBOARD_PM}`, 'Branch: none',
         `Scope: coordination of the sub-issues of #${parent}`, 'Not in scope: code changes, releases, deployments and credentials',
       ].join('\n'), signal);
       plan = await ports.run_rh([...dispatch, '--dry-run'], signal);
@@ -284,13 +290,19 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
 
   const stopWork = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
     const number = id(input.number);
-    if (!trackedIssues(context.turns()).some(each => each.issue === number)) throw new Refusal('not_yours', `You did not dispatch #${number}, or its work has ended.`);
+    const work = trackedIssues(context.turns()).find(each => each.issue === number);
+    if (work === undefined) throw new Refusal('not_yours', `You did not dispatch #${number}, or its work has ended.`);
+    const page = await comments(number, signal);
+    const claim = issueClaim(page, number);
+    if (claim.status === 'unknown') throw new Refusal('claim_unknown', 'The claim on the issue is not readable, so nothing is stopped.');
+    // rh posts the claim of a dispatch after its instruction. When that claim is closed, a newer one is somebody else's.
+    const instructed = page.comments.findIndex(each => each.url === work.url);
+    const first = protocolComments({ ...page, comments: page.comments.slice(instructed + 1) }, CLAIM_HEADER)[0];
+    if (claim.status === 'active' && first !== undefined && first.url !== claim.url && closedClaimUrls(page).has(first.url)) throw new Refusal('not_yours', `Your work on #${number} has ended, and somebody else works on it: ${claim.url}`);
     const own = workers(await seats(signal), number);
     for (const worker of own) {
       try { await ports.stop(worker.address); } catch (error) { throw new Refusal('not_stopped', errorMessage(error)); }
     }
-    const claim = issueClaim(await comments(number, signal), number);
-    if (claim.status === 'unknown') throw new Refusal('claim_unknown', 'The worker is stopped, but the claim on the issue is not readable.');
     const url = claim.status === 'active' ? await comment(number, `repo-harness issue claim status\nClaim: ${claim.url}\nStatus: released`, signal) : itemUrl('issues', number);
     context.acted({ kind: 'stopped', number, url, text: '', parent: null, issues: [] });
     return { stopped: number, terminals: own.length, code: 'What the worker wrote stays in its worktree on this computer.' };

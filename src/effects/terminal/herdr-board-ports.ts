@@ -40,7 +40,7 @@ const SHELL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** True when hc reports that the foreground process is the terminal's own interactive shell (no foreground job running, #4043). */
-function isShellAtPrompt(terminal: HcTerminal): boolean {
+export function isShellAtPrompt(terminal: HcTerminal): boolean {
   if (terminal.pid === null || terminal.foreground === null) return false;
   if (terminal.foreground.pid !== terminal.pid) return false;
   const base = terminal.foreground.name.replace(/^-+/u, '').split(/[\\/]/u).at(-1)?.toLowerCase() ?? '';
