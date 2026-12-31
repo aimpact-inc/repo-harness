@@ -3577,6 +3577,34 @@ describe('persistent project PM input queue', () => {
   });
 
   const completed: PmInputSettlement = { state: 'completed', reply: 'Done', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } };
+  test('definitely not submitted with confirmed cleanup can defer and later claim without replaying an unknown effect', () => {
+    const store = new MailboxStore(':memory:');
+    try {
+      const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
+      const now = '2027-01-01T00:00:00.000Z', due = '2027-01-01T00:01:00.000Z';
+      const first = randomUUID(), next = randomUUID(), attempt = randomUUID();
+      store.acceptPmInput(scope, first, 'first', now);
+      store.acceptPmInput(scope, next, 'next', now);
+      expect(store.claimPmInput(scope, attempt, now)?.request_id).toBe(first);
+      const deferred = { state: 'deferred', reason: 'brains_unavailable_before_submit', cleanup: 'confirmed', retry_at: due } as const;
+      expect(store.settlePmInput(scope, first, attempt, deferred)).toBe(true);
+      expect(store.settlePmInput(scope, first, attempt, deferred)).toBe(true);
+      expect(store.readPmInput(scope, first)).toMatchObject({ state: 'deferred', blocked_reason: 'retry_scheduled', settlement: deferred });
+      expect(store.readPmInput(scope, next)?.blocked_reason).toBe('earlier_deferred');
+      expect(store.pendingPmInputHeads(now)).toEqual([]);
+      expect(store.claimPmInput(scope, randomUUID(), now)).toBeNull();
+      store.recoverPmInputs(); // a confirmed deferred receipt must not become unknown on restart
+      expect(store.readPmInput(scope, first)?.state).toBe('deferred');
+      expect(store.pendingPmInputHeads(due)).toEqual([{ repository_id: scope.repository_id, repo_key: scope.repo_key }]);
+      const retry = randomUUID();
+      expect(store.claimPmInput(scope, retry, due)).toMatchObject({ request_id: first, attempt_id: retry, state: 'running' });
+      expect(store.settlePmInput(scope, first, attempt, deferred)).toBe(false);
+      expect(store.settlePmInput(scope, first, retry, { state: 'unknown', reason: 'native_outcome_unknown', cleanup: 'unknown' })).toBe(true);
+      expect(store.pendingPmInputHeads(due)).toEqual([]);
+      expect(store.readPmInput(scope, next)?.blocked_reason).toBe('earlier_outcome_unknown');
+    } finally { store.close(); }
+  });
+
   test('running PM history is bound to the exact claim and excludes the current input', () => {
     const store = new MailboxStore(':memory:');
     try {

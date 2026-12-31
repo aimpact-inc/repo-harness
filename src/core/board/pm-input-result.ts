@@ -29,6 +29,13 @@ export type PmInputSettlement =
     readonly distillation: PmInputDistillation;
   }
   | {
+    /** All attempted candidates were proved not submitted and resources already reclaimed. */
+    readonly state: 'deferred';
+    readonly reason: string;
+    readonly cleanup: 'confirmed';
+    readonly retry_at: string;
+  }
+  | {
     readonly state: 'unknown';
     readonly reason: string;
     readonly cleanup: 'confirmed' | 'unknown';
@@ -60,6 +67,12 @@ function decodeEffects(effect: unknown): PmInputEffects | null {
 /** Validate and sanitize before any durable write, including untrusted native replies. */
 export function decodePmInputSettlement(value: unknown): PmInputSettlement | null {
   if (!isRecord(value)) return null;
+  if (value.state === 'deferred') {
+    if (!keys(value, 'cleanup,reason,retry_at,state') || value.cleanup !== 'confirmed' || typeof value.reason !== 'string'
+      || !code.test(value.reason) || !isPublicPmText(value.reason) || typeof value.retry_at !== 'string'
+      || !Number.isFinite(Date.parse(value.retry_at))) return null;
+    return { state: 'deferred', reason: value.reason, cleanup: 'confirmed', retry_at: new Date(value.retry_at).toISOString() };
+  }
   if (value.state === 'unknown') {
     const hasPending = 'pending' in value;
     if (!keys(value, hasPending ? 'cleanup,pending,reason,state' : 'cleanup,reason,state')
@@ -95,9 +108,9 @@ export const unknownPmInput = (reason: string): PmInputSettlement =>
 
 
 /** Project-scoped durable admission projection; no internal payload digest or raw native transcript. */
-export type PmInputState = 'queued' | 'running' | 'completed' | 'unknown' | 'cancelled';
+export type PmInputState = 'queued' | 'running' | 'completed' | 'unknown' | 'deferred' | 'cancelled';
 export type PmInputBlockedReason = 'configuration_changed' | 'earlier_configuration_changed' | 'outcome_unknown'
-  | 'earlier_outcome_unknown' | 'earlier_identity_changed' | null;
+  | 'earlier_outcome_unknown' | 'earlier_identity_changed' | 'retry_scheduled' | 'earlier_deferred' | null;
 export interface PmInputReceipt {
   readonly seq: number;
   readonly repository_id: string;
@@ -131,19 +144,20 @@ const repositoryId = (value: unknown): value is string => typeof value === 'stri
 const pmId = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(value) && isPublicPmText(value);
 const time = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const revision = (value: unknown): value is string => typeof value === 'string' && /^sha256:[0-9a-f]{64}$/u.test(value);
-const states: readonly unknown[] = ['queued','running','completed','unknown','cancelled'];
-const reasons: readonly unknown[] = [null,'configuration_changed','earlier_configuration_changed','outcome_unknown','earlier_outcome_unknown','earlier_identity_changed'];
+const states: readonly unknown[] = ['queued','running','completed','unknown','deferred','cancelled'];
+const reasons: readonly unknown[] = [null,'configuration_changed','earlier_configuration_changed','outcome_unknown','earlier_outcome_unknown','earlier_identity_changed','retry_scheduled','earlier_deferred'];
 
 export function decodePmInputReceipt(value: unknown): PmInputReceipt | null {
   if (!isRecord(value) || !keys(value, 'attempt_id,blocked_reason,config_revision,pm_id,repository_id,request_id,seq,settled_at,settlement,state')
     || !positive(value.seq) || !repositoryId(value.repository_id) || !pmId(value.pm_id) || !parseOperatorRequestId(value.request_id)
     || !states.includes(value.state) || !revision(value.config_revision) || !reasons.includes(value.blocked_reason)) return null;
-  const attempted = value.state === 'running' || value.state === 'completed' || value.state === 'unknown';
+  const attempted = value.state === 'running' || value.state === 'completed' || value.state === 'unknown' || value.state === 'deferred';
   if (attempted ? !parseOperatorRequestId(value.attempt_id) : value.attempt_id !== null) return null;
-  const settled = value.state === 'completed' || value.state === 'unknown';
+  const settled = value.state === 'completed' || value.state === 'unknown' || value.state === 'deferred';
   const result = decodePmInputSettlement(value.settlement);
   if (settled ? result?.state !== value.state || !time(value.settled_at) : value.settlement !== null || value.settled_at !== null) return null;
   if (value.state === 'unknown' && value.blocked_reason !== 'outcome_unknown') return null;
+  if (value.state === 'deferred' && value.blocked_reason !== 'retry_scheduled' && value.blocked_reason !== 'configuration_changed') return null;
   return {
     seq: value.seq, repository_id: value.repository_id, pm_id: value.pm_id, request_id: value.request_id as string,
     state: value.state as PmInputState, attempt_id: value.attempt_id as string | null, config_revision: value.config_revision,

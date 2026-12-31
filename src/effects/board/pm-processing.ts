@@ -97,6 +97,7 @@ export function startPmProcessing(queue: Queue, env: NodeJS.ProcessEnv, execute:
           try { if (!signal.aborted) result = await execute(claimed, signal, registration); }
           catch { result = unknownPmInput('executor_failed'); report(); }
           settle(job, result);
+          if (result.state === 'deferred' && !signal.aborted) later(id);
         }).catch(() => {
           try { settle(job, unknownPmInput('supervisor_failure')); } catch { /* Restart recovery retains an unknown attempt if the DB is unavailable. */ }
           report();

@@ -114,3 +114,28 @@ test('a model completion lacking cleanup and evidence remains unknown, not next 
     expect(f.store.readPmInput(f.a, next)?.blocked_reason).toBe('earlier_outcome_unknown');
   } finally { await processing.close(); f.store.close(); }
 });
+
+test('confirmed pre-submission defer waits for eligibility and never runs a later input first', async () => {
+  const f = fixture();
+  const first = f.accept(f.a, 'first'), next = f.accept(f.a, 'next');
+  const ran: string[] = [];
+  let retryAt = 0;
+  const processing = startPmProcessing(f.queue, {}, async row => {
+    ran.push(row.request_id);
+    if (ran.length === 1) {
+      retryAt = Date.now() + 120;
+      return { state: 'deferred', reason: 'brains_unavailable_before_submit', cleanup: 'confirmed', retry_at: new Date(retryAt).toISOString() };
+    }
+    return completed;
+  }, { locate: f.locate, fallbackMs: 10 });
+  try {
+    await wait(() => f.store.readPmInput(f.a, first)?.state === 'deferred');
+    expect(f.store.readPmInput(f.a, next)?.blocked_reason).toBe('earlier_deferred');
+    processing.wake(f.a.repository_id);
+    expect(ran).toEqual([first]);
+    await Bun.sleep(Math.max(0, retryAt - Date.now()) + 5);
+    processing.wake(f.a.repository_id);
+    await wait(() => f.store.readPmInput(f.a, next)?.state === 'completed');
+    expect(ran).toEqual([first, first, next]);
+  } finally { await processing.close(); f.store.close(); }
+});

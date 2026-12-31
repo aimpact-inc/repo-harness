@@ -282,13 +282,13 @@ CREATE TABLE IF NOT EXISTS pm_inputs (
   config_revision TEXT NOT NULL,
   payload_sha256 TEXT NOT NULL,
   payload TEXT,
-  state TEXT NOT NULL CHECK (state IN ('queued','running','completed','unknown','cancelled')),
+  state TEXT NOT NULL CHECK (state IN ('queued','running','completed','unknown','deferred','cancelled')),
   attempt_id TEXT,
   created_at TEXT NOT NULL,
   settlement_json TEXT,
   settled_at TEXT,
-  CHECK ((state IN ('completed','unknown') AND settlement_json IS NOT NULL AND settled_at IS NOT NULL)
-    OR (state NOT IN ('completed','unknown') AND settlement_json IS NULL AND settled_at IS NULL)),
+  CHECK ((state IN ('completed','unknown','deferred') AND settlement_json IS NOT NULL AND settled_at IS NOT NULL)
+    OR (state NOT IN ('completed','unknown','deferred') AND settlement_json IS NULL AND settled_at IS NULL)),
   UNIQUE(repository_id, request_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pm_inputs_one_running
@@ -471,7 +471,9 @@ export class MailboxStore {
       // The released mailbox schema did not have pm_inputs. A database from an
       // earlier development draft cannot masquerade as one with settled evidence.
       const pmColumns = this.db.query<{ name: string }, []>('PRAGMA table_info(pm_inputs)').all();
-      if (!pmColumns.some(column => column.name === 'settlement_json') || !pmColumns.some(column => column.name === 'settled_at')) {
+      const pmSchema = this.db.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE type='table' AND name='pm_inputs'").get()?.sql;
+      if (!pmColumns.some(column => column.name === 'settlement_json') || !pmColumns.some(column => column.name === 'settled_at')
+        || !pmSchema?.includes("'deferred'")) {
         throw new Error('pm_input_settlement_schema_unsupported');
       }
     } catch (error) {
@@ -502,16 +504,17 @@ export class MailboxStore {
   }
 
   /** A local scan of each repo's first unsettled input, not a second queue. */
-  pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[] {
-    return this.db.query<Pick<PmInputScope, 'repository_id' | 'repo_key'>, []>(
-      "SELECT p.repository_id,p.repo_key FROM pm_inputs p WHERE p.state='queued' AND NOT EXISTS (SELECT 1 FROM pm_inputs earlier WHERE earlier.repository_id=p.repository_id AND earlier.seq<p.seq AND earlier.state NOT IN ('completed','cancelled')) ORDER BY p.seq",
-    ).all();
+  pendingPmInputHeads(now: string = new Date().toISOString()): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[] {
+    return this.db.query<Pick<PmInputScope, 'repository_id' | 'repo_key'>, [string]>(
+      "SELECT p.repository_id,p.repo_key FROM pm_inputs p WHERE (p.state='queued' OR (p.state='deferred' AND json_extract(p.settlement_json,'$.retry_at')<=?)) AND NOT EXISTS (SELECT 1 FROM pm_inputs earlier WHERE earlier.repository_id=p.repository_id AND earlier.seq<p.seq AND earlier.state NOT IN ('completed','cancelled')) ORDER BY p.seq",
+    ).all(now);
   }
 
   private pmReceipt(row: PmInputRow, scope: PmInputScope): PmInputReceipt {
     const { seq, repository_id, pm_id, request_id, state, attempt_id, config_revision } = row;
     let blocked_reason: PmInputBlockedReason = null;
     if (state === 'unknown') blocked_reason = 'outcome_unknown';
+    else if (state === 'deferred') blocked_reason = config_revision !== scope.config_revision ? 'configuration_changed' : 'retry_scheduled';
     else if (state === 'queued') {
       if (config_revision !== scope.config_revision) blocked_reason = 'configuration_changed';
       else {
@@ -519,12 +522,13 @@ export class MailboxStore {
         if (first && first.seq < seq) {
           if (first.state === 'unknown') blocked_reason = 'earlier_outcome_unknown';
           else if (!samePmIdentity(first, scope)) blocked_reason = 'earlier_identity_changed';
+          else if (first.state === 'deferred') blocked_reason = samePmScope(first, scope) ? 'earlier_deferred' : 'earlier_configuration_changed';
           else if (first.state === 'queued' && !samePmScope(first, scope)) blocked_reason = 'earlier_configuration_changed';
         }
       }
     }
     const settlement = row.settlement_json === null ? null : decodePmInputSettlement(JSON.parse(row.settlement_json));
-    if (state === 'completed' || state === 'unknown') {
+    if (state === 'completed' || state === 'unknown' || state === 'deferred') {
       if (settlement?.state !== state || row.settled_at === null) throw new Error('pm_input_settlement_invalid');
     } else if (settlement !== null || row.settlement_json !== null || row.settled_at !== null) throw new Error('pm_input_settlement_invalid');
     return { seq, repository_id, pm_id, request_id, state, attempt_id, config_revision, blocked_reason, settlement, settled_at: row.settled_at };
@@ -535,11 +539,14 @@ export class MailboxStore {
     return this.db.transaction(() => {
       const row = this.pmInput(scope.repository_id, requestId);
       if (!row || !samePmIdentity(row, scope) || row.seq !== expectedSeq
-        || row.config_revision !== expectedRevision || row.attempt_id !== null) return null;
+        || row.config_revision !== expectedRevision) return null;
       if (row.state === 'cancelled') return this.pmReceipt(row, scope);
-      if (row.state !== 'queued' || row.config_revision === scope.config_revision) return null;
+      const deferred = row.state === 'deferred' && row.settlement_json !== null
+        && decodePmInputSettlement(JSON.parse(row.settlement_json))?.state === 'deferred';
+      if (!(row.state === 'queued' && row.attempt_id === null) && !deferred) return null;
+      if (row.config_revision === scope.config_revision) return null;
       this.db.query<null, [number]>(
-        "UPDATE pm_inputs SET state='cancelled',payload=NULL WHERE seq=? AND state='queued' AND attempt_id IS NULL",
+        "UPDATE pm_inputs SET state='cancelled',payload=NULL,attempt_id=NULL,settlement_json=NULL,settled_at=NULL WHERE seq=?",
       ).run(row.seq);
       return this.pmReceipt(this.pmInput(scope.repository_id, requestId)!, scope);
     })();
@@ -602,11 +609,16 @@ export class MailboxStore {
     return this.readPmThread(scope, row.seq);
   }
 
-  claimPmInput(scope: PmInputScope, attemptId: string): PmInputRow | null {
+  claimPmInput(scope: PmInputScope, attemptId: string, now: string = new Date().toISOString()): PmInputRow | null {
     return this.db.transaction(() => {
       const next = this.firstUnsettledPmInput(scope.repository_id);
-      if (!next || next.payload === null || next.state !== 'queued' || !samePmScope(next, scope)) return null;
-      this.db.query<null, [string, number]>("UPDATE pm_inputs SET state='running',attempt_id=? WHERE seq=? AND state='queued'").run(attemptId, next.seq);
+      if (!next || next.payload === null || !samePmScope(next, scope)) return null;
+      const prior = next.settlement_json === null ? null : decodePmInputSettlement(JSON.parse(next.settlement_json));
+      const ready = next.state === 'queued' || (next.state === 'deferred' && prior?.state === 'deferred' && prior.retry_at <= now);
+      if (!ready) return null;
+      this.db.query<null, [string, number]>(
+        "UPDATE pm_inputs SET state='running',attempt_id=?,settlement_json=NULL,settled_at=NULL WHERE seq=?",
+      ).run(attemptId, next.seq);
       return this.pmInput(scope.repository_id, next.request_id);
     })();
   }
@@ -620,7 +632,7 @@ export class MailboxStore {
       const row = this.pmInput(scope.repository_id, requestId);
       if (!row || !samePmScope(scope, row) || row.attempt_id !== attemptId) return false;
       // Retrying the identical receipt is harmless, but cannot change an unknown or terminal outcome.
-      if (row.state === 'completed' || row.state === 'unknown') return row.state === settlement.state && row.settlement_json === serialized;
+      if (row.state === 'completed' || row.state === 'unknown' || row.state === 'deferred') return row.state === settlement.state && row.settlement_json === serialized;
       if (row.state !== 'running') return false;
       this.db.query<null, [string, string, string, number]>(
         "UPDATE pm_inputs SET state=?,settlement_json=?,settled_at=? WHERE seq=?",
