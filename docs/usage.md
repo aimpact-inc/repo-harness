@@ -624,11 +624,22 @@ Seat processes read, send and acknowledge Supervisor mailbox messages through
 ```bash
 rh mail read --state queued --json
 rh mail send --repository-id <id> --thread-id <thread> --role worker --purpose coordinate --body "Update" --message-id <id>
-rh mail send --repository-id <id> --role orchestrator --purpose report --body '<report>' --message-id <id>
+rh mail send-pm --repository-id <id> --purpose report --body '<report>' --message-id <id>
 rh mail ack <message-id>
 rh mail processed <message-id> [--json]
 rh mail mcp
 ```
+
+For a project with an activated logical PM inbox, `rh mail send-pm` and
+`mail_send_pm` are the direct report path. A review seat sends
+`review_result` through the same logical inbox. There is no recipient
+native Session; the current sender is verified for the same project. The
+Supervisor accepts each message into the existing PM queue once and marks
+it processed only with the exact completed PM receipt. Unknown outcomes
+remain unread, and a PM replacement preserves that unread mail. Native
+worker inboxes retain explicit ACK and redispatch semantics. An existing
+native orchestrator and its unresolved mail must be reconciled before
+logical inbox activation.
 
 A worker's mailbox thread is `issue:<issue>` or, when the worker launched with
 `--qualifier <word>`, `issue:<issue>:<qualifier>`. The orchestrator learns that

@@ -70,6 +70,7 @@ export type MailboxOperation =
    * `recipient` is null for an unknown message, so its refusal equals the refusal of a foreign one.
    */
   | { readonly kind: 'process_own_message'; readonly recipient: MailboxAssignmentRef | null }
+  | { readonly kind: 'send_pm'; readonly repository_id: string; readonly purpose: 'report' | 'review_result' }
   | { readonly kind: 'send'; readonly recipient: MailboxAssignmentRef; readonly purpose: MailboxPurpose }
   /** An observation of the Supervisor program itself. The service offers it in process only; no socket request maps to it. */
   | { readonly kind: 'send_notice'; readonly repository_id: string; readonly recipient: MailboxAssignmentRef }
@@ -155,6 +156,10 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
         && (operation.recipient.role === 'orchestrator' || operation.recipient.role === 'worker')
         && sameAssignment(operation.recipient, currentRecipientAssignment)
         ? null : 'mail_scope_denied';
+    case 'send_pm':
+      return binding.kind === 'seat' && binding.seat.repository_id === operation.repository_id
+        && ((binding.seat.role === 'worker' && operation.purpose === 'report')
+          || (binding.seat.role === 'gatekeeper' && operation.purpose === 'review_result')) ? null : 'mail_scope_denied';
     case 'send':
       return sameAssignment(operation.recipient, currentRecipientAssignment) && canSendMailboxMessage(binding, operation)
         ? null : 'mail_scope_denied';
@@ -305,4 +310,22 @@ export function decodePmWorkInput(value: unknown): PmWorkInput | null {
 }
 export function pmWorkRequestId(repositoryId: string, work: PmWorkInput): string {
   return pmSourceId(sha256Hex(canonicalize(['rh-pm-work-v1', repositoryId, work.parent, work.issue, work.pr, work.head_sha, work.fact])));
+}
+
+/** Logical mail is an existing durable data source, not a copied user prompt. */
+export interface PmMailInput {
+  readonly source: 'mail';
+  readonly message_id: string;
+  readonly message_seq: number;
+  readonly binding_sha256: string;
+}
+export function decodePmMailInput(value: unknown): PmMailInput | null {
+  if (!isRecord(value) || Object.keys(value).sort().join() !== 'binding_sha256,message_id,message_seq,source'
+    || value.source !== 'mail' || typeof value.message_id !== 'string' || !isMailboxMessageId(value.message_id)
+    || typeof value.message_seq !== 'number' || !Number.isSafeInteger(value.message_seq) || value.message_seq < 1
+    || typeof value.binding_sha256 !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(value.binding_sha256)) return null;
+  return { source: 'mail', message_id: value.message_id, message_seq: value.message_seq, binding_sha256: value.binding_sha256 };
+}
+export function pmMailRequestId(repositoryId: string, mail: PmMailInput): string {
+  return pmSourceId(sha256Hex(canonicalize(['rh-pm-mail-v1', repositoryId, mail.message_id])));
 }

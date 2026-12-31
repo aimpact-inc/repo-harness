@@ -1,4 +1,5 @@
 import { decodePmStopTarget } from '../../core/board/pm-input-result';
+import { decodePmGoalInput, goalFingerprint } from '../../core/board/pm-goal-input';
 import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import type { JsonValue } from '../../core/evidence/types';
 import { canonicalize } from '../../core/evidence/canonical-json';
@@ -151,13 +152,14 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
           const goal = readBoardText(result.text).goal.sentence;
           let admitted = false;
           if (input.queue) {
-            const followup = input.queue.inputOperation(id, {
-              text: `The owner updated the project goal. Compare the current project facts and affected entries against this goal:\n${goal}`,
-              quotes: ['G'],
-            });
+            const source = decodePmGoalInput({ source:'goal', board_issue:read.snapshot.issue.number,
+              report:result.report, goal_sha256:goalFingerprint(goal) });
             // The board write is settled; a missing queue response cannot authorize a replay of that write.
-            try { admitted = (await followup.execute(requestId)).status === 202; }
-            catch { admitted = (await followup.reconcile?.(requestId).catch(() => null))?.status === 202; }
+            if (source !== null && readBoardText(result.text).goal.source === source.report) {
+              const followup = input.queue.goalOperation(id, source);
+              try { admitted = (await followup.execute(requestId)).status === 202; }
+              catch { admitted = (await followup.reconcile?.(requestId).catch(() => null))?.status === 202; }
+            }
           } else {
             admitted = runtimeRefusal(input) === null && await input.host().start(id, { source: 'goal', text: goal, quotes: [] }).then(() => true, () => false);
           }

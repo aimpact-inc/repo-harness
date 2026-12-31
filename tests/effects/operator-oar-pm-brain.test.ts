@@ -91,5 +91,5 @@ test('missing model/tools or refused current scope never invokes the provider; u
 });
 test('native request is not answered by RH or reported complete despite final text', async () => {
   const f = fixture(); f.world.nativeAsk = true;
-  expect(await runOarPmBrain(input(), f.ports)).toMatchObject({ outcome: 'unknown', cleanup: 'confirmed', reason: 'oar_native_request_pending' });
+  expect(await runOarPmBrain(input(), f.ports)).toMatchObject({ outcome: 'unknown', cleanup: 'confirmed', reason: 'oar_native_request_observed' });
 });

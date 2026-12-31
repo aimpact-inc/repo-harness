@@ -1,0 +1,156 @@
+import { expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { authorizeMailboxOperation, decodePmMailInput, type MailboxSeatRole } from '../../src/core/board/mailbox';
+import { decodePmThreadView, type PmInputSettlement } from '../../src/core/board/pm-input-result';
+import { MailboxStore, MAILBOX_SCHEMA_VERSION, type PmInputScope } from '../../src/effects/board/mailbox-store';
+
+const at = '2027-01-01T00:00:00.000Z';
+const scope: PmInputScope = { repository_id: '101', pm_id: 'first-pm', repo_key: 'root', config_revision: 'sha256:'+'a'.repeat(64) };
+const replacement: PmInputScope = { ...scope, pm_id: 'second-pm', config_revision: 'sha256:'+'b'.repeat(64) };
+const completed: PmInputSettlement = { state: 'completed', reply: 'Checked report', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } };
+function assignment(store: MailboxStore, role: MailboxSeatRole, thread = 'issue:1', repo = scope.repository_id) {
+  const record = store.registerAssignment({ repository_id: repo, thread_id: thread, role, assignment_id: randomUUID(), session_id: `session-${randomUUID()}`,
+    host: null, native_session_id: null, hc_address: null, created_at: at }, randomUUID());
+  return { ...record, session_id: record.session_id! };
+}
+
+test('exact released 0.46 v1 schema migration preserves seat rows, other tables, unique index and sequence high-water', () => {
+  const home = mkdtempSync(join(tmpdir(), 'rh-mailbox-v1-')); const path = join(home, 'released.sqlite');
+  const old = new Database(path);
+  try {
+    old.exec(readFileSync(new URL('../fixtures/mailbox-v1.sql', import.meta.url), 'utf8'));
+    old.exec(`INSERT INTO assignments VALUES ('worker-a','101','issue:1','worker','worker-session','active','worker-key',NULL,NULL,NULL,'${at}');
+      INSERT INTO assignments VALUES ('pm-a','101','orchestrator','orchestrator','pm-session','active','pm-key',NULL,NULL,NULL,'${at}');
+      INSERT INTO messages VALUES (8,'m1','worker-a','worker-session','101','orchestrator','orchestrator','pm-a','pm-session','report','queued text','queued','${at}');
+      INSERT INTO messages VALUES (12,'m2','worker-a','worker-session','101','orchestrator','orchestrator','pm-a','pm-session','report','acked text','acknowledged','${at}');
+      INSERT INTO messages VALUES (19,'m3','worker-a','worker-session','101','orchestrator','orchestrator','pm-a','pm-session','report','deleted fixture','processed','${at}');
+      DELETE FROM messages WHERE message_id='m3';
+      INSERT INTO wakes VALUES ('w1','m1',8,'101','orchestrator','orchestrator','pm-a','pm-session','pending','native',NULL,'not_attempted',0,NULL,NULL,'${at}');
+      INSERT INTO execution_slots VALUES ('pm-a','pm-session','101','orchestrator','orchestrator','w1');
+      INSERT INTO business_actions VALUES ('a1','outcome_unknown');`);
+    const tables = ['assignments','wakes','execution_slots','business_actions'] as const;
+    const before = Object.fromEntries(tables.map(table=>[table,old.query(`SELECT * FROM ${table}`).all()]));
+    const messages = old.query('SELECT * FROM messages ORDER BY seq').all(); old.close();
+    const upgraded = new MailboxStore(path);
+    expect(upgraded.pmInbox('101')).toBeNull(); // schema transition is not owner cutover
+    expect(upgraded.activatePmInbox(scope)).toBe(false);
+    expect(upgraded.listAllMessages().map(m=>[m.message_id,m.seq,m.state])).toEqual([['m1',8,'queued'],['m2',12,'acknowledged']]);
+    expect(upgraded.listWakes().map(w=>w.wake_id)).toEqual(['w1']);
+    upgraded.close();
+    const raw = new Database(path);
+    expect(raw.query('PRAGMA user_version').get()).toEqual({user_version:MAILBOX_SCHEMA_VERSION});
+    expect(raw.query('SELECT seq,message_id,sender_assignment_id,sender_session_id,recipient_repository_id,recipient_thread_id,recipient_role,recipient_assignment_id,recipient_session_id,purpose,body,state,created_at FROM messages ORDER BY seq').all()).toEqual(messages);
+    for(const table of tables) expect(raw.query(`SELECT * FROM ${table}`).all()).toEqual(before[table]);
+    expect(raw.query("SELECT seq FROM sqlite_sequence WHERE name='messages'").get()).toEqual({seq:19});
+    expect(raw.query('PRAGMA index_list(messages)').all()).toContainEqual(expect.objectContaining({name:'sqlite_autoindex_messages_1',unique:1}));
+    expect(raw.query("SELECT recipient_kind,pm_input_request_id FROM messages ORDER BY seq").all()).toEqual([{recipient_kind:'seat',pm_input_request_id:null},{recipient_kind:'seat',pm_input_request_id:null}]);
+    raw.close();
+    const reopened = new MailboxStore(path);
+    const target = reopened.findActiveAssignment('101','orchestrator','orchestrator')!;
+    expect(reopened.insertMessage({message_id:'m4',sender_assignment_id:'worker-a',sender_session_id:'worker-session',recipient:target,purpose:'report',body:'next',created_at:at}).seq).toBe(20);
+    reopened.close();
+  } finally { try {old.close();} catch {} rmSync(home,{recursive:true,force:true}); }
+});
+
+test('unrecognized v1 messages table refuses atomically without dropping data', () => {
+  const home = mkdtempSync(join(tmpdir(), 'rh-mailbox-v1-unknown-')); const path = join(home, 'old.sqlite');
+  try {
+    const raw = new Database(path); raw.exec('CREATE TABLE messages (body TEXT); INSERT INTO messages VALUES (\'keep\'); PRAGMA user_version=1;'); raw.close();
+    expect(()=>new MailboxStore(path)).toThrow('mailbox_database_version_unsupported');
+    const preserved = new Database(path); expect(preserved.query('PRAGMA user_version').get()).toEqual({user_version:1}); expect(preserved.query('SELECT * FROM messages').all()).toEqual([{body:'keep'}]); preserved.close();
+  } finally { rmSync(home,{recursive:true,force:true}); }
+});
+
+test('logical inbox survives PM replacement and worker redispatch; exact completion processes only linked message', () => {
+  const store = new MailboxStore(':memory:');
+  try {
+    const worker = assignment(store,'worker'), gatekeeper = assignment(store,'gatekeeper','issue:2');
+    const input = {message_id:'report-1',sender:worker,repository_id:'101',purpose:'report' as const,body:'private report body',created_at:at};
+    expect(store.insertPmMessage(input)).toBeNull();
+    expect(store.activatePmInbox(scope)).toBe(true);
+    expect(store.activatePmInbox(replacement)).toBe(true);
+    expect(store.activatePmInbox({...scope,repo_key:'unverified-other-clone'})).toBe(false);
+    expect(()=>assignment(store,'orchestrator','orchestrator')).toThrow('mail_pm_route_conflict');
+    const admitted = store.insertPmMessage(input)!;
+    expect(admitted.recipient).toEqual({kind:'pm_inbox',repository_id:'101'});
+    expect(admitted.state).toBe('queued'); expect(admitted.pm_input_request_id).toBeNull();
+    expect(store.insertPmMessage(input)).toEqual(admitted);
+    expect(store.insertPmMessage({...input,body:'different'})).toBeNull();
+    expect(store.insertPmMessage({...input,repository_id:'202'})).toBeNull();
+    expect(store.insertPmMessage({...input,purpose:'review_result'})).toBeNull();
+    const other = store.insertPmMessage({ ...input,message_id:'review-2',sender:gatekeeper,purpose:'review_result',body:'review evidence' })!;
+    expect(store.readBbsCounts('101')?.unread).toBe(2);
+    expect(store.findMessage(admitted.message_id)).toBeNull(); expect(store.findRecipientMessage(admitted.message_id)).toBeNull();
+    expect(store.listAllMessages()).toEqual([]); expect(store.listQueuedSeats()).toEqual([]); expect(store.listWakes()).toEqual([]);
+    const nextWorker = assignment(store,'worker'); // old sender assignment replaced; PM mail unchanged
+    expect(store.findPmMessage(admitted.message_id)).toEqual(admitted);
+    expect(store.insertPmMessage({...input,message_id:'stale-seat'})).toBeNull();
+    // Worker-recipient behavior remains unchanged: queued old worker mail is superseded when its worker is replaced.
+    const seatMsg = store.insertMessage({message_id:'seat-1',sender_assignment_id:gatekeeper.assignment_id,sender_session_id:gatekeeper.session_id,
+      recipient:nextWorker,purpose:'coordinate',body:'fixture native mail',created_at:at});
+    assignment(store,'worker'); expect(store.findMessage(seatMsg.message_id)?.state).toBe('superseded');
+    expect(store.findPmMessage(admitted.message_id)?.state).toBe('queued');
+    expect(store.pendingPmInputHeads()).toEqual([{repository_id:'101',repo_key:'root'}]);
+    const claim = store.claimPmInput(replacement,randomUUID())!;
+    expect(claim.pm_id).toBe('second-pm'); expect(claim.payload).not.toContain(input.body);
+    const source = decodePmMailInput(JSON.parse(claim.payload!))!;
+    expect(source.message_id).toBe(admitted.message_id);
+    expect(store.findPmMessage(admitted.message_id)).toMatchObject({state:'queued',pm_input_request_id:claim.request_id});
+    expect(store.readBbsCounts('101')?.unread).toBe(2);
+    expect(store.readPmMailForClaim(replacement,claim.request_id,claim.attempt_id!,claim.payload_sha256)?.body).toBe(input.body);
+    expect(store.readPmMailForClaim(replacement,claim.request_id,randomUUID(),claim.payload_sha256)).toBeNull();
+    expect(store.readPmMailForClaim({...replacement,repo_key:'other'},claim.request_id,claim.attempt_id!,claim.payload_sha256)).toBeNull();
+    expect(store.readPmMailForClaim(replacement,claim.request_id,claim.attempt_id!,'wrong')).toBeNull();
+    const view = decodePmThreadView(store.readPmThread(replacement,null));
+    expect(view?.entries[0]).toMatchObject({source:'mail',prompt:`Project mailbox message #${admitted.seq}`});
+    expect(JSON.stringify(view)).not.toContain(input.body);
+    expect(store.settlePmInput(claim,claim.request_id,randomUUID(),completed)).toBe(false);
+    expect(store.findPmMessage(admitted.message_id)?.state).toBe('queued');
+    expect(store.settlePmInput(claim,claim.request_id,claim.attempt_id!,completed)).toBe(true);
+    expect(store.settlePmInput(claim,claim.request_id,claim.attempt_id!,completed)).toBe(true);
+    expect(store.findPmMessage(admitted.message_id)?.state).toBe('processed');
+    expect(store.findPmMessage(other.message_id)?.state).toBe('queued'); expect(store.readBbsCounts('101')?.unread).toBe(1);
+    const second = store.claimPmInput(replacement,randomUUID())!;
+    expect(decodePmMailInput(JSON.parse(second.payload!))?.message_id).toBe(other.message_id);
+    expect(store.settlePmInput(second,second.request_id,second.attempt_id!,{state:'unknown',reason:'native_outcome_unknown',cleanup:'unknown'})).toBe(true);
+    expect(store.findPmMessage(other.message_id)?.state).toBe('queued'); expect(store.readBbsCounts('101')?.unread).toBe(1);
+    expect(store.claimPmInput(replacement,randomUUID())).toBeNull(); // unknown never replays
+    const third = {...replacement,pm_id:'third-pm'};
+    expect(store.readPmThread(third,null)).toMatchObject({blocked_by_other_identity:true});
+    expect(store.claimPmInput(third,randomUUID())).toBeNull();
+    expect(store.findPmMessage(other.message_id)?.state).toBe('queued');
+  } finally { store.close(); }
+});
+
+test('cancelled linked mail stays unread without automatic re-intake; explicit active PM route forbids a legacy replacement', () => {
+  const store = new MailboxStore(':memory:');
+  try {
+    const worker=assignment(store,'worker'); expect(store.activatePmInbox(scope)).toBe(true);
+    const message=store.insertPmMessage({message_id:'m',sender:worker,repository_id:'101',purpose:'report',body:'report',created_at:at})!;
+    const claim=store.claimPmInput(scope,randomUUID())!;
+    expect(store.requestPmStop(scope,{target_request_id:claim.request_id,expected_seq:claim.seq,expected_config_revision:claim.config_revision,expected_attempt_id:claim.attempt_id})?.state).toBe('running');
+    expect(store.settlePmInput(claim,claim.request_id,claim.attempt_id!,{state:'deferred',reason:'cancelled_before_submission',cleanup:'confirmed',retry_at:at})).toBe(true);
+    expect(store.findPmMessage(message.message_id)).toMatchObject({state:'queued',pm_input_request_id:claim.request_id});
+    expect(store.readBbsCounts('101')?.unread).toBe(1); expect(store.pendingPmInputHeads()).toEqual([]);
+    expect(store.claimPmInput(replacement,randomUUID())).toBeNull();
+  } finally { store.close(); }
+});
+
+test('owner cutover never shadows active legacy PM; only current same-project worker/gatekeeper can send', () => {
+  const store=new MailboxStore(':memory:');
+  try {
+    const legacy=assignment(store,'orchestrator','orchestrator'), worker=assignment(store,'worker');
+    expect(store.activatePmInbox(scope)).toBe(false);
+    const binding={kind:'seat',seat:worker} as const;
+    const operation={kind:'send_pm',repository_id:'101',purpose:'report'} as const;
+    expect(authorizeMailboxOperation({binding,currentCallerAssignment:worker},operation)).toBeNull();
+    expect(authorizeMailboxOperation({binding,currentCallerAssignment:worker},{...operation,repository_id:'202'})).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation({binding,currentCallerAssignment:worker},{...operation,purpose:'review_result'})).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation({binding,currentCallerAssignment:legacy},operation)).toBe('mail_caller_unbound');
+    expect(authorizeMailboxOperation({binding:{kind:'supervisor'}},operation)).toBe('mail_scope_denied');
+  } finally {store.close();}
+});

@@ -47,7 +47,6 @@ import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type Environme
 import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
 import { isLeftoverShell } from '../terminal/herdr-board-ports';
 import { hcGetAsync } from '../terminal/herdr-core';
-import { startNoteWatch } from './note-watch';
 import { pmWorkPorts } from './pm-work-ports';
 import { startWorkWatch } from './work-watch';
 import { createPmChatHost, type PmChatHost, type PmChatHostOptions } from './pm-chat-host';
@@ -239,7 +238,7 @@ export interface OperatorServerOptions {
   /** Explicit durable PM client; enabled only when actual execution and client cutover are ready. */
   readonly pm_queue?: PmSupervisorClient;
   /** The PM chat ports. Production opens claude and runs gh; only tests inject others. */
-  readonly pm_chat?: Pick<PmChatHostOptions, 'open_session' | 'run_process'> & { readonly read_github?: PmChatHostOptions['read_github']; readonly note_interval_ms?: number; readonly work_interval_ms?: number; readonly work_ports?: PmChatHostOptions['work_ports'] };
+  readonly pm_chat?: Pick<PmChatHostOptions, 'open_session' | 'run_process'> & { readonly read_github?: PmChatHostOptions['read_github']; readonly work_interval_ms?: number; readonly work_ports?: PmChatHostOptions['work_ports'] };
   /** Architecture Steward OAR repair, live contract-drift and constraint-evidence ports (tests inject fakes). */
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;
@@ -698,15 +697,6 @@ export async function startOperatorServer(
   const latestDirection = (id: string) => whiteboard.latest(id, collectedDirection(id));
   const readDirection = createDirectionRead(latestDirection);
   const readFeatureTree = createFeatureTreeRead(readFeatureTreeCache);
-  const noteWatch = options.pm_queue !== undefined || (direction === null && options.pm_chat?.note_interval_ms === undefined) ? null : startNoteWatch({
-    env: options.env, read_board: latestDirection, read_github: readGithub, run_process: options.pm_chat?.run_process,
-    view: id => pmChatHost().view(id),
-    start: async (id, note) => {
-      if (!readAgentsConfiguration(options.env).agents.enabled.includes('claude')) return;
-      await pmChatHost().start(id, { source: 'note', text: `${note.text} (${note.when})`, quotes: [note.id] });
-    },
-    first_cycle_after: direction?.settled(), interval_ms: options.pm_chat?.note_interval_ms,
-  });
   const workWatch = options.pm_queue !== undefined || (devActivity === null && options.pm_chat?.work_interval_ms === undefined) ? null : startWorkWatch({
     env: options.env, read_github: readGithub, read_board: (id, parent) => boardReads.board(id, parent), run_process: options.pm_chat?.run_process,
     turns: id => pmChatHost().turns(id),
@@ -775,7 +765,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), featureTree?.close(), noteWatch?.close(), workWatch?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), pmChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), featureTree?.close(), workWatch?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), pmChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

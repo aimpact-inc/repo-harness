@@ -53,6 +53,8 @@ export interface SupervisorBoardOptions {
 export type SupervisorPmFactory = (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly readPmHistory: StartedMailboxService['readPmHistory'];
+  readonly readPmMail: StartedMailboxService['readPmMail'];
+  readonly activatePmInbox: StartedMailboxService['activatePmInbox'];
 }) => SupervisorPmExecutor | Promise<SupervisorPmExecutor>;
 
 /** Background source observers may only admit to the one existing Supervisor queue. */
@@ -60,6 +62,7 @@ export type SupervisorPmBackgroundFactory = (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly hasPmNote: StartedMailboxService['hasPmNote'];
   readonly acceptPmNote: StartedMailboxService['acceptPmNote'];
+  readonly activatePmInbox: StartedMailboxService['activatePmInbox'];
 }) => { readonly close: () => Promise<void> } | Promise<{ readonly close: () => Promise<void> }>;
 
 /** The mailbox owns admission. Stop all windows before closing their delivery service. */
@@ -98,8 +101,8 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   async function initialize() {
     if (!service.bbsCache && options.bbs === undefined) process.stderr.write('supervisor_bbs_unavailable\n');
     await refresh();
-    if (createPm) processing = startPmProcessing(service, local, await createPm({ env: local, readPmHistory: service.readPmHistory }));
-    if (createPm && createPmBackground) pmBackground = await createPmBackground({ env: local, hasPmNote: service.hasPmNote, acceptPmNote: service.acceptPmNote });
+    if (createPm) processing = startPmProcessing(service, local, await createPm({ env: local, readPmHistory: service.readPmHistory, readPmMail: service.readPmMail, activatePmInbox: service.activatePmInbox }));
+    if (createPm && createPmBackground) pmBackground = await createPmBackground({ env: local, hasPmNote: service.hasPmNote, acceptPmNote: service.acceptPmNote, activatePmInbox: service.activatePmInbox });
     if (!board) return;
     const cache = service.bbsCache;
     const restart = await board.compose.createRestart?.({

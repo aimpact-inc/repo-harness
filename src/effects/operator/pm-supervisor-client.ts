@@ -1,6 +1,7 @@
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import type { JsonValue } from '../../core/evidence/types';
+import { decodePmGoalInput, type PmGoalInput } from '../../core/board/pm-goal-input';
 import type { PmChatMessage } from '../../core/board/mailbox';
 import { decodePmInputReceipt, decodePmThreadView, matchesPmStopTarget, type PmStopTarget, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
 import { PM_CHAT_PROTOCOL, PM_CHAT_ACCEPTED_KIND } from '../../core/operator/pm-chat';
@@ -81,6 +82,30 @@ export function createPmSupervisorClient(options: {
       },
     };
   }
+  /** The canonical board write already settled. The audit request UUID identifies this follow-up; a lost response reads its exact digest. */
+  function goalOperation(registration: string, goal: PmGoalInput): OperatorWriteOperation {
+    const decoded = decodePmGoalInput(goal);
+    if (decoded === null) throw new Error('pm_goal_source_invalid');
+    const expected = sha256Prefixed(canonicalize(decoded));
+    return {
+      operation: 'pm_goal_accept', target: `pm_goal:${registration}`, input: decoded as unknown as JsonValue,
+      async execute(id) {
+        const result = await request({ op: 'pm_goal_accept', registration_id: registration, request_id: id, ...decoded });
+        if (!result.ok) {
+          const denied = refusal(result.error);
+          if (denied !== null) throw denied;
+          throw new Error('pm_goal_admission_unknown');
+        }
+        const receipt = decodePmInputReceipt(result.result);
+        if (!receipt || receipt.request_id !== id) throw new Error('pm_goal_admission_unverified');
+        return accepted(receipt.request_id);
+      },
+      async reconcile(id) {
+        const receipt = await status(registration, id, expected);
+        return receipt === null ? null : accepted(receipt.request_id);
+      },
+    };
+  }
   function stopOperation(registration: string, target: PmStopTarget): OperatorWriteOperation {
     const proof = (raw: unknown) => {
       const receipt = decodePmInputReceipt(raw);
@@ -106,6 +131,6 @@ export function createPmSupervisorClient(options: {
       },
     };
   }
-  return { status, thread, inputOperation, stopOperation };
+  return { status, thread, inputOperation, goalOperation, stopOperation };
 }
 export type PmSupervisorClient = ReturnType<typeof createPmSupervisorClient>;

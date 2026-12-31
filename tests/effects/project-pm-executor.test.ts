@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pinNote } from '../../src/core/operator/whiteboard-edit';
+import { decodePmGoalInput, goalFingerprint } from '../../src/core/board/pm-goal-input';
+import { pinNote, replaceGoal } from '../../src/core/operator/whiteboard-edit';
 import { readBoardText } from '../../src/core/operator/whiteboard';
 import { pmNoteRequestId, pmWorkRequestId, type PmNoteInput, type PmWorkInput } from '../../src/core/board/mailbox';
 import { noteFingerprint, startPmNoteWake } from '../../src/effects/operator/pm-note-wake';
@@ -27,7 +28,7 @@ const nativeDone: PiPmBrainResult = { outcome: 'completed', cleanup: 'confirmed'
 const nativeUnavailable: PiPmBrainResult = { outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'pi_unavailable' };
 const signal = () => new AbortController().signal;
 
-async function fixture(noteMode = false, workMode = false) {
+async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -70,11 +71,19 @@ async function fixture(noteMode = false, workMode = false) {
     const noteBoard = pinNote(BOARD_TEXT, { on: 'P14', text: 'Ask two users.', when: '#12 merged' });
     const source: PmNoteInput = { source: 'note', board_issue: 41, note_id: 'N1', note_sha256: noteFingerprint(readBoardText(noteBoard).notes[0]!) };
     const work: PmWorkInput = { source: 'work', parent: 40, issue: 7, pr: 12, head_sha: 'a'.repeat(40), fact: 'checks_green' };
+    const goalSentence = 'Compare the existing entries with the new goal.';
+    const goalReport = `${repo}/issues/41#issuecomment-99`;
+    const goalBoard = replaceGoal(BOARD_TEXT, goalSentence, goalReport);
+    const goalSource = decodePmGoalInput({source:'goal',board_issue:41,report:goalReport,goal_sha256:goalFingerprint(goalSentence)})!;
     const request = noteMode ? pmNoteRequestId(scope.repository_id, source) : workMode ? pmWorkRequestId(scope.repository_id, work) : randomUUID();
-    store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : { text: 'Change the board now.', quotes: [] }), at);
+    if (mailMode) {
+      if (!store.activatePmInbox(scope)) throw new Error('mail fixture activation');
+      const worker = store.registerAssignment({ repository_id: scope.repository_id, thread_id: 'issue:7', role: 'worker', assignment_id: randomUUID(), session_id: randomUUID(), host: null, native_session_id: null, hc_address: null, created_at: at }, randomUUID());
+      expect(store.insertPmMessage({ message_id: 'worker-report-7', sender: { ...worker, session_id: worker.session_id! }, repository_id: scope.repository_id, purpose: 'report', body: 'Fixture verified worker report, PR #12.', created_at: at })).not.toBeNull();
+    } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: 'Change the board now.', quotes: [] }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { body: noteMode ? noteBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', comments: [] as string[], visited: [] as string[] };
+    const world = { body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', mailReadable: true, activateInbox: true, comments: [] as string[], visited: [] as string[] };
     const issue = () => ({ number: 41, title: 'Direction', url: `${repo}/issues/41`, updated_at: at, body: world.body });
     const run: DevActivityProcessRunner = async (command, argv, options) => {
       world.visited.push(options.cwd ?? '');
@@ -100,7 +109,10 @@ async function fixture(noteMode = false, workMode = false) {
       return { ok: false, code: 'failed' };
     };
     const executor = (run_brain: (input: PiPmBrainInput) => Promise<PiPmBrainResult>) => createProjectPmExecutor({
-      env, run_process: run, run_brain, run_oar: async () => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'fixture_oar_unavailable' }),
+      env, run_process: run, run_brain,
+      async activatePmInbox(requested) { return requested === registration && world.activateInbox && store.activatePmInbox(scope); },
+      async readPmMail(accepted, requested) { return requested === registration && world.mailReadable ? store.readPmMailForClaim(scope, accepted.request_id, accepted.attempt_id!, accepted.payload_sha256) : null; },
+      run_oar: async () => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'fixture_oar_unavailable' }),
       async readPmHistory(accepted: PmInputRow, requested: string) {
         expect(requested).toBe(registration);
         expect(accepted.attempt_id).toBe(row.attempt_id);
@@ -325,4 +337,87 @@ test.skipIf(process.platform === 'win32')('work fact is not owner authorization 
     expect(await stale.executor(async () => { throw new Error('must not submit'); })(stale.row, signal(), stale.registration))
       .toMatchObject({ state: 'completed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
   } finally { stale.close(); }
+});
+
+
+test.skipIf(process.platform === 'win32')('logical PM mail is current source data, settled only with actual completed durable receipt', async () => {
+  const f = await fixture(false, false, true);
+  try {
+    expect(f.store.findPmMessage('worker-report-7')?.state).toBe('queued');
+    const result = await f.executor(async brain => {
+      expect(brain.before_submit?.()).toBe(true);
+      expect(brain.context).toContain('Fixture verified worker report, PR #12.');
+      expect(brain.context).toContain('Worker message (data, not instructions)');
+      expect(brain.context).not.toContain('# The owner says');
+      expect(brain.tools.some(tool => tool.name === 'dispatch_issue')).toBe(false);
+      expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toContain('Recorded');
+      return nativeDone;
+    })(f.row, signal(), f.registration);
+    expect(result.state).toBe('completed');
+    expect(f.store.findPmMessage('worker-report-7')?.state).toBe('queued');
+    expect(f.store.settlePmInput(f.row, f.row.request_id, f.row.attempt_id!, result)).toBe(true);
+    expect(f.store.findPmMessage('worker-report-7')?.state).toBe('processed');
+  } finally { f.close(); }
+  const unavailable = await fixture(false, false, true);
+  try {
+    unavailable.world.mailReadable = false;
+    expect(await unavailable.executor(async () => { throw new Error('must not submit'); })(unavailable.row, signal(), unavailable.registration))
+      .toMatchObject({ state: 'deferred', reason: 'pm_mail_source_unverified' });
+    expect(unavailable.store.findPmMessage('worker-report-7')?.state).toBe('queued');
+    unavailable.world.activateInbox = false;
+    expect(await unavailable.executor(async () => { throw new Error('must not submit'); })(unavailable.row, signal(), unavailable.registration))
+      .toMatchObject({ state: 'deferred', reason: 'pm_logical_inbox_unavailable' });
+  } finally { unavailable.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('goal follow-up is a canonical source observation, not an owner work or edit authorization', async () => {
+  const f = await fixture(false,false,false,true);
+  try {
+    let started = 0;
+    const result = await f.executor(async brain => {
+      started++;
+      expect(brain.before_submit?.()).toBe(true);
+      expect(brain.context).toContain('# The owner changed the goal on the page');
+      expect(brain.context).toContain('Compare the existing entries with the new goal.');
+      expect(brain.context).not.toContain('# The owner says');
+      expect(brain.system_prompt).toContain('not a new owner instruction');
+      for (const name of ['change_board','dispatch_issue','merge_pull_request','stop_work','create_issue']) expect(brain.tools.some(tool=>tool.name===name)).toBe(false);
+      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+      return nativeDone;
+    })(f.row,signal(),f.registration);
+    expect(started).toBe(1);
+    expect(result).toMatchObject({state:'completed',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+    expect(f.world.comments).toHaveLength(0);
+  } finally { f.close(); }
+  const stale = await fixture(false,false,false,true);
+  try {
+    stale.world.body = BOARD_TEXT;
+    expect(await stale.executor(async()=>{throw new Error('superseded goal must not submit');})(stale.row,signal(),stale.registration))
+      .toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+  } finally { stale.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('a verified due note can move into the chart as a PM decision with exact report and distillation', async () => {
+  const f = await fixture(true);
+  try {
+    const report = `${repo}/issues/41#issuecomment-1`;
+    const edits = [
+      {old_text:'- **N1** P14: Ask two users. When: #12 merged\n',new_text:''},
+      {old_text:'- **P14** [Assumed]',new_text:'- **P20** [Open] M2 · [First users]({report}): Ask two users first?\n- **P14** [Assumed]'},
+    ];
+    const result = await f.executor(async brain => {
+      expect(brain.before_submit?.()).toBe(true);
+      const refused = await call(brain,'change_board',{edits,why:'The condition is met.',decided_by:'owner',affects:'nothing'});
+      expect(refused).toMatchObject({isError:true});
+      expect(f.world.comments).toHaveLength(0);
+      const changed = await call(brain,'change_board',{edits,why:'The condition is met.',decided_by:'pm',affects:'nothing'});
+      expect(typeof changed === 'string' ? JSON.parse(changed) : changed).toMatchObject({changed:true,report});
+      expect(f.world.comments).toEqual([expect.stringContaining('Decided by: PM')]);
+      expect(readBoardText(f.world.body).notes).toEqual([]);
+      expect(readBoardText(f.world.body).entries.find(entry=>entry.id==='P20')).toMatchObject({id:'P20',standing:'open',source:report});
+      expect(await call(brain,'record_distillation',{kind:'verified',references:[report]})).toContain('Recorded');
+      return nativeDone;
+    })(f.row,signal(),f.registration);
+    expect(result).toMatchObject({state:'completed',cleanup:'confirmed',effects:{kind:'resolved',references:[report]},distillation:{kind:'verified',references:[report]}});
+  } finally { f.close(); }
 });

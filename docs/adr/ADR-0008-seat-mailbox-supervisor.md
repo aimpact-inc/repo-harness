@@ -17,6 +17,37 @@ collaboration authority defined in [ADR-0007](ADR-0007-cloud-local-authority-bou
 
 ## Decision
 
+### 0.47 amendment: a project PM is not a native assignment
+
+The owner-approved PM Bot replaces the resident orchestrator. The Supervisor's
+existing SQLite remains the only delivery authority. Each admitted project has
+one logical PM inbox keyed by verified numeric repository identity, not by a
+Brain process or native Session. Worker and review assignments retain their
+current native session-bound delivery and redispatch rules.
+
+Replacing the PM or changing its Brain does **not** supersede unread PM mail.
+A worker's redispatch still revokes that worker's old key and supersedes queued
+mail addressed to the replaced native worker assignment. A logical PM message
+has no recipient assignment/session ID. Its original authenticated sender,
+message ID and sequence remain stable.
+
+A worker uses `rh mail send-pm` for a report; a review seat uses it for a
+review result. The service verifies the current sender and same project. The
+Supervisor admits the source to the existing durable PM input queue exactly once.
+The message remains unread until that exact attempt's confirmed completed
+settlement commits processing in the same database transaction. Unknown,
+deferred or cancelled attempts leave the source unread and never entail a replay.
+An owner can reconcile a genuinely unclaimed source explicitly.
+
+The old native orchestrator route is not a second active PM inbox. The 0.47
+cutover requires verified native exit and explicit reconciliation of its pending
+mail; a normal native redispatch is not the cutover mechanism. Existing
+unresolved released data is preserved. No native Session, fabricated receipt,
+second mailbox database or broad cleanup is introduced. The historical native
+seat behavior below applies to native workers/review seats; its former
+orchestrator-specific delivery and restart contract is superseded for the
+logical PM route once that route is activated.
+
 ### Topology and data ownership
 
 Run one Supervisor daemon per machine. Its mailbox service is the sole SQLite

@@ -15,6 +15,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
+import { decodePmGoalInput, goalSourceMatchesProject } from '../../core/board/pm-goal-input';
 import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId, pmWorkRequestId, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import { observedPmWork } from '../../core/board/pm-work-observation';
@@ -73,6 +74,7 @@ import {
   type MailboxAssignmentTarget,
   type MailboxDeliverySnapshot,
   type MailboxMessageRecord,
+  type MailboxPmMessageRecord,
   type MailboxReadMessageRecord,
   type MailboxRelaunchReservation,
   type MailboxWakeRecord,
@@ -108,6 +110,8 @@ export type MailboxServiceErrorCode =
   | 'mail_request_invalid'
   | 'mail_message_id_invalid'
   | 'mail_thread_id_invalid'
+  | 'mail_pm_route_unavailable'
+  | 'mail_pm_route_conflict'
   | 'mail_message_conflict'
   | 'mail_message_not_found'
   /** Nothing was stored. Send the same message ID again after the recipient's successor registers. */
@@ -168,6 +172,9 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   hasPmNote(scope: PmInputScope, note: PmNoteInput): boolean;
   observePmWork(registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal): Promise<void>;
   acceptPmNote(registrationId: string, expected: PmInputScope, note: PmNoteInput, signal: AbortSignal): Promise<PmInputReceipt | null>;
+  /** Explicit cutover action is in-process only; no CLI/RPC may manufacture a logical PM route. */
+  activatePmInbox(registrationId: string, signal: AbortSignal): Promise<boolean>;
+  readPmMail(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<MailboxPmMessageRecord | null>;
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
   claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
   pmStopRequested(row: PmInputRow): boolean;
@@ -383,6 +390,7 @@ function registerAssignment(store: MailboxStore, access: MailboxBbsAccess, bindi
   const threadId = threadIdField(request, 'thread_id');
   const role = enumField(request, 'role', ROLES);
   assertRoleThread(threadId, role);
+  if (role === 'orchestrator' && store.pmInbox(repositoryId) !== null) throw new MailboxServiceError('mail_pm_route_conflict');
   const sessionId = request.session_id === undefined ? `launch:${randomUUID()}` : stringField(request, 'session_id');
   const host = optionalEnumField(request, 'host', HOSTS);
   const hcAddress = optionalStringField(request, 'hc_address');
@@ -438,6 +446,7 @@ async function bindSession(
 
 function queueExplicitMessage(store: MailboxStore, input: InsertMessageInput): MailboxMessageRecord {
   const stored = store.findMessage(input.message_id);
+  if (store.messageRecipientKind(input.message_id) === 'pm_inbox') throw new MailboxServiceError('mail_message_conflict');
   if (!stored) return admitMessage(store, input);
   const { recipient, purpose } = input;
   // Feedback identifies one displayed session. A seat send addresses a logical thread across redispatch.
@@ -479,6 +488,23 @@ function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request
     body,
     created_at: new Date().toISOString(),
   });
+}
+
+/** Same-project current seat may send to a stable logical PM inbox, never to a native address. */
+function sendPmMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxPmMessageRecord {
+  assertExactFields(request, 'repository_id', 'message_id', 'purpose', 'body');
+  const repositoryId = stringField(request, 'repository_id');
+  const messageId = messageIdField(request);
+  const purpose = enumField(request, 'purpose', ['report','review_result'] as const);
+  const body = stringField(request, 'body');
+  authorize(store, binding, { kind: 'send_pm', repository_id: repositoryId, purpose });
+  if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
+  if (holdsSecret(body)) throw new MailboxServiceError('pm_input_private');
+  if (store.pmInbox(repositoryId) === null) throw new MailboxServiceError('mail_pm_route_unavailable');
+  const message = store.insertPmMessage({ message_id: messageId, sender: binding.seat, repository_id: repositoryId, purpose, body,
+    created_at: new Date().toISOString() });
+  if (message === null) throw new MailboxServiceError('mail_message_conflict');
+  return message;
 }
 
 function refusedNotice(reason: string, detail: string): BoardNoticeResult {
@@ -1046,10 +1072,11 @@ function executeRequest(
       })();
     }
     case 'pm_input_accept':
+    case 'pm_goal_accept':
     case 'pm_input_status':
     case 'pm_input_cancel_stale': {
       authorize(store, binding, { kind: 'manage_pm_inputs' });
-      assertExactFields(request, 'registration_id', 'request_id', ...(op === 'pm_input_accept' ? ['text', 'quotes'] : op === 'pm_input_cancel_stale' ? ['expected_seq', 'expected_config_revision'] : ['expected_payload_sha256']));
+      assertExactFields(request, 'registration_id', 'request_id', ...(op === 'pm_input_accept' ? ['text', 'quotes'] : op === 'pm_goal_accept' ? ['source','board_issue','report','goal_sha256'] : op === 'pm_input_cancel_stale' ? ['expected_seq', 'expected_config_revision'] : ['expected_payload_sha256']));
       const registrationId = stringField(request, 'registration_id');
       const requestId = parseOperatorRequestId(request.request_id);
       if (!requestId) throw new MailboxServiceError('mail_request_invalid');
@@ -1064,6 +1091,12 @@ function executeRequest(
         cancellation = { seq: request.expected_seq, revision: request.expected_config_revision };
       }
       let payload: string | undefined;
+      const goal = op === 'pm_goal_accept' ? decodePmGoalInput({ source: request.source, board_issue: request.board_issue,
+        report: request.report, goal_sha256: request.goal_sha256 }) : null;
+      if (op === 'pm_goal_accept') {
+        if (goal === null) throw new MailboxServiceError('mail_request_invalid');
+        payload = canonicalize(goal);
+      }
       if (op === 'pm_input_accept') {
         let message: ReturnType<typeof decodePmChatMessage>;
         try { message = decodePmChatMessage({ text: request.text, quotes: request.quotes }); }
@@ -1079,6 +1112,10 @@ function executeRequest(
         try { verified = await verifiedPmInputScope(registrationId, env, signal); }
         catch { throw new MailboxServiceError('pm_project_unverified'); }
         if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
+        if (goal !== null && !goalSourceMatchesProject(goal, verified.github)) throw new MailboxServiceError('pm_project_unverified');
+        // The owner route already established the canonical board write; the
+        // executor independently rereads the exact source report and goal hash
+        // before any assessment. This is not a typed owner instruction.
         // Distinguish an authorized status lookup with no receipt from failed admission.
         const current = verified.withCurrent(scope => ({
           receipt: cancellation ? store.cancelUnclaimedPmInput(scope, requestId, cancellation.seq, cancellation.revision)
@@ -1127,6 +1164,8 @@ function executeRequest(
       return bindSession(store, access, binding, request, readTargets);
     case 'caller_assignment':
       return callerAssignment(store, binding);
+    case 'send_pm':
+      return sendPmMessage(store, binding, request);
     case 'send':
       return sendMessage(store, binding, request);
     case 'read':
@@ -1391,7 +1430,10 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     const activeServer = createServer((socket) => {
       attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, (op, result) => {
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
-        if ((op === 'pm_input_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop') && isRecord(result) && typeof result.repository_id === 'string') {
+        if (op === 'send_pm' && isRecord(result) && isRecord(result.recipient) && typeof result.recipient.repository_id === 'string') {
+          try { options.onPmInputChanged?.(result.recipient.repository_id); } catch { /* Logical mail is already durable. */ }
+        }
+        if ((op === 'pm_input_accept' || op === 'pm_goal_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop') && isRecord(result) && typeof result.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.repository_id); } catch { /* Committed receipt is still successful. */ }
         }
       }, options, readExecutionSlots, closing.signal, readTargets, env);
@@ -1458,6 +1500,20 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         : openStore.acceptPmInput(scope, pmNoteRequestId(scope.repository_id, note), canonicalize(note), new Date().toISOString()));
       if (receipt) try { options.onPmInputChanged?.(receipt.repository_id); } catch { /* durable receipt already committed */ }
       return receipt;
+    },
+    async activatePmInbox(registrationId, signal) {
+      if (closed || signal.aborted) return false;
+      const verified = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !verified) return false;
+      return verified.withCurrent(scope => openStore.activatePmInbox(scope)) === true;
+    },
+    async readPmMail(row, registrationId, signal) {
+      if (closed || signal.aborted || row.attempt_id === null) return null;
+      const verified = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !verified) return null;
+      return verified.withCurrent(scope => scope.repository_id !== row.repository_id || scope.pm_id !== row.pm_id
+        || scope.repo_key !== row.repo_key || scope.config_revision !== row.config_revision ? null
+        : openStore.readPmMailForClaim(scope, row.request_id, row.attempt_id!, row.payload_sha256));
     },
     pendingPmInputHeads() { return closed ? [] : openStore.pendingPmInputHeads(); },
     async claimPmInput(registrationId, signal, expected) {

@@ -79,6 +79,18 @@ Commands for the topology steps:
 | Wait for a worker | `hc wait <t>` |
 | Close a worker pane | `herdr-app do pane.close --pane <pane>` |
 
+**Project PM inbox (0.47):** report directly with
+`rh mail send-pm --repository-id <repository_id> --purpose report --body 'DONE <PR> <head>' --message-id <id>`.
+A gatekeeper uses `--purpose review_result`. The current same-project sender
+and exact message ID are verified; the recipient is logical, never a native
+session. Admission is not processing, and unknown outcomes are not replayed.
+The Supervisor uses one durable PM queue and atomically processes the mail
+only after the exact confirmed completed PM receipt. PM replacement retains
+unread messages. Native worker-to-worker inboxes retain their existing
+assignment-bound ACK and wake contract. Old native orchestrator instructions
+below describe the previous delivery model and must not be invoked for a
+project with an activated logical PM inbox.
+
 A worker launched with `--qualifier <word>` uses `--thread-id issue:<n>:<word>`. A review seat uses `--thread-id pr:<n>:<seat>` with `--role gatekeeper` (`<seat>` is `gatekeeper` or `reviewer`). The orchestrator role has the single thread `orchestrator`: omit `--thread-id` for `--role orchestrator`. Workers report with `--purpose report`; gatekeepers submit results with `--purpose review_result`; the orchestrator sends `--purpose coordinate`. Quote the body as one shell argument. Choose `--message-id <id>` before the first send and keep it. A `mail_recipient_relaunching` refusal stores no content. Keep the error and retry only a proved non-admission with the same ID, never an uncertain action. After an uncertain send outcome, the sender keeps the explicit ID and error evidence, reports it for reconciliation, and does not resend or replay; a sender cannot query a sent message with `rh mail read`, even with the ID. The bound recipient orchestrator can use `rh mail read <message-id>` to verify uncertain ACK or `processed` and must not repeat the underlying work. `rh mail processed <message-id> [--json]` marks only the current bound orchestrator's own acknowledged received message: the bound orchestrator verifies the recipient and evidence, acknowledges receipt, finishes handling against authoritative state, and only then runs the command explicitly. It grants no approval, acceptance, action replay or slot release, and is never automatic. ACK-only still holds the restart as queued mail, and the current execution-slot lease outlives both ACK and `processed`. Neither ACK nor processed releases the execution slot or exercises release authority. The Supervisor releases a slot only after a confirmed turn end for a delivered wake. The Supervisor and the current orchestrator of a repository can request `list_execution_slots` for that repository only; workers and other repositories are refused. It returns lease metadata without message bodies or keys and releases no slot. Program notices use an in-process Supervisor operation; no socket request sends as the Supervisor. Never use an `hc send` body as a message fallback; `[rh-wake]` is the only seat wake fallback, and `hc read`, `hc get`, `hc wait` and `hc events` remain for pane checks and control.
 
 The board of a parent selects a worker, gatekeeper or reviewer seat by its `issue` label (an item of the parent) or its `pr` label (a pull request of the board). `--parent` is optional for that. Worker tabs use `#<issue>` from `--issue` (`other` without `--issue`).

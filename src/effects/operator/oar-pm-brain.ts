@@ -6,6 +6,7 @@ import {
 } from '@botiverse/oar';
 import type { PiPmBrainInput, PiPmBrainResult } from './pi-pm-brain';
 import { serveHostTools } from './host-tools';
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { publicPmText } from '../../core/security/public-board-text';
 
 type RuntimePort = Pick<Runtime, 'id' | 'execution' | 'installation' | 'refusedSessionOptions' | 'manualCompaction' | 'sessionCapabilities' | 'withPlacement'>;
@@ -69,6 +70,7 @@ function within<T>(work: Promise<T>, signal: AbortSignal): Promise<T | null> {
 }
 
 export async function runOarPmBrain(input: OarPmInput, ports: OarPmPorts = defaultPorts): Promise<PiPmBrainResult> {
+  if (!parseOperatorRequestId(input.attempt_id)) return prior('oar_input_identity_invalid');
   if (input.signal.aborted) return prior('cancelled_before_launch');
   const eligible = await eligibleOarPmRuntime(input, ports);
   if (eligible.reason !== undefined) return prior(eligible.reason);
@@ -101,23 +103,29 @@ export async function runOarPmBrain(input: OarPmInput, ports: OarPmPorts = defau
     } else {
       openingUnknown = false;
       const owned = session;
+      const markedAsk = () => { nativeAsk = true; ask.abort(); };
+      // OAR may already have answered a native request during open. Observe
+      // retained records as well as future events, not an imagined live relay.
+      for (const record of owned.records()) {
+        if (record.kind === 'request' && record.direction === 'toApp' && record.body.kind === 'native'
+          && appRequestKind(record.body.type, record.body.native) !== 'service') markedAsk();
+      }
       unsubscribe = owned.events(event => {
-        if (event.kind !== 'app_request') return;
-        const kind = appRequestKind(event.type);
-        if (kind !== 'service') { nativeAsk = true; ask.abort(); }
-      });
-      if (owned.placement !== 'isolated') result = unknown('oar_owned_placement_unverified');
+        if (event.kind === 'app_request' && appRequestKind(event.type) !== 'service') markedAsk();
+      }, { cursor: { sessionId: owned.id, afterSeq: -1 } });
+      if (nativeAsk) result = unknown('oar_native_request_observed');
+      else if (owned.placement !== 'isolated') result = unknown('oar_owned_placement_unverified');
       else if (owned.model().value !== input.model || owned.status().value.kind !== 'idle') result = prior('oar_model_or_idle_unverified');
       else {
         while (!opening.aborted && !served.listed() && !nativeAsk) await Bun.sleep(20);
-        if (nativeAsk) result = unknown('oar_native_request_pending');
+        if (nativeAsk) result = unknown('oar_native_request_observed');
         else if (opening.aborted || !served.listed()) result = prior('oar_tool_binding_unverified');
         else if (input.before_submit !== undefined && !input.before_submit()) result = prior('pm_scope_changed');
         else {
           invoked = true;
           const turn = AbortSignal.any([input.signal, ask.signal, AbortSignal.timeout(input.timeout_ms ?? 15 * 60_000)]);
           const run = await within(ports.prompt(owned, input.context, { inputId: input.attempt_id, signal: turn, timeoutMs: input.timeout_ms ?? 15 * 60_000 }), turn);
-          if (nativeAsk) result = unknown('oar_native_request_pending');
+          if (nativeAsk) result = unknown('oar_native_request_observed');
           else if (run?.kind === 'ended' && run.outcome.kind === 'completed') result = { outcome: 'completed', cleanup: 'unknown', reason: 'native_settled', reply: publicPmText(run.text) };
           else result = unknown('oar_turn_outcome_unknown');
         }

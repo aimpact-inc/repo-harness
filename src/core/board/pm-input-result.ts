@@ -133,7 +133,7 @@ export interface PmInputReceipt {
 export interface PmThreadEntry {
   readonly receipt: PmInputReceipt;
   readonly created_at: string;
-  readonly source: 'typed' | 'note' | 'work' | null;
+  readonly source: 'typed' | 'note' | 'work' | 'mail' | 'goal' | null;
   readonly prompt: string | null;
   readonly quotes: readonly string[];
 }
@@ -188,14 +188,14 @@ export function decodePmThreadView(value: unknown): PmThreadView | null {
   let prior = 0;
   for (const row of value.entries) {
     if (!isRecord(row) || !keys(row, 'created_at,prompt,quotes,receipt,source') || !time(row.created_at)
-      || ![null, 'typed', 'note', 'work'].includes(row.source as string | null)
+      || ![null, 'typed', 'note', 'work', 'mail', 'goal'].includes(row.source as string | null)
       || (row.prompt !== null && !isPublicPmText(row.prompt)) || !Array.isArray(row.quotes)
       || row.quotes.length > PM_CHAT_MAX_QUOTES || new Set(row.quotes).size !== row.quotes.length
       || !row.quotes.every(quote => typeof quote === 'string' && PM_CHAT_QUOTE_ID.test(quote))) return null;
     const receipt = decodePmInputReceipt(row.receipt);
     if (!receipt || !same(receipt) || receipt.seq <= prior) return null;
     prior = receipt.seq;
-    entries.push({ receipt, created_at: row.created_at, source: row.source as 'typed' | 'note' | 'work' | null, prompt: row.prompt as string | null, quotes: row.quotes as string[] });
+    entries.push({ receipt, created_at: row.created_at, source: row.source as 'typed' | 'note' | 'work' | 'mail' | 'goal' | null, prompt: row.prompt as string | null, quotes: row.quotes as string[] });
   }
   const first = decodePmInputReceipt(value.first_unresolved);
   if (value.first_unresolved !== null && (!first || !same(first) || first.state === 'completed' || first.state === 'cancelled')) return null;

@@ -109,6 +109,7 @@ export function startPmNoteWake(options: {
   readonly env: NodeJS.ProcessEnv;
   readonly hasPmNote: StartedMailboxService['hasPmNote'];
   readonly acceptPmNote: StartedMailboxService['acceptPmNote'];
+  readonly activatePmInbox?: StartedMailboxService['activatePmInbox'];
   readonly run_process?: DevActivityProcessRunner;
   readonly interval_ms?: number;
 }) {
@@ -122,6 +123,10 @@ export function startPmNoteWake(options: {
         try {
           const project = await verifiedPmInputScope(entry.id, env, signal);
           if (!project) continue;
+          // This existing Supervisor project observation also establishes new
+          // logical inbox routes. Old active/unread native recipients refuse
+          // cutover rather than sharing two writers.
+          if (options.activatePmInbox && !(await options.activatePmInbox(entry.id, signal))) continue;
           for (const note of await noteCandidates(project, env, run, signal)) {
             if (signal.aborted) break;
             const exists = project.withCurrent(scope => options.hasPmNote(scope, note));

@@ -185,8 +185,11 @@ describe('rh mail CLI and mailbox MCP server', () => {
         await client.connect(transport);
         expect(client.getServerCapabilities()?.experimental).toBeUndefined();
         const listedTools = (await client.listTools()).tools;
-        expect(listedTools.map(tool => tool.name)).toEqual(['mail_read', 'mail_send', 'mail_ack']);
+        expect(listedTools.map(tool => tool.name)).toEqual(['mail_read', 'mail_send', 'mail_send_pm', 'mail_ack']);
         const sendSchema = listedTools.find(tool => tool.name === 'mail_send')!.inputSchema;
+        const logical = await client.callTool({ name: 'mail_send_pm', arguments: {repository_id:'repo-1',purpose:'report',body:'not migrated yet'} });
+        expect((logical as {isError?: boolean}).isError).toBe(true);
+        expect((logical as {content: Array<{text:string}>}).content[0]!.text).toContain('mail_pm_route_unavailable');
         expect(sendSchema.required).not.toContain('thread_id');
         const result = await client.callTool({ name: 'mail_read', arguments: {} });
         const payload = JSON.parse((result as { content: Array<{ text: string }> }).content[0]!.text) as { ok: boolean; result: { messages: Array<{ body: string }> } };

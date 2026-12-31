@@ -3841,6 +3841,28 @@ describe('persistent project PM input queue', () => {
     } finally { await supervisor.close(); process.umask(mask); }
   }, 30_000);
 
+  test.skipIf(process.platform === 'win32')('goal observation has one exact owner receipt and cannot enter as typed or foreign source', async () => {
+    const daemon = makeDaemon();
+    const { registration_id } = pmProject(daemon);
+    await withService(daemon, {}, async () => {
+      const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
+      const source = { source: 'goal', board_issue: 41, report: 'https://github.com/example/pm/issues/41#issuecomment-99', goal_sha256: sha256Prefixed('Canonical goal') };
+      const request = { op: 'pm_goal_accept', registration_id, request_id: randomUUID(), ...source };
+      const worker = await register(socket, key, { repository_id: '101', thread_id: 'issue:1', role: 'worker', session_id: 's1' });
+      expect(await rpc(socket, worker.key, request)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(socket, key, { ...request, report: 'https://github.com/example/foreign/issues/41#issuecomment-99' })).toMatchObject({ ok: false, error: 'pm_project_unverified' });
+      expect(await rpc(socket, key, { ...request, op: 'pm_input_accept', text: 'fake owner instruction', quotes: [] })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+      const receipt = await rpcOk<PmInputReceipt>(socket, key, request);
+      expect(await rpcOk(socket, key, request)).toEqual(receipt);
+      expect(await rpcOk(socket, key, { op: 'pm_input_status', registration_id, request_id: request.request_id,
+        expected_payload_sha256: sha256Prefixed(canonicalize(source)) })).toEqual(receipt);
+      expect(await rpcOk(socket, key, { op: 'pm_thread_view', registration_id })).toMatchObject({
+        entries: [{ source: 'goal', prompt: 'The canonical goal changed (whiteboard #41).', receipt: { request_id: request.request_id } }],
+      });
+      expect(await rpc(socket, key, { ...request, goal_sha256: sha256Prefixed('different') })).toMatchObject({ ok: false, error: 'pm_input_conflict' });
+    });
+  });
+
   test.skipIf(process.platform === 'win32')('authenticated main Thread and digest-bound status reject other identity and worker access', async () => {
     const daemon = makeDaemon();
     const { registration_id, dir, config } = pmProject(daemon);
@@ -3869,6 +3891,40 @@ describe('persistent project PM input queue', () => {
       writeFileSync(join(dir, 'config.json'), JSON.stringify({ pm: { ...config.pm, pm_id: 'different-pm' } }));
       expect(await rpcOk(socket, key, view)).toMatchObject({ entries: [], blocked_by_other_identity: true });
       expect(await rpcOk(socket, key, status)).toBeNull();
+    });
+  }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('logical PM send is current-seat authorized and unread until exact completed settlement', async () => {
+    const daemon = makeDaemon();
+    const { registration_id, dir, config } = pmProject(daemon);
+    await withService(daemon, {}, async service => {
+      const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
+      const worker = await register(socket, key, { repository_id: '101', thread_id: 'issue:1', role: 'worker', session_id: 'worker' });
+      const gatekeeper = await register(socket, key, { repository_id: '101', thread_id: 'issue:2', role: 'gatekeeper', session_id: 'gatekeeper' });
+      const send = { op: 'send_pm', repository_id: '101', message_id: 'mail-1', purpose: 'report', body: 'worker report' };
+      expect(await rpc(socket, worker.key, send)).toMatchObject({ok:false,error:'mail_pm_route_unavailable'});
+      expect(await service.activatePmInbox(registration_id, new AbortController().signal)).toBe(true);
+      expect(await rpc(socket,key,send)).toMatchObject({ok:false,error:'mail_scope_denied'});
+      expect(await rpc(socket,worker.key,{...send,repository_id:'202'})).toMatchObject({ok:false,error:'mail_scope_denied'});
+      expect(await rpc(socket,gatekeeper.key,send)).toMatchObject({ok:false,error:'mail_scope_denied'});
+      const accepted = await rpcOk(socket,worker.key,send);
+      expect(accepted).toMatchObject({ recipient:{kind:'pm_inbox',repository_id:'101'},state:'queued',pm_input_request_id:null });
+      expect(await rpcOk(socket,worker.key,send)).toEqual(accepted);
+      expect(await rpc(socket,worker.key,{...send,body:'changed'})).toMatchObject({ok:false,error:'mail_message_conflict'});
+      expect(await rpc(socket,worker.key,{op:'read',message_id:send.message_id})).toMatchObject({ok:false});
+      const displaced = await register(socket,key,{repository_id:'101',thread_id:'issue:1',role:'worker',session_id:'replacement'});
+      expect(await rpc(socket,worker.key,{...send,message_id:'stale'})).toMatchObject({ok:false});
+      expect(await rpc(socket,displaced.key,send)).toMatchObject({ok:false,error:'mail_message_conflict'});
+      // Model/PM identity changes before claim do not invalidate the logical recipient.
+      writeFileSync(join(dir,'config.json'),JSON.stringify({pm:{...config.pm,pm_id:'replacement-pm'}}));
+      const row = await service.claimPmInput(registration_id,new AbortController().signal);
+      expect(row?.pm_id).toBe('replacement-pm');
+      expect(service.readBbsCounts('101')?.unread).toBe(1);
+      expect(await service.readPmMail(row!,registration_id,new AbortController().signal)).toMatchObject({message_id:send.message_id,state:'queued',body:'worker report'});
+      expect(service.settlePmInput(row!,row!.request_id,randomUUID(),completed)).toBe(false);
+      expect(service.settlePmInput(row!,row!.request_id,row!.attempt_id!,completed)).toBe(true);
+      expect(service.readBbsCounts('101')?.unread).toBe(0);
+      expect(await service.readPmMail(row!,registration_id,new AbortController().signal)).toBeNull();
     });
   }, 30_000);
 
