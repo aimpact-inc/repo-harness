@@ -284,7 +284,7 @@ export function boardReport(before: string, after: string, reason: BoardReason):
   const differences = lineDifferences(before, after);
   if (differences.length === 0) return null;
   // A part of a private text can look like nothing alone, so then the report repeats no old line. The writer checks the new ones.
-  const old = isPrivateBoardText(before) ? new Set(before.split('\n')) : null;
+  const old = isPrivateBoardText(before) ? new Set(ownLines(before)) : null;
   const exact = old === null ? differences : differences.map((line) => (line[0] !== '+' || old.has(line.slice(1)) ? `${line[0]}${WITHHELD}` : line));
   const lines = entryDifferences(before, after, old === null ? JSON.stringify : () => WITHHELD) ?? [];
   // Longer than each fence in the lines, so none of them ends this block.

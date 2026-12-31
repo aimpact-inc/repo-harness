@@ -125,7 +125,7 @@ describe('public whiteboard text', () => {
       'Login owner, password: synthetic', 'api_key=synthetic', 'api-key: synthetic', '{"password": "synthetic"}', '密码：synthetic', 'password：synthetic', '计划写在/Users/someone/plan.md里', '写在/Users/张三', '写在C:\\x',
       ...['（草稿）#synthetic', '（草稿）?synthetic', '，草稿#synthetic', '—b#synthetic', '’b?auth[token]=synthetic', ')(#synthetic)', '·@github.com/x', '。?a==synthetic', '|?synthetic'].map(rest => `https://docs.example.com/plan${rest}`),
       'https://evil.co—m/Users/someone/.env', 'docs.example.com/plan#synthetic', '写信给某人@example.com', 'git@github.com.中国', '--token $https://example.com/a', '\ue000',
-      'curl --token "\nsynthetic" x', 'curl -H "x-api-key:\n# synthetic" x', 'password: |\n  synthetic', '- name: API_TOKEN\n  value: synthetic',
+      'curl --token "\nsynthetic" x', 'curl -H "x-api-key:\n# synthetic" x', 'curl --header "x-api-key:\n# synthetic" x', 'curl --proxy-header "x-auth-token:\n synthetic" x', "curl -4H $'x-api-key:\n# synthetic' x", 'curl --oauth2-bearer "\nsynthetic" x', 'curl --token \\\n  synthetic x', 'password: |\n  synthetic', '- name: API_TOKEN\n  value: synthetic',
       '登录 staging，密码：“synthetic”。', '**密码：** synthetic', '密码：「synthetic」', '__密码__＝【synthetic】', 'password：“synthetic”', 'secret key：synthetic', '私钥：\n  synthetic', '密\u200b码：synthetic', '密码是synthetic1', 'ＰＡＳＳＷＯＲＤ：synthetic',
       '写在/workspace/app/plan', '_/Users/someone/x_', '-~/plans/x', '密码꞉synthetic', 'https://example.com/x）＃synthetic', '[a](https://example.com/x)（草稿）#synthetic', 'https://example.com/x，%23synthetic',
       '[a](https://example.com/x)?session=synthetic', '[a](https://example.com/x)/Users/someone', 'https://example.com/a%40b.com', 'https://example.com/%252Fx', 'https://x.localdomain/a', 'https://box.ts.net/a',
@@ -134,13 +134,23 @@ describe('public whiteboard text', () => {
     ]) expect([text, isPrivateBoardText(`First line.\n${text}`)]).toEqual([text, true]);
   });
 
-  test('a chat text shows links and names whole and loses only the masked word', () => {
-    expect(publicPmText(`Read ${token('ghs_')}/x now`, null)).toBe('Read [REDACTED] now');
+  test('a chat text shows links and names of branches whole, and hides each credential', () => {
+    expect(publicPmText(`Read ${token('ghs_')}/x now`, null)).toBe('[withheld]');
     for (const text of [
-      'See claude/task-whiteboard-chat-feature/plan.md and task-4687-whiteboard-pm-chat.', '[a](https://github.com/o/r/tree/task-4687-whiteboard-pm-chat/app/[id]/page.tsx),[b](https://example.com/b)。',
+      'See claude/task-whiteboard-chat-feature/plan.md and fix-task-4687-whiteboard-pm-chat.', '[a](https://github.com/o/r/tree/task-4687-whiteboard-pm-chat/app/[id]/page.tsx),[b](https://example.com/b)。',
     ]) expect(publicPmText(text, null)).toBe(text);
     expect(publicPmText(`ta${token('sk-')} https://example.com/a)/Users/someone/x`, null)).toBe('task-[REDACTED] https://example.com/a)[private path]');
-    expect(publicPmText('See https://example.com/x?tab=1.', null)).toBe('See https://example.com/x?tab=1.');
+    for (const text of [
+      '--task-token synthetic-value', '--mask-password=synthetic-value', '--disk-encryption-access-token synthetic-value', `-H "x-task-api-key: synthetic-value"`, '--task-whiteboard-chat-feature-token=synthetic-value',
+    ]) expect(publicPmText(`curl ${text} https://example.com`, null)).not.toContain('synthetic-value');
+  });
+
+  test('reads a long board in parts', () => {
+    const long = '- A plain line of the board.\n'.repeat(1_500);
+    expect(isPrivateBoardText(long)).toBe(false);
+    for (const secret of ['see /Users/someone/x', 'curl -H "x-api-key:\n# synthetic" x', 'password: |\n  synthetic']) {
+      for (const at of [0, 15_979, 16_008, 24_012, long.length]) expect([at, isPrivateBoardText(`${long.slice(0, at)}\n${secret}\n${long.slice(at)}`)]).toEqual([at, true]);
+    }
   });
 
   test('a token that only the chat knows cuts no text that the shared rules hide whole', () => {

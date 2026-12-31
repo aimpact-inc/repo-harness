@@ -23,8 +23,11 @@ const closed = (chars: string): string => `(?:${chars}|\\(${chars}*\\)|\\[(?:${c
 // The shared rules read the `//` of a link as a local path and `task-` as the start of a key. So the chat holds back a link
 // without a credential and a name such as `task-4687-pm-chat`: signs of the private use area with the same length stand for it.
 const CHAT_LINK = `(?<![A-Za-z0-9])https:\\/\\/${closed('[^\\x00-\\x20<>"\'`()\\[\\]{}\\x7f-\\u{10ffff}]')}`;
-/** A name of a branch or a file with a word such as `task-` in it, and the path after it. No part is as long as a key. */
-const TASK_NAME = '(?<![A-Za-z0-9\\\\])(?:a|de|di|ma|ri|ta)sk(?:-(?!proj-|ant-|or-)[a-z0-9]{1,15})+(?![\\w-])(?:\\/[\\w.-]+)*';
+/**
+ * The name of a branch or a file that the shared rules mask as a key, because `task-` ends in `sk-` and 20 signs follow. No
+ * part of it is as long as a key, and it is no flag and no name of a value.
+ */
+const TASK_NAME = '(?<![\\w\\\\-])(?:[a-z0-9]+-)*(?:a|de|di|ma|ri|ta)sk-(?!proj-|ant-|or-)(?=[a-z0-9-]{20})[a-z0-9]{1,15}(?:-[a-z0-9]{1,15})+(?![\\w-]|["\'`]?\\s*[:=：＝])(?:\\/[\\w.-]+)*';
 const HELD_BACK = new RegExp(`${CHAT_LINK}|${TASK_NAME}`, 'gu');
 const FIRST_SIGN = 0xe000;
 const LAST_SIGN = 0xf8ff;
@@ -45,8 +48,8 @@ function hold(text: string): { readonly held: string; readonly release: (shown: 
 
 export function publicPmText(text: string, home: string | null): string {
   const { held, release } = hold(text.replace(SIGNS, ''));
-  // A mask can make the text after it look like a path, so that text goes too.
-  const shown = release(publicEnvironmentChatText(held, home).replace(TOKEN, '[REDACTED]').replace(/(?<=REDACTED\])\/[^\s"'`)\]>}]*/gu, ''));
+  const shown = release(publicEnvironmentChatText(held, home).replace(TOKEN, '[REDACTED]'));
+  // A mask can make the text after it look like a path, and the view takes no such text.
   return isPublicPmText(shown) ? shown : ENVIRONMENT_CHAT_WITHHELD;
 }
 
@@ -76,8 +79,6 @@ const NAMED_VALUES = [
   new RegExp(`${SECRET_NAME}[^\\p{L}\\p{N}\\n]{0,12}[:=](?![^\\p{L}\\p{N}\\n#]{0,12}#\\d{1,6}(?!\\w))[^\\p{L}\\p{N}\\n]{0,12}(?:\\n[ \\t]+)?[\\x21-\\x7e]{4}`, 'iu'),
   new RegExp(`${SECRET_NAME}[^\\p{L}\\p{N}\\n]{0,12}(?:[是为為]|is\\b)[^\\p{L}\\p{N}\\n]{0,12}(?=[a-z][\\x21-\\x7e]*\\d)[\\x21-\\x7e]{4}`, 'iu'),
   new RegExp(`\\bname:[ \\t]*["']?[\\w-]*${SECRET_NAME}[\\w-]*["']?[ \\t]*\\n[ \\t]*value:`, 'iu'),
-  // The quoted value of a flag or a header goes on in the next line.
-  new RegExp(`(?<![\\w-])-(?:[a-z]*H|-?[\\w-]{0,40}${SECRET_NAME})[ \\t=]*\\\\?["'][^"'\\n]*\\n`, 'iu'),
 ];
 /** The text with ASCII signs for full-width signs and quotation marks, without emphasis and signs that nobody sees. */
 const plain = (text: string): string => text.normalize('NFKC').replace(/[\ua789\u2236\u02d0]/gu, ':').replace(/[\p{Pi}\p{Pf}「」『』【】〈〉《》〝〞〟]/gu, '"').replace(/\p{Cf}|[*`]|(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])/gu, '');
@@ -94,19 +95,46 @@ const PRIVATE_FORMS = [
   /(?:(?![\x00-\x7f])[\p{L}\p{N}\p{M}]|[_~-])(?:[a-z]:[\\/]|\/(?:[\w.-]+\/[\w-]+(?:\/|\.[a-z])|(?:users|home|root|private|tmp|var|etc|opt|usr|mnt|srv|volumes)\/))/iu,
 ];
 
+/** The text without plain pages, the address of a clone, which is no email address, and names of branches. */
+const withoutNames = (text: string): string => withoutPages(text)
+  .replace(/(?<![\w.+-])git@github\.com(?=:[\w-]+\/)/gu, 'git').replace(new RegExp(TASK_NAME, 'gu'), 'name');
+
 const ASSIGNMENTS = { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true };
+
+const CHUNK_CHARS = 16_000;
+/** The shared chat rule takes no longer text, so it reads whole lines in parts. Each part starts in the middle of the last one. */
+function chunks(text: string): readonly string[] {
+  if (text.length <= CHUNK_CHARS) return [text];
+  const lines = text.split('\n');
+  const out: string[] = [];
+  for (let from = 0; from < lines.length;) {
+    let to = from;
+    let middle = from + 1;
+    for (let size = 0; to < lines.length && (to === from || size + lines[to]!.length < CHUNK_CHARS); to++) {
+      size += lines[to]!.length + 1;
+      if (size < CHUNK_CHARS / 2) middle = to + 1;
+    }
+    out.push(lines.slice(from, to).join('\n'));
+    if (to === lines.length) break;
+    from = Math.max(middle, from + 1);
+  }
+  return out;
+}
 
 /**
  * True for a text that cannot go on the public whiteboard: a credential, a local or network path, an email address or a
- * link that can hold one. It reads the whole text and each line. The limit: it knows a credential by its form or by a
- * name and `:` or `=` before it. No rule can tell a credential that looks like a plain word, or a part of a plain path,
- * from one.
+ * link that can hold one. It reads the whole text, each line, and the text as one line, because a command can go on in the
+ * next line. The limit: it knows a credential by its form or by a name and `:` or `=` before it. No rule can tell a
+ * credential that looks like a plain word, or a part of a plain path, from one.
  */
-export const isPrivateBoardText = (text: string): boolean => [...new Set([text, ...text.split('\n')])].some((part) => {
-  // The address of a clone is no email address.
-  const rest = withoutPages(part).replace(/(?<![\w.+-])git@github\.com(?=:[\w-]+\/)/gu, 'git').replace(new RegExp(TASK_NAME, 'gu'), 'name');
-  const words = plain(part);
-  return part.search(SIGNS) >= 0 || [part, words].some(each => holdsSecret(each) || redactSecretAssignments(each, ASSIGNMENTS) !== each)
-    || NAMED_VALUES.some(form => form.test(words))
-    || publicEnvironmentChatText(rest, null) !== rest || PRIVATE_FORMS.some(form => form.test(rest));
-});
+export function isPrivateBoardText(text: string): boolean {
+  const lines = text.split('\n');
+  const shared = (part: string) => holdsSecret(part) || redactSecretAssignments(part, ASSIGNMENTS) !== part;
+  const masked = (part: string) => chunks(part).some(chunk => publicEnvironmentChatText(chunk, null) !== chunk);
+  const flat = chunks(withoutNames(text)).map(chunk => chunk.replace(/\\?\n\s*/gu, ' '));
+  return text.search(SIGNS) >= 0 || (lines.length > 1 && flat.some(masked)) || [...new Set([text, ...lines])].some((part) => {
+    const rest = withoutNames(part);
+    const words = plain(part);
+    return shared(part) || shared(words) || NAMED_VALUES.some(form => form.test(words)) || masked(rest) || PRIVATE_FORMS.some(form => form.test(rest));
+  });
+}
