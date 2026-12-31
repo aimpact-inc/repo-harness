@@ -2,6 +2,7 @@ import { requireHome } from "../../effects/repo-harness-home";
 import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { importBunBootstrapRecord } from "../../effects/host-config/tools";
 import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
+import { desktopInstallerCommand, hasDesktopArchive, isDesktopRuntime } from "../installer/desktop";
 import { PACKAGE_ROOT } from "../installer/package-root";
 import { bunGlobalPackageRoot } from "../installer/skill-projection";
 import { installPiPackage, retirePiAntigravityAcpPackage } from '../installer/pi-package';
@@ -29,7 +30,7 @@ import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
 import { configureArchitectureProjection, reconcileManagedRuntime } from './global-runtime/managed-runtime';
 import { findRetiredCliCalls, retireCliLink, retireFleet, retirePluginSkillsStep, retireWazaHostSurfacesStep } from './global-runtime/retired-surfaces';
-import { commandEnv, finalizeRuntimeResult, homeDir, hostIds, withProcessEnv } from './global-runtime/shared';
+import { commandEnv, finalizeRuntimeResult, homeDir, hostIds, packageVersion, withProcessEnv } from './global-runtime/shared';
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
 
@@ -186,7 +187,8 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   steps.push(protectedHelperPlatform);
   if (protectedHelperPlatform.status === 'failed') return finalizeRuntimeResult(steps);
 
-  if (opts.installCli !== false) {
+  const desktop = isDesktopRuntime(sourceRoot);
+  if (!desktop && opts.installCli !== false) {
     const install = installCli(sourceRoot, cwd, bunExecutable, env, opts.installSpec);
     steps.push(install);
     if (updateMode && install.status === 'failed') return finalizeRuntimeResult(steps);
@@ -202,8 +204,18 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     if (updateMode && steps.some((step) => step.status === "failed")) return finalizeRuntimeResult(steps);
   }
   else {
-    steps.push({ step: "install repo-harness CLI", status: "skipped", detail: "disabled" });
-    if (updateMode && opts.installSpec) steps.push(reconcileManagedRuntime(cwd, bunExecutable, env, opts.installSpec, plugins, true));
+    const version = packageVersion(sourceRoot);
+    const requested = opts.installSpec?.replace(/^repo-harness@/, '');
+    if (desktop && requested !== undefined && requested !== 'latest' && requested !== version) {
+      const instead = /^\d+\.\d+\.\d+$/.test(requested)
+        ? `To get ${requested}, run the Desktop installer with REPO_HARNESS_VERSION=${requested}`
+        : `Desktop has no ${requested} version. To get the latest release, run the Desktop installer`;
+      steps.push({ step: "install repo-harness CLI", status: "failed", detail: `Desktop supplies rh ${version}. ${instead}: ${desktopInstallerCommand()}` });
+      return finalizeRuntimeResult(steps);
+    }
+    steps.push({ step: "install repo-harness CLI", status: "skipped",
+      detail: desktop ? `Desktop supplies rh ${version}. The Desktop installer updates it: ${desktopInstallerCommand()}` : "disabled" });
+    if (updateMode && opts.installSpec) steps.push(reconcileManagedRuntime(cwd, bunExecutable, env, opts.installSpec, plugins, !desktop));
     if (updateMode && steps.some((step) => step.status === "failed")) return finalizeRuntimeResult(steps);
   }
 

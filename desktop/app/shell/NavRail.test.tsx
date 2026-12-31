@@ -22,6 +22,11 @@ const TERMINALS = {
   projection_version: RUNTIME_OVERLAY_VERSION, status: "ready", reason: null, observed_at: "2026-12-20T03:15:00.000Z",
   source_epoch: 1, unclaimed: 0, badges: [], native_sources: [],
 };
+/**
+ * A test clock without motion: each animated frame of a minute of test time costs real time on a slow runner. The tests
+ * that move this clock open Docs first, because Home and Progress read again at every poll.
+ */
+const STILL_CLOCK: OpenOptions = { clock: {}, reducedMotion: true };
 const zh = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate("zh", key, values);
 
 type HomeReply = BbsHomeV1 | string;
@@ -132,11 +137,12 @@ describe("Sidebar", () => {
     const dock: string[] = [];
     let collected = false;
     const well = await openShell(quiet, {
-      repositories: REPOSITORIES.slice(1), dock, options: { clock: {} }, activity: () => (collected ? homeActivity(Date.now()) : unavailableDevActivitySnapshot()),
+      repositories: REPOSITORIES.slice(1), dock, options: STILL_CLOCK, activity: () => (collected ? homeActivity(Date.now()) : unavailableDevActivitySnapshot()),
     });
     await well.waitUntil(() => dock.at(-1) === "");
     expect(says(well, "rail-status", zh("rail.status.loading"))).toBe(true);
     // The service had collected nothing at the first read. The background read brings the rest without a press.
+    await well.press("id:nav-item-docs");
     collected = true;
     await well.clock!.runFor(61_000);
     await well.waitFor(`id:rail-status >> text:${zh("rail.status.ready")}`);
@@ -188,7 +194,7 @@ describe("Sidebar", () => {
     const dock: string[] = [];
     const shown: Shown[] = [];
     const app = await openShell(() => board, {
-      dock, shown, options: { clock: {} }, slow: `repositories/${FIRST}/questions`,
+      dock, shown, options: STILL_CLOCK, slow: `repositories/${FIRST}/questions`,
       replies: {
         [`repositories/${SECOND}/questions`]: {
           protocol: 1, kind: "operator_questions", repository_id: SECOND, questions: [card],
@@ -198,6 +204,7 @@ describe("Sidebar", () => {
     const bodies = () => shown.map(({ title, body }) => [title, body]);
     await app.waitUntil(() => dock.at(-1) === "1+");
     expect(shown).toEqual([]);
+    await app.press("id:nav-item-docs");
 
     board = {
       ...board, status: "2 repositories, 4 known owner waits",

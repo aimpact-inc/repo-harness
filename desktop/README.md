@@ -4,17 +4,21 @@ Native desktop app for the repo-harness Operator console, built with NSH v0.12.0
 
 ## Install
 
-Install the macOS app or extract the entire Windows or Linux archive. Desktop includes Bun, the CLI and its production dependencies. Keep the application files together. A separate npm installation and `rh install` are unnecessary for startup. To update the bundled CLI, replace Desktop.
+Use the [terminal installer](../README.md#quick-start) for Desktop, the global CLI and Agent integration. The macOS app normally goes in `/Applications`. If that directory is not writable and no app is there, the installer uses `~/Applications`. Linux uses the user data directory. Windows uses `%LOCALAPPDATA%\Programs`. Keep the app in its installation directory.
 
-Desktop shares repository registrations and settings with the standalone CLI. It respects an existing host profile and its operator selection. It does not install hooks, change the system PATH or update an npm installation. External tools such as Git, GitHub CLI, Herdr and agent clients still apply to the features that use them.
+The installer checks the SHA-256 file, runs the bundled CLI, installs the app and connects the two global launchers to it. A directory link at the package root gives Pi and installed skills the same source. The host installer writes its managed hooks with the resolved Bun and hook paths. Review pending hooks with the host before use. External tools such as Git, GitHub CLI, Herdr and Agent clients still apply to features that use them.
 
-For a terminal command such as `rh init`, use the included launcher from the target repository. On macOS, for example:
+Run the installer again to update the app. It preserves the previous app and restores it if host setup fails. The app does not update itself. `rh update` refreshes the selected host integrations and names the installer. The application supplies its own CLI and archctx, so `rh update --version` accepts only the version of the app, and `--channel next` fails.
+
+If the host has the CLI from `bun add -g repo-harness`, the installer moves it to a `.rh-previous-*` directory below `~/.bun/install` and prints the path. Other global Bun packages stay installed. If a step fails, the installer puts the previous CLI back. If the installer is stopped while it moves files, run it again: it first puts the files back. A package that another process adds during a failed installation stays in a directory whose path the installer prints. Delete that directory after you have verified the new installation. A global `archctx` stays; repo-harness does not use it. The installer refuses a launcher or a package directory that neither Bun nor Desktop created.
+
+You can also open an extracted app without activating the terminal integration. For a terminal command in this case, use the included launcher from the target repository. On macOS, for example:
 
 ```bash
 "/Applications/Repo Harness.app/Contents/Resources/rh/bin/rh" init
 ```
 
-On Windows use `rh\bin\rh.cmd` under the extracted directory. On Linux use `rh/bin/rh`. The independent npm package remains available for a global `rh` command.
+On Windows use `rh\bin\rh.cmd` under the extracted directory. On Linux use `rh/bin/rh`.
 
 ## How it starts
 
@@ -72,8 +76,14 @@ For example, on a Mac:
 bun run package:macos --out /tmp/rh-nsh-pkg
 ```
 
+## Release assets
+
+Each build produces `repo-harness-desktop-<os>-<arch>.tar.gz` or a Windows `.zip` and a matching `.sha256` file with the lowercase digest. The terminal installer expects both files on the same GitHub Release. The OS names are `macos`, `linux` and `windows`. The CPU names are `arm64` and `x64`. The installer stops if an asset is missing or the digest differs. Linux on arm64 has no archive. Use `bun add -g repo-harness` there.
+
+Each archive has a `licenses` directory with the license files of the linked Rust crates, the npm packages, the fonts and Bun. `index.json` in it lists each package, also those of the bundled CLI. A package that names its license and ships no text gets the standard text from `desktop/licenses/spdx`. The package step refuses an archive with a package that has no text or no entry. The files of Bun and the fonts are in `desktop/licenses`. Update them with the version that they belong to.
+
 ## Verify the package
 
-Each package build runs the bundled CLI with an empty home and a private PATH. It checks the Operator handshake, health, CLI version, shutdown on stdin close and the worktree command.
+Each package build runs the bundled CLI with an empty home and a private PATH. It checks the Operator handshake, health, CLI version, shutdown on stdin close and the worktree command. It also fails if a license file is missing from the extracted archive.
 
 For a native smoke test, open the extracted app with a disposable home and no global CLI. Check the repository list. Verify that the child exits on quit. A missing runtime must direct the user to reinstall Desktop, even if a global `rh` is available.
