@@ -51,9 +51,15 @@ Do not adopt Mingle's default long-lived conversation, shared memory across all 
 
 ### Roles
 
-- **PM Bot** is the persistent coordination identity configured for a project. The identity and configuration do not depend on a harness session, a conversation, or which entrance the user opens. The Bot may be idle without a running model. The existing owner-authorized configuration determines its harness and model; opening a page or a terminal does not change them.
+- **PM Bot** is the persistent coordination identity and long-term maintainer configured for a project. The identity and configuration do not depend on a harness session, a conversation, or which entrance the user opens. The Bot may be idle without a running model. The existing owner-authorized configuration determines its harness and model; opening a page or a terminal does not change them.
 - **Worker** is a role. The harness of the worker owns its permissions, sandbox, sub-agents and method.
 - **Review** is a task that the PM can dispatch. It is not a permanent seat.
+
+### Long-term stewardship and direct refactoring
+
+The PM owns the continuing health of its project, not just the next dispatch. When a simpler structure or removal of duplicate mechanisms provides demonstrable long-term benefits, the PM should choose the most efficient end-to-end implementation, including decisive refactoring rather than accumulating patches around the old design. Prefer reducing code, duplicate state and maintenance burden over preserving legacy internal contracts. In the project's current seed stage, replace obsolete paths directly; do not add backward-compatibility adapters, aliases, permanent dual paths or migration programs just to preserve obsolete internal implementation. Update the callers, tests, feature scenarios, architecture model and ADRs that constitute the new contract; remove the retired path in the same coherent change.
+
+A refactor proposal must identify the long-term gain, the actual affected boundary, the obsolete mechanism to remove and the acceptance evidence. Do not refactor for a numerical deletion target or a hypothetical benefit. Preserve authoritative project decisions, accepted deliverables, unresolved inputs/mail and work, and existing approval and review responsibilities. A breaking implementation change is not authorization to destroy user data or deployed work, or bypass a security/permission boundary. State the manual recovery or rollback implications in the pull request.
 
 ### One source for each fact
 
