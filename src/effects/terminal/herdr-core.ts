@@ -456,6 +456,11 @@ export async function hcSendToVerifiedAsync(target: string, text: string, option
   return parseSendResult(await invokeAsync('hc', ['send', '--json', ...(onlyIdle ? ['--if', 'idle'] : []), '--', target, text], options));
 }
 
+/** `hcSend` without blocking the event loop, for the operator. */
+export async function hcSendAsync(terminalAddress: string, text: string, options: HerdrCoreOptions = {}): Promise<HcSendResult> {
+  return hcSendToVerifiedAsync((await hcGetAsync(terminalAddress, options)).address, text, options);
+}
+
 /**
  * `hc keys`: press named keys in a repo-harness terminal. A single character is its own key name. Unlike `send`,
  * no envelope wraps the keys, so a program reads them as typed input (a slash command, a shell line).
@@ -496,6 +501,12 @@ export function hcWait(terminalAddress: string, seconds: number, options: HerdrC
 export function hcKill(terminalAddress: string, options: HerdrCoreOptions = {}): HcTerminal {
   const target = hcGet(terminalAddress, options).address;
   return terminal(hc('kill', ['--', target], options));
+}
+
+/** `hcKill` without blocking the event loop, for the operator. */
+export async function hcKillAsync(terminalAddress: string, options: HerdrCoreOptions = {}): Promise<HcTerminal> {
+  const target = (await hcGetAsync(terminalAddress, options)).address;
+  return terminal(await invokeAsync('hc', ['kill', '--json', '--', target], options));
 }
 
 /** `hc rm`: remove a finished repo-harness terminal. hc refuses a live one (kind `live`). Returns the removed address. */

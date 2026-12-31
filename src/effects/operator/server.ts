@@ -41,7 +41,10 @@ import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
 import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
+import { hcKillAsync, hcSendAsync } from '../terminal/herdr-core';
 import { startNoteWatch } from './note-watch';
+import type { PmWorkPorts } from './pm-dispatch-tools';
+import { startWorkWatch } from './work-watch';
 import { createPmChatHost, type PmChatHost, type PmChatHostOptions } from './pm-chat-host';
 import { createPmWorkRead } from './pm-work';
 import { createPmChatRead, pmChatWriteRoutes } from './pm-chat-route';
@@ -222,7 +225,7 @@ export interface OperatorServerOptions {
     readonly home?: string;
   };
   /** The PM chat ports. Production opens claude and runs gh; only tests inject others. */
-  readonly pm_chat?: Pick<PmChatHostOptions, 'home' | 'open_session' | 'run_process'> & { readonly read_github?: PmChatHostOptions['read_github']; readonly note_interval_ms?: number };
+  readonly pm_chat?: Pick<PmChatHostOptions, 'home' | 'open_session' | 'run_process'> & { readonly read_github?: PmChatHostOptions['read_github']; readonly note_interval_ms?: number; readonly work_interval_ms?: number; readonly work_ports?: PmChatHostOptions['work_ports'] };
   /** Architecture Steward OAR repair, live contract-drift and constraint-evidence ports (tests inject fakes). */
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;
@@ -236,7 +239,7 @@ export interface OperatorServerOptions {
   };
 }
 
-const ENVIRONMENT_CHAT_CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
+const RH_CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
 const ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS = 5 * 60_000;
 
 /** The production tool ports: the setup collector's child, the rh CLI with fixed argv, and the registry roots. */
@@ -248,7 +251,7 @@ function environmentChatToolPorts(env: NodeJS.ProcessEnv | undefined): Environme
       return outcome.ok ? { ok: true, snapshot: outcome.snapshot } : { ok: false };
     },
     run_rh: async (argv, signal, directory = 'home') => {
-      const result = await runSetupProcess([ENVIRONMENT_CHAT_CLI_ENTRY, ...argv], {
+      const result = await runSetupProcess([RH_CLI_ENTRY, ...argv], {
         // `check` collects from the operator's own directory.
         cwd: directory === 'home' ? childEnv.HOME ?? process.cwd() : process.cwd(), env: childEnv, timeout_ms: ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS, signal, service: 'environment-chat', capture_stderr: true,
       });
@@ -256,6 +259,23 @@ function environmentChatToolPorts(env: NodeJS.ProcessEnv | undefined): Environme
     },
     shared_settings_refusal: () => sharedSettingsRefusal(childEnv),
     code_roots: () => readRepoHarnessRegistrySnapshot({ env: childEnv }).repos.map(repo => repo.path),
+  };
+}
+
+/** A dispatch opens a worktree and a terminal, and a merge waits for GitHub. */
+const PM_WORK_TIMEOUT_MS = 10 * 60_000;
+
+/** The production ports of the PM's work: the rh CLI in the primary checkout, and the terminals that carry its label. */
+function pmWorkPorts(env: NodeJS.ProcessEnv, checkout: () => string | null): PmWorkPorts {
+  return {
+    run_rh: async (argv, signal) => {
+      const cwd = checkout();
+      if (cwd === null) return { ok: false, stdout: '', stderr: 'The repository is not registered.' };
+      const result = await runSetupProcess([RH_CLI_ENTRY, ...argv], { cwd, env, timeout_ms: PM_WORK_TIMEOUT_MS, signal, service: 'pm-chat', capture_stderr: true });
+      return result.ok ? { ok: true, stdout: result.stdout, stderr: '' } : { ok: false, stdout: result.stdout ?? '', stderr: result.stderr ?? `rh did not finish (${result.code}). Its work can still go on.` };
+    },
+    send: (terminal, text) => hcSendAsync(terminal, text, { env }),
+    stop: terminal => hcKillAsync(terminal, { env }),
   };
 }
 
@@ -334,7 +354,8 @@ export async function startOperatorServer(
   let pmChat: PmChatHost | null = null;
   const pmChatHost = (): PmChatHost => {
     pmChat ??= createPmChatHost({
-      env: options.env, ...options.pm_chat, store: whiteboard, read_github: readGithub, read_docs: readDocsCache,
+      env: options.env, work_ports: id => pmWorkPorts(options.env ?? process.env, () => resolveRegisteredRepoPath(id)),
+      ...options.pm_chat, store: whiteboard, read_github: readGithub, read_docs: readDocsCache,
       read_work: createPmWorkRead({
         env: options.env, read_github: readGithub, run_process: options.pm_chat?.run_process,
         read_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot,
@@ -675,6 +696,15 @@ export async function startOperatorServer(
     },
     first_cycle_after: direction?.settled(), interval_ms: options.pm_chat?.note_interval_ms,
   });
+  const workWatch = devActivity === null && options.pm_chat?.work_interval_ms === undefined ? null : startWorkWatch({
+    env: options.env, read_github: readGithub, read_board: (id, parent) => boardReads.board(id, parent), run_process: options.pm_chat?.run_process,
+    turns: id => pmChatHost().turns(id),
+    start: async (id, news) => {
+      if (!readAgentsConfiguration(options.env).agents.enabled.includes('claude')) return;
+      await pmChatHost().start(id, { source: 'work', text: news, quotes: [] });
+    },
+    first_cycle_after: devActivity?.settled(), interval_ms: options.pm_chat?.work_interval_ms,
+  });
   const readPmChat = createPmChatRead(pmChatHost, id => resolveRegisteredRepoPath(id) !== null);
   const readEnvironment = createEnvironmentRead(
     options, readSetupCache, readAgentRuntimes, options.read_bot_access ?? botAccess?.read ?? (() => ({ state: 'pending' }) as const),
@@ -732,7 +762,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), noteWatch?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), pmChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), noteWatch?.close(), workWatch?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), pmChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

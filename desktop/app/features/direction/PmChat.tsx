@@ -1,5 +1,5 @@
 import { List, openUrl, platform, Text, View } from "nsh";
-import { PM_CHAT_TEXT_MAX_CHARS, type PmChatChange, type PmChatQuote, type PmChatTurnV1 } from "@rh/core/operator/pm-chat";
+import { PM_CHAT_TEXT_MAX_CHARS, type PmChatAction, type PmChatChange, type PmChatQuote, type PmChatTurnV1 } from "@rh/core/operator/pm-chat";
 import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
 import { refusalText } from "../../api/refusal-text";
 import type { OperatorWriteFailure } from "../../api/write-result";
@@ -73,13 +73,30 @@ function ChangeNote(props: { readonly change: PmChatChange; readonly onSelect: (
   );
 }
 
+/** What the PM did outside the whiteboard, with the words that it wrote. */
+function ActionNote(props: { readonly action: PmChatAction }) {
+  return (
+    <View testID={`pm-action-${props.action.kind}-${props.action.number}`} class="items-start gap-0.5 border-l-2 border-success pl-2">
+      <ExternalLink href={props.action.url} label={t(`pm.action.${props.action.kind}` as OperatorMessageKey, { number: props.action.number })} />
+      <If when={props.action.kind === "merged"}>
+        <Text class="text-xs text-muted-foreground">{t(props.action.text === "" ? "pm.accepted.none" : "pm.accepted.by")}</Text>
+      </If>
+      <If when={props.action.text !== ""}>
+        <Markdown markdown={props.action.text} onLinkPress={openLink} />
+      </If>
+    </View>
+  );
+}
+
+const SOURCE_TITLES = { goal: "pm.goal.changed", note: "pm.note.due", work: "pm.work.news" } as const;
+
 function Turn(props: { readonly turn: PmChatTurnV1; readonly onSelect: (id: string) => void }) {
   const state = () => props.turn.state;
   return (
     <View testID={`pm-turn-${props.turn.turn_id}`} class="gap-2 pb-4">
       <Card variant="muted" size="xs" class="max-w-xs self-end gap-1.5">
         <If when={props.turn.source !== "typed"}>
-          <Text class="text-xs text-muted-foreground">{t(props.turn.source === "goal" ? "pm.goal.changed" : "pm.note.due")}</Text>
+          <Text class="text-xs text-muted-foreground">{t(SOURCE_TITLES[props.turn.source as keyof typeof SOURCE_TITLES])}</Text>
         </If>
         <Each of={props.turn.quotes} key={(quote) => quote.id}>
           {(quote) => <Badge variant="outline" class="self-start">{quoteText(quote())}</Badge>}
@@ -91,6 +108,9 @@ function Turn(props: { readonly turn: PmChatTurnV1; readonly onSelect: (id: stri
       </If>
       <Each of={props.turn.changes} key={(change) => change.report}>
         {(change) => <ChangeNote change={change()} onSelect={props.onSelect} />}
+      </Each>
+      <Each of={props.turn.actions ?? []} key={(action) => `${action.kind} ${action.number} ${action.url}`}>
+        {(action) => <ActionNote action={action()} />}
       </Each>
       <If when={state() === "running"}>
         <Spinner label={t(props.turn.tool === null ? "pm.state.running" : (`pm.tool.${props.turn.tool}` as OperatorMessageKey))} />

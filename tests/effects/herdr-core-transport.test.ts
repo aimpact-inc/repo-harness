@@ -13,8 +13,8 @@ import {
   attentionHostPorts, boardHostPorts, boardSeatTerminals,
 } from '../../src/effects/terminal/herdr-board-ports';
 import {
-  HerdrCoreError, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync, hcListTerminals,
-  hcRead, hcReadCapacityObservation, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, type HcStreamItem,
+  HerdrCoreError, hcEvents, hcGet, hcKill, hcKillAsync, hcLabel, hcList, hcListAsync, hcListTerminals,
+  hcRead, hcReadCapacityObservation, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcSendAsync, hcServerStatusAsync, hcWait, type HcStreamItem,
 } from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
@@ -443,7 +443,7 @@ if (args[0] === 'connect') {
   }
 });
 
-posixTest('acting on one terminal: send, keys, read, wait, kill and rm check it with get first', () => {
+posixTest('acting on one terminal: send, keys, read, wait, kill and rm check it with get first', async () => {
   const { foreground: _, ...finished } = TERMINAL;
   const act = fake('ok', TERMINAL, {
     send: { started: true, status: 'idle', turn: 3 },
@@ -465,6 +465,10 @@ posixTest('acting on one terminal: send, keys, read, wait, kill and rm check it 
   expect(hcRm('t4', options)).toBe('t4');
   expect(act.argv()).toEqual([...GET, 'send', '--json', '--', 't4', 'hello', ...GET, 'keys', '--json', '--', 't4', '/', 'x', 'enter', ...GET, 'read', '--json', '--lines', '5', '--', 't4',
     ...GET, 'wait', '--json', '--timeout', '1', '--', 't4', ...GET, 'kill', '--json', '--', 't4', ...GET, 'rm', '--json', '--', 't4']);
+  const before = act.argv().length;
+  expect(await hcSendAsync('t4', 'hello', options)).toEqual({ started: true, turn: 3 });
+  expect(await hcKillAsync('t4', options)).toMatchObject({ state: 'finished', reason: 'killed' });
+  expect(act.argv().slice(before)).toEqual([...GET, 'send', '--json', '--', 't4', 'hello', ...GET, 'kill', '--json', '--', 't4']);
 });
 
 posixTest('timeout: a hung hc is killed at the transport timeout', async () => {

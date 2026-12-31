@@ -37,6 +37,17 @@ export function fixturePm(board: Signal<string>): PmChatPorts {
         const [text, when] = turn.prompt.slice(5).split(" when ") as [string, string];
         board.set(pinNote(board(), { on: turn.quotes[0]?.id ?? null, text, when }));
         last({ state: "completed", tool: null, reply: "Pinned.", changes: [{ report: REPORT, entries: [{ id: "N1", title: text, before: null }] }] });
+      } else if (turn?.state === "running" && turn.prompt === "dispatch") {
+        const issue = "https://github.com/owner/repo/issues/7";
+        last({
+          state: "completed",
+          tool: null,
+          reply: "An agent works on the pinned notes.",
+          actions: [
+            { kind: "dispatched", number: 7, url: `${issue}#issuecomment-2`, text: `Goal: Keep a thought for later ([source](${issue}))`, parent: 5, issues: [] },
+            { kind: "merged", number: 12, url: "https://github.com/owner/repo/pull/12", text: "", parent: null, issues: [6] },
+          ],
+        });
       } else if (turn?.state === "running" && turn.source === "typed" && turn.prompt !== "wait") {
         board.set(board().replace("P2 · [PM discretion]", "P2 · [PM asks first]"));
         last({
