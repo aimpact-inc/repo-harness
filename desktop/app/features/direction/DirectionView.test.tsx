@@ -306,6 +306,28 @@ describe("Desktop direction board", () => {
     await app.waitFor("id:pm-quote-P2");
   });
 
+  test("shows a note that the PM pinned, and a press points at it", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:direction-canvas-node-P2");
+    expect(app.shows("id:direction-notes")).toBe(false);
+    await app.press("id:direction-canvas-node-P2");
+    await app.waitFor("id:pm-quote-P2");
+    await app.type("id:pm-input", "Pin: Ask two users first. when #12 merged");
+    await app.press("id:pm-send");
+    await app.waitFor("id:direction-note-N1");
+    expect(app.texts().join("\n")).toContain("Note · P2 · #12 merged");
+    await app.waitFor("id:pm-changed-N1");
+    await app.press("id:pm-changed-N1");
+    await app.waitFor("id:pm-quote-N1");
+    expect(app.texts().join("\n")).toContain("Pinned to P2 One writer");
+    expect(app.texts().join("\n")).toContain("Into the graph when: #12 merged");
+    await app.press("id:direction-canvas-node-P2");
+    await app.waitFor("id:pm-quote-P2");
+    await app.press("id:direction-note-N1");
+    await app.waitFor("id:pm-quote-N1");
+    expect(app.shows("id:pm-quote-P2")).toBe(false);
+  });
+
   test("says why there is no board, and offers no edit", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:direction-canvas");

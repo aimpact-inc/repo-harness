@@ -19,6 +19,7 @@ import {
   EmptyMedia,
   EmptyTitle,
   Icon,
+  Item,
   Markdown,
   Spinner,
   Tabs,
@@ -288,6 +289,32 @@ function Rest(props: { readonly board: DirectionBoard; readonly onSelect: (id: s
   );
 }
 
+/** The notes beside the graph. A press points at the note, like a press on a box. */
+function Notes(props: { readonly board: DirectionBoard; readonly quoted: readonly string[]; readonly onNote: (id: string) => void }) {
+  return (
+    <Scroll testID="direction-notes" class="max-h-32 shrink-0" contentClass="flex-row flex-wrap gap-2">
+      <Each of={props.board.notes} key={(note) => note.id}>
+        {(note) => (
+          <Item
+            testID={`direction-note-${note().id}`}
+            variant="outline"
+            size="sm"
+            class={cn("w-60 flex-col items-start gap-0.5 bg-warning-tint", props.quoted.includes(note().id) && "border-primary bg-warning-tint")}
+            selected={props.quoted.includes(note().id)}
+            accessibilityLabel={`${t("pm.note")} ${note().id}: ${note().text}`}
+            onPress={() => props.onNote(note().id)}
+          >
+            <Text class="text-xs text-warning-text line-clamp-1">
+              {[t("pm.note"), ...(note().on === null ? [] : [note().on === GOAL ? t("direction.goal") : note().on]), ...(note().when === null ? [] : [note().when])].join(" · ")}
+            </Text>
+            <Text class="text-sm text-foreground line-clamp-2">{note().text}</Text>
+          </Item>
+        )}
+      </Each>
+    </Scroll>
+  );
+}
+
 function BoardText(props: { readonly text: string }) {
   return (
     <Card size="sm" class="min-h-0 flex-1">
@@ -406,7 +433,13 @@ function Board(props: {
   const select = (id: string | null) => {
     if (id === null && pmChatText(chat.draft()) === "" && chat.goalDraft() === null) chat.clearQuotes();
     if (id !== null) shown.set("graph");
-    props.onEntry(id);
+    // A note is no box of the graph, so the page address does not hold it.
+    const note = drawn()?.board.notes.some((each) => each.id === id) ?? false;
+    props.onEntry(note ? null : id);
+    if (note) {
+      chat.quote(id!);
+      folded.set(false);
+    }
   };
   return (
     <View class="relative min-h-0 flex-1 flex-row gap-4" onLayout={({ bounds }) => measure(bounds.size.width)}>
@@ -479,6 +512,9 @@ function Board(props: {
               onSelect={select}
             />
           )}
+        </If>
+        <If when={shown() === "graph" && (drawn()?.board.notes.length ?? 0) > 0 ? drawn() : null}>
+          {(now) => <Notes board={now().board} quoted={chat.quotes()} onNote={select} />}
         </If>
       </View>
       <If when={!folded()}>

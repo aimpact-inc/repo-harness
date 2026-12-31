@@ -4,7 +4,8 @@ import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board
 import { readBoardText } from '../../src/core/operator/whiteboard';
 import { isPrivateBoardText, publicPmText, withoutSecrets } from '../../src/core/operator/public-board-text';
 import { replaceSecrets } from '../../src/core/security/secret-patterns';
-import { applyBoardEdits, BoardEditError, boardReport, changedEntries, finishBoard, lineDifferences, replaceGoal } from '../../src/core/operator/whiteboard-edit';
+import { noteFacts } from '../../src/core/operator/whiteboard-note';
+import { applyBoardEdits, BoardEditError, boardReport, changedEntries, finishBoard, lineDifferences, pinNote, replaceGoal } from '../../src/core/operator/whiteboard-edit';
 
 const stamp = { pm: 'PM chat', checked: new Date('2026-12-31T05:00:30Z'), report: 'https://example.com/report-2' };
 const reason = { why: 'The owner said so.', decided_by: 'owner', affects: 'nothing' } as const;
@@ -104,7 +105,7 @@ describe('public whiteboard text', () => {
       '**P1** 见https://example.com/a/b。下一步', 'Is it https://docs.example.com/guide?', 'Clone git@github.com:owner/repo.git, then read `src/core/a.ts` and and/or.',
       '见[设计](https://github.com/owner/repo/issues/1)的说明，**[甲](https://example.com/a)**和[乙](https://example.com/b)。', '前端/后端，设计/UI/交互，密钥遮盖：聊天里，密码：由所有者输入', '密码规则：至少八位。密钥：#4700。密码是所有者输入的', '桌面端/web/CLI 和 中/en/ja', '密钥：\n- GitHub\n- npm\n\n## Overall', '分支 task-4687-whiteboard-pm-chat: ready', '分支 task-4687-whiteboard-pm-chat 和 claude/task-whiteboard-chat-feature/plan.md',
       '合并后（[#12](https://github.com/owner/repo/issues/12)已合并）再看 https://example.com/x，然后看#12。', '|https://example.com/a|https://example.com/b|', 'https://github.com/owner/repo/blob/main/app/[[...slug]]/page.tsx',
-      '- 用 curl 看接口\n- 然后 git push -u origin main', '见[设计](https://example.com/x)，A&B 测试', '|[a](https://example.com/x)|R&D|', '|https://example.com/x|R&D|', 'The token is base64 encoded.', 'The PM\'s list\n- run it with `--token`\n- then stop',
+      '- 用 curl 看接口\n- 然后 git push -u origin main', '见[设计](https://example.com/x)，A&B 测试', '|[a](https://example.com/x)|R&D|', '|https://example.com/x|R&D|', 'The token is base64 encoded.', '- **P10** [Decided · Owner] M1 · [Credentials](https://github.com/owner/repo/issues/10): Only the owner approves them.', '[凭证](https://github.com/owner/repo/issues/10): GitHub token 不进白板。', 'The PM\'s list\n- run it with `--token`\n- then stop',
       'About ~5/10, _https://example.com/x_ and https://example.com/x，见#12。', '"https://example.com/a", (https://example.com/a(b)/c) and `https://example.com/@scope/x`.',
       '[a](https://github.com/owner/repo/blob/main/app/[id]/page.tsx),[b](https://github.com/owner/repo/blob/main/app/(auth)/C++/README.md#%E7%9B%AE%E6%A0%87)',
       '[设计](https://github.com/owner/repo/blob/main/docs/%E8%AE%BE%E8%AE%A1.md)：完成', 'https://github.com/owner/repo/blob/main/a.ts#L1-L9',
@@ -194,5 +195,38 @@ describe('whiteboard goal', () => {
     for (const bad of ['', 'One.\n## Overall v9', 'One.\n```\ncode', 'One.\n**Order** first this', 'x'.repeat(601), Array.from({ length: 9 }, () => 'a').join('\n')]) {
       expect(() => replaceGoal(BOARD_TEXT, bad, 'https://example.com/r')).toThrow(BoardEditError);
     }
+  });
+});
+
+describe('whiteboard notes', () => {
+  const without = (text: string, id: string) => text.split('\n').filter(line => !line.startsWith(`- **${id}**`)).join('\n');
+  const pin = (text: string, note: { on: string | null; text: string; when: string | null }) => finishBoard(text, pinNote(text, note), stamp);
+  const first = pin(BOARD_TEXT, { on: 'P14', text: 'Ask two users first.', when: '#12 merged' });
+
+  test('stand before the dropped options, change no entry, and never get an old id again', () => {
+    expect(readBoardText(first).notes).toEqual([{ id: 'N1', on: 'P14', text: 'Ask two users first.', when: '#12 merged' }]);
+    expect(readBoardText(first).entries).toEqual(readBoardText(BOARD_TEXT).entries);
+    expect(first.match(/^## .*$/gmu)!.slice(-2)).toEqual(['## Notes v1', '## Earlier options']);
+    expect(boardReport(BOARD_TEXT, first, reason)).toContain('Pinned: "- **N1** P14: Ask two users first. When: #12 merged"');
+    const second = pin(first, { on: null, text: 'Look at the price.', when: null });
+    expect(readBoardText(second).notes.map(({ id, on, when }) => [id, on, when])).toEqual([['N1', 'P14', '#12 merged'], ['N2', null, null]]);
+    const removed = finishBoard(second, without(second, 'N2'), stamp);
+    expect(boardReport(second, removed, reason)).toContain('Removed: the note "- **N2**: Look at the price."');
+    expect(readBoardText(pin(finishBoard(removed, without(removed, 'N1'), stamp), { on: 'G', text: 'Again.', when: null })).notes[0]!.id).toBe('N5');
+  });
+
+  test('refuses a lost entry, a text that reads as something else, and an entry that leaves its note behind', () => {
+    expect(() => pinNote(BOARD_TEXT, { on: 'P99', text: 'x', when: null })).toThrow('P99 is not on the board');
+    expect(() => pinNote(BOARD_TEXT, { on: null, text: 'Tell them When: later', when: null })).toThrow('cannot hold this note');
+    expect(() => pinNote(BOARD_TEXT, { on: null, text: 'a\n## Overall v9', when: null })).toThrow(BoardEditError);
+    const entry = first.split('\n').findIndex((line) => line.startsWith('- **P14**'));
+    expect(() => finishBoard(first, first.split('\n').filter((_line, index) => index !== entry && index !== entry + 1).join('\n'), stamp)).toThrow('the entry P14 of the note N1');
+  });
+
+  test('code proves only a condition that names GitHub facts', () => {
+    expect(noteFacts('#12 merged')).toEqual([{ kind: 'merged', number: 12 }]);
+    expect(noteFacts('#12 和 #13 关闭后')).toEqual([{ kind: 'closed', number: 12 }, { kind: 'closed', number: 13 }]);
+    expect(noteFacts('v0.46.0 发布了')).toEqual([{ kind: 'released', tag: 'v0.46.0' }]);
+    for (const open of ['#12 not merged', '#12 or #13', '#1 merged and #2 closed', 'two users asked', '发布后', '#12 失败', '#12 released', 'v1.2.0 merged', 'v1.2.0 关闭']) expect(noteFacts(open)).toBeNull();
   });
 });

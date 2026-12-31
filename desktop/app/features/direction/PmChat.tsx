@@ -1,6 +1,6 @@
 import { List, openUrl, platform, Text, View } from "nsh";
 import { PM_CHAT_TEXT_MAX_CHARS, type PmChatChange, type PmChatQuote, type PmChatTurnV1 } from "@rh/core/operator/pm-chat";
-import { GOAL, type BoardEntry, type DirectionBoard } from "@rh/core/operator/whiteboard";
+import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
 import { refusalText } from "../../api/refusal-text";
 import type { OperatorWriteFailure } from "../../api/write-result";
 import { ExternalLink } from "../../components/ExternalLink";
@@ -78,8 +78,8 @@ function Turn(props: { readonly turn: PmChatTurnV1; readonly onSelect: (id: stri
   return (
     <View testID={`pm-turn-${props.turn.turn_id}`} class="gap-2 pb-4">
       <Card variant="muted" size="xs" class="max-w-xs self-end gap-1.5">
-        <If when={props.turn.source === "goal"}>
-          <Text class="text-xs text-muted-foreground">{t("pm.goal.changed")}</Text>
+        <If when={props.turn.source !== "typed"}>
+          <Text class="text-xs text-muted-foreground">{t(props.turn.source === "goal" ? "pm.goal.changed" : "pm.note.due")}</Text>
         </If>
         <Each of={props.turn.quotes} key={(quote) => quote.id}>
           {(quote) => <Badge variant="outline" class="self-start">{quoteText(quote())}</Badge>}
@@ -142,14 +142,22 @@ function GoalEditor(props: { readonly chat: PmChat; readonly goal: string; reado
   );
 }
 
+/** Names an entry, or the whole board. */
+function pinnedTo(board: DirectionBoard, on: string | null): string {
+  if (on === null) return t("pm.note.whole");
+  const title = board.entries.find((entry) => entry.id === on)?.title;
+  return t("pm.note.on", { name: on === GOAL ? t("direction.goal") : `${on} ${title ?? ""}`.trim() });
+}
+
 /** What the owner points at: the whole entry while it is the last pressed one, else one line. */
 function Quoted(props: PmChatPanelProps & { readonly id: string; readonly board: DirectionBoard }) {
   const chat = props.chat;
   const entry = (): BoardEntry | null => props.board.entries.find((each) => each.id === props.id) ?? null;
   const below = (id: string): number =>
     props.board.entries.filter((each) => each.parent === id).reduce((sum, each) => sum + 1 + below(each.id), 0);
+  const note = (): BoardNote | null => props.board.notes.find((each) => each.id === props.id) ?? null;
   const isGoal = () => props.id === GOAL;
-  const name = () => (isGoal() ? t("direction.goal") : `${props.id} ${entry()?.title ?? ""}`);
+  const name = () => (isGoal() ? t("direction.goal") : `${props.id} ${note() !== null ? t("pm.note") : (entry()?.title ?? "")}`);
   const open = () => props.selected === props.id || chat.quotes().length === 1;
   const source = () => (isGoal() ? props.board.goal.source : entry()?.source);
   const places = () => (props.onPlan === undefined ? null : (entry()?.places ?? null));
@@ -179,9 +187,19 @@ function Quoted(props: PmChatPanelProps & { readonly id: string; readonly board:
             else={
               <View class="gap-1.5">
                 <Markdown
-                  markdown={isGoal() ? props.board.goal.sentence.replaceAll("\n", "  \n") : (entry()?.sentence ?? "")}
+                  markdown={isGoal() ? props.board.goal.sentence.replaceAll("\n", "  \n") : (entry()?.sentence ?? note()?.text ?? "")}
                   onLinkPress={openLink}
                 />
+                <If when={note()}>
+                  {(own) => (
+                    <View class="items-start gap-1">
+                      <Text class="text-xs text-muted-foreground">{pinnedTo(props.board, own().on)}</Text>
+                      <If when={own().when}>
+                        {(when) => <Text class="text-xs text-muted-foreground">{t("pm.note.when.line", { when: when() })}</Text>}
+                      </If>
+                    </View>
+                  )}
+                </If>
                 <If when={!isGoal() && below(props.id) > 0}>
                   <Text class="text-xs text-muted-foreground">{t("pm.quote.below", { count: below(props.id) })}</Text>
                 </If>
