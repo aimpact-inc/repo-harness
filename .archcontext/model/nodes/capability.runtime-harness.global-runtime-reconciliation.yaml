@@ -25,7 +25,6 @@ source:
     - src/effects/upgrade/**
     - src/effects/runtime/node-candidates.ts
     - src/effects/runtime/protected-helper-platform.ts
-    - src/effects/skill-tree-integrity.ts
     - src/effects/configuration/**
     - src/core/release/**
     - src/effects/release/**
