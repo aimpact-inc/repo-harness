@@ -495,15 +495,8 @@ Repo-local `.claude/settings.json` and `.codex/hooks.json` are legacy config to
 retire. Debug in order: adapter config -> `repo-harness-hook` -> route registry
 -> typed handler.
 
-When a hook blocks work, read the terminal output first: one `[<Guard>] <reason>`
-line and one `Fix:` line. The durable record in
-`.ai/harness/failures/latest.jsonl` carries `guard`, `reason`, `fix`,
-`failure_class`, and `run_id`. `.ai/harness/runs/hook-events.jsonl` records
-each hook event. The host handles shell commands. RH checks targets of direct file edits.
-Before upgrading, close agent sessions. Run `rh update` from a separate terminal
-without `--no-hooks`, then start new sessions. A package-only update leaves
-old hook registrations in place. If a host reports an unknown route, repeat
-this procedure outside the agent.
+RH does not intercept shell commands or file edits. Read the host output and
+`.ai/harness/runs/hook-events.jsonl` for the remaining hook events.
 Full playbook:
 [`docs/reference-configs/hook-operations.md`](reference-configs/hook-operations.md).
 
