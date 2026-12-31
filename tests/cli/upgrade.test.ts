@@ -230,6 +230,24 @@ describe('upgrade with real release bytes', () => {
     expect(spawnSync('git', ['show', `:${relativePath}`], { cwd: opts.cwd, encoding: 'utf8' }).stdout).toBe(edited);
   }, false));
 
+  test('committed legacy context maps with customized known values survive a real upgrade', () => sandbox((opts) => {
+    const paths = ['.ai/context/context-map.json', '.ai/context/capability-source-map.json'] as const;
+    const bytes = [
+      `${JSON.stringify({ ...JSON.parse(RELEASED_PROJECT[paths[0]]!), budgets: { root_total_chars: 99999, per_discoverable_file_chars: 1200 } }, null, 2)}\n`,
+      `${JSON.stringify({ ...JSON.parse(RELEASED_PROJECT[paths[1]]!), version: 2 }, null, 2)}\n`,
+    ];
+    paths.forEach((name, i) => put(join(opts.cwd, name), bytes[i]!));
+    const identity = ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false'];
+    expect(spawnSync('git', ['add', '-f', '--', ...paths], { cwd: opts.cwd }).status).toBe(0);
+    expect(spawnSync('git', [...identity, 'commit', '-qm', 'owner customized legacy context'], { cwd: opts.cwd }).status).toBe(0);
+    const result = runUpgrade({ ...opts, scope: 'project', apply: true });
+    expect(result.exitCode, result.error).toBe(0);
+    for (const [i, name] of paths.entries()) {
+      expect(result.removedPaths).not.toContain(join(opts.cwd, name));
+      expect(readFileSync(join(opts.cwd, name), 'utf8')).toBe(bytes[i]!);
+    }
+  }));
+
   test('the cleanup audit log keeps only the newest records', () => sandbox((opts) => {
     const auditPath = join(opts.home, '.repo-harness/upgrade-cleanup.log.jsonl');
     const prior = Array.from({ length: UPGRADE_AUDIT_MAX_RECORDS }, (_, index) => JSON.stringify({ transaction_id: `prior-${index}` }));

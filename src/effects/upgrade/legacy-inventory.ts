@@ -212,30 +212,17 @@ function classify(
   return { ownership: 'unowned', proof: null, reason: fingerprints.length > 0 ? 'Current bytes do not match the declared retired generated asset.' : 'No ownership proof.' };
 }
 
-/** The purpose and path pairs that a release wrote. */
-const GENERATED_CONTEXT_ENTRY = /^(?:capability-contract (?:.+\/)?(?:CLAUDE|AGENTS)\.md|capability-workstream tasks\/workstreams\/\*\*\/\*\.md|deep-doc docs\/reference-configs\/\*\.md)$/u;
-const GENERATED_CONTEXT_OBJECTS = {
-  budgets: ['root_total_chars', 'per_discoverable_file_chars'],
-  functional_block_selector: ['script', 'config_file', 'env', 'legacy_env', 'rule'],
-  lsp_profiles: ['default', 'selection', 'rule'],
-};
-const GENERATED_CONTEXT_MAP_KEYS = ['version', 'profile', 'root_context_files', 'discoverable_contexts', ...Object.keys(GENERATED_CONTEXT_OBJECTS)];
-const GENERATED_CONTEXT_ENTRY_KEYS = ['path', 'priority', 'char_budget', 'purpose', 'capability_id', 'functional_block', 'matched_prefix', 'architecture_domain',
-  'architecture_capability', 'target_agent', 'lsp_profile', 'doc_scope', 'verification_hint'];
-const GENERATED_ROOT_CONTEXT_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'docs/spec.md', 'tasks/current.md', 'tasks/todo.md', 'tasks/todos.md', 'tasks/lessons.md',
-  '.ai/context/capabilities.json', '.ai/harness/policy.json'];
-function allIn(values: unknown, released: readonly string[]): boolean {
-  return Array.isArray(values) && values.every((value) => released.includes(value));
-}
+// The exact seed emitted by 692b61f4db standard-plan.ts and retained in the
+// released 0.38.0 fixture. Richer shell maps require historical project inputs
+// we do not have, so their former schema is not ownership evidence.
+const GENERATED_CONTEXT_SEED = `${JSON.stringify({
+  version: 1,
+  root_context_files: ['CLAUDE.md', 'AGENTS.md', 'docs/spec.md', '.ai/context/capabilities.json', '.ai/harness/policy.json'],
+  discoverable_contexts: [],
+}, null, 2)}\n`;
+const GENERATED_CAPABILITY_SOURCE_SEED = '{\n  "version": 1,\n  "capabilities": {}\n}\n';
 
-function onlyKeys(value: unknown, released: readonly string[]): value is Record<string, unknown> {
-  return isRecord(value) && allIn(Object.keys(value), released);
-}
-
-/**
- * The files of a `generated_shape` action, whose released bytes differ per repository. Each test accepts only the keys, the
- * entries and the list values that a release wrote. A changed number or text of a generated key does not keep the file.
- */
+/** Exact historical output is evidence; matching a former schema or clean committed bytes is not. */
 const GENERATED_SHAPES: Readonly<Record<string, (text: string, root: string) => boolean>> = {
   // pre-2937 init generated these exact project-specific bytes when no manifest existed.
   '.ai/harness/brain-manifest.json': (text, root) => text === `${JSON.stringify({
@@ -249,26 +236,10 @@ const GENERATED_SHAPES: Readonly<Record<string, (text: string, root: string) => 
     ],
     entries: [],
   }, null, 2)}\n`,
-  '.ai/context/context-map.json': (text) => {
-    const map = parseRecord(text);
-    return onlyKeys(map, GENERATED_CONTEXT_MAP_KEYS) && allIn(map.root_context_files, GENERATED_ROOT_CONTEXT_FILES)
-      && Object.entries(GENERATED_CONTEXT_OBJECTS).every(([key, released]) => map[key] === undefined || onlyKeys(map[key], released))
-      && Array.isArray(map.discoverable_contexts) && map.discoverable_contexts.every((entry) => onlyKeys(entry, GENERATED_CONTEXT_ENTRY_KEYS)
-        && GENERATED_CONTEXT_ENTRY.test(`${entry.purpose} ${entry.path}`) && typeof entry.char_budget === 'number');
-  },
-  '.ai/context/capability-source-map.json': (text) => {
-    const map = parseRecord(text);
-    return onlyKeys(map, ['version', 'capabilities']) && onlyKeys(map.capabilities, []);
-  },
+  '.ai/context/context-map.json': text => text === GENERATED_CONTEXT_SEED,
+  '.ai/context/capability-source-map.json': text => text === GENERATED_CAPABILITY_SOURCE_SEED,
   'docs/spec.md': (text) => /^# Product Spec: [^\n]+\n\nDescribe the product intent, users, workflows, acceptance scenarios, and constraints before implementation\.\n$/.test(text),
 };
-
-function parseRecord(text: string): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(text);
-    return isRecord(value) ? value : null;
-  } catch { return null; }
-}
 
 /** The bytes are not a released constant: removal needs a matching Git HEAD and index, not staged user changes. */
 function classifyGeneratedShape(root: string, path: string, contractPath: string): Pick<LeftoverItem, 'ownership' | 'proof' | 'reason'> {
