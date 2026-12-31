@@ -3,6 +3,166 @@ import { boardChanges, hasChanges } from "./board-changes";
 import { boardSides, layoutBoard } from "./board-layout";
 import { readBoardText } from "@rh/core/operator/whiteboard";
 import { BOARD_TEXT } from "./direction-board.fixture";
+import { createPmChat, type PmChatPorts } from "./pm-chat-api";
+import type { OperatorWriteAnswer } from "../../api/write-result";
+import { PM_CHAT_ACCEPTED_KIND, PM_CHAT_PROTOCOL, PM_CHAT_VIEW_KIND, type PmChatAcceptedV1, type PmChatViewV1 } from "@rh/core/operator/pm-chat";
+
+const received = (turn_id: string): OperatorWriteAnswer<PmChatAcceptedV1> => ({
+  state: "ok", value: { protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_ACCEPTED_KIND, turn_id },
+});
+const pmRefused = (code: string, status = 409): OperatorWriteAnswer<never> => ({
+  state: "refused", status, error: { code, message: code, next_action: "" },
+});
+const pmEmpty = (): PmChatViewV1 => ({ protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_VIEW_KIND, repository_id: "repo-a", active_turn: null, turns: [] });
+const pmCompleted = (id: string, text: string): PmChatViewV1 => ({
+  ...pmEmpty(), turns: [{ turn_id: id, at: "2026-12-31T00:00:00.000Z", source: "typed", quotes: [], prompt: text, state: "completed", reply: "Done.", tool: null, changes: [] }],
+});
+const readSettled = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+
+function submissionFixture() {
+  let count = 0;
+  let visible = pmEmpty();
+  const sent: { id: string; text: string; quotes: readonly string[] }[] = [];
+  let answer = async (id: string): Promise<OperatorWriteAnswer<PmChatAcceptedV1>> => received(id);
+  const ports: PmChatPorts = {
+    read: async () => visible,
+    newRequestId: () => `request-${++count}`,
+    send: async (text, quotes, id) => { sent.push({ id, text, quotes: [...quotes] }); return answer(id); },
+    stop: async () => pmRefused("no_active_turn"),
+    changeGoal: async () => pmRefused("goal_same"),
+  };
+  return { ports, sent, show: (v: PmChatViewV1) => { visible = v; }, reply: (next: typeof answer) => { answer = next; } };
+}
+
+describe("PM typed submission controller", () => {
+  test("a lost response leaves the original intent across a page reopen until its completed turn is observed", async () => {
+    const h = submissionFixture();
+    h.reply(async () => ({ state: "unreachable" }));
+    const first = createPmChat("receipt-reopen", h.ports, () => {});
+    const closeFirst = first.start();
+    first.setDraft("  Ask me first.  ");
+    first.quote("P2");
+    expect(await first.send()).toBe(false);
+    expect(first.pending()).toBe(true);
+    expect(h.sent).toEqual([{ id: "request-1", text: "Ask me first.", quotes: ["P2"] }]);
+    closeFirst();
+    const second = createPmChat("receipt-reopen", h.ports, () => {});
+    expect(second.pending()).toBe(true);
+    second.setDraft("Other text");
+    second.unquote("P2");
+    second.quote("P8");
+    expect(second.draft()).toBe("  Ask me first.  ");
+    expect(second.quotes()).toEqual(["P2"]);
+    h.show(pmCompleted("request-1", "Ask me first."));
+    const closeSecond = second.start();
+    try {
+      await readSettled();
+      expect(second.pending()).toBe(false);
+      expect(second.draft()).toBe("");
+      expect(second.quotes()).toEqual([]);
+      expect(h.sent.length).toBe(1);
+      // The same intentional text after a confirmed receipt gets a new identity.
+      h.reply(async id => received(id));
+      second.setDraft("Ask me first.");
+      second.quote("P2");
+      expect(await second.send()).toBe(true);
+      expect(h.sent).toEqual([
+        { id: "request-1", text: "Ask me first.", quotes: ["P2"] },
+        { id: "request-2", text: "Ask me first.", quotes: ["P2"] },
+      ]);
+    } finally { closeSecond(); }
+  });
+
+  test("an explicit retry of an unresolved receipt keeps the same payload and ID", async () => {
+    const h = submissionFixture();
+    h.reply(async () => ({ state: "unreachable" }));
+    const first = createPmChat("receipt-retry", h.ports, () => {});
+    const closeFirst = first.start();
+    first.setDraft("Ask");
+    first.quote("P2");
+    expect(await first.send()).toBe(false);
+    closeFirst();
+    const second = createPmChat("receipt-retry", h.ports, () => {});
+    const closeSecond = second.start();
+    try {
+      h.reply(async () => pmRefused("reconcile_required"));
+      expect(await second.send()).toBe(false);
+      expect(second.pending()).toBe(true);
+      expect(h.sent).toEqual([{ id: "request-1", text: "Ask", quotes: ["P2"] }, { id: "request-1", text: "Ask", quotes: ["P2"] }]);
+      expect(second.draft()).toBe("Ask");
+    } finally { closeSecond(); }
+  });
+
+  test("a definite pre-acceptance refusal permits a new explicit submission", async () => {
+    const h = submissionFixture();
+    const chat = createPmChat("receipt-refused", h.ports, () => {});
+    const close = chat.start();
+    try {
+      chat.setDraft("Ask");
+      h.reply(async () => pmRefused("runtime_not_enabled", 422));
+      expect(await chat.send()).toBe(false);
+      expect(chat.pending()).toBe(false);
+      expect(chat.draft()).toBe("Ask");
+      h.reply(async id => received(id));
+      expect(await chat.send()).toBe(true);
+      expect(h.sent.map(request => request.id)).toEqual(["request-1", "request-2"]);
+    } finally { close(); }
+  });
+
+  test("a mismatch remains unresolved even if a typed turn with the same ID is visible", async () => {
+    const h = submissionFixture();
+    let finish!: (answer: OperatorWriteAnswer<PmChatAcceptedV1>) => void;
+    h.reply(() => new Promise(resolve => { finish = resolve; }));
+    const chat = createPmChat("receipt-conflict", h.ports, () => {});
+    chat.setDraft("Original");
+    const waiting = chat.send();
+    h.show(pmCompleted("request-1", "Other"));
+    const close = chat.start();
+    try {
+      await readSettled();
+      expect(chat.pending()).toBe(true);
+      finish(pmRefused("request_mismatch"));
+      expect(await waiting).toBe(false);
+      await readSettled();
+      expect(chat.conflicted()).toBe(true);
+      expect(chat.pending()).toBe(true);
+      expect(chat.draft()).toBe("Original");
+      expect(await chat.send()).toBe(false);
+      expect(h.sent.length).toBe(1);
+    } finally { close(); }
+  });
+
+  test("a late write response from an unmounted page cannot clear a newer draft after readback", async () => {
+    const h = submissionFixture();
+    let finish!: (answer: OperatorWriteAnswer<PmChatAcceptedV1>) => void;
+    h.reply(() => new Promise(resolve => { finish = resolve; }));
+    const first = createPmChat("receipt-late", h.ports, () => {});
+    const closeFirst = first.start();
+    first.setDraft("First");
+    const waiting = first.send();
+    closeFirst();
+    h.show(pmCompleted("request-1", "First"));
+    const second = createPmChat("receipt-late", h.ports, () => {});
+    const closeSecond = second.start();
+    try {
+      await readSettled();
+      expect(second.pending()).toBe(true);
+      second.setDraft("Ignored while in flight");
+      expect(second.draft()).toBe("First");
+      finish({ state: "unreachable" });
+      expect(await waiting).toBe(false);
+      expect(second.pending()).toBe(true);
+      // A fresh read after the write resolves admits the exact intent.
+      const stopReadback = second.start();
+      await readSettled();
+      stopReadback();
+      second.setDraft("Next draft");
+      expect(second.draft()).toBe("Next draft");
+      expect(second.pending()).toBe(false);
+      expect(h.sent.length).toBe(1);
+    } finally { closeSecond(); }
+  });
+});
 
 const OPEN = { platform: "macos", width: 1400, height: 860, colorScheme: "light" } as const;
 

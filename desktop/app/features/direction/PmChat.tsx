@@ -291,7 +291,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
   const chat = props.chat;
   const running = () => chat.view()?.active_turn != null;
   const tooLong = () => pmChatTooLong(chat.draft());
-  const canSend = () => !chat.busy() && !running() && !tooLong() && pmChatText(chat.draft()) !== "";
+  const canSend = () => !chat.busy() && !chat.conflicted() && !running() && !tooLong() && pmChatText(chat.draft()) !== "";
   const send = () => void chat.send().then((sent) => { if (sent) props.onSelect(null); });
   return (
     <View testID="pm-chat" role="region" accessibilityLabel={t("pm.title")} class="min-h-0 flex-1 gap-3">
@@ -345,6 +345,9 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
           </Alert>
         )}
       </If>
+      <If when={chat.pending() && !chat.busy()}>
+        <Text testID="pm-pending" class="text-xs text-warning-text">{t(chat.conflicted() ? "pm.conflict" : "pm.pending")}</Text>
+      </If>
       <InputGroup invalid={tooLong()} disabled={chat.busy()}>
         <InputGroupTextarea
           testID="pm-input"
@@ -352,7 +355,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
           value={chat.draft()}
           placeholder={t("pm.field")}
           accessibilityLabel={t("pm.field")}
-          disabled={chat.busy()}
+          disabled={chat.busy() || chat.pending()}
           invalid={tooLong()}
           class="min-h-16 max-h-40"
           onChange={(event) => chat.setDraft(event.value)}
@@ -361,7 +364,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
           <If when={running()}>
             <Button testID="pm-stop" size="sm" variant="outline" disabled={chat.busy()} onPress={chat.stop}>{t("pm.stop")}</Button>
           </If>
-          <Button testID="pm-send" size="sm" loading={chat.busy()} disabled={!canSend()} onPress={send}>{t("pm.send")}</Button>
+          <Button testID="pm-send" size="sm" loading={chat.busy()} disabled={!canSend()} onPress={send}>{t(chat.pending() && !chat.conflicted() ? "pm.retry" : "pm.send")}</Button>
         </InputGroupAddon>
       </InputGroup>
       <If when={tooLong()}>

@@ -18,6 +18,7 @@ const refused = (code: string): OperatorWriteAnswer<never> => ({ state: "refused
 /** A PM that renames P8 on each message. "wait" keeps it at work until the reader stops it. */
 export function fixturePm(board: Signal<string>): PmChatPorts {
   let turns: readonly PmChatTurnV1[] = [];
+  let requests = 0;
   const view = (): PmChatViewV1 => ({
     protocol: PM_CHAT_PROTOCOL,
     kind: PM_CHAT_VIEW_KIND,
@@ -59,10 +60,11 @@ export function fixturePm(board: Signal<string>): PmChatPorts {
       }
       return now;
     },
-    send: async (text, quotes) => {
+    newRequestId: () => `00000000-0000-4000-8000-${String(++requests).padStart(12, "0")}`,
+    send: async (text, quotes, id) => {
       if (text === "refuse") return refused("runtime_not_enabled");
       const entries = readBoardText(board()).entries;
-      const id = `turn-${turns.length + 1}`;
+      if (turns.some(turn => turn.turn_id === id)) return accepted(id);
       turns = [...turns, {
         turn_id: id, at: "2026-12-31T00:00:00.000Z", source: "typed", prompt: text, state: "running", reply: "", tool: "read_board", changes: [],
         quotes: quotes.map((each) => ({ id: each, title: entries.find((entry) => entry.id === each)?.title ?? (each.startsWith("feature:") ? each.slice(8) : "Goal") })),
