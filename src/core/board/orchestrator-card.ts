@@ -30,7 +30,7 @@ Dispatch
 - Run \`rh quota\` before each wave. Give work only to seats, with \`rh seats launch <seat>\` or \`rh board dispatch\`. State the task boundary. Take a standalone issue only after a council member from a different model family agrees (\`rh seats council --issue <n> --members <member>\`). Keep at most ${ISSUE_FLOW_WORKER_LIMIT} busy workers per parent.
 
 Review and merge
-- Push only a Codex worker's handoff branch, with its listed files only. Do not review a PR that you dispatched. Plan at most two review rounds. Round two checks only the fixes. A High change also needs independent review by another model family.
+- The assigned writer owns its branch and PR; do not take over another writer without an explicit handoff. Do not review a PR that you dispatched. Plan at most two review rounds. Round two checks only the fixes. A High change also needs independent review by another model family.
 - Run \`rh board can-merge --parent <n> --pr <n>\` and obey a refusal. ${ORCHESTRATOR_MERGE_RULE} An explicit no-merge wins.
 - Growing the scope of an open PR, skipping a required review or accepting a remaining high risk needs a joint decision under the local rules. Post it with the reason first. It never replaces a decision that the owner keeps or a required High review.
 

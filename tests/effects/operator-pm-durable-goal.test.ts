@@ -56,7 +56,7 @@ function fixture(fault: 'lost_queue' | 'no_queue' | 'lost_report' = 'lost_queue'
     if (request.op === 'pm_input_status') return {ok:true,result:store.readPmInput(scope,request.request_id as string,request.expected_payload_sha256 as string)};
     return {ok:false,error:'supervisor_unavailable_before_request'};
   } });
-  const route = pmChatWriteRoutes({store:board,queue,host:()=>{throw new Error('resident host must not run');},enabled_runtimes:()=>{throw new Error('old Claude gate must not run');}})
+  const route = pmChatWriteRoutes({store:board,queue})
     .find(route=>route.id==='whiteboard_goal')!;
   const write = (id: string, before: string, goal: string) => runOperatorWrite(id,route.decode({before,goal},['repo_abc']),env);
   return {world,store,home,write,close:()=>{store.close();rmSync(home,{recursive:true,force:true});}};

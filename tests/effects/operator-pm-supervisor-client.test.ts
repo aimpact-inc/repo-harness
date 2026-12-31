@@ -34,9 +34,7 @@ test('the queue-backed actual PM route binds exact request ID/payload, reads los
     });
     const routes = pmChatWriteRoutes({
       queue: client,
-      host: () => { throw new Error('old host must not run'); },
       get store(): never { throw new Error('old direct board path must not run'); },
-      enabled_runtimes: () => { throw new Error('legacy Claude gate must not run'); },
     });
     const route = routes.find(each => each.id === 'pm_chat_messages')!;
     const message = { text: 'owner request', quotes: [] };
@@ -160,8 +158,8 @@ test('the CLI uses the actual registered checkout and same audit/queue contract'
     const operator = await startOperatorServer({ port: 0, env, pm_queue: client });
     try {
       const old = await fetch(operator.url + '/api/v1/repositories/' + registration + '/pm-chat');
-      expect(old.status).toBe(410);
-      expect(await old.json()).toMatchObject({ error: { code: 'pm_chat_retired' } });
+      expect(old.status).toBe(404);
+      expect(await old.json()).toMatchObject({ error: { code: 'not_found' } });
       expect(accepted).toBe(0);
     } finally { await operator.close(); }
     const ports = { env, cwd: project, client };
@@ -204,8 +202,7 @@ test('exact owner stop uses a separate audited UUID and read-only receipt reconc
     return { ok: false, error: 'mail_request_invalid' };
   }});
   try {
-    const route = pmChatWriteRoutes({ queue: client, host: () => { throw new Error('legacy host must not run'); },
-      get store(): never { throw new Error('legacy store must not run'); }, enabled_runtimes: () => [] }).find(each => each.id === 'pm_chat_abort')!;
+    const route = pmChatWriteRoutes({ queue: client, get store(): never { throw new Error('legacy store must not run'); } }).find(each => each.id === 'pm_chat_abort')!;
     expect(() => route.decode({}, ['repo_abc'])).toThrow();
     expect((await runOperatorWrite(operation, route.decode(target, ['repo_abc']), env)).status).toBe(409);
     expect((await runOperatorWrite(operation, route.decode({ ...target, expected_seq: target.expected_seq + 1 }, ['repo_abc']), env)).status).toBe(409);
@@ -214,4 +211,28 @@ test('exact owner stop uses a separate audited UUID and read-only receipt reconc
     expect(await runOperatorWrite(operation, route.decode(target, ['repo_abc']), env)).toEqual(result);
     expect(calls).toEqual(['pm_input_stop','pm_input_status']);
   } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('with no durable PM service, the operator never opens a resident fallback or serves the old GET', async () => {
+  const {startOperatorServer} = await import('../../src/effects/operator/server');
+  const {existsSync} = await import('node:fs');
+  const home = mkdtempSync(join(tmpdir(),'rh-pm-no-resident-'));
+  const env = {HOME:home,USERPROFILE:home,REPO_HARNESS_HOME:home};
+  const server=await startOperatorServer({port:0,env});
+  try {
+    const base=server.url+'/api/v1/repositories/repo_abc/pm-chat';
+    const post=(suffix:string,body:Record<string,unknown>)=>fetch(base+suffix,{method:'POST',headers:{
+      'content-type':'application/json','x-repo-harness-write-token':server.write_token,
+    },body:JSON.stringify(body)});
+    expect((await fetch(base)).status).toBe(404);
+    const message=await post('/messages',{request_id:randomUUID(),text:'Read project',quotes:[]});
+    expect(message.status).toBe(503);
+    expect(await message.json()).toMatchObject({error:{code:'pm_thread_unavailable'}});
+    expect((await post('/abort',{request_id:randomUUID()})).status).toBe(400);
+    const stop=await post('/abort',{request_id:randomUUID(),target_request_id:randomUUID(),expected_seq:1,expected_config_revision:'sha256:'+'a'.repeat(64),expected_attempt_id:null});
+    expect(stop.status).toBe(503);
+    expect(await stop.json()).toMatchObject({error:{code:'pm_thread_unavailable'}});
+    expect((await post('/read',{})).status).toBe(503);
+    expect(existsSync(join(home,'operator','pm-chat'))).toBe(false);
+  }finally{await server.close();rmSync(home,{recursive:true,force:true});}
 });

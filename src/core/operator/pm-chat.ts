@@ -9,7 +9,6 @@ import { isPublicPmText, publicPmText } from '../security/public-board-text';
 import type { DirectionSnapshotV1 } from './direction';
 import type { DocsTreeV1, DocsUnavailableReason } from './docs';
 import type { FeatureTreeV1, FeatureTreeUnavailableReason } from './feature-tree-view';
-import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
 import { GOAL, type BoardEntry, type DirectionBoard } from './whiteboard';
 import { GOAL_MAX_CHARS, type ChangedEntry } from './whiteboard-edit';
 
@@ -17,8 +16,6 @@ export const PM_CHAT_PROTOCOL = 1 as const;
 export const PM_CHAT_VIEW_KIND = 'operator_pm_chat' as const;
 export const PM_CHAT_ACCEPTED_KIND = 'operator_pm_chat_accepted' as const;
 export const WHITEBOARD_GOAL_KIND = 'operator_whiteboard_goal' as const;
-/** The view serves the newest turns; the record keeps every turn. */
-export const PM_CHAT_VIEW_TURNS = 100;
 /** Bounded conversational context, never project state authority. */
 const HISTORY_TURNS = 12;
 const HISTORY_MAX_CHARS = 40_000;
@@ -26,7 +23,6 @@ const HISTORY_TEXT_MAX_CHARS = 8_000;
 const WORK_MAX_CHARS = 24_000;
 
 const REPOSITORY = String.raw`^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})`;
-export const OPERATOR_PM_CHAT_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat$`, 'u');
 export const OPERATOR_PM_THREAD_READ_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/read$`, 'u');
 export const OPERATOR_PM_INPUT_STATUS_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/status$`, 'u');
 export const OPERATOR_PM_CHAT_MESSAGES_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/messages$`, 'u');
@@ -36,8 +32,6 @@ export const OPERATOR_WHITEBOARD_GOAL_ROUTE = new RegExp(String.raw`${REPOSITORY
 export const pmChatPath = (repositoryId: string) => `/api/v1/repositories/${encodeURIComponent(repositoryId)}/pm-chat`;
 export const whiteboardGoalPath = (repositoryId: string) => `/api/v1/repositories/${encodeURIComponent(repositoryId)}/direction/goal`;
 
-/** The name of the served MCP server; claude names its tools `mcp__<name>__<tool>`. */
-export const PM_CHAT_MCP_SERVER = 'rh_pm' as const;
 export const PM_CHAT_TOOLS = [
   'read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide',
   'create_issue', 'change_issue', 'dispatch_issue', 'stop_work', 'review_pull_request', 'merge_pull_request',
@@ -53,11 +47,6 @@ export const PM_GUIDE_INDEX = {
   'harness-overview': 'RH responsibilities, capability and runtime concepts',
   'agentic-development-flow': 'Evidence-driven planning and iteration',
 } as const;
-
-/** No built-in tool, no prompt, no bypass, and only the served tools pre-approved. */
-export function pmChatClaudeLaunchArgs(): readonly string[] {
-  return restrictedClaudeLaunchArgs({ builtInTools: [], allowedTools: PM_CHAT_TOOLS.map(name => `mcp__${PM_CHAT_MCP_SERVER}__${name}`) });
-}
 
 export const PM_CHAT_TURN_STATES = ['running', 'completed', 'aborted', 'failed'] as const;
 export type PmChatTurnState = typeof PM_CHAT_TURN_STATES[number];
@@ -239,15 +228,6 @@ export function quoteOf(board: DirectionBoard, id: string): PmChatQuote | null {
 
 const standing = (entry: BoardEntry) => (entry.standing === 'decided' ? `decided by the ${entry.decidedBy === 'owner' ? 'owner' : 'PM'}` : entry.standing);
 const entryLine = (entry: BoardEntry) => `${entry.id} (${standing(entry)}) ${entry.title}: ${entry.sentence} Source: ${entry.source}`;
-
-const NOTE_ATTEMPTS = 3;
-
-/** True when a met note had its turn: the PM finished it or the owner stopped it. A broken turn is tried again, but not for ever. */
-export function noteAnswered(turns: readonly Pick<PmChatTurnV1, 'source' | 'quotes' | 'state' | 'effect_status'>[], note: PmChatQuote): boolean {
-  // The title too: a new note can get the id of one that is long gone.
-  const tried = turns.filter(turn => turn.source === 'note' && turn.quotes.some(quote => quote.id === note.id && quote.title === note.title));
-  return tried.some(turn => turn.state !== 'failed' || turn.effect_status === 'unknown') || tried.length >= NOTE_ATTEMPTS;
-}
 
 /** A quoted module covers everything that hangs on it. */
 function quoted(board: DirectionBoard, id: string): string[] {

@@ -653,17 +653,11 @@ the Supervisor or the Desktop, not instructions, with full bodies left for
 when the recipient role is `orchestrator`; they refuse a supplied thread for
 that role. The MCP server exposes `mail_read`, `mail_send` and `mail_ack`.
 
-A worker sends its report to the orchestrator with `--purpose report` and omits
-`--thread-id`. A native Codex worker in a linked contract worktree runs no git
-command and opens no PR. It writes one local result under `.repo-harness/` with
-the commit subject and body, the PR title and body, the explicit file list and
-the check results. It sends only the relative path and SHA-256 digest in the
-report body. The orchestrator verifies the assigned recipient and digest,
-acknowledges receipt with `rh mail ack <message-id>`, commits only the named
-files against authoritative GitHub state, pushes the branch and opens the PR,
-and only then explicitly runs `rh mail processed <message-id>`. It does not mark
-a message processed automatically to force a restart. Retain the local result
-until cleanup after handling.
+A worker sends the report using `rh mail send-pm` and a stable message ID.
+The assigned writer owns its branch and PR, regardless of harness. Native
+permission or credential refusal is an explicit blocker, not an implicit
+PM takeover. Earlier local result files and unresolved messages remain
+available for reconciliation.
 
 `rh mail processed <message-id> [--json]` records that the current bound
 orchestrator of the message's recipient assignment handled one received message.

@@ -7,7 +7,7 @@ import type { DocsRepositoryCache } from './docs-collector';
 import type { FeatureTreeCache } from './feature-tree-collector';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 
-export type PmChatFailure = 'turn_active' | 'no_active_turn' | 'runtime_unavailable' | 'quote_missing' | 'history_unreadable' | DirectionUnavailableReason;
+export type PmChatFailure = 'quote_missing' | DirectionUnavailableReason;
 
 export class PmChatError extends Error {
   constructor(readonly code: PmChatFailure) {

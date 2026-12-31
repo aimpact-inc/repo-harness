@@ -83,7 +83,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: 'Change the board now.', quotes: [] }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', mailReadable: true, activateInbox: true, comments: [] as string[], visited: [] as string[] };
+    const world = { body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
     const issue = () => ({ number: 41, title: 'Direction', url: `${repo}/issues/41`, updated_at: at, body: world.body });
     const run: DevActivityProcessRunner = async (command, argv, options) => {
       world.visited.push(options.cwd ?? '');
@@ -101,6 +101,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
           const payload = JSON.parse(readFileSync(argv[argv.indexOf('--input') + 1]!, 'utf8')) as { body: string };
           if (method === 'POST' && route === 'repos/example/pm/issues/41/comments') {
             world.comments.push(payload.body);
+            await world.waitForReport?.();
             return ok({ url: `${repo}/issues/41#issuecomment-${world.comments.length}` });
           }
           if (method === 'PATCH' && route === 'repos/example/pm/issues/41') { world.body = payload.body; return ok(issue()); }
@@ -420,4 +421,37 @@ test.skipIf(process.platform === 'win32')('a verified due note can move into the
     })(f.row,signal(),f.registration);
     expect(result).toMatchObject({state:'completed',cleanup:'confirmed',effects:{kind:'resolved',references:[report]},distillation:{kind:'verified',references:[report]}});
   } finally { f.close(); }
+});
+
+
+test.skipIf(process.platform === 'win32')('a stopped durable PM attempt waits for an already submitted report to settle or withdraw', async () => {
+  const f = await fixture();
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  let pending: Promise<unknown> | null = null;
+  try {
+    f.world.waitForReport = async () => { reached.resolve(); await release.promise; };
+    let returned = false;
+    const executing = f.executor(async brain => {
+      expect(brain.before_submit?.()).toBe(true);
+      pending = call(brain,'change_board',input);
+      await reached.promise;
+      // Synthetic native backend confirms cancellation/cleanup, while the
+      // RH-owned canonical write is still in flight. No second model starts.
+      stop.abort();
+      return {outcome:'unknown',cleanup:'confirmed',reply:'',reason:'native_stopped_after_submission'};
+    })(f.row,stop.signal,f.registration).then(result=>{returned=true;return result;});
+    await reached.promise;
+    await Bun.sleep(10);
+    expect(returned).toBe(false);
+    expect(f.world.comments).toHaveLength(1);
+    release.resolve();
+    expect(await executing).toMatchObject({state:'unknown',cleanup:'confirmed',reason:'native_stopped_after_submission'});
+    await pending;
+    // Stop revokes current scope for any next step. The report was submitted,
+    // so the store completes the compensation rather than silently abandoning it.
+    expect(f.world.body).toContain('The mailbox queues notices.');
+    expect(f.world.comments).toEqual([expect.stringContaining('Whiteboard change'),expect.stringContaining('did not go on the whiteboard')]);
+  } finally { release.resolve(); f.close(); }
 });

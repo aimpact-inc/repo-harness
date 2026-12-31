@@ -3,16 +3,14 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import type { BoardV1 } from '../../src/core/board/board-contract';
 import type { DirectionSnapshotV1 } from '../../src/core/operator/direction';
-import { noteAnswered, type PmChatSource, type PmChatTurnV1 } from '../../src/core/operator/pm-chat';
+import { type PmChatSource, type PmChatTurnV1 } from '../../src/core/operator/pm-chat';
 import { changeNews, issueNews, openChanges, trackedIssues, untold } from '../../src/core/operator/pm-dispatch';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
-import { createPmChatHost } from '../../src/effects/operator/pm-chat-host';
+import { directPmTools } from '../helpers/direct-pm-tools';
 import { readPmToolEffects } from '../../src/effects/operator/pm-tool-audit';
 import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
 import { startWorkWatch } from '../../src/effects/operator/work-watch';
@@ -77,56 +75,35 @@ async function start() {
   const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: home };
   const issue = { number: 41, title: 'Direction', url: `${REPO}/issues/41`, updated_at: '2026-12-30T00:00:00Z', body: BOARD_TEXT };
   const snapshot: DirectionSnapshotV1 = { protocol: 1, kind: 'operator_direction', repository_id: id, collected_at: at, issue };
-  let script: (call: Call) => Promise<string> = async () => 'ok';
-  const prompts: string[] = [];
-  const host = createPmChatHost({
-    env, read_github: () => 'owner/repo', read_docs: () => ({ state: 'unavailable', reason: 'docs_pending' }), read_features: () => ({ state: 'unavailable', reason: 'direction_pending' }), read_work: async () => 'none', run_process: run,
-    store: { ...createWhiteboardStore({ env, read_github: () => 'owner/repo' }), read: async () => ({ state: 'ready', snapshot }) },
-    work_ports: () => ({
-      run_rh: async (argv) => {
-        if (argv.join(' ') === 'board seats --json') {
-          return ok(JSON.stringify({ protocol: 1, kind: 'repo-harness.board-seats', observed_at: at, repository_id: '1', seats: world.seats.map(seat => ({
-            name: null, agent: null, state: 'live', status_kind: null, status_msg: null, status_ms: null, turn: 1, where: null, branch: null, parent: '5', seat_status: 'observed', ...seat,
-          })) }));
-        }
-        world.argv.push([...argv]);
-        return world.rh(argv);
-      },
-      agent_ended: async terminal => world.ended.has(terminal),
-      send: async (terminal, text) => { if (terminal === 't9') throw new Error('the program is blocked'); world.sent.push([terminal, text]); },
-      stop: async (terminal) => { world.stopped.push(terminal); },
-    }),
-    open_session: async (options) => {
-      const client = new Client({ name: 'test', version: '1' });
-      await client.connect(new StreamableHTTPClientTransport(new URL(options.mcpServer!.url), { requestInit: { headers: options.mcpServer!.headers } }));
-      let closed = false;
-      return {
-        id: randomUUID(), get closed() { return closed; }, view: () => ({ text: [], tools: [], model: null }), dispose: async () => { closed = true; await client.close(); },
-        prompt: async (prompt, { signal }) => {
-          prompts.push(prompt);
-          const call: Call = async (name, input) => ((await client.callTool({ name, arguments: input })) as { content: { text: string }[] }).content[0]!.text;
-          const stopped = new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null)));
-          const said = await Promise.race([script(call), stopped]);
-          if (said === null) closed = true;
-          return { text: said === null ? [] : [said], tools: [], model: null, state: said === null ? 'aborted' : 'completed' };
-        },
-      };
+  const turns: PmChatTurnV1[] = [];
+  const store = { ...createWhiteboardStore({ env, read_github: () => 'owner/repo' }), read: async () => ({ state: 'ready' as const, snapshot }) };
+  const ports = {
+    run_rh: async (argv: readonly string[]) => {
+      if (argv.join(' ') === 'board seats --json') return ok(JSON.stringify({ protocol: 1, kind:'repo-harness.board-seats', observed_at:at, repository_id:'1',
+        seats:world.seats.map(seat=>({name:null,agent:null,state:'live',status_kind:null,status_msg:null,status_ms:null,turn:1,where:null,branch:null,parent:'5',seat_status:'observed',...seat})) }));
+      world.argv.push([...argv]); return world.rh(argv);
     },
-  });
-  cleanups.push(() => host.close());
-  const turn = async (next: typeof script, source: PmChatSource = 'typed', text = 'Go.', seen?: number) => {
-    script = next;
-    await host.start(id, { source, text, quotes: [], ...(seen === undefined ? {} : { seen }) });
-    await host.settled();
-    return host.turns(id).at(-1)!;
+    agent_ended: async (terminal:string)=>world.ended.has(terminal),
+    send: async (terminal:string,text:string)=>{if(terminal==='t9')throw new Error('the program is blocked');world.sent.push([terminal,text]);},
+    stop: async (terminal:string)=>{world.stopped.push(terminal);},
   };
+  const turn = async (script:(call:Call)=>Promise<string>, source:PmChatSource='typed', text='Go.', _seen?:number) => {
+    const direct=directPmTools({repository_id:id,env,github:()=> 'owner/repo',store,docs:()=>({state:'unavailable',reason:'docs_pending'}),
+      run_process:run,home,ports},BOARD_TEXT,source,turns);
+    const reply=await script(async(name,input)=>(await direct.call(name,input)).text);
+    const observed:PmChatTurnV1={turn_id:direct.attempt,at:new Date().toISOString(),source,quotes:[],prompt:text,reply,
+      state:direct.unknown?'failed':'completed',...(direct.unknown?{effect_status:'unknown' as const}:{}),tool:null,changes:direct.changes,actions:direct.actions};
+    turns.push(observed);
+    return observed;
+  };
+  const history=(_id:string)=>turns;
   /** One tool call in one turn: its answer and what the turn did. */
   const use = async (name: string, input: Record<string, unknown>, source?: PmChatSource) => {
     let said = '';
     const { actions = [] } = await turn(async (call) => { said = await call(name, input); return 'done'; }, source, source === 'work' ? randomUUID() : undefined);
     return { said, actions };
   };
-  return { id, home, env, host, world, post, prompts, turn, use, run, body: (number: number) => issues.get(number)!.body, comments: (number: number) => issues.get(number)!.comments.map(each => each.body) };
+  return { id, home, env, history, world, post, turn, use, run, body: (number: number) => issues.get(number)!.body, comments: (number: number) => issues.get(number)!.comments.map(each => each.body) };
 }
 
 const source = `${REPO}/issues/7`;
@@ -156,14 +133,14 @@ test('a correction changes the issue, keeps the old words and reaches the worker
   expect(actions[0]!.text).toContain('> The note stays.');
 
   // Only the worker's own answer is a confirmation.
-  const turns = h.host.turns(h.id);
+  const turns = h.history(h.id);
   const [change] = openChanges(turns, Date.now());
   expect(change).toMatchObject({ issue: 7, url });
   expect(changeNews(change!, false, Date.now())).toEqual([]);
   expect(changeNews(change!, false, Date.now() + 31 * 60_000)).toEqual([`The worker of issue #7 has not confirmed the change ${url}`]);
   const news: string[] = [];
   const cycle = async () => {
-    const watch = startWorkWatch({ env: h.env, read_github: () => 'owner/repo', read_board: () => ({ state: 'pending' }), turns: h.host.turns, run_process: h.run, agent_ended: async () => false, start: async (_id, text) => { news.push(text); await h.turn(async () => 'It confirmed.', 'work', text); } });
+    const watch = startWorkWatch({ env: h.env, read_github: () => 'owner/repo', read_board: () => ({ state: 'pending' }), turns: h.history, run_process: h.run, agent_ended: async () => false, start: async (_id, text) => { news.push(text); await h.turn(async () => 'It confirmed.', 'work', text); } });
     await watch.settled();
     await watch.close();
   };
@@ -248,9 +225,6 @@ test('a partially created issue records the known receipt, refuses duplicate ret
   const failedNews = { ...turn, source: 'work' as const, prompt: 'Ready' };
   expect(untold([failedNews], ['Ready'])).toEqual([]);
   expect(untold([{ ...failedNews, effect_status: undefined }], ['Ready'])).toEqual(['Ready']);
-  const quote = { id: 'N1', title: 'Due' };
-  expect(noteAnswered([{ ...turn, source: 'note', quotes: [quote] }], quote)).toBe(true);
-  expect(noteAnswered([{ ...turn, source: 'note', quotes: [quote], effect_status: undefined }], quote)).toBe(false);
 });
 test('a dispatch that rh or its form refuses starts nothing and writes nothing', async () => {
   const h = await start();
@@ -363,7 +337,7 @@ test('after a merge the conversation names who accepted it, or that nobody did',
       Object.assign(h.world.pulls.get(12)!, { state: 'closed', merged: true });
       return ok('merged');
     };
-    const { said, actions } = await h.use('merge_pull_request', { number: 12 }, 'work');
+    const { said, actions } = await h.use('merge_pull_request', { number: 12 });
     expect(h.world.argv).toEqual([['board', 'merge', '--parent', '5', '--pr', '12'], ['board', 'closeout', '--pr', '12']]);
     expect(JSON.parse(said).cleanup_incomplete).toContain('dirty');
     expect(actions).toEqual([{ kind: 'merged', number: 12, url: `${REPO}/pull/12`, text: reviewed ? `gatekeeper (gpt-5): ${record}` : '', parent: null, issues: [7] }]);
@@ -390,32 +364,13 @@ test('the workers get the new words also when the labels fail, and a stop leaves
   expect(JSON.parse(said)).toMatchObject({ told: [7], incomplete: 'GitHub did not take the labels.' });
   expect(actions).toMatchObject([{ kind: 'issue_changed', issues: [7] }]);
   h.world.refuse = null;
-  expect(openChanges(h.host.turns(h.id), Date.now())).toHaveLength(1);
+  expect(openChanges(h.history(h.id), Date.now())).toHaveLength(1);
   await dispatched(h);
   h.world.ended.add('t1');
   expect(JSON.parse((await h.use('stop_work', { number: 7 })).said)).toMatchObject({ stopped: 7, terminals: 0 });
   expect(h.world.stopped).toEqual([]);
   // Nobody waits for the confirmation of a worker that was stopped.
-  expect(openChanges(h.host.turns(h.id), Date.now())).toEqual([]);
-});
-
-test('stopping the PM does not cut a write in two', async () => {
-  const h = await start();
-  const reached = Promise.withResolvers<void>();
-  const go = Promise.withResolvers<void>();
-  h.world.rh = async (argv) => {
-    if (argv.includes('--dry-run')) return ok('#7 ready on worker-a: normal\n');
-    reached.resolve();
-    await go.promise;
-    return ok('#7 started on worker-a: normal\n');
-  };
-  const ended = h.turn(async (call) => { await call('dispatch_issue', order); return 'done'; });
-  await reached.promise;
-  h.host.abort(h.id);
-  await Bun.sleep(10);
-  expect(h.host.view(h.id).active_turn).not.toBeNull();
-  go.resolve();
-  expect(await ended).toMatchObject({ state: 'aborted', actions: [{ kind: 'dispatched', number: 7 }] });
+  expect(openChanges(h.history(h.id), Date.now())).toEqual([]);
 });
 
 const board = (more: { item?: object; pr?: object | null; seats?: object[]; at?: string } = {}) => ({
@@ -460,13 +415,13 @@ test('the same words are news again after a second dispatch', async () => {
   const h = await start();
   const cycle = async () => {
     const watch = startWorkWatch({
-      env: h.env, read_github: () => 'owner/repo', turns: h.host.turns, run_process: h.run, agent_ended: async () => true,
+      env: h.env, read_github: () => 'owner/repo', turns: h.history, run_process: h.run, agent_ended: async () => true,
       read_board: () => ({ state: 'ready', value: board({ pr: null, at: new Date(Date.now() + 11 * 60_000).toISOString(), seats: [{ seat: 'worker-a', issue: 7, address: 't1' }] }), etag: 'x' }),
       start: (_id, text, seen) => h.turn(async () => 'It ended.', 'work', text, seen),
     });
     await watch.settled();
     await watch.close();
-    return h.host.turns(h.id).filter(turn => turn.source === 'work').map(turn => turn.prompt);
+    return h.history(h.id).filter(turn => turn.source === 'work').map(turn => turn.prompt);
   };
   const ended = 'The worker of issue #7 has ended without a pull request.';
   await dispatched(h);
@@ -484,28 +439,26 @@ test('each news starts one turn, until the work is closed; a broken turn is trie
   const asked: [string, number][] = [];
   const cycle = async () => {
     const watch = startWorkWatch({
-      env: h.env, read_github: () => 'owner/repo', turns: h.host.turns, run_process: h.run,
+      env: h.env, read_github: () => 'owner/repo', turns: h.history, run_process: h.run,
       read_board: (id, parent) => { asked.push([id, parent]); return { state: 'ready', value: now, etag: 'x' }; }, agent_ended: async terminal => h.world.ended.has(terminal),
       start: (_id, text, seen) => h.turn(async () => 'It is ready.', 'work', text, seen),
     });
     await watch.settled();
     await watch.close();
-    return h.host.turns(h.id);
+    return h.history(h.id);
   };
   expect(await cycle()).toHaveLength(2);
   expect(asked).toEqual([[h.id, 5]]);
   const turns = await cycle();
   expect(turns).toHaveLength(2);
   expect(turns[1]).toMatchObject({ source: 'work', state: 'completed', reply: 'It is ready.' });
-  expect(h.prompts[1]).toContain('# News of the work that you started\n\nPull request #12 of issue #7, head aaaaaaaaa: the checks are green');
-  // Two operators can see the same news.
-  await expect(h.host.start(h.id, { source: 'work', text: turns[1]!.prompt, quotes: [] })).rejects.toThrow('the news had their turn');
+  expect(turns[1]?.prompt).toContain('Pull request #12 of issue #7, head aaaaaaaaa: the checks are green');
   now = board({ item: { state: 'closed' } });
   expect(await cycle()).toHaveLength(3);
   asked.length = 0;
   expect(await cycle()).toHaveLength(3);
   expect(asked).toEqual([]);
-  expect(trackedIssues(h.host.turns(h.id))).toEqual([]);
+  expect(trackedIssues(h.history(h.id))).toEqual([]);
 
   const failed = (count: number): PmChatTurnV1[] => Array.from({ length: count }, () => ({ ...turns[1]!, prompt: 'x', state: 'failed' }));
   expect(untold(failed(2), ['x'])).toEqual(['x']);

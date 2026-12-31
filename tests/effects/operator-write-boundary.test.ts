@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../src/core/operator/architecture-map';
-import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../src/core/operator/pm-chat';
+import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../src/core/operator/pm-chat';
 import { OPERATOR_PM_CONFIGURATION_READ_ROUTE, OPERATOR_PM_CONFIGURATION_APPLY_ROUTE } from '../../src/core/operator/pm-configuration';
 import { executionChildEnvironment } from '../../src/effects/git/execution-child-environment';
 import {
@@ -123,7 +123,6 @@ describe('operator structural write boundary', () => {
       'docs_file',
       'direction',
       'feature_tree',
-      'pm_chat',
       'pm_thread_read',
       'pm_input_status',
       'pm_configuration_read',
@@ -190,7 +189,6 @@ describe('operator structural write boundary', () => {
       { id: 'pm_configuration_apply', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.source, write: true },
     ]);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('pm_chat') || route.id.startsWith('whiteboard'))).toEqual([
-      { id: 'pm_chat', method: 'GET', pattern: OPERATOR_PM_CHAT_ROUTE.source, write: false },
       { id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true },
       { id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true },
       { id: 'whiteboard_goal', method: 'POST', pattern: OPERATOR_WHITEBOARD_GOAL_ROUTE.source, write: true },

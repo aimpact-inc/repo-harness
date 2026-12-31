@@ -610,7 +610,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "orchestrator", reposit
     expect(worker.brief).not.toContain("Do not edit files.");
     expect(worker.brief).not.toContain("Do not write to GitHub.");
     expect(worker.brief).toContain("Never read auth or credential files.");
-    expect(worker.brief).toContain("Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id '1186405141' --role orchestrator --purpose report --body '<message>'`. Use `--role orchestrator` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.");
+    expect(worker.brief).toContain("Report completion or a blocker to the project PM with shell `rh mail send-pm --repository-id '1186405141' --purpose report --body '<message>' --message-id '<stable-id>'`. Choose one message ID before sending and retain it for reconciliation. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.");
     expect(worker.brief).not.toContain("hc send");
     expect(worker.brief).not.toContain("--thread-id");
     expect(worker.brief).toContain("Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.");
@@ -1196,10 +1196,11 @@ describe("rh seats argv", () => {
       expect(steps).toContain("After three failed fixes for one problem, stop and report the evidence.");
       expect(lean.brief).toContain("Read the owning code and trace one real input before editing; make the smallest fix at the rule owner and prove behavior with targeted checks. Send a boundary question on an open contract ambiguity, and stop after three failed fixes.");
       expect(lean.brief).not.toContain("1. Before you edit,");
-      expect(lean.brief).toContain("rh mail send --repository-id \"$REPO_HARNESS_SEAT_REPOSITORY\" --role orchestrator --purpose report --body '<message>'");
+      expect(lean.brief).toContain("rh mail send-pm --repository-id \"$REPO_HARNESS_SEAT_REPOSITORY\" --purpose report --body '<message>' --message-id '<stable-id>'");
       expect(lean.brief).toContain("targeted local checks once");
       expect(Buffer.byteLength(lean.brief, "utf8")).toBeLessThan(Buffer.byteLength(guided.brief, "utf8"));
-      if (config.runtime === "codex") expect(lean.brief).toMatch(/no-git, no-PR.*\.repo-harness\/.*SHA-256 digest/s);
+      expect(lean.brief).toContain("You own your assigned worktree, branch and PR.");
+      expect(lean.brief).not.toContain("no-git, no-PR");
       expect(guided.limits).toEqual(lean.limits);
       if (config.runtime === "agy") {
         expect(lean.brief).not.toContain("Do not call `send_message`; run `rh mail send` via `run_command`.");
@@ -1226,7 +1227,7 @@ describe("rh seats argv", () => {
           expect(value.argv.slice(modelArgs, modelArgs + 6)).toEqual(['--provider', 'google-ai-ultra', '--model', 'gemini-4-neon', '--thinking', 'xhigh']);
         }
         expect(value.brief).toContain("You are a worker seat.");
-        expect(value.brief).toContain("Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id '1' --role orchestrator --purpose report --body '<message>'`. Use `--role orchestrator` with no thread argument.");
+        expect(value.brief).toContain("Report completion or a blocker to the project PM with shell `rh mail send-pm --repository-id '1' --purpose report --body '<message>' --message-id '<stable-id>'`. Choose one message ID before sending and retain it for reconciliation.");
         expect(value.brief).not.toContain("hc send");
         expect(value.brief).not.toContain("--thread-id");
         expect(value.brief).toContain("project typecheck, build, and affected tests where available; for prose only, check the changed documents.");
@@ -1250,7 +1251,7 @@ describe("rh seats argv", () => {
         const value = childJson(result);
         expect([value.name, value.tab]).toEqual([`rh-${role}-1925`, "PR#1925"]);
         expect(value.brief).toContain("Do not edit files, commit, push, or write to GitHub. Report the verdict first");
-        expect(value.brief).toContain("Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line. You may send a short pointer to the orchestrator with shell `rh mail send --repository-id '1' --role orchestrator --purpose review_result --body '<message>'`");
+        expect(value.brief).toContain("Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line. You may send a short pointer to the project PM with shell `rh mail send-pm --repository-id '1' --purpose review_result --body '<message>' --message-id '<stable-id>'`");
         expect(value.brief).not.toContain("hc send");
         expect(value.brief).not.toContain("--thread-id");
         expect(value.brief).toContain("Review the assigned worktree");
@@ -1894,7 +1895,7 @@ process.stdout.write(${JSON.stringify(list)});
     ] as const) {
       withHome({ ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, fleet } }, (home) => {
         const orchestrator = launch(home, "orchestrator");
-        expect(orchestrator.brief).toContain("You push only the branch of a Codex worker seat handoff: commit its worktree diff with its message and explicit paths only, push the branch, open the PR, and push each fix round. On the owner's explicit word for one release you run the command list of `bash scripts/release-owner-steps.sh plan <version>` from the release worktree; the owner confirms the npm login. Without that word you do not tag or publish. You do not delete, or change credentials or permissions yourself.");
+        expect(orchestrator.brief).toContain("The appointed writer owns its assigned branch and PR; do not take over another writer’s branch without an explicit handoff. On the owner's explicit word for one release you run the command list of `bash scripts/release-owner-steps.sh plan <version>` from the release worktree; the owner confirms the npm login. Without that word you do not tag or publish. You do not delete, or change credentials or permissions yourself.");
         expect(orchestrator.brief).not.toContain("You do not push, tag, release, delete, or change credentials or permissions.");
         expect(orchestrator.brief).toContain(seatReview);
         expect(orchestrator.brief).toContain(dispatch);
@@ -1916,7 +1917,7 @@ process.stdout.write(${JSON.stringify(list)});
     const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.3-astra", tools: ["edit", "read", "shell"] } as const;
     const workerId = workerSeatId(codexWorker);
     const seats = { ...DEFAULT_SEATS_CONFIG, ...workerMap(codexWorker) };
-    const handoff = "As a native Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run `git fetch`, `git commit` or `git push`, and do not open a PR. Write the result under `.repo-harness/` in this worktree as one local file, bound to this assignment and a file digest. The file holds the commit subject and body draft, the PR title and body draft, the explicit file list, and the check evidence. Report only the relative path and SHA-256 digest through the authenticated assignment-bound report `rh mail send --repository-id \"$REPO_HARNESS_SEAT_REPOSITORY\" --role orchestrator --purpose report --body '<message>'`. The orchestrator verifies the digest and assignment before using the explicit paths, commits the worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator. Retain the local result until the orchestrator confirms receipt. Keep this no-git and no-PR boundary with no extra tool or authority.";
+    const writer = "You own your assigned worktree, branch and PR. Commit, push and open the PR when your configured native capabilities permit; report the exact blocker if native permission or credentials refuse.";
     withHome(seats, home => withRepository(home, "rh", (repo, worktree) => {
       recordWorktree(repo, worktree, { creator: "contract", purpose: "worker task", task_id: "1925" });
       const result = run(registryEnv(home), [workerId], worktree);
@@ -1930,7 +1931,9 @@ process.stdout.write(${JSON.stringify(list)});
         "-c",
       ]);
       expect(instructions).toStartWith('developer_instructions="You are a worker seat.');
-      expect(JSON.parse(instructions.slice("developer_instructions=".length))).toContain(handoff);
+      expect(JSON.parse(instructions.slice("developer_instructions=".length))).toContain(writer);
+      expect(instructions).not.toContain("no-git and no-PR");
+      expect(instructions).not.toContain("Report only the relative path and SHA-256 digest");
       expect(instructions).toContain("project typecheck, build, and affected tests");
       expect(JSON.parse(instructions.slice("developer_instructions=".length))).toContain(
         "These limits are instructions only; the host does not enforce them. Keep them yourself. Do not use the task list tools. Do not use MCP tools. Do not write to GitHub.",
@@ -1943,7 +1946,7 @@ process.stdout.write(${JSON.stringify(list)});
     }));
     const claudeWorker = { ...codexWorker, runtime: "claude" } as const;
     withHome({ ...seats, ...workerMap(claudeWorker) }, (home) => {
-      expect(launch(home, workerSeatId(claudeWorker)).brief).not.toContain(handoff);
+      expect(launch(home, workerSeatId(claudeWorker)).brief).toContain(writer);
     });
   });
 

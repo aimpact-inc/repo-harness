@@ -1,23 +1,22 @@
 import { decodePmChatMessage } from '../../src/core/board/mailbox';
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { unavailableDevActivitySnapshot } from '../../src/core/dev-activity/decode';
 import type { DevActivityPullRequest, DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
-import { decodeDirectionSnapshot, directionRoutePath } from '../../src/core/operator/direction';
-import { decodePmChatAccepted, decodePmChatView, decodeWhiteboardGoal, PM_CHAT_TOOLS, pmChatClaudeLaunchArgs, pmChatHistory, pmChatPrompt, pmContextSourceIndex, pmChatPath, whiteboardGoalPath, type PmChatTurnV1, type PmChatViewV1 } from '../../src/core/operator/pm-chat';
+import { PM_CHAT_TOOLS, pmChatHistory, pmChatPrompt, pmContextSourceIndex, type PmChatTurnV1 } from '../../src/core/operator/pm-chat';
 import { readBoardText } from '../../src/core/operator/whiteboard';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 import { readPmToolEffects } from '../../src/effects/operator/pm-tool-audit';
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
-import type { ClaudeSession, ClaudeSessionOptions } from '../../src/effects/operator/restricted-claude-session';
-import { startOperatorServer } from '../../src/effects/operator/server';
+import { readPmTurnContext, pmSystemPrompt } from '../../src/effects/operator/pm-turn-context';
+import { createPmWorkRead } from '../../src/effects/operator/pm-work';
+import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
+import { directPmTools } from '../helpers/direct-pm-tools';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -100,69 +99,39 @@ async function start(script: Script) {
   writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: { enabled: ['claude'], uses: { review: [] } } }));
   const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: harness };
   const github = fakeGitHub(harness);
-  const opened: ClaudeSessionOptions[] = [];
   const prompts: string[] = [];
-  const open_session = async (options: ClaudeSessionOptions): Promise<ClaudeSession> => {
-    opened.push(options);
-    const { url, headers } = options.mcpServer!;
-    const client = new Client({ name: 'test', version: '1' });
-    await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } }));
-    let closed = false;
-    return {
-      id: randomUUID(),
-      get closed() { return closed; },
-      view: () => ({ text: [], tools: [], model: null }),
-      async prompt(text, { signal }) {
-        prompts.push(text);
-        const call: Call = async (name, input = {}) => {
-          const answer = await client.callTool({ name, arguments: input }) as { content: { text: string }[]; isError?: boolean };
-          return { text: answer.content[0]!.text, isError: answer.isError === true };
-        };
-        const stopped = new Promise<null>((resolve) => signal.addEventListener('abort', () => resolve(null)));
-        const said = await Promise.race([script({ input: text, call, signal }), stopped]);
-        if (said === null) closed = true;
-        return { text: said === null ? [] : [said], tools: [], model: null, state: said === null ? 'aborted' : 'completed' };
-      },
-      dispose: async () => { closed = true; await client.close(); },
-    };
+  const toolNames: string[][] = [];
+  const turns: PmChatTurnV1[] = [];
+  const store = createWhiteboardStore({env,read_github:()=>world.github,run_process:github.run});
+  const readDocs = () => ({state:'unavailable',reason:'docs_pending'} as const);
+  const readFeatures = () => ({state:'ready' as const,snapshot:{protocol:1 as const,kind:'operator_feature_tree' as const,
+    repository_id:world.featureRepo ?? id,collected_at:at,needs:[{id:'direction',name:'See where it goes',journey:[],features:[{
+      id:'pm-chat',name:'Talk with the PM',story:null,scenarios:[],excludes:['releases'],cancelled:null,state:'doing' as const,features:[],
+    }]}]}});
+  const readWork = createPmWorkRead({env,read_github:()=>world.github,read_activity:()=>activity(id,world.fault),run_process:github.run});
+  let last: string|null = null;
+  const say = async (text:string,quotes:string[]=[]):Promise<PmChatTurnV1> => {
+    const context = await readPmTurnContext({store,read_docs:readDocs,read_features:readFeatures,read_work:readWork},id,{source:'typed',text,quotes},new AbortController().signal);
+    const now=new Date().toISOString();
+    const prompt=context.compile(last,now,turns);
+    prompts.push(prompt);
+    last=context.board_text;
+    const direct=directPmTools({repository_id:id,env,github:()=>world.github,store,docs:readDocs,run_process:github.run,home,
+      ports:{run_rh:async()=>({ok:false,stdout:'',stderr:''}),agent_ended:async()=>false,send:async()=>{},stop:async()=>{}},
+    },context.board_text,'typed',turns);
+    toolNames.push(direct.tools.map(tool=>tool.name));
+    const reply=await script({input:prompt,call:direct.call,signal:new AbortController().signal});
+    const turn:PmChatTurnV1={turn_id:direct.attempt,at:now,source:'typed',quotes:context.quotes,prompt:text,state:direct.unknown?'failed':'completed',
+      ...(direct.unknown?{effect_status:'unknown' as const}:{}),reply,tool:null,changes:direct.changes,actions:direct.actions};
+    turns.push(turn);
+    return turn;
   };
-  const serve = async () => {
-    const server = await startOperatorServer({
-      port: 0, env, read_dev_activity: () => activity(id, world.fault), pm_chat: { open_session, run_process: github.run, read_github: () => world.github },
-      read_feature_tree: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_feature_tree', repository_id: world.featureRepo ?? id, collected_at: at, needs: [{ id: 'direction', name: 'See where it goes', journey: [], features: [
-        { id: 'pm-chat', name: 'Talk with the PM', story: null, scenarios: [], excludes: ['releases'], cancelled: null, state: 'doing', features: [] }] }] } }),
-      read_direction: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_direction', repository_id: id, collected_at: at, issue: { number: 41, title: 'Direction', url: URL_41, updated_at: '2026-12-30T00:00:00Z', body: BOARD_TEXT } } }),
-    });
-    cleanups.push(() => server.close());
-    return server;
-  };
-  let server = await serve();
-  const post = (path: string, body: Record<string, unknown>) => fetch(`${server.url}${path}`, {
-    method: 'POST', headers: { 'content-type': 'application/json', origin: server.url, 'x-repo-harness-write-token': server.write_token }, body: JSON.stringify({ request_id: randomUUID(), ...body }),
-  });
-  const view = async (): Promise<PmChatViewV1> => decodePmChatView(await (await fetch(`${server.url}${pmChatPath(id)}`)).json());
-  const ended = async () => {
-    for (;;) {
-      const now = await view();
-      if (now.active_turn === null) return now;
-      await Bun.sleep(5);
-    }
-  };
-  const say = async (text: string, quotes: string[] = []) => {
-    const answer = await post(`${pmChatPath(id)}/messages`, { text, quotes });
-    if (answer.status !== 202) return errorCode(answer);
-    decodePmChatAccepted(await answer.json());
-    return (await ended()).turns.at(-1)!;
-  };
-  return {
-    id, home, harness, world, serve, github: github.state, opened, prompts, post, view, ended, say,
-    goal: (before: string, goal: string) => post(whiteboardGoalPath(id), { before, goal }),
-    direction: async () => decodeDirectionSnapshot(await (await fetch(`${server.url}${directionRoutePath(id)}`)).json()),
-    restart: async () => { await server.close(); server = await serve(); },
+  return { id,home,harness,world,github:github.state,prompts,toolNames,turns,say,
+    direction: () => store.latest(id,{state:'ready',snapshot:{protocol:1,kind:'operator_direction',repository_id:id,collected_at:at,
+      issue:{number:41,title:'Direction',url:URL_41,updated_at:at,body:BOARD_TEXT}}}),
   };
 }
 
-const errorCode = async (response: Response): Promise<[number, string]> => [response.status, ((await response.json()) as { error: { code: string } }).error.code];
 const live = { old_text: '- **P14** [Assumed] M2 · [Manual trial]', new_text: '- **P14** [Decided · Owner] M2 · [Live trial]' };
 const reason = { why: 'The owner said so.', decided_by: 'owner', affects: 'nothing' };
 
@@ -211,7 +180,7 @@ test('a mismatched feature source is unavailable rather than another project con
   await h.say('What is going on?');
   expect(h.prompts[0]).toContain('Feature tree: unavailable (repository mismatch).');
   expect(h.prompts[0]).not.toContain('See where it goes');
-  expect(await h.say('quote this', ['feature:pm-chat'])).toEqual([409, 'quote_missing']);
+  await expect(h.say('quote this', ['feature:pm-chat'])).rejects.toThrow('quote_missing');
 });
 
 test('the owner corrects an entry, the PM changes the board, and the page has the change at once', async () => {
@@ -228,14 +197,13 @@ test('the owner corrects an entry, the PM changes the board, and the page has th
   expect(readBoardText(h.github.body).entries.find(entry => entry.id === 'P14')).toMatchObject({ title: 'Live trial', decidedBy: 'owner' });
   expect(h.github.body).toContain(`Last report: ${URL_41}#issuecomment-1`);
   // The collector still holds the old text.
-  expect((await h.direction()).issue.body).toBe(h.github.body);
+  expect(h.direction()).toMatchObject({state:'ready',snapshot:{issue:{body:h.github.body}}});
   // The texts of the writes are gone, and no process argument held them.
   expect(readdirSync(join(h.harness, 'operator', 'whiteboard'))).toEqual([]);
   expect(h.github.argv.flat().some(arg => arg.includes('Live trial'))).toBe(false);
 
-  // Even when the native session is still open, the next message is self-contained.
+  // The next directly assembled context is self-contained.
   await h.say('Anything else?');
-  expect(h.opened).toHaveLength(1);
   expect(h.prompts[1]).toContain('# The whiteboard now (data)');
   expect(h.prompts[1]).toContain('# The work now (data)');
   expect(h.prompts[1]).toContain('# Earlier turns of this conversation (data)');
@@ -243,7 +211,7 @@ test('the owner corrects an entry, the PM changes the board, and the page has th
   expect(h.github.comments).toHaveLength(1);
 });
 
-test('a message carries the board, the quoted module with its entries, and after a restart the last turns', async () => {
+test('current context carries the board, quoted module and supplied earlier turns', async () => {
   const h = await start(({ input }) => `Read ${input.length} characters.`);
   await h.say('What is this?', ['M2', 'G']);
   const [first] = h.prompts;
@@ -256,16 +224,15 @@ test('a message carries the board, the quoted module with its entries, and after
   expect(first).toEndWith('# The owner says\n\nWhat is this?');
   expect(first).not.toContain('Earlier turns');
 
-  await h.restart();
-  expect((await h.view()).turns).toHaveLength(1);
-  const { at } = (await h.view()).turns[0]!;
+  expect(h.turns).toHaveLength(1);
+  const { at } = h.turns[0]!;
   h.github.body = h.github.body.replace('The mailbox queues notices.', 'The mailbox holds notices.');
   await h.say('And now?');
   expect(h.prompts[1]).toMatch(/# What changed on the whiteboard since the last turn \(data\)\n\nChanged: P13 from .*queues notices.* to .*holds notices/u);
   expect(h.prompts[1]).toContain(` The last turn was at ${at}.`);
   expect(h.prompts[1]).toContain('The mailbox holds notices.');
   expect(h.prompts[1]).toContain(`# Earlier turns of this conversation (data)\n\nOwner (about M2 Communication; G Let one person steer many agents with little attention.), ${at}: What is this?\nPM: Read`);
-  expect((await h.view()).turns).toHaveLength(2);
+  expect(h.turns).toHaveLength(2);
 });
 
 test('a message brings the state of the work each turn, and names what cannot be read', async () => {
@@ -292,7 +259,7 @@ test('a message brings the state of the work each turn, and names what cannot be
   expect(h.prompts[4]).not.toContain('- none');
 });
 
-test('the session has only the served tools, and they reach one repository and one issue', async () => {
+test('the shared tools reach one repository and one issue without exposing foreign data or credentials', async () => {
   const answers: Record<string, string> = {};
   const key = `ghs_${'k'.repeat(36)}`;
   const h = await start(async ({ call }) => {
@@ -317,14 +284,10 @@ test('the session has only the served tools, and they reach one repository and o
   expect(answers['read_issue {"number":"7/../8"}']).toContain('invalid_input');
   expect(answers['list_documents {}']).toContain('docs_pending');
   expect(answers['Bash {}']).toBe('Unknown tool');
-  const [options] = h.opened;
-  expect(options!.launchArgs).toEqual(pmChatClaudeLaunchArgs());
-  expect(options!.launchArgs.join(' ')).toBe(`--tools  --permission-mode dontAsk --allowed-tools ${PM_CHAT_TOOLS.map(name => `mcp__rh_pm__${name}`).join(',')}`);
-  expect(options!.excludeUserSettings).toBe(true);
-  expect(options!.cwd.startsWith(join(h.harness, 'operator', 'pm-chat'))).toBe(true);
-  expect(options!.appendSystemPrompt).toContain('read_guide');
-  expect(options!.appendSystemPrompt).toContain('whiteboard:');
-  expect(options!.appendSystemPrompt).not.toContain('# Project whiteboard');
+  expect([...h.toolNames[0]!].sort()).toEqual([...PM_CHAT_TOOLS].sort());
+  expect(pmSystemPrompt()).toContain('read_guide');
+  expect(pmSystemPrompt()).toContain('whiteboard:');
+  expect(pmSystemPrompt()).not.toContain('# Project whiteboard');
 });
 
 test('nothing goes on the board unseen, private, broken or without its report', async () => {
@@ -398,8 +361,7 @@ test('a lost report response is not a pre-effect refusal; a verified lost PATCH 
   expect(h.github.comments).toHaveLength(1);
   expect(readPmToolEffects(h.id, lost.turn_id, env)).toEqual({ kind: 'unknown', references: [] });
   expect(readFileSync(operatorAuditPath(env), 'utf8')).not.toContain(live.new_text);
-  await h.restart();
-  expect((await h.view()).turns.find(turn => turn.turn_id === lost.turn_id)?.effect_status).toBe('unknown');
+  expect(readPmToolEffects(h.id,lost.turn_id,env)).toEqual({kind:'unknown',references:[]});
   h.github.fail = 'body_after_effect';
   step = async ({ call }) => { expect((await call('change_board', input)).isError).toBe(false); return 'Verified.'; };
   const verified = await h.say('Read the board and change it.') as PmChatTurnV1;
@@ -427,75 +389,11 @@ test('a change can cite its evidence, and the report never shows a credential th
   expect(h.github.body).toContain(`[Live trial](${URL_41}#issuecomment-1)`);
 });
 
-test('a crash that left an empty lock does not close the conversation', async () => {
-  const h = await start(() => 'ok');
-  await h.say('first');
-  const lock = join(h.harness, 'operator', 'pm-chat', h.id, 'owner__repo', 'caller.lock');
-  mkdirSync(lock);
-  expect(await h.say('too early')).toEqual([409, 'turn_active']);
-  utimesSync(lock, new Date(0), new Date(0));
-  expect(await h.say('second')).toMatchObject({ prompt: 'second', state: 'completed' });
-});
-
-test('two operators share one conversation, and another project in the same folder has its own', async () => {
-  const running = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<string>();
-  const h = await start(({ input }) => { if (!input.endsWith('hold')) return 'ok'; running.resolve(); return release.promise; });
-  const first = 'Compare /Users/example/src with https://docs.example.com/#/guide/setup and https://example.com/docs?page=/intro';
-  await h.say(first);
-  const other = await h.serve();
-  const from = async (server: { readonly url: string; readonly write_token: string }, text: string) => fetch(`${server.url}${pmChatPath(h.id)}/messages`, {
-    method: 'POST', headers: { 'content-type': 'application/json', origin: server.url, 'x-repo-harness-write-token': server.write_token }, body: JSON.stringify({ request_id: randomUUID(), text, quotes: [] }),
-  });
-  const seen = async () => decodePmChatView(await (await fetch(`${other.url}${pmChatPath(h.id)}`)).json());
-  expect((await seen()).turns.map(turn => turn.prompt)).toEqual([first]);
-  expect((await from(other, 'hold')).status).toBe(202);
-  await running.promise;
-  // The first operator shows the turn of the second one, and does not start its own beside it.
-  expect((await h.view()).turns.map(turn => turn.state)).toEqual(['completed', 'running']);
-  expect(await h.say('too early')).toEqual([409, 'turn_active']);
-  release.resolve('held');
-  await h.ended();
-  await h.say('third');
-  expect(h.prompts.at(-1)).toContain('PM: held');
-  expect((await seen()).turns.map(turn => turn.prompt)).toEqual([first, 'hold', 'third']);
-
-  h.world.github = undefined;
-  expect((await fetch(`${other.url}${pmChatPath(h.id)}`)).status).toBe(503);
-  h.world.github = 'owner/another';
-  expect((await seen()).turns).toEqual([]);
-  h.world.github = 'owner/repo';
-  expect((await seen()).turns).toHaveLength(3);
-});
-
 test('a tab in the goal does not break the record', async () => {
   const h = await start(() => 'ok');
   h.github.body = h.github.body.replace('Let one person steer', 'Let one\tperson steer');
   expect(await h.say('Look.', ['G'])).toMatchObject({ quotes: [{ id: 'G', title: 'Let one person steer many agents with little attention.' }], state: 'completed' });
-  await h.restart();
-  expect((await h.view()).turns).toHaveLength(1);
-});
-
-test('the owner changes the goal on the page, and the PM compares the entries without a change', async () => {
-  const goal = 'One person steers many agents.\nServes: owners of small teams.';
-  const h = await start(async ({ call }) => {
-    const answer = await call('change_board', { edits: [live], ...reason });
-    expect(answer.text).toContain('no_change_in_this_turn');
-    return 'P1 no longer fits.';
-  });
-  const { sentence } = readBoardText(BOARD_TEXT).goal;
-  const answer = decodeWhiteboardGoal(await (await h.goal(sentence, goal)).json());
-  expect(answer).toMatchObject({ report: `${URL_41}#issuecomment-1`, pm_accepted: true });
-  expect(readBoardText(h.github.body).goal).toEqual({ sentence: goal, source: answer.report });
-  expect(h.github.comments).toEqual([expect.stringContaining('Decided by: owner')]);
-  expect((await h.ended()).turns).toMatchObject([{ source: 'goal', prompt: goal, reply: 'P1 no longer fits.', changes: [] }]);
-  expect(h.prompts[0]).toContain('# The owner changed the goal on the page');
-
-  expect(await errorCode(await h.goal(sentence, 'Another goal.'))).toEqual([409, 'goal_changed']);
-  expect(await errorCode(await h.goal(goal, goal))).toEqual([409, 'goal_same']);
-  expect(await errorCode(await h.goal(goal, 'One.\n## Two'))).toEqual([422, 'goal_invalid']);
-  for (const text of [`See ${h.home}/plan.`, `Key AIza${'g'.repeat(35)}`]) expect(await errorCode(await h.goal(goal, text))).toEqual([422, 'goal_private']);
-  expect(h.github.comments).toHaveLength(1);
+  expect(h.turns).toHaveLength(1);
 });
 
 test('the PM pins a note and takes it off, and gets it when the owner points at it', async () => {
@@ -522,7 +420,7 @@ test('the owner points at a feature, and the PM gets its state and its limits', 
   expect(await h.say('This is wrong.', ['P14', 'feature:pm-chat'])).toMatchObject({ quotes: [{ id: 'P14' }, { id: 'feature:pm-chat', title: 'Talk with the PM' }] });
   expect(h.prompts[0]).toContain('On the feature tree: See where it goes > Talk with the PM (feature:pm-chat, in work)\nOut of scope: releases');
   expect(h.prompts[0]).toContain('Manual trial');
-  expect(await h.say('gone', ['feature:gone'])).toEqual([409, 'quote_missing']);
+  await expect(h.say('gone', ['feature:gone'])).rejects.toThrow('quote_missing');
 });
 
 test('the owner has the PM write the goal, and the turn keeps the goal before it', async () => {
@@ -535,28 +433,6 @@ test('the owner has the PM write the goal, and the turn keeps the goal before it
   });
   expect(await h.say('Say in the goal that it is for small teams.', ['G'])).toMatchObject({ changes: [{ entries: [{ id: 'G', title: 'One person steers many agents.', before: sentence }] }] });
   expect(readBoardText(h.github.body).goal).toEqual({ sentence: goal, source: 'https://example.com/goal' });
-});
-
-test('one answer at a time, a stop keeps the conversation, and an unreadable record is never replaced', async () => {
-  const running = Promise.withResolvers<void>();
-  const h = await start(({ input }) => { if (!input.endsWith('hold')) return 'ok'; running.resolve(); return new Promise<string>(() => {}); });
-  const held = h.post(`${pmChatPath(h.id)}/messages`, { text: 'hold', quotes: [] });
-  await running.promise;
-  expect((await held).status).toBe(202);
-  expect(await h.say('second')).toEqual([409, 'turn_active']);
-  expect((await h.post(`${pmChatPath(h.id)}/abort`, {})).status).toBe(202);
-  expect((await h.ended()).turns.map(turn => turn.state)).toEqual(['aborted']);
-  expect(await h.say('gone', ['P99'])).toEqual([409, 'quote_missing']);
-  expect(await h.say('x'.repeat(8001))).toEqual([422, 'text_too_long']);
-  expect(await h.say('after')).toMatchObject({ state: 'completed', reply: 'ok' });
-  expect(h.opened).toHaveLength(2);
-
-  const record = join(h.harness, 'operator', 'pm-chat', h.id, 'owner__repo', 'turns.json');
-  expect(existsSync(record)).toBe(true);
-  await h.restart();
-  writeFileSync(record, '{');
-  expect(await h.say('lost?')).toEqual([503, 'history_unreadable']);
-  expect(readFileSync(record, 'utf8')).toBe('{');
 });
 
 test('the message decoder is closed', () => {
