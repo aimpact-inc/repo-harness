@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { readBoardText } from '../../src/core/operator/whiteboard';
-import { applyBoardEdits, BoardEditError, boardReport, changedEntries, finishBoard, replaceGoal } from '../../src/core/operator/whiteboard-edit';
+import { applyBoardEdits, BoardEditError, boardReport, changedEntries, finishBoard, lineDifferences, replaceGoal } from '../../src/core/operator/whiteboard-edit';
 
 const stamp = { pm: 'PM chat', checked: new Date('2026-12-31T05:00:30Z'), report: 'https://example.com/report-2' };
 const reason = { why: 'The owner said so.', decided_by: 'owner', affects: 'nothing' } as const;
@@ -48,6 +48,8 @@ describe('whiteboard change', () => {
       '**Whiteboard change** · Overall v4',
       'Removed: P1 "[Decided · PM] G · [Portability](https://example.com/p1): Keep the contract usable across runtimes."',
       'Why: The owner said so.', 'Decided by: owner', 'Affects: nothing',
+      '', '<details><summary>Exact lines</summary>', '', '````diff', expect.stringMatching(/^ - \*\*/u),
+      '-- **P1** [Decided · PM] G · [Portability](https://example.com/p1): Keep the contract usable across runtimes.', '````', '', '</details>',
     ]);
     const places = boardReport(BOARD_TEXT, change('meets `capability.core.board`', 'meets `capability.core.review`'), reason);
     expect(places).toContain('(lands in capability.core.operator; meets capability.core.board)" to "');
@@ -55,6 +57,17 @@ describe('whiteboard change', () => {
     expect(dropped).toContain('Changed: the text of Earlier options from "- **P5** Vector search: one project does not need it. Look again if a search fails.');
     expect(changedEntries(BOARD_TEXT, after)).toEqual([{ id: 'P1', title: 'Portability', before: expect.stringMatching(/^\[Decided · PM\] /u) }]);
     expect(boardReport(BOARD_TEXT, finishBoard(BOARD_TEXT, BOARD_TEXT, stamp), reason)).toBeNull();
+  });
+
+  test('the report also holds what is in no entry: a source of the goal, an unknown section and the order of lines', () => {
+    const report = (after: string) => boardReport(BOARD_TEXT, finishBoard(BOARD_TEXT, after, stamp), reason);
+    expect(report(BOARD_TEXT.replace('https://example.com/goal', 'https://example.com/other'))).toMatch(/\n-\*\*Goal\*\* .*example\.com\/goal\)\n\+\*\*Goal\*\* .*example\.com\/other\)\n/u);
+    expect(report(`${BOARD_TEXT}\n## Private notes\n\nTwice.\nTwice.\n`)).toContain('\n+## Private notes\n+Twice.\n+Twice.\n');
+    // Read backwards, the exact lines give the old text.
+    const [before, after] = ['a\nb\nb\nc', 'b\nc\na\nb'];
+    const lines = lineDifferences(before, after);
+    expect(lines.filter(line => line[0] === '-').length - lines.filter(line => line[0] === '+').length).toBe(0);
+    expect(lineDifferences(after, after)).toEqual([]);
   });
 
   test('a board with a fault can be repaired, and the report names the lines', () => {

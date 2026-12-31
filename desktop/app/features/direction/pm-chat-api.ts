@@ -16,6 +16,8 @@ import { postDecodedWrite, type OperatorWriteAnswer, type OperatorWriteFailure }
 
 const POLL_MS = 1000;
 const RETRY_MS = 3000;
+/** The PM can also answer in another window, so a quiet conversation is read now and then. */
+const QUIET_MS = 15_000;
 
 /** The calls of the chat; tests give their own. */
 export interface PmChatPorts {
@@ -66,14 +68,14 @@ export interface PmChat {
   readonly editGoal: (draft: GoalDraft | null) => void;
   /** `shown` is the goal that the page shows, so the reader never replaces a text that they did not see. */
   readonly saveGoal: (shown: string) => Promise<boolean>;
-  /** Reads the conversation, and goes on while the PM answers. Returns the end of it. */
+  /** Reads the conversation until its end is called, often while the PM answers. */
   readonly start: () => () => void;
 }
 
 /** What the reader wrote stays when they look at another page and come back. */
 const drafts = new Map<string, { readonly draft: string; readonly quotes: readonly string[]; readonly goal: GoalDraft | null }>();
 
-const changesOf = (view: PmChatViewV1) => view.turns.reduce((sum, turn) => sum + turn.changes.length, 0);
+const reportsOf = (view: PmChatViewV1) => view.turns.flatMap((turn) => turn.changes.map((change) => change.report));
 
 export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: () => void): PmChat {
   const kept = drafts.get(key);
@@ -102,9 +104,11 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       unread.set(next === null);
       if (next !== null && JSON.stringify(next) !== JSON.stringify(last)) view.set(next);
     });
-    if (next !== null && last !== null && changesOf(next) > changesOf(last)) onBoardChanged();
-    if (next === null) timer = setTimeout(() => void read(), RETRY_MS);
-    else if (next.active_turn !== null) timer = setTimeout(() => void read(), POLL_MS);
+    if (next !== null && last !== null) {
+      const known = new Set(reportsOf(last));
+      if (reportsOf(next).some((report) => !known.has(report))) onBoardChanged();
+    }
+    timer = setTimeout(() => void read(), next === null ? RETRY_MS : next.active_turn !== null ? POLL_MS : QUIET_MS);
   };
 
   /** One write at a time. What the reader wrote goes only after the service took it. */

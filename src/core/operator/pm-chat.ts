@@ -5,7 +5,7 @@
  * changed, the quoted entries, and in a new session the last turns.
  */
 import { decodeReaders } from '../evidence/decode-readers';
-import { isPublicEnvironmentChatText } from './environment-chat';
+import { isPublicPmText } from './public-board-text';
 import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
 import { GOAL, type BoardEntry, type DirectionBoard } from './whiteboard';
 import { GOAL_MAX_CHARS, type ChangedEntry } from './whiteboard-edit';
@@ -108,7 +108,7 @@ const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 const BOARD_WORDS = /^[^\x00-\x08\x0b-\x1f\x7f]{1,65536}$/u;
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/u;
 
-const publicText = (value: unknown, what: string): string => (isPublicEnvironmentChatText(value) ? value : fail(what));
+const publicText = (value: unknown, what: string): string => (isPublicPmText(value) ? value : fail(what));
 const reportUrl = (value: unknown) => match(value, REPORT, 'report');
 
 function decodeQuote(value: unknown): void {
@@ -185,7 +185,10 @@ export function decodeGoalChange(fields: Readonly<Record<string, unknown>>): { r
   return { before, goal };
 }
 
-export const shortQuote = ({ id, title }: PmChatQuote): PmChatQuote => ({ id, title: [...title].slice(0, 300).join('') });
+const plain = (text: string, control: RegExp) => text.replace(control, ' ');
+/** A title as the decoder takes it: one line without control characters. */
+export const shortQuote = ({ id, title }: PmChatQuote): PmChatQuote => ({ id, title: [...plain(title, /[\x00-\x1f\x7f]+/gu)].slice(0, 300).join('') });
+export const changedQuote = ({ before, ...quote }: ChangedEntry): ChangedEntry => ({ ...shortQuote(quote), before: before === null ? null : plain(before, /[\x00-\x08\x0b-\x1f\x7f]+/gu) });
 
 /** The title of a quoted entry, or null when the board has no such entry. */
 export function quoteOf(board: DirectionBoard, id: string): PmChatQuote | null {
