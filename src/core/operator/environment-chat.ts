@@ -151,8 +151,8 @@ export function decodeEnvironmentChatAccepted(value: unknown): EnvironmentChatAc
 /** The one text of a withheld field. */
 export const ENVIRONMENT_CHAT_WITHHELD = '[withheld]';
 const PUBLIC_TEXT_MAX_CHARS = 20_000;
-// A link, a route after an HTTP method and a ratio are not local file targets.
-const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./%\]~-])(?<!https?:)(?<!\b(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) )\/[^\s"'`)\]>}]+|(?<![\p{L}\p{N}\p{M}_])[A-Za-z]:[\\/][^\s"'`)\]>}]*/gu;
+// A `/` starts an absolute path unless a word character, `.`, `-`, `/` or `~` precedes it. `~/x` stays a home path.
+const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./~-])\/[^\s"'`)\]>}]+|(?<![\p{L}\p{N}\p{M}_])[A-Za-z]:[\\/][^\s"'`)\]>}]*/gu;
 const PRIVATE_PATH = '[private path]';
 // `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
 const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\?")?\$[a-z_{(]|[<[])(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
@@ -342,14 +342,19 @@ function escapeRegExp(value: string): string {
  * still holds a secret, or is too long, is withheld whole.
  */
 export function publicEnvironmentChatText(text: string, home: string | null): string {
-  let out = text.replace(/\r\n?/gu, '\n').replace(new RegExp(CONTROL.source, 'gu'), '');
+  let out = text;
   if (home !== null && home.length > 1 && home.startsWith('/')) {
     const root = home.endsWith('/') ? home.slice(0, -1) : home;
     out = out.replace(new RegExp(`${escapeRegExp(root)}(?=/|$|[\\s"'\`)\\]>}])`, 'gu'), '~');
   }
+  return maskChatText(out, 'environment');
+}
+
+export function maskChatText(text: string, surface: 'environment' | 'pm'): string {
+  let out = text.replace(/\r\n?/gu, '\n').replace(new RegExp(CONTROL.source, 'gu'), '');
   const first = { text: out, origin: Array.from({ length: out.length }, (_, at) => at) };
   const steps = (redaction: Redaction, all: readonly ((text: string) => readonly RedactionSpan[])[]) => all.reduce((state, spans) => redact(state, spans(state.text)), redaction);
-  const shared = [(value: string) => matchSpans(value, ABSOLUTE_PATH, () => PRIVATE_PATH), ...SECRET_STEPS];
+  const shared = surface === 'pm' ? SECRET_STEPS : [(value: string) => matchSpans(value, ABSOLUTE_PATH, () => PRIVATE_PATH), ...SECRET_STEPS];
   const flags = redact(first, matchSpans(out, SECRET_FLAG, match => `${match[1]}[REDACTED]`));
   // A header mask never makes a text readable that the shared rules withhold.
   if (hasUnredactedSecret(steps(flags, shared).text)) return ENVIRONMENT_CHAT_WITHHELD;
@@ -362,11 +367,15 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
 
 /** True when the text passes the view decoder: no absolute path, no control character and no unredacted secret. */
 export function isPublicEnvironmentChatText(value: unknown): value is string {
-  if (typeof value !== 'string' || CONTROL.test(value) || [...value].length > PUBLIC_TEXT_MAX_CHARS) return false;
+  if (!isChatText(value)) return false;
   ABSOLUTE_PATH.lastIndex = 0;
   const hasPath = ABSOLUTE_PATH.test(value);
   ABSOLUTE_PATH.lastIndex = 0;
-  return !hasPath && !hasUnredactedSecret(value);
+  return !hasPath;
+}
+
+export function isChatText(value: unknown): value is string {
+  return typeof value === 'string' && !CONTROL.test(value) && [...value].length <= PUBLIC_TEXT_MAX_CHARS && !hasUnredactedSecret(value);
 }
 
 // ---------------------------------------------------------------------------

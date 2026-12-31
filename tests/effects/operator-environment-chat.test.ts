@@ -409,7 +409,12 @@ describe('environment chat served tools', () => {
   test('updates hooks in settings that hold a path outside home, and keeps that path on disk', async () => {
     const { home, turn, tools } = setup();
     mkdirSync(join(home, '.claude'), { recursive: true });
-    writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ env: { MY_TOOL: '/opt/tools/helper' }, hooks: {} }));
+    const settings = join(home, '.claude', 'settings.json');
+    writeFileSync(settings, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'curl https://api.telegram.org/botSYNTHETIC/sendMessage' }] }] } }));
+    const link = await call(tools, 'read_config_file', { path: '~/.claude/settings.json' });
+    expect(link.error).toBe(false);
+    expect(link.text).not.toContain('botSYNTHETIC');
+    writeFileSync(settings, JSON.stringify({ env: { MY_TOOL: '/opt/tools/helper' }, hooks: {} }));
     const read = JSON.parse((await call(tools, 'read_config_file', { path: '~/.claude/settings.json' })).text) as { content: string };
     expect(read.content).toContain('[private path]');
     const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'repo-harness-hook stop' }] }] };

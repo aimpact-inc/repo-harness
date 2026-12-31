@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -114,7 +113,6 @@ interface Conversation {
 
 export interface PmChatHostOptions {
   readonly env?: NodeJS.ProcessEnv;
-  readonly home?: string;
   readonly open_session?: (options: ClaudeSessionOptions) => Promise<ClaudeSession>;
   readonly store: WhiteboardStore;
   readonly read_github: (repositoryId: string) => string | null | undefined;
@@ -137,7 +135,6 @@ const SERVED_PREFIX = `mcp__${PM_CHAT_MCP_SERVER}__`;
 
 export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
   const env = options.env ?? process.env;
-  const home = options.home ?? env.HOME ?? homedir();
   const open = options.open_session ?? openRestrictedClaudeSession;
   const conversations = new Map<string, Conversation>();
   const work = new Set<Promise<void>>();
@@ -147,7 +144,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     const running = live?.tools.filter(tool => tool.state === 'running').at(-1)?.name;
     return {
       turn_id: turn.turn_id, at: turn.at, source: turn.source, quotes: turn.quotes, prompt: turn.prompt, state: turn.state,
-      reply: live ? publicPmText(live.text.join('\n\n'), home) : turn.reply,
+      reply: live ? publicPmText(live.text.join('\n\n')) : turn.reply,
       tool: running?.startsWith(SERVED_PREFIX) ? running.slice(SERVED_PREFIX.length) : null,
       changes: [...turn.changes],
     };
@@ -252,7 +249,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
 
   const runTurn = async (own: Conversation, turn: Turn, native: ClaudeSession, prompt: string) => {
     const run = await native.prompt(prompt, { inputId: turn.turn_id, timeoutMs: PM_CHAT_TURN_TIMEOUT_MS, signal: turn.controller.signal }).catch(() => null);
-    if (run !== null) turn.reply = publicPmText(run.text.join('\n\n'), home);
+    if (run !== null) turn.reply = publicPmText(run.text.join('\n\n'));
     if (native.closed) await detach(own);
     turn.state = run?.state ?? 'failed';
     own.active = null;
@@ -298,7 +295,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       history: fresh ? pmChatHistory(own.turns.map(turn => publicTurn(turn, null))) : null,
     });
     const turn: Turn = {
-      turn_id: randomUUID(), at, source: input.source, quotes, prompt: publicPmText(input.text, home),
+      turn_id: randomUUID(), at, source: input.source, quotes, prompt: publicPmText(input.text),
       state: 'running', reply: '', changes: [], controller: new AbortController(),
     };
     own.turns.push(turn);
