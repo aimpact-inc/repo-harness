@@ -828,7 +828,7 @@ reviewed-through: d47f585bea3e428479eb82c250e5e94e9207a7f1
 - Date: 2026-12-31
 - Name: Update across a removal
 - Mistake pattern: prove-update-across-a-removal
-- Prevention rule: In the pull request that removes a surface that a release installed, test the update from the published version: rh's unchanged entry and its record go, an edited one stays with its record, and old settings still load.
+- Prevention rule: In the pull request that removes what a release installed or saved on a host, test that update path from the published version: rh's unchanged entry and its record go, an edited one stays with its record, and old settings still load.
 - Enforced by: judgment
 - Promoted: #4784
 - Missed by: ci
