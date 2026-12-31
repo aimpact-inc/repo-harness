@@ -671,9 +671,11 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
     if (char === '\n' && top?.list === true && top.name !== '' && /^\n[ \t]*[\w.-]+(?::[ \t\n]|[ \t]+=[ \t])/u.test(text.slice(at, at + 256))) {
       close(at);
       stack = [];
-    } else if (char === '{' && value !== -1 && text[at - 1] === '$' && /^\{\w+\}/u.test(text.slice(at, at + 256))) {
-      // `${PW}` is a part of the value.
-      at = text.indexOf('}', at);
+    } else if (char === '{' && value !== -1 && text[at - 1] === '$') {
+      // `${PW}` is a part of the value. Without its end, the value takes the rest of the line.
+      const rest = /^\{[^{}\n]*\}/u.exec(text.slice(at))?.[0].length;
+      at = rest === undefined ? lineRest(at) : at + rest;
+      continue;
     } else if (char === '[' || char === '{') {
       const list = named(at);
       close(at);
