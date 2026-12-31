@@ -107,6 +107,26 @@
       "audience": "bot"
     },
     {
+      "name": "repo-harness-feature-tree",
+      "kind": "facade",
+      "source": "assets/skills/repo-harness-feature-tree",
+      "provider": null,
+      "hosts": [
+        "claude",
+        "codex",
+        "pi",
+        "antigravity"
+      ],
+      "owner": "product",
+      "explicitOnly": false,
+      "discoverability": "profile-facade",
+      "requires": [],
+      "mutatesRepoByDefault": true,
+      "summary": "Steps to use, read and change the feature tree and the architecture map: what to read before work, who writes what, how to finish, and how to run a user journey. docs/reference-configs/feature-tree.md owns the format.",
+      "retirementCandidate": null,
+      "audience": "worker"
+    },
+    {
       "name": "repo-harness-issue-flow",
       "kind": "facade",
       "source": "assets/skills/repo-harness-issue-flow",

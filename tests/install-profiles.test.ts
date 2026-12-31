@@ -97,7 +97,7 @@ const PLUGIN_SKILLS: Readonly<Partial<Record<PluginId, readonly (readonly ['code
   'cross-review': [['codex', 'repo-harness-cross-review']],
   'peer-runtime': [['claude', 'repo-harness-herdr-portal'], ['claude', 'repo-harness-orchestrator'], ['claude', 'repo-harness-seat-handoff']],
   platform: [['codex', 'windows-python-first']],
-  product: [['codex', 'repo-harness-product']],
+  product: [['codex', 'repo-harness-product'], ['codex', 'repo-harness-feature-tree']],
 };
 const PROVIDER_SKILLS = ['repo-harness-cross-review', 'repo-harness-herdr-portal'];
 const FACADE_SOURCES = new Map(loadSkillSurfaceCatalog().packages.flatMap(pkg => (pkg.kind === 'facade' && pkg.source ? [[pkg.name, pkg.source] as const] : [])));
@@ -539,9 +539,11 @@ describe('install selection', () => {
       const staged = join(env.HOME!, '.agents', 'skills', 'think');
       openHostConfigGate({ env }).writePaths([{ path: rule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# rule\n') } }], { transaction: forward.backup_root });
       stageSkill(env, staged, 'core', '# think\n', forward.backup_root);
-      const productSource = join(source, FACADE_SOURCES.get('repo-harness-product')!);
-      writePath(join(productSource, 'SKILL.md'), '# managed\n');
-      openHostConfigGate({ env }).writePaths([{ path: join(env.HOME!, '.codex/skills/repo-harness-product'), owner: 'product', entry: { type: 'directory', source: productSource } }], { transaction: forward.backup_root });
+      for (const [, skill] of PLUGIN_SKILLS.product!) {
+        const productSource = join(source, FACADE_SOURCES.get(skill)!);
+        writePath(join(productSource, 'SKILL.md'), '# managed\n');
+        openHostConfigGate({ env }).writePaths([{ path: join(env.HOME!, '.codex/skills', skill), owner: 'product', entry: { type: 'directory', source: productSource } }], { transaction: forward.backup_root });
+      }
       applyInstallSelection(['product'], ['product'], env, new Date('2026-01-02T00:00:00Z'), forward);
       commitInstallHostTransaction(forward);
       const productSurfaces = records(env).filter(({ owner }) => owner === 'product').map(({ path }) => path);
@@ -1013,7 +1015,7 @@ describe('install selection', () => {
     for (const row of rows) withHome((env) => {
       writeManagedHostSurfaces(env);
       const core = applyInstallSelection([], [], env).state;
-      writePath(join(row.root(env), 'repo-harness-product', 'SKILL.md'), '# outside the host roots\n');
+      for (const [, skill] of PLUGIN_SKILLS.product!) writePath(join(row.root(env), skill, 'SKILL.md'), '# outside the host roots\n');
       const status = installStateStatus({ ...core, ...versions(row.plugins), selection: row.plugins }, env);
       expect(status.probes.product?.status, `${row.root(env)} ${row.plugins}`).toBe(row.status);
     });
@@ -1047,7 +1049,7 @@ describe('install selection', () => {
         expect(installStateStatus({ ...core, ...versions([id]), selection: [id] }, env).probes[id], label).toBeUndefined();
       } else if (reason === null) {
         // The probe of a skill plugin needs only the root of the target's host.
-        writePath(join(env.HOME!, `.${target}`, 'skills', PLUGIN_SKILLS[id]![0]![1], 'SKILL.md'), '# managed\n');
+        for (const [, skill] of PLUGIN_SKILLS[id]!) writePath(join(env.HOME!, `.${target}`, 'skills', skill, 'SKILL.md'), '# managed\n');
         expect(installStateStatus({ ...core, ...versions([id]), selection: [id] }, env).probes[id]?.status, label).toBe('present');
       }
     }

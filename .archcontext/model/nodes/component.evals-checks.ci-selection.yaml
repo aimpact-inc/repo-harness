@@ -22,6 +22,7 @@ source:
     - scripts/check-ci.sh
     - scripts/check-changelog-released-sections.ts
     - scripts/check-ledger-enforcement.ts
+    - scripts/check-feature-tree.ts
     - scripts/changelog-fragments.ts
     - scripts/check-protected-paths.ts
     - scripts/select-*.ts
