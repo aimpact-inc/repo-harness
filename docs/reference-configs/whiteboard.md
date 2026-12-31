@@ -32,6 +32,8 @@ PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 
 **Goal** <one sentence>
 
+**Order** <what comes first and what follows, in one line>
+
 ## Open & Disputed v3
 - P7 [Open] · [Title](link): <the question, and what would settle it>
 
@@ -44,6 +46,9 @@ PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 <entries and graph of the part in work>
 ```
 
+- The reader is the owner. Write in the language that the owner reads, in plain words, so that a person who did not follow the work understands each entry. The format words stay as shown.
+- `Overall` shows the product: its main parts, each with the choices and numbers that the owner may want to correct. A list of recent decisions, or entries about the whiteboard itself, does not show where the project goes.
+- `Order` gives the sequence of the main work. Dates and progress stay on their issues.
 - `Checked` is the last time that the PM compared the whiteboard with its sources. Each section has its own version, also `Open & Disputed`. A changed section gets a new version.
 - An entry has a stable ID, one standing, a parent, a linked title and one sentence. Link to something that does not move: an ADR, an issue, a comment, a PR or a file at a commit. In an issue body, use full `https` links.
 - An entry that changes code can name its places in the architecture model on one line under it: ``  Lands in `<node id>`; meets `<node id>`, `<node id>`.`` For a new module, write only ``  Meets `<node id>`.`` Give node ids only. The Desktop view shows these modules on the architecture map.
@@ -110,7 +115,7 @@ This freedom covers the whiteboard only. Credentials, deletion that Git cannot r
 
 ## Drop, recover and promote
 
-- **Drop:** post a report that also says what failed, what was still good and what would justify another look. Keep one line under `Earlier options`: ID, name and the link to the report. Never give an old ID to a different factor.
+- **Drop:** post a report that also says what failed, what was still good and what would justify another look. Keep one line under `Earlier options`: ID, name, the reason, when to look again and the link to the report. Never give an old ID to a different factor.
 - **Recover:** compare the old assumptions with the new evidence. Choose reuse, change or replacement, and report it. The entry returns with its old ID.
 - **Promote:** a Decided entry is a candidate for an ADR. Promote it when it outlives the work, affects more than one module and is costly to reverse. Use the normal ADR process. Then keep only the link. Assumed and Open entries are not candidates.
 
