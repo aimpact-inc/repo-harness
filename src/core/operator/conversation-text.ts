@@ -2,6 +2,8 @@
 import { privateKeyLines } from '../board/seats-dispatch/seat-text-redaction';
 import { redactReviewInputText } from '../security/review-input-redaction';
 import { hasUnredactedSecret } from '../security/secret-patterns';
+import { hasCredentialCarrier } from './agent-config';
+import { withoutSecrets } from './public-board-text';
 
 export const WITHHELD_LINE = '[withheld]';
 /** Longer text is cut at a line end before the filters run. */
@@ -12,10 +14,15 @@ const TERMINAL_SEQUENCE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|
 const UNSAFE_CHARACTER = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ue000-\uf8ff\ufeff\p{Surrogate}]/gu;
 
 const UNSAFE_LINK = /(?:javascript|vbscript|data|blob):\S+/giu;
-const PRIVATE_URL = /https?:\/\/(?:api\.telegram\.org\/bot|hooks\.slack\.com\/services|(?:\w+\.)?discord(?:app)?\.com\/api\/webhooks)|https?:\/\/[^\s"'<>]*[?&](?:key|token|secret|auth|signature|sig|code)=/iu;
+/** Links that grant access by themselves, and user information that is more than an account name. */
+const PRIVATE_URL = /https?:\/\/(?:api\.telegram\.org\/(?:file\/)?bot|hooks\.(?:slack|zapier)\.com\/|(?:[\w-]+\.)*webhook\.office\.com\/)|:\/\/(?:[^\s/@:]*:[^\s/@]+|[^\s/@:]{20,})@/iu;
+/** The shared rules already hid this value, so its label can show. A plain password line can continue below, so it stays withheld. */
+const HIDDEN_ASSIGNMENT = /\b(?!password\b)[\w-]+["']?\s*[:=]\s*["']?\[REDACTED\](?=[\s"',;)}]|$)/giu;
 const ENCODED_RUN = /[A-Za-z0-9+/]{40,}={0,2}|[A-Za-z0-9_-]{40,}/gu;
-/** The local view bounds opaque payloads but keeps commit hashes and identifiers. */
+/** The shared credential-label rule is quadratic on one unbroken run, so a longer run never reaches it. */
 const RUN_MAX_CHARS = 200;
+/** Commit hashes and UUIDs use one case, and a path has a separator. A random key has neither. */
+const opaque = (run: string): boolean => !run.includes('/') && /\d/u.test(run) && /[a-z]/u.test(run) && /[A-Z]/u.test(run);
 
 function plain(text: string): string {
   return text.replace(/\r\n?/gu, '\n').replace(TERMINAL_SEQUENCE, '').replace(UNSAFE_CHARACTER, '');
@@ -23,12 +30,12 @@ function plain(text: string): string {
 
 /** The public form of one complete text. A line that can still hold a credential becomes `[withheld]`. */
 export function publicConversationText(text: string): string {
-  const out = redactReviewInputText(plain(text)).replace(UNSAFE_LINK, '[link]').replace(ENCODED_RUN, run =>
-    run.length > RUN_MAX_CHARS || run.endsWith('=') ? '[data]' : run);
+  const out = withoutSecrets(redactReviewInputText(plain(text))).replace(UNSAFE_LINK, '[link]').replace(ENCODED_RUN, run =>
+    run.length > RUN_MAX_CHARS || run.endsWith('=') || opaque(run) ? '[data]' : run);
   const lines = out.split('\n');
   const keys = privateKeyLines(lines);
   return lines.map((line, at) => keys[at] || PRIVATE_URL.test(line) || hasUnredactedSecret(line)
-    || /\b(?:proxy-)?authorization\s*[:=]|(?:^|\s)(?:--(?:api-key|password|auth|user|header)|-[uH])(?:[=\s]|$)|\bpassword\s*[:=]/iu.test(line)
+    || hasCredentialCarrier(line.replace(HIDDEN_ASSIGNMENT, ''))
     ? WITHHELD_LINE : line).join('\n');
 }
 

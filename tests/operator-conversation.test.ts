@@ -174,6 +174,13 @@ describe('conversation text filter', () => {
     'curl -u user:SYNTH_VALUE', 'curl -H "X-Key: SYNTH_VALUE"', 'password: |\n  one\n  SYNTH_VALUE', 'DB_PASSWORD=SYNTH_VALUE',
     'postgres://user:SYNTH_VALUE@example.invalid/db', 'https://api.telegram.org/bot123456:SYNTH_VALUE/getMe', 'ghp_SYNTHVALUE0123456789ABCDEF',
     'javascript:SYNTH_VALUE', 'data:text/html;base64,SYNTH_VALUE', 'SYNTHVALUEabcdefghijklmnop0123456789ABCDEFGHIJ==',
+    ...['gho', 'ghu', 'ghs', 'ghr', 'npm'].map(kind => `use ${kind}_SYNTHVALUEabcdefghijklmnop0123456789ab now`),
+    'SYNTHVALUEabcdefghijklmnop0123456789ABCDEFGHIJ', 'deploy --token SYNTH_VALUE', 'tool --client-secret SYNTH_VALUE', 'tool --passphrase SYNTH_VALUE',
+    'PRIVATE_KEY=0xSYNTH_VALUE', '"privateKey": "0xSYNTH_VALUE"', 'SIGNING_KEY=SYNTH_VALUE', 'ACCESS_KEY=SYNTH_VALUE', 'REDIS_AUTH=SYNTH_VALUE',
+    "headers.set('Authorization', 'Bearer SYNTH_VALUE')", "headers.set('Authorization', 'Basic SYNTH_VALUE')",
+    'redis://:SYNTH_VALUE@cache.example.invalid:6379/0', 'https://SYNTHVALUE0123456789abc@github.com/o/r.git',
+    'https://hooks.slack.com/triggers/T0/1/SYNTH_VALUE', 'https://hooks.zapier.com/hooks/catch/1/SYNTH_VALUE/',
+    'https://x.webhook.office.com/webhookb2/a/IncomingWebhook/SYNTH_VALUE/c', 'https://api.telegram.org/file/bot123456789:SYNTH_VALUE/x.jpg',
   ];
   test.each(leaks)('masks %j in a message and in a pane', leak => {
     const text = `Before\n${leak}`;
@@ -198,7 +205,7 @@ describe('conversation text filter', () => {
     ['see https://t7k.example.invalid/SYNTH_VALUE', 'see https://[private].example.invalid/SYNTH_VALUE'],
     ['bob@SYNTH-VALUE repo %', '[private]@SYNTH-VALUE repo %'],
     ['use ghp_SYNTHVALUE01bob456789ABCDEF', 'use ghp_[REDACTED]'],
-    ['SYNTHVALUEabcdefghijt7klmnop0123456789ABCDEF', 'SYNTHVALUEabcdefghij[private]lmnop0123456789ABCDEF'],
+    ['SYNTHVALUEabcdefghijt7klmnop0123456789ABCDEF', '[data]'],
     // A value that the shared filters change in part is still masked complete.
     ['in /Users/First Last now', 'in [private] now'],
     ['id task-0b0b0b0b-1111-2222-3333-444444444444-w end', 'id [private] end'],
