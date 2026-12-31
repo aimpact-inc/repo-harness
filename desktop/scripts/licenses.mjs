@@ -87,7 +87,7 @@ const workspace = join(desktop, ".nsh/rust/Cargo.toml");
  * The standard text for a package that names its license and ships no text. A choice (`OR`, `/`) needs one of its licenses,
  * and `AND` needs each of them. Null when `licenses/spdx` lacks a text.
  */
-function standardText({ name, version, license, source, authors }) {
+function standardText({ name, version, license, source, authors }, shipped) {
   const expression = String(license ?? "").replace(/ WITH [\w.-]+/g, "");
   const ids = part => part.match(/[\w.+-]+/g)?.filter(word => word !== "AND" && word !== "OR") ?? [];
   // With both operators and parentheses, every license counts.
@@ -95,7 +95,7 @@ function standardText({ name, version, license, source, authors }) {
   const chosen = choices.find(choice => choice.length && choice.every(id => existsSync(spdx(id))));
   if (!chosen) return null;
   return { file: `LICENSE-${chosen.join("+")}.txt`, text: [
-    `${name} ${version} names the license "${license}" and ships no license text.`,
+    `${name} ${version} names the license "${license}" and ships ${shipped ? "fewer texts than it names" : "no license text"}.`,
     ...(authors?.length ? [`Authors: ${authors.join(", ")}`] : []), ...(source ? [`Source: ${source}`] : []),
     ...chosen.flatMap(id => [`The standard text of ${id} follows.`, "", readFileSync(spdx(id), "utf8")]),
   ].join("\n") };
@@ -111,7 +111,9 @@ export function writeLicenses(out, runtime, packages = [...cargoPackages(workspa
       copyFileSync(file, join(out, dir, basename(file)));
       return `${dir}/${basename(file)}`;
     });
-    const standard = files.some(file => TEXT.test(basename(file))) ? null : standardText(pkg);
+    const shipped = files.filter(file => TEXT.test(basename(file))).length;
+    // One file can hold several texts, but it does not have to, so a package with AND gets each text that it names.
+    const standard = shipped === 0 || shipped < String(pkg.license ?? "").split(/\bAND\b/).length ? standardText(pkg, shipped > 0) : null;
     if (standard) {
       writeFileSync(join(out, dir, standard.file), standard.text);
       copied.push(`${dir}/${standard.file}`);
@@ -122,7 +124,7 @@ export function writeLicenses(out, runtime, packages = [...cargoPackages(workspa
     for (const file of Object.keys(files)) copyFileSync(join(desktop, "licenses", file), join(out, file));
     for (const id of Object.keys(standard)) {
       writeFileSync(join(out, `${material.name}-LICENSE-${id}.txt`), [
-        `${material.name} ${material.version} ships no text of ${id}. ${Object.keys(files)[0]} says what the license covers.`,
+        `${material.name} ${material.version} ships no text of ${id}, and its license file has no copyright line. ${Object.keys(files)[0]} is that file; it says what the license covers.`,
         `Source: ${material.source}`, `The standard text of ${id} follows.`, "", readFileSync(spdx(id), "utf8"),
       ].join("\n"));
     }

@@ -55,7 +55,7 @@ test('a listed file that the archive lost is refused', () => {
 
 test('Bun and the fonts carry their license texts, and the check does not take the list from the source directory', () => {
   write();
-  expect(readFileSync(join(out, 'Bun-LICENSE-MIT.txt'), 'utf8')).toContain('Permission is hereby granted, free of charge');
+  expect(readFileSync(join(out, 'Bun-LICENSE-MIT.txt'), 'utf8')).toMatch(/has no copyright line[\s\S]+Permission is hereby granted, free of charge/);
   expect(readFileSync(join(out, 'Bun-LICENSE.md'), 'utf8')).toContain('Linked libraries');
   const index = JSON.parse(readFileSync(join(out, 'index.json'), 'utf8')) as { kind: string; name: string; files: string[] }[];
   const files = index.filter(entry => entry.kind === 'file').flatMap(entry => entry.files);
@@ -78,6 +78,12 @@ test('a license with AND needs each text, and a choice needs one', () => {
   const both = readFileSync(join(out, 'npm/bare-1.0.0/LICENSE-MIT+BSD-3-Clause.txt'), 'utf8');
   expect(both).toContain('Permission is hereby granted, free of charge');
   expect(both).toContain('Redistributions in binary form');
+  rmSync(out, { recursive: true });
+  // The package ships the text of one of its two licenses.
+  install('kubai-icons-nsh', { license: 'MIT AND Apache-2.0' }, { LICENSE: 'text' });
+  write();
+  expect(readFileSync(join(out, 'npm/kubai-icons-nsh-1.0.0/LICENSE'), 'utf8')).toBe('text');
+  expect(readFileSync(join(out, 'npm/kubai-icons-nsh-1.0.0/LICENSE-MIT+Apache-2.0.txt'), 'utf8')).toContain('Version 2.0, January 2004');
   rmSync(out, { recursive: true });
   bare('LicenseRef-Unknown OR MIT');
   write();

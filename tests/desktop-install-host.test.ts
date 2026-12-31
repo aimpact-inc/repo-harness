@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -365,6 +365,80 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
       expect(done).toBe(true);
       expect(stops).toBeGreaterThan(5);
     }, 240_000);
+  });
+
+  describe("the recovery of a stopped exchange deletes only what the stopped run made", () => {
+    const journal = () => join(home, ".bun/install/.rh-exchange.json");
+    const phase = () => existsSync(journal()) ? JSON.parse(readFileSync(journal(), "utf8")).phase : null;
+    /** Stops a run just after the new app has come to its place. */
+    const stopWithNewApp = () => {
+      for (let count = 1; count < 200; count++) {
+        stopAfter(count);
+        if (phase() === "exchange" && existsSync(target) && JSON.parse(readFileSync(join(target, "rh/package.json"), "utf8")).version === "0.47.0") return;
+        writeFileSync(join(home, "fail"), "--version");
+        install();
+        rmSync(join(home, "fail"));
+      }
+      throw new Error("No stop left the new app at its place");
+    };
+    /** The next run recovers and then ends before it installs. */
+    const recover = () => {
+      writeFileSync(join(home, "fail"), "--version");
+      const { output } = install();
+      rmSync(join(home, "fail"));
+      expect(existsSync(journal())).toBe(false);
+      return output;
+    };
+    const version = (app: string) => JSON.parse(readFileSync(join(app, "rh/package.json"), "utf8")).version;
+    beforeEach(() => stageApp("0.47.0"));
+
+    // The copy has the same files and times as the app of the run, as a second account can install it.
+    test.each(["", "0.46.0"])("another app at the destination stays (earlier Desktop: '%s')", earlier => {
+      if (earlier) {
+        stageApp(earlier);
+        expect(install()).toMatchObject({ status: 0 });
+        stageApp("0.47.0");
+      }
+      stopWithNewApp();
+      renameSync(target, join(home, "ours"));
+      cpSync(join(home, "ours"), target, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+      const before = snapshot(target);
+      const output = recover();
+      expect(snapshot(target)).toEqual(before);
+      expect(output).toContain(`Another app took the place of the new one. It stays at ${target}`);
+      const saved = /The app from before is preserved at (.*)/.exec(output)?.[1];
+      if (earlier) expect(version(saved!)).toBe(earlier);
+      else expect(saved).toBeUndefined();
+    }, 60_000);
+
+    test("a new app whose files changed is kept, and the earlier one comes back", () => {
+      stageApp("0.46.0");
+      expect(install()).toMatchObject({ status: 0 });
+      stageApp("0.47.0");
+      stopWithNewApp();
+      writeFileSync(join(target, "rh/mine.txt"), "mine");
+      const output = recover();
+      expect(version(target)).toBe("0.46.0");
+      const kept = /Files of the new app changed during the installation. It is preserved at (.*)/.exec(output)?.[1];
+      expect(readFileSync(join(kept!, "rh/mine.txt"), "utf8")).toBe("mine");
+    }, 60_000);
+
+    test("only one of two runs recovers, and a stopped recovery passes to the next run", () => {
+      stopWithNewApp();
+      const before = snapshot(join(home, "apps"));
+      // The name that a recovery gives the journal while it works. This process runs.
+      const claim = join(home, ".bun/install", `.rh-exchange.${process.pid}.json`);
+      renameSync(journal(), claim);
+      const second = install();
+      expect(second.status).not.toBe(0);
+      expect(second.output).toContain(`Another installation is running (process ${process.pid})`);
+      expect(snapshot(join(home, "apps"))).toEqual(before);
+      const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+      renameSync(claim, join(home, ".bun/install", `.rh-exchange.${ended}.json`));
+      expect(recover()).toContain("The files from before it are back");
+      expect(existsSync(target)).toBe(false);
+      expect(readdirSync(join(home, ".bun/install")).filter(name => name.startsWith(".rh-"))).toEqual([]);
+    }, 60_000);
   });
 
   test("keeps a package that another process adds during a host setup that fails", () => {
