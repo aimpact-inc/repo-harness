@@ -40,7 +40,7 @@ function binWith(...names: string[]): string {
 /** Names that `finalize` writes for a shell command under a given hook PATH. */
 function recordedNames(command: string, pathValue: string | undefined): string[] {
   const repoRoot = tempDir('hrd08-event-recorded-');
-  return [...createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'question', pathValue }).finalize({
+  return [...createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'subagent', pathValue }).finalize({
     identity: identity(),
     exitCode: 0,
     blocked: false,
@@ -69,7 +69,7 @@ describe('HRD-08 event telemetry authority', () => {
   });
   test('writes one v2 record that carries the resolved identity', () => {
     const repoRoot = tempDir('hrd08-event-telemetry-');
-    const record = createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'question' }).finalize({
+    const record = createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'subagent' }).finalize({
       identity: identity({ host: 'codex', sessionId: 'session-1', runId: 'run-1', turnId: 'turn-1' }),
       exitCode: 0,
       blocked: false,
@@ -89,7 +89,7 @@ describe('HRD-08 event telemetry authority', () => {
       run_id: 'run-1',
       turn_id: 'turn-1',
       event: 'PreToolUse',
-      route_id: 'question',
+      route_id: 'subagent',
       exit_code: 0,
       blocked: false,
       reason: 'ok',
@@ -101,7 +101,7 @@ describe('HRD-08 event telemetry authority', () => {
   test('records program names of a shell command and never its arguments', () => {
     const repoRoot = tempDir('hrd08-event-command-names-');
     const record = createHookEventTelemetry({
-      repoRoot, event: 'PreToolUse', routeId: 'question', pathValue: binWith('cd', 'gh', 'jq', 'bun', 'brew', 'sudo', 'env'),
+      repoRoot, event: 'PreToolUse', routeId: 'subagent', pathValue: binWith('cd', 'gh', 'jq', 'bun', 'brew', 'sudo', 'env'),
     }).finalize({
       identity: identity(),
       exitCode: 0,
@@ -197,7 +197,7 @@ describe('HRD-08 event telemetry authority', () => {
     expect(recordedNames('faketool', `relative:${bin}`)).toEqual(['faketool']);
 
     const repoRoot = tempDir('hrd08-event-path-record-');
-    createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'question', pathValue: bin }).finalize({
+    createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'subagent', pathValue: bin }).finalize({
       identity: identity(), exitCode: 0, blocked: false, reason: 'ok', command: `faketool ${s}; ${s} --flag; git status`,
     });
     const line = readFileSync(join(repoRoot, HOOK_EVENT_TELEMETRY_PATH), 'utf8');
@@ -207,7 +207,7 @@ describe('HRD-08 event telemetry authority', () => {
 
   test('semantic fingerprints detect repeated equivalent blocked events', () => {
     const repoRoot = tempDir('hrd08-event-fingerprint-');
-    const run = (reason: string) => createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'question' }).finalize({
+    const run = (reason: string) => createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'subagent' }).finalize({
       identity: identity(),
       exitCode: 2,
       blocked: true,

@@ -72,7 +72,7 @@ describe('hook host output fields', () => {
     const failed = HOST_RENDERERS.pi({ ...outcome, exitCode: 1, diagnostics: 'failed\n' });
     expect(failed.stderr).toBe('failed\n');
     expect(JSON.parse(failed.stdout)).toMatchObject({ exit_code: 1, decision: 'none', additional_context: null, system_message: null, diagnostics: 'failed\n' });
-    const edit = { ...outcome, event: 'PreToolUse' as const, routeId: 'question' as const, additionalContext: null, systemMessage: undefined };
+    const edit = { ...outcome, event: 'PreToolUse' as const, routeId: 'subagent' as const, additionalContext: null, systemMessage: undefined };
     expect(JSON.parse(HOST_RENDERERS.pi({ ...edit, exitCode: 2, reason: 'blocked' }).stdout).decision).toBe('block');
     expect(JSON.parse(HOST_RENDERERS.pi({ ...edit, permission: { decision: 'deny', reason: 'x' } }).stdout).decision).toBe('block');
     // The bridge has no user prompt, so an ask never passes.
@@ -208,7 +208,7 @@ describe('typed hook runtime', () => {
       // A repository that kept only the former marker is refused, so its guards never turn off without notice.
       mkdirSync(join(root, '.ai/harness'), { recursive: true });
       writeFileSync(join(root, '.ai/harness/workflow-contract.json'), '{}\n');
-      const refused = runHook({ event: 'PreToolUse', routeId: 'question', cwd: root, input: JSON.stringify({ tool_input: { file_path: 'README.md' } }), env: env(root) });
+      const refused = runHook({ event: 'PreToolUse', routeId: 'subagent', cwd: root, input: JSON.stringify({ tool_name: 'Agent', tool_input: {prompt:'review'} }), env: env(root) });
       expect(refused).toMatchObject({ exitCode: 1, reason: 'former-marker' });
       // Exit 2 on a session or turn event would trap the user, so these events only report.
       for (const [event, routeId] of [['SessionStart', 'default'], ['UserPromptSubmit', 'inbox'], ['Stop', 'default']] as const) {
@@ -298,8 +298,8 @@ describe('typed hook runtime', () => {
       delete hostless.HOOK_HOST;
       expect(runHook({ event: 'Stop', routeId: 'default', cwd: root, env: hostless }))
         .toEqual({ exitCode: 1, reason: 'unknown-host' });
-      expect(runHook({ event: 'PreToolUse', routeId: 'seat-tools', cwd: root, env: hostless }))
-        .toEqual({ exitCode: 2, reason: 'unknown-host' });
+      expect(runHook({ event: 'PreToolUse', routeId: 'subagent', cwd: root, env: hostless }))
+        .toEqual({ exitCode: 1, reason: 'unknown-host' });
       expect(existsSync(join(root, '.ai/harness/runs/hook-events.jsonl'))).toBe(false);
     } finally { clean(root); }
   }, 30_000);
@@ -350,7 +350,7 @@ describe('typed hook runtime', () => {
   test('unknown routes do not create a handler or telemetry record', () => {
     const root = repo();
     try {
-      const result = runHook({ event: 'Stop', routeId: 'question', cwd: root, env: env(root) });
+      const result = runHook({ event: 'Stop', routeId: 'subagent', cwd: root, env: env(root) });
       expect(result).toMatchObject({ exitCode: 2, reason: 'unknown-route' });
       expect(result.handler).toBeUndefined();
       expect(existsSync(join(root, '.ai/harness/runs/hook-events.jsonl'))).toBe(false);
@@ -361,7 +361,7 @@ describe('typed hook runtime', () => {
     const root = repo();
     try {
       for (const host of ['claude', 'codex', 'antigravity', 'pi']) {
-        for (const route of ['bash', 'edit']) {
+        for (const route of ['bash', 'edit', 'question', 'seat-tools']) {
           const result = spawnSync(process.execPath, [HOOK_ENTRY, 'PreToolUse', '--route', route], {
             cwd: root, env: { ...env(root), HOOK_HOST: host }, input: '{}', encoding: 'utf8',
           });
@@ -432,7 +432,6 @@ describe('typed hook runtime', () => {
       const cases = [
         ['SessionStart', 'default', undefined, 'session-context'],
         ['PreToolUse', 'subagent', JSON.stringify({ tool_name: 'Agent', tool_input: { prompt: 'inspect' } }), 'return-channel'],
-        ['PreToolUse', 'question', JSON.stringify({ tool_name: 'AskUserQuestion', tool_input: {} }), 'question-guard'],
         ['UserPromptSubmit', 'inbox', JSON.stringify({ prompt: 'continue' }), 'inbox'],
         ['SubagentStart', 'context', JSON.stringify({ hook_event_name: 'SubagentStart' }), 'subagent-context'],
         ['Stop', 'default', JSON.stringify({ stop_hook_active: false }), 'stop'],
@@ -462,39 +461,12 @@ describe('typed hook runtime', () => {
   test('one handled event writes one telemetry record', () => {
     const root = repo();
     try {
-      const result = runHook({ event: 'PreToolUse', routeId: 'question', cwd: root, input: JSON.stringify({ tool_input: { file_path: 'README.md' } }), env: env(root) });
-      expect(result.handler).toBe('question-guard');
+      const result = runHook({ event: 'PreToolUse', routeId: 'subagent', cwd: root, input: JSON.stringify({ tool_input: { file_path: 'README.md' } }), env: env(root) });
+      expect(result.handler).toBe('return-channel');
       const lines = readFileSync(join(root, '.ai/harness/runs/hook-events.jsonl'), 'utf8').trim().split('\n');
       expect(lines).toHaveLength(1);
-      expect(JSON.parse(lines[0])).toMatchObject({ event: 'PreToolUse', route_id: 'question', reason: 'ok' });
+      expect(JSON.parse(lines[0])).toMatchObject({ event: 'PreToolUse', route_id: 'subagent', reason: 'ok' });
     } finally { clean(root); }
   }, 30_000);
 
-  test('PreToolUse.question denies blocking question tools only in the orchestrator seat', () => {
-    const root = repo();
-    const seatEnv = (host: 'claude' | 'pi', seat?: string): NodeJS.ProcessEnv => {
-      const next = { ...env(root, host) };
-      if (seat === undefined) delete next.REPO_HARNESS_SEAT;
-      else next.REPO_HARNESS_SEAT = seat;
-      return next;
-    };
-    try {
-      for (const [host, toolName] of [['claude', 'AskUserQuestion'], ['pi', 'ask_user_question']] as const) {
-        const input = JSON.stringify({ tool_name: toolName, tool_input: {} });
-        expect(runHook({ event: 'PreToolUse', routeId: 'question', cwd: root, input, env: seatEnv(host, 'orchestrator') }))
-          .toMatchObject({ exitCode: 2, reason: 'blocked', handler: 'question-guard' });
-        expect(runHook({ event: 'PreToolUse', routeId: 'question', cwd: root, input, env: seatEnv(host, 'worker') }))
-          .toMatchObject({ exitCode: 0, reason: 'ok', handler: 'question-guard' });
-        expect(runHook({ event: 'PreToolUse', routeId: 'question', cwd: root, input, env: seatEnv(host) }))
-          .toMatchObject({ exitCode: 0, reason: 'ok', handler: 'question-guard' });
-      }
-      expect(runHook({
-        event: 'PreToolUse',
-        routeId: 'question',
-        cwd: root,
-        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'true' } }),
-        env: seatEnv('claude', 'orchestrator'),
-      })).toMatchObject({ exitCode: 0, reason: 'ok', handler: 'question-guard' });
-    } finally { clean(root); }
-  }, 30_000);
 });

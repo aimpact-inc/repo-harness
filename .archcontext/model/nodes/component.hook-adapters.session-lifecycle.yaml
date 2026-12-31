@@ -8,7 +8,6 @@ layer: cli
 summary: "Typed handlers for session context, the architecture notice point, Stop notices and subagent routes."
 responsibilities:
   - Provide the worktree convention and orchestrator card sections for SessionStart.
-  - Keep the orchestrator available for notices by declining blocking question modals.
   - Report _ops and _ref manifest notices and seat reset advisories at Stop.
   - Inject the new mailbox message delta with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane and recover the asking seat's unfinished questions, and keep the Antigravity soft-watermark advisory in the UserPromptSubmit inbox output while preserving the installed tuple.
   - Record the input sequence of each orchestrator prompt in the UserPromptSubmit inbox route without its text, and ask the seat to confirm the pane check.
@@ -17,7 +16,6 @@ responsibilities:
 source:
   include:
     - src/cli/hook/protected-path-notice.ts
-    - src/cli/hook/question-guard.ts
     - src/cli/hook/return-channel.ts
     - src/cli/hook/session-context.ts
     - src/cli/hook/standing-orders-context.ts

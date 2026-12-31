@@ -143,14 +143,7 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
     expect(install.status, install.stdout + install.stderr).toBe(0);
     const hookMember = JSON.parse(fs.readFileSync(hooks, 'utf8'))['repo-harness'];
     expect(hookMember?.enabled).not.toBe(false);
-    expect(hookMember.PreToolUse).toContainEqual({
-      matcher: 'ask_question', hooks: [{ type: 'command', command: expect.stringMatching(/ PreToolUse --route question$/), timeout: 30 }],
-    });
-    expect(hookMember.PreToolUse).toContainEqual({
-      matcher: '^(?:invoke_subagent|define_subagent|manage_subagents|send_message|run_workflow|swarm|schedule)$',
-      hooks: [{ type: 'command', command: expect.stringMatching(/ PreToolUse --route seat-tools$/), timeout: 30 }],
-    });
-    expect(hookMember.PreInvocation).toEqual([{ type: 'command', command: expect.stringMatching(/ UserPromptSubmit --route inbox$/), timeout: 30 }]);
+    expect(hookMember.PreToolUse).toBeUndefined();
     const rulesContent = fs.readFileSync(rules, 'utf8');
     expect(rulesContent).toContain('# My Antigravity Notes\n\nKeep personal rules.');
     expect(rulesContent).toContain('<!-- BEGIN: repo-harness global-working-rules -->');
@@ -1229,7 +1222,7 @@ describe('install command (Phase 1B)', () => {
     });
   });
 
-  test('claude --location global creates ~/.claude/settings.json with 6 hooks including orchestrator question guard, and PostToolBatch mail hint', () => {
+  test('claude --location global creates ~/.claude/settings.json with 5 hooks including PostToolBatch mail hint', () => {
     withTempHome('repo-harness-install', (home) => {
       const result = runInstall({ target: 'claude', location: 'global' });
       expect(result.exitCode).toBe(0);
@@ -1237,8 +1230,8 @@ describe('install command (Phase 1B)', () => {
         fs.readFileSync(path.join(home, '.claude/settings.json'), 'utf-8'),
       );
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(6);
-      expect(data.hooks.PreToolUse.map((entry: { matcher: string }) => entry.matcher)).toEqual(['Agent', 'AskUserQuestion']);
+      expect(total).toBe(5);
+      expect(data.hooks.PreToolUse.map((entry: { matcher: string }) => entry.matcher)).toEqual(['Agent']);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
       expect(data.hooks.PostToolBatch.length).toBe(1);
       expect(data.hooks.PostToolBatch[0].matcher).toBeUndefined();
@@ -1318,7 +1311,7 @@ describe('install command (Phase 1B)', () => {
       expect(result.exitCode).toBe(0);
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(6);
+      expect(total).toBe(5);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
       // The adoption does not prove that rh created the event array, so it stays, empty.
       expect(data.hooks.SubagentStart).toEqual([]);
@@ -1343,11 +1336,11 @@ describe('install command (Phase 1B)', () => {
       runInstall({ target: 'claude', location: 'global' });
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const pre = data.hooks.PreToolUse as { hooks: { command: string }[] }[];
-      // 2 siblings + 2 managed.
-      expect(pre.length).toBe(4);
-      expect(pre.slice(0, 2)).toEqual(buildManagedHooks('claude').PreToolUse);
-      expect(pre[2].hooks[0].command).toBe('rtk hook claude');
-      expect(pre[3].hooks[0].command).toBe('echo repo-harness hook is documented');
+      // 2 siblings + 1 managed.
+      expect(pre.length).toBe(3);
+      expect(pre.slice(0, 1)).toEqual(buildManagedHooks('claude').PreToolUse);
+      expect(pre[1].hooks[0].command).toBe('rtk hook claude');
+      expect(pre[2].hooks[0].command).toBe('echo repo-harness hook is documented');
     });
   });
 
@@ -1394,7 +1387,7 @@ describe('install command (Phase 1B)', () => {
       try {
         expect(runInstall({ target: 'both', location: 'global' }).exitCode).toBe(0);
         for (const filePath of [claudePath, codexPath]) {
-          expect(JSON.parse(fs.readFileSync(filePath, 'utf-8')).hooks.PreToolUse.length).toBe(filePath === claudePath ? 3 : 1);
+          expect(JSON.parse(fs.readFileSync(filePath, 'utf-8')).hooks.PreToolUse.length).toBe(filePath === claudePath ? 2 : 1);
           expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
         }
         expect(runUninstall({ target: 'both', location: 'global' }).exitCode).toBe(0);
@@ -1914,7 +1907,7 @@ describe('Windows native hook rendering (#3939)', () => {
 
       const [plannedClaude] = planReleasedHookAdoption(process.env, [claudePath]);
       expect(plannedClaude?.adoption.externalChange).toBe(false);
-      for (const selector of ['hooks.PreToolUse[question]', 'hooks.UserPromptSubmit[inbox]']) {
+      for (const selector of ['hooks.PreToolUse[subagent]', 'hooks.UserPromptSubmit[inbox]']) {
         const fragment = plannedClaude?.adoption.fragments.find((entry) => entry.selector === selector);
         expect(fragment?.inserted.length).toBeGreaterThan(0);
         expect(fragment?.preimage).toBeDefined();
@@ -1928,7 +1921,7 @@ describe('Windows native hook rendering (#3939)', () => {
       const claudeKey = Object.keys(claudeLedger.files).find((file) => file.endsWith(path.join('.claude', 'settings.json')));
       expect(claudeKey).toBeDefined();
       expect(claudeLedger.files[claudeKey!]?.external_change).not.toBe(true);
-      for (const selector of ['hooks.PreToolUse[question]', 'hooks.UserPromptSubmit[inbox]']) {
+      for (const selector of ['hooks.PreToolUse[subagent]', 'hooks.UserPromptSubmit[inbox]']) {
         const recorded = claudeLedger.fragments.find((fragment) => fragment.file === claudeKey && fragment.selector === selector);
         expect(recorded?.inserted.length).toBeGreaterThan(0);
       }

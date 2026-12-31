@@ -66,7 +66,7 @@ PATH, install and update register the installed repo-harness directory with
 Missing Pi skips this step. Preview with `rh install --dry-run --json`.
 The minimum Pi version is [MIN_PI_VERSION](../src/pi/compat.ts); there is no upper bound.
 `rh setup check` reports the version,
-path resolver capability, package entry and skill projection.
+package entry and skill projection.
 
 Catalog skills use `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills` and the
 same profile selection and ownership rules as the other hosts. Uninstall removes
@@ -482,8 +482,7 @@ A local Herdr Bot runs `rh publication merge` in its shell. A cloud-only Bot run
 
 ## Hooks
 
-`src/cli/hook/route-registry.ts` defines the public hook routes. Claude and
-Antigravity install 7, Pi installs 6 and Codex installs 5. The route tuple `event + routeId + matcher` is
+`src/cli/hook/route-registry.ts` defines the public hook routes. The route tuple `event + routeId + matcher` is
 the stable contract; each tuple binds exactly one typed in-process handler. The
 route table, with a Host column, is in
 [`docs/reference-configs/hook-operations.md`](reference-configs/hook-operations.md#hook-authority-map).

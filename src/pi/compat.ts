@@ -13,31 +13,15 @@ export const MIN_PI_VERSION = '1.9.0' as const;
 export const PI_UPGRADE_HINT = `upgrade the PATH pi (@earendil-works/pi-coding-agent) to ${MIN_PI_VERSION} or later with the package manager that installed it`;
 
 /** Fixed codes for a Pi session that cannot run the repo-harness host. */
-export type PiHostUnavailableCode =
-  | 'PI_HOST_UNSUPPORTED_VERSION'
-  | 'PI_HOST_PATH_RESOLVER_UNAVAILABLE';
-
-export type PiPathResolver = (filePath: string, cwd: string) => string;
+export type PiHostUnavailableCode = 'PI_HOST_UNSUPPORTED_VERSION';
 export type PiCapability =
-  | { readonly state: 'ready'; readonly resolveToCwd: PiPathResolver }
+  | { readonly state: 'ready' }
   | { readonly state: 'unavailable'; readonly code: PiHostUnavailableCode };
 
-/** The SDK owns path syntax. A moved private export makes the host unavailable. */
-export async function probePiCapability(
-  version: string,
-  packageDir: string,
-  load: (url: string) => Promise<unknown> = (url) => import(url),
-): Promise<PiCapability> {
-  if (!piVersionSupported(version)) return { state: 'unavailable', code: 'PI_HOST_UNSUPPORTED_VERSION' };
-  try {
-    const { pathToFileURL } = await import('node:url');
-    const { join } = await import('node:path');
-    const module = await load(pathToFileURL(join(packageDir, 'dist/core/tools/path-utils.js')).href);
-    if (module && typeof module === 'object' && 'resolveToCwd' in module && typeof module.resolveToCwd === 'function') {
-      return { state: 'ready', resolveToCwd: module.resolveToCwd as PiPathResolver };
-    }
-  } catch { /* The fixed code also covers a missing or unloadable module. */ }
-  return { state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' };
+export function probePiCapability(version: string): PiCapability {
+  return piVersionSupported(version)
+    ? { state: 'ready' }
+    : { state: 'unavailable', code: 'PI_HOST_UNSUPPORTED_VERSION' };
 }
 
 /** Semver core compare (major.minor.patch); a prerelease of the floor is below it. */

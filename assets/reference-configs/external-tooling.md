@@ -785,22 +785,13 @@ mismatched, invalid, or unverified native observation blocks a role-routing
 claim and authorizes no alternate fleet runner. repo-harness must not scrape
 rollout JSONL or SQLite as a compatibility path.
 
-`developer_instructions` is the packaged `.md` role body only. Generated
-personas carry no EXECUTION_BOUNDARY anti-extras clause, and neither does the
-Codex delegation advisor hook: on the native-child path `SubagentStart.context`
-is the single injection owner, so the clause appears exactly once in each
-rendered task packet under the marker
-`[repo-harness:execution-boundary/v1]`. The hook renders it only when both
-halves of the scope decision are known — a resolved active contract and a child
-whose selected profile declares `sandbox_mode = "workspace-write"`; a
-`read-only` child gets the inverse note, and an unresolved contract or
-unverified routing gets neither.
+`developer_instructions` is the packaged `.md` role body only. The child hook reports observed role and model routing and the return channel. It does not add execution policy.
 
-`sandbox_mode` is therefore required in every custom-agent TOML and validated
+`sandbox_mode` is required in every custom-agent TOML and validated
 fail-closed. Writability is read from the selected profile, never inferred from
 the agent name and never defaulted: a profile missing `sandbox_mode`, or
 declaring anything other than `read-only` or `workspace-write`, routes the child
-to native-role-routing `invalid` and receives no implementation boundary.
+to native-role-routing `invalid`.
 
 ### Install / update
 
@@ -1147,7 +1138,7 @@ on Claude and Codex. Neither host gives plain stdout of `PreToolUse`,
 `PostToolUse` or `Stop` to the model. stderr of a successful hook is an operator
 diagnostic only. The debt notice reaches every session with changed owned paths,
 including workers, once at SessionStart, inside the existing 1,500-token context
-budget. `PreToolUse` edit keeps the owner line and makes no debt call. Stop and
+budget. Stop and
 `UserPromptSubmit` run no notice: on agy the per-turn notice took a median 749 ms
 and on Claude Stop about 1 s, measured on 2026-12-04.
 

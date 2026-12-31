@@ -258,10 +258,7 @@ export function piLaunch(
   const disableMcp = explicitExtensions && !config.tools.includes('mcp');
   const fleetExtension = config.fleet.length > 0 && roleDirectory !== undefined ? subagentsExtension : undefined;
   const excludeEdits = review || isCouncilSeat(seat);
-  const excludedTools = [
-    ...(excludeEdits ? ['edit', 'write'] : []),
-    ...(seat === 'orchestrator' ? ['ask_user_question'] : []),
-  ];
+  const excludedTools = excludeEdits ? ['edit', 'write'] : [];
   // Pi's denylist blocks the edit/write tools; shell paths stay open. pi-subagents does not refuse a role outside the fleet.
   const limits: SeatLimitV1[] = [
     ...OFF_GROUPS(config).map((group): SeatLimitV1 => {

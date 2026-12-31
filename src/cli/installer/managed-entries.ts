@@ -23,7 +23,7 @@ import { readJsonOrEmpty } from './shared';
 import { bunGlobalPackageRoot } from './skill-projection';
 import type { DetectionResult } from './types';
 import { routesForHost, type AdapterHost, type Route } from '../hook/route-registry';
-import { antigravityHookMatcher, renderAntigravityHookCommand, seatHookShellGuard } from '../hook/host-adapter';
+import { renderAntigravityHookCommand, seatHookShellGuard } from '../hook/host-adapter';
 import { MANAGED_TAG, POWERSHELL_EXIT_SUFFIX, isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
 import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
@@ -119,7 +119,6 @@ const ANTIGRAVITY_HOOK_TIMEOUT_SECONDS = 30;
 
 interface AntigravityHooks {
   SessionStart: HookCommand[];
-  PreToolUse: (HookEntry & { matcher: string })[];
   PreInvocation: HookCommand[];
   Stop: HookCommand[];
 }
@@ -135,17 +134,15 @@ function psQuote(value: string): string {
   return `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
 }
 
-/** Antigravity groups tool handlers by matcher and uses flat lists for lifecycle events. */
+/** Antigravity uses flat lists for lifecycle events. */
 export function buildAntigravityHooks(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): AntigravityHooks {
   const { bun, entry } = resolveHookRuntime(env);
-  const hooks: AntigravityHooks = { SessionStart: [], PreToolUse: [], PreInvocation: [], Stop: [] };
+  const hooks: AntigravityHooks = { SessionStart: [], PreInvocation: [], Stop: [] };
   for (const { event, routeId } of routesForHost('antigravity')) {
     const handler: HookCommand = {
       type: 'command', command: renderAntigravityHookCommand(bun, entry, event, routeId, platform), timeout: ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
     };
-    if (event === 'PreToolUse' && (routeId === 'question' || routeId === 'seat-tools')) {
-      hooks.PreToolUse.push({ matcher: antigravityHookMatcher(routeId), hooks: [handler] });
-    } else if (event === 'UserPromptSubmit' && routeId === 'inbox') {
+    if (event === 'UserPromptSubmit' && routeId === 'inbox') {
       hooks.PreInvocation.push(handler);
     } else if (event === 'SessionStart' || event === 'Stop') {
       hooks[event].push(handler);

@@ -674,7 +674,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "orchestrator", reposit
     expect(worker.brief).not.toContain("Do not edit files.");
     expect(worker.brief).not.toContain("Do not write to GitHub.");
     expect(worker.brief).toContain("Never read auth or credential files.");
-    expect(worker.brief).toContain("Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id '1186405141' --role orchestrator --purpose report --body '<message>'`. Use `--role orchestrator` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message. Do not call the native `send_message` tool; run `rh mail send` through `run_command`.");
+    expect(worker.brief).toContain("Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id '1186405141' --role orchestrator --purpose report --body '<message>'`. Use `--role orchestrator` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.");
     expect(worker.brief).not.toContain("hc send");
     expect(worker.brief).not.toContain("--thread-id");
     expect(worker.brief).toContain("Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.");
@@ -1374,7 +1374,7 @@ describe("rh seats argv", () => {
       if (config.runtime === "codex") expect(lean.brief).toMatch(/no-git, no-PR.*\.repo-harness\/.*SHA-256 digest/s);
       expect(guided.limits).toEqual(lean.limits);
       if (config.runtime === "agy") {
-        expect(lean.brief).toContain("Do not call `send_message`; run `rh mail send` via `run_command`.");
+        expect(lean.brief).not.toContain("Do not call `send_message`; run `rh mail send` via `run_command`.");
         expect(lean.argv).toContain("REPO_HARNESS_SEAT_HARNESS=lean");
         expect(guided.argv).toEqual(lean.argv.map(arg => arg === "REPO_HARNESS_SEAT_HARNESS=lean" ? "REPO_HARNESS_SEAT_HARNESS=guided" : arg));
       }
@@ -1425,8 +1425,8 @@ describe("rh seats argv", () => {
         expect(value.brief).toContain("Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line. You may send a short pointer to the orchestrator with shell `rh mail send --repository-id '1' --role orchestrator --purpose review_result --body '<message>'`");
         expect(value.brief).not.toContain("hc send");
         expect(value.brief).not.toContain("--thread-id");
-        expect(value.brief).toContain("Stay strictly inside the PR worktree");
-        expect(value.brief).toContain("never rerun passing CI checks");
+        expect(value.brief).toContain("Review the assigned worktree");
+        expect(value.brief).toContain("reuse passing CI evidence for this head");
         expect(value.brief).not.toContain("project typecheck, build, and affected tests");
         expect(value.brief).not.toContain("rh review publish");
         expect(value.brief).not.toContain("You are a worker seat");
@@ -2072,9 +2072,9 @@ process.stdout.write(${JSON.stringify(list)});
       "REPO_HARNESS_SEAT_EFFORT=xhigh",
       "pi",
     ]);
-    expect(values([...piOrchestrator.argv], "--exclude-tools")).toEqual(["ask_user_question"]);
+    expect(values([...piOrchestrator.argv], "--exclude-tools")).toEqual([]);
     expect(piOrchestrator.argv).not.toContain("--no-extensions");
-    expect(piOrchestrator.brief).toContain("Do not call a blocking question tool");
+    expect(piOrchestrator.brief).not.toContain("Do not call a blocking question tool");
 
     const unlabeled = buildSeatLaunch("orchestrator", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", [], { piRoleDirectory: "/tmp/pi-fleet" });
     expect(bare([...unlabeled.argv]).slice(0, 2)).toEqual(["PI_SUBAGENT_EXTRA_AGENT_DIRS=/tmp/pi-fleet", "pi"]);
@@ -2086,7 +2086,7 @@ process.stdout.write(${JSON.stringify(list)});
 
     const codexOrchestrator = buildSeatLaunch("orchestrator", { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "high", tools: ["read", "shell", "net", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     expect(bare([...codexOrchestrator.argv]).slice(0, 1)).toEqual(["codex"]);
-    expect(codexOrchestrator.brief).toContain("Do not call a blocking question tool");
+    expect(codexOrchestrator.brief).not.toContain("Do not call a blocking question tool");
   });
 
   test.skipIf(process.platform === "win32")("Pi role overrides stay private under umask 022", () => {

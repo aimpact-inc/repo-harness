@@ -984,7 +984,7 @@ function invoke(event, handler, extra = {}, env = {}) {
 }
 
 invoke('SessionStart', hooks.SessionStart[0]);
-if (hooks.PreToolUse.some(({matcher}) => /run_command|write_file|edit_file/.test(matcher))) {
+if (hooks.PreToolUse !== undefined) {
   throw new Error('Antigravity registered a retired command or file route');
 }
 const recorded = (event, route) => [...readSegmentedLog(join(repo, HOOK_EVENT_TELEMETRY_PATH), repo) ?? []]

@@ -147,7 +147,7 @@ test('the JSON migration adopts a tagged entry with the old writer shape, keeps 
     const deletion = removeJsonFragment(content, 'hooks.PreToolUse[subagent]');
     writeFileSync(settings, content.slice(0, deletion.at) + content.slice(deletion.at + deletion.removed.length));
     claudeTarget.install('global', {});
-    expect(JSON.parse(readFileSync(settings, 'utf8')).hooks.PreToolUse.map((entry: any) => entry.hooks[0].async), name).toStrictEqual([undefined, undefined]);
+    expect(JSON.parse(readFileSync(settings, 'utf8')).hooks.PreToolUse.map((entry: any) => entry.hooks[0].async), name).toStrictEqual([undefined]);
   });
 });
 
@@ -239,7 +239,9 @@ test('the hook adoption accepts only exact released guard and marker combination
   for (const { label, transform, proved } of cases) {
     withClaudeHome((_home, settings) => {
       const managed = buildManagedHooks('claude', process.env);
-      const question = structuredClone(managed.PreToolUse!.find((entry) => entry.hooks[0]!.command.includes(' PreToolUse --route question'))!);
+      const question = structuredClone(managed.PreToolUse![0]!);
+      question.matcher = 'AskUserQuestion';
+      question.hooks[0]!.command = question.hooks[0]!.command.replace('repo=$(git', '[ "${REPO_HARNESS_SEAT-}" = orchestrator ] || exit 0; repo=$(git').replace('--route subagent', '--route question');
       const inbox = structuredClone(managed.UserPromptSubmit![0]!);
       question.hooks[0]!.command = transform(question.hooks[0]!.command);
       inbox.hooks[0]!.command = transform(inbox.hooks[0]!.command);
