@@ -140,29 +140,3 @@ export function parseFeatureTree(source: string): FeatureTree {
   }
   return { schema: FEATURE_TREE_SCHEMA, needs };
 }
-
-type Decision = Pick<Feature, 'scenarios' | 'excludes' | 'cancelled'>;
-const UNDECIDED: Decision = { scenarios: [], excludes: [], cancelled: null };
-
-function decisions(tree: FeatureTree): Map<string, string> {
-  const result = new Map<string, string>();
-  const visit = (feature: Feature): void => {
-    result.set(feature.id, decisionText(feature));
-    feature.features.forEach(visit);
-  };
-  for (const need of tree.needs) need.features.forEach(visit);
-  return result;
-}
-
-const decisionText = ({ scenarios, excludes, cancelled }: Decision): string => JSON.stringify([scenarios, excludes, cancelled]);
-
-/**
- * The features that left the tree, or whose scenarios, limits or cancellation differ.
- * A new name, another parent and a new feature without scenarios are not in the list.
- */
-export function changedDecisions(base: FeatureTree, head: FeatureTree): readonly string[] {
-  const before = decisions(base);
-  const after = decisions(head);
-  return [...new Set([...before.keys(), ...after.keys()])]
-    .filter((id) => after.get(id) !== (before.get(id) ?? decisionText(UNDECIDED)));
-}

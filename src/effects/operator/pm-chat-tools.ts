@@ -7,18 +7,20 @@ import type { BoardNote } from '../../core/operator/whiteboard';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { isRecord } from '../../core/evidence/is-record';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
-import { repoHarnessHome } from '../repo-harness-home';
-import { ghChildEnv, GH_TIMEOUT_MS } from './direction-collector';
+import { ghChildEnv } from './direction-collector';
 import type { DocsRepositoryCache } from './docs-collector';
 import { DocsReadError } from './docs-reader';
+import { githubGet } from './github-read';
+import { createGithubWrite } from './github-write';
 import { toolInput, type HostTool } from './host-tools';
+import { pmDispatchTools, type PmDispatchContext } from './pm-dispatch-tools';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 
 /**
  * The tools of one PM chat session. The PM reads the issues, the pull requests
- * and the committed documents of its own repository, and it writes one thing:
- * the whiteboard issue, always with a report. It has no code, no merge, no
- * release and no credentials.
+ * and the committed documents of its own repository. It writes the whiteboard,
+ * always with a report, and it coordinates the work with `pmDispatchTools`. It
+ * has no code, no release and no credentials.
  */
 
 const TEXT_MAX_CHARS = 24_000;
@@ -27,7 +29,7 @@ const SEARCH_RESULTS = 20;
 /** An entry whose only source is this conversation links to the public report of its change. */
 const REPORT_LINK = '{report}';
 
-export interface PmChatToolContext {
+export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'ports' | 'turns' | 'acted' | 'settle'> {
   readonly repository_id: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly github: () => string | null | undefined;
@@ -70,12 +72,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
   const env = ghChildEnv(context.env ?? process.env);
   const run = context.run_process ?? runDevActivityProcess;
 
-  /** One GET of this repository; null when it failed. */
-  const get = async (argv: readonly string[], signal: AbortSignal): Promise<unknown> => {
-    const result = await run('gh', ['api', '--method', 'GET', ...argv], { cwd: repoHarnessHome(env), env, timeout_ms: GH_TIMEOUT_MS, signal });
-    if (!result.ok) return null;
-    try { return JSON.parse(result.stdout); } catch { return null; }
-  };
+  const get = githubGet(env, run);
   const github = () => {
     const name = context.github();
     return typeof name === 'string' && GITHUB_REPOSITORY.test(name) ? name : null;
@@ -111,13 +108,13 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     }, ['why', 'decided_by', 'affects']),
     handler: async (input, { signal }) => {
       const source = context.source();
-      if (source !== 'typed' && source !== 'note') return refuse('no_change_in_this_turn');
+      if (source === null || source === 'goal') return refuse('no_change_in_this_turn');
       if (github() === null) return refuse('github_unknown');
       const list = edits(input.edits ?? []);
       const note = noteOf(input.note);
       const { why, affects, decided_by: decidedBy } = input;
       if (list === null || note === undefined || (list.length === 0 && note === null) || typeof why !== 'string' || typeof affects !== 'string' || why.trim() === '' || affects.trim() === '' || (decidedBy !== 'owner' && decidedBy !== 'pm')) return refuse('invalid_input');
-      if (source === 'note' && decidedBy === 'owner') return refuse('invalid_input', 'The owner said nothing in this turn, so you decide.');
+      if (source !== 'typed' && decidedBy === 'owner') return refuse('invalid_input', 'The owner said nothing in this turn, so you decide.');
       const line = (text: string) => text.replace(/\s+/gu, ' ').trim();
       const seen = context.seen();
       if (seen === null) return refuse('board_not_read', 'Call read_board first.');
@@ -209,6 +206,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
   const tools: readonly (HostTool & { readonly name: typeof PM_CHAT_TOOLS[number] })[] = [
     { ...readBoard, name: 'read_board' }, { ...changeBoard, name: 'change_board' }, { ...readIssue, name: 'read_issue' },
     { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' },
+    ...pmDispatchTools({ ...context, github, get, write: createGithubWrite({ env, run }) }),
   ];
   return Object.freeze(tools);
 }

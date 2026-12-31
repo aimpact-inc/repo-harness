@@ -306,6 +306,21 @@ describe("Desktop direction board", () => {
     await app.waitFor("id:pm-quote-P2");
   });
 
+  test("shows the work that the PM started and merged, with its instruction", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:direction-canvas-node-P2");
+    await app.press("id:direction-canvas-node-P2");
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input", "dispatch");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-action-dispatched-7");
+    const shown = app.texts().join("\n");
+    expect(shown).toContain("Started an agent on issue #7");
+    expect(shown).toContain("Goal: Keep a thought for later");
+    expect(shown).toContain("Merged pull request #12");
+    expect(shown).toContain("without a review");
+  });
+
   test("shows a note that the PM pinned, and a press points at it", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:direction-canvas-node-P2");

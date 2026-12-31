@@ -3,8 +3,7 @@
 // that its caller has not seen. The operators of one account write one after the other. GitHub has no conditional edit, so
 // a change that somebody else makes on GitHub in the second between the last read and the edit is lost.
 
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { isRecord } from '../../core/evidence/is-record';
@@ -13,8 +12,8 @@ import { holdsSecret, isPrivateBoardText } from '../../core/operator/public-boar
 import { BoardEditError, boardReport, changedEntries, finishBoard, REPORT_TO_COME, type BoardReason } from '../../core/operator/whiteboard-edit';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { ExclusiveLockContentionError, withCallerLock } from '../locking/exclusive-directory-lock';
-import { repoHarnessHome } from '../repo-harness-home';
 import { ghChildEnv, GH_TIMEOUT_MS, readDirectionBoard, type DirectionRepositoryCache } from './direction-collector';
+import { createGithubWrite } from './github-write';
 import { operatorStateDir } from './write-audit';
 
 /** The name of the PM that the first line of the board gets. */
@@ -69,21 +68,8 @@ export function createWhiteboardStore(options: WhiteboardStoreOptions): Whiteboa
     return readDirectionBoard({ id, github, env, run, signal, now: now() });
   };
 
-  /** The text goes through a private file: process arguments are visible to other programs and too short on Windows. */
-  const send = async (method: 'POST' | 'PATCH', path: string, body: string, jq: string, signal: AbortSignal): Promise<unknown> => {
-    const directory = join(operatorStateDir(env), 'whiteboard');
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const file = join(directory, `${randomUUID()}.json`);
-    try {
-      writeFileSync(file, JSON.stringify({ body }), { mode: 0o600, flag: 'wx' });
-      const result = await run('gh', ['api', '--method', method, path, '--input', file, '--jq', jq], { cwd: repoHarnessHome(env), env, timeout_ms: GH_TIMEOUT_MS, signal });
-      return result.ok ? JSON.parse(result.stdout) : null;
-    } catch {
-      return null;
-    } finally {
-      rmSync(file, { force: true });
-    }
-  };
+  const write = createGithubWrite({ env, run });
+  const send = (method: 'POST' | 'PATCH', path: string, body: string, jq: string, signal: AbortSignal) => write(method, path, { body }, jq, signal);
 
   /** `gh` prints the text of a jq string without quotes, so each filter here selects an object. */
   const comment = async (path: string, body: string, signal: AbortSignal): Promise<string | null> => {
