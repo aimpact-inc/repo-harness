@@ -1,5 +1,7 @@
 # Remove checks that do not protect an RH action
 
+RH reduces the attention a project needs from its users. It helps users and agents see the current state, the intended direction and the decisions that need them. RH is neither an agent nor a runtime. Before adding a gate, alert or approval, name the user decision it improves or the RH action it protects. Otherwise leave it out.
+
 ## Decision and evidence
 
 [Owner decision P35](https://github.com/aimpact-inc/repo-harness/issues/4620#issuecomment-8252028838): RH records state and supplies tools. The agent runtime controls the turns of the model. RH still protects what it reads, grants, writes and publishes.
