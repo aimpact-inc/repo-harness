@@ -1322,6 +1322,7 @@ import {
   type SpawnSyncOptionsWithStringEncoding,
   type SpawnSyncReturns,
 } from 'node:child_process';
+import { parse, resolve } from 'node:path';
 
 
 
@@ -1632,11 +1633,23 @@ export function gitSpawnSync(args: readonly string[], options: GitSpawnOptions =
   }
 }
 
-export function spawnGit(args: readonly string[], options: SpawnOptions & GitCallFields = {}): ChildProcess {
-  const { gitBin, env, direct: _direct, ...rest } = options;
+/**
+ * The arguments and the working directory of an asynchronous git child. The parent waits inside the spawn call until the
+ * child changed its directory, and macOS holds that change while its dialog asks for access to an external disk. Git
+ * itself changes to `cwd` after its start, so a dialog blocks only that child and never the event loop.
+ */
+function gitEntersDirectory(args: readonly string[], cwd: string | undefined): { readonly argv: string[]; readonly cwd: string | undefined } {
+  return cwd === undefined
+    ? { argv: [...args], cwd }
+    : { argv: ['-C', resolve(cwd), ...args], cwd: parse(process.execPath).root };
+}
+
+export function spawnGit(args: readonly string[], options: Omit<SpawnOptions, 'cwd'> & { readonly cwd?: string } & GitCallFields = {}): ChildProcess {
+  const { gitBin, env, cwd, direct: _direct, ...rest } = options;
   const childEnv = gitChildEnv(args, env);
   refuseProviderToken('spawnGit', args, childEnv);
-  return spawnRaw(resolveGitExecutable(gitBin, env), [...args], { ...rest, env: childEnv });
+  const entry = gitEntersDirectory(args, cwd);
+  return spawnRaw(resolveGitExecutable(gitBin, env), entry.argv, { ...rest, cwd: entry.cwd, env: childEnv });
 }
 
 /** Wait after SIGTERM before a timed-out async git call sends SIGKILL. */
@@ -1677,7 +1690,8 @@ export function gitExecFile(args: readonly string[], options: GitExecAsyncOption
     if (abortSignal?.aborted) { reject(new DOMException('git call aborted', 'AbortError')); return; }
     const childEnv = gitChildEnv(args, env);
     const values = hasProviderToken(childEnv ?? process.env) ? providerTokenValues(childEnv ?? process.env) : [];
-    const child = spawnRaw(resolveGitExecutable(gitBin, env), [...args], { cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    const entry = gitEntersDirectory(args, cwd);
+    const child = spawnRaw(resolveGitExecutable(gitBin, env), entry.argv, { cwd: entry.cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     watchGitChild(child, {
       timeoutMs: resolveGitTimeout(timeout),
       killGraceMs: GIT_KILL_GRACE_MS,
