@@ -26,7 +26,7 @@ When a PR changes `.archcontext/**`, `docs/architecture/**`, `docs/adr/**`, or `
 
 ### 2.2 Rounds
 
-A review has at most three rounds (round 3 runs only as one same-branch focused fix check after a round-2 blocking finding). Each round grades only changed PR lines.
+Allow at most three rounds for one objective across all replacement PRs. Count a dual review once. Use the issue and linked acceptance records, not the PR number. A replacement still needs fresh evidence for its own head. If the remaining rounds cannot cover that review, stop. Round 3 is only a focused fix check on the same branch after a blocking round 2. Grade only changed lines.
 
 1. **Round 1 (full tier review of one subject SHA).** Single-review heads take one claimed `PASS` row (`Model relation: different-family`, no `FAIL`). Dual heads (§1) launch `gatekeeper` and `reviewer` in parallel and need `PASS` rows from two distinct `acceptance record` comments carrying `Seat:`, `Tier:`, and `Findings:` for that `Subject`/`Round` (at least one `different-family`, no `FAIL`). Group findings by bug family and list sibling cases together. Under auto-pilot ([orchestrator.md §9.4](orchestrator.md#94-auto-pilot-mode)), the exact same Low-skip, single-review, and dual-review rules apply.
    - **New head:** Rows bind to their exact subject SHA (except carried round-1 `PASS` rows under rule 2). Do not merge `main` for a stale base. A clean merge of `main` with empty range-diff on the PR's own commits needs no new review; a conflict-resolving merge is a new head needing CI and a delta check (1 row for single-review, 2 parallel rows for dual).
@@ -34,7 +34,9 @@ A review has at most three rounds (round 3 runs only as one same-branch focused 
 3. **Round 3 or stop.** Merge on round 2 (or after a passing round-3 fix check) when only P2/P3 remain. After a round-2 blocking finding, order one focused fix check on the same PR (`Round: 3`, `Reading: fix check`) covering round-2 findings and hunks changed since that seat's last reviewed head:
    - **Confined single-seat round 3:** when one seat failed round 2, every hop's `fix_delta_files` is observed with no I1/I2/I3 path and no `touches:credentials`, rerun only the failing seat and carry the earlier `PASS`.
    - **Zero-carry dual-seat round 3:** on a dual head (`I1/I2/I3`, `touches:credentials`, or both seats failed round 2) with an observed round-2-to-round-3 delta, carry zero earlier `PASS` rows and run both `gatekeeper` and `reviewer` in parallel on the round-3 head.
-   - `review_round_cap` stops round 4. Close/redispatch or narrow the PR if round 3 fails, the delta is unobserved (`fix_delta_files === null`), a non-dual head fails both seats or crosses into I1/I2/I3 without dual eligibility, or `orchestrator` + `gatekeeper` log a joint scope decision.
+   - `review_round_cap` stops round 4. Stop and record the unresolved findings on the issue if round 3 fails, the delta is unobserved (`fix_delta_files === null`), a non-dual head fails both seats or crosses into I1/I2/I3 without dual eligibility, or `orchestrator` + `gatekeeper` log a joint scope decision.
+
+Do not redispatch the same work at the cap. Resume only after a recorded decision changes the scope or design. A new PR, branch or reviewer is not a new objective. A stop is not a PASS. Escalate unresolved I1/I2 to the owner.
 
 A P2 or P3 never blocks merge and opens no issue: the round records `PASS` with it, and the coordinator resolves each P2 thread with a `noted` reply (§6). A new P0 or a new P1 on I1/I2 goes to the owner as a notice.
 
@@ -68,6 +70,8 @@ The orchestrator collects both results with `rh board cosign --collect` ([orches
 | P1 | Wrong behavior or broken boundary | Inline thread; blocks merge |
 | P2 | Real defect below blocking bar | Inline thread; stays in `PASS` record, no fix round, no issue |
 | NIT (P3) | Improvement note | Review body only; no thread, no block |
+
+First identify the product action and the contract it breaks. For a runtime integration, distinguish what the product reads, writes, grants or publishes from what the model says or decides. Do not demand runtime policing, new text heuristics or proof of runtime safety outside that contract. Show the actual effect at the product boundary. Check the proposed fix against ordinary input it could reject.
 
 Only P0 and P1 block a merge (`src/core/review/finding-severity.ts`). Judge a PR on its own behavior and on I1, I2, and configured I3 paths.
 
