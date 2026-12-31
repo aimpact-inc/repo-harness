@@ -1,0 +1,119 @@
+import { expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { botRegistryPath, registerBot } from '../../src/effects/bot-registry';
+import { globalConfigurationPath } from '../../src/effects/configuration/global-configuration';
+import { readProjectPmConfiguration } from '../../src/effects/configuration/project-pm-configuration';
+
+function home() {
+  const root = mkdtempSync(join(tmpdir(), 'rh-project-pm-'));
+  const env = { HOME: root, REPO_HARNESS_HOME: join(root, '.repo-harness') };
+  const path = globalConfigurationPath(env);
+  const save = (config: unknown) => {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, JSON.stringify(config));
+  };
+  return { env, path, save, cleanup: () => rmSync(root, { force: true, recursive: true }) };
+}
+
+const claude = { harness: 'claude', model: 'opus' };
+const codex = { harness: 'codex', model: 'gpt-5.4' };
+const pi = { harness: 'pi', model: 'provider/model' };
+const pm = { pm_id: 'pm', bot_id: null, brains: [claude, codex] };
+
+test('an explicitly configured project PM has a stable identity across reads and project-local Brain changes', () => {
+  const h = home();
+  try {
+    h.save({ project_pm: { 'owner/repo': pm, 'owner/other': pm } });
+    const raw = readFileSync(h.path, 'utf8');
+    // Both entrances may read the same repository. The reader takes no session,
+    // entrance, caller binding or worktree path, and writes nothing.
+    const desktop = readProjectPmConfiguration('Owner/Repo', h.env)!;
+    const terminal = readProjectPmConfiguration('owner/repo', h.env)!;
+    const other = readProjectPmConfiguration('owner/other', h.env)!;
+    expect(desktop).toEqual(terminal);
+    expect(desktop.identity).toEqual({ repository: 'owner/repo', pm_id: 'pm' });
+    expect(desktop.bot_id).toBeNull();
+    expect(desktop.brains).toEqual([claude, codex]);
+    expect(readFileSync(h.path, 'utf8')).toBe(raw);
+    expect(existsSync(botRegistryPath(h.env))).toBe(false);
+
+    h.save({ project_pm: { 'owner/repo': { ...pm, brains: [pi, claude] }, 'owner/other': pm } });
+    const next = readProjectPmConfiguration('owner/repo', h.env)!;
+    expect(next.identity).toEqual(desktop.identity);
+    expect(next.brains).toEqual([pi, claude]);
+    expect(readProjectPmConfiguration('owner/other', h.env)).toEqual(other);
+  } finally { h.cleanup(); }
+});
+
+test('a future harness ID can be stored as a preference without claiming it is installed or eligible', () => {
+  const h = home();
+  try {
+    const future = { harness: 'future-harness', model: 'provider/future-model' };
+    h.save({ project_pm: { 'owner/repo': { ...pm, brains: [future, claude] } } });
+    const bytes = readFileSync(h.path, 'utf8');
+    const configured = readProjectPmConfiguration('owner/repo', h.env)!;
+    expect(configured.brains).toEqual([future, claude]);
+    expect(Object.keys(configured.brains[0]!).sort()).toEqual(['harness', 'model']);
+    expect(Object.keys(configured).sort()).toEqual(['bot_id', 'brains', 'identity']);
+    expect(readFileSync(h.path, 'utf8')).toBe(bytes);
+    expect(existsSync(botRegistryPath(h.env))).toBe(false);
+  } finally { h.cleanup(); }
+});
+
+test('an account Bot can attribute two project PMs without making their identities equal', () => {
+  const h = home();
+  try {
+    registerBot({ bot_id: 'shared', name: 'Shared', host: 'Dot' }, h.env);
+    h.save({ project_pm: {
+      'owner/repo': { ...pm, bot_id: 'shared' },
+      'other/repo': { ...pm, bot_id: 'shared' },
+    } });
+    const first = readProjectPmConfiguration('owner/repo', h.env)!;
+    const second = readProjectPmConfiguration('other/repo', h.env)!;
+    expect(first.bot_id).toBe(second.bot_id);
+    expect(first.identity).not.toEqual(second.identity);
+    expect(readProjectPmConfiguration('owner/new-repo', h.env)).toBeNull();
+  } finally { h.cleanup(); }
+});
+
+test('unconfigured projects do not acquire a PM or write a registry on read', () => {
+  const h = home();
+  try {
+    expect(readProjectPmConfiguration('owner/repo', h.env)).toBeNull();
+    expect(existsSync(h.path)).toBe(false);
+    registerBot({ bot_id: 'owner-bot', name: 'Bot', host: 'Dot' }, h.env);
+    expect(readProjectPmConfiguration('owner/repo', h.env)).toBeNull();
+    expect(existsSync(h.path)).toBe(false);
+    h.save({ project_pm: {} });
+    expect(readProjectPmConfiguration('owner/repo', h.env)).toBeNull();
+  } finally { h.cleanup(); }
+});
+
+test('invalid project config fails rather than selecting an inferred or default PM', () => {
+  const h = home();
+  try {
+    const valid = { 'owner/repo': pm };
+    for (const section of [
+      null,
+      [],
+      { 'Owner/Repo': pm },
+      { ...valid, 'Owner/Repo': pm },
+      { 'owner/repo': { ...pm, pm_id: '../escape' } },
+      { 'owner/repo': { ...pm, brains: [] } },
+      { 'owner/repo': { ...pm, brains: [claude, claude] } },
+      { 'owner/repo': { ...pm, brains: Array.from({ length: 33 }, (_, i) => ({ ...claude, model: `m-${i}` })) } },
+      { 'owner/repo': { ...pm, brains: [{ ...claude, harness: '../escape' }] } },
+      { 'owner/repo': { ...pm, brains: [{ ...claude, model: '--flag' }] } },
+      { 'owner/repo': { ...pm, brains: [{ ...claude, model: `ghp_${'A'.repeat(36)}` }] } },
+      { 'owner/repo': { ...pm, brains: [{ ...claude, granted: true }] } },
+      { 'owner/repo': { ...pm, assignment_id: 'execution' } },
+    ]) {
+      h.save({ project_pm: section });
+      expect(() => readProjectPmConfiguration('owner/repo', h.env)).toThrow('project_pm_invalid');
+    }
+    h.save({ project_pm: { 'owner/repo': { ...pm, bot_id: 'missing' } } });
+    expect(() => readProjectPmConfiguration('owner/repo', h.env)).toThrow('project_pm_bot_unknown');
+  } finally { h.cleanup(); }
+});
