@@ -131,7 +131,7 @@ export function layoutBoard(board: DirectionBoard, kept: Sides, measure: BoardMe
 }
 
 /** From the side of the parent, over the middle of the gap, to the near side of the entry. */
-function elbow(from: Rect, to: Rect, side: Side): Point[] {
+export function elbow(from: Rect, to: Rect, side: Side): Point[] {
   const start = { x: side === "right" ? from.x + from.width : from.x, y: from.y + from.height / 2 };
   const end = { x: side === "right" ? to.x : to.x + to.width, y: to.y + to.height / 2 };
   const middle = side === "right" ? end.x - COLUMN_GAP / 2 : end.x + COLUMN_GAP / 2;

@@ -65,7 +65,7 @@ export function fixturePm(board: Signal<string>): PmChatPorts {
       const id = `turn-${turns.length + 1}`;
       turns = [...turns, {
         turn_id: id, at: "2026-12-31T00:00:00.000Z", source: "typed", prompt: text, state: "running", reply: "", tool: "read_board", changes: [],
-        quotes: quotes.map((each) => ({ id: each, title: entries.find((entry) => entry.id === each)?.title ?? "Goal" })),
+        quotes: quotes.map((each) => ({ id: each, title: entries.find((entry) => entry.id === each)?.title ?? (each.startsWith("feature:") ? each.slice(8) : "Goal") })),
       }];
       return accepted(id);
     },

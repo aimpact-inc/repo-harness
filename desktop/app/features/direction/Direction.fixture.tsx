@@ -7,6 +7,7 @@ import { DirectionView } from "./DirectionView";
 import type { DirectionRead } from "./direction-api";
 import { BOARD_TEXT } from "./direction-board.fixture";
 import { fixturePm } from "./pm-chat.fixture";
+import { FEATURE_TREE } from "../feature-tree/feature-tree.fixture";
 
 const board = (body: string): DirectionRead => ({
   state: "ok",
@@ -55,6 +56,7 @@ mount(() => (
           entry={entry()}
           onEntry={(id) => entry.set(id)}
           read={async (_origin, repositoryId) => reads[repositoryId] ?? board(live())}
+          readTree={async (_origin, repositoryId) => (repositoryId === "github" ? { state: "unavailable", reason: "github_unavailable" } : { state: "ok", value: FEATURE_TREE })}
           chatPorts={(_origin, repositoryId) => pms.get(repositoryId)!}
         />
       </View>

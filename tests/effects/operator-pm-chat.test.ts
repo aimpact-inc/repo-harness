@@ -128,6 +128,8 @@ async function start(script: Script, noteInterval?: number) {
   const serve = async () => {
     const server = await startOperatorServer({
       port: 0, env, read_dev_activity: () => activity(id, world.fault), pm_chat: { home, open_session, run_process: github.run, read_github: () => world.github, note_interval_ms: noteInterval },
+      read_feature_tree: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_feature_tree', repository_id: id, collected_at: at, needs: [{ id: 'direction', name: 'See where it goes', journey: [], features: [
+        { id: 'pm-chat', name: 'Talk with the PM', story: null, scenarios: [], excludes: ['releases'], cancelled: null, state: 'doing', features: [] }] }] } }),
       read_direction: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_direction', repository_id: id, collected_at: at, issue: { number: 41, title: 'Direction', url: URL_41, updated_at: '2026-12-30T00:00:00Z', body: BOARD_TEXT } } }),
     });
     cleanups.push(() => server.close());
@@ -479,7 +481,7 @@ test('a second operator gives a met note no second turn', async () => {
   const host = () => {
     const env = { ...process.env, HOME: harness, REPO_HARNESS_HOME: harness };
     const own = createPmChatHost({
-      env, home: harness, read_github: () => 'owner/repo', read_docs: () => ({ state: 'unavailable', reason: 'docs_pending' }), read_work: async () => 'none',
+      env, home: harness, read_github: () => 'owner/repo', read_docs: () => ({ state: 'unavailable', reason: 'docs_pending' }), read_features: () => ({ state: 'unavailable', reason: 'direction_pending' }), read_work: async () => 'none',
       work_ports: () => ({ run_rh: async () => ({ ok: false, stdout: '', stderr: '' }), send: async () => {}, stop: async () => {} }),
       store: { ...createWhiteboardStore({ env, read_github: () => 'owner/repo' }), read: async () => ({ state: 'ready', snapshot }) },
       open_session: async () => ({
@@ -499,6 +501,14 @@ test('a second operator gives a met note no second turn', async () => {
   await first.settled();
   await expect(second.start(id, met)).rejects.toThrow('the note had its turn');
   expect(prompts).toHaveLength(1);
+});
+
+test('the owner points at a feature, and the PM gets its state and its limits', async () => {
+  const h = await start(() => 'I put it on the whiteboard.');
+  expect(await h.say('This is wrong.', ['P14', 'feature:pm-chat'])).toMatchObject({ quotes: [{ id: 'P14' }, { id: 'feature:pm-chat', title: 'Talk with the PM' }] });
+  expect(h.prompts[0]).toContain('On the feature tree: See where it goes > Talk with the PM (feature:pm-chat, in work)\nOut of scope: releases');
+  expect(h.prompts[0]).toContain('Manual trial');
+  expect(await h.say('gone', ['feature:gone'])).toEqual([409, 'quote_missing']);
 });
 
 test('the owner has the PM write the goal, and the turn keeps the goal before it', async () => {
