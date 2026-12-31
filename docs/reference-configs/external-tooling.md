@@ -725,6 +725,10 @@ head SHA, full binary diff fingerprint, installed helper fingerprint, and PR
 number. The seal has no receipt field. It never owns provider credentials or
 starts a reviewer.
 
+The local `fingerprint` command reports identity, not publication readiness.
+`ship-worktrees` runs `pre-push` on the same frozen head before publication.
+A merge seal still requires the publication checks.
+
 Runtime setup installs no merge-gate skill, agent, or provider
 runtime. Caller `HOME`, helper-source, and runner environment overrides are ignored for
 the protected ship/gate helpers. The official runner pins Bash, Git, and Bun;
