@@ -5,7 +5,6 @@ import {
   ARCHCONTEXT_IDENTITY_OWNERS,
   type ArchcontextCapabilityContext,
   type ArchcontextOwnerLookup,
-  type ArchcontextResolveCache,
   type ArchctxProviderOptions,
   type ArchitecturePathOwnersRead,
 } from '../../core/architecture/contracts';
@@ -15,6 +14,7 @@ import {
   capabilityRegistryFromNativeContext,
   normalizeCapabilityPath,
   type ArchcontextCapabilityResolution,
+  type ArchcontextPathOwner,
   type Capability,
   type CapabilityPathResolution,
   type CapabilityRegistryDiagnostic,
@@ -94,11 +94,6 @@ function prepareQueries(repoRoot: string, inputPaths: readonly string[]) {
   return { diagnostics, paths, queries: paths.map((path) => (isDirectory(repoRoot, path) ? `${path}/` : path)) };
 }
 
-/** The exact query lines archctx receives; a directory becomes `dir/`. Callers key caches on them. */
-export function archcontextResolveQueries(repoRoot: string, inputPaths: readonly string[]): string[] {
-  return prepareQueries(repoRoot, inputPaths).queries;
-}
-
 /**
  * Resolves path owners through the package-local `archctx resolve --paths-from`,
  * the only ownership authority under `capability_source: archcontext`. One
@@ -108,19 +103,15 @@ export function archcontextResolveQueries(repoRoot: string, inputPaths: readonly
  * A process, version or runtime failure throws; callers fail closed. An archctx
  * error envelope is an `invalid` result with `ARCHCONTEXT_MODEL_REJECTED`. Inside a read-only
  * observation archctx never starts: the result is `unavailable` instead.
- * With a cache, archctx receives only the queries the cache cannot answer.
  */
 export function resolveArchcontextCapabilityPaths<C extends { readonly id: string } = Capability>(
   repoRoot: string,
   owners: ArchcontextOwnerLookup<C>,
   inputPaths: readonly string[],
   options: ArchctxProviderOptions = {},
-  cache?: ArchcontextResolveCache,
 ): CapabilityPathResolution<C> {
   const { diagnostics, paths, queries } = prepareQueries(repoRoot, inputPaths);
-  const answers = new Map(cache?.lookup(queries) ?? []);
-  const misses = queries.filter((query) => !answers.has(query));
-  if (misses.length > 0 && currentReadonlyObservation()) {
+  if (queries.length > 0 && currentReadonlyObservation()) {
     return {
       status: 'unavailable',
       capabilityIds: [],
@@ -133,18 +124,17 @@ export function resolveArchcontextCapabilityPaths<C extends { readonly id: strin
       }],
     };
   }
-  if (misses.length > 0) {
-    const read = resolveArchitecturePaths(repoRoot, misses, options, RESOLVE_TIMEOUT_MS);
+  let answers: ArchcontextPathOwner[] = [];
+  if (queries.length > 0) {
+    const read = resolveArchitecturePaths(repoRoot, queries, options, RESOLVE_TIMEOUT_MS);
     if (!read.ok) {
       // archctx ran and rejected the model: the model needs repair. This is a registry fault, not an unavailable runtime.
       const rejected: CapabilityRegistryDiagnostic = { code: 'ARCHCONTEXT_MODEL_REJECTED', path: '.archcontext/model/nodes', message: `archctx resolve rejected the model: ${read.error.code}: ${read.error.message}` };
       return { status: 'invalid', capabilityIds: [], matches: [], unmappedPaths: [], diagnostics: [...diagnostics, rejected] };
     }
-    const resolved = new Map(read.owners.map(({ matched, ambiguous, owningCapabilityId, candidates }, index) => [misses[index]!, { matched, ambiguous, owningCapabilityId, candidates }]));
-    cache?.store(resolved);
-    for (const [query, result] of resolved) answers.set(query, result);
+    answers = read.owners.map(({ matched, ambiguous, owningCapabilityId, candidates }, index) => ({ matched, ambiguous, owningCapabilityId, candidates, path: paths[index]! }));
   }
-  const resolution = capabilityPathResolutionFromArchcontextOwners(owners, queries.map((query, index) => ({ ...answers.get(query)!, path: paths[index]! })));
+  const resolution = capabilityPathResolutionFromArchcontextOwners(owners, answers);
   if (diagnostics.length === 0) return resolution;
   return { ...resolution, status: 'invalid', diagnostics: [...diagnostics, ...resolution.diagnostics] };
 }

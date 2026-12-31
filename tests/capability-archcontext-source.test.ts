@@ -13,8 +13,10 @@ import {
 import { archcontextResolveFailure, formatArchcontextCapabilityError, readArchcontextCapabilityAuthority, resolveArchcontextCapabilityPaths } from "../src/effects/architecture/archcontext-owners";
 import { capabilityOwnershipBlocker, capabilityOwnershipNextAction } from "../src/core/capabilities/ownership-blocker";
 import { readArchitectureNativeContext } from "../src/effects/architecture/architecture-read";
-import { ARCHITECTURE_CONTRACT_VERSION } from "../src/core/architecture/contracts";
+import { ARCHITECTURE_CONTRACT_VERSION, ARCHCONTEXT_IDENTITY_OWNERS } from "../src/core/architecture/contracts";
 import { ArchctxClientError } from "../src/core/architecture/projection";
+import { capabilityIdsForPathGroups } from "../src/effects/state/state-capability-ownership";
+import { readWorkflowPolicy } from "../src/effects/state/state-policy";
 import { withReadonlyObservation } from "../src/effects/readonly-observation";
 import { pluginSelectionEnv } from "./helpers/install-ownership";
 
@@ -777,3 +779,41 @@ describe("capability source: native status and ownership", () => {
   }, 60_000);
 
 });
+
+test("state ownership re-reads a same-HEAD rejected and restored model without a warm observation answer", () => {
+  const cwd = archcontextWorkspace("capability-source-fresh-ownership");
+  try {
+    const flow = ".archcontext/model/flows/flow.apps-web.web.yaml";
+    const original = yaml(["schemaVersion: archcontext.flow/v1", "id: flow.apps-web.web", "capabilityId: capability.apps-web.web", "name: Fixture flow", "applicability: not-applicable", "rationale: Fixture has no process flow"]);
+    writeFile(cwd, flow, original);
+    writeFile(cwd, "apps/web/page.tsx", "export {};\n");
+    execFileSync("git", ["add", "."], { cwd });
+    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-m", "flow"], { cwd });
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+    const policy = readWorkflowPolicy(cwd);
+    const path = "apps/web/page.tsx";
+    const groups = [[path], [path, "AGENTS.md"], []] as const;
+    const read = () => capabilityIdsForPathGroups(cwd, groups, policy);
+    const direct = () => resolveArchcontextCapabilityPaths(cwd, ARCHCONTEXT_IDENTITY_OWNERS, [path]);
+    const before = read();
+    expect(before[0]).toMatchObject({ registryStatus: "valid", ids: ["apps-web-web"], blocker: null });
+    expect(before[1]?.ids).toEqual(["apps-web-web", "public-surface-root-router"]);
+    expect(direct().status).toBe("valid");
+    writeFile(cwd, flow, original.replace("not-applicable", "required"));
+    expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim()).toBe(head);
+    const rejected = direct();
+    expect(rejected.status).toBe("invalid");
+    expect(rejected.diagnostics.map((x) => x.code)).toContain("ARCHCONTEXT_MODEL_REJECTED");
+    const current = read();
+    for (const result of current.slice(0, 2)) expect(result).toMatchObject({ registryStatus: "invalid", ids: [], matches: [], blocker: { key: "capability_registry:invalid", code: "ARCHCONTEXT_MODEL_REJECTED" } });
+    expect(current[2]).toMatchObject({ registryStatus: "valid", ids: [], blocker: null });
+    writeFile(cwd, flow, original);
+    expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim()).toBe(head);
+    expect(read()).toEqual(before);
+    let started = 0;
+    const observed = withReadonlyObservation({ readFile: (p) => readFileSync(p), readDirectory: (p) => readdirSync(p), validatePath: () => {}, exec: () => { started++; throw new Error("unexpected process"); } }, read);
+    expect(started).toBe(0);
+    for (const result of observed.slice(0, 2)) expect(result).toMatchObject({ registryStatus: "invalid", ids: [], matches: [], blocker: { key: "capability_ownership:unavailable", code: "ARCHCONTEXT_RESOLVE_UNAVAILABLE" } });
+    expect(observed[2]).toMatchObject({ registryStatus: "valid", ids: [], blocker: null });
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+}, 60_000);
