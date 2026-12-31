@@ -76,6 +76,8 @@ export interface PmChat {
   readonly failure: Accessor<OperatorWriteFailure | null>;
   /** The goal in work, with the text that it started from; null when nobody edits it. */
   readonly goalDraft: Accessor<GoalDraft | null>;
+  /** The saved goal and the PM admission are separate facts. */
+  readonly goalFollowUp: Accessor<boolean | null>;
   readonly setDraft: (text: string) => void;
   /** An empty message points at the last pressed box. A begun message collects every pressed box. */
   readonly quote: (id: string) => void;
@@ -93,7 +95,7 @@ export interface PmChat {
 }
 
 /** What the reader wrote stays when they look at another page and come back. */
-const drafts = new Map<string, { readonly draft: string; readonly quotes: readonly string[]; readonly goal: GoalDraft | null; readonly pending: PendingAdmission | null }>();
+const drafts = new Map<string, { readonly draft: string; readonly quotes: readonly string[]; readonly goal: GoalDraft | null; readonly goalFollowUp: boolean | null; readonly pending: PendingAdmission | null }>();
 
 const reportsOf = (view: PmThreadView) => view.entries.flatMap(({ receipt }) => {
   const result = receipt.settlement;
@@ -111,6 +113,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const draft = signal(kept?.draft ?? "");
   const quotes = signal<readonly string[]>(kept?.quotes ?? []);
   const goalDraft = signal<GoalDraft | null>(kept?.goal ?? null);
+  const goalFollowUp = signal<boolean | null>(kept?.goalFollowUp ?? null);
   const busy = signal(false);
   const failure = signal<OperatorWriteFailure | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -119,7 +122,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const stopIds = new Map<string, string>();
   let failedStop: PmStopTarget | null = null;
 
-  const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), goal: goalDraft(), pending: pending() }))); };
+  const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), goal: goalDraft(), goalFollowUp: goalFollowUp(), pending: pending() }))); };
   const acknowledge = () => {
     pending.set(null);
     draft.set("");
@@ -191,7 +194,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   };
 
   return {
-    view, before, pending, unread, draft, quotes, busy, failure, goalDraft,
+    view, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
     setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
     quote: (id) => set(() => {
       if (untracked(() => pending() || busy())) return;
@@ -252,13 +255,17 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
     },
     latest: () => { before.set(null); void read(); },
     editGoal: (next) => set(() => {
+      if (next !== null && untracked(() => goalDraft()) === null) goalFollowUp.set(null);
       goalDraft.set(next);
       if (next === null) failure.set(null);
     }),
     saveGoal: async (shown) => {
       const goal = pmChatText(untracked(() => goalDraft())?.text ?? "");
       if (goal === "") return false;
-      const saved = await write(() => ports.changeGoal(shown, goal), () => goalDraft.set(null));
+      const saved = await write(() => ports.changeGoal(shown, goal), (value) => {
+        goalDraft.set(null);
+        goalFollowUp.set(value.pm_accepted);
+      });
       // A refusal can mean that the page shows an old goal.
       onBoardChanged();
       return saved;

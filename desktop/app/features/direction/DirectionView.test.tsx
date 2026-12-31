@@ -359,10 +359,28 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-goal-save");
     await app.waitUntil(() => !app.shows("id:pm-goal-editor"));
     await app.waitUntil(() => app.texts().join("\n").includes("One look gives the direction."));
+    await app.waitFor("id:pm-goal-follow-up");
+    expect(app.texts().join("\n")).toContain("Goal saved. PM follow-up not confirmed.");
+    expect(app.shows("id:pm-goal-save")).toBe(false);
+    expect(app.shows("id:pm-turn-1")).toBe(false);
     await app.press("id:pm-fold");
     await app.waitUntil(() => !app.shows("id:pm-chat"));
     await app.press("id:direction-canvas-node-P2");
     await app.waitFor("id:pm-quote-P2");
+  });
+
+  test("distinguishes accepted goal follow-up from completion", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.press("id:fixture-goal-accepted");
+    await app.waitFor("id:direction-canvas-node-G");
+    await app.press("id:direction-canvas-node-G");
+    await app.press("id:pm-goal-edit");
+    await app.type("id:pm-goal-input", "A confirmed goal edit.");
+    await app.press("id:pm-goal-save");
+    await app.waitFor("id:pm-goal-follow-up");
+    expect(app.texts().join("\n")).toContain("Goal saved. PM follow-up accepted.");
+    expect(app.shows("id:pm-goal-editor")).toBe(false);
+    expect(app.shows("id:pm-turn-1")).toBe(false);
   });
 
   test("shows the work that the PM started and merged, with its instruction", async () => {

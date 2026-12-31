@@ -40,8 +40,8 @@ const reads: Readonly<Record<string, DirectionRead>> = {
   github: { state: "unavailable", reason: "github_unavailable" },
 };
 
-const names = ["board", ...Object.keys(reads)];
-const pms = new Map(names.map((name) => [name, fixturePm(live)]));
+const names = ["board", "goal-accepted", ...Object.keys(reads)];
+const pms = new Map(names.map((name) => [name, fixturePm(live, name === "goal-accepted")]));
 const shown = signal("board");
 const entry = signal<string | null>(null);
 

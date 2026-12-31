@@ -12,7 +12,7 @@ const TIME = "2026-12-31T00:00:00.000Z";
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 
 /** A durable queue fixture with FIFO processing and exact request-ID readback after a lost admission response. */
-export function fixturePm(board: Signal<string>): PmChatPorts {
+export function fixturePm(board: Signal<string>, goalAccepted = false): PmChatPorts {
   let rows: readonly PmThreadEntry[] = [];
   let requestCount = 0;
   const lostOnce = new Set<string>();
@@ -85,7 +85,7 @@ export function fixturePm(board: Signal<string>): PmChatPorts {
       const old = readBoardText(board()).goal.sentence;
       if (before !== old) return refused("goal_changed");
       board.set(board().replace(old, goal));
-      return { state: "ok", value: { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_GOAL_KIND, report: REPORT, pm_accepted: false } };
+      return { state: "ok", value: { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_GOAL_KIND, report: REPORT, pm_accepted: goalAccepted } };
     },
   };
 }

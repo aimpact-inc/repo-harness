@@ -380,6 +380,11 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
           </If>
         )}
       </Each>
+      <If when={chat.goalFollowUp() !== null}>
+        <Text testID="pm-goal-follow-up" class={`text-xs ${chat.goalFollowUp() ? "text-muted-foreground" : "text-warning-text"}`}>
+          {t(chat.goalFollowUp() ? "pm.goal.followUpAccepted" : "pm.goal.followUpUnconfirmed")}
+        </Text>
+      </If>
       <If when={chat.failure()}>
         {(failure) => (
           <Alert testID="pm-failure" variant="destructive" live>
