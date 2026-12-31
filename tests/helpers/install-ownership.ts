@@ -101,14 +101,19 @@ export function seedPathRecords(env: NodeJS.ProcessEnv, records: Readonly<Record
   })));
 }
 
-/** Record the Pi settings entry of `source` under owner `pi`, as the ledger holds an entry that an earlier release wrote. */
-export function recordPiEntry(source: string, env: NodeJS.ProcessEnv): void {
+/** Record the Pi settings entries of `sources` under owner `pi`, as the ledger holds entries that an earlier release wrote. */
+export function recordPiEntries(sources: readonly string[], env: NodeJS.ProcessEnv): void {
   const settings = join(piAgentDir(env.HOME!, env), 'settings.json');
-  const selector = `packages[${source}]`;
   const content = readFileSync(settings, 'utf-8');
-  const range = jsonFragment.locate(content, selector)!;
-  openHostConfigGate({ env }).adopt(settings, { backup: null, externalChange: false,
-    fragments: [{ owner: 'pi', selector, kind: 'add', inserted: content.slice(range.start, range.end) }] });
+  openHostConfigGate({ env }).adopt(settings, { backup: null, externalChange: false, fragments: sources.map((source) => {
+    const selector = `packages[${source}]`;
+    const range = jsonFragment.locate(content, selector)!;
+    return { owner: 'pi', selector, kind: 'add', inserted: content.slice(range.start, range.end) };
+  }) });
+}
+
+export function recordPiEntry(source: string, env: NodeJS.ProcessEnv): void {
+  recordPiEntries([source], env);
 }
 
 /**

@@ -190,7 +190,7 @@ describe("capability resolver", () => {
       expect(res.status).toBe(1);
       expect(res.stdout).toBe("");
       expect(res.stderr).toContain("missing capability registry: .ai/context/capabilities.json");
-      expect(res.stderr).toContain("bun scripts/capability-resolver.ts validate");
+      expect(res.stderr).toContain("rh run capability-resolver validate");
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

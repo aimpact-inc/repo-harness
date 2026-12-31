@@ -17,6 +17,7 @@ function isRemotePiPackageSource(source: string): boolean {
 }
 
 /** The package of the retired antigravity-acp provider, by npm spec or Git URL (owner, 2026-12-11). */
+const RETIRED_ANTIGRAVITY_ACP_PACKAGE = /(?:^npm:|\/)pi-antigravity-acp-provider(?:\.git)?(?:[@#].*)?\/?$/u;
 
 export function piPackagePresent(
   source: string,
@@ -31,8 +32,10 @@ export function piPackagePresent(
   return sources.some(entry => realPathOrResolved(resolve(agentDir, entry)) === expected);
 }
 
+export const RETIRED_PI_PROVIDER_STEP = 'release retired Pi provider package';
+
 export interface PiPackageStep {
-  readonly step: 'install Pi package' | 'remove retired Pi provider package';
+  readonly step: 'install Pi package' | typeof RETIRED_PI_PROVIDER_STEP;
   readonly status: 'ok' | 'skipped' | 'failed';
   readonly detail: string;
   readonly command?: readonly string[];
@@ -189,4 +192,32 @@ export function removePiPackage(source: string, recorded: string, env: NodeJS.Pr
     const edit = removeJsonFragment(content, selector);
     replaceTarget(path, Buffer.from(content.slice(0, edit.at) + edit.inserted + content.slice(edit.at + edit.removed.length), 'utf8'), expectedOf(observation, path));
   });
+}
+
+/** The recorded sources of the retired antigravity-acp provider, each with the Pi command that removes the package. */
+export function planRetiredPiProvider(env: NodeJS.ProcessEnv = process.env, gate: HostConfigGate = openHostConfigGate({ env, preview: true })): readonly { readonly source: string; readonly command: string }[] {
+  return ownedPiPackages(env, gate).filter((source) => RETIRED_ANTIGRAVITY_ACP_PACKAGE.test(source)).map((source) => ({ source, command: `pi remove ${source}` }));
+}
+
+export function formatRetiredPiProviderPreview(retired: ReturnType<typeof planRetiredPiProvider>): string[] {
+  return retired.map(({ source, command }) => `[pi] would give up the record of the retired provider ${source} and leave the Pi settings unchanged. If the package is still installed, run: ${command}`);
+}
+
+/**
+ * `rh update` gives up its record of the antigravity-acp provider, because the owner retired that provider. It does not
+ * change the Pi settings: rh can't tell its own entry from the same entry that the user installed later, and the rollback
+ * of an older parent can bring the record back (#4664). The detail names the Pi command that removes the package.
+ */
+export function retirePiAntigravityAcpPackage(env: NodeJS.ProcessEnv = process.env): PiPackageStep {
+  const base = { step: RETIRED_PI_PROVIDER_STEP, created: false } as const;
+  try {
+    const gate = openHostConfigGate({ env });
+    const retired = planRetiredPiProvider(env, gate);
+    if (retired.length === 0) return { ...base, source: '', status: 'skipped', detail: 'no recorded entry of the retired provider' };
+    gate.releaseFragments(piSettingsPath(env), 'pi', retired.map(({ source }) => piPackageSelector(source, env)));
+    const commands = retired.map(({ command }) => command).join('; ');
+    return { ...base, source: retired.map(({ source }) => source).join(', '), status: 'ok', detail: `rh no longer uses this provider and left the Pi settings unchanged. If the package is still installed, run: ${commands}` };
+  } catch (error) {
+    return { ...base, source: '', status: 'failed', detail: (error as Error).message };
+  }
 }

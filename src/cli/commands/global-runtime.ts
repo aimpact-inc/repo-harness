@@ -4,15 +4,16 @@ import { importBunBootstrapRecord } from "../../effects/host-config/tools";
 import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
 import { PACKAGE_ROOT } from "../installer/package-root";
 import { bunGlobalPackageRoot } from "../installer/skill-projection";
-import { installPiPackage } from '../installer/pi-package';
+import { installPiPackage, retirePiAntigravityAcpPackage } from '../installer/pi-package';
 import { migrateSeatsConfiguration } from '../../effects/board/seats-dispatch/seats-migration';
 import { delimiter } from "path";
 import { applyGlobalContextRefresh, globalRuntimeContextHosts, preflightGlobalContextRefresh } from "../installer/global-context";
 import { syncCrossReviewSkills } from "./init";
 import { hasRecordedAntigravityState } from "../installer/targets/antigravity";
 import { withHostConfigTransaction, recoverRetiredAgentFleet, recoverRetiredWazaRules, requireInstallState, retireClaudeHookAdapters } from "../installer/install-profile";
+import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from "../installer/codegraph-retirement";
 import { adoptReleasedHooks } from "../installer/released-hook-adoption";
-import { enabledPlugins, readRecordedInstallState } from "../../effects/host-config/install-state";
+import { enabledPlugins, readRecordedInstallState, type InstallProfile } from "../../effects/host-config/install-state";
 import { ownerEnabled } from "../../core/skill-surface/plugin-manifest";
 import { REMOTE_ONLY_GUIDANCE } from "../installer/command-environment";
 import { HC_MIN_VERSION, HC_RELEASE_ASSETS } from "../../core/terminal/herdr-pin";
@@ -22,12 +23,12 @@ import { projectAvailableAntigravitySkills, refreshAntigravityRuntime } from './
 import { BUN_BOOTSTRAP_STEP, bindBunRuntimeEnv, ensureSupportedBunRuntime, resolveBunExecutable } from './global-runtime/bun-runtime';
 import { reconcileWithInstalledCandidate } from './global-runtime/candidate-handoff';
 import { installCli } from './global-runtime/cli-install';
-import { MIGRATE_SEATS_STEP, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
+import { MIGRATE_AUTOPILOT_STEP, MIGRATE_SEATS_STEP, migrateAutopilotStates, removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
 import { installMermaidSkill } from './global-runtime/external-skills';
 import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
 import { configureArchitectureProjection, reconcileManagedRuntime } from './global-runtime/managed-runtime';
-import { findRetiredCliCalls, retireCliLink, retirePluginSkillsStep } from './global-runtime/retired-surfaces';
+import { findRetiredCliCalls, retireCliLink, retireFleet, retirePluginSkillsStep, retireWazaHostSurfacesStep } from './global-runtime/retired-surfaces';
 import { commandEnv, finalizeRuntimeResult, homeDir, hostIds, withProcessEnv } from './global-runtime/shared';
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
@@ -38,9 +39,9 @@ export { findInstalledPackageRoot, readPackageManifest, reconcileManagedArchctx,
 export type { PackageManifest } from './global-runtime/managed-runtime';
 export { CANDIDATE_RECONCILE_STEP, reconciledByCandidate } from './global-runtime/candidate-handoff';
 export { updateLeftoverSummary, updateRegisteredUpgradeSummary } from './global-runtime/upgrade-summary';
-export { RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_PLUGIN_SKILLS_STEP } from './global-runtime/retired-surfaces';
+export { RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_PLUGIN_SKILLS_STEP, RETIRED_WAZA_HOST_SURFACES_STEP } from './global-runtime/retired-surfaces';
 export { GLOBAL_RULES_REFRESH_STEP, RUNTIME_IGNORE_RULES_STEP, configureProtectedHelperPlatform } from './global-runtime/host-setup';
-export { VERIFY_SEATS_CONFIG_STEP } from './global-runtime/configuration';
+export { VERIFY_SEATS_CONFIG_STEP, removeBrainRootConfiguration } from './global-runtime/configuration';
 export { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 export type { HerdrCoreInstallInput, HerdrCoreInstallResult } from './global-runtime/herdr-core';
 export { installAntigravityRuntime } from './global-runtime/antigravity';
@@ -64,6 +65,11 @@ class RuntimeSetupFailure extends Error {
 export function runGlobalRuntimeSetup(opts: GlobalRuntimeOptions = {}): GlobalRuntimeResult {
   const env = opts.env ?? process.env;
   requireHome(env);
+  if (opts.transaction === undefined) {
+    let recordedProfile: InstallProfile | undefined;
+    try { recordedProfile = readRecordedInstallState(env)?.profile; } catch { recordedProfile = undefined; }
+    assertCodegraphRetirementGate(env, runtimeCodegraphGateHosts(opts.target ?? 'both'), { profile: opts.profile ?? recordedProfile ?? 'local' });
+  }
   if (opts.transaction !== undefined) return withHostConfigFileTransaction(opts.transaction, () => runGlobalRuntimeSetupInTransaction(opts));
   if (opts.plugins === undefined) requireInstallState(env);
   const profile = opts.profile ?? readRecordedInstallState(env)?.profile ?? 'local';
@@ -150,6 +156,30 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
       steps.push({ step: MIGRATE_SEATS_STEP, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
       return finalizeRuntimeResult(steps);
     }
+    const docsStep = 'remove retired docs host settings';
+    try {
+      const removed = removeDocsHostConfiguration(env, opts.runtimeLock, beforeWrite);
+      steps.push({ step: docsStep, status: removed ? 'ok' : 'skipped', detail: removed ? 'Removed docs host settings.' : 'No docs host settings.' });
+    } catch (error) {
+      steps.push({ step: docsStep, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
+      return finalizeRuntimeResult(steps);
+    }
+    const brainStep = 'remove the retired brainRoot configuration key';
+    try {
+      const removed = removeBrainRootConfiguration(env, opts.runtimeLock, beforeWrite);
+      steps.push({ step: brainStep, status: removed ? 'ok' : 'skipped', detail: removed ? 'Removed brainRoot; every other configuration byte stays.' : 'No brainRoot key.' });
+    } catch (error) {
+      steps.push({ step: brainStep, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
+      return finalizeRuntimeResult(steps);
+    }
+    try {
+      const backups = migrateAutopilotStates(env, cwd);
+      steps.push({ step: MIGRATE_AUTOPILOT_STEP, status: backups.length > 0 ? 'ok' : 'skipped',
+        detail: backups.length > 0 ? `Removed the retired fields. Saved each old state: ${backups.join(', ')}.` : 'No auto-pilot state migration required.' });
+    } catch (error) {
+      steps.push({ step: MIGRATE_AUTOPILOT_STEP, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
+      return finalizeRuntimeResult(steps);
+    }
   }
 
   const protectedHelperPlatform = configureProtectedHelperPlatform(cwd, bunExecutable, env, process.platform, opts.runtimeLock);
@@ -192,6 +222,16 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
 
   if (hostAdapters) steps.push(installHostAdapters(target, env, opts.overrides));
   else steps.push({ step: HOST_ADAPTERS_STEP, status: "skipped", detail: profile === 'cloud' ? 'cloud profile' : 'disabled' });
+
+  // One-shot migration strictly in `rh update`: remove unchanged rh-recorded Waza rule files
+  // and release Waza skill/lock ledger ownership before Antigravity refresh projects skills.
+  if (updateMode && opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
+    const retirement = retireWazaHostSurfacesStep(env, opts.transaction, target);
+    if (retirement) {
+      steps.push(retirement);
+      if (retirement.status === "failed") return finalizeRuntimeResult(steps);
+    }
+  }
 
   if (opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
     const retirement = retirePluginSkillsStep(env, opts.transaction);
@@ -254,7 +294,18 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   if (steps.every((step) => step.status !== 'failed')) {
     steps.push(installPiPackage(bunGlobalPackageRoot(env)!, piSelected && target === 'both' && hostAdapters, env));
   }
+  if (steps.every((step) => step.status !== 'failed')) {
+    const retiredProvider = retirePiAntigravityAcpPackage(env);
+    if (retiredProvider.status !== 'skipped') steps.push(retiredProvider);
+  }
   steps.push(...writeRuntimeIgnoreRules(env, updateMode));
+  if (opts.transaction !== undefined && steps.every(step => step.status !== 'failed')) {
+    const retirement = retireFleet(env, opts.transaction);
+    if (retirement) steps.push(retirement);
+  }
+  if (opts.transaction !== undefined && steps.every(step => step.status !== 'failed')) {
+    recordFreshHostCodegraphMarkers(env, runtimeCodegraphGateHosts(target));
+  }
   // Last, and only after every other step passed: a failed update keeps the previous command.
   if (updateMode && steps.every(step => step.status !== 'failed')) steps.push(retireCliLink(env));
   return finalizeRuntimeResult(steps);

@@ -61,7 +61,6 @@
       "capability-resolver.ts"
     ],
     "internal": [
-      "capability-resolver",
       "contract-worktree",
       "contract-worktree-runtime",
       "ship-worktrees",
@@ -341,7 +340,7 @@
             ".ai/context/capability-source-map.json",
             "docs/spec.md"
           ],
-          "summary": "Remove the capability source map without entries and the product spec placeholder when Git HEAD holds the same bytes; the first real entry or spec creates the file again.",
+          "summary": "Remove the capability source map without entries and the product spec placeholder when Git HEAD holds the same bytes.",
           "retiredBy": "4447",
           "location": "project"
         },

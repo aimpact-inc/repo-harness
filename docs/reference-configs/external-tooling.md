@@ -922,7 +922,7 @@ reports the `capability_registry:invalid` blocker. Under `registry`, a committed
 `docs/architecture/.projection-manifest.json` owns the module pages: a
 capability's `architecture_module` and `module_document` are the
 `entity-summary` page that the manifest projects for `capability.<domain>.<name>`,
-or `null`, and the registry value is not read. `bun scripts/capability-resolver.ts validate`
+or `null`, and the registry value is not read. `rh run capability-resolver validate`
 then reports a page under `docs/architecture/modules/` as an orphan only when
 the manifest does not project it. A read-only observation does not
 start archctx. It reports `capability_ownership:unavailable`. The standalone helper copy
@@ -1260,7 +1260,7 @@ existing diagnostic codes. Shared anchors are not duplicates.
 
 ### Node/v2 export round-trip
 
-`bun scripts/capability-resolver.ts export --format archcontext-nodes-v2`
+`rh run capability-resolver export --format archcontext-nodes-v2`
 emits complete `archcontext.node/v2` capability nodes. Existing directory
 prefixes become explicit `<dir>/**` selectors, while file prefixes remain exact.
 The exported `extensions.contractFiles`, `lspProfile`, and `verification` fields

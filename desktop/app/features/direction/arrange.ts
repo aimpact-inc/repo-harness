@@ -108,6 +108,29 @@ function crossings(plan: Plan, first: number, later: number, sides: readonly (0 
   return count;
 }
 
+/**
+ * How many crossings two items add when they change places: `crossings` in the new order less `crossings` in the old
+ * one. This is most of the work of a large chart, so it compares each pair of lines once and reads each place once.
+ */
+function exchanged(plan: Plan, first: number, later: number): number {
+  const { near, place } = plan;
+  let count = 0;
+  for (let side = 0; side < 2; side++) {
+    const own = near[first]![side]!;
+    const other = near[later]![side]!;
+    plan.left -= 2 * (1 + own.length * other.length);
+    for (let a = 0; a < own.length; a++) {
+      const from = place[own[a]!.other]!;
+      for (let b = 0; b < other.length; b++) {
+        const to = place[other[b]!.other]!;
+        if (to > from) count++;
+        else if (to < from) count--;
+      }
+    }
+  }
+  return count;
+}
+
 /** Puts each item where the middle of what it joins on one side is in the order there. */
 function follow({ near, layers, place }: Plan, side: 0 | 1): void {
   for (const layer of side ? [...layers].reverse() : layers) {
@@ -139,8 +162,7 @@ function sift(plan: Plan): void {
         for (const step of [-1, 1]) {
           let change = 0;
           for (let at = from + step; at >= 0 && at < layer.length; at += step) {
-            const [first, later] = step < 0 ? [layer[at]!, own] : [own, layer[at]!];
-            change += crossings(plan, later, first) - crossings(plan, first, later);
+            change += step < 0 ? exchanged(plan, layer[at]!, own) : exchanged(plan, own, layer[at]!);
             const all = plan.beside.length ? change + PARTED * (parted(plan, own, at) - apart) : change;
             if (all < best) [best, to] = [all, at];
           }
@@ -188,20 +210,31 @@ function shorten(plan: Plan): number {
       .forEach(({ join }, at) => { port[join]![1 - end] = wide(own) * ((at + 1) / (side.length + 1) - 0.5); });
   }));
   // Items whose wishes would overlap join in a block, and the block goes to the middle of all their wishes.
+  // This runs for each layer in each round, so it changes its own lists in place.
   const settle = (layer: readonly number[], sides: readonly (0 | 1)[]) => {
-    interface Block { readonly items: number[]; readonly goals: { at: number; weight: number }[]; low: number; length: number }
+    interface Block { readonly items: number[]; readonly goals: Goal[]; low: number; length: number }
     const blocks: Block[] = [];
     for (const own of layer) {
       const item = items[own]!;
-      const goals = sides.flatMap(side => near[own]![side].map(({ other, join, weight }) => ({
-        at: items[other]!.across + port[join]![side]! - port[join]![1 - side]! - item.low, weight,
-      })));
+      const goals: Goal[] = [];
+      for (const side of sides) {
+        for (const { other, join, weight } of near[own]![side]) {
+          const ends = port[join]!;
+          goals.push({ at: items[other]!.across + ends[side]! - ends[1 - side]! - item.low, weight });
+        }
+      }
       if (!goals.length) goals.push({ at: item.across - item.low, weight: 0.01 });
       let block: Block = { items: [own], goals, low: middle(goals), length: wide(own) };
-      while (blocks.length && blocks.at(-1)!.low + blocks.at(-1)!.length > block.low) {
-        const before = blocks.pop()!;
-        const all = [...before.goals, ...block.goals.map(goal => ({ ...goal, at: goal.at - before.length }))];
-        block = { items: [...before.items, ...block.items], goals: all, low: middle(all), length: before.length + block.length };
+      for (let before = blocks.at(-1); before && before.low + before.length > block.low; before = blocks.at(-1)) {
+        blocks.pop();
+        for (const goal of block.goals) {
+          goal.at -= before.length;
+          before.goals.push(goal);
+        }
+        before.items.push(...block.items);
+        before.low = middle(before.goals);
+        before.length += block.length;
+        block = before;
       }
       blocks.push(block);
     }
@@ -226,15 +259,20 @@ function shorten(plan: Plan): number {
     sum + weight * Math.abs(items[own]!.across + port[join]![0] - items[other]!.across - port[join]![1]), 0), 0);
 }
 
-/** The place with as much weight before it as after it: the middle of the run of such places. */
-function middle(goals: readonly { readonly at: number; readonly weight: number }[]): number {
-  const sorted = [...goals].sort((a, b) => a.at - b.at);
-  const half = sorted.reduce((all, goal) => all + goal.weight, 0) / 2;
+/** A place where an item or a block wants to be, and how much that counts. */
+interface Goal { at: number; readonly weight: number }
+
+/** Sorts the goals. It returns the place with as much weight before it as after it: the middle of the run of such places. */
+function middle(goals: Goal[]): number {
+  if (goals.length === 1) return goals[0]!.at;
+  goals.sort((a, b) => a.at - b.at);
+  let half = 0;
+  for (const goal of goals) half += goal.weight / 2;
   let before = 0;
-  for (let at = 0; at < sorted.length; at++) {
-    before += sorted[at]!.weight;
-    if (before > half + 1e-9) return sorted[at]!.at;
-    if (before > half - 1e-9) return (sorted[at]!.at + (sorted[at + 1] ?? sorted[at]!).at) / 2;
+  for (let at = 0; at < goals.length; at++) {
+    before += goals[at]!.weight;
+    if (before > half + 1e-9) return goals[at]!.at;
+    if (before > half - 1e-9) return (goals[at]!.at + (goals[at + 1] ?? goals[at]!).at) / 2;
   }
-  return sorted.at(-1)!.at;
+  return goals.at(-1)!.at;
 }

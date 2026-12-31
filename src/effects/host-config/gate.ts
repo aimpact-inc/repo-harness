@@ -2005,6 +2005,19 @@ function adoptFile(paths: HostConfigPaths, target: string, adoption: HostConfigA
   return 'adopted';
 }
 
+function releaseFragments(paths: HostConfigPaths, path: string, owner: string, selectors: readonly string[]): void {
+  const ledger = readLedger(paths);
+  const fragments = ledger.fragments.filter((entry) => entry.file !== path || entry.owner !== owner || !selectors.includes(entry.selector));
+  if (fragments.length === ledger.fragments.length) return;
+  const files = { ...ledger.files };
+  const last = !fragments.some((entry) => entry.file === path);
+  const released = last ? materialOf(files[path]!) : [];
+  if (last) delete files[path];
+  // The file now holds text that is not rh's, so a revert must not remove or restore it as a whole.
+  else files[path] = { ...files[path]!, external_change: true };
+  writeLedger(paths, { ...ledger, files, fragments, retired: retire(ledger.retired, released) });
+}
+
 const fragmentKey = (record: FragmentRecord): string => `${record.owner}\0${record.selector}`;
 
 /**
@@ -2308,7 +2321,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
       keepUserPaths: refusePreview, adopt: refusePreview,
       revert: (only, revertOptions) => revertFiles(paths, only, { ...revertOptions, dryRun: true }, user),
       recordCodegraphRetired: refusePreview,
-      recorded,
+      recorded, releaseFragments: refusePreview,
     };
   }
   return {
@@ -2331,6 +2344,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     revert: (only, revertOptions) => revertFiles(paths, only, revertOptions ?? {}, user),
     adopt: (path, adoption) => adoptFile(paths, path, adoption, scope),
     recorded,
+    releaseFragments: (path, owner, selectors) => releaseFragments(paths, resolveFile(path), owner, selectors),
     recordCodegraphRetired: (host, release, recordOptions) => recordCodegraphRetired(paths, host, release, recordOptions),
   };
 }

@@ -107,8 +107,9 @@ only the native-role evidence.
 `SessionStart` emits `[EditGuardScope]`, the orchestrator card on orchestrator
 seats, the Antigravity seat brief when present, and an optional
 `architecture-debt` notice section at priority 2 (mandatory when present,
-bounded to 800 bytes). Each section names its source. SessionStart reads no
-local state, handoff, or resume file, and writes no run identity. One budget of
+bounded to 800 bytes). Each section names its source. The only local
+state that SessionStart reads is a pending seat reset request. It reads no
+handoff or resume file, and writes no run identity. One budget of
 1,500 estimated tokens applies to the whole payload.
 Mandatory sections stay. An optional section that does not fit becomes
 `[ContextRef:<id>] <source>`.
@@ -604,7 +605,7 @@ Validate the typed route registry with `bun test` and
 Use `rh retention` to archive ignored local check logs (`.ai/harness/checks/*.log`),
 terminal run records (verification `.log` files, heartbeat triage snapshots, and
 finished `contract-run-*` directories under `.ai/harness/runs/`), and
-`.ai/harness/fs-transactions` backups after the configured window. Verification
+`.ai/harness/backups/fs-transaction` backups after the configured window. Verification
 `.json` records bound by sha256 in the evidence ledger stay in place so
 `baseline_with_delta` and receipt checks continue to pass. `rh retention` does
 not cover `.ai/harness/evidence/`, including retired
