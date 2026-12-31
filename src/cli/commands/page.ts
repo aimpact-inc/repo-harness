@@ -167,7 +167,7 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .description('List stored pages and their versions')
     .option('--json', 'Print pages and versions as JSON')
     .action((options: ListOptions) => run('list', (runtime, repoRoot) => {
-      const pages = runtime.pageEffects.listPages(env, repoRoot);
+      const pages = runtime.pageEffects.listPages(runtime.pageEffects.openPageStore(env, repoRoot));
       if (options.json === true) writeJson(stdout, { pages });
       else stdout(renderPageList(pages, runtime.core.artifactCardForPage, runtime.cards.renderCardText));
     }));
@@ -179,7 +179,7 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .option('--version <number>', 'page version (defaults to the latest)', parseVersion)
     .option('--json', 'Print the page version and ArtifactCard as JSON')
     .action((name: string, options: { version?: number; json?: boolean }) => run('show', (runtime, repoRoot) => {
-      const stored = runtime.pageEffects.readPageVersion(env, repoRoot, name, options.version);
+      const stored = runtime.pageEffects.readPageVersion(runtime.pageEffects.openPageStore(env, repoRoot), name, options.version);
       if (options.json === true) writeJson(stdout, { page: stored.page, card: stored.card });
       else writeHtml(stored.html);
     }));

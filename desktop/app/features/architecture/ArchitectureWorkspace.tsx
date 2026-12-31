@@ -70,12 +70,10 @@ import {
 } from "./architecture-api";
 import type { MapLayerId } from "./architecture-map-layers";
 import type { EntryPlan } from "./architecture-plan";
-import type { DirectionReader } from "../direction/direction-api";
-import { DirectionView } from "../direction/DirectionView";
 
-export type ArchitectureView = "map" | "direction" | "history";
+export type ArchitectureView = "map" | "history";
 
-const ARCHITECTURE_VIEWS: readonly ArchitectureView[] = ["map", "direction", "history"];
+const ARCHITECTURE_VIEWS: readonly ArchitectureView[] = ["map", "history"];
 
 interface ReadState<T> {
   readonly path: string | null;
@@ -677,7 +675,10 @@ export interface ArchitectureWorkspaceProps {
   readonly initialHistory?: Timeline | null;
   readonly readMap?: ArchitectureMapReader;
   readonly readHistory?: HistoryReader;
-  readonly readDirection?: DirectionReader;
+  /** The entry of the whiteboard that the map shows. */
+  readonly plan?: EntryPlan | null;
+  readonly onPlanEnd?: () => void;
+  readonly onBoard?: () => void;
   readonly readConditional?: ArchitectureConditionalReader;
   readonly initialDocsStatus?: ArchitectureDocsStatusV1 | null;
   readonly readDocsStatus?: ArchitectureDocsStatusReader;
@@ -696,9 +697,6 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
   const repoId = () => props.repositoryId!;
   const view = signal<ArchitectureView>("map");
   const docsRefresh = signal(0);
-  // The entry of the direction board that the map shows.
-  const planned = signal<{ readonly repositoryId: string; readonly plan: EntryPlan } | null>(null);
-  const plan = () => (planned()?.repositoryId === repoId() ? planned()!.plan : null);
   const effectiveGeneration = () => props.refreshGeneration + docsRefresh();
   // List mode of the module drawer: the module list without an open module.
   const browsing = signal(false);
@@ -801,7 +799,6 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
       const hs = historySummary();
       return hs ? t("architectureHistory.header", { head: hs.head.slice(0, 7), read: hs.read, total: hs.total }) : null;
     }
-    if (view() === "direction") return null;
     const ms = mapSummary();
     if (!ms) return null;
     return [
@@ -946,21 +943,6 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
             />
           </If>
 
-          <If when={view() === "direction"}>
-            <DirectionView
-              origin={props.origin}
-              repositoryId={repoId()}
-              refreshGeneration={props.refreshGeneration}
-              read={props.readDirection}
-              initialEntry={plan()?.id ?? null}
-              onPlan={(next) => {
-                handleSelect({ view: "modules", scope: "", id: null });
-                planned.set({ repositoryId: repoId(), plan: next });
-                view.set("map");
-              }}
-            />
-          </If>
-
           <If when={view() === "map"}>
             <ArchitectureMap
               repositoryId={repoId()}
@@ -975,9 +957,9 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               onOpenDoc={props.onOpenDoc}
               onBrowse={() => browsing.set(true)}
               onSummary={handleMapSummary}
-              plan={plan()}
-              onPlanEnd={() => planned.set(null)}
-              onBoard={() => view.set("direction")}
+              plan={props.plan ?? null}
+              onPlanEnd={props.onPlanEnd}
+              onBoard={props.onBoard}
               decisions={() => (
                 <RefactorDecisionsPanel
                   origin={props.origin}

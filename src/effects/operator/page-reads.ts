@@ -8,7 +8,7 @@ import {
 } from '../../core/operator/pages-read';
 import { PageError, artifactCardForPage } from '../../core/operator/pages';
 import { errorBody, rejectQuery, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
-import { listPages, readPageVersion } from './pages';
+import { listPages, openPageStoreAsync, readPageVersion } from './pages';
 
 export const OPERATOR_PAGES_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/pages$/u;
 export const OPERATOR_PAGE_VERSION_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/pages\/([a-z0-9][a-z0-9._-]{0,63})\/versions\/([1-9][0-9]?)$/u;
@@ -26,7 +26,7 @@ export function createPageRead(env: NodeJS.ProcessEnv, resolveRepositoryPath: (r
   const refuse = (request: IncomingMessage, response: ServerResponse, headOnly: boolean, status: number, code: string, message: string): void => {
     sendRefusal(request, response, status, errorBody(code, message, 'Retry the read.'), headOnly);
   };
-  return (read: OperatorRead): boolean => {
+  return async (read: OperatorRead): Promise<boolean> => {
     const { request, response, headOnly, url } = read;
     const { pathname } = url;
     const listRoute = OPERATOR_PAGES_ROUTE.exec(pathname);
@@ -40,8 +40,9 @@ export function createPageRead(env: NodeJS.ProcessEnv, resolveRepositoryPath: (r
       return true;
     }
     try {
+      const store = await openPageStoreAsync(env, repoPath);
       if (listRoute !== null) {
-        const entries = listPages(env, repoPath).map(page => ({
+        const entries = listPages(store).map(page => ({
           name: page.name,
           versions: page.versions,
           card: artifactCardForPage(page.latest),
@@ -57,7 +58,7 @@ export function createPageRead(env: NodeJS.ProcessEnv, resolveRepositoryPath: (r
       }
       const name = versionRoute![2]!;
       const version = Number(versionRoute![3]!);
-      const stored = readPageVersion(env, repoPath, name, version);
+      const stored = readPageVersion(store, name, version);
       const body = decodeOperatorPageVersion({
         protocol: OPERATOR_PAGES_PROTOCOL,
         kind: OPERATOR_PAGE_VERSION_KIND,

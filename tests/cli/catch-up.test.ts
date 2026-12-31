@@ -42,6 +42,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const argv = process.argv.slice(2);
 const command = path.basename(process.argv[1]);
+if (command === 'git' && argv[0] === '-C') process.chdir(argv.splice(0, 2)[1]);
 fs.appendFileSync(process.env.CATCH_UP_ARGV_LOG, JSON.stringify({ command, argv, cwd: process.cwd() }) + '\\n');
 const config = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'fixture.json'), 'utf8'));
 if (command === 'git') {
@@ -53,7 +54,7 @@ if (command === 'git') {
   else process.exit(2);
 } else {
   if (config.ghFail) { console.error('authentication failed: private details'); process.exit(1); }
-  if (argv[0] === 'repo') console.log(JSON.stringify({ nameWithOwner: 'acme/widgets', defaultBranchRef: { name: 'main' } }));
+  if (argv[0] === 'repo') console.log(JSON.stringify({ nameWithOwner: 'acme/widgets', url: 'https://github.com/acme/widgets', defaultBranchRef: { name: 'main' } }));
   else if (argv[0] === 'pr') console.log(JSON.stringify(argv[argv.indexOf('--state') + 1] === 'open' ? config.pullRequests : []));
   else process.exit(2);
 }

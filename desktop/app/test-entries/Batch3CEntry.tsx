@@ -19,7 +19,9 @@ import {
 import { OfficeOverviewLive, OfficeRoomLive } from "../features/board/OfficeLive";
 import type { OfficeRepositoryView } from "../features/board/office-model";
 import type { OfficeSetupReads } from "../features/board/OfficeSetupChecklist";
+import type { EntryPlan } from "../features/architecture/architecture-plan";
 import type { DirectionReader } from "../features/direction/direction-api";
+import { DirectionView } from "../features/direction/DirectionView";
 import { BOARD_TEXT } from "../features/direction/direction-board.fixture";
 import { DocsPage } from "../features/docs/DocsPage";
 import { toggleOperatorLocale } from "../i18n";
@@ -616,6 +618,7 @@ type Tab =
   | "docs-stale"
   | "office-overview"
   | "office-room"
+  | "whiteboard"
   | "arch"
   | "arch-read"
   | "arch-pending"
@@ -667,6 +670,8 @@ function Batch3CTestRoot() {
   const tab = signal<Tab>("docs");
   const docsPath = signal<string | null>("docs/README.md");
   const moduleId = signal<string | null>(null);
+  const entry = signal<string | null>(null);
+  const plan = signal<EntryPlan | null>(null);
   const openedDoc = signal<string | null>(null);
   const pendingModuleId = signal<string | null>(null);
   const conversationOpened = signal(false);
@@ -726,6 +731,7 @@ function Batch3CTestRoot() {
           Office Room
         </Button>
         <Button testID="switch-locale" size="sm" variant="outline" onPress={() => { toggleOperatorLocale(); }}>Language</Button>
+        <Button testID="switch-whiteboard" variant="outline" size="sm" onPress={() => tab.set("whiteboard")}>Whiteboard</Button>
         <Button testID="switch-arch" variant="outline" size="sm" onPress={() => tab.set("arch")}>Architecture</Button>
         <Button testID="switch-arch-read" variant="outline" size="sm" onPress={() => tab.set("arch-read")}>Architecture read</Button>
         <Button testID="switch-arch-pending" variant="outline" size="sm" onPress={() => tab.set("arch-pending")}>
@@ -834,6 +840,21 @@ function Batch3CTestRoot() {
         </If>
       </If>
 
+      <If when={tab() === "whiteboard"}>
+        <DirectionView
+          origin="http://127.0.0.1:43123"
+          repositoryId={REPO_ID}
+          refreshGeneration={0}
+          read={readDirection}
+          entry={entry()}
+          onEntry={(id) => entry.set(id)}
+          onPlan={(next) => {
+            plan.set(next);
+            tab.set("arch");
+          }}
+        />
+      </If>
+
       <If when={tab() === "arch"}>
         <ArchitectureWorkspace
           repositoryId={REPO_ID}
@@ -848,7 +869,12 @@ function Batch3CTestRoot() {
           initialDetail={SAMPLE_DETAIL}
           initialRefactor={SAMPLE_REFACTOR}
           initialHistory={SAMPLE_TIMELINE}
-          readDirection={readDirection}
+          plan={plan()}
+          onPlanEnd={() => plan.set(null)}
+          onBoard={() => {
+            entry.set(plan()?.id ?? null);
+            tab.set("whiteboard");
+          }}
           initialDocsStatus={{
             protocol: 1,
             kind: "architecture_docs_status",

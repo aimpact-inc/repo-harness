@@ -1,8 +1,9 @@
 export const CAPABILITY_ID = /^capability\.[a-z0-9-]+(\.[a-z0-9-]+)+$/u;
 
-/** The sidebar's six pages, in sidebar order, without groups. */
+/** The sidebar's pages, in sidebar order, without groups. */
 export const WORKSPACES = [
   { id: "home" },
+  { id: "whiteboard" },
   { id: "chat" },
   { id: "board" },
   { id: "architecture" },
@@ -23,7 +24,7 @@ export interface WorkspaceLocation {
   readonly workspace: Workspace;
   /** `#architecture/<cap>` selects a module. */
   readonly module: string | null;
-  /** Page subject (`#board/office/...`, `#docs/<path>`). */
+  /** Page subject (`#board/office/...`, `#docs/<path>`, `#whiteboard/<entry>`). */
   readonly item: string | null;
 }
 
@@ -120,6 +121,8 @@ export function boardHomeLocation(layout: BoardLayout): WorkspaceLocation {
   };
 }
 
+const ENTRY_ID = /^[A-Za-z][A-Za-z0-9-]{0,63}$/u;
+
 const ITEM_ID_LIMIT = 512;
 
 function decodeItem(value: string): string | null {
@@ -162,6 +165,10 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
     return place === null ? DEFAULT_LOCATION : boardLocation(place);
   }
   if (rest.length > 0) return DEFAULT_LOCATION;
+  if (name === "whiteboard") {
+    if (parameter === undefined) return { workspace: "whiteboard", module: null, item: null };
+    return ENTRY_ID.test(parameter) ? { workspace: "whiteboard", module: null, item: parameter } : DEFAULT_LOCATION;
+  }
   if (name === "architecture") {
     if (parameter === undefined) return { workspace: "architecture", module: null, item: null };
     return CAPABILITY_ID.test(parameter)
@@ -180,6 +187,7 @@ export function workspaceFragment({ workspace, module, item }: WorkspaceLocation
   if (workspace === "docs" && item !== null) {
     return `docs/${item.split("/").map(encodeURIComponent).join("/")}`;
   }
+  if (workspace === "whiteboard" && item !== null) return `whiteboard/${item}`;
   if (workspace === "pages" && item !== null) return `pages/${encodeURIComponent(item)}`;
   return workspace;
 }

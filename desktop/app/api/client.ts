@@ -1,4 +1,4 @@
-import { batch, signal, type Accessor } from "nsh";
+import { batch, signal, Storage, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { decodeBbsHome, type BbsHomeV1 } from "@rh/core/board/bbs";
 import { decodeDevActivitySnapshot } from "@rh/core/dev-activity/decode";
@@ -208,6 +208,8 @@ export interface OperatorStore {
   readonly lastRefreshedAt: Accessor<string | null>;
   readonly navigate: (next: WorkspaceLocation) => void;
   readonly navigateFragment: (fragment: string) => void;
+  /** Restores the repository that the user chose last, before the first read of the repositories. */
+  readonly hydrateRepository: () => Promise<void>;
   /** The user's choice in the repository switch. */
   readonly selectRepo: (repoId: string) => void;
   /** For a user action only. Without a registered repository it shows the page and opens nothing. */
@@ -222,6 +224,8 @@ export interface OperatorStore {
 export type ThreadPick =
   | { readonly thread_id: string; readonly seat_ref: string | null }
   | { readonly thread_id: null; readonly seat_ref: string };
+
+const SELECTED_REPOSITORY_KEY = "repo-harness:operator-repository";
 
 export function createOperatorStore(): OperatorStore {
   const location = signal<WorkspaceLocation>(DEFAULT_LOCATION);
@@ -254,7 +258,19 @@ export function createOperatorStore(): OperatorStore {
     navigate(parseWorkspaceLocation(fragment));
   };
 
+  const hydrateRepository = async () => {
+    try {
+      const stored = await Storage.getItem(SELECTED_REPOSITORY_KEY);
+      if (typeof stored === "string" && selectedRepoId() === null) selectedRepoId.set(stored);
+    } catch {
+      // Without storage the first repository opens.
+    }
+  };
+
   const selectRepo = (repoId: string) => {
+    void Storage.setItem(SELECTED_REPOSITORY_KEY, repoId).catch(() => {
+      // Keep the choice in memory when storage is unavailable.
+    });
     batch(() => {
       selectedRepoId.set(repoId);
       if (location().workspace === "chat") conversationRepoId.set(repoId);
@@ -350,6 +366,7 @@ export function createOperatorStore(): OperatorStore {
     lastRefreshedAt,
     navigate,
     navigateFragment,
+    hydrateRepository,
     selectRepo,
     openConversation,
     closeConversation,

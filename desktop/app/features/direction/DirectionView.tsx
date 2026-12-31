@@ -1,5 +1,5 @@
 import { Diagram, type Connection, type DiagramNode } from "dev-ui";
-import { computed, effect, openUrl, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, openUrl, Scroll, signal, Text, untracked, View } from "nsh";
 import type { DirectionSnapshotV1 } from "@rh/core/operator/direction";
 import { CopyButton } from "../../components/CommandLine";
 import { CodeText } from "../../components/CodeText";
@@ -28,14 +28,14 @@ import {
 } from "../../ui";
 import type { EntryPlan } from "../architecture/architecture-plan";
 import { boardChanges, hasChanges, readSeen, writeSeen, type BoardChanges, type EntryChange } from "./board-changes";
-import { layoutBoard, type PlacedBoard } from "./board-layout";
+import { layoutBoard, type PlacedBoard, type Sides } from "./board-layout";
+import { measureBoard } from "./board-measure";
+import { readSides, writeSides } from "./board-sides";
 import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from "./board-text";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
 
 const REFRESH_MS = 60_000;
 const PENDING_RETRY_MS = 4_000;
-/** The zoom of the first view of a board that does not fit: a 14 px title shows at 10 px. */
-const READABLE_ZOOM = 0.72;
 
 type StandingKey = "owner" | "pm" | "assumed" | "open";
 
@@ -49,70 +49,52 @@ const STANDING_BADGE: Readonly<Record<StandingKey, BadgeVariant>> = {
   open: "info",
 };
 
-/** The width of `text` at 14 px in the UI font, estimated from above: a CJK glyph is 1 em. */
-const textWidth = (text: string) => [...text].reduce((sum, glyph) => sum + (glyph.charCodeAt(0) >= 0x2e80 ? 14 : 8), 0);
-
-const NODE_HEIGHT = 50;
-const nodeWidth = (id: string, title: string) => Math.min(360, Math.max(148, textWidth(title) + textWidth(id) + 36));
-
 interface Drawing extends PlacedBoard {
   readonly board: DirectionBoard;
 }
 
 /** The drawing of the board text, or the fault that prevents it. */
-function draw(text: string): Drawing | string {
+function draw(text: string, kept: Sides): Drawing | string {
   try {
     const board = readBoardText(text);
-    const placed = layoutBoard(
-      board,
-      { goal: t("direction.goal"), shared: t("direction.shared"), open: t("direction.open") },
-      {
-        node: (id, title) => ({ width: nodeWidth(id, title), height: NODE_HEIGHT }),
-        group: (label) => ({ width: textWidth(label) + 8, height: 20 }),
-      },
-    );
-    return { board, ...placed };
+    return { board, ...layoutBoard(board, kept, measureBoard(board)) };
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
 }
 
-/** A frame and its title lie under the boxes of the goal and the entries, and only the boxes take a press. */
 interface BoardNode extends DiagramNode {
-  readonly part: "frame" | "title" | "box";
+  /** Null for the goal. */
   readonly entry: BoardEntry | null;
 }
 
 function NodeBox(props: { readonly node: BoardNode; readonly selected: boolean; readonly changed: boolean }) {
   const entry = () => props.node.entry;
   const standing = () => entry()?.standing;
+  const head = () => {
+    const own = entry();
+    if (own === null) return t("direction.goal");
+    return [own.id, standingText(own), ...(props.changed ? [t("direction.changed")] : [])].join(" · ");
+  };
   return (
     <View
       class={cn(
-        "flex-1 justify-center gap-0.5 rounded-md bg-card px-2.5",
-        props.selected ? "border-2 border-primary" : "border border-border",
+        "flex-1 justify-center rounded-md px-3",
+        entry()?.parent === GOAL ? "bg-recessed" : "bg-card",
+        props.selected || entry() === null ? "border-2 border-primary" : "border border-border",
         !props.selected && standing() === "assumed" && "border-dashed border-warning",
         !props.selected && standing() === "open" && "border-info",
       )}
     >
-      <View class="flex-row items-center gap-1.5">
-        <Text class="flex-1 text-sm font-semibold text-strong line-clamp-1">{props.node.title}</Text>
-        <If when={entry()}>
-          {(own) => <Text class="font-mono text-xs text-muted-foreground">{own().id}</Text>}
-        </If>
-      </View>
-      <If when={entry()}>
-        {(own) => (
-          <Text
-            class={cn(
-              "text-xs line-clamp-1",
-              standing() === "decided" ? "text-muted-foreground" : standing() === "open" ? "text-info-text" : "text-warning-text",
-            )}
-          >
-            {props.changed ? `${standingText(own())} · ${t("direction.changed")}` : standingText(own())}
-          </Text>
+      <Text
+        class={cn(
+          "text-xs line-clamp-1",
+          standing() === "assumed" ? "text-warning-text" : standing() === "open" ? "text-info-text" : "text-muted-foreground",
         )}
-      </If>
+      >
+        {head()}
+      </Text>
+      <Text class={entry() === null ? "text-sm text-strong" : "text-sm font-medium text-strong line-clamp-2"}>{props.node.title}</Text>
     </View>
   );
 }
@@ -124,37 +106,23 @@ function BoardCanvas(props: {
   readonly changed: ReadonlySet<string>;
   readonly onSelect: (id: string | null) => void;
 }) {
+  // The keyboard goes through the boxes in text order.
   const nodes = computed((): BoardNode[] => {
-    const { board, graph, layout } = props.drawing;
-    const entries = new Map(board.entries.map((entry) => [entry.id, entry]));
-    const under = (part: "frame" | "title") =>
-      layout.groups.map((group, index): BoardNode => ({
-        id: `${part}-${index}`, part, entry: null, title: graph.groups[index]!.label, selectable: false,
-        ...(part === "frame" ? group.rect : group.label),
-      }));
+    const { board, boxes } = props.drawing;
     return [
-      ...under("frame"),
-      ...under("title"),
-      // The keyboard goes through the boxes in text order.
-      ...[GOAL, ...board.entries.map((entry) => entry.id)].map((id): BoardNode => {
-        const index = graph.nodes.findIndex((node) => node.id === id);
-        const { label } = graph.nodes[index]!;
-        const entry = entries.get(id) ?? null;
-        return {
-          id, part: "box", entry, title: label, ...layout.nodes[index]!,
-          accessibilityLabel: entry ? `${id}, ${label}, ${standingText(entry)}` : label,
-        };
-      }),
+      { id: GOAL, entry: null, title: board.goal.sentence, ...boxes.get(GOAL)!, accessibilityLabel: `${t("direction.goal")}: ${board.goal.sentence}` },
+      ...board.entries.map((entry): BoardNode => ({
+        id: entry.id, entry, title: entry.title, ...boxes.get(entry.id)!,
+        accessibilityLabel: `${entry.id}, ${entry.title}, ${standingText(entry)}`,
+      })),
     ];
   });
   const edges = computed(() => {
-    const { graph, layout, board } = props.drawing;
-    const assumed = new Set(board.entries.filter((entry) => entry.standing === "assumed").map((entry) => entry.id));
+    const assumed = new Set(props.drawing.board.entries.filter((entry) => entry.standing === "assumed").map((entry) => entry.id));
     const lit = props.selected;
-    return layout.edges.map((edge, index): Connection => {
-      const { from, to } = graph.edges[index]!;
-      const active = lit !== null && (from === lit || to === lit);
-      return { from, to, points: edge.turns, dashed: assumed.has(to), active, dimmed: lit !== null && !active };
+    return props.drawing.edges.map((edge): Connection => {
+      const active = lit !== null && (edge.from === lit || edge.to === lit);
+      return { ...edge, arrows: "none", dashed: assumed.has(edge.to), active, dimmed: lit !== null && !active };
     });
   });
   return (
@@ -171,7 +139,6 @@ function BoardCanvas(props: {
         onSelect={props.onSelect}
         onSurfacePress={() => props.onSelect(null)}
         fitKey={props.fitKey}
-        readableZoom={READABLE_ZOOM}
         wheel="pan"
         labels={{
           zoomIn: t("architecture.map.zoomIn"),
@@ -179,19 +146,7 @@ function BoardCanvas(props: {
           fit: t("architecture.map.fitLabel"),
         }}
         renderNode={(node, { selected }) => (
-          <If
-            when={node().part === "box"}
-            else={
-              <If
-                when={node().part === "title"}
-                else={<View class="flex-1 rounded-lg border border-hairline bg-recessed" />}
-              >
-                <Text class="text-sm font-semibold text-muted-foreground line-clamp-1">{node().title}</Text>
-              </If>
-            }
-          >
-            <NodeBox node={node()} selected={selected()} changed={props.changed.has(node().id)} />
-          </If>
+          <NodeBox node={node()} selected={selected()} changed={props.changed.has(node().id)} />
         )}
       />
     </View>
@@ -463,15 +418,44 @@ function BoardText(props: { readonly text: string }) {
 
 function Board(props: {
   readonly snapshot: DirectionSnapshotV1;
-  readonly initialEntry?: string | null;
+  readonly entry: string | null;
+  readonly onEntry: (id: string | null) => void;
   readonly onPlan?: (plan: EntryPlan) => void;
 }) {
   const shown = signal<"graph" | "text">("graph");
-  const picked = signal<string | null>(props.initialEntry ?? null);
-  const drawing = computed(() => draw(props.snapshot.issue.body));
+  // The sides that the modules had on this computer. Null until they are read, so that no module moves after the first view.
+  const sides = signal<{ readonly url: string; readonly kept: Sides } | null>(null);
+  effect(() => {
+    const { url } = props.snapshot.issue;
+    if (untracked(sides)?.url === url) return;
+    let ended = false;
+    void readSides(url).then((kept) => {
+      if (!ended) sides.set({ url, kept });
+    });
+    return () => {
+      ended = true;
+    };
+  });
+  const drawing = computed(() => {
+    const own = sides();
+    return own?.url === props.snapshot.issue.url ? draw(props.snapshot.issue.body, own.kept) : null;
+  });
+  effect(() => {
+    const now = drawing();
+    if (now === null || typeof now === "string") return;
+    const { url } = props.snapshot.issue;
+    const kept = untracked(sides)!.kept;
+    if (JSON.stringify(kept) === JSON.stringify(now.sides)) return;
+    writeSides(url, now.sides);
+    sides.set({ url, kept: now.sides });
+  });
   const drawn = () => {
     const now = drawing();
-    return typeof now === "string" ? null : now;
+    return now === null || typeof now === "string" ? null : now;
+  };
+  const fault = () => {
+    const now = drawing();
+    return typeof now === "string" ? now : null;
   };
   // The text of the last look. The first look on this computer has nothing to compare, so it becomes the last one.
   const seen = signal<{ readonly url: string; readonly text: string | null } | null>(null);
@@ -513,17 +497,14 @@ function Board(props: {
   };
   const changed = computed((): ReadonlySet<string> => new Set(changes()?.entries.map((change) => change.id)));
   // An entry that left the board is no selection.
-  const selected = () => (drawn()?.graph.nodes.some((node) => node.id === picked()) ? picked() : null);
-  const select = (id: string | null) => picked.set(id);
+  const selected = () => (props.entry !== null && drawn()?.boxes.has(props.entry) ? props.entry : null);
+  const select = props.onEntry;
   return (
     <View class="flex-1 gap-3 min-h-0">
       <View class="flex-row items-center gap-3">
         <If when={drawn()} else={<View class="flex-1" />}>
           {(now) => (
             <View class="flex-1 gap-0.5">
-              <Text testID="direction-goal" class="text-sm font-medium text-strong line-clamp-2">
-                {`${t("direction.goal")}: ${now().board.goal.sentence}`}
-              </Text>
               <If when={now().board.order}>
                 {(order) => (
                   <Text testID="direction-order" class="text-sm text-foreground line-clamp-3">
@@ -556,15 +537,19 @@ function Board(props: {
       <If
         when={drawn()}
         else={
-          <View class="flex-1 gap-3 min-h-0">
-            <Alert testID="direction-broken" variant="warning">
-              <AlertTitle>{t("direction.broken.title")}</AlertTitle>
-              <AlertDescription>
-                <Text class="font-mono text-xs">{String(drawing())}</Text>
-              </AlertDescription>
-            </Alert>
-            <BoardText text={props.snapshot.issue.body} />
-          </View>
+          <If when={fault()}>
+            {(why) => (
+              <View class="flex-1 gap-3 min-h-0">
+                <Alert testID="direction-broken" variant="warning">
+                  <AlertTitle>{t("direction.broken.title")}</AlertTitle>
+                  <AlertDescription>
+                    <Text class="font-mono text-xs">{why()}</Text>
+                  </AlertDescription>
+                </Alert>
+                <BoardText text={props.snapshot.issue.body} />
+              </View>
+            )}
+          </If>
         }
       >
         {(now) => (
@@ -614,8 +599,9 @@ export function DirectionView(props: {
   readonly repositoryId: string;
   readonly refreshGeneration: number;
   readonly read?: DirectionReader;
-  /** The entry to open first, on the way back from the map. */
-  readonly initialEntry?: string | null;
+  /** The selected entry. The page address holds it, so the way back from the map finds it again. */
+  readonly entry: string | null;
+  readonly onEntry: (id: string | null) => void;
   /** Shows the places of an entry on the architecture map. */
   readonly onPlan?: (plan: EntryPlan) => void;
 }) {
@@ -675,7 +661,7 @@ export function DirectionView(props: {
           </If>
         }
       >
-        {(now) => <Board snapshot={now()} initialEntry={props.initialEntry} onPlan={props.onPlan} />}
+        {(now) => <Board snapshot={now()} entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan} />}
       </If>
     </View>
   );

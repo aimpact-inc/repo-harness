@@ -30,6 +30,7 @@ import {
 import { createAskQuestion, questionCard } from '../src/core/board/attention-inbox/ask-question';
 import {
   listPages,
+  openPageStore,
   readPageVersion,
   savePage,
   type PublishedPageV1,
@@ -304,9 +305,9 @@ describe('page store', () => {
     expect(html).toContain(`http-equiv="Content-Security-Policy" content="${PAGE_CSP}"`);
     expect(html).toContain('From Claude Artifacts');
     expect(git(root, ['status', '--porcelain', '--ignored', '--untracked-files=all'])).toBe('?? page.html');
-    expect(listPages(env, root).map(page => page.name)).toEqual(['host-page', 'native-artifact']);
+    expect(listPages(openPageStore(env, root)).map(page => page.name)).toEqual(['host-page', 'native-artifact']);
     expect(renderCardText(native.card)).toContain('Native Artifacts');
-    const stored = readPageVersion(env, root, 'native-artifact');
+    const stored = readPageVersion(openPageStore(env, root), 'native-artifact');
     expect(stored.page).toEqual(native.page);
     expect(stored.page.sha256).toBe(native.page.sha256);
     expect(stored.html).toBe(html);
@@ -322,11 +323,11 @@ describe('page store', () => {
     expect(run('git', ['worktree', 'add', '-b', 'feature', linked], root).status).toBe(0);
     savePage(env, linked, { name: 'kept-page', html: '<p>kept for the clone</p>' });
     expect(existsSync(join(storeOf(root), 'kept-page', 'v0001.html'))).toBe(true);
-    expect(readPageVersion(env, linked, 'kept-page').html).toContain('kept for the clone');
+    expect(readPageVersion(openPageStore(env, linked), 'kept-page').html).toContain('kept for the clone');
     const removed = run('git', ['worktree', 'remove', linked], root);
     expect(removed.status).toBe(0);
     expect(existsSync(linked)).toBe(false);
-    expect(readPageVersion(env, root, 'kept-page').html).toContain('kept for the clone');
+    expect(readPageVersion(openPageStore(env, root), 'kept-page').html).toContain('kept for the clone');
   });
 
   test('versions stop at 50 and refuse the next one', () => {
@@ -454,7 +455,7 @@ describe('rh page command and publish', () => {
 
     const saved = save(update.assistant, update.user);
     expect(saved.status, saved.stderr).toBe(0);
-    const { page, html } = readPageVersion(env, root, 'demo', 1);
+    const { page, html } = readPageVersion(openPageStore(env, root), 'demo', 1);
     expect(page.claude_artifact).toEqual({ url: SOURCE_URL, title: 'Page', version: 2 });
     expect(html).toContain('<p>edited draft</p>');
     expect(html).not.toContain('private');
@@ -500,7 +501,7 @@ describe('rh page command and publish', () => {
       await command.parseAsync(['save', 'demo', '--file', 'page.html', '--claude-artifact-result'], { from: 'user' });
       expect(process.exitCode).toBe(1);
       expect(reads).toEqual(['-']);
-      expect(listPages(env, root)).toEqual([]);
+      expect(listPages(openPageStore(env, root))).toEqual([]);
     } finally {
       process.exitCode = previous ?? 0;
     }
@@ -764,7 +765,7 @@ describe('operator page read projection', () => {
     }
     const listed = run(process.execPath, [CLI, 'page', 'list', '--json'], repoPath, fixture.env);
     expect(listed.status, listed.stderr).toBe(0);
-    expect(JSON.parse(listed.stdout)).toEqual({ pages: listPages(env, repoPath) });
+    expect(JSON.parse(listed.stdout)).toEqual({ pages: listPages(openPageStore(env, repoPath)) });
     expect(JSON.parse(listed.stdout).pages[0].latest.claude_artifact).toEqual(sources[1]);
     const id = repoHarnessRepoIdFor(repoPath);
     writeRegistry(fixture, [repoPath]);
@@ -787,7 +788,7 @@ describe('operator page read projection', () => {
       expect(versionResponse.status).toBe(200);
       const version = decodeOperatorPageVersion(await versionResponse.json());
       expect(version.page.version).toBe(1);
-      expect(version.html).toBe(readPageVersion(env, repoPath, 'demo', 1).html);
+      expect(version.html).toBe(readPageVersion(openPageStore(env, repoPath), 'demo', 1).html);
       expect(version.html).toContain('<h1>one</h1>');
       expect(version.page.claude_artifact).toEqual(sources[0]);
       expect(version.card.claude_artifact).toEqual(sources[0]);
