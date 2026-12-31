@@ -1,10 +1,10 @@
 # Remove checks that do not protect an RH action
 
-RH reduces the attention a project needs from its users. It helps users and agents see the current state, the intended direction and the decisions that need them. RH is neither an agent nor a runtime. Before adding a gate, alert or approval, name the user decision it improves or the RH action it protects. Otherwise leave it out.
+RH provides only state, tools and facts. State shows where the project stands and where it is going. Tools perform requested operations. Facts report what the sources show, including failures and unknowns. Reduce the attention users must spend to keep up. Users and agents decide what to do. RH is neither an agent nor a runtime.
 
 ## Decision and evidence
 
-[Owner decision P35](https://github.com/aimpact-inc/repo-harness/issues/4620#issuecomment-8252028838): RH records state and supplies tools. The agent runtime controls the turns of the model. RH still protects what it reads, grants, writes and publishes.
+[Owner decision P35](https://github.com/aimpact-inc/repo-harness/issues/4620#issuecomment-8252028838): RH provides state, tools and facts. The agent runtime controls the turns of the model. RH still protects what it reads, grants, writes and publishes.
 
 Four replacements for the same chat problem reached the [three-round limit](https://github.com/aimpact-inc/repo-harness/issues/4620#issuecomment-8251587709). A new PR number did not change the problem. On `c73c67581`, the shared detector accepts `task-4687-whiteboard-pm-chat`, but the replacement function prints `task-[REDACTED]`. The environment view prints `GET [private path]` for `GET /pm-chat`. The PM then encodes ordinary text to get past the filter. Fix the rule that damages the input. Do not add another exemption at each caller.
 
