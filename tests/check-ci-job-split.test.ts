@@ -619,7 +619,7 @@ describe('single affected verification and daily fallback', () => {
   test('workflow confines full and matrix jobs to fixed main daily snapshots', () => {
     const { jobs } = workflow;
     expect(workflow.on.schedule).toEqual([{ cron: '17 19 * * *' }]);
-    expect(jobs.required.name).toBe('Required / CI');
+    expect(jobs.required.name).toBe("Required / CI${{ github.event.pull_request.draft && ' (draft-fast only)' || '' }}");
     expect(jobs.required.needs).toEqual(['selection', 'static-checks', 'verify']);
     // One job holds the static checks. A failed check does not hide the later checks.
     const statics = jobs['static-checks'];
@@ -774,29 +774,47 @@ describe('single affected verification and daily fallback', () => {
     expect(jobs['native-path-matrix'].strategy.matrix.os).toEqual(['macos-15-intel', 'windows-latest']);
   });
 
-  test('real aggregate shell rejects failure, cancellation, omission, draft PRs and invalid coverage', () => {
+  test('real aggregate shell reports distinct Draft fast and unchanged Ready results', () => {
     const command = workflow.jobs.required.steps[0].run;
     const run = (selection: string, verification: string, mode: string, statics = 'success', draft = 'false') =>
-      spawnSync('/bin/bash', ['-c', command], { encoding: 'utf8', env: { ...process.env,
+      spawnSync('/bin/bash', ['-e', '-o', 'pipefail', '-c', command], { encoding: 'utf8', env: { ...process.env,
         PR_DRAFT: draft, SELECTION_RESULT: selection, STATIC_RESULT: statics, COVERAGE_MODE: mode, VERIFY_RESULT: verification,
       } }).status;
-    // Negative assertion: Required / CI never passes while the PR is draft (code or docs-only).
-    expect(run('success', 'success', 'affected', 'success', 'true')).not.toBe(0);
-    expect(run('success', 'skipped', 'affected', 'success', 'true')).not.toBe(0);
-    expect(run('success', 'skipped', 'documentation', 'success', 'true')).not.toBe(0);
-    for (const selection of ['success', 'failure', 'cancelled', 'skipped']) {
-      for (const verification of ['success', 'failure', 'cancelled', 'skipped']) {
-        for (const mode of ['affected', 'documentation', 'daily', 'invalid', '']) {
-          // A documentation-only diff passes with its verify job skipped.
-          const pass = selection === 'success' && ((verification === 'success' && mode === 'affected') || (verification === 'skipped' && mode === 'documentation'));
-          expect(run(selection, verification, mode) === 0).toBe(pass);
+    // A Draft result belongs to the distinct draft-fast check. The exact Required / CI
+    // context is only evaluated when the PR is Ready.
+    for (const draft of ['true', 'false']) {
+      for (const selection of ['success', 'failure', 'cancelled', 'skipped', '']) {
+        for (const verification of ['success', 'failure', 'cancelled', 'skipped', '']) {
+          for (const mode of ['affected', 'documentation', 'daily', 'invalid', '']) {
+            const pass = selection === 'success' && (draft === 'true'
+              ? verification === 'skipped' && (mode === 'affected' || mode === 'documentation')
+              : (verification === 'success' && mode === 'affected') || (verification === 'skipped' && mode === 'documentation'));
+            expect(run(selection, verification, mode, 'success', draft) === 0).toBe(pass);
+          }
         }
       }
     }
-    // The static job must succeed in each mode: LedgerEnforcement also runs on a documentation-only diff.
+    // The static job must succeed in each mode; LedgerEnforcement is not optional.
     for (const statics of ['success', 'failure', 'cancelled', 'skipped', '']) {
       expect(run('success', 'success', 'affected', statics) === 0).toBe(statics === 'success');
       expect(run('success', 'skipped', 'documentation', statics) === 0).toBe(statics === 'success');
+      expect(run('success', 'skipped', 'affected', statics, 'true') === 0).toBe(statics === 'success');
+      expect(run('success', 'skipped', 'documentation', statics, 'true') === 0).toBe(statics === 'success');
+    }
+  });
+
+  test('the actual workflow graph keeps the literal Required / CI prefix and existing needs', async () => {
+    const { parseWorkflowGraph, placeFailedJobs } = await import('../src/core/evidence/workflow-needs');
+    const graph = parseWorkflowGraph(readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8'));
+    expect(graph).not.toBeNull();
+    expect(graph!.jobs.find(job => job.id === 'required')).toEqual({ id: 'required', prefix: 'Required / CI', exact: null });
+    expect(graph!.needs.get('required')).toEqual(['selection', 'static-checks', 'verify']);
+    for (const context of ['Required / CI', 'Required / CI (draft-fast only)']) {
+      const placement = placeFailedJobs(graph!, context, ['Select test coverage', 'Static checks', 'Affected tests (shard 0/4)']);
+      expect(placement!.direct).toBe(false);
+      expect([...placement!.failed]).toEqual([
+        ['Select test coverage', 'needed'], ['Static checks', 'needed'], ['Affected tests (shard 0/4)', 'needed'],
+      ]);
     }
   });
 

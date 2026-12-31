@@ -511,7 +511,9 @@ jobs:
           test "$tested" -gt 0
 
   required:
-    name: Required / CI
+    # Draft reports its fast checks under a distinct provider context. Only Ready
+    # evaluates and publishes the exact Required / CI check.
+    name: Required / CI${{ github.event.pull_request.draft && ' (draft-fast only)' || '' }}
     if: always() && github.event_name == 'pull_request'
     needs: [selection, static-checks, verify]
     runs-on: ubuntu-latest
@@ -524,10 +526,17 @@ jobs:
           COVERAGE_MODE: ${{ needs.selection.outputs.mode }}
           VERIFY_RESULT: ${{ needs.verify.result }}
         run: |
-          # Draft PRs run only fast checks and never pass Required / CI.
+          # Draft reports only the fast-check result under its distinct name.
           # A documentation-only ready diff selects no test job; the static job still
           # runs LedgerEnforcement.
-          [ "$PR_DRAFT" != true ] \
-            && [ "$SELECTION_RESULT" = success ] \
-            && [ "$STATIC_RESULT" = success ] \
-            && { { [ "$COVERAGE_MODE" = affected ] && [ "$VERIFY_RESULT" = success ]; } || { [ "$COVERAGE_MODE" = documentation ] && [ "$VERIFY_RESULT" = skipped ]; }; }
+          if [ "$PR_DRAFT" = true ]; then
+            [ "$SELECTION_RESULT" = success ] \
+              && [ "$STATIC_RESULT" = success ] \
+              && { [ "$COVERAGE_MODE" = affected ] || [ "$COVERAGE_MODE" = documentation ]; } \
+              && [ "$VERIFY_RESULT" = skipped ]
+          else
+            [ "$PR_DRAFT" != true ] \
+              && [ "$SELECTION_RESULT" = success ] \
+              && [ "$STATIC_RESULT" = success ] \
+              && { { [ "$COVERAGE_MODE" = affected ] && [ "$VERIFY_RESULT" = success ]; } || { [ "$COVERAGE_MODE" = documentation ] && [ "$VERIFY_RESULT" = skipped ]; }; }
+          fi
