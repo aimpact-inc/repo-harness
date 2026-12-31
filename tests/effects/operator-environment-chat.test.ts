@@ -291,8 +291,9 @@ describe('environment chat contract', () => {
         expect(publicEnvironmentChatText(JSON.stringify({ toml }), null)).toBe(JSON.stringify({ toml: toml.replace('hunter2', '[REDACTED]') }));
       }
     }
-    const code = JSON.stringify({ text: 'interface A {\n  token: string;\n  auth: {\n    pat: number;\n  }\n}' });
-    expect(publicEnvironmentChatText(code, null)).toBe(code);
+    for (const code of ['interface A {\n  token: string;\n  auth: {\n    pat: number;\n  }\n}', 'const a = {\n  token: null,\n  auth: true,\n  password: 5,\n  api_key: ${PW},\n  pat: $PW;\n};', 'auth: (\ntoken: [\n']) {
+      for (const text of [code, JSON.stringify({ code }), JSON.stringify({ text: JSON.stringify({ code }) })]) expect(publicEnvironmentChatText(text, null)).toBe(text);
+    }
   });
 
   test('only a complete word before key makes a name public', () => {
@@ -360,6 +361,9 @@ describe('environment chat contract', () => {
       ['"deploy key": "hunter2"', '"deploy key": "[REDACTED]"'],
       ['x-api-key: # hunter2', 'x-api-key: [REDACTED]'],
       ['Host: a\napikey:hunter2', 'Host: a\napikey:[REDACTED]'],
+      ['{"headers":["password:!!!!!!!!"]}', '{"headers":["password:[REDACTED]"]}'],
+      ['Host: a\npassword:!@#$%^&*', 'Host: a\npassword:[REDACTED]'],
+      ['see `password:!@#$`', 'see `password:[REDACTED]`'],
       ['x-api-key: |#hunter2', 'x-api-key: [REDACTED]'],
       ['x-api-key: | # hunter2', 'x-api-key: [REDACTED]'],
       [`ab''", env._authToken = '# hunter2:' }`, `ab''", env._authToken = '[REDACTED]' }`],

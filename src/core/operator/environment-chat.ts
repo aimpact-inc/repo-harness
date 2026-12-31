@@ -440,8 +440,8 @@ function bareName(text: string): string {
 }
 
 const MEMBER = /^(?:[a-z_$][\w$]*\??\.)+(?<last>[a-z_$][\w$]*)[,;)]*$/iu;
-/** True for a value without quotes that is not a credential. In code, `options.token` is a name. */
-const readable = (value: string) => value === '' || PLAIN_VALUE.test(value) || HEADER_VALUE_REFERENCE.test(value) || secretName(MEMBER.exec(value)?.groups!.last ?? '');
+/** True for a value without quotes that is not a credential: also a bracket that opens a block. In code, `options.token` is a name. */
+const readable = (value: string) => /^[[{(|>]?$/u.test(value) || PLAIN_VALUE.test(value) || HEADER_VALUE_REFERENCE.test(value.replace(/[,;]$/u, '')) || secretName(MEMBER.exec(value)?.groups!.last ?? '');
 
 /** The path mask takes the backslash of `\\"/a/b\\" -u user:x`, so the curl rule also reads each such command in the first text. */
 function curlSpans(text: string): RedactionSpan[] {
@@ -589,7 +589,7 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
           break;
         }
         // `check:token` is not an entry. A line such as `apikey:x` is a header.
-        const whole = /^[\w-]+$/u.test(name) && /^[ \t]*(?:(?:[-*<>+]|\d+\.)[ \t]+)*$/u.test(text.slice(lines[index]!.start, place)) && /[\p{L}\p{N}]/u.test(shown);
+        const whole = /^[\w-]+$/u.test(name) && /^[ \t]*(?:(?:[-*<>+]|\d+\.)[ \t]+)*$/u.test(text.slice(lines[index]!.start, place));
         if (quoted && JSON_PLAIN.test(value) || !spaced && !((usual || whole) && HEADER_WORD.test(shown)) || usual && !HEADER_WORD.test(shown) || !compound && PROSE.test(shown)) break;
         if (value.endsWith(',')) to--;
       }
@@ -671,6 +671,9 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
     if (char === '\n' && top?.list === true && top.name !== '' && /^\n[ \t]*[\w.-]+(?::[ \t\n]|[ \t]+=[ \t])/u.test(text.slice(at, at + 256))) {
       close(at);
       stack = [];
+    } else if (char === '{' && value !== -1 && text[at - 1] === '$' && /^\{\w+\}/u.test(text.slice(at, at + 256))) {
+      // `${PW}` is a part of the value.
+      at = text.indexOf('}', at);
     } else if (char === '[' || char === '{') {
       const list = named(at);
       close(at);
@@ -792,7 +795,7 @@ function entrySpans(text: string): RedactionSpan[] {
       if (!secretName(name) || around(start - 1) > 0) continue;
       const value = view.slice(start).split('`', 1)[0]!.split('\n', 1)[0]!.trimEnd();
       if (HEADER_PLAIN.test(value)) continue;
-      if (name.includes('-') || (nested && /[\p{L}\p{N}]/u.test(value) && !readable(value) || /^(?:[A-Z]|authorization$)/u.test(name)) && HEADER_WORD.test(value) || /^[^A-Z].*:[ \t]+$/u.test(match[0].slice(1).trimStart()) && !readable(value) && !PROSE.test(value)) hide(name, start, value);
+      if (name.includes('-') || (!readable(value) || /^(?:[A-Z]|authorization$)/u.test(name)) && HEADER_WORD.test(value) || /^[^A-Z].*:[ \t]+$/u.test(match[0].slice(1).trimStart()) && !readable(value) && !PROSE.test(value)) hide(name, start, value);
     }
 
     for (const { start, end } of unsure) {
