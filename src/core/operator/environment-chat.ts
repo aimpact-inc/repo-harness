@@ -342,14 +342,19 @@ function escapeRegExp(value: string): string {
  * still holds a secret, or is too long, is withheld whole.
  */
 export function publicEnvironmentChatText(text: string, home: string | null): string {
-  let out = text.replace(/\r\n?/gu, '\n').replace(new RegExp(CONTROL.source, 'gu'), '');
+  let out = text;
   if (home !== null && home.length > 1 && home.startsWith('/')) {
     const root = home.endsWith('/') ? home.slice(0, -1) : home;
     out = out.replace(new RegExp(`${escapeRegExp(root)}(?=/|$|[\\s"'\`)\\]>}])`, 'gu'), '~');
   }
+  return maskChatText(out, 'environment');
+}
+
+export function maskChatText(text: string, surface: 'environment' | 'pm'): string {
+  let out = text.replace(/\r\n?/gu, '\n').replace(new RegExp(CONTROL.source, 'gu'), '');
   const first = { text: out, origin: Array.from({ length: out.length }, (_, at) => at) };
   const steps = (redaction: Redaction, all: readonly ((text: string) => readonly RedactionSpan[])[]) => all.reduce((state, spans) => redact(state, spans(state.text)), redaction);
-  const shared = [(value: string) => matchSpans(value, ABSOLUTE_PATH, () => PRIVATE_PATH), ...SECRET_STEPS];
+  const shared = surface === 'pm' ? SECRET_STEPS : [(value: string) => matchSpans(value, ABSOLUTE_PATH, () => PRIVATE_PATH), ...SECRET_STEPS];
   const flags = redact(first, matchSpans(out, SECRET_FLAG, match => `${match[1]}[REDACTED]`));
   // A header mask never makes a text readable that the shared rules withhold.
   if (hasUnredactedSecret(steps(flags, shared).text)) return ENVIRONMENT_CHAT_WITHHELD;
@@ -362,11 +367,15 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
 
 /** True when the text passes the view decoder: no absolute path, no control character and no unredacted secret. */
 export function isPublicEnvironmentChatText(value: unknown): value is string {
-  if (typeof value !== 'string' || CONTROL.test(value) || [...value].length > PUBLIC_TEXT_MAX_CHARS) return false;
+  if (!isChatText(value)) return false;
   ABSOLUTE_PATH.lastIndex = 0;
   const hasPath = ABSOLUTE_PATH.test(value);
   ABSOLUTE_PATH.lastIndex = 0;
-  return !hasPath && !hasUnredactedSecret(value);
+  return !hasPath;
+}
+
+export function isChatText(value: unknown): value is string {
+  return typeof value === 'string' && !CONTROL.test(value) && [...value].length <= PUBLIC_TEXT_MAX_CHARS && !hasUnredactedSecret(value);
 }
 
 // ---------------------------------------------------------------------------
@@ -585,8 +594,6 @@ export type EnvironmentRepairPlan =
   | { readonly kind: 'run'; readonly argv: readonly string[] }
   /** The worker tiers have no repair command: the owner confirms a table that the seat tier tools propose. */
   | { readonly kind: 'seat_tiers' }
-  /** The scan only reads: the owner confirms which findings are reviewed, through the security review tools. */
-  | { readonly kind: 'security_review' }
   | { readonly kind: 'command_only'; readonly reason: 'hard_boundary' | 'not_allowed' | 'no_command' };
 
 const INSTALL_HOST = /^rh install --target (claude|codex|pi|antigravity) --location global$/u;
@@ -606,7 +613,6 @@ export function environmentRepairPlan(command: string | null): EnvironmentRepair
   if (host !== null) return { kind: 'run', argv: Object.freeze(['install', '--target', host[1]!, '--location', 'global']) };
   if (command === 'rh install --target both') return { kind: 'run', argv: Object.freeze(['install', '--target', 'both']) };
   if (command === 'rh seats pool --json') return { kind: 'seat_tiers' };
-  if (command === 'rh security scan --json') return { kind: 'security_review' };
   return { kind: 'command_only', reason: HARD_BOUNDARY.test(command) ? 'hard_boundary' : 'not_allowed' };
 }
 

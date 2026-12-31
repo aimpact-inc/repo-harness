@@ -38,11 +38,7 @@ export type AdapterHost = 'claude' | 'codex';
 /** Stable route id within an event. Public contract — never rename without coordinated adapter migration. */
 export type RouteId =
   | 'default'
-  | 'edit'
-  | 'bash'
   | 'subagent'
-  | 'question'
-  | 'seat-tools'
   | 'inbox'
   | 'context'
   | 'mail-hint';
@@ -50,11 +46,7 @@ export type RouteId =
 /** The in-process authority bound to a public route. */
 export type HookHandlerId =
   | 'session-context'
-  | 'mutation-guard'
-  | 'bash-mutation-guard'
   | 'return-channel'
-  | 'question-guard'
-  | 'antigravity-seat-tools'
   | 'subagent-context'
   | 'inbox'
   | 'stop'
@@ -73,14 +65,8 @@ export interface Route {
   /** Exactly one typed in-process handler owns this route. */
   readonly handler: HookHandlerId;
   /**
-   * A handler crash exits 2, so the host blocks the tool call. Only an
-   * admission route sets this: exit 2 on Stop or UserPromptSubmit would trap
-   * the user. Installer projections do not read this field.
-   */
-  readonly failClosed?: true;
-  /**
    * Errors, refusals, or invalid payloads exit 0 silently so the route never
-   * blocks or disrupts an active turn. Mutually exclusive with `failClosed`.
+   * blocks or disrupts an active turn.
    * Installer projections do not read this field.
    */
   readonly silentOnError?: true;
@@ -105,17 +91,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     handler: 'session-context',
     docMatcher: 'all sessions',
     responsibility:
-      'Emit edit-guard-scope, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state.',
-  }),
-  Object.freeze({
-    event: 'PreToolUse' as const,
-    routeId: 'edit' as const,
-    matcher: 'Edit|Write',
-    // HRD-03: mutation decisions are owned by the in-process guard handler.
-    handler: 'mutation-guard',
-    failClosed: true as const,
-    responsibility:
-      'Safety hook: enforce seat edit scope and block an `Edit`, `Write`, Codex `apply_patch`, or Antigravity `write_file`/`edit_file` removal or overwrite of an existing user file outside the worktree and temp roots (I2), or input without a parseable target path. See [Safety hook coverage](#safety-hook-coverage).',
+      'Emit the worktree convention, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state.',
   }),
   Object.freeze({
     event: 'PreToolUse' as const,
@@ -124,38 +100,6 @@ export const ROUTES: readonly Route[] = Object.freeze([
     hosts: ['claude'] as const,
     handler: 'return-channel',
     responsibility: 'Append the return-channel contract and standing orders to a Claude `Agent` prompt.',
-  }),
-  Object.freeze({
-    event: 'PreToolUse' as const,
-    routeId: 'bash' as const,
-    matcher: 'Bash',
-    hosts: ['claude', 'pi', 'antigravity'] as const,
-    handler: 'bash-mutation-guard',
-    // Exit 2 denies a credential read (I1), a removal or overwrite of an existing user file (I2) and a whole-repository recursive delete.
-    // A crash must deny too: on exit 1 Claude runs the command with neither guard (#3267).
-    failClosed: true as const,
-    responsibility:
-      'Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root).',
-  }),
-  Object.freeze({
-    event: 'PreToolUse' as const,
-    routeId: 'question' as const,
-    matcher: 'AskUserQuestion',
-    hosts: Object.freeze(['claude', 'pi', 'antigravity'] as const),
-    handler: 'question-guard',
-    docMatcher: 'Pi: `ask_user_question`',
-    responsibility:
-      'Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices.',
-  }),
-  Object.freeze({
-    event: 'PreToolUse' as const,
-    routeId: 'seat-tools' as const,
-    // The Antigravity adapter supplies its host-specific matcher.
-    hosts: ['antigravity'] as const,
-    handler: 'antigravity-seat-tools',
-    failClosed: true as const,
-    responsibility:
-      'Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on orchestrator and non-light worker seats, and deny all other matched delegation and `schedule` tools.',
   }),
   Object.freeze({
     event: 'UserPromptSubmit' as const,

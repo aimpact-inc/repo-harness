@@ -29,30 +29,6 @@ let supportedCheck: SupportedPathRecord | null = null;
 
 export function registerSupportedPathRecords(check: SupportedPathRecord): void {
   supportedCheck = check;
-  supportedByEnv.clear();
-}
-
-/**
- * The built check per environment, for `createdPaths` only. A hook process
- * reads the records once per target and writes nothing, and each build loads
- * the skill catalog and resolves every install root. The key hashes the whole
- * environment, because the roots come from several variables. An install
- * changes links under the roots while it runs, so its readers build the check
- * each time.
- */
-const supportedByEnv = new Map<string, (key: string, record: PathRecord) => boolean>();
-const SUPPORTED_CACHE_SIZE = 4;
-
-function cachedSupported(env: NodeJS.ProcessEnv): (key: string, record: PathRecord) => boolean {
-  if (!supportedCheck) return () => false;
-  const key = sha256Prefixed(JSON.stringify(Object.entries(env).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))));
-  let check = supportedByEnv.get(key);
-  if (!check) {
-    check = supportedCheck(env);
-    if (supportedByEnv.size >= SUPPORTED_CACHE_SIZE) supportedByEnv.delete(supportedByEnv.keys().next().value!);
-    supportedByEnv.set(key, check);
-  }
-  return check;
 }
 
 export interface PathRecordSet {
@@ -217,17 +193,6 @@ function hostRoots(env: NodeJS.ProcessEnv, host: PathRecordHost): readonly strin
 
 export function ownedPath(env: NodeJS.ProcessEnv, path: string, records: PathRecords = readPathRecords(env)): PathRecord | null {
   return records[pathRecordKey(env, path)] ?? null;
-}
-
-/**
- * The `created` records as the hook's ledger surfaces: a file that the user keeps (`user_managed`) is not one that rh created.
- * `current` is the proof that the path still holds what rh wrote; the hook asks it only for the surface that matches its
- * target, because a directory proof hashes the whole tree.
- */
-export function createdPaths(env: NodeJS.ProcessEnv): readonly { readonly path: string; readonly type: PathRecord['committed']['type']; readonly current: () => boolean }[] {
-  const { records } = partitionPathRecords(env, readLedger(hostConfigPaths(env)).paths, cachedSupported(env));
-  return Object.entries(records).filter(([, record]) => record.kind === 'created')
-    .map(([path, record]) => ({ path, type: record.committed.type, current: () => pathRecordIsCurrent(path, record) }));
 }
 
 /**

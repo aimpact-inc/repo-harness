@@ -40,7 +40,7 @@ export const SECRET_TOKEN_PATTERNS = [
   { type: 'basic_auth', pattern: /Authorization:\s*Basic\s+\S+/gi, replacement: 'Authorization: Basic [REDACTED]' },
   { type: 'set_cookie_header', pattern: /(?<![A-Za-z0-9_-])Set-Cookie:[ \t]*(?!\[REDACTED\][ \t]*(?:[\r\n"'`,)\]]|$))[^\s"'][^\r\n"']*/gi, replacement: 'Set-Cookie: [REDACTED]' },
   { type: 'cookie_header', pattern: /(?<![A-Za-z0-9_-])Cookie:[ \t]*(?!\[REDACTED\][ \t]*(?:[\r\n"'`,)\]]|$))[^\s"'][^\r\n"']*/gi, replacement: 'Cookie: [REDACTED]' },
-  { type: 'openai_key', pattern: /sk-[A-Za-z0-9_-]{20,}/g, replacement: 'sk-[REDACTED]' },
+  { type: 'openai_key', pattern: /(?<!(?<!\\)[A-Za-z0-9_])sk-[A-Za-z0-9_-]{20,}/g, replacement: 'sk-[REDACTED]' },
   { type: 'github_pat', pattern: /ghp_[A-Za-z0-9]{20,}/g, replacement: 'ghp_[REDACTED]' },
   { type: 'github_pat_v2', pattern: /github_pat_[A-Za-z0-9_]{30,}/g, replacement: 'github_pat_[REDACTED]' },
   { type: 'aws_key', pattern: /AKIA[0-9A-Z]{16}/g, replacement: 'AKIA[REDACTED]' },

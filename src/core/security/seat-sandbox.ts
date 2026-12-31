@@ -145,8 +145,7 @@ export interface SeatSandboxProfileV1 {
   /**
    * Owner Decision A1 (#4049): macOS `claude` and `gh` CLI authenticate via `/usr/bin/security`
    * reading `~/Library/Keychains/login.keychain-db`. Seatbelt keeps Keychain writes and
-   * `/Library/Keychains/System.keychain` denied while allowing read-only user Keychain + `/usr/bin/security`;
-   * direct `security` Bash invocations remain blocked by `PreToolUse.bash`.
+   * `/Library/Keychains/System.keychain` denied while allowing read-only user Keychain + `/usr/bin/security`.
    */
   readonly allowMacOsKeychainRead: true;
 }

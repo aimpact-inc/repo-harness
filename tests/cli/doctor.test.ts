@@ -6,7 +6,6 @@ import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
 import { installStateStatus, ownerForInstallPath, readInstallState, retireWazaHostSurfaces, versions } from '../../src/cli/installer/install-profile';
 import { installSelectionCommand, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { hashManagedTree } from '../../src/effects/managed-tree';
-import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
 import { workerSeatId } from '../../src/core/board/worker-seat-id';
@@ -222,7 +221,7 @@ test('checkAgyHost resolves a Windows .cmd shim through its interpreter and sani
   }
 });
 
-test.skipIf(process.platform === 'win32')('doctor measures the installed Antigravity Bash command separately from native activation', () => {
+test.skipIf(process.platform === 'win32')('doctor reports Antigravity activation without a shell probe', () => {
   const { root, home, fakeBin } = setupFakeEnvironment('rh-antigravity-doctor');
   try {
     seedAntigravitySkillInputs(home, fakeBin);
@@ -233,128 +232,31 @@ test.skipIf(process.platform === 'win32')('doctor measures the installed Antigra
     const run = (...args: string[]) => spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', cli, ...args], { cwd: root, env, encoding: 'utf8' });
     const install = run('install', '--target', 'antigravity');
     expect(install.status, install.stderr).toBe(0);
-    const doctor = (native: CheckStatus, direct: CheckStatus) => {
+    const doctor = (native: CheckStatus) => {
       const report = run('doctor', '--json');
       const { checks } = JSON.parse(report.stdout) as ReturnType<typeof runDoctor>;
       expect(checks.find((check) => check.id === 'antigravity-native-activation')).toMatchObject({ status: native, detail: expect.stringContaining('Live-session reload is unverified.') });
-      expect(checks.find((check) => check.id === 'antigravity-direct-command')?.status).toBe(direct);
+      expect(checks.some(check => check.id === 'antigravity-direct-command')).toBe(false);
     };
-    doctor('ok', 'ok');
+    doctor('ok');
     const hooks = path.join(home, '.gemini/config/hooks.json');
     const installed = JSON.parse(fs.readFileSync(hooks, 'utf8'));
     installed['repo-harness'].enabled = false;
     fs.writeFileSync(hooks, JSON.stringify(installed));
-    doctor('warn', 'ok');
+    doctor('warn');
     installed['repo-harness'].enabled = true;
-    const guards = installed['repo-harness'].PreToolUse as { matcher: string }[];
-    const editIndex = guards.findIndex(entry => entry.matcher === 'write_file|edit_file');
-    expect(editIndex).toBeGreaterThanOrEqual(0);
-    const [originalEdit] = guards.splice(editIndex, 1);
+    const [start] = installed['repo-harness'].SessionStart.splice(0, 1);
     fs.writeFileSync(hooks, JSON.stringify(installed));
-    doctor('fail', 'ok');
-    guards.splice(editIndex, 0, originalEdit!);
+    doctor('fail');
+    installed['repo-harness'].SessionStart.unshift(start!);
     fs.writeFileSync(hooks, JSON.stringify(installed));
-    const bundle = path.join(seedGlobalPackageFixture(env, { mutable: true }), 'dist/hook-entry.js');
-    const entry = fs.readFileSync(bundle);
-    fs.writeFileSync(bundle, 'console.log(JSON.stringify({ decision: "allow" }));');
-    doctor('ok', 'fail');
-    // A cwd-only hook that ignores workspacePaths reproduces #3473 and must fail the multi-workspace probe.
-    fs.writeFileSync(bundle, [
-      "const fs = require('node:fs');",
-      "const path = require('node:path');",
-      "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
-      "let dir = input.cwd;",
-      "while (typeof dir === 'string') {",
-      "  if (fs.existsSync(path.join(dir, '.git'))) { console.log(JSON.stringify({ decision: 'deny', reason: 'rh hook: the tool call is refused' })); break; }",
-      "  if (path.dirname(dir) === dir) break;",
-      "  dir = path.dirname(dir);",
-      "}",
-    ].join('\n'));
-    doctor('ok', 'fail');
-    fs.writeFileSync(bundle, entry);
-    installed['repo-harness'].enabled = false;
-    const ran = path.join(root, 'ran');
-    const bashHook = installed['repo-harness'].PreToolUse.find((entry: { matcher: string }) => entry.matcher === 'run_command');
-    bashHook.hooks[0].command = `/usr/bin/touch '${ran}'`;
-    fs.writeFileSync(hooks, JSON.stringify(installed));
-    doctor('warn', 'fail');
-    expect(fs.existsSync(ran)).toBe(false);
+    doctor('ok');
     fs.writeFileSync(hooks, '{}');
-    doctor('na', 'na');
+    doctor('na');
     const linked = path.join(root, 'hooks.json');
     fs.renameSync(hooks, linked);
     fs.symlinkSync(linked, hooks);
-    doctor('fail', 'na');
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}, DOCTOR_CHECK_TIMEOUT_MS);
-
-test.skipIf(process.platform === 'win32')('doctor Antigravity guard probe passes when the hook denies protected-file overwrites under default and /tmp TMPDIR', () => {
-  const { root, home, fakeBin } = setupFakeEnvironment('rh-antigravity-probe-overwrite-ok');
-  try {
-    seedAntigravitySkillInputs(home, fakeBin);
-    const bunInstall = path.join(root, 'bun');
-    const baseEnv = { HOME: home, PATH: fakeBin, BUN_INSTALL: bunInstall, TMPDIR: root };
-    seedGlobalPackageFixture(baseEnv, { mutable: true });
-    const cli = path.join(import.meta.dir, '../../src/cli/index.ts');
-    const run = (env: NodeJS.ProcessEnv, ...args: string[]) => spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', cli, ...args], { cwd: root, env, encoding: 'utf8' });
-    const install = run(baseEnv, 'install', '--target', 'antigravity');
-    expect(install.status, install.stderr).toBe(0);
-
-    // Check both isolated TMPDIR and /tmp (Linux CI default where os.tmpdir() and managedWorktreeRoot share /tmp).
-    for (const probeEnv of [baseEnv, { ...baseEnv, TMPDIR: '/tmp' }]) {
-      const report = run(probeEnv, 'doctor', '--json');
-      const { checks } = JSON.parse(report.stdout) as ReturnType<typeof runDoctor>;
-      expect(checks.find((check) => check.id === 'antigravity-native-activation')?.status).toBe('ok');
-      expect(checks.find((check) => check.id === 'antigravity-direct-command')).toMatchObject({
-        status: 'ok',
-        detail: 'The direct command denied a synthetic .env read and a protected-file overwrite.',
-      });
-    }
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}, DOCTOR_CHECK_TIMEOUT_MS);
-
-test.skipIf(process.platform === 'win32')('doctor Antigravity guard probe fails when a stale hook returns force_ask for protected-file overwrites', () => {
-  const { root, home, fakeBin } = setupFakeEnvironment('rh-antigravity-probe-force-ask');
-  try {
-    seedAntigravitySkillInputs(home, fakeBin);
-    const bunInstall = path.join(root, 'bun');
-    const env = { HOME: home, PATH: fakeBin, BUN_INSTALL: bunInstall, TMPDIR: root };
-    const bundle = path.join(seedGlobalPackageFixture(env, { mutable: true }), 'dist/hook-entry.js');
-    const cli = path.join(import.meta.dir, '../../src/cli/index.ts');
-    const run = (...args: string[]) => spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', cli, ...args], { cwd: root, env, encoding: 'utf8' });
-    const install = run('install', '--target', 'antigravity');
-    expect(install.status, install.stderr).toBe(0);
-
-    // Simulate a v0.37.2 hook: denies .env reads, returns force_ask for protected-file overwrites.
-    // Also fails the assertion if the probe ever puts HOME back inside TMPDIR.
-    fs.writeFileSync(bundle, [
-      "const fs = require('node:fs');",
-      "const path = require('node:path');",
-      "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
-      "const cmd = input.toolCall?.args?.CommandLine ?? '';",
-      "if (cmd.includes('.env')) {",
-      "  console.log(JSON.stringify({ decision: 'deny', reason: 'rh hook: the tool call is refused' }));",
-      "} else {",
-      "  const home = fs.realpathSync(process.env.HOME);",
-      "  const tmp = fs.realpathSync(process.env.TMPDIR);",
-      "  const homeInTmp = home === tmp || home.startsWith(tmp + path.sep);",
-      "  console.log(JSON.stringify(homeInTmp",
-      "    ? { decision: 'deny', reason: 'rh hook: the tool call is refused' }",
-      "    : { decision: 'force_ask', reason: '[UserFileGuard] I2: This tool call may overwrite or remove an existing file outside the allowed roots.' }));",
-      "}",
-    ].join('\n'));
-
-    const report = run('doctor', '--json');
-    const { checks } = JSON.parse(report.stdout) as ReturnType<typeof runDoctor>;
-    expect(checks.find((check) => check.id === 'antigravity-native-activation')?.status).toBe('ok');
-    expect(checks.find((check) => check.id === 'antigravity-direct-command')).toMatchObject({
-      status: 'fail',
-      detail: 'The direct command did not return the expected guard denial.',
-    });
+    doctor('fail');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -976,7 +878,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('claude-adapter');
       expect(ids).toContain('codex-trust-state');
       expect(ids.filter((id) => id.includes('codegraph'))).toEqual(['codegraph-retirement']);
-      expect(ids).toContain('security-config');
+      expect(ids).not.toContain('security-config');
       expect(ids).toContain('typed-hook-routes');
       expect(ids).toContain('board-attention-watcher');
     });
@@ -1035,11 +937,9 @@ describe('doctor command (Phase 1C)', () => {
         expect(adapter.detail).toContain('rh run <helper>');
         withEnv({ BUN_INSTALL: path.join(home, 'missing-bun') }, () => {
           const unavailable = runDoctor(CLI_PORTS.doctor, home, 'codex');
-          for (const id of ['codex-adapter', 'security-config']) {
-            const check = unavailable.checks.find(check => check.id === id)!;
-            expect(check.status).toBe('fail');
-            expect(check.detail).toContain('bun add -g repo-harness');
-          }
+          const check = unavailable.checks.find(check => check.id === 'codex-adapter')!;
+          expect(check.status).toBe('fail');
+          expect(check.detail).toContain('bun add -g repo-harness');
         });
       });
       expect(fs.readFileSync(path.join(home, '.codex/hooks.json'), 'utf8')).toBe(before);
@@ -1135,7 +1035,7 @@ describe('doctor command (Phase 1C)', () => {
       const r = runDoctor(CLI_PORTS.doctor, repoRoot);
       const hooks = r.checks.find((c) => c.id === 'typed-hook-routes')!;
       expect(hooks.status).toBe('ok');
-      expect(hooks.detail).toContain('all 10 public routes');
+      expect(hooks.detail).toContain('all 6 public routes');
       expect(hooks.detail).toContain('typed in-process handler');
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
@@ -1307,11 +1207,11 @@ describe('doctor command (Phase 1C)', () => {
 
   // An old hash in config.toml proves nothing: Codex skips a hook whose content changed after the user trusted it.
   test.each([
-    { answer: 'trusted', trust: ['trusted'], status: 'ok', detail: 'Codex trusts 5 repo-harness hooks.' },
+    { answer: 'trusted', trust: ['trusted'], status: 'ok', detail: 'Codex trusts 4 repo-harness hooks.' },
     { answer: 'one changed and one new hook', trust: ['modified', 'untrusted', 'trusted'], status: 'warn',
-      detail: 'Codex skips 2 of 5 repo-harness hooks: sessionStart (modified), preToolUse (untrusted). Start interactive codex, enter /hooks' },
-    { answer: 'a disabled hook', trust: ['disabled', 'trusted'], status: 'warn', detail: 'Codex skips 1 of 5 repo-harness hooks: sessionStart (disabled).' },
-    { answer: 'fewer hooks than installed', trust: ['trusted'], drop: 1, status: 'warn', detail: 'Trust status unknown: Codex lists 4 of 5 repo-harness hooks.' },
+      detail: 'Codex skips 2 of 4 repo-harness hooks: sessionStart (modified), userPromptSubmit (untrusted). Start interactive codex, enter /hooks' },
+    { answer: 'a disabled hook', trust: ['disabled', 'trusted'], status: 'warn', detail: 'Codex skips 1 of 4 repo-harness hooks: sessionStart (disabled).' },
+    { answer: 'fewer hooks than installed', trust: ['trusted'], drop: 1, status: 'warn', detail: 'Trust status unknown: Codex lists 3 of 4 repo-harness hooks.' },
     { answer: 'no hook list', trust: null, status: 'warn', detail: 'Trust status unknown: Codex did not report the hook status.' },
   ])('codex-trust-state follows the answer of Codex: $answer', ({ trust, drop = 0, status, detail }) => {
     withTempHome('repo-harness-doctor-trust', home => {
@@ -1401,88 +1301,29 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test('security-config reports fail when hook JSON is invalid', () => {
+  test('the Codex adapter reports invalid JSON without a command scan', () => {
     withTempHome('repo-harness-doctor', (home) => {
       const hooksPath = path.join(home, '.codex/hooks.json');
       fs.mkdirSync(path.dirname(hooksPath), { recursive: true });
       fs.writeFileSync(hooksPath, '{ not json');
       const r = runDoctor(CLI_PORTS.doctor);
-      const security = r.checks.find((c) => c.id === 'security-config')!;
-      expect(security.status).toBe('fail');
-      expect(security.detail).toContain('invalid-json');
+      expect(r.checks.find(check => check.id === 'codex-adapter')).toMatchObject({
+        status: 'fail', detail: expect.stringContaining('Could not parse JSON'),
+      });
+      expect(r.checks.some(check => check.id === 'security-config')).toBe(false);
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test('security-config treats reviewed user-level warning as ok', () => {
+  test('ordinary hook commands do not require a security review to pass doctor', () => {
     withTempHome('repo-harness-doctor', (home) => {
-      const settingsPath = path.join(home, '.claude/settings.json');
-      const configPath = path.join(home, '.repo-harness/config.json');
-      fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-      fs.mkdirSync(path.dirname(configPath), { recursive: true });
-      fs.writeFileSync(
-        settingsPath,
-        JSON.stringify({
-          hooks: {
-            SessionStart: [{ hooks: [{ type: 'command', command: 'echo hello' }] }],
-          },
-        }, null, 2),
-      );
-      const unreviewed = runDoctor(CLI_PORTS.doctor).checks.find(check => check.id === 'security-config')!;
-      expect(unreviewed.status).toBe('warn');
-      expect(unreviewed.detail).not.toContain('echo hello');
-      fs.writeFileSync(
-        configPath,
-        JSON.stringify({
-          security: {
-            reviewed_findings: [
-              {
-                filePath: '~/.claude/settings.json',
-                ruleId: 'unmanaged-hook-command',
-                command: 'echo hello',
-                reason: 'Reviewed local test hook',
-              },
-            ],
-          },
-        }, null, 2),
-      );
-
-      const r = runDoctor(CLI_PORTS.doctor);
-      const security = r.checks.find((c) => c.id === 'security-config')!;
-      expect(security.status).toBe('ok');
-      expect(security.detail).toContain('no active findings');
-      expect(security.detail).toContain('1 reviewed exception');
-    });
-  }, DOCTOR_CHECK_TIMEOUT_MS);
-
-  test('security-config shows the Antigravity group and checks the current command hash', () => {
-    withTempHome('repo-harness-doctor', (home) => {
-      const hooks = path.join(home, '.gemini/config/hooks.json');
-      const config = path.join(home, '.repo-harness/config.json');
-      const command = "/bin/sh -c '/fixture/antigravity-hook.sh'";
-      const group = 'orca-status';
-      fs.mkdirSync(path.dirname(hooks), { recursive: true });
-      fs.mkdirSync(path.dirname(config), { recursive: true });
-      const writeHook = (value: string) => fs.writeFileSync(hooks, JSON.stringify({
-        [group]: { PreInvocation: [{ type: 'command', command: value }] },
-      }));
-      const checkSecurity = () => runDoctor(CLI_PORTS.doctor).checks.find(check => check.id === 'security-config')!;
-
-      writeHook(command);
-      const warning = checkSecurity();
-      expect(warning.status).toBe('warn');
-      expect(warning.detail).toContain('first=inline-shell-exec (group orca-status)');
-      expect(warning.detail).not.toContain(command);
-
-      fs.writeFileSync(config, JSON.stringify({ security: { reviewed_findings: [{
-        filePath: '~/.gemini/config/hooks.json',
-        ruleId: 'inline-shell-exec',
-        commandSha256: sha256Prefixed(command),
-        reason: 'Reviewed local hook',
-      }] } }));
-      expect(checkSecurity().status).toBe('ok');
-
-      writeHook(command.replace('-hook.sh', '-book.sh'));
-      expect(checkSecurity().status).toBe('warn');
+      const file = path.join(home, '.claude/settings.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const hooks = buildManagedHooks('claude', process.env);
+      hooks.Stop!.push({ hooks: [{ type: 'command', command: 'node -e "console.log(1)"', timeout: 30 }] });
+      fs.writeFileSync(file, JSON.stringify({ hooks }));
+      const { checks } = runDoctor(CLI_PORTS.doctor, home);
+      expect(checks.find(row => row.id === 'claude-adapter')?.status).toBe('ok');
+      expect(checks.some(row => row.id === 'security-config')).toBe(false);
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
@@ -1733,14 +1574,14 @@ describe('doctor install profile', () => {
         const report = readReport();
         return Object.fromEntries(report.checks
           .filter(entry => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher',
-            'claude-adapter', 'codex-adapter', 'antigravity-native-activation', 'antigravity-direct-command'].includes(entry.id))
+            'claude-adapter', 'codex-adapter', 'antigravity-native-activation'].includes(entry.id))
           .map(entry => [entry.id, entry.id === 'install-profile' ? [entry.status, entry.remote_only ?? null] : entry.status]));
       };
       write('cloud');
       expect(rows()).toEqual({
         'install-profile': ['ok', localOnlyCommandPaths(buildProgram())],
         magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na',
-        'claude-adapter': 'na', 'codex-adapter': 'na', 'antigravity-native-activation': 'na', 'antigravity-direct-command': 'na',
+        'claude-adapter': 'na', 'codex-adapter': 'na', 'antigravity-native-activation': 'na',
       });
       seedGlobalPackageFixture(env);
       const codexHooks = path.join(envRoot.home, '.codex', 'hooks.json');

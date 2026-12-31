@@ -1,13 +1,12 @@
 // The checked graph of a direction board: entries, the lines between them and the modules that hold them.
 // The board text stays the authority. This data is a copy for drawing, so a graph with a fault is refused, not repaired.
 
+import type { Decider, Standing } from "@rh/core/operator/whiteboard";
+
 /** With `MAX_EDGES`, keeps a layout within a few frames. */
 export const MAX_NODES = 60;
 export const MAX_EDGES = 80;
 export const MAX_GROUPS = 12;
-
-export type Standing = "decided" | "assumed" | "open";
-export type Decider = "owner" | "pm";
 
 export interface DirectionNode {
   readonly id: string;

@@ -47,7 +47,7 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Date: 2026-10-03
 - Name: Validate every egress
 - Mistake pattern: validate-every-egress
-- Prevention rule: Validate externally serialized fields at every egress, including mutation acknowledgements, events and errors.
+- Prevention rule: Validate the declared shape of responses, events and errors at serialization. A local view does not inherit the content restrictions of a public post.
 - Enforced by: judgment
 - Missed by: unknown
 - Why: #483 consolidated this rule from earlier lessons; the pre-consolidation references and count are kept here. The old entries do not name the layer that missed each event, so `Missed by` is unknown.
@@ -273,10 +273,10 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Seen: 1×
 
 - Date: 2026-11-19
-- Name: Recheck hook exemption ownership
+- Name: Recheck ownership when retiring a managed hook
 - Mistake pattern: recheck-hook-exemption-ownership
-- Prevention rule: Grant the mutation-guard exemption only when the shared ledger proof still identifies the current entry.
-- Enforced by: tests/mutation-guard.test.ts
+- Prevention rule: Retire only the unchanged RH entry on update. Preserve edits and user hooks beside it.
+- Enforced by: tests/cli/configuration-ownership.test.ts
 - Missed by: unknown
 - Why: A recorded path alone bypassed the guard after the user edited or replaced the entry. The original verification record does not show a hook check after a user replacement.
 - Triggered by correction: #3272
@@ -295,8 +295,8 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Date: 2026-11-19
 - Name: Keep commands out of refusals
 - Mistake pattern: omit-command-text-from-hook-refusals
-- Prevention rule: Render refusal and repair text from fixed fields. Omit raw command text from both the hook response and failure log.
-- Enforced by: tests/mutation-guard.test.ts
+- Prevention rule: Use a fixed reason in seat tool refusals. Do not copy the tool input to the response.
+- Enforced by: tests/hook-protocol.test.ts
 - Missed by: unknown
 - Why: A denial copied the command into the repair line and failure log. The original verification record does not show a check with an opaque user value in the command.
 - Triggered by correction: #3273
@@ -423,10 +423,10 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Seen: 6×
 
 - Date: 2026-11-25
-- Name: Deny what the host auto-approves
+- Name: Do not use a host confirmation as a refusal
 - Mistake pattern: never-ask-when-host-auto-approves
-- Prevention rule: Return `deny` from a guard when its question cannot reach the user. Set `capabilities.ask: false` for a host that approves a confirmation without a prompt, and test each prompt-skipping mode.
-- Enforced by: tests/mutation-guard.test.ts
+- Prevention rule: Return deny for a refused seat tool. Leave file edits and shell commands to the host.
+- Enforced by: tests/hook-protocol.test.ts
 - Missed by: self-verify
 - Why: The Antigravity `UserFileGuard` returned `force_ask`, and the guard assumed that agy shows it. The #3487 probe record found that agy 1.5.16 approves the confirmation without a prompt under `--dangerously-skip-permissions`, `auto` and `always-proceed`. An ordinary `run_command` then overwrote a user file outside the allowed roots (I2). No test ran the real confirmation path.
 - Triggered by correction: a1a07470b, #3489
@@ -754,9 +754,9 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Seen: 1×
 
 - Date: 2026-12-27
-- Name: Allow only the prompted commands
+- Name: Limit the targets of RH architecture tools
 - Mistake pattern: allow-only-prompted-agent-commands
-- Prevention rule: Give an agent run only the commands and flags that its prompt names. Refuse each path value outside its worktree, and deliver to a new branch with no force push.
+- Prevention rule: For RH architecture tools, constrain file targets to the worktree and deliver to a new branch without force push. Do not derive runtime command permissions from prompt wording.
 - Enforced by: judgment
 - Missed by: unknown
 - Why: The architecture documents run of #4563 allowed command groups with any argument, so `arch resolve --paths-from <file>` printed a file outside the worktree. It could also edit source files and force-push one fixed branch. #4566 limited these on the same day; `tests/effects/operator-architecture-steward.test.ts` covers this run only. #4563 has a bot review, but no acceptance record that shows which review was due.

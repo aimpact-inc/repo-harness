@@ -1,0 +1,215 @@
+# The PM replaces the orchestrator
+
+Each project has one persistent, configured PM Bot. Claude, Codex, Pi and Antigravity are execution harnesses for its conversation turns; a session is an execution instance, not the identity or the state of the PM. The PM keeps the intent of the user and the work of the agents in agreement. It splits and refines the intent, dispatches workers, reads their feedback, accepts results and reports. RH gives the PM state, tools and facts. RH does not decide the next step and does not supervise the runtime of a worker.
+
+This plan records the owner's clarification of 2026-12-31: configure the PM once per project and compose the context for each conversation. It follows [bounded defenses](20261231-1130-bounded-defenses.prd.md) and owner decision [P35](https://github.com/aimpact-inc/repo-harness/issues/4636#issuecomment-8251994063). It contains no implementation.
+
+## Problem
+
+The facts below come from the code at `75f8de97e`. No live run was made.
+
+| Fact | Effect |
+| --- | --- |
+| Two coordinators exist: the `orchestrator` seat in a terminal, and the PM chat in Desktop (#4716). | Each one has its own instructions, tools and view of the work. |
+| The Desktop PM derives its open work from its own chat turns (`trackedIssues` in `src/core/operator/pm-dispatch.ts`). | It does not follow work that another conversation dispatched. A new turn of the same PM Bot cannot recover the list from project facts alone. |
+| A new orchestrator assignment supersedes the `queued` mail of the old one. `acknowledged` mail stays with the old assignment (`registerAssignment` in `src/effects/board/mailbox-store.ts`). ADR-0008 decided this. | A later conversation of the PM Bot loses reports and questions that nobody handled if the recipient is tied to the old execution instance. |
+| The Desktop PM types into the worker terminal, and `work-watch` starts PM turns directly. | Two paths do not use the mailbox, so they have no receipt and no retry record. |
+| Dispatch refuses with `no_route`, `tier_mixed`, `over_limit` and `parked`. The Desktop PM tools need a parent issue. | RH makes scheduling decisions that belong to the PM. |
+| The attention engine can merge by itself while auto-pilot is on (`src/effects/board/attention-inbox/attention-engine.ts`). | A second actor moves the project. |
+| The Desktop PM opens only a Claude session that has no built-in tools (`pmChatClaudeLaunchArgs` in `src/core/operator/pm-chat.ts`). Its harness and model are not a project setting. | No other harness can run the PM, and all projects get the same setup. |
+| The PM runs in the operator process that Desktop starts and stops. | When Desktop closes, the PM stops. |
+| The Desktop PM refuses a message while a turn runs (`turn_active`). After its process ends, an open turn becomes `failed`. | The user must send the message again, and nobody continues the interrupted work. |
+
+## What we take from Alma
+
+| Alma | RH |
+| --- | --- |
+| A lead can coordinate conversations. | A project owns a stable PM Bot; a configured harness executes its turns. |
+| A bot has its own profile and model, and gets the goal and the new messages in each turn. | The project configures the PM Bot, and each turn gets composed context. |
+| One layer drives all agent CLIs. A lost session starts again with the bounded history. | Each harness gets the same context and tools. A native session is never needed. |
+| `attach` puts an existing conversation under a lead. | The PM can take over a worker that the user started. |
+| When threads stop, the lead gets a report and wakes. | The watcher finds a change, and the mailbox wakes the PM. |
+| A goal has acceptance criteria, tasks and dependencies. | Whiteboard, feature tree, issues and blocked-by links already hold these. Add no task store. |
+
+Do not take the Alma hook that restricts the commands of a lead. RH removed the same kind of check in #4713. Do not take ranks or squads.
+
+## Design
+
+### Roles
+
+- **PM Bot** is the persistent coordination identity configured for a project. The identity and configuration do not depend on a harness session, a conversation, or which entrance the user opens. The Bot may be idle without a running model. The existing owner-authorized configuration determines its harness and model; opening a page or a terminal does not change them.
+- **Worker** is a role. The harness of the worker owns its permissions, sandbox, sub-agents and method.
+- **Review** is a task that the PM can dispatch. It is not a permanent seat.
+
+### One source for each fact
+
+| Question | Source | Writer |
+| --- | --- | --- |
+| Why, and in which direction? | Whiteboard | PM |
+| What can the user do when it is done? | Feature tree scenarios | PM |
+| What is the task, and what waits for it? | Issue and blocked-by links | PM |
+| Who works on it? | Claim comment and live terminal | Dispatch tool and worker |
+| Where may the change belong, and what decisions constrain it? | Declared architecture model/tree and applicable ADRs; the existing architecture projection is a view | The project model and recorded decisions |
+| Which execution choices can take this work? | Harness/model capability and quota reports, including weekly and monthly windows where reported, reset dates and the configured budget policies | Runtime observers and project configuration |
+| What is the result? | Pull request and CI | Worker and GitHub |
+| What needs attention now? | Mailbox | Watcher, worker and PM |
+| What is the project doing, and what waits for the owner? | BBS / existing board projections backed by issues, claims, terminals, PRs, CI and questions | Observer; PM reads these facts |
+| Which correction has each worker received? | The issue's recorded change reference and the corresponding per-recipient mailbox message and receipt | PM and worker |
+
+The mailbox tells the PM Bot that something happened. It is not a second record of the state. After a wake, the PM reads the current state from its source. Chat history is never a source of project state.
+
+### First-class, second-class and temporary state
+
+Classify information by its role, authority and lifetime, not by whether it happens to be written to disk. First-class project knowledge survives individual tasks and conversations. Second-class records include both lifecycle-scoped operational facts (authoritative while unresolved) and rebuildable views; do not confuse the two. A temporary execution instance or file must never be the last copy of accepted project work.
+
+| Class | Objects | Rule |
+| --- | --- | --- |
+| **First-class: project intent and identity** | Project registration and configured PM Bot (identity, instructions, default/eligible harness and model choices), whiteboard decisions, feature tree scenarios, declared architecture model/tree and ADRs | Persist explicitly; these state what the project is, why it exists and what is accepted. Change the owning source, not a copy. |
+| **Second-class: lifecycle-scoped work and delivery** | GitHub issues, dependencies and scope changes, worker claims/assignments, PR head/CI and working acceptance evidence, accepted user inputs, mailbox messages and receipt/processing history | Authoritative for in-flight work, durable across restarts, but transitional rather than permanent project knowledge. Preserve request, message and issue-change correlation and unknown outcomes until reconciled. When settled, distill lasting outcomes into the owning first-class project records and retire eligible operational copies and receipt history. A worker's native session is not its task identity. |
+| **First-class: resource policy and external facts** | Owner's model/harness configuration and capability declarations, allocated budget/reserve policy, the reporting provider's actual allowance and reset information | Treat the configured policy and the provider as their respective authorities. Missing information is unknown. Do not invent allowance, change policy or treat fallback as a way around a limit. |
+| **Second-class: observations and derived views** | BBS, Board/Home, live seat/process observations, capability/weekly/monthly quota readbacks and their caches, architecture document/archimap projections and derived indexes, summaries | Include source, time and completeness; rebuild from the authoritative records or refresh from the reporting runtime. A stale view cannot close a task, prove a receipt, authorize a merge or establish quota. |
+| **Second-class: conversation history** | Raw user-visible turns, replies and conversational summaries | Keep as short-term working memory, normally for 90 days. Extract lasting decisions and work facts into their owning first-class records before expiry; raw conversation and summaries are neither canonical project state nor a permanent archive. A new turn does not require a previous conversation. |
+| **Temporary: execution** | Native harness sessions and child processes; composed context/prompt for one turn, in-memory cache, transient streams, explicit disposable test/work files and intermediate build outputs | A process or temporary file can be recreated or retired after its durable evidence is recorded. Never use this class to discard a user's uncommitted work, a lasting artifact, or pending mail. The current input/handoff records remain protected until their durable replacement is proven. |
+
+The PM maintains first-class project knowledge and reads and updates the authoritative lifecycle-scoped work records through the existing sources. The Supervisor and observers maintain the read models and execution lifecycle. The Bot consumes second-class facts with their evidence and uses temporary context to run one turn, not as a new source of truth. Closing Desktop or losing a native session must not change any first-class identity or decision, or any unresolved input, task or receipt; rebuilding a view must not create new work. A generated architecture view never replaces the declared architecture model or accepted ADR. BBS is never a second mailbox.
+
+### Extract project knowledge; retire completed operational records
+
+The PM distills useful information as part of its normal work, not only when retention expires. Record decisions, goals and changes of direction on the whiteboard; durable user-visible behavior and acceptance scenarios in the feature tree; architecture decisions in the architecture model or ADR; active work, dependencies and working acceptance evidence on the relevant issues and pull requests. When work is accepted, record the lasting outcome and sufficient acceptance evidence in the feature scenario, and capture any changed product or architecture decision in the whiteboard, architecture model or ADR. Update the existing record rather than saving another chat summary. A durable record must stand on its own, with enough decision rationale and evidence to remain intelligible after its raw conversation is gone.
+
+Keep raw conversation and its derived summaries for a rolling 90-day window by default. After that, eligible completed turns may be pruned together with their conversational caches and indexes. Do not turn transcripts into a parallel long-term memory store. Accepted inputs that are still outstanding, unresolved approvals or questions, unprocessed mail, unresolved effects and evidence required for open work are not eligible for pruning simply because of age. Preserve their minimal durable request, disposition, receipt and evidence independently of conversational history. Once resolved and recorded at the correct source, the duplicate conversation payload may expire. If durable extraction or verification fails, defer pruning the affected material rather than silently lose the user's intent. Project isolation and existing authorization, deletion and retention obligations continue to apply.
+
+Mail and tasks are transitional workflow records, not a permanent project knowledge archive. Once the task is accepted or otherwise explicitly resolved, dependencies and unknown effects are settled, and lasting decisions and acceptance evidence are distilled, processed mail, settled receipt history, local task/claim projections and other eligible operational copies may be retired under the existing retention rules. Unhandled messages, active tasks, blocked dependencies, unresolved corrections or disputed outcomes remain authoritative until resolved regardless of age. Never create a permanent local archive of every task or message. GitHub issue/PR history remains at its existing source; this plan does not authorize deleting external records, changing Git history, removing required audit evidence, or discarding user work. 
+
+Verify retention with clock-controlled fixtures before enabling cleanup: an old completed and distilled turn, processed message and settled task copy can disappear, while equally old unresolved requests, unhandled messages and open work survive. After pruning, reconstruct the PM from the enduring project knowledge and remaining live operational records: the project decisions, feature acceptance, active work and outstanding receipts are unchanged. Do not delete existing historical data merely by merging this PRD.
+
+### Compose context for every conversation
+
+Each turn receives context composed from the configured PM Bot's instructions, the user's current request, the relevant whiteboard decisions and feature scenarios, the relevant architecture tree and ADRs, current issues, claims, observed workers, pull requests and CI, BBS observations, available harness/model capabilities and quota windows, and unhandled mail and correction acknowledgements. Read the current facts at the start of the turn. Include only what is relevant; retain source references and distinguish unavailable or partial data from a confirmed empty result. Prior conversation content may help explain the requested conversation, but it cannot establish the current work or prove that a worker acknowledged a change. Reuse the source readers. Do not add a second task database or make one long-lived session a requirement.
+
+### One project execution loop
+
+The whiteboard explains why the user wants the change. The feature tree states what counts as done. The architecture tree and applicable ADRs give the existing ownership and structural constraints. The PM uses those sources to define issues, dependencies and acceptance criteria, then reads the current capability and quota facts before choosing an authorized worker. A dispatch references the relevant feature scenario, issue, architecture capability and ADR when applicable; it does not create a parallel task ledger.
+
+The PM reads actual availability, remaining allowance and reset time for weekly and monthly windows when the runtime reports them, together with the owner's configuration and reserve/budget policies. A missing, stale or unsupported window is unknown, not free capacity or exhaustion. Preserve existing quota and authorization boundaries; do not treat another harness as a way around a limit. Configured choices are eligible only under their own actual capability, quota and approval conditions.
+
+The worker returns evidence through the existing GitHub records and mailbox. The BBS is the observable project board: it presents current work and owner waits from their sources, not a second mailbox or task authority. The PM compares results against the linked feature scenario and architecture decisions, records acceptance and concerns on the relevant issue or pull request, and updates the whiteboard, feature tree or architecture/ADR only where the corresponding project decision changes. A notification is not proof that a worker acted; read receipts and authoritative results separately. Reuse existing readers, no new competing state store.
+
+The stable project identity and durable configuration survive closing the conversation, ending a process and a later configured harness change. A new conversation recovers open work and pending acknowledgements without the user's repeating the project history. If a source is unavailable, the PM says what it cannot confirm.
+
+When the user corrects the intent, the PM updates the whiteboard and the affected scenarios, updates the issues, and sends mail to the workers on those issues. Then it tells the user who acknowledged the change and who did not. Each correction must name its durable issue change reference and the intended worker recipient; correlate this with the existing message ID and receipt. An ACK for an earlier correction does not confirm a later correction. Do not infer an ACK from a reply in the PM's conversation.
+
+### Project isolation
+
+The project is the isolation boundary. The PM instructions and tools are common to all projects. Configuration, conversation, mail, whiteboard, feature tree and work state belong to one project. The context of a turn contains no content of another project.
+
+### Any harness can run a turn
+
+A change of harness does not change what the PM knows, which tools it has or where its work is recorded.
+
+- **RH** owns the identity, project configuration, context composition, mail, message queue and PM tools.
+- **The harness** runs one turn. It receives the composed context and the PM tools, and returns the reply and the result. It owns its model loop, built-in tools and permissions.
+- **One contract.** Claude, Codex, Pi and Antigravity use the same turn contract and the same MCP tools. Harness differences stay in one module: see [the harness layer](20261231-2200-pm-oar-harness-layer.prd.md). No PM rule, tool or prompt names a harness.
+- **Native sessions.** Resume is an optimization only. If a native session is lost, a new one with composed context continues the work.
+- **No tools-only condition.** The PM does not require a harness to run without its built-in tools. That condition is the reason why only Claude can run it now. The PM instructions say that workers write the code, and RH does not enforce this. A change to Claude Code tool grants still needs owner approval of the exact change. The environment chat keeps its own rule.
+- **Selection.** Each project names a default harness and model, and can name others in order. If one is definitively unavailable before a turn is submitted, the next eligible configured choice may run and the reply names it. If submission or an external effect is unknown, first reconcile durable records and project facts; never automatically replay the effect on another harness. The use of a listed harness is not a change of configuration. If none can start, the request and the mail stay queued, and the user sees the reason.
+
+It is not verified that all four harnesses can use the PM tools through MCP in a non-interactive turn. Step 1 proves this first.
+
+### Where the Bot runs
+
+The Bot runs in the local Supervisor, which already owns the mailbox. Desktop and terminal are clients. When Desktop closes, the Bot continues. After a restart of the computer, the next Desktop or terminal entry starts the Supervisor, and the Bot continues with its queue. A turn runs in a child process, so it does not block mail delivery. The Supervisor composes, starts and records turns. It does not become a model runtime. Amend ADR-0008 for this duty.
+
+### Messages during a turn
+
+- RH stores each user message with a stable request identity and accepted order before confirming receipt. A repeated submission of that identity returns the same receipt, not a second queued message; conflicting content is refused. A busy PM does not itself cause message loss.
+- When the current turn ends, the next turn gets all waiting user messages in order, and then the waiting mail. Related reports go into one turn.
+- Only an explicit stop from the user interrupts a turn. A stop does not remove the waiting messages.
+- If a turn is interrupted by a crash, a restart or a lost harness, the Bot starts a new turn. That turn gets the original request and the recorded actions, and checks the real state before it acts. It does not repeat an action with an unknown result.
+
+### One persistent PM Bot, two entrances
+
+- Desktop and terminal are two entrances to the same configured project PM Bot. They read the same project facts and submit requests to that Bot; they do not register separate PMs.
+- The Bot can start another conversation when idle, retaining its identity. A new execution instance is not a takeover of the project. When two entrances submit work, preserve the order of accepted requests and coordinate them through the existing execution lifecycle so that there are not two competing PM writers.
+- Changing the configured PM Bot or harness is an explicit authorized configuration action. Opening a page or terminal never changes the configuration or grants another session the PM's authority.
+- PM mail belongs to the stable project PM identity, not a replaceable execution instance. If a conversation ends and another starts, mail that is `queued` or `acknowledged` but not `processed` remains outstanding, with its original message ID, sender and receipt history. An ACK proves receipt, not completion. A `processed` receipt remains final. An interrupted or unknown external action is not automatically repeated; reconcile the authoritative facts or surface uncertainty before acting.
+- Keep the existing identity and authorization checks. A replaced or ended execution instance cannot act as the PM. This continuity applies to the PM identity only; a new worker dispatch still follows the existing worker redispatch rule. Amend ADR-0008 when the implementation changes this recipient lifecycle.
+
+### Mailbox: one delivery path
+
+Keep message IDs, ACK, `processed`, native wake, retry and delivery failure records.
+
+- The attention watcher is the only observer. It absorbs the rules of `work-watch`, sends mail and performs no project action.
+- PM instructions go to workers as mail. An ACK proves receipt. A separate GitHub comment for receipt is not necessary.
+- Task changes stay on the issue, because GitHub is the durable record.
+- The watcher reports events to the configured PM Bot's inbox. When an authorized turn is started, it composes the context again. Desktop and terminal do not need separate delivery paths, and an unavailable runtime does not silently discard mail.
+
+### Tools
+
+These are capabilities. Use the existing commands and code paths, and do not add a second dispatcher.
+
+| Capability | Result |
+| --- | --- |
+| `status` | Goal, open work, holder, worker state, questions, pull requests, CI, unhandled mail, available harnesses and quota |
+| `plan` | Change the whiteboard, feature tree, issues and dependencies |
+| `dispatch` | Start a named harness and model on an issue or pull request, with a brief |
+| `attach` | Record an existing session as the worker of an issue |
+| `read` | Recent output of a worker |
+| `send` | Mail a correction or an answer to a worker |
+| `stop` | Stop one named worker |
+| `merge` | Merge a named head and report the real result |
+
+**Dispatch.** Every dispatch belongs to an issue or a pull request. If none exists, the tool creates an issue from the brief. A task that exists only in a chat is lost when the conversation ends. Parent, `route`, `tier` and bundle become optional. Route lists, concurrency limits, quota, write overlap and recent launch failures are facts and suggestions.
+
+**Refusals.** A tool reports invalid targets and infeasible actions: the issue is closed, another live worker holds the claim, the harness does not start, or the head changed. Apart from the tools-only condition of the PM harness and the replaced restart safeguards of step 2, this design change does not authorize removing existing permission, safety or approval checks. I1 and I2 continue to apply to what RH itself reads, writes and deletes.
+
+### Acceptance, review and merge
+
+CI shows that the defined checks pass. It does not show that the user got the requested result. Before a merge, the PM checks:
+
+1. Each scenario or completion condition has evidence.
+2. The diff stays in scope, and no test was removed or weakened without a reason.
+3. `Required / CI` passed on the current head.
+
+The PM records the basis for acceptance on the pull request. The existing risk-based independent review and merge contract remains in force. Owner decision M9 on the [whiteboard](https://github.com/aimpact-inc/repo-harness/issues/4636), the root rules, `acceptor.md`, `agentic-development-flow.md` and `rh board merge` define the independent review requirement. The PM can additionally ask for review when the evidence is unclear.
+
+The proposal to make independent review optional for Medium and High changes is **not approved**. Its cost is that high-risk changes could merge after only the PM has read them. Keep the exact-head, Required / CI, GitHub merge conditions, explicit no-merge instructions and all current review and authorization gates. Step 4 needs a separate owner decision before changing the contract.
+
+Production deployments, npm releases, credentials and deletions that git cannot restore stay with the owner.
+
+## Order
+
+Each step is one or more separate pull requests. A step starts after the previous step meets its condition.
+
+| Step | Change | Done when |
+| --- | --- | --- |
+| 1. Persistent PM and context recovery | Bind a project to one configured PM Bot. First verify the shared harmless read-only PM-tool contract through each normal harness; add the common turn contract through [the harness layer](20261231-2200-pm-oar-harness-layer.prd.md). Compose context from whiteboard, feature tree, architecture tree and ADRs, issues, claims, terminals, pull requests, BBS, capability and quota facts, pending correction acknowledgements and mail. Recover outstanding mail across conversations and amend ADR-0008. Remove `trackedIssues` and chat-derived project-state decisions. | The configured Bot ends one conversation, then starts another with no old chat. It names the open work, the worker, outstanding messages and pending acknowledgements. Claude, Codex, Pi and Antigravity each run one of four successive turns of the same Bot. Each one names the goal, the workers and the open mail, and completes one dispatch, without a new explanation and without losing or duplicating work. |
+| 2. One PM Bot | Give both entrances one Bot configuration, context composition, project state and mailbox address. Run the Bot in the Supervisor and queue messages during a turn. Move `work-watch` into the watcher. Send PM instructions as mail. Then remove input confirmation, handoff files and the automatic restart of the orchestrator session together. | Desktop and terminal show the same work and mail. Opening either does not start an independent PM or overwrite the Bot configuration. With Desktop closed, the Bot handles a worker report. A message sent during a turn, and a turn that a restart interrupts, are both completed. |
+| 3. Dispatch | Make parent, `route` and `tier` optional. Create the issue from the brief. Add `read` and `attach`. | One sentence from the user starts a worker with a visible issue. The PM takes over a session that the user started. |
+| 4. Judgment | Move project-action judgment out of the observer. Preserve the current approval and independent-review contract unless the owner separately approves a change. | The PM accepts a real pull request with the required evidence, reviews and checks. No background observer merges independently. |
+| 5. Rename | Replace `orchestrator` with `pm` in code, seats, mailbox, skills and documents. Remove `OrchestratorCard` and unused coordination rules. | No live contract uses the old role name. |
+
+Notes:
+
+- **Step 2:** Input confirmation, handoff files and automatic restart keep one long orchestrator session alive without losing owner input. A Bot with stored messages and composed context has no such session. Keep these safeguards until the tests of step 2 prove that no message is lost, then remove all three in the same step.
+- **Step 4:** Preserve the existing review safeguards, and do not change them without a separate owner decision.
+- **Step 5:** The project stage is `seed`, so replace the name directly and add no migration code or alias. The pull request gives the manual recovery step for local seat settings and the mailbox. Preserve the configured project Bot and its durable inbox. Document and review manual recovery for local settings and the inbox before the update; do not discard unprocessed mail.
+- **Open pull requests:** #4718, #4724 and #4725 change the same launch and hook code. Finish them before step 3.
+
+## Final acceptance
+
+Run this once with real harnesses after step 4:
+
+> The user gives the configured project PM Bot a request in Desktop. The PM updates the whiteboard and feature tree, reads the affected architecture capabilities and ADRs, and defines the issue scopes and acceptance evidence. It reads current capability and weekly/monthly quota facts, including one unavailable configured choice and an explicitly unknown quota window, then dispatches suitable authorized workers for two linked tasks. Each task links its scenario and structural constraints. The BBS shows the corresponding work, while the mailbox retains the correction and result receipts. The user corrects the request, and the PM tells the affected workers. The conversation ends. The user opens another conversation from Desktop or terminal; an authorized Pi execution composes the context of the same PM Bot, without the prior chat as project-state authority. It knows the goal, the affected feature and architecture constraints, the change, the available resources, who works, who has not acknowledged, and which pull request can merge under the current review and CI contract. It checks the worker evidence against the original scenario, records the result at its source, and the BBS reflects the updated facts. It continues until delivery, without duplicating work, losing mail, confusing projects or inventing quota.
+
+## Verification and recovery
+
+- For each pull request, extend the existing boundary tests of the mailbox, dispatch, PM chat and merge. Run the affected tests, `bun run check:type`, `bun run check:state-boundaries` and `bun run check:cli-manifest`.
+- Each step first needs deterministic integration fixtures. Real harness acceptance remains a separate gate before declaring the step fully accepted. Run it only in an explicitly approved environment with available capacity; do not require a paid model or a Codex Cloud run merely to test the state and conversation contracts. Tests with simulated terminals do not prove a real harness turn or a wake. Name each harness that was not tested.
+- Main risks: losing or duplicating mail between conversations, two execution instances acting for the same Bot, and a missed notification. Test queued, acknowledged, processed and interrupted/outcome-unknown messages, later conversation without old chat, partial source reads, two successive corrections with an old ACK, explicit harness change, a harness that does not start, a message during a turn, a restart during a turn, two projects at the same time and concurrent entrances. Assert no duplicate external action or false completion and that worker redispatch still follows its existing rule. Expire eligible distilled conversation history at 90 days in a clock-controlled test and retire processed mail and settled task copies after their lifecycle and distillation conditions are satisfied; retain older unresolved material. Rebuild BBS/architecture views from first-class project knowledge and the remaining authoritative operational records: the configured Bot, project decisions, feature acceptance, unresolved inputs, outstanding mail, active claims and open issues must survive unchanged.
+- Revert the squash commit of a step to restore the earlier behavior. A revert does not restore mail already changed or a merge already made; retain the durable receipts and document recovery.
+
+## Not in this plan
+
+- A new task database, model runtime, sandbox, command filter or review scheduler.
+- More harnesses than Claude, Codex, Pi and Antigravity, or workers on other computers.

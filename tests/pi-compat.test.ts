@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { getPackageDir, VERSION } from '@earendil-works/pi-coding-agent';
+import { VERSION } from '@earendil-works/pi-coding-agent';
 import { MIN_PI_VERSION, piVersionSupported, probePiCapability } from '../src/pi/compat';
 
 describe('Pi host capability', () => {
@@ -9,25 +9,9 @@ describe('Pi host capability', () => {
     expect(piVersionSupported(version)).toBe(supported);
   });
 
-  test('the SDK provides its own path resolver', async () => {
+  test('uses version metadata without loading private SDK modules', () => {
     expect(MIN_PI_VERSION).toBe('1.9.0');
-    const capability = await probePiCapability(VERSION, getPackageDir());
-    expect(capability.state).toBe('ready');
-    if (capability.state !== 'ready') throw new Error(capability.code);
-    expect(capability.resolveToCwd('@file.txt', '/tmp')).toBe('/tmp/file.txt');
-  });
-
-  test('an old SDK fails before loading a private module', async () => {
-    let loads = 0;
-    expect(await probePiCapability('1.3.9', '/unused', async () => { loads++; return {}; }))
-      .toEqual({ state: 'unavailable', code: 'PI_HOST_UNSUPPORTED_VERSION' });
-    expect(loads).toBe(0);
-  });
-
-  test('a missing, malformed or unloadable resolver has one fixed error', async () => {
-    for (const load of [async () => ({}), async () => ({ resolveToCwd: 'invalid' }), async () => { throw new Error('missing'); }]) {
-      expect(await probePiCapability('2.0.0', '/unused', load))
-        .toEqual({ state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' });
-    }
+    expect(probePiCapability(VERSION)).toEqual({ state: 'ready' });
+    expect(probePiCapability('1.3.9')).toEqual({ state: 'unavailable', code: 'PI_HOST_UNSUPPORTED_VERSION' });
   });
 });

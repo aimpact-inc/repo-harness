@@ -697,7 +697,7 @@ export async function withCallerLock<T>(root: string, dir: string, action: () =>
   const deadline = Date.now() + waitTimeoutMs;
   for (;;) {
     let lock;
-    try { lock = acquireExclusiveDirectoryLock(root, relative(root, join(dir, 'caller.lock')), { waitTimeoutMs: 1, reclaimStaleOwner: true }); }
+    try { lock = acquireExclusiveDirectoryLock(root, relative(root, join(dir, 'caller.lock')), { waitTimeoutMs: 1, reclaimStaleOwner: true, reclaimStaleEmptyDirectory: true }); }
     catch (error) {
       if (!(error instanceof ExclusiveLockContentionError) || Date.now() >= deadline) throw error;
       contended?.(); await Bun.sleep(25); continue;

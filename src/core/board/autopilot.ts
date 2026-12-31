@@ -24,7 +24,7 @@ export const MAX_AUTOPILOT_STOP_REASON_CHARS = 500;
 /** Explicit auto-pilot owner-park boundary: strictly I1 credentials, I2 irreversible deletion, and production deployment. */
 export const AUTOPILOT_OWNER_PARK_PATHS = Object.freeze({
   high_security_uncertain: Object.freeze([
-    'src/core/security/**', 'src/effects/evidence/secret-env.ts', 'src/effects/host-config/gate.ts', 'src/effects/host-config/gate/**',
+    'src/effects/evidence/secret-env.ts', 'src/effects/host-config/gate.ts', 'src/effects/host-config/gate/**',
     'src/cli/installer/uninstall.ts',
     'scripts/ship-worktrees.sh', 'src/effects/state/coordination-worktree-topology.ts',
   ]),

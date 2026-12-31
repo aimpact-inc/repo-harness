@@ -8,8 +8,8 @@ participants:
     nodeId: capability.runtime-harness.hook-adapters
   - id: route-runtime
     nodeId: component.hook-adapters.primary
-  - id: edit-guards
-    nodeId: component.hook-adapters.edit-guards
+  - id: session-lifecycle
+    nodeId: component.hook-adapters.session-lifecycle
 steps:
   - id: prepare
     from: capability
@@ -32,14 +32,14 @@ outcomes:
     kind: success
     label: "The typed handler returns a structured result"
     steps:
-      - id: invoke-guard
+      - id: invoke-stop
         from: route-runtime
-        to: edit-guards
-        label: "Run the bound handler such as the PreToolUse.edit mutation guard"
+        to: session-lifecycle
+        label: "Run the bound Stop handler"
         evidence:
           entrypointId: entrypoint.hook-adapters.handler-bindings
           sourceSymbol: "handlers"
-          sinkId: sink.hook-adapters.mutation-guard
+          sinkId: sink.hook-adapters.stop-handler
     terminal:
       participant: route-runtime
       label: "Shape the host output and append one telemetry record"

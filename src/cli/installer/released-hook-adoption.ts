@@ -104,7 +104,9 @@ function isReleasedHookCommand(command: string, host: HookHost, event: string, r
       tail,
     );
   }
-  const guard = seatHookShellGuard(event as HookEvent, routeId as RouteId, 'posix');
+  const guard = event === 'PreToolUse' && routeId === 'question'
+    ? '[ "${REPO_HARNESS_SEAT-}" = orchestrator ] || exit 0; '
+    : seatHookShellGuard(event as HookEvent, routeId as RouteId, 'posix');
   const forms: readonly (readonly [string, string])[] = [
     ['', FORMER_MARKER_TEST],
     ['', CURRENT_MARKER_TEST],
