@@ -55,16 +55,16 @@ Not tested: Windows, Linux, the packaged Desktop app, a long turn, stop, and a c
 
 Use the owner-authorized native harness profile and the user's installed configuration. RH adds no duplicate tool filter, sandbox or shell policy, and does not override a native refusal. The PM instructions define its coordination role; RH's own project actions, secrets, owner approval, review and exact-head CI rules remain independent (P35). Do not infer a permission grant or successful tool call from catalog metadata, startup or a prompt.
 
-The owner approved this baseline native profile for the Persistent PM vertical slice on 2026-12-31:
+The owner recorded these baseline native profiles for the Persistent PM vertical slice on 2026-12-31 (RH records and verifies the actual configured runtime profile; it does not overwrite a user's own native configuration):
 
-| Runtime | Baseline PM native profile | User configuration |
+| Runtime | Recorded 2026-12-31 baseline profile | User configuration |
 | --- | --- | --- |
 | Claude Code | `--dangerously-skip-permissions` (replaces `--tools "" --permission-mode dontAsk` and PM-only allowlist) | Loaded (user instructions, hooks and MCP servers) |
 | Codex | `danger-full-access` | Loaded |
 | Antigravity | `--dangerously-skip-permissions` | Loaded |
 | Pi | User's installed `pi --mode rpc` defaults | Loaded |
 
-Interactive native request/decision relay (P39) is an independent follow-up slice, not a prerequisite for the baseline Supervisor PM turns above. It is required only when a runtime runs in interactive ask-mode or via an external messenger channel. For that follow-up slice, relay requests unchanged in meaning and scope to the authorized project owner, correlate request/attempt identity, acknowledgement and cancellation, treat late, duplicated, retired, unacknowledged or unmatched responses as granting nothing, and mark an unverified ask-mode provider as unverified for ask-mode actions. The adapter never manufactures or broadens a grant.
+Interactive native request/decision relay (P39) is an independent follow-up slice, not a prerequisite for the baseline Supervisor PM turns above. Deferring P39 does not grant ask-mode approvals: if a live runtime emits an interactive permission request before a matching relay exists, that specific action stays pending or unavailable while verified non-ask paths remain unblocked. For the P39 follow-up slice (required for ask-mode providers and external messenger channels), relay requests unchanged in meaning and scope to the authorized project owner, correlate request/attempt identity, acknowledgement and cancellation, treat late, duplicated, retired, unacknowledged or unmatched responses as granting nothing, and mark an unverified ask-mode provider as unverified for ask-mode actions. The adapter never manufactures or broadens a grant.
 
 ### Harness differences
 
