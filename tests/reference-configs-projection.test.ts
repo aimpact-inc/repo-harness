@@ -119,7 +119,7 @@ describe("change hazard list", () => {
     expect(() => renderHazardRegion(doc.replace("<!-- review-hazards:list:end -->", ""), REVIEW_HAZARDS)).toThrow("exactly one");
     // assets/review-high-list.v1.json owns the High list table the same way.
     expect(renderHighListRegion(doc, REVIEW_HIGH_LIST)).toBe(doc);
-    const handEdited = doc.replace("`src/core/security/**`", "`src/core/security/x/**`");
+    const handEdited = doc.replace("`src/effects/board/closeout.ts`", "`src/effects/board/x.ts`");
     expect(handEdited).not.toBe(doc);
     expect(renderHighListRegion(handEdited, REVIEW_HIGH_LIST)).not.toBe(handEdited);
   });
@@ -165,28 +165,28 @@ describe("hook route table projection", () => {
     }
 
     const editedCount = doc
-      .replace(`lists the ${ROUTES.length} entries`, "lists the 8 entries")
-      .replace(`Antigravity installs ${routesForHost("antigravity").length}`, "Antigravity installs 5");
+      .replace(`lists the ${ROUTES.length} entries`, `lists the ${ROUTES.length + 1} entries`)
+      .replace(`Antigravity installs ${routesForHost("antigravity").length}`, `Antigravity installs ${routesForHost("antigravity").length + 1}`);
     expect(editedCount).not.toBe(doc);
     expect(renderHookRoutesRegion(editedCount, ROUTES)).not.toBe(editedCount);
     expect(renderHookRoutesRegion(editedCount, ROUTES)).toBe(doc);
 
-    const editedHostCell = doc.replace("| Claude, Pi, Antigravity | `question-guard` |", "| Claude, Pi | `question-guard` |");
+    const editedHostCell = doc.replace("| Claude | `return-channel` |", "| Claude, Pi | `return-channel` |");
     expect(editedHostCell).not.toBe(doc);
     expect(renderHookRoutesRegion(editedHostCell, ROUTES)).not.toBe(editedHostCell);
     expect(renderHookRoutesRegion(editedHostCell, ROUTES)).toBe(doc);
 
-    const docWithoutRow = doc.replace(/^\| `PreToolUse\.seat-tools` \|.*\n/m, "");
+    const docWithoutRow = doc.replace(/^\| `PreToolUse\.subagent` \|.*\n/m, "");
     expect(docWithoutRow).not.toBe(doc);
     expect(renderHookRoutesRegion(docWithoutRow, ROUTES)).not.toBe(docWithoutRow);
     expect(renderHookRoutesRegion(docWithoutRow, ROUTES)).toBe(doc);
 
-    const editedRow = doc.replace("| `PreToolUse.seat-tools` |", "| `PreToolUse.seat-tools` | edited |");
+    const editedRow = doc.replace("| `PreToolUse.subagent` |", "| `PreToolUse.subagent` | edited |");
     expect(editedRow).not.toBe(doc);
     expect(renderHookRoutesRegion(editedRow, ROUTES)).not.toBe(editedRow);
 
     const routesWithHostDrift = ROUTES.map((route) =>
-      route.event === "PreToolUse" && route.routeId === "question"
+      route.event === "PreToolUse" && route.routeId === "subagent"
         ? { ...route, hosts: ["claude", "pi"] as const }
         : route,
     );

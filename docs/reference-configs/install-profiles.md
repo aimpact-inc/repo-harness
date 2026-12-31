@@ -22,7 +22,7 @@ through `ownerForInstallPath`.
 | `peer-runtime` | The guarded commands `herdr` and `events`. Available on every target. `repo-harness-herdr-portal` installs on Claude only. No owner probe row. |
 | `pi` | The Pi package registration and the Pi skill root (`~/.pi/agent/skills/`), for `--target both` only. |
 | `platform` | `windows-python-first`. |
-| `product` | `repo-harness-product`. |
+| `product` | `repo-harness-product` and `repo-harness-feature-tree`. |
 
 Every hook route is core. `src/cli/hook/route-registry.ts` is the authority:
 Claude and Antigravity get seven routes, Pi gets six and Codex gets five. Cross-review skills sync when the

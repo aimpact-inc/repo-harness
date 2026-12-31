@@ -22,16 +22,16 @@ function usage() {
     routes: ROUTES,
     telemetry_protocol: HOOK_EVENT_TELEMETRY_PROTOCOL,
     telemetry_lines: [
-      telemetry('claude', 'PreToolUse', 'bash', '2026-10-10T11:00:00.000Z'),
-      telemetry('claude', 'PreToolUse', 'bash', '2026-10-10T09:00:00.000Z', true),
-      telemetry('claude', 'PreToolUse', 'bash', '2026-10-10T10:00:00.000Z', true),
+      telemetry('claude', 'PreToolUse', 'subagent', '2026-10-10T11:00:00.000Z'),
+      telemetry('claude', 'PreToolUse', 'subagent', '2026-10-10T09:00:00.000Z', true),
+      telemetry('claude', 'PreToolUse', 'subagent', '2026-10-10T10:00:00.000Z', true),
       telemetry('codex', 'Stop', 'default', '2026-10-10T11:30:00.000Z'),
       // Outside the window, in the future, a retired route, a host the route is not installed on, another protocol, not JSON.
-      telemetry('claude', 'PreToolUse', 'bash', '2026-10-09T11:59:59.000Z'),
-      telemetry('claude', 'PreToolUse', 'bash', '2026-10-10T12:00:01.000Z'),
+      telemetry('claude', 'PreToolUse', 'subagent', '2026-10-09T11:59:59.000Z'),
+      telemetry('claude', 'PreToolUse', 'subagent', '2026-10-10T12:00:01.000Z'),
       telemetry('claude', 'SubagentStop', 'default', '2026-10-10T11:00:00.000Z'),
-      telemetry('codex', 'PreToolUse', 'bash', '2026-10-10T11:00:00.000Z'),
-      telemetry('claude', 'PreToolUse', 'bash', '2026-10-10T11:00:00.000Z', false, 'loop-engine-hook-event/v1'),
+      telemetry('codex', 'PreToolUse', 'subagent', '2026-10-10T11:00:00.000Z'),
+      telemetry('claude', 'PreToolUse', 'subagent', '2026-10-10T11:00:00.000Z', false, 'loop-engine-hook-event/v1'),
       '{not json',
     ],
     failure_lines: [
@@ -207,7 +207,7 @@ describe('hook usage summary', () => {
     const snapshot = decodeSetupSnapshot(projectSetupSnapshot(input()));
     expect(snapshot.hook_usage?.window_hours).toBe(24);
     expect(snapshot.hook_usage?.routes).toEqual([
-      { host: 'claude', event: 'PreToolUse', route_id: 'bash', calls: 3, blocked: 2, last_blocked_at: '2026-10-10T10:00:00.000Z' },
+      { host: 'claude', event: 'PreToolUse', route_id: 'subagent', calls: 3, blocked: 2, last_blocked_at: '2026-10-10T10:00:00.000Z' },
       { host: 'codex', event: 'Stop', route_id: 'default', calls: 1, blocked: 0, last_blocked_at: null },
     ]);
   });
@@ -228,12 +228,12 @@ describe('hook usage summary', () => {
     const summary = summarizeHookUsage({
       now_ms: NOW, routes: ROUTES, telemetry_protocol: next, failure_lines: [],
       telemetry_lines: [
-        telemetry('claude', 'PreToolUse', 'bash', '2026-10-10T11:00:00.000Z', false, next),
-        telemetry('claude', 'PreToolUse', 'bash', '2026-10-10T10:00:00.000Z', true, next),
-        telemetry('claude', 'PreToolUse', 'bash', '2026-10-10T11:00:00.000Z', false, HOOK_EVENT_TELEMETRY_PROTOCOL),
+        telemetry('claude', 'PreToolUse', 'subagent', '2026-10-10T11:00:00.000Z', false, next),
+        telemetry('claude', 'PreToolUse', 'subagent', '2026-10-10T10:00:00.000Z', true, next),
+        telemetry('claude', 'PreToolUse', 'subagent', '2026-10-10T11:00:00.000Z', false, HOOK_EVENT_TELEMETRY_PROTOCOL),
       ],
     });
-    expect(summary.routes).toEqual([{ host: 'claude', event: 'PreToolUse', route_id: 'bash', calls: 2, blocked: 1, last_blocked_at: '2026-10-10T10:00:00.000Z' }]);
+    expect(summary.routes).toEqual([{ host: 'claude', event: 'PreToolUse', route_id: 'subagent', calls: 2, blocked: 1, last_blocked_at: '2026-10-10T10:00:00.000Z' }]);
   });
 
   test('keeps only the newest ten denials', () => {
@@ -283,7 +283,7 @@ describe('setup snapshot decoder', () => {
     rejects(s => { Object.assign(s, unavailableSetupSnapshot(), { hook_usage: s.hook_usage }); });
     rejects(s => { s.hook_usage.recent_denials[1].reason = 'at /Users/alice/repo'; });
     rejects(s => { s.hook_usage.routes[0].route_id = 'retired'; });
-    rejects(s => { s.hook_usage.routes[1].host = 'claude'; s.hook_usage.routes[1].event = 'PreToolUse'; s.hook_usage.routes[1].route_id = 'bash'; });
+    rejects(s => { s.hook_usage.routes[1].host = 'claude'; s.hook_usage.routes[1].event = 'PreToolUse'; s.hook_usage.routes[1].route_id = 'subagent'; });
     rejects(s => { s.hook_usage.routes[1].calls = 0; });
     rejects(s => { s.hook_usage.routes[0].last_blocked_at = null; });
     rejects(s => { s.hook_usage.window_hours = 48; });

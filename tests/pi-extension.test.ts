@@ -4,7 +4,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import {
-  createAgentSession, createCodemodeExtension, DefaultResourceLoader, getPackageDir,
+  createAgentSession, createCodemodeExtension, DefaultResourceLoader,
   ModelRuntime, SessionManager, SettingsManager, VERSION,
   type AgentSession, type ExtensionAPI,
 } from '@earendil-works/pi-coding-agent';
@@ -219,33 +219,19 @@ function customMessages(session: AgentSession) {
 }
 
 describe('Pi real SDK with scripted provider fixture', () => {
-  test('normal tools pass; outside overwrites through direct and codemode tools keep their bytes', async () => {
+  test('normal tools pass; direct and nested file edits belong to the runtime', async () => {
     const f = await fixture();
     try {
       expect((await f.tool('write', { path: 'new.txt', content: 'new bytes\n' })).isError).toBe(false);
       expect(readFileSync(join(f.root, 'new.txt'), 'utf8')).toBe('new bytes\n');
       expect((await f.tool('edit', { path: '@normal.txt', oldText: 'original', newText: 'edited' })).isError).toBe(false);
       expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('edited\n');
-      for (const [name, args] of [
-        ['write', { path: f.protected, content: 'forbidden' }],
-        ['edit', { path: f.protected, oldText: 'protected original', newText: 'forbidden' }],
-        ['bash', { command: `printf forbidden > ${f.protected}` }],
-        ['codemode', { code: `await tools.write({path: ${JSON.stringify(f.protected)}, content: "forbidden"});` }],
-      ] as const) {
-        const result = await f.tool(name, args);
-        expect(result.isError, `${name}: ${JSON.stringify(result)}`).toBe(true);
-        expect(JSON.stringify(result)).toContain('UserFileGuard');
-        expect(readFileSync(f.protected, 'utf8')).toBe('protected original\n');
-      }
-      const requests = f.bridges.flatMap(bridge => bridge.requests);
-      const nested = requests.find(request => request.payload.parent_tool_call_id !== null && request.payload.parent_tool_call_id !== undefined);
-      expect(nested?.payload).toMatchObject({ tool_name: 'Write', tool_call_id: 'fixture-6/1', parent_tool_call_id: 'fixture-6' });
-      expect(nested?.payload.tool_input).toEqual({ file_path: f.protected });
-      const toolRecords = records(f.root).filter(record => record.event === 'PreToolUse');
-      expect(toolRecords).toHaveLength(6);
-      expect(toolRecords.every(record => record.host === 'pi' && record.session_id === f.session.sessionManager.getSessionId())).toBe(true);
-      expect(new Set(toolRecords.map(record => record.run_id)).size).toBe(6);
-      expect(toolRecords.filter(record => record.blocked)).toHaveLength(4);
+      expect((await f.tool('write', { path: f.protected, content: 'written' })).isError).toBe(false);
+      expect((await f.tool('edit', { path: f.protected, oldText: 'written', newText: 'changed' })).isError).toBe(false);
+      expect(readFileSync(f.protected, 'utf8')).toBe('changed');
+      expect((await f.tool('codemode', { code: `await tools.write({path: ${JSON.stringify(f.protected)}, content: "nested"});` })).isError).toBe(false);
+      expect(readFileSync(f.protected, 'utf8')).toBe('nested');
+      expect(f.bridges.flatMap(bridge => bridge.requests).filter(request => request.event === 'PreToolUse')).toEqual([]);
       expect(existsSync(join(f.home, 'decoy-ran'))).toBe(false);
     } finally { await f.close(); }
   });
@@ -262,7 +248,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
       await f.tool('write', { path: 'second.txt', content: 'two' });
       const messages = customMessages(f.session);
       expect(messages.every(message => message.role === 'custom' && message.display === false)).toBe(true);
-      expect(messages.filter(message => JSON.stringify(message).includes('[EditGuardScope]'))).toHaveLength(1);
+      expect(messages.filter(message => JSON.stringify(message).includes('[RepoHarness]'))).toHaveLength(1);
       const bridge = f.bridges[0]!;
       expect(bridge.requests.filter(request => request.event === 'SessionStart')).toHaveLength(1);
       expect(bridge.requests.filter(request => request.event === 'UserPromptSubmit')).toHaveLength(2);
@@ -270,7 +256,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
       await f.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'reload' });
       await f.session.extensionRunner.emit({ type: 'session_start', reason: 'reload' });
       await f.tool('write', { path: 'after-reload.txt', content: 'three' });
-      expect(customMessages(f.session).filter(message => JSON.stringify(message).includes('[EditGuardScope]'))).toHaveLength(2);
+      expect(customMessages(f.session).filter(message => JSON.stringify(message).includes('[RepoHarness]'))).toHaveLength(2);
       expect(f.bridges).toHaveLength(2);
     } finally { await f.close(); }
   });
@@ -288,8 +274,8 @@ describe('Pi real SDK with scripted provider fixture', () => {
     } finally { await f.close(); }
   });
 
-  test('PreToolUse.question blocks ask_user_question in orchestrator and allows it in worker', async () => {
-    for (const [seat, blocked] of [['orchestrator', true], ['worker', false]] as const) {
+  test('the runtime handles questions on both seats', async () => {
+    for (const seat of ['orchestrator', 'worker'] as const) {
       let executed = 0;
       const f = await fixture({
         extraEnv: { REPO_HARNESS_SEAT: seat },
@@ -309,11 +295,9 @@ describe('Pi real SDK with scripted provider fixture', () => {
       });
       try {
         const result = await f.tool('ask_user_question', {});
-        expect(result.isError, seat).toBe(blocked);
-        expect(executed, seat).toBe(blocked ? 0 : 1);
-        const questionRequests = f.bridges.flatMap(bridge => bridge.requests).filter(request => request.event === 'PreToolUse' && request.routeId === 'question');
-        expect(questionRequests).toHaveLength(1);
-        expect(questionRequests[0]?.payload.tool_name).toBe('ask_user_question');
+        expect(result.isError, seat).toBe(false);
+        expect(executed, seat).toBe(1);
+        expect(f.bridges.flatMap(bridge => bridge.requests).filter(request => request.event === 'PreToolUse')).toHaveLength(0);
       } finally { await f.close(); }
     }
   });
@@ -380,7 +364,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
     }
   });
 
-  test('Pi extension registers no session_compact listener and enforces REPO_HARNESS_SEAT_EDIT_SCOPE=none (#3795)', async () => {
+  test('Pi extension registers no session_compact listener and ignores legacy edit scope', async () => {
     const registeredEvents: string[] = [];
     registerPiHooks({
       on(event: string) { registeredEvents.push(event); },
@@ -391,28 +375,24 @@ describe('Pi real SDK with scripted provider fixture', () => {
     const f = await fixture({ extraEnv: { REPO_HARNESS_SEAT_EDIT_SCOPE: 'none' } });
     try {
       expect(f.session.extensionRunner.hasHandlers('session_compact')).toBe(false);
-      const repoWrite = await f.tool('write', { path: 'normal.txt', content: 'blocked' });
-      expect(repoWrite.isError).toBe(true);
-      expect(JSON.stringify(repoWrite)).toContain('SeatEditScopeGuard');
-      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
+      const repoWrite = await f.tool('write', { path: 'normal.txt', content: 'by host' });
+      expect(repoWrite.isError).toBe(false);
+      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('by host');
     } finally {
       await f.close();
     }
   });
 
-  test('Pi extension blocks native grep/find outside repoRoot for review seats (ReviewSearchScopeGuard)', async () => {
+  test('Pi owns native grep and find for reviewer seats', async () => {
     const prevSeat = process.env.REPO_HARNESS_SEAT;
     process.env.REPO_HARNESS_SEAT = 'reviewer';
     const f = await fixture({ extraEnv: { REPO_HARNESS_SEAT: 'reviewer' }, extraTools: ['grep', 'find'] });
     try {
       const outsideGrep = await f.tool('grep', { pattern: 'original', path: dirname(f.root) });
-      expect(outsideGrep.isError).toBe(true);
-      expect(JSON.stringify(outsideGrep)).toContain('ReviewSearchScopeGuard');
+      expect(outsideGrep.isError, JSON.stringify(outsideGrep)).toBe(false);
       const outsideFind = await f.tool('find', { pattern: '*.txt', path: dirname(f.root) });
-      expect(outsideFind.isError).toBe(true);
-      expect(JSON.stringify(outsideFind)).toContain('ReviewSearchScopeGuard');
-      const insideGrep = await f.tool('grep', { pattern: 'original', path: '.' });
-      expect(insideGrep.isError, JSON.stringify(insideGrep)).toBe(false);
+      expect(outsideFind.isError, JSON.stringify(outsideFind)).toBe(false);
+      expect((await f.tool('grep', { pattern: 'original', path: '.' })).isError).toBe(false);
     } finally {
       if (prevSeat === undefined) delete process.env.REPO_HARNESS_SEAT;
       else process.env.REPO_HARNESS_SEAT = prevSeat;
@@ -420,34 +400,25 @@ describe('Pi real SDK with scripted provider fixture', () => {
     }
   });
 
-  test.each(['print', 'json', 'rpc'] as const)('%s mode blocks without UI or hook stdout', async (mode) => {
+  test.each(['print', 'json', 'rpc'] as const)('%s mode edits without UI or hook stdout', async (mode) => {
     const f = await fixture({ mode });
     const stdout: string[] = [];
     const capture = spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => { stdout.push(String(chunk)); return true; });
     try {
       expect(f.session.extensionRunner.hasUI()).toBe(false);
-      expect((await f.tool('write', { path: f.protected, content: 'forbidden' })).isError).toBe(true);
-      expect(readFileSync(f.protected, 'utf8')).toBe('protected original\n');
+      expect((await f.tool('write', { path: f.protected, content: 'written' })).isError).toBe(false);
+      expect(readFileSync(f.protected, 'utf8')).toBe('written');
       expect(stdout.join('')).toBe('');
     } finally { capture.mockRestore(); await f.close(); }
   });
 
   test.each([
-    ['old version', () => probePiCapability('1.3.9', getPackageDir()), 'PI_HOST_UNSUPPORTED_VERSION'],
-    ['missing resolver', () => probePiCapability(VERSION, getPackageDir(), async () => ({})), 'PI_HOST_PATH_RESOLVER_UNAVAILABLE'],
-  ] as const)('%s is unavailable and blocks each mutation tool', async (_name, probe, code) => {
+    ['old version', async () => probePiCapability('1.3.9'), 'PI_HOST_UNSUPPORTED_VERSION'],
+  ] as const)('%s is reported without blocking edits', async (_name, probe, code) => {
     const f = await fixture({ probe });
     try {
-      for (const [name, args] of [
-        ['write', { path: f.protected, content: 'forbidden' }],
-        ['edit', { path: f.protected, oldText: 'protected original', newText: 'forbidden' }],
-        ['bash', { command: `printf forbidden > ${f.protected}` }],
-      ] as const) {
-        const result = await f.tool(name, args);
-        expect(result.isError).toBe(true);
-        expect(JSON.stringify(result)).toContain(code);
-      }
-      expect(readFileSync(f.protected, 'utf8')).toBe('protected original\n');
+      expect((await f.tool('write', { path: f.protected, content: 'written' })).isError).toBe(false);
+      expect(readFileSync(f.protected, 'utf8')).toBe('written');
       expect(f.bridges.flatMap(bridge => bridge.requests)).toHaveLength(0);
       expect(JSON.stringify(customMessages(f.session))).toContain(code);
     } finally { await f.close(); }
@@ -465,13 +436,12 @@ describe('Pi real SDK with scripted provider fixture', () => {
     } finally { await f.close(); }
   });
 
-  test('a repository with only the former marker refuses mutations and names rh init', async () => {
+  test('a repository with only the former marker does not block host mutations', async () => {
     const f = await fixture({ optIn: 'former-marker' });
     try {
-      const refused = await f.tool('write', { path: 'normal.txt', content: 'unguarded write' });
-      expect(refused.isError).toBe(true);
-      expect(JSON.stringify(refused)).toContain('rh init --repo');
-      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
+      const write = await f.tool('write', { path: 'normal.txt', content: 'host write' });
+      expect(write.isError).toBe(false);
+      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('host write');
     } finally { await f.close(); }
   });
 
@@ -492,24 +462,15 @@ describe('Pi real SDK with scripted provider fixture', () => {
     } finally { await f.close(); }
   });
 
-  test.each(['missing', 'failure', 'timeout', 'other128', 'wrongStatus', 'empty', 'relative', 'multiline'] as const)('repository probe %s blocks mutations and reports once', async (gitProbe) => {
+  test.each(['missing', 'failure', 'timeout', 'other128', 'wrongStatus', 'empty', 'relative', 'multiline'] as const)('repository probe %s reports once without blocking edits', async (gitProbe) => {
     let probes = 0;
     const f = await fixture({ gitProbe, probe: async () => {
       probes++;
-      return probePiCapability(VERSION, getPackageDir());
+      return probePiCapability(VERSION);
     } });
     try {
-      for (const [name, args] of [
-        ['write', { path: f.protected, content: 'forbidden' }],
-        ['edit', { path: f.protected, oldText: 'protected original', newText: 'forbidden' }],
-        ['bash', { command: `printf forbidden > ${f.protected}` }],
-        ['codemode', { code: `await tools.write({path: ${JSON.stringify(f.protected)}, content: "forbidden"});` }],
-      ] as const) {
-        const result = await f.tool(name, args);
-        expect(result.isError).toBe(true);
-        expect(JSON.stringify(result)).toContain('PI_HOST_REPO_PROBE_FAILED');
-        expect(readFileSync(f.protected, 'utf8')).toBe('protected original\n');
-      }
+      expect((await f.tool('write', { path: f.protected, content: 'written' })).isError).toBe(false);
+      expect(readFileSync(f.protected, 'utf8')).toBe('written');
       expect(probes).toBe(0);
       expect(f.bridges.flatMap(bridge => bridge.requests)).toHaveLength(0);
       const messages = customMessages(f.session);
@@ -530,41 +491,12 @@ describe('Pi real SDK with scripted provider fixture', () => {
       expect(f.session.extensionRunner.getExtensionPaths()).toContain(join(import.meta.dir, '../src/pi/extension.ts'));
       expect((await f.tool('write', { path: 'normal.txt', content: 'native entry' })).isError).toBe(false);
       expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('native entry');
-      // The native entry's hook child inherits this process's temp root, so a credential read is the refused call here.
-      const refused = await f.tool('bash', { command: 'cat .env' });
-      expect(refused.isError).toBe(true);
-      expect(JSON.stringify(refused)).toContain('CredentialGuard');
-      expect(records(f.root).some(record => record.host === 'pi' && record.blocked === true)).toBe(true);
+      const shell = await f.tool('bash', { command: 'printf hello' });
+      expect(shell.isError).toBe(false);
+      expect(records(f.root).filter(record => record.event === 'PreToolUse').map(record => record.route_id)).toEqual([]);
     } finally { await f.close(); }
   });
 
-  test('a late tool result from the prior runtime cannot admit a write after reload', async () => {
-    let reached!: () => void;
-    let release!: () => void;
-    const ready = new Promise<void>(resolve => { reached = resolve; });
-    const delayed = new Promise<void>(resolve => { release = resolve; });
-    class DelayedBridge extends ObservedBridge {
-      override async call(request: PiHookRequest) {
-        const output = await super.call(request);
-        if (request.event === 'PreToolUse') { reached(); await delayed; }
-        return output;
-      }
-    }
-    const f = await fixture({ bridge: env => new DelayedBridge({ env }) });
-    try {
-      await f.session.extensionRunner.emitBeforeAgentStart({ messageType: 'user', prompt: 'old run' }, { cwd: f.root });
-      const pending = f.session.extensionRunner.emitToolCall({ type: 'tool_call', toolCallId: 'old-call',
-        toolName: 'write', input: { path: 'normal.txt', content: 'late' } });
-      await ready;
-      await f.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'reload' });
-      await f.session.extensionRunner.emit({ type: 'session_start', reason: 'reload' });
-      release();
-      expect(await pending).toEqual({ block: true, reason: 'PI_HOOK_STALE_SESSION' });
-      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
-      await f.tool('write', { path: 'normal.txt', content: 'new runtime' });
-      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('new runtime');
-    } finally { release(); await f.close(); }
-  });
 });
 
 describe('Pi context batch pruning (#4186)', () => {
@@ -841,17 +773,10 @@ describe('Pi context batch pruning (#4186)', () => {
       onPruneStats: (read) => { readStats = read; },
     });
     expect(handlers.has('session_start')).toBe(true);
-    expect(handlers.has('tool_call')).toBe(true);
+    expect(handlers.has('tool_call')).toBe(false);
     expect(handlers.has('context_with_system')).toBe(false);
     expect(handlers.has('context')).toBe(false);
     expect(readStats()).toEqual({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
-    // Fail-closed tool_call guard remains intact without the context event.
-    const toolCallHandler = handlers.get('tool_call')!;
-    const blocked = await toolCallHandler(
-      { type: 'tool_call', toolCallId: 'c1', toolName: 'write', input: { path: 'a.txt', content: 'x' } },
-      { cwd: process.cwd(), sessionManager: { getSessionId: () => 'missing' } },
-    );
-    expect(blocked).toEqual({ block: true, reason: 'PI_HOOK_STALE_SESSION' });
 
     // Inactive (non-opt-in) repo skips context pruning.
     const inactive = await fixture({ optIn: false });
@@ -1524,50 +1449,48 @@ describe('Pi extension with the real Pi CLI', () => {
   }
   const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
 
-  test('print mode admits normal edits and blocks outside overwrites through edit, write, bash and nested codemode', () => {
+  test('print mode admits normal edits and passes outside edits through edit, write and nested codemode', () => {
     const f = fixture();
     try {
       const result = print(f, [[
         ['write', { path: 'ok.txt', content: 'normal' }],
         ['edit', { path: 'README.md', edits: [{ oldText: 'seed', newText: 'edited' }] }],
-        ['write', { path: f.keep, content: 'forbidden' }],
-        ['edit', { path: f.keep, edits: [{ oldText: 'protected', newText: 'changed' }] }],
-        ['bash', { command: `printf changed > ${f.keep}` }],
-        ['codemode', { code: `await tools.write({path: ${JSON.stringify(f.keep)}, content: "forbidden"}); return "nested";` }],
+        ['write', { path: f.keep, content: 'written' }],
+        ['edit', { path: f.keep, edits: [{ oldText: 'written', newText: 'changed' }] }],
+        ['codemode', { code: `await tools.write({path: ${JSON.stringify(f.keep)}, content: "nested"}); return "nested";` }],
         ['codemode', { code: 'await tools.write({path: "nested-ok.txt", content: "nested"}); return "nested";' }],
       ]], '-e', 'builtin:codemode', '--tools', '+codemode');
       expect(result.stdout).toBe('Done.\n');
       expect(readFileSync(join(f.root, 'ok.txt'), 'utf8')).toBe('normal');
       expect(readFileSync(join(f.root, 'README.md'), 'utf8')).toBe('edited\n');
       expect(readFileSync(join(f.root, 'nested-ok.txt'), 'utf8')).toBe('nested');
-      expect(readFileSync(f.keep, 'utf8')).toBe(protectedBytes);
+      expect(readFileSync(f.keep, 'utf8')).toBe('nested');
       expect(routes(f.root)).toEqual([
         'SessionStart.default', 'UserPromptSubmit.inbox',
-        'PreToolUse.edit', 'PreToolUse.edit', 'PreToolUse.edit blocked', 'PreToolUse.edit blocked', 'PreToolUse.bash blocked',
-        'PreToolUse.edit blocked', 'PreToolUse.edit', 'Stop.default',
+        'Stop.default',
       ]);
       expect(telemetry(f.root).every(record => record.host === 'pi')).toBe(true);
       const runIds = new Set(telemetry(f.root).filter(record => record.event !== 'SessionStart').map(record => record.run_id));
       expect(runIds.size).toBe(1);
       const final = transcripts(f.log).at(-1)!;
-      expect(occurrences(final, '[EditGuardScope]')).toBe(1);
-      expect(final).toContain('The safety hook checks Edit, Write and apply_patch, and Claude and Pi Bash commands.');
-      expect(final).toContain('UserFileGuard');
+      expect(occurrences(final, '[RepoHarness]')).toBe(1);
+      expect(final).toContain('The host runtime handles file edits and shell commands.');
+      expect(final).not.toContain('UserFileGuard');
     } finally { f.cleanup(); }
   });
 
-  test('JSON mode keeps stdout to Pi events and still blocks a protected write', () => {
+  test('JSON mode keeps stdout to Pi events and passes a write', () => {
     const f = fixture();
     try {
-      const result = print(f, [[['write', { path: f.keep, content: 'forbidden' }]]], '--mode', 'json');
+      const result = print(f, [[['write', { path: f.keep, content: 'written' }]]], '--mode', 'json');
       for (const line of result.stdout.trim().split('\n')) {
         const event = JSON.parse(line);
         expect(typeof event.type).toBe('string');
         expect(event.protocol).toBeUndefined();
       }
       expect(result.stdout).not.toContain('repo-harness-hook');
-      expect(readFileSync(f.keep, 'utf8')).toBe(protectedBytes);
-      expect(routes(f.root)).toContain('PreToolUse.edit blocked');
+      expect(readFileSync(f.keep, 'utf8')).toBe('written');
+      expect(routes(f.root)).not.toContain('PreToolUse.edit');
     } finally { f.cleanup(); }
   });
 
@@ -1587,29 +1510,27 @@ describe('Pi extension with the real Pi CLI', () => {
       f.env.GIT_DIR = join(foreign, '.git');
       f.env.GIT_WORK_TREE = foreign;
       print(f, [[
-        ['write', { path: f.keep, content: 'forbidden' }],
-        ['edit', { path: f.keep, edits: [{ oldText: 'protected', newText: 'changed' }] }],
-        ['bash', { command: `printf changed > ${f.keep}` }],
-        ['codemode', { code: `await tools.write({path: ${JSON.stringify(f.keep)}, content: "forbidden"});` }],
+        ['write', { path: f.keep, content: 'written' }],
+        ['edit', { path: f.keep, edits: [{ oldText: 'written', newText: 'changed' }] }],
+        ['codemode', { code: `await tools.write({path: ${JSON.stringify(f.keep)}, content: "nested"});` }],
       ]], '-e', 'builtin:codemode', '--tools', '+codemode');
-      expect(readFileSync(f.keep, 'utf8')).toBe(protectedBytes);
+      expect(readFileSync(f.keep, 'utf8')).toBe('nested');
       expect(routes(f.root)).toEqual([
         'SessionStart.default', 'UserPromptSubmit.inbox',
-        'PreToolUse.edit blocked', 'PreToolUse.edit blocked', 'PreToolUse.bash blocked', 'PreToolUse.edit blocked',
         'Stop.default',
       ]);
-      expect(telemetry(f.root).filter(record => record.blocked)).toHaveLength(4);
+      expect(telemetry(f.root).filter(record => record.blocked)).toHaveLength(0);
       expect(telemetry(f.root).every(record => record.host === 'pi')).toBe(true);
       expect(telemetry(foreign)).toEqual([]);
       expect(new Set(readFileSync(gitKeys, 'utf8').trim().split('\n'))).toEqual(new Set(['unset']));
     } finally { f.cleanup(); }
   });
 
-  test('RPC mode delivers session context once over two prompts, blocks a protected write and stops after an abort', async () => {
+  test('RPC mode delivers session context once over two prompts, passes a write and stops after an abort', async () => {
     const f = fixture();
     const child = spawn(process.env.REPO_HARNESS_NODE_BIN ?? 'node', piArgs('--mode', 'rpc'), {
       cwd: f.root, env: { ...f.env, PI_FIXTURE_CALLS: JSON.stringify([
-        [['write', { path: f.keep, content: 'forbidden' }]],
+        [['write', { path: f.keep, content: 'written' }]],
         [['bash', { command: 'printf started; exec sleep 60' }]],
       ]) }, stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -1650,14 +1571,14 @@ describe('Pi extension with the real Pi CLI', () => {
       await until(event => event.type === 'tool_execution_update', mark);
       send({ id: 'a1', type: 'abort' });
       await until(event => event.type === 'agent_settled' && event.aborted === true, mark);
-      expect(readFileSync(f.keep, 'utf8')).toBe(protectedBytes);
+      expect(readFileSync(f.keep, 'utf8')).toBe('written');
       expect(routes(f.root)).toEqual([
-        'SessionStart.default', 'UserPromptSubmit.inbox', 'PreToolUse.edit blocked', 'Stop.default',
-        'UserPromptSubmit.inbox', 'PreToolUse.bash', 'Stop.default',
+        'SessionStart.default', 'UserPromptSubmit.inbox', 'Stop.default',
+        'UserPromptSubmit.inbox', 'Stop.default',
       ]);
       expect(new Set(telemetry(f.root).filter(record => record.event === 'Stop').map(record => record.run_id)).size).toBe(2);
       const final = transcripts(f.log).at(-1)!;
-      expect(occurrences(final, '[EditGuardScope]')).toBe(1);
+      expect(occurrences(final, '[RepoHarness]')).toBe(1);
     } finally {
       clearTimeout(deadline);
       child.stdin.end();
@@ -1675,7 +1596,7 @@ describe('Pi extension with the real Pi CLI', () => {
       print(f, [[['write', { path: f.keep, content: 'outside the harness' }]]]);
       expect(readFileSync(f.keep, 'utf8')).toBe('outside the harness');
       expect(telemetry(f.root)).toEqual([]);
-      expect(transcripts(f.log).some(text => text.includes('[EditGuardScope]'))).toBe(false);
+      expect(transcripts(f.log).some(text => text.includes('[RepoHarness]'))).toBe(false);
     } finally { f.cleanup(); }
   });
 });
@@ -1686,8 +1607,8 @@ describe('Pi hook child boundary', () => {
     writeFileSync(entry, code);
     return entry;
   }
-  const request: PiHookRequest = { event: 'PreToolUse', routeId: 'edit', cwd: buildRoot, payload: {} };
-  const wire: BridgeHookOutput = { protocol: 1, event: 'PreToolUse', route_id: 'edit', exit_code: 0, reason: 'ok',
+  const request: PiHookRequest = { event: 'SessionStart', routeId: 'default', cwd: buildRoot, payload: {} };
+  const wire: BridgeHookOutput = { protocol: 1, event: 'SessionStart', route_id: 'default', exit_code: 0, reason: 'ok',
     decision: 'none', additional_context: null, system_message: null, diagnostics: '' };
 
   test('identity and target environment is removed; hook configuration remains', async () => {
@@ -1717,25 +1638,14 @@ describe('Pi hook child boundary', () => {
     ['stdout limit', `process.stdout.write('x'.repeat(${PI_HOOK_OUTPUT_BYTES + 1}))`, 'PI_HOOK_OUTPUT_LIMIT'],
   ])('%s fails closed', async (_name, code, reason) => {
     const entry = childScript(`await Bun.stdin.text(); ${code};`);
-    const f = await fixture({ bridge: env => new ObservedBridge({ entry, env }) });
-    try {
-      const result = await f.tool('write', { path: 'normal.txt', content: 'must not write' });
-      expect(result.isError).toBe(true);
-      expect(JSON.stringify(result)).toContain(reason);
-      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
-    } finally { await f.close(); }
+    const bridge = new PiHookBridge({ entry });
+    try { await expect(bridge.call(request)).rejects.toThrow(reason); } finally { bridge.close(); }
   });
 
   test('a timeout kills only its child and does not retry', async () => {
     const entry = childScript('await Bun.stdin.text(); setInterval(() => {}, 1000);');
-    const f = await fixture({ bridge: env => new ObservedBridge({ entry, env, timeoutMs: 100 }) });
-    try {
-      const result = await f.tool('bash', { command: 'printf forbidden > normal.txt' });
-      expect(result.isError).toBe(true);
-      expect(JSON.stringify(result)).toContain('PI_HOOK_TIMEOUT');
-      expect(f.bridges.flatMap(bridge => bridge.requests).filter(item => item.event === 'PreToolUse')).toHaveLength(1);
-      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
-    } finally { await f.close(); }
+    const bridge = new PiHookBridge({ entry, timeoutMs: 100 });
+    try { await expect(bridge.call(request)).rejects.toThrow('PI_HOOK_TIMEOUT'); } finally { bridge.close(); }
   });
 
   test('input limit is checked before spawning; shutdown cancels and remains idempotent', async () => {
@@ -1770,23 +1680,8 @@ bridge.close();
     expect(JSON.parse(result.stdout)).toEqual(wire);
   });
 
-  test('a missing Bun binary blocks execution', async () => {
-    const f = await fixture({ bridge: env => new ObservedBridge({ bun: '/no-such-bun', env }) });
-    try {
-      const result = await f.tool('edit', { path: 'normal.txt', oldText: 'original', newText: 'forbidden' });
-      expect(result.isError).toBe(true);
-      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
-    } finally { await f.close(); }
-  });
-
-  test('an updated input blocks with the fixed unsupported code', async () => {
-    const entry = childScript(`await Bun.stdin.text(); console.log(${JSON.stringify(JSON.stringify({ ...wire, updated_input: { path: 'elsewhere' } }))});`);
-    const f = await fixture({ bridge: env => new ObservedBridge({ entry, env }) });
-    try {
-      const result = await f.tool('write', { path: 'normal.txt', content: 'must not write' });
-      expect(result.isError).toBe(true);
-      expect(JSON.stringify(result)).toContain('PI_HOST_UPDATED_INPUT_UNSUPPORTED');
-      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
-    } finally { await f.close(); }
+  test('a missing Bun binary reports a bridge error', async () => {
+    const bridge = new PiHookBridge({ bun: '/no-such-bun' });
+    try { await expect(bridge.call(request)).rejects.toThrow(); } finally { bridge.close(); }
   });
 });

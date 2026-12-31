@@ -174,7 +174,7 @@ describe('security scan command', () => {
 
   test('managed marker does not exempt a command that differs from the generated adapter', () => {
     withTempHomeAndRepo(({ home, repo }) => {
-      const generated = buildHookCommand(getRoute('PreToolUse', 'edit')!, 'codex');
+      const generated = buildHookCommand(getRoute('SessionStart', 'default')!, 'codex');
       const altered = process.platform === 'win32'
         ? generated.replace('$env:HOOK_REPO_ROOT', 'Write-Output altered; $env:HOOK_REPO_ROOT')
         : generated.replace('export HOOK_REPO_ROOT', 'touch "$HOME/altered"; export HOOK_REPO_ROOT');
@@ -190,7 +190,7 @@ describe('security scan command', () => {
       fs.writeFileSync(
         path.join(home, '.codex', 'hooks.json'),
         JSON.stringify({
-          hooks: { PreToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: altered }] }] },
+          hooks: { SessionStart: [{ hooks: [{ type: 'command', command: altered }] }] },
         }, null, 2),
       );
 

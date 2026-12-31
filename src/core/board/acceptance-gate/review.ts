@@ -343,7 +343,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       return skip('review_round_cap', `pull request reached round ${round}; at most 3 review rounds are allowed on one PR`);
     }
     if (round === 3 && (pr.review_fail !== null || hasBlockingRound3Fail(page, parsed, pr.head_sha))) {
-      return skip('review_round_cap', `${pr.head_sha} already has a blocking round-3 FAIL; close/narrow and redispatch`);
+      return skip('review_round_cap', `${pr.head_sha} already has a blocking round-3 FAIL; stop and record the unresolved findings. Do not redispatch the same objective`);
     }
     const scopeSkip = checkScopeGrowth(board, pr, input.scope_cosigns?.get(pr.number));
     if (scopeSkip !== null) return skip(scopeSkip.reason, scopeSkip.detail);
@@ -370,7 +370,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       && r3Seat !== null;
     const r3DualUnconfined = round === 3 && tier === 'high' && !r3SingleConfined && r3DualCtx !== null && pr.round3_dual_eligible === true;
     if (round === 3 && !r3SingleConfined && !r3DualUnconfined) {
-      return skip('review_round_cap', 'round 3 only runs as a confined single-seat fix check (non-I1/I2/I3 observed delta) or a dual-seat fix check on a dual head with an observed delta and zero PASS carry; close/narrow and redispatch');
+      return skip('review_round_cap', 'round 3 only runs as a confined single-seat fix check (non-I1/I2/I3 observed delta) or a dual-seat fix check on a dual head with an observed delta and zero PASS carry; stop and record the remaining risk before a scope or design decision');
     }
     const carried = r3DualUnconfined ? [] : rawCarried;
     const carriedFamilies = carried.map(row => (row.model === null ? null : modelFamily(row.model))).filter((family): family is string => family !== null);

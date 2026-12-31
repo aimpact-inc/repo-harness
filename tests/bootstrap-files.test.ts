@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, existsSync, lstatSync, mkdtempSync, mkdirSyn
 import { basename, join } from "path";
 import { tmpdir } from "os";
 import { spawnSync } from "child_process";
+import { isBuiltin } from "module";
 import { buildProgram } from "../src/cli/index";
 import { namesRetiredCli, RETIRED_CLI_PROTOCOL_HEADERS } from "../src/core/skill-surface/cli-name";
 import { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER } from "../src/core/board/acceptance-gate/review";
@@ -110,6 +111,18 @@ describe("Bootstrap Script Contracts", () => {
     expect(pins.length).toBeGreaterThan(0);
     for (const pin of pins) expect(pin).toBe(expectedBun);
     expect(existsSync(join(ROOT, "docs/plans"))).toBe(false);
+  });
+
+  test("each package that src imports is a runtime dependency, so an installed CLI finds it", () => {
+    const { dependencies } = JSON.parse(read("package.json")) as { dependencies: Record<string, string> };
+    const transpiler = new Bun.Transpiler({ loader: "ts" });
+    const missing = [...new Bun.Glob("src/**/*.ts").scanSync(ROOT)].flatMap((file) =>
+      transpiler.scanImports(read(file).replace(/^#!.*/u, "")).map(({ path }) => path)
+        .filter((path) => !/^(?:[./]|bun(?::|$))/u.test(path) && !isBuiltin(path))
+        .filter((path) => !(path.split("/").slice(0, path.startsWith("@") ? 2 : 1).join("/") in dependencies))
+        .map((path) => `${file}: ${path}`));
+    // Pi loads its extension and gives it its own package.
+    expect(missing).toEqual(["src/pi/extension.ts: @earendil-works/pi-coding-agent"]);
   });
 
   test("the retired-command detector matches each call and prose, and skips the closed exclusion list", async () => {

@@ -1,3 +1,5 @@
+import { FEATURE_TREE_PATH } from '../../core/ci/feature-tree';
+import type { FeatureTreeUnavailableReason } from '../../core/operator/feature-tree-view';
 import type { ArchitectureMapUnavailableV1 } from '../../core/operator/architecture-map';
 import type { BoardParentsReadFailure, BoardReadFailure } from '../../core/operator/board-read';
 import { DIRECTION_BOARD_LABEL, type DirectionUnavailableReason } from '../../core/operator/direction';
@@ -54,7 +56,9 @@ export const BOARD_PARENTS_UNAVAILABLE: Readonly<Record<BoardParentsReadFailure,
   parents_pending: { status: 503, message: 'The parent list of this repository has no read yet.', next_action: 'Retry in a few seconds.' },
 };
 
-export const DIRECTION_UNAVAILABLE: Readonly<Record<DirectionUnavailableReason, { readonly status: number; readonly message: string; readonly next_action: string }>> = {
+export interface Unavailable { readonly status: number; readonly message: string; readonly next_action: string }
+
+export const DIRECTION_UNAVAILABLE: Readonly<Record<DirectionUnavailableReason, Unavailable>> = {
   direction_pending: { status: 503, message: 'The direction board is not collected yet.', next_action: 'Retry in a minute.' },
   registry_unavailable: { status: 503, message: 'The repository registry is unreadable.', next_action: OPERATOR_REGISTRY_ACTION },
   repository_not_found: { status: 404, message: 'No registered repository has this id.', next_action: OPERATOR_ADOPT_ACTION },
@@ -63,6 +67,16 @@ export const DIRECTION_UNAVAILABLE: Readonly<Record<DirectionUnavailableReason, 
   board_missing: { status: 404, message: `No open issue has the label ${DIRECTION_BOARD_LABEL}.`, next_action: `Add the label ${DIRECTION_BOARD_LABEL} to the issue that holds the board.` },
   board_ambiguous: { status: 409, message: `More than one open issue has the label ${DIRECTION_BOARD_LABEL}.`, next_action: `Keep the label ${DIRECTION_BOARD_LABEL} on one open issue.` },
   direction_invalid: { status: 503, message: 'The issue of the direction board failed validation.', next_action: OPERATOR_DIAGNOSTIC_ACTION },
+};
+
+export const FEATURE_TREE_UNAVAILABLE: Readonly<Record<FeatureTreeUnavailableReason, Unavailable>> = {
+  direction_pending: { status: 503, message: 'The feature tree is not collected yet.', next_action: 'Retry in a minute.' },
+  registry_unavailable: DIRECTION_UNAVAILABLE.registry_unavailable,
+  repository_not_found: DIRECTION_UNAVAILABLE.repository_not_found,
+  github_unknown: DIRECTION_UNAVAILABLE.github_unknown,
+  github_unavailable: { status: 503, message: 'GitHub did not give every fact that the states need.', next_action: 'Check `gh auth status`, then wait for the next collection.' },
+  tree_missing: { status: 404, message: `The default branch has no ${FEATURE_TREE_PATH}.`, next_action: 'Read `rh docs show feature-tree`.' },
+  tree_invalid: { status: 503, message: `${FEATURE_TREE_PATH} on the default branch has a fault.`, next_action: 'Compare the file with the format in `rh docs show feature-tree`.' },
 };
 
 export const DOCS_UNAVAILABLE: Readonly<Record<DocsUnavailableReason, { readonly status: number; readonly message: string; readonly next_action: string }>> = {

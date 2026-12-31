@@ -29,6 +29,7 @@ import {
   seatsRanges,
   type SeatsConfigurationErrorCode,
 } from '../board/seats-dispatch/seats-configuration';
+import { sharedSettingsRefusal } from './global-cli';
 import type { OperatorWriteRoute } from './write-channel';
 import { hasInheritedZaiKey } from '../pi-host-probe';
 import { OperatorWriteRefusal } from './write-run';
@@ -95,6 +96,11 @@ export function readSeatOverridesSettings(env?: NodeJS.ProcessEnv): SeatOverride
   });
 }
 
+async function assertSharedSettings(env?: NodeJS.ProcessEnv): Promise<void> {
+  const refusal = await sharedSettingsRefusal(env);
+  if (refusal !== null) throw new OperatorWriteRefusal(409, refusal.code, refusal.message, `Run ${refusal.next_action}, then save again.`);
+}
+
 /** POST: replaces the `seats` section of the host config. It starts, stops and changes no pane. */
 export function seatsSettingsWriteRoute(env?: NodeJS.ProcessEnv): OperatorWriteRoute {
   return {
@@ -115,6 +121,7 @@ export function seatsSettingsWriteRoute(env?: NodeJS.ProcessEnv): OperatorWriteR
         target: 'config',
         input: request as unknown as JsonValue,
         execute: async () => {
+          await assertSharedSettings(env);
           try {
             return { status: 200, body: decodeSeatsSettingsResult(await applySeatsSettings(request, env)) as unknown as JsonValue };
           } catch (error) {
@@ -153,6 +160,7 @@ export function seatOverridesWriteRoute(env?: NodeJS.ProcessEnv): OperatorWriteR
         // SAFETY: SeatOverrideSetRequestV1 contains only JSON primitives.
         input: request as unknown as JsonValue,
         execute: async () => {
+          await assertSharedSettings(env);
           try {
             // SAFETY: SeatOverrideResultV1 contains only JSON primitives and string arrays.
             return { status: 200, body: await applySeatOverride(request, env) as unknown as JsonValue };
@@ -192,6 +200,7 @@ export function seatOverridesRevokeWriteRoute(env?: NodeJS.ProcessEnv): Operator
         // SAFETY: SeatOverrideRevokeRequestV1 contains only JSON primitives.
         input: request as unknown as JsonValue,
         execute: async () => {
+          await assertSharedSettings(env);
           try {
             // SAFETY: SeatOverrideResultV1 contains only JSON primitives and string arrays.
             return { status: 200, body: revokeSeatOverride(request, env) as unknown as JsonValue };

@@ -34,6 +34,7 @@ test.skipIf(process.platform === 'win32').each([
   }, 5);
   try {
     writeShellExecutableFixture(root, provider, `#!/bin/sh
+if [ "$1" = -C ]; then cd "$2" || exit 2; shift 2; fi
 case "$*" in
   "pr view 21 --json "*) stage=pr; echo '${JSON.stringify(pr)}' ;;
   "repo view --json id") stage=repo; echo '{"id":"R_fixture"}' ;;

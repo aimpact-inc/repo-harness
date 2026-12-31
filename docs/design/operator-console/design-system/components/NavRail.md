@@ -10,5 +10,5 @@ The console's left sidebar: logo, repo switcher, search, new session, section na
 - Bottom: settings, operator address and status dot.
 - Group names use `caption` + `text-color-kumo-subtle`. Groups are separated by spacing, not lines.
 - Collapse: a 30px toggle button sits right of the logo (sidebar icon with a left or right chevron, label 「收起或展开侧栏」 ("Collapse or expand sidebar")). Collapsed, the sidebar is a 64px icon rail: centered logo, the switcher's 32px tile only (the menu still opens at 300px), the search icon, 40px icon-only nav items with the page name as a tooltip, 1px dividers in place of group names, the settings icon and the operator status dot. Counts, badges and recent sessions are hidden. The main area takes the freed width.
-- Default state: architecture pages open collapsed; all other pages open expanded. A user toggle is a per-viewer convenience and is not a shared setting.
+- Default state: the whiteboard and the architecture pages open collapsed; all other pages open expanded. A user toggle is a per-viewer convenience and is not a shared setting.
 - Below 760px the sidebar collapses into a drawer that slides in from the left.

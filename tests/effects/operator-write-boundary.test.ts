@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../src/core/operator/architecture-map';
+import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../src/core/operator/pm-chat';
 import { executionChildEnvironment } from '../../src/effects/git/execution-child-environment';
 import {
   OPERATOR_API_PATH_PREFIX,
@@ -61,6 +62,7 @@ describe('operator structural write boundary', () => {
     const admittedWrites = [
       'conversation_feedback', 'conversation_focus',
       'environment_chat_messages', 'environment_chat_abort',
+      'pm_chat_messages', 'pm_chat_abort', 'whiteboard_goal',
       'question_answers', 'settings_report_language_write',
       'repository_documentation_language_write', 'repository_project_profile_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
@@ -70,7 +72,7 @@ describe('operator structural write boundary', () => {
     const postRoutes = ['home_bbs', 'conversation_read', 'conversation_close', ...admittedWrites];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
-    expect(admittedWrites).toHaveLength(14);
+    expect(admittedWrites).toHaveLength(17);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutation: OperatorRouteV1 = { id: 'fake_write', method, pattern: '/api/v1/fleet/tasks/anything', write: false };
       expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...postRoutes, 'fake_write']);
@@ -118,6 +120,11 @@ describe('operator structural write boundary', () => {
       'docs_tree',
       'docs_file',
       'direction',
+      'feature_tree',
+      'pm_chat',
+      'pm_chat_messages',
+      'pm_chat_abort',
+      'whiteboard_goal',
       'pages_list',
       'page_version',
       'questions',
@@ -170,6 +177,12 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_messages')).toEqual({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_abort')).toEqual({ id: 'environment_chat_abort', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE.source, write: true });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat')).toEqual({ id: 'environment_chat', method: 'GET', pattern: OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.source, write: false });
+    expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('pm_chat') || route.id.startsWith('whiteboard'))).toEqual([
+      { id: 'pm_chat', method: 'GET', pattern: OPERATOR_PM_CHAT_ROUTE.source, write: false },
+      { id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true },
+      { id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true },
+      { id: 'whiteboard_goal', method: 'POST', pattern: OPERATOR_WHITEBOARD_GOAL_ROUTE.source, write: true },
+    ]);
     expect(patterns.get('bot_access')).toBe(OPERATOR_BOT_ACCESS_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'bot_access')).toEqual({ id: 'bot_access', method: 'GET', pattern: '/api/v1/bot-access', write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'board')).toEqual({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false });

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import {
   decodeEnvironmentChatView,
+  ENVIRONMENT_CHAT_MCP_SERVER,
   ENVIRONMENT_CHAT_PROTOCOL,
   ENVIRONMENT_CHAT_VIEW_KIND,
   environmentChatClaudeLaunchArgs,
@@ -22,7 +23,8 @@ import {
   type EnvironmentChatViewV1,
 } from '../../core/operator/environment-chat';
 import { publishFileByRename } from '../atomic-append';
-import { serveEnvironmentChatTools, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from './environment-chat-tools';
+import { environmentChatTools, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from './environment-chat-tools';
+import { serveHostTools } from './host-tools';
 import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 import { operatorStateDir } from './write-audit';
 
@@ -58,8 +60,9 @@ const SYSTEM_PROMPT = [
   'Use only the rh tools: setup_check, run_repair_action, read_config_file, write_config_file, update_config_keys, read_seat_tiers, preview_seat_tiers, apply_seat_tiers, read_security_findings, preview_security_review and apply_security_review.',
   'To change hooks in ~/.claude/settings.json, use update_config_keys: it keeps the other keys, which a read may mask.',
   'For doctor.seat-tiers, call read_seat_tiers and preview_seat_tiers, show the user the table and ask for confirmation. Call apply_seat_tiers only after the user confirms that table in a later message. Never change seats with a config file tool.',
-  'For doctor.security-config, call read_security_findings and explain each finding in plain words: the file, what runs, when it runs, and that a masked or missing command must be read in that file. Call preview_security_review with the entries you propose, list every proposed entry with its reason and ask for confirmation. For a part of the list, preview that part again. Call apply_security_review only after the user confirms that list in a later message. Never remove or change a hook to pass this check.',
+  'Only when the user explicitly requests a security scan, call read_security_findings and explain each finding in plain words: the file, what runs, when it runs, and that a masked or missing command must be read in that file. Call preview_security_review with the entries you propose, list every proposed entry with its reason and ask for confirmation. For a part of the list, preview that part again. Call apply_security_review only after the user confirms that list in a later message. Never remove or change a hook to clear a finding.',
   'You never write code and never change a code repository.',
+  'When a tool refuses with global_cli_outdated or global_cli_version_unknown, stop, tell the user why and give the command in the answer. Try no other tool.',
   'Credentials, login, permissions and deletion stay with the user: give the command, do not act.',
 ].join(' ');
 
@@ -215,9 +218,9 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     await makeRoom();
     const workspace = join(entry.directory, 'workspace');
     mkdirSync(workspace, { recursive: true, mode: 0o700 });
-    const served = await serveEnvironmentChatTools({
+    const served = await serveHostTools(ENVIRONMENT_CHAT_MCP_SERVER, environmentChatTools({
       home, backup_dir: join(entry.directory, 'backups'), proposal_dir: entry.directory, ports: options.tools, turn: ledgerOf(entry),
-    }, SYSTEM_PROMPT);
+    }), SYSTEM_PROMPT);
     let native: ClaudeSession;
     try {
       native = await options.runtime.open(entry.runtime, {

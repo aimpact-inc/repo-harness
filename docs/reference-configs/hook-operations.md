@@ -30,16 +30,12 @@ Measure `Stop.default` using
 time is the whole turn, not the duration of its currently displayed hook.
 
 <!-- hook-routes:table:begin -->
-This table is the one route inventory. It lists the 10 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 8 routes, Pi uses 6, Codex installs 5 and Antigravity installs 7. Other documents link here. They do not copy this table.
+This table is the one route inventory. It lists the 6 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 5 routes, Pi uses 3, Codex installs 4 and Antigravity installs 3. Other documents link here. They do not copy this table.
 
 | Route | Matcher | Host | Typed handler | Responsibility |
 | --- | --- | --- | --- | --- |
-| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit edit-guard-scope, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state. |
-| `PreToolUse.edit` | `Edit\|Write` (Antigravity: `write_file\|edit_file`) | Claude, Codex, Pi, Antigravity | `mutation-guard` | Safety hook: enforce seat edit scope and block an `Edit`, `Write`, Codex `apply_patch`, or Antigravity `write_file`/`edit_file` removal or overwrite of an existing user file outside the worktree and temp roots (I2), or input without a parseable target path. See [Safety hook coverage](#safety-hook-coverage). |
+| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the worktree convention, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state. |
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
-| `PreToolUse.bash` | `Bash` (Antigravity: `run_command`) | Claude, Pi, Antigravity | `bash-mutation-guard` | Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root). |
-| `PreToolUse.question` | `AskUserQuestion` (Pi: `ask_user_question`, Antigravity: `ask_question`) | Claude, Pi, Antigravity | `question-guard` | Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices. |
-| `PreToolUse.seat-tools` | `^(?:invoke_subagent\|define_subagent\|manage_subagents\|send_message\|run_workflow\|swarm\|schedule)$` | Antigravity | `antigravity-seat-tools` | Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on orchestrator and non-light worker seats, and deny all other matched delegation and `schedule` tools. |
 | `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Record the orchestrator session id and monotone input sequence without the prompt text, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
 | `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Request a seat handoff reset when a reset seat reaches the transcript size bound (or emit a soft-watermark context/worker meter advisory), and report protected path changes. |
@@ -50,10 +46,10 @@ After upgrading the package, reinstall the host adapters. Codex skips a hook who
 content changed until the user trusts it again. `rh update` prints this step when it
 changes the hooks, and `rh doctor` (`codex-trust-state`) asks Codex for the trust
 status of each repo-harness hook. rh never writes a trust entry.
-Old adapters invoke removed routes and get exit 2.
+Old adapters that invoke a retired `PreToolUse` route get exit 0 and no decision.
 `repo-harness hook` is removed. Use `repo-harness-hook` for direct hook calls.
 Doctor reports projection mismatch and a missing hook bin. The new runtime
-returns exit 2 for a removed tuple or an unsupported host route.
+returns exit 2 for any other unknown tuple or an unsupported host route.
 
 Publication-command architecture and `[PostBash]` advisories no longer reach
 the Agent. Every host gets the architecture notice once, at SessionStart. No
@@ -93,8 +89,7 @@ a host file descriptor.
 
 No shell operator library exists. Product changes to handler behavior belong
 in `src/cli/hook/` and its tests. Run packaged helpers with
-`rh run <helper>`. `summarize-failures` reads the same
-`FAILURE_LOG_FILE` that the edit guard writes.
+`rh run <helper>`. `summarize-failures` reads `FAILURE_LOG_FILE`.
 
 Init and upgrade preserve an old `.ai/hooks/lib/workflow-state.sh`, including
 edits. No command reads, reports or removes it. Change its callers to
@@ -104,7 +99,7 @@ manual removal. Review local changes first.
 No hook answers `/delegate` or `/parallel`. `.ai/harness/delegation/` holds
 only the native-role evidence.
 
-`SessionStart` emits `[EditGuardScope]`, the orchestrator card on orchestrator
+`SessionStart` emits the `[RepoHarness]` worktree convention, the orchestrator card on orchestrator
 seats, the Antigravity seat brief when present, and an optional
 `architecture-debt` notice section at priority 2 (mandatory when present,
 bounded to 800 bytes). Each section names its source. The only local
@@ -123,14 +118,8 @@ The hook identity is the payload `session_id`, `run_id` and `turn_id`. A missing
 value stays null. No hook mints an id. The seat session record copies the session
 id that the host supplies.
 
-`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). `PreToolUse.edit`
-blocks invalid edit targets and enforces seat edit scope. `PreToolUse.bash`
-blocks credential reads and known protected write targets. `PreToolUse.question`
-denies blocking question modals (`AskUserQuestion`, `ask_user_question`,
-`ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`.
-`PreToolUse.seat-tools` denies disallowed Antigravity delegation and `schedule`
-tools in seat sessions. No policy mode changes them. Stop never spawns an LLM
-or a long-running worker.
+`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). The runtime handles file edits and shell commands.
+The host handles questions, delegation and scheduling. Stop never starts a worker.
 
 ### Orchestrator judgment card
 
@@ -152,12 +141,12 @@ seat. Every host gets the same text. The proof of the seat depends on the host.
 Every other session gets no card. This covers a session without its proof and
 the worker, council, gatekeeper and reviewer seats.
 
-The edit guard scope comes first and the card comes second. On Antigravity the
+The worktree convention comes first and the card comes second. On Antigravity the
 seat brief follows and omits the text that the card states. The architecture
 notice comes last.
 
 The card is short and counts toward the one SessionStart budget. The mandatory
-sections count first, so the card never removes a guard or a notice.
+sections count first, so the card never removes a mandatory notice.
 
 - On Claude, Codex and Pi the card is optional. If it does not fit, the session
   gets `[ContextRef:orchestrator-card] repo-harness-issue-flow references/orchestrator.md`.
@@ -299,6 +288,8 @@ input=$(cat); printf '%s' "$input" | repo-harness-hook statusline >/dev/null; pr
 
 ## Reviewed security findings
 
+`rh doctor` and `rh setup check` report adapter status. Neither scans user commands. Run the optional scan only when you want to review hooks and automatic tasks.
+
 Run `rh security scan --json` to get the fields for a reviewed exception. Then record the
 findings that you reviewed with `rh security review --file <json>`. The file is a JSON array.
 Each entry has `filePath`, `ruleId`, `commandSha256` and `reason`, and also `group` when the
@@ -333,87 +324,11 @@ When a hook blocks work:
    and elapsed time of each hook event.
 4. Use the external runbook for extended examples and historical failure modes.
 
-Safety hook guards:
+### Runtime and file changes
 
-- `CredentialGuard` (I1): a call prints or sends a credential store: an SSH
-  private key or the `.ssh` directory, `auth.json`, `*credentials*.json`, a
-  `.env*` file other than `.env.example`, `.env.sample` or `.env.template`, a
-  keychain dump (`security dump-keychain`, `security find-*-password -w` or
-  `-g`), or the whole environment (`env` with no command, `printenv` with no
-  name). The hook judges the file operands that each program reads, after
-  quote removal and brace expansion. A glob counts when it can match a
-  credential name in its directory. A curl `@file`, `field=@file` or
-  `field=<file` value is a send. Programs that read no file content (`ls`,
-  `stat`, `test`, `chmod`, `rm`, `mv`, `cd`, `echo`, `source`, `ssh-add` and
-  similar), a grep pattern (also `-e` and `--regexp`), a `cp` destination, a git
-  path filter (`git status`, `ls-files`, `log` without `-p`), an `--env-file`
-  value and an `ssh -i` identity pass. Secret redaction stays as the second
-  layer.
-- `UserFileGuard` (I2): a call removes or overwrites an existing file outside
-  the worktree, the managed worktree root (`/tmp` on POSIX unless
-  `REPO_HARNESS_WORKTREE_ROOT` moves it), the system temp directory and the
-  host agent's own memory and plan directories (Claude
-  `~/.claude/projects/*/memory` and `~/.claude/plans`, Codex
-  `~/.codex/memories`; the rest of `~/.claude`, `~/.codex` and `~/.pi` stays
-  protected), and the host-config ledger (`~/.repo-harness/config/ledger.json`) has no `created`
-  path record of the file, or of a directory tree above it. A create or an append
-  passes everywhere. A removal (`rm`, `unlink`, `shred`, `truncate`, each `mv`
-  operand, `sed -i`, `find -delete`) whose target is not known before the
-  command runs is refused; an overwrite with an unknown target passes. A
-  target with a glob or a parameter is judged by its literal directory before
-  the first such character (a leading `$HOME` or `~` is literal): inside an
-  allowed root it passes, and an existing directory outside them takes the
-  outside rule. The hook checks every simple command, also after `then`, `do`, `else`, `&&`,
-  `||`, `;`, `|`, a newline and inside a subshell. A `cd` narrows the working
-  directory only when `&&` follows it, `||` does not come before it and its
-  directory exists; after any other `cd` the working directory is not known. A target resolves as the kernel
-  resolves it: each symlink before the `..` after it, and the existing child
-  that a `cp` or redirect into a directory writes. In a
-  Claude session whose `permission_mode` is not `bypassPermissions` or
-  `dontAsk`, the hook returns the host's ask decision and the user answers
-  locally. A bypass or `dontAsk` session (the owner's own bypass sessions
-  included), a payload without a mode, Codex and the Pi bridge get the deny;
-  the bridge renders an ask as a block. The deny names every allowed root and
-  the step the user can take: the exact `! <command>` line for a one-line Bash
-  command, or the target path that the user can edit themselves. When the
-  target is in a linked Git worktree (a `.git` file) outside the roots, the
-  fix tells the agent to create the task worktree at
-  `<managed root>/<repo>-wt-<slug>`. The prompt,
-  stderr and the failure record get the reason and fix after secret
-  redaction; a command that holds a secret shows its redacted form, or no
-  command when the redaction leaves a secret.
-- `RecursiveDeleteGuard`: `rm -r`, `find -delete` or `find -exec` with a program
-  that is not a reader, or `git clean -x`/`-X` starts at the repository root, an
-  ancestor of it, or a start that is not known.
-- `ApplyPatchScopeGuard`: Codex `apply_patch` input has no parseable target
-  path.
-- `EditScopeGuard`: an `Edit` or `Write` call has no `tool_input.file_path`.
-
-### Safety hook coverage
-
-`PreToolUse.edit` matches `Edit|Write` (and Antigravity `write_file|edit_file`).
-On Codex it also reads `apply_patch` input: `Add File` and `Move to` create or
-replace a file, `Update File` and `Delete File` need an existing file. Claude,
-Pi, and Antigravity also run the safety hook on `PreToolUse.bash`. Codex shell
-tools have no Bash route. #764 and #766 removed `PostToolUse.bash` after each
-call paid about 5 seconds. That route stays absent.
-
-The Bash handler reads the command line without Git or owner resolution. It is a
-shell word reader, not a shell interpreter. It reads quotes, substitution
-bodies, heredocs, redirects and `cd` before each simple command.
-It recognizes `>`, `>|` and `&>` redirects, `rm`, `unlink`, `shred`, `truncate`,
-`mv`, `cp`, `ln -f`, `tee` without `-a`, `sed -i`, `dd of=`, `find -delete`, and
-literal Python `open`/`Path`/`os.remove` and Node file-write or unlink calls in
-`-c`/`-e` source or a heredoc. `$HOME` and `~` resolve to the home directory;
-other parameters, `~user` and `~-` are not known. A glob removes entries below
-its literal directory, so that directory decides. Paths under `/dev/` pass.
-
-The threat model is accidents. A target built at run time for an overwrite, a
-script or binary that writes, `xargs`, `eval` and `sh -c` can skip the hook. A
-handler failure on the Bash route exits 1 and does not block.
-
-The `edit-guard-scope` SessionStart section tells the Agent this scope on every
-host.
+The host handles file edits and shell commands. RH does not intercept them.
+After an upgrade, update managed hooks and reload the host.
+`rh doctor` checks Antigravity configuration on disk, not live activation.
 
 Stop reports a change under `_ops/` or `_ref/` after the fact. Agent edits,
 Bash, scripts and the person can all change these directories. The report
@@ -558,7 +473,6 @@ the repository's `.git/info/exclude`.
 | Point | Hosts | Behavior |
 | --- | --- | --- |
 | `SessionStart.default` | Claude, Codex, Pi, Antigravity | Runs `collectArchitectureNotice(..., 'session-start')` once per session using `resolveCapabilityOwnership`; emits `[ArchitectureDebt]`, `[Archimap]`, or status notices under the 800-byte notice cap and 1,500-token session budget, including worker sessions |
-| `PreToolUse.edit` | Claude, Codex, Pi, Antigravity | Enforces seat edit scope and file safety guards; makes no ownership, debt, or checkpoint call |
 | `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `inbox`; injects mailbox message lines, settles an id-addressed owner answer in the worker or orchestrator pane, recovers the asking seat's unfinished questions, and carries the Antigravity soft-watermark advisory; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
 | `Stop.default` | Claude, Codex, Pi, Antigravity | Makes no ownership lookup, checkpoint, or architecture notice call |
 | `PostToolBatch.mail-hint` | Claude | Bound to `mail-hint`; emits a mid-turn mailbox metadata hint after a tool batch using a separate hint cursor; makes no ownership lookup, checkpoint, or architecture notice call |

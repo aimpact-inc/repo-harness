@@ -158,7 +158,10 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
       hydrateOperatorLocale(),
       rail.hydrate(),
     ]);
-    launchHost();
+    // The first read of the repositories must not choose before the stored choice is known.
+    void store.hydrateRepository().then(() => {
+      if (!disposed) launchHost();
+    });
   }
 
   const unlistenQuit = Application.on("quit", () => {

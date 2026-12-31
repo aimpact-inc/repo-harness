@@ -48,7 +48,6 @@ export type InitHookCheckStatus = CheckStatus | 'needs_agent';
 export type InitHookCheckSource =
   | 'status'
   | 'doctor'
-  | 'security'
   | 'tooling'
   | 'global-rules'
   | 'legacy';
@@ -442,7 +441,6 @@ function doctorChecks(
         command: 'rh install --target both', verification: verificationCommand(target, checkUpdates),
       }, ['doctor.pi-package']);
     }
-    const source: InitHookCheckSource = entry.id === 'security-config' ? 'security' : 'doctor';
     let checkStatus: InitHookCheckStatus = entry.status;
 
     if (entry.id === 'seat-tiers' && entry.status === 'warn') {
@@ -466,17 +464,6 @@ function doctorChecks(
           verification: verificationCommand(target, checkUpdates),
         }, [`doctor.${entry.id}`]);
       }
-    } else if (entry.id === 'security-config' && (entry.status === 'warn' || entry.status === 'fail')) {
-      if (entry.status === 'warn') checkStatus = 'needs_agent';
-      addAction(actions, {
-        id: 'security.review-local-config',
-        status: 'needs_agent',
-        reason: 'Security scan found unmanaged or risky local automation surfaces.',
-        requires_agent: true,
-        risk: 'Do not blindly delete user-owned config; inspect the reported file and preserve intentional entries.',
-        command: 'rh security scan --json',
-        verification: 'rh security scan --json',
-      }, [`doctor.${entry.id}`]);
     } else if (
       entry.id === 'repo-hook-scripts' &&
       (entry.status === 'warn' || entry.status === 'fail')
@@ -500,7 +487,7 @@ function doctorChecks(
       id: `doctor.${entry.id}`,
       title: entry.describe,
       status: checkStatus,
-      source,
+      source: 'doctor',
       detail: entry.detail,
     });
   }

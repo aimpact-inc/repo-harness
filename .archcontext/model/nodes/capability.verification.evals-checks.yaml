@@ -33,6 +33,7 @@ source:
     - scripts/report-ci.ts
     - scripts/check-archimap-links.ts
     - scripts/check-ledger-enforcement.ts
+    - scripts/check-feature-tree.ts
     - scripts/select-test-suite.ts
     - scripts/ci-documentation-consumers.ts
     - scripts/harness-trace-grade.sh

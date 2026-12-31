@@ -73,7 +73,7 @@ PATH, install and update register the installed repo-harness directory with
 Missing Pi skips this step. Preview with `rh install --dry-run --json`.
 The minimum Pi version is [MIN_PI_VERSION](../src/pi/compat.ts); there is no upper bound.
 `rh setup check` reports the version,
-path resolver capability, package entry and skill projection.
+package entry and skill projection.
 
 Catalog skills use `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills` and the
 same profile selection and ownership rules as the other hosts. Uninstall removes
@@ -490,8 +490,7 @@ A local Herdr Bot runs `rh publication merge` in its shell. A cloud-only Bot run
 
 ## Hooks
 
-`src/cli/hook/route-registry.ts` defines the public hook routes. Claude and
-Antigravity install 7, Pi installs 6 and Codex installs 5. The route tuple `event + routeId + matcher` is
+`src/cli/hook/route-registry.ts` defines the public hook routes. The route tuple `event + routeId + matcher` is
 the stable contract; each tuple binds exactly one typed in-process handler. The
 route table, with a Host column, is in
 [`docs/reference-configs/hook-operations.md`](reference-configs/hook-operations.md#hook-authority-map).
@@ -503,14 +502,8 @@ Repo-local `.claude/settings.json` and `.codex/hooks.json` are legacy config to
 retire. Debug in order: adapter config -> `repo-harness-hook` -> route registry
 -> typed handler.
 
-When a hook blocks work, read the terminal output first: one `[<Guard>] <reason>`
-line and one `Fix:` line. The durable record in
-`.ai/harness/failures/latest.jsonl` carries `guard`, `reason`, `fix`,
-`failure_class`, and `run_id`. `.ai/harness/runs/hook-events.jsonl` records
-each hook event. The safety hook guards are `CredentialGuard` (a credential
-read, I1), `UserFileGuard` (a removal or overwrite of an existing user file
-outside the worktree and temp roots, I2), `RecursiveDeleteGuard`, and
-`ApplyPatchScopeGuard` and `EditScopeGuard` (no parseable target path).
+RH does not intercept shell commands or file edits. Read the host output and
+`.ai/harness/runs/hook-events.jsonl` for the remaining hook events.
 Full playbook:
 [`docs/reference-configs/hook-operations.md`](reference-configs/hook-operations.md).
 
@@ -1204,6 +1197,7 @@ control context loading. They do not add a host permission boundary.
 | `repo-harness` | Bot | Route explicit harness actions |
 | `repo-harness-check` | Bot | Plan scoped work, review plans, assess recorded checks |
 | `repo-harness-product` | Bot | Requested PRD drafting or Goal preparation |
+| `repo-harness-feature-tree` | Worker | Use and change the feature tree `docs/feature-tree.yaml`, next to the architecture map |
 | `repo-harness-issue-flow` | Bot | Issue and PR driven multi-agent development: split by module, dispatch workers, follow PRs and CI |
 | `repo-harness-autopilot` | Bot | Explicit-only local auto-pilot start, stop, status and watcher check |
 | `repo-harness-cross-review` | Bot | Generic review; direct advisory runtime retired |
