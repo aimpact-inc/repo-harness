@@ -79,12 +79,12 @@ All differences stay in `pm-harness.ts`:
 | `ended` and completed | `completed` |
 | `interrupted`, or `ended` and aborted | `aborted` |
 | `rejected` | Not submitted. The next configured harness can run. |
-| `ended` and failed because of quota, with no tool activity in the event stream | No effect occurred. The next configured harness can run. |
+| `ended` and failed because of quota | `failed`, with an unknown effect. The request stays open, and the next configured harness gets it with a note about the failed attempt. It checks the real state before it acts. |
 | Any other failure, or a lost process | `failed`, with an unknown effect. The next turn checks the real state before it acts. |
 
 The first column uses the words of OAR. The Pi client returns the same results from the RPC events.
 
-The fourth row is a correction to the PM plan. That plan permits another harness only before a turn is submitted. The Codex probe showed that a quota limit is reported only after submission. Without this row, an empty Codex account stops the PM although no work was done.
+The Codex probe showed that a quota limit is reported only after submission. An event stream without tool activity does not prove that no effect occurred. RH therefore does not repeat the turn as if nothing had happened: the next harness checks first. This follows the PM plan, and an empty account does not stop the PM.
 
 ### Dependency
 
@@ -166,6 +166,7 @@ To go back, revert the squash commit of the slice. The project facts do not depe
 ## Not in this plan
 
 - OAR for workers, for reviews or for the environment chat.
-- `oar-rs`, or harnesses other than the four.
+- `oar-rs`.
+- Acceptance of more harnesses. The four are the first set, not a fixed list. The harness is a configuration value, and another harness that OAR supports can be added when it passes the same probe.
 - Group chats, or users other than the owner.
 - GitHub as a chat app, and chat apps that Mingle does not support.
