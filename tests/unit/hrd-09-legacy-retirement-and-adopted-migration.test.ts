@@ -35,7 +35,6 @@ const RETIRED_BASENAMES = [
 function routeInput(event: HookEvent, routeId: RouteId, cwd: string): { readonly host: 'claude' | 'codex' | 'antigravity'; readonly input?: string } {
   switch (`${event}.${routeId}`) {
     case 'SessionStart.default': return { host: 'claude' };
-    case 'PreToolUse.edit': return { host: 'claude', input: JSON.stringify({ tool_input: { file_path: 'src/example.ts' } }) };
     case 'PreToolUse.question': return { host: 'claude', input: JSON.stringify({ tool_name: 'AskUserQuestion', tool_input: {} }) };
     case 'PreToolUse.subagent': return { host: 'claude', input: JSON.stringify({ tool_name: 'Agent', tool_input: { prompt: 'Inspect the fixture and report evidence.' } }) };
     case 'PreToolUse.seat-tools': return { host: 'antigravity', input: JSON.stringify({ cwd, toolCall: { name: 'schedule', args: {} } }) };

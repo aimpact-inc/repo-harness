@@ -41,7 +41,7 @@ import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, probeAgySeat, SeatsConfigurationError, type SeatsConfiguration } from '../../effects/board/seats-dispatch/seats-configuration';
 import { checkAntigravityHooks } from '../installer/targets/antigravity';
 import { resolveAntigravityRepository } from '../hook/host-adapter';
-import { EDIT_GUARD_SCOPE_SECTION } from '../hook/session-context';
+import { WORKTREE_SECTION } from '../hook/session-context';
 import { SeatsCommandError } from './seats-labels';
 
 export function plannedGatekeeper(route: SeatRouteV1): Exclude<SeatRouteV1, { id: null }> {
@@ -110,7 +110,7 @@ function claudeStartupHookConfirmed(stdout: string): boolean {
       if (!isRecord(response) || !isRecord(response.hookSpecificOutput)) return false;
       const { hookEventName, additionalContext } = response.hookSpecificOutput;
       return hookEventName === 'SessionStart' && typeof additionalContext === 'string'
-        && additionalContext.split('\n').includes(EDIT_GUARD_SCOPE_SECTION.content);
+        && additionalContext.split('\n').includes(WORKTREE_SECTION.content);
     } catch { return false; }
   });
 }

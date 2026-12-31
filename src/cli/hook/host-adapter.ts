@@ -5,7 +5,6 @@ import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-v
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { shellQuote } from '../../core/shell-quote';
-import { ANTIGRAVITY_BRAIN_ROOTS } from '../../effects/board/antigravity-transcript';
 import { HookPayloadError, parseHookPayload, payloadValue, type HookPayload } from './hook-input';
 import { HOST_RENDERERS, type HookOutcome, type HostOutput } from './hook-protocol';
 import { ORCHESTRATOR_QUESTION_DENIAL } from './question-guard';
@@ -34,10 +33,7 @@ function legacyAdapter(host: keyof typeof HOST_RENDERERS, capabilities: Partial<
 }
 
 export const ANTIGRAVITY_GUARD_DENIAL = 'rh hook: the tool call is refused';
-export { ANTIGRAVITY_BRAIN_ROOTS };
-
 const ANTIGRAVITY_TOOLS = {
-  edit: { write_file: 'Write', edit_file: 'Edit' },
   question: { ask_question: 'ask_question' },
 } as const;
 
@@ -51,12 +47,6 @@ function isAntigravityGuard(tuple: Pick<Route, 'event' | 'routeId'>): tuple is {
 
 export function antigravityHookMatcher(routeId: AntigravityGuardRoute): string {
   return routeId === 'seat-tools' ? ANTIGRAVITY_SEAT_TOOL_MATCHER.source : Object.keys(ANTIGRAVITY_TOOLS[routeId]).join('|');
-}
-
-export class AntigravityToolInputError extends HookPayloadError {
-  constructor(tool: 'write_file' | 'edit_file') {
-    super(`rh hook: malformed ${tool} input`);
-  }
 }
 
 function decodeOptionalField<T extends 'boolean' | 'string'>(
@@ -93,11 +83,6 @@ function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route
   };
   if (isAntigravityGuard(tuple)) {
     const tool = payloadValue(wire, 'toolCall.name');
-    if (tuple.routeId === 'edit' && (tool === 'write_file' || tool === 'edit_file')) {
-      const path = payloadValue(wire, 'toolCall.args.Path');
-      if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) throw new AntigravityToolInputError(tool);
-      return { ...payload, tool_name: ANTIGRAVITY_TOOLS.edit[tool], tool_input: { file_path: path } };
-    }
     if (tuple.routeId === 'question' && tool === 'ask_question') {
       return { ...payload, tool_name: ANTIGRAVITY_TOOLS.question[tool] };
     }
@@ -235,7 +220,7 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
   }
   if (isAntigravityGuard(outcome)) {
     if (outcome.reason === 'former-marker') return emit({ decision: 'deny', reason: outcome.diagnostics.trimEnd() });
-    if ((outcome.reason === 'invalid-payload' || outcome.reason === 'seat-edit-scope' || outcome.reason === 'seat-tool-scope') && outcome.permission?.decision === 'deny') {
+    if ((outcome.reason === 'invalid-payload' || outcome.reason === 'seat-tool-scope') && outcome.permission?.decision === 'deny') {
       return emit({ decision: 'deny', reason: outcome.permission.reason });
     }
     // agy 1.5.16 auto-approves force_ask without a prompt in always-proceed and auto file-write modes, so ask also denies.

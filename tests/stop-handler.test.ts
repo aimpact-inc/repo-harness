@@ -10,7 +10,6 @@ import {
   WORKER_METER_CEILING_MIN,
   WORKER_METER_ELAPSED_MS,
 } from '../src/cli/hook/stop-handler';
-import { runMutationGuard } from '../src/cli/hook/mutation-guard';
 import {
   SEAT_STARTED_AT_ENV,
   seatResetDirectory, seatResetRequestPath, seatSessionPath,
@@ -1353,14 +1352,9 @@ describe('Stop protected path report (#851)', () => {
     expect(result.systemMessage).toStartWith('Protected paths: 3 changes under _ops/ or _ref/ since the last Stop');
   });
 
-  test.skipIf(process.platform === 'win32')('an edit the guard allows and an edit the guard denies produce no report', () => {
+  test('an edit outside the reported directories produces no report', () => {
     const cwd = baselined();
-    const identity = hookIdentity();
-    const allowed = runMutationGuard({ repoRoot: cwd, payload: { tool_input: { file_path: 'src/x.ts' } }, identity, env: process.env });
-    expect(allowed.exitCode).toBe(0);
     write(cwd, 'src/x.ts', 'export const x = 1;\n');
-    const denied = runMutationGuard({ repoRoot: cwd, payload: { tool_input: { file_path: '/etc/hosts' } }, identity, env: process.env });
-    expect(denied.exitCode).toBe(2);
 
     const result = stop(cwd);
 

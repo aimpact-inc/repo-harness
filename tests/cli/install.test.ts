@@ -1114,13 +1114,10 @@ describe('install command (Phase 1B)', () => {
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const entries = data.hooks;
       const total = Object.values(entries as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(5);
+      expect(total).toBe(4);
 
       expect(entries.PostToolUse).toBeUndefined();
-      // Codex has only the edit guard.
-      expect((entries.PreToolUse as { matcher?: string }[]).map((e) => e.matcher)).toEqual([
-        'Edit|Write',
-      ]);
+      expect(entries.PreToolUse).toBeUndefined();
       // UserPromptSubmit has only the inbox.
       expect(entries.SessionStart.length).toBe(1);
       expect(entries.Stop.length).toBe(1);
@@ -1164,9 +1161,9 @@ describe('install command (Phase 1B)', () => {
           expect(hook.timeout).toBe(30);
         }
       }
-      data.hooks.PreToolUse[0].hooks[0].command += ' changed';
+      data.hooks.SessionStart[0].hooks[0].command += ' changed';
       expect(compareManagedHookProjection(data.hooks, host).mismatches).toEqual([
-        expect.objectContaining({ kind: 'field-mismatch', field: 'command', routeId: 'edit' }),
+        expect.objectContaining({ kind: 'field-mismatch', field: 'command', routeId: 'default' }),
       ]);
     });
   });
@@ -1232,7 +1229,7 @@ describe('install command (Phase 1B)', () => {
     });
   });
 
-  test('claude --location global creates ~/.claude/settings.json with 7 hooks including orchestrator question guard, and PostToolBatch mail hint', () => {
+  test('claude --location global creates ~/.claude/settings.json with 6 hooks including orchestrator question guard, and PostToolBatch mail hint', () => {
     withTempHome('repo-harness-install', (home) => {
       const result = runInstall({ target: 'claude', location: 'global' });
       expect(result.exitCode).toBe(0);
@@ -1240,8 +1237,8 @@ describe('install command (Phase 1B)', () => {
         fs.readFileSync(path.join(home, '.claude/settings.json'), 'utf-8'),
       );
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(7);
-      expect(data.hooks.PreToolUse.map((entry: { matcher: string }) => entry.matcher)).toEqual(['Edit|Write', 'Agent', 'AskUserQuestion']);
+      expect(total).toBe(6);
+      expect(data.hooks.PreToolUse.map((entry: { matcher: string }) => entry.matcher)).toEqual(['Agent', 'AskUserQuestion']);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
       expect(data.hooks.PostToolBatch.length).toBe(1);
       expect(data.hooks.PostToolBatch[0].matcher).toBeUndefined();
@@ -1321,7 +1318,7 @@ describe('install command (Phase 1B)', () => {
       expect(result.exitCode).toBe(0);
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(7);
+      expect(total).toBe(6);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
       // The adoption does not prove that rh created the event array, so it stays, empty.
       expect(data.hooks.SubagentStart).toEqual([]);
@@ -1346,11 +1343,11 @@ describe('install command (Phase 1B)', () => {
       runInstall({ target: 'claude', location: 'global' });
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const pre = data.hooks.PreToolUse as { hooks: { command: string }[] }[];
-      // 2 siblings + 3 managed.
-      expect(pre.length).toBe(5);
-      expect(pre.slice(0, 3)).toEqual(buildManagedHooks('claude').PreToolUse);
-      expect(pre[3].hooks[0].command).toBe('rtk hook claude');
-      expect(pre[4].hooks[0].command).toBe('echo repo-harness hook is documented');
+      // 2 siblings + 2 managed.
+      expect(pre.length).toBe(4);
+      expect(pre.slice(0, 2)).toEqual(buildManagedHooks('claude').PreToolUse);
+      expect(pre[2].hooks[0].command).toBe('rtk hook claude');
+      expect(pre[3].hooks[0].command).toBe('echo repo-harness hook is documented');
     });
   });
 
@@ -1397,7 +1394,7 @@ describe('install command (Phase 1B)', () => {
       try {
         expect(runInstall({ target: 'both', location: 'global' }).exitCode).toBe(0);
         for (const filePath of [claudePath, codexPath]) {
-          expect(JSON.parse(fs.readFileSync(filePath, 'utf-8')).hooks.PreToolUse.length).toBeGreaterThan(1);
+          expect(JSON.parse(fs.readFileSync(filePath, 'utf-8')).hooks.PreToolUse.length).toBe(filePath === claudePath ? 3 : 1);
           expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
         }
         expect(runUninstall({ target: 'both', location: 'global' }).exitCode).toBe(0);
@@ -1756,7 +1753,7 @@ describe('managed-first hook order', () => {
         const empty = { matcher: 'empty', hooks: [], label: 'Keep user empty block' };
         // A text edit never moves an entry: managed entries of an earlier install keep their place.
         const hooks = { ...managed, SessionStart: [user, user, ...managed.SessionStart],
-          PreToolUse: [empty, ...managed.PreToolUse], UserEvent: [empty, user], EmptyUserEvent: [] };
+          PreToolUse: [empty, ...(managed.PreToolUse ?? [])], UserEvent: [empty, user], EmptyUserEvent: [] };
         const original = JSON.stringify({ theme: 'user', hooks });
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, original);
@@ -1766,7 +1763,7 @@ describe('managed-first hook order', () => {
         const after = JSON.parse(installed);
         expect(after.theme).toBe('user');
         expect(after.hooks.SessionStart).toEqual([user, user, ...managed.SessionStart]);
-        expect(after.hooks.PreToolUse).toEqual([empty, ...managed.PreToolUse]);
+        expect(after.hooks.PreToolUse).toEqual([empty, ...(managed.PreToolUse ?? [])]);
         expect(after.hooks.UserEvent).toEqual([empty, user]);
         expect(after.hooks.EmptyUserEvent).toEqual([]);
         // The source objects must also keep their commands and metadata.
@@ -1840,7 +1837,7 @@ describe('Windows native hook rendering (#3939)', () => {
       const codexHooks = JSON.parse(fs.readFileSync(codexPath, 'utf8')).hooks;
       expect(compareManagedHookProjection(codexHooks, 'codex', process.env, 'win32').status).toBe('consistent');
       const codexCmds = Object.values(codexHooks as Record<string, { hooks: { command: string }[] }[]>).flat().map((e) => e.hooks[0]!.command);
-      expect(codexCmds).toHaveLength(5);
+      expect(codexCmds).toHaveLength(4);
       for (const cmd of codexCmds) {
         const prefix = cmd.endsWith(' UserPromptSubmit --route inbox; exit $LASTEXITCODE')
           ? '<# repo-harness-managed-hook-v1 #> if (-not $env:REPO_HARNESS_SEAT -and -not $env:REPO_HARNESS_SEAT_MAILBOX_KEY) { exit 0 }; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git '

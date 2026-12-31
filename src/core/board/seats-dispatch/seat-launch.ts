@@ -146,7 +146,6 @@ const AGY_OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group));
 
 // Session settings deny direct tool actions. Shell commands can still reach the same effects.
-// PreToolUse hooks guard I1 and I2 on their matched tools (#3251 R1-R3).
 export function agySeatLimits(_seat: LaunchSeatId, config: SeatConfigV1): readonly SeatLimitV1[] {
   return [
     ...AGY_OFF_GROUPS(config).map((group): SeatLimitV1 => ({
@@ -197,11 +196,9 @@ function agyLaunch(
   if (worker && !canEdit) {
     throw new Error(`The ${seat} agy worker seat is configured read-only (missing edit). Enable edit for ${seatConfigField(seat, 'tools')} in Settings before launching it.`);
   }
-  const editScope = worker ? 'workspace' : 'none';
   const env = [
     `${SEAT_ENV}=${seat}`,
     `${SEAT_TOOLS_ENV}=${config.tools.join(',')}`,
-    `REPO_HARNESS_SEAT_EDIT_SCOPE=${editScope}`,
   ];
   if (isResetSeat(seat) && repositoryId !== undefined) {
     env.push(`${SEAT_REPOSITORY_ENV}=${repositoryId}`, `${SEAT_MODEL_ENV}=${model}`);

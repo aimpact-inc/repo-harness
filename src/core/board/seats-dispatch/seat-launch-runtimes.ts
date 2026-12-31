@@ -33,10 +33,6 @@ export const GITHUB_WRITE_COMMANDS = [
   'gh release create', 'git push',
 ];
 
-function seatEditScopeEnv(seat: LaunchSeatId): readonly string[] {
-  return seat === 'orchestrator' ? ['REPO_HARNESS_SEAT_EDIT_SCOPE=none'] : [];
-}
-
 /** True when a launch start timestamp is a positive safe integer epoch-ms value. */
 export function isPositiveSafeInteger(value: number | undefined): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
@@ -163,7 +159,6 @@ export function claudeLaunch(
     // flag leaves that setting in effect (#3091).
     ...(claudeSaving ? [`${CLAUDE_DISABLE_ADVISOR_ENV}=1`] : []),
     ...(seat === 'orchestrator' && on('tasks') ? [`CLAUDE_CODE_TASK_LIST_ID=${orchestratorTaskListId}`] : []),
-    ...seatEditScopeEnv(seat),
     ...(isResetSeat(seat) && repositoryId !== undefined ? [
       `${SEAT_ENV}=${seat}`,
       `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
@@ -218,7 +213,7 @@ export function codexLaunch(
   const text = brief(seat, config, config.fleet, limits, undefined, options.repositoryId, undefined, options.cosign);
   return {
     argv: [
-      ...seatEnv([...seatEditScopeEnv(seat), ...reviewSeatEnv(seat), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv, [], options.unsetMailboxKey !== false),
+      ...seatEnv([...reviewSeatEnv(seat), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv, [], options.unsetMailboxKey !== false),
       'codex',
       ...(config.model === null ? [] : ['-m', config.model]),
       ...(config.effort === null ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`]),
@@ -279,7 +274,6 @@ export function piLaunch(
   const text = brief(seat, config, config.fleet, limits, roleName, repositoryId, undefined, cosign);
   const slash = config.model?.indexOf('/') ?? -1;
   const env = [
-    ...seatEditScopeEnv(seat),
     ...(isResetSeat(seat) && repositoryId !== undefined ? [
       `${SEAT_ENV}=${seat}`,
       `${SEAT_REPOSITORY_ENV}=${repositoryId}`,

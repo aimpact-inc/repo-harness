@@ -1,6 +1,5 @@
 import { isAbsolute } from 'node:path';
-import { EDIT_GUARD_SCOPE_SECTION, orchestratorCardSection } from './session-context';
-import { runMutationGuard } from './mutation-guard';
+import { WORKTREE_SECTION, orchestratorCardSection } from './session-context';
 import { runMailboxHint, runMailboxHintAsync, runMailboxInbox } from './mailbox-inbox';
 import { isAntigravityChildConversation, runStopHandler } from './stop-handler';
 import { HOST_ADAPTERS } from './host-adapter';
@@ -161,7 +160,7 @@ function runSessionContext(context: HookHandlerContext): HookHandlerResult {
   const binding = bindSeatSession(context);
   const identity = sessionSeat(context, binding);
   const seatDiagnostic = seatSessionDiagnostic(context, binding, identity);
-  const sections: SessionContextSection[] = [EDIT_GUARD_SCOPE_SECTION];
+  const sections: SessionContextSection[] = [WORKTREE_SECTION];
   const withCard = identity?.seat === 'orchestrator'
     && !(context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload));
   if (withCard) sections.push(orchestratorCardSection(context.identity.host));
@@ -181,15 +180,6 @@ function runSessionContext(context: HookHandlerContext): HookHandlerResult {
 
 const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freeze({
   'session-context': { id: 'session-context', run: runSessionContext },
-  'mutation-guard': {
-    id: 'mutation-guard',
-    run: (context: HookHandlerContext) => textResult(runMutationGuard({
-      repoRoot: context.repoRoot,
-      payload: context.payload,
-      identity: context.identity,
-      env: context.env,
-    })),
-  },
   'return-channel': {
     id: 'return-channel',
     run: (context: HookHandlerContext) => runReturnChannel({
