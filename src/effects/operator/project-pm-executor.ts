@@ -1,4 +1,4 @@
-import { decodePmChatMessage } from '../../core/board/mailbox';
+import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId } from '../../core/board/mailbox';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { isRecord } from '../../core/evidence/is-record';
 import { sha256Prefixed } from '../../core/evidence/sha256';
@@ -6,6 +6,8 @@ import { decodePmInputSettlement, type PmInputDistillation, type PmInputEffects,
 import { unavailableDevActivitySnapshot } from '../../core/dev-activity/decode';
 import { OPERATOR_DOCS_TREE_KIND, decodeDocsTree } from '../../core/operator/docs';
 import type { PmChatChange, PmChatTurnV1 } from '../../core/operator/pm-chat';
+import { readBoardText } from '../../core/operator/whiteboard';
+import { noteFingerprint, verifiedDuePmNote } from './pm-note-wake';
 import { publicPmText } from '../../core/security/public-board-text';
 import type { PmInputRow } from '../board/mailbox-store';
 import { verifiedPmInputScope } from '../board/pm-input-scope';
@@ -57,7 +59,7 @@ function priorTurns(view: PmThreadView, row: PmInputRow): readonly PmChatTurnV1[
     const result = receipt.settlement;
     const refs = result.effects.kind === 'resolved' ? result.effects.references : [];
     return [{
-      turn_id: receipt.request_id, at: new Date(at).toISOString(), source: 'typed' as const, quotes: [], prompt: entry.prompt,
+      turn_id: receipt.request_id, at: new Date(at).toISOString(), source: entry.source ?? 'typed', quotes: [], prompt: entry.prompt,
       state: 'completed' as const, reply: publicPmText([result.reply, ...(refs.length ? [`Observed previous effects (data): ${refs.join('; ')}`] : [])].join('\n\n')),
       tool: null, changes: [],
     }];
@@ -79,9 +81,15 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
   return async (row, signal, registrationId) => {
     if (row.state !== 'running' || row.attempt_id === null || row.payload === null || sha256Prefixed(row.payload) !== row.payload_sha256) return blocked('accepted_input_unverified');
     let message: ReturnType<typeof decodePmChatMessage>;
+    let queuedNote: ReturnType<typeof decodePmNoteInput>;
     try {
-      message = decodePmChatMessage(JSON.parse(row.payload));
-      if (canonicalize(message) !== row.payload) return blocked('accepted_input_unverified');
+      const raw = JSON.parse(row.payload);
+      queuedNote = decodePmNoteInput(raw);
+      if (queuedNote !== null) {
+        if (pmNoteRequestId(row.repository_id, queuedNote) !== row.request_id) return blocked('accepted_input_unverified');
+        message = { text: 'The service observed the current condition of the quoted whiteboard note.', quotes: [queuedNote.note_id] };
+      } else message = decodePmChatMessage(raw);
+      if (canonicalize(queuedNote ?? message) !== row.payload) return blocked('accepted_input_unverified');
     } catch { return blocked('accepted_input_unverified'); }
     let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
     try { verified = await verifiedPmInputScope(registrationId, env, signal); }
@@ -94,6 +102,12 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
       catch { return false; }
     };
     if (!current()) return deferred('project_scope_unverified');
+    if (queuedNote !== null) {
+      const due = await verifiedDuePmNote(project, queuedNote, env, run, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)]));
+      if (due.state === 'obsolete' || due.state === 'not_due') return { state: 'completed', reply: 'The previously observed note is no longer due. No change made.',
+        cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } };
+      if (due.state !== 'due') return deferred('note_source_unverified');
+    }
     const choices = project.brains.filter(each => each.harness === 'pi' && nativeModel.test(each.model));
     if (choices.length === 0) return deferred('brain_unavailable');
     const history = await options.readPmHistory(row, registrationId, signal).catch(() => null);
@@ -134,8 +148,15 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
       const readWork = createPmWorkRead({ env, run_process: run, read_github: id => id === registrationId && current() ? project.github : null, read_activity: () => activity });
       const context = await readPmTurnContext({ store, read_docs: id => id === registrationId && current() ? docs : { state: 'unavailable', reason: 'docs_pending' },
         read_features: id => id === registrationId && current() ? feature : { state: 'unavailable', reason: 'direction_pending' },
-        read_work: readWork }, registrationId, { source: 'typed', ...message }, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)])).catch(() => null);
+        read_work: readWork }, registrationId, { source: queuedNote === null ? 'typed' : 'note', ...message }, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)])).catch(() => null);
       if (context === null || !current()) return deferred('project_sources_unverified');
+      if (queuedNote !== null) {
+        try {
+          const matching = context.board_issue === queuedNote.board_issue && readBoardText(context.board_text).notes
+            .some(note => note.id === queuedNote!.note_id && noteFingerprint(note) === queuedNote!.note_sha256);
+          if (!matching) return deferred('note_source_changed');
+        } catch { return deferred('note_source_unverified'); }
+      }
       const prompt = context.compile(null, new Date().toISOString(), turns);
       let active = false;
       let effectUnknown = false;
@@ -160,7 +181,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
         repository_id: registrationId, repository_database_id: row.repository_id, env, store, run_process: run,
         github: () => callable() ? project.github : null,
         docs: () => callable() ? docs : { state: 'unavailable', reason: 'docs_pending' },
-        seen: () => seen, saw: text => { seen = text; }, source: () => callable() ? 'typed' : null,
+        seen: () => seen, saw: text => { seen = text; }, source: () => callable() ? queuedNote === null ? 'typed' : 'note' : null,
         changed: change => changes.push(change), home: requireHome(env), ports: scopedPorts,
         turns: () => turns, acted: () => {}, // Ownership lives in current Board/assignment state, not chat.
         attempt_id: () => callable() ? attempt : null,
@@ -172,12 +193,16 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
           void pending.catch(() => {}).finally(() => writes.delete(pending));
           return pending;
         },
-      }).map((tool): HostTool => {
+      }).filter(tool => queuedNote === null || ['read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide'].includes(tool.name)).map((tool): HostTool => {
         if (tool.name === 'stop_work') return { ...tool, handler: () => refused('worker_ownership_unavailable') };
         if (tool.name !== 'change_board') return tool;
         // An attempted but rejected canonical write is not evidence of no-change.
         return { ...tool, handler: async (input, call) => {
           if (!active) return tool.handler(input, call);
+          if (queuedNote !== null) {
+            const due = await verifiedDuePmNote(project, queuedNote, env, run, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)]));
+            if (due.state !== 'due') { canonicalFailed = true; return refused('note_source_unverified'); }
+          }
           canonicalInFlight++;
           decision = null;
           const binding = sha256Prefixed(canonicalize(input));

@@ -7,6 +7,9 @@ import { publicPmText } from '../../core/security/public-board-text';
 import type { BbsCountsV1 } from '../../core/board/bbs';
 import {
   decodePmChatMessage,
+  decodePmNoteInput,
+  pmNoteRequestId,
+  type PmNoteInput,
   isMailboxNonSeatSender,
   nextMailboxActionState,
   type MailboxActionEvent,
@@ -552,6 +555,11 @@ export class MailboxStore {
     })();
   }
 
+  /** Internal source dedupe across configuration and checkout changes; no foreign receipt leaves this store. */
+  hasPmNote(scope: PmInputScope, note: PmNoteInput): boolean {
+    return this.pmInput(scope.repository_id, pmNoteRequestId(scope.repository_id, note)) !== null;
+  }
+
   acceptPmInput(scope: PmInputScope, requestId: string, payload: string, now: string): PmInputReceipt | null {
     const digest = sha256Prefixed(payload);
     return this.db.transaction(() => {
@@ -578,18 +586,25 @@ export class MailboxStore {
     const page = rows.slice(0, 100);
     const entries = page.map(row => {
       let prompt: string | null = null;
+      let source: 'typed' | 'note' | null = null;
       let quotes: readonly string[] = [];
       if (row.payload !== null) {
         try {
           const payload: unknown = JSON.parse(row.payload);
-          if (isRecord(payload)) {
+          const note = decodePmNoteInput(payload);
+          if (note !== null) {
+            source = 'note';
+            prompt = `Whiteboard note ${note.note_id} condition observed`;
+            quotes = [note.note_id];
+          } else if (isRecord(payload)) {
             const decoded = decodePmChatMessage(payload);
+            source = 'typed';
             prompt = publicPmText(decoded.text);
             quotes = decoded.quotes;
           }
         } catch { /* Do not reconstruct or expose an unreadable payload. */ }
       }
-      return { receipt: this.pmReceipt(row, scope), created_at: row.created_at, prompt, quotes };
+      return { receipt: this.pmReceipt(row, scope), created_at: row.created_at, source, prompt, quotes };
     }).reverse();
     const first = this.firstUnsettledPmInput(scope.repository_id);
     const own = first !== null && samePmIdentity(first, scope);

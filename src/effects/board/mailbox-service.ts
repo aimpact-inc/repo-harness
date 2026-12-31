@@ -1,4 +1,4 @@
-import type { PmInputSettlement, PmThreadView } from '../../core/board/pm-input-result';
+import type { PmInputReceipt, PmInputSettlement, PmThreadView } from '../../core/board/pm-input-result';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -15,7 +15,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
-import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
+import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import { verifiedPmInputScope } from './pm-input-scope';
 import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
@@ -162,6 +162,9 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readonly paths: MailboxServicePaths;
   /** The producer handle lives only in the Supervisor process while the service owns the lock. */
   readonly bbsCache: T | null;
+  /** Supervisor-internal observations only; no public socket accepts a source envelope. */
+  hasPmNote(scope: PmInputScope, note: PmNoteInput): boolean;
+  acceptPmNote(registrationId: string, expected: PmInputScope, note: PmNoteInput, signal: AbortSignal): Promise<PmInputReceipt | null>;
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
   claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
   settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement): boolean;
@@ -1404,6 +1407,17 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
   return {
     paths,
     get bbsCache() { return closed ? null : bbsCache; },
+    hasPmNote(scope, note) { return closed || openStore.hasPmNote(scope, note); },
+    async acceptPmNote(registrationId, expected, note, signal) {
+      if (closed || signal.aborted || decodePmNoteInput(note) === null) return null;
+      const verified = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !verified) return null;
+      const receipt = verified.withCurrent(scope => scope.repository_id !== expected.repository_id || scope.pm_id !== expected.pm_id
+        || scope.repo_key !== expected.repo_key || scope.config_revision !== expected.config_revision ? null
+        : openStore.acceptPmInput(scope, pmNoteRequestId(scope.repository_id, note), canonicalize(note), new Date().toISOString()));
+      if (receipt) try { options.onPmInputChanged?.(receipt.repository_id); } catch { /* durable receipt already committed */ }
+      return receipt;
+    },
     pendingPmInputHeads() { return closed ? [] : openStore.pendingPmInputHeads(); },
     async claimPmInput(registrationId, signal, expected) {
       if (closed) return null;

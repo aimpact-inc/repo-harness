@@ -55,8 +55,15 @@ export type SupervisorPmFactory = (input: {
   readonly readPmHistory: StartedMailboxService['readPmHistory'];
 }) => SupervisorPmExecutor | Promise<SupervisorPmExecutor>;
 
+/** Background source observers may only admit to the one existing Supervisor queue. */
+export type SupervisorPmBackgroundFactory = (input: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly hasPmNote: StartedMailboxService['hasPmNote'];
+  readonly acceptPmNote: StartedMailboxService['acceptPmNote'];
+}) => { readonly close: () => Promise<void> } | Promise<{ readonly close: () => Promise<void> }>;
+
 /** The mailbox owns admission. Stop all windows before closing their delivery service. */
-export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache>, board?: SupervisorBoardOptions, createPm?: SupervisorPmFactory) {
+export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache>, board?: SupervisorBoardOptions, createPm?: SupervisorPmFactory, createPmBackground?: SupervisorPmBackgroundFactory) {
   assertSupervisorLauncher(env);
   const local = supervisorEnvironment(env);
   const shutdown = new AbortController();
@@ -64,6 +71,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   let scheduler: ReturnType<typeof createBoardSupervisor> | undefined;
   let refreshing: Promise<void> | undefined;
   let processing: ReturnType<typeof startPmProcessing> | undefined;
+  let pmBackground: { readonly close: () => Promise<void> } | undefined;
   function refresh() {
     if (shutdown.signal.aborted || !service.bbsCache) return;
     return refreshing ??= service.bbsCache.refresh(shutdown.signal).catch(() => {
@@ -91,6 +99,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
     if (!service.bbsCache && options.bbs === undefined) process.stderr.write('supervisor_bbs_unavailable\n');
     await refresh();
     if (createPm) processing = startPmProcessing(service, local, await createPm({ env: local, readPmHistory: service.readPmHistory }));
+    if (createPm && createPmBackground) pmBackground = await createPmBackground({ env: local, hasPmNote: service.hasPmNote, acceptPmNote: service.acceptPmNote });
     if (!board) return;
     const cache = service.bbsCache;
     const restart = await board.compose.createRestart?.({
@@ -120,7 +129,8 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   async function stop() {
     shutdown.abort();
     try {
-      const results = await Promise.allSettled([scheduler?.close(), refreshing, processing?.close()]);
+      const background = await Promise.allSettled([pmBackground?.close()]);
+      const results = [...background, ...await Promise.allSettled([scheduler?.close(), refreshing, processing?.close()])];
       const rejected = results.find(result => result.status === 'rejected');
       if (rejected?.status === 'rejected') throw rejected.reason;
     } finally {
@@ -143,9 +153,9 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
 }
 
 /** Run the one Supervisor of this home in the foreground until SIGINT or SIGTERM. */
-export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache> = {}, board?: SupervisorBoardOptions, createPm?: SupervisorPmFactory): Promise<void> {
+export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache> = {}, board?: SupervisorBoardOptions, createPm?: SupervisorPmFactory, createPmBackground?: SupervisorPmBackgroundFactory): Promise<void> {
   try {
-    const service = await startSupervisor(env, options, board, createPm);
+    const service = await startSupervisor(env, options, board, createPm, createPmBackground);
     let stopping = false;
     const stop = () => {
       if (stopping) return;

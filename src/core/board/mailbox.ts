@@ -1,4 +1,7 @@
 import { decodeReaders } from '../evidence/decode-readers';
+import { isRecord } from '../evidence/is-record';
+import { canonicalize } from '../evidence/canonical-json';
+import { sha256Hex } from '../evidence/sha256';
 
 export type MailboxSeatRole = 'worker' | 'orchestrator' | 'gatekeeper';
 
@@ -258,4 +261,24 @@ export function decodePmChatMessage(fields: Readonly<Record<string, unknown>>): 
   const ids = pmArray(quotes, 'quotes').map(id => pmMatch(id, PM_CHAT_QUOTE_ID, 'quote'));
   if (ids.length > PM_CHAT_MAX_QUOTES || new Set(ids).size !== ids.length) failPm('quotes');
   return { text, quotes: ids };
+}
+
+/** An internal observation, never an owner-authored message. No raw note text is persisted here. */
+export interface PmNoteInput {
+  readonly source: 'note';
+  readonly board_issue: number;
+  readonly note_id: string;
+  readonly note_sha256: string;
+}
+export function decodePmNoteInput(value: unknown): PmNoteInput | null {
+  if (!isRecord(value) || Object.keys(value).sort().join() !== 'board_issue,note_id,note_sha256,source'
+    || value.source !== 'note' || typeof value.board_issue !== 'number' || !Number.isSafeInteger(value.board_issue) || value.board_issue < 1
+    || typeof value.note_id !== 'string' || !/^N[1-9][0-9]{0,14}$/u.test(value.note_id)
+    || typeof value.note_sha256 !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(value.note_sha256)) return null;
+  return { source: 'note', board_issue: value.board_issue, note_id: value.note_id, note_sha256: value.note_sha256 };
+}
+/** UUIDv8 from the canonical source and logical repository, independent of Brain/checkout changes. */
+export function pmNoteRequestId(repositoryId: string, note: PmNoteInput): string {
+  const h = sha256Hex(canonicalize(['rh-pm-note-v1', repositoryId, note.board_issue, note.note_id, note.note_sha256]));
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${((Number.parseInt(h[16]!, 16) & 3) | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }

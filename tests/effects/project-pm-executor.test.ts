@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pinNote } from '../../src/core/operator/whiteboard-edit';
+import { readBoardText } from '../../src/core/operator/whiteboard';
+import { pmNoteRequestId, type PmNoteInput } from '../../src/core/board/mailbox';
+import { noteFingerprint, startPmNoteWake } from '../../src/effects/operator/pm-note-wake';
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
 import { verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
@@ -23,7 +27,7 @@ const nativeDone: PiPmBrainResult = { outcome: 'completed', cleanup: 'confirmed'
 const nativeUnavailable: PiPmBrainResult = { outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'pi_unavailable' };
 const signal = () => new AbortController().signal;
 
-async function fixture() {
+async function fixture(noteMode = false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -63,11 +67,13 @@ async function fixture() {
     store.acceptPmInput(scope, prior, canonicalize({ text: 'Earlier confirmed owner words', quotes: [] }), at);
     const earlier = store.claimPmInput(scope, randomUUID())!;
     store.settlePmInput(scope, prior, earlier.attempt_id!, { state: 'completed', reply: 'Earlier answer', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
-    const request = randomUUID();
-    store.acceptPmInput(scope, request, canonicalize({ text: 'Change the board now.', quotes: [] }), at);
+    const noteBoard = pinNote(BOARD_TEXT, { on: 'P14', text: 'Ask two users.', when: '#12 merged' });
+    const source: PmNoteInput = { source: 'note', board_issue: 41, note_id: 'N1', note_sha256: noteFingerprint(readBoardText(noteBoard).notes[0]!) };
+    const request = noteMode ? pmNoteRequestId(scope.repository_id, source) : randomUUID();
+    store.acceptPmInput(scope, request, canonicalize(noteMode ? source : { text: 'Change the board now.', quotes: [] }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { body: BOARD_TEXT, comments: [] as string[], visited: [] as string[] };
+    const world = { body: noteMode ? noteBoard : BOARD_TEXT, noteFact: 'true', comments: [] as string[], visited: [] as string[] };
     const issue = () => ({ number: 41, title: 'Direction', url: `${repo}/issues/41`, updated_at: at, body: world.body });
     const run: DevActivityProcessRunner = async (command, argv, options) => {
       world.visited.push(options.cwd ?? '');
@@ -75,6 +81,7 @@ async function fixture() {
       const ok = (value: unknown) => ({ ok: true as const, stdout: JSON.stringify(value) });
       if (command === 'gh' && argv[0] === 'api') {
         const target = argv[1]!;
+        if (argv.includes('repos/example/pm/pulls/12')) return { ok: true, stdout: world.noteFact };
         if (target.startsWith('repos/example/pm/issues?state=open&labels=')) return ok([issue()]);
         if (target.startsWith('repos/example/pm/issues?')) return ok({ rows: 0, issues: [] });
         if (argv[1] === '--method') {
@@ -97,7 +104,7 @@ async function fixture() {
         return store.readPmThread(scope, row.seq);
       },
     });
-    return { home, env, registration, row, store, world, executor, config, pm, close: () => { store.close(); rmSync(home, { recursive: true, force: true }); } };
+    return { home, env, registration, row, store, world, executor, config, pm, run, scope, close: () => { store.close(); rmSync(home, { recursive: true, force: true }); } };
   } catch (error) { store.close(); rmSync(home, { recursive: true, force: true }); throw error; }
 }
 const call = async (brain: PiPmBrainInput, name: string, args: Record<string, unknown> = {}) => {
@@ -225,5 +232,67 @@ test.skipIf(process.platform === 'win32')('a refused canonical write cannot be c
     expect(result).toEqual({ state: 'unknown', reason: 'distillation_pending', cleanup: 'confirmed',
       pending: { reply: 'Done.', effects: { kind: 'none' }, distillation_refs: [] } });
     expect(f.world.comments).toHaveLength(0);
+  } finally { f.close(); }
+});
+
+
+test.skipIf(process.platform === 'win32')('actual executor handles note provenance without owner decision or worker dispatch, rechecks source before model', async () => {
+  const f = await fixture(true);
+  try {
+    let executed = 0;
+    const result = await f.executor(async brain => {
+      executed++;
+      expect(brain.before_submit?.()).toBe(true);
+      expect(brain.context).toContain('# The condition of this note is met');
+      expect(brain.context).not.toContain('# The owner says');
+      expect(brain.context).toContain('Ask two users.');
+      expect(brain.tools.some(each => each.name === 'dispatch_issue')).toBe(false);
+      expect(brain.tools.some(each => each.name === 'merge_pull_request')).toBe(false);
+      expect(await call(brain, 'change_board', input)).toMatchObject({ isError: true });
+      expect(f.world.comments).toHaveLength(0);
+      expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toMatchObject({ isError: true });
+      return nativeDone;
+    })(f.row, signal(), f.registration);
+    expect(executed).toBe(1);
+    expect(result).toMatchObject({ state: 'unknown', reason: 'distillation_pending' });
+  } finally { f.close(); }
+
+  const obsolete = await fixture(true);
+  try {
+    obsolete.world.body = BOARD_TEXT;
+    expect(await obsolete.executor(async () => { throw new Error('must not submit'); })(obsolete.row, signal(), obsolete.registration))
+      .toMatchObject({ state: 'completed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
+  } finally { obsolete.close(); }
+
+  const unavailable = await fixture(true);
+  try {
+    unavailable.world.noteFact = 'unavailable';
+    expect(await unavailable.executor(async () => { throw new Error('must not submit'); })(unavailable.row, signal(), unavailable.registration))
+      .toMatchObject({ state: 'deferred', reason: 'note_source_unverified' });
+  } finally { unavailable.close(); }
+});
+
+
+test.skipIf(process.platform === 'win32')('actual source observation loop admits one durable note while another turn runs and skips it on a new cycle', async () => {
+  const f = await fixture();
+  try {
+    f.world.body = pinNote(BOARD_TEXT, { on: 'P14', text: 'Ask two users.', when: '#12 merged' });
+    let admissions = 0;
+    const options = { env: f.env, run_process: f.run, interval_ms: 60_000,
+      hasPmNote: (scope: typeof f.scope, note: PmNoteInput) => f.store.hasPmNote(scope, note),
+      acceptPmNote: async (registration: string, scope: typeof f.scope, note: PmNoteInput) => {
+        expect(registration).toBe(f.registration);
+        admissions++;
+        return f.store.acceptPmInput(scope, pmNoteRequestId(scope.repository_id, note), canonicalize(note), at);
+      },
+    };
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const producer = startPmNoteWake(options);
+      try { await producer.settled(); } finally { await producer.close(); }
+    }
+    expect(admissions).toBe(1);
+    const note = f.store.readPmThread(f.scope, null).entries.find(entry => entry.source === 'note');
+    expect(note).toMatchObject({ prompt: 'Whiteboard note N1 condition observed', receipt: { state: 'queued' } });
+    expect(f.store.readPmThread(f.scope, null).first_unresolved?.request_id).toBe(f.row.request_id);
   } finally { f.close(); }
 });

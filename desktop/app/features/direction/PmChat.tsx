@@ -121,7 +121,10 @@ function SettlementEvidence(props: { readonly receipt: PmInputReceipt }) {
 function Turn(props: { readonly entry: PmThreadEntry; readonly onSelect: (id: string) => void }) {
   return (
     <View testID={`pm-turn-${props.entry.receipt.seq}`} class="gap-2 pb-4">
-      <Card variant="muted" size="xs" class="max-w-xs self-end gap-1.5">
+      <Card variant="muted" size="xs" class={`max-w-xs gap-1.5 ${props.entry.source === "typed" ? "self-end" : "self-start"}`}>
+        <If when={props.entry.source === "note"}>
+          <Text class="text-xs text-muted-foreground">{t("pm.thread.sourceNote")}</Text>
+        </If>
         <Each of={props.entry.quotes} key={(quote) => quote}>
           {(quote) => <Button size="sm" variant="link" class="h-auto self-start px-0" onPress={() => props.onSelect(quote())}>{quote() === GOAL ? t("direction.goal") : quote()}</Button>}
         </Each>

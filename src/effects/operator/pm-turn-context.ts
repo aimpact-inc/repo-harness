@@ -88,7 +88,7 @@ export async function readPmTurnContext(options: PmTurnContextReaders, id: strin
   });
   signal.throwIfAborted();
   return {
-    board_text: text, quotes,
+    board_text: text, board_issue: read.snapshot.issue.number, quotes,
     compile(last: string | null, at: string, turns: readonly PmChatTurnV1[]): string {
       return pmChatPrompt({
         board_text: text, source_index: sources.text, board, quotes: input.quotes, features, source: input.source, text: input.text,
