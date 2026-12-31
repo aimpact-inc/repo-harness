@@ -1,5 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { spyOn } from 'bun:test';
+import { AGENT_NOTICE_PROVIDER } from '../../src/cli/hook/agent-notice';
 import { moduleRepository, fixtureWrite, fixtureGit, fixtureCommit, MODULE_ID, MODULE_DOC } from './module-repository';
 
 const NOTICE_IGNORE = '.ai/harness/state/\n.ai/harness/runs/\n.ai/harness/handoff/\n.ai/harness/journal/\n.ai/harness/checks/\n.ai/harness/events.jsonl\nhome/\n';
@@ -133,4 +135,18 @@ export function handlerNoticeAttempt(result: {
     delivered: result.systemMessage !== undefined || notices.some((notice) => notice.includes('[ArchitectureDebt]')),
     diagnostics: result.diagnostics ?? '',
   };
+}
+
+/**
+ * Holds the notice clock still while `run` calls an in-process handler. Each archctx and Git call keeps
+ * its own 3 s limit, but a slow runner cannot spend the shared SessionStart budget (#4672). Use it only
+ * where the subject is the delivered notice; the tests of the shared budget use their own clock.
+ */
+export function withHeldNoticeClock<T>(run: () => T): T {
+  const { collect } = AGENT_NOTICE_PROVIDER;
+  const held = spyOn(AGENT_NOTICE_PROVIDER, 'collect').mockImplementation(
+    (repoRoot, ownership, options, point) => collect(repoRoot, ownership, { ...options, nowMs: () => 0 }, point),
+  );
+  try { return run(); }
+  finally { held.mockRestore(); }
 }

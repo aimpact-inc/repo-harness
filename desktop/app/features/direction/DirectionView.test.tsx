@@ -1,4 +1,5 @@
 import { describe, expect, open, test } from "nsh/test";
+import { boardChanges, hasChanges } from "./board-changes";
 import { boardSpec, layoutBoard } from "./board-layout";
 import { readBoardText } from "./board-text";
 import { BOARD_TEXT } from "./direction-board.fixture";
@@ -11,6 +12,9 @@ describe("direction board text", () => {
   test("gives the goal, the open matters and every entry", () => {
     const board = readBoardText(BOARD_TEXT);
     expect(board.goal).toEqual({ source: "https://example.com/goal", sentence: "Let one person steer many agents with little attention." });
+    expect(board.pm).toBe('Session "Lead"');
+    expect(board.order).toBe("The view first, then the plugin.");
+    expect(board.earlier).toContain("**P5** Vector search");
     expect(board.open).toBe("- P7 waits for a measurement. See [the thread](https://example.com/thread).");
     expect(board.entries.length).toBe(11);
     expect(board.entries.find((entry) => entry.id === "P9")).toEqual({
@@ -73,6 +77,31 @@ describe("direction board text", () => {
     }
   });
 
+  test("compares two texts by what a reader judges, with the changed owner decisions first", () => {
+    const old = readBoardText(BOARD_TEXT);
+    const read = (...edits: readonly (readonly [string, string])[]) =>
+      readBoardText(edits.reduce((text, [from, to]) => text.replace(from, to), BOARD_TEXT));
+    expect(hasChanges(boardChanges(old, old))).toBe(false);
+    // A new link or a new version of a section is no change of direction.
+    expect(hasChanges(boardChanges(old, read(["https://example.com/p13", "https://example.com/new"], ["Overall v3", "Overall v4"])))).toBe(false);
+    const now = read(
+      ["Keep the contract usable", "Keep the rules usable"],
+      ["[Decided · Owner] P2 · [PM discretion]", "[Decided · PM] P2 · [PM discretion]"],
+      ["**P14** [Assumed] M2 · [Manual trial]", "**P15** [Assumed] M2 · [Live trial]"],
+      ["**Order** The view first, then the plugin.\n", ""],
+    );
+    const { goal, order, entries } = boardChanges(old, now);
+    expect(goal).toBe(null);
+    expect(order).toBe("The view first, then the plugin.");
+    expect(entries.map(({ id, before, after }) => [id, before?.title ?? null, after?.title ?? null])).toEqual([
+      ["P8", "PM discretion", "PM discretion"],
+      ["P1", "Portability", "Portability"],
+      ["P15", null, "Live trial"],
+      ["P14", "Manual trial", null],
+    ]);
+    expect(boardChanges(now, old).order).toBe("");
+  });
+
   test("names where the board's own graph differs from the text", () => {
     const faults = (from: string, to: string) => readBoardText(BOARD_TEXT.replace(from, to)).graphFaults;
     expect(faults("P2 --> P8", "M1 --> P8")).toEqual(["P8"]);
@@ -124,6 +153,37 @@ describe("Desktop direction board", () => {
     await app.press("id:direction-shown-text");
     await app.waitFor("id:direction-text");
     expect(app.shows("id:direction-canvas")).toBe(false);
+  });
+
+  test("shows what changed since the last look until the reader has seen it, and how to correct an entry", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:direction-canvas-node-P2");
+    await app.waitFor("id:direction-earlier");
+    // The first look has nothing to compare.
+    expect(app.shows("id:direction-changes")).toBe(false);
+    expect(app.texts().join("\n")).toContain("Order of work: The view first, then the plugin.");
+    expect(app.texts().join("\n")).toContain('PM: Session "Lead"');
+    await app.press("id:fixture-changed");
+    await app.waitFor("id:direction-changes");
+    const changed = app.texts().join("\n");
+    expect(changed).toContain("Before: The view first, then the plugin.");
+    expect(changed).toContain("Before: Decided · Owner · PM discretion: The PM may change the board without asking, then reports.");
+    expect(changed).toContain("Decided · PM · changed");
+    for (const id of ["P8", "P6", "P4"]) expect(app.shows(`id:direction-change-${id}`)).toBe(true);
+    await app.press("label:P8, PM asks first, Decided · PM");
+    await app.waitFor("id:direction-copy");
+    // The last look stays the first text until the reader says "seen".
+    await app.press("id:fixture-board");
+    await app.waitFor("id:direction-canvas-node-P4");
+    expect(app.shows("id:direction-changes")).toBe(false);
+    await app.press("id:fixture-changed");
+    await app.waitFor("id:direction-seen");
+    await app.press("id:direction-seen");
+    await app.waitUntil(() => !app.shows("id:direction-changes"));
+    await app.press("id:fixture-board");
+    await app.waitFor("id:direction-seen");
+    await app.press("id:direction-seen");
+    await app.waitUntil(() => !app.shows("id:direction-changes"));
   });
 
   test("keeps the text readable when the graph cannot be drawn, and reports a graph that differs", async () => {

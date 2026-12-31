@@ -20,15 +20,24 @@ export interface BoardEntry {
 }
 
 export interface DirectionBoard {
+  /** The one writer of the board, as its first line names it. */
+  readonly pm: string | null;
   readonly goal: { readonly source?: string; readonly sentence: string };
+  /** What comes first and what follows, in one line. */
+  readonly order: string | null;
   /** The Markdown of the "Open & Disputed" section without its open entries. */
   readonly open: string;
   readonly entries: readonly BoardEntry[];
+  /** The Markdown of "Earlier options": what was dropped, why, and when to look again. */
+  readonly earlier: string;
   /** Entries and lines where the board's Mermaid graph says something else than the text. */
   readonly graphFaults: readonly string[];
 }
 
 const GOAL_LINE = /^\*\*Goal\*\* (\S.*?)(?: \[Source\]\((https:\/\/[^\s)]+)\))?\s*$/u;
+const ORDER_LINE = /^\*\*Order\*\* (\S.*?)\s*$/u;
+const PM_LINE = /^PM: (\S.*?)(?: · .*)?$/u;
+const EARLIER = "Earlier options";
 const SECTION = /^## (.+?)(?: v([1-9]\d*))?\s*$/u;
 const ENTRY =
   /^- (\*\*)?([A-Za-z][A-Za-z0-9-]*)\1 \[(?:Decided · (Owner|PM)|(Assumed)|(Open))\](?: ([A-Za-z][A-Za-z0-9-]*))? · \[([^\]]+)\]\((https:\/\/[^\s)]+)\): (\S.*)$/u;
@@ -59,7 +68,11 @@ function sectionKind(name: string): Kind | null {
 /** Throws an error that names the first fault, with its line. A board with a fault has no drawing. */
 export function readBoardText(text: string): DirectionBoard {
   let goal: DirectionBoard["goal"] | null = null;
+  let order: string | null = null;
+  let pm: string | null = null;
   const open: string[] = [];
+  const earlier: string[] = [];
+  let dropped = false;
   const sections: Section[] = [];
   const lines = new Map<string, number>();
   let section: Section | null = null;
@@ -89,6 +102,7 @@ export function readBoardText(text: string): DirectionBoard {
       if (kind && !head[2]) fault(`the section "${head[1]}" has no version`);
       if (!kind && head[2]) fault(`"${head[1]}" is not a section of a board`);
       started = true;
+      dropped = head[1] === EARLIER;
       section = kind && { kind, entries: [], graph: [] };
       if (section) sections.push(section);
       return;
@@ -96,6 +110,12 @@ export function readBoardText(text: string): DirectionBoard {
     if (!started) {
       const found = goal ? null : GOAL_LINE.exec(raw);
       if (found) goal = { sentence: found[1]!, ...(found[2] ? { source: found[2] } : {}) };
+      order ??= ORDER_LINE.exec(raw)?.[1] ?? null;
+      pm ??= PM_LINE.exec(raw)?.[1] ?? null;
+      return;
+    }
+    if (dropped) {
+      earlier.push(raw);
       return;
     }
     // Beside its open entries, this section takes proposals, objections and pauses in free words.
@@ -160,7 +180,10 @@ export function readBoardText(text: string): DirectionBoard {
     }
   }
   const loose = entries.filter((entry) => entry.parent === null);
-  return { goal, open: open.join("\n").trim(), entries, graphFaults: sections.flatMap((each) => graphFaults(each, loose)) };
+  return {
+    pm, goal, order, open: open.join("\n").trim(), entries, earlier: earlier.join("\n").trim(),
+    graphFaults: sections.flatMap((each) => graphFaults(each, loose)),
+  };
 }
 
 /**

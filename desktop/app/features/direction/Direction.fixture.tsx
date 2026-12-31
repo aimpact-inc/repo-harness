@@ -27,6 +27,11 @@ const board = (body: string): DirectionRead => ({
 const reads: Readonly<Record<string, DirectionRead>> = {
   board: board(BOARD_TEXT),
   swapped: board(BOARD_TEXT.replace("P2 --> P8", "M1 --> P8")),
+  changed: board(
+    BOARD_TEXT.replace("[Decided · Owner] P2 · [PM discretion]", "[Decided · PM] P2 · [PM asks first]")
+      .replace("The view first, then the plugin.", "The plugin first.")
+      .replace(/^- \*\*P4\*\* .*\n/mu, "- **P6** [Assumed] M1 · [One language](https://example.com/p6): The owner reads it without help.\n"),
+  ),
   broken: board(BOARD_TEXT.replace("[Assumed] M2", "[Assumed] M9")),
   missing: { state: "unavailable", reason: "board_missing" },
   ambiguous: { state: "unavailable", reason: "board_ambiguous" },
