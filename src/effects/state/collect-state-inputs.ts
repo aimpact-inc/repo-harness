@@ -1,7 +1,6 @@
 import { assertObservationPath, observationReadFileSync as readFileSync } from '../readonly-observation';
 import { lstatSync, realpathSync, statSync } from 'fs';
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep, win32 } from 'path';
-import { stripWrappingQuotes } from '../../core/state/artifact-parsers';
 
 function lexicallyUnsafe(candidate: string): boolean {
   return !candidate
@@ -112,11 +111,6 @@ export function readText(cwd: string, relPath: string | null): string | null {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
-}
-
-export function readTrimmed(cwd: string, relPath: string): string | null {
-  const value = readText(cwd, relPath)?.trim();
-  return value ? stripWrappingQuotes(value) : null;
 }
 
 export function fileExists(cwd: string, relPath: string | null | undefined): boolean {

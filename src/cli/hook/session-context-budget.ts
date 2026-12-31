@@ -1,5 +1,3 @@
-import { createHash } from 'crypto';
-
 export const SESSION_CONTEXT_TOKEN_BUDGET = 1_500;
 
 export interface SessionContextSection {
@@ -13,13 +11,6 @@ export interface SessionContextSection {
   readonly mandatory: boolean;
   /** Where the full content lives. An optional section that does not fit becomes a pointer to it. */
   readonly source: string;
-}
-
-/** A stable digest of an error that does not expose its message. */
-export function errorHash(error: unknown): string {
-  const errorName = error instanceof Error ? error.name : typeof error;
-  const errorMessage = error instanceof Error ? error.message : String(error);
-  return `sha256:${createHash('sha256').update(`${errorName}\0${errorMessage}`).digest('hex')}`;
 }
 
 function estimatedTokens(value: string): number {
