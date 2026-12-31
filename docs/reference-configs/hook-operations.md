@@ -46,10 +46,10 @@ After upgrading the package, reinstall the host adapters. Codex skips a hook who
 content changed until the user trusts it again. `rh update` prints this step when it
 changes the hooks, and `rh doctor` (`codex-trust-state`) asks Codex for the trust
 status of each repo-harness hook. rh never writes a trust entry.
-Old adapters invoke removed routes and get exit 2.
+Old adapters that invoke a retired `PreToolUse` route get exit 0 and no decision.
 `repo-harness hook` is removed. Use `repo-harness-hook` for direct hook calls.
 Doctor reports projection mismatch and a missing hook bin. The new runtime
-returns exit 2 for a removed tuple or an unsupported host route.
+returns exit 2 for any other unknown tuple or an unsupported host route.
 
 Publication-command architecture and `[PostBash]` advisories no longer reach
 the Agent. Every host gets the architecture notice once, at SessionStart. No

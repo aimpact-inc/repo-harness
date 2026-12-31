@@ -1138,7 +1138,7 @@ on Claude and Codex. Neither host gives plain stdout of `PreToolUse`,
 `PostToolUse` or `Stop` to the model. stderr of a successful hook is an operator
 diagnostic only. The debt notice reaches every session with changed owned paths,
 including workers, once at SessionStart, inside the existing 1,500-token context
-budget. `PreToolUse` edit keeps the owner line and makes no debt call. Stop and
+budget. Stop and
 `UserPromptSubmit` run no notice: on agy the per-turn notice took a median 749 ms
 and on Claude Stop about 1 s, measured on 2026-12-04.
 

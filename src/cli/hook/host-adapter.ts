@@ -183,7 +183,8 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
   if (outcome.reason === 'unknown-route' || outcome.reason === 'unsupported-host-route') {
     return { stdout: '', stderr: 'repo-harness-hook: invalid Antigravity route\n', exitCode: outcome.exitCode };
   }
-  if (outcome.reason === 'former-marker') return { stdout: '', stderr: outcome.diagnostics, exitCode: outcome.exitCode };
+  // Lifecycle hooks do not stop the host; the refusal is an operator diagnostic.
+  if (outcome.reason === 'former-marker') return { stdout: '', stderr: outcome.diagnostics, exitCode: 0 };
   if (outcome.event === 'Stop' && outcome.reason === 'blocked') {
     return emit({ decision: 'continue', reason: outcome.diagnostics.trimEnd() });
   }

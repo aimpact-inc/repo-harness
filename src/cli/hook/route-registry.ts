@@ -65,7 +65,6 @@ export interface Route {
   /** Exactly one typed in-process handler owns this route. */
   readonly handler: HookHandlerId;
   /**
-  /**
    * Errors, refusals, or invalid payloads exit 0 silently so the route never
    * blocks or disrupts an active turn.
    * Installer projections do not read this field.

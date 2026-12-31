@@ -98,12 +98,12 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     writeFileSync(join(optedIn, '.ai/harness/policy.json'), '{}\n');
     for (const input of [{ cwd: f.cwd, toolCall }, { cwd: plain, workspacePaths: [plain, f.repo], toolCall }, { cwd: optedIn, workspacePaths: [optedIn, f.repo], toolCall }]) {
       const refused = f.run('SessionStart', 'default', input);
-      expect(refused.status).toBe(1);
+      expect(refused.status).toBe(0);
       expect(refused.stderr).toContain('Run: rh init --repo ');
       expect(refused.stderr).toContain(realpathSync(f.repo));
     }
     const stop = f.run('Stop', 'default', { cwd: f.cwd, executionNum: 0 });
-    expect([stop.status, stop.stdout]).toEqual([1, '']);
+    expect([stop.status, stop.stdout]).toEqual([0, '']);
   }));
 
   test('rendered command isolates Bun startup and ambient environment before bootstrap', () => withAntigravityFixture(f => {
