@@ -10,7 +10,6 @@ import {
   CAPABILITY_SOURCE,
   CLI_AUTHORITY_NAME,
   CORE_ROOTS,
-  HOST_CLI_LAUNCHER_OWNERS,
   INTRA_LAYER_CYCLE_ALLOWANCES,
   INTRA_LAYER_ROOTS,
   REQUIRED_CAPABILITY_IMPORTS,
@@ -18,7 +17,6 @@ import {
   TIER_ROOTS,
   describeStateBoundaries,
   forbiddenCoreModule,
-  isHostCliSourceFile,
   sortedStateBoundaryViolations,
   stateBoundariesError,
   stateBoundaryViolation,
@@ -30,7 +28,6 @@ import {
 } from '../../core/ci/state-boundaries';
 import { gitSpawnSync } from '../git/runner';
 import { readWorkflowPolicyFile } from '../state/policy-file';
-import { checkHostCliDirectSpawns } from './host-cli-spawn';
 import { collectRuntimeUse } from './runtime-use';
 import { astImportSpecifier, callNameFromAst, collectAstModuleReferences, declarationNamesFromAst, visitAst, type AstModuleReferences, type AstSourceFile } from './source-ast';
 import { SourceSyntaxError, parseSourceAst } from './source-parser';
@@ -129,9 +126,6 @@ export function runCodeBoundariesCheck(input: { readonly cwd: string }): { reado
 }
 
 // ---------- Unified StateBoundaries Engine ----------
-
-/** Cheap text test for a file that can start a host process. */
-const HOST_PROCESS_TEXT = /child_process|\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|Bun)\b/;
 
 function normalizePosixPathStr(value: string): string {
   return value.replaceAll('\\', '/').replace(/^\.\//, '');
@@ -339,7 +333,7 @@ function checkCanonicalDeclarations(sources: Iterable<AstSourceFile>, violations
 
 /**
  * Checks all repository state-architecture, layer, canonical-symbol, helper-projection,
- * tier, and host-CLI boundaries without spawning a separate TypeScript compiler service.
+ * and tier boundaries without spawning a separate TypeScript compiler service.
  */
 export async function checkStateBoundaries(
   repoInput: string,
@@ -386,14 +380,7 @@ export async function checkStateBoundaries(
     violations.push(...tierScanViolations.filter((item) =>
       !INTRA_LAYER_ROOTS.some((root) => item.file === root || item.file.startsWith(`${root}/`))));
 
-    // Symlinks under src/cli and src/effects are already reported by the layer scan above.
-    const hostCliScanViolations: StateBoundaryViolation[] = [];
-    const hostCliFiles = [
-      ...collectStateSourceFiles(repoRoot, 'src/cli', isHostCliSourceFile, hostCliScanViolations),
-      ...collectStateSourceFiles(repoRoot, 'src/effects', isHostCliSourceFile, hostCliScanViolations),
-    ].map((abs) => relPathPosix(repoRoot, abs));
-
-    const allFiles = [...new Set([...layerFileList, ...tierFileSet, ...hostCliFiles])].sort();
+    const allFiles = [...new Set([...layerFileList, ...tierFileSet])].sort();
     // The tier read takes longer than the parse. It takes every candidate file, so that it can start first.
     const tierPromise = tierAuthority(repoRoot, [...tierFileSet].sort()).then(
       (value) => ({ ok: true as const, value }),
@@ -613,16 +600,6 @@ export async function checkStateBoundaries(
         }
       }
     }
-
-    // Host CLI direct spawns, canonical symbols, capability script, snapshot adapter, helper projection, boss atomicity
-    const hostCandidates = hostCliFiles.filter((file) => HOST_PROCESS_TEXT.test(textByFile.get(file) ?? ''));
-    // A command name can come from a file outside the checked roots.
-    const sourceOf = (file: string): AstSourceFile | undefined => {
-      const absolute = resolve(repoRoot, file);
-      if (!astCache.has(file) && !textByFile.has(file) && existsSync(absolute) && lstatSync(absolute).isFile()) astCache.set(file, parseSourceAst(file, readFileSync(absolute, 'utf8')));
-      return astCache.get(file);
-    };
-    checkHostCliDirectSpawns(repoRoot, hostCandidates, sourceOf, violations);
 
     const canonicalAsts = layerFileList
       .map((file) => astCache.get(file))

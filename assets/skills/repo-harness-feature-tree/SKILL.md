@@ -24,13 +24,13 @@ Continue with the issue. Do not create the file unless the owner or the PM asks.
    capability documents; the ADRs of these modules; the open entries of the
    whiteboard that touch the feature.
 4. A feature without scenarios is not ready. Propose scenarios to the PM and
-   wait for its pull request. Work that does not depend on them can continue.
+   wait for the decision. Work that does not depend on them can continue.
 
 ## Who writes what
 
 | Map | Writer | Path |
 |---|---|---|
-| Feature tree | The PM only | Its own pull request with `docs/feature-tree.yaml` |
+| Feature tree | The PM only | `docs/feature-tree.yaml`, alone or with the implementation |
 | State of a feature | Nobody | Computed from issues, pull requests and releases |
 | Architecture model | The agent that changes a boundary | `repo-harness-architecture` |
 | Architecture map | The agent that changes the model | `repo-harness-archimap` |
@@ -38,7 +38,7 @@ Continue with the issue. Do not create the file unless the owner or the PM asks.
 You are not the PM: propose the change and send the PM the link, as
 `rh docs show whiteboard` says under Propose. You are the PM: change the file,
 run `bun scripts/check-feature-tree.ts --base origin/main` if the repository
-has it, and open the pull request with this file alone.
+has it, and cite the decision in the pull request.
 
 ## Finish
 
