@@ -107,6 +107,24 @@ Verify retention with clock-controlled fixtures before enabling cleanup: an old 
 
 Each turn receives context composed from the configured PM Bot's instructions, the user's current request, the relevant whiteboard decisions and feature scenarios, the relevant architecture tree and ADRs, current issues, claims, observed workers, pull requests and CI, BBS observations, available harness/model capabilities and quota windows, and unhandled mail and correction acknowledgements. Read the current facts at the start of the turn. Include only what is relevant; retain source references and distinguish unavailable or partial data from a confirmed empty result. Prior conversation content may help explain the requested conversation, but it cannot establish the current work or prove that a worker acknowledged a change. Reuse the source readers. Do not add a second task database or make one long-lived session a requirement.
 
+### Progressive disclosure: one guide index, skills on demand
+
+A PM turn needs the current project facts, a short role and authority boundary, and a small guide index. It does not need every operational manual in its initial prompt. The current Desktop PM embeds the entire whiteboard reference in `pm-chat-host.ts`, has project document readers restricted to `docs/**`, and cannot change the feature tree directly. The root Repo-Harness skill and the feature-tree, product, architecture and issue-flow skills already contain related guidance, but the current PM host does not expose them as a coherent on-demand PM guide index.
+
+Reuse the canonical bundled Repo-Harness skill catalog, role boundary and existing reference documents. Expose one harness-neutral read-only guide discovery and loading capability (or the equivalent existing native skill delivery when supported and verified). The index gives a stable guide identifier, a short trigger description, and how to read it. Load only the relevant skill and its referenced sections; do not copy the entire guide into the system prompt, add a parallel set of PM-specific manuals, or depend on a particular harness's automatic skill discovery. Guides from the installed RH version are distinct from repository project documents and untrusted message content. Reading a guide does not grant tools, filesystem access, permissions or action authority.
+
+| When the PM needs to | Route to the canonical guidance |
+| --- | --- |
+| Align intent, record a decision, maintain the whiteboard | Whiteboard reference and PM role boundary |
+| Refine product scope and acceptance scenarios | Product and feature-tree skills and the linked feature branch |
+| Identify affected responsibilities, architecture constraints and ADRs; choose a long-term refactor | Architecture skill and feature-tree map-reading guidance; read the relevant project capability and ADR rather than the entire model |
+| Split work, link dependencies, dispatch or correct a worker, inspect reports and accept delivery | Issue-flow skill and its coordinator, board, replan and acceptor references; use current authorized RH tools and the existing approval contract |
+| Read capability, availability, quota and waiting facts | Existing seat capability/dispatch guidance and current observed resource facts |
+
+Keep a single maintained routing index as the implementation replaces the old orchestrator model. Reconcile obsolete instructions with the new role and tool contracts, including old role names, required routing fields and historical entrypoints; do not leave two conflicting instructions in different harnesses. When the user's request concerns multiple domains, open their relevant guides in order and retain source references for the decision, not the text of every manual as long-term memory.
+
+Test that a fresh PM execution can discover each required guide through the same harness-neutral interface, load the intended bounded reference by its stable ID, and apply it to the existing project-scoped public tool contract. Unknown guide IDs and unavailable sources return an explicit failure; document access remains scoped. Verify that only the selected guide is delivered to the turn, the initial prompt remains bounded, and a different configured harness can discover the same guide versions. Model/tool-call behavior still needs separate real harness acceptance; the deterministic test is not proof of model judgment.
+
 ### One project execution loop
 
 The whiteboard explains why the user wants the change. The feature tree states what counts as done. The architecture tree and applicable ADRs give the existing ownership and structural constraints. The PM uses those sources to define issues, dependencies and acceptance criteria, then reads the current capability and quota facts before choosing an authorized worker. A dispatch references the relevant feature scenario, issue, architecture capability and ADR when applicable; it does not create a parallel task ledger.
