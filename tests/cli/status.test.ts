@@ -28,12 +28,12 @@ function writeInstallStateFixture(plugins: readonly PluginId[]): void {
 }
 
 describe('status command (Phase 1C)', () => {
-  test('reports CLI version + 10 routes with correct per-event breakdown', () => {
+  test('reports CLI version + 9 routes with correct per-event breakdown', () => {
     withTempHome('repo-harness-status', () => {
       const r = runStatus();
       expect(r.cli.version).toBeTruthy();
-      expect(r.routes.total).toBe(10);
-      expect(r.routes.byEvent.PreToolUse).toBe(5);
+      expect(r.routes.total).toBe(9);
+      expect(r.routes.byEvent.PreToolUse).toBe(4);
       expect(r.routes.byEvent.PostToolUse).toBeUndefined();
       expect(r.routes.byEvent.SessionStart).toBe(1);
       expect(r.routes.byEvent.UserPromptSubmit).toBe(1);
@@ -55,7 +55,7 @@ describe('status command (Phase 1C)', () => {
       for (const t of r.targets.filter(target => target.id !== 'antigravity')) {
         expect(t.alreadyConfigured).toBe(false);
         expect(t.managedEntryCount).toBe(0);
-        expect(t.expectedEntryCount).toBe(t.id === 'codex' ? 5 : 8);
+        expect(t.expectedEntryCount).toBe(t.id === 'codex' ? 5 : 7);
         expect(t.projection?.error).toContain('bun add -g repo-harness');
       }
     });
@@ -71,7 +71,7 @@ describe('status command (Phase 1C)', () => {
       expect(codex.managedEntryCount).toBe(5);
       const claude = r.targets.find((t) => t.id === 'claude')!;
       expect(claude.managedEntryCount).toBe(claude.expectedEntryCount);
-      expect(claude.managedEntryCount).toBe(8);
+      expect(claude.managedEntryCount).toBe(7);
     });
   });
 
@@ -331,7 +331,7 @@ describe('status command (Phase 1C)', () => {
       expect(() => JSON.parse(json)).not.toThrow();
       const parsed = JSON.parse(json);
       expect(parsed.cli).toBeDefined();
-      expect(parsed.routes.total).toBe(10);
+      expect(parsed.routes.total).toBe(9);
     });
   });
 
