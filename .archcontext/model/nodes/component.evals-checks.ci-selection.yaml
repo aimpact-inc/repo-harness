@@ -13,7 +13,7 @@ responsibilities:
   - "Check that the archimap module document links match the measured modules[].docs paths."
   - "Run LedgerEnforcement on every PR and require its success in Required / CI, including documentation-only changes."
   - "Check immutable Mistake pattern keys, cumulative Seen and promotion obligations against the Lessons Retro contract; a consolidation preserves the obligations of the replaced entries."
-  - "Run TestBudget in its own workflow on PR open, head update and body edit; store the result as a check annotation and append the same measured values to the job summary."
+  - "Run TestBudget in the static-checks job of each ready PR; store the result as a check annotation and append the same measured values to the job summary."
 source:
   include:
     - scripts/ci-edge-audit.ts
@@ -22,6 +22,7 @@ source:
     - scripts/check-ci.sh
     - scripts/check-changelog-released-sections.ts
     - scripts/check-ledger-enforcement.ts
+    - scripts/check-feature-tree.ts
     - scripts/changelog-fragments.ts
     - scripts/check-protected-paths.ts
     - scripts/select-*.ts

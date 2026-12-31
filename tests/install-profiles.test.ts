@@ -97,7 +97,7 @@ const PLUGIN_SKILLS: Readonly<Partial<Record<PluginId, readonly (readonly ['code
   'cross-review': [['codex', 'repo-harness-cross-review']],
   'peer-runtime': [['claude', 'repo-harness-herdr-portal'], ['claude', 'repo-harness-orchestrator'], ['claude', 'repo-harness-seat-handoff']],
   platform: [['codex', 'windows-python-first']],
-  product: [['codex', 'repo-harness-product']],
+  product: [['codex', 'repo-harness-product'], ['codex', 'repo-harness-feature-tree']],
 };
 const PROVIDER_SKILLS = ['repo-harness-cross-review', 'repo-harness-herdr-portal'];
 const FACADE_SOURCES = new Map(loadSkillSurfaceCatalog().packages.flatMap(pkg => (pkg.kind === 'facade' && pkg.source ? [[pkg.name, pkg.source] as const] : [])));
@@ -368,8 +368,8 @@ describe('install selection', () => {
 
   test('install state protocol 5 names the plugins, and every hook route is core', () => withHome((env) => {
     expect(PLUGIN_IDS).toEqual(['architecture', 'cross-review', 'operator', 'peer-runtime', 'pi', 'platform', 'product']);
-    expect(Object.values(buildManagedHooks('codex', env)).flat()).toHaveLength(5);
-    expect(Object.values(buildManagedHooks('claude', env)).flat()).toHaveLength(8);
+    expect(Object.values(buildManagedHooks('codex', env)).flat()).toHaveLength(4);
+    expect(Object.values(buildManagedHooks('claude', env)).flat()).toHaveLength(5);
     expect(planInstallSelection('all', { run: ALL_PLUGINS, record: ALL_PLUGINS }, null, env).protocol).toBe(5);
   }));
 
@@ -539,9 +539,11 @@ describe('install selection', () => {
       const staged = join(env.HOME!, '.agents', 'skills', 'think');
       openHostConfigGate({ env }).writePaths([{ path: rule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# rule\n') } }], { transaction: forward.backup_root });
       stageSkill(env, staged, 'core', '# think\n', forward.backup_root);
-      const productSource = join(source, FACADE_SOURCES.get('repo-harness-product')!);
-      writePath(join(productSource, 'SKILL.md'), '# managed\n');
-      openHostConfigGate({ env }).writePaths([{ path: join(env.HOME!, '.codex/skills/repo-harness-product'), owner: 'product', entry: { type: 'directory', source: productSource } }], { transaction: forward.backup_root });
+      for (const [, skill] of PLUGIN_SKILLS.product!) {
+        const productSource = join(source, FACADE_SOURCES.get(skill)!);
+        writePath(join(productSource, 'SKILL.md'), '# managed\n');
+        openHostConfigGate({ env }).writePaths([{ path: join(env.HOME!, '.codex/skills', skill), owner: 'product', entry: { type: 'directory', source: productSource } }], { transaction: forward.backup_root });
+      }
       applyInstallSelection(['product'], ['product'], env, new Date('2026-01-02T00:00:00Z'), forward);
       commitInstallHostTransaction(forward);
       const productSurfaces = records(env).filter(({ owner }) => owner === 'product').map(({ path }) => path);
@@ -978,7 +980,7 @@ describe('install selection', () => {
     writeFileSync(adapter, JSON.stringify(edited));
     expect(installStateStatus(applied.state, env).probes.core?.missing).toContain('host-adapters');
     const config = JSON.parse(original);
-    delete config.hooks.PreToolUse;
+    delete config.hooks.SessionStart;
     writeFileSync(adapter, JSON.stringify(config));
     const status = installStateStatus(applied.state, env);
     expect(status.probes.core?.missing).toContain('host-adapters');
@@ -1013,7 +1015,7 @@ describe('install selection', () => {
     for (const row of rows) withHome((env) => {
       writeManagedHostSurfaces(env);
       const core = applyInstallSelection([], [], env).state;
-      writePath(join(row.root(env), 'repo-harness-product', 'SKILL.md'), '# outside the host roots\n');
+      for (const [, skill] of PLUGIN_SKILLS.product!) writePath(join(row.root(env), skill, 'SKILL.md'), '# outside the host roots\n');
       const status = installStateStatus({ ...core, ...versions(row.plugins), selection: row.plugins }, env);
       expect(status.probes.product?.status, `${row.root(env)} ${row.plugins}`).toBe(row.status);
     });
@@ -1047,7 +1049,7 @@ describe('install selection', () => {
         expect(installStateStatus({ ...core, ...versions([id]), selection: [id] }, env).probes[id], label).toBeUndefined();
       } else if (reason === null) {
         // The probe of a skill plugin needs only the root of the target's host.
-        writePath(join(env.HOME!, `.${target}`, 'skills', PLUGIN_SKILLS[id]![0]![1], 'SKILL.md'), '# managed\n');
+        for (const [, skill] of PLUGIN_SKILLS[id]!) writePath(join(env.HOME!, `.${target}`, 'skills', skill, 'SKILL.md'), '# managed\n');
         expect(installStateStatus({ ...core, ...versions([id]), selection: [id] }, env).probes[id]?.status, label).toBe('present');
       }
     }
@@ -1087,6 +1089,32 @@ describe('install selection', () => {
     expect(readFileSync(host, 'utf8')).toBe('user after\n');
     expect(readFileSync(join(legacy, '0'), 'utf8')).toBe('retained earlier copy\n');
     expect(existsSync(hostConfigPaths(env).vault)).toBe(false);
+  }));
+
+  test('a rollback under Desktop keeps what another process did to the global Bun packages', () => withHome((env) => {
+    const bunRoot = join(env.HOME!, '.bun');
+    const global = join(bunRoot, 'install/global');
+    const env2 = { ...env, BUN_INSTALL: bunRoot };
+    const files = [join(global, 'package.json'), join(global, 'bun.lock'), join(global, 'node_modules/archctx/package.json')];
+    const statePath = installProfileStatePath(env2);
+    const run = (runtime: string) => {
+      for (const file of files.slice(0, 2)) writePath(file, 'before\n');
+      rmSync(join(global, 'node_modules'), { recursive: true, force: true });
+      writePath(statePath, 'before\n');
+      const actual = process.execPath;
+      process.execPath = runtime;
+      try {
+        const transaction = beginInstallHostTransaction(installProfileTransactionPaths(env2), env2);
+        // `bun add -g archctx` in another terminal, while the host setup runs and then fails.
+        for (const file of [...files, statePath]) writePath(file, 'during\n');
+        rollbackInstallHostTransaction(transaction);
+      } finally { process.execPath = actual; }
+      expect(readFileSync(statePath, 'utf8')).toBe('before\n');
+      return files.map(file => existsSync(file) ? readFileSync(file, 'utf8') : null);
+    };
+    expect(run(join(ROOT, 'bin', 'bun'))).toEqual(['during\n', 'during\n', 'during\n']);
+    // The CLI from `bun add -g` owns these files, because its update runs Bun.
+    expect(run(process.execPath)).toEqual(['before\n', 'before\n', null]);
   }));
 
   test('a rollback keeps a host path whose backup is missing and reports it', () => withHome((env) => {
@@ -2492,6 +2520,54 @@ describe('install selection', () => {
     expect(ownedPath(env, obsidianDir)).toBeNull();
     expect(ownedPath(env, colabLink)).toBeNull();
     expect(ownedPath(env, stagedMd)).toBeNull();
+  }));
+
+  test('rolling back a transaction after retirePluginSkills restores staged skill lock entries and preserves edited ones', () => withHome((env) => {
+    const stagedMd = join(stagedSkillRoot(env.HOME!), 'obsidian-markdown');
+    writePath(join(stagedMd, 'SKILL.md'), '# obsidian-markdown\n');
+    const lockPath = skillLock(env);
+    writePath(lockPath, `${JSON.stringify({ version: 3, skills: { 'user-skill': { source: 'user/repo' } } }, null, 2)}\n`);
+    const gate = openHostConfigGate({ env });
+    gate.apply([{
+      path: lockPath,
+      fragments: [{ owner: 'strategy-memory', selector: 'skills.obsidian-markdown', kind: 'add', strategy: jsonFragment, value: { source: 'kepano/obsidian-skills' } }],
+    }]);
+    seedPathRecords(env, {
+      ...readPathRecords(env),
+      [pathRecordKey(env, stagedMd)]: {
+        owner: 'strategy-memory', host: 'staged', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: hashManagedTree(stagedMd) },
+      },
+    });
+    const lockBefore = readFileSync(lockPath, 'utf8');
+    const fragmentsBefore = gate.recorded(lockPath);
+
+    const tx = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
+    withHostConfigFileTransaction(tx.backup_root, () => {
+      expect(retirePluginSkills(env, tx.backup_root).map((entry) => entry.action)).toEqual(['removed']);
+    });
+    expect(existsSync(stagedMd)).toBe(false);
+    expect(JSON.parse(readFileSync(lockPath, 'utf8')).skills).toEqual({ 'user-skill': { source: 'user/repo' } });
+    expect(gate.recorded(lockPath)).toEqual([]);
+
+    rollbackInstallHostTransaction(tx);
+    expect(readFileSync(join(stagedMd, 'SKILL.md'), 'utf8')).toBe('# obsidian-markdown\n');
+    expect(ownedPath(env, stagedMd)?.owner).toBe('strategy-memory');
+    expect(readFileSync(lockPath, 'utf8')).toBe(lockBefore);
+    expect(gate.recorded(lockPath)).toEqual(fragmentsBefore);
+
+    // An edited staged lock entry stays untouched across retirement and rollback.
+    const editedLock = `${JSON.stringify({ version: 3, skills: { 'user-skill': { source: 'user/repo' }, 'obsidian-markdown': { source: 'user/fork' } } }, null, 2)}\n`;
+    writeFileSync(lockPath, editedLock);
+    const txEdited = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
+    withHostConfigFileTransaction(txEdited.backup_root, () => {
+      expect(retirePluginSkills(env, txEdited.backup_root).map((entry) => entry.action)).toEqual(['removed']);
+    });
+    expect(readFileSync(lockPath, 'utf8')).toBe(editedLock);
+    rollbackInstallHostTransaction(txEdited);
+    expect(readFileSync(join(stagedMd, 'SKILL.md'), 'utf8')).toBe('# obsidian-markdown\n');
+    expect(readFileSync(lockPath, 'utf8')).toBe(editedLock);
+    expect(gate.recorded(lockPath)).toEqual(fragmentsBefore);
   }));
 
   // Every other multi-call selection test in this file drops plugins or

@@ -286,7 +286,7 @@ export function reviewPacket(
     `The worktree is at that head. ${reviewScope(decision.tier, start.seat, start.delta_from)}`,
     ...(baseLine === null ? [] : [baseLine]),
     `Read ${inputPath} first (online fallback: gh pr view ${decision.pr} --comments). You are read-only.`,
-    'Stay strictly inside this PR worktree for all file reads and searches (never recursively scan /tmp, /private/tmp, $HOME, ~/Library, or sibling worktrees). Run a command only when evidence is missing, stale, or failed, or to prove one specific suspected defect; never rerun passing CI checks or write large fuzz suites.',
+    'Stay strictly inside this PR worktree for all file reads and searches (never recursively scan /tmp, /private/tmp, $HOME, ~/Library, or sibling worktrees). Run a command only when evidence is missing, stale, or failed, or to prove one specific suspected defect; never rerun passing CI checks or write large fuzz suites. A CI that still runs is not missing evidence: do not wait for it or run its tests.',
     ...(decision.tier === 'high' ? [
       'For security or credential-redaction diffs, use clearly synthetic non-secret placeholders (such as "example_value" or "TEST_PLACEHOLDER") in probes and findings rather than realistic token prefixes or exploit payloads.',
     ] : []),
@@ -343,7 +343,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       return skip('review_round_cap', `pull request reached round ${round}; at most 3 review rounds are allowed on one PR`);
     }
     if (round === 3 && (pr.review_fail !== null || hasBlockingRound3Fail(page, parsed, pr.head_sha))) {
-      return skip('review_round_cap', `${pr.head_sha} already has a blocking round-3 FAIL; close/narrow and redispatch`);
+      return skip('review_round_cap', `${pr.head_sha} already has a blocking round-3 FAIL; stop and record the unresolved findings. Do not redispatch the same objective`);
     }
     const scopeSkip = checkScopeGrowth(board, pr, input.scope_cosigns?.get(pr.number));
     if (scopeSkip !== null) return skip(scopeSkip.reason, scopeSkip.detail);
@@ -370,7 +370,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       && r3Seat !== null;
     const r3DualUnconfined = round === 3 && tier === 'high' && !r3SingleConfined && r3DualCtx !== null && pr.round3_dual_eligible === true;
     if (round === 3 && !r3SingleConfined && !r3DualUnconfined) {
-      return skip('review_round_cap', 'round 3 only runs as a confined single-seat fix check (non-I1/I2/I3 observed delta) or a dual-seat fix check on a dual head with an observed delta and zero PASS carry; close/narrow and redispatch');
+      return skip('review_round_cap', 'round 3 only runs as a confined single-seat fix check (non-I1/I2/I3 observed delta) or a dual-seat fix check on a dual head with an observed delta and zero PASS carry; stop and record the remaining risk before a scope or design decision');
     }
     const carried = r3DualUnconfined ? [] : rawCarried;
     const carriedFamilies = carried.map(row => (row.model === null ? null : modelFamily(row.model))).filter((family): family is string => family !== null);

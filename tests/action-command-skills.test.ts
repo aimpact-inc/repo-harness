@@ -22,6 +22,7 @@ const TARGET_FACADE_KIND_PACKAGES = [
   "repo-harness-setup",
   "repo-harness-check",
   "repo-harness-product",
+  "repo-harness-feature-tree",
   "repo-harness-issue-flow",
   "repo-harness-autopilot",
   "repo-harness-cloud-bridge",

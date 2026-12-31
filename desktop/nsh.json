@@ -1,7 +1,7 @@
 {
   "name": "Repo Harness",
   "id": "com.ancienttwo.repo-harness-desktop",
-  "version": "0.2.0",
+  "version": "0.46.0",
   "build": 1,
   "entry": "app/App.tsx",
   "icon": "assets/icon.png",
@@ -59,8 +59,12 @@
     "repo-harness-native": {
       "path": "ext/repo-harness-native"
     },
-    "dev-ui": "^0.9.0",
-    "nsh-design": "^0.6.0"
+    "dev-ui": "^0.10.0",
+    "nsh-design": {
+      "github": "aimpact-inc/nsh-design",
+      "rev": "29083233e3aa17da718c07be90164c94fa7a80c4",
+      "features": ["kubai"]
+    }
   },
   "tailwind": {
     "fontFamily": {

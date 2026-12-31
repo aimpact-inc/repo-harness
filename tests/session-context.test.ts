@@ -1,4 +1,4 @@
-import { agentNoticeFixture, handlerNoticeAttempt, NOTICE_CAPABILITY, repeatUndeliveredNotice, streamNoticeAttempt } from './helpers/agent-notice';
+import { agentNoticeFixture, handlerNoticeAttempt, NOTICE_CAPABILITY, repeatUndeliveredNotice, streamNoticeAttempt, withHeldNoticeClock } from './helpers/agent-notice';
 import { fixtureWrite, fixtureGit, fixtureCommit } from './helpers/module-repository';
 import { describe, expect, spyOn, test } from "bun:test";
 import * as childProcess from "child_process";
@@ -24,7 +24,7 @@ const HOOK_ENTRY = join(import.meta.dir, "../src/cli/hook-entry.ts");
 const HOOK_BUNDLE = join(import.meta.dir, "../dist/hook-entry.js");
 const RESUME = ".ai/harness/handoff/resume.md";
 const SPRINT = "plans/sprints/fixture.sprint.md";
-const EDIT_GUARD_SCOPE = "[EditGuardScope] The safety hook checks Edit, Write and apply_patch, and Claude and Pi Bash commands. It refuses a credential read and a removal or overwrite of an existing file outside the worktree, the temp directories and the agent's own memory and plans. Create task worktrees at `/tmp/<repo>-wt-<slug>` (Windows: the temp directory), so that their files stay editable. Codex Bash and files written by scripts skip it. Use the edit tools to change repository files. Use Bash to run commands.";
+const WORKTREE = "[RepoHarness] Create task worktrees at `/tmp/<repo>-wt-<slug>` (Windows: use the temp directory). The host runtime handles file edits and shell commands.";
 
 interface Fixture {
   readonly root: string;
@@ -95,23 +95,23 @@ function sessionStartContextOf(result: { readonly stdout: string }): string {
 }
 
 describe("SessionStart host envelope", () => {
-  test("both hosts emit the edit guard scope line", () => {
-    const f = fixture("session-edit-guard-scope");
+  test("both hosts emit the worktree convention line", () => {
+    const f = fixture("session-worktree");
     try {
       for (const host of ["claude", "codex"] as const) {
-        expect(sessionStartContext(f, host).split("\n")).toEqual([EDIT_GUARD_SCOPE]);
+        expect(sessionStartContext(f, host).split("\n")).toEqual([WORKTREE]);
       }
     } finally { f.cleanup(); }
   }, 30_000);
 
-  test("SessionStart returns edit guard scope without Effective State", () => {
-    const f = fixture("session-edit-guard-scope-direct");
+  test("SessionStart returns worktree convention without Effective State", () => {
+    const f = fixture("session-worktree-direct");
     try {
       const result = getHandlerForRoute(getRoute("SessionStart", "default")!).run({
         event: "SessionStart", repoRoot: f.root, payload: {}, identity: hookIdentity(),
         env: { ...process.env, HOME: f.home }, now: new Date(),
       });
-      expect(result.sessionContexts!.find(({ id }) => id === "edit-guard-scope")).toMatchObject({ mandatory: true, content: EDIT_GUARD_SCOPE });
+      expect(result.sessionContexts!.find(({ id }) => id === "worktree")).toMatchObject({ mandatory: true, content: WORKTREE });
       expect(result.sessionContexts!.find(({ id }) => id === "effective-state")).toBeUndefined();
     } finally { f.cleanup(); }
   });
@@ -259,7 +259,7 @@ describe("SessionStart host envelope", () => {
       f.write(RESUME, "# Codex Resume Packet\n\nContinue the widget work.\n");
       for (const host of ["claude", "codex"] as const) {
         const context = sessionStartContext(f, host);
-        expect(context.split("\n")).toEqual([EDIT_GUARD_SCOPE]);
+        expect(context.split("\n")).toEqual([WORKTREE]);
         expect(context).not.toContain(RESUME);
         expect(context).not.toContain("# Resume");
         expect(context).not.toContain("Recovery context only");
@@ -268,11 +268,11 @@ describe("SessionStart host envelope", () => {
     } finally { f.cleanup(); }
   }, 30_000);
 
-  test("an idle repository gets only the edit guard scope section and no side files", () => {
+  test("an idle repository gets only the worktree convention section and no side files", () => {
     const f = fixture("session-idle");
     try {
       const context = sessionStartContext(f);
-      expect(context.split("\n")).toEqual([EDIT_GUARD_SCOPE]);
+      expect(context.split("\n")).toEqual([WORKTREE]);
       expect(context).not.toContain("plans/");
       expect(context).not.toContain("capture-plan");
       expect(context).not.toContain("references.plan");
@@ -291,7 +291,7 @@ describe("SessionStart host envelope", () => {
       const body = Array.from({ length: 400 }, (_, index) => `- resume line ${index} with recovery detail`).join("\n");
       f.write(RESUME, `# Codex Resume Packet\n\n${body}\n`);
       const context = sessionStartContext(f);
-      expect(context.split("\n")).toEqual([EDIT_GUARD_SCOPE]);
+      expect(context.split("\n")).toEqual([WORKTREE]);
       expect(context).not.toContain(RESUME);
       expect(context).not.toContain("[ContextRef:resume]");
       expect(context).not.toContain("resume line 0 with recovery detail");
@@ -308,7 +308,7 @@ describe("SessionStart host envelope", () => {
       expect(context).not.toContain("# Pending Plan Capture");
       expect(context).not.toContain(".ai/harness/planning/pending.json");
       expect(context).not.toContain("capture-plan");
-      expect(context.split("\n")).toEqual([EDIT_GUARD_SCOPE]);
+      expect(context.split("\n")).toEqual([WORKTREE]);
     } finally { f.cleanup(); }
   }, 30_000);
 
@@ -401,7 +401,7 @@ describe("orchestrator card", () => {
     }
   });
 
-  test("a labelled orchestrator reads the same card after the state and the edit guard on every host", async () => {
+  test("a labelled orchestrator reads the same card after the worktree convention on every host", async () => {
     const f = fixture("session-card");
     const daemon = new MailboxDaemon(f.home);
     try {
@@ -423,7 +423,7 @@ describe("orchestrator card", () => {
         const context: string = agy ? envelope.injectSteps[0].systemMessage.systemMessage
           : host === "pi" ? envelope.additional_context : envelope.hookSpecificOutput.additionalContext;
         const rest = agy ? `\n${agySeatBrief("orchestrator", agyConfig, undefined, true)}` : "";
-        expect(context, host).toBe(`${EDIT_GUARD_SCOPE}\n${ORCHESTRATOR_CARD}${rest}`);
+        expect(context, host).toBe(`${WORKTREE}\n${ORCHESTRATOR_CARD}${rest}`);
       }
       const record = JSON.parse(readFileSync(sessionPath, "utf8"));
       expect(record).toEqual({ host: "codex", source: "startup", session_id: id, transcript_path: rollout,
@@ -433,7 +433,7 @@ describe("orchestrator card", () => {
       if (process.platform !== "win32") expect(lstatSync(sessionPath).mode & 0o777).toBe(0o600);
       const nested = runCodex("child", "startup", join(f.home, "child.jsonl"));
       expect(nested.status, nested.stderr).toBe(0);
-      expect(sessionStartContextOf(nested).split("\n")).toEqual([EDIT_GUARD_SCOPE]);
+      expect(sessionStartContextOf(nested).split("\n")).toEqual([WORKTREE]);
       expect(sessionStartContextOf(runCodex(id, "resume"))).toContain(ORCHESTRATOR_CARD);
       expect(JSON.parse(readFileSync(sessionPath, "utf8"))).toEqual(record);
     } finally {
@@ -450,10 +450,11 @@ describe("orchestrator card", () => {
       expect(Math.ceil(bytes(context) / 4)).toBeLessThanOrEqual(SESSION_CONTEXT_TOKEN_BUDGET);
       for (const kept of [
         "You do not dispatch sub-agents", "Load the `herdr` skill", "resolve an explicit `--pane <id>`",
-        "Do not call a blocking question tool", "triage queue in your own scratch files under /tmp", "Do not schedule recurring jobs.",
+        "triage queue in your own scratch files under /tmp", "Do not schedule recurring jobs.",
         "Never read auth or credential files.", "Never edit repository files.",
       ]) expect(context).toContain(kept);
       expect(context).not.toMatch(RAW_MERGE);
+      expect(context).not.toContain("Do not call a blocking question tool");
       expect(context).not.toContain("You are the orchestrator seat.");
     } finally { f.cleanup(); }
   });
@@ -480,7 +481,7 @@ describe("orchestrator card", () => {
         [label, { root_conversation_id: "root" }],
       ] as const) {
         const found = sections(f, "antigravity", seat, payload);
-        expect(found.map(({ id }) => id)).toEqual(["edit-guard-scope", "agy-seat-brief"]);
+        expect(found.map(({ id }) => id)).toEqual(["worktree", "agy-seat-brief"]);
         expect(found[1]!.content).toBe(full);
       }
     } finally { f.cleanup(); }
@@ -489,7 +490,7 @@ describe("orchestrator card", () => {
   test("Codex labels cannot replace a missing, failed or mismatched session binding", () => {
     const f = fixture("session-card-binding");
     try {
-      const expected = ["edit-guard-scope"];
+      const expected = ["worktree"];
       const payload = { source: "startup", transcript_path: join(f.home, "card.jsonl") };
       expect(sections(f, "codex", label, payload).map(({ id }) => id)).toEqual(expected);
       const ids = (seat: NodeJS.ProcessEnv, response: mailbox.MailboxClientResponse) =>
@@ -579,10 +580,10 @@ describe("architecture debt section", () => {
   test('review round 1: a large mandatory section cannot replace a consumed notice with a pointer', () => {
     const root = realpathSync(agentNoticeFixture());
     try {
-      const result = repeatUndeliveredNotice(() => getHandlerForRoute(getRoute('SessionStart', 'default')!).run({
+      const result = repeatUndeliveredNotice(() => withHeldNoticeClock(() => getHandlerForRoute(getRoute('SessionStart', 'default')!).run({
         event: 'SessionStart', repoRoot: root, payload: {}, identity: hookIdentity({ host: 'codex' }),
         env: { ...process.env, HOME: join(root, 'home') }, now: new Date(),
-      }), handlerNoticeAttempt);
+      })), handlerNoticeAttempt);
       const notice = result.sessionContexts!.find(section => section.id === 'architecture-debt')!;
       expect(notice.content).toContain('[ArchitectureDebt]');
       const oversized = { id: 'oversized-mandatory', priority: 1, mandatory: true, content: 'x'.repeat(7_000), source: 'test' };

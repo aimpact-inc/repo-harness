@@ -22,7 +22,7 @@ through `ownerForInstallPath`.
 | `peer-runtime` | The guarded commands `herdr` and `events`. Available on every target. `repo-harness-herdr-portal` installs on Claude only. No owner probe row. |
 | `pi` | The Pi package registration and the Pi skill root (`~/.pi/agent/skills/`), for `--target both` only. |
 | `platform` | `windows-python-first`. |
-| `product` | `repo-harness-product`. |
+| `product` | `repo-harness-product` and `repo-harness-feature-tree`. |
 
 Every hook route is core. `src/cli/hook/route-registry.ts` is the authority:
 Claude and Antigravity get seven routes, Pi gets six and Codex gets five. Cross-review skills sync when the
@@ -263,7 +263,8 @@ protocol 3, so the cutover cannot run under it.
 
 The published 0.21.2 updater checks new dependencies in the old process and
 rejects the 0.22.x renderer. Bootstrap once with a direct install, then run the
-installed CLI:
+installed CLI. On a host with Desktop, run the Desktop installer again instead:
+`bun add -g repo-harness` there replaces the package link of the app.
 
 ```bash
 bun add -g repo-harness@latest --no-cache

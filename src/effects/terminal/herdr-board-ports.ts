@@ -39,12 +39,20 @@ const SHELL_NAMES: ReadonlySet<string> = new Set([
   'zsh', 'bash', 'sh', 'fish', 'dash', 'ash', 'ksh', 'tcsh', 'csh', 'nu', 'pwsh', 'powershell', 'cmd', 'cmd.exe',
 ]);
 
+const isShell = (name: string): boolean => SHELL_NAMES.has(name.replace(/^-+/u, '').split(/[\\/]/u).at(-1)?.toLowerCase() ?? '');
+
 /** True when hc reports that the foreground process is the terminal's own interactive shell (no foreground job running, #4043). */
 function isShellAtPrompt(terminal: HcTerminal): boolean {
   if (terminal.pid === null || terminal.foreground === null) return false;
-  if (terminal.foreground.pid !== terminal.pid) return false;
-  const base = terminal.foreground.name.replace(/^-+/u, '').split(/[\\/]/u).at(-1)?.toLowerCase() ?? '';
-  return SHELL_NAMES.has(base);
+  return terminal.foreground.pid === terminal.pid && isShell(terminal.foreground.name);
+}
+
+/**
+ * True when the agent of a seat has ended and the shell that `seatLoginShell` leaves is in the foreground. A seat in a new
+ * tab has two login shells, so that shell need not be the terminal's own process. A shell with a command (`-c`) still launches the agent.
+ */
+export function isLeftoverShell({ foreground }: Pick<HcTerminal, 'foreground'>): boolean {
+  return foreground !== null && isShell(foreground.name) && !foreground.argv.slice(1).some(flag => /^-[a-z]*c[a-z]*$/u.test(flag));
 }
 
 /**

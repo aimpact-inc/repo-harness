@@ -10,7 +10,6 @@ import {
   WORKER_METER_CEILING_MIN,
   WORKER_METER_ELAPSED_MS,
 } from '../src/cli/hook/stop-handler';
-import { runMutationGuard } from '../src/cli/hook/mutation-guard';
 import {
   SEAT_STARTED_AT_ENV,
   seatResetDirectory, seatResetRequestPath, seatSessionPath,
@@ -22,7 +21,6 @@ import { runMailboxInbox } from '../src/cli/hook/mailbox-inbox';
 import { readSeatSession, recordSeatSession, writeSeatResetRequest } from '../src/effects/board/seats-dispatch/seat-reset';
 import { confirmOrchestratorInput, orchestratorInputPath, readOwner, type OwnerFact, type OwnerInputRead } from '../src/effects/board/seats-dispatch/orchestrator-input';
 import type { HcTerminal } from '../src/effects/terminal/herdr-core';
-import { resolveCheckpointMarkerPath, resolveLastPublishedCheckpoint } from '../src/effects/evidence/checkpoint-store';
 import { LEDGER_EPOCH_START_SHA } from '../src/effects/evidence/epoch';
 import { appendGenesisRecord } from '../src/effects/evidence/event-log';
 import { AGY_REVIEW_LAUNCH_ENV, readAgyReviewSession } from '../src/effects/board/agy-review-session';
@@ -1049,7 +1047,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
     writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
     appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-stop-guard' });
-    const checkpointMarker = resolveCheckpointMarkerPath(cwd);
+    const checkpointMarker = join(cwd, '.ai/harness/evidence/checkpoints/last-published.json');
     expect(existsSync(checkpointMarker)).toBe(false);
 
     const entry = join(import.meta.dir, '../src/cli/hook-entry.ts');
@@ -1106,7 +1104,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
       { conversationId: forkedId, transcriptPath: forkedTranscript, parentConversationId: '', rootConversationId: forkedId },
     ]) {
       expect(invoke('Stop', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN', ...foregroundCase })).toBe('');
-      expect(resolveLastPublishedCheckpoint(cwd).found).toBe(false);
+      expect(existsSync(checkpointMarker)).toBe(false);
       const parsed = JSON.parse(readFileSync(request, 'utf8'));
       expect(parsed).toMatchObject({
         action: 'reset',
@@ -1235,14 +1233,14 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
         },
       });
       expect(result).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-      expect(resolveLastPublishedCheckpoint(cwd).found).toBe(false);
+      expect(existsSync(join(cwd, '.ai/harness/evidence/checkpoints/last-published.json'))).toBe(false);
     }
   });
 
   test('standalone Antigravity Stop suppresses non-idle, ERROR, and subagent lineage and allows foreground Stop', () => {
     const cwd = fixture();
     appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-standalone' });
-    const marker = resolveCheckpointMarkerPath(cwd);
+    const marker = join(cwd, '.ai/harness/evidence/checkpoints/last-published.json');
     const workerEnv = { REPO_HARNESS_SEAT: 'worker-astra-medium', REPO_HARNESS_SEAT_REPOSITORY: String(9_220_000_000 + process.pid) };
 
     for (const payload of [
@@ -1272,7 +1270,7 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
         payload,
         env: workerEnv,
       })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-      expect(resolveLastPublishedCheckpoint(repo).found).toBe(false);
+      expect(existsSync(join(repo, '.ai/harness/evidence/checkpoints/last-published.json'))).toBe(false);
     }
   });
 });
@@ -1313,128 +1311,12 @@ describe('Stop observes workflow gaps without permission gates', () => {
   });
 });
 
-describe('Stop protected path report (#851)', () => {
-  const STATE = '.ai/harness/state/protected-paths.json';
-
-  function write(cwd: string, path: string, content: string): void {
-    mkdirSync(dirname(join(cwd, path)), { recursive: true });
-    writeFileSync(join(cwd, path), content);
+test('Stop never scans protected paths, writes a baseline or notifies the user', () => {
+  const { cwd } = gitFixture();
+  mkdirSync(join(cwd, '_ops'));
+  for (const host of ['claude', 'codex', 'antigravity', 'pi'] as const) {
+    writeFileSync(join(cwd, '_ops', host), 'changed');
+    expect(runStopHandler({ repoRoot: cwd, identity: hookIdentity({ host }) })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(existsSync(join(cwd, '.ai/harness/state/protected-paths.json'))).toBe(false);
   }
-
-  function stop(cwd: string, host: 'claude' | 'codex' = 'claude') {
-    return runStopHandler({ repoRoot: cwd, identity: hookIdentity({ host }) });
-  }
-
-  /** A repository with existing private state; the first Stop records it silently. */
-  function baselined(host: 'claude' | 'codex' = 'claude'): string {
-    const { cwd } = gitFixture();
-    write(cwd, '_ops/env/a.env', 'A=1\n');
-    write(cwd, '_ops/env/b.env', 'B=1\n');
-    write(cwd, '_ref/upstream/README.md', '# upstream\n');
-    expect(stop(cwd, host)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(existsSync(join(cwd, STATE))).toBe(true);
-    return cwd;
-  }
-
-  test('a Bash write, a delete and a new file under _ops/ or _ref/ are reported', () => {
-    const cwd = baselined();
-    write(cwd, '_ops/env/a.env', 'A=changed-by-bash\n');
-    rmSync(join(cwd, '_ops/env/b.env'));
-    write(cwd, '_ref/upstream/notes.md', 'new\n');
-
-    const result = stop(cwd);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stderr).toBe('');
-    expect(result.stdout).toContain('[ProtectedPathChange] 3 paths under _ops/ or _ref/ changed since the last Stop.');
-    expect(result.stdout).toContain('- modified _ops/env/a.env');
-    expect(result.stdout).toContain('- deleted _ops/env/b.env');
-    expect(result.stdout).toContain('- added _ref/upstream/notes.md');
-    expect(Buffer.byteLength(result.stdout)).toBeLessThanOrEqual(800);
-    expect(result.systemMessage).toStartWith('Protected paths: 3 changes under _ops/ or _ref/ since the last Stop');
-  });
-
-  test.skipIf(process.platform === 'win32')('an edit the guard allows and an edit the guard denies produce no report', () => {
-    const cwd = baselined();
-    const identity = hookIdentity();
-    const allowed = runMutationGuard({ repoRoot: cwd, payload: { tool_input: { file_path: 'src/x.ts' } }, identity, env: process.env });
-    expect(allowed.exitCode).toBe(0);
-    write(cwd, 'src/x.ts', 'export const x = 1;\n');
-    const denied = runMutationGuard({ repoRoot: cwd, payload: { tool_input: { file_path: '/etc/hosts' } }, identity, env: process.env });
-    expect(denied.exitCode).toBe(2);
-
-    const result = stop(cwd);
-
-    expect(result).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-  });
-
-  test('the same path set on the same branch is reported once', () => {
-    const cwd = baselined();
-    write(cwd, '_ops/logs/run.log', 'first\n');
-    expect(stop(cwd).stdout).toContain('- added _ops/logs/run.log');
-
-    write(cwd, '_ops/logs/run.log', 'second run, longer\n');
-    expect(stop(cwd)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(stop(cwd)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-
-    write(cwd, '_ops/logs/other.log', 'other\n');
-    expect(stop(cwd).stdout).toContain('- added _ops/logs/other.log');
-  });
-
-  test('Codex Stop writes the report as one stderr line and no stdout', () => {
-    const cwd = baselined('codex');
-    write(cwd, '_ops/env/a.env', 'A=changed-by-bash\n');
-
-    const result = stop(cwd, 'codex');
-
-    expect(result.stdout).toBe('');
-    expect(result.systemMessage).toBeUndefined();
-    expect(result.stderr.trimEnd().split('\n')).toHaveLength(1);
-    expect(result.stderr).toContain('Protected paths: 1 change under _ops/ or _ref/ since the last Stop (_ops/env/a.env)');
-  });
-
-  test('a state path that Git does not ignore writes no state and one diagnostic', () => {
-    const { cwd } = gitFixture();
-    writeFileSync(join(cwd, '.gitignore'), '.ai/harness/handoff/\n');
-    write(cwd, '_ops/env/a.env', 'A=1\n');
-
-    const result = stop(cwd);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe('');
-    expect(result.stderr.trimEnd().split('\n')).toHaveLength(1);
-    expect(result.stderr).toContain('protected path check unavailable');
-    expect(existsSync(join(cwd, STATE))).toBe(false);
-  });
-
-  test('more than 5,000 entries under _ops/ and _ref/ writes no state and one diagnostic', () => {
-    const { cwd } = gitFixture();
-    mkdirSync(join(cwd, '_ref/clone'), { recursive: true });
-    for (let index = 0; index < 5_001; index += 1) writeFileSync(join(cwd, '_ref/clone', `f${index}`), '');
-
-    const result = stop(cwd);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe('');
-    expect(result.stderr.trimEnd().split('\n')).toHaveLength(1);
-    expect(result.stderr).toContain('more than 5000 entries under _ops/ and _ref/');
-    expect(existsSync(join(cwd, STATE))).toBe(false);
-  });
-
-  test('the first file under _ops/ after a Stop with no _ops/ or _ref/ is reported', () => {
-    const { cwd } = gitFixture();
-    expect(stop(cwd)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(JSON.parse(readFileSync(join(cwd, STATE), 'utf8'))).toEqual({ entries: {}, notified: null });
-
-    write(cwd, '_ops/env/a.env', 'A=1\n');
-
-    expect(stop(cwd).stdout).toContain('- added _ops/env/a.env');
-  });
-
-  test('an empty baseline on a state path that Git does not ignore stays silent and writes no state', () => {
-    const { cwd } = gitFixture();
-    writeFileSync(join(cwd, '.gitignore'), '.ai/harness/handoff/\n');
-    expect(stop(cwd)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(existsSync(join(cwd, STATE))).toBe(false);
-  });
 });

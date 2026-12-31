@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { getRoute, routeSupportsHost, type HookEvent, type HookHandlerId, type RouteHost, type RouteId } from './route-registry';
-import { AntigravityToolInputError, HOST_ADAPTERS, antigravityEnvironment, resolveAntigravityRepository } from './host-adapter';
+import { HOST_ADAPTERS, antigravityEnvironment, resolveAntigravityRepository } from './host-adapter';
 import { getHandlerForRoute } from './handler-registry';
 import { budgetSessionContext } from './session-context-budget';
 import { writeAllSync } from '../../effects/write-all-sync';
@@ -103,7 +103,7 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
   if (!host) {
     if (route?.silentOnError) return { early: { exitCode: 0, reason: 'unknown-host' } };
     writeText(2, `${HOOK_COMMAND_NAME}: HOOK_HOST must be one of ${HOOK_HOSTS.join(', ')}\n`);
-    return { early: { exitCode: route?.failClosed ? 2 : 1, reason: 'unknown-host' } };
+    return { early: { exitCode: 1, reason: 'unknown-host' } };
   }
   const adapter = HOST_ADAPTERS[host];
   const antigravity = host === 'antigravity';
@@ -120,12 +120,15 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
     });
     return { early: { exitCode, reason, ...(repoRoot ? { repoRoot } : {}) } };
   };
+  // Open sessions can retain a released command until the host reloads its hooks.
+  // A retired event has no decision. Pi still needs its normal bridge response.
+  if (!route && opts.event === 'PreToolUse' && ['bash', 'edit', 'question', 'seat-tools'].includes(opts.routeId)) {
+    return early(0, 'retired-route', null);
+  }
   const refuseFormerMarker = (root: string): { readonly early: RunHookResult } => {
     if (route?.silentOnError) return early(0, 'former-marker', root);
     const message = formerMarkerRefusal(root);
-    // Only an admission route denies. Exit 2 on a session or turn event would trap the user.
-    return early(route?.failClosed ? 2 : 1, 'former-marker', root, `${HOOK_COMMAND_NAME}: ${message}\n`,
-      route?.failClosed ? { decision: 'deny', reason: message } : undefined);
+    return early(1, 'former-marker', root, `${HOOK_COMMAND_NAME}: ${message}\n`);
   };
 
   let repoRoot: string;
@@ -133,9 +136,8 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
   if (antigravity) {
     try {
       payload = adapter.decode(opts.input, opts);
-    } catch (error) {
-      const permission = error instanceof AntigravityToolInputError ? { decision: 'deny' as const, reason: error.message } : undefined;
-      return early(1, 'invalid-payload', null, '', permission);
+    } catch {
+      return early(1, 'invalid-payload', null);
     }
     try {
       const repository = resolveAntigravityRepository(payload);
@@ -162,7 +164,7 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
     return early(2, 'unsupported-host-route', repoRoot,
       `${HOOK_COMMAND_NAME}: unsupported-host-route: ${opts.event}.${opts.routeId} is not installed for ${host}. ${repair}\n`);
   }
-  // Session and turn events report the gate with exit 1, which does not block. Tool events skip it, so every guard still runs.
+  // Session and turn events report the gate with exit 1, which does not block.
   const markerGate = WORKFLOW_MARKER_GATE_EVENTS.has(opts.event) ? inspectWorkflowMarker(repoRoot) : null;
   if (markerGate) return early(1, markerGate.code, repoRoot, `${HOOK_COMMAND_NAME}: ${markerGate.message}\n`);
 
@@ -180,7 +182,7 @@ function failureResult(prepared: PreparedHook, error: unknown): { readonly resul
   const result: HookHandlerResult = prepared.route.silentOnError
     ? { exitCode: 0 }
     : {
-      exitCode: prepared.route.failClosed ? 2 : 1,
+      exitCode: 1,
       diagnostics: `${HOOK_COMMAND_NAME}: ${prepared.handler.id} failed (${reason})\n`,
     };
   return { result, reason };

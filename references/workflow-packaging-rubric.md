@@ -2,7 +2,7 @@
 
 This reference preserves the reusable workflow packaging rubric.
 The old autoplan facade is retired. It has no replacement.
-Root `execute` follows Effective State and the existing workflow commands.
+Root `execute` follows GitHub issue/PR state and the existing workflow commands.
 
 ## Rubric
 

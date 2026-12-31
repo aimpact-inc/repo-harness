@@ -2,59 +2,57 @@
 
 ## Release scope
 
-The previous release is `v0.45.0` at `d8fd32eb236a9ad6c5336e76b660cf2605264400`. The owner asked for this release on 2026-12-30, so that an installed rh has the whiteboard rules.
+Previous release: `v0.45.0` at `d8fd32eb236a9ad6c5336e76b660cf2605264400`. Owner requested the release on 2026-12-30 and approved the lean workstation scope on 2027-01-01 HKT. Source main: `f012ae261e57e784b8224a8a8b9aad1e7c8bae13`, tree `bfbda01d773b34032649ca43614187213307329c`.
 
-- A project can keep a whiteboard (#4620). `rh docs show whiteboard` prints the rules.
-- Direct Development is the default way to work (#4605).
-- A review publishes one acceptance record. The separate claim comment is gone (#4605).
-- Busy Claude Code and Pi seats get a mail hint after a tool batch (#4615, #4616). The owner approved the exact `PostToolBatch` entry for `~/.claude/settings.json` on 2026-12-30.
-- `rh state`, `repo-harness-hook state-snapshot` and the `interfaces/` directory of the package are gone (#4652). The owner confirmed this for 0.46.0 on 2026-12-31.
-- `rh mcp`, its plugin and the Operator and Desktop MCP panel are gone (#4646). `rh mail mcp` stays.
-- Colab, Obsidian, `rh strategy` and three skills are gone (#4643). The owner confirmed on 2026-12-30 that the Obsidian skills can go.
-- Three seat-only hooks exit early in other sessions (#4637). The owner accepted the POSIX and Windows forms at `4725d343` for this release on 2026-12-30.
-- The environment chat masks credentials in headers, flags, nested commands, JSON text, argument lists and configuration files (#4627, #4648, #4650). Version 0.45.0 shows many of these forms.
-- The archctx and archctx-contracts pins move to 0.22.0 (#4559).
-- Desktop has new map, chat and conversation views (#4553, #4555, #4557, #4558, #4561, #4617, #4618, #4634, #4639, #4640) and its own CLI and Bun (#4542). The npm package does not contain the Desktop app.
-- Shadow Advisory (#4602) came and went between the two releases. No release contains it.
+- Whiteboard, feature tree, architecture view, notes and owner-directed PM conversation. The PM uses RH commands under existing acceptance and green CI; public issue text can influence the PM but is not owner authorization. (#4620, #4687, #4698, #4699, #4702)
+- Direct Development and EDD guidance, one acceptance record, no new compulsory gate. (#4605, #4744)
+- Retire RH sandbox wrappers, command/edit hooks, redundant scans and injected tool guards; host-native permissions apply. Fingerprint reports identity; existing RH pre-push and explicit protected-path checks remain. (#4710, #4713, #4718, #4724, #4727, #4749)
+- Remove retired CLI surfaces and skills (`rh state`, `rh mcp`, `rh capability`, `rh strategy`), not `rh mail mcp`; remove unused running-unit absorption, not live dispatch. (#4643, #4646, #4652, #4664, #4755)
+- Separate draft checks from protected Required CI, skip empty affected shards and narrow only proven dependency/tested-merge-parent selection. Risk-based independent review and Required CI remain; automated GitHub Codex review is advisory. (#4747, #4750, #4753, #4754)
+- Terminal installer verifies Desktop archive, supplies CLI and Bun, migrates global Bun CLI with rollback, prunes only recorded old backups after success. Include Rust, npm, font and Bun license material. (#4545, #4662, #4705)
+- Keep `archctx` and `archctx-contracts` at `0.22.0`. New SDK/back end, permanent project PM/OAR execution, Persona Tester and optimizer are design/future work, not shipped implementations. (#4732, #4740, #4741, #4742)
 
-See the [changelog](../../docs/CHANGELOG.md) for the full scope.
+See [changelog](../../docs/CHANGELOG.md). Historical environment-chat masking fixes are not assurance that PM conversation text cannot contain credentials. Keep credentials out of prompts/public content.
 
 ## Why a minor version
 
-It adds commands, a document and a hook. Four contracts break: an older pair of review comments no longer accepts an open pull request, the retired plugins, skills and `rh strategy` are gone, `rh mcp` is gone, and `rh state` is gone.
+Adds project direction and terminal Desktop installer; removes obsolete RH tool-interception and CLI surfaces. Host runtime controls its permissions; acceptance and explicit verification boundaries remain.
 
 ## Upgrade
 
-1. Update from 0.38.0 or later with `rh update --version 0.46.0`. An older host follows the bridge instructions through 0.40.2 first.
-2. On 0.44.1, preview `rh upgrade --registered` before the update if a repository still has files from releases before 0.38.0. Version 0.45.0 removed that cleanup.
-3. Publish again the review of each open pull request that was accepted with the older two comments.
-4. The update removes the unchanged copies of the retired skills. It keeps an edited copy and names its path. Delete that copy if you do not need it.
-5. If you registered the `rh mcp` server by hand, remove the `repo-harness` server from `~/.claude.json` and `~/.codex/config.toml`. The update does not change that entry.
-6. Change a script that calls `rh state` to `rh status --json` or `rh doctor --json`. The old command fails and names no replacement.
-7. In Codex, run `/hooks` and trust the changed `UserPromptSubmit.inbox` command.
-8. Check `rh --version`, `rh doctor` and `rh setup check`. Restart open Claude Code sessions, so that they load the new hook.
+1. Match Desktop archive and checksum to public 0.46.0 GitHub Release. Raw-main installer cannot fetch them before publication. Existing standalone CLI remains available for hosts without Desktop.
+2. Standalone CLI: `rh update --version 0.46.0` from 0.38.0 or later; older hosts follow the bridge through 0.40.2. On 0.44.1, preview `rh upgrade --registered` if a repository retains pre-0.38.0 files.
+3. For Desktop migration/replacement, rerun the platform terminal installer pinned to 0.46.0. If interruption leaves `rh` missing, rerun it. Confirm app/CLI version, `rh doctor`, `rh setup check`, app launch/CLI readback and newest installer-recorded backup. Preserve other backups; follow printed recovery/PATH instructions.
+4. `rh update` without `--no-hooks`, reload agents and inspect native permissions. In Codex, `/hooks` and trust only expected managed inbox change; restart Claude Code sessions.
+5. Replace removed CLI callers (`rh status --json` or `rh doctor --json` for `rh state`; other replacements in changelog); remove manually registered retired `rh mcp` if applicable. Follow printed `pi remove` instruction if `pi-antigravity-acp-provider` still exists. Edited retired skills remain and are named.
+6. Republish older two-comment review records for open PRs. Existing acceptance is not waived.
 
 ## Acceptance environment
 
-The PR records the frozen head, `Required / CI` and both rehearsal runs. The rehearsal lane is `release-rehearsal` of `probe.yml` on `ubuntu-latest` and `macos-15-intel`. Both runs must print `TARBALL SERVED repo-harness 0.46.0` and `[rehearsal] OK: 0.45.0 -> 0.46.0`.
+Owner carried prior installer review on 2027-01-01 HKT. Installer squash `2d5d2ab83968ddaa4d1287306cc28e4583c2d6d2` push CI passed; backup-cleanup candidate `41cb2a8098a8b737ac599fde35979589a9584d0c` same tree as source main passed [Required CI 53019179422](https://github.com/aimpact-inc/repo-harness/actions/runs/53019179422) and Desktop Linux UI/type/test; main push CI [53020068372](https://github.com/aimpact-inc/repo-harness/actions/runs/53020068372) passed. These are not release native package receipts.
 
-- `bun scripts/check-released-managed-values.ts` and `bun scripts/check-changelog-released-sections.ts --base origin/main` must pass on the head.
-- The consumer architecture smoke is the case in `tests/hook-runtime.test.ts` that expects one architecture line for a registry consumer without code facts or a projection manifest (#850).
+| Evidence | Status |
+| --- | --- |
+| Exact release prep Required CI and final main daily/full CI | Pending |
+| `desktop.yml` exact release tree, four archives + SHA-256 files | Pending |
+| `probe.yml` release-rehearsal Ubuntu + macOS Intel, same unpublished candidate | Pending |
+| Local archive installation, app launch, CLI readback, one-backup outcome and post-publication downloader smoke | Pending |
+| Consumer #850 architecture smoke (`tests/hook-runtime.test.ts`) | Pending exact release evidence |
+| Skill eval full_test_count / dry_run_ratio / grader_pass_rate / effectiveness_authority | Evidence unavailable |
+
+Rehearsals must record state lines, `TARBALL SERVED repo-harness 0.46.0` and `[rehearsal] OK: 0.45.0 -> 0.46.0`. Check `bun scripts/check-released-managed-values.ts`, `bun scripts/check-changelog-released-sections.ts --base origin/main`, `bun run check:release`; record readiness yellow flags/repair commands. Verify archive license material and checksums. Historical packaging and Desktop PR CI are not current release build evidence.
 
 ## Risks and limits
 
-- The rehearsal starts from 0.45.0. The owner's host has 0.44.1, so its update also applies the changes of 0.45.0.
-- No skill evaluation is recorded for this release. The evidence is unavailable.
-- The trial of the whiteboard (#4619) used simulated files. It did not show that the whiteboard saves owner time.
-- The environment chat does not mask a credential in a request body or a JSON key such as `{"token":"..."}` (#4627). Keep credentials out of hook commands.
-- The Windows forms of the three changed hooks (#4637) did not run in a real `cmd.exe` or PowerShell. An empty `REPO_HARNESS_SEAT` can skip the seat tool check in CMD.
-- The hook adoption of #4637 also accepts a hand-made mix of the new check and an old marker, without an install record. It is a P2 for a later release.
-- The mail hint on Antigravity was measured but not changed.
+- Raw-main installer needs matching public assets. Old released CLI path remains available until 0.46.0 publication; do not manually delete backups the installer does not own.
+- Rehearsals start from 0.45.0 while candidate is absent from npm. Owner checks local installation's actual version before updating from older releases.
+- Public issue text is untrusted, not grant of action authority; no transcript redaction guarantee. Whiteboard trial used simulated files, not measured user-attention or conversion evidence.
+- Persistent PM/OAR execution, Persona Tester, optimizer and new ArchContext SDK consumer are not shipped. Projection follows normal rolling generation.
 
 ## Owner steps
 
-Follow [Owner Release GO](../../docs/reference-configs/release-deploy.md#owner-release-go).
+The owner runs publication locally following [Owner Release GO](../../docs/reference-configs/release-deploy.md#owner-release-go), after evidence is green on the bound release tree. Dot has not published npm, tag or GitHub Release.
 
 ## Rollback
 
-Before publication, revert the release PR. After publication, keep the tag and issue a corrective patch.
+Before publication revert release prep; if terminal cutover itself must be withdrawn, revert installer and backup-cleanup commits in reverse order. After publication keep tag and issue corrective patch.

@@ -1,5 +1,6 @@
 import { globalConfigurationPath, mutateGlobalConfiguration, restoreGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { retryWindowsSharingRace } from '../../effects/atomic-append';
+import { isDesktopRuntime } from './desktop';
 import { bunGlobalPackageRoot, expectedSkillProjections } from './skill-projection';
 import { configurationReceiptPath } from './configuration-ownership';
 import { expectedOf, hostConfigPaths, hostConfigPathsAt, hostPathKey, observeFile, putVault, readLedger, removeTarget, replaceTarget, resolveHostPath, writeLedger, type HostConfigPaths } from '../../effects/host-config/store';
@@ -582,14 +583,20 @@ export function effectiveSkillRoots(plugins: readonly PluginId[], env: NodeJS.Pr
   return [roots.codex, roots.claude, roots.pi].filter((root): root is string => root !== null);
 }
 
-/** Only rh runtime files and the Bun package have whole-file snapshots. */
-export function installProfileTransactionPaths(env: NodeJS.ProcessEnv = process.env): readonly string[] {
+/**
+ * Only rh runtime files and the Bun package have whole-file snapshots. Desktop installs no Bun package, so it leaves the
+ * global Bun files out: a rollback would undo what another process did there. It still removes the retired command.
+ */
+export function installProfileTransactionPaths(env: NodeJS.ProcessEnv = process.env, desktop = isDesktopRuntime()): readonly string[] {
   const home = requireHome(env);
   const bunRoot = env.BUN_INSTALL ?? join(home, '.bun');
   return [
-    ...['rh', RETIRED_CLI_NAME, 'archctx'].map(name => join(bunRoot, 'bin', name)),
-    ...['package.json', 'bun.lock', 'bun.lockb'].map(name => join(bunRoot, 'install/global', name)),
-    ...['repo-harness', ...ARCHCTX_PACKAGES].map(name => join(bunRoot, 'install/global/node_modules', name)),
+    join(bunRoot, 'bin', RETIRED_CLI_NAME),
+    ...(desktop ? [] : [
+      ...['rh', 'archctx'].map(name => join(bunRoot, 'bin', name)),
+      ...['package.json', 'bun.lock', 'bun.lockb'].map(name => join(bunRoot, 'install/global', name)),
+      ...['repo-harness', ...ARCHCTX_PACKAGES].map(name => join(bunRoot, 'install/global/node_modules', name)),
+    ]),
     globalConfigurationPath(env), installProfileStatePath(env), configurationReceiptPath(home), hostConfigPaths(env).ledger,
     ...(process.platform === 'win32' ? [windowsProtectedHelperConfigPath()] : []),
   ];
@@ -782,7 +789,8 @@ function settleOrphanedTransactions(transactionRoot: string, env: NodeJS.Process
     if (owner === 'invalid' || exclusiveDirectoryLockOwnerLiveness({ lockPath: directory, pid: owner.pid, startTime: owner.startTime, token: '' }) !== 'dead') continue;
     for (const entry of readdirSync(directory)) {
       const host = /^\d+$/.test(entry) ? owner.paths[Number(entry)] : undefined;
-      if (host !== undefined && installProfileTransactionPaths(env).includes(host)) settleTransactionCopy(join(directory, entry), host, env);
+      // The stopped run can be of a CLI from before Desktop.
+      if (host !== undefined && installProfileTransactionPaths(env, false).includes(host)) settleTransactionCopy(join(directory, entry), host, env);
     }
     if (readdirSync(directory).every((entry) => entry === TRANSACTION_OWNER || entry === RETIRED_STAGED_SKILLS || (entry === SELF_IGNORE_NAME && isSelfIgnoreGuard(join(directory, entry))))) rmSync(directory, { recursive: true, force: true });
     else process.stderr.write(`[install] kept incomplete transaction for recovery: ${directory}\n`);
@@ -1016,6 +1024,23 @@ function removeOwnedSkillLockEntries(env: NodeJS.ProcessEnv, skillNames: Readonl
 }
 
 /**
+ * What a switch to `plugins` does with each recorded Pi package entry. Only an entry that the ledger records under
+ * owner `pi`, as rh wrote it, is rh's to remove. A switch that keeps Pi changes none.
+ */
+export function planPiPackageSwitch(plugins: readonly PluginId[], env: NodeJS.ProcessEnv) {
+  if (plugins.includes('pi')) return [];
+  return [...recordedPiPackages(env)].map(([source, recorded]) => ({ source, recorded, action: piPackageRemoval(source, recorded, env) }));
+}
+
+export function formatPiPackageSwitchPreview(entries: ReturnType<typeof planPiPackageSwitch>): string[] {
+  return entries.map(({ source, action }) => ({
+    remove: `[pi] would remove the package entry from the Pi settings: ${source}`,
+    released: `[pi] would give up the record of a package entry that is not in the Pi settings: ${source}`,
+    edited: `[pi] would refuse the plugin switch, because the package entry changed since rh wrote it: ${source}`,
+  })[action]);
+}
+
+/**
  * Remove the owned paths and Pi packages of each plugin that the target
  * selection drops. A changed path stops the switch. The gate undoes each path
  * and drops its record, and keeps its entry in `transaction` for a rollback.
@@ -1034,17 +1059,39 @@ function removeRetiredOwnedSurfaces(
   if (planned) throw refusal(planned);
   const ownedSkills = new Set(selectionOwnedSkillNames(loadSkillSurfaceCatalog()));
   const removedSkills = new Set(retired.filter((key) => records[key]!.host === 'staged' && ownedSkills.has(basename(key))).map((key) => basename(key)));
-  // Only an entry that the ledger records under owner `pi`, as rh wrote it, is rh's to remove.
-  const piPackages: ReadonlyMap<string, string> = plugins.includes('pi') ? new Map() : recordedPiPackages(env);
-  const editedPi = [...piPackages].find(([source, recorded]) => piPackageRemoval(source, recorded, env) === 'edited');
+  const piPackages = planPiPackageSwitch(plugins, env);
+  const editedPi = piPackages.find(({ action }) => action === 'edited');
   if (editedPi) {
-    throw new Error(`refusing plugin switch because managed surface drifted: ${editedPi[0]}. rh does not delete an edited entry. Remove its entry from packages in ${piSettingsPath(env)} and run the command again.`);
+    throw new Error(`refusing plugin switch because managed surface drifted: ${editedPi.source}. rh does not delete an edited entry. Remove its entry from packages in ${piSettingsPath(env)} and run the command again.`);
   }
-  for (const [source, recorded] of piPackages) removePiPackage(source, recorded, env);
+  for (const { source, recorded } of piPackages) removePiPackage(source, recorded, env);
   const changed = openHostConfigGate({ env }).revertPaths(retired, { transaction }).find((entry) => entry.action === 'kept_edited');
   if (changed) throw refusal(changed.path);
   removeOwnedSkillLockEntries(env, removedSkills);
-  return [...piPackages.keys(), ...retired];
+  return [...piPackages.map(({ source }) => source), ...retired];
+}
+
+/** Partition recorded retired-plugin skills into edited copies kept on disk and removable entries. */
+export function planRetirePluginSkills(env: NodeJS.ProcessEnv = process.env): {
+  readonly kept: readonly string[];
+  readonly removable: readonly string[];
+  readonly records: PathRecords;
+} {
+  const isRetired = retiredPluginSkillRecordCheck(env);
+  const records = readPathRecords(env);
+  const retired = Object.keys(records).filter((key) => isRetired(key, records[key]!));
+  const kept = retired.filter((key) => lstatExists(key) && !pathRecordIsCurrent(key, records[key]!, 'refresh'));
+  const removable = retired.filter((key) => !kept.includes(key));
+  return { kept, removable, records };
+}
+
+/** The files on disk that `retirePluginSkills` removes, for a dry run. A record of an absent entry changes no file. */
+export function previewRetiredPluginSkills(env: NodeJS.ProcessEnv): readonly string[] {
+  return planRetirePluginSkills(env).removable.filter(lstatExists);
+}
+
+export function formatRetiredPluginSkillPreview(paths: readonly string[]): string[] {
+  return paths.map((path) => `[plugins] would remove the skill of a removed plugin: ${path}`);
 }
 
 /**
@@ -1052,13 +1099,9 @@ function removeRetiredOwnedSurfaces(
  * An unchanged entry goes. An edited one stays with its record, so a later update or uninstall still reports it.
  */
 export function retirePluginSkills(env: NodeJS.ProcessEnv, transaction: string) {
-  const isRetired = retiredPluginSkillRecordCheck(env);
-  const records = readPathRecords(env);
-  const retired = Object.keys(records).filter((key) => isRetired(key, records[key]!));
-  if (!retired.length) return [];
+  const { kept, removable, records } = planRetirePluginSkills(env);
+  if (!kept.length && !removable.length) return [];
   // An update that only finds kept copies writes nothing.
-  const kept = retired.filter((key) => lstatExists(key) && !pathRecordIsCurrent(key, records[key]!, 'refresh'));
-  const removable = retired.filter((key) => !kept.includes(key));
   const entries: HostConfigRevertEntry[] = kept.map((path) => ({ path, action: 'kept_edited' }));
   // Current plugins refresh a device number that changed at a reboot. A retired one has no writer.
   if (removable.length) entries.push(...openHostConfigGate({ env }).revertPaths(removable, { transaction, allowDeviceChange: true }));
@@ -1496,8 +1539,7 @@ function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: 
   const coreFacades = ownedProbeSkills(catalog, 'core', profile).filter(pkg => pkg.kind === 'facade');
   return probe({
     'cli': executableEvidence('rh', env),
-    // The mutation guard is an in-process handler bundled in the canonical copy.
-    'guards': allOrNone(home, hosts, ['src/cli/hook/mutation-guard.ts', 'scripts/contract-worktree.sh'], env),
+    'guards': allOrNone(home, hosts, ['scripts/contract-worktree.sh'], env),
     'handoff': canonicalEvidence(home, hosts, ['references/handoff.md'], env),
     ...(profile === 'local' || adapters.length > 0 ? { 'host-adapters': adapters } : {}),
     'workflow': canonicalEvidence(home, hosts, ['src/core/workflow/profile.ts'], env),

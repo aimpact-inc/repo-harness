@@ -34,41 +34,10 @@
       ]
     }
   },
-  "cutoverClosure": {
-    "protocol": 1,
-    "categories": [
-      "old_implementation",
-      "callers",
-      "fallback",
-      "tests",
-      "docs_and_projections",
-      "compatibility_expiry"
-    ],
-    "dispositions": [
-      "removed",
-      "migrated",
-      "retained_with_reason",
-      "not_applicable"
-    ],
-    "selectorKinds": [
-      "path",
-      "relation",
-      "symbol"
-    ],
-    "errorCodes": [
-      "refactor_closure_residue",
-      "refactor_closure_incomplete",
-      "refactor_closure_missing"
-    ],
-    "authority": "scripts/cutover-closure.ts",
-    "evidenceKind": "cutover_closure"
-  },
   "helpers": {
     "runtimeDirectory": "package:scripts",
     "scripts": [
-      "new-spec.sh",
       "init-project.sh",
-      "cutover-closure.ts",
       "contract-worktree.sh",
       "contract-worktree-runtime.ts",
       "acceptance-receipt.ts",
@@ -87,28 +56,19 @@
       "install-agent-fleet.sh",
       "check-context-files.sh",
       "check-skill-version.ts",
-      "select-agent-context-blocks.sh",
-      "evidence-gc.ts",
       "workflow-contract.ts",
       "inspect-project-state.ts",
-      "capability-resolver.ts",
-      "capability-config.ts",
-      "decision-trail.ts"
+      "capability-resolver.ts"
     ],
     "internal": [
-      "capability-config",
-      "capability-resolver",
       "contract-worktree",
       "contract-worktree-runtime",
-      "select-agent-context-blocks",
       "ship-worktrees",
       "verification-plan",
       "verify-sprint"
     ],
     "descriptions": {
-      "new-spec": "Create docs/spec.md from the product spec template",
       "init-project": "Create a new project for a stack plan code A-K from assets/plan-map.json",
-      "cutover-closure": "Verify explicit refactor cutover closure against an exact Git candidate head",
       "contract-worktree": "Start, clean up, sweep, or inspect an isolated worktree",
       "acceptance-receipt": "Record, project, or verify the single structured semantic acceptance authority",
       "change-assessment": "Prepare or validate deterministic final-subject review selection evidence",
@@ -126,13 +86,9 @@
       "install-agent-fleet": "Install or sync the packaged agent fleet into the target host",
       "check-context-files": "Scan AGENTS.md and CLAUDE.md files for risky embedded instructions",
       "check-skill-version": "Check repo-harness version consistency and project migration status",
-      "select-agent-context-blocks": "List capability-prefix directories to load as agent context blocks",
-      "evidence-gc": "Reclaim superseded evidence checkpoints and Stop run summaries beyond retention",
       "workflow-contract": "Load and print the resolved workflow contract as JSON",
       "inspect-project-state": "Detect legacy contract drift and produce an initialize, migrate, audit, or repair plan",
       "capability-resolver": "List, match, validate, or export capability registry entries",
-      "capability-config": "Register a new capability prefix and sync its contract files",
-      "decision-trail": "Record decisions in the evidence ledger and render their TSV or Markdown view",
       "contract-worktree-runtime": "Bind Git-owned task worktrees to Herdr and close recorded runtime before checkout cleanup"
     },
     "dir": "package:scripts",
@@ -384,7 +340,7 @@
             ".ai/context/capability-source-map.json",
             "docs/spec.md"
           ],
-          "summary": "Remove the capability source map without entries and the product spec placeholder when Git HEAD holds the same bytes; the first real entry or spec creates the file again.",
+          "summary": "Remove the capability source map without entries and the product spec placeholder when Git HEAD holds the same bytes.",
           "retiredBy": "4447",
           "location": "project"
         },

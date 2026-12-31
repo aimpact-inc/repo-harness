@@ -28,12 +28,12 @@ function writeInstallStateFixture(plugins: readonly PluginId[]): void {
 }
 
 describe('status command (Phase 1C)', () => {
-  test('reports CLI version + 10 routes with correct per-event breakdown', () => {
+  test('reports CLI version + 6 routes with correct per-event breakdown', () => {
     withTempHome('repo-harness-status', () => {
       const r = runStatus();
       expect(r.cli.version).toBeTruthy();
-      expect(r.routes.total).toBe(10);
-      expect(r.routes.byEvent.PreToolUse).toBe(5);
+      expect(r.routes.total).toBe(6);
+      expect(r.routes.byEvent.PreToolUse).toBe(1);
       expect(r.routes.byEvent.PostToolUse).toBeUndefined();
       expect(r.routes.byEvent.SessionStart).toBe(1);
       expect(r.routes.byEvent.UserPromptSubmit).toBe(1);
@@ -55,7 +55,7 @@ describe('status command (Phase 1C)', () => {
       for (const t of r.targets.filter(target => target.id !== 'antigravity')) {
         expect(t.alreadyConfigured).toBe(false);
         expect(t.managedEntryCount).toBe(0);
-        expect(t.expectedEntryCount).toBe(t.id === 'codex' ? 5 : 8);
+        expect(t.expectedEntryCount).toBe(t.id === 'codex' ? 4 : 5);
         expect(t.projection?.error).toContain('bun add -g repo-harness');
       }
     });
@@ -68,10 +68,10 @@ describe('status command (Phase 1C)', () => {
       const codex = r.targets.find((t) => t.id === 'codex')!;
       expect(codex.alreadyConfigured).toBe(true);
       expect(codex.managedEntryCount).toBe(codex.expectedEntryCount);
-      expect(codex.managedEntryCount).toBe(5);
+      expect(codex.managedEntryCount).toBe(4);
       const claude = r.targets.find((t) => t.id === 'claude')!;
       expect(claude.managedEntryCount).toBe(claude.expectedEntryCount);
-      expect(claude.managedEntryCount).toBe(8);
+      expect(claude.managedEntryCount).toBe(5);
     });
   });
 
@@ -126,33 +126,33 @@ describe('status command (Phase 1C)', () => {
 
   test('reports matcher, type, and command field drift by route', () => {
     withTempHome('repo-harness-status', () => {
-      runInstall({ target: 'codex', location: 'global' });
-      const configPath = path.join(process.env.HOME!, '.codex', 'hooks.json');
+      runInstall({ target: 'claude', location: 'global' });
+      const configPath = path.join(process.env.HOME!, '.claude', 'settings.json');
       const config = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as {
         hooks: Record<string, Array<{
           matcher?: unknown;
           hooks: Array<{ type?: unknown; command?: unknown; timeout?: unknown }>;
         }>>;
       };
-      const edit = config.hooks.PreToolUse.find((entry) => entry.matcher === 'Edit|Write')!;
-      edit.matcher = 'Edit';
-      edit.hooks[0].type = 'script';
-      edit.hooks[0].command = `${edit.hooks[0].command}; changed`;
+      const entry = config.hooks.PreToolUse.find((entry) => entry.matcher === 'Agent')!;
+      entry.matcher = 'Edit';
+      entry.hooks[0].type = 'script';
+      entry.hooks[0].command = `${entry.hooks[0].command}; changed`;
       fs.writeFileSync(configPath, JSON.stringify(config));
 
-      const codex = runStatus().targets.find((target) => target.id === 'codex')!;
+      const codex = runStatus().targets.find((target) => target.id === 'claude')!;
       expect(codex.projection?.mismatches).toEqual(expect.arrayContaining([
-        expect.objectContaining({ event: 'PreToolUse', routeId: 'edit', field: 'matcher' }),
-        expect.objectContaining({ event: 'PreToolUse', routeId: 'edit', field: 'type' }),
-        expect.objectContaining({ event: 'PreToolUse', routeId: 'edit', field: 'command' }),
+        expect.objectContaining({ event: 'PreToolUse', routeId: 'subagent', field: 'matcher' }),
+        expect.objectContaining({ event: 'PreToolUse', routeId: 'subagent', field: 'type' }),
+        expect.objectContaining({ event: 'PreToolUse', routeId: 'subagent', field: 'command' }),
       ]));
     });
   });
 
   test('reports missing, duplicate, and unexpected managed routes', () => {
     withTempHome('repo-harness-status', () => {
-      runInstall({ target: 'codex', location: 'global' });
-      const configPath = path.join(process.env.HOME!, '.codex', 'hooks.json');
+      runInstall({ target: 'claude', location: 'global' });
+      const configPath = path.join(process.env.HOME!, '.claude', 'settings.json');
       const config = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as {
         hooks: Record<string, Array<{
           matcher?: unknown;
@@ -171,11 +171,11 @@ describe('status command (Phase 1C)', () => {
       config.hooks.PreToolUse.push(config.hooks.PreToolUse[0]);
       fs.writeFileSync(configPath, JSON.stringify(config));
 
-      const projection = runStatus().targets.find((target) => target.id === 'codex')!.projection!;
+      const projection = runStatus().targets.find((target) => target.id === 'claude')!.projection!;
       expect(projection.status).toBe('drift');
       expect(projection.mismatches).toEqual(expect.arrayContaining([
         expect.objectContaining({ kind: 'missing', event: 'Stop', routeId: 'default' }),
-        expect.objectContaining({ kind: 'duplicate', event: 'PreToolUse', routeId: 'edit' }),
+        expect.objectContaining({ kind: 'duplicate', event: 'PreToolUse', routeId: 'subagent' }),
         expect.objectContaining({ kind: 'unexpected', event: 'SessionStart', routeId: 'unknown' }),
       ]));
     });
@@ -207,8 +207,8 @@ describe('status command (Phase 1C)', () => {
 
         const report = runStatus();
         const codex = report.targets.find((target) => target.id === 'codex')!;
-        expect(codex.managedEntryCount).toBe(5);
-        expect(codex.expectedEntryCount).toBe(5);
+        expect(codex.managedEntryCount).toBe(4);
+        expect(codex.expectedEntryCount).toBe(4);
         expect(report.installState).toMatchObject({ recorded: true, plugins, selection: plugins === FULL_PLUGINS ? 'all' : plugins });
       });
     }
@@ -331,7 +331,7 @@ describe('status command (Phase 1C)', () => {
       expect(() => JSON.parse(json)).not.toThrow();
       const parsed = JSON.parse(json);
       expect(parsed.cli).toBeDefined();
-      expect(parsed.routes.total).toBe(10);
+      expect(parsed.routes.total).toBe(6);
     });
   });
 
@@ -339,7 +339,7 @@ describe('status command (Phase 1C)', () => {
     withTempHome('repo-harness-status', () => {
       const r = runStatus();
       expect(r.installState).toEqual({ recorded: false });
-      expect(r.targets.find((target) => target.id === 'codex')?.expectedEntryCount).toBe(5);
+      expect(r.targets.find((target) => target.id === 'codex')?.expectedEntryCount).toBe(4);
       const text = formatStatus(r, false);
       expect(text).toContain('Install state:');
       expect(text).toContain('(not recorded)');
@@ -383,7 +383,7 @@ describe('status command (Phase 1C)', () => {
       expect(r.installState.recorded).toBe('invalid');
       expect(r.installState).toMatchObject({ code: 'install_state_invalid', path: statePath });
       expect(r.installState).not.toEqual({ recorded: false });
-      expect(r.targets.find((target) => target.id === 'codex')?.expectedEntryCount).toBe(5);
+      expect(r.targets.find((target) => target.id === 'codex')?.expectedEntryCount).toBe(4);
       const text = formatStatus(r, false);
       expect(text).toContain('(install_state_invalid)');
       expect(text).not.toContain('(not recorded)');

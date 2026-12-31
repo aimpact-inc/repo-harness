@@ -14,6 +14,7 @@ import { hostConfigPaths } from '../effects/host-config/store';
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
 import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, previewRuntimeBlocks, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
+import { desktopInstallerCommand, hasDesktopArchive, isDesktopRuntime } from './installer/desktop';
 import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
 import { prepareHostState, withHostStateLock } from './installer/host-state';
 import { PLUGIN_IDS, type PluginId } from '../core/skill-surface/plugin-manifest';
@@ -28,7 +29,6 @@ import { assertPluginCommandSelected, declareArchitectureSelection, pluginSelect
 import { assertCommandRunsInEnvironment, declareCommandEnvironment, localOnlyCommandPaths } from './installer/command-environment';
 import { buildHerdrCommand } from './commands/herdr';
 import { buildEventsCommand } from './commands/events';
-import { buildCapabilityCommand } from './commands/capability';
 import { buildDocsCommand } from './commands/docs';
 import { buildConfigCommand } from './commands/config';
 import { buildMailCommand } from './commands/board/mail';
@@ -67,7 +67,8 @@ import { buildRetentionCommand, type RetentionPorts } from './commands/retention
 import { formatSecurityScan, recordReviewedFindings, runSecurityScan, SecurityReviewError } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
-import { formatRetiredWazaHostSurfaceEntry, installStateStatus, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
+import { formatRetiredPluginSkillPreview, formatRetiredWazaHostSurfaceEntry, installStateStatus, previewRetiredPluginSkills, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
+import { formatRetiredPiProviderPreview, planRetiredPiProvider } from './installer/pi-package';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { runAdoptionPlan } from './commands/adoption-plan';
@@ -364,7 +365,8 @@ export function buildProgram(): Command {
           const waza = previewWazaHostConfigRetirement(env, target);
           const hostConfig = {
             ...adapters,
-            items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement), ...waza.items],
+            // The update releases the Waza records before the adapter runs, so the adapter leaves those links.
+            items: [...adapters.items.filter(item => !waza.items.some(released => released.path === item.path)), ...antigravitySeatAgentUpdateItems(retirement), ...waza.items],
             unplanned: [...adapters.unplanned, ...waza.unplanned],
           };
           if (rawOpts.json) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
@@ -407,9 +409,12 @@ export function buildProgram(): Command {
             ...(cloud ? retireClaudeHookAdapters(process.env, true).items : [])],
           unplanned: [...adapters.unplanned, ...waza.unplanned],
         };
-        if (rawOpts.json === true) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
+        const retiredPluginSkills = previewRetiredPluginSkills(process.env);
+        const retiredPiProvider = planRetiredPiProvider(process.env);
+        if (rawOpts.json === true) console.log(JSON.stringify({ host_config: hostConfig, removed_plugin_skills: retiredPluginSkills, released_pi_packages: retiredPiProvider, candidate_changes: 'unavailable' }, null, 2));
         else {
           for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
+          for (const line of [...formatRetiredPluginSkillPreview(retiredPluginSkills), ...formatRetiredPiProviderPreview(retiredPiProvider)]) console.log(line);
           console.log('[update] dry run: the current local host changes only; candidate-version changes are unavailable in a dry run');
         }
         process.exit(0);
@@ -431,6 +436,8 @@ export function buildProgram(): Command {
         overrides,
       });
       if (result.exitCode === 0) {
+        // Update never moves a host to Desktop by itself.
+        if (!cloud && !isDesktopRuntime() && hasDesktopArchive()) result.lines.push(`[update] Desktop is available for this host. To install it: ${desktopInstallerCommand()}`);
         result.lines.push(updateLeftoverSummary(process.cwd(), rawOpts.cli !== false));
         result.lines.push(updateRegisteredUpgradeSummary(process.cwd(), rawOpts.cli !== false));
       }
@@ -528,7 +535,6 @@ export function buildProgram(): Command {
 
   program.addCommand(pluginCommand(buildHerdrCommand(), 'peer-runtime'));
   program.addCommand(pluginCommand(buildEventsCommand(), 'peer-runtime'));
-  program.addCommand(buildCapabilityCommand());
   program.addCommand(buildDocsCommand());
   program.addCommand(buildConfigCommand());
   const mail = buildMailCommand();

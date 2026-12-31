@@ -256,11 +256,14 @@ export function architectureActionRow(summary: Pick<ArchitectureSummary, 'status
   return row;
 }
 
+/** The workflows whose fixed-main runs ci-report.yml reports. */
+const REPORTED_WORKFLOWS: readonly unknown[] = ['.github/workflows/ci.yml', '.github/workflows/desktop.yml'];
+
 export async function reportCI(repo: string, runId: number, api: GitHubAPI, architecture?: ArchitectureInput, testReports?: TestReportReader): Promise<CIReport> {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !positive(runId)) throw new Error('Invalid provider repository/run identity');
   const root = `/repos/${repo}`;
   const run = record(await api(`${root}/actions/runs/${runId}`), 'CI run');
-  if (run.id !== runId || run.path !== '.github/workflows/ci.yml' || run.head_branch !== 'main'
+  if (run.id !== runId || !REPORTED_WORKFLOWS.includes(run.path) || run.head_branch !== 'main'
     || typeof run.event !== 'string' || !['push', 'schedule', 'workflow_dispatch'].includes(run.event) || run.status !== 'completed'
     || !positive(run.run_attempt) || !validSha(run.head_sha) || typeof run.html_url !== 'string'
     || typeof run.created_at !== 'string' || typeof run.conclusion !== 'string'

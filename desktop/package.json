@@ -1,7 +1,7 @@
 {
   "name": "repo-harness-desktop",
   "productName": "Repo Harness",
-  "version": "0.2.0",
+  "version": "0.46.0",
   "private": true,
   "description": "Native desktop shell for the repo-harness Operator console",
   "type": "module",

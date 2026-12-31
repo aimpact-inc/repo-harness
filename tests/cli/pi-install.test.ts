@@ -9,14 +9,14 @@ import { installStateStatus, prepareInstallSelectionSwitch, readInstallState, ve
 import { ownedPath } from '../../src/effects/host-config/path-records';
 import { openHostConfigGate, rollbackHostConfigTransaction } from '../../src/effects/host-config/gate';
 import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
-import { hostConfigPaths } from '../../src/effects/host-config/store';
+import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { applyManagedHooks, buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { hostSkillRoot } from '../../src/effects/host-skill-roots';
 import { checkPiHost } from '../../src/cli/commands/doctor';
 import { dependencies } from '../../package.json';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
-import { installStateFixturePath, recordInstallOwnership, recordPiEntry, seedGlobalPackageFixture } from '../helpers/install-ownership';
+import { installStateFixturePath, recordInstallOwnership, recordPiEntries, recordPiEntry, seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
 import { bunGlobalPackageRoot } from '../../src/cli/installer/skill-projection';
 import { piAgentDir } from '../../src/effects/pi-agent-dir';
@@ -520,20 +520,58 @@ describe('Pi package and skill installation', () => {
     });
   });
 
-  test('the retirement removes the recorded antigravity-acp provider entry and releases an absent one', () => fixture(f => {
-    const retired = 'npm:pi-antigravity-acp-provider@0.1.23';
-    f.setPackages(['npm:other-package', retired]);
-    recordPiEntry(retired, f.env);
-    expect(ownedPiPackages(f.env)).toEqual([retired]);
-    expect(retirePiAntigravityAcpPackage(f.env)).toMatchObject({ status: 'ok', source: retired });
-    expect([f.packages(), ownedPiPackages(f.env)]).toEqual([['npm:other-package'], []]);
-    f.setPackages(['npm:other-package', retired]);
-    recordPiEntry(retired, f.env);
-    f.setPackages(['npm:other-package']);
-    expect(retirePiAntigravityAcpPackage(f.env)).toMatchObject({ status: 'ok', source: retired });
-    expect(ownedPiPackages(f.env)).toEqual([]);
+  const RETIRED_PROVIDER = 'npm:pi-antigravity-acp-provider@0.1.23';
+
+  test.each<[string, (f: ReturnType<typeof createFixture>) => void]>([
+    ['present', () => undefined],
+    ['absent', f => f.setPackages([f.source])],
+    ['edited', f => f.setPackages([f.source, { source: RETIRED_PROVIDER, extensions: [] }])],
+    ['in a file that is gone', f => rmSync(f.settings)],
+    ['in a malformed file', f => writeFileSync(f.settings, '{ "packages": [')],
+  ])('the retirement releases only the record of the antigravity-acp provider and leaves the settings unchanged (entry %s)', (_state, change) => fixture(f => {
+    f.setPackages([f.source, RETIRED_PROVIDER]);
+    recordPiEntries([f.source, RETIRED_PROVIDER], f.env);
+    change(f);
+    const before = existsSync(f.settings) ? readFileSync(f.settings, 'utf8') : null;
+    const step = retirePiAntigravityAcpPackage(f.env);
+    expect(step).toMatchObject({ status: 'ok', source: RETIRED_PROVIDER });
+    expect(step.detail).toContain(`pi remove ${RETIRED_PROVIDER}`);
+    expect(existsSync(f.settings) ? readFileSync(f.settings, 'utf8') : null).toBe(before);
+    expect(ownedPiPackages(f.env)).toEqual([f.source]);
     expect(retirePiAntigravityAcpPackage(f.env).status).toBe('skipped');
     expect(f.argv().some(args => args[0] === 'remove')).toBe(false);
+  }));
+
+  test('the retirement of the only Pi record drops the file record and keeps the entry', () => fixture(f => {
+    f.setPackages([RETIRED_PROVIDER]);
+    recordPiEntry(RETIRED_PROVIDER, f.env);
+    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('ok');
+    expect(readLedger(hostConfigPaths(f.env)).files).toEqual({});
+    expect(f.packages()).toEqual([RETIRED_PROVIDER]);
+  }));
+
+  test('a restore of a settings file that rh created keeps the released provider entry', () => fixture(f => {
+    rmSync(f.settings);
+    openHostConfigGate({ env: f.env }).delegate([{ path: f.settings, owner: 'pi', selectors: ['packages[npm:own-package]', `packages[${RETIRED_PROVIDER}]`] }],
+      () => f.write(f.settings, `${JSON.stringify({ packages: ['npm:own-package', RETIRED_PROVIDER] }, null, 2)}\n`));
+    expect(Object.values(readLedger(hostConfigPaths(f.env)).files)).toMatchObject([{ kind: 'created', external_change: false }]);
+    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('ok');
+    openHostConfigGate({ env: f.env }).revert([f.settings]);
+    expect([f.packages(), ownedPiPackages(f.env)]).toEqual([[RETIRED_PROVIDER], []]);
+  }));
+
+  test('a provider entry that the user installs after a rolled back update stays', () => fixture(f => {
+    f.setPackages([f.source, RETIRED_PROVIDER]);
+    recordPiEntries([f.source, RETIRED_PROVIDER], f.env);
+    f.setPackages([f.source]);
+    const paths = hostConfigPaths(f.env);
+    const ledger = readFileSync(paths.ledger);
+    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('ok');
+    // The parent of a failed update from an older release puts back the whole ledger, with the record of the provider.
+    writeFileSync(paths.ledger, ledger);
+    f.setPackages([f.source, RETIRED_PROVIDER]);
+    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('ok');
+    expect([f.packages(), ownedPiPackages(f.env)]).toEqual([[f.source, RETIRED_PROVIDER], [f.source]]);
   }));
 
   test('a failed staged write of the Pi settings keeps their bytes and the ownership record', () => fixture(f => {
@@ -683,7 +721,7 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
     });
   }));
 
-  test('setup checks the PATH Pi version and resolver without loading its public SDK entry', () => fixture(f => {
+  test('setup checks the PATH Pi version without loading its public SDK entry', () => fixture(f => {
     f.write(join(f.host, 'dist/index.js'), 'throw new Error("public SDK entry loaded");');
     const checks = checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.10.0' });
     expect(checks.find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'ok', version: '1.10.0' });
@@ -715,14 +753,10 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.8.0' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'fail', detail: expect.stringContaining('PI_HOST_UNSUPPORTED_VERSION: 1.8.0; minimum 1.9.0; upgrade the PATH pi') });
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '2.0.0' }).find(c => c.id === 'pi-cli-version')?.status).toBe('ok');
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '2.0.0-beta+build' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'ok', version: '2.0.0-beta+build' });
-    f.write(join(f.host, 'dist/core/tools/path-utils.js'), 'export const resolveToCwd = null;');
-    expect(checkPiHost(f.env).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' } });
     const empty = join(f.root, 'empty-package');
     mkdirSync(empty);
     expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_UNSUPPORTED_VERSION' } });
     f.write(join(empty, 'package.json'), JSON.stringify({ version: '1.9.0' }));
-    expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' } });
-    f.write(join(empty, 'dist/core/tools/path-utils.js'), 'export function resolveToCwd(path) { return path; }');
     expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'ok', capability: { state: 'ready' } });
     expect(checkPiHost({ ...f.env, PATH: '' }).every(c => c.status === 'na')).toBe(true);
   }));

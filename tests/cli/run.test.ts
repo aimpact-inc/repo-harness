@@ -119,34 +119,40 @@ describe("run command", () => {
     }
   }, 30_000);
 
-  test("capability routes forward arguments and helper exits; internal ids run nothing", () => {
+  test("rh run capability-resolver validates an adopted repository that has no scripts directory", () => {
     const tmp = mkdtempSync(join(tmpdir(), "repo-harness-capability-routes-"));
     try {
-      const marker = join(tmp, "ran");
-      for (const [route, helper, extension] of [
-        ["resolve", "capability-resolver", "ts"],
-        ["register", "capability-config", "ts"],
-        ["blocks", "select-agent-context-blocks", "sh"],
-      ]) {
-        const sourceRoot = writeSourceHelper(tmp, `${helper}.${extension}`, extension === "sh"
-          ? 'printf "%s\\n" "$@"; echo helper-error >&2; touch ran; exit 17\n'
-          : 'console.log(process.argv.slice(2).join("\\n")); console.error("helper-error"); require("fs").writeFileSync("ran", ""); process.exit(17);\n', [helper]);
-        const env = { ...process.env, REPO_HARNESS_SOURCE_ROOT: sourceRoot };
-        for (const id of [helper, `${helper}.${extension}`]) {
-          const refused = spawnSync("bun", [CLI, "run", id, "list"], { cwd: tmp, encoding: "utf-8", env });
-          expect(refused.status).toBe(2);
-          expect(refused.stderr).toContain(`Use \`rh capability ${route}\`.`);
-          expect(existsSync(marker)).toBe(false);
-        }
-        for (const args of [[], ["match", "--path", "a b.ts", "--help", "-h", "--", "literal"]]) {
-          const res = spawnSync("bun", [CLI, "capability", route, ...args], { cwd: tmp, encoding: "utf-8", env });
-          expect(res.status, res.stderr).toBe(17);
-          expect(res.stdout).toBe(`${args.join("\n")}\n`);
-          expect(res.stderr).toBe("helper-error\n");
-          rmSync(marker);
-        }
-        expect(listHelpers(packageRuntimeEnv()).map(item => item.id)).not.toContain(helper);
-      }
+      expect(spawnSync("git", ["init", "-q"], { cwd: tmp }).status).toBe(0);
+      mkdirSync(join(tmp, ".ai/context"), { recursive: true });
+      mkdirSync(join(tmp, "src"), { recursive: true });
+      const registry = join(tmp, ".ai/context/capabilities.json");
+      const capability = {
+        id: "app-core",
+        domain: "app",
+        name: "core",
+        prefixes: ["src"],
+        architecture_module: "app/core",
+        contract_files: { agents: "src/AGENTS.md", claude: "src/CLAUDE.md" },
+        lsp_profile: "typescript-lsp",
+        verification_hints: [],
+      };
+      writeFileSync(registry, `${JSON.stringify({ version: 1, capabilities: [capability] }, null, 2)}\n`);
+      const run = (...args: string[]) => spawnSync(
+        "bun",
+        [CLI, "run", "capability-resolver", ...args],
+        { cwd: tmp, encoding: "utf-8" },
+      );
+
+      expect(existsSync(join(tmp, "scripts"))).toBe(false);
+      const valid = run("validate", "--format", "text");
+      expect(valid.status, valid.stderr).toBe(0);
+      const matched = run("match", "--path", "src/index.ts", "--format", "json");
+      expect(matched.status, matched.stderr).toBe(0);
+      expect(matched.stdout).toContain("app-core");
+
+      writeFileSync(registry, "{\n");
+      expect(run("validate", "--format", "text").status).not.toBe(0);
+      expect(listHelpers(packageRuntimeEnv()).map(item => item.id)).toContain("capability-resolver");
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }, 30_000);
 
@@ -420,9 +426,9 @@ describe("run command", () => {
 
     expect(res.status).toBe(0);
     expect(res.stdout).toContain("Helpers:");
-    expect(res.stdout).toMatch(/new-spec\s+Create docs\/spec.md from the product spec template/);
+    expect(res.stdout).toMatch(/init-project\s+Create a new project for a stack plan code A-K from assets\/plan-map\.json/);
     expect(res.stdout).toContain("Planning & execution:");
-    expect(res.stdout.match(/cutover-closure/g)).toHaveLength(1);
+    expect(res.stdout).not.toMatch(/new-spec|cutover-closure|decision-trail|evidence-gc/);
     expect(res.stdout).toContain("Verification & maintenance:");
     expect(res.stdout).not.toContain("Factor lab:");
     expect(res.stdout).not.toMatch(/contract-worktree|ship-worktrees|worktree-merge-lib|verify-sprint|verification-plan|heartbeat-triage|factor-lab-/);

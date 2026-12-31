@@ -462,8 +462,6 @@ STANDALONE_REPO="$TMP_DIR/standalone-capability-repo"
 mkdir -p "$STANDALONE_REPO/scripts" "$STANDALONE_REPO/.ai/context" "$STANDALONE_REPO/apps/web"
 cp "$APP_DIR/node_modules/repo-harness/assets/templates/helpers/capability-resolver.ts" \
   "$STANDALONE_REPO/scripts/capability-resolver.ts"
-cp "$APP_DIR/node_modules/repo-harness/scripts/capability-config.ts" \
-  "$STANDALONE_REPO/scripts/capability-config.ts"
 cat >"$STANDALONE_REPO/.ai/context/capabilities.json" <<'REGISTRY_EOF'
 {
   "version": 1,
@@ -488,7 +486,6 @@ git -C "$STANDALONE_REPO" init -q -b main
 (cd "$ROOT" && node node_modules/typescript/bin/tsc \
   --ignoreConfig --noEmit --module Preserve --moduleResolution Bundler \
   --target ES2022 --strict --skipLibCheck --types bun-types \
-  "$STANDALONE_REPO/scripts/capability-config.ts" \
   "$STANDALONE_REPO/scripts/capability-resolver.ts")
 (cd "$STANDALONE_REPO" && bun scripts/capability-resolver.ts match \
   --path apps/web/index.ts --format json) >"$TMP_DIR/capability-match.json"
@@ -530,8 +527,6 @@ run_recorded_selection_hook() {
     exit 1
   fi
 }
-run_recorded_selection_hook PreToolUse edit \
-  "{\"session_id\":\"tarball-smoke\",\"hook_event_name\":\"PreToolUse\",\"cwd\":\"$TARGET_REPO\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TARGET_REPO/notes.txt\",\"content\":\"x\"}}"
 run_recorded_selection_hook Stop default \
   "{\"session_id\":\"tarball-smoke\",\"hook_event_name\":\"Stop\",\"cwd\":\"$TARGET_REPO\",\"stop_hook_active\":false}"
 
@@ -781,7 +776,6 @@ assertSeatsArgvRoute(seatsArgv.stdout, fail, 'seats argv gatekeeper --json with 
 const core = [
   ['status --json', cli('status', '--json')],
   ['quota --json', cli('quota', '--json')],
-  ['hook PreToolUse edit', hook('PreToolUse', 'edit', { tool_name: 'Write', tool_input: { file_path: `${repo}/notes.txt`, content: 'x' } })],
   ['hook Stop default', hook('Stop', 'default', { stop_hook_active: false })],
 ];
 for (const [name, result] of core) {
@@ -872,10 +866,8 @@ const core = [
 const { ROUTES } = await import(`${installedRoot}/src/cli/hook/route-registry.ts`);
 for (const route of ROUTES) {
   const payload = { session_id: 'tarball-peer-gate', hook_event_name: route.event, cwd: repo, stop_hook_active: false,
-    tool_name: route.routeId === 'bash' ? 'Bash' : route.routeId === 'subagent' ? 'Agent' : 'Write',
-    tool_input: route.routeId === 'bash' ? { command: 'pwd' }
-      : route.routeId === 'edit' ? { file_path: `${repo}/notes.txt`, content: 'x' }
-      : route.routeId === 'subagent' ? { prompt: 'Inspect the repository without changes.' } : {} };
+    tool_name: route.routeId === 'subagent' ? 'Agent' : 'Write',
+    tool_input: route.routeId === 'subagent' ? { prompt: 'Inspect the repository without changes.' } : {} };
   core.push([`hook ${route.event} ${route.routeId}`, run('src/cli/hook-entry.ts', [route.event, '--route', route.routeId], new TextEncoder().encode(JSON.stringify(payload)), route.hosts?.[0] ?? 'claude')]);
 }
 for (const [name, result] of core) {
@@ -991,17 +983,9 @@ function invoke(event, handler, extra = {}, env = {}) {
   return result.stdout.length ? JSON.parse(result.stdout.toString()) : null;
 }
 
-const bash = hooks.PreToolUse.find(group => group.matcher === 'run_command').hooks[0];
-const edit = hooks.PreToolUse.find(group => group.matcher.split('|').includes('write_file')).hooks[0];
 invoke('SessionStart', hooks.SessionStart[0]);
-for (const [handler, toolCall, decision] of [
-  [bash, { name: 'run_command', args: { CommandLine: 'cat .env' } }, 'deny'],
-  // The hook only judges the target path. It never opens or edits this file.
-  [edit, { name: 'write_file', args: { Path: '/etc/hosts' } }, 'deny'],
-]) {
-  if (invoke('PreToolUse', handler, { toolCall })?.decision !== decision) {
-    throw new Error(`Expected Antigravity ${toolCall.name} to return ${decision}`);
-  }
+if (hooks.PreToolUse !== undefined) {
+  throw new Error('Antigravity registered a retired command or file route');
 }
 const recorded = (event, route) => [...readSegmentedLog(join(repo, HOOK_EVENT_TELEMETRY_PATH), repo) ?? []]
   .map(line => JSON.parse(line))
@@ -1023,7 +1007,7 @@ JS_EOF
     bun - "$TMP_DIR/antigravity-doctor.json" "$TMP_DIR/antigravity-setup.json" <<'JS_EOF'
 const { checks } = await Bun.file(process.argv[2]).json();
 const { checks: setup } = await Bun.file(process.argv[3]).json();
-for (const id of ['antigravity-native-activation', 'antigravity-direct-command', 'antigravity-global-rules', 'antigravity-skills']) {
+for (const id of ['antigravity-native-activation', 'antigravity-global-rules', 'antigravity-skills']) {
   const check = checks.find(row => row.id === id);
   if (check?.status !== 'ok') throw new Error(`Antigravity doctor ${id}: ${check?.detail ?? 'missing check'}`);
   if (setup.find(row => row.id === `doctor.${id}`)?.status !== 'ok') throw new Error(`Antigravity setup check did not report ${id} as ready`);

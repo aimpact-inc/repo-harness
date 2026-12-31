@@ -1,5 +1,5 @@
 import { ROUTES, getRoute, routesForHost } from '../src/cli/hook/route-registry';
-import { antigravityEnvironment, antigravityHookMatcher, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
+import { antigravityEnvironment, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { getHandlerForRoute } from '../src/cli/hook/handler-registry';
 import { buildHookCommand, buildHookEntry, buildManagedHooks } from '../src/cli/installer/managed-entries';
 import { isRepoHarnessManagedHookCommand } from '../src/core/adoption/managed-hook-config';
@@ -26,18 +26,13 @@ describe("Hook contracts", () => {
     expect(getHandlerForRoute(route).id).toBe('inbox');
   });
 
-  test('Antigravity exposes explicit tuples and matches only the agreed guarded tools', () => {
+  test('Antigravity exposes explicit tuples and registers no tool interception', () => {
     expect(routesForHost('antigravity').map(({ event, routeId }) => [event, routeId])).toEqual([
-      ['SessionStart', 'default'], ['PreToolUse', 'edit'], ['PreToolUse', 'bash'], ['PreToolUse', 'question'],
-      ['PreToolUse', 'seat-tools'], ['UserPromptSubmit', 'inbox'], ['Stop', 'default'],
+      ['SessionStart', 'default'],
+      ['UserPromptSubmit', 'inbox'], ['Stop', 'default'],
     ]);
-    expect(antigravityHookMatcher('bash')).toBe('run_command');
-    expect(antigravityHookMatcher('edit')).toBe('write_file|edit_file');
-    expect(antigravityHookMatcher('question')).toBe('ask_question');
-    const seatTools = new RegExp(antigravityHookMatcher('seat-tools'), 'u');
-    expect(seatTools.test('send_message')).toBe(true);
-    expect(seatTools.test('mcp__slack__send_message')).toBe(false);
-    expect(seatTools.test('schedule_reminder')).toBe(false);
+    expect(getRoute('PreToolUse', 'bash')).toBeUndefined();
+    expect(getRoute('PreToolUse', 'edit')).toBeUndefined();
   });
 
   test('Antigravity bootstrap retains only the hook environment allowlist', () => {
@@ -55,11 +50,11 @@ describe("Hook contracts", () => {
   test('Antigravity renders a managed CMD hook with quoted Windows paths and keeps its POSIX command', () => {
     const bun = 'C:\\Bun Home\\bun.exe';
     const entry = 'C:\\User Tools\\hook-entry.js';
-    const command = renderAntigravityHookCommand(bun, entry, 'PreToolUse', 'bash', 'win32');
-    expect(command).toBe(String.raw`>NUL echo repo-harness-managed-hook-v1 & set "HOOK_HOST=antigravity" && "${bun}" --no-env-file --config=\\.\nul "${entry}" PreToolUse --route bash`);
+    const command = renderAntigravityHookCommand(bun, entry, 'SessionStart', 'default', 'win32');
+    expect(command).toBe(String.raw`>NUL echo repo-harness-managed-hook-v1 & set "HOOK_HOST=antigravity" && "${bun}" --no-env-file --config=\\.\nul "${entry}" SessionStart --route default`);
     expect(isRepoHarnessManagedHookCommand(command)).toBe(true);
-    expect(renderAntigravityHookCommand('/bun home/bun', '/user tools/hook-entry.js', 'PreToolUse', 'bash', 'darwin')).toBe(
-      "HOOK_HOST=antigravity exec '/bun home/bun' --no-env-file --config='/dev/null' '/user tools/hook-entry.js' PreToolUse --route bash",
+    expect(renderAntigravityHookCommand('/bun home/bun', '/user tools/hook-entry.js', 'SessionStart', 'default', 'darwin')).toBe(
+      "HOOK_HOST=antigravity exec '/bun home/bun' --no-env-file --config='/dev/null' '/user tools/hook-entry.js' SessionStart --route default",
     );
   });
 
@@ -82,28 +77,20 @@ describe("Hook contracts", () => {
       writeFileSync(sentinelGit, `#!/bin/sh\necho git >> ${JSON.stringify(marker)}\nprintf '%s\\n' ${JSON.stringify(repo)}\n`, { mode: 0o755 });
       const installEnv: NodeJS.ProcessEnv = { ...process.env, BUN_INSTALL: bunInstall };
 
-      const questionWin = renderAntigravityHookCommand('C:\\Bun\\bun.exe', 'C:\\RH\\hook-entry.js', 'PreToolUse', 'question', 'win32');
-      expect(questionWin).toStartWith('>NUL echo repo-harness-managed-hook-v1 & (if /I not "%REPO_HARNESS_SEAT%"=="orchestrator" exit /b 0) & set "HOOK_HOST=antigravity" && ');
-      const seatToolsWin = renderAntigravityHookCommand('C:\\Bun\\bun.exe', 'C:\\RH\\hook-entry.js', 'PreToolUse', 'seat-tools', 'win32');
-      expect(seatToolsWin).toStartWith('>NUL echo repo-harness-managed-hook-v1 & (if not defined REPO_HARNESS_SEAT exit /b 0) & set "HOOK_HOST=antigravity" && ');
       const inboxWin = renderAntigravityHookCommand('C:\\Bun\\bun.exe', 'C:\\RH\\hook-entry.js', 'UserPromptSubmit', 'inbox', 'win32');
       expect(inboxWin).toStartWith('>NUL echo repo-harness-managed-hook-v1 & (if not defined REPO_HARNESS_SEAT if not defined REPO_HARNESS_SEAT_MAILBOX_KEY exit /b 0) & set "HOOK_HOST=antigravity" && ');
-      for (const cmd of [questionWin, seatToolsWin, inboxWin]) expect(isRepoHarnessManagedHookCommand(cmd)).toBe(true);
+      for (const cmd of [inboxWin]) expect(isRepoHarnessManagedHookCommand(cmd)).toBe(true);
 
-      const questionClaude = buildHookCommand(getRoute('PreToolUse', 'question')!, 'claude', installEnv, 'darwin');
-      expect(questionClaude).toStartWith(': repo-harness-managed-hook-v1; [ "${REPO_HARNESS_SEAT-}" = orchestrator ] || exit 0; repo=$(git ');
       const inboxClaude = buildHookCommand(getRoute('UserPromptSubmit', 'inbox')!, 'claude', installEnv, 'darwin');
       expect(inboxClaude).toStartWith(': repo-harness-managed-hook-v1; [ -n "${REPO_HARNESS_SEAT-}${REPO_HARNESS_SEAT_MAILBOX_KEY-}" ] || exit 0; repo=$(git ');
       const inboxCodexPosix = buildHookCommand(getRoute('UserPromptSubmit', 'inbox')!, 'codex', installEnv, 'darwin');
       expect(inboxCodexPosix).toStartWith(': repo-harness-managed-hook-v1; [ -n "${REPO_HARNESS_SEAT-}${REPO_HARNESS_SEAT_MAILBOX_KEY-}" ] || exit 0; repo=$(git ');
       const inboxCodexWin = buildHookCommand(getRoute('UserPromptSubmit', 'inbox')!, 'codex', installEnv, 'win32');
       expect(inboxCodexWin).toStartWith('<# repo-harness-managed-hook-v1 #> if (-not $env:REPO_HARNESS_SEAT -and -not $env:REPO_HARNESS_SEAT_MAILBOX_KEY) { exit 0 }; [Console]::OutputEncoding = ');
-      for (const cmd of [questionClaude, inboxClaude, inboxCodexPosix, inboxCodexWin]) expect(isRepoHarnessManagedHookCommand(cmd)).toBe(true);
+      for (const cmd of [inboxClaude, inboxCodexPosix, inboxCodexWin]) expect(isRepoHarnessManagedHookCommand(cmd)).toBe(true);
 
       for (const route of [
         getRoute('SessionStart', 'default')!,
-        getRoute('PreToolUse', 'edit')!,
-        getRoute('PreToolUse', 'bash')!,
         getRoute('PreToolUse', 'subagent')!,
         getRoute('SubagentStart', 'context')!,
         getRoute('Stop', 'default')!,
@@ -118,7 +105,50 @@ describe("Hook contracts", () => {
         }
       }
 
-      if (process.platform === 'win32') return;
+      if (process.platform === 'win32') {
+        const sentinelEntry = join(root, 'sentinel-entry.js');
+        writeFileSync(sentinelEntry, `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'bun\\n'); process.exit(99);\n`);
+        const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
+        const shell = systemRoot ? join(systemRoot, 'System32', 'cmd.exe') : (process.env.COMSPEC || 'cmd.exe');
+        const runCmd = (command: string, extraEnv: Record<string, string>) => {
+          rmSync(marker, { force: true });
+          const env: NodeJS.ProcessEnv = {
+            PATH: sentinelBin,
+            ...(systemRoot ? { SystemRoot: systemRoot } : {}),
+            ...(process.env.COMSPEC ? { COMSPEC: process.env.COMSPEC } : {}),
+            USERPROFILE: root,
+            TEMP: root,
+            TMP: root,
+            ...extraEnv,
+          };
+          const result = spawnSync(shell, ['/d', '/s', '/c', `"${command}"`], {
+            cwd: repo, env, encoding: 'utf8', windowsVerbatimArguments: true,
+          });
+          const calls = existsSync(marker) ? readFileSync(marker, 'utf8').trim().split(/\r?\n/) : [];
+          return { result, calls };
+        };
+        const cmdInbox = renderAntigravityHookCommand(process.execPath, sentinelEntry, 'UserPromptSubmit', 'inbox', 'win32');
+        // Unset and empty REPO_HARNESS_SEAT both short-circuit in cmd.exe (Windows treats empty env vars as undefined).
+        for (const extraEnv of [{}, { REPO_HARNESS_SEAT: '' }] as readonly Record<string, string>[]) {
+          for (const cmd of [cmdInbox]) {
+            const skipped = runCmd(cmd, extraEnv);
+            expect([skipped.result.status, skipped.result.stdout, skipped.result.stderr, skipped.calls]).toEqual([0, '', '', []]);
+          }
+        }
+        for (const cmd of [cmdInbox]) {
+          const worker = runCmd(cmd, { REPO_HARNESS_SEAT: 'worker-neon-high' });
+          expect([worker.result.status, worker.calls]).toEqual([99, ['bun']]);
+        }
+        for (const cmd of [cmdInbox]) {
+          const orch = runCmd(cmd, { REPO_HARNESS_SEAT: 'orchestrator' });
+          expect([orch.result.status, orch.calls]).toEqual([99, ['bun']]);
+        }
+        for (const extraEnv of [{ REPO_HARNESS_SEAT_MAILBOX_KEY: 'test-key' }, { REPO_HARNESS_SEAT: '', REPO_HARNESS_SEAT_MAILBOX_KEY: 'test-key' }] as readonly Record<string, string>[]) {
+          const mailbox = runCmd(cmdInbox, extraEnv);
+          expect([mailbox.result.status, mailbox.calls]).toEqual([99, ['bun']]);
+        }
+        return;
+      }
       const entry = join(distDir, 'hook-entry.js');
       const runShell = (command: string, extraEnv: Record<string, string>) => {
         rmSync(marker, { force: true });
@@ -131,34 +161,22 @@ describe("Hook contracts", () => {
         buildHookCommand(route, host, installEnv, 'darwin')
           .replace(`exec '${realpathSync(process.execPath)}'`, `exec '${sentinelBun}'`);
 
-      const agyQuestion = renderAntigravityHookCommand(sentinelBun, entry, 'PreToolUse', 'question', 'darwin');
-      const agySeatTools = renderAntigravityHookCommand(sentinelBun, entry, 'PreToolUse', 'seat-tools', 'darwin');
       const agyInbox = renderAntigravityHookCommand(sentinelBun, entry, 'UserPromptSubmit', 'inbox', 'darwin');
-      const claudeQuestion = managedWithSentinel(getRoute('PreToolUse', 'question')!, 'claude');
       const claudeInbox = managedWithSentinel(getRoute('UserPromptSubmit', 'inbox')!, 'claude');
       const codexInbox = managedWithSentinel(getRoute('UserPromptSubmit', 'inbox')!, 'codex');
 
-      for (const cmd of [agyQuestion, agySeatTools, agyInbox, claudeQuestion, claudeInbox, codexInbox]) {
+      for (const cmd of [agyInbox, claudeInbox, codexInbox]) {
         const skipped = runShell(cmd, {});
         expect([skipped.result.status, skipped.result.stdout, skipped.result.stderr, skipped.calls]).toEqual([0, '', '', []]);
       }
-      for (const cmd of [agyQuestion, claudeQuestion]) {
-        const worker = runShell(cmd, { REPO_HARNESS_SEAT: 'worker-neon-high' });
-        expect([worker.result.status, worker.calls]).toEqual([0, []]);
-      }
       for (const [cmd, expectedCalls] of [
-        [agyQuestion, ['bun']],
-        [agySeatTools, ['bun']],
         [agyInbox, ['bun']],
-        [claudeQuestion, ['git', 'bun']],
         [claudeInbox, ['git', 'bun']],
         [codexInbox, ['git', 'bun']],
       ] as const) {
         const orch = runShell(cmd, { REPO_HARNESS_SEAT: 'orchestrator' });
         expect([orch.result.status, orch.calls]).toEqual([99, [...expectedCalls]]);
       }
-      const emptySeat = runShell(agySeatTools, { REPO_HARNESS_SEAT: '' });
-      expect([emptySeat.result.status, emptySeat.calls]).toEqual([99, ['bun']]);
       for (const [cmd, expectedCalls] of [
         [agyInbox, ['bun']],
         [claudeInbox, ['git', 'bun']],
@@ -176,7 +194,6 @@ describe("Hook contracts", () => {
     const route = getRoute('PostToolBatch', 'mail-hint');
     expect(route).toMatchObject({ hosts: ['claude'], handler: 'mail-hint', silentOnError: true });
     expect(route?.matcher).toBeUndefined();
-    expect(route?.failClosed).toBeUndefined();
 
     // Malformed payload, former opt-in marker, and missing host all exit 0 silently (never exit 2).
     const repo = mkdtempSync(join(tmpdir(), 'rh-ptb-contract-'));
@@ -198,7 +215,7 @@ describe("Hook contracts", () => {
       expect(cmd).toEndWith(' PostToolBatch --route mail-hint');
 
       const codexHooks = buildManagedHooks('codex', installEnv);
-      expect(Object.keys(codexHooks)).toEqual(['SessionStart', 'PreToolUse', 'UserPromptSubmit', 'SubagentStart', 'Stop']);
+      expect(Object.keys(codexHooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'Stop']);
       expect(codexHooks.PostToolBatch).toBeUndefined();
 
       spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });

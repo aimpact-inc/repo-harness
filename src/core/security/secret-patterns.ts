@@ -36,14 +36,7 @@ export function redactSecretAssignments(text: string, options: RedactSecretAssig
 
 /** Assignment detection is case-sensitive. Empty and explicit absent values are safe. */
 export function containsSecret(text: string): boolean {
-  for (const { type, pattern } of SECRET_TOKEN_PATTERNS) {
-    for (const match of text.matchAll(new RegExp(pattern.source, pattern.flags))) {
-      // The sk- prefix starts a token. It cannot start inside another identifier.
-      // MCP still uses the broad shared pattern for replacement.
-      if (type === 'openai_key' && match.index > 0 && /[A-Za-z0-9_]/.test(text[match.index - 1])) continue;
-      return true;
-    }
-  }
+  if (SECRET_TOKEN_PATTERNS.some(({ pattern }) => text.search(pattern) >= 0)) return true;
   let found = false;
   visitCurlBasicAuth(text, () => {
     found = true;

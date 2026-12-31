@@ -269,6 +269,13 @@ export interface HostConfigGate {
   /** The fragment records of one path, its links followed. */
   recorded(path: string): readonly FragmentRecord[];
   /**
+   * Give up the owner's records at `selectors` without a read or a write of the
+   * host file: the text there is the user's from now on. A file with no record
+   * left loses its file record; another one counts as changed by the user, so
+   * a revert never removes or restores the whole file.
+   */
+  releaseFragments(path: string, owner: string, selectors: readonly string[]): void;
+  /**
    * Record durable per-host proof in the ledger that the one-shot CodeGraph
    * host-config retirement ran for `host` in `release`. Requires an active
    * host-config file transaction so rollback leaves no marker. Returns `true`

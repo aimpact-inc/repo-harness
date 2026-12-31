@@ -161,15 +161,11 @@ export function seatId(seat: string): LaunchSeatId {
   return seat;
 }
 
-const SOCKET_MISSING_REFUSAL = JSON.stringify({ ok: false, error: 'seat_mailbox_unavailable',
-  message: 'The seat did not start: the mailbox service was not running when this argv was printed, so its sandbox mounts no mailbox socket. Start rh board supervisor and print the argv again, or use rh seats launch.' });
-
 /**
  * Label the terminal before starting the agent. Keep the login shell's PATH order and append caller bun, rh,
  * and hc directories in caller PATH order before the launcher's Bun directory fallback for smaller-PATH panes.
- * `mailboxSocketMissing`: the printed sandbox argv mounts no mailbox socket, so a later run could bind a seat that cannot report.
  */
-export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agent: readonly string[], env: NodeJS.ProcessEnv, mailboxSocketMissing = false): string[] {
+export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agent: readonly string[], env: NodeJS.ProcessEnv): string[] {
   if (input.qualifier !== undefined && !isPaneQualifier(input.qualifier)) {
     throw new SeatPaneNameError(`Pane name: qualifier ${JSON.stringify(input.qualifier)} must match /^[a-z][a-z0-9]*$/u.`);
   }
@@ -198,7 +194,7 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
   const label = (extra: string) => `${helper} seats label ${[seat, ...flags, ...(extra === '' ? [] : [extra]), '--mailbox-binding'].join(' ')}`;
   const args = [...seatCliArgv(), toolDirs.join(delimiter)];
   // A fresh terminal can inherit the previous orchestrator's identity. Check the terminal's
-  // environment at execution time, before dropping an inherited key or entering the new sandbox.
+  // environment at execution time, before dropping an inherited key or starting the runtime.
   const bindingMarkers = SEAT_BINDING_ENV.map(name => `\${${name}+x}`).join('');
   const address = launchMailboxAddress(seat, input);
   const resetIdentity = address === null ? '' :
@@ -212,10 +208,9 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
     return ['/bin/sh', '-c', `${prepareLabel}; ${bind}; /bin/mkdir "$4/bound" || exit $?; ${exportKey}; shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
   }
   // The owner exception URL is positional, so only checked seat and dispatch values enter the script.
-  const refuse = mailboxSocketMissing ? `printf '%s\\n' ${shellQuote(SOCKET_MISSING_REFUSAL)} >&2; exit 1; ` : '';
   const command = input.ownerException === undefined
-    ? `${refuse}${prepareLabel}; _RH_KEY=$(${label('')}) || exit $?; ${exportKey}; shift 2 && exec "$@"`
-    : `${refuse}${prepareLabel}; _RH_KEY=$(${label('--owner-exception "$3"')}) || exit $?; ${exportKey}; shift 3 && exec "$@"`;
+    ? `${prepareLabel}; _RH_KEY=$(${label('')}) || exit $?; ${exportKey}; shift 2 && exec "$@"`
+    : `${prepareLabel}; _RH_KEY=$(${label('--owner-exception "$3"')}) || exit $?; ${exportKey}; shift 3 && exec "$@"`;
   return ['/bin/sh', '-c', command, ...args, ...(input.ownerException === undefined ? [] : [input.ownerException]), ...agent];
 }
 
@@ -246,7 +241,7 @@ export function launchMailboxAddress(seat: LaunchSeatId, input: SeatLabelInput):
     : { repository_id: input.repositoryId, thread_id: threadId, role };
 }
 
-/** The wrapper runs this in the pane, outside the seat sandbox, so it requires the service and never starts it. */
+/** The wrapper runs this in the pane, before the seat starts, so it requires the service and never starts it. */
 async function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput, env: NodeJS.ProcessEnv): Promise<string | null> {
   const address = launchMailboxAddress(seat, input);
   if (address === null) return null;

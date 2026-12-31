@@ -6,13 +6,15 @@ import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { ARCHCONTEXT_NODE_RANGE, ERROR_CATALOG, digestJson, type Json } from 'archctx-contracts';
 import { collectAgentNotice, renderAgentNotice } from '../src/cli/hook/agent-notice';
+import { getHandlerForRoute } from '../src/cli/hook/handler-registry';
+import { getRoute } from '../src/cli/hook/route-registry';
 import { ArchctxClient, checkpointArchitectureDebt, resolveCompatibleNodeRuntime } from '../src/effects/architecture/archctx-provider';
 import { ARCHCTX_REQUIRED_VERSION } from '../src/core/architecture/projection';
 import type { ArchctxProviderOptions } from '../src/core/architecture/contracts';
 import type { CapabilityOwnership } from '../src/core/capabilities/registry';
 import { parseIssueBranch } from '../src/effects/state/state-policy';
 import { CapabilityOwnershipError, resolveCapabilityOwnership } from '../src/effects/state/state-capability-ownership';
-import { agentNoticeFixture, noticeOwnership, noticeEnv, registryNoticeFixture, registryProjectedFixture, unignoreNoticeState, writeNoticeRegistry, NOTICE_CAPABILITY } from './helpers/agent-notice';
+import { agentNoticeFixture, noticeOwnership, noticeEnv, handlerNoticeAttempt, registryNoticeFixture, registryProjectedFixture, repeatUndeliveredNotice, unignoreNoticeState, withHeldNoticeClock, writeNoticeRegistry, NOTICE_CAPABILITY } from './helpers/agent-notice';
 import { fixtureCommit, fixtureGit, fixtureWrite, writeStateMachine, STATE_MACHINE_ID } from './helpers/module-repository';
 
 const roots: string[] = [];
@@ -235,6 +237,63 @@ describe('AgentNotice', () => {
     calls = [];
     collectAgentNotice(root, () => owned, options, 'session-start');
     expect(calls).not.toContain('prepare');
+  });
+
+  test('SessionStart still prepares the issue task architecture context when the checkout has no review base', () => {
+    const root = fixture();
+    fixtureGit(root, ['checkout', '-qb', 'feat/4660-missing-base']);
+    fixtureGit(root, ['branch', '-D', 'main']);
+    const env = noticeEnv(root);
+    expect(() => resolveCapabilityOwnership(root, undefined, { env })).toThrow('review subject is unavailable');
+    const calls: string[][] = [];
+    const options: ArchctxProviderOptions = {
+      env,
+      nowMs: () => 0,
+      run: (_binary, args) => {
+        calls.push([...args]);
+        return {
+          status: 0,
+          signal: null,
+          stderr: '',
+          stdout: JSON.stringify({
+            schemaVersion: 'archcontext.envelope/v1',
+            requestId: args[0],
+            ok: true,
+            data: {
+              posture: 'proof-required',
+              context: { schemaVersion: 'archcontext.task-context/v1', task: args[2], posture: 'proof-required', constraints: ['one', 'two'] },
+            },
+          }),
+        };
+      },
+    };
+    const ownership = (scoped: ArchctxProviderOptions) => resolveCapabilityOwnership(root, undefined, scoped);
+    const first = collectAgentNotice(root, ownership, options, 'session-start');
+    expect(calls).toEqual([['prepare', '--task', 'Issue #4660: missing base', '--json']]);
+    expect(first.content).toContain('[Architecture] posture: proof-required; constraints: 2; run: rh arch prepare --task ... --json');
+    // A second SessionStart still gets the task posture after the failure notice is deduped.
+    const second = collectAgentNotice(root, ownership, options, 'session-start');
+    expect(second.content).toBe('[Architecture] posture: proof-required; constraints: 2; run: rh arch prepare --task ... --json');
+    // Turns do not run prepare.
+    calls.length = 0;
+    collectAgentNotice(root, ownership, options, 'turn');
+    expect(calls).toEqual([]);
+    // End-to-end SessionStart handler on the missing-base checkout also preserves the task context section.
+    const handled = repeatUndeliveredNotice(() => withHeldNoticeClock(() => getHandlerForRoute(getRoute('SessionStart', 'default')!).run({
+      event: 'SessionStart',
+      repoRoot: root,
+      payload: { source: 'startup' },
+      identity: { host: 'claude', sessionId: 'sess-missing-base', runId: 'run-missing-base', turnId: 'turn-missing-base' },
+      env,
+      now: new Date(),
+    })), handlerNoticeAttempt);
+    expect(handled.exitCode).toBe(0);
+    expect(handled.sessionContexts?.find((section) => section.id === 'architecture-debt')?.content).toContain('[Architecture] posture:');
+    // Negative: when the provider is disabled or the model manifest is absent, prepare does not run without a review base.
+    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'disabled', projection_apply: 'disabled' } }));
+    calls.length = 0;
+    collectAgentNotice(root, ownership, options, 'session-start');
+    expect(calls).toEqual([]);
   });
 
   test.each([false, true])('checkpoint accepts a deleted owned path (committed: %s)', committed => {

@@ -836,7 +836,7 @@ describe('closeout runner guardrails', () => {
     const ship = readFileSync(join(ROOT, 'scripts/ship-worktrees.sh'), 'utf-8');
 
     expect(ship).not.toContain('run_cmd bash "$helper_dir/verify-sprint.sh"');
-    expect(ship).toContain('"$helper_dir/merge-gate.ts" fingerprint --base "$gate_base_ref" --format sha');
+    expect(ship).toContain('"$helper_dir/merge-gate.ts" pre-push --base "$gate_base_ref" --format sha');
     expect(ship).toContain('[[ "$scanned_head" == "$verified_sha" ]]');
   });
 

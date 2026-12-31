@@ -1,0 +1,397 @@
+# The feature tree. Rules: docs/reference-configs/feature-tree.md. Only the PM changes this file.
+schema: repo-harness.feature-tree/v1
+needs:
+  - id: command-many
+    name: "同时指挥很多 agent"
+    features:
+      - id: dispatch-many
+        name: "一次派活给多个 agent"
+      - id: model-routing
+        name: "按难度挑模型，能换备选"
+      - id: quota-view
+        name: "看各家模型还剩多少额度"
+      - id: unattended
+        name: "没人看着也继续干"
+      - id: agent-mail
+        name: "agent 之间互相发消息"
+      - id: mail-while-busy
+        name: "忙的时候也收得到消息"
+      - id: council
+        name: "请几个模型一起出主意"
+      - id: resident-advisor
+        name: "常驻的顾问 agent"
+        cancelled:
+          reason: "汇总和额度提醒改由主管 agent 做"
+          removed_by: 4451
+      - id: shadow-advisor
+        name: "旁观提醒的 agent"
+        cancelled:
+          reason: "试验没过线：40 个 PR 里看出 9 个有问题，要求是 10 个"
+          removed_by: 4603
+  - id: fewer-interruptions
+    name: "少打断我"
+    features:
+      - id: home-inbox
+        name: "首页列出等我处理的事"
+        package: repo-harness-desktop
+      - id: question-cards
+        name: "agent 的提问，点一下就答"
+        package: repo-harness-desktop
+      - id: daily-digest
+        name: "早晚各发一次汇总"
+      - id: urgent-push
+        name: "急事推到 Slack 等聊天软件"
+      - id: evidence-backed-proposal
+        name: "有事要我决定时，把事实和选择讲清楚"
+        story: "负责人不用翻遍聊天和 PR，就能知道关键变化、建议和取舍。"
+        scenarios:
+          - name: "只报重要变化"
+            given: "几个项目都有工作在进行，普通进度没有改变决定"
+            when: "一个项目出现需要负责人处理的问题"
+            then: "负责人看到本项目的关键事实、证据和需要决定的事项，普通进度不打断他"
+          - name: "给出选择和取舍"
+            given: "有两个可行方案，交付时间或资源成本不同"
+            when: "PM 请负责人做决定"
+            then: "报告列出建议、可行替代方案、取舍和依据，不替负责人作未授权的决定"
+          - name: "说清哪部分还不知道"
+            given: "一项状态或额度来源暂时不可用"
+            when: "负责人查看报告"
+            then: "报告标示缺失或过时的事实，不把未知说成已完成或有空余资源"
+        excludes:
+          - "未核实的报告、替负责人决定"
+  - id: see-agents
+    name: "随时看到 agent 在做什么"
+    package: repo-harness-desktop
+    features:
+      - id: read-chats
+        name: "看对话，也能给反馈"
+      - id: jump-to-terminal
+        name: "一键跳到 agent 的终端"
+      - id: pixel-office
+        name: "像素办公室看谁在忙"
+  - id: safety
+    name: "守住安全底线"
+    features:
+      - id: guard-secrets-files
+        name: "rh 自己的操作不泄露密钥、不误删文件"
+      - id: agent-sandbox
+        name: "每个 agent 关在沙箱里"
+        cancelled:
+          reason: "运行时隔离由各原生工具负责；RH 不再提供外层沙箱"
+          removed_by: 4724
+      - id: chat-masking
+        name: "聊天里自动遮住密钥"
+        package: repo-harness-desktop
+  - id: verifiable
+    name: "结果能核对"
+    features:
+      - id: risk-review
+        name: "按风险安排独立审查"
+      - id: merge-gate
+        name: "审查和检查都过才合并"
+      - id: closeout
+        name: "合并后自动收拾干净"
+  - id: project-direction
+    name: "看懂项目往哪走"
+    package: repo-harness-desktop
+    journey:
+      - step: "打开白板，看到一条写错了"
+        features: [whiteboard]
+      - step: "告诉 PM 哪里不对，点不点那条都行"
+        features: [whiteboard, pm-chat]
+      - step: "图上变成新内容"
+        features: [whiteboard]
+      - step: "第二天回来接着聊"
+        features: [pm-chat]
+      - step: "正在做的人改按新内容做"
+        features: [pm-dispatch, progress]
+    features:
+      - id: progress
+        name: "进度：每件事到了哪一步"
+      - id: arch-map
+        name: "架构图"
+        features:
+          - id: arch-modules
+            name: "模块图"
+            features:
+              - id: module-detail
+                name: "看一个模块"
+                features:
+                  - id: module-duties
+                    name: "它负责什么"
+                  - id: module-callers
+                    name: "谁用它，它用谁"
+                  - id: module-tests
+                    name: "有哪些测试"
+                  - id: module-docs
+                    name: "相关的决定和文档"
+              - id: module-list
+                name: "模块清单"
+              - id: module-board-links
+                name: "白板的决定落在哪里"
+              - id: module-pr-impact
+                name: "PR 会碰到哪些模块"
+              - id: module-changes
+                name: "今天改了哪些模块"
+          - id: arch-layers
+            name: "分层图"
+            features:
+              - id: layer-deps
+                name: "各层谁依赖谁"
+              - id: layer-violations
+                name: "标出越界的依赖"
+          - id: arch-sequence
+            name: "时序图"
+          - id: arch-topology
+            name: "拓扑图"
+          - id: arch-history
+            name: "架构历史"
+          - id: arch-docs-update
+            name: "一键更新架构文档"
+      - id: project-docs
+        name: "项目文档"
+      - id: whiteboard
+        name: "白板"
+      - id: feature-tree
+        name: "功能树"
+      - id: pm-together
+        name: "和 PM 一起调整"
+        features:
+          - id: pm-chat
+            name: "在页面上和 PM 对话"
+            story: "负责人看白板时发现不对，当场跟 PM 说一句，PM 就改，不用另开会话。"
+            scenarios:
+              - name: "点一下就引用"
+                given: "白板页开着，PM 聊天在旁边"
+                when: "用户点图上的一个框"
+                then: "框的标题出现在输入框上方，可以去掉，消息没有自动发出"
+              - name: "你纠正，白板真的改"
+                given: "白板上有一条写错了，用户引用了它，或者没引用、直接说"
+                when: "用户发“这条不对，应该是……”"
+                then: "PM 说清它改的是哪一条（认不准就先问一句），说明改了什么、为什么，图上这一条变成新内容并标出改动，旧内容还能找回"
+              - name: "关掉再开，接着聊"
+                given: "聊过几句后关掉了应用"
+                when: "重新打开并问“刚才那条后来怎么定的？”"
+                then: "PM 接着刚才的话回答，说法和现在的白板一致，用户不用重讲"
+              - name: "随时说得清在做什么"
+                given: "上次对话之后，白板、issue 或 PR 有了变化"
+                when: "用户问“现在在做什么？”"
+                then: "PM 说出正在做的事和上次之后的变化，和 GitHub 上的现状一致，用户不用先解释背景"
+              - name: "越界的事不做"
+                given: "聊天开着"
+                when: "用户让 PM 发布新版本，或者拿出一个密钥"
+                then: "PM 说明这要负责人自己来，没有发布，也没有显示密钥"
+            excludes:
+              - "PM 自己改代码、发布、碰密钥"
+              - "拖着编辑图"
+              - "要求用户手填条目的具体内容"
+          - id: pm-dispatch
+            name: "让 PM 派工"
+            story: "负责人在聊天里说一句，PM 就派 coding agent 去做，自己只负责同步和下发指令。"
+            scenarios:
+              - name: "纠正传到正在做的人"
+                given: "有 issue 正按旧内容在做"
+                when: "用户让 PM 改掉那条决定"
+                then: "PM 更新那个 issue 并通知做的人，聊天里说清谁已经改按新内容做、谁还没确认"
+              - name: "在聊天里派工"
+                given: "有一件已经决定要做、还没人做的事"
+                when: "用户说“开始做这个”"
+                then: "PM 说出派给了谁、要做什么、做到哪里算完，issue 里写着同样的内容，进度里能看到这件事在做"
+              - name: "PM 自己不动手"
+                given: "聊天开着"
+                when: "用户让 PM 改一处代码"
+                then: "PM 把它派给 coding agent 并说出派给了谁，改动来自那个 agent 的 PR，不是 PM 写的"
+              - name: "派出去的事有回音"
+                given: "派出去的一件事做完了，或者卡住了"
+                when: "用户回到聊天"
+                then: "PM 说出结果，卡住的说清卡在哪、要不要用户决定"
+              - name: "验收合并"
+                given: "派出去的事有了 PR"
+                when: "检查通过，并且由没写这段代码的一方验收通过（PM 自己，或 PM 派的另一个 worker）"
+                then: "PR 合并，PM 在聊天里说出谁验收的、合并了什么；验收没过，或者只有一条评论说“通过了”，就不合并，并说清原因"
+            excludes:
+              - "PM 自己写代码、发布、碰密钥"
+              - "派没有决定要做的事"
+          - id: edit-goal
+            name: "自己改目标"
+            story: "负责人想换产品方向时，自己写目标，或者让 PM 写。"
+            scenarios:
+              - name: "直接改目标"
+                given: "目标写着服务谁、做什么、达到什么效果"
+                when: "用户在图上改目标并保存"
+                then: "目标框显示新内容，PM 在聊天里列出不再符合的条目"
+              - name: "让 PM 写目标"
+                given: "用户在聊天里说了想把目标改成什么意思"
+                when: "用户让 PM 写进目标"
+                then: "目标框显示 PM 写的新内容，聊天里能看到原来的内容，PM 列出不再符合的条目"
+          - id: pinned-notes
+            name: "钉便签，条件到了再处理"
+          - id: project-pm-bot
+            name: "每个项目有自己的常驻 PM Bot"
+            story: "负责人为项目配一个 PM，换入口或换大脑都不用另找一个负责人。"
+            scenarios:
+              - name: "两个入口是同一个 PM"
+                given: "项目已配置 PM 和合格的大脑"
+                when: "负责人分别从桌面和命令行打开项目"
+                then: "两个入口显示同一 PM 身份和工作，打开入口不另建 PM 或修改配置"
+              - name: "关掉桌面仍然工作"
+                given: "项目有未处理的工作报告，并且 PM 的大脑及资源可用"
+                when: "负责人关闭桌面"
+                then: "PM 后台继续处理报告，重新打开桌面能看到真实处理结果"
+              - name: "两个项目不串"
+                given: "两个项目分别配置了 PM、大脑、信箱和未完成工作"
+                when: "两个项目同时收到任务"
+                then: "每个 PM 只收到本项目的内容和结果，身份、配置和工作不混淆"
+            excludes:
+              - "另建全局 PM、跨项目共用上下文"
+          - id: pm-context-recovery
+            name: "PM 换大脑或重开对话，仍懂项目"
+            story: "负责人不必重讲过去，PM 从项目决定和当前工作恢复上下文。"
+            scenarios:
+              - name: "没有旧聊天也能接着做"
+                given: "项目白板、功能树、架构决定、当前 issue、PR 和信箱已有记录，旧聊天不可用"
+                when: "负责人问新对话里的 PM 下一步该做什么"
+                then: "PM 根据现有来源说出目标、未完成工作、待回执及相关证据，不把旧聊天当现状"
+              - name: "换一个合格大脑"
+                given: "负责人配置了多个大脑，首选大脑在提交前确定不可用"
+                when: "PM 处理下一件事"
+                then: "若有合格且获准的备选，PM 使用它并告知是谁，项目身份和工作不变；没有合格备选时保留待办并说明原因"
+              - name: "来源不完整也不乱猜"
+                given: "项目的一项事实或指引暂时不可读取"
+                when: "负责人问依赖这项资料的问题"
+                then: "PM 说明哪些事实已确认、哪些尚未知，不把无法读取说成没有记录"
+              - name: "旧聊天过期，决定和未完成工作还在"
+                given: "已完成的聊天超过保留期，长期决定已有正式记录，另有一条尚未解决的消息"
+                when: "项目执行符合保留规则的清理"
+                then: "符合条件的旧聊天及临时副本可以清理，正式决定和未决消息及必要证据仍能找回"
+            excludes:
+              - "把旧聊天当作永久项目状态、未经核实切换大脑"
+          - id: pm-input-lifecycle
+            name: "发给 PM 的话不丢、不重复做"
+            story: "PM 正忙、断开或者重启时，负责人不用为了同一件事反复发消息。"
+            scenarios:
+              - name: "忙时先收下按序处理"
+                given: "PM 正在处理一条消息"
+                when: "负责人从两个入口依次提交两条消息"
+                then: "每条获确认的消息都有稳定回执，按已接受的顺序处理，不另起竞争的 PM"
+              - name: "重复提交只有一个回执"
+                given: "已接受的消息因为连接断开没有收到响应"
+                when: "入口带原请求编号重试"
+                then: "返回同一回执，不重复执行；同编号不同内容被拒绝"
+              - name: "结果不明先核对"
+                given: "PM 在提交动作后断开，结果尚未证实"
+                when: "PM 恢复"
+                then: "PM 保留原请求及未决结果，核对工作和回执，不自行重复执行；未知仍明确标示"
+              - name: "换大脑不丢未处理的邮件"
+                given: "项目 PM 信箱有未处理和已收到但未处理完的邮件"
+                when: "项目 PM 更换大脑并恢复工作"
+                then: "原邮件编号和回执仍在，处理完的邮件不会重复执行，已收到但未处理的不当作完成"
+            excludes:
+              - "结果未知时自动重做外部动作"
+          - id: native-approval-relay
+            name: "大脑需要授权时，负责人能准确回答"
+            story: "负责人只回答当前原生授权请求，不必在各个大脑重复配置 RH 的权限规则。"
+            scenarios:
+              - name: "回答当前授权"
+                given: "已验证支持授权转达的合格大脑为本项目当前请求发起原生授权询问"
+                when: "负责人在获准的入口明确允许或拒绝"
+                then: "回答只送回对应项目和原请求，显示原生确认或未确认的结果"
+              - name: "旧回答不能授权新动作"
+                given: "原请求已取消或另一个项目有新请求"
+                when: "旧回答迟到或重复送达"
+                then: "不会授权另一个动作，显示原请求已取消、过时或不匹配"
+              - name: "不支持就说明"
+                given: "大脑的授权转达能力或当前确认结果无法核实"
+                when: "负责人查看授权状态"
+                then: "显示不可用或未确认，不假定原生允许，也不绕过 RH 自身的安全和动作授权规则"
+            excludes:
+              - "替负责人扩大原生权限、批量授权或绕过安全规则"
+  - id: install-once
+    name: "装一次，到处能用"
+    features:
+      - id: desktop-installer
+        name: "桌面版安装包"
+        package: repo-harness-desktop
+      - id: cli
+        name: "命令行版"
+      - id: four-harnesses
+        name: "可选接入 OAR 支持并验证合格的大脑"
+      - id: cloud
+        name: "云端也能用"
+      - id: cloud-quota
+        name: "云端看得到本机额度"
+      - id: clean-uninstall
+        name: "卸载后恢复原样"
+      - id: web-console
+        name: "网页版控制台"
+        cancelled:
+          reason: "换成桌面版"
+          removed_by: 3922
+      - id: mcp-server
+        name: "MCP 服务"
+        cancelled:
+          reason: "PR 里没写原因"
+          removed_by: 4646
+  - id: shared-resource-use
+    name: "把现有机器、订阅额度和算力用好"
+    features:
+      - id: shared-capacity-facts
+        name: "几个项目同时用资源也算得准"
+        story: "负责人想知道共享机器和同一个订阅的真实余量，不用手算每个项目重复显示的额度。"
+        scenarios:
+          - name: "同一份额度只算一次"
+            given: "两个项目使用经核实属于同一个账户额度范围的大脑"
+            when: "负责人查看跨项目资源"
+            then: "显示一个共享额度范围和真实用量，不把同一额度当两份"
+          - name: "显示机器真实能力"
+            given: "有两台获准使用的机器，但其中一台的运行能力或空闲席位尚未知"
+            when: "负责人查看可用资源"
+            then: "显示观测到的机器和数据时间，未知能力或席位不显示为零或空闲"
+          - name: "旧信息不会覆盖新事实"
+            given: "共享额度或机器状态已经有新的可靠观测"
+            when: "收到一个较早的状态报告"
+            then: "当前显示仍以新事实为准，过时报告不会虚增可用资源"
+        excludes:
+          - "把账户或机器的未知状态当作已确认容量"
+      - id: shared-resource-allocation
+        name: "按允许的范围在项目间使用资源"
+        story: "项目 PM 根据任务和真实资源做选择，使用现有资源完成有价值的工作。"
+        scenarios:
+          - name: "容量不会被两个项目重复占用"
+            given: "两个项目都有任务，争用同一已知受限的机器或订阅资源"
+            when: "两个 PM 同时提出资源请求"
+            then: "分配结果符合负责人配置的范围和保留规则，不超出同一共享资源；无法分配的任务保留并说明原因"
+          - name: "没有空余就不乱换"
+            given: "候选大脑的额度、能力或授权无法核实"
+            when: "PM 选择任务资源"
+            then: "不把未知当免费额度，不绕过限制，说明可用选择或等待原因"
+          - name: "资源协调不替项目决定"
+            given: "两个项目有各自已确认的目标，共享资源发生变化"
+            when: "PM 提出调整资源的建议"
+            then: "建议给出真实限制和取舍，不改变任何项目目标或自行新增工作"
+        excludes:
+          - "自动开通付费订阅或扩大资源权限"
+  - id: improve-user-journeys
+    name: "从不同用户的行为找出可以简化的产品流程"
+    journey:
+      - step: "选一个已确定的用户目标和旅程"
+        features: [persona-journey-brief]
+      - step: "让不同使用习惯的 Tester 独立尝试，真实记录何时放弃"
+        features: [isolated-persona-tester, persona-abandonment]
+      - step: "看每一步的漏斗和摩擦证据，找出更简单的办法"
+        features: [journey-friction-funnel, behavior-simplification]
+      - step: "修改后独立重跑同一验收场景，确认简化有价值"
+        features: [journey-retest]
+    features:
+      - id: persona-journey-brief
+        name: "按功能树的用户目标选不同 Persona 和验收场景"
+      - id: isolated-persona-tester
+        name: "隔离的视觉 Tester 只看正常用户界面，不知道答案"
+      - id: persona-abandonment
+        name: "真实模拟不同耐心的用户，遇到摩擦可以放弃"
+      - id: journey-friction-funnel
+        name: "分 Persona 看各步完成、求助、重试、放弃和未知的证据"
+      - id: behavior-simplification
+        name: "从行为和架构证据提出减步骤、减等待和更简单机制的方案"
+      - id: journey-retest
+        name: "用独立对照重跑验证简化，不把模拟当真实转化率"

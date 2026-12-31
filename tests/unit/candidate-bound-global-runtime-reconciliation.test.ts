@@ -1,7 +1,8 @@
+import { desktopInstallerCommand, hasDesktopArchive } from '../../src/cli/installer/desktop';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { delimiter, join, resolve } from 'path';
 import { spawnSync } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
 
@@ -9,7 +10,7 @@ import { copyPackageRuntimeFixture, writeShellExecutableFixture } from '../helpe
 import { startFakeHcRelease, writeFakeHc } from '../helpers/fake-hc';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
-import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPiEntry, recordPluginSelection, seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { beginInstallHostTransaction, commitInstallHostTransaction, readInstallState, versions, rollbackInstallHostTransaction } from '../../src/cli/installer/install-profile';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
@@ -35,6 +36,7 @@ import { antigravityMcpConfigPath, openHostConfigGate, planPathRevertEntry } fro
 import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
+import { RETIRED_PI_PROVIDER_STEP } from '../../src/cli/installer/pi-package';
 import { RETIRED_PLUGIN_SKILLS_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
@@ -45,15 +47,39 @@ import { acquireExclusiveDirectoryLock } from '../../src/effects/locking/exclusi
 const ROOT = join(import.meta.dir, '..', '..');
 const CLI = join(ROOT, 'src', 'cli', 'index.ts');
 
-// The update runs the Herdr skill step, which spawns `hc` from PATH; a fake hc first on PATH keeps the developer's hc out of every test.
+// The update runs the Herdr skill step, which spawns `hc` from PATH, and `bindBunRuntimeEnv` prepends `dirname(bun)` to PATH.
+// Keep the fake `hc` and a standalone `bun` shim in separate temp directories, and strip host `hc` dirs (including `~/.local/bin`) from PATH.
 const fakeHcBin = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-runtime-hc-')));
+const fakeBunBin = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-runtime-bun-')));
 const pathBeforeFakeHc = process.env.PATH;
 const previousBunInstall = process.env.BUN_INSTALL;
+const previousBunExecutable = process.env.REPO_HARNESS_BUN_EXECUTABLE;
 const previousHome = process.env.HOME;
+
+function pathWithoutHostHc(rawPath: string | undefined, hostHome: string | undefined): string {
+  const hostLocalBin = hostHome ? resolve(join(hostHome, '.local', 'bin')) : null;
+  const hcName = process.platform === 'win32' ? 'hc.exe' : 'hc';
+  return (rawPath ?? '')
+    .split(delimiter)
+    .filter((entry) => {
+      if (!entry) return false;
+      const resolved = resolve(entry);
+      if (hostLocalBin !== null && resolved === hostLocalBin) return false;
+      if (resolved !== '/usr/bin' && resolved !== '/bin' && existsSync(join(resolved, hcName))) return false;
+      return true;
+    })
+    .join(delimiter);
+}
+
 beforeAll(() => {
   process.env.HOME = fakeHcBin;
   writeFakeHc(fakeHcBin);
-  process.env.PATH = `${fakeHcBin}:${pathBeforeFakeHc ?? ''}`;
+  const bunShim = join(fakeBunBin, process.platform === 'win32' ? 'bun.exe' : 'bun');
+  if (process.platform === 'win32') copyFileSync(process.execPath, bunShim);
+  else symlinkSync(process.execPath, bunShim);
+  const isolatedHostPath = pathWithoutHostHc(pathBeforeFakeHc, previousHome);
+  process.env.PATH = [fakeHcBin, fakeBunBin, isolatedHostPath].filter(Boolean).join(delimiter);
+  process.env.REPO_HARNESS_BUN_EXECUTABLE = bunShim;
   process.env.BUN_INSTALL = join(fakeHcBin, '.bun');
   seedGlobalPackageFixture();
 });
@@ -63,7 +89,10 @@ afterAll(() => {
   process.env.PATH = pathBeforeFakeHc;
   if (previousBunInstall === undefined) delete process.env.BUN_INSTALL;
   else process.env.BUN_INSTALL = previousBunInstall;
+  if (previousBunExecutable === undefined) delete process.env.REPO_HARNESS_BUN_EXECUTABLE;
+  else process.env.REPO_HARNESS_BUN_EXECUTABLE = previousBunExecutable;
   rmSync(fakeHcBin, { recursive: true, force: true });
+  rmSync(fakeBunBin, { recursive: true, force: true });
 });
 
 function writeExecutable(path: string, content: string): void {
@@ -1372,6 +1401,8 @@ function checkpoint(step: string) {
       expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
       const runtime = JSON.parse(result.stdout) as { lines: string[] };
       expect(runtime.lines.filter((line) => /^\d+ leftovers \(\d+ removable\)\. Run: rh upgrade$/.test(line))).toHaveLength(1);
+      // One line names the Desktop installer on a CLI-only host that can run Desktop.
+      expect(runtime.lines.filter((line) => line === `[update] Desktop is available for this host. To install it: ${desktopInstallerCommand()}`)).toHaveLength(hasDesktopArchive() ? 1 : 0);
       // The registered-repo line follows the leftover summary.
       expect(runtime.lines.at(-1)).toMatch(/^Registered repos: \d+ of \d+ have pending project upgrade work.* Preview: rh upgrade --registered(\. Apply: rh upgrade --registered --apply --expected-revision sha256:[0-9a-f]{64})?$/);
       expect(readFileSync(bunLog, 'utf-8')).toContain(`${candidateRoot}/src/cli/index.ts upgrade --summary-line`);
@@ -1445,7 +1476,7 @@ function checkpoint(step: string) {
   test.each([
     { label: 'missing hc, ~/.local/bin off PATH', hcBefore: null, requests: 1,
       lines: (dir: string) => [`[runtime] ok: ensure herdr-core (hc) - installed hc ${HC_MIN_VERSION} (sha256 verified) into ${dir}`, `add ${dir} to PATH to use hc; this run uses it for its later steps`] },
-    { label: 'hc below the floor', hcBefore: '0.1.15', requests: 0,
+    { label: 'hc below the floor, and a record of the retired Pi provider', hcBefore: '0.1.15', requests: 0, retiredProvider: 'npm:pi-antigravity-acp-provider@0.1.23',
       lines: (_dir: string, hc: string) => [`[runtime] ok: ensure herdr-core (hc) - hc client 0.1.15 was below the repo-harness floor ${HC_MIN_VERSION}; hc update --version ${HC_MIN_VERSION} updated it to ${HC_MIN_VERSION} at ${hc}`] },
     { label: 'hc at the floor, and the changes of a retired seat', hcBefore: HC_MIN_VERSION, requests: 0, retiredSeat: true,
       lines: (_dir: string, hc: string) => ['[runtime] ok: migrate seats configuration - Wrote the migrated seat configuration. seats.gatekeeper.model: gpt-6.2-sol is now gpt-6.3-astra.', `[runtime] ok: ensure herdr-core (hc) - hc ${HC_MIN_VERSION} at ${hc} is at or above ${HC_MIN_VERSION}; no change`] },
@@ -1495,15 +1526,20 @@ function checkpoint(step: string) {
       }
       writeCandidateSwitchingBun(root, join(bin, 'bun'), bunLog, globalPackagePath, candidateRoot);
 
-      const result = spawnSync(process.execPath, [
-        join(parentRoot, 'src', 'cli', 'index.ts'),
-        'update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', '--json',
-      ], {
-        cwd: repo,
-        encoding: 'utf-8',
-        // An explicit PATH: the fake hc dir or no hc, and never ~/.local/bin.
-        env: { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:${hcBin}:/usr/bin:/bin`, REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') },
-      });
+      // An explicit PATH: the fake hc dir or no hc, and never ~/.local/bin.
+      const env = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:${hcBin}:/usr/bin:/bin`, REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun'), PI_CODING_AGENT_DIR: join(home, '.pi', 'agent') };
+      const update = (...output: string[]) => {
+        if ('retiredProvider' in row && row.retiredProvider) {
+          mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true });
+          writeFileSync(join(env.PI_CODING_AGENT_DIR, 'settings.json'), JSON.stringify({ packages: [row.retiredProvider] }));
+          recordPiEntry(row.retiredProvider, env);
+        }
+        return spawnSync(process.execPath, [
+          join(parentRoot, 'src', 'cli', 'index.ts'),
+          'update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', ...output,
+        ], { cwd: repo, encoding: 'utf-8', env });
+      };
+      const result = update('--json');
 
       expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
       const runtime = JSON.parse(result.stdout) as { steps: Array<{ step: string; status: string; detail?: string }> };
@@ -1512,6 +1548,16 @@ function checkpoint(step: string) {
       for (const line of lines(join(home, '.local', 'bin'), join(hcBin, 'hc'))) expect(reconcile?.detail).toContain(line);
       expect(reconcile?.detail?.includes('migrate seats configuration')).toBe('retiredSeat' in row);
       expect(server.requests()).toHaveLength(requests);
+      if ('retiredProvider' in row && row.retiredProvider) {
+        const command = `[runtime] ok: ${RETIRED_PI_PROVIDER_STEP} - `;
+        expect(reconcile?.detail).toContain(command);
+        expect(reconcile?.detail).toContain(`pi remove ${row.retiredProvider}`);
+        const text = update();
+        expect(text.status, `${text.stderr}\n${text.stdout}`).toBe(0);
+        expect(text.stdout).toContain(command);
+        expect(text.stdout).toContain(`pi remove ${row.retiredProvider}`);
+        expect(JSON.parse(readFileSync(join(env.PI_CODING_AGENT_DIR, 'settings.json'), 'utf8'))).toEqual({ packages: [row.retiredProvider] });
+      }
       if ('profile' in row) expect(existsSync(join(home, '.codex', 'hooks.json'))).toBe(false);
     } finally {
       server.stop();

@@ -16,7 +16,7 @@ import { ROLE_SEAT_IDS, newWorkerSeat, type RoleSeatId, type SeatConfigV1, type 
 import { workerSeatId } from '../../src/core/board/worker-seat-id';
 import { routeList, workerSeats } from '../helpers/seat-config-fixture';
 import { SEAT_POOL_STALE_MS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
-import { readSeatOverridesSettings, readSeatsSettings, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
+import { readSeatOverridesSettings, readSeatsSettings, seatOverridesRevokeWriteRoute, seatOverridesWriteRoute, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
 import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, revokeSeatOverride } from '../../src/effects/board/seats-dispatch/seats-configuration';
 import { readAgyInstallation } from '../../src/effects/board/host-catalog-reader';
 import { setSeat } from '../../src/cli/commands/seats';
@@ -627,6 +627,21 @@ describe('seat settings contract without transport', () => {
     const env = { HOME: home }, route = seatsSettingsWriteRoute(env);
     const { revision } = (await readSeatsSettings(env)).config;
     const next = { ...seats, workers: only({ ...worker, harness: 'lean' }) };
+    if (process.platform !== 'win32') {
+      // An older global rh cannot read the harness choice, so no seat setting changes while it is installed (#4695).
+      const bin = join(home, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'rh'), '#!/bin/sh\necho 0.44.1\n', { mode: 0o755 });
+      const older = { HOME: home, PATH: bin };
+      const before = readFileSync(join(home, '.repo-harness', 'config.json'), 'utf8');
+      const target = { expected_revision: revision, seat: 'gatekeeper', owner_approved: true };
+      for (const write of [
+        seatsSettingsWriteRoute(older).decode({ expected_revision: revision, seats: next }, []),
+        seatOverridesWriteRoute(older).decode({ ...target, runtime: 'codex', model: null, effort: null }, []),
+        seatOverridesRevokeWriteRoute(older).decode(target, []),
+      ]) await expect(write.execute()).rejects.toMatchObject({ status: 409, code: 'global_cli_outdated' });
+      expect(readFileSync(join(home, '.repo-harness', 'config.json'), 'utf8')).toBe(before);
+    }
     const saved = await route.decode({ expected_revision: revision, seats: next }, []).execute();
     expect(saved).toMatchObject({ status: 200, body: { changed_keys: [`seats.workers.${id}.harness`] } });
     expect((await readSeatsSettings(env)).config).toMatchObject(next);
@@ -1482,13 +1497,10 @@ ${catalog}`, { mode: 0o755 });
       expect(launch.runtime).toBe('codex');
       expect(launch.argv).toEqual(expect.arrayContaining([
         'codex', '-m', route.model, 'model_reasoning_effort="high"',
-        process.platform === 'darwin' ? 'danger-full-access' : mode,
+        mode,
       ]));
-      if (process.platform === 'darwin') {
-        expect(launch.argv.slice(0, 2)).toEqual(['/usr/bin/sandbox-exec', '-f']);
-        expect(launch.argv).toContain('REPO_HARNESS_SEAT_SANDBOX=darwin');
-        expect(launch.argv.filter((arg: string) => arg.startsWith('REPO_HARNESS_SEAT_EDIT_SCOPE='))).toEqual(id === 'orchestrator' ? ['REPO_HARNESS_SEAT_EDIT_SCOPE=none'] : []);
-      }
+      expect(launch.argv).not.toContain('danger-full-access');
+      expect(launch.argv.filter((arg: string) => arg.startsWith('REPO_HARNESS_SEAT_EDIT_SCOPE='))).toEqual([]);
     }
   });
 

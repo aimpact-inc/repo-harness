@@ -29,6 +29,7 @@ import {
   seatsRanges,
   type SeatsConfigurationErrorCode,
 } from '../board/seats-dispatch/seats-configuration';
+import { sharedSettingsRefusal } from './global-cli';
 import type { OperatorWriteRoute } from './write-channel';
 import { hasInheritedZaiKey } from '../pi-host-probe';
 import { OperatorWriteRefusal } from './write-run';
@@ -49,7 +50,6 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   revision_conflict: { status: 409, next_action: 'Reload the settings, then apply your change again.' },
   owner_approval_required: { status: 422, next_action: 'Confirm explicit owner approval before authorizing or revoking a seat override.' },
   seat_pool_entry_invalid: { status: 422, next_action: CHOOSE_FROM_RANGES },
-  pi_ultra_sandbox_required: { status: 422, next_action: 'Choose a different route, or launch on macOS or Linux.' },
   pi_ultra_fleet_unsupported: { status: 422, next_action: 'Use the built-in Z.ai explorer model with ZAI_API_KEY in the launch environment, clear the fleet, or choose a different route.' },
   seat_not_configured: { status: 422, next_action: 'Configure the seat in Settings before authorizing a route override.' },
   seat_not_found: { status: 404, next_action: 'Reload the seats configuration and verify that the worker seat exists.' },
@@ -95,6 +95,11 @@ export function readSeatOverridesSettings(env?: NodeJS.ProcessEnv): SeatOverride
   });
 }
 
+async function assertSharedSettings(env?: NodeJS.ProcessEnv): Promise<void> {
+  const refusal = await sharedSettingsRefusal(env);
+  if (refusal !== null) throw new OperatorWriteRefusal(409, refusal.code, refusal.message, `Run ${refusal.next_action}, then save again.`);
+}
+
 /** POST: replaces the `seats` section of the host config. It starts, stops and changes no pane. */
 export function seatsSettingsWriteRoute(env?: NodeJS.ProcessEnv): OperatorWriteRoute {
   return {
@@ -115,6 +120,7 @@ export function seatsSettingsWriteRoute(env?: NodeJS.ProcessEnv): OperatorWriteR
         target: 'config',
         input: request as unknown as JsonValue,
         execute: async () => {
+          await assertSharedSettings(env);
           try {
             return { status: 200, body: decodeSeatsSettingsResult(await applySeatsSettings(request, env)) as unknown as JsonValue };
           } catch (error) {
@@ -153,6 +159,7 @@ export function seatOverridesWriteRoute(env?: NodeJS.ProcessEnv): OperatorWriteR
         // SAFETY: SeatOverrideSetRequestV1 contains only JSON primitives.
         input: request as unknown as JsonValue,
         execute: async () => {
+          await assertSharedSettings(env);
           try {
             // SAFETY: SeatOverrideResultV1 contains only JSON primitives and string arrays.
             return { status: 200, body: await applySeatOverride(request, env) as unknown as JsonValue };
@@ -192,6 +199,7 @@ export function seatOverridesRevokeWriteRoute(env?: NodeJS.ProcessEnv): Operator
         // SAFETY: SeatOverrideRevokeRequestV1 contains only JSON primitives.
         input: request as unknown as JsonValue,
         execute: async () => {
+          await assertSharedSettings(env);
           try {
             // SAFETY: SeatOverrideResultV1 contains only JSON primitives and string arrays.
             return { status: 200, body: revokeSeatOverride(request, env) as unknown as JsonValue };

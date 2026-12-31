@@ -1,6 +1,6 @@
 # runtime-harness/global-runtime-reconciliation 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:0aed8607dc59ba0842df7c3107948aeaca17adf74293729799dad6321cdede35" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:933eb40e646196df2d6e980a2eb283cced826aa5ec47b08c922a061663561198" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.global-runtime-reconciliation`(kind `capability`)
 > **Matched Prefixes**:`package.json`、`bun.lock`、`scripts/check-managed-runtime.ts`、`scripts/sync-codex-installed-copies.sh`、`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`src/effects/upgrade/**`、`src/effects/runtime/node-candidates.ts`、`src/effects/runtime/protected-helper-platform.ts`、`src/effects/skill-tree-integrity.ts`、`src/effects/configuration/**`、`src/core/release/**`、`src/effects/release/**`、`scripts/check-npm-release.sh`、`scripts/check-release-published.sh`、`scripts/check-tarball-install-smoke.sh`、`scripts/check-release-upgrade-rehearsal.sh`、`scripts/check-pi-package-smoke.ts`、`scripts/runtime-evidence-receipt.ts`、`install.sh`、`install.ps1`、`tsconfig.json`、`src/effects/runtime/node-runtime.ts`
@@ -95,11 +95,9 @@ flowchart LR
 - `depends-on` ← `capability.workflow-engine.contract-assets` — Resolve protected helper runtimes and host skill roots for contract assets.
 - `depends-on` ← `capability.verification.evals-checks` — Test Global Runtime Reconciliation behavior through its source modules.
 - `calls` ← `component.hook-adapters.host-installer` — Report architecture projection readiness in status
-- `reads` ← `component.mcp-sidecar.host-setup` — Resolve host skill roots to name leftover ChatGPT skill links for mcp doctor
 - `calls` ← `component.operator.agents-configuration` — Plugin → core: change the agents section through the shared global configuration transaction
 - `calls` ← `component.operator.primary` — Plugin → core: read the architecture history, the hand edits and the history timeout through the architecture read module
 - `calls` ← `component.refactor-program.archctx-provider` — Run the pinned package-local archctx CLI through the shared architecture provider
-- `depends-on` ← `capability.public-surface.strategy-reflection` — Resolve host skill roots for strategy skills.
 - `depends-on` ← `capability.workflow-engine.workflow-state` — Resolve the helper platform for coordination worktrees.
 
 組件出向關係:
@@ -128,17 +126,13 @@ flowchart LR
   - `calls` → `capability.workflow-engine.contract-assets` — Register the init and capability commands
   - `calls` → `component.execution-primitives.hc-client` — Give the hc board and attention host ports to the board command and to the attention watch doctor check
   - `calls` → `capability.runtime-harness.hook-adapters` — Register the install and status and security and hook commands and run host transactions for the plugin selection
-  - `calls` → `capability.runtime-harness.mcp-sidecar` — Guard mcp serve and doctor on the mcp selection, load their actions after the guard, and list the MCP log roots for retention only when the plugin is selected
   - `calls` → `capability.runtime-harness.operator` — Guard the operator, worktrees and catch-up commands on the operator selection and load their actions after the guard
   - `calls` → `component.global-runtime-reconciliation.primary` — Register the update and upgrade commands and run the setup inside the candidate runtime
   - `calls` → `component.architecture.providers` — Register the archctx ownership, display and runtime providers
-  - `reads` → `component.execution-primitives.public-projections` — Pass the MCP audit log path to retention
   - `calls` → `capability.organization.publication` — Register the publication command
   - `calls` → `capability.runtime-harness.refactor-program` — Register the rh arch refactor command
-  - `calls` → `component.execution-primitives.repository-registry` — Set a repository access grant for mcp access set
   - `calls` → `capability.public-surface.root-router` — Register the docs command
   - `calls` → `component.action-commands.skill-surface-catalog` — Parse the skill surface catalog for CLI commands
-  - `calls` → `capability.public-surface.strategy-reflection` — Register the strategy command
   - `calls` → `capability.runtime-harness.task-agent-host` — Load the herdr and events action bodies after the peer-runtime selection gates
   - `calls` → `capability.organization.task-fleet` — Register the fleet command
   - `calls` → `capability.workflow-engine.workflow-state` — Register the state command
@@ -230,7 +224,7 @@ sequenceDiagram
 6. **诊断命令不改任何东西。** `doctor` 和 `setup check` 只读（文件头 `src/cli/commands/doctor.ts:1-7`、`src/cli/commands/setup-check.ts:1-8`）。修复动作只出现在 `update`、`install`、`upgrade` 这类显式命令里。
 7. **apply 自己接受 major change。** `architecture-projection apply` 在同一次调用里接受 ArchContext 报告的 major change（PR #617）。人的关口是 PR review。daemon 和 replay cache 已退役。每次 apply 都由 `applyArchitectureProjection` 在进程内持有 ArchContext 写锁，于同一快照直接观察并应用（`src/effects/architecture/projection-apply.ts#applyArchitectureProjection`）。
 8. **发布前先确认版本不存在。** `check-npm-release.sh` 先跑 `check:helpers`，再查询 npm。版本已存在时拒绝发布（`check-npm-release.sh:24-29`）。
-9. **Desktop carries its own CLI.** The native host runs the packaged Bun and `desktop/cli.ts`. A fresh home can run the two Desktop commands without a global installation. Existing profiles retain their environment and plugin checks. The npm entry and its installation rules stay independent.
+9. **Desktop carries its own CLI.** The native host runs the packaged Bun and `desktop/cli.ts`. A fresh home can run the two Desktop commands without a global installation. Existing profiles retain their environment and plugin checks. The terminal installer verifies the native archive and binds the global package path to the app. Host refreshes verify bundled dependencies. Replacing the app updates the CLI.
 
 ### 3.2 关键权衡
 

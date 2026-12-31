@@ -7,7 +7,7 @@
 ## Daily Flow
 Direct Development in the current session is the default for single-writer features, refactors, and bug fixes, including work that delegates read-only research or diff review. Read-only assistance, concurrent writers, and persistent IPDD are independent axes: read-only helpers do not force PR splitting or coordination issues. Explore core contracts and prove one vertical path before adding file-disjoint concurrent writers (Collaborative Development) or multiple PRs. Enter `repo-harness-issue-flow` (Batch Development, with a dedicated `orchestrator` seat) only for multi-writer file-disjoint batches, cross-session handoff or recovery, or unattended auto-pilot queues. Mode selection uses no new config file, enum, or state machine.
 
-1. Read the current request and `AGENTS.md`. If the repository has a [whiteboard](whiteboard.md), read its goal and the sections of your part. Load architecture or worker techniques only when relevant.
+1. Read the current request and `AGENTS.md`. If the repository has a [whiteboard](whiteboard.md), read its goal and the sections of your part. Load architecture or worker techniques only when relevant. In Evidence-Driven Development (EDD), scope the work to the intended observable outcome or affected code. For user-visible changes, use `repo-harness-feature-tree` and read only the relevant feature branch and scenarios, if present. For changes that affect an architecture decision or responsibility, read the relevant ADRs and trace the owning code and architecture facts. Do not load the full feature tree or architecture model for routine fixes.
 2. Open a branch; isolate a worktree when concurrent edits overlap. Preserve unrelated work.
 3. Make small, bounded commits. Record the goal, scope, changes, verification, risk and rollback in the PR description. Ordinary tasks need no separate plan, contract, review, notes or approval file. Record a one-time decision in the issue.
 4. Freeze the candidate and run the required checks once. For code, use the project typecheck and affected tests where applicable. For prose only, check the changed documents. Keep checks that the project requires for every change. Reviewers and closeout consume the same evidence. Reopen acceptance only for blocking defects or changed inputs that affect the result. Record non-blocking improvements separately; do not change the frozen candidate for them.
@@ -22,8 +22,18 @@ Direct Development in the current session is the default for single-writer featu
 - Prefer the platform and its standard library, then installed dependencies.
   Use the smallest direct solution. Remove obsolete code before adding layers.
 - Keep comments that explain active invariants, race windows and failure modes.
-- For a bug, prefer a focused regression that fails before the fix. Select tests
-  by observable risk at the runtime boundary. Include error and recovery paths.
+- For a bug, reproduce the failure before the fix when feasible, then verify
+  the correction. A focused regression is preferred, not a mandatory test-first
+  order. Select the smallest affected tests by observable risk at the runtime
+  boundary. Include relevant error and recovery paths. For user-visible changes,
+  use the affected scenarios and independent real-application evidence where
+  applicable under the feature-tree skill. A model's simulated user response
+  is not evidence from real users.
+- Treat intent as a hypothesis that can improve with evidence. If evidence
+  contradicts the expected outcome, propose the correction to the decision
+  owner. Do not change a scenario or assertion just to pass. Record actual
+  evidence and limits in the existing PR or issue. EDD adds no gate, checklist,
+  approval or artifact; routine fixes need no new feature-tree entry or ADR.
 - Use the project test runner. Extend existing coverage first. Leave full suites
   to CI unless the project or task requires a local run.
 - Report added test lines, added product lines and added test files in the PR.
@@ -52,10 +62,11 @@ Size PR CI by the diff, the same as step 4. A full suite on each small PR spends
   - A change to a shared input (lockfile, root build or test config, CI workflow, a test helper with no mapped consumer) runs the full suite on that PR. A selector that cannot map a changed file widens the run; it never shrinks it.
 - Required checks: skip a job with a job-level `if:`, not with workflow-level `paths` or `paths-ignore`. GitHub counts a skipped job as passing for a required check. A workflow that never starts leaves its required check pending and blocks the merge.
 - Full suite: run it on `schedule` (daily) and `workflow_dispatch` against one default-branch SHA, and on the release SHA before a release. A daily failure opens a repair task (step 6).
-- Matrix: each axis must change the runtime that the tests run on. When the test runner is pinned, for example one Bun version, a Node-version axis reaches only the scripts and tests that spawn Node. Run only that subset on the axis; a full suite on 3 OS × 3 Node versions repeats each OS run three times. On a PR, run a matrix cell only when the diff touches code that depends on its axis. The daily run covers each cell with its dependent subset. Set `fail-fast: false` so one cell failure does not hide the others.
+- Matrix: each axis must change the runtime that the tests run on. When the test runner is pinned, for example one Bun version, a Node-version axis reaches only the scripts and tests that spawn Node. Run only that subset on the axis; a full suite on 3 OS × 3 Node versions repeats each OS run three times. Run the matrix in the daily run, where each cell runs its dependent subset. A PR waits longest for the platform with the fewest runners. Set `fail-fast: false` so one cell failure does not hide the others.
+- Jobs per PR: put the fast static checks (types, lint, boundaries, ledgers) in one job as steps that all run. Each job waits for its own runner, so ten 20-second jobs can wait longer than one two-minute job. Shard only the slow tests. Build packages in the daily run and before a release.
 - Limits: set `timeout-minutes` on each job; the GitHub default of 360 minutes lets a hung job spend all of it. Cache dependencies keyed on the lockfile.
 
-Manual probe: to see what named test files do on one runner for a branch head, dispatch `.github/workflows/probe.yml` with `gh workflow run probe.yml --ref <branch> -f runner=<ubuntu-latest|macos-15-intel|windows-latest> -f files='<test paths>'`. Do not open a probe PR and do not commit a temporary test case or a wide-selection edit. Lane `home-isolation` (default) runs each file as `Test HOME isolation` does, on any runner. Lane `affected-shard` (ubuntu-latest only, with `-f shard=<index>/<total>`) splits the files as the selection job does and runs `scripts/check-ci.sh affected` for the chosen shard only; an empty shard fails the run. To run the files of one shard from an earlier selection log (its `shard i/3:` line), pass that list with `-f shard=0/1`. For shard 0 of a full-width selection, pass the whole suite, `bun scripts/select-test-suite.ts full | cut -f2 | paste -sd' ' -`, with `-f shard=0/3`. `-f repeat=<1-5>` runs more rounds. Each lane fails when a named file is missing. A green `home-isolation` run proves that each named file ran: each file must leave a JUnit report. A green `affected-shard` run proves only that the files of the chosen shard ran; the log line `shard <index>/<total>: N of M files: ...` names them. The probe has a read-only token, is never a required check and writes no record: put the run URL and head SHA in the PR or issue. It does not run the daily mode, which stays main-only.
+Manual probe: a PR runs no macOS or Windows job in the repo-harness source repository. When a change adds or edits code for one of these systems, run its tests there before the merge. To see what named test files do on one runner for a branch head, dispatch `.github/workflows/probe.yml` with `gh workflow run probe.yml --ref <branch> -f runner=<ubuntu-latest|macos-15-intel|windows-latest> -f files='<test paths>'`. Do not open a probe PR and do not commit a temporary test case or a wide-selection edit. Lane `home-isolation` (default) runs each file as `Test HOME isolation` does, on any runner. Lane `affected-shard` (ubuntu-latest only, with `-f shard=<index>/<total>`) splits the files as the selection job does and runs `scripts/check-ci.sh affected` for the chosen shard only; an empty shard fails the run. To run the files of one shard from an earlier selection log (its `shard i/3:` line), pass that list with `-f shard=0/1`. For shard 0 of a full-width selection, pass the whole suite, `bun scripts/select-test-suite.ts full | cut -f2 | paste -sd' ' -`, with `-f shard=0/3`. `-f repeat=<1-5>` runs more rounds. Each lane fails when a named file is missing. A green `home-isolation` run proves that each named file ran: each file must leave a JUnit report. A green `affected-shard` run proves only that the files of the chosen shard ran; the log line `shard <index>/<total>: N of M files: ...` names them. The probe has a read-only token, is never a required check and writes no record: put the run URL and head SHA in the PR or issue. It does not run the daily mode, which stays main-only.
 
 ## Report SOP
 - Give a Feynman report: explain the work to a reader who does not know this project. Use plain language. Explain the goal, user value, how it works, completed work and remaining gaps. Explain each technical term at first use.
@@ -73,7 +84,7 @@ Manual probe: to see what named test files do on one runner for a branch head, d
   - Name each PR, branch, task and agent by a name that the human knows. Leave out hashes, paths, commands and test counts unless the human needs one to act.
   - Give each thread exactly one status tag. The tags are `[merged #N]`, `[open PR #N]`, `[in flight <branch>]`, `[verified, uncommitted]`, `[reverted #N]`, `[planned, not started]` and `[blocked: <reason>]`. A thread with no tag is not done.
   - Say what changed for the human, not how the Bot did it. Give the source of each fact or mark it as an inference. Keep planned, dispatched, implemented, verified, merged and released states distinct.
-  - When the task has a decision trail (`rh run decision-trail render`) and the work ran unattended, end the reply with an `Attention` section. Name the reviewer model on the first line. The reviewer must be a different model from the one that did the work. List decisions with weak or missing evidence, verification that the work claims without proof, and choices that look risky in hindsight. "No flags" is a valid value.
+  - When the work ran unattended, end the reply with an `Attention` section. Name the reviewer model on the first line. The reviewer must be a different model from the one that did the work. List decisions with weak or missing evidence, verification that the work claims without proof, and choices that look risky in hindsight. "No flags" is a valid value.
   - Adapted from the pstack ketchup and recall skills (cursor/plugins, MIT, Lauren Tan).
 
 ## Lessons Retro
@@ -148,8 +159,7 @@ runtime or task authority.
 The orchestrator seat is the long-lived coordinator and integrator seat of
 `repo-harness-issue-flow`. Start it with the argv that
 `rh seats argv orchestrator` prints. It dispatches work and follows
-PRs and CI. It edits no product code (`REPO_HARNESS_SEAT_EDIT_SCOPE=none`
-across Claude, Pi, Codex, and Antigravity). It may call the read-only role
+PRs and CI. It edits no product code. It may call the read-only role
 `explorer` (and `research` with `Workspace: inherit` on Antigravity). Writes, the
 gatekeeper review and the Codex cross-review never run as its sub-agents: they
 run in Herdr seats, for worktree isolation and one writer per file.
@@ -187,8 +197,8 @@ The board rule R5 reads only the rows with `path_visible: true`: a changed path 
 
 | High signal | Paths that R5 reads |
 | --- | --- |
-| Reads, moves or exposes credentials, tokens or secrets, or changes guards for these operations. | `src/core/security/**`, `src/effects/runtime/helper-runner.ts`, `src/cli/installer/targets/antigravity.ts`, `src/cli/hook/safety-hook.ts` |
-| Changes paths that delete files, worktrees, branches or seats, or guard against deletion or overwrite. | `src/effects/board/closeout.ts`, `src/cli/installer/uninstall.ts`, `scripts/ship-worktrees.sh`, `src/effects/state/coordination-worktree-topology.ts`, `src/cli/installer/targets/antigravity.ts`, `src/cli/hook/safety-hook.ts` |
+| Reads, moves or exposes credentials, tokens or secrets, or changes guards for these operations. | None (`path_visible: false`) |
+| Changes paths that delete files, worktrees, branches or seats, or guard against deletion or overwrite. | `src/effects/board/closeout.ts`, `src/cli/installer/uninstall.ts`, `scripts/ship-worktrees.sh`, `src/effects/state/coordination-worktree-topology.ts` |
 | Changes release, publish or deploy, including `deploy/sql/`. | `deploy/sql/**`, `src/core/release/**`, `src/effects/release/**`, `scripts/check-npm-release.sh`, `scripts/check-release-published.sh` |
 <!-- review-high-list:list:end -->
 

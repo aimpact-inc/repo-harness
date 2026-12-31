@@ -1,4 +1,4 @@
-"""Measure the A0 fixture under Linux worker profiles. See docs/verification/seat-mailbox-a0-linux.md."""
+"""Measure mailbox transports from a native Linux process."""
 
 import argparse
 from contextlib import ExitStack
@@ -28,7 +28,7 @@ def probe(scope, prefix, endpoints, digest, repo, env):
         command = [*prefix, sys.executable, "-I", repo / "client.py", "--client", kind, endpoint, digest]
         result = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True, timeout=12)
         if not result.stdout.strip():
-            reason = "bwrap_unavailable" if result.stderr.startswith("bwrap:") else "no_client_evidence"
+            reason = "no_client_evidence"
             A0.log("launch", scope=scope, exit=result.returncode, result=reason, detail=result.stderr.strip()[:512])
             return 2
         proof = json.loads(result.stdout)
@@ -47,11 +47,6 @@ def measure(control_only):
         if sys.platform != "linux" or os.geteuid() == 0:
             A0.log("launch", result="requires_unprivileged_linux")
             return 2
-        bwrap = shutil.which("bwrap")
-        node = shutil.which("node")
-        if not bwrap or not node:
-            A0.log("launch", result="missing_executable", executable="bwrap" if not bwrap else "node")
-            return 2
 
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="rh-a0-"))).resolve()
@@ -61,10 +56,8 @@ def measure(control_only):
         repo.mkdir()
         home = root / "home"
         home.mkdir(mode=0o700)
-        # Keep the control Python-only. The builder checks this path against mailboxServicePaths.
         mailbox = home / ".repo-harness" / "mailbox" / "m.sock"
         mailbox.parent.mkdir(parents=True, mode=0o700)
-        # The Linux policy hides /tmp. Put the client in the synthetic workspace.
         shutil.copyfile(A0.SCRIPT, repo / "client.py")
         env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "TMPDIR": "/tmp"}
         letter = secrets.token_hex(8)
@@ -85,18 +78,7 @@ def measure(control_only):
 
         A0.log("fixture", runtime_root=runtime_root, tmp_root="/tmp", tcp_host="127.0.0.1")
         args = (endpoints, A0.digest(letter), repo, env)
-        status = probe("control", [], *args)
-        if status or control_only:
-            return status
-        profiles = json.loads(subprocess.check_output(
-            [os.path.abspath(node), HERE.with_suffix(".mjs"), root, os.path.abspath(bwrap), mailbox],
-            cwd=repo, env=env, timeout=12))
-        for host in A0.HOSTS:
-            if profiles[host][:1] != [os.path.abspath(bwrap)]:
-                A0.log("launch", scope=host, result="unexpected_wrapper")
-                return 2
-            status = max(status, probe(f"bwrap_{host}", profiles[host], *args))
-        return status
+        return probe("native", [], *args)
 
 
 if __name__ == "__main__":

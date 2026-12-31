@@ -117,9 +117,9 @@ function pathIsInside(root: string, path: string): boolean {
   return path === root || path.startsWith(`${root}/`);
 }
 
-function parseArgs(argv: string[]): { command: 'run' | 'verify' | 'fingerprint'; base: string; format: OutputFormat } {
+function parseArgs(argv: string[]): { command: 'run' | 'verify' | 'fingerprint' | 'pre-push'; base: string; format: OutputFormat } {
   const command = argv.shift();
-  if (!['run', 'verify', 'fingerprint'].includes(command ?? '')) fail('usage: merge-gate <run|verify|fingerprint> --base <ref> [--format json|sha|required]');
+  if (!['run', 'verify', 'fingerprint', 'pre-push'].includes(command ?? '')) fail('usage: merge-gate <run|verify|fingerprint|pre-push> --base <ref> [--format json|sha|required]');
   let base = ''; let format: OutputFormat = 'json';
   while (argv.length) {
     const flag = argv.shift();
@@ -131,7 +131,7 @@ function parseArgs(argv: string[]): { command: 'run' | 'verify' | 'fingerprint';
     } else fail(`unknown argument: ${flag}`);
   }
   if (!base) fail('--base is required');
-  return { command: command as 'run' | 'verify' | 'fingerprint', base, format };
+  return { command: command as 'run' | 'verify' | 'fingerprint' | 'pre-push', base, format };
 }
 
 export function candidate(root: string, baseRef: string): Candidate {
@@ -273,7 +273,11 @@ export async function runMergeGateCli(argv: string[], authorityHome?: string): P
   try {
   const args = parseArgs(argv); const root = repositoryRoot(); const current = candidate(root, args.base);
   const required = true;
-  if (args.command === 'fingerprint') { requireLeakFreeCandidate(current); printResult(args.format, required, current); return; }
+  if (args.command === 'fingerprint' || args.command === 'pre-push') {
+    if (args.command === 'pre-push') requireLeakFreeCandidate(current);
+    printResult(args.format, required, current);
+    return;
+  }
   requireCleanCandidate(root);
   const helper = helperFingerprint(root);
   const trustedHome = realpathSync(authorityHome ?? osAccountHome());

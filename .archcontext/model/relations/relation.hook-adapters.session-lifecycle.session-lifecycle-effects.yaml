@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.hook-adapters.session-lifecycle.session-lifecycle-effects
+kind: calls
+source: component.hook-adapters.session-lifecycle
+target: component.hook-adapters.session-lifecycle-effects
+intent: "Persist the protected-path manifest through the guarded hook state file writer"

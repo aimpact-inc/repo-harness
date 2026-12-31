@@ -10,11 +10,10 @@ responsibilities:
   - "Keep assets/workflow-contract.v1.json as the only inventory of helpers, legacy paths and upgrade actions."
   - Keep .ai/harness/policy.json as the one tracked harness file and the opt-in marker.
   - Load the contract from the package or an explicit source checkout and reject unsafe helper entries.
-  - Check the agent context files and select agent context blocks.
+  - Check the agent context files.
   - "Rebuild assets/released-managed-values.v1.json from the release tags and fail on drift."
 source:
   include:
     - scripts/workflow-contract.ts
     - scripts/check-context-*
-    - scripts/select-agent-context-blocks.sh
     - scripts/check-released-managed-values.ts

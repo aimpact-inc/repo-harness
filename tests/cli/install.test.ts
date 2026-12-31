@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { writeFakeHc } from '../helpers/fake-hc';
 import { writeShellExecutableFixture } from '../helpers/repo-fixture';
-import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture, withTempHome } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPiEntry, recordPluginSelection, seedGlobalPackageFixture, withTempHome } from '../helpers/install-ownership';
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync, type SpawnSyncReturns } from 'child_process';
@@ -15,7 +15,9 @@ import { requestUserInputFragment } from '../../src/cli/installer/targets/codex'
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
 import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store';
-import { supportedPathRecord } from '../../src/cli/installer/install-profile';
+import { planSkillSync, supportedPathRecord } from '../../src/cli/installer/install-profile';
+import { hostSkillRoot } from '../../src/effects/host-skill-roots';
+import { pathRecordKey } from '../../src/effects/host-config/path-records';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { antigravityHookCommands, checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
@@ -141,14 +143,7 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
     expect(install.status, install.stdout + install.stderr).toBe(0);
     const hookMember = JSON.parse(fs.readFileSync(hooks, 'utf8'))['repo-harness'];
     expect(hookMember?.enabled).not.toBe(false);
-    expect(hookMember.PreToolUse).toContainEqual({
-      matcher: 'ask_question', hooks: [{ type: 'command', command: expect.stringMatching(/ PreToolUse --route question$/), timeout: 30 }],
-    });
-    expect(hookMember.PreToolUse).toContainEqual({
-      matcher: '^(?:invoke_subagent|define_subagent|manage_subagents|send_message|run_workflow|swarm|schedule)$',
-      hooks: [{ type: 'command', command: expect.stringMatching(/ PreToolUse --route seat-tools$/), timeout: 30 }],
-    });
-    expect(hookMember.PreInvocation).toEqual([{ type: 'command', command: expect.stringMatching(/ UserPromptSubmit --route inbox$/), timeout: 30 }]);
+    expect(hookMember.PreToolUse).toBeUndefined();
     const rulesContent = fs.readFileSync(rules, 'utf8');
     expect(rulesContent).toContain('# My Antigravity Notes\n\nKeep personal rules.');
     expect(rulesContent).toContain('<!-- BEGIN: repo-harness global-working-rules -->');
@@ -226,7 +221,7 @@ test.skipIf(process.platform === 'win32')('Antigravity fresh install leaves user
     const dryRun = antigravityCli(home, ['update', '--target', 'antigravity', '--dry-run', '--json']);
     expect(dryRun.status, dryRun.stdout + dryRun.stderr).toBe(0);
     const preview = JSON.parse(dryRun.stdout).host_config;
-    expect(preview.items).toContainEqual({ path: agyHunt, selector: 'waza-skill', action: 'record' });
+    expect(preview.items.filter((item: { path: string }) => item.path === agyHunt)).toEqual([{ path: agyHunt, selector: 'waza-skill', action: 'record' }]);
     expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeDefined();
 
     const update = antigravityCli(home, ['update', '--target', 'antigravity']);
@@ -884,6 +879,106 @@ describe('install command (Phase 1B)', () => {
     });
   }, 30_000);
 
+  test('dry-run includes proven dangling retired Pi links while keeping them excluded from skill sync adoption', () => {
+    withTempHome('repo-harness-install-pi-dry-run', (home) => {
+      const bin = path.join(home, 'pi-bin');
+      fs.mkdirSync(bin, { recursive: true });
+      writeShellExecutableFixture(home, path.join(bin, 'pi'), '#!/bin/sh\nexit 0\n');
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
+      delete env.CODEX_SKILLS_ROOT; delete env.CLAUDE_SKILLS_ROOT; delete env.PI_CODING_AGENT_DIR;
+      const piSkills = hostSkillRoot(home, 'pi', env);
+      fs.mkdirSync(piSkills, { recursive: true });
+      const shipTarget = path.join(home, 'gone', 'repo-harness-ship');
+      const obsidianTarget = path.join(home, 'gone', 'obsidian-memory');
+      const recreatedTarget = path.join(home, 'gone', 'colab-gpu-runner');
+      const shipLink = path.join(piSkills, 'repo-harness-ship');
+      const obsidianLink = path.join(piSkills, 'obsidian-memory');
+      const recreatedLink = path.join(piSkills, 'colab-gpu-runner');
+      const gate = openHostConfigGate({ env });
+      gate.writePaths([
+        { path: shipLink, owner: 'pi', entry: { type: 'symlink', target: shipTarget } },
+        { path: obsidianLink, owner: 'pi', entry: { type: 'symlink', target: obsidianTarget } },
+        { path: recreatedLink, owner: 'pi', entry: { type: 'symlink', target: recreatedTarget } },
+      ]);
+      // Recreate colab-gpu-runner with the same target (new inode): it must stay excluded from both sync and dry-run removal.
+      fs.renameSync(recreatedLink, path.join(home, 'parked-recreated-link'));
+      fs.symlinkSync(recreatedTarget, recreatedLink, 'dir');
+
+      const syncPlan = planSkillSync(['pi'], env);
+      for (const link of [shipLink, obsidianLink, recreatedLink]) {
+        expect(syncPlan.declared.map((entry) => entry.path)).not.toContain(link);
+      }
+      const ledgerBefore = fs.readFileSync(hostConfigPaths(env).ledger);
+      for (const json of [false, true]) {
+        const result = spawnSync(process.execPath, [CLI, 'install', '--plugins', 'pi', '--dry-run', ...(json ? ['--json'] : [])], {
+          cwd: home, encoding: 'utf-8', env,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        for (const expectedLink of [pathRecordKey(env, shipLink), pathRecordKey(env, obsidianLink)]) {
+          if (json) expect(JSON.parse(result.stdout).removedDanglingSkillLinks).toContain(expectedLink);
+          else expect(result.stdout).toContain(`would remove dangling skill symlink: ${expectedLink}`);
+        }
+        const recreatedKey = pathRecordKey(env, recreatedLink);
+        if (json) expect(JSON.parse(result.stdout).removedDanglingSkillLinks).not.toContain(recreatedKey);
+        else expect(result.stdout).not.toContain(recreatedKey);
+        expect(fs.readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);
+      }
+    });
+  }, 30_000);
+
+  test('install and update dry runs list each retired plugin skill that the run removes', () => {
+    withTempHome('repo-harness-retired-dry-run', (home) => {
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
+      delete env.PI_CODING_AGENT_DIR;
+      const piSkills = hostSkillRoot(home, 'pi', env);
+      fs.mkdirSync(piSkills, { recursive: true });
+      const names = ['obsidian-memory', 'colab-gpu-runner', 'repo-harness-ship'] as const;
+      const [live, edited, absent] = names.map((name) => {
+        const target = path.join(home, 'packages', name);
+        fs.mkdirSync(target, { recursive: true });
+        const link = path.join(piSkills, name);
+        openHostConfigGate({ env }).writePaths([{ path: link, owner: 'pi', entry: { type: 'symlink', target } }]);
+        return link;
+      }) as [string, string, string];
+      fs.rmSync(edited);
+      fs.mkdirSync(edited);
+      fs.writeFileSync(path.join(edited, 'SKILL.md'), 'user text\n');
+      fs.rmSync(absent);
+      const liveKey = pathRecordKey(env, live);
+      const provider = 'npm:pi-antigravity-acp-provider@0.1.23';
+      const settings = path.join(home, '.pi/agent/settings.json');
+      fs.mkdirSync(path.dirname(settings), { recursive: true });
+      fs.writeFileSync(settings, JSON.stringify({ packages: [provider] }));
+      recordPiEntry(provider, env);
+      const ledgerBefore = fs.readFileSync(hostConfigPaths(env).ledger);
+      for (const args of [['install', '--plugins', 'architecture'], ['update', '--no-cli']]) {
+        const run = (...extra: string[]) => spawnSync(process.execPath, [CLI, ...args, '--dry-run', ...extra], { cwd: home, encoding: 'utf-8', env });
+        const json = run('--json');
+        expect(json.status, json.stderr).toBe(0);
+        expect(JSON.parse(json.stdout)).toMatchObject({ removed_plugin_skills: [liveKey], released_pi_packages: [{ source: provider, command: `pi remove ${provider}` }] });
+        const text = run();
+        expect(text.status, text.stderr).toBe(0);
+        expect(text.stdout).toContain(`would remove the skill of a removed plugin: ${liveKey}`);
+        expect(text.stdout).toContain(`run: pi remove ${provider}`);
+        for (const link of [edited, absent]) expect(text.stdout).not.toContain(path.basename(link));
+        expect(fs.readlinkSync(live)).toBe(path.join(home, 'packages', names[0]));
+        expect(fs.readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);
+      }
+      // On an installed host the switch away from Pi comes first and takes out the entry, or refuses an edited one.
+      recordPluginSelection(env, ['architecture', 'pi']);
+      const preview = (...extra: string[]) => spawnSync(process.execPath, [CLI, 'install', '--plugins', 'architecture', '--dry-run', ...extra], { cwd: home, encoding: 'utf-8', env });
+      for (const [action, line] of [['remove', 'would remove the package entry'], ['edited', 'would refuse the plugin switch']] as const) {
+        if (action === 'edited') fs.writeFileSync(settings, JSON.stringify({ packages: [provider] }).replace('npm:', 'npm\\u003a'));
+        const json = preview('--json');
+        expect(json.status, json.stderr).toBe(0);
+        expect(JSON.parse(json.stdout)).toMatchObject({ released_pi_packages: [], switched_pi_packages: [{ source: provider, action }] });
+        const text = preview();
+        expect(text.stdout).toContain(line);
+        expect(text.stdout).not.toContain('pi remove');
+      }
+    });
+  }, 30_000);
+
   test('install refuses an override that no request of the run carries before any write', () => {
     withTempHome('repo-harness-install', (home) => {
       const settings = path.join(home, '.claude/settings.json');
@@ -1012,13 +1107,10 @@ describe('install command (Phase 1B)', () => {
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const entries = data.hooks;
       const total = Object.values(entries as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(5);
+      expect(total).toBe(4);
 
       expect(entries.PostToolUse).toBeUndefined();
-      // Codex has only the edit guard.
-      expect((entries.PreToolUse as { matcher?: string }[]).map((e) => e.matcher)).toEqual([
-        'Edit|Write',
-      ]);
+      expect(entries.PreToolUse).toBeUndefined();
       // UserPromptSubmit has only the inbox.
       expect(entries.SessionStart.length).toBe(1);
       expect(entries.Stop.length).toBe(1);
@@ -1062,9 +1154,9 @@ describe('install command (Phase 1B)', () => {
           expect(hook.timeout).toBe(30);
         }
       }
-      data.hooks.PreToolUse[0].hooks[0].command += ' changed';
+      data.hooks.SessionStart[0].hooks[0].command += ' changed';
       expect(compareManagedHookProjection(data.hooks, host).mismatches).toEqual([
-        expect.objectContaining({ kind: 'field-mismatch', field: 'command', routeId: 'edit' }),
+        expect.objectContaining({ kind: 'field-mismatch', field: 'command', routeId: 'default' }),
       ]);
     });
   });
@@ -1130,7 +1222,7 @@ describe('install command (Phase 1B)', () => {
     });
   });
 
-  test('claude --location global creates ~/.claude/settings.json with 8 hooks including Bash tripwire, orchestrator question guard, and PostToolBatch mail hint', () => {
+  test('claude --location global creates ~/.claude/settings.json with 5 hooks including PostToolBatch mail hint', () => {
     withTempHome('repo-harness-install', (home) => {
       const result = runInstall({ target: 'claude', location: 'global' });
       expect(result.exitCode).toBe(0);
@@ -1138,8 +1230,8 @@ describe('install command (Phase 1B)', () => {
         fs.readFileSync(path.join(home, '.claude/settings.json'), 'utf-8'),
       );
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(8);
-      expect(data.hooks.PreToolUse.map((entry: { matcher: string }) => entry.matcher)).toEqual(['Edit|Write', 'Agent', 'Bash', 'AskUserQuestion']);
+      expect(total).toBe(5);
+      expect(data.hooks.PreToolUse.map((entry: { matcher: string }) => entry.matcher)).toEqual(['Agent']);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
       expect(data.hooks.PostToolBatch.length).toBe(1);
       expect(data.hooks.PostToolBatch[0].matcher).toBeUndefined();
@@ -1219,7 +1311,7 @@ describe('install command (Phase 1B)', () => {
       expect(result.exitCode).toBe(0);
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(8);
+      expect(total).toBe(5);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
       // The adoption does not prove that rh created the event array, so it stays, empty.
       expect(data.hooks.SubagentStart).toEqual([]);
@@ -1244,11 +1336,11 @@ describe('install command (Phase 1B)', () => {
       runInstall({ target: 'claude', location: 'global' });
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const pre = data.hooks.PreToolUse as { hooks: { command: string }[] }[];
-      // 2 siblings + 4 managed, including the Bash tripwire and orchestrator question guard.
-      expect(pre.length).toBe(6);
-      expect(pre.slice(0, 4)).toEqual(buildManagedHooks('claude').PreToolUse);
-      expect(pre[4].hooks[0].command).toBe('rtk hook claude');
-      expect(pre[5].hooks[0].command).toBe('echo repo-harness hook is documented');
+      // 2 siblings + 1 managed.
+      expect(pre.length).toBe(3);
+      expect(pre.slice(0, 1)).toEqual(buildManagedHooks('claude').PreToolUse);
+      expect(pre[1].hooks[0].command).toBe('rtk hook claude');
+      expect(pre[2].hooks[0].command).toBe('echo repo-harness hook is documented');
     });
   });
 
@@ -1295,7 +1387,7 @@ describe('install command (Phase 1B)', () => {
       try {
         expect(runInstall({ target: 'both', location: 'global' }).exitCode).toBe(0);
         for (const filePath of [claudePath, codexPath]) {
-          expect(JSON.parse(fs.readFileSync(filePath, 'utf-8')).hooks.PreToolUse.length).toBeGreaterThan(1);
+          expect(JSON.parse(fs.readFileSync(filePath, 'utf-8')).hooks.PreToolUse.length).toBe(filePath === claudePath ? 2 : 1);
           expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
         }
         expect(runUninstall({ target: 'both', location: 'global' }).exitCode).toBe(0);
@@ -1654,7 +1746,7 @@ describe('managed-first hook order', () => {
         const empty = { matcher: 'empty', hooks: [], label: 'Keep user empty block' };
         // A text edit never moves an entry: managed entries of an earlier install keep their place.
         const hooks = { ...managed, SessionStart: [user, user, ...managed.SessionStart],
-          PreToolUse: [empty, ...managed.PreToolUse], UserEvent: [empty, user], EmptyUserEvent: [] };
+          PreToolUse: [empty, ...(managed.PreToolUse ?? [])], UserEvent: [empty, user], EmptyUserEvent: [] };
         const original = JSON.stringify({ theme: 'user', hooks });
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, original);
@@ -1664,7 +1756,7 @@ describe('managed-first hook order', () => {
         const after = JSON.parse(installed);
         expect(after.theme).toBe('user');
         expect(after.hooks.SessionStart).toEqual([user, user, ...managed.SessionStart]);
-        expect(after.hooks.PreToolUse).toEqual([empty, ...managed.PreToolUse]);
+        expect(after.hooks.PreToolUse).toEqual([empty, ...(managed.PreToolUse ?? [])]);
         expect(after.hooks.UserEvent).toEqual([empty, user]);
         expect(after.hooks.EmptyUserEvent).toEqual([]);
         // The source objects must also keep their commands and metadata.
@@ -1738,7 +1830,7 @@ describe('Windows native hook rendering (#3939)', () => {
       const codexHooks = JSON.parse(fs.readFileSync(codexPath, 'utf8')).hooks;
       expect(compareManagedHookProjection(codexHooks, 'codex', process.env, 'win32').status).toBe('consistent');
       const codexCmds = Object.values(codexHooks as Record<string, { hooks: { command: string }[] }[]>).flat().map((e) => e.hooks[0]!.command);
-      expect(codexCmds).toHaveLength(5);
+      expect(codexCmds).toHaveLength(4);
       for (const cmd of codexCmds) {
         const prefix = cmd.endsWith(' UserPromptSubmit --route inbox; exit $LASTEXITCODE')
           ? '<# repo-harness-managed-hook-v1 #> if (-not $env:REPO_HARNESS_SEAT -and -not $env:REPO_HARNESS_SEAT_MAILBOX_KEY) { exit 0 }; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git '
@@ -1778,6 +1870,65 @@ describe('Windows native hook rendering (#3939)', () => {
       expect(buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'win32')).toBe(
         buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'darwin'),
       );
+    });
+  });
+
+  test('a Windows host without a ledger fails closed on PowerShell Codex hooks and adopts Git Bash Claude hooks', () => {
+    withTempHome('rh-win32-no-ledger-codex', (home) => {
+      const codexPath = path.join(home, '.codex', 'hooks.json');
+      fs.mkdirSync(path.dirname(codexPath), { recursive: true });
+      const codexOriginal = `${JSON.stringify({ hooks: buildManagedHooks('codex', process.env, 'win32') }, null, 2)}\n`;
+      fs.writeFileSync(codexPath, codexOriginal);
+      expect(fs.existsSync(hostConfigPaths(process.env).ledger)).toBe(false);
+
+      const [plannedCodex] = planReleasedHookAdoption(process.env, [codexPath]);
+      expect(plannedCodex?.adoption.externalChange).toBe(true);
+      const codexInbox = plannedCodex?.adoption.fragments.find((fragment) => fragment.selector === 'hooks.UserPromptSubmit[inbox]');
+      expect(codexInbox).toMatchObject({ inserted: '' });
+      expect(codexInbox?.preimage).toBeUndefined();
+      expect(plannedCodex?.adoption.fragments.every((fragment) => fragment.inserted === '' && fragment.preimage === undefined)).toBe(true);
+
+      const codexInstall = runInstall({ target: 'codex', location: 'global', platform: 'win32' });
+      expect(codexInstall.exitCode).not.toBe(0);
+      expect(fs.readFileSync(codexPath, 'utf8')).toBe(codexOriginal);
+      const codexLedger = readLedger(hostConfigPaths(process.env));
+      const codexKey = Object.keys(codexLedger.files).find((file) => file.endsWith(path.join('.codex', 'hooks.json')));
+      expect(codexKey).toBeDefined();
+      expect(codexLedger.files[codexKey!]?.external_change).toBe(true);
+      expect(codexLedger.fragments.filter((fragment) => fragment.file === codexKey).every((fragment) => fragment.inserted === '')).toBe(true);
+    });
+
+    withTempHome('rh-win32-no-ledger-claude', (home) => {
+      const claudePath = path.join(home, '.claude', 'settings.json');
+      fs.mkdirSync(path.dirname(claudePath), { recursive: true });
+      const claudeOriginal = `${JSON.stringify({ hooks: buildManagedHooks('claude', process.env, 'win32') }, null, 2)}\n`;
+      fs.writeFileSync(claudePath, claudeOriginal);
+      expect(fs.existsSync(hostConfigPaths(process.env).ledger)).toBe(false);
+
+      const [plannedClaude] = planReleasedHookAdoption(process.env, [claudePath]);
+      expect(plannedClaude?.adoption.externalChange).toBe(false);
+      for (const selector of ['hooks.PreToolUse[subagent]', 'hooks.UserPromptSubmit[inbox]']) {
+        const fragment = plannedClaude?.adoption.fragments.find((entry) => entry.selector === selector);
+        expect(fragment?.inserted.length).toBeGreaterThan(0);
+        expect(fragment?.preimage).toBeDefined();
+      }
+
+      const claudeInstall = runInstall({ target: 'claude', location: 'global', platform: 'win32' });
+      expect(claudeInstall.exitCode, claudeInstall.lines.join('\n')).toBe(0);
+      const afterClaude = JSON.parse(fs.readFileSync(claudePath, 'utf8'));
+      expect(compareManagedHookProjection(afterClaude.hooks, 'claude', process.env, 'win32').status).toBe('consistent');
+      const claudeLedger = readLedger(hostConfigPaths(process.env));
+      const claudeKey = Object.keys(claudeLedger.files).find((file) => file.endsWith(path.join('.claude', 'settings.json')));
+      expect(claudeKey).toBeDefined();
+      expect(claudeLedger.files[claudeKey!]?.external_change).not.toBe(true);
+      for (const selector of ['hooks.PreToolUse[subagent]', 'hooks.UserPromptSubmit[inbox]']) {
+        const recorded = claudeLedger.fragments.find((fragment) => fragment.file === claudeKey && fragment.selector === selector);
+        expect(recorded?.inserted.length).toBeGreaterThan(0);
+      }
+
+      const secondClaude = runInstall({ target: 'claude', location: 'global', platform: 'win32' });
+      expect(secondClaude.exitCode, secondClaude.lines.join('\n')).toBe(0);
+      expect(secondClaude.lines).toContain(`[claude] unchanged: ${claudePath}`);
     });
   });
 });

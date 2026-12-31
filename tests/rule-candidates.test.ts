@@ -442,9 +442,10 @@ describe('rh rules risk', () => {
     const repo = tmpWorkspace('rules-risk');
     try {
       initGitRepo(repo);
-      mkdirSync(join(repo, 'src/core/security'), { recursive: true });
+      mkdirSync(join(repo, 'src/core'), { recursive: true });
+      mkdirSync(join(repo, 'src/effects/evidence'), { recursive: true });
       writeFileSync(join(repo, 'README.md'), '# App\n');
-      writeFileSync(join(repo, 'src/core/security/guard.ts'), 'export const guard = true;\n');
+      writeFileSync(join(repo, 'src/effects/evidence/secret-env.ts'), 'export const guard = true;\n');
       commitAll(repo, 'init');
 
       const empty = JSON.parse(risk(repo, '--base', 'HEAD', '--json').stdout);
@@ -484,12 +485,12 @@ describe('rh rules risk', () => {
       rmSync(join(repo, '.ai/harness/policy.json'));
       const base = run('git', ['rev-parse', 'HEAD'], repo).stdout.trim();
       writeFileSync(join(repo, 'src/core/ordinary.ts'), 'export const guard = true;\n');
-      rmSync(join(repo, 'src/core/security/guard.ts'));
-      commitAll(repo, 'rename out of security');
+      rmSync(join(repo, 'src/effects/evidence/secret-env.ts'));
+      commitAll(repo, 'move the credential reader');
       const renamed = JSON.parse(risk(repo, '--base', base, '--head', 'HEAD', '--json').stdout);
       expect(renamed.tier).toBe('dual');
       expect(renamed.review_seats).toBe(2);
-      expect(renamed.paths).toEqual(['src/core/ordinary.ts', 'src/core/security/guard.ts']);
+      expect(renamed.paths).toEqual(['src/core/ordinary.ts', 'src/effects/evidence/secret-env.ts']);
       const text = risk(repo, '--base', base, '--head', 'HEAD');
       expect(text.status).toBe(0);
       expect(text.stdout).toContain('risk dual · 2 review seats');
@@ -518,7 +519,7 @@ describe('rh rules risk', () => {
       mkdirSync(join(repo, 'src/core/security'), { recursive: true });
       writeFileSync(join(repo, 'src/core/security/token.ts'), 'export const token = true;\n');
       expect(JSON.parse(risk(repo, '--base', base, '--json').stdout)).toMatchObject({
-        tier: 'dual', review_seats: 2, paths: ['README.md', 'src/core/security/token.ts'],
+        tier: 'low', review_seats: 0, paths: ['README.md', 'src/core/security/token.ts'],
       });
     } finally { rmSync(repo, { recursive: true, force: true }); }
   });

@@ -2005,6 +2005,19 @@ function adoptFile(paths: HostConfigPaths, target: string, adoption: HostConfigA
   return 'adopted';
 }
 
+function releaseFragments(paths: HostConfigPaths, path: string, owner: string, selectors: readonly string[]): void {
+  const ledger = readLedger(paths);
+  const fragments = ledger.fragments.filter((entry) => entry.file !== path || entry.owner !== owner || !selectors.includes(entry.selector));
+  if (fragments.length === ledger.fragments.length) return;
+  const files = { ...ledger.files };
+  const last = !fragments.some((entry) => entry.file === path);
+  const released = last ? materialOf(files[path]!) : [];
+  if (last) delete files[path];
+  // The file now holds text that is not rh's, so a revert must not remove or restore it as a whole.
+  else files[path] = { ...files[path]!, external_change: true };
+  writeLedger(paths, { ...ledger, files, fragments, retired: retire(ledger.retired, released) });
+}
+
 const fragmentKey = (record: FragmentRecord): string => `${record.owner}\0${record.selector}`;
 
 /**
@@ -2211,7 +2224,8 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
       // A ledger-only path release recorded by this transaction restores its snapshot claim without writing disk.
       if (!preimage && releasedPathClaims.has(key)) continue;
       // Retirement can release a created claim after an edit, without a preimage or a write to the file.
-      if (!preimage && old!.kind === 'created' && !pathRecordIsCurrent(key, old!)) {
+      // Use `refresh` so an unreached entry on macOS whose device number changed at reboot keeps its record.
+      if (!preimage && old!.kind === 'created' && !pathRecordIsCurrent(key, old!, 'refresh')) {
         delete records[key];
         continue;
       }
@@ -2227,7 +2241,7 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
       }
       // A claim released on observation is a fact, not an effect of this transaction: it stays released (P4).
       else if (entry === null) delete records[key];
-      else if (!pathRecordIsCurrent(key, old!)) unresolved.push(key);
+      else if (!pathRecordIsCurrent(key, old!, 'refresh')) unresolved.push(key);
       continue;
     }
     if (!pathRecordIsCurrent(key, current)) { records[key] = current; unresolved.push(key); continue; }
@@ -2307,7 +2321,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
       keepUserPaths: refusePreview, adopt: refusePreview,
       revert: (only, revertOptions) => revertFiles(paths, only, { ...revertOptions, dryRun: true }, user),
       recordCodegraphRetired: refusePreview,
-      recorded,
+      recorded, releaseFragments: refusePreview,
     };
   }
   return {
@@ -2330,6 +2344,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     revert: (only, revertOptions) => revertFiles(paths, only, revertOptions ?? {}, user),
     adopt: (path, adoption) => adoptFile(paths, path, adoption, scope),
     recorded,
+    releaseFragments: (path, owner, selectors) => releaseFragments(paths, resolveFile(path), owner, selectors),
     recordCodegraphRetired: (host, release, recordOptions) => recordCodegraphRetired(paths, host, release, recordOptions),
   };
 }

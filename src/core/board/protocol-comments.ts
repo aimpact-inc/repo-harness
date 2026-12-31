@@ -82,7 +82,7 @@ export function claimStatusTarget(comment: BoardCommentV1): string | null {
   return value === null || value === '' ? null : value;
 }
 
-const CLAIM_HEADER = 'repo-harness issue claim';
+export const CLAIM_HEADER = 'repo-harness issue claim';
 const CLAIM_STATUS_HEADER = 'repo-harness issue claim status';
 /** The first line of a boundary question to the coordinator (`templates.md`); `openQuestions` reads it. */
 export const BOUNDARY_QUESTION_HEADER = 'repo-harness boundary question';

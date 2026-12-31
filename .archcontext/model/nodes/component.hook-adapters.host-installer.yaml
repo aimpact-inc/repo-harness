@@ -163,6 +163,11 @@ source:
       symbols:
         - name: "writeRepositoryExcludes"
           sinks:
+            - id: sink.hook-adapters.repository-exclude
+              path: "src/cli/installer/repository-excludes.ts"
+              symbol: "writeRepositoryExclude"
+        - name: "writeRepositoryExclude"
+          sinks:
             - id: sink.hook-adapters.repository-excludes
               path: "src/cli/installer/repository-excludes.ts"
               symbol: "runtimeStateBlock"

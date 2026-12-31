@@ -20,29 +20,25 @@ The runtime checks that a route is installed for the host before a handler
 runs. Handlers do not check the host.
 Codex runs a hook of `~/.codex/hooks.json` only after the user trusts it: start
 `codex`, enter `/hooks`, and review the hooks. All managed entries use a 30-second deadline.
-Stop has no deferred work: it publishes the evidence
-checkpoint, requests a seat handoff reset when a reset seat reaches the
-transcript size bound, and reports protected path changes. Stop does not run
-the architecture notice or projection and does not record architecture drift.
+Stop has no deferred work: it requests a seat handoff reset when a reset seat
+reaches the transcript size bound (or emits a soft-watermark context/worker
+meter advisory). Stop does not run the
+architecture notice or projection and does not record architecture drift.
 
 Measure `Stop.default` using
 `.ai/harness/runs/hook-events.jsonl` `elapsed_ms`. The terminal's Working
 time is the whole turn, not the duration of its currently displayed hook.
 
 <!-- hook-routes:table:begin -->
-This table is the one route inventory. It lists the 10 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 8 routes, Pi uses 6, Codex installs 5 and Antigravity installs 7. Other documents link here. They do not copy this table.
+This table is the one route inventory. It lists the 6 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 5 routes, Pi uses 3, Codex installs 4 and Antigravity installs 3. Other documents link here. They do not copy this table.
 
 | Route | Matcher | Host | Typed handler | Responsibility |
 | --- | --- | --- | --- | --- |
-| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the Effective State section first, then edit-guard-scope, optional Antigravity seat brief, and architecture-debt under one budget; record reset-seat session state. |
-| `PreToolUse.edit` | `Edit\|Write` (Antigravity: `write_file\|edit_file`) | Claude, Codex, Pi, Antigravity | `mutation-guard` | Safety hook: enforce seat edit scope and block an `Edit`, `Write`, Codex `apply_patch`, or Antigravity `write_file`/`edit_file` removal or overwrite of an existing user file outside the worktree and temp roots (I2), or input without a parseable target path. See [Safety hook coverage](#safety-hook-coverage). |
+| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the worktree convention, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state. |
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
-| `PreToolUse.bash` | `Bash` (Antigravity: `run_command`) | Claude, Pi, Antigravity | `bash-mutation-guard` | Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root). |
-| `PreToolUse.question` | `AskUserQuestion` (Pi: `ask_user_question`, Antigravity: `ask_question`) | Claude, Pi, Antigravity | `question-guard` | Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices. |
-| `PreToolUse.seat-tools` | `^(?:invoke_subagent\|define_subagent\|manage_subagents\|send_message\|run_workflow\|swarm\|schedule)$` | Antigravity | `antigravity-seat-tools` | Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on orchestrator and non-light worker seats, and deny all other matched delegation and `schedule` tools. |
 | `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Record the orchestrator session id and monotone input sequence without the prompt text, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
-| `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Publish the evidence checkpoint, request a seat handoff reset when a reset seat reaches the transcript size bound, and report protected path changes. |
+| `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Request a seat handoff reset when a reset seat reaches the transcript size bound (or emit a soft-watermark context/worker meter advisory). |
 | `PostToolBatch.mail-hint` | after tool batch | Claude | `mail-hint` | Prepend the new mailbox message metadata delta after a tool batch with a separate hint cursor, skipping unbound sessions and subagents; never exits 2 or blocks the loop. |
 <!-- hook-routes:table:end -->
 
@@ -50,10 +46,10 @@ After upgrading the package, reinstall the host adapters. Codex skips a hook who
 content changed until the user trusts it again. `rh update` prints this step when it
 changes the hooks, and `rh doctor` (`codex-trust-state`) asks Codex for the trust
 status of each repo-harness hook. rh never writes a trust entry.
-Old adapters invoke removed routes and get exit 2.
+Old adapters that invoke a retired `PreToolUse` route get exit 0 and no decision.
 `repo-harness hook` is removed. Use `repo-harness-hook` for direct hook calls.
 Doctor reports projection mismatch and a missing hook bin. The new runtime
-returns exit 2 for a removed tuple or an unsupported host route.
+returns exit 2 for any other unknown tuple or an unsupported host route.
 
 Publication-command architecture and `[PostBash]` advisories no longer reach
 the Agent. Every host gets the architecture notice once, at SessionStart. No
@@ -93,8 +89,7 @@ a host file descriptor.
 
 No shell operator library exists. Product changes to handler behavior belong
 in `src/cli/hook/` and its tests. Run packaged helpers with
-`rh run <helper>`. `summarize-failures` reads the same
-`FAILURE_LOG_FILE` that the edit guard writes.
+`rh run <helper>`. `summarize-failures` reads `FAILURE_LOG_FILE`.
 
 Init and upgrade preserve an old `.ai/hooks/lib/workflow-state.sh`, including
 edits. No command reads, reports or removes it. Change its callers to
@@ -104,12 +99,13 @@ manual removal. Review local changes first.
 No hook answers `/delegate` or `/parallel`. `.ai/harness/delegation/` holds
 only the native-role evidence.
 
-`SessionStart` emits `[EditGuardScope]`, the orchestrator card on orchestrator
+`SessionStart` emits the `[RepoHarness]` worktree convention, the orchestrator card on orchestrator
 seats, the Antigravity seat brief when present, and an optional
 `architecture-debt` notice section at priority 2 (mandatory when present,
-bounded to 800 bytes). Each section names its source. SessionStart resolves no
-local Effective State, reads no handoff or resume file, and writes no run
-identity. One budget of 1,500 estimated tokens applies to the whole payload.
+bounded to 800 bytes). Each section names its source. The only local
+state that SessionStart reads is a pending seat reset request. It reads no
+handoff or resume file, and writes no run identity. One budget of
+1,500 estimated tokens applies to the whole payload.
 Mandatory sections stay. An optional section that does not fit becomes
 `[ContextRef:<id>] <source>`.
 
@@ -122,14 +118,8 @@ The hook identity is the payload `session_id`, `run_id` and `turn_id`. A missing
 value stays null. No hook mints an id. The seat session record copies the session
 id that the host supplies.
 
-`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). `PreToolUse.edit`
-blocks invalid edit targets and enforces seat edit scope. `PreToolUse.bash`
-blocks credential reads and known protected write targets. `PreToolUse.question`
-denies blocking question modals (`AskUserQuestion`, `ask_user_question`,
-`ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`.
-`PreToolUse.seat-tools` denies disallowed Antigravity delegation and `schedule`
-tools in seat sessions. No policy mode changes them. Stop never spawns an LLM
-or a long-running worker.
+`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). The runtime handles file edits and shell commands.
+The host handles questions, delegation and scheduling. Stop never starts a worker.
 
 ### Orchestrator judgment card
 
@@ -151,12 +141,12 @@ seat. Every host gets the same text. The proof of the seat depends on the host.
 Every other session gets no card. This covers a session without its proof and
 the worker, council, gatekeeper and reviewer seats.
 
-The state section, or its unavailable notice, comes first. The edit guard scope
-comes second and the card comes third. On Antigravity the seat brief follows and
-omits the text that the card states. The architecture notice comes last.
+The worktree convention comes first and the card comes second. On Antigravity the
+seat brief follows and omits the text that the card states. The architecture
+notice comes last.
 
 The card is short and counts toward the one SessionStart budget. The mandatory
-sections count first, so the card never removes a guard or a notice.
+sections count first, so the card never removes a mandatory notice.
 
 - On Claude, Codex and Pi the card is optional. If it does not fit, the session
   gets `[ContextRef:orchestrator-card] repo-harness-issue-flow references/orchestrator.md`.
@@ -298,6 +288,8 @@ input=$(cat); printf '%s' "$input" | repo-harness-hook statusline >/dev/null; pr
 
 ## Reviewed security findings
 
+`rh doctor` and `rh setup check` report adapter status. Neither scans user commands. Run the optional scan only when you want to review hooks and automatic tasks.
+
 Run `rh security scan --json` to get the fields for a reviewed exception. Then record the
 findings that you reviewed with `rh security review --file <json>`. The file is a JSON array.
 Each entry has `filePath`, `ruleId`, `commandSha256` and `reason`, and also `group` when the
@@ -332,115 +324,20 @@ When a hook blocks work:
    and elapsed time of each hook event.
 4. Use the external runbook for extended examples and historical failure modes.
 
-Safety hook guards:
+### Runtime and file changes
 
-- `CredentialGuard` (I1): a call prints or sends a credential store: an SSH
-  private key or the `.ssh` directory, `auth.json`, `*credentials*.json`, a
-  `.env*` file other than `.env.example`, `.env.sample` or `.env.template`, a
-  keychain dump (`security dump-keychain`, `security find-*-password -w` or
-  `-g`), or the whole environment (`env` with no command, `printenv` with no
-  name). The hook judges the file operands that each program reads, after
-  quote removal and brace expansion. A glob counts when it can match a
-  credential name in its directory. A curl `@file`, `field=@file` or
-  `field=<file` value is a send. Programs that read no file content (`ls`,
-  `stat`, `test`, `chmod`, `rm`, `mv`, `cd`, `echo`, `source`, `ssh-add` and
-  similar), a grep pattern (also `-e` and `--regexp`), a `cp` destination, a git
-  path filter (`git status`, `ls-files`, `log` without `-p`), an `--env-file`
-  value and an `ssh -i` identity pass. Secret redaction stays as the second
-  layer.
-- `UserFileGuard` (I2): a call removes or overwrites an existing file outside
-  the worktree, the managed worktree root (`/tmp` on POSIX unless
-  `REPO_HARNESS_WORKTREE_ROOT` moves it), the system temp directory and the
-  host agent's own memory and plan directories (Claude
-  `~/.claude/projects/*/memory` and `~/.claude/plans`, Codex
-  `~/.codex/memories`; the rest of `~/.claude`, `~/.codex` and `~/.pi` stays
-  protected), and the host-config ledger (`~/.repo-harness/config/ledger.json`) has no `created`
-  path record of the file, or of a directory tree above it. A create or an append
-  passes everywhere. A removal (`rm`, `unlink`, `shred`, `truncate`, each `mv`
-  operand, `sed -i`, `find -delete`) whose target is not known before the
-  command runs is refused; an overwrite with an unknown target passes. A
-  target with a glob or a parameter is judged by its literal directory before
-  the first such character (a leading `$HOME` or `~` is literal): inside an
-  allowed root it passes, and an existing directory outside them takes the
-  outside rule. The hook checks every simple command, also after `then`, `do`, `else`, `&&`,
-  `||`, `;`, `|`, a newline and inside a subshell. A `cd` narrows the working
-  directory only when `&&` follows it, `||` does not come before it and its
-  directory exists; after any other `cd` the working directory is not known. A target resolves as the kernel
-  resolves it: each symlink before the `..` after it, and the existing child
-  that a `cp` or redirect into a directory writes. In a
-  Claude session whose `permission_mode` is not `bypassPermissions` or
-  `dontAsk`, the hook returns the host's ask decision and the user answers
-  locally. A bypass or `dontAsk` session (the owner's own bypass sessions
-  included), a payload without a mode, Codex and the Pi bridge get the deny;
-  the bridge renders an ask as a block. The deny names every allowed root and
-  the step the user can take: the exact `! <command>` line for a one-line Bash
-  command, or the target path that the user can edit themselves. When the
-  target is in a linked Git worktree (a `.git` file) outside the roots, the
-  fix tells the agent to create the task worktree at
-  `<managed root>/<repo>-wt-<slug>`. The prompt,
-  stderr and the failure record get the reason and fix after secret
-  redaction; a command that holds a secret shows its redacted form, or no
-  command when the redaction leaves a secret.
-- `RecursiveDeleteGuard`: `rm -r`, `find -delete` or `find -exec` with a program
-  that is not a reader, or `git clean -x`/`-X` starts at the repository root, an
-  ancestor of it, or a start that is not known.
-- `ApplyPatchScopeGuard`: Codex `apply_patch` input has no parseable target
-  path.
-- `EditScopeGuard`: an `Edit` or `Write` call has no `tool_input.file_path`.
+The host handles file edits and shell commands. RH does not intercept them.
+After an upgrade, update managed hooks and reload the host.
+`rh doctor` checks Antigravity configuration on disk, not live activation.
 
-### Safety hook coverage
+### Check local changes on demand
 
-`PreToolUse.edit` matches `Edit|Write` (and Antigravity `write_file|edit_file`).
-On Codex it also reads `apply_patch` input: `Add File` and `Move to` create or
-replace a file, `Update File` and `Delete File` need an existing file. Claude,
-Pi, and Antigravity also run the safety hook on `PreToolUse.bash`. Codex shell
-tools have no Bash route. Bash writes get no `[CapabilityOwner]` line. #764
-and #766 removed `PostToolUse.bash` after each call paid about 5 seconds. That
-route stays absent.
-
-The Bash handler reads the command line without Effective State, Git or owner
-resolution. It is a shell word reader, not a shell interpreter. It reads quotes,
-substitution bodies, heredocs, redirects and `cd` before each simple command.
-It recognizes `>`, `>|` and `&>` redirects, `rm`, `unlink`, `shred`, `truncate`,
-`mv`, `cp`, `ln -f`, `tee` without `-a`, `sed -i`, `dd of=`, `find -delete`, and
-literal Python `open`/`Path`/`os.remove` and Node file-write or unlink calls in
-`-c`/`-e` source or a heredoc. `$HOME` and `~` resolve to the home directory;
-other parameters, `~user` and `~-` are not known. A glob removes entries below
-its literal directory, so that directory decides. Paths under `/dev/` pass.
-
-The threat model is accidents. A target built at run time for an overwrite, a
-script or binary that writes, `xargs`, `eval` and `sh -c` can skip the hook. A
-handler failure on the Bash route exits 1 and does not block.
-
-The `edit-guard-scope` SessionStart section tells the Agent this scope on every
-host, also when Effective State is unavailable.
-
-Stop reports a change under `_ops/` or `_ref/` after the fact. Agent edits,
-Bash, scripts and the person can all change these directories. The report
-cannot tell which one. It does not block.
-
-- Stop walks `_ops/` and `_ref/` with `lstat`. It does not follow symbolic links.
-  It records the size and mtime of each entry in the Git-ignored
-  `.ai/harness/state/protected-paths.json`. A state path that Git does not
-  ignore gets no write and one stderr diagnostic.
-- Stop compares the walk with the manifest of the previous Stop, and reports
-  added, modified and deleted paths. The first Stop records the baseline and
-  reports nothing. When both directories are absent, the baseline is an empty
-  manifest, so the first file that Bash creates there is reported. An empty
-  baseline on a state path that Git does not ignore is skipped without a
-  diagnostic. An unchanged manifest is not rewritten.
-- The dedupe key is SHA-256 of JSON `[branch, sorted changed paths]`. Stop keeps
-  only the last reported key. The same path set on the same branch is not
-  reported again until a different path set is reported, also when a script
-  writes the same log again. The key has no change kind, so a delete that
-  follows a reported change of the same path is not reported.
-- More than 5,000 entries, or an I/O or Git failure, gives no report, no state
-  write and one stderr diagnostic at exit 0.
-- Claude gets one `[ProtectedPathChange]` block in `additionalContext` (at most
-  five paths and 800 bytes) and one human `systemMessage`. Codex Stop writes no
-  stdout, so Codex gets one `repo-harness: Protected paths: ...` line on stderr
-  for the operator. The Codex model does not see it.
-- A continued Stop (`stop_hook_active`) skips the check.
+Stop does not scan `_ops/` or `_ref/`. Run `rh run check-protected-paths --changes`
+to compare sizes and modification times since the last observation. The first
+check records a baseline in the Git-ignored `.ai/harness/state/protected-paths.json`.
+An existing Stop baseline remains usable. Symbolic links are not followed.
+The command reports paths, not contents or authors. An unreadable directory,
+more than 5,000 entries or an unsafe state path returns exit 2.
 
 ### Git boundary
 
@@ -486,8 +383,7 @@ shared 3 s deadline across ownership lookup, Git review-base diff,
 1,500 ms remain). Other ownership callers keep their 10 s default.
 The effect intersects owned paths with Git changes against the
 merge-base of `review_base`, including staged, unstaged and untracked paths.
-No changed owned path means no checkpoint call. The old manifest history subject
-in `state resolve` stays unchanged; it does not set the notice base.
+No changed owned path means no checkpoint call.
 
 The package-local `checkpoint --changed-path <path>... --json` has a 3 s deadline.
 It needs no code-facts index. Scoped ownership (`unowned-path`, `ambiguous-owner`),
@@ -558,8 +454,7 @@ the repository's `.git/info/exclude`.
 
 | Point | Hosts | Behavior |
 | --- | --- | --- |
-| `SessionStart.default` | Claude, Codex, Pi, Antigravity | Runs `collectArchitectureNotice(..., 'session-start')` once per session using Effective State ownership; emits `[ArchitectureDebt]`, `[Archimap]`, or status notices under the 800-byte notice cap and 1,500-token session budget, including worker sessions |
-| `PreToolUse.edit` | Claude, Codex | Emits `[CapabilityOwner]` on allowed edits; makes no debt or checkpoint call |
+| `SessionStart.default` | Claude, Codex, Pi, Antigravity | Runs `collectArchitectureNotice(..., 'session-start')` once per session using `resolveCapabilityOwnership`; emits `[ArchitectureDebt]`, `[Archimap]`, or status notices under the 800-byte notice cap and 1,500-token session budget, including worker sessions |
 | `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `inbox`; injects mailbox message lines, settles an id-addressed owner answer in the worker or orchestrator pane, recovers the asking seat's unfinished questions, and carries the Antigravity soft-watermark advisory; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
 | `Stop.default` | Claude, Codex, Pi, Antigravity | Makes no ownership lookup, checkpoint, or architecture notice call |
 | `PostToolBatch.mail-hint` | Claude | Bound to `mail-hint`; emits a mid-turn mailbox metadata hint after a tool batch using a separate hint cursor; makes no ownership lookup, checkpoint, or architecture notice call |
@@ -594,52 +489,24 @@ Validate the typed route registry with `bun test` and
 
 ## Evidence Retention
 
-`.ai/harness/runs/` holds these records. Only the run summary is disposable
-history:
+`.ai/harness/runs/` holds these records:
 
 | File | Writer | Retention owner |
 | --- | --- | --- |
-| `${runId}.json` carrying the resolved projection paths | none now; Stop and the shell `prepare-handoff` writer wrote it | `evidence-gc` deletes this shape for one release |
 | `${runId}-${contractSlug}.json` (`schema: repo-harness-run-trace.v1`) | `verify-sprint.sh` | none; a checks projection reads it back at acceptance finalization |
 | `verification-${executionId}.json` / `.log` | `verification-execution.ts` | none; immutable, bound by sha256 in the evidence ledger |
 | `hook-events.jsonl` | hook telemetry | `segmented-log.ts`, on rotation: 8 MB segments, 256 MB or 32 archived segments |
 | ad-hoc `*.json` reports | operator scripts | none; each report owns its own file |
 
-Evidence checkpoints under `.ai/harness/evidence/checkpoints/` are owned by
-`checkpoint-store.ts`, which keeps only the checkpoint the published marker
-names and prunes inside every successful publish.
-
-The unowned rows are not leaks. Operator reports own their own files; the
-other two are durable evidence. A frozen acceptance
-snapshot shares the run summary's `run-` prefix, and a missing verification
-record makes `readValidRunResult` report an absent baseline, which fails a
-`baseline_with_delta` criterion permanently because a rerun only mints a new
-execution id. The one-release cleanup therefore deletes only records with the
-run-summary shape -- a `run_id` plus `handoff_file`, `policy_file`, and
-`context_map_file` -- and leaves every other shape to its owner.
-The shape, not `reason`: that field is free-form operator text.
-
-Checkpoint retention was added in 0.19.0. A repository upgraded from an earlier
-version carries a checkpoint per Stop, each one a whole-ledger snapshot -- on a
-long-running repository that reaches multiple gigabytes. The next successful Stop
-after the upgrade prunes the entire backlog on its own, so no action is normally
-required.
-
-Run `rh run evidence-gc` when that Stop will not come:
-
-```bash
-rh run evidence-gc --repo . --dry-run   # report reclaimable bytes
-rh run evidence-gc --repo .             # apply the same policies now
-```
-
-It applies the checkpoint policy above and never defines its own. Use it for a
-repository whose ledger was reset (publication skips quietly with no ledger), one
-that no longer runs the harness, or when the space is needed before the next
-Stop. It exits non-zero and names every entry it could not reclaim.
-
-For one release, `evidence-gc` also runs two cleanups. It deletes the run
-summaries that Stop no longer writes. It deletes the circuit-breaker state file
-that nothing writes now. Both cleanups go away in the next release.
+Use `rh retention` to archive ignored local check logs (`.ai/harness/checks/*.log`),
+terminal run records (verification `.log` files, heartbeat triage snapshots, and
+finished `contract-run-*` directories under `.ai/harness/runs/`), and
+`.ai/harness/backups/fs-transaction` backups after the configured window. Verification
+`.json` records bound by sha256 in the evidence ledger stay in place so
+`baseline_with_delta` and receipt checks continue to pass. `rh retention` does
+not cover `.ai/harness/evidence/`, including retired
+`.ai/harness/evidence/checkpoints/` directories left by earlier releases; remove
+retired checkpoint directories manually if no longer needed.
 
 ## Verification Checklist
 

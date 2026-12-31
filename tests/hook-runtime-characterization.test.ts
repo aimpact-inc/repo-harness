@@ -15,11 +15,7 @@ interface FixtureRoute {
 function fixtureInput(event: HookEvent, routeId: RouteId, cwd: string): FixtureRoute {
   switch (`${event}.${routeId}`) {
     case 'SessionStart.default': return { host: 'claude', input: JSON.stringify({ session_id: 'characterization-session' }) };
-    case 'PreToolUse.edit': return { host: 'claude', input: JSON.stringify({ tool_input: { file_path: 'src/example.ts' } }) };
     case 'PreToolUse.subagent': return { host: 'claude', input: JSON.stringify({ tool_name: 'Agent', tool_input: { prompt: 'Inspect the repository and report findings.' } }) };
-    case 'PreToolUse.bash': return { host: 'claude', input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git status --short' } }) };
-    case 'PreToolUse.question': return { host: 'claude', input: JSON.stringify({ tool_name: 'AskUserQuestion', tool_input: {} }) };
-    case 'PreToolUse.seat-tools': return { host: 'antigravity', input: JSON.stringify({ cwd, toolCall: { name: 'schedule', args: {} } }) };
     case 'UserPromptSubmit.inbox': return { host: 'claude', input: JSON.stringify({ prompt: 'Check the task inbox.' }) };
     case 'SubagentStart.context': return { host: 'codex', input: JSON.stringify({ hook_event_name: 'SubagentStart', session_id: 'characterization-session' }) };
     case 'Stop.default': return { host: 'claude', input: JSON.stringify({ hook_event_name: 'Stop', stop_hook_active: false }) };

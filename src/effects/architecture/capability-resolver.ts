@@ -79,11 +79,11 @@ function usage(): never {
   console.error(
     [
       "Usage:",
-      "  scripts/capability-resolver.ts list [--repo <repo>] [--format json|text|prefixes]",
-      "  scripts/capability-resolver.ts match --path <repo-relative-path> [--repo <repo>] [--format json|text]",
-      "  scripts/capability-resolver.ts match --paths-from <file|-> [--repo <repo>] [--format json|text]",
-      "  scripts/capability-resolver.ts validate [--repo <repo>] [--format json|text]",
-      "  scripts/capability-resolver.ts export --format archcontext-nodes-v2 [--repo <repo>]",
+      "  rh run capability-resolver list [--repo <repo>] [--format json|text|prefixes]",
+      "  rh run capability-resolver match --path <repo-relative-path> [--repo <repo>] [--format json|text]",
+      "  rh run capability-resolver match --paths-from <file|-> [--repo <repo>] [--format json|text]",
+      "  rh run capability-resolver validate [--repo <repo>] [--format json|text]",
+      "  rh run capability-resolver export --format archcontext-nodes-v2 [--repo <repo>]",
     ].join("\n")
   );
   process.exit(2);
@@ -149,8 +149,8 @@ function repoRoot(input: string): string {
 
 function missingRegistryError(): Error {
   return new Error(
-    `missing capability registry: ${DEFAULT_REGISTRY}; create it with ` +
-      "rh capability register add --prefix <existing-path>"
+    `missing capability registry: ${DEFAULT_REGISTRY}; register capabilities there and run ` +
+      "rh run capability-resolver validate"
   );
 }
 
@@ -284,7 +284,7 @@ function archcontextOwnership(): ArchitectureOwnershipPort {
   const port = architecturePort("ownership");
   if (isArchitectureUnavailable(port)) {
     throw new CapabilitySourceError(
-      'capability_source "archcontext" needs the packaged resolver; run rh capability resolve'
+      'capability_source "archcontext" needs the packaged resolver; run rh arch validate'
     );
   }
   return port;

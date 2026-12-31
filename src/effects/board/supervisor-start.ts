@@ -2,8 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { devNull } from 'node:os';
 import { OWNER_DIGEST_TIMES_ENV_KEY } from '../../core/board/attention-inbox/owner-inbox';
-import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
-import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV } from '../../core/security/seat-sandbox';
+import { SEAT_CONTEXT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { repoHarnessHome } from '../repo-harness-home';
 import { seatMailboxKey } from '../seat-mailbox-key';
 import { readPrivateFile } from '../terminal/notify-read';
@@ -38,11 +37,11 @@ export class SupervisorStartError extends Error {
 const READY_TIMEOUT_MS = 10_000;
 const READY_POLL_MS = 50;
 
-/** The label helper and resident processes run before a sandbox can exclude checkout preloads. */
+/** Resident services must not load project preloads. */
 export const SUPERVISOR_BUN_FLAGS = ['--no-env-file', `--config=${devNull}`] as const;
 
 /** A terminal with any of these markers must keep its seat identity during launch. */
-export const SEAT_BINDING_ENV = [SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_MAILBOX_KEY_ENV] as const;
+export const SEAT_BINDING_ENV = [SEAT_CONTEXT_ENV, 'REPO_HARNESS_SEAT_SANDBOX', 'REPO_HARNESS_SEAT_SANDBOX_POLICY', SEAT_MAILBOX_KEY_ENV] as const;
 
 /** The CLI takes the binding out of the environment before it dispatches a command. */
 export function isSeatContext(env: NodeJS.ProcessEnv): boolean {

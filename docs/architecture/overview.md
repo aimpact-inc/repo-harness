@@ -1,11 +1,10 @@
 # Architecture Overview
 
-`repo-harness` is a repo-local workflow harness CLI and skill with an optional
-local MCP sidecar. It is not a hosted product runtime, agent gateway, or database
-service. It inspects a target repository, installs or refreshes a file-backed
-workflow contract, routes public command skills, exposes explicitly configured
-local MCP capabilities, and verifies that generated repo-local surfaces stay
-consistent. Product intent and non-goals are in [the product spec](../spec.md).
+`repo-harness` is a repo-local workflow harness CLI and skill set. It is not a
+hosted product runtime, agent gateway, or database service. It inspects a target
+repository, installs or refreshes a file-backed workflow contract, routes public
+command skills, and verifies that generated repo-local surfaces stay consistent.
+Product intent and non-goals are in [the product spec](../spec.md).
 
 The product has two layers that share one set of files (`README.md`, "Two
 Layers"):
@@ -49,10 +48,10 @@ Each datum has one authority. Every other representation is a projection.
 | Historical coordination | Persisted Sprint rows, owner records and claim tokens | none | No reader parses Sprint rows, owner records or claim tokens. Retirement does not delete historical bytes. |
 | Current execution admission | Protected approval under the OS account gates root, current provider goal and exact session/claim selection | acceptance-review; task-agent-host binds execution | `effects/admission/` and `effects/sessions/` reobserve authority. A board or native host attribution record cannot grant it. |
 | Publication | Provider PR state on GitHub. Stored bytes under `<git-common-dir>/repo-harness/publications/v1` have no reader or writer. | publication | No code reads publication receipts. Current PR readiness observes canonical provider identity, expected head/base, checks and reviews, then reobserves identity. |
-| Acceptance | `~/.repo-harness/gates/<sha256(worktree root realpath)>/acceptance.latest.json`, and immutable receipt records at `acceptance-receipts/<digest>.json` in the same directory | acceptance-review | Acceptance review validates exact subject and verification evidence; Effective State has no acceptance projection. Each later review replaces `acceptance.latest.json`. A record keeps one receipt's exact bytes under its digest. Dependency authority and product acceptance read the record by digest. |
+| Acceptance | `~/.repo-harness/gates/<sha256(worktree root realpath)>/acceptance.latest.json`, and immutable receipt records at `acceptance-receipts/<digest>.json` in the same directory | acceptance-review | Acceptance review validates exact subject and verification evidence. Each later review replaces `acceptance.latest.json`. A record keeps one receipt's exact bytes under its digest. Dependency authority and product acceptance read the record by digest. |
 | Harness evidence | `.ai/harness/evidence/events/log.jsonl` and `.ai/harness/evidence/blobs` | evidence-ledger | Handoff and resume recovery views. |
 | Task agent sessions | hc terminals on the herdr-core server; records under `.ai/harness/runs/task-agents` and task worktrees under `.ai/harness/runs/task-workspaces` | task-agent-host | Shared session discovery and current context revalidate exact bindings. Native host attribution grants no authority; runtime state does not set issue status. |
-| Repository registry | `~/.repo-harness/registered-repos.json` | mcp-sidecar | Provider fleet and operator observations use its exact repository scope. |
+| Repository registry | `~/.repo-harness/registered-repos.json` | execution-primitives | Provider fleet and operator observations use its exact repository scope. |
 | Global configuration | `~/.repo-harness/config.json` | global-runtime-reconciliation | Projection policy (`src/effects/architecture/projection-config.ts`). |
 | Merge | The provider and the user | none | repo-harness never merges. |
 
@@ -69,9 +68,10 @@ in the owning capability page and
 - Read architecture documents on demand. Update real boundaries explicitly.
 - Fact priority: current source > model > documents. When a page conflicts with
   `src/`, `scripts/` or `assets/`, the source wins.
-- `rh capability resolve` routes through the policy-selected
-  resolver. A provider failure is not permission to fall back to registry
-  matching.
+- `rh arch resolve` (under `archcontext`) and
+  `bun scripts/capability-resolver.ts match` (under `registry`) route through
+  the policy-selected resolver. A provider failure is not permission to fall
+  back to registry matching.
 - Semantic diagrams live as Mermaid fenced blocks in the relevant capability
   page. Agents do not generate standalone HTML; the human map belongs to
   `repo-harness-archimap`. The external `mermaid` skill reviews layout and

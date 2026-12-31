@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { DispatchError, dispatchPlanComment, dispatchSeatAllowed, missingDispatchCoordinator, nextDispatchUnit, planDispatch, runningWorkersByAccount, type DispatchDecisionV1, type DispatchPlanV1, type DispatchSeatChoiceV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
+import { DispatchError, dispatchPlanComment, dispatchSeatAllowed, missingDispatchCoordinator, NO_COORDINATOR_CLAIM, nextDispatchUnit, planDispatch, runningWorkersByAccount, type DispatchDecisionV1, type DispatchPlanV1, type DispatchSeatChoiceV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
 import {
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
@@ -266,7 +266,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   readonly parent_comments?: BoardCommentPageV1 | null;
 }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
   const started: Array<DispatchResultV1['started'][number]> = [];
-  if (missingDispatchCoordinator(plan)) throw new DispatchError(`#${context.parent} has no active coordinator claim${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
+  if (missingDispatchCoordinator(plan)) throw new DispatchError(`#${context.parent} ${NO_COORDINATOR_CLAIM}${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
   if (context.dry_run) return started;
   const dispatchUnits = units(plan);
   // Resolve the repository space before creating any worktree so a missing space leaves no unowned worktree (#3973, #4067).

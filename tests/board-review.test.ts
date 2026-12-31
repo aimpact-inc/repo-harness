@@ -69,12 +69,24 @@ function plan(prs: BoardPullRequestV1[], comments: BoardCommentPageV1 = page(), 
 }
 const label = (decisions: readonly ReviewDecisionV1[]) => decisions.map(decision => decision.action === 'skip' ? `${decision.pr}:${decision.reason}` : `${decision.pr}:start`);
 
-test('a ready, green pull request starts; every other state is skipped with its reason', () => {
+test('a ready pull request starts; every other state is skipped with its reason', () => {
   expect(label(plan([
     pr(1), pr(2, { is_draft: true }), pr(3, { required_check: { status: 'failure', completed_at: '', contexts: [] } }),
     pr(4, { acceptance: { status: 'accepted', via: 'record', accepted_at: '', evidence_url: '' } }), pr(5, { tier: 'low' }), pr(6, { state: 'closed' }),
     pr(7, { acceptance: { status: 'unknown', reason: 'comments_truncated', evidence_url: null } }),
-  ]))).toEqual(['1:start', '2:draft', '3:ci_not_green', '4:accepted', '5:accepted', '6:not_open', '7:acceptance_unknown']);
+    pr(8, { required_check: { status: 'unavailable', reason: 'protection_unreadable' } }),
+  ]))).toEqual(['1:start', '2:draft', '3:ci_failed', '4:accepted', '5:accepted', '6:not_open', '7:acceptance_unknown', '8:ci_unavailable']);
+});
+
+test('a review starts while Required / CI still runs', () => {
+  const running = (status: 'pending' | 'missing') => ({ status, contexts: [{ name: 'Required / CI', status }] }) as const;
+  const failedWhile = (status: 'pending' | 'missing') => ({ status, contexts: [{ name: 'Required / CI', status: 'failure' }, { name: 'Lint', status }] }) as const;
+  expect(label(plan([
+    pr(1, { required_check: running('pending') }), pr(2, { required_check: running('missing') }),
+    pr(3, { tier: 'medium', writer_family: 'anthropic', required_check: running('missing') }),
+    pr(4, { tier: 'low', required_check: running('missing') }), pr(5, { is_draft: true, required_check: running('missing') }),
+    pr(6, { required_check: failedWhile('pending') }), pr(7, { required_check: failedWhile('missing') }),
+  ]))).toEqual(['1:start', '2:start', '3:start', '4:accepted', '5:draft', '6:ci_failed', '7:ci_failed']);
 });
 
 const seatsOf = (decision: ReviewDecisionV1 | undefined) => decision?.action === 'start' ? decision.seats.map(entry => entry.seat) : [];
@@ -649,7 +661,7 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(view(FIX, passThenFail)).toEqual(['pass', 'pending', 'not_accepted']);
   expect(view(FIX, failThenPass)).toEqual(['pass', 'pending', 'not_accepted']);
   expect(view(FIX, passThenFail, { fixDelta: ['src/a.ts', 'src/other.ts'] })).toEqual(['pass', 'pending', 'not_accepted']);
-  expect(view(FIX, passThenFail, { fixDelta: ['src/a.ts', 'src/core/security/credentials.ts'] })).toEqual(['none', 'pending', 'not_accepted']);
+  expect(view(FIX, passThenFail, { fixDelta: ['src/a.ts', 'src/effects/evidence/secret-env.ts'] })).toEqual(['none', 'pending', 'not_accepted']);
   expect(view(FIX, passThenFail, { fixDelta: null })).toEqual(['none', 'pending', 'not_accepted']);
   expect(view(FIX, passThenFail, { fixDelta: undefined })).toEqual(['none', 'pending', 'not_accepted']);
   const changedRoute: SeatRouteV1 = { ...GATEKEEPER, id: 'gatekeeper-fallback', seat: DEFAULT_SEATS_CONFIG.reviewer };
@@ -697,7 +709,7 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(gatekeeperReview(mediumFixed, reviewForRule(mediumFixed, 'medium', ['src/a.ts']).carried.length > 0)).toBe('pass');
   expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('accepted');
   expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts', 'src/b.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('accepted');
-  expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts', 'src/core/security/credentials.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts', 'src/effects/evidence/secret-env.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(mediumFixed, mediumRule, null), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(mediumFixed, mediumRule), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
   expect(reviewRule(fixed, 'low', false, { low_tier_skip: true })).toBe('none');
@@ -890,7 +902,7 @@ test.each([
   const fixRead = { state: 'open', head_sha: SHA, comments: page(...r1Comments) } as unknown as BoardPullRequestReadV1;
   // The fix changes the finding file and one more file (a shared helper) off every I1/I2 path.
   const fixDelta = ['src/a.ts', 'src/core/board/shared-helper.ts'];
-  const securityDelta = [...fixDelta, 'src/core/security/secret-patterns.ts'];
+  const securityDelta = [...fixDelta, 'src/effects/evidence/secret-env.ts'];
   const fixReview = reviewForRule(fixRead, 'dual', fixDelta);
   expect(gatekeeperReview(fixRead, fixReview.carried)).toBe('none');
   expect(secondReview(fixReview)).toBe(reviewerState);
@@ -1260,11 +1272,10 @@ test('executeReview checks Pi review startup after placement: releases marker an
 test('Codex restricted-folder startup confirmation requires untrusted project override and confirms OSC 7501 startup/trust once (#4286)', async () => {
   const cwd = '/private/tmp/wt.with-dot';
   const untrustedOverride = `projects={${JSON.stringify(cwd)}={trust_level="untrusted"}}`;
-  const codexBase = ['codex', '-m', 'gpt-6.2-sol', '-s', 'danger-full-access', '--cd', cwd, '-c', untrustedOverride, '-c', 'developer_instructions="hi"'];
+  const codexBase = ['codex', '-m', 'gpt-6.2-sol', '-s', 'read-only', '--cd', cwd, '-c', untrustedOverride, '-c', 'developer_instructions="hi"'];
   const darwinLaunchArgv = seatLoginShell([
     '/bin/sh', '-c', 'export PATH="$PATH"; "$0" "$1" seats label gatekeeper --repository-id 1 --pr 1 && shift 2 && exec "$@"',
     '/usr/local/bin/bun', '/repo/src/cli/index.ts', '/usr/local/bin',
-    '/usr/bin/sandbox-exec', '-f', '/tmp/policy.sb',
     'env', '-u', 'REPO_HARNESS_SEAT', 'REPO_HARNESS_SEAT_EDIT_SCOPE=none',
     ...codexBase,
   ]);
@@ -1272,7 +1283,7 @@ test('Codex restricted-folder startup confirmation requires untrusted project ov
   const ownerExceptionWrapped = [
     '/bin/sh', '-c', 'export PATH="$PATH"; "$0" "$1" seats label gatekeeper --repository-id 1 --pr 1 --owner-exception "$3" && shift 3 && exec "$@"',
     '/usr/local/bin/bun', '/repo/src/cli/index.ts', '/usr/local/bin', 'https://github.com/o/r/issues/1',
-    'bwrap', '--ro-bind', '/', '/', '--', 'env', 'FOO=bar', ...codexBase, '--', 'Review PR #1',
+    'env', 'FOO=bar', ...codexBase, '--', 'Review PR #1',
   ];
   expect(hasCodexUntrustedProjectOverride(codexBase)).toBe(true);
   expect(hasCodexUntrustedProjectOverride(darwinWrapped)).toBe(true);
@@ -1673,10 +1684,10 @@ test('draft PRs wait for ready and preserve merge holds', () => {
     ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'draft' });
   }
 
-  // Round 2 on ready PR skips as ci_not_green until Required / CI succeeds, then starts Round 2.
+  // Round 2 on a ready PR waits while Required / CI is failed, then starts.
   expect(plan([
     pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', required_check: redRequired }),
-  ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'ci_not_green' });
+  ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'ci_failed' });
   expect(plan([
     pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', required_check: greenRequired }),
   ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'start', round: 2 });
@@ -2163,7 +2174,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   const check = { status: 'pending', contexts: [] } as const;
   const fA: ReviewPublishReceipt['findings'] = [{ id: 'F1', severity: 'P1', path: 'src/a.ts', line: 10, trigger: 'Run a.', evidence: 'Bug a.', fix: 'Fix a.' }];
   const fB: ReviewPublishReceipt['findings'] = [{ id: 'F2', severity: 'P1', path: 'src/b.ts', line: 20, trigger: 'Run b.', evidence: 'Bug b.', fix: 'Fix b.' }];
-  const fI1: ReviewPublishReceipt['findings'] = [{ id: 'F3', severity: 'P1', path: 'src/core/security/credentials.ts', line: 5, trigger: 'Run sec.', evidence: 'Bug sec.', fix: 'Fix sec.' }];
+  const fI1: ReviewPublishReceipt['findings'] = [{ id: 'F3', severity: 'P1', path: 'src/effects/evidence/secret-env.ts', line: 5, trigger: 'Run sec.', evidence: 'Bug sec.', fix: 'Fix sec.' }];
   const gkConfig: SeatRouteV1 = { id: 'gatekeeper', seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex', model: models.codex }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
   const claudeReviewer: SeatConfigV1 = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'claude', model: models.claude, effort: null };
 
@@ -2260,8 +2271,8 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
     ...mkPair('reviewer', 'claude', models.claude, SHA2, 2, 'PASS', 'same-family', [], 22),
   );
   const i1Read = { state: 'open', head_sha: SHA2, comments: i1R1Comments } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(reviewForRule(i1Read, 'dual', ['src/core/security/credentials.ts']), check, ['high']).status).toBe('not_accepted');
-  expect(secondReview(reviewForRule(i1Read, 'dual', ['src/core/security/credentials.ts']))).toBe('recorded'); // reviewer recorded R2, gatekeeper missing
+  expect(acceptance(reviewForRule(i1Read, 'dual', ['src/effects/evidence/secret-env.ts']), check, ['high']).status).toBe('not_accepted');
+  expect(secondReview(reviewForRule(i1Read, 'dual', ['src/effects/evidence/secret-env.ts']))).toBe('recorded'); // reviewer recorded R2, gatekeeper missing
   const [i1Start] = planReview({
     board: { ...board([pr(1, { head_sha: SHA2, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false })]), autopilot: { low_tier_skip: true } },
     comments: new Map([[1, page(...mkPair('gatekeeper', 'codex', models.codex, SHA1, 1, 'PASS', 'different-family', [], 23), ...mkPair('reviewer', 'claude', models.claude, SHA1, 1, 'FAIL', 'same-family', fI1, 24))]]),
@@ -2307,7 +2318,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
       ...mkPair('reviewer', 'claude', models.claude, SHA3, 3, 'PASS', 'same-family', [], 36),
     ),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(reviewForRule(manualBothR3Pass, 'dual', ['src/b.ts', 'src/core/security/credentials.ts']), check, ['high']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(manualBothR3Pass, 'dual', ['src/b.ts', 'src/effects/evidence/secret-env.ts']), check, ['high']).status).toBe('accepted');
   expect(acceptance(reviewForRule(manualBothR3Pass, 'dual', null), check, ['high']).status).toBe('not_accepted');
   // Two distinct gatekeeper Round-3 PASS claims without a reviewer Round-3 PASS fail closed on zero-carry dual Round 3.
   const twoGatekeeperR3Pass = {
@@ -2319,8 +2330,8 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
       ...mkPair('gatekeeper', 'pi', models.deepseek, SHA3, 3, 'PASS', 'different-family', [], 39),
     ),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(reviewForRule(twoGatekeeperR3Pass, 'dual', ['src/b.ts', 'src/core/security/credentials.ts']), check, ['high']).status).toBe('not_accepted');
-  expect(acceptance(reviewForRule(manualBothR3Pass, 'medium', ['src/b.ts', 'src/core/security/credentials.ts']), check, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(twoGatekeeperR3Pass, 'dual', ['src/b.ts', 'src/effects/evidence/secret-env.ts']), check, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(manualBothR3Pass, 'medium', ['src/b.ts', 'src/effects/evidence/secret-env.ts']), check, ['high']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(manualBothR3Pass, 'medium', null), check, ['high']).status).toBe('not_accepted');
   const [unconfinedR3Skip] = planReview({
     board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_dual_eligible: false })]), autopilot: { low_tier_skip: true } },
@@ -2375,7 +2386,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   expect(round3FixCheckContext(medR2Read)).toMatchObject({ source_sha: SHA2, target_sha: SHA3, fail_seat: 'gatekeeper' });
   expect(isRound3FixCheckConfined(round3FixCheckContext(medR2Read), ['src/b.ts', 'tests/b.test.ts'])).toBe(true);
   expect(isRound3FixCheckConfined(round3FixCheckContext(medR2Read), ['src/b.ts', 'src/outside.ts'])).toBe(true);
-  expect(isRound3FixCheckConfined(round3FixCheckContext(medR2Read), ['src/b.ts', 'src/core/security/credentials.ts'])).toBe(false);
+  expect(isRound3FixCheckConfined(round3FixCheckContext(medR2Read), ['src/b.ts', 'src/effects/evidence/secret-env.ts'])).toBe(false);
   expect(isRound3FixCheckConfined(round3FixCheckContext(medR2Read), null)).toBe(false);
   const [medR3Start] = planReview({
     board: board([pr(1, { head_sha: SHA3, tier: 'medium', writer_family: 'anthropic', round3_fix_confined: true })]),
@@ -2685,7 +2696,7 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
   })).toMatchObject({ action: 'start' });
 
   // Unlisted I1/I2/review-high-list path -> scope_growth; naming it in issue body clears; naming only in Out of scope still skips.
-  for (const highPath of ['src/core/security/secret-patterns.ts', 'src/effects/board/closeout.ts', 'deploy/sql/0001_init.sql']) {
+  for (const highPath of ['src/cli/installer/uninstall.ts', 'src/effects/board/closeout.ts', 'deploy/sql/0001_init.sql']) {
     expect(runPlan({
       files: [highPath],
       file_additions: { [highPath]: 50 },
@@ -2714,11 +2725,11 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
   // Multi-issue bundle unions named high-risk paths across closed issues.
   expect(runPlan({
     closes: [10, 11],
-    files: ['src/core/board/review.ts', 'src/effects/terminal/runtime-closeout.ts', 'src/core/security/credentials.ts'],
+    files: ['src/core/board/review.ts', 'src/effects/terminal/runtime-closeout.ts', 'src/cli/installer/uninstall.ts'],
     file_additions: {
       'src/core/board/review.ts': 1200,
       'src/effects/terminal/runtime-closeout.ts': 1200,
-      'src/core/security/credentials.ts': 200,
+      'src/cli/installer/uninstall.ts': 200,
     },
   }, {
     items: [
@@ -2728,28 +2739,28 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
     owners: [
       owner('src/core/board/review.ts', 'capability.organization.board'),
       owner('src/effects/terminal/runtime-closeout.ts', 'capability.runtime-harness.task-agent-host'),
-      owner('src/core/security/credentials.ts', 'capability.organization.board'),
+      owner('src/cli/installer/uninstall.ts', 'capability.organization.board'),
     ],
     issue_bodies: {
       '10': { status: 'observed', body: '## Do\nBoard update.' },
-      '11': { status: 'observed', body: '## Do\nUpdate `src/core/security/credentials.ts`.' },
+      '11': { status: 'observed', body: '## Do\nUpdate `src/cli/installer/uninstall.ts`.' },
     },
   })).toMatchObject({ action: 'start' });
 
   // Even a write-access author's affirmative comment cannot sign a scope change.
   const scopeFailPr: Partial<BoardPullRequestV1> = {
     number: 42,
-    files: ['src/effects/terminal/runtime-closeout.ts', 'src/core/security/secret-patterns.ts'],
-    file_additions: { 'src/effects/terminal/runtime-closeout.ts': 1000, 'src/core/security/secret-patterns.ts': 700 },
+    files: ['src/effects/terminal/runtime-closeout.ts', 'src/cli/installer/uninstall.ts'],
+    file_additions: { 'src/effects/terminal/runtime-closeout.ts': 1000, 'src/cli/installer/uninstall.ts': 700 },
   };
   const scopeFailBoard = {
     owners: [
       owner('src/effects/terminal/runtime-closeout.ts', 'capability.runtime-harness.task-agent-host'),
-      owner('src/core/security/secret-patterns.ts', 'capability.organization.board'),
+      owner('src/cli/installer/uninstall.ts', 'capability.organization.board'),
     ],
   };
   const validJoint = comment(
-    'Joint decision (orchestrator + gatekeeper): include src/core/security/secret-patterns.ts.',
+    'Joint decision (orchestrator + gatekeeper): include src/cli/installer/uninstall.ts.',
   );
   expect(runPlan(scopeFailPr, scopeFailBoard, page(validJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
@@ -2762,10 +2773,10 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
   const partialJoint = comment('Joint decision (orchestrator + gatekeeper): include capability.runtime-harness.task-agent-host.');
   expect(runPlan(scopeFailPr, scopeFailBoard, page(partialJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  const suffixMismatchJoint = comment('Joint decision (orchestrator + gatekeeper): approve src/core/security/secret-patterns.ts.bak');
+  const suffixMismatchJoint = comment('Joint decision (orchestrator + gatekeeper): approve src/cli/installer/uninstall.ts.bak');
   expect(runPlan(scopeFailPr, scopeFailBoard, page(suffixMismatchJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  const path = 'src/core/security/secret-patterns.ts';
+  const path = 'src/cli/installer/uninstall.ts';
   const sourcePath = 'deploy/sql/.gitkeep';
   const cosign = (
     scope: readonly string[],
@@ -2792,7 +2803,7 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
     cosign([path], 'scope_growth', 'REJECTED'),
     cosign([path], 'review_row_skip'),
     cosign([path], 'invariant_residual'),
-    cosign(['src/core/security/**']),
+    cosign(['src/cli/installer/**']),
     cosign([path + '.bak']),
   ]) expect(runPlan(scopeFailPr, scopeFailBoard, page(), receipt)).toMatchObject(blocked);
   expect(runPlan({ ...scopeFailPr, head_sha: OLD }, scopeFailBoard, page(), signed)).toMatchObject(blocked);

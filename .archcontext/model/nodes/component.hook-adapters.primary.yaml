@@ -23,9 +23,6 @@ source:
       symbols:
         - name: "handlers"
           sinks:
-            - id: sink.hook-adapters.mutation-guard
-              path: "src/cli/hook/mutation-guard.ts"
-              symbol: "runMutationGuard"
             - id: sink.hook-adapters.stop-handler
               path: "src/cli/hook/stop-handler.ts"
               symbol: "runStopHandler"
@@ -33,6 +30,11 @@ source:
       path: "src/cli/hook/runtime.ts"
       symbols:
         - name: "runHook"
+          sinks:
+            - id: sink.hook-adapters.runtime-prepare
+              path: "src/cli/hook/runtime.ts"
+              symbol: "prepareHook"
+        - name: "prepareHook"
           sinks:
             - id: sink.hook-adapters.runtime-handler
               path: "src/cli/hook/handler-registry.ts"

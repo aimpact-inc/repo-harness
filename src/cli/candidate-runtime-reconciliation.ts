@@ -16,6 +16,7 @@ import { GLOBAL_RULES_REFRESH_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_S
 import { MIGRATE_AUTOPILOT_STEP, MIGRATE_SEATS_STEP } from './commands/global-runtime/configuration';
 import { assertCandidateReconciliationReceipt, assertInstalledAdapterProjection, CANDIDATE_RECONCILIATION_PROTOCOL, CLOUD_MAINTENANCE_HANDOFF_ENV, STAGED_SKILLS_HANDOFF_ENV, candidatePackageIdentity, consumeCandidateReconciliationCapability, parseCandidateRequest, routeRegistryDigest, type CandidateReconciliationReceipt } from './commands/candidate-reconciliation';
 import { applyInstallSelection, rollbackRuntimeHostConfig, prepareInParentTransaction, requireInstallState, resolveRecordedSelection } from './installer/install-profile';
+import { RETIRED_PI_PROVIDER_STEP } from './installer/pi-package';
 import { commandPluginRepairLines } from './installer/selection-lines';
 import { refusedPaths, registerArchitecturePlugin, selectionLines } from './runtime-transaction';
 
@@ -110,7 +111,7 @@ export function runCandidateRuntimeReconciliation(
     const seats = runtime.steps.find(step => step.step === MIGRATE_SEATS_STEP && step.status !== 'skipped');
     if (seats) console.error(`[runtime] ${seats.status}: ${seats.step} - ${seats.detail}`);
     // Keep path, hook review and recovery notices visible through the parent handoff.
-    for (const name of ['back up global configuration', HOST_ADAPTERS_STEP, MIGRATE_AUTOPILOT_STEP, HERDR_CORE_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_PLUGIN_SKILLS_STEP]) {
+    for (const name of ['back up global configuration', HOST_ADAPTERS_STEP, MIGRATE_AUTOPILOT_STEP, HERDR_CORE_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_PLUGIN_SKILLS_STEP, RETIRED_PI_PROVIDER_STEP]) {
       const shown = runtime.steps.find(step => step.step === name);
       if (shown) console.error(`[runtime] ${shown.status}: ${shown.step} - ${shown.detail}`);
     }

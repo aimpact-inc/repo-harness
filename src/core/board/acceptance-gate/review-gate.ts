@@ -7,7 +7,7 @@ import { protectedPathMatches } from '../../publication/required-check-coverage'
 import type { CosignReceiptV1, CosignSubjectV1 } from '../../review/cosign';
 import { commentId } from '../protocol-comments';
 
-export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'scope_growth' | 'evidence_unavailable' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
+export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_failed' | 'ci_unavailable' | 'accepted' | 'acceptance_unknown' | 'scope_growth' | 'evidence_unavailable' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
 
 type ScopeViolation = { readonly path: string; readonly signals: readonly string[] };
 
@@ -110,8 +110,11 @@ export function reviewGateSkip(board: BoardV1, pr: BoardPullRequestV1): { readon
   }
   if (pr.acceptance.status === 'unknown') return { reason: 'acceptance_unknown', detail: pr.acceptance.reason };
   if (pr.is_draft) return { reason: 'draft', detail: 'review requires a ready pull request' };
-  if (pr.required_check.status !== 'success') {
-    return { reason: 'ci_not_green', detail: requiredCheckDetail(pr.required_check) };
-  }
+  // Review and CI run at the same time; the merge still needs both. GitHub creates the check run of
+  // `Required / CI` only after the jobs that it needs, so a running CI reads as `missing`.
+  // The joined status reads `missing` or `pending` before `failure`, so read each context too.
+  const check = pr.required_check;
+  if (check.status === 'unavailable') return { reason: 'ci_unavailable', detail: requiredCheckDetail(check) };
+  if (check.status === 'failure' || check.contexts.some(context => context.status === 'failure')) return { reason: 'ci_failed', detail: requiredCheckDetail(check) };
   return null;
 }

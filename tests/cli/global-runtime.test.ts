@@ -3,6 +3,7 @@ import { spawnSync } from 'child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
+import { desktopInstallerCommand } from '../../src/cli/installer/desktop';
 import { RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup, removeBrainRootConfiguration, updateLeftoverSummary, updateRegisteredUpgradeSummary } from '../../src/cli/commands/global-runtime';
 import { checkSkillProjection } from '../../src/cli/commands/doctor';
 import { installStateStatus, readInstallState, RETIRED_WAZA_SKILL_NAMES } from '../../src/cli/installer/install-profile';
@@ -55,6 +56,37 @@ describe('operator console setup', () => {
       expect(result.steps.find((step) => step.step === 'install repo-harness CLI')).toMatchObject({ status: 'ok' });
       expect(readFileSync(log, 'utf8')).toBe('add -g repo-harness@9.9.9 --no-cache\n');
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('Desktop keeps its own CLI, accepts its own version and names the installer for another one', () => {
+    const root = mkdtempSync(join(tmpdir(), 'desktop-console-'));
+    const source = join(root, 'app', 'rh');
+    const home = join(root, 'home');
+    const bun = join(root, 'bun');
+    const log = join(root, 'bun.log');
+    const runtime = process.execPath;
+    try {
+      mkdirSync(join(source, 'bin'), { recursive: true });
+      mkdirSync(join(home, '.bun/install/global/node_modules'), { recursive: true });
+      writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'repo-harness', version: '9.9.9' }));
+      symlinkSync(source, join(home, '.bun/install/global/node_modules/repo-harness'));
+      writeFileSync(bun, `#!/bin/bash\nif [[ "$1" == --version ]]; then echo 1.5.0; exit; fi\nprintf '%s\\n' "$*" >> "${log}"\n`, { mode: 0o755 });
+      process.execPath = join(source, 'bin', 'bun');
+      const update = (version: string) => runGlobalRuntimeSetup({ sourceRoot: source, cwd: root, plugins: [], updateMode: true, syncSkill: false,
+        hostAdapters: false, externalSkills: false, installSpec: `repo-harness@${version}`,
+        env: { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_BUN_EXECUTABLE: bun } }).steps;
+      expect(update('9.9.9')).toContainEqual({ step: 'install repo-harness CLI', status: 'skipped', detail: `Desktop supplies rh 9.9.9. The Desktop installer updates it: ${desktopInstallerCommand()}` });
+      expect(update('9.9.9')).toContainEqual({ step: 'verify managed runtime dependencies', status: 'ok', detail: 'repo-harness@9.9.9' });
+      expect(update('9.9.10').at(-1)).toEqual({ step: 'install repo-harness CLI', status: 'failed',
+        detail: `Desktop supplies rh 9.9.9. To get 9.9.10, run the Desktop installer with REPO_HARNESS_VERSION=9.9.10: ${desktopInstallerCommand()}` });
+      expect(update('latest')).toContainEqual({ step: 'verify managed runtime dependencies', status: 'ok', detail: 'repo-harness@9.9.9' });
+      expect(update('next').at(-1)).toEqual({ step: 'install repo-harness CLI', status: 'failed',
+        detail: `Desktop supplies rh 9.9.9. Desktop has no next version. To get the latest release, run the Desktop installer: ${desktopInstallerCommand()}` });
+      expect(existsSync(log)).toBe(false);
+    } finally {
+      process.execPath = runtime;
       rmSync(root, { recursive: true, force: true });
     }
   });
@@ -809,6 +841,40 @@ describe('CodeGraph host-config retirement gate in rh install and rh update', ()
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('a first rh install that is killed at the Herdr step can run again', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-killed-first-install-')));
+    const home = join(root, 'home');
+    const bin = join(root, 'bin');
+    const stop = join(root, 'stop');
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:/usr/bin:/bin` };
+    delete env.CLAUDE_CONFIG_DIR;
+    const install = () => spawnSync(process.execPath, ['--no-env-file', join(import.meta.dir, '../../src/cli/index.ts'),
+      'install', '--no-cli', '--no-plugins', '--no-external-skills'], { cwd: root, env, encoding: 'utf8' });
+    try {
+      mkdirSync(home, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      symlinkSync(process.execPath, join(bin, 'bun'));
+      const cli = join(seedGlobalPackageFixture(env), 'src/cli/index.ts');
+      mkdirSync(join(env.BUN_INSTALL!, 'bin'), { recursive: true });
+      symlinkSync(cli, join(env.BUN_INSTALL!, 'bin', 'rh'));
+      writeFakeHc(bin);
+      const hc = readFileSync(join(bin, 'hc'), 'utf8');
+      writeFileSync(stop, '');
+      writeFileSync(join(bin, 'hc'), hc.replace('#!/bin/sh\n', `#!/bin/sh\nif [ -e '${stop}' ]; then rm '${stop}'; kill -9 $PPID; exit 1; fi\n`));
+
+      const killed = install();
+      expect(killed.signal, killed.stdout + killed.stderr).toBe('SIGKILL');
+      const paths = hostConfigPaths(env);
+      expect(Object.keys(readLedger(paths).paths).length).toBeGreaterThan(0);
+
+      const again = install();
+      expect(again.status, again.stdout + again.stderr).toBe(0);
+      expect(Object.keys(readLedger(paths).codegraph_retired ?? {}).sort()).toEqual(['claude', 'codex']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe('one-shot Waza host-surface retirement in rh update', () => {

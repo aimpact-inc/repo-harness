@@ -31,12 +31,12 @@ Two repository constraints shape where the result lives:
 
 ### Producer
 
-`.github/workflows/test-budget.yml` runs one job (`Test budget`) on non-draft
-`pull_request` events (`opened`, `synchronize`, `ready_for_review`) under its
-own concurrency group `test-budget-<pr>` (`cancel-in-progress: true`), keeping
-it separate from `ci.yml`.
+The `Static checks` job of `.github/workflows/ci.yml` runs one step (`Test
+budget`) on non-draft `pull_request` events. The step shares that job, because a
+job of its own waits for its own runner.
 
-The job checks out full history (`fetch-depth: 0`) at the PR head and runs:
+The job checks out full history (`fetch-depth: 0`), which holds the PR head, and
+the step runs:
 
 ```sh
 bun src/cli/index.ts rules check TestBudget \

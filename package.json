@@ -1,7 +1,7 @@
 {
   "name": "repo-harness",
   "version": "0.46.0",
-  "description": "Bridge between cloud-first agent development and your local machine: drive Claude, Codex, Antigravity and Pi from GitHub issues, run them in sandboxed local seats, review the PR.",
+  "description": "Bridge between cloud-first agent development and your local machine: drive Claude, Codex, Antigravity and Pi from GitHub issues, run them in local seats, review the PR.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -29,7 +29,6 @@
     "references/bot-control.md",
     "references/workflow-packaging-rubric.md",
     "scripts/acceptance-receipt.ts",
-    "scripts/capability-config.ts",
     "scripts/capability-resolver.ts",
     "scripts/change-assessment.ts",
     "scripts/check-agent-tooling.sh",
@@ -41,9 +40,6 @@
     "scripts/check-skill-version.ts",
     "scripts/contract-worktree-runtime.ts",
     "scripts/contract-worktree.sh",
-    "scripts/cutover-closure.ts",
-    "scripts/decision-trail.ts",
-    "scripts/evidence-gc.ts",
     "scripts/harness-trace-grade.sh",
     "scripts/init-project.sh",
     "scripts/inspect-project-state.ts",
@@ -51,10 +47,8 @@
     "scripts/lib/architecture-plugin.sh",
     "scripts/lib/project-init-lib.sh",
     "scripts/merge-gate.ts",
-    "scripts/new-spec.sh",
     "scripts/run-harness-profile-benchmark.ts",
     "scripts/runtime-evidence-receipt.ts",
-    "scripts/select-agent-context-blocks.sh",
     "scripts/ship-worktrees.sh",
     "scripts/skill-surface-select.ts",
     "scripts/summarize-failures.sh",
@@ -119,6 +113,7 @@
     "archctx-contracts": "0.22.0",
     "commander": "^15.1.0",
     "mdast-util-from-markdown": "2.1.0",
-    "oxc-parser": "0.164.0"
+    "oxc-parser": "0.164.0",
+    "yaml": "2.9.0"
   }
 }

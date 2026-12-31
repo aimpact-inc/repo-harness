@@ -32,7 +32,8 @@ files; this page does not repeat them.
 Durable product intent lives in `docs/spec.md`. A PRD (`docs/prds/*.prd.md`) and
 its parent issue hold the intent of one batch. The optional
 [whiteboard](whiteboard.md) shows the current direction, assumptions and open
-choices. Durable architecture lives in
+choices. The optional [feature tree](feature-tree.md), `docs/feature-tree.yaml`,
+shows what the product does for its users. Durable architecture lives in
 `docs/architecture/archimap.html` and the capability pages that it links.
 A repeated mistake lives in `tasks/lessons.md`.
 
@@ -118,8 +119,9 @@ released root rules when Git HEAD and the index hold the same file bytes.
   `docs/spec.md` and the architecture entry. Create optional docs only
   with evidence or a user request; see [Document generation](document-generation.md).
 - Capability context: the architecture model or the capability registry
-  declares each capability. Keep paired contract files aligned with
-  `rh capability context status|sync`.
+  declares each capability. Validate with `rh arch validate` (under
+  `archcontext`) or `rh run capability-resolver validate` (under
+  `registry`).
 - Evidence and retention: the PR and CI hold current proof.
   `rh retention` archives ignored local evidence after a window.
   `docs/researches/` and `tasks/lessons.md` are advisory memory.

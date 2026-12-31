@@ -5,7 +5,7 @@ import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, seatConfigField, wo
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import type { CosignReviewV1 } from '../../review/cosign-mode';
 import { brief } from './seat-launch-brief';
-import { AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, SEAT_HARNESS_ENV, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv } from './seat-launch-runtimes';
+import { AGY_DISABLE_AUTO_UPDATE_ENV, SEAT_HARNESS_ENV, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv } from './seat-launch-runtimes';
 
 /** `seats`: the stored section. `defaults`: no section, so `DEFAULT_SEATS_CONFIG`. */
 export type SeatLaunchSource = 'seats' | 'defaults';
@@ -55,106 +55,17 @@ export const piRoleName = (role: string): string => `rh-${role}`;
 
 type RuntimeLaunch = Pick<SeatLaunchV1, 'argv' | 'brief' | 'limits'>;
 
-const AGY_ORCHESTRATOR_COMMAND_PREFIXES: readonly string[] = [
-  'rh board read', 'rh board attention', 'rh board parents', 'rh board cluster', 'rh board triage-check', 'rh board triage-apply',
-  'rh board dispatch', 'rh board review', 'rh board merge', 'rh board seats', 'rh board retro',
-  'rh board closeout', 'rh board reap', 'rh board post', 'rh board migrate-dependencies', 'rh autopilot',
-  'rh seats argv', 'rh seats launch', 'rh seats add', 'rh seats set', 'rh seats remove', 'rh seats council', 'rh seats pool', 'rh seats use', 'rh seats handoff',
-  'rh publication readiness', 'rh publication merge', 'rh review collect', 'rh review publish',
-  'rh worktrees start', 'rh worktrees list', 'rh worktrees clean',
-  'rh mail', 'rh ask',
-  'rh arch projection status', 'rh arch projection slice', 'rh arch projection publish', 'rh quota', 'rh doctor',
-  'hc ls', 'hc get', 'hc read', 'hc wait', 'hc send', 'hc label', 'hc file read', 'herdr-app ls', 'herdr-app do',
-  'gh issue view', 'gh issue list', 'gh issue create', 'gh issue comment', 'gh issue edit', 'gh issue close', 'gh issue reopen',
-  'gh pr view', 'gh pr list', 'gh pr checks', 'gh pr diff', 'gh pr create', 'gh pr comment', 'gh pr edit', 'gh pr ready',
-  'gh run view', 'gh run list', 'gh run watch', 'gh run rerun',
-  'git fetch', 'git status', 'git worktree list',
-];
-
-const AGY_ORCHESTRATOR_DENIED_COMMANDS: readonly string[] = [
-  'git reset --hard', 'git clean', 'gh release create', 'npm publish', 'bun publish',
-];
-
-const AGY_DENIED_RH_COMMANDS: readonly string[] = [
-  'rh board --parent',
-  'rh board attention start',
-  'rh board merge', 'rh board dispatch', 'rh board review', 'rh board post',
-  'rh board triage-apply', 'rh board closeout', 'rh board reap', 'rh board migrate-dependencies',
-  'rh seats launch', 'rh publication merge',
-  'rh review collect', 'rh review publish',
-];
-
-export const AGY_READONLY_COMMAND_PREFIXES: readonly string[] = [
-  'hc ls', 'hc get', 'hc read', 'hc file read', 'hc wait', 'hc send',
-  'git log', 'git show', 'git diff', 'git status', 'git grep', 'git rev-parse', 'git ls-remote', 'git fetch',
-  'gh pr view', 'gh pr list', 'gh pr checks', 'gh pr diff',
-  'gh issue view', 'gh issue list', 'gh run view', 'gh run list',
-  'rh board read', 'rh board attention --parent', 'rh board parents', 'rh board cluster', 'rh board seats', 'rh board retro',
-  'rh doctor', 'rh quota', 'rh seats pool', 'rh mail', 'rh ask',
-  'rh arch projection status', 'rh arch debt',
-  'rh arch refactor recommendations', 'rh arch refactor list', 'rh arch refactor show',
-  'rh arch module list', 'rh arch module review-prompt',
-  'rg', 'ls', 'cat',
-];
-
-export const AGY_READONLY_DENIED_COMMANDS: readonly string[] = [
-  ...GITHUB_WRITE_COMMANDS,
-  ...AGY_DENIED_RH_COMMANDS,
-  'gh run rerun', 'git reset --hard', 'git clean',
-];
-
-export const AGY_WORKER_COMMAND_PREFIXES: readonly string[] = [
-  'hc ls', 'hc get', 'hc read', 'hc wait', 'hc send',
-  'git log', 'git show', 'git diff', 'git status', 'git grep', 'git rev-parse', 'git ls-remote', 'git fetch',
-  'git add', 'git commit', 'git branch',
-  'git worktree list',
-  // Include the first path's ./ so even a string prefix cannot match an option after the `--`.
-  'git merge-tree', 'git restore --staged -- ./', 'git mv -- ./',
-  'git stash push', 'git stash list', 'git stash show',
-  'gh pr view', 'gh pr list', 'gh pr checks', 'gh pr diff',
-  'gh issue view', 'gh issue list', 'gh run view', 'gh run list',
-  'rh arch projection status', 'rh arch projection slice', 'rh arch prepare', 'rh arch checkpoint',
-  'rh arch complete', 'rh arch verify', 'rh arch debt', 'rh arch refactor verify', 'rh arch refactor resolve',
-  'rh capability resolve', 'rh doctor', 'rh quota', 'rh seats pool', 'rh mail', 'rh ask', 'rh run',
-  'bash scripts/check-ci.sh', 'bun', 'node', 'npm',
-  'rg', 'ls', 'cat',
-];
-
-const AGY_WORKER_GH_COMMAND_PREFIXES: readonly string[] = [
-  'git push', 'gh pr create', 'gh pr edit', 'gh pr comment', 'gh issue comment', 'gh run rerun',
-];
-
-export const AGY_WORKER_DENIED_COMMANDS: readonly string[] = [
-  ...AGY_DENIED_RH_COMMANDS,
-  'rh board', 'gh pr merge', 'gh release create', 'gh issue close',
-  'git reset --hard', 'git clean',
-];
-
-export function agySeatCommandRules(seat: LaunchSeatId, config: SeatConfigV1): { readonly allow: readonly string[]; readonly deny: readonly string[] } {
-  if (seat === 'orchestrator') return { allow: AGY_ORCHESTRATOR_COMMAND_PREFIXES, deny: AGY_ORCHESTRATOR_DENIED_COMMANDS };
-  if (isWorkerSeat(seat)) {
-    const hasGh = config.tools.includes('gh');
-    return {
-      allow: hasGh ? [...AGY_WORKER_COMMAND_PREFIXES, ...AGY_WORKER_GH_COMMAND_PREFIXES] : AGY_WORKER_COMMAND_PREFIXES,
-      deny: hasGh ? AGY_WORKER_DENIED_COMMANDS : [...new Set([...AGY_WORKER_DENIED_COMMANDS, ...GITHUB_WRITE_COMMANDS, 'gh run rerun'])],
-    };
-  }
-  return { allow: AGY_READONLY_COMMAND_PREFIXES, deny: [...AGY_READONLY_DENIED_COMMANDS, 'rh arch refactor decide'] };
-}
-
 const AGY_OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group));
 
 // Session settings deny direct tool actions. Shell commands can still reach the same effects.
-// PreToolUse hooks guard I1 and I2 on their matched tools (#3251 R1-R3).
 export function agySeatLimits(_seat: LaunchSeatId, config: SeatConfigV1): readonly SeatLimitV1[] {
   return [
     ...AGY_OFF_GROUPS(config).map((group): SeatLimitV1 => ({
       subject: group,
-      level: group === 'edit' || group === 'mcp' || group === 'gh' ? 'common_commands' : 'instructions_only',
+      level: group === 'edit' || group === 'mcp' ? 'common_commands' : 'instructions_only',
     })),
     { subject: 'fleet', level: 'instructions_only' },
-    { subject: 'hook', level: 'common_commands' },
   ];
 }
 
@@ -184,7 +95,6 @@ function agyLaunch(
   repositoryId: string | undefined,
   input: AgyLaunchInputs,
   extraUnsetEnv?: readonly string[],
-  sandboxEnv?: readonly string[],
   startedAtMs?: number,
   unsetMailboxKey = true,
   routeClass?: RoutingClass,
@@ -197,11 +107,9 @@ function agyLaunch(
   if (worker && !canEdit) {
     throw new Error(`The ${seat} agy worker seat is configured read-only (missing edit). Enable edit for ${seatConfigField(seat, 'tools')} in Settings before launching it.`);
   }
-  const editScope = worker ? 'workspace' : 'none';
   const env = [
     `${SEAT_ENV}=${seat}`,
     `${SEAT_TOOLS_ENV}=${config.tools.join(',')}`,
-    `REPO_HARNESS_SEAT_EDIT_SCOPE=${editScope}`,
   ];
   if (isResetSeat(seat) && repositoryId !== undefined) {
     env.push(`${SEAT_REPOSITORY_ENV}=${repositoryId}`, `${SEAT_MODEL_ENV}=${model}`);
@@ -214,14 +122,10 @@ function agyLaunch(
   }
   // An exported `false` in the operator's shell would otherwise re-enable agy's detached background updater (#3705).
   env.push(`${AGY_DISABLE_AUTO_UPDATE_ENV}=true`);
-  if (sandboxEnv !== undefined) env.push(...sandboxEnv);
-  const rules = agySeatCommandRules(seat, config);
   const settings = JSON.stringify({
     trustedWorkspaces: [input.cwd],
     permissions: {
-      allow: rules.allow.map(command => `command(${command})`),
       deny: [
-        ...rules.deny.map(command => `command(${command})`),
         ...(canEdit ? [] : ['write_file(*)']),
         ...(config.tools.includes('mcp') ? [] : ['mcp(*)']),
       ],
@@ -230,7 +134,7 @@ function agyLaunch(
   const limits = agySeatLimits(seat, config);
   return {
     argv: [
-      ...seatEnv(env, PI_EXTRA_AGENT_DIRS_ENV, extraUnsetEnv, unsetMailboxKey), input.executable, '--dangerously-skip-permissions', '--model', model,
+      ...seatEnv(env, PI_EXTRA_AGENT_DIRS_ENV, extraUnsetEnv, unsetMailboxKey), input.executable, '--model', model,
       ...(config.effort === null ? [] : ['--effort', config.effort]),
       '--settings', settings,
     ],
@@ -249,9 +153,7 @@ export interface SeatLaunchOptions {
   readonly claudeSaving?: boolean;
   readonly agy?: AgyLaunchInputs;
   readonly extraUnsetEnv?: readonly string[];
-  readonly outerSeatbelt?: boolean;
   readonly codexReviewCwd?: string;
-  readonly sandboxEnv?: readonly string[];
   readonly startedAtMs?: number;
   /** Set by dispatch. A launch by hand has no route class. */
   readonly routeClass?: RoutingClass;
@@ -264,15 +166,15 @@ export interface SeatLaunchOptions {
 
 function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, config: SeatConfigV1, claudeAgentTypes: readonly string[], options: SeatLaunchOptions): RuntimeLaunch {
   switch (runtime) {
-    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv, options.cosign);
+    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv, options.cosign);
     case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, {
-      outerSeatbelt: options.outerSeatbelt, sandboxEnv: options.sandboxEnv, reviewCwd: options.codexReviewCwd, unsetMailboxKey: options.unsetMailboxKey,
+      reviewCwd: options.codexReviewCwd, unsetMailboxKey: options.unsetMailboxKey,
       repositoryId: options.repositoryId, cosign: options.cosign,
     });
-    case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.cosign);
+    case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.startedAtMs, options.unsetMailboxKey !== false, options.cosign);
     case 'agy': {
       if (options.agy === undefined) throw new Error('agy requires verified launch inputs.');
-      return agyLaunch(seat, config, options.repositoryId, options.agy, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.routeClass);
+      return agyLaunch(seat, config, options.repositoryId, options.agy, options.extraUnsetEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.routeClass);
     }
     default: throw new Error(`Unsupported seat runtime ${runtime satisfies never}.`);
   }

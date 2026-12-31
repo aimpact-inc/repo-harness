@@ -54,7 +54,8 @@ import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } fr
 import { fakeHc } from '../helpers/fake-hc';
 import { createServer as createSocketServer, type Socket } from 'node:net';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
-import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV } from '../../src/core/security/seat-sandbox';
+const SEAT_SANDBOX_ENV = 'REPO_HARNESS_SEAT_SANDBOX';
+const SEAT_SANDBOX_POLICY_ENV = 'REPO_HARNESS_SEAT_SANDBOX_POLICY';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { OPERATOR_HOME_BBS_PATH } from '../../src/effects/operator/bbs-home';
 import * as conversation from '../../src/effects/operator/conversation';
@@ -281,10 +282,10 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('declares 49 routes with 14 writes, including the environment chat send, abort and view', () => {
-    expect(OPERATOR_ROUTES).toHaveLength(49);
+  test('declares 54 routes with 17 writes, including the environment chat send, abort and view', () => {
+    expect(OPERATOR_ROUTES).toHaveLength(54);
     expect(OPERATOR_ROUTES.some(route => route.id === 'tests')).toBe(false);
-    expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(14);
+    expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(17);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
       ['environment_chat_messages', 'POST', true],
       ['environment_chat_abort', 'POST', true],

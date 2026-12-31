@@ -725,6 +725,10 @@ head SHA, full binary diff fingerprint, installed helper fingerprint, and PR
 number. The seal has no receipt field. It never owns provider credentials or
 starts a reviewer.
 
+The local `fingerprint` command reports identity, not publication readiness.
+`ship-worktrees` runs `pre-push` on the same frozen head before publication.
+A merge seal still requires the publication checks.
+
 Runtime setup installs no merge-gate skill, agent, or provider
 runtime. Caller `HOME`, helper-source, and runner environment overrides are ignored for
 the protected ship/gate helpers. The official runner pins Bash, Git, and Bun;
@@ -785,22 +789,13 @@ mismatched, invalid, or unverified native observation blocks a role-routing
 claim and authorizes no alternate fleet runner. repo-harness must not scrape
 rollout JSONL or SQLite as a compatibility path.
 
-`developer_instructions` is the packaged `.md` role body only. Generated
-personas carry no EXECUTION_BOUNDARY anti-extras clause, and neither does the
-Codex delegation advisor hook: on the native-child path `SubagentStart.context`
-is the single injection owner, so the clause appears exactly once in each
-rendered task packet under the marker
-`[repo-harness:execution-boundary/v1]`. The hook renders it only when both
-halves of the scope decision are known — a resolved active contract and a child
-whose selected profile declares `sandbox_mode = "workspace-write"`; a
-`read-only` child gets the inverse note, and an unresolved contract or
-unverified routing gets neither.
+`developer_instructions` is the packaged `.md` role body only. The child hook reports observed role and model routing and the return channel. It does not add execution policy.
 
-`sandbox_mode` is therefore required in every custom-agent TOML and validated
+`sandbox_mode` is required in every custom-agent TOML and validated
 fail-closed. Writability is read from the selected profile, never inferred from
 the agent name and never defaulted: a profile missing `sandbox_mode`, or
 declaring anything other than `read-only` or `workspace-write`, routes the child
-to native-role-routing `invalid` and receives no implementation boundary.
+to native-role-routing `invalid`.
 
 ### Install / update
 
@@ -906,33 +901,29 @@ Exactly one source is read. There is no dual-read, no merge, and no fallback in
 either direction: under `archcontext` a missing model directory fails instead of
 falling back to the JSON registry, and under `registry` a present model
 directory is never consulted. Under `archcontext` the JSON registry is not
-writable, so `rh capability register add` refuses and points at the
-node files.
+writable, so edit the node files directly through an archctx ChangeSet.
 
 Capability metadata comes from one `export native --worktree` call to the
-package-local archctx for each command. `rh capability resolve`, `rh capability context`
-and `doctor` read the model only through this export. Hooks and Effective State
-never call the export. They take capability identity from the node id:
+package-local archctx for each command. `rh arch` and `doctor` read the model
+only through this export. Hooks take capability identity from the node id:
 `capability.<domain>.<name>` gives `<domain>-<name>` and its module document.
 Path ownership under `archcontext` comes only from the
 package-local archctx `resolve --paths-from` command. One process resolves one batch of
 paths. It runs in-process and reads no code-facts index. `SessionStart`
-architecture notices, `rh capability resolve match`, and `rh capability context`
-all use this route. If archctx cannot run, ownership reports the
+architecture notices and `rh arch resolve` use this route. If archctx cannot
+run, ownership reports the
 `capability_ownership:unavailable` blocker. A model fault or an ownership fault
 reports the `capability_registry:invalid` blocker. Under `registry`, a committed
 `docs/architecture/.projection-manifest.json` owns the module pages: a
 capability's `architecture_module` and `module_document` are the
 `entity-summary` page that the manifest projects for `capability.<domain>.<name>`,
-or `null`, and the registry value is not read. `rh capability resolve validate`
+or `null`, and the registry value is not read. `rh run capability-resolver validate`
 then reports a page under `docs/architecture/modules/` as an orphan only when
-the manifest does not project it. `rh capability context sync` shows the
-same page and writes no page path to the registry or the source-map file;
-stored page fields stay in those files and are not read. A read-only observation does not
+the manifest does not project it. A read-only observation does not
 start archctx. It reports `capability_ownership:unavailable`. The standalone helper copy
 in `assets/templates/helpers/` has no package-local archctx. Under `archcontext`
 it refuses every command with `capability_source "archcontext" needs the
-packaged resolver; run rh capability resolve`. From archctx
+packaged resolver; run rh arch validate`. From archctx
 0.8.1, `resolve` rejects a node that parses but breaks the node schema with
 `AC_SCHEMA_INVALID`, as the export readers do. Ownership resolution then reports
 the `capability_registry:invalid` blocker. A model ChangeSet can repair that node.
@@ -1151,7 +1142,7 @@ on Claude and Codex. Neither host gives plain stdout of `PreToolUse`,
 `PostToolUse` or `Stop` to the model. stderr of a successful hook is an operator
 diagnostic only. The debt notice reaches every session with changed owned paths,
 including workers, once at SessionStart, inside the existing 1,500-token context
-budget. `PreToolUse` edit keeps the owner line and makes no debt call. Stop and
+budget. Stop and
 `UserPromptSubmit` run no notice: on agy the per-turn notice took a median 749 ms
 and on Claude Stop about 1 s, measured on 2026-12-04.
 
@@ -1264,7 +1255,7 @@ existing diagnostic codes. Shared anchors are not duplicates.
 
 ### Node/v2 export round-trip
 
-`rh capability resolve export --format archcontext-nodes-v2`
+`rh run capability-resolver export --format archcontext-nodes-v2`
 emits complete `archcontext.node/v2` capability nodes. Existing directory
 prefixes become explicit `<dir>/**` selectors, while file prefixes remain exact.
 The exported `extensions.contractFiles`, `lspProfile`, and `verification` fields

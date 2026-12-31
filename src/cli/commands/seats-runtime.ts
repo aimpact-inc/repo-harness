@@ -41,7 +41,7 @@ import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, probeAgySeat, SeatsConfigurationError, type SeatsConfiguration } from '../../effects/board/seats-dispatch/seats-configuration';
 import { checkAntigravityHooks } from '../installer/targets/antigravity';
 import { resolveAntigravityRepository } from '../hook/host-adapter';
-import { EDIT_GUARD_SCOPE_SECTION } from '../hook/session-context';
+import { WORKTREE_SECTION } from '../hook/session-context';
 import { SeatsCommandError } from './seats-labels';
 
 export function plannedGatekeeper(route: SeatRouteV1): Exclude<SeatRouteV1, { id: null }> {
@@ -110,7 +110,7 @@ function claudeStartupHookConfirmed(stdout: string): boolean {
       if (!isRecord(response) || !isRecord(response.hookSpecificOutput)) return false;
       const { hookEventName, additionalContext } = response.hookSpecificOutput;
       return hookEventName === 'SessionStart' && typeof additionalContext === 'string'
-        && additionalContext.split('\n').includes(EDIT_GUARD_SCOPE_SECTION.content);
+        && additionalContext.split('\n').includes(WORKTREE_SECTION.content);
     } catch { return false; }
   });
 }
@@ -316,8 +316,8 @@ export function checkAgyLaunchTarget(id: SeatId, seat: SeatConfigV1, models: rea
   let optedIn = false;
   try { optedIn = resolveAntigravityRepository({ cwd }).status === 'opted-in'; } catch { /* refuse unresolved checkouts */ }
   if (!optedIn) throw new SeatsCommandError('seat_checkout_not_opted_in', `Start the agy ${id} in a repo-harness opt-in checkout.`);
-  const [activation, direct] = checkAntigravityHooks(env);
-  if (activation.status !== 'ok' || direct.status !== 'ok') {
-    throw new SeatsCommandError('antigravity_guard_unready', `On-disk activation: ${activation.status}. Direct guard: ${direct.status}. Run rh doctor for details.`);
+  const activation = checkAntigravityHooks(env);
+  if (activation.status !== 'ok') {
+    throw new SeatsCommandError('antigravity_guard_unready', `On-disk activation: ${activation.status}. Run rh doctor for details.`);
   }
 }

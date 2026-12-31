@@ -1,5 +1,5 @@
 # verification/evals-checks 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-evals-checks" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:3f2e37db62dbdba1970d425b5b9dfe1546d4b71df33b398569955421d8763169" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-evals-checks" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a35b9d7efe25bcb69ba22d0fbd31df59db8f01eae4f31eb98715cce6798e5ad8" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.evals-checks`(kind `capability`)
 > **Matched Prefixes**:`tests/**`、`evals/**`、`scripts/run-skill-evals.ts`、`scripts/run-harness-profile-benchmark.ts`、`scripts/validate-harness-profile-benchmark.ts`、`scripts/verify-sprint.sh`、`scripts/check-agent-tooling.sh`、`bunfig.toml`、`.github/**`、`scripts/verification-plan.ts`、`scripts/check-ci.sh`、`scripts/host-test-queue.ts`、`scripts/check-protected-paths.ts`、`scripts/select-ci-coverage.ts`、`scripts/replay-ci-coverage.ts`、`scripts/report-ci.ts`、`scripts/check-archimap-links.ts`、`scripts/check-ledger-enforcement.ts`、`scripts/select-test-suite.ts`、`scripts/ci-documentation-consumers.ts`、`scripts/harness-trace-grade.sh`、`src/cli/commands/rules.ts`、`src/cli/commands/verify.ts`
@@ -52,7 +52,7 @@ flowchart LR
 
 - 規模量級:`200–500` 個文件 / `100k–200k` 行
 - 匹配前綴:`tests/**`、`evals/**`、`scripts/run-skill-evals.ts`、`scripts/run-harness-profile-benchmark.ts`、`scripts/validate-harness-profile-benchmark.ts`、`scripts/verify-sprint.sh`、`scripts/check-agent-tooling.sh`、`bunfig.toml`、`.github/**`、`scripts/verification-plan.ts`、`scripts/check-ci.sh`、`scripts/host-test-queue.ts`、`scripts/check-protected-paths.ts`、`scripts/select-ci-coverage.ts`、`scripts/replay-ci-coverage.ts`、`scripts/report-ci.ts`、`scripts/check-archimap-links.ts`、`scripts/check-ledger-enforcement.ts`、`scripts/select-test-suite.ts`、`scripts/ci-documentation-consumers.ts`、`scripts/harness-trace-grade.sh`、`src/cli/commands/rules.ts`、`src/cli/commands/verify.ts`
-- 排除前綴:`tests/cli/adoption-plan.test.ts`、`tests/fixtures/adoption/**`、`tests/architecture-projection-provider.test.ts`、`tests/cli/global-runtime-init.test.ts`、`tests/cli/global-runtime.test.ts`、`tests/cli/mcp-policy.test.ts`、`tests/cli/mcp-reader-tools.test.ts`、`tests/cli/mcp-tools.test.ts`
+- 排除前綴:`tests/cli/adoption-plan.test.ts`、`tests/fixtures/adoption/**`、`tests/architecture-projection-provider.test.ts`、`tests/cli/global-runtime-init.test.ts`、`tests/cli/global-runtime.test.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
 ### 1.4 依賴邊界
@@ -66,12 +66,10 @@ flowchart LR
 - `depends-on` → `capability.runtime-harness.architecture` — Verify architecture commands, providers and notices.
 - `depends-on` → `capability.organization.board` — Test Board behavior through its source modules
 - `depends-on` → `capability.runtime-harness.global-runtime-reconciliation` — Test Global Runtime Reconciliation behavior through its source modules.
-- `depends-on` → `capability.runtime-harness.mcp-sidecar` — Test MCP Sidecar behavior through its source modules.
 - `depends-on` → `capability.runtime-harness.operator` — Test Operator Board behavior through its source modules.
 - `depends-on` → `capability.organization.publication` — Test PR Publication behavior through its source modules.
 - `depends-on` → `capability.runtime-harness.refactor-program` — Test Refactor Recommendations behavior through its source modules.
 - `depends-on` → `capability.public-surface.root-router` — Test Root Router behavior through its source modules.
-- `depends-on` → `capability.public-surface.strategy-reflection` — Test Strategy Reflection behavior through its source modules.
 - `depends-on` → `capability.runtime-harness.task-agent-host` — Test Task Agent Host behavior through its source modules.
 - `depends-on` → `capability.organization.task-fleet` — Test Task Fleet behavior through its source modules.
 - `depends-on` → `capability.workflow-engine.workflow-state` — Test Workflow State behavior through its source modules.
@@ -117,7 +115,7 @@ flowchart LR
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
 | `component.evals-checks.ci-report-core` | CI Report Core | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.evals-checks.ci-selection` | CI Selection And Report | `20–50` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.evals-checks.ci-selection` | CI Selection And Report | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.evals-checks.evals-and-benchmarks` | Evals And Benchmarks | `5–10` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.evals-checks.evals-and-benchmarks-tests` | Evals And Benchmarks (tests) | `50–100` 個文件 / `10k–20k` 行 | 未宣告 |
 | `component.evals-checks.primary` | Verification Check Execution | `2–5` 個文件 / `200–500` 行 | 未宣告 |
@@ -153,9 +151,9 @@ sequenceDiagram
 ## 3. P3：设计决策与不变量
 ### 3.1 必须保持的不变量
 
-1. **PR 只跑 typecheck 和受影响测试，main 每天跑全量。** `ci.yml` 的 `affected` 模式运行 `bash scripts/check-ci.sh affected`（`.github/workflows/ci.yml:154`）。`schedule` 每天触发一次（`ci.yml:8`）。来源：PR #483、PR #625。文档路径只选 `scripts/ci-documentation-consumers.ts` 扫出的测试。HOME isolation 任务按 `home_isolation` 输出触发：它读取测试 import 与 bunfig preload，CI 实现变更也触发这个任务。只有标志为 `false` 时 Required / CI 才接受该 job 的 skip；daily 仍然覆盖。
+1. **PR 只跑 typecheck 和受影响测试，main 每天跑全量。** `ci.yml` 的 `affected` 模式运行 `bash scripts/check-ci.sh affected`（`.github/workflows/ci.yml:154`）。`schedule` 每天触发一次（`ci.yml:8`）。来源：PR #483、PR #625。文档路径只选 `scripts/ci-documentation-consumers.ts` 扫出的测试。PR 的类型、边界、架构和 ledger 检查在一个 `static-checks` job 里运行。HOME isolation、Windows 和 Desktop 打包 job 只在 daily 运行。
 2. **覆盖选择不确定时失败。** `selectCoverage` 是纯函数（`scripts/select-ci-coverage.ts`）。缺少端点、diff 不可用和 checkout 不匹配时，selection 失败。没有消费者的未知路径也失败（`selectAffectedTests`）。selection 不用全量覆盖代替未知覆盖。
-3. **一个测试清单和一个分片计划。** `scripts/select-test-suite.ts` 拥有本地和 CI 的测试清单与分片计划（PR #504、#2242）。selection job 只计算一次计划：`scripts/select-ci-coverage.ts` 把 `.ci-affected-tests.json` 写成 `CI_SHARD_TOTAL` 个数组，各数组互不重叠，并集等于选中的测试，否则以 `Invalid shard plan` 失败。权重来自 daily `functional` job 存入 `actions/cache` 的实测时长（`test-durations-<run_id>-<run_attempt>`，只在 `refs/heads/main` 保存），selection 用 `TEST_DURATIONS_FILE` 读取；没有记录的文件取中位数，没有表时权重相等。时长只改变平衡和运行顺序，不改变运行的文件。PR 的 `verify` 是三个 matrix shard，每个 shard 只跑计划里自己的数组，shard 0 另跑 typecheck（`CI_SHARD`，`scripts/check-ci.sh`）；测试后每个 shard 用 JUnit 报告证明自己的文件都已运行，缺报告时以 `[ci] missing test report: <file>` 失败。
+3. **一个测试清单和一个分片计划。** `scripts/select-test-suite.ts` 拥有本地和 CI 的测试清单与分片计划（PR #504、#2242）。selection job 只计算一次计划：`scripts/select-ci-coverage.ts` 把 `.ci-affected-tests.json` 写成 `CI_SHARD_TOTAL` 个数组，各数组互不重叠，并集等于选中的测试，否则以 `Invalid shard plan` 失败。权重来自 daily `functional` job 存入 `actions/cache` 的实测时长（`test-durations-<run_id>-<run_attempt>`，只在 `refs/heads/main` 保存），selection 用 `TEST_DURATIONS_FILE` 读取；没有记录的文件取中位数，没有表时权重相等。时长只改变平衡和运行顺序，不改变运行的文件。PR 的 `verify` 是四个 matrix shard，每个 shard 只跑计划里自己的数组（`CI_SHARD`，`scripts/check-ci.sh`）；测试后每个 shard 用 JUnit 报告证明自己的文件都已运行，缺报告时以 `[ci] missing test report: <file>` 失败。
 4. **每个测试文件都在隔离的 HOME 和 TMPDIR 里运行。** `bunfig.toml` 预加载 `tests/preload-home-isolation.ts`。HOME 或 TMPDIR 不在临时目录时，预加载拒绝运行（`preload-home-isolation.ts:37`）。来源：PR #518。
 5. **本地显式验证只做两件事。** `verify-sprint.sh` 先运行 typecheck，再运行调用方给出的测试文件。测试路径必须在 `tests/` 下，不能逃出仓库（`scripts/verify-sprint.sh:28`）。`--base` 交给 `merge-gate.ts` 消费可信 PR 检查，不重跑命令（`verify-sprint.sh:22`）。
 6. **protected path 检查是只读门禁。** `scripts/check-protected-paths.ts` 读取受保护目录的暂存或跟踪路径，报告冲突；它不改文件，也不运行测试。
@@ -382,6 +380,10 @@ outside the trigger sets can be found only by the daily full run.
 ## 2026-12-20 Retire the native OAR acceptance job (#4359)
 
 The macOS `native-oar` job and its `native_oar` selection output are removed with the OAR review host. `select-ci-coverage.ts` selects only the `home_isolation` platform job from workflow test imports and configured preloads. `tests/acceptance-receipt.test.ts` runs in the normal lanes; tests for the retired review round are removed. `scripts/select-ci-coverage.ts`, `scripts/check-ci.sh` and `.github/workflows/ci.yml` follow the reduced job set.
+
+## 2026-12-31 Platform jobs move to the daily run
+
+A code PR started 19 jobs, and the account runs at most 20 at once. The PR waited for runners, not for tests. The four static jobs and TestBudget are now steps of `static-checks`. HOME isolation and the Windows suites run in the daily run. The Desktop packages run on the daily schedule of `desktop.yml`, and `ci-report.yml` reports both workflows, so a Desktop failure opens a repair issue. `ci.yml` does not call `desktop.yml`: `parseWorkflowGraph` gives no graph for a workflow with a `uses` job, and merge readiness then cannot place a failed job. The `home_isolation` selection output is removed. A platform fault can reach `main` and stay until the next daily run; `probe.yml` runs named tests on one system before the merge.
 
 ## 2026-10-11 之前的 §3 原文（移入历史）
 

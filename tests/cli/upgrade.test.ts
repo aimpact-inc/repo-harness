@@ -655,7 +655,8 @@ describe('package script and project text reports', () => {
     }
     expect(check.items[0]?.reason).toContain('rh worktrees start');
     expect(check.items[0]?.reason).not.toContain('worktree:current:');
-    for (const live of ['check:context-files', 'spec:new', 'test:']) expect(check.items[0]?.reason).not.toContain(live);
+    expect(check.items[0]?.reason).toContain('spec:new: rh run new-spec.sh');
+    for (const live of ['check:context-files', 'test:']) expect(check.items[0]?.reason).not.toContain(live);
     expect(runUpgradeDecide({ ...opts, decision: 'remove', paths: ['package.json'] }).rejected.map((rejection) => rejection.path)).toEqual(['package.json']);
     expect(runUpgrade({ ...opts, scope: 'project', apply: true }).keptPaths).toContain(path);
     expect(readFileSync(path, 'utf8')).toBe(bytes);

@@ -18,12 +18,13 @@ import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isRecord } from '../../core/evidence/is-record';
 import { shellQuote } from '../../core/shell-quote';
+import { isDesktopRuntime } from './desktop';
 import { PACKAGE_ROOT } from './package-root';
 import { readJsonOrEmpty } from './shared';
 import { bunGlobalPackageRoot } from './skill-projection';
 import type { DetectionResult } from './types';
 import { routesForHost, type AdapterHost, type Route } from '../hook/route-registry';
-import { antigravityHookMatcher, renderAntigravityHookCommand, seatHookShellGuard } from '../hook/host-adapter';
+import { renderAntigravityHookCommand, seatHookShellGuard } from '../hook/host-adapter';
 import { MANAGED_TAG, POWERSHELL_EXIT_SUFFIX, isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
 import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
@@ -103,7 +104,7 @@ function resolveHookRuntime(env: NodeJS.ProcessEnv): { bun: string; entry: strin
   if (root === null) throw new Error('Cannot resolve the Bun global repo-harness root: set HOME, USERPROFILE or BUN_INSTALL. Run bun add -g repo-harness.');
   const entry = resolvedHookPath(join(root, 'dist/hook-entry.js'), 'global bundle', constants.R_OK);
   const desktopBin = join(PACKAGE_ROOT, 'bin');
-  const separate = dirname(process.execPath) === desktopBin && entry !== join(PACKAGE_ROOT, 'dist', 'hook-entry.js');
+  const separate = isDesktopRuntime() && entry !== join(PACKAGE_ROOT, 'dist', 'hook-entry.js');
   const bun = separate
     ? Bun.which('bun', { PATH: (env.PATH ?? '').split(delimiter).filter(directory => resolve(directory) !== desktopBin).join(delimiter) }) ?? 'bun'
     : process.execPath;
@@ -119,7 +120,6 @@ const ANTIGRAVITY_HOOK_TIMEOUT_SECONDS = 30;
 
 interface AntigravityHooks {
   SessionStart: HookCommand[];
-  PreToolUse: (HookEntry & { matcher: string })[];
   PreInvocation: HookCommand[];
   Stop: HookCommand[];
 }
@@ -135,17 +135,15 @@ function psQuote(value: string): string {
   return `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
 }
 
-/** Antigravity groups tool handlers by matcher and uses flat lists for lifecycle events. */
+/** Antigravity uses flat lists for lifecycle events. */
 export function buildAntigravityHooks(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): AntigravityHooks {
   const { bun, entry } = resolveHookRuntime(env);
-  const hooks: AntigravityHooks = { SessionStart: [], PreToolUse: [], PreInvocation: [], Stop: [] };
+  const hooks: AntigravityHooks = { SessionStart: [], PreInvocation: [], Stop: [] };
   for (const { event, routeId } of routesForHost('antigravity')) {
     const handler: HookCommand = {
       type: 'command', command: renderAntigravityHookCommand(bun, entry, event, routeId, platform), timeout: ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
     };
-    if (event === 'PreToolUse' && (routeId === 'bash' || routeId === 'edit' || routeId === 'question' || routeId === 'seat-tools')) {
-      hooks.PreToolUse.push({ matcher: antigravityHookMatcher(routeId), hooks: [handler] });
-    } else if (event === 'UserPromptSubmit' && routeId === 'inbox') {
+    if (event === 'UserPromptSubmit' && routeId === 'inbox') {
       hooks.PreInvocation.push(handler);
     } else if (event === 'SessionStart' || event === 'Stop') {
       hooks[event].push(handler);

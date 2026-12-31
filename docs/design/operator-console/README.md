@@ -81,8 +81,8 @@ selected module and a copyable fix command. PRD gaps G11, G22 and G27.
 A toggle next to the logo collapses the sidebar to a 64px icon rail. The rail
 keeps the nav icons with their names as tooltips, the repository tile and the
 search icon. It hides group labels, counts and the recent docs sessions. The
-architecture pages open collapsed to give the canvas the width; all other
-pages open expanded.
+whiteboard and the architecture pages open collapsed to give the canvas the
+width; all other pages open expanded.
 
 ## Repository switcher
 

@@ -14,7 +14,7 @@ import { parseSessionLog, type SessionLogHost, type SessionLogPart } from '../..
 import { ANTIGRAVITY_BRAIN_ROOTS } from '../board/antigravity-transcript';
 import { isConversationTerminal } from '../board/mailbox-conversation';
 import type { MailboxAssignmentTarget } from '../board/mailbox-store';
-import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv, piAgentDir } from '../pi-agent-dir';
+import { piAgentDir } from '../pi-agent-dir';
 import { requireHome } from '../repo-harness-home';
 import { hcGet, hcRead, type HcTerminal } from '../terminal/herdr-core';
 import { isHcAddress, RH_LABEL } from '../terminal/herdr-labels';
@@ -74,9 +74,7 @@ function jobFor(input: ConversationSessionInput): Job {
   for (const key of ['PATH', 'HC_SESSION', 'HC_SOCKET', 'HC_TERMINAL_ID', 'HERDR_ENV', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
     if (env[key] !== undefined) local[key] = env[key];
   }
-  if (runtime === 'pi') local.PI_CODING_AGENT_DIR = piAgentDir(local.HOME!, nativePiAgentEnv({
-    PI_CODING_AGENT_DIR: env.PI_CODING_AGENT_DIR, [NATIVE_PI_AGENT_DIR_ENV]: env[NATIVE_PI_AGENT_DIR_ENV],
-  }));
+  if (runtime === 'pi') local.PI_CODING_AGENT_DIR = piAgentDir(local.HOME!, env);
   return { kind: 'conversation-session', root: repoRoot, target: structuredClone(target), address, native, runtime, record, env: local };
 }
 

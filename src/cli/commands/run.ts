@@ -10,8 +10,6 @@ export const RUN_HELP_GROUPS = [
     label: 'Planning & execution',
     helpers: [
       'init-project',
-      'new-spec',
-      'cutover-closure',
     ],
   },
   {
@@ -27,9 +25,9 @@ export const RUN_HELP_GROUPS = [
   {
     label: 'State',
     helpers: [
-      'decision-trail',
       'workflow-contract',
       'inspect-project-state',
+      'capability-resolver',
     ],
   },
   {
@@ -42,7 +40,6 @@ export const RUN_HELP_GROUPS = [
       'check-context-files',
       'check-protected-paths',
       'check-skill-version',
-      'evidence-gc',
     ],
   },
   {
@@ -58,11 +55,8 @@ const RETIRED_HELPERS: ReadonlyMap<string, string> = new Map([
 
 // Internal helper ids (`helpers.internal`) fail with the public command that runs them. They never run.
 export const INTERNAL_HELPER_COMMANDS: ReadonlyMap<string, string> = new Map([
-  ['capability-config', 'rh capability register'],
-  ['capability-resolver', 'rh capability resolve'],
   ['contract-worktree', 'rh worktrees start|cleanup|notify-merged|sweep|status'],
   ['contract-worktree-runtime', 'rh worktrees runtime'],
-  ['select-agent-context-blocks', 'rh capability blocks'],
   ['ship-worktrees', 'rh worktrees ship'],
   ['verification-plan', 'rh verify plan'],
   ['verify-sprint', 'rh verify'],
@@ -118,7 +112,7 @@ export function buildRunCommand(): Command {
     .allowUnknownOption(true);
 
   run
-    .argument('<helper>', 'Helper id, for example new-spec')
+    .argument('<helper>', 'Helper id, for example init-project')
     .argument('[args...]', 'Arguments passed to the helper')
     .action((helper: string, args: string[]) => {
       const replacement = RETIRED_HELPERS.get(helper);

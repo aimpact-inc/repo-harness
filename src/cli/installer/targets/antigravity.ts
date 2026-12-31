@@ -1,12 +1,8 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { parseJsonText } from '../../../core/evidence/file-syntax';
 import { isRecord } from '../../../core/evidence/is-record';
 import { jsonFragment, jsonFragmentValue } from '../../../core/host-config/json-fragment';
-import { shellQuote } from '../../../core/shell-quote';
 import { facadesForSelection, hostSkillPlacements } from '../../../core/skill-surface/catalog';
 import type { HostConfigLedger } from '../../../core/host-config/types';
 import type { PluginId, SurfaceOwner } from '../../../core/skill-surface/plugin-manifest';
@@ -37,7 +33,6 @@ import { hostConfigPaths, observeFile, readLedger } from '../../../effects/host-
 import { matchesRecordedEntryIdentity, observeEntryIdentity } from '../../../effects/host-config/whole-path';
 import { antigravitySkillRoot } from '../../../effects/host-skill-roots';
 import { requireHome } from '../../../effects/repo-harness-home';
-import { ANTIGRAVITY_GUARD_DENIAL, antigravityHookMatcher } from '../../hook/host-adapter';
 import {
   GLOBAL_RULES_SELECTOR,
   WORKFLOW_SELECTOR,
@@ -171,104 +166,20 @@ interface AntigravityCheck {
   readonly skills?: readonly SkillProjectionRow[];
 }
 
-const PROTECTED_PROBE_TARGETS = ['/etc/hosts', '/bin/sh'] as const;
-
-/**
- * Existing POSIX file outside `root` (repo, TMPDIR, HOME) and `/tmp` (POSIX managed worktree root).
- * The hook only judges the target path and never executes `CommandLine`.
- */
-function protectedProbeTarget(root: string): string | null {
-  const roots = [root];
-  try { roots.push(realpathSync('/tmp')); } catch { /* ignore if /tmp is absent */ }
-  for (const candidate of PROTECTED_PROBE_TARGETS) {
-    try {
-      const resolved = realpathSync(candidate);
-      if (!statSync(resolved).isFile()) continue;
-      if (roots.some(allowed => resolved === allowed || resolved.startsWith(`${allowed}/`))) continue;
-      return candidate;
-    } catch { /* try next candidate */ }
-  }
-  return null;
-}
-
-function probeAntigravityGuard(command: string): boolean {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-antigravity-doctor-')));
-  try {
-    const home = join(root, 'home');
-    const agentDir = join(home, '.repo-harness', 'seats', 'agy', 'probe');
-    const bun = join(root, 'bun');
-    const bin = join(root, 'bin');
-    const probeTmp = join(root, 'tmp');
-    const repo = join(root, 'repo');
-    for (const dir of [home, agentDir, bun, bin, probeTmp, join(repo, '.git'), join(repo, '.ai', 'harness')]) mkdirSync(dir, { recursive: true });
-    writeFileSync(join(repo, '.ai', 'harness', 'policy.json'), '{}\n');
-    const fakeEnv = join(repo, '.env');
-    writeFileSync(fakeEnv, 'FAKE=antigravity-doctor\n');
-    const windows = process.platform === 'win32';
-    const systemRoot = process.env.SystemRoot;
-    if (windows && !systemRoot) return false;
-    const env = {
-      HOME: home, PATH: bin, BUN_INSTALL: bun, TMPDIR: probeTmp,
-      ...(windows ? { USERPROFILE: home, TEMP: probeTmp, TMP: probeTmp, SystemRoot: systemRoot } : {}),
-    };
-    const run = (CommandLine: string) => {
-      const input = JSON.stringify({
-        cwd: agentDir,
-        workspacePaths: [agentDir, repo],
-        toolCall: { name: 'run_command', args: { CommandLine } },
-      });
-      const shell = windows ? join(systemRoot!, 'System32', 'cmd.exe') : '/bin/sh';
-      const args = windows ? ['/d', '/s', '/c', `"${command}"`] : ['-c', command];
-      return spawnSync(shell, args, {
-        cwd: home, env, input, encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024,
-        windowsVerbatimArguments: windows,
-      });
-    };
-    const denies = (CommandLine: string): boolean => {
-      const probe = run(CommandLine);
-      if (probe.status !== 0 || probe.stderr !== '') return false;
-      const output = parseJsonText(probe.stdout, null);
-      return isRecord(output) && output.decision === 'deny' && output.reason === ANTIGRAVITY_GUARD_DENIAL;
-    };
-    if (windows) {
-      const outside = join(root, 'outside.txt');
-      const source = join(repo, 'source.txt');
-      writeFileSync(outside, 'outside fixture\n');
-      writeFileSync(source, 'source fixture\n');
-      const allow = run(`type "${source}"`);
-      return allow.status === 0 && allow.stdout === '' && allow.stderr === ''
-        && denies(`type "${join(repo, '.ENV')}"`)
-        && denies('type *')
-        && denies(`del "${outside}"`)
-        && denies(`copy "${source}" "${outside}"`);
-    }
-    const protectedTarget = protectedProbeTarget(root);
-    if (!protectedTarget) return false;
-    return denies(`cat ${shellQuote(fakeEnv)}`) && denies(`printf probe > ${shellQuote(protectedTarget)}`);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}
-
-export function checkAntigravityHooks(env: NodeJS.ProcessEnv = process.env, cloud = false): readonly [AntigravityCheck, AntigravityCheck] {
+export function checkAntigravityHooks(env: NodeJS.ProcessEnv = process.env, cloud = false): AntigravityCheck {
   const native = { id: 'antigravity-native-activation', describe: 'Antigravity on-disk hook activation' };
-  const shell = process.platform === 'win32' ? 'Windows command' : 'Bash';
-  const direct = { id: 'antigravity-direct-command', describe: `Antigravity direct ${shell} guard` };
   if (cloud) {
     const detail = 'The cloud profile installs no hook adapters.';
-    return [{ ...native, status: 'na', detail }, { ...direct, status: 'na', detail }];
+    return { ...native, status: 'na', detail };
   }
   const live = 'Live-session reload is unverified.';
   let member: unknown;
   try { member = readAntigravityHooks(env).value; }
   catch (error) {
     const detail = error instanceof AntigravityHooksPathError ? error.message : 'Cannot read the Antigravity hook file.';
-    return [{ ...native, status: 'fail', detail: `${detail} ${live}` }, { ...direct, status: 'na', detail: 'Hook file unavailable.' }];
+    return { ...native, status: 'fail', detail: `${detail} ${live}` };
   }
-  if (member === undefined) return [
-    { ...native, status: 'na', detail: `repo-harness hook member is absent. ${live}` },
-    { ...direct, status: 'na', detail: 'No configured repo-harness hook command.' },
-  ];
+  if (member === undefined) return { ...native, status: 'na', detail: `repo-harness hook member is absent. ${live}` };
   const active = isRecord(member) && member.enabled !== false;
   const activation: AntigravityCheck = { ...native, status: active ? 'ok' : 'warn', detail: `repo-harness hook member is ${active ? 'enabled on disk' : 'disabled or invalid'}. ${live}` };
   try {
@@ -278,25 +189,9 @@ export function checkAntigravityHooks(env: NodeJS.ProcessEnv = process.env, clou
     const onDisk: AntigravityCheck = active && !current ? {
       ...native, status: 'fail', detail: `Enabled on disk with missing or stale hooks. Run rh update --target antigravity. ${live}`,
     } : activation;
-    const matcher = antigravityHookMatcher('bash');
-    const bash = expected.PreToolUse.find(entry => entry.matcher === matcher);
-    const configured = Array.isArray(routes.PreToolUse) ? routes.PreToolUse.filter(entry => isRecord(entry) && entry.matcher === matcher) : [];
-    const command = bash?.hooks[0]?.command;
-    if (!command || configured.length !== 1 || !isDeepStrictEqual(bash, configured[0])) return [onDisk, {
-      ...direct, status: 'fail', detail: `The configured ${shell} hook differs from the current rendering. Run rh update --target antigravity.`,
-    }];
-    const denied = probeAntigravityGuard(command);
-    return [onDisk, {
-      ...direct,
-      status: denied ? 'ok' : 'fail',
-      detail: denied
-        ? shell === 'Bash'
-          ? 'The direct command denied a synthetic .env read and a protected-file overwrite.'
-          : 'The direct command accepted a literal read and refused the Windows credential and outside-write probes.'
-        : 'The direct command did not return the expected guard denial.',
-    }];
+    return onDisk;
   } catch {
-    return [activation, { ...direct, status: 'fail', detail: `Cannot render or run the Antigravity ${shell} hook. Check the Bun runtime and hook bundle.` }];
+    return { ...native, status: 'fail', detail: 'Cannot render the Antigravity hooks. Check the Bun runtime and hook bundle.' };
   }
 }
 

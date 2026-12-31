@@ -331,13 +331,13 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
   });
 
   // Current closed catalog excludes retired skills (plan, advisor, colab, strategy-memory, and prompt facades).
-  test("covers all 16 repo-owned entries plus the 2 external skills (18 packages)", () => {
+  test("covers all 17 repo-owned entries plus the 2 external skills (19 packages)", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
-    expect(resolution.catalog.packages.length).toBe(18);
+    expect(resolution.catalog.packages.length).toBe(19);
     expect(resolution.catalog.packages.some((p) => p.provider === "tw93/Waza")).toBe(false);
     expect(existsSync(join(ROOT, "src/core/skill-surface/waza-shared-rules.json"))).toBe(false);
     const repoOwned = resolution.catalog.packages.filter((p) => p.kind !== "external");
-    expect(repoOwned.length).toBe(16);
+    expect(repoOwned.length).toBe(17);
     expect(repoOwned.map(p => p.name)).not.toContain("claude-plan");
     const external = resolution.catalog.packages.filter((p) => p.kind === "external");
     expect(external.map((p) => p.name).sort()).toEqual([
@@ -404,7 +404,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
       "repo-harness-check", "repo-harness-test", "repo-harness-issue-flow", "repo-harness-autopilot",
     ]);
     expect(facadesForSelection(catalog, PLUGIN_IDS)).toEqual([
-      "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-issue-flow",
+      "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-feature-tree", "repo-harness-issue-flow",
       "repo-harness-autopilot",
       "repo-harness-architecture", "repo-harness-archimap", "windows-python-first",
       "repo-harness-orchestrator", "repo-harness-seat-handoff",
@@ -413,7 +413,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
 
   test("a plugin-owned facade projects only when its owner plugin is selected", () => {
     const core = facadesForSelection(catalog, []);
-    expect(facadesForSelection(catalog, ["product"])).toEqual([...core.slice(0, 2), "repo-harness-product", ...core.slice(2)]);
+    expect(facadesForSelection(catalog, ["product"])).toEqual([...core.slice(0, 2), "repo-harness-product", "repo-harness-feature-tree", ...core.slice(2)]);
     expect(facadesForSelection(catalog, ["architecture"])).toEqual([...core, "repo-harness-architecture", "repo-harness-archimap"]);
     expect(facadesForSelection(catalog, ["platform"])).toEqual([...core, "windows-python-first"]);
     expect(facadesForSelection(catalog, ["peer-runtime"])).toEqual([...core, "repo-harness-orchestrator", "repo-harness-seat-handoff"]);
@@ -530,7 +530,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
   test("mutationPathSkillNames covers every package path that can be host-synced post-cutover", () => {
     const { repoHarnessSkills, externalSkills } = mutationPathSkillNames(catalog);
     expect(repoHarnessSkills).toEqual([
-      "repo-harness", "repo-harness-check", "repo-harness-test", "repo-harness-product",
+      "repo-harness", "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-feature-tree",
       "repo-harness-issue-flow", "repo-harness-autopilot",
       "repo-harness-cloud-bridge",
       "repo-harness-architecture", "repo-harness-archimap",
@@ -648,7 +648,7 @@ test("audience source selection returns disjoint complete load groups and reject
     "repo-harness-orchestrator", "repo-harness-seat-handoff",
   ]);
   expect(lines(worker.stdout).map((line) => line.split("\t")[0])).toEqual([
-    "repo-harness-setup", "repo-harness-test", "repo-harness-architecture", "repo-harness-archimap", "windows-python-first",
+    "repo-harness-setup", "repo-harness-test", "repo-harness-feature-tree", "repo-harness-architecture", "repo-harness-archimap", "windows-python-first",
   ]);
   for (const line of [...lines(bot.stdout), ...lines(worker.stdout)]) {
     expect(existsSync(join(ROOT, line.split("\t")[1], "SKILL.md"))).toBe(true);
