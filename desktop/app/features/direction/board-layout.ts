@@ -1,6 +1,6 @@
 // Places a whiteboard: the goal in the middle, and each module with its entries to the left or to the right of it.
 import type { Point } from "nsh";
-import { GOAL, type BoardEntry, type DirectionBoard } from "./board-text";
+import { GOAL, type BoardEntry, type DirectionBoard } from "@rh/core/operator/whiteboard";
 
 export type Side = "left" | "right";
 /** The side of each module by its id. */

@@ -22,6 +22,7 @@ Each project has one PM. Only the PM writes the whiteboard. Everybody else reads
 
 - The PM role belongs to the project, not to a task. The `PM` field in the whiteboard names the one writer. Every other session is a worker for the whiteboard, also when it leads its own task.
 - In Batch Development the orchestrator is normally the PM. In Direct Development one session can be the PM and also do the work.
+- In the Desktop app, the owner talks with the PM on the whiteboard page. The answering session holds the PM role for the changes that it makes: it names `PM chat (rh app)` in the field, and the rules below apply to it.
 - If the field names nobody, or the named session has ended, the next lead or orchestrator that needs a change takes over. Do not stop to ask the owner. The owner can name another PM at any time.
 - To take over, post a report first, then change the field and read it back. If two sessions do this at the same time, the earlier report wins and the other session steps back. Keep every hold and every open entry.
 
@@ -30,7 +31,7 @@ Each project has one PM. Only the PM writes the whiteboard. Everybody else reads
 ```markdown
 PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 
-**Goal** <one sentence>
+**Goal** <a few short sentences, one on each line>
 
 **Order** <what comes first and what follows, in one line>
 
@@ -47,6 +48,7 @@ PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 ```
 
 - The reader is the owner. Write in the language that the owner reads, in plain words, so that a person who did not follow the work understands each entry. The format words stay as shown.
+- The goal gives the position of the product in at most eight short lines: whom it serves, for which work, to which effect, and the least that counts as success. A blank line ends it.
 - `Overall` shows the product: its main parts, each with the choices and numbers that the owner may want to correct. A list of recent decisions, or entries about the whiteboard itself, does not show where the project goes.
 - `Order` gives the sequence of the main work. Dates and progress stay on their issues.
 - `Checked` is the last time that the PM compared the whiteboard with its sources. Each section has its own version, also `Open & Disputed`. A changed section gets a new version.
@@ -90,6 +92,8 @@ Affects: <work that would change or stop>
 ## Change and report
 
 The PM may change every entry without asking the owner, including the goal and an earlier decision. The PM does not wait for a reply.
+
+The owner can write the goal on the whiteboard page of the Desktop app. The app posts the report with the old text. Then the PM compares the entries with the new goal, and corrects or proposes what no longer fits.
 
 1. Update the governing issue, plan or ADR first if the change touches running work.
 2. Read the body again. If it changed since your last read, reconcile it. Then edit it, raise the versions, read it back and check the links and the graph.

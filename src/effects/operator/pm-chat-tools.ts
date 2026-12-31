@@ -1,0 +1,190 @@
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+
+import { ENVIRONMENT_CHAT_WITHHELD, publicEnvironmentChatText } from '../../core/operator/environment-chat';
+import { shortQuote, type PM_CHAT_TOOLS, type PmChatChange } from '../../core/operator/pm-chat';
+import { applyBoardEdits, BoardEditError, type BoardEdit } from '../../core/operator/whiteboard-edit';
+import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
+import { isRecord } from '../../core/evidence/is-record';
+import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
+import { repoHarnessHome } from '../repo-harness-home';
+import { ghChildEnv, GH_TIMEOUT_MS } from './direction-collector';
+import type { DocsRepositoryCache } from './docs-collector';
+import { DocsReadError } from './docs-reader';
+import { toolInput, type HostTool } from './host-tools';
+import { boardLines, type WhiteboardStore } from './whiteboard-store';
+
+/**
+ * The tools of one PM chat session. The PM reads the issues, the pull requests
+ * and the committed documents of its own repository, and it writes one thing:
+ * the whiteboard issue, always with a report. It has no code, no merge, no
+ * release and no credentials.
+ */
+
+const TEXT_MAX_CHARS = 24_000;
+const COMMENTS = 20;
+const SEARCH_RESULTS = 20;
+/** An entry whose only source is this conversation links to the public report of its change. */
+const REPORT_LINK = '{report}';
+
+export interface PmChatToolContext {
+  readonly repository_id: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly home: string;
+  readonly github: () => string | null | undefined;
+  readonly store: WhiteboardStore;
+  readonly docs: () => DocsRepositoryCache;
+  readonly run_process?: DevActivityProcessRunner;
+  /** The board text that this session saw last; the PM changes only a text that it saw. */
+  readonly seen: () => string | null;
+  readonly saw: (text: string) => void;
+  /** Records a change in the turn that runs. False between turns and in a turn that only answers. */
+  readonly may_change: () => boolean;
+  readonly changed: (change: PmChatChange) => void;
+}
+
+const cut = (text: string) => ([...text].length > TEXT_MAX_CHARS ? `${[...text].slice(0, TEXT_MAX_CHARS).join('')}\n[cut]` : text);
+const answer = (value: unknown) => JSON.stringify(value);
+const refuse = (code: string, detail?: string): CallToolResult =>
+  ({ content: [{ type: 'text', text: answer({ refused: code, ...(detail === undefined ? {} : { detail }) }) }], isError: true });
+
+function edits(value: unknown): BoardEdit[] | null {
+  if (!Array.isArray(value) || value.length > 40) return null;
+  return value.every(each => isRecord(each) && typeof each.old_text === 'string' && typeof each.new_text === 'string') ? value as BoardEdit[] : null;
+}
+
+export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
+  const env = ghChildEnv(context.env ?? process.env);
+  const run = context.run_process ?? runDevActivityProcess;
+
+  /** One GET of this repository; null when it failed. */
+  const get = async (argv: readonly string[], signal: AbortSignal): Promise<unknown> => {
+    const result = await run('gh', ['api', '--method', 'GET', ...argv], { cwd: repoHarnessHome(env), env, timeout_ms: GH_TIMEOUT_MS, signal });
+    if (!result.ok) return null;
+    try { return JSON.parse(result.stdout); } catch { return null; }
+  };
+  const github = () => {
+    const name = context.github();
+    return typeof name === 'string' && GITHUB_REPOSITORY.test(name) ? name : null;
+  };
+  /** The board is public with its repository, so a text for it carries no local path and no secret. */
+  const isPublic = (text: string) => {
+    const shown = publicEnvironmentChatText(text, context.home);
+    return shown !== ENVIRONMENT_CHAT_WITHHELD && shown === text.replace(/\r\n?/gu, '\n');
+  };
+
+  const readBoard: HostTool = {
+    name: 'read_board',
+    description: 'Reads the whiteboard from GitHub now.',
+    inputSchema: toolInput({}, []),
+    handler: async (_input, { signal }) => {
+      const board = await context.store.read(context.repository_id, signal);
+      if (board.state !== 'ready') return refuse(board.reason);
+      const text = boardLines(board.snapshot.issue.body);
+      context.saw(text);
+      return text;
+    },
+  };
+
+  const changeBoard: HostTool = {
+    name: 'change_board',
+    description: `Changes the whiteboard and posts the change report. Each edit replaces one exact text, which occurs once in the board. Write ${REPORT_LINK} where an entry links to the report of this change, for example when the owner decided it here. The tool itself writes the section versions, the graphs, the first line and the old and new texts of the report: do not edit them.`,
+    inputSchema: toolInput({
+      edits: { type: 'array', minItems: 1, items: toolInput({ old_text: { type: 'string' }, new_text: { type: 'string' } }, ['old_text', 'new_text']) },
+      why: { type: 'string', description: 'The reason, with the link to the evidence. It is public: quote no conversation.' },
+      decided_by: { type: 'string', enum: ['owner', 'pm'], description: '`owner` only for what the owner said in this conversation.' },
+      affects: { type: 'string', description: 'The work that changes, or "nothing".' },
+    }, ['edits', 'why', 'decided_by', 'affects']),
+    handler: async (input, { signal }) => {
+      if (!context.may_change()) return refuse('no_change_in_this_turn');
+      const list = edits(input.edits);
+      const { why, affects, decided_by: decidedBy } = input;
+      if (list === null || typeof why !== 'string' || typeof affects !== 'string' || why.trim() === '' || affects.trim() === '' || (decidedBy !== 'owner' && decidedBy !== 'pm')) return refuse('invalid_input');
+      const line = (text: string) => text.replace(/\s+/gu, ' ').trim();
+      if (![why, affects, ...list.map(edit => edit.new_text)].every(isPublic)) return refuse('private_text', 'The board is public. Leave out local paths and secrets.');
+      const seen = context.seen();
+      if (seen === null) return refuse('board_not_read', 'Call read_board first.');
+      try {
+        const result = await context.store.change(
+          context.repository_id, seen, report => applyBoardEdits(boardLines(seen), list.map(edit => ({ ...edit, new_text: edit.new_text.replaceAll(REPORT_LINK, report) }))), { why: line(why), affects: line(affects), decided_by: decidedBy }, signal,
+        );
+        if (result.ok) {
+          context.saw(result.text);
+          context.changed({ report: result.report, entries: result.entries.map(entry => ({ ...shortQuote(entry), before: entry.before })) });
+          return answer({ changed: true, report: result.report });
+        }
+        if (result.code !== 'changed') return refuse(result.code);
+        context.saw(result.text);
+        return refuse('board_changed', `Somebody changed the board. Compare again. The board now:\n${result.text}`);
+      } catch (error) {
+        if (error instanceof BoardEditError) return refuse('invalid_edit', error.message);
+        throw error;
+      }
+    },
+  };
+
+  const readIssue: HostTool = {
+    name: 'read_issue',
+    description: 'Reads one issue or pull request of this repository with its newest comments.',
+    inputSchema: toolInput({ number: { type: 'integer', minimum: 1 } }, ['number']),
+    handler: async ({ number }, { signal }) => {
+      const name = github();
+      if (name === null) return refuse('github_unknown');
+      if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return refuse('invalid_input');
+      const path = `repos/${name}/issues/${number}`;
+      const issue = await get([path, '--jq', '{number, title, state, state_reason, url: .html_url, author: .user.login, labels: [.labels[].name], updated_at, comments, pull_request: (if .pull_request then {merged_at: .pull_request.merged_at, draft: .draft} else null end), body}'], signal);
+      if (!isRecord(issue)) return refuse('not_readable');
+      const page = Math.max(1, Math.ceil(Number(issue.comments) / COMMENTS));
+      const comments = Number(issue.comments) === 0 ? [] : await get([`${path}/comments?per_page=${COMMENTS}&page=${page}`, '--jq', '[.[] | {url: .html_url, author: .user.login, created_at, body}]'], signal);
+      return cut(answer({ ...issue, newest_comments: comments ?? 'not readable' }));
+    },
+  };
+
+  const searchIssues: HostTool = {
+    name: 'search_issues',
+    description: 'Searches the issues and pull requests of this repository, in GitHub search words, for example `is:open is:pr installer`.',
+    inputSchema: toolInput({ query: { type: 'string' } }, ['query']),
+    handler: async ({ query }, { signal }) => {
+      const name = github();
+      if (name === null) return refuse('github_unknown');
+      // The owner's sign-in can read other repositories. This chat is about one.
+      if (typeof query !== 'string' || query.length > 256 || /\b(?:repo|org|user|owner|enterprise)\s*:/iu.test(query)) return refuse('invalid_input', 'The search covers only this repository.');
+      const found = await get(['search/issues', '-f', `q=repo:${name} ${query}`, '-F', `per_page=${SEARCH_RESULTS}`, '--jq',
+        '{total: .total_count, items: [.items[] | {number, title, state, url: .html_url, updated_at, labels: [.labels[].name], pull_request: (.pull_request != null)}]}'], signal);
+      if (!isRecord(found) || !Array.isArray(found.items)) return refuse('not_readable');
+      const own = `https://github.com/${name}/`.toLowerCase();
+      return answer({ ...found, items: found.items.filter(item => isRecord(item) && typeof item.url === 'string' && item.url.toLowerCase().startsWith(own)) });
+    },
+  };
+
+  const listDocuments: HostTool = {
+    name: 'list_documents',
+    description: 'Lists the committed documents of this repository.',
+    inputSchema: toolInput({}, []),
+    handler: () => {
+      const docs = context.docs();
+      return docs.state === 'ready' ? cut(answer({ ref: docs.tree.ref, files: docs.tree.files.map(file => file.path) })) : refuse(docs.reason);
+    },
+  };
+
+  const readDocument: HostTool = {
+    name: 'read_document',
+    description: 'Reads one document that list_documents names.',
+    inputSchema: toolInput({ path: { type: 'string' } }, ['path']),
+    handler: async ({ path }) => {
+      const docs = context.docs();
+      if (docs.state !== 'ready') return refuse(docs.reason);
+      try {
+        return cut((await docs.reader.file(path)).text);
+      } catch (error) {
+        if (error instanceof DocsReadError) return refuse(error.code);
+        throw error;
+      }
+    },
+  };
+
+  const tools: readonly (HostTool & { readonly name: typeof PM_CHAT_TOOLS[number] })[] = [
+    { ...readBoard, name: 'read_board' }, { ...changeBoard, name: 'change_board' }, { ...readIssue, name: 'read_issue' },
+    { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' },
+  ];
+  return Object.freeze(tools);
+}

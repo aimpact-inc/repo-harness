@@ -1,6 +1,6 @@
 // What changed on a board since the reader last looked: the text they saw then against the text of now.
 import { Storage } from "nsh";
-import type { BoardEntry, DirectionBoard } from "./board-text";
+import type { BoardEntry, DirectionBoard } from "@rh/core/operator/whiteboard";
 
 /** An entry that is new (`before` is null), changed, or gone (`after` is null). */
 export interface EntryChange {
