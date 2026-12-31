@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.adoption.imports.evals-checks
+kind: depends-on
+source: component.adoption.tests-layer
+target: component.evals-checks.test-suite
+intent: "Use shared upgrade fixture builders in the adoption-plan test suite."

@@ -1,6 +1,6 @@
 # verification/acceptance-review 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:d944bce684f6a82e9ccb9d786629e08f535bf4806c1d53aa30e53ab2089ad682" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:077d3d5b9feafcfe9b70ef3592d33d365d91c5837c44dda4e9f538c7724bb1c4" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.acceptance-review`(kind `capability`)
 > **Matched Prefixes**:`src/core/review/**`、`src/effects/review/**`、`src/cli/commands/review.ts`、`scripts/acceptance-receipt.ts`、`scripts/change-assessment.ts`、`src/effects/admission/admission-store.ts`、`src/effects/admission/admission-source.ts`、`src/effects/admission/issue-goal.ts`、`src/effects/admission/control-admission.ts`、`src/effects/github/issues.ts`、`src/effects/github/policy.ts`
@@ -27,7 +27,7 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:fef866d45b0da0768dff1efae27e415e287ae729c4d388a5d3616fc2aca5c580`).
+- Proof: `proven` (`sha256:aa00e8f7de5ec9f5f41579e07fdae99f6d69d9f2c0e0fea2a6e25198ee4492c0`).
 - Semantic nodes: `5`; declared relations: `1`.
 
 ### 1.2 模組職責表
@@ -67,10 +67,8 @@ flowchart LR
 - `depends-on` ← `capability.runtime-harness.evidence-ledger` — Read acceptance receipts and admission sources for attested evidence imports.
 - `calls` ← `component.execution-primitives.runtime-closeout` — Validate the task claim reference of a session binding, and type requests, results and cleanup results with the runner port types
 - `reads` ← `component.execution-primitives.task-session-record` — Type the task session record fields with the review runner port types: process proof, task agent spec and task session admission
-- `depends-on` ← `capability.runtime-mcp.general-repo-access` — Use acceptance receipt and change assessment contracts in MCP tests.
 - `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the review command
 - `depends-on` ← `capability.runtime-harness.hook-adapters` — Read the diff fingerprint for mutation guards.
-- `reads` ← `component.mcp-sidecar.primary` — Read the check records and the change assessment record
 - `depends-on` ← `capability.runtime-harness.operator` — Read the operator server defaults and the review runtime ids. Parse host session logs for the conversation view with the shared session-log parser; the view reads no review evidence and its display filter does not change that parser.
 - `reads` ← `component.operator.agents-configuration` — Plugin → core: validate review runtime ids against the declared review runtimes
 - `depends-on` ← `capability.workflow-engine.workflow-state` — Read the diff fingerprint for Effective State.
@@ -103,7 +101,7 @@ flowchart LR
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:fef866d45b0da0768dff1efae27e415e287ae729c4d388a5d3616fc2aca5c580`); selectors `4/4`.
+> **Proof**: `proven` (`sha256:aa00e8f7de5ec9f5f41579e07fdae99f6d69d9f2c0e0fea2a6e25198ee4492c0`); selectors `4/4`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
@@ -113,7 +111,7 @@ sequenceDiagram
   participant p2_review_fe82cb22 as Acceptance Review
   p2_capability_4262990f->>p2_review_fe82cb22: Apply the trusted delegated review admission under the upstream authorization
   p2_capability_4262990f->>p2_review_fe82cb22: Revoke the exact active review grant requested by the upstream Bot
-  p2_capability_4262990f->>p2_review_fe82cb22: Publish one receipt as an acceptance claim#44; COMMENT review and acceptance record
+  p2_capability_4262990f->>p2_review_fe82cb22: Publish one receipt as a COMMENT review and one acceptance record
   p2_capability_4262990f->>p2_review_fe82cb22: Collect the last receipt block of a review seat session and publish it through the same path
   alt The admission#44; revocation or receipt publication succeeds
   p2_capability_4262990f->>p2_review_fe82cb22: Publish the receipt or apply the admission change

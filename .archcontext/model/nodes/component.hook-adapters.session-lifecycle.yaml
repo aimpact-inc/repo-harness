@@ -29,9 +29,30 @@ source:
       symbols:
         - name: runStopHandler
           sinks:
+            - id: sink.hook-adapters.claude-notices
+              path: src/cli/hook/stop-handler.ts
+              symbol: claudeNotices
+        - name: claudeNotices
+          sinks:
             - id: sink.hook-adapters.protected-path-notice
               path: src/cli/hook/protected-path-notice.ts
               symbol: collectProtectedPathNotice
+    - id: entrypoint.hook-adapters.protected-path-notice
+      path: src/cli/hook/protected-path-notice.ts
+      symbols:
+        - name: collectProtectedPathNotice
+          sinks:
+            - id: sink.hook-adapters.protected-path-write-state
+              path: src/cli/hook/protected-path-notice.ts
+              symbol: writeState
+            - id: sink.hook-adapters.protected-path-diagnostic
+              path: src/cli/hook/hook-protocol.ts
+              symbol: boundedHookDiagnostic
+        - name: writeState
+          sinks:
+            - id: sink.hook-adapters.hook-state-file
+              path: src/effects/hook-state-file.ts
+              symbol: writeHookStateFile
     - id: entrypoint.hook-adapters.return-channel
       path: src/cli/hook/return-channel.ts
       symbols:

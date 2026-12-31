@@ -347,3 +347,21 @@ export function recordFreshHostCodegraphMarkers(
     gate.recordCodegraphRetired(host, PACKAGE_VERSION);
   }
 }
+
+/** The hosts in `hosts` that rh owns nothing on: no ledger record and no marker. Read before the first write of a run. */
+export function freshCodegraphHosts(env: NodeJS.ProcessEnv, hosts: readonly CodegraphRetirementHost[]): CodegraphRetirementHost[] {
+  const paths = hostConfigPaths(env);
+  const ledger = readLedger(paths);
+  const recorded = new Set(recordedCodegraphRetirementHosts(env, paths, ledger, hosts));
+  return hosts.filter((host) => !recorded.has(host) && ledger.codegraph_retired?.[host] === undefined);
+}
+
+/**
+ * Record the markers of the `freshCodegraphHosts` that the runtime setup writes, inside its transaction and before its
+ * first ledger record. A failed run restores the ledger; a killed run keeps its records with their markers, so the gate
+ * lets the next run finish. The setup writes Antigravity only on a recorded host, so that host is never fresh here.
+ */
+export function recordMarkersBeforeSetup(env: NodeJS.ProcessEnv, freshHosts: readonly CodegraphRetirementHost[]): void {
+  const gate = openHostConfigGate({ env });
+  for (const host of freshHosts) if (host !== 'antigravity') gate.recordCodegraphRetired(host, PACKAGE_VERSION);
+}

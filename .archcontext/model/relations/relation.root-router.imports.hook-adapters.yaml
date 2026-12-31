@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.root-router.imports.hook-adapters
+kind: depends-on
+source: capability.public-surface.root-router
+target: capability.runtime-harness.hook-adapters
+intent: "Resolve the package root for bundled reference docs and templates in the docs command."
