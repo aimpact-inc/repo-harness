@@ -40,7 +40,8 @@ test('idle scan makes no discovery; one project FIFO and another independent dri
   let release!: () => void;
   const firstEnd = new Promise<void>(resolve => { release = resolve; });
   let first = '';
-  const driver: SupervisorPmExecutor = async row => {
+  const driver: SupervisorPmExecutor = async (row, _signal, registration) => {
+    expect(registration).toBe(row.repo_key);
     ran.push(row.request_id);
     if (row.request_id === first) await firstEnd;
     return { state: 'completed' };

@@ -7,7 +7,7 @@ import type { StartedMailboxService } from './mailbox-service';
 import type { PmInputRow, PmInputScope } from './mailbox-store';
 
 /** Executor may report completed only after its actual durable outcome and execution lifecycle settle. */
-export type SupervisorPmExecutor = (row: Readonly<PmInputRow>, signal: AbortSignal) => Promise<{ readonly state: 'completed' | 'unknown' }>;
+export type SupervisorPmExecutor = (row: Readonly<PmInputRow>, signal: AbortSignal, registrationId: string) => Promise<{ readonly state: 'completed' | 'unknown' }>;
 type Queue = Pick<StartedMailboxService, 'pendingPmInputHeads' | 'claimPmInput' | 'settlePmInput'>;
 type Head = Pick<PmInputScope, 'repository_id' | 'repo_key'>;
 interface Job { row: PmInputRow | null; expired: boolean; done: Promise<void> }
@@ -78,16 +78,18 @@ export function startPmProcessing(queue: Queue, env: NodeJS.ProcessEnv, execute:
             if (signal.aborted) return null;
             const registration = await (options.locate ?? registrationFor)(head, env, signal);
             if (signal.aborted || registration === null) return null;
-            return queue.claimPmInput(registration, signal, head);
+            const claimed = await queue.claimPmInput(registration, signal, head);
+            return claimed === null ? null : { row: claimed, registration };
           });
           if (row === null) { if (!signal.aborted) later(id); return; }
-          job.row = row;
-          if (row.attempt_id === null || row.repository_id !== id || row.repo_key !== head.repo_key) {
+          const { row: claimed, registration } = row;
+          job.row = claimed;
+          if (claimed.attempt_id === null || claimed.repository_id !== id || claimed.repo_key !== head.repo_key) {
             settle(job, 'unknown'); report(); later(id); return;
           }
           backoff.delete(id);
           let state: 'completed' | 'unknown' = 'unknown';
-          try { if (!signal.aborted && (await execute(row, signal)).state === 'completed') state = 'completed'; }
+          try { if (!signal.aborted && (await execute(claimed, signal, registration)).state === 'completed') state = 'completed'; }
           catch { report(); }
           settle(job, state);
         }).catch(() => {

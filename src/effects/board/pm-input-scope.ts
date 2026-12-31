@@ -20,6 +20,8 @@ const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,255}$/u;
 const validId = (value: unknown): value is string => typeof value === 'string' && ID.test(value) && !containsSecret(value);
 const fields = ['bot_id', 'brains', 'pm_id', 'repository', 'repository_database_id'];
 
+export interface PmConfiguredBrain { readonly harness: string; readonly model: string }
+
 function readPmConfig(root: string, repoKey: string) {
   const dir = join(root, repoKey);
   const path = join(dir, 'config.json');
@@ -38,6 +40,7 @@ function readPmConfig(root: string, repoKey: string) {
     || typeof pm.repository !== 'string' || pm.repository !== pm.repository.toLowerCase()
     || !Array.isArray(pm.brains) || pm.brains.length === 0 || pm.brains.length > 32) return null;
   const keys = new Set<string>();
+  const brains: PmConfiguredBrain[] = [];
   for (const brain of pm.brains) {
     if (!isRecord(brain) || Object.keys(brain).sort().join() !== 'harness,model'
       || !isAgentRuntimeId(brain.harness) || containsSecret(brain.harness)
@@ -45,11 +48,17 @@ function readPmConfig(root: string, repoKey: string) {
     const key = canonicalize(brain);
     if (keys.has(key)) return null;
     keys.add(key);
+    brains.push(Object.freeze({ harness: brain.harness, model: brain.model }));
   }
-  return { repository: pm.repository, repository_id: pm.repository_database_id, pm_id: pm.pm_id, config_revision: sha256Prefixed(canonicalize(pm)) };
+  return { repository: pm.repository, repository_id: pm.repository_database_id, pm_id: pm.pm_id, config_revision: sha256Prefixed(canonicalize(pm)), brains: Object.freeze(brains) };
 }
 
-interface VerifiedPmInputScope {
+export interface VerifiedPmInputScope {
+  /** Validated config order, not proof that a runtime or account is available. */
+  readonly brains: readonly PmConfiguredBrain[];
+  readonly registration_id: string;
+  readonly checkout: string;
+  readonly github: string;
   readonly scope: PmInputScope;
   /** Final short registry lock; never hold it during the provider lookup. */
   withCurrent<T>(action: (scope: PmInputScope) => T): T | null;
@@ -79,7 +88,7 @@ export async function verifiedPmInputScope(
   signal.throwIfAborted();
   const scope: PmInputScope = { repository_id: String(found.database_id), pm_id: pm.pm_id, repo_key: repoKey, config_revision: pm.config_revision };
   return {
-    scope,
+    scope, brains: pm.brains, registration_id: entry.id, checkout: entry.path, github: origin,
     withCurrent(action) {
       return withRepoHarnessRegistryAuthorizationLock({ env }, current => {
         if (signal.aborted || current.authorizationRevision !== registry.authorizationRevision
