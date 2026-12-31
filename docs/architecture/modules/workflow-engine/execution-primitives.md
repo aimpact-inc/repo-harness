@@ -1,6 +1,6 @@
 # workflow-engine/execution-primitives 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:361c379cfb2c4bc93d0c11860cdbcb74437cbac6950132657abdf2c1d0bdc545" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:23a909880524b85bf641c1889c5439cc93d2879e5bef6fa25befa27edccb5c06" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.execution-primitives`(kind `capability`)
 > **Matched Prefixes**:`src/effects/process-runner.ts`、`src/effects/process-supervisor.ts`、`src/effects/process-group-launcher.ts`、`src/effects/process-group-termination.ts`、`src/effects/process-group-registry.ts`、`src/effects/expensive-run-lock.ts`、`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`、`src/effects/locking/**`、`src/effects/git/**`
@@ -99,13 +99,10 @@ flowchart LR
 - `calls` ← `component.hook-adapters.host-installer` — Hold the runtime host transaction lock and resolve the Pi opt-in repository through the bounded shared Git runner
 - `calls` ← `component.hook-adapters.primary` — Run the process supervisor and group launcher entries, and write host output through the shared blocking writer
 - `calls` ← `component.hook-adapters.session-lifecycle` — Hold the native role evidence lock
-- `calls` ← `component.mcp-sidecar.primary` — Read the registered repository roots for the server scope
-- `calls` ← `component.mcp-sidecar.repo-policy-registry` — Run Git for repository roots, lock guarded writes and read the MCP audit log path
-- `depends-on` ← `capability.runtime-harness.operator` — Read Git topology for development activity and worktree cleanup. Use the hc client for hc server status, hc ls, hc events, the terminal labels and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the MCP and notifications block of the environment page. For the conversation, read the terminal and its visible pane with the hc client, focus the orchestrator pane, and locate the Pi and Antigravity session logs.
+- `depends-on` ← `capability.runtime-harness.operator` — Read Git topology for development activity and worktree cleanup. Use the hc client for hc server status, hc ls, hc events, the terminal labels and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the notifications block of the environment page. For the conversation, read the terminal and its visible pane with the hc client, focus the orchestrator pane, and locate the Pi and Antigravity session logs.
 - `depends-on` ← `capability.organization.publication` — Run Git through the shared runner for new remote refs, and use the bounded GitHub CLI runner for draft pull requests
 - `calls` ← `component.publication.primary` — Read the worktree topology and the Git common directory
 - `depends-on` ← `capability.public-surface.root-router` — Declare CLI command runtime environments through the shared command-environment primitive.
-- `depends-on` ← `capability.public-surface.strategy-reflection` — Read strategy context through shared Git and runtime observations.
 - `calls` ← `component.task-agent-host.primary` — Read the notify config and secret key names, build delivery records, and run hc through the hc client
 - `calls` ← `component.workflow-state.coordination-plane` — Take task and backlog locks, read the worktree topology, and write coordination records durably
 - `calls` ← `component.workflow-state.primary` — Take the state lock and commit the version owner under the Git common dir

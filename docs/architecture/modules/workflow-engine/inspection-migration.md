@@ -1,5 +1,5 @@
 # workflow-engine/inspection-migration 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-inspection-migration" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:de339fbbeb11163771090183a7667d01a10f0961df665cde6da8e39b75bbfb59" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-inspection-migration" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:9769bb19860f13195717278d0a1a643e5df5a5af92ea1e4e924e2050ce43c636" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.inspection-migration`(kind `capability`)
 > **Matched Prefixes**:`references/migration-guide.md`、`references/tech-stacks.md`、`scripts/inspect-project-state.ts`、`scripts/init-project.sh`、`scripts/lib/**`、`scripts/AGENTS.md`、`scripts/CLAUDE.md`
@@ -59,6 +59,7 @@ flowchart LR
 
 - `component.inspection-migration.primary`:
   - `reads` → `capability.workflow-engine.contract-assets` — Read directory and legacy path inventory from the package workflow contract
+  - `reads` → `capability.workflow-engine.workflow-state` — Read the canonical workflow policy path constant during read-only repository inspection
 
 ### 1.5 組件結構
 
