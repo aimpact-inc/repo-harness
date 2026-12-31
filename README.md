@@ -321,6 +321,7 @@ assigned steps.
 | `repo-harness` | Bot | Route explicit harness actions |
 | `repo-harness-check` | Bot | Plan scoped work, review plans, assess recorded checks |
 | `repo-harness-product` | Bot | PRD drafting and Goal preparation |
+| `repo-harness-feature-tree` | Worker | Use and change the feature tree `docs/feature-tree.yaml`, next to the architecture map |
 | `repo-harness-issue-flow` | Bot | Issue and PR driven multi-agent development: split, dispatch, follow CI |
 | `repo-harness-orchestrator` | Bot | Start the orchestrator seat (Claude, Antigravity) |
 | `repo-harness-seat-handoff` | Bot | Write the handoff of the current orchestrator seat (Claude, Antigravity) |

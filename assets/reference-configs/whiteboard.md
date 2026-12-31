@@ -9,12 +9,14 @@ A project can work without a whiteboard. Then use its usual process.
 | Level | Holds | Place |
 | --- | --- | --- |
 | BBS | The chain from an idea to a decision: proposal, evidence, objection, answer | Comments of the whiteboard issue |
-| Whiteboard | The current result, one sentence and one link for each entry | Body of the whiteboard issue |
+| Whiteboard | The goal, and what is not settled or not yet recorded in its final place. One sentence and one link for each entry | Body of the whiteboard issue |
 | ADR | Decisions that outlive the work | `docs/adr/` |
 
 The whiteboard issue is the one open issue with the label `whiteboard`. Add the label `status:deferred`, so that automatic intake does not dispatch it. If more than one is open, rely on none of them. The PM closes the wrong one and reports it.
 
 The whiteboard only abstracts. Tasks, scope, acceptance, order and progress stay on their issues, PRs and plans. An entry grants no permission, moves no scope and releases no hold. The architecture model holds the code structure. Link to it; do not copy it.
+
+In a project with a [feature tree](feature-tree.md), the whiteboard leads to it: what the product does for its users ends in the tree, and the reason for a lasting choice ends in an ADR.
 
 ## Roles
 
@@ -54,7 +56,7 @@ PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 - `Checked` is the last time that the PM compared the whiteboard with its sources. Each section has its own version, also `Open & Disputed`. A changed section gets a new version.
 - An entry has a stable ID, one standing, a parent, a linked title and one sentence. Link to something that does not move: an ADR, an issue, a comment, a PR or a file at a commit. In an issue body, use full `https` links.
 - An entry that changes code can name its places in the architecture model on one line under it: ``  Lands in `<node id>`; meets `<node id>`, `<node id>`.`` For a new module, write only ``  Meets `<node id>`.`` Give node ids only. The Desktop view shows these modules on the architecture map.
-- Everybody reads `Overall`. Only the people and agents on a part read its expansion. Remove the expansion when the part is done and keep its result in `Overall`.
+- Everybody reads `Overall`. Only the people and agents on a part read its expansion. Remove the expansion when the part is done and keep its result in `Overall`, until the feature tree or an ADR has it.
 - Keep at most nine entries in a section. Do not add an entry if nobody would go wrong without it.
 
 | Standing | Meaning | Edge from the parent |
@@ -122,6 +124,7 @@ This freedom covers the whiteboard only. Credentials, deletion that Git cannot r
 - **Drop:** post a report that also says what failed, what was still good and what would justify another look. Keep one line under `Earlier options`: ID, name, the reason, when to look again and the link to the report. Never give an old ID to a different factor.
 - **Recover:** compare the old assumptions with the new evidence. Choose reuse, change or replacement, and report it. The entry returns with its old ID.
 - **Promote:** a Decided entry is a candidate for an ADR. Promote it when it outlives the work, affects more than one module and is costly to reverse. Use the normal ADR process. Then keep only the link. Assumed and Open entries are not candidates.
+- **Move to the feature tree:** a Decided entry about what the product does for its users goes to the tree, if the project has one. Keep the entry until the tree change is merged. Then remove it and report the link. A PM session that cannot change the repository keeps the entry and names the feature in its report.
 
 ## Public repositories
 

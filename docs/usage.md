@@ -1196,6 +1196,7 @@ control context loading. They do not add a host permission boundary.
 | `repo-harness` | Bot | Route explicit harness actions |
 | `repo-harness-check` | Bot | Plan scoped work, review plans, assess recorded checks |
 | `repo-harness-product` | Bot | Requested PRD drafting or Goal preparation |
+| `repo-harness-feature-tree` | Worker | Use and change the feature tree `docs/feature-tree.yaml`, next to the architecture map |
 | `repo-harness-issue-flow` | Bot | Issue and PR driven multi-agent development: split by module, dispatch workers, follow PRs and CI |
 | `repo-harness-autopilot` | Bot | Explicit-only local auto-pilot start, stop, status and watcher check |
 | `repo-harness-cross-review` | Bot | Generic review; direct advisory runtime retired |

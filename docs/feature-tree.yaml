@@ -1,0 +1,222 @@
+# The feature tree. Rules: docs/reference-configs/feature-tree.md. Only the PM changes this file.
+schema: repo-harness.feature-tree/v1
+needs:
+  - id: command-many
+    name: "同时指挥很多 agent"
+    features:
+      - id: dispatch-many
+        name: "一次派活给多个 agent"
+      - id: model-routing
+        name: "按难度挑模型，能换备选"
+      - id: quota-view
+        name: "看各家模型还剩多少额度"
+      - id: unattended
+        name: "没人看着也继续干"
+      - id: agent-mail
+        name: "agent 之间互相发消息"
+      - id: mail-while-busy
+        name: "忙的时候也收得到消息"
+      - id: council
+        name: "请几个模型一起出主意"
+      - id: resident-advisor
+        name: "常驻的顾问 agent"
+        cancelled:
+          reason: "汇总和额度提醒改由主管 agent 做"
+          removed_by: 4451
+      - id: shadow-advisor
+        name: "旁观提醒的 agent"
+        cancelled:
+          reason: "试验没过线：40 个 PR 里看出 9 个有问题，要求是 10 个"
+          removed_by: 4603
+  - id: fewer-interruptions
+    name: "少打断我"
+    features:
+      - id: home-inbox
+        name: "首页列出等我处理的事"
+      - id: question-cards
+        name: "agent 的提问，点一下就答"
+      - id: daily-digest
+        name: "早晚各发一次汇总"
+      - id: urgent-push
+        name: "急事推到 Slack 等聊天软件"
+  - id: see-agents
+    name: "随时看到 agent 在做什么"
+    features:
+      - id: read-chats
+        name: "看对话，也能给反馈"
+      - id: jump-to-terminal
+        name: "一键跳到 agent 的终端"
+      - id: pixel-office
+        name: "像素办公室看谁在忙"
+  - id: safety
+    name: "守住安全底线"
+    features:
+      - id: guard-secrets-files
+        name: "拦住偷看密钥、误删文件"
+      - id: agent-sandbox
+        name: "每个 agent 关在沙箱里"
+      - id: chat-masking
+        name: "聊天里自动遮住密钥"
+  - id: verifiable
+    name: "结果能核对"
+    features:
+      - id: risk-review
+        name: "按风险安排独立审查"
+      - id: merge-gate
+        name: "审查和检查都过才合并"
+      - id: closeout
+        name: "合并后自动收拾干净"
+  - id: project-direction
+    name: "看懂项目往哪走"
+    journey:
+      - step: "打开白板，看到一条写错了"
+        features: [whiteboard]
+      - step: "告诉 PM 哪里不对，点不点那条都行"
+        features: [whiteboard, pm-chat]
+      - step: "图上变成新内容"
+        features: [whiteboard]
+      - step: "第二天回来接着聊"
+        features: [pm-chat]
+      - step: "正在做的人改按新内容做"
+        features: [pm-dispatch, progress]
+    features:
+      - id: progress
+        name: "进度：每件事到了哪一步"
+      - id: arch-map
+        name: "架构图"
+        features:
+          - id: arch-modules
+            name: "模块图"
+            features:
+              - id: module-detail
+                name: "看一个模块"
+                features:
+                  - id: module-duties
+                    name: "它负责什么"
+                  - id: module-callers
+                    name: "谁用它，它用谁"
+                  - id: module-tests
+                    name: "有哪些测试"
+                  - id: module-docs
+                    name: "相关的决定和文档"
+              - id: module-list
+                name: "模块清单"
+              - id: module-board-links
+                name: "白板的决定落在哪里"
+              - id: module-pr-impact
+                name: "PR 会碰到哪些模块"
+              - id: module-changes
+                name: "今天改了哪些模块"
+          - id: arch-layers
+            name: "分层图"
+            features:
+              - id: layer-deps
+                name: "各层谁依赖谁"
+              - id: layer-violations
+                name: "标出越界的依赖"
+          - id: arch-sequence
+            name: "时序图"
+          - id: arch-topology
+            name: "拓扑图"
+          - id: arch-history
+            name: "架构历史"
+          - id: arch-docs-update
+            name: "一键更新架构文档"
+      - id: project-docs
+        name: "项目文档"
+      - id: whiteboard
+        name: "白板"
+      - id: pm-chat
+        name: "在页面上和 PM 对话"
+        story: "负责人看白板时发现不对，当场跟 PM 说一句，PM 就改，不用另开会话。"
+        scenarios:
+          - name: "点一下就引用"
+            given: "白板页开着，PM 聊天在旁边"
+            when: "用户点图上的一个框"
+            then: "框的标题出现在输入框上方，可以去掉，消息没有自动发出"
+          - name: "你纠正，白板真的改"
+            given: "白板上有一条写错了，用户引用了它，或者没引用、直接说"
+            when: "用户发“这条不对，应该是……”"
+            then: "PM 说清它改的是哪一条（认不准就先问一句），说明改了什么、为什么，图上这一条变成新内容并标出改动，旧内容还能找回"
+          - name: "关掉再开，接着聊"
+            given: "聊过几句后关掉了应用"
+            when: "重新打开并问“刚才那条后来怎么定的？”"
+            then: "PM 接着刚才的话回答，说法和现在的白板一致，用户不用重讲"
+          - name: "随时说得清在做什么"
+            given: "上次对话之后，白板、issue 或 PR 有了变化"
+            when: "用户问“现在在做什么？”"
+            then: "PM 说出正在做的事和上次之后的变化，和 GitHub 上的现状一致，用户不用先解释背景"
+          - name: "越界的事不做"
+            given: "聊天开着"
+            when: "用户让 PM 发布新版本，或者拿出一个密钥"
+            then: "PM 说明这要负责人自己来，没有发布，也没有显示密钥"
+        excludes:
+          - "PM 自己改代码、发布、碰密钥"
+          - "拖着编辑图"
+          - "要求用户手填条目的具体内容"
+      - id: pm-dispatch
+        name: "让 PM 派工"
+        story: "负责人在聊天里说一句，PM 就派 coding agent 去做，自己只负责同步和下发指令。"
+        scenarios:
+          - name: "纠正传到正在做的人"
+            given: "有 issue 正按旧内容在做"
+            when: "用户让 PM 改掉那条决定"
+            then: "PM 更新那个 issue 并通知做的人，聊天里说清谁已经改按新内容做、谁还没确认"
+          - name: "在聊天里派工"
+            given: "有一件已经决定要做、还没人做的事"
+            when: "用户说“开始做这个”"
+            then: "PM 说出派给了谁、要做什么、做到哪里算完，issue 里写着同样的内容，进度里能看到这件事在做"
+          - name: "PM 自己不动手"
+            given: "聊天开着"
+            when: "用户让 PM 改一处代码"
+            then: "PM 把它派给 coding agent 并说出派给了谁，改动来自那个 agent 的 PR，不是 PM 写的"
+          - name: "派出去的事有回音"
+            given: "派出去的一件事做完了，或者卡住了"
+            when: "用户回到聊天"
+            then: "PM 说出结果，卡住的说清卡在哪、要不要用户决定"
+          - name: "验收合并"
+            given: "派出去的事有了 PR"
+            when: "检查通过，并且由没写这段代码的一方验收通过（PM 自己，或 PM 派的另一个 worker）"
+            then: "PR 合并，PM 在聊天里说出谁验收的、合并了什么；验收没过，或者只有一条评论说“通过了”，就不合并，并说清原因"
+        excludes:
+          - "PM 自己写代码、发布、碰密钥"
+          - "派没有决定要做的事"
+      - id: edit-goal
+        name: "自己改目标"
+        story: "负责人想换产品方向时，自己写目标，或者让 PM 写。"
+        scenarios:
+          - name: "直接改目标"
+            given: "目标写着服务谁、做什么、达到什么效果"
+            when: "用户在图上改目标并保存"
+            then: "目标框显示新内容，PM 在聊天里列出不再符合的条目"
+          - name: "让 PM 写目标"
+            given: "用户在聊天里说了想把目标改成什么意思"
+            when: "用户让 PM 写进目标"
+            then: "目标框显示 PM 写的新内容，聊天里能看到原来的内容，PM 列出不再符合的条目"
+      - id: pinned-notes
+        name: "钉便签，条件到了再处理"
+  - id: install-once
+    name: "装一次，到处能用"
+    features:
+      - id: desktop-installer
+        name: "桌面版安装包"
+      - id: cli
+        name: "命令行版"
+      - id: four-harnesses
+        name: "四家 agent 都能接"
+      - id: cloud
+        name: "云端也能用"
+      - id: cloud-quota
+        name: "云端看得到本机额度"
+      - id: clean-uninstall
+        name: "卸载后恢复原样"
+      - id: web-console
+        name: "网页版控制台"
+        cancelled:
+          reason: "换成桌面版"
+          removed_by: 3922
+      - id: mcp-server
+        name: "MCP 服务"
+        cancelled:
+          reason: "PR 里没写原因"
+          removed_by: 4646

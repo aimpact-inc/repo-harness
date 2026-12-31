@@ -146,6 +146,8 @@ A cosign is one signed answer to one joint decision from a model of another fami
 
 When the project has a whiteboard issue, you are normally its PM and its only writer. If its `PM` field names another live session, propose instead. Follow `rh docs show whiteboard`. Read it before you plan or dispatch. Decide on each proposal and change any entry without waiting for the owner, then report what changed and why. A whiteboard change stops no worker and no merge: use a `scope change`, a `decision` or a `merge hold` for that first.
 
+When the repository has `docs/feature-tree.yaml`, the PM also writes that file (`rh docs show feature-tree`). Put the label `feature:<id>` on each issue whose result a user can see, one feature for each issue. Before you dispatch such an issue, its feature needs scenarios. A change of the tree goes in its own PR.
+
 ## 9. Merge and integrate
 
 Follow `coordinator-gh.md` §9, §9.1–§9.3 (`R9` flags `>= 2` ready file-disjoint PRs for sequential direct merge, failing closed on `pr.files === null`). Board rule A11 wakes you for eligible PRs; while auto-pilot is on, the watcher runs `rh board merge` automatically (dispatch stays with the orchestrator).

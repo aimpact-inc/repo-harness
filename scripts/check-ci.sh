@@ -170,12 +170,24 @@ run_adr_contract() {
   fi
 }
 
+# docs/feature-tree.yaml of the candidate tree and its change against base $1.
+run_feature_tree() {
+  local status=0
+  echo "[ci] feature tree ($1)"
+  bun scripts/check-feature-tree.ts --base "$1" || status=$?
+  if [[ "$status" -ne 0 ]]; then
+    echo "::error title=FeatureTree::scripts/check-feature-tree.ts exited $status for base $1. Read the [feature-tree] lines in the job log."
+    return 1
+  fi
+}
+
 echo "[ci] install"
 bun install --frozen-lockfile
 
 if [[ "$lane" == ledger ]]; then
   run_ledger_enforcement "$base"
   run_adr_contract "$base"
+  run_feature_tree "$base"
   echo "[ci] OK"
   exit 0
 fi
@@ -189,6 +201,7 @@ if [[ "$lane" == affected ]]; then
     printf '%s\n' "$selection"
     run_ledger_enforcement "$base"
     run_adr_contract "$base"
+    run_feature_tree "$base"
     if grep -qx 'mode=documentation' <<< "$selection"; then
       echo "[ci] Documentation-only diff: no build or test job."
       echo "[ci] OK"

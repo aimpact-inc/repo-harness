@@ -46,6 +46,7 @@ Any host's long-lived top-level session may hold any claim role under `~/.repo-h
 | Module map and boundaries | `docs/architecture/archimap.html` (`repo-harness-archimap`), backed by the architecture model |
 | Durable product intent | `docs/spec.md` |
 | Batch intent | The parent issue and the PRD or source document that it names |
+| What the product does for its users: needs, features, scenarios, limits | `docs/feature-tree.yaml` (`rh docs show feature-tree`), when the repository has one |
 | Project direction: assumptions, open choices, current decisions | Whiteboard issue, label `whiteboard` (`rh docs show whiteboard`); an index that links to the authorities in this table |
 | Requirement, scope, boundaries, acceptance | Child issue body |
 | Parent membership, dependencies, milestone, optional tier | GitHub sub-issue, blocked-by link, milestone, `tier:` label (`references/templates.md`) |
