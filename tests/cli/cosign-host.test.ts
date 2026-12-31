@@ -51,7 +51,8 @@ async function fixture() {
     ls*) echo '${JSON.stringify(listing)}' ;;
     connect*) echo '${JSON.stringify({ jsonrpc: '2.0', id: 1, result: listing })}' ;;
     *) exit 1 ;; esac`);
-  program('git', `case "$1 $2" in
+  program('git', `[ "$1" = -C ] && { cd "$2" || exit 2; shift 2; }
+    case "$1 $2" in
     "rev-parse --git-common-dir") echo "$HOME/repo/.git" ;;
     "remote -v") printf 'origin\\thttps://github.com/example/repo.git (fetch)\\n' ;;
     *) exit 1 ;; esac`);
