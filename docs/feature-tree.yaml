@@ -69,6 +69,86 @@ needs:
         name: "一键跳到 agent 的终端"
       - id: pixel-office
         name: "像素办公室看谁在忙"
+      - id: pm-main-side-chat
+        name: "Bot 模式：点项目就和 PM 对话，worker 的对话开在旁边"
+        story: "负责人点一个项目就能跟它的 PM 说话，想看某个 worker 时在旁边打开，不用离开 PM 的对话。原来的「对话」页并进这里。"
+        scenarios:
+          - name: "没有 agent 在跑也能聊"
+            given: "侧栏里的一个项目没有任何 agent 在跑"
+            when: "用户点这个项目的名字"
+            then: "主区打开这个项目和 PM 的对话，可以直接发消息，不是只看到一句“没有 agent 在跑”"
+          - name: "worker 开在旁边"
+            given: "PM 的对话开着，这个项目有 worker 在跑"
+            when: "用户在侧栏点其中一个 worker"
+            then: "它的对话在旁边打开，PM 的对话和没发出去的话都还在；关掉旁边这栏，主区仍是 PM 的对话"
+          - name: "从 PM 的汇报打开 worker"
+            given: "一个 worker 做完了或者卡住了，PM 在主对话里说了结果"
+            when: "用户点汇报里的这个 worker"
+            then: "它的对话在旁边打开，能看到结果的来由"
+          - name: "白板和侧栏是同一段对话"
+            given: "用户在白板页跟 PM 聊过几句"
+            when: "用户从侧栏点这个项目"
+            then: "看到的是同一段对话，接着聊，不用重讲"
+          - name: "PM 暂时用不了"
+            given: "PM 的对话读不到，或者 PM 现在不能回答"
+            when: "用户点这个项目的名字"
+            then: "主区说明原因，写好的话不丢；worker 的对话照样能在旁边打开"
+        excludes:
+          - "另外保留一个「对话」页"
+          - "PM 的身份、排队和恢复，见 project-pm-bot、pm-input-lifecycle 和 pm-context-recovery"
+      - id: code-mode
+        name: "Code 模式：在桌面版里直接用 herdr 的终端"
+        story: "负责人想自己动手时，切到 Code 模式，在同一个应用里看着并操作这个项目的 agent 终端，不用另开 Herdr。"
+        scenarios:
+          - name: "切过去还是同一个项目"
+            given: "Bot 模式里开着一个项目，它有 agent 在跑"
+            when: "用户切到 Code 模式"
+            then: "看到这个项目的终端和分栏，agent 没有重启；切回 Bot 模式，和 PM 的对话还在原处"
+          - name: "直接在终端里操作"
+            given: "Code 模式里开着一个 agent 的终端"
+            when: "用户在里面打字、回答它的提问或者按停止键"
+            then: "agent 马上收到，画面跟着更新，和在 Herdr 里操作一样"
+          - name: "从对话跳到它的终端"
+            given: "Bot 模式的旁边开着一个 worker 的对话"
+            when: "用户选择在 Code 模式里打开它"
+            then: "Code 模式直接停在这个 worker 的终端上"
+          - name: "关掉应用，agent 继续跑"
+            given: "Code 模式里有 agent 正在干活"
+            when: "用户关掉桌面版再打开"
+            then: "agent 没有中断，终端里能看到关掉期间的输出"
+          - name: "终端服务连不上"
+            given: "这台电脑的 herdr-core 没有运行，或者版本太旧"
+            when: "用户切到 Code 模式"
+            then: "页面说明原因和怎么修，不显示空白或过时的画面；Bot 模式里已有的对话照样能看"
+        excludes:
+          - "另写一套管理终端的后台，终端仍由 herdr-core 管"
+          - "代码编辑器"
+      - id: chat-history
+        name: "没聊完的对话找得回，聊完自动归档"
+        story: "负责人没想好就关掉应用，回来还能接着那段对话，不用从头再问一遍。"
+        scenarios:
+          - name: "重开后接着聊"
+            given: "环境对话里 agent 正等用户确认，用户还写了半句话"
+            when: "用户关掉应用再打开"
+            then: "回到这段对话，内容和没发出去的话都在，直接回复就能继续"
+          - name: "等我确认的排在最前"
+            given: "有几段对话，其中一段在等用户确认"
+            when: "用户打开对话记录或者首页"
+            then: "等确认的那段排在最前，写明在等什么，点一下就打开"
+          - name: "做完自动归档"
+            given: "一段对话的事做完了，复查也通过了"
+            when: "用户打开对话记录"
+            then: "这段对话在“已归档”里，能按内容搜到，也能重新打开"
+          - name: "没确认的不会消失"
+            given: "一段对话等用户确认已经很久"
+            when: "用户再打开对话记录"
+            then: "它还在等确认的列表里，没有被自动归档或清掉"
+          - name: "过期的提议不照写"
+            given: "agent 提议之后，相关的设置已经被别处改过"
+            when: "用户才点确认"
+            then: "什么都没有写入，页面说明设置变了，agent 按现在的设置重新提议"
+        excludes:
+          - "把 PM 的长期对话切成一段段归档"
   - id: safety
     name: "守住安全底线"
     features:
@@ -82,6 +162,9 @@ needs:
       - id: chat-masking
         name: "聊天里自动遮住密钥"
         package: repo-harness-desktop
+        cancelled:
+          reason: "负责人决定 RH 不替 agent 遮盖它说的话，停止新增这项需求；已经合并的旧实现保留，不代表聊天显示方式已修改，RH 自己的命令和文件仍守住密钥边界"
+          look_again: "负责人重新提出时再看"
   - id: verifiable
     name: "结果能核对"
     features:
@@ -286,8 +369,13 @@ needs:
                 given: "项目 PM 信箱有未处理和已收到但未处理完的邮件"
                 when: "项目 PM 更换大脑并恢复工作"
                 then: "原邮件编号和回执仍在，处理完的邮件不会重复执行，已收到但未处理的不当作完成"
+              - name: "发现凭证不默默改写"
+                given: "负责人提交的 PM 消息带有 RH 自身存储边界能明确识别的凭证"
+                when: "入口尝试把这条消息收进项目的待处理队列"
+                then: "入口拒绝这次提交并说明原因，不把凭证写入队列，不把改写后的内容当作原消息接受"
             excludes:
               - "结果未知时自动重做外部动作"
+              - "用 RH 的消息存储检查替代原生 agent 对自身运行和发言的控制"
           - id: native-approval-relay
             name: "大脑需要授权时，负责人能准确回答"
             story: "负责人只回答当前原生授权请求，不必在各个大脑重复配置 RH 的权限规则。"
@@ -312,8 +400,54 @@ needs:
       - id: desktop-installer
         name: "桌面版安装包"
         package: repo-harness-desktop
+        story: "负责人用同一个终端安装命令装好或升级桌面版和随包 CLI；rh update 只提示应重跑的安装命令。"
+        scenarios:
+          - name: "安装匹配版本"
+            given: "已发布当前平台的桌面安装包和匹配的校验文件"
+            when: "负责人按说明运行终端安装命令"
+            then: "应用和随包 rh 命令可以使用，版本一致"
+          - name: "重新运行安装命令升级"
+            given: "已经安装桌面版，新版本可用"
+            when: "负责人按提示重新运行终端安装命令"
+            then: "桌面版和随包 rh 命令更新到匹配版本，不开启应用自动升级"
+          - name: "中断后的恢复"
+            given: "一次安装中断，rh 命令暂时不可用"
+            when: "负责人重新运行安装命令"
+            then: "可以重新完成安装，或者清楚看到未完成的状态和可恢复的旧安装位置"
+          - name: "升级后只保留最新的受管备份"
+            given: "存在几个安装器自己记录的旧备份，也有负责人自己的其他备份"
+            when: "新版安装成功"
+            then: "保留安装器记录的最新备份和负责人的其他备份，说明各自位置"
+          - name: "安装包校验失败"
+            given: "下载的安装包与发布的校验信息不一致"
+            when: "负责人启动安装"
+            then: "在变更已有安装前停止，说明校验失败"
+        excludes:
+          - "桌面版自动升级"
+      - id: desktop-macos-notarized
+        name: "macOS 浏览器下载的桌面版也能正常打开"
+        package: repo-harness-desktop
+        story: "从浏览器下载桌面版的 macOS 用户，可以像打开其他已签名和公证的软件一样打开它。"
+        scenarios:
+          - name: "正常浏览器下载打开"
+            given: "一个使用受信任 Apple 证书签名并完成公证的 macOS 发布包"
+            when: "用户通过浏览器下载并按说明打开应用"
+            then: "系统验证签名及公证，应用无需额外绕过系统安全检查即可启动"
+          - name: "不合格的发布包"
+            given: "待发布的 macOS 包缺少有效签名或公证"
+            when: "负责人核对待发布包"
+            then: "明确说明尚不能作为已签名公证的成品交付，不把终端安装成功当作这项验证通过"
+          - name: "证书权限由负责人决定"
+            given: "打包需要使用负责人持有的 Apple 开发者证书但尚未获准"
+            when: "准备这一次发布"
+            then: "说明缺少授权，不擅自动用证书，不声称已完成签名或公证"
+        excludes:
+          - "修改用户的系统安全设置来让未公证的安装包打开"
       - id: cli
         name: "命令行版"
+        story: "只安装命令行版的电脑可以继续使用和升级 rh，不因升级被自动改装为桌面版。"
+        excludes:
+          - "命令行版升级时自动安装桌面版；只提示用户可自行安装的入口"
       - id: four-harnesses
         name: "可选接入 OAR 支持并验证合格的大脑"
       - id: cloud
@@ -322,6 +456,34 @@ needs:
         name: "云端看得到本机额度"
       - id: clean-uninstall
         name: "卸载后恢复原样"
+      - id: tools-page
+        name: "工具页：技能、MCP、连接器和插件一处看清"
+        package: repo-harness-desktop
+        story: "负责人想知道 agent 手上有什么能用，不用在环境页和各家的设置里来回找。"
+        scenarios:
+          - name: "一眼看出谁有谁没有"
+            given: "一个技能装在 Claude Code，没装在 Codex"
+            when: "用户打开工具页"
+            then: "这个技能占一行，各家 agent 各一栏，看得出谁有、谁没有、谁的版本不同"
+          - name: "知道是谁带来的"
+            given: "装了一个插件，它带来几个技能和一个 MCP"
+            when: "用户在工具页看这个插件"
+            then: "带来的东西列在它下面，不在别处重复出现；用户自己装的和 rh 自带的也各有标明"
+          - name: "只看当前项目"
+            given: "有的工具所有项目都能用，有的只在一个项目里生效"
+            when: "用户选“只看当前项目”"
+            then: "只列出在这个项目里能用的工具"
+          - name: "有问题从待修直接过去"
+            given: "一个工具坏了或者版本不对"
+            when: "用户在环境页的待修里点它"
+            then: "工具页停在这一项，说明哪里不对和怎么修；待修只有环境页那一份"
+          - name: "读不到就说未知"
+            given: "一个连接器的登录状态在本机读不到"
+            when: "用户查看它"
+            then: "显示“未知”和原因，不显示成没装或已登录"
+        excludes:
+          - "在页面上直接安装、删除或登录，第一版只给命令"
+          - "显示密钥、令牌或本机私人路径"
       - id: web-console
         name: "网页版控制台"
         cancelled:

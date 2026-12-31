@@ -990,14 +990,6 @@ export const ARCHCONTEXT_IDENTITY_OWNERS: ArchcontextOwnerLookup<CapabilityIdent
   get: (nodeId) => capabilityIdentityFromNodeId(nodeId) ?? undefined,
 };
 
-export type ArchctxResolveResult = Omit<ArchcontextPathOwner, 'path'>;
-
-/** Answers keyed by the exact query line; the owner of the cache binds them to one model. */
-export interface ArchcontextResolveCache {
-  lookup(queries: readonly string[]): ReadonlyMap<string, ArchctxResolveResult>;
-  store(answers: ReadonlyMap<string, ArchctxResolveResult>): void;
-}
-
 /** The archcontext capability authority with the summary of each capability node. */
 export interface ArchcontextCapabilityContext {
   readonly registry: CapabilityRegistry;
@@ -1018,12 +1010,7 @@ export interface ArchitectureOwnershipPort {
     owners: ArchcontextOwnerLookup<C>,
     paths: readonly string[],
     options?: ArchctxProviderOptions,
-    cache?: ArchcontextResolveCache,
   ): CapabilityPathResolution<C>;
-  /** The exact query lines that `resolvePaths` sends; callers key caches on them. */
-  resolveQueries(repoRoot: string, paths: readonly string[]): string[];
-  /** The persistent answer cache of one worktree. */
-  resolveCache(repoRoot: string): ArchcontextResolveCache;
   /** The diagnostic for an error that `resolvePaths` threw. */
   resolveFailure(error: unknown): CapabilityRegistryDiagnostic;
   formatError(error: unknown): string;

@@ -93,8 +93,7 @@ your-repo/
 ├── .ai/
 │   ├── context/capabilities.json       # capability registry, only without archctx
 │   └── harness/
-│       ├── policy.json                 # repository policy; it also opts the repo in
-│       └── workflow-contract.json      # former marker, for hooks of 0.43.0 and earlier
+│       └── policy.json                 # repository policy; it also opts the repo in
 └── .gitignore                          # one managed block appended
 ```
 
@@ -383,8 +382,8 @@ bun run check:ci   # the single CI-equivalent gate
 ```
 
 Hook handlers live in `src/cli/hook/`, helpers in `scripts/`, canonical
-reference docs in `assets/reference-configs/` (projected into
-`docs/reference-configs/`). Each PR adds one changelog fragment under
+reference docs in `docs/reference-configs/` (the packaged subset is listed in
+`package.json`). Each PR adds one changelog fragment under
 `docs/changelog.d/`. See the [maintainer reference](docs/usage.md#maintainer-reference)
 for release lanes and skill sync.
 

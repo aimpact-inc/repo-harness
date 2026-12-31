@@ -1,5 +1,4 @@
 import { assertObservationPath, observationReaddirSync as readdirSync } from '../readonly-observation';
-import { sha256Prefixed } from '../../core/evidence/sha256';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { buildReviewSubject, isImplementationSurfacePath, type ReviewSubject } from '../review/diff-fingerprint';
@@ -23,10 +22,9 @@ import {
   architecturePort,
   isArchitectureUnavailable,
   type ArchcontextOwnerLookup,
-  type ArchcontextResolveCache,
   type ArchctxProviderOptions,
 } from '../../core/architecture/contracts';
-import { fileExists, readText, repoPath, safeRealpath } from './collect-state-inputs';
+import { readText, repoPath } from './collect-state-inputs';
 import { gitExecFileSync } from '../git/runner';
 import { capabilitySourceMode, policyDeclaresCapabilityRegistry, policyReviewBase, readWorkflowPolicy, type WorkflowPolicy } from './state-policy';
 
@@ -73,37 +71,21 @@ export function loadRegistryAuthority(cwd: string, policy: WorkflowPolicy, readS
   return resolution.status === 'valid' ? withProjectedModulePages(resolution, readSource(PROJECTION_MANIFEST_PATH)).resolution : resolution;
 }
 
-// One resolve runs several unlocked passes. The archctx answer depends only on
-// the node files and the queried paths, so a pass with the same inputs reuses a success.
-let archcontextResolutionMemo: { key: string; resolution: CapabilityPathResolution<CapabilityIdentity> } | null = null;
-
 /** Under `archcontext`, ArchContext owns path ownership; a failed resolve fails closed. */
 function resolveArchcontextPaths(
   cwd: string,
   owners: ArchcontextOwnerLookup<CapabilityIdentity>,
   paths: readonly string[],
-  readSource: (path: string) => string | null,
   options?: ArchctxProviderOptions,
-  cache?: ArchcontextResolveCache,
 ): CapabilityPathResolution<CapabilityIdentity> {
   const ownership = architecturePort('ownership');
   // No provider: the ownership blocker names it. The registry is never a fallback.
   if (isArchitectureUnavailable(ownership)) {
     return { status: 'unavailable', capabilityIds: [], matches: [], unmappedPaths: [], diagnostics: [{ code: 'ARCHCONTEXT_RESOLVE_UNAVAILABLE', path: CAPABILITY_NODES_DIR, message: ownership.message }] };
   }
-  const nodes = archcontextNodePaths(cwd).map((path) => [path, readSource(path)]);
-  // The queries carry each path's directory state, which changes what archctx answers.
-  const key = sha256Prefixed(JSON.stringify([safeRealpath(cwd), nodes, paths, ownership.resolveQueries(cwd, paths)]));
-  // Scoped transport options can select another environment or deadline.
-  // Only ordinary state passes share the default transport's memo.
-  if (!options && archcontextResolutionMemo?.key === key) return archcontextResolutionMemo.resolution;
   try {
-    const resolution = ownership.resolvePaths(cwd, owners, paths, options, cache);
-    // An unavailable answer is not memoized: a later pass outside observation computes it.
-    if (!options && resolution.status !== 'unavailable') archcontextResolutionMemo = { key, resolution };
-    return resolution;
+    return ownership.resolvePaths(cwd, owners, paths, options);
   } catch (error) {
-    // A process failure is not memoized: the next resolve tries archctx again.
     return { status: 'unavailable', capabilityIds: [], matches: [], unmappedPaths: [], diagnostics: [ownership.resolveFailure(error)] };
   }
 }
@@ -116,7 +98,6 @@ export function capabilityIdsForPathGroups(
   readSource = (path: string) => readText(cwd, path),
   select: (paths: readonly string[]) => readonly string[] = (paths) => paths,
   options?: ArchctxProviderOptions,
-  cache?: ArchcontextResolveCache,
 ): CapabilityResolution[] {
   const mode = capabilitySourceMode(policy);
   const inputs = groups.map((paths) => {
@@ -155,7 +136,7 @@ export function capabilityIdsForPathGroups(
     ? resolveCapabilityPaths(registry.registry, union, { repoRoot: cwd })
     : union.length === 0
       ? { status: 'valid', capabilityIds: [], matches: [], unmappedPaths: [], diagnostics: [] }
-      : resolveArchcontextPaths(cwd, ARCHCONTEXT_IDENTITY_OWNERS, union, readSource, options, cache);
+      : resolveArchcontextPaths(cwd, ARCHCONTEXT_IDENTITY_OWNERS, union, options);
   return subjects.map(({ paths, diagnostics: pathErrors, outOfRepoPathCount }): CapabilityResolution => {
     const diagnostics = [...pathErrors, ...resolution.diagnostics.filter((entry) => {
       // Empty subjects did not need archctx before this union query either.
@@ -181,9 +162,8 @@ function capabilityIdsForPaths(
   readSource?: (path: string) => string | null,
   select?: (paths: readonly string[]) => readonly string[],
   options?: ArchctxProviderOptions,
-  cache?: ArchcontextResolveCache,
 ): CapabilityResolution {
-  return capabilityIdsForPathGroups(cwd, [paths], policy, readSource, select, options, cache)[0]!;
+  return capabilityIdsForPathGroups(cwd, [paths], policy, readSource, select, options)[0]!;
 }
 
 function git(repoRoot: string, args: readonly string[]): string {
@@ -247,7 +227,7 @@ export function capabilityOwnershipFrom(
  * returned review_base keeps the policy target so notice callers can filter
  * these paths against its merge-base. It reads the same authority and runs
  * the same ownership resolution as `state resolve`, without the state
- * lock, the cache or the version store. Null means the repository declares no
+ * lock or the version store. Null means the repository declares no
  * capability registry, so nothing is owned. It throws when the review subject
  * or ownership is unavailable.
  */

@@ -350,7 +350,7 @@ if [[ "$lane" == all || "$lane" == governance ]]; then
   echo "[ci] helper projection"
   bun run check:helpers
 
-  echo "[ci] reference-configs projection"
+  echo "[ci] reference-configs generated regions"
   bun run check:reference-configs
 
   echo "[ci] workflow checks"

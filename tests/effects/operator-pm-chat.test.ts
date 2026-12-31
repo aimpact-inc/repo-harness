@@ -11,7 +11,7 @@ import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board
 import { unavailableDevActivitySnapshot } from '../../src/core/dev-activity/decode';
 import type { DevActivityPullRequest, DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
 import { decodeDirectionSnapshot, directionRoutePath, type DirectionSnapshotV1 } from '../../src/core/operator/direction';
-import { decodePmChatAccepted, decodePmChatView, decodeWhiteboardGoal, PM_CHAT_TOOLS, pmChatClaudeLaunchArgs, pmChatPath, whiteboardGoalPath, type PmChatTurnV1, type PmChatViewV1 } from '../../src/core/operator/pm-chat';
+import { decodePmChatAccepted, decodePmChatView, decodeWhiteboardGoal, PM_CHAT_TOOLS, pmChatClaudeLaunchArgs, pmChatHistory, pmChatPrompt, pmContextSourceIndex, pmChatPath, whiteboardGoalPath, type PmChatTurnV1, type PmChatViewV1 } from '../../src/core/operator/pm-chat';
 import { readBoardText } from '../../src/core/operator/whiteboard';
 import { pinNote } from '../../src/core/operator/whiteboard-edit';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
@@ -86,7 +86,7 @@ function activity(id: string, github: string | null = null): DevActivitySnapshot
 }
 
 async function start(script: Script, noteInterval?: number) {
-  const world = { github: 'owner/repo' as string | null | undefined, fault: null as string | null };
+  const world = { github: 'owner/repo' as string | null | undefined, fault: null as string | null, featureRepo: null as string | null };
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'pm-chat-')));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const [home, harness, repo] = [join(root, 'home'), join(root, 'rh'), join(root, 'repo')];
@@ -129,7 +129,7 @@ async function start(script: Script, noteInterval?: number) {
   const serve = async () => {
     const server = await startOperatorServer({
       port: 0, env, read_dev_activity: () => activity(id, world.fault), pm_chat: { open_session, run_process: github.run, read_github: () => world.github, note_interval_ms: noteInterval },
-      read_feature_tree: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_feature_tree', repository_id: id, collected_at: at, needs: [{ id: 'direction', name: 'See where it goes', journey: [], features: [
+      read_feature_tree: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_feature_tree', repository_id: world.featureRepo ?? id, collected_at: at, needs: [{ id: 'direction', name: 'See where it goes', journey: [], features: [
         { id: 'pm-chat', name: 'Talk with the PM', story: null, scenarios: [], excludes: ['releases'], cancelled: null, state: 'doing', features: [] }] }] } }),
       read_direction: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_direction', repository_id: id, collected_at: at, issue: { number: 41, title: 'Direction', url: URL_41, updated_at: '2026-12-30T00:00:00Z', body: BOARD_TEXT } } }),
     });
@@ -166,9 +166,57 @@ const errorCode = async (response: Response): Promise<[number, string]> => [resp
 const live = { old_text: '- **P14** [Assumed] M2 · [Manual trial]', new_text: '- **P14** [Decided · Owner] M2 · [Live trial]' };
 const reason = { why: 'The owner said so.', decided_by: 'owner', affects: 'nothing' };
 
+test('current-turn context packet is bounded and source data cannot replace the final owner message', () => {
+  const earlier = Array.from({ length: 20 }, (_, i): PmChatTurnV1 => ({
+    turn_id: randomUUID(), at: '2026-12-30T00:00:00.000Z', source: 'typed', quotes: [], prompt: `prior-${i}`, reply: 'reply', state: 'completed', changes: [], actions: [], tool: null,
+  }));
+  const base = { board_text: BOARD_TEXT, board: readBoardText(BOARD_TEXT), board_changes: [], work: 'x'.repeat(60_000),
+    now: '2026-12-31T00:00:00.000Z', last_turn: earlier.at(-1)!.at, history: pmChatHistory(earlier), quotes: [], features: [], source: 'typed' as const, text: 'Current owner request',
+    source_index: 'Feature tree: unavailable (direction_pending).\nCommitted documents: unavailable (docs_pending).',
+  };
+  const prompt = pmChatPrompt(base);
+  expect(pmChatPrompt(base)).toBe(prompt);
+  expect(prompt).toContain('# The whiteboard now (data)');
+  expect(prompt).toContain('Feature tree: unavailable (direction_pending).');
+  expect(prompt).toContain('Earlier turns are not evidence of current state');
+  expect(prompt).not.toContain('prior-7\n');
+  expect(prompt).toContain('prior-19');
+  expect(prompt).toContain(`${'x'.repeat(24_000)} [cut]`);
+  expect(prompt).not.toContain('x'.repeat(24_001));
+  expect(prompt).toEndWith('# The owner says\n\nCurrent owner request');
+});
+
+test('current-turn source index preserves observation provenance and rejects foreign projections', () => {
+  const at = '2026-12-30T00:00:00.000Z';
+  const whiteboard = { protocol: 1 as const, kind: 'operator_direction' as const, repository_id: 'repo-a', collected_at: at,
+    issue: { number: 41, title: 'Direction', url: URL_41, updated_at: at, body: BOARD_TEXT } };
+  const feature = { state: 'ready' as const, snapshot: { protocol: 1 as const, kind: 'operator_feature_tree' as const, repository_id: 'repo-a', collected_at: at,
+    needs: Array.from({ length: 14 }, (_, i) => ({ id: `n-${i}`, name: i === 0 ? `synthetic ghp_${'a'.repeat(36)}` : `Need ${i}`, journey: [], features: [] })) } };
+  const documents = { state: 'ready' as const, tree: { protocol: 1 as const, kind: 'operator_docs_tree' as const, repository_id: 'repo-a', ref: 'refs/remotes/origin/main', commit: 'b'.repeat(40), collected_at: at, files: [] } };
+  const current = pmContextSourceIndex({ repository_id: 'repo-a', whiteboard, feature, documents });
+  expect(current.feature).toBe(feature.snapshot);
+  expect(current.text).toContain(`cached observation ${at}`);
+  expect(current.text).toContain('2 more');
+  expect(current.text).not.toContain('Need 13');
+  expect(current.text).not.toContain('a'.repeat(36));
+  expect(current.text).toContain('b'.repeat(40));
+  const foreign = pmContextSourceIndex({ repository_id: 'repo-b', whiteboard, feature, documents });
+  expect(foreign.feature).toBeNull();
+  expect(foreign.text).toBe('Whiteboard: unavailable (repository mismatch).\nFeature tree: unavailable (repository mismatch).\nCommitted documents: unavailable (repository mismatch).');
+});
+
+test('a mismatched feature source is unavailable rather than another project context', async () => {
+  const h = await start(() => 'ok');
+  h.world.featureRepo = 'other-repository';
+  await h.say('What is going on?');
+  expect(h.prompts[0]).toContain('Feature tree: unavailable (repository mismatch).');
+  expect(h.prompts[0]).not.toContain('See where it goes');
+  expect(await h.say('quote this', ['feature:pm-chat'])).toEqual([409, 'quote_missing']);
+});
+
 test('the owner corrects an entry, the PM changes the board, and the page has the change at once', async () => {
   const h = await start(async ({ input, call }) => {
-    if (!input.includes('live')) return 'Nothing to change.';
+    if (!input.endsWith('# The owner says\n\nDo it with a live trial.')) return 'Nothing to change.';
     const answer = await call('change_board', { edits: [live], ...reason });
     expect(answer.isError).toBe(false);
     return 'P14 is a live trial now.';
@@ -185,10 +233,14 @@ test('the owner corrects an entry, the PM changes the board, and the page has th
   expect(readdirSync(join(h.harness, 'operator', 'whiteboard'))).toEqual([]);
   expect(h.github.argv.flat().some(arg => arg.includes('Live trial'))).toBe(false);
 
-  // The session goes on: the next message repeats neither the board, the work nor the earlier turn.
+  // Even when the native session is still open, the next message is self-contained.
   await h.say('Anything else?');
   expect(h.opened).toHaveLength(1);
-  expect(h.prompts[1]).toBe('# The owner says\n\nAnything else?');
+  expect(h.prompts[1]).toContain('# The whiteboard now (data)');
+  expect(h.prompts[1]).toContain('# The work now (data)');
+  expect(h.prompts[1]).toContain('# Earlier turns of this conversation (data)');
+  expect(h.prompts[1]).toEndWith('# The owner says\n\nAnything else?');
+  expect(h.github.comments).toHaveLength(1);
 });
 
 test('a message carries the board, the quoted module with its entries, and after a restart the last turns', async () => {
@@ -198,6 +250,9 @@ test('a message carries the board, the quoted module with its entries, and after
   expect(first).toStartWith(`# The whiteboard now (data)\n\n${BOARD_TEXT}`);
   expect(first).toContain('M2 (decided by the owner) Communication: A busy agent reads its mail after the current tools. Source: https://example.com/m2\n  - P13 (decided by the owner) Delivery route');
   expect(first).toContain('The goal: Let one person steer many agents with little attention.');
+  expect(first).toContain(`Whiteboard: ${URL_41} (updated `);
+  expect(first).toContain('Feature tree: docs/feature-tree.yaml (cached observation 2026-12-30T00:00:00.000Z); root needs: direction: See where it goes');
+  expect(first).toContain('Committed documents: unavailable (docs_pending).');
   expect(first).toEndWith('# The owner says\n\nWhat is this?');
   expect(first).not.toContain('Earlier turns');
 
@@ -213,7 +268,7 @@ test('a message carries the board, the quoted module with its entries, and after
   expect((await h.view()).turns).toHaveLength(2);
 });
 
-test('a message brings the state of the work when it is new or changed, and names what cannot be read', async () => {
+test('a message brings the state of the work each turn, and names what cannot be read', async () => {
   const h = await start(() => 'ok');
   const row = (number: number, title: string, closed_at: string | null = null) => ({ number, title, labels: ['ready'], updated_at: '2026-12-31T06:00:00Z', closed_at });
   let open = [row(7, 'Pinned notes')];
@@ -222,7 +277,8 @@ test('a message brings the state of the work when it is new or changed, and name
   expect(h.prompts[0]).toContain('Open issues, last changed first:\n- #7 Pinned notes [ready] (changed 2026-12-31T06:00Z)\n\nIssues closed lately:\n- #6 Installer [ready] (closed 2026-12-31T05:00Z)');
   expect(h.prompts[0]).toContain('Open pull requests of the owner\'s account:\n- #12 Chat with the PM (checks failure, changes requested)\n\nMerged in the last days:\n- #11 First page (merged 2026-12-30T10:00Z)\n\nLocal branches without a pull request:\n- notes (uncommitted changes)');
   await h.say('And now?');
-  expect(h.prompts[1]).not.toContain('# The work now');
+  expect(h.prompts[1]).toContain('# The work now');
+  expect(h.prompts[1]).toContain('Dev Activity cache observation: 2026-12-31T00:00:00.000Z');
   open = [];
   await h.say('And now?');
   expect(h.prompts[2]).toContain('Open issues, last changed first:\n- none');
@@ -480,7 +536,7 @@ test('a second operator gives a met note no second turn', async () => {
   cleanups.push(() => rmSync(harness, { recursive: true, force: true }));
   const text = pinNote(BOARD_TEXT, { on: 'P14', text: 'Ask two users first.', when: '#12 merged' });
   const issue = { number: 41, title: 'Direction', url: URL_41, updated_at: '2026-12-30T00:00:00Z', body: text };
-  const snapshot: DirectionSnapshotV1 = { protocol: 1, kind: 'operator_direction', repository_id: 'one', collected_at: '2026-12-30T00:00:00.000Z', issue };
+  const snapshot: DirectionSnapshotV1 = { protocol: 1, kind: 'operator_direction', repository_id: repoHarnessRepoIdFor(harness), collected_at: '2026-12-30T00:00:00.000Z', issue };
   const prompts: string[] = [];
   const host = () => {
     const env = { ...process.env, HOME: harness, REPO_HARNESS_HOME: harness };

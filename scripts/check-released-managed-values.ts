@@ -436,14 +436,16 @@ function tsGitignore(tree: TagTree): TsGitignore | null {
 // Global rules block
 // ---------------------------------------------------------------------------
 
-type RulesRecipe = 'encoded' | 'languages';
+type RulesRecipe = 'encoded' | 'languages' | 'languages-docs';
 const GLOBAL_RULES_PATH = 'src/cli/installer/global-context.ts';
 const GLOBAL_RULES_TEMPLATE = 'assets/reference-configs/global-working-rules.md';
+const CANONICAL_RULES_TEMPLATE = 'docs/reference-configs/global-working-rules.md';
 /** sha256 of the joined renderer functions -> recipe. */
 const GLOBAL_RULES_PINS = new Map<string, RulesRecipe>([
   ['786ef373e9441dea24e8201e98fa5cc4b1bbc9eacdd743df07773fda1b2696d8', 'encoded'], // v0.38.0 to v0.39.0
   ['d0fcce01ab2faf1f1b040c5609a894bb3d12a09b864b8a24d006fcd7c496889e', 'encoded'], // CRLF-normalized template read
   ['b910cc2a0d51848eb5c2199265c1bf1980f859d1f6ccdb0028513cb3e34f1f8b', 'languages'], // languages from src/core/host-config/reporting-languages.ts onward
+  ['a00ef0b2e789a9798530d937e07dda6fcf865011cf7e5975f2be4b5725bc50e9', 'languages-docs'], // canonical reference docs under docs/
 ]);
 const RULES_FUNCTIONS = ['languageInstruction', 'readGlobalRulesTemplate', 'renderCompletionSummaryLabel', 'encodeReportingLanguage', 'renderGlobalRules', 'renderGlobalRulesBlock'];
 const REPORTING_LANGUAGES_SOURCE = 'src/core/host-config/reporting-languages.ts';
@@ -471,13 +473,14 @@ function readTemplate(raw: string): string {
 
 /** The presets of a release and their instructions; since the `languages` recipe the release's own table lists them. */
 function presetInstructions(tree: TagTree, recipe: RulesRecipe): Readonly<Record<string, string>> {
-  if (recipe !== 'languages') return PRESET_INSTRUCTIONS;
+  if (recipe === 'encoded') return PRESET_INSTRUCTIONS;
   const rows = [...tree.read(REPORTING_LANGUAGES_SOURCE).matchAll(/^ {2}\{ id: '([\w-]+)', name: '[^']+', english: '([\w ]+)' \},$/gm)];
   if (rows.length === 0) throw new Error(`${tree.tag}: ${REPORTING_LANGUAGES_SOURCE} has no language rows`);
   return { follow: FOLLOW_INSTRUCTION, ...Object.fromEntries(rows.map(([, id, english]) => [id!, `Use ${english} to report to user.`])) };
 }
 
 interface RulesRenders {
+  readonly templatePath: string;
   readonly blocks: readonly string[];
   readonly customInstructionBlock: string;
 }
@@ -492,7 +495,8 @@ function globalRulesRenders(tree: TagTree): RulesRenders | null {
   const selfNote = requireValue(source.match(/^const GLOBAL_RULES_SELF_NOTE =\s*(['"])(.*?)\1;$/m)?.[2], tree.tag, 'GLOBAL_RULES_SELF_NOTE');
   const [labelEn, labelZh, prefix, suffix] = ['COMPLETION_SUMMARY_LABEL_EN', 'COMPLETION_SUMMARY_LABEL_ZH', 'REPORTING_LANGUAGE_PREFIX', 'REPORTING_LANGUAGE_SUFFIX']
     .map((name) => requireValue(stringConstant(source, name), tree.tag, name)) as [string, string, string, string];
-  const template = readTemplate(tree.read(GLOBAL_RULES_TEMPLATE));
+  const templatePath = recipe === 'languages-docs' ? CANONICAL_RULES_TEMPLATE : GLOBAL_RULES_TEMPLATE;
+  const template = readTemplate(tree.read(templatePath));
   const render = (preset: string, instruction: string): string => {
     const labelled = preset === 'zh-CN' || preset === 'zh-TW' ? template.replaceAll(labelEn, labelZh) : template;
     const rendered = labelled.replace(LANGUAGE_LINE, () => `- ${instruction}`).trim();
@@ -500,6 +504,7 @@ function globalRulesRenders(tree: TagTree): RulesRenders | null {
     return [begin, selfNote, header, rendered, end].join('\n');
   };
   return {
+    templatePath,
     blocks: Object.entries(presetInstructions(tree, recipe)).map(([preset, instruction]) => render(preset, instruction)),
     customInstructionBlock: render('custom', CUSTOM_INSTRUCTION_SENTINEL),
   };
@@ -778,8 +783,9 @@ export function buildReleasedManagedValues(repoRoot: string, refs?: readonly str
     const rules = globalRulesRenders(tree);
     for (const block of rules?.blocks ?? []) rulesBlocks.add(blockFingerprint(block));
     if (rules) customRulesBlocks.add(blockFingerprint(rules.customInstructionBlock));
-    if (tree.has(GLOBAL_RULES_TEMPLATE)) {
-      for (const [heading, text] of legacySections(readTemplate(tree.read(GLOBAL_RULES_TEMPLATE)))) addTo(legacy, heading, fingerprint(text));
+    const rulesTemplate = rules?.templatePath ?? GLOBAL_RULES_TEMPLATE;
+    if (tree.has(rulesTemplate)) {
+      for (const [heading, text] of legacySections(readTemplate(tree.read(rulesTemplate)))) addTo(legacy, heading, fingerprint(text));
     }
     for (const [key, content] of fleetRenders(tree)) addTo(fleet, key, fingerprint(content));
   }

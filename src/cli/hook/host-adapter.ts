@@ -12,7 +12,6 @@ import type { HookEvent, Route, RouteHost, RouteId } from './route-registry';
 interface HostCapabilities {
   readonly handoff: 'clear' | 'relaunch' | false;
   readonly sessionRecord: boolean;
-  readonly ask: boolean;
 }
 
 export interface HostAdapter {
@@ -21,7 +20,7 @@ export interface HostAdapter {
   readonly capabilities: HostCapabilities;
 }
 
-const LEGACY_CAPABILITIES: HostCapabilities = { handoff: false, sessionRecord: false, ask: false };
+const LEGACY_CAPABILITIES: HostCapabilities = { handoff: false, sessionRecord: false };
 
 function legacyAdapter(host: keyof typeof HOST_RENDERERS, capabilities: Partial<HostCapabilities>): HostAdapter {
   return {
@@ -197,13 +196,13 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
 }
 
 export const HOST_ADAPTERS: Readonly<Record<RouteHost, HostAdapter>> = Object.freeze({
-  claude: legacyAdapter('claude', { handoff: 'clear', sessionRecord: true, ask: true }),
+  claude: legacyAdapter('claude', { handoff: 'clear', sessionRecord: true }),
   codex: legacyAdapter('codex', { sessionRecord: true }),
   pi: legacyAdapter('pi', { handoff: 'clear', sessionRecord: true }),
   antigravity: {
     decode: decodeAntigravity,
     render: renderAntigravity,
-    capabilities: { handoff: 'relaunch', sessionRecord: true, ask: false },
+    capabilities: { handoff: 'relaunch', sessionRecord: true },
   },
 });
 

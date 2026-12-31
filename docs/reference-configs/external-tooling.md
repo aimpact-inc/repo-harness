@@ -349,7 +349,7 @@ not edit user Herdr config. Herdr.app is not a readiness
 requirement: it has no Intel macOS build.
 The root `repo-harness` skill requires the `herdr` skill on Codex and Claude.
 `rh install` and `rh update` put the caller-context policy in
-`assets/reference-configs/herdr-skill-context.md` before the hc manual from
+`docs/reference-configs/herdr-skill-context.md` before the hc manual from
 `hc --skill`. The shared renderer keeps the manual verbatim and rejects output
 that is not the hc manual. Both hosts receive the same generated skill. When Codex is selected, an existing
 shared copy at `~/.agents/skills/herdr` is also updated and checked because Codex

@@ -27,7 +27,7 @@ export function releasedRulesBlock(language: ReportingLanguage = { preset: 'en',
   const root = mkdtempSync(join(tmpdir(), 'released-rules-'));
   try {
     const template = readFileSync(join(import.meta.dir, '../fixtures/global-rules/released-v0.41.0-template.md'), 'utf8');
-    writeTree(root, { 'assets/reference-configs/global-working-rules.md': template });
+    writeTree(root, { 'docs/reference-configs/global-working-rules.md': template });
     return renderGlobalRulesBlock(root, language).replace(
       "sync overwrites edits inside the markers.", "sync keeps an edited block unchanged.",
     );

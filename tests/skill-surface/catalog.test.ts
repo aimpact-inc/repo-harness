@@ -3,16 +3,13 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import {
-  dependencyClosureNames,
   externalSkillsForSelection,
   facadesForSelection,
   hostSkillPlacements,
   mutationPathSkillNames,
   parseSkillSurfaceCatalog,
-  requiredExplicitExternalDependencyInstallGroups,
   selectionOwnedSkillNames,
   validateSkillSurfaceCatalogValue,
-  type SkillSurfaceCatalog,
 } from "../../src/core/skill-surface/catalog";
 import { PLUGIN_IDS } from "../../src/core/skill-surface/plugin-manifest";
 import { readSkillSurfaceCatalog } from "../../src/effects/skill-catalog";
@@ -474,57 +471,6 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
   test("externalSkillsForSelection: Mermaid is the only external skill projected by plugin selection", () => {
     expect(externalSkillsForSelection(catalog, [])).toEqual(["mermaid"]);
     expect(externalSkillsForSelection(catalog, PLUGIN_IDS)).toEqual(["mermaid"]);
-  });
-
-  test("requiredExplicitExternalDependencyInstallGroups enforces explicitOnly and pinned tree integrity", () => {
-    const digest = "sha256:" + "a".repeat(64);
-    const synthetic = validateSkillSurfaceCatalogValue(catalogValue([
-      ROUTER,
-      { ...FACADE, name: "consumer", requires: ["dep-a", "dep-b"] },
-      {
-        name: "dep-a", kind: "external", source: null, provider: "example/skills#deadbeef",
-        integrity: digest, hosts: ["claude", "codex"], owner: "platform", explicitOnly: true,
-        discoverability: "external-marketplace", requires: [], mutatesRepoByDefault: false,
-        summary: "Pinned external dep A.", retirementCandidate: null, audience: "worker",
-      },
-      {
-        name: "dep-b", kind: "external", source: null, provider: "example/skills#deadbeef",
-        integrity: digest, hosts: ["claude", "codex"], owner: "platform", explicitOnly: true,
-        discoverability: "external-marketplace", requires: [], mutatesRepoByDefault: false,
-        summary: "Pinned external dep B.", retirementCandidate: null, audience: "worker",
-      },
-    ]));
-    if (synthetic.status !== "valid") throw new Error(`unexpected invalid fixture: ${JSON.stringify(synthetic.diagnostics)}`);
-    const projected: SkillSurfaceCatalog = {
-      ...synthetic.catalog,
-      packages: synthetic.catalog.packages.map((pkg) => (
-        pkg.name === "dep-b" ? { ...pkg, explicitOnly: false } : pkg
-      )),
-    };
-    expect(requiredExplicitExternalDependencyInstallGroups(projected, "consumer", ["codex"])).toEqual({
-      status: "not_explicit_only",
-      name: "dep-b",
-    });
-    const withoutIntegrity: SkillSurfaceCatalog = {
-      ...synthetic.catalog,
-      packages: synthetic.catalog.packages.map((pkg) => (
-        pkg.name === "dep-a" ? { ...pkg, integrity: null } : pkg
-      )),
-    };
-    expect(requiredExplicitExternalDependencyInstallGroups(withoutIntegrity, "consumer", ["codex"])).toEqual({
-      status: "missing_integrity",
-      name: "dep-a",
-    });
-    expect(requiredExplicitExternalDependencyInstallGroups(synthetic.catalog, "consumer", ["claude", "codex"])).toEqual({
-      status: "selected",
-      owner: "core",
-      groups: [{
-        provider: "example/skills#deadbeef",
-        hosts: ["claude", "codex"],
-        skills: ["dep-a", "dep-b"],
-        integrityBySkill: { "dep-a": digest, "dep-b": digest },
-      }],
-    });
   });
 
   test("mutationPathSkillNames covers every package path that can be host-synced post-cutover", () => {

@@ -99,21 +99,29 @@ _ci_run_bun_tests_in_temporary_home() {
   ' "$isolation_module" --timeout "${BUN_TEST_TIMEOUT_MS:-60000}" --max-concurrency "${BUN_TEST_MAX_CONCURRENCY:-4}" "$@"
 }
 
-# Bun writes one JUnit report per test process into a run directory under the
-# ignored .ai/harness/runs/. Runs older than a week are removed; CI uploads the
-# directory. Age, not count, decides: concurrent and nested runs keep their own.
+# Bun writes one JUnit report per test process. GitHub owns the runner temp
+# directory through artifact upload; local runs get a private OS temp directory.
+# A caller-provided directory (including nested runs) keeps its own lifetime.
 _ci_prepare_junit_dir() {
   if [[ -n "${BUN_TEST_JUNIT_DIR:-}" ]]; then
-    mkdir -p "$BUN_TEST_JUNIT_DIR"
+    export BUN_TEST_JUNIT_DIR
+    node -e 'require("node:fs").mkdirSync(process.env.BUN_TEST_JUNIT_DIR, { recursive: true })'
     return
   fi
-  local base
-  base="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.ai/harness/runs/junit"
-  mkdir -p "$base" || return 1
-  find "$base" -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf {} + || return 1
-  BUN_TEST_JUNIT_DIR="$base/$(date -u +%Y%m%dT%H%M%SZ)-$$"
-  mkdir -p "$BUN_TEST_JUNIT_DIR" || return 1
+  BUN_TEST_JUNIT_DIR="$(node -e '
+    const { mkdirSync, mkdtempSync } = require("node:fs");
+    const { join } = require("node:path");
+    const runnerTemp = process.env.RUNNER_TEMP;
+    if (runnerTemp) {
+      const base = join(runnerTemp, "rh-ci-junit");
+      mkdirSync(base, { recursive: true });
+      process.stdout.write(mkdtempSync(join(base, "run-")));
+    } else {
+      process.stdout.write(mkdtempSync(join(require("node:os").tmpdir(), "rh-ci-junit-")));
+    }
+  ')" || return $?
   export BUN_TEST_JUNIT_DIR
+  echo "[ci] JUnit reports: $BUN_TEST_JUNIT_DIR"
 }
 
 run_bun_test_file() {

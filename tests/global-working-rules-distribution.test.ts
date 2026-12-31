@@ -27,7 +27,7 @@ import { withTempRepo } from "./helpers/repo-fixture";
 
 const ROOT = join(import.meta.dir, "..");
 const workflow = renderHarnessWorkflowBlock(ROOT);
-const TEMPLATE_PATH = "assets/reference-configs/global-working-rules.md";
+const TEMPLATE_PATH = "docs/reference-configs/global-working-rules.md";
 const ASSETS_TEMPLATE = join(ROOT, TEMPLATE_PATH);
 const MOVED_SECTIONS = ["Sub-agent Delegation", "Peer Harness Collaboration", "Review Trigger Discipline"];
 
@@ -202,7 +202,7 @@ describe("global working rules distribution", () => {
   test.each([false, true])("syncs a v0.41.0 file with its original reporting language and copies only edits (edited=%s)", (edited) => {
     withTempRepo("rh-released-global-rules", (fixture) => {
       const templatePath = join(fixture, TEMPLATE_PATH);
-      mkdirSync(join(fixture, "assets/reference-configs"), { recursive: true });
+      mkdirSync(join(fixture, "docs/reference-configs"), { recursive: true });
       writeFileSync(templatePath, releasedTemplate);
       const language = { preset: "en", instruction: "Use English to report to user." } as const;
       const oldBlock = releasedRulesBlock(language);
@@ -306,10 +306,10 @@ describe("global working rules distribution", () => {
     withTempRepo("rh-workflow-update", (root) => {
       const home = join(root, "home");
       const hosts = ["claude", "codex", "pi", ...(process.platform === "win32" ? [] : ["antigravity"] as const)] as const;
-      const dir = join(root, "assets/reference-configs");
+      const dir = join(root, "docs/reference-configs");
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(root, TEMPLATE_PATH), readFileSync(ASSETS_TEMPLATE));
-      const template = "assets/reference-configs/harness-workflow.md";
+      const template = "docs/reference-configs/harness-workflow.md";
       writeFileSync(join(root, template), readFileSync(join(ROOT, template), "utf8").replaceAll("\r\n", "\n").replace("# repo-harness Workflow\n\nThese", "# Previous workflow\n\nThese"));
       const gate = openHostConfigGate({ env: { HOME: home } });
       expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(root, home, hosts, "en"), home).status).toBe("ok");

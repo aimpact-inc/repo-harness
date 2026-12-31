@@ -127,8 +127,11 @@ bun test
 
 ### Success looks like this
 
-In a new repository, init writes `.ai/harness/policy.json`, the former
-`.ai/harness/workflow-contract.json` marker and a managed `.gitignore` block.
+In a new repository, init writes `.ai/harness/policy.json` and a managed
+`.gitignore` block. Hooks installed by repo-harness 0.44.0 and newer recognize
+the policy alone. Upgrade any older host with `rh update` and start a fresh
+session before using the repository. An existing former marker is preserved;
+a marker-only repository must run `rh init --repo <path>` to install its policy.
 It also creates `.ai/context/capabilities.json` for a registry repository.
 The repository owns `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and `package.json`.
 Init leaves them alone. Existing scripts and `private` keep their values.
@@ -1252,8 +1255,8 @@ rh docs show harness-overview
 
 Hook handler changes go to `src/cli/hook/`. Operator helpers live in
 `scripts/` and run through `rh run <helper>`. Reference docs are canonical under
-`assets/reference-configs/` and projected into `docs/reference-configs/`;
-`bun run check:reference-configs` verifies that projection.
+`docs/reference-configs/`; `package.json` lists the shipped subset.
+`bun run check:reference-configs` verifies the generated regions.
 
 ## Acknowledgements and dependency shape
 

@@ -1,11 +1,10 @@
 #!/usr/bin/env bun
-import { existsSync, lstatSync, readdirSync, readFileSync } from "fs";
+import { files as PACKAGE_FILES } from "../package.json";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 import {
   digestProjectionFiles,
   readProjectionFile,
-  sameProjectionBytes,
   writeProjectionFileAtomic,
   type ProjectionFileRecord,
 } from "../src/effects/source-projection";
@@ -24,8 +23,7 @@ type Mode = "check" | "write";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, "..");
-const CANONICAL_ROOT = join(REPO_ROOT, "assets", "reference-configs");
-const TARGET_ROOT = join(REPO_ROOT, "docs", "reference-configs");
+const CANONICAL_ROOT = join(REPO_ROOT, "docs", "reference-configs");
 /** The canonical doc whose resource table assets/tool-catalog.v1.json owns. */
 const CATALOG_DOC = "external-tooling.md";
 const CATALOG_BEGIN = "<!-- tool-catalog:resources:begin -->";
@@ -70,16 +68,11 @@ function parseMode(argv: string[]): Mode {
   return mode;
 }
 
-/**
- * Canonical inventory: every `.md` directly under assets/reference-configs.
- * docs/reference-configs may hold additional docs-only files (install profiles,
- * MCP guides, contract brief examples); those are outside the projection and
- * are neither checked nor removed.
- */
-export function referenceConfigInventory(root: string = CANONICAL_ROOT): string[] {
-  return readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => entry.name)
+/** Only the packaged reference docs that held the former generated projection. */
+export function referenceConfigInventory(): string[] {
+  const prefix = "docs/reference-configs/";
+  return PACKAGE_FILES.filter(path => path.startsWith(prefix) && path.endsWith(".md"))
+    .map(path => path.slice(prefix.length))
     .sort();
 }
 
@@ -196,14 +189,13 @@ function main(): void {
   const mode = parseMode(process.argv.slice(2));
   const inventory = referenceConfigInventory();
   if (inventory.length === 0) {
-    process.stderr.write("[reference-configs] canonical source has no markdown files\n");
+    process.stderr.write("[reference-configs] package has no canonical reference docs\n");
     process.exit(1);
   }
 
   const drift: string[] = [];
-  const blockedDrift: string[] = [];
 
-  // The generated regions are rendered into the canonical docs before projection.
+  // Preserve the authored prose and render only the marked regions.
   const regions = [
     { doc: CATALOG_DOC, label: "tool catalog", render: (markdown: string) => renderToolCatalogRegion(markdown, TOOL_CATALOG) },
     { doc: HAZARDS_DOC, label: "review hazards", render: (markdown: string) => renderHazardRegion(markdown, REVIEW_HAZARDS) },
@@ -214,7 +206,7 @@ function main(): void {
     const file = readProjectionFile(CANONICAL_ROOT, region.doc);
     const rendered = region.render(file.bytes.toString("utf8"));
     if (rendered !== file.bytes.toString("utf8")) {
-      drift.push(`${region.label} drift: assets/reference-configs/${region.doc}`);
+      drift.push(`${region.label} drift: docs/reference-configs/${region.doc}`);
       if (mode === "write") {
         writeProjectionFileAtomic(REPO_ROOT, join(CANONICAL_ROOT, region.doc), rendered, file.mode);
       }
@@ -225,62 +217,24 @@ function main(): void {
     readProjectionFile(CANONICAL_ROOT, name),
   );
 
-  for (const sourceFile of sourceFiles) {
-    const targetPath = join(TARGET_ROOT, sourceFile.relPath);
-    if (!existsSync(targetPath)) {
-      drift.push(`missing projected doc: docs/reference-configs/${sourceFile.relPath}`);
-      if (mode === "write") {
-        writeProjectionFileAtomic(REPO_ROOT, targetPath, sourceFile.bytes, "100644");
-      }
-      continue;
-    }
-
-    const targetStat = lstatSync(targetPath);
-    if (targetStat.isSymbolicLink()) {
-      const message = `target symlink is not allowed: docs/reference-configs/${sourceFile.relPath}`;
-      drift.push(message);
-      blockedDrift.push(message);
-      continue;
-    }
-    if (!targetStat.isFile()) {
-      const message = `target is not a file: docs/reference-configs/${sourceFile.relPath}`;
-      drift.push(message);
-      blockedDrift.push(message);
-      continue;
-    }
-
-    const targetBytes = readFileSync(targetPath);
-    if (!sameProjectionBytes(targetBytes, sourceFile.bytes)) {
-      drift.push(`content drift: docs/reference-configs/${sourceFile.relPath}`);
-      if (mode === "write") {
-        writeProjectionFileAtomic(REPO_ROOT, targetPath, sourceFile.bytes, "100644");
-      }
-    }
-  }
-
   if (mode === "check" && drift.length > 0) {
     for (const item of drift) process.stderr.write(`[reference-configs] ${item}\n`);
     process.stderr.write(
-      "[reference-configs] Edit assets/reference-configs/<doc>.md, assets/tool-catalog.v1.json, assets/review-hazards.v1.json or src/cli/hook/route-registry.ts, then run bun run sync:reference-configs.\n",
+      "[reference-configs] Edit docs/reference-configs/<doc>.md, assets/tool-catalog.v1.json, assets/review-hazards.v1.json or src/cli/hook/route-registry.ts, then run bun run sync:reference-configs.\n",
     );
-    process.exit(1);
-  }
-
-  if (mode === "write" && blockedDrift.length > 0) {
-    for (const item of blockedDrift) process.stderr.write(`[reference-configs] ${item}\n`);
     process.exit(1);
   }
 
   const digest = digestProjectionFiles(sourceFiles);
   if (mode === "write") {
     process.stdout.write(
-      `[reference-configs] projected ${sourceFiles.length} docs from assets/reference-configs to docs/reference-configs (${digest})\n`,
+      `[reference-configs] rendered generated regions in ${sourceFiles.length} packaged reference docs (${digest})\n`,
     );
     return;
   }
 
   process.stdout.write(
-    `[reference-configs] projection OK: ${sourceFiles.length} docs (${digest})\n`,
+    `[reference-configs] generated regions OK: ${sourceFiles.length} packaged reference docs (${digest})\n`,
   );
 }
 

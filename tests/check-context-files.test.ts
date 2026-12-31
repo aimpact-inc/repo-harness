@@ -52,7 +52,7 @@ describe("check-context-files helper integration", () => {
   ])("applies $flag to only the first md block, even without root context files", ({ flag, limit, oversized, trimmed }) => {
     withTempRepo("helper-check-context-files-managed-block", (cwd) => {
       copyHelpers(cwd);
-      const referenceDir = join(cwd, "assets", "reference-configs");
+      const referenceDir = join(cwd, "docs", "reference-configs");
       mkdirSync(referenceDir, { recursive: true });
       const template = join(referenceDir, "global-working-rules.md");
       const example = "```md\nOpt-in profile can exceed both limits.\n```\n";
@@ -63,7 +63,7 @@ describe("check-context-files helper integration", () => {
       writeFileSync(template, document(oversized));
       const failed = run("bash", args, cwd, defaultBudgetEnv);
       expect(failed.status).toBe(1);
-      expect(failed.stdout).toContain("[ContextScan] size-budget: assets/reference-configs/global-working-rules.md (managed block)");
+      expect(failed.stdout).toContain("[ContextScan] size-budget: docs/reference-configs/global-working-rules.md (managed block)");
 
       writeFileSync(template, document(trimmed));
       const passed = run("bash", args, cwd, defaultBudgetEnv);
@@ -75,13 +75,25 @@ describe("check-context-files helper integration", () => {
   test("caps the workflow at 2048 bytes independently of the general limit", () => {
     withTempRepo("helper-check-workflow", (cwd) => {
       copyHelpers(cwd);
-      const dir = join(cwd, "assets", "reference-configs");
+      const dir = join(cwd, "docs", "reference-configs");
       mkdirSync(dir, { recursive: true });
       const scan = (size: number) => {
         writeFileSync(join(dir, "harness-workflow.md"), "```md\n" + "a".repeat(size - 1) + "\n```\n");
         return run("bash", [script], cwd, defaultBudgetEnv).status;
       };
       expect([scan(2048), scan(2049)]).toEqual([0, 1]);
+    });
+  });
+
+  test("the packaged scanner does not impose a managed fence on a downstream reference document", () => {
+    withTempRepo("helper-check-context-downstream", (cwd) => {
+      const dir = join(cwd, "docs", "reference-configs");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "global-working-rules.md"), "# Project-owned guide\n");
+      writeFileSync(join(cwd, "AGENTS.md"), "# Project rules\n");
+      const res = run("bash", [join(repoRoot, script)], cwd, defaultBudgetEnv);
+      expect(res.status).toBe(0);
+      expect(res.stdout).not.toContain("managed-block:");
     });
   });
 
@@ -179,7 +191,7 @@ describe("check-context-files helper integration", () => {
         "Please double-check your work before replying.",
       ].join("\n") + "\n");
 
-      const refDir = join(cwd, "assets", "reference-configs");
+      const refDir = join(cwd, "docs", "reference-configs");
       mkdirSync(refDir, { recursive: true });
       const fence = "```";
       writeFileSync(join(refDir, "global-working-rules.md"), [
@@ -220,7 +232,7 @@ describe("check-context-files helper integration", () => {
         "[ContextScan] hygiene-warn: assets/skills/sample-skill/SKILL.md:3 (reasoning-scaffold): Think Out Loud while planning.",
         "[ContextScan] hygiene-warn: assets/skills/sample-skill/references/guide.md:2 (reasoning-scaffold): Use <brainstorm> tags first.",
         "[ContextScan] hygiene-warn: assets/skills/sample-skill/references/guide.md:3 (verification-ritual): Re-read every file before answering!",
-        "[ContextScan] hygiene-warn: assets/reference-configs/global-working-rules.md:5 (booster): NEVER FORGET to keep one authority.",
+        "[ContextScan] hygiene-warn: docs/reference-configs/global-working-rules.md:5 (booster): NEVER FORGET to keep one authority.",
       ]) {
         expect(advisory.stdout).toContain(expected);
       }

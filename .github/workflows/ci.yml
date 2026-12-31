@@ -312,7 +312,7 @@ jobs:
         with:
           # scripts/report-ci.ts reads this report to key repair issues by test.
           name: junit-affected-shard-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: .ai/harness/runs/junit
+          path: ${{ runner.temp }}/rh-ci-junit
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
@@ -430,7 +430,7 @@ jobs:
       # Only the daily run on main writes the durations cache; pull request runs restore it.
       - id: durations
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
-        run: bun scripts/select-test-suite.ts durations .ai/harness/runs/junit "$RUNNER_TEMP/test-durations.json"
+        run: bun scripts/select-test-suite.ts durations "$RUNNER_TEMP/rh-ci-junit" "$RUNNER_TEMP/test-durations.json"
       - uses: actions/cache/save@v4
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.durations.outcome == 'success' }}
         with:
@@ -441,7 +441,7 @@ jobs:
         with:
           # scripts/report-ci.ts reads this report to key repair issues by test.
           name: junit-daily-${{ github.run_attempt }}
-          path: .ai/harness/runs/junit
+          path: ${{ runner.temp }}/rh-ci-junit
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14

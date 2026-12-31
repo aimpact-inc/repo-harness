@@ -13,7 +13,7 @@ function renderedManagedBlock(): string {
 
 describe("required herdr peer-harness guidance", () => {
   test("the Herdr reference keeps terminal targeting and authorization limits", () => {
-    const reference = readFileSync(join(ROOT, "assets/reference-configs/herdr-notify.md"), "utf-8");
+    const reference = readFileSync(join(ROOT, "docs/reference-configs/herdr-notify.md"), "utf-8");
     expect(reference).toContain(PEER_HARNESS_HEADING);
     expect(reference).toContain("Never target the UI-focused terminal by default");
     expect(reference).not.toContain("{{#IF");

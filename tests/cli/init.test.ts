@@ -114,7 +114,7 @@ function snapshotTree(root: string): Record<string, string> {
 function setupFakeSource(root: string): void {
   mkdirSync(join(root, "scripts"), { recursive: true });
   mkdirSync(join(root, "assets"), { recursive: true });
-  mkdirSync(join(root, "assets", "reference-configs"), { recursive: true });
+  mkdirSync(join(root, "docs", "reference-configs"), { recursive: true });
   // A real skill-surface manifest keeps this synthetic package tree loadable
   // exactly like the real repo.
   mkdirSync(join(root, "assets", "skill-commands"), { recursive: true });
@@ -129,7 +129,7 @@ function setupFakeSource(root: string): void {
   symlinkSync(join(ROOT, "src"), join(root, "src"), "dir");
   copyFileSync(join(ROOT, "assets", "workflow-contract.v1.json"), join(root, "assets", "workflow-contract.v1.json"));
   writeFileSync(
-    join(root, "assets", "reference-configs", "global-working-rules.md"),
+    join(root, "docs", "reference-configs", "global-working-rules.md"),
     [
       "# Global Working Rules",
       "",

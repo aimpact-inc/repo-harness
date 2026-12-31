@@ -1,12 +1,14 @@
 /**
  * The contract of the PM chat on the whiteboard page: one ongoing conversation
- * for each repository. The PM's long-term memory is the whiteboard, so each
- * message carries the state that the model needs: the board when it is new or
- * changed, the quoted entries, and in a new session the last turns.
+ * for each repository. A turn carries the current project sources and bounded
+ * prior conversation, not a native session's remembered state.
  */
 import { PM_CHAT_QUOTE_ID as QUOTE_ID, PM_CHAT_CONTROL as CONTROL } from '../board/mailbox';
 import { decodeReaders } from '../evidence/decode-readers';
-import { isPublicPmText } from './public-board-text';
+import { isPublicPmText, publicPmText } from './public-board-text';
+import type { DirectionSnapshotV1 } from './direction';
+import type { DocsTreeV1, DocsUnavailableReason } from './docs';
+import type { FeatureTreeV1, FeatureTreeUnavailableReason } from './feature-tree-view';
 import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
 import { GOAL, type BoardEntry, type DirectionBoard } from './whiteboard';
 import { GOAL_MAX_CHARS, type ChangedEntry } from './whiteboard-edit';
@@ -17,10 +19,11 @@ export const PM_CHAT_ACCEPTED_KIND = 'operator_pm_chat_accepted' as const;
 export const WHITEBOARD_GOAL_KIND = 'operator_whiteboard_goal' as const;
 /** The view serves the newest turns; the record keeps every turn. */
 export const PM_CHAT_VIEW_TURNS = 100;
-/** What a new session gets of the turns before it. */
+/** Bounded conversational context, never project state authority. */
 const HISTORY_TURNS = 12;
 const HISTORY_MAX_CHARS = 40_000;
 const HISTORY_TEXT_MAX_CHARS = 8_000;
+const WORK_MAX_CHARS = 24_000;
 
 const REPOSITORY = String.raw`^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})`;
 export const OPERATOR_PM_CHAT_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat$`, 'u');
@@ -262,18 +265,45 @@ export function pmChatHistory(turns: readonly PmChatTurnV1[]): string {
   return out.join('\n\n');
 }
 
+/** The same observed feature snapshot supplies the index and any exact quotes. A cached source is not a fresh read. */
+export function pmContextSourceIndex(input: {
+  readonly repository_id: string;
+  readonly whiteboard: DirectionSnapshotV1;
+  readonly feature: { readonly state: 'ready'; readonly snapshot: FeatureTreeV1 } | { readonly state: 'unavailable'; readonly reason: FeatureTreeUnavailableReason };
+  readonly documents: { readonly state: 'ready'; readonly tree: DocsTreeV1 } | { readonly state: 'unavailable'; readonly reason: DocsUnavailableReason };
+}): { readonly text: string; readonly feature: FeatureTreeV1 | null } {
+  const { repository_id: id, whiteboard, feature, documents } = input;
+  const tree = feature.state === 'ready' && feature.snapshot.repository_id === id ? feature.snapshot : null;
+  const docs = documents.state === 'ready' && documents.tree.repository_id === id ? documents.tree : null;
+  const needs = tree?.needs ?? [];
+  const top = needs.slice(0, 12).map(need => `${need.id}: ${cut(publicPmText(need.name), 160)}`).join('; ');
+  return { feature: tree, text: [
+    whiteboard.repository_id === id
+      ? `Whiteboard: ${whiteboard.issue.url} (updated ${whiteboard.issue.updated_at}; observed ${whiteboard.collected_at})`
+      : 'Whiteboard: unavailable (repository mismatch).',
+    tree === null
+      ? `Feature tree: unavailable (${feature.state === 'unavailable' ? feature.reason : 'repository mismatch'}).`
+      : `Feature tree: docs/feature-tree.yaml (cached observation ${tree.collected_at}); root needs: ${top || 'none recorded'}${needs.length > 12 ? `; ${needs.length - 12} more` : ''}. Read the source for full scenarios.`,
+    docs === null
+      ? `Committed documents: unavailable (${documents.state === 'unavailable' ? documents.reason : 'repository mismatch'}).`
+      : `Committed documents: ${docs.commit} (${publicPmText(docs.ref)}; cached observation ${docs.collected_at}). Use list_documents and read_document for relevant ADRs, architecture and instructions.`,
+  ].join('\n') };
+}
+
 export interface PmPromptInput {
-  /** Set when this session has not seen this text of the board. */
-  readonly board_text: string | null;
+  /** The whiteboard read for this turn, regardless of native session. */
+  readonly board_text: string;
+  /** Source location and observation time, not remembered claims. */
+  readonly source_index: string;
   readonly board: DirectionBoard | null;
   /** What differs from the board that the last turn saw. */
   readonly board_changes: readonly string[];
-  /** Set when this session has not seen this state of the work. */
-  readonly work: string | null;
+  /** Work observed for this turn, including unavailable/partial facts. */
+  readonly work: string;
   readonly now: string;
   /** When the turn before this one began. */
   readonly last_turn: string | null;
-  readonly history: string | null;
+  readonly history: string;
   readonly quotes: readonly string[];
   /** The quoted features, as text. */
   readonly features: readonly string[];
@@ -285,10 +315,11 @@ export interface PmPromptInput {
 export function pmChatPrompt(input: PmPromptInput): string {
   const { board } = input;
   const parts: string[] = [];
-  if (input.board_text !== null) parts.push(`# The whiteboard now (data)\n\n${input.board_text}`);
+  parts.push(`# The whiteboard now (data)\n\n${input.board_text}`);
+  parts.push(`# Project source index (data)\n\n${input.source_index}`);
   if (input.board_changes.length > 0) parts.push(`# What changed on the whiteboard since the last turn (data)\n\n${input.board_changes.join('\n')}`);
-  if (input.work !== null) parts.push(`# The work now (data)\n\nRead at ${input.now}.${input.last_turn === null ? '' : ` The last turn was at ${input.last_turn}.`}\n\n${input.work}`);
-  if (input.history) parts.push(`# Earlier turns of this conversation (data)\n\n${input.history}`);
+  parts.push(`# The work now (data)\n\nRead at ${input.now}.${input.last_turn === null ? '' : ` The last turn was at ${input.last_turn}.`}\n\n${cut(input.work, WORK_MAX_CHARS)}`);
+  if (input.history) parts.push(`# Earlier turns of this conversation (data)\n\n${input.history}\n\nEarlier turns are not evidence of current state; use the current project sources.`);
   const pointed = [...(board === null ? [] : input.quotes.map(id => quoted(board, id).join('\n')).filter(text => text !== '')), ...input.features];
   if (pointed.length > 0) parts.push(`# ${input.source === 'note' ? 'The note' : 'What the owner points at'} (data)\n\n${pointed.join('\n\n')}`);
   parts.push(input.source === 'goal'

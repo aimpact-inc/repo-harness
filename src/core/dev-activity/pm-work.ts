@@ -41,6 +41,7 @@ export function pmWorkText(activity: DevActivitySnapshotV2, repositoryId: string
   const parts = issues === null ? ['Issues: not readable now.'] : [
     section(`Open issues, last changed first${issues.more ? ', not all of them' : ''}`, issues.open.map(issueRow), issues.more ? '- none among the last changed' : '- none'), section('Issues closed lately', issues.closed.map(issueRow), '- none among the last changed'),
   ];
+  parts.push(`Dev Activity cache observation: ${activity.collected_at ?? 'not observed'} (pull requests and branches).`);
   const repository = activity.repositories.find(each => each.repository_id === repositoryId);
   if (repository === undefined) return [...parts, 'Pull requests and branches: not readable now.'].join('\n\n');
   const items = activity.items.filter(item => item.repository_id === repositoryId);

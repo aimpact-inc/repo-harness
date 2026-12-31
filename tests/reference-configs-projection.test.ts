@@ -8,8 +8,7 @@ import { REVIEW_HAZARDS, REVIEW_HIGH_LIST } from "../src/core/board/acceptance-g
 import { ROUTES, routesForHost } from "../src/cli/hook/route-registry";
 
 const ROOT = join(import.meta.dir, "..");
-const SOURCE_DIR = join(ROOT, "assets/reference-configs");
-const PROJECTION_DIR = join(ROOT, "docs/reference-configs");
+const SOURCE_DIR = join(ROOT, "docs/reference-configs");
 
 function markdownFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true })
@@ -18,65 +17,24 @@ function markdownFiles(dir: string): string[] {
     .sort();
 }
 
-describe("reference-configs projection", () => {
-  // This loop replaces the scattered per-file equality assertions that used to live in
-  // readme-dx / ux-feature-guardrail / global-working-rules-distribution / sprint-backlog.
-  // It reads the filesystem directly rather than importing scripts/sync-reference-configs.ts,
-  // so it stays an independent guard instead of restating the tool's own logic.
-  test("every assets/reference-configs doc has a byte-identical docs/reference-configs projection", () => {
-    const sources = markdownFiles(SOURCE_DIR);
-    expect(sources.length).toBeGreaterThan(0);
-
-    const drift: string[] = [];
-    for (const name of sources) {
-      const projectionPath = join(PROJECTION_DIR, name);
-      if (!existsSync(projectionPath)) {
-        drift.push(`missing projection: docs/reference-configs/${name}`);
-        continue;
-      }
-      if (!readFileSync(projectionPath).equals(readFileSync(join(SOURCE_DIR, name)))) {
-        drift.push(`content drift: docs/reference-configs/${name}`);
-      }
-    }
-
-    expect(
-      drift,
-      "assets/reference-configs is the source; run bun run sync:reference-configs after editing it",
-    ).toEqual([]);
+describe("canonical reference configs", () => {
+  test("the package lists only runtime reference docs, with no duplicate source", () => {
+    expect(existsSync(join(ROOT, "assets/reference-configs"))).toBe(false);
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { files: string[] };
+    const docsOnly = ["dot-review-protocol.md", "long-run-continuation.md", "rh-command-allowlist.md"];
+    const canonical = markdownFiles(SOURCE_DIR).filter(name => !docsOnly.includes(name));
+    const packed = pkg.files.filter(path => path.startsWith("docs/reference-configs/")).map(path => path.slice("docs/reference-configs/".length)).sort();
+    expect(packed).toEqual(canonical);
+    for (const name of docsOnly) expect(existsSync(join(SOURCE_DIR, name))).toBe(true);
   });
 
-  // #1227 retired six duplicated flow documents. The projection accepts
-  // docs-only files, so a retired document that returns to docs/ would not
-  // fail the mirror test above. This list makes the retirement explicit.
-  const RETIRED_FLOW_DOCS = [
-    "handoff-protocol.md",
-    "workflow-orchestration.md",
-    "development-protocol.md",
-    "sprint-contracts.md",
-    "contract-brief-example.md",
-    "contract-brief-example-bugfix.md",
-  ];
-
-  test("retired flow docs stay out of both mirrors", () => {
-    const present: string[] = [];
-    for (const dir of [SOURCE_DIR, PROJECTION_DIR]) {
-      for (const name of RETIRED_FLOW_DOCS) {
-        if (existsSync(join(dir, name))) present.push(`${dir}/${name}`);
-      }
-    }
-    expect(present).toEqual([]);
-  });
-
-  // docs/reference-configs additionally carries docs-only material (install profiles,
-  // MCP guides) that never ships in assets. Those are outside the mirror by design, so
-  // the projection is one-directional and must not delete them.
-  test("docs-only reference configs stay outside the mirror", () => {
-    const sources = new Set(markdownFiles(SOURCE_DIR));
-    const docsOnly = markdownFiles(PROJECTION_DIR).filter((name) => !sources.has(name));
-    expect(docsOnly.length).toBeGreaterThan(0);
-    for (const name of docsOnly) {
-      expect(existsSync(join(SOURCE_DIR, name))).toBe(false);
-    }
+  // #1227 retired these six duplicated flow documents.
+  test("retired flow docs stay absent", () => {
+    const retired = [
+      "handoff-protocol.md", "workflow-orchestration.md", "development-protocol.md",
+      "sprint-contracts.md", "contract-brief-example.md", "contract-brief-example-bugfix.md",
+    ];
+    for (const name of retired) expect(existsSync(join(SOURCE_DIR, name))).toBe(false);
   });
 });
 
@@ -93,19 +51,15 @@ function section(markdown: string, heading: string): string {
 }
 
 describe("change hazard list", () => {
-  test("both flow mirrors hold one list with each hazard class", () => {
-    for (const dir of [SOURCE_DIR, PROJECTION_DIR]) {
-      const doc = readFileSync(join(dir, FLOW_DOC), "utf-8");
-      expect(doc.split("### Change hazards").length - 1).toBe(1);
-      const hazards = section(doc, "### Change hazards");
-      for (const marker of [
-        "`.github/`",
-        "release, publish, update or install script",
-        "credentials",
-      ]) {
-        expect(hazards, marker).toContain(marker);
-      }
-    }
+  test("the canonical flow holds one list with each hazard class", () => {
+    const doc = readFileSync(join(SOURCE_DIR, FLOW_DOC), "utf-8");
+    expect(doc.split("### Change hazards").length - 1).toBe(1);
+    const hazards = section(doc, "### Change hazards");
+    for (const marker of [
+      "`.github/`",
+      "release, publish, update or install script",
+      "credentials",
+    ]) expect(hazards, marker).toContain(marker);
   });
 
   test("assets/review-hazards.v1.json owns the hazard table: a hand edit or a list change is drift", () => {
@@ -125,7 +79,7 @@ describe("change hazard list", () => {
   });
 
   test("Review by risk and the external protocol link the shared list", () => {
-    const flow = readFileSync(join(PROJECTION_DIR, FLOW_DOC), "utf-8");
+    const flow = readFileSync(join(SOURCE_DIR, FLOW_DOC), "utf-8");
     const highRow = flow.split("\n").find((line) => line.startsWith("| High |"));
     expect(highRow).toContain(`(${HAZARD_ANCHOR})`);
     expect(section(flow, "### External PR flow")).toContain(`(${HAZARD_ANCHOR})`);
@@ -151,9 +105,7 @@ const HOOK_DOC = "hook-operations.md";
 describe("hook route table projection", () => {
   test("src/cli/hook/route-registry.ts owns the route summary and table: a hand edit, registry change, or missing marker is drift", () => {
     const doc = readFileSync(join(SOURCE_DIR, HOOK_DOC), "utf-8");
-    const projected = readFileSync(join(PROJECTION_DIR, HOOK_DOC), "utf-8");
     expect(renderHookRoutesRegion(doc, ROUTES)).toBe(doc);
-    expect(projected).toBe(doc);
 
     const authority = section(doc, "## Hook Authority Map");
     expect(authority).toContain(`lists the ${ROUTES.length} entries of \`ROUTES\``);
@@ -206,7 +158,7 @@ interface CodexPrefixRule {
   readonly decision: CodexDecision;
 }
 
-const ALLOWLIST_DOC = join(PROJECTION_DIR, "rh-command-allowlist.md");
+const ALLOWLIST_DOC = join(SOURCE_DIR, "rh-command-allowlist.md");
 const CODEX_PRECEDENCE: Record<CodexDecision, number> = { allow: 1, prompt: 2, forbidden: 3 };
 
 function applyUnifiedDiff(block: string): { readonly before: string; readonly after: string } {

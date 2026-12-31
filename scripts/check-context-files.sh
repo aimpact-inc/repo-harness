@@ -55,8 +55,14 @@ max_bytes="${max_bytes:-$(positive_limit RH_CONTEXT_MAX_BYTES "${RH_CONTEXT_MAX_
 max_lines="${max_lines:-$(positive_limit RH_CONTEXT_MAX_LINES "${RH_CONTEXT_MAX_LINES-$default_max_lines}")}"
 
 issues=0
-global_rules=assets/reference-configs/global-working-rules.md
-workflow=assets/reference-configs/harness-workflow.md
+global_rules=docs/reference-configs/global-working-rules.md
+workflow=docs/reference-configs/harness-workflow.md
+# These are package-owned templates, not a downstream project's reference docs.
+helper_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+if [[ "$(pwd -P)" != "$helper_root" ]]; then
+  global_rules=
+  workflow=
+fi
 managed_files=()
 prune_expr=(
   \( -path './.git' -o -path './node_modules' -o -path './_ref' -o -path './_ops' \

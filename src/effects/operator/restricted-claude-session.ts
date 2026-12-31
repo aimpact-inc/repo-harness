@@ -393,3 +393,18 @@ export async function openRestrictedClaudeSession(
     throw error;
   }
 }
+
+export const DEFAULT_CLAUDE_DISPOSE_TIMEOUT_MS = 10_000;
+
+/** A runtime whose dispose hangs must not keep its repository locked to one run or repair. */
+export async function disposeClaudeSessionBounded(
+  session: ClaudeSession,
+  timeoutMs: number = DEFAULT_CLAUDE_DISPOSE_TIMEOUT_MS,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    session.dispose().catch(() => {}),
+    new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+  ]);
+  clearTimeout(timer);
+}

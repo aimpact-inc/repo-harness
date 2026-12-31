@@ -16,7 +16,7 @@ import {
 } from '../../core/operator/architecture-steward';
 import { publicDevActivityText } from '../../core/public-projections/public-text';
 import type { ArchitectureConstraintEvidence } from './architecture-map-collector';
-import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
+import { disposeClaudeSessionBounded, openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 
 export type ArchitectureStewardHostFailure =
   | 'repair_not_found'
@@ -37,7 +37,6 @@ export interface ArchitectureStewardRuntimePort {
   readonly open: (runtime: ArchitectureRepairRuntimeId, options: ClaudeSessionOptions) => Promise<ClaudeSession>;
 }
 
-const DISPOSE_TIMEOUT_MS = 10_000;
 export const ARCHITECTURE_REPAIR_TURN_TIMEOUT_MS = 10 * 60_000;
 const MAX_RETAINED_REPAIRS = 32;
 
@@ -109,16 +108,6 @@ function redactSummary(raw: string): string {
   return cleaned.length <= 600 ? cleaned : `${cleaned.slice(0, 597)}...`;
 }
 
-/** A runtime whose dispose hangs must not keep its repository locked to one repair. */
-async function disposeBounded(session: ClaudeSession): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    session.dispose().catch(() => {}),
-    new Promise<void>(resolve => { timer = setTimeout(resolve, DISPOSE_TIMEOUT_MS); }),
-  ]);
-  clearTimeout(timer);
-}
-
 export function createArchitectureStewardHost(options: ArchitectureStewardHostOptions): ArchitectureStewardHost {
   const repairs = new Map<string, RepairRecord>();
   const activeByRepo = new Map<string, { readonly repair_id: string; readonly controller: AbortController }>();
@@ -183,7 +172,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
             appendSystemPrompt: SYSTEM_PROMPT,
           });
           if (closed) {
-            await disposeBounded(opened);
+            await disposeClaudeSessionBounded(opened);
             throw new ArchitectureStewardHostError('runtime_unavailable');
           }
           liveSessions.add(opened);
@@ -233,7 +222,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
         } finally {
           try {
             liveSessions.delete(session);
-            await disposeBounded(session);
+            await disposeClaudeSessionBounded(session);
             const evidence = await options.measure_constraints(input).catch(() => null);
             const packet = await options.read_drift(input, true, evidence?.snapshot ?? null).catch(() => null);
             record.verification = architectureRepairVerification(finding, packet, evidence?.section ?? null);
@@ -270,7 +259,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
       }
       await Promise.allSettled([...pendingWork]);
       activeByRepo.clear();
-      await Promise.allSettled([...liveSessions].map(disposeBounded));
+      await Promise.allSettled([...liveSessions].map(session => disposeClaudeSessionBounded(session)));
       liveSessions.clear();
     },
   };

@@ -2,14 +2,12 @@ import { ARCHITECTURE_CONTRACT_VERSION, type ArchitecturePorts } from '../../cor
 import { ARCHCTX_REQUIRED_VERSION } from '../../core/architecture/projection';
 import {
   archcontextResolveFailure,
-  archcontextResolveQueries,
   formatArchcontextCapabilityError,
   readArchcontextCapabilityAuthority,
   readArchcontextCapabilityContext,
   readArchcontextPathOwners,
   resolveArchcontextCapabilityPaths,
 } from './archcontext-owners';
-import { archcontextResolveFileCache } from './archcontext-resolve-cache';
 import { resolvePackageLocalArchctx } from './archctx-provider';
 
 /**
@@ -22,8 +20,6 @@ export const ARCHITECTURE_PROVIDERS: Pick<ArchitecturePorts, 'ownership' | 'disp
     readAuthority: readArchcontextCapabilityAuthority,
     readCapabilityContext: readArchcontextCapabilityContext,
     resolvePaths: resolveArchcontextCapabilityPaths,
-    resolveQueries: archcontextResolveQueries,
-    resolveCache: archcontextResolveFileCache,
     resolveFailure: archcontextResolveFailure,
     formatError: formatArchcontextCapabilityError,
   },
