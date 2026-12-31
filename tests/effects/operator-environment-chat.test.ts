@@ -505,6 +505,12 @@ describe('environment chat contract', () => {
       ...['+', '-', '> ', '1\t'].flatMap(prefix => ['password: {\n  a: 1,\n  "b": "hunter2"\n}', 'password:\n  a: hunter2'].map(text => text.replace(/^/gmu, prefix))),
       // The same text before each line, and text below a complete value.
       'INFO Password:\nINFO   hunter2', '# token:\n#   hunter2', '// token:\n//   a: hunter2', 'Client-Secret:\n []\n hunter2', 'Password: ""\n  hunter2', 'Client-Secret: 7 #hunter2', 'password:\n- # hunter2', 'token:# hunter2', 'secret:\n #hunter2',
+      // A list below a header with only a comment, a tag or an anchor.
+      ...['# keys', '&items', '!!seq', '!!seq &items # keys'].flatMap(mark => [`Send these headers\nContent-Type: application/json\nx-api-key: ${mark}\n- hunter2`, http(`apikey: ${mark}\n- hunter2`)]), 'Send these headers\nContent-Type: a\nx-api-key:\n  # keys\n- hunter2',
+      // The next lines of an object with the same or less indentation.
+      'auth: {\n+  user: a, password: hunter2', ' auth: {\n-  user: hunter2, password: hunter2\n+  user: a, password: hunter2\n }', 'app.yml:12: auth: {\napp.yml:13:  user: a, password: hunter2', 'auth: { user: a,\nhost: b, password: hunter2 }', 'passwords: [{ a: b,\nc: d }, hunter2]', 'token: {a: b\npassword: hunter2',
+      'token: {name: a, type: "Bearer hunter2"}', '{"token":{"type":"Bearer hunter2"}}', 'passwords: "12345hunter2"',
+      'passwords:\n  - {name: a, value: hunter2}', 'token:\n  {name: a, b: "hunter2, c"}', '{"token":{"name":\n"a","b":\n"hunter2"}', 'use `Api-Key: 123456hunter2` here',
       // A plural name with one value.
       'passwords: hunter2', 'api_tokens: "hunter2"', '{"passwords": "hunter2"}', 'secrets: hunter2 # c\n}', 'x: {api_keys: hunter2, b: c',
       // Escapes and parts of a name.
@@ -521,7 +527,7 @@ describe('environment chat contract', () => {
     }
     for (const text of [
       ...['true', 'false', 'null', '12', '[]', '{}', '["${A}"]', '{"a": 1}'].map(value => `{\n  "password": ${value}, "n": 1\n}`),
-      'api_keys: 4096', '{"api_keys": "4096"}', 'secrets: inherit', 'tokens: 4096', 'list.map(token => { return ok; })', 'token: {type: string, max: 12}', 'password: {a: $x, b: "${y}"}', 'passwords: [{name: "ok", id: 12}]', 'imagePullSecrets:\n- name: regcred', '{"token":{"type":"string","description":"The key"}}', 'token: {name: "a b", id: x', 'token:\n  name: a\n  id: b\n}', 'auth: # note\n  name: a', 'Client-Secret: 7 # note',
+      'api_keys: 4096', 'secrets: inherit', 'tokens: 4096', 'list.map(token => { return ok; })', 'token: {type: string, max: 12}', 'password: {a: $x, b: "${y}"}', 'passwords: [{name: "ok", id: 12}]', 'imagePullSecrets:\n- name: regcred', 'imagePullSecrets:\n  - {name: regcred}', 'token:\n  {name: "a b", id: 5}', '{"token":{"name":\n  "a"}}', 'password = { value = "$x", a = 1_000, b = +1, c = 0xff, d = inf, e = 10:20:30 }', 'password = [1_000, 2026-01-01]', '{"token":{"type":"string","description":"The key"}}', 'token: {name: "a b", id: x', 'token:\n  name: a\n  id: b\n}', 'auth: # note\n  name: a', 'Client-Secret: 7 # note',
       'Api-Key: ${VAR},', 'Client-Secret: 5,', 'x-api-key: ${VAR},', 'x-api-key: true,', 'x-api-key: 5,', 'db-password: $PW;', 'authorization: $PW,', 'db-password: 25 # note', 'x-api-key: {{ .Values.token | quote }}',
       'password: $PW #comment', 'password: true #comment', 'password: 5 #comment', 'Password: the password of the account', 'Password:\n- see the docs', 'RECOVER_KEY="$2"',
       'a: &x\n  b: 1\nc: *x', '- Authorization: the owner approved pinning archctx 0.5.13 and preparing this release.',
@@ -533,6 +539,15 @@ describe('environment chat contract', () => {
       [JSON.stringify({ password: { value: '\\hunter2' } }), '{"password":{"value":"[REDACTED]"}}'], [JSON.stringify({ password: { value: '"hunter2\\' } }), '{"password":{"value":"[REDACTED]"}}'],
       ['[api]\nkey = "\\\\hunter2"', '[api]\nkey = "[REDACTED]"'], ['password = [1, 4068]', 'password = [1, 4068]'],
     ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
+    for (const text of ['passwords: "1234567890"', '{"api_keys": "1234567890"}']) expect(publicEnvironmentChatText(text, null)).toContain(': "[REDACTED]"');
+    expect(publicEnvironmentChatText("[api]\nauthorization = [''''\nhunter2password: , ''', 'b']", null)).toBe("[api]\nauthorization = ['''[REDACTED]''', '[REDACTED]']");
+    // The mask of a path or a cookie keeps the escape after it.
+    for (const text of ['/x"y', 'Cookie: "hunter2"', '{"path":"/x"}', '  cookie: &a\n    - "hunter2"']) for (const raw of [JSON.stringify({ text }), JSON.stringify({ text: JSON.stringify({ text }) })]) {
+      const shown = publicEnvironmentChatText(raw, null);
+      expect(shown).not.toContain('hunter2');
+      expect(Object.keys(JSON.parse(shown))).toEqual(['text']);
+    }
+    expect(publicEnvironmentChatText('use `Api-Key: 123456` here', null)).toBe('use `Api-Key: [REDACTED]` here');
     // A complete mask of the shared rules stays, so the text is not withheld.
     expect(publicEnvironmentChatText(`TOKEN='sk-${'hunter2'.repeat(4)}'`, null)).toBe("TOKEN='sk-[REDACTED]'");
     expect(publicEnvironmentChatText('INFO a: 1\nINFO: Proxy-Authorization: hunter2', null)).toBe('INFO a: 1\nINFO: Proxy-Authorization: [REDACTED]');
