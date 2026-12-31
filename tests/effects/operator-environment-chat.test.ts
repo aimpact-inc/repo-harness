@@ -32,7 +32,7 @@ import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import type { SetupCheck, SetupSnapshotV2 } from '../../src/core/setup/types';
 import { createEnvironmentChatHost, type EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
-import { environmentChatTools, slashPath, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from '../../src/effects/operator/environment-chat-tools';
+import { environmentChatTools, pendingSeatTiersTurn, slashPath, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from '../../src/effects/operator/environment-chat-tools';
 import { sharedSettingsRefusal } from '../../src/effects/operator/global-cli';
 import { openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSessionOptions } from '../../src/effects/operator/restricted-claude-session';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
@@ -200,7 +200,7 @@ describe('environment chat contract', () => {
     const turn = (fields: Record<string, unknown> = {}) => ({
       turn_id: randomUUID(), source: 'typed', action_id: null, prompt: 'p', state: 'completed', reply: 'r', tools: [], recheck: null, ...fields,
     });
-    const view = (turns: unknown[], active: string | null = null) => ({ protocol: 1, kind: 'repo-harness.environment-chat', session_id: randomUUID(), runtime: 'claude', active_turn: active, turns });
+    const view = (turns: unknown[], active: string | null = null) => ({ protocol: 1, kind: 'repo-harness.environment-chat', session_id: randomUUID(), runtime: 'claude', active_turn: active, pending_seat_tiers_turn: null, turns });
     expect(decodeEnvironmentChatView(view([turn({ reply: 'see ~/.repo-harness/config.json' })])).turns).toHaveLength(1);
     expect(() => decodeEnvironmentChatView(view([turn({ reply: 'see /etc/passwd' })]))).toThrow('environment_chat_invalid');
     expect(() => decodeEnvironmentChatView(view([turn({ prompt: `token ghp_${'b'.repeat(36)}` })]))).toThrow('environment_chat_invalid');
@@ -208,6 +208,10 @@ describe('environment chat contract', () => {
     const running = [turn({ state: 'running' }), turn({ state: 'running' })];
     expect(() => decodeEnvironmentChatView(view(running, (running[0] as { turn_id: string }).turn_id))).toThrow('environment_chat_invalid');
     expect(() => decodeEnvironmentChatView({ ...view([]), runtime: 'codex' })).toThrow('environment_chat_invalid');
+    const proposal = turn({ reply: 'Please confirm the table', tools: [{ name: 'preview_seat_tiers', category: 'read', state: 'ok', file: null, refusal: null }] });
+    const proposedId = (proposal as { turn_id: string }).turn_id;
+    expect(decodeEnvironmentChatView({ ...view([proposal]), pending_seat_tiers_turn: proposedId }).pending_seat_tiers_turn).toBe(proposedId);
+    expect(() => decodeEnvironmentChatView({ ...view([proposal]), pending_seat_tiers_turn: randomUUID() })).toThrow('environment_chat_invalid');
   });
 
   test('a recheck passes only when a ready snapshot no longer lists the check', () => {
@@ -889,7 +893,10 @@ describe('environment chat routes', () => {
   });
 
   test('the recheck after a repair turn never shows a failed check as passed', async () => {
-    const h = await startChat(({ say }) => { say('done'); });
+    const h = await startChat(async ({ say }) => {
+      await callServed(h.opened.at(-1)?.mcpServer, 'update_config_keys', { path: '~/.claude/settings.json', values: { hooks: {} } });
+      say('done');
+    });
     const start = async () => decodeEnvironmentChatAccepted(await (await send(h, MESSAGES, { runtime: 'claude', text: 'fix', source: 'repair_prefill', action_id: REPAIR.id })).json());
     const recheckOf = async (sessionId: string) => (await until(() => view(h, sessionId), value => {
       const recheck = value.turns.at(-1)?.recheck;
@@ -1061,27 +1068,39 @@ describe('environment chat repair acceptance', () => {
     60_000,
   );
 
-  test('a repair turn that leaves the drift ends still_failing and the view never shows passed', async () => {
+  test('a read-only repair turn that leaves the drift does not claim a repair or a passed recheck', async () => {
     const { h, check, settingsPath, driftedText } = await driftedChat(({ served }) => async ({ say, tool }) => {
       await tool('mcp__rh_environment__setup_check', '{}', () => served('setup_check', {}));
       await tool('mcp__rh_environment__read_config_file', JSON.stringify({ path: SETTINGS }), () => served('read_config_file', { path: SETTINGS }));
       say('The hooks look fixed now.');
     });
-    const turn = await sendRepair(h);
+    const accepted = decodeEnvironmentChatAccepted(await (await send(h, MESSAGES, {
+      runtime: 'claude', text: 'Issue: Claude Code global hook adapter', source: 'repair_prefill', action_id: CLAUDE_ADAPTER,
+    })).json());
+    const turn = (await until(() => view(h, accepted.session_id), value => value.active_turn === null, 3000)).turns.at(-1)!;
 
     expect(readFileSync(settingsPath, 'utf8')).toBe(driftedText);
     const after = await check(new AbortController().signal);
     expect(after.ok && after.snapshot.checks.find(entry => entry.id === CLAUDE_ADAPTER)?.status).toBe('needs_agent');
 
-    // The reply claims a fix, but the recheck decides: the turn completed and the check still fails.
+    // The reply claims a fix, but the ledger has no attempt; the real setup check still lists the issue.
     expect(turn.state).toBe('completed');
-    expect(turn.recheck).toEqual({ action_id: CLAUDE_ADAPTER, state: 'still_failing' });
+    expect(turn.recheck).toBeNull();
     expect(turn.tools.filter(tool => tool.category === 'write' || tool.category === 'repair')).toEqual([]);
     expect(h.ran).toEqual([]);
   }, 60_000);
 });
 
 describe('environment chat seat tiers', () => {
+  test('an invalid preview yields no confirmed turn without throwing', () => {
+    const dir = temporary('rh-envchat-invalid-preview-');
+    expect(pendingSeatTiersTurn(dir)).toBeNull();
+    writeFileSync(join(dir, 'seat-tiers.json'), '{broken');
+    expect(pendingSeatTiersTurn(dir)).toBeNull();
+    writeFileSync(join(dir, 'seat-tiers.json'), JSON.stringify({ turn_id: 'invalid', input: '', revision: '' }));
+    expect(pendingSeatTiersTurn(dir)).toBeNull();
+  });
+
   /** A HOME with worker seats that have no harness choice, and the real rh CLI. The PATH has no agent CLI, so no probe leaves the fixture. */
   function tiersChat(script: (served: (name: string, args?: Record<string, unknown>) => Promise<string>) => Script) {
     let refreshed = 0;
@@ -1117,7 +1136,7 @@ describe('environment chat seat tiers', () => {
 
   test('the repair turn only previews the table, and the confirmation turn writes it after a restart and clears the check', async () => {
     const errors: string[] = [];
-    const h = tiersChat(served => async ({ input }) => {
+    const h = tiersChat(served => async ({ input, say }) => {
       const attempt = (name: string, args?: Record<string, unknown>) => served(name, args).catch((error: Error) => { errors.push(JSON.parse(error.message).refused); });
       if (input === 'confirmed') { await served('apply_seat_tiers'); return; }
       await attempt('run_repair_action', { action_id: 'doctor.seat-tiers' });
@@ -1126,6 +1145,7 @@ describe('environment chat seat tiers', () => {
       expect(JSON.parse(read).guide).toContain('Worker guidance');
       expect(JSON.parse(await served('preview_seat_tiers', withChoices(read)))).toMatchObject({ added: [], removed: [] });
       await attempt('apply_seat_tiers');
+      say('**Proposed table**\n\n| Tier | Worker |\n| --- | --- |\n| normal | lean |\n\nPlease confirm the table.');
     });
     const before = readFileSync(h.config, 'utf8');
     expect(h.check().status).toBe('warn');
@@ -1134,11 +1154,15 @@ describe('environment chat seat tiers', () => {
     await h.host.settled();
     expect(errors).toEqual(['use_seat_tiers_tools', 'preview_required', 'confirmation_required']);
     expect(readFileSync(h.config, 'utf8')).toBe(before);
-    expect(h.host.view(id)!.turns[0]!.recheck).toEqual({ action_id: 'doctor.seat-tiers', state: 'still_failing' });
+    const previewed = h.host.view(id)!;
+    expect(previewed.pending_seat_tiers_turn).toBe(previewed.turns[0]!.turn_id);
+    expect(previewed.turns[0]!.recheck).toBeNull();
+    expect(h.refreshed()).toBe(0);
 
     const refreshed = h.refreshed();
     await h.host.close();
     const resumed = h.reopen();
+    expect(resumed.view(id)!.pending_seat_tiers_turn).toBe(previewed.turns[0]!.turn_id);
     await resumed.start(typed(id, 'confirmed'));
     await resumed.settled();
     expect(resumed.view(id)!.turns[1]!.tools).toEqual([{ name: 'apply_seat_tiers', category: 'repair', state: 'ok', file: null, refusal: null }]);
@@ -1146,15 +1170,19 @@ describe('environment chat seat tiers', () => {
     expect(seats.workers).toEqual(Object.fromEntries(Object.entries(FIXED_SEATS.workers).map(([seat, value]) => [seat, { ...value, harness: 'lean' }])));
     expect(seats.routing).toEqual(FIXED_SEATS.routing);
     expect(h.check().status).toBe('ok');
-    // The page reads the new state now, although a typed turn has no recheck.
+    // The actual typed apply consumes the same proposal and rechecks its setup action.
+    const applied = resumed.view(id)!;
+    expect(applied.pending_seat_tiers_turn).toBeNull();
+    expect(applied.turns[0]!.recheck).toEqual({ action_id: 'doctor.seat-tiers', state: 'passed' });
+    expect(applied.turns[1]!.recheck).toBeNull();
     expect(h.refreshed()).toBe(refreshed + 1);
   }, 60_000);
 
   test('a confirmed table waits while an older global rh is installed, and is written after its update', async () => {
     const refusals: { refused: string; message: string }[] = [];
-    const h = tiersChat(served => async ({ input }) => {
+    const h = tiersChat(served => async ({ input, say }) => {
       if (input === 'confirmed') await served('apply_seat_tiers').catch((error: Error) => { refusals.push(JSON.parse(error.message)); });
-      else await served('preview_seat_tiers', withChoices(await served('read_seat_tiers')));
+      else { await served('preview_seat_tiers', withChoices(await served('read_seat_tiers'))); say('Confirm the proposed table.'); }
     });
     globalRh(h.globalBin, 'echo 0.44.1');
     const before = readFileSync(h.config, 'utf8');
@@ -1168,6 +1196,7 @@ describe('environment chat seat tiers', () => {
     expect(readFileSync(h.config, 'utf8')).toBe(before);
 
     // The preview stays, so the next confirmation needs no new one.
+    expect(h.host.view(id)!.pending_seat_tiers_turn).toBe(h.host.view(id)!.turns[0]!.turn_id);
     globalRh(h.globalBin, `echo ${PACKAGE_VERSION}`);
     await h.host.start(typed(id, 'confirmed'));
     await h.host.settled();
@@ -1177,9 +1206,9 @@ describe('environment chat seat tiers', () => {
 
   test('a confirmed table is not written when the configuration changed after the preview', async () => {
     let refusal: { refused?: string } = {};
-    const h = tiersChat(served => async ({ input }) => {
+    const h = tiersChat(served => async ({ input, say }) => {
       if (input === 'confirmed') await served('apply_seat_tiers').catch((error: Error) => { refusal = JSON.parse(error.message); });
-      else await served('preview_seat_tiers', withChoices(await served('read_seat_tiers')));
+      else { await served('preview_seat_tiers', withChoices(await served('read_seat_tiers'))); say('Confirm the proposed table.'); }
     });
     const { session_id: id } = await h.host.start(repair);
     await h.host.settled();
@@ -1189,6 +1218,8 @@ describe('environment chat seat tiers', () => {
     await h.host.settled();
     expect(refusal.refused).toBe('revision_conflict');
     expect(readFileSync(h.config, 'utf8')).toBe(changed);
+    expect(h.host.view(id)!.pending_seat_tiers_turn).toBeNull();
+    expect(h.host.view(id)!.turns[0]!.recheck).toBeNull();
   }, 60_000);
 });
 

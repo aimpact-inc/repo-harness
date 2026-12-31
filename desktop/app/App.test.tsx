@@ -837,6 +837,27 @@ describe("Environment chat headless UI", () => {
     expect(app.texts()).toContain(`draft:${prefill}`);
   });
 
+  test("a real pending proposal is not a failed repair and prepares a typed confirmation without sending", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 920, height: 860 });
+    await app.press("id:probe-pending-confirmation");
+    await app.press("id:environment-chat-open");
+    await app.type("id:environment-chat-input", "Fix worker tiers");
+    await app.press("id:environment-chat-send");
+    const confirm = "id:environment-chat-confirm-22222222-2222-4222-8222-222222222222";
+    await app.waitFor(confirm);
+    expect(app.shows("id:environment-chat-reply-22222222-2222-4222-8222-222222222222")).toBe(true);
+    expect(app.texts()).toContain(translate("en", "environment.chat.confirmation.waiting"));
+    expect(app.texts()).not.toContain(translate("en", "environment.chat.turn.completed"));
+    expect(app.texts()).not.toContain(translate("en", "environment.chat.recheck.still_failing"));
+    await app.press(confirm);
+    expect(app.texts()).toContain(`draft:${translate("en", "environment.chat.confirmation.message")}`);
+    expect(app.texts()).toContain("posts:1");
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-failure");
+    expect(app.texts()).toContain("last:typed:none:11111111-1111-4111-8111-111111111111");
+    expect(app.texts()).toContain("posts:2");
+  });
+
   test("settings that the app cannot read show the version mismatch and no empty runtime menu", async () => {
     const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     await app.press("id:probe-unreadable-settings");

@@ -53,6 +53,8 @@ export function environmentChatClaudeLaunchArgs(): readonly string[] {
 }
 
 export const ENVIRONMENT_CHAT_TEXT_MAX_CHARS = 8000;
+/** The setup check whose proposed table the owner confirms in a later typed turn. */
+export const ENVIRONMENT_SEAT_TIERS_ACTION = 'doctor.seat-tiers' as const;
 export const ENVIRONMENT_CHAT_SOURCES = Object.freeze(['typed', 'repair_prefill'] as const);
 export type EnvironmentChatSource = typeof ENVIRONMENT_CHAT_SOURCES[number];
 
@@ -654,12 +656,20 @@ export interface EnvironmentChatTurnV1 {
   readonly recheck: EnvironmentChatRecheckV1 | null;
 }
 
+/** A completed answer can only offer confirmation when its preview tool succeeded. */
+export function isEnvironmentSeatTiersPreview(turn: EnvironmentChatTurnV1): boolean {
+  return turn.state === 'completed' && turn.reply.trim() !== ''
+    && turn.tools.some(tool => tool.name === 'preview_seat_tiers' && tool.category === 'read' && tool.state === 'ok');
+}
+
 export interface EnvironmentChatViewV1 {
   readonly protocol: typeof ENVIRONMENT_CHAT_PROTOCOL;
   readonly kind: typeof ENVIRONMENT_CHAT_VIEW_KIND;
   readonly session_id: string;
   readonly runtime: EnvironmentChatRuntimeId;
   readonly active_turn: string | null;
+  /** The completed turn whose seat-tier preview is still available for owner confirmation. */
+  readonly pending_seat_tiers_turn: string | null;
   readonly turns: readonly EnvironmentChatTurnV1[];
 }
 
@@ -741,19 +751,22 @@ function decodeTurn(value: unknown): EnvironmentChatTurnV1 {
 /** The closed view decoder that the server applies before it answers and the desktop applies on read. */
 export function decodeEnvironmentChatView(value: unknown): EnvironmentChatViewV1 {
   const view = record(value);
-  exactKeys(view, ['protocol', 'kind', 'session_id', 'runtime', 'active_turn', 'turns']);
+  exactKeys(view, ['protocol', 'kind', 'session_id', 'runtime', 'active_turn', 'pending_seat_tiers_turn', 'turns']);
   if (view.protocol !== ENVIRONMENT_CHAT_PROTOCOL || view.kind !== ENVIRONMENT_CHAT_VIEW_KIND || !isEnvironmentChatSessionId(view.session_id)) throw new Error('environment_chat_invalid');
   if (typeof view.runtime !== 'string' || !isEnvironmentChatRuntimeId(view.runtime)) throw new Error('environment_chat_invalid');
   if (!Array.isArray(view.turns)) throw new Error('environment_chat_invalid');
   const turns = view.turns.map(decodeTurn);
   const running = turns.filter(turn => turn.state === 'running');
   if (view.active_turn === null ? running.length !== 0 : running.length !== 1 || running[0]!.turn_id !== view.active_turn) throw new Error('environment_chat_invalid');
+  const pending = view.pending_seat_tiers_turn;
+  if (pending !== null && (!isEnvironmentChatSessionId(pending) || !turns.some(turn => turn.turn_id === pending && isEnvironmentSeatTiersPreview(turn)))) throw new Error('environment_chat_invalid');
   return Object.freeze({
     protocol: ENVIRONMENT_CHAT_PROTOCOL,
     kind: ENVIRONMENT_CHAT_VIEW_KIND,
     session_id: view.session_id,
     runtime: view.runtime,
     active_turn: view.active_turn as string | null,
+    pending_seat_tiers_turn: pending as string | null,
     turns: Object.freeze(turns),
   });
 }

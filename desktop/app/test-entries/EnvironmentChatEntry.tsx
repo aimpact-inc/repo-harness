@@ -100,32 +100,33 @@ const AGENTS: AgentsSettingsV2 = {
   },
 };
 
-function chatView(state: "running" | "aborted"): EnvironmentChatViewV1 {
+function chatView(state: "running" | "aborted" | "pending"): EnvironmentChatViewV1 {
   return {
     protocol: ENVIRONMENT_CHAT_PROTOCOL,
     kind: ENVIRONMENT_CHAT_VIEW_KIND,
     session_id: CHAT_SESSION_ID,
     runtime: "claude",
     active_turn: state === "running" ? CHAT_TURN_ID : null,
+    pending_seat_tiers_turn: state === "pending" ? CHAT_TURN_ID : null,
     turns: [
       {
         turn_id: CHAT_TURN_ID,
         source: "repair_prefill",
-        action_id: REPAIR_CHECK_ID,
-        prompt: "Issue: Claude hooks drift",
-        state,
-        reply: state === "running" ? "" : "I wrote the hooks block.",
-        tools: [
+        action_id: state === "pending" ? "doctor.seat-tiers" : REPAIR_CHECK_ID,
+        prompt: state === "pending" ? "Issue: Worker tiers" : "Issue: Claude hooks drift",
+        state: state === "pending" ? "completed" : state,
+        reply: state === "pending" ? "**Proposed table**\n\n| Tier | Worker |\n| --- | --- |\n| normal | lean |\n\nPlease confirm." : state === "running" ? "" : "I tried the hooks block.",
+        tools: state === "pending" ? [{ name: "preview_seat_tiers", category: "read", state: "ok", file: null, refusal: null }] : [
           { name: "setup_check", category: "check", state: "ok", file: null, refusal: null },
           {
             name: "write_config_file",
             category: "write",
-            state: "refused",
+            state: state === "aborted" ? "failed" : "refused",
             file: null,
-            refusal: "outside_whitelist",
+            refusal: state === "aborted" ? null : "outside_whitelist",
           },
         ],
-        recheck: state === "running" ? null : { action_id: REPAIR_CHECK_ID, state: "still_failing" },
+        recheck: state !== "aborted" ? null : { action_id: REPAIR_CHECK_ID, state: "still_failing" },
       },
     ],
   };
@@ -139,10 +140,12 @@ function EnvironmentChatTestRoot() {
   const dropped = signal(0);
   const recovered = signal(0);
   let current: EnvironmentChatViewV1 = chatView("running");
+  let pendingFixture = false;
 
   const ports: EnvironmentChatPorts = {
     send: async (body) => {
       posts.set([...posts(), body]);
+      if (pendingFixture && posts().length === 1) current = chatView("pending");
       // The second message meets a turn that the server still counts as running.
       if (posts().length > 1) {
         return {
@@ -221,6 +224,9 @@ function EnvironmentChatTestRoot() {
           </Button>
           <Button testID="probe-unreadable-settings" size="sm" variant="ghost" onPress={() => unreadable.set(true)}>
             unreadable-settings
+          </Button>
+          <Button testID="probe-pending-confirmation" size="sm" variant="ghost" onPress={() => { pendingFixture = true; }}>
+            pending-confirmation
           </Button>
           <If when={dropped() > 0}>
             <Text testID="probe-dropped">{`dropped:${dropped()}`}</Text>
