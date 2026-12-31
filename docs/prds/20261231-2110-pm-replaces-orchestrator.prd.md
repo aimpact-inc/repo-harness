@@ -16,12 +16,17 @@ The facts below come from the code at `75f8de97e`. No live run was made.
 | The Desktop PM types into the worker terminal, and `work-watch` starts PM turns directly. | Two paths do not use the mailbox, so they have no receipt and no retry record. |
 | Dispatch refuses with `no_route`, `tier_mixed`, `over_limit` and `parked`. The Desktop PM tools need a parent issue. | RH makes scheduling decisions that belong to the PM. |
 | The attention engine can merge by itself while auto-pilot is on (`src/effects/board/attention-inbox/attention-engine.ts`). | A second actor moves the project. |
+| The Desktop PM opens only a Claude session that has no built-in tools (`pmChatClaudeLaunchArgs` in `src/core/operator/pm-chat.ts`). Its harness and model are not a project setting. | No other harness can run the PM, and all projects get the same setup. |
+| The PM runs in the operator process that Desktop starts and stops. | When Desktop closes, the PM stops. |
+| The Desktop PM refuses a message while a turn runs (`turn_active`). After its process ends, an open turn becomes `failed`. | The user must send the message again, and nobody continues the interrupted work. |
 
 ## What we take from Alma
 
 | Alma | RH |
 | --- | --- |
 | A lead can coordinate conversations. | A project owns a stable PM Bot; a configured harness executes its turns. |
+| A bot has its own profile and model, and gets the goal and the new messages in each turn. | The project configures the PM Bot, and each turn gets composed context. |
+| One layer drives all agent CLIs. A lost session starts again with the bounded history. | Each harness gets the same context and tools. A native session is never needed. |
 | `attach` puts an existing conversation under a lead. | The PM can take over a worker that the user started. |
 | When threads stop, the lead gets a report and wakes. | The watcher finds a change, and the mailbox wakes the PM. |
 | A goal has acceptance criteria, tasks and dependencies. | Whiteboard, feature tree, issues and blocked-by links already hold these. Add no task store. |
@@ -58,6 +63,34 @@ The stable project identity and durable configuration survive closing the conver
 
 When the user corrects the intent, the PM updates the whiteboard and the affected scenarios, updates the issues, and sends mail to the workers on those issues. Then it tells the user who acknowledged the change and who did not. Each correction must name its durable issue change reference and the intended worker recipient; correlate this with the existing message ID and receipt. An ACK for an earlier correction does not confirm a later correction. Do not infer an ACK from a reply in the PM's conversation.
 
+### Project isolation
+
+The project is the isolation boundary. The PM instructions and tools are common to all projects. Configuration, conversation, mail, whiteboard, feature tree and work state belong to one project. The context of a turn contains no content of another project.
+
+### Any harness can run a turn
+
+A change of harness does not change what the PM knows, which tools it has or where its work is recorded.
+
+- **RH** owns the identity, project configuration, context composition, mail, message queue and PM tools.
+- **The harness** runs one turn. It receives the composed context and the PM tools, and returns the reply and the result. It owns its model loop, built-in tools and permissions.
+- **One contract.** Claude, Codex, Pi and Antigravity use the same turn contract and the same MCP tools. Harness differences stay in one adapter for each harness. No PM rule, tool or prompt names a harness.
+- **Native sessions.** Resume is an optimization only. If a native session is lost, a new one with composed context continues the work.
+- **No tools-only condition.** The PM does not require a harness to run without its built-in tools. That condition is the reason why only Claude can run it now. The PM instructions say that workers write the code, and RH does not enforce this. A change to Claude Code tool grants still needs owner approval of the exact change. The environment chat keeps its own rule.
+- **Selection.** Each project names a default harness and model, and can name others in order. If one does not start or has no quota, the next one runs the turn and the reply names it. The use of a listed harness is not a change of configuration. If none can start, the request and the mail stay queued, and the user sees the reason.
+
+It is not verified that all four harnesses can use the PM tools through MCP in a non-interactive turn. Step 1 proves this first.
+
+### Where the Bot runs
+
+The Bot runs in the local Supervisor, which already owns the mailbox. Desktop and terminal are clients. When Desktop closes, the Bot continues. After a restart of the computer, the next Desktop or terminal entry starts the Supervisor, and the Bot continues with its queue. A turn runs in a child process, so it does not block mail delivery. The Supervisor composes, starts and records turns. It does not become a model runtime. Amend ADR-0008 for this duty.
+
+### Messages during a turn
+
+- RH stores each user message before it confirms it. It never refuses a message because the PM is busy.
+- When the current turn ends, the next turn gets all waiting user messages in order, and then the waiting mail. Related reports go into one turn.
+- Only an explicit stop from the user interrupts a turn. A stop does not remove the waiting messages.
+- If a turn is interrupted by a crash, a restart or a lost harness, the Bot starts a new turn. That turn gets the original request and the recorded actions, and checks the real state before it acts. It does not repeat an action with an unknown result.
+
 ### One persistent PM Bot, two entrances
 
 - Desktop and terminal are two entrances to the same configured project PM Bot. They read the same project facts and submit requests to that Bot; they do not register separate PMs.
@@ -92,7 +125,7 @@ These are capabilities. Use the existing commands and code paths, and do not add
 
 **Dispatch.** Every dispatch belongs to an issue or a pull request. If none exists, the tool creates an issue from the brief. A task that exists only in a chat is lost when the conversation ends. Parent, `route`, `tier` and bundle become optional. Route lists, concurrency limits, quota, write overlap and recent launch failures are facts and suggestions.
 
-**Refusals.** A tool reports invalid targets and infeasible actions: the issue is closed, another live worker holds the claim, the harness does not start, or the head changed. This design change does not authorize removing existing permission, safety or approval checks. I1 and I2 continue to apply to what RH itself reads, writes and deletes.
+**Refusals.** A tool reports invalid targets and infeasible actions: the issue is closed, another live worker holds the claim, the harness does not start, or the head changed. Apart from the tools-only condition of the PM harness and the replaced restart safeguards of step 2, this design change does not authorize removing existing permission, safety or approval checks. I1 and I2 continue to apply to what RH itself reads, writes and deletes.
 
 ### Acceptance, review and merge
 
@@ -114,15 +147,16 @@ Each step is one or more separate pull requests. A step starts after the previou
 
 | Step | Change | Done when |
 | --- | --- | --- |
-| 1. Persistent PM and context recovery | Bind a project to one configured PM Bot. Compose context from issues, claims, terminals, pull requests, project direction, pending correction acknowledgements and mail. Recover outstanding mail across conversations and amend ADR-0008. Remove `trackedIssues` and chat-derived project-state decisions. | The configured Bot ends one conversation, then starts another with no old chat. It names the open work, the worker, outstanding messages and pending acknowledgements. A different authorized harness can run a turn of the same Bot without losing or duplicating work. |
-| 2. One PM Bot | Give both entrances one Bot configuration, context composition, project state and mailbox address. Move `work-watch` into the watcher. Send PM instructions as mail. | Desktop and terminal show the same work and mail. Opening either does not start an independent PM or overwrite the Bot configuration. |
+| 1. Persistent PM and context recovery | Bind a project to one configured PM Bot. Add the common turn contract and one adapter for each harness. Compose context from issues, claims, terminals, pull requests, project direction, pending correction acknowledgements and mail. Recover outstanding mail across conversations and amend ADR-0008. Remove `trackedIssues` and chat-derived project-state decisions. | The configured Bot ends one conversation, then starts another with no old chat. It names the open work, the worker, outstanding messages and pending acknowledgements. Claude, Codex, Pi and Antigravity each run one of four successive turns of the same Bot. Each one names the goal, the workers and the open mail, and completes one dispatch, without a new explanation and without losing or duplicating work. |
+| 2. One PM Bot | Give both entrances one Bot configuration, context composition, project state and mailbox address. Run the Bot in the Supervisor and queue messages during a turn. Move `work-watch` into the watcher. Send PM instructions as mail. Then remove input confirmation, handoff files and the automatic restart of the orchestrator session together. | Desktop and terminal show the same work and mail. Opening either does not start an independent PM or overwrite the Bot configuration. With Desktop closed, the Bot handles a worker report. A message sent during a turn, and a turn that a restart interrupts, are both completed. |
 | 3. Dispatch | Make parent, `route` and `tier` optional. Create the issue from the brief. Add `read` and `attach`. | One sentence from the user starts a worker with a visible issue. The PM takes over a session that the user started. |
-| 4. Judgment | Move project-action judgment out of the observer. Preserve the current approval and independent-review contract unless the owner separately approves a change. Keep input confirmation and restart safeguards intact until a safe replacement is agreed and verified. | The PM accepts a real pull request with the required evidence, reviews and checks. No background observer merges independently. |
+| 4. Judgment | Move project-action judgment out of the observer. Preserve the current approval and independent-review contract unless the owner separately approves a change. | The PM accepts a real pull request with the required evidence, reviews and checks. No background observer merges independently. |
 | 5. Rename | Replace `orchestrator` with `pm` in code, seats, mailbox, skills and documents. Remove `OrchestratorCard` and unused coordination rules. | No live contract uses the old role name. |
 
 Notes:
 
-- **Step 4:** Input confirmation protects owner input from an automatic restart. Preserve the input and existing confirmation/review safeguards, and do not change them without a separate owner decision and verified replacement.
+- **Step 2:** Input confirmation, handoff files and automatic restart keep one long orchestrator session alive without losing owner input. A Bot with stored messages and composed context has no such session. Keep these safeguards until the tests of step 2 prove that no message is lost, then remove all three in the same step.
+- **Step 4:** Preserve the existing review safeguards, and do not change them without a separate owner decision.
 - **Step 5:** The project stage is `seed`, so replace the name directly and add no migration code or alias. The pull request gives the manual recovery step for local seat settings and the mailbox. Preserve the configured project Bot and its durable inbox. Document and review manual recovery for local settings and the inbox before the update; do not discard unprocessed mail.
 - **Open pull requests:** #4718, #4724 and #4725 change the same launch and hook code. Finish them before step 3.
 
@@ -136,10 +170,10 @@ Run this once with real harnesses after step 4:
 
 - For each pull request, extend the existing boundary tests of the mailbox, dispatch, PM chat and merge. Run the affected tests, `bun run check:type`, `bun run check:state-boundaries` and `bun run check:cli-manifest`.
 - Each step first needs deterministic integration fixtures. Real harness acceptance remains a separate gate before declaring the step fully accepted. Run it only in an explicitly approved environment with available capacity; do not require a paid model or a Codex Cloud run merely to test the state and conversation contracts. Tests with simulated terminals do not prove a real harness turn or a wake. Name each harness that was not tested.
-- Main risks: losing or duplicating mail between conversations, two execution instances acting for the same Bot, and a missed notification. Test queued, acknowledged, processed and interrupted/outcome-unknown messages, later conversation without old chat, partial source reads, two successive corrections with an old ACK, explicit harness change and concurrent entrances. Assert no duplicate external action or false completion and that worker redispatch still follows its existing rule.
+- Main risks: losing or duplicating mail between conversations, two execution instances acting for the same Bot, and a missed notification. Test queued, acknowledged, processed and interrupted/outcome-unknown messages, later conversation without old chat, partial source reads, two successive corrections with an old ACK, explicit harness change, a harness that does not start, a message during a turn, a restart during a turn, two projects at the same time and concurrent entrances. Assert no duplicate external action or false completion and that worker redispatch still follows its existing rule.
 - Revert the squash commit of a step to restore the earlier behavior. A revert does not restore mail already changed or a merge already made; retain the durable receipts and document recovery.
 
 ## Not in this plan
 
-- A new task database, agent runtime, sandbox, command filter or review scheduler.
+- A new task database, model runtime, sandbox, command filter or review scheduler.
 - More harnesses than Claude, Codex, Pi and Antigravity, or workers on other computers.
