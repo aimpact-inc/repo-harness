@@ -8,8 +8,6 @@ participants:
     nodeId: component.hook-adapters.primary
   - id: session-lifecycle
     nodeId: component.hook-adapters.session-lifecycle
-  - id: session-lifecycle-effects
-    nodeId: component.hook-adapters.session-lifecycle-effects
   - id: contracts
     nodeId: component.hook-adapters.contracts
 steps:
@@ -24,31 +22,31 @@ steps:
 outcomes:
   - id: success
     kind: success
-    label: "Protected path notices and seat reset advisories are evaluated"
+    label: "Evaluate the seat reset request"
     steps:
-      - id: collect-protected-notice
+      - id: read-transcript
         from: session-lifecycle
-        to: session-lifecycle-effects
-        label: "Persist the updated _ops/ and _ref/ manifest and report changes"
+        to: contracts
+        label: "Read the transcript path from the Stop payload"
         evidence:
-          entrypointId: entrypoint.hook-adapters.protected-path-notice
-          sourceSymbol: "writeState"
-          sinkId: sink.hook-adapters.hook-state-file
+          entrypointId: entrypoint.hook-adapters.stop
+          sourceSymbol: "seatReset"
+          sinkId: sink.hook-adapters.transcript-path
     terminal:
       participant: session-lifecycle
       label: "Return notices and exit 0"
   - id: error
     kind: error
-    label: "A notice error does not block the turn"
+    label: "Skip a repeated Stop"
     steps:
-      - id: skip-protected-notice
+      - id: check-active
         from: session-lifecycle
         to: contracts
-        label: "Format the failing notice with boundedHookDiagnostic and keep Stop non-blocking"
+        label: "Read the active Stop flag before evaluating notices"
         evidence:
-          entrypointId: entrypoint.hook-adapters.protected-path-notice
-          sourceSymbol: "collectProtectedPathNotice"
-          sinkId: sink.hook-adapters.protected-path-diagnostic
+          entrypointId: entrypoint.hook-adapters.stop
+          sourceSymbol: "runStopHandler"
+          sinkId: sink.hook-adapters.stop-active
     terminal:
       participant: session-lifecycle
       label: "Exit 0 without blocking the turn"

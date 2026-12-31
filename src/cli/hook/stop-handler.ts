@@ -4,7 +4,6 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { join, relative } from 'path';
 import { HOST_ADAPTERS } from './host-adapter';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
-import { collectProtectedPathNotice } from './protected-path-notice';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
 import { A12_NO_PR_MS } from '../../core/board/attention-constants';
@@ -58,7 +57,7 @@ export function isAntigravityChildConversation(payload: HookPayload, sessionId =
 }
 
 /**
- * Stop reports changes under _ops/ and _ref/ plus seat reset and worker meter notices.
+ * Stop reports seat reset and worker meter notices.
  */
 export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
   const env = opts.env ?? process.env;
@@ -71,25 +70,23 @@ export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
     }
     if (isAntigravityChildConversation(opts.payload)) return { exitCode: 0, stdout: '', stderr: '' };
   }
-  const { repoRoot } = opts;
-  const dependencies = opts.dependencies ?? {};
-  const now = dependencies.now?.() ?? new Date();
+  const now = opts.dependencies?.now?.() ?? new Date();
   const stopHookActive = payloadValue(opts.payload, 'stop_hook_active');
   if (stopHookActive === true || stopHookActive === 'true') {
     return { exitCode: 0, stdout: '', stderr: '' };
   }
   const { handoff } = HOST_ADAPTERS[opts.identity.host].capabilities;
-  if (!handoff) return codexNotices(repoRoot, env);
+  if (!handoff) return { exitCode: 0, stdout: '', stderr: '' };
   const relaunch = handoff === 'relaunch';
   if (seatResetIdentity(env) !== null) {
-    return claudeNotices(repoRoot, env, seatReset(opts.payload, env, now, relaunch, opts.identity.host, opts.identity.sessionId));
+    return renderNotices(seatReset(opts.payload, env, now, relaunch, opts.identity.host, opts.identity.sessionId));
   }
   const worker = workerMeterIdentity(env);
   if (worker !== null) {
     const meter = workerMeter(worker, opts.payload, env, now, relaunch, opts.identity.sessionId);
-    return claudeNotices(repoRoot, env, meter.notices);
+    return renderNotices(meter.notices);
   }
-  return claudeNotices(repoRoot, env, []);
+  return renderNotices([]);
 }
 
 interface StopNotice {
@@ -508,9 +505,7 @@ function seatReset(
   }
 }
 
-/** The protected path notice and the seat reset notices. The architecture notice runs once at SessionStart. */
-function claudeNotices(repoRoot: string, env: NodeJS.ProcessEnv, extra: readonly StopNotice[]): StopHandlerResult {
-  const notices: StopNotice[] = [collectProtectedPathNotice(repoRoot, env), ...extra];
+function renderNotices(notices: readonly StopNotice[]): StopHandlerResult {
   const joined = (field: 'content' | 'systemMessage') => notices.map(notice => notice[field]).filter(Boolean).join('\n');
   const systemMessage = joined('systemMessage');
   return {
@@ -519,11 +514,4 @@ function claudeNotices(repoRoot: string, env: NodeJS.ProcessEnv, extra: readonly
     stderr: notices.map(notice => notice.diagnostics ?? '').join(''),
     ...(systemMessage ? { systemMessage } : {}),
   };
-}
-
-/** Codex Stop writes no stdout, so the protected path report is one operator line on stderr. */
-function codexNotices(repoRoot: string, env: NodeJS.ProcessEnv): StopHandlerResult {
-  const notice = collectProtectedPathNotice(repoRoot, env);
-  const line = notice.systemMessage ? `repo-harness: ${notice.systemMessage}\n` : '';
-  return { exitCode: 0, stdout: '', stderr: `${notice.diagnostics ?? ''}${line}` };
 }
