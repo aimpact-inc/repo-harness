@@ -53,9 +53,18 @@ Not tested: Windows, Linux, the packaged Desktop app, a long turn, stop, and a c
 
 ### Permissions
 
-Use the actual owner-authorized native harness profile and user's installed configuration. RH adds no duplicate tool filter, sandbox or shell policy, and does not override a native refusal. The PM instructions define its coordination role; RH's own project actions, secrets, owner approval, review and exact-head CI rules remain independent (P35). Do not infer a permission grant or successful tool call from catalog metadata, startup or a prompt.
+Use the owner-authorized native harness profile and the user's installed configuration. RH adds no duplicate tool filter, sandbox or shell policy, and does not override a native refusal. The PM instructions define its coordination role; RH's own project actions, secrets, owner approval, review and exact-head CI rules remain independent (P35). Do not infer a permission grant or successful tool call from catalog metadata, startup or a prompt.
 
-A native request is relayed unchanged in meaning and scope to the authorized project owner, then the matching explicit response returns to that same native attempt. Preserve request/attempt identity, acknowledgement and cancellation; late, duplicated, retired, unacknowledged or unmatched responses grant nothing. A provider whose required request/decision mechanism has not been verified is unverified for that action. Record the actual profile and separately verify read-only tool use, request/decision propagation, refusal and cancellation for each eligible runtime. The adapter does not manufacture or broaden a grant. The actual configured runtime owns its native profile, not hard-coded flags in this plan.
+The owner approved this baseline native profile for the Persistent PM vertical slice on 2026-12-31:
+
+| Runtime | Baseline PM native profile | User configuration |
+| --- | --- | --- |
+| Claude Code | `--dangerously-skip-permissions` (replaces `--tools "" --permission-mode dontAsk` and PM-only allowlist) | Loaded (user instructions, hooks and MCP servers) |
+| Codex | `danger-full-access` | Loaded |
+| Antigravity | `--dangerously-skip-permissions` | Loaded |
+| Pi | User's installed `pi --mode rpc` defaults | Loaded |
+
+Interactive native request/decision relay (P39) is an independent follow-up slice, not a prerequisite for the baseline Supervisor PM turns above. It is required only when a runtime runs in interactive ask-mode or via an external messenger channel. For that follow-up slice, relay requests unchanged in meaning and scope to the authorized project owner, correlate request/attempt identity, acknowledgement and cancellation, treat late, duplicated, retired, unacknowledged or unmatched responses as granting nothing, and mark an unverified ask-mode provider as unverified for ask-mode actions. The adapter never manufactures or broadens a grant.
 
 ### Harness differences
 
@@ -96,7 +105,7 @@ The Brain adapter lands with the real Supervisor entry, repo-local config, durab
 
 ## Verification
 
-- Test the actual Supervisor service entry with a simulated harness: each row of the result table, failed resume, unknown outcome, cancelled/late events, matching authorization response, and a harness that does not start.
+- Test the actual Supervisor service entry with a simulated harness: each row of the result table, failed resume, unknown outcome, cancelled/late events, and a harness that does not start. Add interactive authorization-relay fixtures (wrong project/owner, duplicate/late answers, cancellation, missing acknowledgement) with the separate P39 follow-up slice.
 - Keep the two-turn probe as a script that a person starts. It uses real accounts, so CI does not run it.
 - Run the affected tests, `bun run check:type`, `bun run check:state-boundaries` and `bun run check:cli-manifest`.
 
