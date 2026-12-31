@@ -27,7 +27,7 @@ const CHAT_LINK = `(?<![A-Za-z0-9])https:\\/\\/${closed('[^\\x00-\\x20<>"\'`()\\
  * The name of a branch or a file that the shared rules mask as a key, because `task-` ends in `sk-` and 20 signs follow. No
  * part of it is as long as a key, and it is no flag and no name of a credential with its value.
  */
-const TASK_NAME = '(?<![\\w\\\\-])(?![\\w-]*(?:token|secret|pass|key|auth|cred|jwt|cookie|session)[\\w-]*["\'`]?\\s*[:=：＝])(?:\\w+-)*(?:a|de|di|ma|ri|ta)sk-(?!proj-|ant-|or-)(?=[\\w-]{20})\\w{1,18}(?:-\\w{1,18})+(?![\\w-])(?:\\/[\\w.-]+)*';
+const TASK_NAME = '(?<![\\w\\\\-])(?![\\w-]*(?:token|secret|pass|key|auth|cred|jwt|cookie|session)[\\w-]*[\\\\"\'`]*\\s*[:=：＝])(?:\\w+-)*[A-Za-z]{1,20}sk-(?!proj-|ant-|or-)(?=[\\w-]{20})\\w{1,18}(?:-\\w{1,18})+(?![\\w-])(?:\\/[\\w.-]+)*';
 const HELD_BACK = new RegExp(`${CHAT_LINK}|${TASK_NAME}`, 'gu');
 const FIRST_SIGN = 0xe000;
 const LAST_SIGN = 0xf8ff;
@@ -56,8 +56,9 @@ export function publicPmText(text: string, home: string | null): string {
 export const isPublicPmText = (value: unknown): value is string =>
   typeof value === 'string' && isPublicEnvironmentChatText(hold(value).held) && !holdsSecret(value);
 
-/** The sign that stands for a plain page. */
+/** Signs that stand for a plain page: a bare link, and the target of a Markdown link. */
 const LINK = '\ue000';
+const TARGET = '\ue001';
 /** One plain page: a domain name, a path, a fragment. No port, no query, no user name, no letter outside ASCII. */
 const PAGE = `https:\\/\\/((?:[a-z0-9-]+\\.)+[a-z]{2,})((?:\\/@?${closed(PATH_CHARS)})*)(#[\\w%.-]+)?`;
 const TARGET_PAGE = new RegExp(`(?<=\\]\\()${PAGE}(?=\\))`, 'giu');
@@ -69,8 +70,9 @@ const HIDDEN_SIGN = /%(?:2[356f]|3[df]|40|5c)/iu;
 
 function withoutPages(text: string): string {
   // GitHub uses fragments for comments, headings and lines. Elsewhere one can hold a credential.
-  return [TARGET_PAGE, LINK_PAGE].reduce((rest, page) => rest.replace(page, (link, host: string, _path: string, fragment?: string) =>
-    (LOCAL_HOST.test(host) || HIDDEN_SIGN.test(link) || (fragment !== undefined && host.toLowerCase() !== 'github.com') ? link : LINK)), text);
+  const sign = (stand: string) => (link: string, host: string, _path: string, fragment?: string) =>
+    (LOCAL_HOST.test(host) || HIDDEN_SIGN.test(link) || (fragment !== undefined && host.toLowerCase() !== 'github.com') ? link : stand);
+  return text.replace(TARGET_PAGE, sign(TARGET)).replace(LINK_PAGE, sign(LINK));
 }
 
 const SECRET_NAME = '(?:token|secret(?:[ _-]?key)?|pass(?:word|wd|phrase|code)|pwd|(?:api|access|private)[ _-]?key|credentials?|密[码碼钥鑰匙]|口令|令牌|私[钥鑰]|金鑰|[凭憑][证證据據]|授权码)';
@@ -81,7 +83,6 @@ const NAMED_VALUES = [
   // The forms are for the text of `plain`. The shared assignment rule knows no Chinese name. `#12` is an issue.
   new RegExp(`${NAME_END}(?![^\\p{L}\\p{N}#]*#\\d{1,5}(?!\\w))(?:[^\\p{L}\\p{N}\\n]|\\n(?!${ENTRY}))*?[\\x21-\\x7e]{4}`, 'iu'),
   new RegExp(`${NAME_END}\\s*\\n${ENTRY}+(?=[\\x21-\\x7e]*[a-z])(?=[\\x21-\\x7e]*\\d)[\\x21-\\x7e]{6,}[ \\t]*(?:\\n|$)`, 'iu'),
-  new RegExp(`${SECRET_NAME}[^\\p{L}\\p{N}\\n]{0,12}(?:[是为為]|is\\b)[^\\p{L}\\p{N}\\n]{0,12}(?=[a-z][\\x21-\\x7e]*\\d)[\\x21-\\x7e]{4}`, 'iu'),
   new RegExp(`\\bname:[ \\t]*["']?[\\w-]*${SECRET_NAME}[\\w-]*["']?[ \\t]*\\n[ \\t]*value:`, 'iu'),
 ];
 /** The text with ASCII signs for full-width signs and quotation marks, without emphasis and signs that nobody sees. */
@@ -89,7 +90,7 @@ const plain = (text: string): string => text.normalize('NFKC').replace(/[\ua789\
 
 const PRIVATE_FORMS = [
   // A link that is no plain page, and one that goes on after its end. `#12` is an issue.
-  /[:\u02d0]\/\//u, /\ue000\S*?(?:[?&=@＃＆＝＠]|%[\da-f]{2}|#(?!\d{1,6}(?![\w-])))[^\s\ue000]/iu,
+  /[:\u02d0]\/\//u, /\ue000[^\s|]*?\|*(?:[?&=@＃＆＝＠]|%[\da-f]{2}|#(?!\d{1,6}(?![\w-])))[^\s\ue000\ue001]/iu, /\ue001[)*_]+(?:[?&=@＃＆＝＠]|%[\da-f]{2}|#(?!\d{1,6}(?![\w-])))\S/iu,
   // A query, and an address without its scheme that has a fragment.
   /[?&#;][^\s=?&#;]{1,200}=\S/u, /(?<![\w.-])(?:[a-z0-9-]+\.)+[a-z]{2,}\/[^\s?#]*[?#][^\s\p{P}]/iu,
   // Home paths, network paths and email addresses.
@@ -125,18 +126,21 @@ function chunks(text: string): readonly string[] {
   return out;
 }
 
+/** The text with each command in one line: a line that goes on after a backslash, and the quoted value of an option. */
+const joined = (text: string): string => text.replace(/\\\n\s*/gu, ' ')
+  .replace(/(?<![\w-])--?\w[\w-]*(?:=|[ \t]*)\\?\$?["'][^"']{0,2000}/gu, option => option.replace(/\n\s*/gu, ' '));
+
 /**
  * True for a text that cannot go on the public whiteboard: a credential, a local or network path, an email address or a
- * link that can hold one. It reads the whole text, each line, and the text as one line, because a command can go on in the
- * next line. The limit: it knows a credential by its form or by a name and `:` or `=` before it. No rule can tell a
- * credential that looks like a plain word, or a part of a plain path, from one.
+ * link that can hold one. It reads the whole text, each line, and each command in one line. The limit: it knows a
+ * credential by its form or by a name and `:` or `=` before it. No rule can tell a credential that looks like a plain
+ * word, or a part of a plain path, from one.
  */
 export function isPrivateBoardText(text: string): boolean {
   const lines = text.split('\n');
   const shared = (part: string) => holdsSecret(part) || redactSecretAssignments(part, ASSIGNMENTS) !== part;
   const masked = (part: string) => chunks(part).some(chunk => publicEnvironmentChatText(chunk, null) !== chunk);
-  const flat = chunks(withoutNames(text)).map(chunk => chunk.replace(/\\?\n\s*/gu, ' '));
-  return text.search(SIGNS) >= 0 || (lines.length > 1 && flat.some(masked)) || [...new Set([text, ...lines])].some((part) => {
+  return text.search(SIGNS) >= 0 || masked(joined(withoutNames(text))) || [...new Set([text, ...lines])].some((part) => {
     const rest = withoutNames(part);
     const words = plain(part);
     return shared(part) || shared(words) || NAMED_VALUES.some(form => form.test(words)) || masked(rest) || PRIVATE_FORMS.some(form => form.test(rest));
