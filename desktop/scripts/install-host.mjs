@@ -91,7 +91,7 @@ const foreign = ({ target, app, previous }) => Boolean(stat(target)) && !at(targ
  * Puts back the files from before a run. A failed run and the run after a stopped one both use it. Each step looks at the
  * files and not at a list of finished steps, so it can stop at any point and start again. The journal goes last.
  * It deletes only what the run made below a random name of its own, its launchers and its link. Everything else stays,
- * and the result names it.
+ * and the output names it.
  */
 function restore(record) {
   const { target, candidate, backup, saved, next } = record;
@@ -101,14 +101,16 @@ function restore(record) {
   const remove = dir => rmSync(dir, { recursive: true, force: true });
   const changedApp = join(recovery, "changed");
   const finish = () => {
-    if (failures.length === 0) step(() => unlinkSync(journal));
     const kept = saved && stat(saved) ? readdirSync(saved).filter(name => /^(packages|command-)/.test(name)).map(name => [name.startsWith("packages")
       ? "Another process changed the global Bun packages during the installation. Add its packages again. Its version is preserved at"
       : "Another process wrote a command during the installation. It is preserved at", join(saved, name)]) : [];
     if (foreign(record)) kept.push([FOREIGN, target]);
     if (stat(changedApp)) kept.push(["Files of the new app changed during the installation. It is preserved at", changedApp]);
     if (failures.length === 0 && stat(backup)) kept.push(["The app from before is preserved at", backup]);
-    return { failures, kept };
+    // The journal goes after the paths, so a stop between the two cannot hide them.
+    report(kept);
+    if (failures.length === 0) step(() => unlinkSync(journal));
+    return failures;
   };
   if (record.phase === "prepare") {
     // The run made these directories, and nothing has moved into them.
@@ -186,13 +188,12 @@ function recover() {
   const other = foreign(record);
   if (record.phase === "setup" || at(record.target, record.app?.identity)) {
     removeEmpty(dirname(record.candidate));
-    unlinkSync(journal);
     if (!other) console.log("An earlier installation stopped during the host setup. This run completes the setup.");
     report([record.saved, record.backup].filter(path => path && stat(path)).map(path => ["Preserved from that installation:", path]));
     if (other) report([[FOREIGN, record.target]]);
+    unlinkSync(journal);
   } else {
-    const { failures, kept } = restore(record);
-    report(kept);
+    const failures = restore(record);
     if (failures.length) throw new AggregateError(failures, "An earlier installation stopped before its end, and its files are not fully restored. Correct the errors, then run the installer again");
     console.log("An earlier installation stopped before its end. The files from before it are back.");
   }
@@ -339,8 +340,7 @@ try {
   if (record.phase === "setup") {
     try { enter("exchange"); } catch (failure) { console.error(`Cannot write ${journal}: ${failure.message}`); }
   }
-  const { failures, kept } = restore(record);
-  report(kept);
+  const failures = restore(record);
   if (failures.length) {
     if (at(target, record.app?.identity)) {
       throw new AggregateError([error, ...failures], "The host setup failed, and the new app could not leave its place. The new installation stays in use. Run the installer again to complete the setup");

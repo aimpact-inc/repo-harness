@@ -127,6 +127,16 @@ function command(name: string): string {
 }
 const rh = () => command("rh");
 
+/** Windows holds the files of a process for a moment after its end. */
+function clear(path: string): void {
+  for (let wait = 0; ; wait += 100) {
+    try { return rmSync(path, { recursive: true, force: true }); } catch (error) {
+      if (!WINDOWS || wait >= 10_000 || (error as NodeJS.ErrnoException).code !== "EBUSY") throw error;
+      Bun.sleepSync(100);
+    }
+  }
+}
+
 /**
  * Ends the installer without cleanup after its n-th change of a file. A recursive copy or deletion has one more stop, in
  * the middle of it.
@@ -178,7 +188,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     link = join(global, "node_modules", "repo-harness");
     stageApp("0.46.0");
   });
-  afterEach(() => rmSync(home, { recursive: true, force: true }));
+  afterEach(() => clear(home));
 
   test("installs on a host without a CLI, then replaces the app and keeps the previous one", () => {
     expect(install()).toMatchObject({ status: 0 });
@@ -288,7 +298,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     });
     const reset = () => {
       for (const path of [".bun", "apps"]) {
-        rmSync(join(home, path), { recursive: true, force: true });
+        clear(join(home, path));
         cpSync(join(home, `original${path}`), join(home, path), { recursive: true, verbatimSymlinks: true });
       }
       for (const path of ["fail", "calls"]) rmSync(join(home, path), { force: true });
@@ -370,7 +380,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
           stops += 1;
           const label = `stop ${count} in ${phase()}`;
           const restored = !complete();
-          rmSync(target, { recursive: true, force: true });
+          clear(target);
           cpSync(stage, target, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
           const other = [inode(target), snapshot(target)];
           const { status, output } = install();
