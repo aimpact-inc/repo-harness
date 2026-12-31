@@ -67,21 +67,21 @@ function fingerprint(dir) {
 /**
  * The directory itself. A rename keeps it, and a directory that takes the same path later has another one. Linux gives the
  * number of a deleted directory to a new one, so the time of creation is a part of it. Bun gives 0 if the disk has no such
- * time, and then the files take its place.
+ * time, and then the files take its place. Their change time is new in each copy, also where a copy keeps the other times.
  */
 function identity(dir, files = true) {
   const { dev, ino, birthtimeNs } = lstatSync(dir, { bigint: true });
-  return `${dev}:${ino}:${birthtimeNs || !files ? birthtimeNs : contents(dir)}`;
+  return `${dev}:${ino}:${birthtimeNs || !files ? birthtimeNs : contents(dir, "ctimeNs")}`;
 }
 /** The files of an app: a file that someone adds, replaces or removes changes this. */
-function contents(dir) {
+function contents(dir, time = "mtimeNs") {
   const hash = createHash("sha256");
   const visit = path => {
     for (const name of readdirSync(join(dir, path)).sort()) {
       const child = join(path, name);
       const entry = lstatSync(join(dir, child), { bigint: true });
       if (entry.isDirectory()) visit(child);
-      else hash.update(`${child}\0${entry.size}\0${entry.mtimeNs}\n`);
+      else hash.update(`${child}\0${entry.size}\0${entry[time]}\n`);
     }
   };
   visit("");

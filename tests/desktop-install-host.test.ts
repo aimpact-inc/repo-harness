@@ -508,7 +508,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     while (appVersion(target) !== "0.47.0") stopAfter(count++, "reuse");
     expect(phase()).toBe("exchange");
     clear(target);
-    cpSync(join(home, "stage/Repo Harness"), target, { recursive: true, verbatimSymlinks: true });
+    cpSync(join(home, "stage/Repo Harness"), target, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
     const before = [inode(target), snapshot(target)];
     const { status, output } = stopAfter(0, "reuse");
     expect(status).not.toBe(0);
