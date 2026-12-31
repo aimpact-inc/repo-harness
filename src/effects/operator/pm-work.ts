@@ -6,7 +6,7 @@ import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-act
 import { repoHarnessHome } from '../repo-harness-home';
 import { ghChildEnv } from './direction-collector';
 import type { BoardCommentPageV1 } from '../../core/board/source';
-import { projectWorkText } from '../../core/operator/pm-work-facts';
+import { isProjectCommentUrl, projectWorkText } from '../../core/operator/pm-work-facts';
 import { withoutSecrets } from '../../core/operator/public-board-text';
 import type { BoardObserverReads } from './board-observer';
 import { githubGet, newestComments } from './github-read';
@@ -45,9 +45,7 @@ export function createPmWorkRead(options: PmWorkOptions): (repositoryId: string,
       return null;
     }
   };
-  const issues = async (id: string, signal: AbortSignal): Promise<PmIssues | null> => {
-    const github = options.read_github(id);
-    if (typeof github !== 'string' || !GITHUB_REPOSITORY.test(github)) return null;
+  const issues = async (github: string, signal: AbortSignal): Promise<PmIssues | null> => {
     const [open, closed] = await Promise.all([
       list(github, `state=open&sort=updated&per_page=${OPEN_PAGE}`, signal), list(github, 'state=closed&sort=updated&per_page=50', signal),
     ]);
@@ -59,8 +57,15 @@ export function createPmWorkRead(options: PmWorkOptions): (repositoryId: string,
     const observed = <T>(read: () => T): T | null => {
       try { return read(); } catch { return null; }
     };
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);
     const seatsRead = observed(() => reads.seats(id));
-    const seats = seatsRead?.state === 'ready' ? seatsRead.value : null;
+    // The seat document names a numeric GitHub repository, not the local
+    // registered-path id. Compare it with the same captured repository.
+    const identity = seatsRead?.state === 'ready'
+      ? await get([`repos/${github}`, '--jq', '{id}'], deadline).catch(() => null)
+      : null;
+    const seats = seatsRead?.state === 'ready' && isRecord(identity) && typeof identity.id === 'number'
+      && Number.isSafeInteger(identity.id) && String(identity.id) === seatsRead.value.repository_id ? seatsRead.value : null;
     const liveParents = new Set(seats?.seats.map(seat => seat.parent) ?? []);
     const liveIssues = new Set(seats?.seats.flatMap(seat => seat.seat_status === 'observed' && seat.issue !== null ? [seat.issue] : []) ?? []);
     const parentRead = observed(() => reads.parents(id));
@@ -69,14 +74,13 @@ export function createPmWorkRead(options: PmWorkOptions): (repositoryId: string,
       : null;
     const boards = selected?.slice(0, PARENT_LIMIT).map(({ number }) => {
       const read = observed(() => reads.board(id, number));
-      return { number, value: read?.state === 'ready' && read.value.repository.toLowerCase() === github.toLowerCase() && read.value.parent.number === number ? read.value : null };
+      return { number, value: read?.state === 'ready' && read.value.repository.toLowerCase() === github.toLowerCase() && read.value.parent.number === number && (read.value.parent.repository === undefined || read.value.parent.repository.toLowerCase() === github.toLowerCase()) ? read.value : null };
     }) ?? null;
     const open = [...(list?.open ?? [])].sort((a, b) => Number(liveIssues.has(b.number)) - Number(liveIssues.has(a.number)));
     const closed = list?.closed ?? [];
     const targets = new Map([...open.slice(0, OPEN_COMMENT_LIMIT), ...closed.slice(0, CLOSED_COMMENT_LIMIT)].map(issue => [issue.number, issue]));
     const comments = new Map<number, BoardCommentPageV1 | null>();
     // Bound the extra requests to one budget and report incomplete coverage.
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);
     const entries = [...targets.values()];
     for (let from = 0; from < entries.length; from += COMMENT_CONCURRENCY) {
       const pages = await Promise.all(entries.slice(from, from + COMMENT_CONCURRENCY).map(async issue => {
@@ -84,7 +88,7 @@ export function createPmWorkRead(options: PmWorkOptions): (repositoryId: string,
         try {
           if (issue.comments === 0) page = { comments: [], truncated: false };
           else if (!deadline.aborted) page = await newestComments(get, github, issue.number, deadline);
-          if (page !== null && !page.comments.every(row => isRecord(row) && typeof row.url === 'string'
+          if (page !== null && !page.comments.every(row => isRecord(row) && typeof row.url === 'string' && isProjectCommentUrl(github, issue.number, row.url)
             && typeof row.created_at === 'string' && Number.isFinite(Date.parse(row.created_at))
             && typeof row.author_association === 'string' && typeof row.body === 'string')) page = null;
         } catch { page = null; }
@@ -99,9 +103,15 @@ export function createPmWorkRead(options: PmWorkOptions): (repositoryId: string,
   };
   return async (id, signal) => {
     const github = options.read_github(id);
-    const list = await issues(id, signal);
-    const work = pmWorkText(options.read_activity(), id, list);
-    if (typeof github !== 'string' || !GITHUB_REPOSITORY.test(github)) return work + '\n\nProject facts: repository not readable now.';
-    return work + '\n\n' + await readProject(id, github, list, signal);
+    if (typeof github !== 'string' || !GITHUB_REPOSITORY.test(github)) return 'Project facts: repository not readable now.';
+    const list = await issues(github, signal);
+    const activity = options.read_activity();
+    const observedRepo = activity.repositories.find(repo => repo.repository_id === id);
+    // The activity collector can hold a snapshot of a previous repository.
+    const work = pmWorkText(observedRepo?.github?.toLowerCase() === github.toLowerCase()
+      ? activity : { ...activity, repositories: activity.repositories.filter(repo => repo.repository_id !== id), items: activity.items.filter(item => item.repository_id !== id) }, id, list);
+    const project = await readProject(id, github, list, signal);
+    if (options.read_github(id)?.toLowerCase() !== github.toLowerCase()) return 'Project facts: repository mapping changed during the read; current work is unknown.';
+    return work + '\n\n' + project;
   };
 }

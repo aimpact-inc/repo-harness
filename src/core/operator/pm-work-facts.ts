@@ -17,12 +17,14 @@ const ROWS = 40;
 const section = (title: string, rows: readonly string[], empty: string) =>
   [title + ':', ...(rows.length === 0 ? [empty] : rows.slice(0, ROWS)), ...(rows.length > ROWS ? ['- ' + (rows.length - ROWS) + ' more not shown'] : [])].join('\n');
 
+export const isProjectCommentUrl = (repository: string, issue: number, url: string): boolean => {
+  const found = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)$/u.exec(url);
+  return found !== null && found[1]!.toLowerCase() === repository.toLowerCase() && found[2] === String(issue);
+};
+
 /** Observations only; no project-state decision comes from an earlier turn. */
 export function projectWorkText(facts: ProjectWorkFacts): string {
-  const commentUrl = (issue: number, url: string) => {
-    const prefix = 'https://github.com/' + facts.repository + '/issues/' + issue + '#issuecomment-';
-    return url.startsWith(prefix) && /^[1-9][0-9]*$/u.test(url.slice(prefix.length));
-  };
+  const commentUrl = (issue: number, url: string) => isProjectCommentUrl(facts.repository, issue, url);
   const parts = ['Project work from durable sources (no chat history):'];
   const seats = facts.seats;
   if (seats === null) parts.push('Live terminals: not readable now.');
@@ -54,7 +56,10 @@ export function projectWorkText(facts: ProjectWorkFacts): string {
     claims.push('- #' + issue + ': claim ' + claim.status + (claim.status === 'active' ? ', ' + claim.url + ', role ' + (claim.role ?? 'unknown') : '') + (page.truncated ? '; older comments not read' : ''));
     for (const change of protocolComments(page, SCOPE_CHANGE_HEADER)) {
       const parsed = parseScopeChangeComment(change);
-      if (parsed === null || !commentUrl(issue, change.url)) continue;
+      if (parsed === null || !commentUrl(issue, change.url)) {
+        changes.push('- #' + issue + ': a scope-change comment did not parse or does not name this issue; affected workers and confirmations unknown.');
+        continue;
+      }
       for (const target of parsed.affects) {
         const targetPage = facts.comments.get(target);
         const confirmation = targetPage == null ? undefined : changeConfirmation({

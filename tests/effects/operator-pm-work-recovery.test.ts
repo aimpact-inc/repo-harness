@@ -12,7 +12,7 @@ const at = '2026-12-31T10:00:00Z';
 const after = '2026-12-31T11:00:00Z';
 const before = '2026-12-31T09:00:00Z';
 const head = 'b'.repeat(40);
-const old = url(7, 101), changed = url(7, 102);
+const old = url(7, 101), changed = url(7, 102).replace('owner/repo', 'Owner/Repo');
 const correction = (reference: string, time: string) => ({
   url: reference, created_at: time, author_association: 'MEMBER',
   body: 'repo-harness scope change\nRe: coordinator decision\nChanged: body\nWhy: correction\nAffects: #8, #9',
@@ -48,17 +48,26 @@ test('independent work reads recover current task, claim, worker, exact PR head 
     board: () => ({ state: 'ready', etag: 'b', value: board }),
   };
   let failed = false;
+  let movedThread = false;
+  let numericRepo = 1;
+  let mapping = repo;
+  let changeMappingDuringRead = false;
   const run: DevActivityProcessRunner = async (_program, argv) => {
     const path = argv.find(arg => arg.startsWith('repos/'))!;
     const okay = (value: unknown) => ({ ok: true as const, stdout: JSON.stringify(value) });
     if (argv.some(arg => arg === 'POST' || arg === 'PATCH' || arg === 'DELETE')) throw Error('unexpected write');
-    if (path.includes('state=open')) return okay({ rows: 3, issues: [row(7), row(8), row(9)] });
+    if (path === 'repos/' + repo) return okay({ id: numericRepo });
+    if (path.includes('state=open')) {
+      if (changeMappingDuringRead) mapping = 'other/repo';
+      return okay({ rows: 3, issues: [row(7), row(8), row(9)] });
+    }
     if (path.includes('state=closed')) return okay({ rows: 0, issues: [] });
     const issue = Number(/issues\/(\d+)/u.exec(path)?.[1]);
+    if (movedThread && issue === 9) return okay(path.includes('/comments?') ? [{ ...confirmation(205, changed, after), url: 'https://github.com/other/repo/issues/9#issuecomment-205' }] : { comments: 1 });
     if (!comments.has(issue) || failed && issue === 8) return { ok: false, code: 'failed' };
     return okay(path.includes('/comments?') ? comments.get(issue) : { comments: comments.get(issue)!.length });
   };
-  const fresh = () => createPmWorkRead({ read_github: () => repo, read_activity: unavailableDevActivitySnapshot, read_boards: reads, run_process: run });
+  const fresh = () => createPmWorkRead({ read_github: () => mapping, read_activity: unavailableDevActivitySnapshot, read_boards: reads, run_process: run });
   const first = await fresh()('project', new AbortController().signal);
   expect(first).toContain('worker-a terminal t1, issue 8, PR 12');
   expect(first).toContain('Current worker task; claim active ' + url(8, 200));
@@ -75,6 +84,18 @@ test('independent work reads recover current task, claim, worker, exact PR head 
   const third = await fresh()('project', new AbortController().signal);
   expect(third).toContain('Correction ' + changed + ' affects #8: confirmation unknown');
   expect(third).not.toContain(url(8, 204));
+  movedThread = true;
+  const moved = await fresh()('project', new AbortController().signal);
+  expect(moved).toContain('#9: comments not readable; claim and corrections unknown.');
+  expect(moved).not.toContain('other/repo/issues/9');
+  numericRepo = 2;
+  const wrongSeats = await fresh()('project', new AbortController().signal);
+  expect(wrongSeats).toContain('Live terminals: not readable now.');
+  expect(wrongSeats).not.toContain('worker-a terminal t1');
+  changeMappingDuringRead = true;
+  const changedMapping = await fresh()('project', new AbortController().signal);
+  expect(changedMapping).toBe('Project facts: repository mapping changed during the read; current work is unknown.');
+  expect(changedMapping).not.toContain('Current worker task');
 });
 
 test('failed project sources are not shown as a confirmed empty project', async () => {
