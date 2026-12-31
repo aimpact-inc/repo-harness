@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import type { DirectionUnavailableReason } from '../../core/operator/direction';
-import { publicEnvironmentChatText } from '../../core/operator/environment-chat';
+import { publicPmText } from '../../core/operator/public-board-text';
 import {
   decodePmChatView,
   PM_CHAT_MCP_SERVER,
@@ -25,6 +26,7 @@ import { readBoardText, type DirectionBoard } from '../../core/operator/whiteboa
 import { boardDifferences } from '../../core/operator/whiteboard-edit';
 import { publishFileByRename } from '../atomic-append';
 import type { DevActivityProcessRunner } from '../dev-activity/collector';
+import { exclusiveDirectoryLockOwnerLiveness, ExclusiveLockContentionError, readExclusiveDirectoryLockOwner, withCallerLock } from '../locking/exclusive-directory-lock';
 import type { DocsRepositoryCache } from './docs-collector';
 import { serveHostTools } from './host-tools';
 import { pmChatTools } from './pm-chat-tools';
@@ -34,9 +36,12 @@ import { operatorStateDir } from './write-audit';
 
 /**
  * One conversation with the PM for each repository. The turns live in
- * `~/.repo-harness/operator/pm-chat/<repository>/turns.json`. The process stays
- * open between turns; after a restart, a failure or an abort the next message
- * opens a new session, which gets the board and the last turns.
+ * `~/.repo-harness/operator/pm-chat/<registration>/<GitHub repository>/turns.json`,
+ * so another project in the same folder gets its own conversation. The process
+ * stays open between turns; after a restart, a failure or an abort the next
+ * message opens a new session, which gets the board and the last turns. The
+ * operators of one account share the record: a turn holds the lock of its
+ * conversation, and each operator reads the record again when it changed.
  */
 
 export type PmChatFailure = 'turn_active' | 'no_active_turn' | 'runtime_unavailable' | 'quote_missing' | 'history_unreadable' | DirectionUnavailableReason;
@@ -88,8 +93,13 @@ interface Turn {
 
 interface Conversation {
   readonly repository_id: string;
+  readonly github: string;
   readonly directory: string;
-  readonly turns: Turn[];
+  turns: Turn[];
+  /** The modification time and the size of the record that `turns` holds; null without a record. */
+  record: string | null;
+  /** Another operator added turns that the open session has not seen. */
+  behind: boolean;
   session: { readonly native: ClaudeSession; readonly served: { readonly close: () => Promise<void> } } | null;
   /** The board text that the open session saw last. */
   seen: string | null;
@@ -135,43 +145,67 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     const running = live?.tools.filter(tool => tool.state === 'running').at(-1)?.name;
     return {
       turn_id: turn.turn_id, at: turn.at, source: turn.source, quotes: turn.quotes, prompt: turn.prompt, state: turn.state,
-      reply: live ? publicEnvironmentChatText(live.text.join('\n\n'), home) : turn.reply,
+      reply: live ? publicPmText(live.text.join('\n\n'), home) : turn.reply,
       tool: running?.startsWith(SERVED_PREFIX) ? running.slice(SERVED_PREFIX.length) : null,
       changes: [...turn.changes],
     };
   };
-  const viewOf = (own: Conversation, turns: readonly Turn[]): PmChatViewV1 => decodePmChatView({
-    protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_VIEW_KIND, repository_id: own.repository_id, active_turn: own.active?.turn_id ?? null,
-    turns: turns.map(turn => publicTurn(turn, turn === own.active ? own.session?.native.view() ?? null : null)),
+  const decoded = (id: string, turns: readonly PmChatTurnV1[]): PmChatViewV1 => decodePmChatView({
+    protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_VIEW_KIND, repository_id: id, active_turn: turns.find(turn => turn.state === 'running')?.turn_id ?? null, turns,
   });
   // The board that the last turn saw outlives the session, so the PM can say what changed since then.
   const boardPath = (own: Conversation) => join(own.directory, 'board.md');
+  const recordPath = (own: Conversation) => join(own.directory, 'turns.json');
+  const recordOf = (own: Conversation): string | null => {
+    const stat = statSync(recordPath(own), { throwIfNoEntry: false });
+    return stat === undefined ? null : `${stat.mtimeMs} ${stat.size} ${stat.ino}`;
+  };
   const write = (own: Conversation, path: string, text: string) => publishFileByRename(path, Buffer.from(text), join(own.directory, `.${randomUUID()}.tmp`));
   const persist = (own: Conversation) => {
-    mkdirSync(own.directory, { recursive: true, mode: 0o700 });
-    write(own, join(own.directory, 'turns.json'), JSON.stringify(own.turns.map(turn => publicTurn(turn, null))));
+    // A record that the reader refuses must not replace a good one.
+    const { turns } = decoded(own.repository_id, own.turns.map(turn => publicTurn(turn, null)));
+    write(own, recordPath(own), JSON.stringify(turns));
+    own.record = recordOf(own);
     if (own.seen !== null) write(own, boardPath(own), own.seen);
   };
 
-  const conversation = (id: string): Conversation => {
-    const known = conversations.get(id);
-    if (known) return known;
-    const directory = join(operatorStateDir(env), 'pm-chat', id);
-    const path = join(directory, 'turns.json');
-    let turns: Turn[] = [];
-    if (existsSync(path)) {
+  /** True while an operator, this one or another, runs a turn of this conversation. */
+  const held = (own: Conversation): boolean => {
+    const directory = realpathSync(own.directory);
+    const owner = readExclusiveDirectoryLockOwner(directory, 'caller.lock');
+    return owner !== null && exclusiveDirectoryLockOwnerLiveness(owner) !== 'dead';
+  };
+
+  /** Reads the record again when another operator wrote it. */
+  const refresh = (own: Conversation, running: boolean): void => {
+    const record = recordOf(own);
+    if (record !== own.record) own.behind = true;
+    if (record === null) own.turns = [];
+    else if (record !== own.record) {
       // An unreadable record is a failure, never an empty conversation: the next write would replace it.
       try {
-        const stored = JSON.parse(readFileSync(path, 'utf8')) as PmChatTurnV1[];
-        const ended = stored.map(turn => (turn.state === 'running' ? { ...turn, state: 'failed', tool: null } : turn));
-        turns = decodePmChatView({ protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_VIEW_KIND, repository_id: id, active_turn: null, turns: ended }).turns
+        own.turns = decoded(own.repository_id, JSON.parse(readFileSync(recordPath(own), 'utf8')) as PmChatTurnV1[]).turns
           .map(turn => ({ ...turn, changes: [...turn.changes], controller: new AbortController() }));
       } catch {
         throw new PmChatError('history_unreadable');
       }
     }
-    const own: Conversation = { repository_id: id, directory, turns, session: null, seen: null, work: null, active: null, starting: false, last_used: Date.now() };
-    conversations.set(id, own);
+    own.record = record;
+    // The operator of a running turn holds the lock. Without it, the turn ended with its process.
+    if (!running) for (const turn of own.turns) if (turn.state === 'running') turn.state = 'failed';
+  };
+
+  const conversation = (id: string): Conversation => {
+    const github = options.read_github(id);
+    if (typeof github !== 'string' || !GITHUB_REPOSITORY.test(github)) throw new PmChatError(github === undefined ? 'direction_pending' : 'github_unknown');
+    const key = join(id, github.toLowerCase().replace('/', '__'));
+    let own = conversations.get(key);
+    if (own === undefined) {
+      own = {
+        repository_id: id, github, directory: join(operatorStateDir(env), 'pm-chat', key), turns: [], record: null, behind: false, session: null, seen: null, work: null, active: null, starting: false, last_used: Date.now(),
+      };
+      conversations.set(key, own);
+    }
     return own;
   };
 
@@ -196,8 +230,9 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     const id = own.repository_id;
     const prompt = systemPrompt();
     const served = await serveHostTools(PM_CHAT_MCP_SERVER, pmChatTools({
-      repository_id: id, env: options.env, home, store: options.store, run_process: options.run_process,
-      github: () => options.read_github(id), docs: () => options.read_docs(id),
+      repository_id: id, env: options.env, store: options.store, run_process: options.run_process,
+      // Another project can take the folder while the session is open. The session keeps to its own.
+      github: () => (options.read_github(id) === own.github ? own.github : null), docs: () => options.read_docs(id),
       seen: () => own.seen, saw: (text) => { own.seen = text; },
       may_change: () => own.active?.source === 'typed',
       changed: (change) => { own.active?.changes.push(change); },
@@ -215,12 +250,73 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
 
   const runTurn = async (own: Conversation, turn: Turn, native: ClaudeSession, prompt: string) => {
     const run = await native.prompt(prompt, { inputId: turn.turn_id, timeoutMs: PM_CHAT_TURN_TIMEOUT_MS, signal: turn.controller.signal }).catch(() => null);
-    if (run !== null) turn.reply = publicEnvironmentChatText(run.text.join('\n\n'), home);
+    if (run !== null) turn.reply = publicPmText(run.text.join('\n\n'), home);
     if (native.closed) await detach(own);
     turn.state = run?.state ?? 'failed';
     own.active = null;
     own.last_used = Date.now();
     persist(own);
+  };
+
+  /** One turn, under the lock of its conversation. `started` answers the owner; the turn goes on. */
+  const begin = async (own: Conversation, input: Parameters<PmChatHost['start']>[1], started: (turn: { readonly turn_id: string }) => void): Promise<void> => {
+    const id = own.repository_id;
+    // Another operator can have gone on with the conversation. A new session then reads its turns.
+    refresh(own, false);
+    if (own.behind) await detach(own);
+    own.behind = false;
+    const [read, facts] = await Promise.all([options.store.read(id, closing.signal), options.read_work(id, closing.signal)]);
+    if (read.state !== 'ready') throw new PmChatError(read.reason);
+    const text = boardLines(read.snapshot.issue.body);
+    // A board with a fault can still be repaired in the conversation; it has no entries to quote.
+    let board: DirectionBoard | null = null;
+    try { board = readBoardText(text); } catch { /* the model gets the text */ }
+    const quotes = input.quotes.map((quote) => {
+      const found = board === null ? null : quoteOf(board, quote);
+      if (found === null) throw new PmChatError('quote_missing');
+      return found;
+    });
+    if (own.session === null || own.session.native.closed) {
+      await detach(own);
+      await attach(own);
+    }
+    if (closing.signal.aborted) {
+      await detach(own);
+      throw new PmChatError('runtime_unavailable');
+    }
+    const fresh = own.seen === null;
+    const last = own.seen ?? (own.turns.length > 0 && existsSync(boardPath(own)) ? readFileSync(boardPath(own), 'utf8') : null);
+    const at = new Date().toISOString();
+    const prompt = pmChatPrompt({
+      board_text: own.seen === text ? null : text, board, quotes: input.quotes, source: input.source, text: input.text,
+      board_changes: last === null || last === text ? [] : boardDifferences(last, text),
+      work: own.work === facts ? null : facts, now: at, last_turn: own.turns.at(-1)?.at ?? null,
+      history: fresh ? pmChatHistory(own.turns.map(turn => publicTurn(turn, null))) : null,
+    });
+    const turn: Turn = {
+      turn_id: randomUUID(), at, source: input.source, quotes, prompt: publicPmText(input.text, home),
+      state: 'running', reply: '', changes: [], controller: new AbortController(),
+    };
+    own.turns.push(turn);
+    own.active = turn;
+    try {
+      persist(own);
+    } catch (error) {
+      own.active = null;
+      own.turns.pop();
+      throw error;
+    }
+    own.seen = text;
+    own.work = facts;
+    own.starting = false;
+    const { native } = own.session!;
+    started({ turn_id: turn.turn_id });
+    try {
+      await runTurn(own, turn, native, prompt);
+    } catch {
+      turn.state = 'failed';
+      own.active = null;
+    }
   };
 
   return Object.freeze({
@@ -229,59 +325,19 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       const own = conversation(id);
       if (own.active !== null || own.starting) throw new PmChatError('turn_active');
       own.starting = true;
-      try {
-        const [read, facts] = await Promise.all([options.store.read(id, closing.signal), options.read_work(id, closing.signal)]);
-        if (read.state !== 'ready') throw new PmChatError(read.reason);
-        const text = boardLines(read.snapshot.issue.body);
-        // A board with a fault can still be repaired in the conversation; it has no entries to quote.
-        let board: DirectionBoard | null = null;
-        try { board = readBoardText(text); } catch { /* the model gets the text */ }
-        const quotes = input.quotes.map((quote) => {
-          const found = board === null ? null : quoteOf(board, quote);
-          if (found === null) throw new PmChatError('quote_missing');
-          return found;
-        });
-        if (own.session === null || own.session.native.closed) {
-          await detach(own);
-          await attach(own);
-        }
-        if (closing.signal.aborted) {
-          await detach(own);
-          throw new PmChatError('runtime_unavailable');
-        }
-        const fresh = own.seen === null;
-        const last = own.seen ?? (own.turns.length > 0 && existsSync(boardPath(own)) ? readFileSync(boardPath(own), 'utf8') : null);
-        const at = new Date().toISOString();
-        const prompt = pmChatPrompt({
-          board_text: own.seen === text ? null : text, board, quotes: input.quotes, source: input.source, text: input.text,
-          board_changes: board === null || last === null || last === text ? [] : boardDifferences(last, text),
-          work: own.work === facts ? null : facts, now: at, last_turn: own.turns.at(-1)?.at ?? null,
-          history: fresh ? pmChatHistory(own.turns.map(turn => publicTurn(turn, null))) : null,
-        });
-        const turn: Turn = {
-          turn_id: randomUUID(), at, source: input.source, quotes, prompt: publicEnvironmentChatText(input.text, home),
-          state: 'running', reply: '', changes: [], controller: new AbortController(),
-        };
-        own.turns.push(turn);
-        own.active = turn;
-        try {
-          persist(own);
-        } catch (error) {
-          own.active = null;
-          own.turns.pop();
-          throw error;
-        }
-        own.seen = text;
-        own.work = facts;
-        const running = runTurn(own, turn, own.session!.native, prompt).catch(() => {
-          turn.state = 'failed';
-          own.active = null;
-        }).finally(() => work.delete(running));
-        work.add(running);
-        return { turn_id: turn.turn_id };
-      } finally {
+      const begun = Promise.withResolvers<{ readonly turn_id: string }>();
+      const running = (async () => {
+        mkdirSync(own.directory, { recursive: true, mode: 0o700 });
+        const directory = realpathSync(own.directory);
+        await withCallerLock(directory, directory, () => begin(own, input, begun.resolve), undefined, 1);
+      })().catch((error: unknown) => {
+        begun.reject(error instanceof ExclusiveLockContentionError ? new PmChatError('turn_active') : error);
+      }).finally(() => {
         own.starting = false;
-      }
+        work.delete(running);
+      });
+      work.add(running);
+      return begun.promise;
     },
     abort(id) {
       const turn = conversation(id).active;
@@ -291,7 +347,8 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     },
     view(id) {
       const own = conversation(id);
-      return viewOf(own, own.turns.slice(-PM_CHAT_VIEW_TURNS));
+      if (own.active === null && !own.starting) refresh(own, recordOf(own) !== null && held(own));
+      return decoded(id, own.turns.slice(-PM_CHAT_VIEW_TURNS).map(turn => publicTurn(turn, turn === own.active ? own.session?.native.view() ?? null : null)));
     },
     async settled() {
       while (work.size > 0) await Promise.all([...work]);
@@ -300,7 +357,6 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       closing.abort();
       for (const own of conversations.values()) own.active?.controller.abort();
       await Promise.all([...work]);
-      while ([...conversations.values()].some(own => own.starting)) await Bun.sleep(10);
       await Promise.all([...conversations.values()].map(detach));
     },
   } satisfies PmChatHost);

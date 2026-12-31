@@ -24,9 +24,16 @@ const URL_41 = 'https://github.com/owner/repo/issues/41';
 type Call = (name: string, input?: Record<string, unknown>) => Promise<{ readonly text: string; readonly isError: boolean }>;
 type Script = (turn: { readonly input: string; readonly call: Call; readonly signal: AbortSignal }) => Promise<string> | string;
 
+/** What gh prints for the filters of a new comment: a text comes without quotes, as `gh api --jq .html_url` shows. */
+function printed(argv: readonly string[], { html_url }: { readonly html_url: string }) {
+  const filter = argv[argv.indexOf('--jq') + 1];
+  expect(['.html_url', '{url: .html_url}']).toContain(filter);
+  return { ok: true as const, stdout: `${filter === '.html_url' ? html_url : JSON.stringify({ url: html_url })}\n` };
+}
+
 /** GitHub with one whiteboard issue. Each write is on record. */
 function fakeGitHub(home: string) {
-  const state = { body: BOARD_TEXT.replaceAll('\n', '\r\n'), comments: [] as string[], fail: null as 'comment' | 'body' | null, at: 0, argv: [] as string[][], extra: null as ((argv: readonly string[]) => unknown) | null };
+  const state = { body: BOARD_TEXT.replaceAll('\n', '\r\n'), comments: [] as string[], fail: null as 'comment' | 'body' | null, at: 0, argv: [] as string[][], extra: null as ((argv: readonly string[]) => unknown) | null, after: null as (() => void) | null };
   const issue = () => ({ number: 41, title: 'Direction', url: URL_41, updated_at: new Date(Date.UTC(2026, 11, 30, 0, 0, state.at)).toISOString().replace('.000Z', 'Z'), body: state.body });
   const run: DevActivityProcessRunner = async (_command, argv, options) => {
     expect(options.cwd).toBe(home);
@@ -41,7 +48,9 @@ function fakeGitHub(home: string) {
     if (argv.includes('POST')) {
       expect(argv).toContain('repos/owner/repo/issues/41/comments');
       if (state.fail === 'comment') return { ok: false, code: 'failed' };
-      return ok(`${URL_41}#issuecomment-${state.comments.push(body)}`);
+      const url = `${URL_41}#issuecomment-${state.comments.push(body)}`;
+      state.after?.();
+      return printed(argv, { html_url: url });
     }
     expect(argv.slice(0, 4)).toEqual(['api', '--method', 'PATCH', 'repos/owner/repo/issues/41']);
     if (state.fail === 'body') return { ok: false, code: 'timeout' };
@@ -52,7 +61,9 @@ function fakeGitHub(home: string) {
   return { state, run };
 }
 
-function activity(id: string): DevActivitySnapshotV2 {
+const health = (kind: 'git' | 'github', reason: string | null = null) => ({ kind, status: reason === null ? 'ok' as const : 'unavailable' as const, reason, observed_at: '2026-12-31T00:00:00.000Z' });
+
+function activity(id: string, github: string | null = null): DevActivitySnapshotV2 {
   const pull = (number: number, title: string, state: 'open' | 'merged'): DevActivityPullRequest => ({
     number, title, url: `https://github.com/owner/repo/pull/${number}`, state, is_draft: false, base_branch: 'main', merge_state: 'BLOCKED',
     ci: state === 'open' ? 'failure' : null, review: state === 'open' ? 'changes_requested' : 'none', updated_at: '2026-12-31T00:00:00Z',
@@ -64,12 +75,13 @@ function activity(id: string): DevActivitySnapshotV2 {
   });
   return {
     ...unavailableDevActivitySnapshot(), status: 'ready', collected_at: '2026-12-31T00:00:00.000Z',
-    repositories: [{ repository_id: id, display_name: 'repo', github: 'owner/repo', default_branch: 'main', sources: [] }],
-    items: [item('chat', pull(12, 'Chat with the PM', 'open')), item('page', pull(11, 'First page', 'merged')), item('notes', null)],
+    repositories: [{ repository_id: id, display_name: 'repo', github: 'owner/repo', default_branch: 'main', sources: [health('git'), health('github', github)] }],
+    items: github !== null ? [item('notes', null)] : [item('chat', pull(12, 'Chat with the PM', 'open')), item('page', pull(11, 'First page', 'merged')), item('notes', null)],
   };
 }
 
 async function start(script: Script) {
+  const world = { github: 'owner/repo' as string | null | undefined, fault: null as string | null };
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'pm-chat-')));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const [home, harness, repo] = [join(root, 'home'), join(root, 'rh'), join(root, 'repo')];
@@ -111,7 +123,7 @@ async function start(script: Script) {
   };
   const serve = async () => {
     const server = await startOperatorServer({
-      port: 0, env, read_dev_activity: () => activity(id), pm_chat: { home, open_session, run_process: github.run, read_github: () => 'owner/repo' },
+      port: 0, env, read_dev_activity: () => activity(id, world.fault), pm_chat: { home, open_session, run_process: github.run, read_github: () => world.github },
       read_direction: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_direction', repository_id: id, collected_at: at, issue: { number: 41, title: 'Direction', url: URL_41, updated_at: '2026-12-30T00:00:00Z', body: BOARD_TEXT } } }),
     });
     cleanups.push(() => server.close());
@@ -136,7 +148,7 @@ async function start(script: Script) {
     return (await ended()).turns.at(-1)!;
   };
   return {
-    id, home, harness, github: github.state, opened, prompts, post, view, ended, say,
+    id, home, harness, world, serve, github: github.state, opened, prompts, post, view, ended, say,
     goal: (before: string, goal: string) => post(whiteboardGoalPath(id), { before, goal }),
     direction: async () => decodeDirectionSnapshot(await (await fetch(`${server.url}${directionRoutePath(id)}`)).json()),
     restart: async () => { await server.close(); server = await serve(); },
@@ -198,7 +210,7 @@ test('a message brings the state of the work when it is new or changed, and name
   const h = await start(() => 'ok');
   const row = (number: number, title: string, closed_at: string | null = null) => ({ number, title, labels: ['ready'], updated_at: '2026-12-31T06:00:00Z', closed_at });
   let open = [row(7, 'Pinned notes')];
-  h.github.extra = (argv) => (argv[1]?.includes('state=open&sort') ? open : argv[1]?.includes('state=closed') ? [row(6, 'Installer', '2026-12-31T05:00:00Z')] : null);
+  h.github.extra = (argv) => (argv[1]?.includes('state=open&sort') ? { rows: open.length, issues: open } : argv[1]?.includes('state=closed') ? { rows: 1, issues: [row(6, 'Installer', '2026-12-31T05:00:00Z')] } : null);
   await h.say('What is being done?');
   expect(h.prompts[0]).toContain('Open issues, last changed first:\n- #7 Pinned notes [ready] (changed 2026-12-31T06:00Z)\n\nIssues closed lately:\n- #6 Installer [ready] (closed 2026-12-31T05:00Z)');
   expect(h.prompts[0]).toContain('Open pull requests of the owner\'s account:\n- #12 Chat with the PM (checks failure, changes requested)\n\nMerged in the last days:\n- #11 First page (merged 2026-12-30T10:00Z)\n\nLocal branches without a pull request:\n- notes (uncommitted changes)');
@@ -210,6 +222,11 @@ test('a message brings the state of the work when it is new or changed, and name
   h.github.extra = argv => (argv[1]?.includes('sort=updated') ? { message: 'Not Found' } : null);
   await h.say('And now?');
   expect(h.prompts[3]).toContain('Issues: not readable now.');
+  // GitHub did not give the pull requests: the PM never reads "none", and a branch is not said to have no pull request.
+  h.world.fault = 'gh_timeout';
+  await h.say('And now?');
+  expect(h.prompts[4]).toContain("Open pull requests of the owner's account: not known now (gh_timeout).\n\nMerged in the last days: not known now (gh_timeout).\n\nLocal branches, some can have a pull request:\n- notes");
+  expect(h.prompts[4]).not.toContain('- none');
 });
 
 test('the session has only the served tools, and they reach one repository and one issue', async () => {
@@ -252,10 +269,17 @@ test('nothing goes on the board unseen, private, broken or without its report', 
     return text;
   };
   const before = h.github.body;
-  expect(await refused({ edits: [{ ...live, new_text: `${live.new_text} ${h.home}/notes` }] })).toContain('private_text');
+  const say = (text: string) => ({ edits: [{ old_text: 'The mailbox queues notices.', new_text: `The mailbox queues notices ${text}.` }] });
+  expect(await refused(say(`${h.home}/notes`))).toContain('private_text');
   expect(await refused({ why: `ghp_${'d'.repeat(36)}` })).toContain('private_text');
   expect(await refused({ edits: [{ old_text: '- **M2**', new_text: '- **M9**' }] })).toContain('invalid_edit');
   expect(await refused({ decided_by: 'github' })).toContain('invalid_input');
+  // A credential without a name, a network path and an address are as private as a local path. A link to the evidence is not.
+  for (const text of [`AIza${'b'.repeat(35)}`, `gho_${'c'.repeat(36)}`, '\\\\server\\share', 'someone@example.com']) {
+    expect(await refused(say(text))).toContain('private_text');
+    expect(await refused({ affects: text })).toContain('private_text');
+  }
+  expect(await refused({ why: `https://user:${'p'.repeat(12)}@example.com/x` })).toContain('private_text');
   expect(h.github.comments).toEqual([]);
 
   // Another writer came first: the PM gets the new text and nothing is written.
@@ -269,12 +293,74 @@ test('nothing goes on the board unseen, private, broken or without its report', 
   await h.say('Change it.');
   expect(h.github.comments).toEqual([]);
 
+  // Somebody changes the board while the report is on its way: their text stays, and the report is taken back.
+  h.github.after = () => { h.github.after = null; h.github.body = h.github.body.replace('holds notices.', 'keeps notices.'); };
+  expect(await refused({})).toContain('board_changed');
+  expect(h.github.body).toContain('The mailbox keeps notices.');
+  expect(h.github.comments.splice(0).at(-1)).toBe(`The change in ${URL_41}#issuecomment-1 did not go on the whiteboard.`);
+
   h.github.fail = 'comment';
   expect(await refused({})).toContain('report_failed');
   h.github.fail = 'body';
   expect(await refused({})).toContain('write_failed');
   expect(h.github.comments.at(-1)).toBe(`The change in ${URL_41}#issuecomment-1 did not go on the whiteboard.`);
   expect(readBoardText(h.github.body).entries.find(entry => entry.id === 'P14')?.title).toBe('Manual trial');
+});
+
+test('a change can cite its evidence, and the report never shows a credential that it takes off the board', async () => {
+  const key = `AIza${'k'.repeat(35)}`;
+  const why = 'See https://github.com/owner/repo/issues/7#issuecomment-9 and https://example.com/a/b?c=d.';
+  const h = await start(async ({ call }) => {
+    const answer = await call('change_board', { ...reason, why, edits: [{ old_text: `The mailbox queues notices ${key}.`, new_text: 'The mailbox queues notices.' }, { ...live, new_text: `${live.new_text}({report})` }, { old_text: '(https://example.com/p14)', new_text: '' }] });
+    return answer.isError ? answer.text : 'See https://github.com/owner/repo/issues/7.';
+  });
+  h.github.body = h.github.body.replace('The mailbox queues notices.', `The mailbox queues notices ${key}.`);
+  expect(await h.say('Take the key off.')).toMatchObject({ reply: 'See https://github.com/owner/repo/issues/7.', changes: [{ report: `${URL_41}#issuecomment-1` }] });
+  const [report] = h.github.comments;
+  expect(report).toContain(`Why: ${why}`);
+  expect(report).toContain('AIza[REDACTED]');
+  expect(report).not.toContain(key);
+  expect(report).toContain('[Live trial](this report)');
+  expect(h.github.body).not.toContain(key);
+  expect(h.github.body).toContain(`[Live trial](${URL_41}#issuecomment-1)`);
+});
+
+test('two operators share one conversation, and another project in the same folder has its own', async () => {
+  const running = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<string>();
+  const h = await start(({ input }) => { if (!input.endsWith('hold')) return 'ok'; running.resolve(); return release.promise; });
+  await h.say('first');
+  const other = await h.serve();
+  const from = async (server: { readonly url: string; readonly write_token: string }, text: string) => fetch(`${server.url}${pmChatPath(h.id)}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: server.url, 'x-repo-harness-write-token': server.write_token }, body: JSON.stringify({ request_id: randomUUID(), text, quotes: [] }),
+  });
+  const seen = async () => decodePmChatView(await (await fetch(`${other.url}${pmChatPath(h.id)}`)).json());
+  expect((await seen()).turns.map(turn => turn.prompt)).toEqual(['first']);
+  expect((await from(other, 'hold')).status).toBe(202);
+  await running.promise;
+  // The first operator shows the turn of the second one, and does not start its own beside it.
+  expect((await h.view()).turns.map(turn => turn.state)).toEqual(['completed', 'running']);
+  expect(await h.say('too early')).toEqual([409, 'turn_active']);
+  release.resolve('held');
+  await h.ended();
+  await h.say('third');
+  expect(h.prompts.at(-1)).toContain('PM: held');
+  expect((await seen()).turns.map(turn => turn.prompt)).toEqual(['first', 'hold', 'third']);
+
+  h.world.github = undefined;
+  expect((await fetch(`${other.url}${pmChatPath(h.id)}`)).status).toBe(503);
+  h.world.github = 'owner/another';
+  expect((await seen()).turns).toEqual([]);
+  h.world.github = 'owner/repo';
+  expect((await seen()).turns).toHaveLength(3);
+});
+
+test('a tab in the goal does not break the record', async () => {
+  const h = await start(() => 'ok');
+  h.github.body = h.github.body.replace('Let one person steer', 'Let one\tperson steer');
+  expect(await h.say('Look.', ['G'])).toMatchObject({ quotes: [{ id: 'G', title: 'Let one person steer many agents with little attention.' }], state: 'completed' });
+  await h.restart();
+  expect((await h.view()).turns).toHaveLength(1);
 });
 
 test('the owner changes the goal on the page, and the PM compares the entries without a change', async () => {
@@ -295,7 +381,7 @@ test('the owner changes the goal on the page, and the PM compares the entries wi
   expect(await errorCode(await h.goal(sentence, 'Another goal.'))).toEqual([409, 'goal_changed']);
   expect(await errorCode(await h.goal(goal, goal))).toEqual([409, 'goal_same']);
   expect(await errorCode(await h.goal(goal, 'One.\n## Two'))).toEqual([422, 'goal_invalid']);
-  expect(await errorCode(await h.goal(goal, `See ${h.home}/plan.`))).toEqual([422, 'goal_private']);
+  for (const text of [`See ${h.home}/plan.`, `Key AIza${'g'.repeat(35)}`]) expect(await errorCode(await h.goal(goal, text))).toEqual([422, 'goal_private']);
   expect(h.github.comments).toHaveLength(1);
 });
 
@@ -325,7 +411,7 @@ test('one answer at a time, a stop keeps the conversation, and an unreadable rec
   expect(await h.say('after')).toMatchObject({ state: 'completed', reply: 'ok' });
   expect(h.opened).toHaveLength(2);
 
-  const record = join(h.harness, 'operator', 'pm-chat', h.id, 'turns.json');
+  const record = join(h.harness, 'operator', 'pm-chat', h.id, 'owner__repo', 'turns.json');
   expect(existsSync(record)).toBe(true);
   await h.restart();
   writeFileSync(record, '{');

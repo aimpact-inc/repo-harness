@@ -9,9 +9,11 @@ export interface PmIssue {
   readonly closed_at: string | null;
 }
 
-/** `null` when GitHub did not answer. `open` holds at most one page of 100. */
+/** `null` when GitHub did not answer. */
 export interface PmIssues {
   readonly open: readonly PmIssue[];
+  /** GitHub has more open issues and pull requests than the one page that was read. */
+  readonly more: boolean;
   readonly closed: readonly PmIssue[];
 }
 
@@ -37,21 +39,28 @@ function issueRow({ number, title, labels, updated_at: updated, closed_at: close
 /** A fact that cannot be read is named, never left out. */
 export function pmWorkText(activity: DevActivitySnapshotV2, repositoryId: string, issues: PmIssues | null): string {
   const parts = issues === null ? ['Issues: not readable now.'] : [
-    section('Open issues, last changed first', issues.open.map(issueRow), '- none'), section('Issues closed lately', issues.closed.map(issueRow), '- none'),
+    section(`Open issues, last changed first${issues.more ? ', not all of them' : ''}`, issues.open.map(issueRow), issues.more ? '- none among the last changed' : '- none'), section('Issues closed lately', issues.closed.map(issueRow), '- none among the last changed'),
   ];
   const repository = activity.repositories.find(each => each.repository_id === repositoryId);
   if (repository === undefined) return [...parts, 'Pull requests and branches: not readable now.'].join('\n\n');
   const items = activity.items.filter(item => item.repository_id === repositoryId);
   const prs = (state: DevActivityPullRequest['state']) => items.flatMap(({ pull_request: pr }) => (pr?.state === state ? [pr] : []));
-  const branches = items.filter((item: DevActivityItem) => item.pull_request === null);
-  for (const { kind, status, reason } of repository.sources) {
-    if (kind !== 'runtime' && status !== 'ok') parts.push(`${kind === 'git' ? 'Local branches' : 'Pull requests'}: not complete (${reason ?? status}).`);
-  }
+  /** Null when the source is complete. */
+  const fault = (kind: 'git' | 'github'): string | null => {
+    const source = repository.sources.find(each => each.kind === kind);
+    return source?.status === 'ok' ? null : source?.reason ?? source?.status ?? 'not read';
+  };
+  const [github, git] = [fault('github'), fault('git')];
+  // Only a complete source can say "none". Rows of an incomplete one are shown as a part.
+  const known = (title: string, rows: readonly string[], reason: string | null) =>
+    reason === null ? section(title, rows, '- none') : rows.length === 0 ? `${title}: not known now (${reason}).` : section(`${title}, incomplete (${reason})`, rows, '');
+  const branches = items.filter((item: DevActivityItem) => item.pull_request === null)
+    .map(({ branch, worktrees }) => `- ${branch}${worktrees.some(tree => tree.dirty) ? ' (uncommitted changes)' : ''}`);
   parts.push(
-    section('Open pull requests of the owner\'s account', prs('open').map(openRow), '- none'),
-    section('Merged in the last days', prs('merged').sort((left, right) => (right.merged_at ?? '').localeCompare(left.merged_at ?? ''))
-      .map(pr => `- #${pr.number} ${pr.title} (merged ${pr.merged_at === null ? 'at an unknown time' : minute(pr.merged_at)})`), '- none'),
-    section('Local branches without a pull request', branches.map(({ branch, worktrees }) => `- ${branch}${worktrees.some(tree => tree.dirty) ? ' (uncommitted changes)' : ''}`), '- none'),
+    known('Open pull requests of the owner\'s account', prs('open').map(openRow), github),
+    known('Merged in the last days', prs('merged').sort((left, right) => (right.merged_at ?? '').localeCompare(left.merged_at ?? ''))
+      .map(pr => `- #${pr.number} ${pr.title} (merged ${pr.merged_at === null ? 'at an unknown time' : minute(pr.merged_at)})`), github),
+    known(github === null ? 'Local branches without a pull request' : 'Local branches, some can have a pull request', branches, git),
   );
   return parts.join('\n\n');
 }
