@@ -109,8 +109,8 @@ jobs:
           read -ra files <<< "$PROBE_FILES"
           for ((round = 1; round <= PROBE_REPEAT; round++)); do
             echo "[probe] round $round/$PROBE_REPEAT"
-            export BUN_TEST_JUNIT_DIR=".ai/harness/runs/junit/probe-round-$round"
-            mkdir -p "$BUN_TEST_JUNIT_DIR"
+            export BUN_TEST_JUNIT_DIR="$RUNNER_TEMP/rh-ci-junit/probe-round-$round"
+            _ci_prepare_junit_dir
             status=0
             for file in "${files[@]}"; do run_bun_test_file "$file" || status=1; done
             bun scripts/select-test-suite.ts reports "$BUN_TEST_JUNIT_DIR" "${files[@]}"
@@ -146,7 +146,7 @@ jobs:
         if: ${{ !cancelled() && inputs.lane != 'release-rehearsal' }}
         with:
           name: probe-junit-${{ inputs.runner }}-${{ github.run_attempt }}
-          path: .ai/harness/runs/junit
+          path: ${{ runner.temp }}/rh-ci-junit
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
