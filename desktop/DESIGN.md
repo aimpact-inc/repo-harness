@@ -237,6 +237,7 @@ The page has three views: the map, the direction board and the history. The dire
 | View tab switch (map, history) | `TabsList` `line`: the `nsh/base` `Tabs` indicator travels to the chosen tab; `TabsTrigger` `motion.color` on the label | `motion-reduce:transition-none` on the label; NSH moves the indicator at once |
 | Tab panel change | Instant swap of the panel below the tabs | Identical |
 | Buttons (back, export, open module, retry, load more, module and node links) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Module list row (hover, press, open module) | `Item` `motion.color`; the open module keeps `bg-accent`. The row holds the name and the number of components. It shows a state only when that state needs work | `motion-reduce:transition-none` |
 | History focus on and off | `Toggle` `outline`: `motion.color` to `bg-accent` while on | `motion-reduce:transition-none` |
 | History milestone and sequence flow selection | Pressable `Item`: `motion.color` hover wash, `bg-accent` on the chosen row; the selection is `accessibilityState.selected`; the milestone chips are `outline` badges, readable on `accent` | `motion-reduce:transition-none` |
 | Reads loading (module index, module page, refactor decisions, history) | `Spinner` `animate-spin` with its label | The spinner stops turning |

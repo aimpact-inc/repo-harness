@@ -507,6 +507,22 @@ const SAMPLE_INDEX: ModuleIndexV1 = {
       components: 2,
       state: { model_valid: "valid", generated_summary: "fresh", section3: "present" },
     },
+    {
+      id: "capability.runtime-harness.global-runtime-reconciliation",
+      domain: "runtime-harness",
+      name: "Global Runtime Reconciliation",
+      status: "active",
+      components: 13,
+      state: { model_valid: "valid", generated_summary: "unknown", section3: "present" },
+    },
+    {
+      id: "capability.runtime-harness.herdr-notify-relay",
+      domain: "runtime-harness",
+      name: "Herdr Notify Relay and Events",
+      status: "deprecated",
+      components: 4,
+      state: { model_valid: "invalid", generated_summary: "stale", section3: "pending" },
+    },
   ],
 };
 
