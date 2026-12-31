@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure no-model mailbox reach under production rh Seatbelt policies."""
+"""Measure no-model mailbox reach from the production rh seat launch."""
 
 import argparse
 from contextlib import ExitStack

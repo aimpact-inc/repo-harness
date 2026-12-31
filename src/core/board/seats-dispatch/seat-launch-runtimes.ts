@@ -1,5 +1,5 @@
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
-import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
+import { SEAT_CONTEXT_ENV, SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
 import { NOTIFY_SECRET_KEYS } from '../../decision/notify-secret-keys';
 import type { CosignReviewV1 } from '../../review/cosign-mode';
@@ -111,7 +111,7 @@ export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: str
   for (const name of extraUnset) {
     if (!unsets.includes(name)) unsets.push(name);
   }
-  return ['env', ...unsets.flatMap(name => ['-u', name]), ...assignments];
+  return ['env', ...unsets.flatMap(name => ['-u', name]), `${SEAT_CONTEXT_ENV}=1`, ...assignments];
 }
 
 export function claudeLaunch(

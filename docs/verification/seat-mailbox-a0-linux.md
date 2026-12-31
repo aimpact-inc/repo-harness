@@ -77,13 +77,13 @@ python3 -I seat-mailbox-a0-linux.py --control-only
 python3 -I seat-mailbox-a0-linux.py
 ```
 
-The full run checks the controls first. It uses `prepareSeatSandboxWrapper` with the four Linux workspace profiles, a disposable home and a synthetic repository. Only the [A0 fixture client](../../scripts/seat-mailbox-a0.py) runs inside each wrapper. No host CLI, model, Supervisor, credential or extra socket mount participates.
+The full run checks the controls first. Then it runs the [A0 fixture client](../../scripts/seat-mailbox-a0.py) again without a wrapper, in a disposable home and a synthetic repository. No host CLI, model, Supervisor, credential or extra socket mount participates.
 
 | Endpoint | Linux fixture |
 | --- | --- |
-| `unix_mailbox` | `$HOME/.repo-harness/mailbox/m.sock` in the synthetic home. The full run checks this against [mailboxServicePaths](../../src/effects/board/mailbox-paths.ts). |
+| `unix_mailbox` | `$HOME/.repo-harness/mailbox/m.sock` in the synthetic home. |
 | `unix_runtime` | Private directory under `/var/tmp`, outside the home and workspace. |
-| `unix_tmp` | Private directory under `/tmp`, which the default worker profile overlays. |
+| `unix_tmp` | Private directory under `/tmp`. |
 | `tcp` | Ephemeral port on `127.0.0.1`. |
 
-Exit 0 means every requested client initialized, read the test letter and then received `EMPTY`. Exit 1 means a client reported a socket or reply failure. Exit 2 means a prerequisite, wrapper or probe failed. A `launch` record with `bwrap_unavailable` preserves the diagnostic. Count only `reach` records under `bwrap_<host>` as profile measurements.
+Exit 0 means every requested client initialized, read the test letter and then received `EMPTY`. Exit 1 means a client reported a socket or reply failure. Exit 2 means a prerequisite or the probe failed.
