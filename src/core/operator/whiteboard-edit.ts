@@ -1,7 +1,7 @@
 // Changes the text of a whiteboard in the format of docs/reference-configs/whiteboard.md. The writer changes the words;
 // this module gives the changed sections their versions, draws the graphs from the text and words the change report, so
 // none of these can differ from the change itself.
-import { isPrivateBoardText, withoutSecrets } from './public-board-text';
+import { isPrivateBoardText, privateBoardLines } from './public-board-text';
 import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from './whiteboard';
 
 /** One exact replacement. `old_text` occurs once in the board. */
@@ -283,12 +283,8 @@ export function boardDifferences(before: string, after: string): readonly string
 export function boardReport(before: string, after: string, reason: BoardReason): string | null {
   const differences = lineDifferences(before, after);
   if (differences.length === 0) return null;
-  // A key block holds lines that look like nothing alone.
-  const secret = new Set([before, after].flatMap((text) => {
-    const kept = new Set(withoutSecrets(text).split('\n'));
-    return text.split('\n').filter((line) => !kept.has(line));
-  }));
-  const exact = differences.map((line) => (secret.has(line.slice(1)) || isPrivateBoardText(line.slice(1)) ? `${line[0]}${WITHHELD}` : line));
+  const hidden = new Set([before, after].flatMap((text) => [...privateBoardLines(text)]));
+  const exact = differences.map((line) => (hidden.has(line.slice(1)) || isPrivateBoardText(line.slice(1)) ? `${line[0]}${WITHHELD}` : line));
   const lines = entryDifferences(before, after, (text) => (isPrivateBoardText(text) ? WITHHELD : JSON.stringify(text))) ?? [];
   // Longer than each fence in the lines, so none of them ends this block.
   const fence = '`'.repeat(Math.max(3, ...exact.flatMap((line) => line.match(/`{3,}/gu) ?? []).map((run) => run.length)) + 1);
