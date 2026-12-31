@@ -5,6 +5,7 @@ import {
   OPERATOR_PM_CHAT_ABORT_ROUTE,
   OPERATOR_PM_CHAT_MESSAGES_ROUTE,
   OPERATOR_PM_CHAT_ROUTE,
+  OPERATOR_PM_THREAD_READ_ROUTE,
   OPERATOR_WHITEBOARD_GOAL_ROUTE,
   PM_CHAT_ACCEPTED_KIND,
   PM_CHAT_PROTOCOL,
@@ -18,7 +19,8 @@ import { errorBody, rejectQuery, sendJson, sendRefusal, type OperatorRead } from
 import { PmChatError, type PmChatFailure, type PmChatHost } from './pm-chat-host';
 import { DIRECTION_UNAVAILABLE } from './unavailable-responses';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
-import type { OperatorWriteRoute } from './write-channel';
+import { admitOperatorBody, type OperatorWriteRoute } from './write-channel';
+import type { OperatorErrorResponseV1 } from './server';
 import { OperatorWriteRefusal } from './write-run';
 import type { PmSupervisorClient } from './pm-supervisor-client';
 
@@ -161,4 +163,42 @@ export function createPmChatRead(host: () => PmChatHost, known: (repositoryId: s
       throw error;
     }
   };
+}
+
+
+/** Native authenticated read-only projection from the existing Supervisor, never the old resident session. */
+export async function readPmThread(input: OperatorRead, queue: PmSupervisorClient | undefined, token: string): Promise<void> {
+  const { request, response, url } = input;
+  if (request.headers.origin !== undefined || request.headers['sec-fetch-site'] !== undefined) {
+    sendRefusal(request, response, 403, errorBody('origin_not_allowed', 'Only the native desktop channel can read a PM Thread.', 'Use the desktop app.'));
+    return;
+  }
+  if (rejectQuery(input, 'A PM Thread read takes no query parameters.', 'Remove query parameters.')) return;
+  const admission = await admitOperatorBody({ request, token });
+  if (!admission.ok) {
+    const { status, body, close } = admission.reply;
+    sendRefusal(request, response, status, body as unknown as OperatorErrorResponseV1, false, close ? { Connection: 'close' } : {});
+    return;
+  }
+  const id = OPERATOR_PM_THREAD_READ_ROUTE.exec(url.pathname)?.[1];
+  const before = admission.fields.before_seq ?? null;
+  if (!id || Object.keys(admission.fields).some(field => field !== 'before_seq')
+    || (before !== null && (typeof before !== 'number' || !Number.isSafeInteger(before) || before < 1))) {
+    sendRefusal(request, response, 400, errorBody('invalid_body', 'The PM Thread request is invalid.', 'Check the selected project and page cursor.'));
+    return;
+  }
+  if (!queue) {
+    sendRefusal(request, response, 503, errorBody('pm_thread_unavailable', 'The durable PM Thread is not available.', 'Check the project Supervisor.'));
+    return;
+  }
+  if (response.destroyed) return;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  response.once('close', abort);
+  try {
+    const view = await queue.thread(id, before as number | null, controller.signal);
+    if (!controller.signal.aborted) sendJson(response, 200, view as unknown as JsonValue);
+  } catch {
+    if (!response.destroyed) sendRefusal(request, response, 503, errorBody('pm_thread_unavailable', 'The durable PM Thread could not be read.', 'Check the project Supervisor and try again.'));
+  } finally { response.off('close', abort); }
 }

@@ -61,3 +61,38 @@ test('the queue-backed actual PM route binds exact request ID/payload, reads los
     expect(JSON.stringify(view)).not.toContain('payload_sha256');
   } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
 });
+
+test('the actual operator native read route requires token and never audits/starts a turn', async () => {
+  const { startOperatorServer } = await import('../../src/effects/operator/server');
+  const { OPERATOR_WRITE_TOKEN_HEADER } = await import('../../src/effects/operator/write-channel');
+  const { operatorAuditPath } = await import('../../src/effects/operator/write-audit');
+  const { existsSync } = await import('node:fs');
+  const home = mkdtempSync(join(tmpdir(), 'rh-pm-native-read-'));
+  const env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh') };
+  const store = new MailboxStore(':memory:');
+  const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
+  const id = randomUUID();
+  store.acceptPmInput(scope, id, canonicalize({ text: 'owner request', quotes: [] }), '2027-01-01T00:00:00Z');
+  const requests: string[] = [];
+  const queue = createPmSupervisorClient({ env, cliArgv: [],
+    async request(request) {
+      requests.push(String(request.op));
+      if (request.op !== 'pm_thread_view' || request.registration_id !== 'repo_abc') return { ok: false, error: 'mail_request_invalid' };
+      return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null) };
+    },
+  });
+  const server = await startOperatorServer({ port: 0, env, pm_queue: queue });
+  try {
+    const url = server.url + '/api/v1/repositories/repo_abc/pm-chat/read';
+    const post = (headers: Record<string, string>) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' });
+    expect((await fetch(url)).status).toBe(405);
+    expect((await post({})).status).toBe(403);
+    expect((await post({ [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token, Origin: 'http://invalid.example' })).status).toBe(403);
+    expect(requests).toEqual([]);
+    const response = await post({ [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ thread_id: 'main', entries: [{ receipt: { request_id: id }, prompt: 'owner request' }] });
+    expect(requests).toEqual(['pm_thread_view']);
+    expect(existsSync(operatorAuditPath(env))).toBe(false);
+  } finally { await server.close(); store.close(); rmSync(home, { recursive: true, force: true }); }
+});

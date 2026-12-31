@@ -42,7 +42,7 @@ import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSe
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
-import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
+import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
 import { isLeftoverShell } from '../terminal/herdr-board-ports';
 import { hcGetAsync, hcKillAsync, hcSendAsync } from '../terminal/herdr-core';
 import { startNoteWatch } from './note-watch';
@@ -50,7 +50,8 @@ import type { PmWorkPorts } from './pm-dispatch-tools';
 import { startWorkWatch } from './work-watch';
 import { createPmChatHost, type PmChatHost, type PmChatHostOptions } from './pm-chat-host';
 import { createPmWorkRead } from './pm-work';
-import { createPmChatRead, pmChatWriteRoutes } from './pm-chat-route';
+import { createPmChatRead, pmChatWriteRoutes, readPmThread } from './pm-chat-route';
+import type { PmSupervisorClient } from './pm-supervisor-client';
 import { createWhiteboardStore } from './whiteboard-store';
 import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
 import type { EnvironmentChatToolPorts } from './environment-chat-tools';
@@ -122,6 +123,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'feature_tree', method: 'GET', pattern: OPERATOR_FEATURE_TREE_ROUTE.source, write: false }),
   // The PM chat: one restricted session for each repository, whose only write is the whiteboard issue.
   Object.freeze({ id: 'pm_chat', method: 'GET', pattern: OPERATOR_PM_CHAT_ROUTE.source, write: false }),
+  Object.freeze({ id: 'pm_thread_read', method: 'POST', pattern: OPERATOR_PM_THREAD_READ_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true }),
   Object.freeze({ id: 'whiteboard_goal', method: 'POST', pattern: OPERATOR_WHITEBOARD_GOAL_ROUTE.source, write: true }),
@@ -229,6 +231,8 @@ export interface OperatorServerOptions {
     readonly tools?: EnvironmentChatToolPorts;
     readonly home?: string;
   };
+  /** Explicit durable PM client; enabled only when actual execution and client cutover are ready. */
+  readonly pm_queue?: PmSupervisorClient;
   /** The PM chat ports. Production opens claude and runs gh; only tests inject others. */
   readonly pm_chat?: Pick<PmChatHostOptions, 'open_session' | 'run_process'> & { readonly read_github?: PmChatHostOptions['read_github']; readonly note_interval_ms?: number; readonly work_interval_ms?: number; readonly work_ports?: PmChatHostOptions['work_ports'] };
   /** Architecture Steward OAR repair, live contract-drift and constraint-evidence ports (tests inject fakes). */
@@ -471,7 +475,7 @@ export async function startOperatorServer(
       resolve_repository_path: resolveRegisteredRepoPath,
     }),
     questions.write_route,
-    ...pmChatWriteRoutes({ host: pmChatHost, store: whiteboard, enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled }),
+    ...pmChatWriteRoutes({ host: pmChatHost, store: whiteboard, queue: options.pm_queue, enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled }),
   ].filter(route => !injectedWriteRoutes.some(injected => injected.id === route.id))
     .concat(injectedWriteRoutes);
   // The inventory is the one write authority: a handler it does not declare
@@ -536,6 +540,13 @@ export async function startOperatorServer(
     const pathname = url.pathname;
     if (pathname === OPERATOR_HOME_BBS_PATH) {
       if (write) await bbsHome.handle({ request, response, url, headOnly });
+      else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, {
+        Allow: OPERATOR_WRITE_ALLOWED_METHODS,
+      });
+      return;
+    }
+    if (OPERATOR_PM_THREAD_READ_ROUTE.test(pathname)) {
+      if (write) await readPmThread({ request, response, url, headOnly }, options.pm_queue, writeToken);
       else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, {
         Allow: OPERATOR_WRITE_ALLOWED_METHODS,
       });

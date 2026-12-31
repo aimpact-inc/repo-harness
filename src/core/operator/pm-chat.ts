@@ -27,6 +27,7 @@ const WORK_MAX_CHARS = 24_000;
 
 const REPOSITORY = String.raw`^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})`;
 export const OPERATOR_PM_CHAT_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat$`, 'u');
+export const OPERATOR_PM_THREAD_READ_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/read$`, 'u');
 export const OPERATOR_PM_CHAT_MESSAGES_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/messages$`, 'u');
 export const OPERATOR_PM_CHAT_ABORT_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/abort$`, 'u');
 export const OPERATOR_WHITEBOARD_GOAL_ROUTE = new RegExp(String.raw`${REPOSITORY}\/direction\/goal$`, 'u');
