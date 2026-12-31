@@ -5,7 +5,7 @@
  */
 import { PM_CHAT_QUOTE_ID as QUOTE_ID, PM_CHAT_CONTROL as CONTROL } from '../board/mailbox';
 import { decodeReaders } from '../evidence/decode-readers';
-import { isPublicPmText, publicPmText } from './public-board-text';
+import { isPublicPmText, publicPmText } from '../security/public-board-text';
 import type { DirectionSnapshotV1 } from './direction';
 import type { DocsTreeV1, DocsUnavailableReason } from './docs';
 import type { FeatureTreeV1, FeatureTreeUnavailableReason } from './feature-tree-view';

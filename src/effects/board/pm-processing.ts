@@ -1,3 +1,4 @@
+import { unknownPmInput, type PmInputSettlement } from '../../core/board/pm-input-result';
 import { resolveGitCommonDirectoryAsync } from '../git/common-directory';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
@@ -7,7 +8,7 @@ import type { StartedMailboxService } from './mailbox-service';
 import type { PmInputRow, PmInputScope } from './mailbox-store';
 
 /** Executor may report completed only after its actual durable outcome and execution lifecycle settle. */
-export type SupervisorPmExecutor = (row: Readonly<PmInputRow>, signal: AbortSignal, registrationId: string) => Promise<{ readonly state: 'completed' | 'unknown' }>;
+export type SupervisorPmExecutor = (row: Readonly<PmInputRow>, signal: AbortSignal, registrationId: string) => Promise<PmInputSettlement>;
 type Queue = Pick<StartedMailboxService, 'pendingPmInputHeads' | 'claimPmInput' | 'settlePmInput'>;
 type Head = Pick<PmInputScope, 'repository_id' | 'repo_key'>;
 interface Job { row: PmInputRow | null; expired: boolean; done: Promise<void> }
@@ -57,10 +58,14 @@ export function startPmProcessing(queue: Queue, env: NodeJS.ProcessEnv, execute:
     if (id !== undefined) backoff.delete(id);
     schedule(0);
   }
-  function settle(job: Job, state: 'completed' | 'unknown') {
+  function settle(job: Job, result: PmInputSettlement) {
     const row = job.row;
     if (!row || row.attempt_id === null || job.expired) return;
-    if (!queue.settlePmInput(row, row.request_id, row.attempt_id, state)) report();
+    if (!queue.settlePmInput(row, row.request_id, row.attempt_id, result)) {
+      // Malformed or incomplete evidence cannot unblock the queue.
+      queue.settlePmInput(row, row.request_id, row.attempt_id, unknownPmInput('settlement_unverified'));
+      report();
+    }
   }
   function scan() {
     if (signal.aborted) return;
@@ -85,15 +90,15 @@ export function startPmProcessing(queue: Queue, env: NodeJS.ProcessEnv, execute:
           const { row: claimed, registration } = row;
           job.row = claimed;
           if (claimed.attempt_id === null || claimed.repository_id !== id || claimed.repo_key !== head.repo_key) {
-            settle(job, 'unknown'); report(); later(id); return;
+            settle(job, unknownPmInput('claim_mismatch')); report(); later(id); return;
           }
           backoff.delete(id);
-          let state: 'completed' | 'unknown' = 'unknown';
-          try { if (!signal.aborted && (await execute(claimed, signal, registration)).state === 'completed') state = 'completed'; }
-          catch { report(); }
-          settle(job, state);
+          let result = unknownPmInput('supervisor_stopping');
+          try { if (!signal.aborted) result = await execute(claimed, signal, registration); }
+          catch { result = unknownPmInput('executor_failed'); report(); }
+          settle(job, result);
         }).catch(() => {
-          try { settle(job, 'unknown'); } catch { /* Restart recovery retains an unknown attempt if the DB is unavailable. */ }
+          try { settle(job, unknownPmInput('supervisor_failure')); } catch { /* Restart recovery retains an unknown attempt if the DB is unavailable. */ }
           report();
           if (!signal.aborted) later(id);
         }).finally(() => {
@@ -114,7 +119,7 @@ export function startPmProcessing(queue: Queue, env: NodeJS.ProcessEnv, execute:
     ]);
     clearTimeout(deadline);
     for (const job of active.values()) {
-      try { settle(job, 'unknown'); } catch { /* Unsettled rows are recovered as unknown on restart. */ }
+      try { settle(job, unknownPmInput('supervisor_drain_timeout')); } catch { /* Unsettled rows are recovered as unknown on restart. */ }
       finally { job.expired = true; }
     }
     // An unknown or late outcome is never a confirmed native process release.

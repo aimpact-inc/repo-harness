@@ -9,7 +9,7 @@ import { join } from 'node:path';
 
 import { isRecord } from '../../core/evidence/is-record';
 import { decodeDirectionSnapshot, type DirectionSnapshotV1, type DirectionUnavailableReason } from '../../core/operator/direction';
-import { isPrivateBoardText } from '../../core/operator/public-board-text';
+import { isPrivateBoardText } from '../../core/security/public-board-text';
 import { BoardEditError, boardReport, changedEntries, finishBoard, REPORT_TO_COME, type BoardReason } from '../../core/operator/whiteboard-edit';
 import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { ExclusiveLockContentionError, withCallerLock } from '../locking/exclusive-directory-lock';

@@ -29,7 +29,6 @@ const SKILL_CELL: Readonly<
   "source missing": { key: "setup.skillState.sourceMissing", tone: "destructive" },
   "unowned real directory": { key: "setup.skillState.unownedRealDirectory", tone: "destructive" },
   not_supported: { key: "setup.skillState.notSupported", tone: "muted" },
-  not_installed: { key: "setup.skillState.notInstalled", tone: "muted" },
   not_judged: { key: "setup.skillState.notJudged", tone: "muted" },
 };
 
@@ -74,7 +73,6 @@ function OtherSkills(props: { readonly root: SetupHostSkillRoot }) {
         trigger={
           <View class="flex-row flex-wrap items-center gap-2">
             <Text class="text-sm font-medium text-strong w-24">{hostName(props.root.host)}</Text>
-            <Text class="flex-1 min-w-0 font-mono text-xs text-muted-foreground line-clamp-1">{props.root.root}</Text>
             <If
               when={names().length > 0}
               else={

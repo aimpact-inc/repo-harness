@@ -1,5 +1,8 @@
+import type { PmInputSettlement } from '../../src/core/board/pm-input-result';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { canonicalize } from '../../src/core/evidence/canonical-json';
+import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -3529,7 +3532,51 @@ describe('mailbox store schema version', () => {
 });
 
 describe('persistent project PM input queue', () => {
-  test('store settles the matching attempt, retains only a receipt and digest, and isolates projects', () => {
+  test('main Thread view is bounded, scoped and keeps the oldest unknown visible', () => {
+    const store = new MailboxStore(':memory:');
+    try {
+      const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
+      const v2 = { ...scope, config_revision: 'sha256:' + 'b'.repeat(64) };
+      const now = '2027-01-01T00:00:00Z';
+      const first = randomUUID(), payload = canonicalize({ text: 'first', quotes: [] });
+      const a = store.acceptPmInput(scope, first, payload, now)!;
+      expect(store.readPmInput(scope, first, sha256Prefixed(payload))?.request_id).toBe(first);
+      expect(store.readPmInput(scope, first, sha256Prefixed(canonicalize({ text: 'other', quotes: [] })))).toBeNull();
+      expect(store.claimPmInput(scope, randomUUID())?.request_id).toBe(first);
+      store.recoverPmInputs();
+      for (let i = 0; i < 101; i++) store.acceptPmInput(v2, randomUUID(), canonicalize({ text: `later ${i}`, quotes: [] }), now);
+      const foreign = { ...scope, repository_id: '202' };
+      store.acceptPmInput(foreign, first, canonicalize({ text: 'foreign', quotes: [] }), now);
+      const view = store.readPmThread(v2, null);
+      expect(view).toMatchObject({ repository_id: '101', pm_id: 'pm', thread_id: 'main', blocked_by_other_identity: false,
+        first_unresolved: { request_id: first, state: 'unknown', blocked_reason: 'outcome_unknown' } });
+      expect(view.entries).toHaveLength(100);
+      expect(view.entries[0]!.receipt.seq).toBeLessThan(view.entries.at(-1)!.receipt.seq);
+      expect(view.entries.some(x => x.receipt.request_id === first)).toBe(false);
+      expect(view.next_before_seq).not.toBeNull();
+      const older = store.readPmThread(v2, view.next_before_seq);
+      expect(older.entries.map(x => x.receipt.request_id)).toContain(first);
+      expect(older.entries.find(x => x.receipt.request_id === first)).toMatchObject({
+        receipt: { seq: a.seq, config_revision: scope.config_revision }, prompt: 'first', quotes: [],
+      });
+      expect(older.next_before_seq).toBeNull();
+      for (const current of [{ ...v2, pm_id: 'other' }, { ...v2, repo_key: 'other' }]) {
+        const hidden = store.readPmThread(current, null);
+        expect(hidden.entries).toEqual([]);
+        expect(hidden.first_unresolved).toBeNull();
+        expect(hidden.blocked_by_other_identity).toBe(true);
+        expect(store.readPmInput(current, first, sha256Prefixed(payload))).toBeNull();
+      }
+      const synthetic = randomUUID();
+      store.acceptPmInput(v2, synthetic, canonicalize({ text: 'API_KEY=synthetic-test-value', quotes: [] }), now);
+      const shown = store.readPmThread(v2, null);
+      expect(JSON.stringify(shown)).not.toContain('synthetic-test-value');
+      expect(JSON.stringify(shown)).not.toContain('payload_sha256');
+    } finally { store.close(); }
+  });
+
+  const completed: PmInputSettlement = { state: 'completed', reply: 'Done', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } };
+  test('store settles the matching attempt atomically, retains input and evidence, and isolates projects', () => {
     const daemon = makeDaemon();
     const dbPath = join(daemon.home, 'pm-input.sqlite');
     const store = new MailboxStore(dbPath);
@@ -3549,10 +3596,15 @@ describe('persistent project PM input queue', () => {
     expect(store.claimPmInput(scope, attempt)?.payload).toBe('first');
     expect(store.claimPmInput(scope, randomUUID())).toBeNull();
     expect(store.claimPmInput(other, randomUUID())?.payload).toBe('other');
-    expect(store.settlePmInput(scope, id, randomUUID(), 'completed')).toBe(false);
-    expect(store.settlePmInput(scope, id, attempt, 'completed')).toBe(true);
+    expect(store.settlePmInput(scope, id, randomUUID(), completed)).toBe(false);
+    expect(store.settlePmInput(scope, id, attempt, completed)).toBe(true);
     expect(store.acceptPmInput(scope, id, 'first', now)?.state).toBe('completed');
-    expect(store.settlePmInput(scope, id, attempt, 'completed')).toBe(false);
+    const settled = store.readPmInput(scope, id);
+    expect(settled?.settlement).toEqual(completed);
+    expect(settled?.settled_at).toBeString();
+    expect(store.settlePmInput(scope, id, attempt, completed)).toBe(true);
+    expect(store.readPmInput(scope, id)).toEqual(settled);
+    expect(store.settlePmInput(scope, id, attempt, { ...completed, reply: 'different' })).toBe(false);
     expect(store.claimPmInput(scope, randomUUID())?.request_id).toBe(next);
     store.recoverPmInputs();
     expect(store.readPmInput(scope, next)?.state).toBe('unknown');
@@ -3560,14 +3612,65 @@ describe('persistent project PM input queue', () => {
     store.close();
     const reopened = new MailboxStore(dbPath);
     expect(reopened.readPmInput(scope, next)?.state).toBe('unknown');
+    expect(reopened.readPmInput(scope, next)?.settlement).toEqual({ state: 'unknown', reason: 'supervisor_restart', cleanup: 'unknown' });
+    expect(reopened.readPmInput(scope, id)).toEqual(settled);
     expect(reopened.claimPmInput(scope, randomUUID())).toBeNull();
     reopened.close();
     const observed = new Database(dbPath, { readonly: true });
     try {
       const receipt = observed.query<{ payload: string | null; payload_sha256: string }, [string, string]>('SELECT payload,payload_sha256 FROM pm_inputs WHERE repository_id=? AND request_id=?').get(scope.repository_id, id);
-      expect(receipt?.payload).toBeNull();
+      expect(receipt?.payload).toBe('first');
       expect(receipt?.payload_sha256).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(observed.query<{ payload: string | null }, [string, string]>('SELECT payload FROM pm_inputs WHERE repository_id=? AND request_id=?').get(scope.repository_id, next)?.payload).toBe('second');
     } finally { observed.close(); }
+  });
+
+  test('released v1 store without pm_inputs gains the receipt table; incompatible draft cannot lose input', () => {
+    const daemon = makeDaemon();
+    const dbPath = join(daemon.home, 'receipt-schema.sqlite');
+    new MailboxStore(dbPath).close();
+    const released = new Database(dbPath);
+    released.exec('DROP TABLE pm_inputs');
+    released.close();
+    const reopened = new MailboxStore(dbPath);
+    const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'root', config_revision: 'revision' };
+    expect(reopened.acceptPmInput(scope, randomUUID(), 'owner input', '2027-01-01T00:00:00Z')?.settlement).toBeNull();
+    reopened.close();
+    const draft = new Database(dbPath);
+    // A prior unreleased draft lacks these fields. Its data must be left intact.
+    draft.exec('DROP TABLE pm_inputs; CREATE TABLE pm_inputs (repository_id TEXT, state TEXT, payload TEXT);');
+    draft.exec("INSERT INTO pm_inputs VALUES ('101','queued','draft owner input')");
+    draft.close();
+    expect(() => new MailboxStore(dbPath)).toThrow('pm_input_settlement_schema_unsupported');
+    const preserved = new Database(dbPath, { readonly: true });
+    expect(preserved.query<{ payload: string }, []>('SELECT payload FROM pm_inputs').get()?.payload).toBe('draft owner input');
+    preserved.close();
+  });
+
+  test('verified distillation retains safe references and sanitized reply; malformed receipts cannot advance', () => {
+    const store = new MailboxStore(':memory:');
+    const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'root', config_revision: 'revision' };
+    const at = '2027-01-01T00:00:00Z';
+    const id = randomUUID(), next = randomUUID(), attempt = randomUUID();
+    store.acceptPmInput(scope, id, 'original owner input', at);
+    store.acceptPmInput(scope, next, 'later input', at);
+    store.claimPmInput(scope, attempt);
+    const missing = { state: 'completed', reply: 'done' } as PmInputSettlement;
+    expect(store.settlePmInput(scope, id, attempt, missing)).toBe(false);
+    expect(store.settlePmInput(scope, id, attempt, { ...completed, effects: { kind: 'resolved', references: [] } })).toBe(false);
+    expect(store.settlePmInput(scope, id, attempt, { ...completed, distillation: { kind: 'verified', references: [] } })).toBe(false);
+    expect(store.settlePmInput(scope, id, attempt, { ...completed, distillation: { kind: 'verified', references: ['/home/example/private'] } })).toBe(false);
+    expect(store.readPmInput(scope, id)?.state).toBe('running');
+    expect(store.claimPmInput(scope, randomUUID())).toBeNull();
+    const receipt: PmInputSettlement = { ...completed, reply: 'API_KEY=synthetic-test-value',
+      effects: { kind: 'resolved', references: ['https://github.com/example/pm/issues/41#issuecomment-123'] }, distillation: {
+      kind: 'verified', references: ['https://github.com/example/pm/issues/41#issuecomment-123', 'docs/adr/0001.md'],
+    } };
+    expect(store.settlePmInput(scope, id, attempt, receipt)).toBe(true);
+    expect(store.readPmInput(scope, id)?.settlement).toMatchObject({ state: 'completed', effects: receipt.effects, distillation: receipt.distillation });
+    expect(JSON.stringify(store.readPmInput(scope, id))).not.toContain('synthetic-test-value');
+    expect(store.claimPmInput(scope, randomUUID())?.request_id).toBe(next);
+    store.close();
   });
 
   test('stale unclaimed input needs exact owner disposition; an unknown attempt cannot be cancelled', () => {
@@ -3662,7 +3765,7 @@ describe('persistent project PM input queue', () => {
     const ran: string[] = [];
     const supervisor = await startSupervisor(daemon.env, { bbs }, undefined, async row => {
       ran.push(row.request_id);
-      return { state: 'completed' };
+      return completed;
     });
     try {
       const key = daemon.supervisorKey();
@@ -3674,7 +3777,7 @@ describe('persistent project PM input queue', () => {
         }
         throw new Error('Supervisor PM processing fixture deadline');
       }
-      await completed(first);
+      expect((await completed(first)).settlement).toEqual({ state: 'completed', reply: 'Done', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
       expect(ran).toEqual([first.request_id]);
       // The normal RPC helper disconnects after receipt. The Supervisor owns work, not that socket.
       expect(await rpcOk<PmInputReceipt>(socket, key, second)).toMatchObject({ state: 'queued' });
@@ -3682,6 +3785,28 @@ describe('persistent project PM input queue', () => {
       expect(await rpcOk(socket, key, second)).toEqual(done);
       expect(ran).toEqual([first.request_id, second.request_id]);
     } finally { await supervisor.close(); process.umask(mask); }
+  }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('authenticated main Thread and digest-bound status reject other identity and worker access', async () => {
+    const daemon = makeDaemon();
+    const { registration_id, dir, config } = pmProject(daemon);
+    await withService(daemon, {}, async () => {
+      const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
+      const request = { op: 'pm_input_accept', registration_id, request_id: randomUUID(), text: 'owner request', quotes: [] };
+      const receipt = await rpcOk<PmInputReceipt>(socket, key, request);
+      const status = { op: 'pm_input_status', registration_id, request_id: request.request_id };
+      expect(await rpcOk(socket, key, { ...status, expected_payload_sha256: sha256Prefixed(canonicalize({ text: request.text, quotes: [] })) })).toEqual(receipt);
+      expect(await rpcOk(socket, key, { ...status, expected_payload_sha256: sha256Prefixed('wrong') })).toBeNull();
+      expect(await rpc(socket, key, { ...status, expected_payload_sha256: 'bad' })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+      const view = { op: 'pm_thread_view', registration_id };
+      expect(await rpcOk(socket, key, view)).toMatchObject({ entries: [{ receipt: { request_id: request.request_id }, prompt: 'owner request' }] });
+      expect(await rpc(socket, key, { ...view, before_seq: 0 })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+      const worker = await register(socket, key, { repository_id: '101', thread_id: 'issue:1', role: 'worker', session_id: 's1' });
+      expect(await rpc(socket, worker.key, view)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ pm: { ...config.pm, pm_id: 'different-pm' } }));
+      expect(await rpcOk(socket, key, view)).toMatchObject({ entries: [], blocked_by_other_identity: true });
+      expect(await rpcOk(socket, key, status)).toBeNull();
+    });
   }, 30_000);
 
   test.skipIf(process.platform === 'win32')('supervisor socket keeps accepted inputs durable across restart and refuses unverified identity', async () => {
@@ -3711,7 +3836,7 @@ describe('persistent project PM input queue', () => {
       expect(b.state).toBe('queued');
       expect(b.seq).toBeGreaterThan(a.seq);
       expect(await service.claimPmInput(registration_id, new AbortController().signal)).toBeNull();
-      expect(service.settlePmInput(earlier!, first.request_id, randomUUID(), 'completed')).toBe(false);
+      expect(service.settlePmInput(earlier!, first.request_id, randomUUID(), completed)).toBe(false);
     });
     await withService(daemon, {}, async service => {
       const key = daemon.supervisorKey();
@@ -3719,7 +3844,7 @@ describe('persistent project PM input queue', () => {
       expect(await rpcOk(socket, key, status(first))).toMatchObject({ state: 'unknown', attempt_id: earlier!.attempt_id });
       expect(await rpcOk(socket, key, status(second))).toMatchObject({ state: 'queued' });
       expect(await service.claimPmInput(registration_id, new AbortController().signal)).toBeNull();
-      expect(service.settlePmInput(earlier!, first.request_id, earlier!.attempt_id!, 'completed')).toBe(false);
+      expect(service.settlePmInput(earlier!, first.request_id, earlier!.attempt_id!, completed)).toBe(false);
       expect(await rpcOk(socket, key, first)).toMatchObject({ state: 'unknown' });
     });
   });

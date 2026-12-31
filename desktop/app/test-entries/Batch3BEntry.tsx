@@ -141,7 +141,6 @@ const SAMPLE_SETUP: SetupSnapshotV2 = {
   skill_roots: [
     {
       host: "claude",
-      root: "~/.claude/skills",
       other_skills: [],
     },
   ],

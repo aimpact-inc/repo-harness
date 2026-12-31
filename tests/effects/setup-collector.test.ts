@@ -19,7 +19,7 @@ import {
   type SetupProcessResult,
   type SetupProcessRunner,
 } from '../../src/effects/setup/collector';
-import { SETUP_FLEET_SOURCE_DIR, readFleetRoles } from '../../src/cli/commands/setup-snapshot';
+import { SETUP_FLEET_SOURCE_DIR, readFleetRoles, readHostSkillRoots } from '../../src/cli/commands/setup-snapshot';
 import { HOOK_EVENT_TELEMETRY_PATH, HOOK_EVENT_TELEMETRY_PROTOCOL } from '../../src/cli/hook/event-telemetry';
 import { appendSegmentedLog } from '../../src/effects/segmented-log';
 import { readHookUsage, readTailLines } from '../../src/effects/setup/hook-usage';
@@ -33,10 +33,22 @@ function snapshot(collectedAt: string): SetupSnapshotV2 {
   return projectSetupSnapshot({
     collected_at: collectedAt, setup_status: 'ok', summary: { ok: 1, warn: 0, fail: 0, na: 0, needs_agent: 0 },
     checks: [{ id: 'doctor.cli-version', title: 'repo-harness CLI version', status: 'ok', detail: '0.21.1' }],
-    check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, home: '/nowhere', skill_roots: [], install_selection: null,
+    check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, skill_roots: [], install_selection: null,
     routes: ROUTES, fleet_roles: [], fleet_hosts: null, hook_usage: null,
   });
 }
+
+test('skill-root observation preserves independently unknown native overrides', () => {
+  const home = mkdtempSync(join(tmpdir(), 'rh-skill-roots-'));
+  try {
+    mkdirSync(join(home, '.claude', 'skills'), { recursive: true });
+    mkdirSync(join(home, '.codex', 'skills'), { recursive: true });
+    expect(readHostSkillRoots({ HOME: home, CLAUDE_CONFIG_DIR: join(home, 'custom-claude'), CODEX_HOME: join(home, 'custom-codex'), PI_CODING_AGENT_DIR: 'relative' }, false))
+      .toEqual([{ host: 'claude', entries: null }, { host: 'codex', entries: null }, { host: 'pi', entries: null }, { host: 'antigravity', entries: null }]);
+    expect(readHostSkillRoots({ HOME: home, PI_CODING_AGENT_DIR: 'relative' }, false))
+      .toEqual([{ host: 'claude', entries: [] }, { host: 'codex', entries: [] }, { host: 'pi', entries: null }, { host: 'antigravity', entries: null }]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 const ok = (value: unknown): SetupProcessResult => ({ ok: true, stdout: `${JSON.stringify(value)}\n` });
 
@@ -295,7 +307,7 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       checks: [], check_commands: new Map(), adapters: [], cli_versions: {},
       skill_rows: packages.map(pkg => ({ host: 'claude' as const, name: pkg.name, state: 'ok link' as const, ok: true })),
       skill_catalog: new Map(packages.map(pkg => [pkg.name, { summary: pkg.summary, hosts: pkg.hosts }])),
-      home: '/nowhere', skill_roots: [], install_selection: null,
+      skill_roots: [], install_selection: null,
       routes: ROUTES, fleet_roles: roles, fleet_hosts: null, hook_usage: null,
     }));
     expect(packages.length).toBeGreaterThan(0);
@@ -336,10 +348,10 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       expect(outcome.snapshot.hooks.flatMap(event => event.routes)).toHaveLength(ROUTES.length);
       expect(outcome.snapshot.skills.length).toBeGreaterThan(0);
       expect(outcome.snapshot.skill_roots).toEqual([
-        { host: 'claude', root: '~/.claude/skills', other_skills: ['my-skill'] },
-        { host: 'codex', root: '~/.codex/skills', other_skills: null },
-        { host: 'pi', root: '~/.pi/agent/skills', other_skills: null },
-        { host: 'antigravity', root: '~/.gemini/config/skills', other_skills: null },
+        { host: 'claude', other_skills: ['my-skill'] },
+        { host: 'codex', other_skills: null },
+        { host: 'pi', other_skills: null },
+        { host: 'antigravity', other_skills: null },
       ]);
       expect(outcome.snapshot.install_selection).toBeNull();
       for (const forbidden of [root, home, '/Users/', '/private/', ...secrets]) expect(text).not.toContain(forbidden);

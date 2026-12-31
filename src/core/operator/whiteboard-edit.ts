@@ -1,7 +1,7 @@
 // Changes the text of a whiteboard in the format of docs/reference-configs/whiteboard.md. The writer changes the words;
 // this module gives the changed sections their versions, draws the graphs from the text and words the change report, so
 // none of these can differ from the change itself.
-import { isPrivateBoardText } from './public-board-text';
+import { isPrivateBoardText } from '../security/public-board-text';
 import { GOAL, readBoardText, type BoardEntry, type BoardNote, type DirectionBoard } from './whiteboard';
 
 /** One exact replacement. `old_text` occurs once in the board. */

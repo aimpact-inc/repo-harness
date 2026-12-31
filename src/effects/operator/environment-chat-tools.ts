@@ -1,3 +1,4 @@
+import { ENVIRONMENT_CHAT_WITHHELD, publicEnvironmentChatText } from '../../core/security/chat-text';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -9,11 +10,10 @@ import {
   checkEnvironmentDocContent,
   ENVIRONMENT_DOC_CONTENT_MAX_BYTES,
   environmentRepairPlan,
-  ENVIRONMENT_CHAT_WITHHELD,
   hasEnvironmentChatMask,
+  isEnvironmentChatSessionId,
   mergeEnvironmentDocKeys,
   placeEnvironmentDoc,
-  publicEnvironmentChatText,
   type EnvironmentChatToolCategory,
   type EnvironmentChatToolV1,
   type EnvironmentDocZone,
@@ -148,6 +148,28 @@ function rhRefusal(stderr: string): { readonly error: string; readonly message: 
 /** A previewed write: the input file of the rh command and the configuration revision that the preview read. */
 interface Proposal { readonly turn_id: string; readonly revision: string; readonly input: string }
 
+const SEAT_TIERS_PROPOSAL = 'seat-tiers.json';
+
+function readProposal(path: string): Proposal | null {
+  const text = readExisting(path);
+  if (text === null) return null;
+  const proposal: unknown = JSON.parse(text);
+  if (typeof proposal !== 'object' || proposal === null || !('turn_id' in proposal) || !isEnvironmentChatSessionId(proposal.turn_id)
+    || !('revision' in proposal) || typeof proposal.revision !== 'string' || !('input' in proposal) || typeof proposal.input !== 'string') {
+    throw new Error('environment_chat_proposal_invalid');
+  }
+  return { turn_id: proposal.turn_id, revision: proposal.revision, input: proposal.input };
+}
+
+/** Only the identity of the existing preview is projected into the chat view. */
+export function pendingSeatTiersTurn(directory: string): string | null {
+  // An unreadable or damaged preview cannot offer confirmation, but it must
+  // not make the retained conversation or an unrelated typed turn unreadable.
+  // The actual apply still reads and validates the proposal itself.
+  try { return readProposal(join(directory, SEAT_TIERS_PROPOSAL))?.turn_id ?? null; }
+  catch { return null; }
+}
+
 /**
  * One rh command that writes only what the owner confirmed. `preview` keeps the
  * checked input in a private file. `apply` takes no input: it runs the last
@@ -200,7 +222,7 @@ function confirmedCommand(context: EnvironmentChatToolContext, note: RecordTool,
     },
     async apply(signal: AbortSignal, answer: (result: Record<string, unknown>) => object): Promise<string | CallToolResult> {
       const turn = context.turn();
-      const proposal = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Proposal : null;
+      const proposal = readProposal(path);
       if (proposal === null) return refuse('repair', options.apply, 'preview_required', `Call ${options.preview} first.`);
       if (turn === null || turn.action_id !== null || turn.turn_id === proposal.turn_id) {
         return refuse('repair', options.apply, 'confirmation_required', 'The user must confirm the previewed list in a later message.');
@@ -219,7 +241,7 @@ function confirmedCommand(context: EnvironmentChatToolContext, note: RecordTool,
 /** The worker seat tiers through `rh seats`. The owner decides the table. */
 function seatTierTools(context: EnvironmentChatToolContext, note: RecordTool): readonly HostTool[] {
   const command = confirmedCommand(context, note, {
-    file: 'seat-tiers.json', preview: 'preview_seat_tiers', apply: 'apply_seat_tiers',
+    file: SEAT_TIERS_PROPOSAL, preview: 'preview_seat_tiers', apply: 'apply_seat_tiers',
     run: (file, extra, signal) => context.ports.run_rh(['seats', 'tiers', '--file', file, ...extra], signal),
   });
 

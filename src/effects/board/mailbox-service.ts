@@ -1,3 +1,4 @@
+import type { PmInputSettlement } from '../../core/board/pm-input-result';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -163,7 +164,7 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readonly bbsCache: T | null;
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
   claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
-  settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, state: 'completed' | 'unknown'): boolean;
+  settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement): boolean;
   verifyBbsContext(repositoryId: string, signal: AbortSignal): Promise<boolean>;
   readBbsCounts(repositoryId: string): BbsCountsV1 | null;
   /**
@@ -1000,14 +1001,36 @@ function executeRequest(
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
+    case 'pm_thread_view': {
+      authorize(store, binding, { kind: 'manage_pm_inputs' });
+      assertExactFields(request, 'registration_id', 'before_seq');
+      const registrationId = stringField(request, 'registration_id');
+      const before = request.before_seq ?? null;
+      if (before !== null && (typeof before !== 'number' || !Number.isSafeInteger(before) || before < 1)) {
+        throw new MailboxServiceError('mail_request_invalid');
+      }
+      return (async () => {
+        let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
+        try { verified = await verifiedPmInputScope(registrationId, env, signal); }
+        catch { throw new MailboxServiceError('pm_project_unverified'); }
+        if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
+        const view = verified.withCurrent(scope => store.readPmThread(scope, before as number | null));
+        if (view === null) throw new MailboxServiceError('pm_project_unverified');
+        return view;
+      })();
+    }
     case 'pm_input_accept':
     case 'pm_input_status':
     case 'pm_input_cancel_stale': {
       authorize(store, binding, { kind: 'manage_pm_inputs' });
-      assertExactFields(request, 'registration_id', 'request_id', ...(op === 'pm_input_accept' ? ['text', 'quotes'] : op === 'pm_input_cancel_stale' ? ['expected_seq', 'expected_config_revision'] : []));
+      assertExactFields(request, 'registration_id', 'request_id', ...(op === 'pm_input_accept' ? ['text', 'quotes'] : op === 'pm_input_cancel_stale' ? ['expected_seq', 'expected_config_revision'] : ['expected_payload_sha256']));
       const registrationId = stringField(request, 'registration_id');
       const requestId = parseOperatorRequestId(request.request_id);
       if (!requestId) throw new MailboxServiceError('mail_request_invalid');
+      const expectedPayload = op === 'pm_input_status' ? request.expected_payload_sha256 : undefined;
+      if (expectedPayload !== undefined && (typeof expectedPayload !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(expectedPayload))) {
+        throw new MailboxServiceError('mail_request_invalid');
+      }
       let cancellation: { seq: number; revision: string } | null = null;
       if (op === 'pm_input_cancel_stale') {
         if (typeof request.expected_seq !== 'number' || !Number.isSafeInteger(request.expected_seq) || request.expected_seq < 1
@@ -1033,7 +1056,7 @@ function executeRequest(
         // Distinguish an authorized status lookup with no receipt from failed admission.
         const current = verified.withCurrent(scope => ({
           receipt: cancellation ? store.cancelUnclaimedPmInput(scope, requestId, cancellation.seq, cancellation.revision)
-            : payload === undefined ? store.readPmInput(scope, requestId)
+            : payload === undefined ? store.readPmInput(scope, requestId, expectedPayload)
             : store.acceptPmInput(scope, requestId, payload, new Date().toISOString()),
         }));
         if (!current) throw new MailboxServiceError('pm_project_unverified');
@@ -1388,8 +1411,8 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       return verified.withCurrent(scope => expected && (scope.repository_id !== expected.repository_id || scope.repo_key !== expected.repo_key)
         ? null : openStore.claimPmInput(scope, randomUUID()));
     },
-    settlePmInput(scope, requestId, attemptId, state) {
-      return !closed && openStore.settlePmInput(scope, requestId, attemptId, state);
+    settlePmInput(scope, requestId, attemptId, result) {
+      return !closed && openStore.settlePmInput(scope, requestId, attemptId, result);
     },
     async verifyBbsContext(repositoryId, signal) {
       if (closed || !bbsCache) return false;

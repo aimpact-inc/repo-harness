@@ -1,3 +1,4 @@
+import { publicEnvironmentChatText } from '../../core/security/chat-text';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -8,13 +9,14 @@ import {
   ENVIRONMENT_CHAT_MCP_SERVER,
   ENVIRONMENT_CHAT_PROTOCOL,
   ENVIRONMENT_CHAT_VIEW_KIND,
+  ENVIRONMENT_SEAT_TIERS_ACTION,
   environmentChatClaudeLaunchArgs,
   environmentChatToolName,
   environmentRecheckState,
   isEnvironmentChatModel,
   isEnvironmentChatRuntimeId,
   isEnvironmentChatSessionId,
-  publicEnvironmentChatText,
+  isEnvironmentSeatTiersPreview,
   type EnvironmentChatRuntimeId,
   type EnvironmentChatSource,
   type EnvironmentChatToolV1,
@@ -23,7 +25,7 @@ import {
   type EnvironmentChatViewV1,
 } from '../../core/operator/environment-chat';
 import { publishFileByRename } from '../atomic-append';
-import { environmentChatTools, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from './environment-chat-tools';
+import { environmentChatTools, pendingSeatTiersTurn, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from './environment-chat-tools';
 import { serveHostTools } from './host-tools';
 import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 import { operatorStateDir } from './write-audit';
@@ -171,19 +173,25 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     work.add(tracked);
   };
 
-  const viewOf = (entry: SessionEntry): EnvironmentChatViewV1 => decodeEnvironmentChatView({
-    protocol: ENVIRONMENT_CHAT_PROTOCOL,
-    kind: ENVIRONMENT_CHAT_VIEW_KIND,
-    session_id: entry.session_id,
-    runtime: entry.runtime,
-    active_turn: entry.active?.turn_id ?? null,
-    turns: entry.turns.map((turn) => {
-      const view = turn === entry.active ? entry.native?.view() : null;
-      if (!view) return publicTurn(turn);
-      const live = projectTurn(view, home);
-      return publicTurn({ ...turn, reply: live.reply, tools: [...turn.tools, ...live.tools] });
-    }),
-  });
+  const viewOf = (entry: SessionEntry): EnvironmentChatViewV1 => {
+    const proposalTurn = pendingSeatTiersTurn(entry.directory);
+    // A preview alone does not mean the agent has shown a complete answer.
+    const pendingTurn = entry.turns.find(turn => turn.turn_id === proposalTurn && isEnvironmentSeatTiersPreview(turn));
+    return decodeEnvironmentChatView({
+      protocol: ENVIRONMENT_CHAT_PROTOCOL,
+      kind: ENVIRONMENT_CHAT_VIEW_KIND,
+      session_id: entry.session_id,
+      runtime: entry.runtime,
+      active_turn: entry.active?.turn_id ?? null,
+      pending_seat_tiers_turn: pendingTurn?.turn_id ?? null,
+      turns: entry.turns.map((turn) => {
+        const view = turn === entry.active ? entry.native?.view() : null;
+        if (!view) return publicTurn(turn === pendingTurn ? { ...turn, recheck: null } : turn);
+        const live = projectTurn(view, home);
+        return publicTurn({ ...turn, reply: live.reply, tools: [...turn.tools, ...live.tools] });
+      }),
+    });
+  };
 
   const persistTurns = (entry: SessionEntry) => {
     const body = Buffer.from(JSON.stringify(entry.turns.map(publicTurn)));
@@ -274,7 +282,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
       const turnsPath = join(directory, 'turns.json');
       const stored = existsSync(turnsPath) ? JSON.parse(readFileSync(turnsPath, 'utf8')) as unknown[] : [];
       const ended = (Array.isArray(stored) ? stored : []).map(turn => ({ ...(turn as object), state: (turn as { state?: unknown }).state === 'running' ? 'failed' : (turn as { state?: unknown }).state }));
-      const view = decodeEnvironmentChatView({ protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: ENVIRONMENT_CHAT_VIEW_KIND, session_id: sessionId, runtime: record.runtime, active_turn: null, turns: ended });
+      const view = decodeEnvironmentChatView({ protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: ENVIRONMENT_CHAT_VIEW_KIND, session_id: sessionId, runtime: record.runtime, active_turn: null, pending_seat_tiers_turn: null, turns: ended });
       const entry: SessionEntry = {
         session_id: sessionId, runtime: record.runtime, model: record.model, directory,
         turns: view.turns.map(turn => ({ ...turn, tools: [...turn.tools], controller: new AbortController(),
@@ -308,6 +316,8 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
 
   /** The model gets the text the user sent; the view keeps only its public form. */
   const runTurn = async (entry: SessionEntry, turn: TurnEntry, native: ClaudeSession, text: string) => {
+    // An apply in a later typed turn can only consume the previously previewed table.
+    const priorSeatTierPreview = turn.action_id === null ? pendingSeatTiersTurn(entry.directory) : null;
     const run = await native.prompt(text, {
       inputId: turn.turn_id,
       timeoutMs: options.turn_timeout_ms ?? ENVIRONMENT_CHAT_TURN_TIMEOUT_MS,
@@ -324,8 +334,15 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     entry.last_used = Date.now();
     persistTurns(entry);
     if (closed) return;
-    if (turn.action_id !== null) await recheck(entry, turn, turn.action_id);
-    else if (turn.tools.some(tool => tool.state === 'ok' && (tool.category === 'write' || tool.category === 'repair'))) options.refresh_setup?.();
+    const attempted = turn.tools.some(tool => (tool.category === 'write' || tool.category === 'repair') && (tool.state === 'ok' || tool.state === 'failed'));
+    // A preview, question or refused write is not a failed repair. A real attempt
+    // is checked even after an abort, because it may have changed the environment.
+    if (turn.action_id !== null && attempted) await recheck(entry, turn, turn.action_id);
+    else if (turn.action_id === null && turn.tools.some(tool => tool.name === 'apply_seat_tiers' && (tool.state === 'ok' || tool.state === 'failed'))) {
+      const requested = entry.turns.find(candidate => candidate.turn_id === priorSeatTierPreview && candidate.action_id === ENVIRONMENT_SEAT_TIERS_ACTION);
+      if (requested !== undefined) await recheck(entry, requested, ENVIRONMENT_SEAT_TIERS_ACTION);
+      else options.refresh_setup?.();
+    } else if (turn.tools.some(tool => tool.state === 'ok' && (tool.category === 'write' || tool.category === 'repair'))) options.refresh_setup?.();
   };
 
   return Object.freeze({

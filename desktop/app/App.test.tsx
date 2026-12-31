@@ -433,7 +433,7 @@ describe("Batch 3B pure helpers", () => {
     expect(ordered.map((c) => c.id)).toEqual(["f1", "n1", "w1", "w2"]);
   });
 
-  test("skillCell distinguishes drift, not_supported, not_installed, and not_judged", () => {
+  test("skillCell distinguishes observed drift, unsupported catalog host and unknown projection", () => {
     expect(
       skillCell(
         {
@@ -471,7 +471,7 @@ describe("Batch 3B pure helpers", () => {
         },
         "codex",
       ),
-    ).toBe("not_installed");
+    ).toBe("not_judged");
   });
 
   test("setSeatRuntime updates runtime and resets unsupported options safely", () => {
@@ -835,6 +835,27 @@ describe("Environment chat headless UI", () => {
     expect(app.texts()).toContain("posts:2");
     expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:11111111-1111-4111-8111-111111111111");
     expect(app.texts()).toContain(`draft:${prefill}`);
+  });
+
+  test("a real pending proposal is not a failed repair and prepares a typed confirmation without sending", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 920, height: 860 });
+    await app.press("id:probe-pending-confirmation");
+    await app.press("id:environment-chat-open");
+    await app.type("id:environment-chat-input", "Fix worker tiers");
+    await app.press("id:environment-chat-send");
+    const confirm = "id:environment-chat-confirm-22222222-2222-4222-8222-222222222222";
+    await app.waitFor(confirm);
+    expect(app.shows("id:environment-chat-reply-22222222-2222-4222-8222-222222222222")).toBe(true);
+    expect(app.texts()).toContain(translate("en", "environment.chat.confirmation.waiting"));
+    expect(app.texts()).not.toContain(translate("en", "environment.chat.turn.completed"));
+    expect(app.texts()).not.toContain(translate("en", "environment.chat.recheck.still_failing"));
+    await app.press(confirm);
+    expect(app.texts()).toContain(`draft:${translate("en", "environment.chat.confirmation.message")}`);
+    expect(app.texts()).toContain("posts:1");
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-failure");
+    expect(app.texts()).toContain("last:typed:none:11111111-1111-4111-8111-111111111111");
+    expect(app.texts()).toContain("posts:2");
   });
 
   test("settings that the app cannot read show the version mismatch and no empty runtime menu", async () => {

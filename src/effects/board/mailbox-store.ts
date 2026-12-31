@@ -1,7 +1,12 @@
 import { Database } from 'bun:sqlite';
+import { canonicalize } from '../../core/evidence/canonical-json';
+import { decodePmInputSettlement, unknownPmInput, type PmInputSettlement } from '../../core/board/pm-input-result';
 import { sha256Prefixed } from '../../core/evidence/sha256';
+import { isRecord } from '../../core/evidence/is-record';
+import { publicPmText } from '../../core/security/public-board-text';
 import type { BbsCountsV1 } from '../../core/board/bbs';
 import {
+  decodePmChatMessage,
   isMailboxNonSeatSender,
   nextMailboxActionState,
   type MailboxActionEvent,
@@ -280,6 +285,10 @@ CREATE TABLE IF NOT EXISTS pm_inputs (
   state TEXT NOT NULL CHECK (state IN ('queued','running','completed','unknown','cancelled')),
   attempt_id TEXT,
   created_at TEXT NOT NULL,
+  settlement_json TEXT,
+  settled_at TEXT,
+  CHECK ((state IN ('completed','unknown') AND settlement_json IS NOT NULL AND settled_at IS NOT NULL)
+    OR (state NOT IN ('completed','unknown') AND settlement_json IS NULL AND settled_at IS NULL)),
   UNIQUE(repository_id, request_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pm_inputs_one_running
@@ -427,11 +436,30 @@ export interface PmInputRow extends PmInputScope {
   readonly state: 'queued' | 'running' | 'completed' | 'unknown' | 'cancelled';
   readonly attempt_id: string | null;
   readonly created_at: string;
+  /** Internal receipt serialization; public receipts use the validated typed value. */
+  readonly settlement_json: string | null;
+  readonly settled_at: string | null;
 }
 export type PmInputBlockedReason = 'configuration_changed' | 'earlier_configuration_changed' | 'outcome_unknown'
   | 'earlier_outcome_unknown' | 'earlier_identity_changed' | null;
 export type PmInputReceipt = Pick<PmInputRow, 'seq' | 'repository_id' | 'pm_id' | 'request_id' | 'state' | 'attempt_id' | 'config_revision'>
-  & { readonly blocked_reason: PmInputBlockedReason };
+  & { readonly blocked_reason: PmInputBlockedReason; readonly settlement: PmInputSettlement | null; readonly settled_at: string | null };
+/** A projection from existing accepted inputs; no second Thread record or native Session identity. */
+export interface PmThreadEntry {
+  readonly receipt: PmInputReceipt;
+  readonly created_at: string;
+  readonly prompt: string | null;
+  readonly quotes: readonly string[];
+}
+export interface PmThreadView {
+  readonly repository_id: string;
+  readonly pm_id: string;
+  readonly thread_id: 'main';
+  readonly entries: readonly PmThreadEntry[];
+  readonly first_unresolved: PmInputReceipt | null;
+  readonly blocked_by_other_identity: boolean;
+  readonly next_before_seq: number | null;
+}
 const samePmIdentity = (a: PmInputScope, b: PmInputScope): boolean =>
   a.repository_id === b.repository_id && a.pm_id === b.pm_id && a.repo_key === b.repo_key;
 const samePmScope = (a: PmInputScope, b: PmInputScope): boolean =>
@@ -460,6 +488,12 @@ export class MailboxStore {
         this.db.close();
         throw new MailboxStoreError(databasePath, version);
       }
+      // The released mailbox schema did not have pm_inputs. A database from an
+      // earlier development draft cannot masquerade as one with settled evidence.
+      const pmColumns = this.db.query<{ name: string }, []>('PRAGMA table_info(pm_inputs)').all();
+      if (!pmColumns.some(column => column.name === 'settlement_json') || !pmColumns.some(column => column.name === 'settled_at')) {
+        throw new Error('pm_input_settlement_schema_unsupported');
+      }
     } catch (error) {
       try { this.db.close(); } catch { /* the invalid database is already closed */ }
       throw error;
@@ -472,7 +506,9 @@ export class MailboxStore {
 
   /** Called only by the Supervisor after acquiring its daemon lock. Uncertain effects cannot replay. */
   recoverPmInputs(): void {
-    this.db.exec("UPDATE pm_inputs SET state='unknown' WHERE state='running'");
+    this.db.query<null, [string, string]>(
+      "UPDATE pm_inputs SET state='unknown',settlement_json=?,settled_at=? WHERE state='running'",
+    ).run(canonicalize(unknownPmInput('supervisor_restart')), new Date().toISOString());
   }
 
   private pmInput(repositoryId: string, requestId: string): PmInputRow | null {
@@ -507,7 +543,11 @@ export class MailboxStore {
         }
       }
     }
-    return { seq, repository_id, pm_id, request_id, state, attempt_id, config_revision, blocked_reason };
+    const settlement = row.settlement_json === null ? null : decodePmInputSettlement(JSON.parse(row.settlement_json));
+    if (state === 'completed' || state === 'unknown') {
+      if (settlement?.state !== state || row.settled_at === null) throw new Error('pm_input_settlement_invalid');
+    } else if (settlement !== null || row.settlement_json !== null || row.settled_at !== null) throw new Error('pm_input_settlement_invalid');
+    return { seq, repository_id, pm_id, request_id, state, attempt_id, config_revision, blocked_reason, settlement, settled_at: row.settled_at };
   }
 
   /** Only an explicit exact owner disposition can retire a stale, definitely unclaimed request. */
@@ -537,9 +577,41 @@ export class MailboxStore {
     })();
   }
 
-  readPmInput(scope: PmInputScope, requestId: string): PmInputReceipt | null {
+  readPmInput(scope: PmInputScope, requestId: string, expectedPayloadSha256?: string): PmInputReceipt | null {
     const row = this.pmInput(scope.repository_id, requestId);
-    return row && samePmIdentity(row, scope) ? this.pmReceipt(row, scope) : null;
+    return row && samePmIdentity(row, scope) && (expectedPayloadSha256 === undefined || row.payload_sha256 === expectedPayloadSha256)
+      ? this.pmReceipt(row, scope) : null;
+  }
+
+  /** Recent bounded history and first unresolved separately; a full page cannot conceal blocked work. */
+  readPmThread(scope: PmInputScope, beforeSeq: number | null): PmThreadView {
+    const rows = this.db.query<PmInputRow, [string, string, string, number | null, number]>(
+      'SELECT * FROM pm_inputs WHERE repository_id=?1 AND pm_id=?2 AND repo_key=?3 AND (?4 IS NULL OR seq<?4) ORDER BY seq DESC LIMIT ?5',
+    ).all(scope.repository_id, scope.pm_id, scope.repo_key, beforeSeq, 101);
+    const page = rows.slice(0, 100);
+    const entries = page.map(row => {
+      let prompt: string | null = null;
+      let quotes: readonly string[] = [];
+      if (row.payload !== null) {
+        try {
+          const payload: unknown = JSON.parse(row.payload);
+          if (isRecord(payload)) {
+            const decoded = decodePmChatMessage(payload);
+            prompt = publicPmText(decoded.text);
+            quotes = decoded.quotes;
+          }
+        } catch { /* Do not reconstruct or expose an unreadable payload. */ }
+      }
+      return { receipt: this.pmReceipt(row, scope), created_at: row.created_at, prompt, quotes };
+    }).reverse();
+    const first = this.firstUnsettledPmInput(scope.repository_id);
+    const own = first !== null && samePmIdentity(first, scope);
+    return {
+      repository_id: scope.repository_id, pm_id: scope.pm_id, thread_id: 'main',
+      entries, first_unresolved: own ? this.pmReceipt(first, scope) : null,
+      blocked_by_other_identity: first !== null && !own,
+      next_before_seq: rows.length > 100 ? page[page.length - 1]!.seq : null,
+    };
   }
 
   claimPmInput(scope: PmInputScope, attemptId: string): PmInputRow | null {
@@ -551,14 +623,20 @@ export class MailboxStore {
     })();
   }
 
-  /** Completion means settled lifecycle, not success of a model or project action. */
-  settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, state: 'completed' | 'unknown'): boolean {
+  /** Atomically records an exact attempt's receipt and preserves the accepted input for retention. */
+  settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement): boolean {
+    const settlement = decodePmInputSettlement(result);
+    if (settlement === null) return false;
+    const serialized = canonicalize(settlement);
     return this.db.transaction(() => {
       const row = this.pmInput(scope.repository_id, requestId);
-      if (!row || !samePmScope(scope, row) || row.state !== 'running' || row.attempt_id !== attemptId) return false;
-      this.db.query<null, [string, string, number]>(
-        "UPDATE pm_inputs SET state=?,payload=CASE WHEN ?='completed' THEN NULL ELSE payload END WHERE seq=?",
-      ).run(state, state, row.seq);
+      if (!row || !samePmScope(scope, row) || row.attempt_id !== attemptId) return false;
+      // Retrying the identical receipt is harmless, but cannot change an unknown or terminal outcome.
+      if (row.state === 'completed' || row.state === 'unknown') return row.state === settlement.state && row.settlement_json === serialized;
+      if (row.state !== 'running') return false;
+      this.db.query<null, [string, string, string, number]>(
+        "UPDATE pm_inputs SET state=?,settlement_json=?,settled_at=? WHERE seq=?",
+      ).run(settlement.state, serialized, new Date().toISOString(), row.seq);
       return true;
     })();
   }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isRecord } from '../../core/evidence/is-record';
-import { publicPmText } from '../../core/operator/public-board-text';
+import { publicPmText } from '../../core/security/public-board-text';
 import { resolvePiPathTarget } from '../pi-executable';
 import { processGroupExists, terminateProcessGroup } from '../process-group-termination';
 import { serveHostTools, type HostTool } from './host-tools';

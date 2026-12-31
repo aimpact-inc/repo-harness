@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
-import { publicPmText } from '../../core/operator/public-board-text';
+import { publicPmText } from '../../core/security/public-board-text';
 import {
   decodePmChatView,
   noteAnswered,
