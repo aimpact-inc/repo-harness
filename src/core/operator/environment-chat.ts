@@ -316,16 +316,23 @@ const PLAIN_VALUE = /^(?:~|null|none|redacted|true|false|yes|no|on|off|undefined
 const JSON_PLAIN = /^(?:-?\d[\d.e+-]*|true|false|null)[\s,}\]]*$/iu;
 // An explanation after a usual word, for example `password: the password of the account`.
 const PROSE = /^(?:[Aa]n?|any|each|for|from|if|in|is|it|must|no|not|only|see|set|that|[Tt]he|this|to|use|when|which|with|your)(?:[ \t]+(?:\p{Lu}?[\p{Ll}'’-]+|\p{Lu}{1,4}|\d+(?:\.\d+)+)[,)]*){2,}[.:;]?$/u;
-// The first line of an HTTP request or response, also in the output of `curl -v`, or a header such as `Content-Type: x`.
-const HTTP_START = /^(?:[<>*][ \t]*)?(?:[A-Z]{3,10}[ \t]+\S+[ \t]+HTTP\/[\d.]+|HTTP\/[\d.]+[ \t]+\d{3}|[A-Z][a-z]+(?:-[A-Z][A-Za-z]*)+:[ \t])/u;
+// The first line of an HTTP request or response, also in the output of `curl -v`.
+const HTTP_START = /^(?:[<>*][ \t]*)?(?:[A-Z]{3,10}[ \t]+\S+[ \t]+HTTP\/[\d.]+|HTTP\/[\d.]+[ \t]+\d{3})/u;
+// A header such as `Content-Type: x`. The lines after it can also be headers.
+const HTTP_FIELD = /^(?:[<>*][ \t]*)?(?<name>[A-Z][a-z]+(?:-[A-Z][A-Za-z]*)+):[ \t]/u;
 // The tags and anchors before a YAML value.
 const PROPERTIES = /^(?:[!&][^\s,[\]{}]*(?:[ \t]+|$))+/u;
-const KEY = String.raw`(?:"[^"\n]*"|'[^'\n]*'|[\w$.-]+)[ \t]*:`;
-// The text after a complete value: closing brackets, a comment, or the next pair.
-const VALUE_END = new RegExp(String.raw`^[ \t]*[;)\]}]*[ \t]*(?:$|[;)\]}, \t]*(?:$|(?<=[ \t])(?:#|//|/\*))|,[ \t]*(?:[{[]|${KEY}))`, 'u');
-// The same for a value such as `true` or `5`: `5,x:` is one word.
-const LITERAL_END = new RegExp(String.raw`^[;)\]}, \t]*$|^[ \t]*[)\]}]*[ \t]*,[ \t]*"[^"\n]*"[ \t]*:`, 'u');
-const NEXT_KEY = new RegExp(String.raw`^[ \t]*[)\]}]*[ \t]*,[ \t]*(?=${KEY})`, 'u');
+const QUOTED_KEY = String.raw`"(?:[^"\\\n]|\\.)*"[ \t]*:`;
+const ANY_KEY = String.raw`(?:${QUOTED_KEY}|'[^'\n]*'[ \t]*:|[\w$.-]+[ \t]*:)`;
+// The text after a complete value: brackets that close, a comment, or the next pair, also in the next object.
+const valueEnd = (key: string) => new RegExp(String.raw`^[ \t]*(?:[;)\]}, \t]*(?:$|(?<=[ \t])(?:#|//|/\*))|[)\]}]*[ \t]*,[ \t]*${key}|[)\]}]+[ \t]*,[{[ \t]*${key})`, 'u');
+const QUOTED_END = valueEnd(QUOTED_KEY);
+const ENCLOSED_END = valueEnd(ANY_KEY);
+const PLAIN_END = /^[;)\]}, \t]*(?:$|(?<=[ \t])(?:#|\/\/|\/\*))/u;
+const nextKey = (key: string) => new RegExp(String.raw`^[ \t]*[)\]}]*[ \t]*,[ \t]*(?=${key})`, 'u');
+const NEXT_QUOTED_KEY = nextKey(QUOTED_KEY);
+const NEXT_KEY = nextKey(ANY_KEY);
+const MARK_AT_END = /(?<=[\s:=])[!&][^\s,[\]{}]*(?<!:)$/u;
 const BLOCK_SCALAR = /^(?:[!&][\w!:/.-]*[ \t]+)*[|>][-+\d]{0,2}(?:[ \t]+#[^\\]*)?$/u;
 const ESCAPE = /^\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|([nrtbf"'\\/]))/u;
 const ESCAPES: Readonly<Record<string, string>> = { n: '\n', r: '\n', t: '\t', b: ' ', f: ' ' };
@@ -539,24 +546,47 @@ interface NamedValue {
 }
 
 /** Finds each value without quotes that a line gives to a secret name, as in YAML and in a header, with the lines that continue it. */
-function lineValues(text: string, inside: (place: number) => boolean): NamedValue[] {
+const isHeader = (name: string) => name.includes('-') || /^(?:authorization|cookie)$/iu.test(name);
+const headerPlain = (value: string) => HEADER_PLAIN.test(value) && !/^\d{4}/u.test(value);
+const readableField = (value: string) => PLAIN_VALUE.test(value) || TEMPLATE.test(value) || !oddWord(value) && isReference(value);
+function lineValues(text: string, { strings, comments }: ReturnType<typeof textStrings>, inside: (place: number) => boolean): NamedValue[] {
   const values: NamedValue[] = [];
-  interface Line { readonly start: number; readonly body: number; readonly end: number; readonly http: boolean }
+  interface Line { readonly start: number; readonly body: number; readonly end: number; readonly http: '' | 'request' | 'field'; readonly enclosed: boolean }
   const lines: Line[] = [];
-  for (let start = 0, http = false; start <= text.length;) {
+  // The number of open brackets before each line. A name in brackets can have other names after its value.
+  let [depth, bracketAt, string, comment] = [0, 0, 0, 0];
+  const depthAt = (place: number) => {
+    for (; bracketAt < place; bracketAt++) {
+      while (strings[string] !== undefined && strings[string]!.end <= bracketAt) string++;
+      while (comments[comment] !== undefined && comments[comment]!.end <= bracketAt) comment++;
+      if (strings[string] !== undefined && strings[string]!.start <= bracketAt) bracketAt = strings[string]!.end - 1;
+      else if (comments[comment] !== undefined && comments[comment]!.start <= bracketAt) bracketAt = comments[comment]!.end - 1;
+      else if (/[[{(]/u.test(text[bracketAt]!)) depth++;
+      else if (/[\]})]/u.test(text[bracketAt]!)) depth = Math.max(0, depth - 1);
+    }
+    return depth;
+  };
+  let http: Line['http'] = '';
+  for (let start = 0; start <= text.length;) {
     const next = text.indexOf('\n', start);
     const end = next === -1 ? text.length : next;
     LINE_GUTTER.lastIndex = start;
     const body = Math.min(end, start + (LINE_GUTTER.exec(text)?.[0].length ?? 0));
     const line = text.slice(start, Math.min(end, start + 4096));
-    http = HTTP_START.test(line) || http && /\S/u.test(text.slice(body, end));
-    lines.push({ start, body, end, http });
+    if (HTTP_START.test(line)) http = 'request';
+    else if (!/\S/u.test(text.slice(body, end))) http = '';
+    lines.push({ start, body, end, http, enclosed: depthAt(start) > 0 });
+    if (http === '' && !secretName(HTTP_FIELD.exec(line)?.groups!.name ?? 'token')) http = 'field';
     start = end + 1;
   }
   // A line number belongs to the text only when the line of the name has one too: `12:x` can also be a part of a value.
-  const baseOf = (line: Line, gutter: boolean) => gutter ? line.body : line.start;
-  const firstOf = (line: Line, gutter: boolean) => {
-    const base = baseOf(line, gutter);
+  // A line with less indentation than the name is no part of the value, so there it is a line number again.
+  const baseOf = (line: Line, gutter: boolean, column: number) => {
+    const indent = /^[ \t]*/u.exec(text.slice(line.start, line.end))![0].length;
+    return gutter || indent <= column ? line.body : line.start;
+  };
+  const firstOf = (line: Line, gutter: boolean, column: number) => {
+    const base = baseOf(line, gutter, column);
     return base + /^[ \t]*/u.exec(text.slice(base, line.end))![0].length;
   };
   const entryAt = (place: number, end: number) => {
@@ -571,9 +601,9 @@ function lineValues(text: string, inside: (place: number) => boolean): NamedValu
   const lastLine = (index: number, column: number, gutter: boolean) => {
     let last = index;
     for (let next = index + 1; next < lines.length; next++) {
-      const first = firstOf(lines[next]!, gutter);
+      const first = firstOf(lines[next]!, gutter, column);
       if (first === lines[next]!.end) continue;
-      if (first - baseOf(lines[next]!, gutter) <= column) break;
+      if (first - baseOf(lines[next]!, gutter, column) <= column) break;
       last = next;
     }
     return last;
@@ -599,18 +629,15 @@ function lineValues(text: string, inside: (place: number) => boolean): NamedValu
     values.push({ name, start, end: start + word.length - (word.endsWith(',') ? 1 : 0), literal: true });
   };
   /** Adds the value of a list item, or a value below its name, which goes to the end of the line `last`. */
-  const addBelow = (name: string, start: number, at: number, last: number, listed: boolean) => {
+  const addBelow = (name: string, start: number, at: number, last: number) => {
     const line = text.slice(start, lines[at]!.end);
     // A `#` in a list can be a part of a string.
     const item = line.replace(PROPERTIES, '').startsWith('[') ? line.trimEnd() : withoutComment(line);
     const content = item.replace(PROPERTIES, '');
-    if (entryAt(start, lines[at]!.end)?.spaced === true || !content.startsWith('[') && LIST_OR_OBJECT.test(content) && !oddWord(line)
-      && (closedLength(content) === -1 || VALUE_END.test(content.slice(closedLength(content))))) return;
+    if (entryAt(start, lines[at]!.end)?.spaced === true) return;
     const end = last > at ? lines[last]!.end : start + item.length;
-    if (content.startsWith('[')) {
-      // `flowValues` does not see the name of a list in a list.
-      if (listed && !REFERENCES.test(content) && !MASKED.test(content)) values.push({ name, start, end, literal: true });
-      else if (!listed && oddWord(line)) odd(name, start, item);
+    if (LIST_OR_OBJECT.test(content)) {
+      if (!REFERENCES.test(content) && !MASKED.test(content)) values.push({ name, start, end, literal: true });
       return;
     }
     if (last === at && oddWord(line)) odd(name, start, item);
@@ -620,44 +647,46 @@ function lineValues(text: string, inside: (place: number) => boolean): NamedValu
   const below = (name: string, index: number, column: number, gutter: boolean, prose: boolean) => {
     // An empty line or a comment can stand before the value and between the items.
     const filled = (at: number) => {
-      while (at < lines.length && /^(?:#|$)/u.test(text.slice(firstOf(lines[at]!, gutter), lines[at]!.end))) at++;
+      while (at < lines.length && /^(?:#|$)/u.test(text.slice(firstOf(lines[at]!, gutter, column), lines[at]!.end))) at++;
       return at;
     };
     let at = filled(index + 1);
     const head = lines[at];
     if (head === undefined) return -1;
-    const dash = firstOf(head, gutter) - baseOf(head, gutter);
-    const listed = (line: Line) => firstOf(line, gutter) - baseOf(line, gutter) === dash && /^-(?:[ \t]|$)/u.test(text.slice(firstOf(line, gutter), line.end));
+    const dash = firstOf(head, gutter, column) - baseOf(head, gutter, column);
+    const listed = (line: Line) => firstOf(line, gutter, column) - baseOf(line, gutter, column) === dash && /^-(?:[ \t]|$)/u.test(text.slice(firstOf(line, gutter, column), line.end));
     if (!listed(head)) {
       if (dash <= column) return -1;
-      const start = firstOf(head, gutter);
+      const start = firstOf(head, gutter, column);
       if (!secretName(name) || prose && PROSE.test(text.slice(start, head.end)) || entryAt(start, head.end)?.spaced === true) return index;
       const last = lastLine(index, column, gutter);
-      addBelow(name, start, at, last, false);
-      return text[start] === '[' || text[start] === '{' ? index : last;
+      addBelow(name, start, at, last);
+      return last;
     }
     if (dash < column) return -1;
     while (at < lines.length && listed(lines[at]!)) {
       const { end } = lines[at]!;
-      const first = firstOf(lines[at]!, gutter);
+      const first = firstOf(lines[at]!, gutter, column);
       const start = first + /^(?:-(?:[ \t]+|$))*/u.exec(text.slice(first, end))![0].length;
       const last = lastLine(at, dash, gutter);
       if (withoutComment(text.slice(start, end)) === '') {
+        if (start < end) values.push({ name, start, end, literal: true });
         // The value of `-` is on the next line.
         const next = filled(at + 1);
-        if (next <= last) addBelow(name, firstOf(lines[next]!, gutter), next, last, true);
-      } else if (!(prose && PROSE.test(text.slice(start, end)))) addBelow(name, start, at, last, true);
+        if (next <= last) addBelow(name, firstOf(lines[next]!, gutter, column), next, last);
+      } else if (!(prose && PROSE.test(text.slice(start, end)))) addBelow(name, start, at, last);
       at = filled(last + 1);
     }
     return index;
   };
 
   for (let index = 0; index < lines.length; index++) {
-    const { start: raw, body, end } = lines[index]!;
+    const { start: raw, body, end, http, enclosed } = lines[index]!;
     const gutter = body > raw;
-    const first = firstOf(lines[index]!, true);
+    const first = firstOf(lines[index]!, true, 0);
     let place = first;
     let bracket = false;
+    let base = first;
     let labelled = false;
     for (let step = 0; step < 8 && place < end; step++) {
       const entry = entryAt(place, end);
@@ -666,73 +695,85 @@ function lineValues(text: string, inside: (place: number) => boolean): NamedValu
         // A name that is not secret can also be a label before the entry, for example `header: x-api-key: x`.
         const label = entry?.spaced === true ? entry.value - place : LINE_PREFIX.exec(text)?.[0].length ?? 0;
         if (label === 0) break;
-        labelled ||= entry?.spaced === true;
+        // The lines below `INFO token:` have more indentation than the line, not than the name.
+        labelled ||= !/^(?:[-*+>]|\d+[.:→|]?)?$/u.test(text.slice(place, place + label).trim());
         bracket = text.slice(place, place + label).trim() === '[';
         place += label;
+        if (!labelled) base = place;
         continue;
       }
       const { name, quoted, spaced, value: start } = entry;
       if (start > end || inside(start - 1)) break;
-      const column = place - body;
+      const column = (labelled ? base : place) - body;
       // `ApiKey` and `db_password` are names. `Password` can also start a sentence.
       const compound = quoted || /[._$/@-]|[a-z\d][A-Z]/u.test(name);
       let value = text.slice(start, end).trimEnd();
-      if (bracket && value.endsWith(']')) value = value.slice(0, -1);
+      const alone = bracket && value.endsWith(']');
+      if (alone) value = value.slice(0, -1);
       const shown = withoutComment(value);
       const plain = withoutNote(value);
-      const last = bracket || !spaced ? index : lastLine(index, column, gutter);
-      if (lines[index]!.http && !quoted && secretName(name)) {
+      const header = !quoted && isHeader(name);
+      const last = alone || !header && !spaced ? index : lastLine(index, column, gutter);
+      if (http !== '' && !quoted && secretName(name)) {
         // The whole line is the value of a header.
-        if (last > index) add(name, value === '' ? firstOf(lines[index + 1]!, gutter) : start, lines[last]!.end, true);
-        else if (value !== '' && !HEADER_PLAIN.test(value)) add(name, start, start + value.length, true);
-        index = last;
+        const field = http === 'field' ? value.replace(/[,;]$/u, '') : value;
+        if (last > index) add(name, value === '' ? firstOf(lines[index + 1]!, gutter, column) : start, lines[last]!.end, true);
+        else if (value !== '' && !headerPlain(field) && !(http === 'field' && readableField(field))) add(name, start, start + value.length, true);
+        index = value === '' && last === index && spaced ? Math.max(index, below(name, index, column, gutter, false)) : last;
         break;
       }
-      const header = !quoted && (name.includes('-') || /^(?:authorization|cookie)$/iu.test(name));
       if (plain.replace(PROPERTIES, '') === '') {
         // The value starts below its name. In a header, a `#` starts no comment.
         const next = spaced ? below(name, index, column, gutter, !compound) : -1;
-        if (secretName(name) && value !== '' && (header || shown !== '' && (next === -1 || !/^!!(?:str|seq|map)$/u.test(plain)))) values.push({ name, start, end: start + value.length, literal: true });
+        if (secretName(name) && value !== '' && (header || shown !== '' && (next === -1 || !/^!!(?:str|seq|map)$/u.test(plain)))) {
+          // The lines after `#x` can also be a part of the value.
+          const through = value.startsWith('#') && shown !== '' || header && next === -1 ? last : index;
+          values.push({ name, start, end: through > index ? lines[through]!.end : start + value.length, literal: true });
+        }
         index = Math.max(index, next);
         break;
       }
       if (!secretName(name)) break;
       if (BLOCK_SCALAR.test(value) && spaced) {
+        const last = lastLine(index, column, gutter);
         if (header && !/^[|>][-+\d]{0,2}$/u.test(value)) add(name, start, start + value.length, true);
-        if (last > index) values.push({ name, start: firstOf(lines.slice(index + 1).find(line => firstOf(line, gutter) < line.end)!, gutter), end: lines[last]!.end });
+        if (last > index) values.push({ name, start: firstOf(lines.slice(index + 1).find(line => firstOf(line, gutter, column) < line.end)!, gutter, column), end: lines[last]!.end });
         index = last;
         break;
       }
       let to = start + value.length;
       if (header) {
-        const word = HEADER_WORD.test(value) || name.length === 6 && /^[^\s=]+=/u.test(value);
         const field = value.replace(/[,;]$/u, '');
         // In an HTTP header, a `#` starts no comment.
         const literal = /^(?:x|proxy|set)-|^(?:authorization|cookie)$/iu.test(name) ? field : plain.replace(/[,;]$/u, '');
-        if (last === index && (HEADER_PLAIN.test(field) && !/^\d{4}/u.test(field) || PLAIN_VALUE.test(literal) || TEMPLATE.test(literal) || !oddWord(literal) && isReference(literal))
-          || labelled && !name.includes('-') && !word && /^[A-Z]/u.test(name) || !name.includes('-') && first !== place && PROSE.test(value)) break;
+        if (last === index && (headerPlain(field) || readableField(literal))
+          || !name.includes('-') && first !== place && PROSE.test(value)) break;
       } else {
         if (MASKED.test(shown)) break;
         // `check:token` is not an entry. A line such as `apikey:x` is a header.
-        const whole = /^[\w-]+$/u.test(name) && !labelled;
+        const whole = /^[\w-]+$/u.test(name);
         const length = closedLength(shown);
-        const next = length === -1 ? null : NEXT_KEY.exec(shown.slice(length));
+        const rest = length === -1 ? '' : value.slice(length);
+        const inQuotes = /^["']/u.test(shown);
         const literal = /^[-\dtfn]/u.test(shown);
-        const closed = length !== -1 && (literal ? LITERAL_END.test(value.slice(length)) : next !== null || VALUE_END.test(value.slice(length)));
-        if (!(closed && (next !== null || !/^[[{]/u.test(shown))) && (spaced || whole) && oddWord(value) && !(/^["']/u.test(shown) && length === -1)) {
-          odd(name, start, shown);
-          break;
-        }
-        const long = /^-?\d/u.test(shown) && !quoted && !/^\d{1,3}(?!\d)/u.test(shown);
-        if (closed && /^["']/u.test(shown)) values.push({ name, start: start + 1, end: start + length - 1 });
-        if (closed && next !== null && !long) {
+        // `apikey: [], user:x` is one value in a header line, so only a quoted name, or a string between brackets, can have a next pair.
+        const pair = enclosed && inQuotes ? { next: NEXT_KEY, end: ENCLOSED_END } : quoted ? { next: NEXT_QUOTED_KEY, end: QUOTED_END } : { next: null, end: PLAIN_END };
+        const next = length === -1 ? null : pair.next?.exec(rest) ?? null;
+        const closed = length !== -1 && (next !== null || (inQuotes ? pair.end.test(rest) : /^[;)\]}, \t]*$/u.test(shown.slice(length))));
+        if (closed && inQuotes) values.push({ name, start: start + 1, end: start + length - 1 });
+        if (closed && next !== null) {
           place = start + length + next[0].length;
           continue;
         }
-        if (closed && !long || length === -1 && LIST_OR_OBJECT.test(shown)) break;
+        if (!(closed && inQuotes) && (spaced || whole) && oddWord(value) && !(inQuotes && length === -1)) {
+          odd(name, start, shown);
+          break;
+        }
+        if (closed && !literal || length === -1 && LIST_OR_OBJECT.test(shown)) break;
         if (length !== -1 && !literal && (spaced || whole)) {
           // Text after a string or a list: the string is only a part of the value.
-          values.push({ name, start, end: to, literal: true });
+          values.push({ name, start, end: last > index ? lines[last]!.end : to, literal: true });
+          index = last;
           break;
         }
         if (quoted && JSON_PLAIN.test(value) || !spaced && !whole || !compound && PROSE.test(shown)) break;
@@ -747,7 +788,7 @@ function lineValues(text: string, inside: (place: number) => boolean): NamedValu
 }
 
 /** Finds the lists with a secret name, for example `"db_password": ["x"]`, and the values without quotes in lists and in `{name: x}`. */
-function flowValues(text: string, { strings, unsure, comments }: ReturnType<typeof textStrings>): { items: Set<number>; values: NamedValue[] } {
+function flowValues(text: string, { strings, unsure, comments }: ReturnType<typeof textStrings>, complete: boolean): { items: Set<number>; values: NamedValue[] } {
   const items = new Set<number>();
   const values: NamedValue[] = [];
   // The open brackets. A list has the secret name that it belongs to, or `''`. `owner` is the secret name before the bracket.
@@ -761,7 +802,7 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
   const close = (at: number) => {
     const shown = value === -1 ? '' : text.slice(value, at).trimEnd();
     const start = value + /^\s*/u.exec(shown)![0].length;
-    if (!readable(shown.trim()) && !JSON_PLAIN.test(shown.trim())) values.push({ name, start, end: value + shown.length });
+    if (!readable(shown.trim()) && !(complete && JSON_PLAIN.test(shown.trim()))) values.push({ name, start, end: value + shown.length });
     value = -1;
   };
   const uncertain = (at: number) => unsure.some(({ start, end }) => start <= at && at <= end);
@@ -770,7 +811,7 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
   const named = (at: number) => {
     let before = (carry + text.slice(Math.max(from, at - 256), at)).trimEnd();
     // A YAML tag or anchor can stand between the name and the value.
-    for (let mark = /(?<=[\s:=])[!&][^\s,[\]{}]*$/u.exec(before); mark !== null; mark = /(?<=[\s:=])[!&][^\s,[\]{}]*$/u.exec(before)) before = before.slice(0, mark.index).trimEnd();
+    for (let mark = MARK_AT_END.exec(before); mark !== null; mark = MARK_AT_END.exec(before)) before = before.slice(0, mark.index).trimEnd();
     const separator = /(?::=|=>|[:=])$/u.exec(before)?.[0];
     if (separator === undefined) return '';
     const rest = before.slice(0, -separator.length).trimEnd();
@@ -876,64 +917,66 @@ const MARKS_START = /^[\u{f0000}-\u{10fffd}]/u;
 const WORDS = /[\p{L}\p{N}]+/gu;
 const JSON_STRING = /"(?:[^"\\\n]|\\.)*"/gu;
 const TEXT_ESCAPE = String.raw`\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}|[^\n])`;
-const STRING_WORDS = new RegExp(String.raw`${TEXT_ESCAPE}|[\p{L}\p{N}]+`, 'gu');
+const ESCAPES_ONLY = new RegExp(String.raw`^(?:${TEXT_ESCAPE}|[^\p{L}\p{N}\\])*$`, 'u');
 // The size of a block scalar and a directive are no words. A tag, an anchor and an alias are words only in a text.
 const YAML_WORDS = new RegExp(String.raw`(?<=[ \t])[|>][-+]?\d[-+]?(?=[ \t]*(?:#|$))|^%.*$|${TEXT_ESCAPE}|[\p{L}\p{N}]+`, 'gmu');
 const YAML_PLAIN_WORDS = new RegExp(String.raw`(?<=^|[\s,[{])[!&*][^\s,[\]{}]*|${YAML_WORDS.source}`, 'gmu');
 // The places where a text can change from prose to a document: a fence or a document marker, and an empty line.
 const DOCUMENT_BREAKS = Object.freeze([/^[ \t]*(?:```|~~~|---[ \t]*$).*$/gmu, /^[ \t]*$/gmu]);
 
+function parsedObject(parse: (text: string) => unknown, text: string): object | null {
+  try {
+    const value = parse(text);
+    return typeof value === 'object' && value !== null ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Finds the values of secret names with the parser of each format. The scans read a text that is no valid document. */
 function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML }: TextParsers): NamedValue[] {
   const values: NamedValue[] = [];
-  const objectOf = (parse: (text: string) => unknown, part: string) => {
-    try {
-      const value = parse(part);
-      return typeof value === 'object' && value !== null ? value : null;
-    } catch {
-      return null;
-    }
-  };
   /** Reads `part`, which starts at `offset`. The result is false when no parser reads it. */
   const read = (part: string, offset: number): boolean => {
-    // Each word becomes one character of its own, so a parsed value shows its place in the text.
+    // Each string of JSON and TOML and each word of YAML becomes one character of its own, so a parsed value shows its place in the text.
     const words: { start: number; end: number }[] = [];
-    const mark = (from: number, to: number, pattern: RegExp) => part.slice(from, to).replace(pattern, (word, at: number) => {
-      if (!/^[\p{L}\p{N}]/u.test(word) || FIRST_MARK + words.length > 0x10fffd) return word;
-      words.push({ start: from + at, end: from + at + word.length });
+    const mark = (start: number, end: number) => {
+      if (FIRST_MARK + words.length > 0x10fffd) return part.slice(start, end);
+      words.push({ start, end });
       return String.fromCodePoint(FIRST_MARK + words.length - 1);
-    });
+    };
+    const markWords = (pattern: RegExp) => part.replace(pattern, (word, at: number) => /^[\p{L}\p{N}]/u.test(word) ? mark(at, at + word.length) : word);
     const markStrings = (places: readonly { start: number; end: number }[]) => {
       let out = '';
       let from = 0;
       for (const { start, end } of places) {
-        out += part.slice(from, start) + mark(start, end, STRING_WORDS);
+        out += part.slice(from, start) + mark(start, end);
         from = end;
       }
       return out + part.slice(from);
     };
+    const quotes = strings.filter(({ start, end }) => start >= offset && end <= offset + part.length).map(({ start, end }) => ({ start: start - offset, end: end - offset }));
     let yaml = false;
+    let whole: object | null = null;
     let parsed: object | null = null;
-    if (/^\s*[{[]/u.test(part) && objectOf(JSON.parse, part) !== null) {
-      parsed = objectOf(JSON.parse, markStrings(Array.from(part.matchAll(JSON_STRING), ({ index, 0: string }) => ({ start: index, end: index + string.length }))));
-    } else if (part.includes('=') && objectOf(TOML.parse, part) !== null) {
-      parsed = objectOf(TOML.parse, markStrings(strings.filter(({ start, end }) => start >= offset && end <= offset + part.length).map(({ start, end }) => ({ start: start - offset, end: end - offset }))));
-    } else if (/:(?:\s|$)/u.test(part) && objectOf(YAML.parse, part) !== null) {
+    if (/^\s*[{[]/u.test(part) && (whole = parsedObject(JSON.parse, part)) !== null) {
+      parsed = parsedObject(JSON.parse, markStrings(Array.from(part.matchAll(JSON_STRING), ({ index, 0: string }) => ({ start: index + 1, end: index + string.length - 1 }))));
+    } else if (part.includes('=') && (whole = parsedObject(TOML.parse, part)) !== null) {
+      parsed = parsedObject(TOML.parse, markStrings(quotes));
+    } else if (/:(?:\s|$)/u.test(part) && (whole = parsedObject(YAML.parse, part)) !== null) {
       yaml = true;
-      parsed = objectOf(YAML.parse, mark(0, part.length, YAML_WORDS));
+      parsed = parsedObject(YAML.parse, markWords(YAML_WORDS));
       if (parsed === null) {
         words.length = 0;
-        parsed = objectOf(YAML.parse, mark(0, part.length, YAML_PLAIN_WORDS));
+        parsed = parsedObject(YAML.parse, markWords(YAML_PLAIN_WORDS));
       }
     } else return false;
-    if (parsed === null) {
-      // The document has a form that the marks break.
-      values.push({ name: '', start: offset, end: offset + part.length, literal: true });
-      return true;
-    }
+    const marks = parsed !== null;
+    // Some documents have a form that the marks break. Then each value is found by its text.
+    parsed ??= whole;
     const original = (marked: string) => marked.replace(MARKS, mark => {
       const { start, end } = words[mark.codePointAt(0)! - FIRST_MARK]!;
-      return part.slice(start, end);
+      return !yaml && part[start - 1] === '"' ? unescaped(part, start, end)[0] : part.slice(start, end);
     });
     // `curl -H "token: x"` is a line of prose that YAML also reads. Only a name in quotes has a space.
     const isName = (marked: string, name: string) => {
@@ -947,14 +990,21 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
       if (!/[\p{L}\p{N}]/u.test(value) || isReference(value) || MASKED.test(value) || /^(?:\$\{?\d\}?|Bearer|Basic|Token)$/iu.test(value)) return;
       const places: { start: number; end: number }[] = [];
       if (found.length === 0) {
-        for (let at = part.indexOf(value); at !== -1; at = part.indexOf(value, at + value.length)) places.push({ start: at, end: at + value.length });
+        places.push(...quotes.filter(({ start, end }) => unescaped(part, start, end)[0].trim() === value));
+        for (let at = part.indexOf(value); at !== -1; at = part.indexOf(value, at + value.length)) {
+          if (!/[\p{L}\p{N}]/u.test((part[at - 1] ?? '') + (part[at + value.length] ?? ''))) places.push({ start: at, end: at + value.length });
+        }
+        if (!marks && places.length === 0) places.push({ start: 0, end: part.length });
       } else {
         let { start } = words[found[0]![0].codePointAt(0)! - FIRST_MARK]!;
         let { end } = words[found.at(-1)![0].codePointAt(0)! - FIRST_MARK]!;
         // The other characters of the value before its first word and after its last word.
         for (let at = found[0]!.index - 1; at >= 0 && start > 0 && part[start - 1] === marked[at]; at--) start--;
         for (let at = found.at(-1)!.index + 2; at < marked.length && part[end] === marked[at]; at++) end++;
-        places.push({ start, end });
+        // The mask of a string goes to its quotes, so it cannot cut an escape.
+        const around = quotes.find(quote => quote.start <= start && end <= quote.end);
+        const only = around !== undefined && [part.slice(around.start, start), part.slice(end, around.end)].every(text => ESCAPES_ONLY.test(text));
+        places.push(only ? around : { start, end });
       }
       for (const { start, end } of places) {
         const compound = /[._$/@-]|[a-z\d][A-Z]/u.test(name);
@@ -964,7 +1014,7 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
     };
     // An alias gives the same object again.
     const seen = new Map<object, Set<string>>();
-    const walk = (value: unknown, name: string, secret: boolean) => {
+    const walk = (value: unknown, name: string, secret: boolean, listed = false) => {
       if (typeof value === 'string') {
         if (secret) leaf(value, name);
         return;
@@ -972,11 +1022,12 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
       if (typeof value !== 'object' || value === null) return;
       const names = seen.get(value) ?? new Set();
       seen.set(value, names);
-      const reading = `${secret} ${name}`;
+      const reading = `${secret} ${listed} ${name}`;
       if (names.has(reading)) return;
       names.add(reading);
       if (Array.isArray(value)) {
-        for (const item of value) walk(item, name, secret);
+        // An object in a list, such as `{name: x, value: y}`, has names of its own.
+        for (const item of value) walk(item, name, secret, true);
         return;
       }
       for (const [key, item] of Object.entries(value)) {
@@ -986,7 +1037,7 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
           continue;
         }
         const full = `${name}.${own}`;
-        walk(item, own, secret && own === 'value' || secretName(own) || secretName(full) || typeof item === 'object' && secretList(own));
+        walk(item, own, secret && (!listed || own === 'value') || secretName(own) || secretName(full) || typeof item === 'object' && secretList(own));
       }
     };
     walk(parsed, '', false);
@@ -1031,7 +1082,9 @@ function entrySpans(text: string): RedactionSpan[] {
     };
     const found = textStrings(view);
     const { strings, unsure, comments } = found;
-    const { items, values } = flowValues(view, found);
+    // In a complete JSON text, each value is a string, a list or an object, or a number that must stay, as in TOML, because a mask is no value there.
+    const json = parsedObject(JSON.parse, view) !== null;
+    const { items, values } = flowValues(view, found, json || view.includes('=') && parsedObject(parsers.TOML.parse, view) !== null);
     for (const { name, start, end, literal } of parsedValues(view.replace(MARKS, 'xx'), strings, parsers)) hide(name, start, view.slice(start, end), literal, parsed);
     for (const { start, end } of comments) part(start + /^[#/\s]*/u.exec(view.slice(start, end))![0].length, end);
     const around = (place: number) => {
@@ -1044,7 +1097,7 @@ function entrySpans(text: string): RedactionSpan[] {
       return low < strings.length && strings[low]!.start <= place ? strings[low]!.size : 0;
     };
 
-    for (const { name, start, end, literal } of [...values, ...lineValues(view, place => around(place) === 3)]) hide(name, start, view.slice(start, end), literal);
+    for (const { name, start, end, literal } of [...values, ...json ? [] : lineValues(view, found, place => around(place) === 3)]) hide(name, start, view.slice(start, end), literal);
 
     let last = 0;
     let hidden = false;

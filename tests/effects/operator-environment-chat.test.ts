@@ -493,6 +493,11 @@ describe('environment chat contract', () => {
       'password: |\n  12:hunter2', 'password: a\n  12:hunter2', 'password: >\n  12|hunter2', 'password: |\n  12\thunter2', 'password:\n  12→hunter2', 'password: |\n  a\n  12:hunter2\nb: c', 'passwords:\n  - a\n    12:hunter2',
       // The complete field of an HTTP header.
       ...['apikey: "a", "hunter2"', 'apikey: # hunter2', 'Token: prefix hunter2', 'token: > #hunter2', 'apikey: "a" hunter2'].map(http), 'Content-Type: a\napikey: # hunter2', 'INFO apikey:hunter2', http('token:\r\n  - a]\r\n  Authorization : hunter2'), 'Password: !hunter2\n  apikey: >\n  a', 'password: null, hunter2: a',
+      // A header line after a log prefix, a request line or a line prefix, and a complete field with brackets in it.
+      'INFO: Token:hunter2', 'header: Password:hunter2', 'INFO: Authorization: Scheme hunter2', 'INFO: Authorization: Digest a="b", c="hunter2"', '2026-01-01 ERROR: token:\n  hunter2', 'INFO: note: Token:\n  hunter2', 'x: 1\n  INFO: apikey:\n    - hunter2\n  n: 2',
+      'apikey: [], user:hunter2', 'apikey: [a], [b] hunter2', 'apikey: "a", user:hunter2', 'token:\n  [a], [b] hunter2', 'Send these headers\nContent-Type: application/json\nx-api-key:\n- hunter2', http('Token:\r\n- hunter2'),
+      ...['+', '> ', '1\t', '12: '].flatMap(prefix => [`${prefix}token:\n${prefix}  ["hunter2"]`, `${prefix}x-api-key:\n${prefix}  ["a",\n${prefix}   hunter2]`, `${prefix}token:\n${prefix}  {value: hunter2}`]),
+      'password: {dev: hunter2}\nb: 1', '{"api_key": {"dev": "hunter2", "test": ["a", "hunter2"]}}', '[api]\nkey = "\\u0068unter2"\nb = "[REDACTED]"',
       // Escapes and parts of a name.
       '"pass\\U00000077ord" = "hunter2"', '"pass\\x77ord": hunter2', '"pass\\x77ord" = "hunter2"', '"password\\U00000073" = ["a", "hunter2"]', 'aws.secret . key = "hunter2"', 'aws."secret".key = "hunter2"', '"api"."key" = "hunter2"', '[aws.secret]\nkey = "hunter2"',
       // A document in a text.
@@ -507,10 +512,17 @@ describe('environment chat contract', () => {
     }
     for (const text of [
       ...['true', 'false', 'null', '12', '[]', '{}', '["${A}"]', '{"a": 1}'].map(value => `{\n  "password": ${value}, "n": 1\n}`),
-      'x-api-key: ${VAR},', 'x-api-key: true,', 'x-api-key: 5,', 'db-password: $PW;', 'authorization: $PW,', 'db-password: 25 # note', 'x-api-key: {{ .Values.token | quote }}',
+      'Api-Key: ${VAR},', 'Client-Secret: 5,', 'x-api-key: ${VAR},', 'x-api-key: true,', 'x-api-key: 5,', 'db-password: $PW;', 'authorization: $PW,', 'db-password: 25 # note', 'x-api-key: {{ .Values.token | quote }}',
       'password: $PW #comment', 'password: true #comment', 'password: 5 #comment', 'Password: the password of the account', 'Password:\n- see the docs', 'RECOVER_KEY="$2"',
       'a: &x\n  b: 1\nc: *x', '- Authorization: the owner approved pinning archctx 0.5.13 and preparing this release.',
     ]) for (const raw of [text, JSON.stringify({ text })]) expect(publicEnvironmentChatText(raw, null)).toBe(raw);
+    for (const field of ['X-API-Key', 'apikey', 'Token', 'authorization']) for (const raw of [http(`${field}: 481529`), JSON.stringify({ text: http(`${field}: 481529`) })]) expect(publicEnvironmentChatText(raw, null)).not.toContain('481529');
+    // A valid document stays valid.
+    for (const [text, masked] of [
+      ['[{\n "password": "hunter2"}, 1]', '[{\n "password": "[REDACTED]"}, 1]'], ['{\n "password": "hunter2", "a\\"b": 1}', '{\n "password": "[REDACTED]", "a\\"b": 1}'],
+      [JSON.stringify({ password: { value: '\\hunter2' } }), '{"password":{"value":"[REDACTED]"}}'], [JSON.stringify({ password: { value: '"hunter2\\' } }), '{"password":{"value":"[REDACTED]"}}'],
+      ['[api]\nkey = "\\\\hunter2"', '[api]\nkey = "[REDACTED]"'], ['password = [1, 4068]', 'password = [1, 4068]'],
+    ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
     // The line numbers of a file are no part of a value.
     expect(publicEnvironmentChatText('  1:password: a\n  2:  hunter2\n  3:b: c', null)).toBe('  1:password: [REDACTED]\n  3:b: c');
   });
