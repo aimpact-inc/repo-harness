@@ -47,7 +47,7 @@ describe('conversation projection', () => {
             { type: 'thinking', thinking: 'HIDDEN_THOUGHT' },
             { type: 'text', text: 'I will edit it.' },
             { type: 'tool_use', id: 'HIDDEN_CALL', name: 'Bash', input: { command: 'HIDDEN_ARGUMENT' } },
-            { type: 'tool_use', id: 'c2', name: 'Edit', input: { file_path: '/Users/synthetic/HIDDEN_DIR/board.ts', old_string: 'a\nb', new_string: 'a\nc' } },
+            { type: 'tool_use', id: 'c2', name: 'Edit', input: { file_path: '/Users/synthetic/src/board.ts', old_string: 'a\nb', new_string: 'a\nc' } },
             { type: 'tool_use', id: 'c3', name: 'Write', input: { file_path: '/Users/synthetic/.env', content: 'NAME=HIDDEN_ENV_VALUE' } },
             { type: 'future_kind', value: 'HIDDEN_UNKNOWN' },
           ],
@@ -62,12 +62,12 @@ describe('conversation projection', () => {
           { kind: 'thinking', status: 'recorded' },
           { kind: 'text', text: 'I will edit it.', truncated: false },
           { kind: 'tool_call', name: 'Bash', summary: 'run' },
-          { kind: 'code_change', tool: 'Edit', file: 'board.ts', diff: ' a\n-b\n+c', additions: 1, deletions: 1, truncated: false },
+          { kind: 'code_change', tool: 'Edit', file: '/Users/synthetic/src/board.ts', diff: ' a\n-b\n+c', additions: 1, deletions: 1, truncated: false },
           { kind: 'omitted', reason: 'sensitive' },
         ],
       },
     ]);
-    expect(out.activity.map(row => [row.tool, row.summary, row.file])).toEqual([['Bash', 'run', null], ['Edit', 'edit', 'board.ts'], ['Write', 'edit', '.env']]);
+    expect(out.activity.map(row => [row.tool, row.summary, row.file])).toEqual([['Bash', 'run', null], ['Edit', 'edit', '/Users/synthetic/src/board.ts'], ['Write', 'edit', '/Users/synthetic/.env']]);
     expect(out.plan).toBeNull();
     expect(JSON.stringify(page(thread(out)))).not.toContain('HIDDEN');
   });
@@ -83,15 +83,15 @@ describe('conversation projection', () => {
       plan([{ step: 'Read the parser', status: 'completed' }, { step: 'Use sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456', status: 'in_progress' }]),
       item({
         type: 'custom_tool_call', name: 'apply_patch', call_id: 'a',
-        input: '*** Begin Patch\n*** Update File: src/a.ts\n@@\n-old\n+new\n*** Add File: /tmp/HIDDEN/b.ts\n+// Keep the order.\n*** End Patch',
+        input: '*** Begin Patch\n*** Update File: src/a.ts\n@@\n-old\n+new\n*** Add File: /tmp/other/b.ts\n+// Keep the order.\n*** End Patch',
       }),
       item({ type: 'custom_tool_call_output', call_id: 'a', output: 'HIDDEN_RESULT' }),
     ];
     const out = project('codex', entries);
     expect(partsOf(out).filter(part => part.kind === 'thinking' || part.kind === 'code_change')).toEqual([
       { kind: 'thinking', status: 'recorded' }, { kind: 'thinking', status: 'recorded' },
-      { kind: 'code_change', tool: 'apply_patch', file: 'a.ts', diff: '@@\n-old\n+new', additions: 1, deletions: 1, truncated: false },
-      { kind: 'code_change', tool: 'apply_patch', file: 'b.ts', diff: '+// Keep the order.', additions: 1, deletions: 0, truncated: false },
+      { kind: 'code_change', tool: 'apply_patch', file: 'src/a.ts', diff: '@@\n-old\n+new', additions: 1, deletions: 1, truncated: false },
+      { kind: 'code_change', tool: 'apply_patch', file: '/tmp/other/b.ts', diff: '+// Keep the order.', additions: 1, deletions: 0, truncated: false },
     ]);
     expect(out.plan).toEqual({
       message_id: 'm4', omitted_steps: 0,
@@ -112,7 +112,7 @@ describe('conversation projection', () => {
     }]);
     expect(partsOf(pi)).toEqual([
       { kind: 'text', text: 'Done.', truncated: false },
-      { kind: 'code_change', tool: 'edit', file: 'x.ts', diff: null, additions: null, deletions: null, truncated: false },
+      { kind: 'code_change', tool: 'edit', file: 'src/x.ts', diff: null, additions: null, deletions: null, truncated: false },
     ]);
     const agy = project('agy', [
       { type: 'USER_INPUT', content: 'Inspect the file' },
@@ -160,7 +160,7 @@ describe('conversation projection', () => {
       text: '\x1b]0;SECRET_TITLE\x07\x1b[31mTests pass\x1b[0m\n[rh-wake]\n<hc from="SECRET_SEAT">hi</hc>\nsynthetic@SECRET-HOST repo %\nexport API_TOKEN=SECRET_VALUE\nsecretwrappedtail0123\n\non studio-SECRET',
     }, ['studio-SECRET']);
     expect(out).toEqual({
-      messages: [{ id: 'm0', role: 'terminal', parts: [{ kind: 'text', text: 'Tests pass\n[account] repo %\n[withheld]\n[withheld]\n\non [private]', truncated: false }] }],
+      messages: [{ id: 'm0', role: 'terminal', parts: [{ kind: 'text', text: 'Tests pass\nsynthetic@SECRET-HOST repo %\nexport API_TOKEN=[REDACTED]\n[withheld]\n\non [private]', truncated: false }] }],
       source_truncated: false, omitted_messages: 0, activity: [], plan: null,
     });
     expect(page(thread(out, 'orchestrator', 'pane')).orchestrator?.messages).toHaveLength(1);
@@ -173,10 +173,7 @@ describe('conversation text filter', () => {
     '-----BEGIN PRIVATE KEY-----\nSYNTH_VALUE', 'SYNTH_VALUE\n-----END OPENSSH PRIVATE KEY-----', 'curl --api-key SYNTH_VALUE', 'tool --password "SYNTH_VALUE with spaces"',
     'curl -u user:SYNTH_VALUE', 'curl -H "X-Key: SYNTH_VALUE"', 'password: |\n  one\n  SYNTH_VALUE', 'DB_PASSWORD=SYNTH_VALUE',
     'postgres://user:SYNTH_VALUE@example.invalid/db', 'https://api.telegram.org/bot123456:SYNTH_VALUE/getMe', 'ghp_SYNTHVALUE0123456789ABCDEF',
-    '/Users/SYNTH_VALUE/repo', '`/private/tmp/SYNTH_VALUE`', 'cc -I/Users/SYNTH_VALUE/include', '~/SYNTH_VALUE/file', '$HOME/SYNTH_VALUE', 'C:\\Users\\SYNTH_VALUE',
-    '\\\\server\\SYNTH_VALUE', '"/Users/synthetic/My Files/SYNTH_VALUE"', '-Users-SYNTH_VALUE-repo',
-    '![x](https://example.invalid/SYNTH_VALUE.png)', 'file:///SYNTH_VALUE', 'javascript:SYNTH_VALUE', 'data:text/html;base64,SYNTH_VALUE',
-    'SYNTH_VALUE@example.invalid', 'git@SYNTH_VALUE:owner/repo.git', 'SYNTHVALUEabcdefghijklmnop0123456789ABCDEFGHIJ==',
+    'javascript:SYNTH_VALUE', 'data:text/html;base64,SYNTH_VALUE', 'SYNTHVALUEabcdefghijklmnop0123456789ABCDEFGHIJ==',
   ];
   test.each(leaks)('masks %j in a message and in a pane', leak => {
     const text = `Before\n${leak}`;
@@ -192,18 +189,18 @@ describe('conversation text filter', () => {
     // A short value is masked as a complete token, also between path and plugin delimiters.
     ['visible item for t5 and t7k', 'visible item for [private] and [private]'],
     ['mcp__t5__send plugin:t5 seat-t5.log logs/t5 (t5) 在t5上', 'mcp__[private]__send plugin:[private] seat-[private].log logs/[private] ([private]) 在[private]上'],
-    ['t5/src/a.ts', '[private][private path]'],
+    ['t5/src/a.ts', '[private]/src/a.ts'],
     ['a file by jo', 'a file by [private]'],
     // It is not masked in a longer word or before a combining mark.
     ['at5 t55 ét5 t5\u0301 major jovial яt5', 'at5 t55 ét5 t5\u0301 major jovial яt5'],
     // A value inside a path, link, account or token does not stop the mask of the whole.
-    ['cd /tmp/t7k/SYNTH_VALUE', 'cd [private path]'],
-    ['see https://t7k.example.invalid/SYNTH_VALUE', 'see [link]'],
-    ['bob@SYNTH-VALUE repo %', '[account] repo %'],
+    ['cd /tmp/t7k/SYNTH_VALUE', 'cd /tmp/[private]/SYNTH_VALUE'],
+    ['see https://t7k.example.invalid/SYNTH_VALUE', 'see https://[private].example.invalid/SYNTH_VALUE'],
+    ['bob@SYNTH-VALUE repo %', '[private]@SYNTH-VALUE repo %'],
     ['use ghp_SYNTHVALUE01bob456789ABCDEF', 'use ghp_[REDACTED]'],
-    ['SYNTHVALUEabcdefghijt7klmnop0123456789ABCDEF', '[data]'],
+    ['SYNTHVALUEabcdefghijt7klmnop0123456789ABCDEF', 'SYNTHVALUEabcdefghij[private]lmnop0123456789ABCDEF'],
     // A value that the shared filters change in part is still masked complete.
-    ['in /Users/First Last now', 'in [private path] now'],
+    ['in /Users/First Last now', 'in [private] now'],
     ['id task-0b0b0b0b-1111-2222-3333-444444444444-w end', 'id [private] end'],
   ])('masks the private values of %j', (text, expected) => {
     const out = projectConversationMessages({ source: 'pane', text }, PRIVATE_VALUES);
@@ -313,7 +310,7 @@ describe('conversation text filter', () => {
   }, 5_000);
 
   test('keeps ordinary prose, code and repository paths', () => {
-    const text = 'Read src/core/operator/conversation.ts (#4358).\n// Keep the order.\nreturn <View>{a / b}</View>;\nimport x from "../../y";\nuse nsh@1.2.3 at ce5151479';
+    const text = 'GET /pm-chat https://docs.example.com:3000/guide?p=1#section /Users/First Last/project/src/index.ts\nendpoint: staging\n50%/60% task-0b0b0b0b-1111-2222-3333-444444444444-w 0123456789abcdef0123456789abcdef01234567\nRead src/core/operator/conversation.ts (#4358).\n// Keep the order.\nreturn <View>{a / b}</View>;\nimport x from "../../y";\nuse nsh@1.2.3 at ce5151479';
     expect(partsOf(said(text))).toEqual([{ kind: 'text', text, truncated: false }]);
   });
 });
@@ -417,8 +414,8 @@ describe('conversation page', () => {
       { ...valid, workers: [{ ...second, seat_ref: seatA }, { ...third, seat_ref: seatA }] },
       { ...valid, orchestrator: { ...main, session_id: 'native' } }, { ...valid, orchestrator: { ...main, seat_ref: 't7k' } }, { ...valid, orchestrator: { ...main, availability: { state: 'available', source: 'pane' } } },
       { ...valid, orchestrator: { ...main, availability: { state: 'unavailable', reason: 'source_unavailable' } } },
-      withText('/Users/synthetic/repo'), withText('API_KEY=SYNTHETIC'), withText('\x1b[31mred'),
-      withDiff('values.yaml', '+db:\n[withheld]\n+    FUCHSIA'), withDiff('colors.txt', '+/FUCHSIA'), withDiff('.env', '+COLOR=FUCHSIA'),
+      withText('API_KEY=SYNTHETIC'), withText('\x1b[31mred'),
+      withDiff('values.yaml', '+db:\n[withheld]\n+    FUCHSIA'), withDiff('.env', '+COLOR=FUCHSIA'),
       { ...valid, orchestrator: { ...main, messages: [{ id: 'm0', role: 'assistant', parts: [{ kind: 'image', media_type: 'image/png', data: btoa('<svg/>') }] }] } },
     ];
     for (const value of refused) expect(() => decodeOperatorConversation(value)).toThrow(/^operator conversation is invalid$/u);

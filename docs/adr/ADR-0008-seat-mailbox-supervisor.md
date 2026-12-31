@@ -332,8 +332,9 @@ earlier log bytes that were not read. It is not a message count.
 `omitted_messages` is the exact count of messages omitted from the page. The
 Operator filters the text before it replies. The filter checks both sides of a
 code change, and a change that moves or names a credential file is withheld. Raw
-records, tool results, thinking text, full paths, secrets that the filter
-recognizes, and host or session ids do not reach the renderer. The filter uses
+records, tool results, thinking text, recognized credentials and session bindings
+do not reach the renderer. The local view keeps ordinary file paths, links,
+task IDs and commit hashes. Activity and diff headers show the same host path. The filter uses
 patterns and known values. It cannot prove that free prose holds no secret, so
 the read stays local, has a size limit and is not cached.
 

@@ -172,7 +172,8 @@ test('the authenticated read projects only the pinned log and visible pane and h
   expect(page.workers[0]).toMatchObject({ issue: 4358, seat_ref: conversationSeatRef(repo, 't5'), host: 'agy', source_truncated: false, availability: { state: 'available', source: 'pane' } });
   expect(reply.content).toContain('visible update');
   expect(reply.content).toContain('worker update');
-  for (const raw of [env.HOME!, 'hidden system row', 'hidden tool row', 'private reasoning', key, supervisor,
+  expect(reply.content).toContain(env.HOME!);
+  for (const raw of ['hidden system row', 'hidden tool row', 'private reasoning', key, supervisor,
     'native-session', 'current-session', 't7k']) {
     expect(reply.content).not.toContain(raw);
   }

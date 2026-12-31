@@ -184,7 +184,7 @@ for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
     expect(shown).toEqual([
       { kind: 'thinking', status: 'recorded' }, { kind: 'text', text: 'visible', truncated: false },
       expect.objectContaining({ kind: 'tool_call', summary: plan ? 'plan' : 'read' }),
-      expect.objectContaining({ kind: 'code_change', file: 'view.ts', diff: host === 'antigravity' ? null : '-old\n+new' }),
+      expect.objectContaining({ kind: 'code_change', file: 'src/view.ts', diff: host === 'antigravity' ? null : '-old\n+new' }),
       ...(host === 'antigravity' ? [] : [{ kind: 'image', media_type: 'image/png', data: png }]),
     ]);
     expect(projected.activity.map(activity => activity.summary)).toEqual([plan ? 'plan' : 'read', 'edit']);
@@ -342,8 +342,9 @@ test('visible pane lines preserve breaks and withhold unsafe frames including wr
     return readConversationSession(f.input);
   };
   expect(await screen('One\r\nTwo')).toEqual({ source: 'pane', text: 'One\nTwo' });
+  expect(await screen('user@exam\nple.invalid')).toEqual({ source: 'pane', text: 'user@exam\nple.invalid' });
   for (const text of ['header\nAPI_KE\n Y=synthetic-value', 'word\n/\n tmp/mock', native.slice(0, 9) + '\n  ' + native.slice(9),
-    '│ API_KE │\n│ Y=synthetic-value │', '│ Think │\n│ ing: private │', '<analysis>private', 'user@exam\nple.invalid',
+    '│ API_KE │\n│ Y=synthetic-value │', '│ Think │\n│ ing: private │', '<analysis>private',
     'first\x1b[2Jsecond', 'rewritten\rtext', 'direction\u202echange', 'x'.repeat(65_537)]) {
     expect(await screen(text)).toEqual(unavailable);
   }
@@ -591,7 +592,7 @@ test('admits typed Claude mid-turn queued_command records once in log order and 
     { id: offsetOf(midTextIndex), role: 'user', parts: [{ kind: 'text', text: 'Stop after unit tests.', truncated: false }] },
     { id: offsetOf(midArrayIndex), role: 'user', parts: [
       { kind: 'image', media_type: 'image/png', data: png },
-      { kind: 'text', text: 'Check [private path] and [id] next.', truncated: false },
+      { kind: 'text', text: 'Check [private] and [private] next.', truncated: false },
     ] },
     { id: offsetOf(midArrayIndex + 1), role: 'assistant', parts: [{ kind: 'text', text: 'Stopped.', truncated: false }] },
     { id: offsetOf(rows.length - 1), role: 'user', parts: [{ kind: 'text', text: 'Run typecheck.', truncated: false }] },

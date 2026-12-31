@@ -1062,8 +1062,8 @@ tool use or plan. If the log exists but fails a safety or identity check, the
 thread is unavailable and the service does not read the pane. If any part of the
 pane text looks sensitive, the service withholds the complete screen.
 
-The service masks or withholds text that matches its rules for credentials,
-private paths, links, accounts, native ids and encoded data. It filters both
+The local view keeps engineering paths, links, account names and project IDs.
+It masks known session bindings and recognized credentials. It filters both
 sides of a code change and withholds a change that moves or names a credential
 file. It does not send the raw log to the app. The rules work on patterns, so
 they can miss a secret or hide harmless text. Do not put secrets in a session.

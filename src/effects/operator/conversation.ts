@@ -12,7 +12,6 @@ import {
 import { mailboxClientRequestAsync } from '../board/mailbox-client';
 import type { MailboxAssignmentTarget } from '../board/mailbox-store';
 import { isSeatContext, readSupervisorKey } from '../board/supervisor-start';
-import { requireHome } from '../repo-harness-home';
 import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable } from '../repo-registry';
 import { hcGetAsync, invokeHerdrApp } from '../terminal/herdr-core';
 import { isHcAddress } from '../terminal/herdr-labels';
@@ -316,7 +315,6 @@ export function createOperatorConversation(options: {
       }
     };
     const privateValues = [
-      view.registration.root, requireHome(env), env.USER, env.USERNAME, env.HOSTNAME, env.COMPUTERNAME,
       ...(view.pinnedLiterals ?? []),
     ].filter((value): value is string => !!value);
     const threads: ConversationThreadV1[] = [];

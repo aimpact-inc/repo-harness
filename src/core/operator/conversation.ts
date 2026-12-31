@@ -2,7 +2,7 @@
  * The one Desktop contract of a repository conversation: the current
  * orchestrator thread and its worker threads. The Operator service projects a
  * parsed session log, or pane text, to this shape; the Desktop decodes it. Raw
- * log values, tool input, tool results, thinking text, paths and links never
+ * log values, tool input, tool results, thinking text and raw session bindings never
  * enter it.
  */
 import { decodeReaders } from '../evidence/decode-readers';
@@ -66,7 +66,7 @@ export type ConversationPartV1 =
   | {
     readonly kind: 'code_change';
     readonly tool: string;
-    /** The base name only. */
+    /** The path supplied by the host. No filesystem lookup. */
     readonly file: string | null;
     /** Lines with a `+`, `-` or space prefix; null with both counts when the log part records no change body. */
     readonly diff: string | null;
@@ -158,7 +158,7 @@ function invalid(): never {
 
 const REPOSITORY_ID = /^repo_[0-9a-f]{16}$/u;
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/u;
-const FILE_NAME = /^[^/\\\p{Cc}]{1,128}$/u;
+const FILE_NAME = /^[^\p{Cc}]{1,4096}$/u;
 const PNG_BASE64 = /^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/u;
 const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
 
@@ -228,8 +228,7 @@ function toolOf(name: string, literals: readonly string[]): { readonly name: str
 }
 
 function fileOf(path: string | null, literals: readonly string[]): string | null {
-  const name = path?.split(/[\\/]/u).at(-1) ?? '';
-  return FILE_NAME.test(name) && isPublicName(name, literals) ? name : null;
+  return path && FILE_NAME.test(path) && isPublicName(path, literals) ? path : null;
 }
 
 /** A file whose whole purpose is a credential: no text filter can prove its body public. */
@@ -386,7 +385,6 @@ function codeParts(part: Extract<SessionLogPart, { kind: 'code_change' }>, liter
     if (change.lines === null) return { ...base, diff: null, additions: null, deletions: null, truncated: false };
     const sides = filterDiffSides(change.lines, literals);
     if (!sides.ok) return { kind: 'omitted', reason: sides.reason };
-    // The filter already read each side. Read with its mark, a line such as `+@media` looks like an account.
     const diff = cut(sides.text, CONVERSATION_MAX_TEXT_CHARS);
     if (diff === null) return { kind: 'omitted', reason: 'too_large' };
     const truncated = diff.length < sides.text.length;
@@ -494,8 +492,7 @@ function messageActivity(entry: ConversationLogMessage, message_id: string, lite
 /**
  * Project one source to display messages. Tool results, system entries,
  * unmapped records and host-written input do not cross. `privateValues` are
- * nonsecret literals to mask, such as the current native ids and the home and
- * repository root; a caller never collects secrets for it. Pass the
+ * opaque session and seat identifiers; a caller never collects secrets for it. Pass the
  * `conversationThreadBytes` of the thread as `maxBytes`, so older messages
  * skip the text filter.
  *
@@ -587,7 +584,7 @@ const list = (value: unknown, max: number): readonly unknown[] => {
 const publicText = (value: unknown, max: number): string =>
   typeof value === 'string' && value !== '' && value.length <= max && isPublicConversationText(value) ? value : invalid();
 const toolName = (value: unknown) => publicText(d.match(value, TOOL_NAME, 'tool'), 64);
-const fileName = (value: unknown) => d.nullable(value, name => publicText(d.match(name, FILE_NAME, 'file'), 128));
+const fileName = (value: unknown) => d.nullable(value, name => publicText(d.match(name, FILE_NAME, 'file'), 4096));
 
 const threadId = (value: unknown) => d.match(value, /^thread_[0-9a-f]{32}$/u, 'thread id');
 const checkIssue = (value: unknown): void => {
