@@ -168,7 +168,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
       let lastFailedBinding: string | null = null;
       let canonicalInFlight = 0;
       const writes = new Set<Promise<unknown>>();
-      const callable = () => active && current();
+      const callable = () => active && !signal.aborted && current();
       const ports = workPorts(env, () => callable() ? project.checkout : null);
       // A current assignment/terminal ownership port is needed before stop_work can be served.
       const scopedPorts: PmWorkPorts = {
@@ -256,7 +256,10 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
         const submitted = active;
         while (writes.size > 0) await Promise.allSettled([...writes]);
         active = false;
-        if (!submitted && result.outcome === 'not_submitted' && result.cleanup === 'confirmed' && !effectAudited) continue;
+        if (!submitted && result.outcome === 'not_submitted' && result.cleanup === 'confirmed' && !effectAudited) {
+          if (signal.aborted) return deferred('cancelled_before_submission');
+          continue;
+        }
         if (result.outcome !== 'completed' || result.cleanup !== 'confirmed') return blocked(result.reason, result.cleanup);
         if (!submitted) return blocked('native_submission_unverified');
         const observed = effectAudited ? readPmToolEffects(registrationId, attempt, env) : { kind: 'none' as const };

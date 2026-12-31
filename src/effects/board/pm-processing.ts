@@ -1,4 +1,4 @@
-import { unknownPmInput, type PmInputSettlement } from '../../core/board/pm-input-result';
+import { cancelledPmInput, unknownPmInput, type PmInputSettlement } from '../../core/board/pm-input-result';
 import { resolveGitCommonDirectoryAsync } from '../git/common-directory';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
@@ -9,9 +9,9 @@ import type { PmInputRow, PmInputScope } from './mailbox-store';
 
 /** Executor may report completed only after its actual durable outcome and execution lifecycle settle. */
 export type SupervisorPmExecutor = (row: Readonly<PmInputRow>, signal: AbortSignal, registrationId: string) => Promise<PmInputSettlement>;
-type Queue = Pick<StartedMailboxService, 'pendingPmInputHeads' | 'claimPmInput' | 'settlePmInput'>;
+type Queue = Pick<StartedMailboxService, 'pendingPmInputHeads' | 'claimPmInput' | 'settlePmInput' | 'pmStopRequested'>;
 type Head = Pick<PmInputScope, 'repository_id' | 'repo_key'>;
-interface Job { row: PmInputRow | null; expired: boolean; done: Promise<void> }
+interface Job { ownerStop: AbortController; row: PmInputRow | null; expired: boolean; done: Promise<void> }
 const FALLBACK_MS = 5000;
 const BACKOFF_MAX_MS = 60000;
 
@@ -70,13 +70,16 @@ export function startPmProcessing(queue: Queue, env: NodeJS.ProcessEnv, execute:
   function scan() {
     if (signal.aborted) return;
     try {
+      for (const job of active.values()) {
+        if (job.row !== null && queue.pmStopRequested(job.row)) job.ownerStop.abort();
+      }
       const heads = queue.pendingPmInputHeads();
       const pending = new Set(heads.map(head => head.repository_id));
       for (const id of backoff.keys()) if (!pending.has(id) && !active.has(id)) backoff.delete(id);
       for (const head of heads) {
         const id = head.repository_id;
         if (active.has(id) || (backoff.get(id)?.at ?? 0) > Date.now()) continue;
-        const job: Job = { row: null, expired: false, done: Promise.resolve() };
+        const job: Job = { ownerStop: new AbortController(), row: null, expired: false, done: Promise.resolve() };
         active.set(id, job);
         job.done = Promise.resolve().then(async () => {
           const row = await identify(async () => {
@@ -94,10 +97,14 @@ export function startPmProcessing(queue: Queue, env: NodeJS.ProcessEnv, execute:
           }
           backoff.delete(id);
           let result = unknownPmInput('supervisor_stopping');
-          try { if (!signal.aborted) result = await execute(claimed, signal, registration); }
+          try {
+            if (queue.pmStopRequested(claimed)) job.ownerStop.abort();
+            if (job.ownerStop.signal.aborted) result = cancelledPmInput(); // No executor invoked.
+            else if (!signal.aborted) result = await execute(claimed, AbortSignal.any([signal, job.ownerStop.signal]), registration);
+          }
           catch { result = unknownPmInput('executor_failed'); report(); }
           settle(job, result);
-          if (result.state === 'deferred' && !signal.aborted) later(id);
+          if (result.state === 'deferred' && !job.ownerStop.signal.aborted && !signal.aborted) later(id);
         }).catch(() => {
           try { settle(job, unknownPmInput('supervisor_failure')); } catch { /* Restart recovery retains an unknown attempt if the DB is unavailable. */ }
           report();

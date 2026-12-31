@@ -34,6 +34,15 @@ export function buildOperatorCommand(): Command {
     .argument('<request-id>', 'Request UUID')
     .option('--project <root>', 'Registered project checkout (defaults to the current checkout)')
     .action(async (id: string, raw: { project?: string }) => (await actions()).pmStatus(id, raw));
+  declareCommandEnvironment(pm.command('stop'), 'local')
+    .description('Request stop or cancellation of an exact observed PM input; read status for the outcome')
+    .argument('<request-id>', 'Target input UUID from status/history')
+    .requiredOption('--seq <sequence>', 'Exact observed input sequence')
+    .requiredOption('--revision <revision>', 'Exact observed configuration revision')
+    .option('--attempt-id <uuid>', 'Exact observed attempt UUID; omit only for an unclaimed input')
+    .option('--operation-id <uuid>', 'Reuse the exact stop operation UUID for retry')
+    .option('--project <root>', 'Registered project checkout (defaults to the current checkout)')
+    .action(async (id: string, raw: { project?: string; seq: string; revision: string; attemptId?: string; operationId?: string }) => (await actions()).pmStop(id, raw));
   declareCommandEnvironment(pm.command('history'), 'local')
     .description('Read one bounded page of the project Bot main Thread')
     .option('--project <root>', 'Registered project checkout (defaults to the current checkout)')

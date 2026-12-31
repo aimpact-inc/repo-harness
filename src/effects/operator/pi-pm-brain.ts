@@ -140,6 +140,7 @@ export async function runPiPmBrain(input: PiPmBrainInput): Promise<PiPmBrainResu
     const state = Promise.withResolvers<Record<string, unknown> | null>();
     const finished = Promise.withResolvers<'completed' | 'unknown'>();
     const failed = () => { state.resolve(null); finished.resolve('unknown'); };
+    input.signal.throwIfAborted(); // A stop during local setup never launches a new Brain.
     child = spawn(target.command, [...target.args, '--mode', 'rpc', '--no-session', '--model', input.model, '-e', EXTENSION, '--append-system-prompt', systemPrompt], {
       cwd: input.cwd, env: { ...env, RH_PM_MCP_NAME: name, RH_PM_MCP_URL: server.url, RH_PM_MCP_AUTH: server.headers.Authorization },
       detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], shell: false,

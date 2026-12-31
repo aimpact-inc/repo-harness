@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
-import { decodePmInputReceipt, decodePmThreadView } from '../../src/core/board/pm-input-result';
+import { decodePmInputReceipt, decodePmStopTarget, decodePmThreadView } from '../../src/core/board/pm-input-result';
 import { MailboxStore, type PmInputScope } from '../../src/effects/board/mailbox-store';
 import { createPmSupervisorClient } from '../../src/effects/operator/pm-supervisor-client';
 import { pmChatWriteRoutes } from '../../src/effects/operator/pm-chat-route';
@@ -79,6 +79,7 @@ test('the actual operator native read route requires token and never audits/star
       requests.push(String(request.op));
       if (request.registration_id !== 'repo_abc') return { ok: false, error: 'mail_request_invalid' };
       if (request.op === 'pm_thread_view') return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null) };
+      if (request.op === 'pm_input_stop') { const target = decodePmStopTarget({ target_request_id: request.target_request_id, expected_seq: request.expected_seq, expected_config_revision: request.expected_config_revision, expected_attempt_id: request.expected_attempt_id })!; return { ok: true, result: store.requestPmStop(scope, target) }; }
       if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string, request.expected_payload_sha256 as string) };
       return { ok: false, error: 'mail_request_invalid' };
     },
@@ -107,6 +108,18 @@ test('the actual operator native read route requires token and never audits/star
     expect(await matching.json()).toMatchObject({ request_id: id, state: 'queued' });
     expect(requests).toEqual(['pm_thread_view', 'pm_input_status', 'pm_input_status']);
     expect(existsSync(operatorAuditPath(env))).toBe(false);
+    const queued = store.readPmInput(scope, id)!;
+    const stopUrl = server.url + '/api/v1/repositories/repo_abc/pm-chat/abort';
+    const target = { request_id: randomUUID(), target_request_id: id, expected_seq: queued.seq,
+      expected_config_revision: queued.config_revision, expected_attempt_id: null };
+    const stop = (token: boolean, origin?: string) => fetch(stopUrl, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token } : {}), ...(origin === undefined ? {} : { Origin: origin }) }, body: JSON.stringify(target) });
+    expect((await stop(false)).status).toBe(403);
+    expect((await stop(true, 'http://invalid.example')).status).toBe(403);
+    const accepted = await stop(true);
+    expect(accepted.status).toBe(202);
+    expect(await accepted.json()).toMatchObject({ request_id: id, state: 'cancelled', stop_requested_at: expect.any(String), settlement: { cleanup: 'confirmed' } });
+    expect(existsSync(operatorAuditPath(env))).toBe(true);
   } finally { await server.close(); store.close(); rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -137,6 +150,7 @@ test('the CLI uses the actual registered checkout and same audit/queue contract'
           return { ok: true, result: store.acceptPmInput(scope, request.request_id as string,
             canonicalize({ text: request.text as string, quotes: request.quotes as string[] }), '2027-01-01T00:00:00Z') };
         }
+        if (request.op === 'pm_input_stop') { const target = decodePmStopTarget({ target_request_id: request.target_request_id, expected_seq: request.expected_seq, expected_config_revision: request.expected_config_revision, expected_attempt_id: request.expected_attempt_id })!; return { ok: true, result: store.requestPmStop(scope, target) }; }
         if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string) };
         if (request.op === 'pm_thread_view') return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null) };
         return { ok: false, error: 'mail_request_invalid' };
@@ -160,5 +174,44 @@ test('the CLI uses the actual registered checkout and same audit/queue contract'
     expect(accepted).toBe(1);
     expect(await performOperatorPm({ action: 'status', requestId }, ports)).toMatchObject({ body: { request_id: requestId, state: 'queued' } });
     expect(await performOperatorPm({ action: 'history', beforeSeq: null }, ports)).toMatchObject({ body: { entries: [{ prompt: 'CLI owner input', receipt: { request_id: requestId } }] } });
+    const receipt = store.readPmInput(scope, requestId)!;
+    const stop = { action: 'stop', operationId: randomUUID(), target: { target_request_id: requestId, expected_seq: receipt.seq,
+      expected_config_revision: receipt.config_revision, expected_attempt_id: null } } as const;
+    const stopped = await performOperatorPm(stop, ports);
+    expect(stopped).toMatchObject({ status: 202, body: { state: 'cancelled', request_id: requestId, stop_requested_at: expect.any(String) } });
+    expect(await performOperatorPm(stop, ports)).toEqual(stopped);
+  } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
+});
+
+test('exact owner stop uses a separate audited UUID and read-only receipt reconciliation without re-signalling', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rh-pm-stop-'));
+  const env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh') };
+  const store = new MailboxStore(':memory:');
+  const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
+  const input = randomUUID(), operation = randomUUID();
+  store.acceptPmInput(scope, input, canonicalize({text:'owner request',quotes:[]}), '2027-01-01T00:00:00Z');
+  const claim = store.claimPmInput(scope, randomUUID())!;
+  const target = { target_request_id: input, expected_seq: claim.seq, expected_config_revision: claim.config_revision, expected_attempt_id: claim.attempt_id };
+  const calls: string[] = [];
+  const client = createPmSupervisorClient({ env, cliArgv: [], async request(request) {
+    calls.push(String(request.op));
+    if (request.op === 'pm_input_stop') {
+      expect(request).toEqual({ op: 'pm_input_stop', registration_id: 'repo_abc', ...target });
+      expect(store.requestPmStop(scope, target)?.state).toBe('running');
+      return { ok: false, error: 'mailbox_client_timeout' };
+    }
+    if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, String(request.request_id)) };
+    return { ok: false, error: 'mail_request_invalid' };
+  }});
+  try {
+    const route = pmChatWriteRoutes({ queue: client, host: () => { throw new Error('legacy host must not run'); },
+      get store(): never { throw new Error('legacy store must not run'); }, enabled_runtimes: () => [] }).find(each => each.id === 'pm_chat_abort')!;
+    expect(() => route.decode({}, ['repo_abc'])).toThrow();
+    expect((await runOperatorWrite(operation, route.decode(target, ['repo_abc']), env)).status).toBe(409);
+    expect((await runOperatorWrite(operation, route.decode({ ...target, expected_seq: target.expected_seq + 1 }, ['repo_abc']), env)).status).toBe(409);
+    const result = await runOperatorWrite(operation, route.decode(target, ['repo_abc']), env);
+    expect(result).toMatchObject({ status: 202, body: { request_id: input, state: 'running', settlement: null, stop_requested_at: expect.any(String) } });
+    expect(await runOperatorWrite(operation, route.decode(target, ['repo_abc']), env)).toEqual(result);
+    expect(calls).toEqual(['pm_input_stop','pm_input_status']);
   } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
 });

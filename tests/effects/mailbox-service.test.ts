@@ -3857,6 +3857,15 @@ describe('persistent project PM input queue', () => {
       expect(await rpc(socket, key, { ...view, before_seq: 0 })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
       const worker = await register(socket, key, { repository_id: '101', thread_id: 'issue:1', role: 'worker', session_id: 's1' });
       expect(await rpc(socket, worker.key, view)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      const next = { ...request, request_id: randomUUID(), text: 'cancel this queued input' };
+      const nextReceipt = await rpcOk<PmInputReceipt>(socket, key, next);
+      const stop = { op: 'pm_input_stop', registration_id, target_request_id: next.request_id,
+        expected_seq: nextReceipt.seq, expected_config_revision: nextReceipt.config_revision, expected_attempt_id: null };
+      expect(await rpc(socket, worker.key, stop)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(socket, key, { ...stop, expected_attempt_id: randomUUID() })).toMatchObject({ ok: false, error: 'pm_input_disposition_refused' });
+      const cancelled = await rpcOk<PmInputReceipt>(socket, key, stop);
+      expect(cancelled).toMatchObject({ state: 'cancelled', settlement: { state: 'cancelled', cleanup: 'confirmed' } });
+      expect(await rpcOk(socket, key, stop)).toEqual(cancelled);
       writeFileSync(join(dir, 'config.json'), JSON.stringify({ pm: { ...config.pm, pm_id: 'different-pm' } }));
       expect(await rpcOk(socket, key, view)).toMatchObject({ entries: [], blocked_by_other_identity: true });
       expect(await rpcOk(socket, key, status)).toBeNull();

@@ -1,4 +1,4 @@
-import type { PmInputReceipt, PmInputSettlement, PmThreadView } from '../../core/board/pm-input-result';
+import { decodePmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmThreadView } from '../../core/board/pm-input-result';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -167,6 +167,7 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   acceptPmNote(registrationId: string, expected: PmInputScope, note: PmNoteInput, signal: AbortSignal): Promise<PmInputReceipt | null>;
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
   claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
+  pmStopRequested(row: PmInputRow): boolean;
   settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement): boolean;
   readPmHistory(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<PmThreadView | null>;
   verifyBbsContext(repositoryId: string, signal: AbortSignal): Promise<boolean>;
@@ -1023,6 +1024,24 @@ function executeRequest(
         return view;
       })();
     }
+    case 'pm_input_stop': {
+      authorize(store, binding, { kind: 'manage_pm_inputs' });
+      assertExactFields(request, 'registration_id', 'target_request_id', 'expected_seq', 'expected_config_revision', 'expected_attempt_id');
+      const registrationId = stringField(request, 'registration_id');
+      const target = decodePmStopTarget({ target_request_id: request.target_request_id, expected_seq: request.expected_seq,
+        expected_config_revision: request.expected_config_revision, expected_attempt_id: request.expected_attempt_id });
+      if (!target) throw new MailboxServiceError('mail_request_invalid');
+      return (async () => {
+        let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
+        try { verified = await verifiedPmInputScope(registrationId, env, signal); }
+        catch { throw new MailboxServiceError('pm_project_unverified'); }
+        if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
+        const result = verified.withCurrent(scope => ({ receipt: store.requestPmStop(scope, target) }));
+        if (!result) throw new MailboxServiceError('pm_project_unverified');
+        if (!result.receipt) throw new MailboxServiceError('pm_input_disposition_refused');
+        return result.receipt;
+      })();
+    }
     case 'pm_input_accept':
     case 'pm_input_status':
     case 'pm_input_cancel_stale': {
@@ -1369,7 +1388,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     const activeServer = createServer((socket) => {
       attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, (op, result) => {
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
-        if ((op === 'pm_input_accept' || op === 'pm_input_cancel_stale') && isRecord(result) && typeof result.repository_id === 'string') {
+        if ((op === 'pm_input_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop') && isRecord(result) && typeof result.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.repository_id); } catch { /* Committed receipt is still successful. */ }
         }
       }, options, readExecutionSlots, closing.signal, readTargets, env);
@@ -1426,6 +1445,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       return verified.withCurrent(scope => expected && (scope.repository_id !== expected.repository_id || scope.repo_key !== expected.repo_key)
         ? null : openStore.claimPmInput(scope, randomUUID()));
     },
+    pmStopRequested(row) { return !closed && openStore.pmStopRequested(row); },
     settlePmInput(scope, requestId, attemptId, result) {
       return !closed && openStore.settlePmInput(scope, requestId, attemptId, result);
     },

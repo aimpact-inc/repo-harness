@@ -26,6 +26,7 @@ function fixture() {
       if (!found || signal.aborted || !expected || found.repository_id !== expected.repository_id || found.repo_key !== expected.repo_key) return null;
       return store.claimPmInput(found, randomUUID());
     },
+    pmStopRequested: (row: PmInputRow) => store.pmStopRequested(row),
     settlePmInput: (s: PmInputScope, id: string, attempt: string, result: PmInputSettlement) => store.settlePmInput(s, id, attempt, result),
   };
   const locate = async (head: Pick<PmInputScope, 'repository_id' | 'repo_key'>) => { located++; return head.repo_key; };
@@ -138,4 +139,93 @@ test('confirmed pre-submission defer waits for eligibility and never runs a late
     await wait(() => f.store.readPmInput(f.a, next)?.state === 'completed');
     expect(ran).toEqual([first, first, next]);
   } finally { await processing.close(); f.store.close(); }
+});
+
+test('owner stop records exact attempt then signals only that project; unknown effects block replay', async () => {
+  const f = fixture();
+  const a = f.accept(f.a, 'first'), next = f.accept(f.a, 'next'), b = f.accept(f.b, 'other');
+  const ran = new Map<string, { row: PmInputRow; signal: AbortSignal; finish: (value: PmInputSettlement) => void }>();
+  const processing = startPmProcessing(f.queue, {}, (row, signal) => new Promise(resolve => {
+    ran.set(row.request_id, { row, signal, finish: resolve });
+  }), { locate: f.locate, fallbackMs: 10, drainMs: 20 });
+  try {
+    await wait(() => ran.has(a) && ran.has(b));
+    const claim = ran.get(a)!.row;
+    const target = { target_request_id: a, expected_seq: claim.seq, expected_attempt_id: claim.attempt_id, expected_config_revision: claim.config_revision };
+    expect(f.store.requestPmStop(f.a, { ...target, expected_attempt_id: randomUUID() })).toBeNull();
+    expect(ran.get(a)!.signal.aborted).toBe(false);
+    const intent = f.store.requestPmStop(f.a, target)!;
+    expect(intent.state).toBe('running');
+    expect(intent.stop_requested_at).not.toBeNull();
+    expect(intent.settlement).toBeNull();
+    expect(f.store.requestPmStop(f.a, target)).toEqual(intent);
+    processing.wake(f.a.repository_id);
+    await wait(() => ran.get(a)!.signal.aborted);
+    expect(ran.get(b)!.signal.aborted).toBe(false);
+    ran.get(a)!.finish({ state: 'unknown', reason: 'native_outcome_unknown', cleanup: 'confirmed' });
+    ran.get(b)!.finish(completed);
+    await wait(() => f.store.readPmInput(f.a, a)?.state === 'unknown' && f.store.readPmInput(f.b, b)?.state === 'completed');
+    expect(f.store.readPmInput(f.a, a)).toMatchObject({ stop_requested_at: intent.stop_requested_at, settlement: { state: 'unknown', cleanup: 'confirmed' } });
+    expect(f.store.readPmInput(f.a, next)?.blocked_reason).toBe('earlier_outcome_unknown');
+    expect(f.store.requestPmStop(f.a, target)?.state).toBe('unknown');
+    await Bun.sleep(30);
+    expect(ran.has(next)).toBe(false);
+  } finally { for (const job of ran.values()) job.finish(completed); await processing.close(); f.store.close(); }
+});
+
+test('a stopped proven unsubmitted attempt cancels, retains attempt and cleanup proof, then FIFO advances', async () => {
+  const f = fixture();
+  const a = f.accept(f.a, 'first'), next = f.accept(f.a, 'next');
+  const ran: PmInputRow[] = [];
+  const driver: SupervisorPmExecutor = async (row, signal) => {
+    ran.push(row);
+    if (row.request_id !== a) return completed;
+    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    return { state: 'deferred', reason: 'cancelled_before_submission', cleanup: 'confirmed', retry_at: new Date(Date.now() + 1000).toISOString() };
+  };
+  const processing = startPmProcessing(f.queue, {}, driver, { locate: f.locate, fallbackMs: 10 });
+  try {
+    await wait(() => ran.length === 1);
+    const claim = ran[0]!;
+    const target = { target_request_id: a, expected_seq: claim.seq, expected_attempt_id: claim.attempt_id, expected_config_revision: claim.config_revision };
+    expect(f.store.requestPmStop(f.a, target)?.state).toBe('running');
+    processing.wake(f.a.repository_id);
+    await wait(() => f.store.readPmInput(f.a, next)?.state === 'completed');
+    expect(ran.map(row => row.request_id)).toEqual([a, next]);
+    expect(f.store.readPmInput(f.a, a)).toMatchObject({ state: 'cancelled', attempt_id: claim.attempt_id, settlement: { state: 'cancelled', cleanup: 'confirmed' } });
+  } finally { await processing.close(); f.store.close(); }
+});
+
+test('stop intent survives Supervisor restart as exact unknown; queued cancellation never launches', () => {
+  const f = fixture();
+  try {
+    const payload = JSON.stringify({ text: 'next', quotes: [] });
+    const a = f.accept(f.a, 'first'), next = f.accept(f.a, payload);
+    const waiting = f.store.readPmInput(f.a, next)!;
+    const queuedTarget = { target_request_id: next, expected_seq: waiting.seq, expected_attempt_id: null, expected_config_revision: waiting.config_revision };
+    expect(f.store.requestPmStop(f.a, queuedTarget)).toMatchObject({ state: 'cancelled', attempt_id: null, settlement: { cleanup: 'confirmed' } });
+    expect(f.store.readPmInput(f.a, next)?.request_id).toBe(next);
+    // The admitted payload remains untouched for existing retention/idempotency.
+    expect(f.store.acceptPmInput(f.a, next, payload, new Date().toISOString())?.state).toBe('cancelled');
+    expect(f.store.readPmThread(f.a, null).entries.find(row => row.receipt.request_id === next)?.prompt).toBe('next');
+    const claim = f.store.claimPmInput(f.a, randomUUID())!;
+    const target = { target_request_id: a, expected_seq: claim.seq, expected_attempt_id: claim.attempt_id, expected_config_revision: claim.config_revision };
+    const intent = f.store.requestPmStop(f.a, target)!;
+    f.store.recoverPmInputs();
+    expect(f.store.readPmInput(f.a, a)).toMatchObject({ state: 'unknown', stop_requested_at: intent.stop_requested_at, settlement: { reason: 'supervisor_restart', cleanup: 'unknown' } });
+    expect(f.store.claimPmInput(f.a, randomUUID())).toBeNull();
+    expect(f.store.settlePmInput(claim, a, claim.attempt_id!, completed)).toBe(false);
+  } finally { f.store.close(); }
+});
+
+
+test('a naturally completed exact attempt after owner stop retains verified result, not cancelled', () => {
+  const f = fixture();
+  try {
+    const id = f.accept(f.a, 'first'), claim = f.store.claimPmInput(f.a, randomUUID())!;
+    const target = { target_request_id: id, expected_seq: claim.seq, expected_attempt_id: claim.attempt_id, expected_config_revision: claim.config_revision };
+    const intent = f.store.requestPmStop(f.a, target)!;
+    expect(f.store.settlePmInput(claim, id, claim.attempt_id!, completed)).toBe(true);
+    expect(f.store.requestPmStop(f.a, target)).toMatchObject({ state: 'completed', stop_requested_at: intent.stop_requested_at, settlement: completed });
+  } finally { f.store.close(); }
 });

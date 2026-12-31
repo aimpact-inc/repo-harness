@@ -1,3 +1,4 @@
+import { decodePmStopTarget, type PmStopTarget } from '../../core/board/pm-input-result';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -248,6 +249,7 @@ function registration(project: string | undefined, ports: CliPorts): string {
 export type OperatorPmCommand =
   | { readonly action: 'send'; readonly project?: string; readonly text: string; readonly quotes: readonly string[]; readonly requestId: string }
   | { readonly action: 'status'; readonly project?: string; readonly requestId: string }
+  | { readonly action: 'stop'; readonly project?: string; readonly target: PmStopTarget; readonly operationId: string }
   | { readonly action: 'history'; readonly project?: string; readonly beforeSeq: number | null };
 
 export async function performOperatorPm(command: OperatorPmCommand, ports: CliPorts) {
@@ -257,6 +259,10 @@ export async function performOperatorPm(command: OperatorPmCommand, ports: CliPo
     const message = decodePmChatMessage({ text: command.text, quotes: command.quotes });
     if ([...message.text].length > PM_CHAT_TEXT_MAX_CHARS) throw new Error('pm_input_too_long');
     return runOperatorWrite(command.requestId, ports.client.inputOperation(id, message), ports.env);
+  }
+  if (command.action === 'stop') {
+    if (!parseOperatorRequestId(command.operationId) || !decodePmStopTarget(command.target)) throw new Error('pm_stop_target_invalid');
+    return runOperatorWrite(command.operationId, ports.client.stopOperation(id, command.target), ports.env);
   }
   if (command.action === 'status') {
     if (!parseOperatorRequestId(command.requestId)) throw new Error('pm_request_id_invalid');
@@ -287,6 +293,14 @@ export async function pmSend(file: string, raw: Common & { readonly requestId?: 
 }
 export async function pmStatus(requestId: string, raw: Common) {
   await run({ action: 'status', project: raw.project, requestId });
+}
+export async function pmStop(requestId: string, raw: Common & { readonly seq: string; readonly revision: string; readonly attemptId?: string; readonly operationId?: string }) {
+  const operationId = raw.operationId ?? randomUUID();
+  const target = decodePmStopTarget({ target_request_id: requestId, expected_seq: Number(raw.seq),
+    expected_config_revision: raw.revision, expected_attempt_id: raw.attemptId ?? null });
+  if (!target || !parseOperatorRequestId(operationId)) throw new Error('pm_stop_target_invalid');
+  process.stderr.write(`PM stop operation: ${operationId}\n`);
+  await run({ action: 'stop', project: raw.project, target, operationId });
 }
 export async function pmHistory(raw: Common & { readonly beforeSeq?: string }) {
   const beforeSeq = raw.beforeSeq === undefined ? null : Number(raw.beforeSeq);

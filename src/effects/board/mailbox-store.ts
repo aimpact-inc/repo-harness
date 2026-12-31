@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { canonicalize } from '../../core/evidence/canonical-json';
-import { decodePmInputSettlement, unknownPmInput, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
+import { cancelledPmInput, decodePmInputSettlement, matchesPmStopTarget, unknownPmInput, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { isRecord } from '../../core/evidence/is-record';
 import { publicPmText } from '../../core/security/public-board-text';
@@ -290,8 +290,9 @@ CREATE TABLE IF NOT EXISTS pm_inputs (
   created_at TEXT NOT NULL,
   settlement_json TEXT,
   settled_at TEXT,
-  CHECK ((state IN ('completed','unknown','deferred') AND settlement_json IS NOT NULL AND settled_at IS NOT NULL)
-    OR (state NOT IN ('completed','unknown','deferred') AND settlement_json IS NULL AND settled_at IS NULL)),
+  stop_requested_at TEXT,
+  CHECK ((state IN ('completed','unknown','deferred','cancelled') AND settlement_json IS NOT NULL AND settled_at IS NOT NULL)
+    OR (state NOT IN ('completed','unknown','deferred','cancelled') AND settlement_json IS NULL AND settled_at IS NULL)),
   UNIQUE(repository_id, request_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pm_inputs_one_running
@@ -442,6 +443,7 @@ export interface PmInputRow extends PmInputScope {
   /** Internal receipt serialization; public receipts use the validated typed value. */
   readonly settlement_json: string | null;
   readonly settled_at: string | null;
+  readonly stop_requested_at: string | null;
 }
 const samePmIdentity = (a: PmInputScope, b: PmInputScope): boolean =>
   a.repository_id === b.repository_id && a.pm_id === b.pm_id && a.repo_key === b.repo_key;
@@ -475,7 +477,7 @@ export class MailboxStore {
       // earlier development draft cannot masquerade as one with settled evidence.
       const pmColumns = this.db.query<{ name: string }, []>('PRAGMA table_info(pm_inputs)').all();
       const pmSchema = this.db.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE type='table' AND name='pm_inputs'").get()?.sql;
-      if (!pmColumns.some(column => column.name === 'settlement_json') || !pmColumns.some(column => column.name === 'settled_at')
+      if (!pmColumns.some(column => column.name === 'settlement_json') || !pmColumns.some(column => column.name === 'settled_at') || !pmColumns.some(column => column.name === 'stop_requested_at')
         || !pmSchema?.includes("'deferred'")) {
         throw new Error('pm_input_settlement_schema_unsupported');
       }
@@ -531,33 +533,47 @@ export class MailboxStore {
       }
     }
     const settlement = row.settlement_json === null ? null : decodePmInputSettlement(JSON.parse(row.settlement_json));
-    if (state === 'completed' || state === 'unknown' || state === 'deferred') {
+    if (state === 'completed' || state === 'unknown' || state === 'deferred' || state === 'cancelled') {
       if (settlement?.state !== state || row.settled_at === null) throw new Error('pm_input_settlement_invalid');
     } else if (settlement !== null || row.settlement_json !== null || row.settled_at !== null) throw new Error('pm_input_settlement_invalid');
-    return { seq, repository_id, pm_id, request_id, state, attempt_id, config_revision, blocked_reason, settlement, settled_at: row.settled_at };
+    return { seq, repository_id, pm_id, request_id, state, attempt_id, config_revision, blocked_reason, settlement, settled_at: row.settled_at, stop_requested_at: row.stop_requested_at };
   }
 
-  /** Only an explicit exact owner disposition can retire a stale, definitely unclaimed request. */
-  cancelUnclaimedPmInput(scope: PmInputScope, requestId: string, expectedSeq: number, expectedRevision: string): PmInputReceipt | null {
+  /** An exact owner stop makes intent durable first. Only verified unsubmitted work can retire immediately. */
+  requestPmStop(scope: PmInputScope, target: PmStopTarget, now = new Date().toISOString()): PmInputReceipt | null {
     return this.db.transaction(() => {
-      const row = this.pmInput(scope.repository_id, requestId);
-      if (!row || !samePmIdentity(row, scope) || row.seq !== expectedSeq
-        || row.config_revision !== expectedRevision) return null;
-      if (row.state === 'cancelled') return this.pmReceipt(row, scope);
-      const deferred = row.state === 'deferred' && row.settlement_json !== null
-        && decodePmInputSettlement(JSON.parse(row.settlement_json))?.state === 'deferred';
-      if (!(row.state === 'queued' && row.attempt_id === null) && !deferred) return null;
-      if (row.config_revision === scope.config_revision) return null;
-      this.db.query<null, [number]>(
-        "UPDATE pm_inputs SET state='cancelled',payload=NULL,attempt_id=NULL,settlement_json=NULL,settled_at=NULL WHERE seq=?",
-      ).run(row.seq);
-      return this.pmReceipt(this.pmInput(scope.repository_id, requestId)!, scope);
+      const row = this.pmInput(scope.repository_id, target.target_request_id);
+      if (!row || !samePmIdentity(row, scope) || !matchesPmStopTarget(this.pmReceipt(row, scope), target)) return null;
+      if (row.stop_requested_at !== null) return this.pmReceipt(row, scope);
+      if (row.state === 'running' && row.attempt_id !== null) {
+        this.db.query<null, [string, number]>('UPDATE pm_inputs SET stop_requested_at=? WHERE seq=?').run(now, row.seq);
+      } else if ((row.state === 'queued' && row.attempt_id === null) || (row.state === 'deferred'
+        && row.settlement_json !== null && decodePmInputSettlement(JSON.parse(row.settlement_json))?.state === 'deferred')) {
+        this.db.query<null, [string, string, string, number]>("UPDATE pm_inputs SET state='cancelled',stop_requested_at=?,settlement_json=?,settled_at=? WHERE seq=?")
+          .run(now, canonicalize(cancelledPmInput()), now, row.seq);
+      } else return null;
+      return this.pmReceipt(this.pmInput(scope.repository_id, row.request_id)!, scope);
     })();
   }
 
   /** Internal source dedupe across configuration and checkout changes; no foreign receipt leaves this store. */
   hasPmNote(scope: PmInputScope, note: PmNoteInput): boolean {
     return this.pmInput(scope.repository_id, pmNoteRequestId(scope.repository_id, note)) !== null;
+  }
+
+  /** Existing stale-input action uses the same cancellation authority. */
+  cancelUnclaimedPmInput(scope: PmInputScope, requestId: string, expectedSeq: number, expectedRevision: string): PmInputReceipt | null {
+    const row = this.pmInput(scope.repository_id, requestId);
+    if (!row || (row.state !== 'queued' && row.state !== 'deferred' && row.state !== 'cancelled') || row.config_revision === scope.config_revision) return null;
+    return this.requestPmStop(scope, { target_request_id: requestId, expected_seq: expectedSeq,
+      expected_config_revision: expectedRevision, expected_attempt_id: row.attempt_id });
+  }
+
+  /** Only the active exact claim may observe this signal. No request IDs are translated to process addresses. */
+  pmStopRequested(claim: PmInputRow): boolean {
+    const row = this.pmInput(claim.repository_id, claim.request_id);
+    return row !== null && samePmScope(row, claim) && row.seq === claim.seq && row.attempt_id === claim.attempt_id
+      && row.attempt_id !== null && row.state === 'running' && row.stop_requested_at !== null;
   }
 
   acceptPmInput(scope: PmInputScope, requestId: string, payload: string, now: string): PmInputReceipt | null {
@@ -642,16 +658,19 @@ export class MailboxStore {
   settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement): boolean {
     const settlement = decodePmInputSettlement(result);
     if (settlement === null) return false;
-    const serialized = canonicalize(settlement);
     return this.db.transaction(() => {
       const row = this.pmInput(scope.repository_id, requestId);
       if (!row || !samePmScope(scope, row) || row.attempt_id !== attemptId) return false;
+      // A verified no-submission settlement cannot schedule a retry after an owner stop.
+      const effective = row.stop_requested_at !== null && settlement.state === 'deferred' ? cancelledPmInput() : settlement;
+      if (effective.state === 'cancelled' && row.stop_requested_at === null) return false;
+      const serialized = canonicalize(effective);
       // Retrying the identical receipt is harmless, but cannot change an unknown or terminal outcome.
-      if (row.state === 'completed' || row.state === 'unknown' || row.state === 'deferred') return row.state === settlement.state && row.settlement_json === serialized;
+      if (row.state === 'completed' || row.state === 'unknown' || row.state === 'deferred' || row.state === 'cancelled') return row.state === effective.state && row.settlement_json === serialized;
       if (row.state !== 'running') return false;
       this.db.query<null, [string, string, string, number]>(
         "UPDATE pm_inputs SET state=?,settlement_json=?,settled_at=? WHERE seq=?",
-      ).run(settlement.state, serialized, new Date().toISOString(), row.seq);
+      ).run(effective.state, serialized, new Date().toISOString(), row.seq);
       return true;
     })();
   }

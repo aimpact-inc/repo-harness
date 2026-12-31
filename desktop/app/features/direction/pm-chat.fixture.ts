@@ -1,5 +1,5 @@
 import type { Signal } from "nsh";
-import type { PmInputReceipt, PmInputSettlement, PmThreadEntry, PmThreadView } from "@rh/core/board/pm-input-result";
+import { matchesPmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmThreadEntry, type PmThreadView } from "@rh/core/board/pm-input-result";
 import { PM_CHAT_ACCEPTED_KIND, PM_CHAT_PROTOCOL, WHITEBOARD_GOAL_KIND } from "@rh/core/operator/pm-chat";
 import { readBoardText } from "@rh/core/operator/whiteboard";
 import { pinNote } from "@rh/core/operator/whiteboard-edit";
@@ -39,6 +39,9 @@ export function fixturePm(board: Signal<string>): PmChatPorts {
       const row = first();
       if (row?.receipt.state === "queued") {
         update(row, { state: "running", attempt_id: id(100 + row.receipt.seq), blocked_reason: null });
+      } else if (row?.receipt.state === "running" && row.receipt.stop_requested_at !== null) {
+        update(row, { state: "unknown", blocked_reason: "outcome_unknown", settled_at: TIME,
+          settlement: { state: "unknown", reason: "native_outcome_unknown", cleanup: "confirmed" } });
       } else if (row?.receipt.state === "running" && row.prompt?.startsWith("Pin: ")) {
         const [text, when] = row.prompt.slice(5).split(" when ") as [string, string];
         board.set(pinNote(board(), { on: row.quotes[0] ?? null, text, when }));
@@ -66,9 +69,17 @@ export function fixturePm(board: Signal<string>): PmChatPorts {
         ? accepted(requestId) : refused("pm_input_conflict");
       const seq = rows.length + 1;
       rows = [...rows, { receipt: { seq, repository_id: "1", pm_id: "pm", request_id: requestId, state: "queued", attempt_id: null,
-        config_revision: `sha256:${"0".repeat(64)}`, blocked_reason: null, settlement: null, settled_at: null }, created_at: TIME, source: 'typed', prompt: text === "collision" ? "different payload" : text, quotes }];
+        config_revision: `sha256:${"0".repeat(64)}`, blocked_reason: null, settlement: null, settled_at: null, stop_requested_at: null }, created_at: TIME, source: 'typed', prompt: text === "collision" ? "different payload" : text, quotes }];
       if (text === "collision" || text === "lost response") return { state: "unreachable" };
       return accepted(requestId);
+    },
+    stop: async (_operationId, target) => {
+      const row = rows.find(({ receipt }) => matchesPmStopTarget(receipt, target));
+      if (!row || !["queued", "running", "deferred"].includes(row.receipt.state)) return refused("pm_input_disposition_refused");
+      if (row.receipt.state === "running") update(row, { stop_requested_at: TIME });
+      else update(row, { state: "cancelled", stop_requested_at: TIME, settled_at: TIME,
+        settlement: { state: "cancelled", cleanup: "confirmed", reason: "owner_cancelled_before_submission" } });
+      return { state: "ok", value: rows.find(each => each.receipt.seq === row.receipt.seq)!.receipt };
     },
     changeGoal: async (before, goal) => {
       const old = readBoardText(board()).goal.sentence;

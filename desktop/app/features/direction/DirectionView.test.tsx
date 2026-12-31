@@ -275,7 +275,7 @@ describe("Desktop direction board", () => {
     await app.waitFor("id:pm-quote-P8");
   });
 
-  test("keeps a refused message, admits more input while the PM runs, and does not show a fake stop", async () => {
+  test("keeps a refused message, admits more input while the PM runs, and preserves unknown outcomes after owner stop", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:pm-input");
     await app.type("id:pm-input", "refuse");
@@ -285,9 +285,9 @@ describe("Desktop direction board", () => {
     await app.clear("id:pm-input");
     await app.type("id:pm-input", "wait");
     await app.press("id:pm-send");
-    await app.waitFor("id:pm-stop-unavailable");
-    expect(app.texts("id:pm-turn-1").join("\n")).toContain("wait");
-    expect(app.shows("id:pm-stop")).toBe(false);
+    await app.waitFor("id:pm-turn-1");
+    expect(app.texts("id:pm-turn-1")).toContain("wait");
+    await app.waitFor("id:pm-stop");
     await app.type("id:pm-input", "second request");
     await app.press("id:pm-send");
     await app.waitFor("id:pm-turn-2");
@@ -303,6 +303,11 @@ describe("Desktop direction board", () => {
     expect(app.texts("id:pm-first-unresolved").join("\n")).toContain("Request #1");
     await app.press("id:pm-latest");
     await app.waitFor("id:pm-turn-3");
+    await app.press("id:pm-stop");
+    await app.waitUntil(() => app.texts("id:pm-first-unresolved").join("\n").includes("Outcome unknown"));
+    expect(app.texts("id:pm-first-unresolved").join("\n")).toContain("Owner stop recorded");
+    expect(app.shows("id:pm-stop")).toBe(false);
+    expect(app.texts().join("\n")).toContain("Queued");
   });
 
   test("retries an uncertain admission with the same UUID and original message", async () => {

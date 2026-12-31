@@ -1,3 +1,4 @@
+import { decodePmStopTarget } from '../../core/board/pm-input-result';
 import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import type { JsonValue } from '../../core/evidence/types';
 import { canonicalize } from '../../core/evidence/canonical-json';
@@ -106,11 +107,14 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
     id: 'pm_chat_abort',
     path: OPERATOR_PM_CHAT_ABORT_ROUTE,
     decode(fields, params) {
-      if (Object.keys(fields).length !== 0) throw new Error('pm chat invalid: abort');
       const id = params[0]!;
+      if (input.queue) {
+        const target = decodePmStopTarget(fields);
+        if (!target) throw new Error('pm stop target invalid');
+        return input.queue.stopOperation(id, target);
+      }
+      if (Object.keys(fields).length !== 0) throw new Error('pm chat invalid: abort');
       return { operation: 'pm_chat_abort', target: `pm_chat_abort:${id}`, input: { repository_id: id }, execute: async () => {
-        if (input.queue) throw new OperatorWriteRefusal(503, 'pm_stop_unavailable',
-          'The durable PM execution does not yet expose an exact-attempt owner stop.', 'Use the current PM Thread to inspect the request.');
         return accepted(await hostCall(() => input.host().abort(id)));
       } };
     },

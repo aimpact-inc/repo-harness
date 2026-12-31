@@ -2,7 +2,7 @@ import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import type { JsonValue } from '../../core/evidence/types';
 import type { PmChatMessage } from '../../core/board/mailbox';
-import { decodePmInputReceipt, decodePmThreadView, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
+import { decodePmInputReceipt, decodePmThreadView, matchesPmStopTarget, type PmStopTarget, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
 import { PM_CHAT_PROTOCOL, PM_CHAT_ACCEPTED_KIND } from '../../core/operator/pm-chat';
 import { mailboxClientRequestAsync, type MailboxClientResponse } from '../board/mailbox-client';
 import { ensureSupervisor, readSupervisorKey } from '../board/supervisor-start';
@@ -16,6 +16,7 @@ const refusal = (error: string): OperatorWriteRefusal | null => {
     case 'mail_request_invalid': return new OperatorWriteRefusal(400, error, 'The PM input is invalid.', 'Check the message and retry.');
     case 'pm_input_private': return new OperatorWriteRefusal(422, error, 'The durable request contains a recognized credential.', 'Remove the credential and send the intended request.');
     case 'pm_project_unverified': return new OperatorWriteRefusal(503, error, 'The registered project or PM could not be verified.', 'Verify the project configuration.');
+    case 'pm_input_disposition_refused': return new OperatorWriteRefusal(409, error, 'The exact PM input or attempt no longer permits this stop.', 'Read its current receipt before deciding.');
     case 'pm_input_conflict': return new OperatorWriteRefusal(409, error, 'This request identity already belongs to a different input.', 'Inspect the existing request; do not replay it automatically.');
     case 'supervisor_unavailable_before_request': return new OperatorWriteRefusal(503, error, 'The Supervisor could not be reached before submitting the input.', 'Check the Supervisor and send again.');
     default: return null;
@@ -80,6 +81,31 @@ export function createPmSupervisorClient(options: {
       },
     };
   }
-  return { status, thread, inputOperation };
+  function stopOperation(registration: string, target: PmStopTarget): OperatorWriteOperation {
+    const proof = (raw: unknown) => {
+      const receipt = decodePmInputReceipt(raw);
+      return receipt && matchesPmStopTarget(receipt, target) && receipt.stop_requested_at !== null ? receipt : null;
+    };
+    const acceptedStop = (receipt: PmInputReceipt) => ({ status: 202, body: receipt as unknown as JsonValue });
+    return {
+      operation: 'pm_input_stop', target: `pm_stop:${registration}`, input: target as unknown as JsonValue,
+      async execute() {
+        const response = await request({ op: 'pm_input_stop', registration_id: registration, ...target });
+        if (!response.ok) {
+          const denied = refusal(response.error);
+          if (denied !== null) throw denied;
+          throw new Error('pm_stop_unknown');
+        }
+        const receipt = proof(response.result);
+        if (!receipt) throw new Error('pm_stop_unverified');
+        return acceptedStop(receipt);
+      },
+      async reconcile() {
+        const receipt = proof(await status(registration, target.target_request_id));
+        return receipt ? acceptedStop(receipt) : null;
+      },
+    };
+  }
+  return { status, thread, inputOperation, stopOperation };
 }
 export type PmSupervisorClient = ReturnType<typeof createPmSupervisorClient>;

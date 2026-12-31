@@ -1,7 +1,7 @@
 import { PM_CHAT_MAX_QUOTES, PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { batch, signal, untracked, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
-import { decodePmInputReceipt, decodePmThreadView, type PmInputReceipt, type PmThreadView } from "@rh/core/board/pm-input-result";
+import { decodePmInputReceipt, decodePmThreadView, matchesPmStopTarget, type PmStopTarget, type PmInputReceipt, type PmThreadView } from "@rh/core/board/pm-input-result";
 import {
   decodePmChatAccepted,
   decodeWhiteboardGoal,
@@ -27,6 +27,7 @@ export interface PmChatPorts {
   readonly verifyPending: (request: PendingAdmission, signal: AbortSignal) => Promise<PmInputReceipt | null>;
   readonly requestId: () => string;
   readonly send: (requestId: string, text: string, quotes: readonly string[]) => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
+  readonly stop: (operationId: string, target: PmStopTarget) => Promise<OperatorWriteAnswer<PmInputReceipt>>;
   readonly changeGoal: (before: string, goal: string) => Promise<OperatorWriteAnswer<WhiteboardGoalV1>>;
 }
 
@@ -47,6 +48,11 @@ export function pmChatPorts(_origin: string, repositoryId: string): PmChatPorts 
     },
     requestId: () => OperatorHost.randomUuid(),
     send: (requestId, text, quotes) => postDecodedWrite(`${path}/messages`, { text, quotes }, decodePmChatAccepted, requestId),
+    stop: (operationId, target) => postDecodedWrite(`${path}/abort`, { ...target }, raw => {
+      const receipt = decodePmInputReceipt(raw);
+      if (!receipt || !matchesPmStopTarget(receipt, target) || receipt.stop_requested_at === null) throw new Error('pm_stop_unverified');
+      return receipt;
+    }, operationId),
     changeGoal: (before, goal) => postDecodedWrite(whiteboardGoalPath(repositoryId), { before, goal }, decodeWhiteboardGoal),
   };
 }
@@ -76,6 +82,7 @@ export interface PmChat {
   readonly unquote: (id: string) => void;
   readonly clearQuotes: () => void;
   readonly send: () => Promise<boolean>;
+  readonly stop: (receipt: PmInputReceipt) => Promise<boolean>;
   readonly older: () => void;
   readonly latest: () => void;
   readonly editGoal: (draft: GoalDraft | null) => void;
@@ -109,6 +116,8 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reading: AbortController | null = null;
   let ended = false;
+  const stopIds = new Map<string, string>();
+  let failedStop: PmStopTarget | null = null;
 
   const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), goal: goalDraft(), pending: pending() }))); };
   const acknowledge = () => {
@@ -131,6 +140,15 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
     batch(() => {
       unread.set(next === null);
       if (next !== null && JSON.stringify(next) !== JSON.stringify(last)) view.set(next);
+      const stop = failedStop;
+      if (stop !== null && next !== null) {
+        const receipts = [...next.entries.map(row => row.receipt), ...(next.first_unresolved === null ? [] : [next.first_unresolved])];
+        if (receipts.some(receipt => matchesPmStopTarget(receipt, stop) && receipt.stop_requested_at !== null)) {
+          stopIds.delete(JSON.stringify(stop));
+          failedStop = null;
+          failure.set(null);
+        }
+      }
     });
     keep();
     if (next !== null && last !== null) {
@@ -150,6 +168,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   /** One write at a time. What the reader wrote goes only after the service took it. */
   const write = async <T,>(call: () => Promise<OperatorWriteAnswer<T>>, taken: (value: T) => void, refused?: (failure: OperatorWriteFailure) => void): Promise<boolean> => {
     if (untracked(() => busy())) return false;
+    failedStop = null;
     batch(() => {
       busy.set(true);
       failure.set(null);
@@ -204,6 +223,27 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
         // Only explicit pre-admission refusals permit a new identity. Keep the exact original input on uncertainty.
         if (untracked(() => pending()?.id) !== own.id) { failure.set(null); return; }
         if (!admissionUncertain(why)) pending.set(null);
+      });
+    },
+    stop: async (receipt) => {
+      if (untracked(() => busy() || unread()) || receipt.stop_requested_at !== null
+        || !["queued", "running", "deferred"].includes(receipt.state)) return false;
+      const target: PmStopTarget = { target_request_id: receipt.request_id, expected_seq: receipt.seq,
+        expected_config_revision: receipt.config_revision, expected_attempt_id: receipt.attempt_id };
+      const current = untracked(() => view());
+      const observed = current?.first_unresolved && matchesPmStopTarget(current.first_unresolved, target)
+        ? current.first_unresolved : current?.entries.find(row => matchesPmStopTarget(row.receipt, target))?.receipt;
+      if (!observed || observed.stop_requested_at !== null || observed.state !== receipt.state) return false;
+      const key = JSON.stringify(target);
+      let id = stopIds.get(key);
+      if (id === undefined) {
+        try { id = ports.requestId(); } catch { failure.set({ state: "unreachable" }); return false; }
+        stopIds.set(key, id);
+      }
+      const own = id;
+      return write(() => ports.stop(own, target), () => { stopIds.delete(key); }, why => {
+        failedStop = target;
+        if (!admissionUncertain(why) || why.state === "refused" && why.error.code === "pm_input_disposition_refused") stopIds.delete(key);
       });
     },
     older: () => {

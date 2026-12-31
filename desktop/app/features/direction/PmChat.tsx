@@ -26,7 +26,7 @@ import { pmChatText, pmChatTooLong, type PmChat } from "./pm-chat-api";
 
 const OWN_REFUSALS = [
   "pm_input_private", "pm_project_unverified", "pm_input_conflict", "supervisor_unavailable_before_request", "reconcile_required",
-  "goal_changed", "goal_same", "goal_invalid", "goal_private",
+  "pm_input_disposition_refused", "goal_changed", "goal_same", "goal_invalid", "goal_private",
 ] as const;
 const REFUSALS: Readonly<Record<string, OperatorMessageKey>> = {
   ...Object.fromEntries(OWN_REFUSALS.map((code) => [code, `pm.refused.${code}` as OperatorMessageKey])),
@@ -69,6 +69,9 @@ function ReceiptStatus(props: { readonly receipt: PmInputReceipt }) {
         <Badge variant="outline">{t(`pm.thread.state.${receipt().state}`)}</Badge>
         <Text class="text-xs text-muted-foreground">{t("pm.thread.sequence", { seq: receipt().seq })}</Text>
       </View>
+      <If when={receipt().stop_requested_at !== null}>
+        <Text testID={`pm-stop-requested-${receipt().seq}`} class="text-xs text-warning-text">{t(receipt().state === "running" ? "pm.thread.stopPending" : "pm.thread.stopRecorded")}</Text>
+      </If>
       <If when={receipt().blocked_reason}>
         {(reason) => <Text class="text-xs text-warning-text">{t(`pm.thread.block.${reason()}`)}</Text>}
       </If>
@@ -118,7 +121,7 @@ function SettlementEvidence(props: { readonly receipt: PmInputReceipt }) {
   );
 }
 
-function Turn(props: { readonly entry: PmThreadEntry; readonly onSelect: (id: string) => void }) {
+function Turn(props: { readonly entry: PmThreadEntry; readonly onSelect: (id: string) => void; readonly chat: PmChat }) {
   return (
     <View testID={`pm-turn-${props.entry.receipt.seq}`} class="gap-2 pb-4">
       <Card variant="muted" size="xs" class={`max-w-xs gap-1.5 ${props.entry.source === "typed" ? "self-end" : "self-start"}`}>
@@ -131,6 +134,10 @@ function Turn(props: { readonly entry: PmThreadEntry; readonly onSelect: (id: st
         <Text class="text-sm text-foreground">{props.entry.prompt ?? t("pm.thread.promptUnavailable")}</Text>
       </Card>
       <ReceiptStatus receipt={props.entry.receipt} />
+      <If when={props.entry.receipt.stop_requested_at === null && (props.entry.receipt.state === "queued" || props.entry.receipt.state === "deferred")}>
+        <Button testID={`pm-cancel-${props.entry.receipt.seq}`} size="sm" variant="outline" class="self-start"
+          disabled={props.chat.busy() || props.chat.unread()} onPress={() => void props.chat.stop(props.entry.receipt)}>{t("pm.thread.cancelInput")}</Button>
+      </If>
       <SettlementEvidence receipt={props.entry.receipt} />
     </View>
   );
@@ -319,8 +326,9 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
             <If when={!chat.view()?.entries.some(({ receipt: row }) => row.seq === receipt().seq)}>
               <SettlementEvidence receipt={receipt()} />
             </If>
-            <If when={receipt().state === "running"}>
-              <Text testID="pm-stop-unavailable" class="text-xs text-muted-foreground">{t("pm.thread.stopUnavailable")}</Text>
+            <If when={receipt().state === "running" && receipt().stop_requested_at === null}>
+              <Button testID="pm-stop" size="sm" variant="outline" class="self-start" disabled={chat.busy() || chat.unread()}
+                onPress={() => void chat.stop(receipt())}>{t("pm.thread.requestStop")}</Button>
             </If>
           </View>
         )}
@@ -346,7 +354,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
           </If>
         }
       >
-        {(entry) => <Turn entry={entry()} onSelect={props.onSelect} />}
+        {(entry) => <Turn entry={entry()} onSelect={props.onSelect} chat={chat} />}
       </List>
       <If when={chat.unread()}>
         <Text testID="pm-unread" class="text-xs text-warning-text">{t("pm.unread")}</Text>

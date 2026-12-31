@@ -21,6 +21,7 @@ export interface PmPendingEvidence {
 
 /** One exact turn attempt's outcome; cleanup and evidence must not be inferred from a reply. */
 export type PmInputSettlement =
+  | { readonly state: 'cancelled'; readonly reason: 'owner_cancelled_before_submission'; readonly cleanup: 'confirmed' }
   | {
     readonly state: 'completed';
     readonly reply: string;
@@ -67,6 +68,8 @@ function decodeEffects(effect: unknown): PmInputEffects | null {
 /** Validate and sanitize before any durable write, including untrusted native replies. */
 export function decodePmInputSettlement(value: unknown): PmInputSettlement | null {
   if (!isRecord(value)) return null;
+  if (value.state === 'cancelled') return keys(value, 'cleanup,reason,state') && value.reason === 'owner_cancelled_before_submission'
+    && value.cleanup === 'confirmed' ? cancelledPmInput() : null;
   if (value.state === 'deferred') {
     if (!keys(value, 'cleanup,reason,retry_at,state') || value.cleanup !== 'confirmed' || typeof value.reason !== 'string'
       || !code.test(value.reason) || !isPublicPmText(value.reason) || typeof value.retry_at !== 'string'
@@ -103,6 +106,8 @@ export function decodePmInputSettlement(value: unknown): PmInputSettlement | nul
   return { state: 'completed', reply: publicPmText(value.reply), cleanup: 'confirmed', effects, distillation };
 }
 
+export const cancelledPmInput = (): PmInputSettlement => ({ state: 'cancelled', reason: 'owner_cancelled_before_submission', cleanup: 'confirmed' });
+
 export const unknownPmInput = (reason: string): PmInputSettlement =>
   ({ state: 'unknown', reason, cleanup: 'unknown' });
 
@@ -122,6 +127,8 @@ export interface PmInputReceipt {
   readonly blocked_reason: PmInputBlockedReason;
   readonly settlement: PmInputSettlement | null;
   readonly settled_at: string | null;
+  /** Owner requested this exact input/attempt stop; process/effects need separate settlement. */
+  readonly stop_requested_at: string | null;
 }
 export interface PmThreadEntry {
   readonly receipt: PmInputReceipt;
@@ -149,12 +156,16 @@ const states: readonly unknown[] = ['queued','running','completed','unknown','de
 const reasons: readonly unknown[] = [null,'configuration_changed','earlier_configuration_changed','outcome_unknown','earlier_outcome_unknown','earlier_identity_changed','retry_scheduled','earlier_deferred'];
 
 export function decodePmInputReceipt(value: unknown): PmInputReceipt | null {
-  if (!isRecord(value) || !keys(value, 'attempt_id,blocked_reason,config_revision,pm_id,repository_id,request_id,seq,settled_at,settlement,state')
+  if (!isRecord(value) || !keys(value, 'attempt_id,blocked_reason,config_revision,pm_id,repository_id,request_id,seq,settled_at,settlement,state,stop_requested_at')
     || !positive(value.seq) || !repositoryId(value.repository_id) || !pmId(value.pm_id) || !parseOperatorRequestId(value.request_id)
     || !states.includes(value.state) || !revision(value.config_revision) || !reasons.includes(value.blocked_reason)) return null;
   const attempted = value.state === 'running' || value.state === 'completed' || value.state === 'unknown' || value.state === 'deferred';
-  if (attempted ? !parseOperatorRequestId(value.attempt_id) : value.attempt_id !== null) return null;
-  const settled = value.state === 'completed' || value.state === 'unknown' || value.state === 'deferred';
+  if (value.state === 'cancelled' ? value.attempt_id !== null && !parseOperatorRequestId(value.attempt_id)
+    : attempted ? !parseOperatorRequestId(value.attempt_id) : value.attempt_id !== null) return null;
+  if (value.stop_requested_at !== null && !time(value.stop_requested_at)) return null;
+  if (value.state === 'cancelled' && value.stop_requested_at === null || value.state === 'queued' && value.stop_requested_at !== null
+    || value.state === 'deferred' && value.stop_requested_at !== null) return null;
+  const settled = value.state === 'completed' || value.state === 'unknown' || value.state === 'deferred' || value.state === 'cancelled';
   const result = decodePmInputSettlement(value.settlement);
   if (settled ? result?.state !== value.state || !time(value.settled_at) : value.settlement !== null || value.settled_at !== null) return null;
   if (value.state === 'unknown' && value.blocked_reason !== 'outcome_unknown') return null;
@@ -162,7 +173,7 @@ export function decodePmInputReceipt(value: unknown): PmInputReceipt | null {
   return {
     seq: value.seq, repository_id: value.repository_id, pm_id: value.pm_id, request_id: value.request_id as string,
     state: value.state as PmInputState, attempt_id: value.attempt_id as string | null, config_revision: value.config_revision,
-    blocked_reason: value.blocked_reason as PmInputBlockedReason, settlement: result, settled_at: value.settled_at as string | null,
+    blocked_reason: value.blocked_reason as PmInputBlockedReason, settlement: result, settled_at: value.settled_at as string | null, stop_requested_at: value.stop_requested_at as string | null,
   };
 }
 
@@ -192,4 +203,23 @@ export function decodePmThreadView(value: unknown): PmThreadView | null {
   if (value.next_before_seq !== null && value.next_before_seq !== entries[0]?.receipt.seq) return null;
   return { repository_id: value.repository_id, pm_id: value.pm_id, thread_id: 'main', entries,
     first_unresolved: first, blocked_by_other_identity: value.blocked_by_other_identity, next_before_seq: value.next_before_seq as number | null };
+}
+
+/** The exact currently displayed input/attempt, not an operation UUID or a terminal address. */
+export interface PmStopTarget {
+  readonly target_request_id: string;
+  readonly expected_seq: number;
+  readonly expected_config_revision: string;
+  readonly expected_attempt_id: string | null;
+}
+export function decodePmStopTarget(value: unknown): PmStopTarget | null {
+  if (!isRecord(value) || !keys(value, 'expected_attempt_id,expected_config_revision,expected_seq,target_request_id')
+    || !parseOperatorRequestId(value.target_request_id) || !positive(value.expected_seq) || !revision(value.expected_config_revision)
+    || (value.expected_attempt_id !== null && !parseOperatorRequestId(value.expected_attempt_id))) return null;
+  return { target_request_id: value.target_request_id as string, expected_seq: value.expected_seq,
+    expected_config_revision: value.expected_config_revision, expected_attempt_id: value.expected_attempt_id as string | null };
+}
+export function matchesPmStopTarget(receipt: PmInputReceipt, target: PmStopTarget): boolean {
+  return receipt.request_id === target.target_request_id && receipt.seq === target.expected_seq
+    && receipt.config_revision === target.expected_config_revision && receipt.attempt_id === target.expected_attempt_id;
 }
