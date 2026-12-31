@@ -1,0 +1,88 @@
+import { canonicalize } from '../evidence/canonical-json';
+import { isRecord } from '../evidence/is-record';
+import { sha256Prefixed } from '../evidence/sha256';
+import { containsSecret } from '../security/secret-patterns';
+import { GITHUB_REPOSITORY } from './github-repository';
+import { isAgentRuntimeId } from './seats-dispatch/agents-settings';
+
+const ID = /^[a-z][a-z0-9-]{0,62}$/u;
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,255}$/u;
+const REVISION = /^sha256:[0-9a-f]{64}$/u;
+const validId = (value: unknown): value is string => typeof value === 'string' && ID.test(value) && !containsSecret(value);
+
+export interface PmConfiguredBrain {
+  readonly harness: string;
+  readonly model: string;
+}
+
+/** Clone-local configuration binds the stable project and PM; it grants no execution authority. */
+export interface ProjectPmConfiguration {
+  readonly repository: string;
+  readonly repository_database_id: number;
+  readonly pm_id: string;
+  readonly bot_id: string | null;
+  readonly brains: readonly PmConfiguredBrain[];
+}
+
+export interface ProjectPmSettingsRequest {
+  readonly expected_revision: string;
+  readonly brains: readonly PmConfiguredBrain[];
+  /** Omitted leaves the existing Bot binding untouched. */
+  readonly bot_id?: string | null;
+}
+
+export interface ProjectPmSettingsView {
+  readonly registration_id: string;
+  readonly repository_id: string;
+  readonly github: string;
+  /** Owner compare-and-write token, bound to this clone and registration. */
+  readonly config_revision: string;
+  /** Canonical runtime PM section revision; null before configuration exists. */
+  readonly pm_config_revision: string | null;
+  readonly pm: ProjectPmConfiguration | null;
+}
+
+export interface ProjectPmSettingsResult extends ProjectPmSettingsView {
+  readonly changed: boolean;
+}
+
+/** Ordered choices are configuration, not a claim of actual installed/provider capability. */
+function decodeBrains(value: unknown): readonly PmConfiguredBrain[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 32) return null;
+  const keys = new Set<string>();
+  const brains: PmConfiguredBrain[] = [];
+  for (const brain of value) {
+    if (!isRecord(brain) || Object.keys(brain).sort().join() !== 'harness,model'
+      || !isAgentRuntimeId(brain.harness) || containsSecret(brain.harness)
+      || typeof brain.model !== 'string' || !MODEL_ID.test(brain.model) || containsSecret(brain.model)) return null;
+    const key = canonicalize(brain);
+    if (keys.has(key)) return null;
+    keys.add(key);
+    brains.push(Object.freeze({ harness: brain.harness, model: brain.model }));
+  }
+  return Object.freeze(brains);
+}
+
+export function decodeProjectPmConfiguration(value: unknown): ProjectPmConfiguration | null {
+  if (!isRecord(value) || Object.keys(value).sort().join() !== 'bot_id,brains,pm_id,repository,repository_database_id'
+    || !validId(value.pm_id) || (value.bot_id !== null && !validId(value.bot_id))
+    || typeof value.repository_database_id !== 'number' || !Number.isSafeInteger(value.repository_database_id) || value.repository_database_id < 1
+    || typeof value.repository !== 'string' || value.repository !== value.repository.toLowerCase() || !GITHUB_REPOSITORY.test(value.repository)) return null;
+  const brains = decodeBrains(value.brains);
+  return brains === null ? null : Object.freeze({ repository: value.repository, repository_database_id: value.repository_database_id,
+    pm_id: value.pm_id, bot_id: value.bot_id, brains });
+}
+
+export function decodeProjectPmSettingsRequest(value: unknown): ProjectPmSettingsRequest | null {
+  if (!isRecord(value) || !['brains,expected_revision', 'bot_id,brains,expected_revision'].includes(Object.keys(value).sort().join())
+    || typeof value.expected_revision !== 'string' || !REVISION.test(value.expected_revision)) return null;
+  const brains = decodeBrains(value.brains);
+  if (brains === null || (Object.hasOwn(value, 'bot_id') && value.bot_id !== null && !validId(value.bot_id))) return null;
+  return { expected_revision: value.expected_revision, brains, ...(Object.hasOwn(value, 'bot_id') ? { bot_id: value.bot_id as string | null } : {}) };
+}
+
+export const projectPmConfigRevision = (pm: ProjectPmConfiguration | null): string =>
+  pm === null ? 'absent' : sha256Prefixed(canonicalize(pm));
+
+/** Stable even when a *new* clone of this same repository is configured. */
+export const initialProjectPmId = (repositoryDatabaseId: number): string => `pm-${repositoryDatabaseId}`;

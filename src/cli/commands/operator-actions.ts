@@ -12,6 +12,8 @@ import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects
 import { OperatorWriteRefusal, runOperatorWrite } from '../../effects/operator/write-run';
 import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
+import { decodeProjectPmSettingsRequest } from '../../core/board/pm-configuration';
+import { applyProjectPmSettings, readProjectPmSettings } from '../../effects/board/pm-configuration';
 import { createPmSupervisorClient, type PmSupervisorClient } from '../../effects/operator/pm-supervisor-client';
 import { canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot, repoHarnessRepoIdFor } from '../../effects/repo-registry';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../../effects/git/runner';
@@ -289,4 +291,19 @@ export async function pmStatus(requestId: string, raw: Common) {
 export async function pmHistory(raw: Common & { readonly beforeSeq?: string }) {
   const beforeSeq = raw.beforeSeq === undefined ? null : Number(raw.beforeSeq);
   await run({ action: 'history', project: raw.project, beforeSeq });
+}
+
+/** Explicit owner configuration; use the read token on the same registered clone. */
+export async function pmConfigRead(raw: Common) {
+  const ports = actualPorts();
+  const id = registration(raw.project, ports);
+  console.log(JSON.stringify(await readProjectPmSettings(id, ports.env, new AbortController().signal)));
+}
+
+export async function pmConfigApply(file: string, raw: Common) {
+  const ports = actualPorts();
+  const id = registration(raw.project, ports);
+  const request = decodeProjectPmSettingsRequest(JSON.parse(readFileSync(file === '-' ? 0 : file, 'utf8')));
+  if (request === null) throw new Error('pm_settings_invalid');
+  console.log(JSON.stringify(await applyProjectPmSettings(id, request, ports.env, new AbortController().signal)));
 }

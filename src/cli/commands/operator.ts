@@ -39,5 +39,15 @@ export function buildOperatorCommand(): Command {
     .option('--project <root>', 'Registered project checkout (defaults to the current checkout)')
     .option('--before-seq <sequence>', 'Read the page before a returned cursor')
     .action(async (raw: { project?: string; beforeSeq?: string }) => (await actions()).pmHistory(raw));
+  const config = pm.command('config').description('Inspect and explicitly update the project PM Brain choices');
+  declareCommandEnvironment(config.command('read'), 'local')
+    .description('Read the stable project PM settings and exact edit token')
+    .option('--project <root>', 'Registered project checkout (defaults to the current checkout)')
+    .action(async (raw: { project?: string }) => (await actions()).pmConfigRead(raw));
+  declareCommandEnvironment(config.command('apply'), 'local')
+    .description('Apply ordered Brain choices against an exact read token')
+    .argument('<file>', 'Settings request JSON, or - for stdin')
+    .option('--project <root>', 'Registered project checkout (defaults to the current checkout)')
+    .action(async (file: string, raw: { project?: string }) => (await actions()).pmConfigApply(file, raw));
   return operator;
 }
