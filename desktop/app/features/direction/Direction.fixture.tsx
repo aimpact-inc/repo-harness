@@ -6,6 +6,7 @@ import { Button } from "../../ui";
 import { DirectionView } from "./DirectionView";
 import type { DirectionRead } from "./direction-api";
 import { BOARD_TEXT } from "./direction-board.fixture";
+import { fixturePm } from "./pm-chat.fixture";
 
 const board = (body: string): DirectionRead => ({
   state: "ok",
@@ -24,8 +25,8 @@ const board = (body: string): DirectionRead => ({
   },
 });
 
+const live = signal(BOARD_TEXT);
 const reads: Readonly<Record<string, DirectionRead>> = {
-  board: board(BOARD_TEXT),
   swapped: board(BOARD_TEXT.replace("P2 --> P8", "M1 --> P8")),
   changed: board(
     BOARD_TEXT.replace("[Decided · Owner] P2 · [PM discretion]", "[Decided · PM] P2 · [PM asks first]")
@@ -38,6 +39,8 @@ const reads: Readonly<Record<string, DirectionRead>> = {
   github: { state: "unavailable", reason: "github_unavailable" },
 };
 
+const names = ["board", ...Object.keys(reads)];
+const pms = new Map(names.map((name) => [name, fixturePm(live)]));
 const shown = signal("board");
 const entry = signal<string | null>(null);
 
@@ -51,11 +54,12 @@ mount(() => (
           refreshGeneration={0}
           entry={entry()}
           onEntry={(id) => entry.set(id)}
-          read={async (_origin, repositoryId) => reads[repositoryId]!}
+          read={async (_origin, repositoryId) => reads[repositoryId] ?? board(live())}
+          chatPorts={(_origin, repositoryId) => pms.get(repositoryId)!}
         />
       </View>
       <View class="flex-row gap-2 p-2">
-        <Each of={Object.keys(reads)} key={(name) => name}>
+        <Each of={names} key={(name) => name}>
           {(name) => (
             <Button testID={`fixture-${name()}`} size="sm" variant="outline" onPress={() => { entry.set(null); shown.set(name()); }}>
               {name()}

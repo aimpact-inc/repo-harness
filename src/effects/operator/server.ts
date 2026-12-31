@@ -40,6 +40,11 @@ import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSe
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
+import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
+import { createPmChatHost, type PmChatHost, type PmChatHostOptions } from './pm-chat-host';
+import { createPmWorkRead } from './pm-work';
+import { createPmChatRead, pmChatWriteRoutes } from './pm-chat-route';
+import { createWhiteboardStore } from './whiteboard-store';
 import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
 import type { EnvironmentChatToolPorts } from './environment-chat-tools';
 import { readAgentsConfiguration } from '../configuration/agents-configuration';
@@ -106,6 +111,11 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'docs_tree', method: 'GET', pattern: OPERATOR_DOCS_TREE_ROUTE.source, write: false }),
   Object.freeze({ id: 'docs_file', method: 'GET', pattern: OPERATOR_DOCS_FILE_ROUTE.source, write: false }),
   Object.freeze({ id: 'direction', method: 'GET', pattern: OPERATOR_DIRECTION_ROUTE.source, write: false }),
+  // The PM chat: one restricted session for each repository, whose only write is the whiteboard issue.
+  Object.freeze({ id: 'pm_chat', method: 'GET', pattern: OPERATOR_PM_CHAT_ROUTE.source, write: false }),
+  Object.freeze({ id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true }),
+  Object.freeze({ id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true }),
+  Object.freeze({ id: 'whiteboard_goal', method: 'POST', pattern: OPERATOR_WHITEBOARD_GOAL_ROUTE.source, write: true }),
   Object.freeze({ id: 'pages_list', method: 'GET', pattern: OPERATOR_PAGES_ROUTE.source, write: false }),
   Object.freeze({ id: 'page_version', method: 'GET', pattern: OPERATOR_PAGE_VERSION_ROUTE.source, write: false }),
   Object.freeze({ id: 'questions', method: 'GET', pattern: OPERATOR_QUESTIONS_ROUTE.source, write: false }),
@@ -209,6 +219,8 @@ export interface OperatorServerOptions {
     readonly tools?: EnvironmentChatToolPorts;
     readonly home?: string;
   };
+  /** The PM chat ports. Production opens claude and runs gh; only tests inject others. */
+  readonly pm_chat?: Pick<PmChatHostOptions, 'home' | 'open_session' | 'run_process'> & { readonly read_github?: PmChatHostOptions['read_github'] };
   /** Architecture Steward OAR repair, live contract-drift and constraint-evidence ports (tests inject fakes). */
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;
@@ -312,6 +324,21 @@ export async function startOperatorServer(
     });
     return environmentChat;
   };
+  // The collectors start below, after the write routes; a request arrives only after both.
+  const readGithub = (id: string) => (options.pm_chat?.read_github ?? devActivity?.read_github)?.(id);
+  const readDocsCache = (id: string) => (options.read_docs ?? docs?.read ?? (() => ({ state: 'unavailable', reason: 'docs_pending' }) as const))(id);
+  const whiteboard = createWhiteboardStore({ env: options.env, read_github: readGithub, run_process: options.pm_chat?.run_process });
+  let pmChat: PmChatHost | null = null;
+  const pmChatHost = (): PmChatHost => {
+    pmChat ??= createPmChatHost({
+      env: options.env, ...options.pm_chat, store: whiteboard, read_github: readGithub, read_docs: readDocsCache,
+      read_work: createPmWorkRead({
+        env: options.env, read_github: readGithub, run_process: options.pm_chat?.run_process,
+        read_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot,
+      }),
+    });
+    return pmChat;
+  };
   const readSetupCache = (): SetupSnapshotV2 => decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
   const injectedDriftRead = options.architecture_steward?.read_drift;
   // Close aborts the evidence reads of running repairs; each drift read also has the archctx view budget.
@@ -413,6 +440,7 @@ export async function startOperatorServer(
       resolve_repository_path: resolveRegisteredRepoPath,
     }),
     questions.write_route,
+    ...pmChatWriteRoutes({ host: pmChatHost, store: whiteboard, enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled }),
   ].filter(route => !injectedWriteRoutes.some(injected => injected.id === route.id))
     .concat(injectedWriteRoutes);
   // The inventory is the one write authority: a handler it does not declare
@@ -539,6 +567,7 @@ export async function startOperatorServer(
       || readProgress(read)
       || readDocs(read)
       || readDirection(read)
+      || readPmChat(read)
       || await readPages(read)
       || await questions.read(read)
       || await readEnvironment(read)) return;
@@ -628,10 +657,12 @@ export async function startOperatorServer(
   };
   const readProgress = createProgressRead(boardReads);
   const readDocs = createDocsRead(
-    options.read_docs ?? docs?.read ?? (() => ({ state: 'unavailable', reason: 'docs_pending' }) as const),
+    readDocsCache,
     maxConcurrency, timeoutMs, isClosed,
   );
-  const readDirection = createDirectionRead(options.read_direction ?? direction?.read ?? (() => ({ state: 'unavailable', reason: 'direction_pending' }) as const));
+  const collectedDirection = options.read_direction ?? direction?.read ?? (() => ({ state: 'unavailable', reason: 'direction_pending' }) as const);
+  const readDirection = createDirectionRead(id => whiteboard.latest(id, collectedDirection(id)));
+  const readPmChat = createPmChatRead(pmChatHost, id => resolveRegisteredRepoPath(id) !== null);
   const readEnvironment = createEnvironmentRead(
     options, readSetupCache, readAgentRuntimes, options.read_bot_access ?? botAccess?.read ?? (() => ({ state: 'pending' }) as const),
     environmentChatHost, isClosed,
@@ -688,7 +719,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), pmChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();
