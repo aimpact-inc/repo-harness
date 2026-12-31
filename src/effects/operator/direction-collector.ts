@@ -20,7 +20,7 @@ import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 /** One GitHub request for each repository in each cycle. */
 export const DIRECTION_COLLECT_INTERVAL_MS = 2 * 60_000;
 const DIRECTION_PENDING_RETRY_MS = 5_000;
-const GH_TIMEOUT_MS = 30_000;
+export const GH_TIMEOUT_MS = 30_000;
 
 export type DirectionRepositoryCache =
   | { readonly state: 'ready'; readonly snapshot: DirectionSnapshotV1 }
@@ -42,9 +42,47 @@ export interface DirectionCollectorHandle {
   readonly close: () => Promise<void>;
 }
 
+export const ghChildEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+  ({ ...env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1' });
+
+/** The one read of a repository's board. */
+export async function readDirectionBoard({ id, github, env, run, signal, now }: {
+  readonly id: string;
+  readonly github: string | null;
+  readonly env: NodeJS.ProcessEnv;
+  readonly run: DevActivityProcessRunner;
+  readonly signal: AbortSignal;
+  readonly now: Date;
+}): Promise<DirectionRepositoryCache> {
+  const unavailable = (reason: DirectionUnavailableReason): DirectionRepositoryCache => ({ state: 'unavailable', reason });
+  if (github === null || !GITHUB_REPOSITORY.test(github)) return unavailable('github_unknown');
+  // GitHub lists a pull request as an issue; a pull request is never the board.
+  const fields = '[.[] | select(.pull_request == null) | {number, title, url: .html_url, updated_at, body: (.body // "")}]';
+  // gh runs in the repo-harness home, never in the user's repository.
+  const result = await run('gh', ['api', `repos/${github}/issues?state=open&labels=${DIRECTION_BOARD_LABEL}&per_page=100`, '--jq', fields],
+    { cwd: repoHarnessHome(env), env, timeout_ms: GH_TIMEOUT_MS, signal });
+  // A failed read replaces the older board: the view must not show an old direction as the current one.
+  if (!result.ok) return unavailable('github_unavailable');
+  let issues: unknown;
+  try { issues = JSON.parse(result.stdout); } catch { return unavailable('github_unavailable'); }
+  if (!Array.isArray(issues)) return unavailable('github_unavailable');
+  if (issues.length === 0) return unavailable('board_missing');
+  if (issues.length > 1) return unavailable('board_ambiguous');
+  try {
+    const snapshot = decodeDirectionSnapshot({
+      protocol: 1, kind: OPERATOR_DIRECTION_KIND, repository_id: id, collected_at: now.toISOString(), issue: issues[0],
+    });
+    // The answer must be an issue of the repository that the query named.
+    if (snapshot.issue.url !== `https://github.com/${github}/issues/${snapshot.issue.number}`) return unavailable('direction_invalid');
+    return { state: 'ready', snapshot };
+  } catch {
+    return unavailable('direction_invalid');
+  }
+}
+
 /** Collect at start, then every interval after the previous cycle settles. Cycles never overlap. */
 export function startDirectionCollector(options: DirectionCollectorOptions): DirectionCollectorHandle {
-  const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env), GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1' };
+  const env = ghChildEnv(options.env ?? process.env);
   const run = options.run_process ?? runDevActivityProcess;
   const now = options.now ?? (() => new Date());
   const interval = options.interval_ms ?? DIRECTION_COLLECT_INTERVAL_MS;
@@ -53,32 +91,8 @@ export function startDirectionCollector(options: DirectionCollectorOptions): Dir
   let answers = new Map<string, { readonly github: string | null; readonly cache: DirectionRepositoryCache; readonly fresh: boolean }>();
   let namePending = false;
 
-  const collectRepository = async (id: string, github: string | null, signal: AbortSignal): Promise<DirectionRepositoryCache> => {
-    const unavailable = (reason: DirectionUnavailableReason): DirectionRepositoryCache => ({ state: 'unavailable', reason });
-    if (github === null || !GITHUB_REPOSITORY.test(github)) return unavailable('github_unknown');
-    // GitHub lists a pull request as an issue; a pull request is never the board.
-    const fields = '[.[] | select(.pull_request == null) | {number, title, url: .html_url, updated_at, body: (.body // "")}]';
-    // gh runs in the repo-harness home, never in the user's repository.
-    const result = await run('gh', ['api', `repos/${github}/issues?state=open&labels=${DIRECTION_BOARD_LABEL}&per_page=100`, '--jq', fields],
-      { cwd: repoHarnessHome(env), env, timeout_ms: GH_TIMEOUT_MS, signal });
-    // A failed read replaces the older board: the view must not show an old direction as the current one.
-    if (!result.ok) return unavailable('github_unavailable');
-    let issues: unknown;
-    try { issues = JSON.parse(result.stdout); } catch { return unavailable('github_unavailable'); }
-    if (!Array.isArray(issues)) return unavailable('github_unavailable');
-    if (issues.length === 0) return unavailable('board_missing');
-    if (issues.length > 1) return unavailable('board_ambiguous');
-    try {
-      const snapshot = decodeDirectionSnapshot({
-        protocol: 1, kind: OPERATOR_DIRECTION_KIND, repository_id: id, collected_at: now().toISOString(), issue: issues[0],
-      });
-      // The answer must be an issue of the repository that the query named.
-      if (snapshot.issue.url !== `https://github.com/${github}/issues/${snapshot.issue.number}`) return unavailable('direction_invalid');
-      return { state: 'ready', snapshot };
-    } catch {
-      return unavailable('direction_invalid');
-    }
-  };
+  const collectRepository = (id: string, github: string | null, signal: AbortSignal): Promise<DirectionRepositoryCache> =>
+    readDirectionBoard({ id, github, env, run, signal, now: now() });
 
   const loop = startObservationLoop<RepositoryObservation<DirectionRepositoryCache>, DirectionUnavailableReason>({
     cycle: async ({ signal, publish }) => {

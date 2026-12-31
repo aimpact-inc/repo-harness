@@ -1,10 +1,11 @@
 // Reads the text of a whiteboard issue in the format of docs/reference-configs/whiteboard.md. The text is the authority, so the
 // drawing comes from the entries. The board's own Mermaid graph is only compared with them.
-import type { EntryPlan } from "../architecture/architecture-plan";
-import type { Decider, Standing } from "./graph";
+
+export type Standing = 'decided' | 'assumed' | 'open';
+export type Decider = 'owner' | 'pm';
 
 /** The id of the goal, which every overall entry hangs on. */
-export const GOAL = "G";
+export const GOAL = 'G';
 
 export interface BoardEntry {
   readonly id: string;
@@ -16,12 +17,13 @@ export interface BoardEntry {
   readonly source: string;
   readonly sentence: string;
   /** Where the entry sits in the architecture model, when the board says so. */
-  readonly places?: Pick<EntryPlan, "lands" | "meets">;
+  readonly places?: { readonly lands: string | null; readonly meets: readonly string[] };
 }
 
 export interface DirectionBoard {
   /** The one writer of the board, as its first line names it. */
   readonly pm: string | null;
+  /** A few short sentences. Each line of the text is one. */
   readonly goal: { readonly source?: string; readonly sentence: string };
   /** What comes first and what follows, in one line. */
   readonly order: string | null;
@@ -34,26 +36,28 @@ export interface DirectionBoard {
   readonly graphFaults: readonly string[];
 }
 
-const GOAL_LINE = /^\*\*Goal\*\* (\S.*?)(?: \[Source\]\((https:\/\/[^\s)]+)\))?\s*$/u;
+const GOAL_LINE = /^\*\*Goal\*\* (\S.*)$/u;
+/** The source of the goal ends one of its lines. */
+const GOAL_SOURCE = / \[Source\]\((https:\/\/[^\s)]+)\)$/u;
 const ORDER_LINE = /^\*\*Order\*\* (\S.*?)\s*$/u;
 const PM_LINE = /^PM: (\S.*?)(?: · .*)?$/u;
-const EARLIER = "Earlier options";
+const EARLIER = 'Earlier options';
 const SECTION = /^## (.+?)(?: v([1-9]\d*))?\s*$/u;
 const ENTRY =
   /^- (\*\*)?([A-Za-z][A-Za-z0-9-]*)\1 \[(?:Decided · (Owner|PM)|(Assumed)|(Open))\](?: ([A-Za-z][A-Za-z0-9-]*))? · \[([^\]]+)\]\((https:\/\/[^\s)]+)\): (\S.*)$/u;
 const OPEN_ENTRY = /^- (\*\*)?[A-Za-z][A-Za-z0-9-]*\1 \[Open\]/u;
 // A line under an entry: "Lands in `node`; meets `node`, `node`." or "Meets `node`." for a new module.
 const PLACE = "`([A-Za-z0-9][A-Za-z0-9._:-]*)`";
-const PLACES = new RegExp(`^(?:Lands in ${PLACE}(?:; meets (.+))?|Meets (.+))\\.$`, "u");
-const PLACE_LIST = new RegExp(`^${PLACE}(?:, ${PLACE})*$`, "u");
+const PLACES = new RegExp(`^(?:Lands in ${PLACE}(?:; meets (.+))?|Meets (.+))\\.$`, 'u');
+const PLACE_LIST = new RegExp(`^${PLACE}(?:, ${PLACE})*$`, 'u');
 const FENCE = /^```(\w*)\s*$/u;
 
 const NODE = String.raw`([A-Za-z][A-Za-z0-9-]*?)(?:\["([^"]*)"\]|\(\["([^"]*)"\]\))?`;
-const GRAPH_EDGE = new RegExp(`^${NODE} (-->|-\\.->) ${NODE}$`, "u");
-const GRAPH_NODE = new RegExp(`^${NODE}$`, "u");
+const GRAPH_EDGE = new RegExp(`^${NODE} (-->|-\\.->) ${NODE}$`, 'u');
+const GRAPH_NODE = new RegExp(`^${NODE}$`, 'u');
 const GRAPH_HEAD = /^flowchart (?:TD|TB|LR)$/u;
 
-type Kind = "open" | "entries";
+type Kind = 'open' | 'entries';
 interface Section {
   readonly kind: Kind;
   readonly entries: BoardEntry[];
@@ -61,13 +65,19 @@ interface Section {
 }
 
 function sectionKind(name: string): Kind | null {
-  if (name === "Open & Disputed") return "open";
-  return name === "Overall" || name.startsWith("Expansion: ") ? "entries" : null;
+  if (name === 'Open & Disputed') return 'open';
+  return name === 'Overall' || name.startsWith('Expansion: ') ? 'entries' : null;
+}
+
+function goalWith(goal: DirectionBoard['goal'], sentence: string): DirectionBoard['goal'] {
+  const source = goal.source === undefined ? GOAL_SOURCE.exec(sentence)?.[1] : undefined;
+  return source === undefined ? { ...goal, sentence } : { source, sentence: sentence.replace(GOAL_SOURCE, '') };
 }
 
 /** Throws an error that names the first fault, with its line. A board with a fault has no drawing. */
 export function readBoardText(text: string): DirectionBoard {
-  let goal: DirectionBoard["goal"] | null = null;
+  let goal: DirectionBoard['goal'] | null = null;
+  let goalLines = false;
   let order: string | null = null;
   let pm: string | null = null;
   const open: string[] = [];
@@ -88,12 +98,12 @@ export function readBoardText(text: string): DirectionBoard {
     const mark = FENCE.exec(raw);
     if (mark) {
       fence = fence === null ? mark[1]! : null;
-      if (section?.kind === "open") open.push(raw);
+      if (section?.kind === 'open') open.push(raw);
       return;
     }
     if (fence !== null) {
-      if (section?.kind === "open") open.push(raw);
-      else if (fence === "mermaid" && raw.trim()) section?.graph.push({ line, text: raw.trim() });
+      if (section?.kind === 'open') open.push(raw);
+      else if (fence === 'mermaid' && raw.trim()) section?.graph.push({ line, text: raw.trim() });
       return;
     }
     const head = SECTION.exec(raw);
@@ -108,8 +118,11 @@ export function readBoardText(text: string): DirectionBoard {
       return;
     }
     if (!started) {
-      const found = goal ? null : GOAL_LINE.exec(raw);
-      if (found) goal = { sentence: found[1]!, ...(found[2] ? { source: found[2] } : {}) };
+      const found = goal ? null : GOAL_LINE.exec(raw.trimEnd());
+      // The goal goes on up to a blank line.
+      if (goal && goalLines && raw.trim() && !ORDER_LINE.test(raw)) goal = goalWith(goal, `${goal.sentence}\n${raw.trim()}`);
+      else goalLines = found !== null;
+      if (found) goal = goalWith({ sentence: '' }, found[1]!);
       order ??= ORDER_LINE.exec(raw)?.[1] ?? null;
       pm ??= PM_LINE.exec(raw)?.[1] ?? null;
       return;
@@ -119,7 +132,7 @@ export function readBoardText(text: string): DirectionBoard {
       return;
     }
     // Beside its open entries, this section takes proposals, objections and pauses in free words.
-    if (section?.kind === "open" && !OPEN_ENTRY.test(raw) && (prose || !/^\s+\S/u.test(raw))) {
+    if (section?.kind === 'open' && !OPEN_ENTRY.test(raw) && (prose || !/^\s+\S/u.test(raw))) {
       open.push(raw);
       prose = true;
       return;
@@ -128,7 +141,7 @@ export function readBoardText(text: string): DirectionBoard {
     prose = false;
     if (/^\s+\S/u.test(raw)) {
       const last = section.entries.pop();
-      if (!last) fault("a text that belongs to no entry");
+      if (!last) fault('a text that belongs to no entry');
       if (/^\s+(?:Lands in|Meets) `/u.test(raw)) {
         const found = PLACES.exec(raw.trim());
         const list = found?.[2] ?? found?.[3];
@@ -147,7 +160,7 @@ export function readBoardText(text: string): DirectionBoard {
     }
     if (!/^[-*+] /u.test(raw)) return;
     const found = ENTRY.exec(raw);
-    if (!found) return fault("this is not an entry: id, standing, parent, linked title, colon and sentence");
+    if (!found) return fault('this is not an entry: id, standing, parent, linked title, colon and sentence');
     const [, , id, decider, assumed, unsettled, parent, title, source, sentence] = found;
     if (id === GOAL) fault(`"${GOAL}" is the goal and cannot be an entry`);
     if (lines.has(id!)) fault(`the entry ${id} is already on line ${lines.get(id!)}`);
@@ -155,8 +168,8 @@ export function readBoardText(text: string): DirectionBoard {
     lines.set(id!, line);
     section.entries.push({
       id: id!,
-      standing: decider ? "decided" : assumed ? "assumed" : "open",
-      ...(decider ? { decidedBy: decider === "Owner" ? "owner" : "pm" } : {}),
+      standing: decider ? 'decided' : assumed ? 'assumed' : 'open',
+      ...(decider ? { decidedBy: decider === 'Owner' ? 'owner' : 'pm' } : {}),
       parent: parent ?? null,
       title: title!,
       source: source!,
@@ -164,10 +177,10 @@ export function readBoardText(text: string): DirectionBoard {
     });
   });
 
-  if (fence !== null) throw new Error("a code block has no end");
-  if (!goal) throw new Error("the board has no goal line before its first section");
+  if (fence !== null) throw new Error('a code block has no end');
+  if (!goal) throw new Error('the board has no goal line before its first section');
   const entries = sections.flatMap((each) => each.entries);
-  if (!entries.length) throw new Error("the board has no entries");
+  if (!entries.length) throw new Error('the board has no entries');
   const parents = new Map(entries.map((entry) => [entry.id, entry.parent]));
   for (const entry of entries) {
     if (entry.parent !== null && entry.parent !== GOAL && !parents.has(entry.parent)) {
@@ -181,7 +194,7 @@ export function readBoardText(text: string): DirectionBoard {
   }
   const loose = entries.filter((entry) => entry.parent === null);
   return {
-    pm, goal, order, open: open.join("\n").trim(), entries, earlier: earlier.join("\n").trim(),
+    pm, goal, order, open: open.join('\n').trim(), entries, earlier: earlier.join('\n').trim(),
     graphFaults: sections.flatMap((each) => graphFaults(each, loose)),
   };
 }
@@ -210,7 +223,7 @@ function graphFaults({ entries: own, graph }: Section, loose: readonly BoardEntr
   }
   const entries = [...own, ...loose.filter(({ id }) => !own.some((entry) => entry.id === id) && (labels.has(id) || edges.has(id)))];
   for (const entry of entries) {
-    const expected = entry.standing === "open" ? "" : `${entry.parent} ${entry.standing === "decided" ? "-->" : "-.->"}`;
+    const expected = entry.standing === 'open' ? '' : `${entry.parent} ${entry.standing === "decided" ? "-->" : "-.->"}`;
     if (labels.get(entry.id) !== `${entry.id} ${entry.title}` || (edges.get(entry.id) ?? []).join() !== expected) {
       faults.push(entry.id);
     }
