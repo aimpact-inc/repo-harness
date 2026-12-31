@@ -274,6 +274,34 @@ describe('Pi package and skill installation', () => {
     } });
   }));
 
+  test.each([
+    ['the text that rh wrote', (entry: object) => entry, true],
+    ['its JSON keys in another order', ({ matcher, hooks: [hook] }: any) => ({ hooks: [Object.fromEntries(Object.entries(hook).reverse())], matcher }), true],
+    ['a user edit', (entry: object) => ({ ...entry, description: 'user note' }), false],
+  ])('an update takes out the 0.45.0 entry of a retired route that holds %s', (_name, rewrite, removed) => fixture(f => {
+    const claude = join(f.home, '.claude/settings.json');
+    const user = { matcher: 'Bash', hooks: [{ type: 'command', command: 'echo user' }] };
+    f.write(claude, JSON.stringify({ theme: 'user', hooks: { PreToolUse: [user] } }));
+    applyManagedHooks(claude, 'claude', [], f.env);
+    const managed = buildManagedHooks('claude', f.env);
+    const [{ matcher: _matcher, hooks: [hook] }] = managed.PreToolUse!;
+    const selector = 'hooks.PreToolUse[bash]';
+    const retired = { hooks: [{ ...hook!, command: hook!.command.replace(' --route subagent', ' --route bash') }], matcher: 'Bash' };
+    const gate = openHostConfigGate({ env: f.env });
+    gate.apply([{ path: claude, fragments: [{ owner: 'core', selector, kind: 'add', strategy: jsonFragment, value: retired }] }]);
+    const document = JSON.parse(readFileSync(claude, 'utf8'));
+    const index = document.hooks.PreToolUse.findIndex((entry: any) => entry.hooks[0].command.endsWith(' --route bash'));
+    const left = document.hooks.PreToolUse[index] = rewrite(document.hooks.PreToolUse[index]);
+    f.write(claude, JSON.stringify(document));
+
+    applyManagedHooks(claude, 'claude', [], f.env);
+    const after = JSON.parse(readFileSync(claude, 'utf8')).hooks.PreToolUse;
+    expect(after).toHaveLength(managed.PreToolUse!.length + (removed ? 1 : 2));
+    expect(after).toContainEqual(user);
+    expect(after.some((entry: any) => Bun.deepEquals(entry, left))).toBe(!removed);
+    expect(gate.recorded(claude).some(record => record.selector === selector)).toBe(!removed);
+  }));
+
   test('reinstalling all Claude hooks into a reset settings file preserves that file on revert', () => fixture(f => {
     const claude = join(f.home, '.claude/settings.json');
     applyManagedHooks(claude, 'claude', [], f.env);
