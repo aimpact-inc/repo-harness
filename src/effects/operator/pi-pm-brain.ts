@@ -30,6 +30,8 @@ export interface PiPmBrainInput {
   readonly signal: AbortSignal;
   readonly env?: NodeJS.ProcessEnv;
   readonly timeout_ms?: number;
+  /** RH-owned action scope is admitted only immediately before this exact input. */
+  readonly before_submit?: () => boolean;
 }
 
 const MAX_LINE = 4 * 1024 * 1024;
@@ -176,6 +178,7 @@ export async function runPiPmBrain(input: PiPmBrainInput): Promise<PiPmBrainResu
       if (!startup.aborted && served.listed() && !child.killed && child.exitCode === null) {
         const early = await Promise.race([finished.promise, Promise.resolve('waiting' as const)]);
         if (unexpected || early !== 'waiting') result = { ...prior('native_activity_before_prompt'), outcome: 'unknown' };
+        else if (input.before_submit !== undefined && !input.before_submit()) result = prior('pm_scope_changed');
         else {
           invoked = true; observed.invoke(); // Before writing: transport failure cannot prove non-submission.
           send({ id: promptId, type: 'prompt', message: input.context });

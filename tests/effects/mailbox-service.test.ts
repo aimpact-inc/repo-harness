@@ -3817,7 +3817,7 @@ describe('persistent project PM input queue', () => {
       expect(await rpcOk(socket, daemon.supervisorKey(), status(first))).toMatchObject({ state: 'queued', attempt_id: null });
     } finally { await noDriver.close(); process.umask(mask); }
     const ran: string[] = [];
-    const supervisor = await startSupervisor(daemon.env, { bbs }, undefined, async row => {
+    const supervisor = await startSupervisor(daemon.env, { bbs }, undefined, () => async row => {
       ran.push(row.request_id);
       return completed;
     });

@@ -27,18 +27,27 @@ import { WHITEBOARD_PM } from './whiteboard-store';
  * request of this repository, and no command line, tool, permission or path.
  */
 
+export class PmWorkNotSubmitted extends Error {}
+
+export interface PmWorkerSelection {
+  readonly repository_id: string;
+  readonly issue: number;
+  readonly seat: string;
+}
+
 export interface PmWorkPorts {
   /** `rh <argv>` in the primary checkout of the repository. The output of a refused command stays readable. */
-  readonly run_rh: (argv: readonly string[], signal: AbortSignal) => Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string }>;
+  readonly run_rh: (argv: readonly string[], signal: AbortSignal) => Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string; readonly not_submitted?: true }>;
   /** True when the agent of a terminal is gone and only its shell is left. */
   readonly agent_ended: (terminal: string) => Promise<boolean>;
-  readonly send: (terminal: string, text: string) => Promise<unknown>;
+  readonly send: (terminal: string, text: string, expected?: PmWorkerSelection) => Promise<unknown>;
   readonly stop: (terminal: string) => Promise<unknown>;
 }
 
 export interface PmDispatchContext {
   readonly github: () => string | null;
   readonly home: string;
+  readonly repository_database_id?: string;
   readonly get: GithubGet;
   readonly write: GithubWrite;
   readonly ports: PmWorkPorts;
@@ -138,7 +147,11 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
   const seats = async (signal: AbortSignal): Promise<readonly BoardParentsSeatV1[]> => {
     const result = await ports.run_rh(['board', 'seats', '--json'], signal);
     if (!result.ok) throw new Refusal('terminals_unknown', result.stderr.trim());
-    try { return decodeBoardSeats(JSON.parse(result.stdout)).seats; } catch { throw new Refusal('terminals_unknown'); }
+    try {
+      const read = decodeBoardSeats(JSON.parse(result.stdout));
+      if (context.repository_database_id !== undefined && read.repository_id !== context.repository_database_id) throw new Error('repository_mismatch');
+      return read.seats;
+    } catch { throw new Refusal('terminals_unknown'); }
   };
   const workers = (all: readonly BoardParentsSeatV1[], issue: number) => all.filter(each => each.seat_status === 'observed' && isWorkerSeat(each.seat) && each.issue === issue);
 
@@ -161,7 +174,8 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
             not_told.push({ issue, why: 'The worker has ended. Only its shell is open.' });
             continue;
           }
-          await ports.send(worker.address, changeNotice(issue, changed, url));
+          await ports.send(worker.address, changeNotice(issue, changed, url),
+            context.repository_database_id === undefined ? undefined : { repository_id: context.repository_database_id, issue, seat: worker.seat });
           told.push(issue);
         } catch (error) {
           not_told.push({ issue, why: errorMessage(error) });

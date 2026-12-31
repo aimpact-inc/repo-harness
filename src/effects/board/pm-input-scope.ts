@@ -59,6 +59,7 @@ export interface VerifiedPmInputScope {
   readonly registration_id: string;
   readonly checkout: string;
   readonly github: string;
+  readonly default_branch: string;
   readonly scope: PmInputScope;
   /** Final short registry lock; never hold it during the provider lookup. */
   withCurrent<T>(action: (scope: PmInputScope) => T): T | null;
@@ -88,7 +89,7 @@ export async function verifiedPmInputScope(
   signal.throwIfAborted();
   const scope: PmInputScope = { repository_id: String(found.database_id), pm_id: pm.pm_id, repo_key: repoKey, config_revision: pm.config_revision };
   return {
-    scope, brains: pm.brains, registration_id: entry.id, checkout: entry.path, github: origin,
+    scope, brains: pm.brains, registration_id: entry.id, checkout: entry.path, github: origin, default_branch: found.default_branch,
     withCurrent(action) {
       return withRepoHarnessRegistryAuthorizationLock({ env }, current => {
         if (signal.aborted || current.authorizationRevision !== registry.authorizationRevision

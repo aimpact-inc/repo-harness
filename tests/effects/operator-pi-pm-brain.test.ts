@@ -77,12 +77,12 @@ const line=async line=>{try{
 process.stdin.on('data',chunk=>{const records=(tail+decoder.write(chunk)).split('\\n');tail=records.pop();for(const record of records)void line(record);});
 `;
 
-const runFake = async (mode: string) => {
+const runFake = async (mode: string, before_submit?: () => boolean) => {
   const directory = mkdtempSync(join(tmpdir(),'rh-fake-pi-brain-')); dirs.push(directory);
   const executable=join(directory,'pi'), argv=join(directory,'argv'), prompt=join(directory,'prompt');
   writeFileSync(executable,FAKE);chmodSync(executable,0o700);writeFileSync(prompt,'');
   const result=await runPiPmBrain({cwd:directory,model:'fixture/model',context,system_prompt:'PM fixture',attempt_id:request,tools:[{name:'fixture_read',description:'Synthetic read',inputSchema:toolInput({},[]),handler:()=> 'fixture'}],
-    env:{PATH:`${directory}:${process.env.PATH}`,HOME:directory,FAKE_MODE:mode,FAKE_ARGV:argv,FAKE_PROMPT:prompt},signal:AbortSignal.timeout(mode==='no-list'?700:5000),timeout_ms:3000});
+    env:{PATH:`${directory}:${process.env.PATH}`,HOME:directory,FAKE_MODE:mode,FAKE_ARGV:argv,FAKE_PROMPT:prompt},signal:AbortSignal.timeout(mode==='no-list'?700:5000),timeout_ms:3000,before_submit});
   return {result,argv:JSON.parse(readFileSync(argv,'utf8')) as string[],calls:readFileSync(prompt,'utf8')};
 };
 
@@ -99,6 +99,14 @@ test.skipIf(process.platform==='win32')('model mismatch and unobserved PM tool b
     const answer=await runFake(mode);
     expect(answer.result.outcome).toBe('not_submitted');expect(answer.result.cleanup).toBe('confirmed');expect(answer.calls).toBe('');
   }
+});
+
+test.skipIf(process.platform==='win32')('revoked exact PM scope before submission does not send the native prompt', async () => {
+  let checked = 0;
+  const answer = await runFake('ok', () => { checked++; return false; });
+  expect(checked).toBe(1);
+  expect(answer.result).toEqual({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'pm_scope_changed' });
+  expect(answer.calls).toBe('');
 });
 
 test.skipIf(process.platform==='win32')('native prompt requiring a permission decision or model error remains unknown; no fabricated approval', async () => {

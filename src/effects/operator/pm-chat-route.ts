@@ -104,7 +104,11 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
     decode(fields, params) {
       if (Object.keys(fields).length !== 0) throw new Error('pm chat invalid: abort');
       const id = params[0]!;
-      return { operation: 'pm_chat_abort', target: `pm_chat_abort:${id}`, input: { repository_id: id }, execute: async () => accepted(await hostCall(() => input.host().abort(id))) };
+      return { operation: 'pm_chat_abort', target: `pm_chat_abort:${id}`, input: { repository_id: id }, execute: async () => {
+        if (input.queue) throw new OperatorWriteRefusal(503, 'pm_stop_unavailable',
+          'The durable PM execution does not yet expose an exact-attempt owner stop.', 'Use the current PM Thread to inspect the request.');
+        return accepted(await hostCall(() => input.host().abort(id)));
+      } };
     },
   }, {
     id: 'whiteboard_goal',
@@ -114,7 +118,7 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
       const id = params[0]!;
       return {
         operation: 'whiteboard_goal', target: `whiteboard:${id}`, input: { repository_id: id, ...change },
-        execute: async () => {
+        execute: async requestId => {
           const signal = AbortSignal.timeout(60_000);
           const read = await input.store.read(id, signal);
           if (read.state !== 'ready') throw refuse(read.reason);
@@ -124,18 +128,32 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
           if (current !== change.before) throw refuse('goal_changed');
           if (current === goalText(change.goal)) throw refuse('goal_same');
           let result;
+          let effectStarted = false;
           try {
             result = await input.store.change(id, text, report => replaceGoal(text, change.goal, report),
-              { why: 'The owner edited the goal on the whiteboard page.', decided_by: 'owner', affects: 'The PM compares the entries with the new goal.' }, signal);
+              { why: 'The owner edited the goal on the whiteboard page.', decided_by: 'owner', affects: 'The PM compares the entries with the new goal.' }, signal,
+              { begin: () => { effectStarted = true; }, report: () => { effectStarted = true; } });
           } catch (error) {
             if (error instanceof BoardEditError) throw refuse('goal_invalid', error.message);
             throw error;
           }
+          if (!result.ok && effectStarted) throw new Error('whiteboard_goal_outcome_unknown');
           if (!result.ok) throw refuse(result.code === 'changed' ? 'goal_changed' : result.code === 'same' ? 'goal_same' : result.code === 'private' ? 'goal_private' : result.code);
           // The goal is on the board. A PM that cannot start now sees the new board with the next message.
           const goal = readBoardText(result.text).goal.sentence;
-          const started = runtimeRefusal(input) === null && await input.host().start(id, { source: 'goal', text: goal, quotes: [] }).then(() => true, () => false);
-          const body: WhiteboardGoalV1 = { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_GOAL_KIND, report: result.report, pm_started: started };
+          let admitted = false;
+          if (input.queue) {
+            const followup = input.queue.inputOperation(id, {
+              text: `The owner updated the project goal. Compare the current project facts and affected entries against this goal:\n${goal}`,
+              quotes: ['G'],
+            });
+            // The board write is settled; a missing queue response cannot authorize a replay of that write.
+            try { admitted = (await followup.execute(requestId)).status === 202; }
+            catch { admitted = (await followup.reconcile?.(requestId).catch(() => null))?.status === 202; }
+          } else {
+            admitted = runtimeRefusal(input) === null && await input.host().start(id, { source: 'goal', text: goal, quotes: [] }).then(() => true, () => false);
+          }
+          const body: WhiteboardGoalV1 = { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_GOAL_KIND, report: result.report, pm_accepted: admitted };
           return { status: 200, body: body as unknown as JsonValue };
         },
       };

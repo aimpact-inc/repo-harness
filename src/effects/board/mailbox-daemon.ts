@@ -49,8 +49,14 @@ export interface SupervisorBoardOptions {
   };
 }
 
+/** The composition root supplies the actual optional PM executor, never a fake default. */
+export type SupervisorPmFactory = (input: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly readPmHistory: StartedMailboxService['readPmHistory'];
+}) => SupervisorPmExecutor | Promise<SupervisorPmExecutor>;
+
 /** The mailbox owns admission. Stop all windows before closing their delivery service. */
-export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache>, board?: SupervisorBoardOptions, pm?: SupervisorPmExecutor) {
+export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache>, board?: SupervisorBoardOptions, createPm?: SupervisorPmFactory) {
   assertSupervisorLauncher(env);
   const local = supervisorEnvironment(env);
   const shutdown = new AbortController();
@@ -84,7 +90,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   async function initialize() {
     if (!service.bbsCache && options.bbs === undefined) process.stderr.write('supervisor_bbs_unavailable\n');
     await refresh();
-    if (pm) processing = startPmProcessing(service, local, pm);
+    if (createPm) processing = startPmProcessing(service, local, await createPm({ env: local, readPmHistory: service.readPmHistory }));
     if (!board) return;
     const cache = service.bbsCache;
     const restart = await board.compose.createRestart?.({
@@ -137,9 +143,9 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
 }
 
 /** Run the one Supervisor of this home in the foreground until SIGINT or SIGTERM. */
-export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache> = {}, board?: SupervisorBoardOptions): Promise<void> {
+export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache> = {}, board?: SupervisorBoardOptions, createPm?: SupervisorPmFactory): Promise<void> {
   try {
-    const service = await startSupervisor(env, options, board);
+    const service = await startSupervisor(env, options, board, createPm);
     let stopping = false;
     const stop = () => {
       if (stopping) return;

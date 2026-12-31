@@ -120,8 +120,8 @@ export interface WhiteboardGoalV1 {
   readonly protocol: typeof PM_CHAT_PROTOCOL;
   readonly kind: typeof WHITEBOARD_GOAL_KIND;
   readonly report: string;
-  /** The PM started to compare the entries with the new goal. */
-  readonly pm_started: boolean;
+  /** The follow-up PM request was accepted; execution may still be queued. */
+  readonly pm_accepted: boolean;
 }
 
 const fail = (what: string): never => { throw new Error(`pm chat invalid: ${what}`); };
@@ -201,8 +201,8 @@ export function decodePmChatAccepted(value: unknown): PmChatAcceptedV1 {
 }
 
 export function decodeWhiteboardGoal(value: unknown): WhiteboardGoalV1 {
-  const body = obj(value, ['protocol', 'kind', 'report', 'pm_started'], 'goal');
-  if (body.protocol !== PM_CHAT_PROTOCOL || body.kind !== WHITEBOARD_GOAL_KIND || typeof body.pm_started !== 'boolean') fail('protocol');
+  const body = obj(value, ['protocol', 'kind', 'report', 'pm_accepted'], 'goal');
+  if (body.protocol !== PM_CHAT_PROTOCOL || body.kind !== WHITEBOARD_GOAL_KIND || typeof body.pm_accepted !== 'boolean') fail('protocol');
   reportUrl(body.report);
   return value as WhiteboardGoalV1;
 }

@@ -487,7 +487,7 @@ test('the owner changes the goal on the page, and the PM compares the entries wi
   });
   const { sentence } = readBoardText(BOARD_TEXT).goal;
   const answer = decodeWhiteboardGoal(await (await h.goal(sentence, goal)).json());
-  expect(answer).toMatchObject({ report: `${URL_41}#issuecomment-1`, pm_started: true });
+  expect(answer).toMatchObject({ report: `${URL_41}#issuecomment-1`, pm_accepted: true });
   expect(readBoardText(h.github.body).goal).toEqual({ sentence: goal, source: answer.report });
   expect(h.github.comments).toEqual([expect.stringContaining('Decided by: owner')]);
   expect((await h.ended()).turns).toMatchObject([{ source: 'goal', prompt: goal, reply: 'P1 no longer fits.', changes: [] }]);

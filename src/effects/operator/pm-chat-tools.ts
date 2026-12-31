@@ -18,7 +18,7 @@ import { DocsReadError } from './docs-reader';
 import { githubGet } from './github-read';
 import { createGithubWrite } from './github-write';
 import { toolInput, type HostTool } from './host-tools';
-import { pmDispatchTools, type PmDispatchContext } from './pm-dispatch-tools';
+import { pmDispatchTools, PmWorkNotSubmitted, type PmDispatchContext } from './pm-dispatch-tools';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 import { runOperatorWrite } from './write-run';
 import { pmToolReference, pmToolTarget } from './pm-tool-audit';
@@ -38,6 +38,7 @@ const REPORT_LINK = '{report}';
 
 export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'ports' | 'turns' | 'acted'> {
   readonly repository_id: string;
+  readonly repository_database_id?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly github: () => string | null | undefined;
   readonly store: WhiteboardStore;
@@ -126,12 +127,17 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
   const ports: PmDispatchContext['ports'] = {
     ...context.ports,
     run_rh: async (argv, signal) => {
-      if (!argv.includes('--dry-run') && argv.join(' ') !== 'board seats --json') runtimeBegin();
-      return context.ports.run_rh(argv, signal);
+      const mutates = !argv.includes('--dry-run') && argv.join(' ') !== 'board seats --json';
+      if (mutates) runtimeBegin();
+      const result = await context.ports.run_rh(argv, signal);
+      if (mutates && result.not_submitted === true) runtimeNone();
+      return result;
     },
     send: async (...args) => {
       runtimeBegin();
-      const result = await context.ports.send(...args);
+      let result: unknown;
+      try { result = await context.ports.send(...args); }
+      catch (error) { if (error instanceof PmWorkNotSubmitted) runtimeNone(); throw error; }
       // Exact native send acknowledgement, never the worker's later confirmation.
       if (observation !== null && isRecord(result) && result.started === true && Number.isSafeInteger(result.turn)) {
         observation.runtime_pending--;

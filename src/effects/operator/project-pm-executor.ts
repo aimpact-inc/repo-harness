@@ -1,0 +1,257 @@
+import { decodePmChatMessage } from '../../core/board/mailbox';
+import { canonicalize } from '../../core/evidence/canonical-json';
+import { isRecord } from '../../core/evidence/is-record';
+import { sha256Prefixed } from '../../core/evidence/sha256';
+import { decodePmInputSettlement, type PmInputDistillation, type PmInputEffects, type PmInputSettlement, type PmThreadView } from '../../core/board/pm-input-result';
+import { unavailableDevActivitySnapshot } from '../../core/dev-activity/decode';
+import { OPERATOR_DOCS_TREE_KIND, decodeDocsTree } from '../../core/operator/docs';
+import type { PmChatChange, PmChatTurnV1 } from '../../core/operator/pm-chat';
+import { publicPmText } from '../../core/security/public-board-text';
+import type { PmInputRow } from '../board/mailbox-store';
+import { verifiedPmInputScope } from '../board/pm-input-scope';
+import { collectDevActivity, runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
+import { withoutRepositorySelectingGitEnv } from '../git/runner';
+import { requireHome } from '../repo-harness-home';
+import { ghChildEnv } from './direction-collector';
+import { DocsReader, DocsReadError, validDocsRef } from './docs-reader';
+import type { DocsRepositoryCache } from './docs-collector';
+import { readFeatureTree } from './feature-tree-collector';
+import { toolInput, type HostTool } from './host-tools';
+import { runPiPmBrain } from './pi-pm-brain';
+import { pmChatTools } from './pm-chat-tools';
+import { PmWorkNotSubmitted, type PmWorkPorts } from './pm-dispatch-tools';
+import { pmSystemPrompt, readPmTurnContext } from './pm-turn-context';
+import { readPmToolEffects } from './pm-tool-audit';
+import { createPmWorkRead } from './pm-work';
+import { pmWorkPorts } from './pm-work-ports';
+import { createWhiteboardStore } from './whiteboard-store';
+
+export interface ProjectPmExecutorOptions {
+  readonly env: NodeJS.ProcessEnv;
+  /** The owning Supervisor's exact-running-attempt projection of its only input store. */
+  readonly readPmHistory: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<PmThreadView | null>;
+  readonly run_process?: DevActivityProcessRunner;
+  readonly run_brain?: typeof runPiPmBrain;
+  readonly work_ports?: (env: NodeJS.ProcessEnv, checkout: () => string | null) => PmWorkPorts;
+}
+
+const nativeModel = /^[A-Za-z0-9][A-Za-z0-9._+-]*\/[A-Za-z0-9][A-Za-z0-9._:/+-]*$/u;
+const TURN_MS = 15 * 60_000;
+const SOURCE_MS = 30_000;
+export type ProjectPmExecutorOutcome = PmInputSettlement;
+export type ProjectPmExecutor = (row: Readonly<PmInputRow>, signal: AbortSignal, registrationId: string) => Promise<ProjectPmExecutorOutcome>;
+const deferred = (reason: string): ProjectPmExecutorOutcome => ({ state: 'deferred', reason, cleanup: 'confirmed', retry_at: new Date(Date.now() + 60_000).toISOString() });
+const blocked = (reason: string, cleanup: 'confirmed' | 'unknown' = 'confirmed'): PmInputSettlement => ({ state: 'unknown', reason, cleanup });
+
+const same = (row: PmInputRow, scope: Pick<PmInputRow, 'repository_id' | 'pm_id' | 'repo_key' | 'config_revision'>) =>
+  row.repository_id === scope.repository_id && row.pm_id === scope.pm_id && row.repo_key === scope.repo_key && row.config_revision === scope.config_revision;
+
+/** Earlier confirmed replies, not claims of worker ownership or instructions. */
+function priorTurns(view: PmThreadView, row: PmInputRow): readonly PmChatTurnV1[] {
+  return view.entries.flatMap(entry => {
+    const receipt = entry.receipt;
+    if (receipt.seq >= row.seq || receipt.repository_id !== row.repository_id || receipt.pm_id !== row.pm_id
+      || receipt.state !== 'completed' || receipt.settlement?.state !== 'completed' || entry.prompt === null) return [];
+    const at = Date.parse(entry.created_at);
+    if (!Number.isFinite(at)) return [];
+    const result = receipt.settlement;
+    const refs = result.effects.kind === 'resolved' ? result.effects.references : [];
+    return [{
+      turn_id: receipt.request_id, at: new Date(at).toISOString(), source: 'typed' as const, quotes: [], prompt: entry.prompt,
+      state: 'completed' as const, reply: publicPmText([result.reply, ...(refs.length ? [`Observed previous effects (data): ${refs.join('; ')}`] : [])].join('\n\n')),
+      tool: null, changes: [],
+    }];
+  });
+}
+
+function refused(code: string) {
+  return { content: [{ type: 'text' as const, text: JSON.stringify({ refused: code }) }], isError: true };
+}
+
+/** Composition candidate only. Production Supervisor must explicitly supply and activate this executor. */
+export function createProjectPmExecutor(options: ProjectPmExecutorOptions): ProjectPmExecutor {
+  const env = withoutRepositorySelectingGitEnv(options.env);
+  delete env.GH_REPO;
+  env.GH_HOST = 'github.com';
+  const run = options.run_process ?? runDevActivityProcess;
+  const brain = options.run_brain ?? runPiPmBrain;
+  const workPorts = options.work_ports ?? pmWorkPorts;
+  return async (row, signal, registrationId) => {
+    if (row.state !== 'running' || row.attempt_id === null || row.payload === null || sha256Prefixed(row.payload) !== row.payload_sha256) return blocked('accepted_input_unverified');
+    let message: ReturnType<typeof decodePmChatMessage>;
+    try {
+      message = decodePmChatMessage(JSON.parse(row.payload));
+      if (canonicalize(message) !== row.payload) return blocked('accepted_input_unverified');
+    } catch { return blocked('accepted_input_unverified'); }
+    let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
+    try { verified = await verifiedPmInputScope(registrationId, env, signal); }
+    catch { return deferred('project_scope_unverified'); }
+    if (verified === null || !same(row, verified.scope) || verified.registration_id !== registrationId) return deferred('project_scope_unverified');
+    const project = verified;
+    const attempt = row.attempt_id;
+    const current = () => {
+      try { return project.withCurrent(scope => same(row, scope)) === true; }
+      catch { return false; }
+    };
+    if (!current()) return deferred('project_scope_unverified');
+    const choices = project.brains.filter(each => each.harness === 'pi' && nativeModel.test(each.model));
+    if (choices.length === 0) return deferred('brain_unavailable');
+    const history = await options.readPmHistory(row, registrationId, signal).catch(() => null);
+    const first = history?.first_unresolved;
+    if (history === null || history.repository_id !== row.repository_id || history.pm_id !== row.pm_id || history.thread_id !== 'main'
+      || history.blocked_by_other_identity || first?.state !== 'running' || first.seq !== row.seq || first.request_id !== row.request_id
+      || first.attempt_id !== attempt || first.config_revision !== row.config_revision || !current()) return deferred('running_history_unverified');
+    const turns = priorTurns(history, row);
+    const sourceSignal = AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)]);
+    const store = createWhiteboardStore({ env, read_github: id => id === registrationId && current() ? project.github : null, run_process: run });
+    let docs: DocsRepositoryCache = { state: 'unavailable', reason: 'docs_pending' };
+    let reader: DocsReader | null = null;
+    // The source is the committed, locally observed ref of the verified origin; never fetch to assemble context.
+    const ref = `refs/remotes/origin/${project.default_branch}`;
+    try {
+      if (!validDocsRef(ref)) docs = { state: 'unavailable', reason: 'ref_invalid' };
+      else if (current() && !sourceSignal.aborted) {
+        try {
+          reader = new DocsReader({ root: project.checkout, ref, env });
+          reader.start();
+          const closeReader = () => reader?.close();
+          sourceSignal.addEventListener('abort', closeReader, { once: true });
+          let tree: Awaited<ReturnType<DocsReader['refresh']>>;
+          try { tree = await reader.refresh(); }
+          finally { sourceSignal.removeEventListener('abort', closeReader); }
+          docs = { state: 'ready', reader, tree: decodeDocsTree({ protocol: 1, kind: OPERATOR_DOCS_TREE_KIND,
+            repository_id: registrationId, ref, commit: tree.commit, files: tree.files, collected_at: new Date().toISOString() }) };
+        } catch (error) {
+          docs = { state: 'unavailable', reason: error instanceof DocsReadError && error.code === 'branch_missing' ? 'branch_missing' : 'docs_reader_unavailable' };
+        }
+      }
+      if (signal.aborted || !current()) return deferred('project_scope_unverified');
+      const [feature, activity] = await Promise.all([
+        readFeatureTree({ id: registrationId, github: project.github, env: ghChildEnv(env), run, signal: sourceSignal, now: new Date() }),
+        collectDevActivity({ env, repository_scope: { id: registrationId, github: project.github, default_branch: project.default_branch }, signal: sourceSignal, run_process: run }).catch(() => unavailableDevActivitySnapshot()),
+      ]);
+      if (signal.aborted || !current()) return deferred('project_sources_unverified');
+      const readWork = createPmWorkRead({ env, run_process: run, read_github: id => id === registrationId && current() ? project.github : null, read_activity: () => activity });
+      const context = await readPmTurnContext({ store, read_docs: id => id === registrationId && current() ? docs : { state: 'unavailable', reason: 'docs_pending' },
+        read_features: id => id === registrationId && current() ? feature : { state: 'unavailable', reason: 'direction_pending' },
+        read_work: readWork }, registrationId, { source: 'typed', ...message }, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)])).catch(() => null);
+      if (context === null || !current()) return deferred('project_sources_unverified');
+      const prompt = context.compile(null, new Date().toISOString(), turns);
+      let active = false;
+      let effectUnknown = false;
+      let effectAudited = false;
+      let seen = context.board_text;
+      const changes: PmChatChange[] = [];
+      let decision: PmInputDistillation | null = null;
+      let canonicalFailed = false;
+      let lastFailedBinding: string | null = null;
+      let canonicalInFlight = 0;
+      const writes = new Set<Promise<unknown>>();
+      const callable = () => active && current();
+      const ports = workPorts(env, () => callable() ? project.checkout : null);
+      // A current assignment/terminal ownership port is needed before stop_work can be served.
+      const scopedPorts: PmWorkPorts = {
+        ...ports,
+        agent_ended: terminal => callable() ? ports.agent_ended(terminal) : Promise.reject(new Error('project_scope_changed')),
+        send: (terminal, text, expected) => callable() ? ports.send(terminal, text, expected) : Promise.reject(new PmWorkNotSubmitted('project_scope_changed')),
+        stop: () => Promise.reject(new Error('worker_ownership_unavailable')),
+      };
+      const tools = pmChatTools({
+        repository_id: registrationId, repository_database_id: row.repository_id, env, store, run_process: run,
+        github: () => callable() ? project.github : null,
+        docs: () => callable() ? docs : { state: 'unavailable', reason: 'docs_pending' },
+        seen: () => seen, saw: text => { seen = text; }, source: () => callable() ? 'typed' : null,
+        changed: change => changes.push(change), home: requireHome(env), ports: scopedPorts,
+        turns: () => turns, acted: () => {}, // Ownership lives in current Board/assignment state, not chat.
+        attempt_id: () => callable() ? attempt : null,
+        effect_unknown: id => { if (id === attempt) effectUnknown = true; },
+        effect_audited: id => { if (id === attempt) effectAudited = true; },
+        settle: work => {
+          const pending = work(AbortSignal.timeout(TURN_MS));
+          writes.add(pending);
+          void pending.catch(() => {}).finally(() => writes.delete(pending));
+          return pending;
+        },
+      }).map((tool): HostTool => {
+        if (tool.name === 'stop_work') return { ...tool, handler: () => refused('worker_ownership_unavailable') };
+        if (tool.name !== 'change_board') return tool;
+        // An attempted but rejected canonical write is not evidence of no-change.
+        return { ...tool, handler: async (input, call) => {
+          if (!active) return tool.handler(input, call);
+          canonicalInFlight++;
+          decision = null;
+          const binding = sha256Prefixed(canonicalize(input));
+          try {
+            const result = await tool.handler(input, call);
+            const text = typeof result === 'string' ? result : result.content.find(each => each.type === 'text')?.text;
+            let observed: unknown;
+            try { observed = JSON.parse(text ?? ''); } catch { observed = null; }
+            if (isRecord(observed) && observed.changed === true && observed.effect_status === undefined) {
+              canonicalFailed = false;
+              lastFailedBinding = null;
+            } else if (isRecord(observed) && observed.refused === 'same') {
+              if (lastFailedBinding === binding) { canonicalFailed = false; lastFailedBinding = null; }
+            } else { canonicalFailed = true; lastFailedBinding = binding; }
+            return result;
+          } catch (error) {
+            canonicalFailed = true;
+            lastFailedBinding = binding;
+            throw error;
+          } finally { canonicalInFlight--; }
+        } };
+      });
+      const sourceRefs = () => [...new Set(changes.map(change => change.report))];
+      const distilled: HostTool = {
+        name: 'record_distillation', description: 'Record whether anything enduring changed in this turn. Use verified only for the complete set of confirmed canonical write/readback report URLs. Use no_change only if nothing meaningful needs distilling. If a source could not be verified, do not claim either.',
+        inputSchema: toolInput({ kind: { type: 'string', enum: ['no_change', 'verified'] }, references: { type: 'array', items: { type: 'string' }, maxItems: 32 } }, ['kind', 'references']),
+        handler: async input => {
+          decision = null;
+          while (writes.size > 0) await Promise.allSettled([...writes]);
+          if (!callable() || canonicalFailed || canonicalInFlight > 0 || !Array.isArray(input.references) || input.references.length > 32 || !input.references.every(ref => typeof ref === 'string')) return refused('distillation_unverified');
+          const refs = sourceRefs();
+          if (input.kind === 'no_change' && input.references.length === 0 && refs.length === 0) decision = { kind: 'no_change' };
+          else if (input.kind === 'verified' && refs.length > 0 && refs.length === input.references.length && refs.every(ref => input.references instanceof Array && input.references.includes(ref))) decision = { kind: 'verified', references: refs };
+          else return refused('distillation_unverified');
+          return 'Recorded for this attempt; it settles with the actual turn.';
+        },
+      };
+      const system = `${pmSystemPrompt()}\n\nBefore your final reply, use record_distillation to report the actual canonical write/readback references, or no_change only when nothing enduring changed. A failed canonical write is not no_change. Do not claim a worker task is complete merely because dispatch was acknowledged.`;
+      for (const choice of choices) {
+        if (!current() || signal.aborted) return deferred('project_scope_unverified');
+        let result: Awaited<ReturnType<typeof runPiPmBrain>>;
+        try { result = await brain({
+          cwd: project.checkout, model: choice.model, context: prompt, system_prompt: system,
+          attempt_id: attempt, tools: [...tools, distilled], signal, env,
+          before_submit: () => { active = current() && !signal.aborted; return active; },
+        }); } catch {
+          while (writes.size > 0) await Promise.allSettled([...writes]);
+          active = false;
+          return blocked('native_executor_failed', 'unknown');
+        }
+        const submitted = active;
+        while (writes.size > 0) await Promise.allSettled([...writes]);
+        active = false;
+        if (!submitted && result.outcome === 'not_submitted' && result.cleanup === 'confirmed' && !effectAudited) continue;
+        if (result.outcome !== 'completed' || result.cleanup !== 'confirmed') return blocked(result.reason, result.cleanup);
+        if (!submitted) return blocked('native_submission_unverified');
+        const observed = effectAudited ? readPmToolEffects(registrationId, attempt, env) : { kind: 'none' as const };
+        if (effectUnknown || observed.kind === 'unknown') return blocked('project_effect_unknown', 'confirmed');
+        const effects: PmInputEffects = observed.kind === 'none' ? { kind: 'none' } : { kind: 'resolved', references: observed.references };
+        const refs = sourceRefs();
+        const finalDecision = decision as PmInputDistillation | null;
+        const verifiedDecision = finalDecision?.kind === 'no_change' ? refs.length === 0
+          : finalDecision?.kind === 'verified' && refs.length === finalDecision.references.length && refs.every(ref => finalDecision.references.includes(ref));
+        const scopeCurrent = current();
+        if (canonicalFailed || canonicalInFlight > 0 || !verifiedDecision || !scopeCurrent || finalDecision === null) {
+          const reason = scopeCurrent ? 'distillation_pending' : 'project_scope_changed_after_submission';
+          const pending = { state: 'unknown', reason, cleanup: 'confirmed',
+            pending: { reply: result.reply, effects, distillation_refs: refs.slice(0, 32) } } as const;
+          return decodePmInputSettlement(pending) ?? blocked(reason);
+        }
+        return decodePmInputSettlement({ state: 'completed', reply: result.reply, cleanup: 'confirmed', effects, distillation: finalDecision })
+          ?? blocked('settlement_unverified');
+      }
+      return deferred('brain_unavailable');
+    } finally { reader?.close(); }
+  };
+}

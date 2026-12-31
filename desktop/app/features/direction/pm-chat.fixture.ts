@@ -77,7 +77,7 @@ export function fixturePm(board: Signal<string>): PmChatPorts {
       const old = readBoardText(board()).goal.sentence;
       if (before !== old) return refused("goal_changed");
       board.set(board().replace(old, goal));
-      return { state: "ok", value: { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_GOAL_KIND, report: REPORT, pm_started: false } };
+      return { state: "ok", value: { protocol: PM_CHAT_PROTOCOL, kind: WHITEBOARD_GOAL_KIND, report: REPORT, pm_accepted: false } };
     },
   };
 }

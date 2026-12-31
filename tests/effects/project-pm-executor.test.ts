@@ -1,0 +1,225 @@
+import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
+import { canonicalize } from '../../src/core/evidence/canonical-json';
+import { verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
+import { MailboxStore, type PmInputRow } from '../../src/effects/board/mailbox-store';
+import { gitExecFileSync } from '../../src/effects/git/runner';
+import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
+import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+import { repoHarnessHome } from '../../src/effects/repo-harness-home';
+import { createProjectPmExecutor } from '../../src/effects/operator/project-pm-executor';
+import type { PiPmBrainInput, PiPmBrainResult } from '../../src/effects/operator/pi-pm-brain';
+import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
+
+const at = '2027-01-01T00:00:00.000Z';
+const repo = 'https://github.com/example/pm';
+const input = { edits: [{ old_text: 'The mailbox queues notices.', new_text: 'The mailbox keeps notices.' }], why: 'Owner requested change.', decided_by: 'owner', affects: 'nothing' };
+const nativeDone: PiPmBrainResult = { outcome: 'completed', cleanup: 'confirmed', reply: 'Done.', reason: 'native_settled' };
+const nativeUnavailable: PiPmBrainResult = { outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'pi_unavailable' };
+const signal = () => new AbortController().signal;
+
+async function fixture() {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
+    GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
+  delete env.REPO_HARNESS_HOME;
+  const path = join(home, 'project'), foreign = join(home, 'foreign');
+  const store = new MailboxStore(':memory:');
+  try {
+    for (const folder of [path, foreign]) {
+      mkdirSync(folder);
+      gitExecFileSync(['init', '-q', folder], { env });
+      gitExecFileSync(['-C', folder, 'remote', 'add', 'origin', folder === path ? repo + '.git' : 'https://github.com/example/foreign.git'], { env });
+      mkdirSync(join(folder, '.ai', 'harness'), { recursive: true });
+      writeFileSync(join(folder, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
+      expect(registerRepoHarnessRepo(folder, 'manual', { env }).registered).toBe(true);
+      expect(setRepoHarnessAccessMode(folder, 'read_write', { env }).registered).toBe(true);
+    }
+    mkdirSync(join(path, 'docs', 'adr'), { recursive: true });
+    writeFileSync(join(path, 'docs', 'adr', '0001.md'), '# Verified local committed document\nUse the project board.\n');
+    gitExecFileSync(['-C', path, 'add', 'docs'], { env });
+    gitExecFileSync(['-C', path, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture'], { env });
+    gitExecFileSync(['-C', path, 'update-ref', 'refs/remotes/origin/main', 'HEAD'], { env });
+    const registration = repoHarnessRepoIdFor(path);
+    const key = hostConfigRepositoryKey(resolveGitCommonDirectory(path, undefined, undefined, env));
+    const dir = join(repoHarnessHome(env), 'repos', key);
+    mkdirSync(dir, { recursive: true });
+    const pm = { repository_database_id: 101, repository: 'example/pm', pm_id: 'pm', bot_id: null,
+      brains: [{ harness: 'claude', model: 'unsupported' }, { harness: 'pi', model: 'fixture/first' }, { harness: 'pi', model: 'fixture/second' }] };
+    const config = join(dir, 'config.json');
+    writeFileSync(config, JSON.stringify({ pm }));
+    env.REPO_HARNESS_GH_BIN = join(home, 'gh');
+    writeFileSync(env.REPO_HARNESS_GH_BIN, `#!${process.execPath}\nif(process.argv.slice(2).join(' ')!=='api --hostname github.com repos/example/pm'||process.env.GH_REPO)process.exit(1); console.log(JSON.stringify({id:101,full_name:'example/pm',default_branch:'main'}));\n`, { mode: 0o755 });
+    env.GH_REPO = 'example/foreign';
+    const verified = await verifiedPmInputScope(registration, env, signal());
+    expect(verified).not.toBeNull();
+    const scope = verified!.scope;
+    const prior = randomUUID();
+    store.acceptPmInput(scope, prior, canonicalize({ text: 'Earlier confirmed owner words', quotes: [] }), at);
+    const earlier = store.claimPmInput(scope, randomUUID())!;
+    store.settlePmInput(scope, prior, earlier.attempt_id!, { state: 'completed', reply: 'Earlier answer', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
+    const request = randomUUID();
+    store.acceptPmInput(scope, request, canonicalize({ text: 'Change the board now.', quotes: [] }), at);
+    const row = store.claimPmInput(scope, randomUUID())!;
+    store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
+    const world = { body: BOARD_TEXT, comments: [] as string[], visited: [] as string[] };
+    const issue = () => ({ number: 41, title: 'Direction', url: `${repo}/issues/41`, updated_at: at, body: world.body });
+    const run: DevActivityProcessRunner = async (command, argv, options) => {
+      world.visited.push(options.cwd ?? '');
+      expect(options.cwd).not.toBe(foreign);
+      const ok = (value: unknown) => ({ ok: true as const, stdout: JSON.stringify(value) });
+      if (command === 'gh' && argv[0] === 'api') {
+        const target = argv[1]!;
+        if (target.startsWith('repos/example/pm/issues?state=open&labels=')) return ok([issue()]);
+        if (target.startsWith('repos/example/pm/issues?')) return ok({ rows: 0, issues: [] });
+        if (argv[1] === '--method') {
+          const method = argv[2], route = argv[3];
+          const payload = JSON.parse(readFileSync(argv[argv.indexOf('--input') + 1]!, 'utf8')) as { body: string };
+          if (method === 'POST' && route === 'repos/example/pm/issues/41/comments') {
+            world.comments.push(payload.body);
+            return ok({ url: `${repo}/issues/41#issuecomment-${world.comments.length}` });
+          }
+          if (method === 'PATCH' && route === 'repos/example/pm/issues/41') { world.body = payload.body; return ok(issue()); }
+        }
+      }
+      return { ok: false, code: 'failed' };
+    };
+    const executor = (run_brain: (input: PiPmBrainInput) => Promise<PiPmBrainResult>) => createProjectPmExecutor({
+      env, run_process: run, run_brain,
+      async readPmHistory(accepted: PmInputRow, requested: string) {
+        expect(requested).toBe(registration);
+        expect(accepted.attempt_id).toBe(row.attempt_id);
+        return store.readPmThread(scope, row.seq);
+      },
+    });
+    return { home, env, registration, row, store, world, executor, config, pm, close: () => { store.close(); rmSync(home, { recursive: true, force: true }); } };
+  } catch (error) { store.close(); rmSync(home, { recursive: true, force: true }); throw error; }
+}
+const call = async (brain: PiPmBrainInput, name: string, args: Record<string, unknown> = {}) => {
+  const tool = brain.tools.find(each => each.name === name);
+  expect(tool).not.toBeUndefined();
+  return tool!.handler(args, { signal: signal() });
+};
+
+test.skipIf(process.platform === 'win32')('actual one-project source readers, fresh context, scoped tool write and explicit readback distillation', async () => {
+  const f = await fixture();
+  try {
+    const result = await f.executor(async brain => {
+      expect(brain.model).toBe('fixture/first');
+      expect(brain.cwd).toContain('/project');
+      expect(brain.context).toContain('Earlier confirmed owner words');
+      expect(brain.context).toContain('Earlier answer');
+      expect(brain.context).not.toContain('Future input');
+      expect(brain.context).toContain('Committed documents:');
+      expect(brain.context).toContain('refs/remotes/origin/main');
+      expect(await call(brain, 'change_board', input)).toMatchObject({ isError: true });
+      expect(f.world.comments).toHaveLength(0);
+      expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain, 'read_document', { path: 'docs/adr/0001.md' })).toContain('Verified local committed document');
+      const changed = JSON.parse(await call(brain, 'change_board', input) as string);
+      expect(changed.changed).toBe(true);
+      expect(await call(brain, 'record_distillation', { kind: 'verified', references: [changed.report] })).toContain('Recorded');
+      return nativeDone;
+    })(f.row, signal(), f.registration);
+    const ref = `${repo}/issues/41#issuecomment-1`;
+    expect(result).toEqual({ state: 'completed', reply: 'Done.', cleanup: 'confirmed', effects: { kind: 'resolved', references: [ref] }, distillation: { kind: 'verified', references: [ref] } });
+    expect(f.world.body).toContain('The mailbox keeps notices.');
+  } finally { f.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('confirmed cleanup and actual source write survive rejected extraction without false no-change or replay', async () => {
+  const f = await fixture();
+  try {
+    const result = await f.executor(async brain => {
+      expect(brain.before_submit?.()).toBe(true);
+      const changed = JSON.parse(await call(brain, 'change_board', input) as string);
+      expect(changed.changed).toBe(true);
+      expect(await call(brain, 'record_distillation', { kind: 'verified', references: ['https://github.com/example/foreign/issues/2'] })).toMatchObject({ isError: true });
+      return nativeDone;
+    })(f.row, signal(), f.registration);
+    const ref = `${repo}/issues/41#issuecomment-1`;
+    expect(result).toEqual({ state: 'unknown', reason: 'distillation_pending', cleanup: 'confirmed',
+      pending: { reply: 'Done.', effects: { kind: 'resolved', references: [ref] }, distillation_refs: [ref] } });
+    expect(result.state).toBe('unknown');
+    if (result.state !== 'unknown') throw new Error('pending expected');
+    expect(f.store.settlePmInput(f.row, f.row.request_id, f.row.attempt_id!, result)).toBe(true);
+    expect(f.store.readPmInput(f.row, f.row.request_id)?.settlement).toEqual(result);
+    expect(f.store.claimPmInput(f.row, randomUUID())).toBeNull();
+  } finally { f.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('ordered eligible fallback only after confirmed no-submission; all unavailable is deferred', async () => {
+  const f = await fixture();
+  try {
+    const tried: string[] = [];
+    const exec = f.executor(async brain => {
+      tried.push(brain.model);
+      if (brain.model === 'fixture/first') return nativeUnavailable;
+      expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toContain('Recorded');
+      return nativeDone;
+    });
+    expect(await exec(f.row, signal(), f.registration)).toMatchObject({ state: 'completed', distillation: { kind: 'no_change' }, effects: { kind: 'none' } });
+    expect(tried).toEqual(['fixture/first', 'fixture/second']);
+  } finally { f.close(); }
+  const unavailableFixture = await fixture();
+  try {
+    const unavailable = await unavailableFixture.executor(async () => nativeUnavailable)(unavailableFixture.row, signal(), unavailableFixture.registration);
+    expect(unavailable).toMatchObject({ state: 'deferred', reason: 'brain_unavailable', cleanup: 'confirmed' });
+    expect(unavailable.state === 'deferred' && Date.parse(unavailable.retry_at) > Date.now()).toBe(true);
+  } finally { unavailableFixture.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('unknown possible submission never falls back, and changed configuration refuses RH action scope before submit', async () => {
+  const f = await fixture();
+  try {
+    let calls = 0;
+    const exec = f.executor(async brain => {
+      calls++;
+      expect(brain.before_submit?.()).toBe(true);
+      return { outcome: 'unknown', reason: 'native_permission_pending', cleanup: 'confirmed', reply: '' };
+    });
+    expect(await exec(f.row, signal(), f.registration)).toEqual({ state: 'unknown', reason: 'native_permission_pending', cleanup: 'confirmed' });
+    expect(calls).toBe(1);
+  } finally { f.close(); }
+  const revokedFixture = await fixture();
+  try {
+    const revoked = await revokedFixture.executor(async brain => {
+      writeFileSync(revokedFixture.config, JSON.stringify({ pm: { ...revokedFixture.pm, brains: [...revokedFixture.pm.brains].reverse() } }));
+      expect(brain.before_submit?.()).toBe(false);
+      expect(await call(brain, 'change_board', input)).toMatchObject({ isError: true });
+      return nativeUnavailable;
+    })(revokedFixture.row, signal(), revokedFixture.registration);
+    expect(revoked).toMatchObject({ state: 'deferred', reason: 'project_scope_unverified' });
+    expect(revokedFixture.world.comments).toHaveLength(0);
+  } finally { revokedFixture.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('lack of explicit extraction is pending even when no source write occurred', async () => {
+  const f = await fixture();
+  try {
+    const result = await f.executor(async brain => { expect(brain.before_submit?.()).toBe(true); return nativeDone; })(f.row, signal(), f.registration);
+    expect(result).toEqual({ state: 'unknown', reason: 'distillation_pending', cleanup: 'confirmed',
+      pending: { reply: 'Done.', effects: { kind: 'none' }, distillation_refs: [] } });
+  } finally { f.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('a refused canonical write cannot be converted into a successful no-change extraction', async () => {
+  const f = await fixture();
+  try {
+    const result = await f.executor(async brain => {
+      expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain, 'change_board', { ...input, edits: [{ old_text: 'not an entry', new_text: 'Owner decision' }] })).toMatchObject({ isError: true });
+      expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toMatchObject({ isError: true });
+      return nativeDone;
+    })(f.row, signal(), f.registration);
+    expect(result).toEqual({ state: 'unknown', reason: 'distillation_pending', cleanup: 'confirmed',
+      pending: { reply: 'Done.', effects: { kind: 'none' }, distillation_refs: [] } });
+    expect(f.world.comments).toHaveLength(0);
+  } finally { f.close(); }
+});
