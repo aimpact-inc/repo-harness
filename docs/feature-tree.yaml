@@ -70,7 +70,7 @@ needs:
       - id: pixel-office
         name: "像素办公室看谁在忙"
       - id: pm-main-side-chat
-        name: "点项目就和 PM 对话，worker 的对话开在旁边"
+        name: "Bot 模式：点项目就和 PM 对话，worker 的对话开在旁边"
         story: "负责人点一个项目就能跟它的 PM 说话，想看某个 worker 时在旁边打开，不用离开 PM 的对话。"
         scenarios:
           - name: "没有 agent 在跑也能聊"
@@ -95,6 +95,33 @@ needs:
             then: "主区说明原因，写好的话不丢；worker 的对话照样能在旁边打开"
         excludes:
           - "PM 的身份、排队和恢复，见 project-pm-bot、pm-input-lifecycle 和 pm-context-recovery"
+      - id: code-mode
+        name: "Code 模式：在桌面版里直接用 herdr 的终端"
+        story: "负责人想自己动手时，切到 Code 模式，在同一个应用里看着并操作这个项目的 agent 终端，不用另开 Herdr。"
+        scenarios:
+          - name: "切过去还是同一个项目"
+            given: "Bot 模式里开着一个项目，它有 agent 在跑"
+            when: "用户切到 Code 模式"
+            then: "看到这个项目的终端和分栏，agent 没有重启；切回 Bot 模式，和 PM 的对话还在原处"
+          - name: "直接在终端里操作"
+            given: "Code 模式里开着一个 agent 的终端"
+            when: "用户在里面打字、回答它的提问或者按停止键"
+            then: "agent 马上收到，画面跟着更新，和在 Herdr 里操作一样"
+          - name: "从对话跳到它的终端"
+            given: "Bot 模式的旁边开着一个 worker 的对话"
+            when: "用户选择在 Code 模式里打开它"
+            then: "Code 模式直接停在这个 worker 的终端上"
+          - name: "关掉应用，agent 继续跑"
+            given: "Code 模式里有 agent 正在干活"
+            when: "用户关掉桌面版再打开"
+            then: "agent 没有中断，终端里能看到关掉期间的输出"
+          - name: "终端服务连不上"
+            given: "这台电脑的 herdr-core 没有运行，或者版本太旧"
+            when: "用户切到 Code 模式"
+            then: "页面说明原因和怎么修，不显示空白或过时的画面；Bot 模式里已有的对话照样能看"
+        excludes:
+          - "另写一套管理终端的后台，终端仍由 herdr-core 管"
+          - "代码编辑器"
   - id: safety
     name: "守住安全底线"
     features:
