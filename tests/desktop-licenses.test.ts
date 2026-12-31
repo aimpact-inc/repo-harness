@@ -92,4 +92,15 @@ test('a license with AND needs each text, and a choice needs one', () => {
   bare('MIT AND LicenseRef-Unknown');
   write();
   expect(() => checkLicenses(out, root)).toThrow('a license text for bare 1.0.0');
+  rmSync(out, { recursive: true });
+  // The number of files proves nothing: both hold the same license.
+  const mit = readFileSync(join(import.meta.dir, '../desktop/licenses/spdx/MIT.txt'), 'utf8');
+  install('bare', { license: '(Apache-2.0 OR MIT) AND BSD-3-Clause', optionalDependencies: { '@scope/native': '1' } }, { 'LICENSE-MIT': mit, 'LICENSE-BSD': mit });
+  write();
+  expect(readFileSync(join(out, 'npm/bare-1.0.0/LICENSE-BSD-3-Clause.txt'), 'utf8')).toContain('ships no text of BSD-3-Clause.');
+  expect(() => checkLicenses(out, root)).not.toThrow();
+  rmSync(out, { recursive: true });
+  bare('MIT AND ISC');
+  write();
+  expect(() => checkLicenses(out, root)).toThrow('a license text for bare 1.0.0 (ISC)');
 });

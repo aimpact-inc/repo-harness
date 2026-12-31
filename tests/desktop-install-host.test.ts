@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
+import { Database } from "bun:sqlite";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -28,7 +29,7 @@ function writeCli(root: string, version: string): void {
   writeFileSync(join(root, "package.json"), JSON.stringify({
     name: "repo-harness", version, bin: { rh: "src/cli/index.ts", "repo-harness-hook": "dist/hook-entry.js" },
   }));
-  // The file "fail" in HOME makes one command fail.
+  // The file "fail" in HOME makes one command fail, and a file such as "during-install.ts" runs during that command.
   writeFileSync(join(root, "src/cli/index.ts"), `#!/usr/bin/env bun
 import { spawnSync } from "child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
@@ -43,6 +44,8 @@ if (command === "install" && existsSync(hc)) {
   mkdirSync(join(homedir(), ".local/bin"), { recursive: true });
   writeFileSync(join(homedir(), ".local/bin/hc"), "#!/bin/sh\\necho hc\\n", { mode: 0o755 });
 }
+const during = join(homedir(), "during-" + command + ".ts");
+if (existsSync(during)) await import(during);
 const fail = join(homedir(), "fail");
 if (existsSync(fail) && readFileSync(fail, "utf8") === command) process.exit(7);
 if (command === "--version") console.log("${version}");
@@ -97,12 +100,19 @@ function installGlobalCli(): void {
   bunGlobal("add", "-g", pack("cli", root => writeCli(root, "0.45.0")));
 }
 
-/** Every path, link target and file below the Bun directory, except its download cache. */
+const LOCK = ".rh-install.lock";
+const journal = () => join(home, ".bun/install/.rh-exchange.json");
+const phase = () => existsSync(journal()) ? JSON.parse(readFileSync(journal(), "utf8")).phase : null;
+const leftovers = () => readdirSync(join(home, ".bun/install")).filter(name => name.startsWith(".rh-") && name !== LOCK);
+const appVersion = (app: string) => existsSync(app) ? JSON.parse(readFileSync(join(app, "rh/package.json"), "utf8")).version : null;
+const inode = (path: string) => lstatSync(path, { bigint: true }).ino;
+
+/** Every path, link target and file below the Bun directory, except its download cache and the empty lock file. */
 function snapshot(root = join(home, ".bun")): string[] {
   if (!existsSync(root)) return [];
   return readdirSync(root).sort().flatMap(name => {
     const path = join(root, name);
-    if (name === "cache") return [];
+    if (name === "cache" || name === LOCK) return [];
     const entry = lstatSync(path);
     if (entry.isSymbolicLink()) return [`${path} -> ${readlinkSync(path)}`];
     return entry.isDirectory() ? [path, ...snapshot(path)] : [`${path} ${Bun.hash(readFileSync(path))}`];
@@ -263,10 +273,10 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
   ] as const)("a stop after any change of a file, on a host with %s", (_, version, prepare) => {
     // More than the changes of any run, so a run that never ends as expected does not loop forever.
     const LIMIT = 200;
-    const journal = () => join(home, ".bun/install/.rh-exchange.json");
-    const phase = () => existsSync(journal()) ? JSON.parse(readFileSync(journal(), "utf8")).phase : null;
     const state = () => [...snapshot(), ...snapshot(join(home, "apps"))];
     const next = () => JSON.parse(readFileSync(join(runtime, "package.json"), "utf8")).version;
+    // The new app comes to its place last, so the installation is complete while it is there.
+    const complete = () => appVersion(target) === next();
     const other = () => { if (version === "0.45.0") expect(command("other")).toBe("other"); };
     let before: string[];
     beforeEach(() => {
@@ -304,7 +314,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
         const at = phase();
         seen.add(at);
         const label = `stop ${count} in ${at}`;
-        if (done || at === "setup" || (at === null && seen.has("setup"))) {
+        if (complete()) {
           // The new installation is complete. The next run goes on with it and moves nothing back.
           expect(rh(), label).toBe(next());
           other();
@@ -330,9 +340,53 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
           expect(stopped.output).toContain("Desktop CLI failed: install");
           expect(inRollback).toBe(true);
           expect(state()).toEqual(before);
-        } else if (inRollback && phase() !== "setup") {
+        } else if (inRollback && complete()) {
+          rmSync(join(home, "fail"));
+          expect(rh()).toBe(next());
+          expect(install().status).toBe(0);
+          expect(existsSync(journal())).toBe(false);
+        } else if (inRollback) {
           stops += 1;
           expectRestored(`rollback stop ${count}`);
+        }
+        reset();
+      }
+      expect(done).toBe(true);
+      expect(stops).toBeGreaterThan(5);
+    }, 240_000);
+
+    // A second account can install at the same destination. The copy has the same files and times as the app of the run.
+    test.each(["installation", "rollback"])("the next run leaves an app from someone else alone after each stop of the %s", part => {
+      const stage = join(home, "stage/Repo Harness");
+      const bunBefore = snapshot();
+      let stops = 0;
+      let done = false;
+      for (let count = 1; count < LIMIT && !done; count++) {
+        if (part === "rollback") writeFileSync(join(home, "fail"), "install");
+        done = stopAfter(count).ended;
+        rmSync(join(home, "fail"), { force: true });
+        const inRollback = existsSync(join(home, "calls")) && calls().some(line => line === `${next()} install --no-external-skills`);
+        if (phase() !== null && (part === "installation" || inRollback)) {
+          stops += 1;
+          const label = `stop ${count} in ${phase()}`;
+          const restored = !complete();
+          rmSync(target, { recursive: true, force: true });
+          cpSync(stage, target, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+          const other = [inode(target), snapshot(target)];
+          const { status, output } = install();
+          expect(status, label).not.toBe(0);
+          expect(output, label).toContain(`Another app is at the destination. It stays at ${target}`);
+          expect(output, label).toContain("Nothing was installed.");
+          expect([inode(target), snapshot(target)], label).toEqual(other);
+          if (restored) expect(snapshot(), label).toEqual(bunBefore);
+          // The earlier Desktop is not lost, unless the other account replaced it in its place.
+          const saved = /(?:The app from before is preserved at|Preserved from that installation:) (.*previous)$/m.exec(output)?.[1];
+          if (saved) expect(appVersion(saved), label).toBe(version);
+          expect(existsSync(journal()), label).toBe(false);
+          // The run after that is a normal update, which keeps the app that it replaces.
+          const update = install();
+          expect(update.status, label).toBe(0);
+          expect(inode(/Previous Desktop preserved at (.*)/.exec(update.output)![1]!), label).toBe(other[0] as bigint);
         }
         reset();
       }
@@ -345,10 +399,10 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
       let last = 0;
       for (let count = 1; count < LIMIT; count++) {
         stopAfter(count);
-        const at = phase();
+        const ended = complete();
+        if (phase() === "exchange" && !ended) last = count;
         reset();
-        if (at === "exchange") last = count;
-        if (at === "setup") break;
+        if (ended) break;
       }
       expect(last).toBeGreaterThan(0);
       let done = false;
@@ -367,78 +421,65 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     }, 240_000);
   });
 
-  describe("the recovery of a stopped exchange deletes only what the stopped run made", () => {
-    const journal = () => join(home, ".bun/install/.rh-exchange.json");
-    const phase = () => existsSync(journal()) ? JSON.parse(readFileSync(journal(), "utf8")).phase : null;
-    /** Stops a run just after the new app has come to its place. */
-    const stopWithNewApp = () => {
-      for (let count = 1; count < 200; count++) {
-        stopAfter(count);
-        if (phase() === "exchange" && existsSync(target) && JSON.parse(readFileSync(join(target, "rh/package.json"), "utf8")).version === "0.47.0") return;
-        writeFileSync(join(home, "fail"), "--version");
-        install();
-        rmSync(join(home, "fail"));
-      }
-      throw new Error("No stop left the new app at its place");
-    };
-    /** The next run recovers and then ends before it installs. */
-    const recover = () => {
-      writeFileSync(join(home, "fail"), "--version");
-      const { output } = install();
-      rmSync(join(home, "fail"));
-      expect(existsSync(journal())).toBe(false);
-      return output;
-    };
-    const version = (app: string) => JSON.parse(readFileSync(join(app, "rh/package.json"), "utf8")).version;
-    beforeEach(() => stageApp("0.47.0"));
+  test("an app whose files changed during a failed setup is kept, and the earlier one comes back", () => {
+    stageApp("0.46.0");
+    expect(install()).toMatchObject({ status: 0 });
+    stageApp("0.47.0");
+    writeFileSync(join(home, "during-update.ts"), `require("fs").writeFileSync(${JSON.stringify(join(target, "rh/mine.txt"))}, "mine");`);
+    writeFileSync(join(home, "during-install.ts"), `require("fs").writeFileSync(${JSON.stringify(join(target, "rh/mine.txt"))}, "mine");`);
+    writeFileSync(join(home, "fail"), "install");
+    const { status, output } = install();
+    expect(status).not.toBe(0);
+    expect(appVersion(target)).toBe("0.46.0");
+    const kept = /Files of the new app changed during the installation. It is preserved at (.*)/.exec(output)?.[1];
+    expect(readFileSync(join(kept!, "rh/mine.txt"), "utf8")).toBe("mine");
+  });
 
-    // The copy has the same files and times as the app of the run, as a second account can install it.
-    test.each(["", "0.46.0"])("another app at the destination stays (earlier Desktop: '%s')", earlier => {
-      if (earlier) {
-        stageApp(earlier);
-        expect(install()).toMatchObject({ status: 0 });
-        stageApp("0.47.0");
-      }
-      stopWithNewApp();
-      renameSync(target, join(home, "ours"));
-      cpSync(join(home, "ours"), target, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
-      const before = snapshot(target);
-      const output = recover();
-      expect(snapshot(target)).toEqual(before);
-      expect(output).toContain(`Another app took the place of the new one. It stays at ${target}`);
-      const saved = /The app from before is preserved at (.*)/.exec(output)?.[1];
-      if (earlier) expect(version(saved!)).toBe(earlier);
-      else expect(saved).toBeUndefined();
-    }, 60_000);
-
-    test("a new app whose files changed is kept, and the earlier one comes back", () => {
-      stageApp("0.46.0");
+  test.each(["", "0.46.0"])("an app that comes to the destination during the installation stays (earlier Desktop: '%s')", earlier => {
+    if (earlier) {
+      stageApp(earlier);
       expect(install()).toMatchObject({ status: 0 });
       stageApp("0.47.0");
-      stopWithNewApp();
-      writeFileSync(join(target, "rh/mine.txt"), "mine");
-      const output = recover();
-      expect(version(target)).toBe("0.46.0");
-      const kept = /Files of the new app changed during the installation. It is preserved at (.*)/.exec(output)?.[1];
-      expect(readFileSync(join(kept!, "rh/mine.txt"), "utf8")).toBe("mine");
-    }, 60_000);
+    }
+    const other = join(home, "apps/other");
+    cpSync(join(home, "stage/Repo Harness"), other, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+    const before = [inode(other), snapshot(other).map(line => line.replaceAll(other, target))];
+    const bun = earlier ? snapshot() : [];
+    // The run has looked at the destination when it checks the CLI.
+    writeFileSync(join(home, "during---version.ts"), `const fs = require("fs"); fs.rmSync(${JSON.stringify(target)}, { recursive: true, force: true }); fs.renameSync(${JSON.stringify(other)}, ${JSON.stringify(target)});`);
+    const { status, output } = install();
+    expect(status).not.toBe(0);
+    expect(output).toContain("Another process changed the app at the destination during the installation");
+    expect([inode(target), snapshot(target)]).toEqual(before);
+    if (earlier) expect(snapshot()).toEqual(bun);
+    expect(leftovers()).toEqual([]);
+  });
 
-    test("only one of two runs recovers, and a stopped recovery passes to the next run", () => {
-      stopWithNewApp();
-      const before = snapshot(join(home, "apps"));
-      // The name that a recovery gives the journal while it works. This process runs.
-      const claim = join(home, ".bun/install", `.rh-exchange.${process.pid}.json`);
-      renameSync(journal(), claim);
-      const second = install();
-      expect(second.status).not.toBe(0);
-      expect(second.output).toContain(`Another installation is running (process ${process.pid})`);
-      expect(snapshot(join(home, "apps"))).toEqual(before);
-      const ended = spawnSync(process.execPath, ["-e", ""]).pid;
-      renameSync(claim, join(home, ".bun/install", `.rh-exchange.${ended}.json`));
-      expect(recover()).toContain("The files from before it are back");
+  test("a second run stops while another one holds the lock, and changes nothing", () => {
+    installGlobalCli();
+    const before = snapshot();
+    const lock = new Database(join(home, ".bun/install", LOCK), { create: true });
+    lock.exec("PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE");
+    try {
+      const { status, output } = install();
+      expect(status).not.toBe(0);
+      expect(output).toContain("Another installation is running. Wait until it ends, then retry.");
+      expect(snapshot()).toEqual(before);
       expect(existsSync(target)).toBe(false);
-      expect(readdirSync(join(home, ".bun/install")).filter(name => name.startsWith(".rh-"))).toEqual([]);
-    }, 60_000);
+    } finally { lock.close(); }
+    expect(install()).toMatchObject({ status: 0 });
+    expect(readFileSync(join(home, ".bun/install", LOCK)).length).toBe(0);
+    expect(leftovers().filter(name => name.startsWith(LOCK))).toEqual([]);
+  });
+
+  test.if(WINDOWS)("refuses a program that Bun did not write", () => {
+    installGlobalCli();
+    copyFileSync(join(process.env.SystemRoot!, "System32/where.exe"), join(bin, "rh.exe"));
+    const before = snapshot();
+    const { status, output } = install();
+    expect(status).not.toBe(0);
+    expect(output).toContain(`Preserved existing path: ${join(bin, "rh.exe")}`);
+    expect(snapshot()).toEqual(before);
   });
 
   test("keeps a package that another process adds during a host setup that fails", () => {
@@ -468,7 +509,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     expect(result.output).toContain("Another process changed the global Bun packages");
     expect(rh()).toBe("0.45.0");
     expect(existsSync(join(global, "node_modules/late/package.json"))).toBe(true);
-    expect(readdirSync(join(home, ".bun/install")).filter(name => name.startsWith(".rh-"))).toEqual([]);
+    expect(leftovers()).toEqual([]);
   }, 60_000);
 
   test("moves a CLI beside a global package from a local folder", () => {

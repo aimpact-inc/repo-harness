@@ -83,22 +83,62 @@ export function npmPackages(root) {
 // NSH generates this Cargo workspace for the native modules and builds the release runner from it.
 const workspace = join(desktop, ".nsh/rust/Cargo.toml");
 
+/** How the text of a license reads, for a package that needs more than one. The two BSD texts differ in one clause. */
+const GRANTS = {
+  "MIT": /Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files/,
+  "Apache-2.0": /Apache License,? Version 2\.0, January 2004/,
+  "BSD-3-Clause": /Redistribution and use in source and binary forms.+ endorse or promote products/,
+  "BSD-2-Clause": /Redistribution and use in source and binary forms(?!.+ endorse or promote products)/,
+  "ISC": /Permission to use, copy, modify, and( or)? distribute this software for any purpose/,
+  "Unicode-3.0": /UNICODE LICENSE V3/,
+};
+
 /**
- * The standard text for a package that names its license and ships no text. A choice (`OR`, `/`) needs one of its licenses,
- * and `AND` needs each of them. Null when `licenses/spdx` lacks a text.
+ * The licenses of an SPDX expression that have no text among `texts`. `AND` needs each side. `OR` and `/` need one, and the
+ * side that this directory can complete with the fewest texts is the choice.
  */
-function standardText({ name, version, license, source, authors }, shipped) {
-  const expression = String(license ?? "").replace(/ WITH [\w.-]+/g, "");
-  const ids = part => part.match(/[\w.+-]+/g)?.filter(word => word !== "AND" && word !== "OR") ?? [];
-  // With both operators and parentheses, every license counts.
-  const choices = /\bAND\b/.test(expression) && expression.includes("(") ? [ids(expression)] : expression.split(/ OR |\//).map(ids);
-  const chosen = choices.find(choice => choice.length && choice.every(id => existsSync(spdx(id))));
-  if (!chosen) return null;
-  return { file: `LICENSE-${chosen.join("+")}.txt`, text: [
-    `${name} ${version} names the license "${license}" and ships ${shipped ? "fewer texts than it names" : "no license text"}.`,
+function uncovered(license, texts) {
+  const plain = texts.map(text => text.replace(/[\s*#/;-]+/g, " "));
+  const words = String(license ?? "").replace(/ WITH [\w.-]+/g, "").match(/[()/]|[\w.+-]+/g) ?? [];
+  const cost = ids => ids.reduce((sum, id) => sum + (existsSync(spdx(id)) ? 1 : 100), 0);
+  const one = () => {
+    if (words[0] === "(") {
+      words.shift();
+      const ids = either();
+      words.shift();
+      return ids;
+    }
+    const id = words.shift();
+    return plain.some(text => GRANTS[id]?.test(text)) ? [] : [id];
+  };
+  const each = () => {
+    const ids = one();
+    while (words[0] === "AND" && words.shift()) ids.push(...one());
+    return ids;
+  };
+  const either = () => {
+    let best = each();
+    while (["OR", "/"].includes(words[0]) && words.shift()) {
+      const next = each();
+      if (cost(next) < cost(best)) best = next;
+    }
+    return best;
+  };
+  return either();
+}
+/** A package with one license or a choice can name its text as it likes. With `AND`, each license needs a text that reads as such. */
+function lacks(license, files) {
+  const texts = files.filter(file => TEXT.test(basename(file)));
+  if (texts.length && !/\bAND\b/.test(license ?? "")) return [];
+  return uncovered(license, texts.map(file => readFileSync(file, "utf8")));
+}
+
+function standardText({ name, version, license, source, authors }, ids, shipped) {
+  return [
+    `${name} ${version} names the license "${license}" and ships ${shipped ? `no text of ${ids.join(" and ")}` : "no license text"}.`,
     ...(authors?.length ? [`Authors: ${authors.join(", ")}`] : []), ...(source ? [`Source: ${source}`] : []),
-    ...chosen.flatMap(id => [`The standard text of ${id} follows.`, "", readFileSync(spdx(id), "utf8")]),
-  ].join("\n") };
+    ...ids.flatMap(id => [`The standard text of ${id} follows.`, "", readFileSync(spdx(id), "utf8")]),
+  ].join("\n");
 }
 
 /** `runtime` is the directory of the packaged CLI. Its packages are not those of the app. */
@@ -111,12 +151,12 @@ export function writeLicenses(out, runtime, packages = [...cargoPackages(workspa
       copyFileSync(file, join(out, dir, basename(file)));
       return `${dir}/${basename(file)}`;
     });
-    const shipped = files.filter(file => TEXT.test(basename(file))).length;
-    // One file can hold several texts, but it does not have to, so a package with AND gets each text that it names.
-    const standard = shipped === 0 || shipped < String(pkg.license ?? "").split(/\bAND\b/).length ? standardText(pkg, shipped > 0) : null;
-    if (standard) {
-      writeFileSync(join(out, dir, standard.file), standard.text);
-      copied.push(`${dir}/${standard.file}`);
+    const ids = lacks(pkg.license, files);
+    if (ids.length && ids.every(id => existsSync(spdx(id)))) {
+      let name = `LICENSE-${ids.join("+")}.txt`;
+      if (existsSync(join(out, dir, name))) name = `LICENSE-standard-${ids.join("+")}.txt`;
+      writeFileSync(join(out, dir, name), standardText(pkg, ids, files.some(file => TEXT.test(basename(file)))));
+      copied.push(`${dir}/${name}`);
     }
     return { ...pkg, files: copied };
   });
@@ -146,7 +186,9 @@ export function checkLicenses(out, runtime) {
   const index = JSON.parse(readFileSync(join(out, "index.json"), "utf8"));
   const missing = index.flatMap(pkg => pkg.files.filter(file => !existsSync(join(out, file)) || statSync(join(out, file)).size === 0));
   for (const pkg of index) {
-    if (pkg.kind !== "file" && !pkg.files.some(file => TEXT.test(basename(file)))) missing.push(`a license text for ${pkg.name} ${pkg.version} (${pkg.license})`);
+    if (pkg.kind === "file") continue;
+    const ids = lacks(pkg.license, pkg.files.map(file => join(out, file)).filter(existsSync));
+    if (ids.length) missing.push(`a license text for ${pkg.name} ${pkg.version} (${ids.join(", ")})`);
   }
   const listed = new Set(index.map(pkg => `${pkg.name} ${pkg.version}`));
   for (const pkg of installedPackages(runtime)) if (!listed.has(`${pkg.name} ${pkg.version}`)) missing.push(`an entry for ${pkg.name} ${pkg.version}`);
