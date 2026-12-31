@@ -157,7 +157,7 @@ source:
           sinks:
             - id: sink.hook-adapters.repository-excludes
               path: "src/cli/installer/repository-excludes.ts"
-              symbol: "runtimeStateBlock"
+              symbol: "writeRepositoryExclude"
     - id: entrypoint.hook-adapters.selection-lines
       path: "src/cli/installer/selection-lines.ts"
       symbols:

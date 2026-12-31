@@ -1,6 +1,6 @@
 # runtime-harness/operator 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:34ea4d4e1029f4e557895deccafd93e2e82b37ab62455174d1bfc4a8ef86ac15" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:3aa7d3971bba3f269f6f392e850cf691665441d9086f1f95204c9920d7dae32e" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.operator`(kind `capability`)
 > **Matched Prefixes**:`desktop/**`、`docs/kanban-runtime-status.md`、`docs/design/operator-console/design-system/**`、`src/effects/operator/**`、`src/effects/setup/**`、`src/effects/dev-activity/**`
@@ -89,7 +89,7 @@ flowchart LR
 - `depends-on` → `capability.organization.board` — Serve and show the board of one parent issue: decode the board and parent documents that the board observer worker reads, and evaluate the attention rules in the browser. Read the seat, quota and agent settings contracts, read quota through the core readers, and save seats through the core writer. For the home board, read the Supervisor key to get one temporary read grant, read the BBS home through the mailbox client and decode it with the board contract. For the conversation, use that key to get one separate grant for one repository, read the live seat bindings and send ordinary feedback through the mailbox client, and reuse the seat terminal checks, the orchestrator session record and the board redaction rules.
 - `depends-on` → `component.evals-checks.ci-report-core` — Read the test result types, the test projection parser and the run command for the tests board and its snapshot decoder.
 - `depends-on` → `capability.runtime-harness.evidence-ledger` — Plugin → core: canonicalize digests and use the JSON value types for worktree cleanup and the operator write audit
-- `depends-on` → `capability.workflow-engine.execution-primitives` — Read Git topology for development activity and worktree cleanup. Use the hc client for hc server status, hc ls, hc events, the terminal labels and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the MCP and notifications block of the environment page. For the conversation, read the terminal and its visible pane with the hc client, focus the orchestrator pane, and locate the Pi and Antigravity session logs.
+- `depends-on` → `capability.workflow-engine.execution-primitives` — Read Git topology for development activity and worktree cleanup. Use the hc client for hc server status, hc ls, hc events, the terminal labels and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the notifications block of the environment page. For the conversation, read the terminal and its visible pane with the hc client, focus the orchestrator pane, and locate the Pi and Antigravity session logs.
 - `depends-on` → `component.contract-assets.tool-catalog` — List the skill entries of the tool catalog in the skills and hooks block of the environment page.
 - `depends-on` → `capability.workflow-engine.workflow-state` — Read state types and artifacts for Operator projections.
 - `calls` → `component.operator.primary` — Return a read-only HTTP observation.
@@ -129,9 +129,7 @@ flowchart LR
   - `reads` → `external.github` — Read the newest daily CI run, download its JUnit and test projection artifacts, and list open CI repair issues with gh.
   - `reads` → `external.herdr-core` — Run hc ls for the notify relay terminal on each notify cycle, and hc server status for the core id of each execution cycle and terminal socket.
   - `calls` → `component.operator.herdr-runtime-transport` — Check the core version against the pin and read the task-session terminal snapshot for Bot access.
-  - `reads` → `capability.runtime-harness.mcp-sidecar` — Run mcp doctor and read the newest audit rows for Bot access.
   - `reads` → `component.execution-primitives.notify-read` — Read the notify install record, notify.env and the relay delivery record through the notify read contract on each notify cycle.
-  - `reads` → `component.execution-primitives.public-projections` — Read the MCP audit log path for Bot access
   - `reads` → `component.execution-primitives.repository-registry` — Read the strict repository registry snapshot and the account home for Bot access, docs and tests.
   - `calls` → `component.operator.view-projections` — Build cache values with the strict Bot access, docs and tests decoders and the JUnit and projection parsers. Redact public architecture map values.
   - `depends-on` → `capability.workflow-engine.workflow-state` — Reuse inspectWorktree and the sweep merge predicates for the read-only worktree inventory.
@@ -171,7 +169,7 @@ flowchart LR
 | `component.operator.board-observer` | Board Observer | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.operator.cli-layer` | Operator Board (cli) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.operator.console-collectors` | Console Collectors | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.operator.core-layer` | Operator Board (core) | `0` 個文件 / `0` 行 | 未宣告 |
+| `component.operator.core-layer` | Operator Board (core) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.operator.herdr-runtime-transport` | Herdr Runtime Transport | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 | `component.operator.primary` | Operator HTTP Reader | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.operator.http-server`、`entrypoint.operator.home-reads`、`entrypoint.operator.architecture-reads`、`entrypoint.operator.architecture-read`、`entrypoint.operator.diagram-readback`、`entrypoint.operator.worktree-cleanup`、`entrypoint.operator.write-run` |
 | `component.operator.primary-cli` | Operator HTTP Reader (cli) | `2–5` 個文件 / `200–500` 行 | 未宣告 |

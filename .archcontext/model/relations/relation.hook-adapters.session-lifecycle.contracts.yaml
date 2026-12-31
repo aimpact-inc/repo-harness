@@ -1,6 +1,6 @@
 schemaVersion: archcontext.relation/v1
 id: relation.hook-adapters.session-lifecycle.contracts
-kind: depends-on
+kind: calls
 source: component.hook-adapters.session-lifecycle
 target: component.hook-adapters.contracts
-intent: "Use shared hook input, context sections and result types"
+intent: "Read payload values, bound diagnostics, and use shared context sections and result types"

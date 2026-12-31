@@ -8,6 +8,8 @@ participants:
     nodeId: component.hook-adapters.primary
   - id: session-lifecycle
     nodeId: component.hook-adapters.session-lifecycle
+  - id: contracts
+    nodeId: component.hook-adapters.contracts
 steps:
   - id: bind-stop
     from: route-runtime
@@ -22,29 +24,29 @@ outcomes:
     kind: success
     label: "Protected path notices and seat reset advisories are evaluated"
     steps:
-      - id: collect-protected-notice
+      - id: read-stop-payload
         from: session-lifecycle
-        to: session-lifecycle
-        label: "Report changes under _ops/ and _ref/"
+        to: contracts
+        label: "Read the idle and repeated-stop flags before the notices are collected"
         evidence:
           entrypointId: entrypoint.hook-adapters.stop
           sourceSymbol: "runStopHandler"
-          sinkId: sink.hook-adapters.protected-path-notice
+          sinkId: sink.hook-adapters.stop-payload
     terminal:
       participant: session-lifecycle
-      label: "Return notices and exit 0"
+      label: "Return the _ops/ and _ref/ report with the seat notices and exit 0"
   - id: error
     kind: error
     label: "A notice error does not block the turn"
     steps:
-      - id: skip-protected-notice
+      - id: bound-notice-diagnostic
         from: session-lifecycle
-        to: session-lifecycle
-        label: "Skip the failing notice and keep Stop non-blocking"
+        to: contracts
+        label: "Bound the diagnostic of a failed protected path check"
         evidence:
-          entrypointId: entrypoint.hook-adapters.stop
-          sourceSymbol: "runStopHandler"
-          sinkId: sink.hook-adapters.protected-path-notice
+          entrypointId: entrypoint.hook-adapters.protected-path-notice
+          sourceSymbol: "collectProtectedPathNotice"
+          sinkId: sink.hook-adapters.notice-diagnostic
     terminal:
       participant: session-lifecycle
-      label: "Exit 0 without blocking the turn"
+      label: "Return one diagnostic and exit 0 without blocking the turn"

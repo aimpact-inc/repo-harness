@@ -11,19 +11,27 @@ participants:
   - id: edit-guards
     nodeId: component.hook-adapters.edit-guards
 steps:
-  - id: dispatch
+  - id: prepare
     from: capability
     to: route-runtime
-    label: "Resolve the typed handler for the route"
+    label: "Check the host, the opt-in marker and the route"
     evidence:
       entrypointId: entrypoint.hook-adapters.primary
       sourceSymbol: "runHook"
-      sinkId: sink.hook-adapters.primary
+      sinkId: sink.hook-adapters.prepare
 outcomes:
   - id: success
     kind: success
     label: "The typed handler returns a structured result"
     steps:
+      - id: dispatch
+        from: capability
+        to: route-runtime
+        label: "Resolve the typed handler for the route"
+        evidence:
+          entrypointId: entrypoint.hook-adapters.primary
+          sourceSymbol: "prepareHook"
+          sinkId: sink.hook-adapters.primary
       - id: invoke-guard
         from: route-runtime
         to: edit-guards
@@ -37,16 +45,16 @@ outcomes:
       label: "Shape the host output and append one telemetry record"
   - id: error
     kind: error
-    label: "An unknown route or unbound handler fails closed"
+    label: "An unknown or unsupported route fails closed"
     steps:
       - id: invoke-error
         from: capability
         to: route-runtime
-        label: "Return the route failure"
+        label: "Return the route failure before a handler is resolved"
         evidence:
           entrypointId: entrypoint.hook-adapters.primary
           sourceSymbol: "runHook"
-          sinkId: sink.hook-adapters.primary
+          sinkId: sink.hook-adapters.prepare
     terminal:
       participant: capability
       label: Return typed failure
