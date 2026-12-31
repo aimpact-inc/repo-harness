@@ -249,8 +249,8 @@ describe("workflow contract manifest", () => {
   });
 
   test("runtime harness artifacts should be ignored local state, not tracked deliverables", () => {
-    // No other harness file is tracked. The hooks of an earlier release still test workflow-contract.json.
-    expect(spawnSync("git", ["ls-files", ".ai"], { cwd: ROOT, encoding: "utf-8" }).stdout).toBe(".ai/harness/policy.json\n.ai/harness/workflow-contract.json\n");
+    // No other harness file is tracked. The policy is the only repository opt-in.
+    expect(spawnSync("git", ["ls-files", ".ai"], { cwd: ROOT, encoding: "utf-8" }).stdout).toBe(".ai/harness/policy.json\n");
 
     const gitignore = readFileSync(join(ROOT, ".gitignore"), "utf-8");
     expect(gitignore).not.toContain("tasks/.current.md.tmp.*");

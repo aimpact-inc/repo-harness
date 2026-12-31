@@ -93,8 +93,7 @@ your-repo/
 ├── .ai/
 │   ├── context/capabilities.json       # capability registry, only without archctx
 │   └── harness/
-│       ├── policy.json                 # repository policy; it also opts the repo in
-│       └── workflow-contract.json      # former marker, for hooks of 0.43.0 and earlier
+│       └── policy.json                 # repository policy; it also opts the repo in
 └── .gitignore                          # one managed block appended
 ```
 

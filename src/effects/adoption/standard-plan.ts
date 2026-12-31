@@ -8,7 +8,7 @@ import type { AdoptionOperation, AdoptionWarning, WriteFileOperation } from "../
 import { makeOperationId } from "../../core/adoption/operations";
 import { gitignoreManagedBlockOperation, ignoreBlockProof } from "./gitignore-plan";
 import { projectIgnoreBlock, upsertManagedBlock } from "../../core/adoption/managed-block";
-import { FORMER_OPT_IN_MARKER_PATH, minimumHarnessVersionOf } from "../../core/adoption/minimum-harness-version";
+import { minimumHarnessVersionOf } from "../../core/adoption/minimum-harness-version";
 import { planLegacyLeftovers } from "../upgrade/legacy-inventory";
 import { runGit } from "../git/run-git";
 import { pruneUnknownPolicyKeys } from "../../core/workflow/policy-schema";
@@ -19,9 +19,6 @@ import { decode } from "../host-config/gate/host-paths";
 /** First release with both global blocks. */
 const GLOBAL_WORKFLOW_VERSION = "0.45.0";
 const ASSET_ROOT = join(import.meta.dir, "..", "..", "..", "assets");
-
-/** The hooks that release 0.43.0 and earlier installed guard only a repository that has this file. Removed with `FORMER_OPT_IN_MARKER_PATH`. */
-const FORMER_OPT_IN_MARKER = `${JSON.stringify({ kind: "repo-harness.workflow-contract-marker", protocol: 1 }, null, 2)}\n`;
 
 type JsonObject = Record<string, unknown>;
 
@@ -306,7 +303,6 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
   const policyText = policyRaw === undefined ? jsonContent(policy) : renderJsonObjectUpdate(policyRaw, policy);
 
   operations.push(writeOperation(opts.repoRoot, ".ai/harness/policy.json", policyText, "Merge harness policy defaults and remove policy keys that no reader uses", { risk: "medium" }));
-  operations.push(writeOperation(opts.repoRoot, FORMER_OPT_IN_MARKER_PATH, FORMER_OPT_IN_MARKER, "Keep the installed hooks of an earlier release active", { ifMissing: true }));
 
   const { operation, warnings: gitignoreWarnings } = planProjectIgnore(opts.repoRoot);
   operations.push(operation);

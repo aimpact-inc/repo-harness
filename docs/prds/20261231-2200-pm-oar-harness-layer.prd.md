@@ -1,8 +1,8 @@
 # The PM runs its turns through OAR and the user's Pi
 
-RH uses the TypeScript package [`@botiverse/oar`](https://github.com/botiverse/oar) to run the turns of the PM Bot on Claude, Codex and Antigravity. For Pi, RH starts the `pi` that the user installed, through its own RPC mode. Later, RH takes the messenger adapters of [Mingle](https://github.com/earayu/Mingle), and the owner selects the chat apps in which to talk to the same Bot.
+RH uses the TypeScript OAR package ([@botiverse/oar](https://github.com/botiverse/oar)) and, where needed, a narrow native RPC client for the user's installed Pi to execute turns of a persistent project PM. All OAR-supported harnesses are configuration candidates; the initial verification matrix is Claude, Codex, Pi and Antigravity. A candidate is not an acceptance result.
 
-The owner decided this on 2026-12-31. This plan gives the harness layer for step 1 of [The PM replaces the orchestrator](20261231-2110-pm-replaces-orchestrator.prd.md), and adds the messenger entrance after step 2. That plan owns the Bot, its context, its mail and its tools. This document contains no implementation.
+The owner approved the Supervisor-based vertical route in [#4760](https://github.com/aimpact-inc/repo-harness/issues/4760) on 2027-01-01 HKT. [The PM replaces the orchestrator](20261231-2110-pm-replaces-orchestrator.prd.md) owns the project identity, ADR-0009 local configuration, context, Supervisor SQLite queue, mailbox, tools and acceptance lifecycle. This document specifies only the Brain execution adapter and future entrance boundary; it contains no implementation.
 
 ## Why OAR now
 
@@ -43,9 +43,9 @@ Not tested: Windows, Linux, the packaged Desktop app, a long turn, stop, and a c
 
 | RH owns | OAR owns |
 | --- | --- |
-| Bot identity, project configuration, composed context, message queue, mail, PM tools, turn records, and the small Pi RPC client | For Claude, Codex and Antigravity: start and stop of the harness, the native protocol, resume, the event stream, the model list |
+| Bot identity, project configuration, composed context, message queue, mail, PM tools, turn records, and the small Pi RPC client | For an actually eligible OAR candidate: start and stop of the harness, the native protocol, resume, the event stream, the model list |
 
-- One module, `src/effects/operator/pm-harness.ts`, is the only one that uses OAR or the Pi RPC client. It takes the harness, the model, the composed context and the PM tool server. It returns the reply and the result of one turn. No other module knows OAR types.
+- One execution driver, owned by the Supervisor PM turn path, imports OAR or the Pi RPC client. It receives the configured Brain, composed context, project-scoped tools and attempt identity, and reports native events, acknowledgements, reply and outcome. No Desktop lifecycle or separate task store owns the adapter. No other module knows OAR types.
 - This layer runs PM turns only. Workers stay in `hc` terminals, where the user can see them and take over.
 - RH gives the harness one message at a time. RH does not use the input queue of OAR or Pi, because the durable queue of RH is the only one.
 - RH keeps the native session ID as an optimization. If resume fails, RH opens a new session with the composed context.
@@ -53,20 +53,22 @@ Not tested: Windows, Linux, the packaged Desktop app, a long turn, stop, and a c
 
 ### Permissions
 
-The PM uses the defaults of OAR, and the normal configuration of the user's Pi. RH adds no tool list, sandbox or command filter. The PM instructions say that workers write the code, and RH does not enforce this.
+Use the owner-authorized native harness profile and the user's installed configuration. RH adds no duplicate tool filter, sandbox or shell policy, and does not override a native refusal. The PM instructions define its coordination role; RH's own project actions, secrets, owner approval, review and exact-head CI rules remain independent (P35). Do not infer a permission grant or successful tool call from catalog metadata, startup or a prompt.
 
-The owner approved this exact change for Claude Code on 2026-12-31:
+The owner recorded these baseline native profiles for the Persistent PM vertical slice on 2026-12-31 (RH records and verifies the actual configured runtime profile; it does not overwrite a user's own native configuration):
 
-| | Now | After |
+| Runtime | Recorded 2026-12-31 baseline profile | User configuration |
 | --- | --- | --- |
-| Flags | `--tools "" --permission-mode dontAsk`, and an allow list with the PM tools only | `--dangerously-skip-permissions` |
-| User configuration | Excluded | Loaded, with the user's instructions, hooks and MCP servers |
+| Claude Code | `--dangerously-skip-permissions` (replaces `--tools "" --permission-mode dontAsk` and PM-only allowlist) | Loaded (user instructions, hooks and MCP servers) |
+| Codex | `danger-full-access` | Loaded |
+| Antigravity | `--dangerously-skip-permissions` | Loaded |
+| Pi | User's installed `pi --mode rpc` defaults | Loaded |
 
-Codex runs with `danger-full-access`, and Antigravity with `--dangerously-skip-permissions`. User configuration is loaded on all four, because Codex and Antigravity cannot exclude it in OAR.
+Interactive native request/decision relay (P39) is an independent follow-up slice, not a prerequisite for the baseline Supervisor PM turns above. Deferring P39 does not grant ask-mode approvals: if a live runtime emits an interactive permission request before a matching relay exists, that specific action stays pending or unavailable while verified non-ask paths remain unblocked. For the P39 follow-up slice (required for ask-mode providers and external messenger channels), relay requests unchanged in meaning and scope to the authorized project owner, correlate request/attempt identity, acknowledgement and cancellation, treat late, duplicated, retired, unacknowledged or unmatched responses as granting nothing, and mark an unverified ask-mode provider as unverified for ask-mode actions. The adapter never manufactures or broadens a grant.
 
 ### Harness differences
 
-All differences stay in `pm-harness.ts`:
+All differences stay in the single execution driver:
 
 - **Pi:** RH starts the `pi` on the path of the user with `--mode rpc`. A small extension file (`-e`) registers the PM tool server, and `--append-system-prompt` gives the PM instructions. The npm install and the official binary both work, with the login, models and extensions of the user. RH does not ship or download Pi. If `pi` is missing, Desktop says so and shows the official install command.
   - *Why not OAR for Pi:* OAR requires two Pi packages inside RH, also when it starts the user's `pi`. That is a second copy of Pi, and most of a 227 MB install. If OAR removes this condition, Pi can use OAR too.
@@ -77,10 +79,10 @@ All differences stay in `pm-harness.ts`:
 | Result | RH turn |
 | --- | --- |
 | `ended` and completed | `completed` |
-| `interrupted`, or `ended` and aborted | `aborted` |
-| `rejected` | Not submitted. The next configured harness can run. |
-| `ended` and failed because of quota | `failed`, with an unknown effect. The request stays open, and the next configured harness gets it with a note about the failed attempt. It checks the real state before it acts. |
-| Any other failure, or a lost process | `failed`, with an unknown effect. The next turn checks the real state before it acts. |
+| `interrupted`, or `ended` and aborted | Native turn stopped; external effect remains unresolved unless independent evidence establishes its disposition. |
+| `rejected` | Definitively not submitted only when the driver has positive evidence of rejection before invocation; another eligible configured Brain may then run. Otherwise outcome unknown; reconcile. |
+| `ended` and failed because of quota | The request stays unresolved; reconcile actual effects and receipts before any further action, including an authorized later attempt. |
+| Any other failure, or a lost process | The request stays unresolved; reconcile actual effects and receipts before any further action. |
 
 The first column uses the words of OAR. The Pi client returns the same results from the RPC events.
 
@@ -91,63 +93,19 @@ The Codex probe showed that a quota limit is reported only after submission. An 
 - Pin the exact version of OAR. It published 25 versions in December. Update it in a separate pull request, and run the probes of the four harnesses again.
 - OAR is a development dependency. The release builds it into one file in `dist/`, as RH already does for the hook entry, and leaves out its optional packages (Pi and Bottega). As a normal dependency, each user would install those packages, because npm and Bun install optional packages by default. Include the Apache-2.0 license and notice of OAR.
 
-## Messenger entrance
+## Later messenger entrance (optional, outside core)
 
-This starts after step 2 of the PM plan, because it needs the durable message queue and a Bot that runs without Desktop.
+Do not copy the nine Mingle adapters or their SDKs into RH. An external, independently optional bridge can connect owner-selected channels to the existing authenticated project PM entrance after the local Supervisor lifecycle is accepted. It owns platform-specific connection and reply transport, not PM identity, queue, memory or task state. Exclude GitHub as a chat channel. No channel is enabled by default.
 
-RH takes nine of the ten chat apps that Mingle supports. The owner excluded GitHub, because it has no direct chat. For each project, the owner selects none, one or more of them in Desktop. RH connects only the selected apps and has no default.
-
-| Chat app | How the owner connects it | How RH knows the owner |
-| --- | --- | --- |
-| Feishu, WeChat | Scan a QR code | The person who scanned |
-| DingTalk, WeCom | Scan a QR code | One-time code |
-| QQ | Enter the app ID and secret | One-time code |
-| Slack, Telegram | Enter the token | One-time code |
-| Discord | Enter the token | The owner of the Discord app, or a one-time code |
-| iMessage | Allow access on this Mac (macOS only) | The conversation of the owner with themself |
-
-**What we take.** Mingle is an application and is not published as a library, so copy the source. The adapter layer does not import the core or the store of Mingle: the contract (`channel.ts`, `mention.ts`), the connection state (`link.ts`), and the nine adapters. Keep the MIT notice of Mingle. The DingTalk adapter also contains code from `dsh-im`, which needs its own MIT notice.
-
-Eight adapters passed their own tests under Bun. For iMessage, 22 tests passed and one failed with a disk error while the test wrote its own database; find the cause before release. All these tests use simulated servers. No real chat account was used.
-
-**What we do not take.** Mingle's agent runtime, store, memory, group listening and contact system. RH has its own sources for the first three, and the PM is not a member of a group chat.
-
-**What we change in the copied code**
-
-- *Store first, confirm second.* RH must store a message before it confirms it to the platform, or a failed write loses the message. The Telegram, WeChat, Slack and DingTalk adapters confirm first. Check the other adapters for the same fault.
-- *Names.* The adapters send the name `Mingle` to the platforms. Use the name of RH.
-- *QQ.* The QR code connection needs `@tencent-connect/qqbot-connector`, which npm lists as `UNLICENSED`. Do not ship it. The adapter also accepts the app ID and secret, which do not need this package.
-- *SDKs.* Feishu, DingTalk, WeCom and QQ use an SDK with an MIT license. Build them into the release file, as for OAR, and load an SDK only when its app is selected.
-
-**How it works**
-
-- A messenger is another entrance to the same project PM Bot. It adds no second Bot and no second history. All selected apps and Desktop show the same conversation. An answer goes to the app that asked.
-- Each project uses its own bot account in each app. The account therefore identifies the project, and a message cannot reach the wrong project. WeChat and iMessage use the personal account of the owner. If the platform permits only one connection for that account, only one project can use it, and Desktop says so.
-- The Bot answers only the owner, and only in a direct chat. This check is necessary, because the PM can run any command on the computer and anyone can find a public bot.
-- The platform message ID is the request identity, so a repeated delivery does not make a second request.
-- One turn shows as one message that RH updates in place where the app permits it. In other apps, RH sends only the final answer.
-- If the result of a send is `uncertain`, RH does not send again by itself.
-- Tokens go in the existing secret storage of the notification channels, separately for each project and app.
-- After a stop, RH reads what the platform still has. Some platforms do not keep messages for a bot that is offline. Desktop shows this limit for each app.
+Acceptance is per chosen channel, not a nine-channel shipping requirement: prove direct owner/project binding, stable platform message identity scoped to the channel/account, durable admission before acknowledgement, duplicate delivery handling, native request/decision response correlation, authorized reply routing and unknown-send handling. With Desktop closed, the same Supervisor handles the request, and busy inputs remain queued exactly once. Simulated platform tests do not prove a real account; use only explicitly approved accounts. No real messenger execution is part of this implementation wave.
 
 ## Order
 
-Each slice is one pull request.
-
-| Slice | Change | Done when |
-| --- | --- | --- |
-| A. Harness layer | Add OAR, the Pi RPC client and `pm-harness.ts`. The PM chat opens its sessions through it. Remove `pmChatClaudeLaunchArgs`. | The two-turn probe passes from the built file on Claude, Pi and Antigravity. Codex does not block this slice. Pi passes with the npm install and with the binary. The PM chat works in the packaged Desktop app. |
-| B. Project choice | Each project names a default harness and model, and others in order. Desktop shows the models that each harness reports. | The owner changes the PM of one project from Claude to Pi. The next turn runs on Pi, and other projects do not change. |
-| C. Messenger, first part | After step 2 of the PM plan: the contract, the selection page in Desktop, the owner check, and the apps that need no SDK: Telegram, Slack, Discord, WeChat and iMessage. | The acceptance below passes for each app. |
-| D. Messenger, second part | Feishu, DingTalk, WeCom and QQ. | The acceptance below passes for each app. |
-
-Acceptance for each app, with a real account: with Desktop closed, the owner sends a request from the app and gets the answer. A message sent during a turn is answered once. A message that the platform delivers twice is answered once. A stranger gets no turn. An app shows in the selection page only after it passes. The messenger work is complete when all nine show.
-
-Slice A completes the harness part of step 1. Context composition, mail and `trackedIssues` stay in that step.
+The Brain adapter lands with the real Supervisor entry, repo-local config, durable input queue and deterministic service-entry tests, not an isolated Desktop harness PR. First prove the same component is called through the existing Supervisor by Desktop and CLI, and recovers pending requests without a native session. Then separately exercise the exact pinned OAR build and the user's native Pi on eligible, authorized runtimes; prior owner-accepted Codex evidence remains historical, not a fresh exact-version integrated result. No paid provider quota is needed for deterministic tests. Broader provider acceptance and external messenger clients follow independently.
 
 ## Verification
 
-- Extend the existing boundary tests of the PM chat with a simulated harness: each row of the result table, a failed resume, and a harness that does not start.
+- Test the actual Supervisor service entry with a simulated harness: each row of the result table, failed resume, unknown outcome, cancelled/late events, and a harness that does not start. Add interactive authorization-relay fixtures (wrong project/owner, duplicate/late answers, cancellation, missing acknowledgement) with the separate P39 follow-up slice.
 - Keep the two-turn probe as a script that a person starts. It uses real accounts, so CI does not run it.
 - Run the affected tests, `bun run check:type`, `bun run check:state-boundaries` and `bun run check:cli-manifest`.
 
@@ -156,10 +114,9 @@ Slice A completes the harness part of step 1. Context composition, mail and `tra
 | Risk | Response |
 | --- | --- |
 | OAR does not declare support for Bun. | The probes run on Bun for each update of the version. If a harness fails only on Bun, report it upstream and keep the previous version. |
-| Nine chat apps change their interfaces, and RH maintains the copies. | One contract, and one directory for each app. A fault in one app does not stop the others or the PM. Record the Mingle commit of each copy, to compare it with later versions. |
 | OAR changes quickly. | Exact version, one importing module. |
 | RH maintains the Pi client. | It uses the documented RPC mode of Pi, and one module owns it. Run the probe when the Pi version changes. |
-| Two Claude drivers exist after slice A. | Accepted. The other three uses need rules that the PM does not have. |
+| Non-PM chats retain a separate driver. | Keep their distinct driver until separately justified for replacement. |
 
 To go back, revert the squash commit of the slice. The project facts do not depend on a harness, so no data is lost. Messages that the queue already accepted stay in the queue.
 
@@ -167,6 +124,6 @@ To go back, revert the squash commit of the slice. The project facts do not depe
 
 - OAR for workers, for reviews or for the environment chat.
 - `oar-rs`.
-- Acceptance of more harnesses. The four are the first set, not a fixed list. The harness is a configuration value, and another harness that OAR supports can be added when it passes the same probe.
+- Universal support claims or generated static provider catalogs. Additional OAR candidates follow the same runtime acceptance.
 - Group chats, or users other than the owner.
-- GitHub as a chat app, and chat apps that Mingle does not support.
+- In-core messaging SDKs, copied adapters, and a mandatory channel list.

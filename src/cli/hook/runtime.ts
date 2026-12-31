@@ -7,7 +7,7 @@ import { budgetSessionContext } from './session-context-budget';
 import { writeAllSync } from '../../effects/write-all-sync';
 import { createHookEventTelemetry } from './event-telemetry';
 import type { HookHandlerResult, HookPermission } from './handler-contract';
-import { HookPayloadError, hookIdentity, payloadString, type HookIdentity, type HookPayload } from './hook-input';
+import { HookPayloadError, hookIdentity, type HookIdentity, type HookPayload } from './hook-input';
 import type { HookOutcome } from './hook-protocol';
 import { FORMER_OPT_IN_MARKER_PATH, WORKFLOW_MARKER_GATE_EVENTS, formerMarkerRefusal } from '../../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
@@ -169,7 +169,7 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
   if (markerGate) return early(1, markerGate.code, repoRoot, `${HOOK_COMMAND_NAME}: ${markerGate.message}\n`);
 
   const handler = getHandlerForRoute(route);
-  const telemetry = createHookEventTelemetry({ repoRoot, event: opts.event, routeId: opts.routeId, pathValue: env.PATH });
+  const telemetry = createHookEventTelemetry({ repoRoot, event: opts.event, routeId: opts.routeId });
   const now = new Date();
   return { ready: { route, host, adapter, antigravity, env, repoRoot, payload, handler, telemetry, now, emit } };
 }
@@ -192,7 +192,6 @@ function finishHook(
   opts: RunHookOptions,
   prepared: PreparedHook,
   identity: HookIdentity,
-  shellCommand: string,
   result: HookHandlerResult,
   reason: string,
 ): RunHookResult {
@@ -215,7 +214,6 @@ function finishHook(
     exitCode,
     blocked: result.exitCode === 2 || result.permission?.decision === 'deny',
     reason,
-    command: shellCommand,
   });
   return { exitCode, reason, repoRoot: prepared.repoRoot, handler: prepared.handler.id };
 }
@@ -225,13 +223,11 @@ export function runHook(opts: RunHookOptions): RunHookResult {
   if ('early' in state) return state.early;
   const prepared = state.ready;
   let identity: HookIdentity = { host: prepared.host, sessionId: null, runId: null, turnId: null };
-  let shellCommand = '';
   let result: HookHandlerResult;
   let reason: string;
   try {
     const payload = prepared.payload ?? prepared.adapter.decode(opts.input, opts);
     identity = hookIdentity(payload, prepared.host);
-    if (!prepared.antigravity && opts.event === 'PreToolUse') shellCommand = payloadString(payload, 'tool_input.command');
     result = prepared.handler.run({
       event: opts.event, repoRoot: prepared.repoRoot, payload, identity, env: prepared.env, now: prepared.now,
     });
@@ -239,7 +235,7 @@ export function runHook(opts: RunHookOptions): RunHookResult {
   } catch (error) {
     ({ result, reason } = failureResult(prepared, error));
   }
-  return finishHook(opts, prepared, identity, shellCommand, result, reason);
+  return finishHook(opts, prepared, identity, result, reason);
 }
 
 /** Async hook entry used by the CLI process so handlers can perform non-blocking socket I/O without spawning helper processes. */
@@ -248,13 +244,11 @@ export async function runHookAsync(opts: RunHookOptions): Promise<RunHookResult>
   if ('early' in state) return state.early;
   const prepared = state.ready;
   let identity: HookIdentity = { host: prepared.host, sessionId: null, runId: null, turnId: null };
-  let shellCommand = '';
   let result: HookHandlerResult;
   let reason: string;
   try {
     const payload = prepared.payload ?? prepared.adapter.decode(opts.input, opts);
     identity = hookIdentity(payload, prepared.host);
-    if (!prepared.antigravity && opts.event === 'PreToolUse') shellCommand = payloadString(payload, 'tool_input.command');
     const context = {
       event: opts.event, repoRoot: prepared.repoRoot, payload, identity, env: prepared.env, now: prepared.now,
     };
@@ -263,5 +257,5 @@ export async function runHookAsync(opts: RunHookOptions): Promise<RunHookResult>
   } catch (error) {
     ({ result, reason } = failureResult(prepared, error));
   }
-  return finishHook(opts, prepared, identity, shellCommand, result, reason);
+  return finishHook(opts, prepared, identity, result, reason);
 }
