@@ -2095,7 +2095,7 @@ process.stdout.write(${JSON.stringify(list)});
     withHome({ ...PI_ULTRA_SEATS, orchestrator, pi_sub_agent_models: { explorer: override } }, home => {
       const previousUmask = process.umask(0o022);
       try {
-        const directory = String(bare(launch(home, "orchestrator").argv)[1]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
+        const directory = String(bare(launch(home, "orchestrator").argv)[0]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
         const explorer = join(directory, "rh-explorer.md");
         expect(readFileSync(explorer, "utf8")).toContain(`model: ${JSON.stringify(override)}\n`);
         expect(statSync(directory).mode & 0o777).toBe(0o700);
@@ -2103,7 +2103,7 @@ process.stdout.write(${JSON.stringify(list)});
 
         chmodSync(directory, 0o755);
         chmodSync(explorer, 0o644);
-        expect(bare(launch(home, "orchestrator").argv)[1]).toBe(`PI_SUBAGENT_EXTRA_AGENT_DIRS=${directory}`);
+        expect(bare(launch(home, "orchestrator").argv)[0]).toBe(`PI_SUBAGENT_EXTRA_AGENT_DIRS=${directory}`);
         expect(statSync(directory).mode & 0o777).toBe(0o700);
         expect(statSync(explorer).mode & 0o777).toBe(0o600);
       } finally {
