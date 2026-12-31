@@ -46,7 +46,8 @@ import { operatorStateDir } from './write-audit';
  * `~/.repo-harness/operator/pm-chat/<registration>/<GitHub repository>/turns.json`,
  * so another project in the same folder gets its own conversation. The process
  * stays open between turns; after a restart, a failure or an abort the next
- * message opens a new session, which gets the board and the last turns. The
+ * message opens a new session. Each turn gets the current board and work,
+ * and a new session also gets the last turns for conversational context. The
  * operators of one account share the record: a turn holds the lock of its
  * conversation, and each operator reads the record again when it changed.
  */
@@ -62,11 +63,11 @@ export class PmChatError extends Error {
 
 const RULES = fileURLToPath(new URL('../../../assets/reference-configs/whiteboard.md', import.meta.url));
 
-const systemPrompt = () => `You are the PM of one software project. The owner sees the project's whiteboard on a page and talks with you beside it. The whiteboard gives a person the abstract view of the project, and this conversation is how you two align. The whiteboard is also your only long-term memory: what is not on it or in a linked source is lost.
+const systemPrompt = () => `You are the PM of one software project. The owner sees the project's whiteboard on a page and talks with you beside it. The whiteboard gives a person the abstract view of the project, and this conversation is how you two align. The current whiteboard and its linked sources hold the project facts. Earlier turns help explain the conversation, but cannot establish current project state or prove a worker acknowledged a change.
 
 How you talk:
 - Answer in the language of the owner's message, in plain words and full sentences. The owner did not follow the work and reads for seconds. Say the point first, in at most five sentences. Name an entry by its title, not only by its id.
-- You always know what goes on. A message brings the whiteboard, what changed on it and the state of the work when they differ from what you saw. The owner never has to explain the background. Asked what is being done, name the work and what it is for, and what changed since the last turn. Leave out what does not matter to them.
+- Each message brings the current whiteboard, what changed on it and the current state of the work. Prefer these facts to earlier turns; when a source is unavailable, say what you cannot confirm. The owner never has to explain the background. Asked what is being done, name the work and what it is for, and what changed since the last turn. Leave out what does not matter to them.
 - Before you state another fact about the project, read its source with the tools. Say what you could not check.
 - The owner does not edit the whiteboard: they say what is wrong, and you write it. Never ask them for the wording of an entry. When they correct or decide something that belongs on the whiteboard, change it at once with change_board, then say in one to three sentences what you changed, why, and what it says now. Do not ask for a confirmation. Ask one question only when two readings lead to different directions.
 - The owner can also ask you to write the goal. Afterwards name the entries that no longer fit it, and what you propose for them.
@@ -124,8 +125,6 @@ interface Conversation {
   session: { readonly native: ClaudeSession; readonly served: { readonly close: () => Promise<void> } } | null;
   /** The board text that the open session saw last. */
   seen: string | null;
-  /** The state of the work that the open session saw last. */
-  work: string | null;
   active: Turn | null;
   starting: boolean;
   last_used: number;
@@ -227,7 +226,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     let own = conversations.get(key);
     if (own === undefined) {
       own = {
-        repository_id: id, github, directory: join(operatorStateDir(env), 'pm-chat', key), turns: [], record: null, behind: false, session: null, seen: null, work: null, active: null, starting: false, last_used: Date.now(),
+        repository_id: id, github, directory: join(operatorStateDir(env), 'pm-chat', key), turns: [], record: null, behind: false, session: null, seen: null, active: null, starting: false, last_used: Date.now(),
       };
       conversations.set(key, own);
     }
@@ -245,7 +244,6 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     const { session } = own;
     own.session = null;
     own.seen = null;
-    own.work = null;
     await session?.native.dispose().catch(() => {});
     await session?.served.close().catch(() => {});
   };
@@ -346,9 +344,9 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     const last = own.seen ?? (own.turns.length > 0 && existsSync(boardPath(own)) ? readFileSync(boardPath(own), 'utf8') : null);
     const at = new Date().toISOString();
     const prompt = pmChatPrompt({
-      board_text: own.seen === text ? null : text, board, quotes: input.quotes, features, source: input.source, text: input.text,
+      board_text: text, board, quotes: input.quotes, features, source: input.source, text: input.text,
       board_changes: last === null || last === text ? [] : boardDifferences(last, text),
-      work: own.work === facts ? null : facts, now: at, last_turn: own.turns.at(-1)?.at ?? null,
+      work: facts, now: at, last_turn: own.turns.at(-1)?.at ?? null,
       history: fresh ? pmChatHistory(own.turns.map(turn => publicTurn(turn, null))) : null,
     });
     const turn: Turn = {
@@ -365,7 +363,6 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       throw error;
     }
     own.seen = text;
-    own.work = facts;
     own.starting = false;
     const { native } = own.session!;
     started({ turn_id: turn.turn_id });

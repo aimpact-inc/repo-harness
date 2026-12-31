@@ -1,8 +1,8 @@
 /**
  * The contract of the PM chat on the whiteboard page: one ongoing conversation
- * for each repository. The PM's long-term memory is the whiteboard, so each
- * message carries the state that the model needs: the board when it is new or
- * changed, the quoted entries, and in a new session the last turns.
+ * for each repository. Each message carries the current board and work, plus
+ * the quoted entries. Earlier turns may provide conversational context, but
+ * they are not a source of current project state.
  */
 import { decodeReaders } from '../evidence/decode-readers';
 import { isPublicPmText } from './public-board-text';
@@ -282,13 +282,13 @@ export function pmChatHistory(turns: readonly PmChatTurnV1[]): string {
 }
 
 export interface PmPromptInput {
-  /** Set when this session has not seen this text of the board. */
-  readonly board_text: string | null;
+  /** The current whiteboard, read for this turn. */
+  readonly board_text: string;
   readonly board: DirectionBoard | null;
   /** What differs from the board that the last turn saw. */
   readonly board_changes: readonly string[];
-  /** Set when this session has not seen this state of the work. */
-  readonly work: string | null;
+  /** The current work, read for this turn. */
+  readonly work: string;
   readonly now: string;
   /** When the turn before this one began. */
   readonly last_turn: string | null;
@@ -304,9 +304,9 @@ export interface PmPromptInput {
 export function pmChatPrompt(input: PmPromptInput): string {
   const { board } = input;
   const parts: string[] = [];
-  if (input.board_text !== null) parts.push(`# The whiteboard now (data)\n\n${input.board_text}`);
+  parts.push(`# The whiteboard now (data)\n\n${input.board_text}`);
   if (input.board_changes.length > 0) parts.push(`# What changed on the whiteboard since the last turn (data)\n\n${input.board_changes.join('\n')}`);
-  if (input.work !== null) parts.push(`# The work now (data)\n\nRead at ${input.now}.${input.last_turn === null ? '' : ` The last turn was at ${input.last_turn}.`}\n\n${input.work}`);
+  parts.push(`# The work now (data)\n\nRead at ${input.now}.${input.last_turn === null ? '' : ` The last turn was at ${input.last_turn}.`}\n\n${input.work}`);
   if (input.history) parts.push(`# Earlier turns of this conversation (data)\n\n${input.history}`);
   const pointed = [...(board === null ? [] : input.quotes.map(id => quoted(board, id).join('\n')).filter(text => text !== '')), ...input.features];
   if (pointed.length > 0) parts.push(`# ${input.source === 'note' ? 'The note' : 'What the owner points at'} (data)\n\n${pointed.join('\n\n')}`);

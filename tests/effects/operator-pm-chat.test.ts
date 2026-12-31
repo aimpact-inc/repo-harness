@@ -167,7 +167,7 @@ const reason = { why: 'The owner said so.', decided_by: 'owner', affects: 'nothi
 
 test('the owner corrects an entry, the PM changes the board, and the page has the change at once', async () => {
   const h = await start(async ({ input, call }) => {
-    if (!input.includes('live')) return 'Nothing to change.';
+    if (!input.endsWith('Do it with a live trial.')) return 'Nothing to change.';
     const answer = await call('change_board', { edits: [live], ...reason });
     expect(answer.isError).toBe(false);
     return 'P14 is a live trial now.';
@@ -184,10 +184,14 @@ test('the owner corrects an entry, the PM changes the board, and the page has th
   expect(readdirSync(join(h.harness, 'operator', 'whiteboard'))).toEqual([]);
   expect(h.github.argv.flat().some(arg => arg.includes('Live trial'))).toBe(false);
 
-  // The session goes on: the next message repeats neither the board, the work nor the earlier turn.
+  // The session goes on, but the next turn has its own current project facts.
   await h.say('Anything else?');
   expect(h.opened).toHaveLength(1);
-  expect(h.prompts[1]).toBe('# The owner says\n\nAnything else?');
+  expect(h.prompts[1]).toStartWith('# The whiteboard now (data)\n\n');
+  expect(h.prompts[1]).toContain('Live trial');
+  expect(h.prompts[1]).toContain('# The work now (data)');
+  expect(h.prompts[1]).not.toContain('Earlier turns');
+  expect(h.prompts[1]).toEndWith('# The owner says\n\nAnything else?');
 });
 
 test('a message carries the board, the quoted module with its entries, and after a restart the last turns', async () => {
@@ -212,7 +216,7 @@ test('a message carries the board, the quoted module with its entries, and after
   expect((await h.view()).turns).toHaveLength(2);
 });
 
-test('a message brings the state of the work when it is new or changed, and names what cannot be read', async () => {
+test('each message brings current work, even when it is unchanged, and names what cannot be read', async () => {
   const h = await start(() => 'ok');
   const row = (number: number, title: string, closed_at: string | null = null) => ({ number, title, labels: ['ready'], updated_at: '2026-12-31T06:00:00Z', closed_at });
   let open = [row(7, 'Pinned notes')];
@@ -221,7 +225,9 @@ test('a message brings the state of the work when it is new or changed, and name
   expect(h.prompts[0]).toContain('Open issues, last changed first:\n- #7 Pinned notes [ready] (changed 2026-12-31T06:00Z)\n\nIssues closed lately:\n- #6 Installer [ready] (closed 2026-12-31T05:00Z)');
   expect(h.prompts[0]).toContain('Open pull requests of the owner\'s account:\n- #12 Chat with the PM (checks failure, changes requested)\n\nMerged in the last days:\n- #11 First page (merged 2026-12-30T10:00Z)\n\nLocal branches without a pull request:\n- notes (uncommitted changes)');
   await h.say('And now?');
-  expect(h.prompts[1]).not.toContain('# The work now');
+  expect(h.opened).toHaveLength(1);
+  expect(h.prompts[1]).toContain('# The work now (data)');
+  expect(h.prompts[1]).toContain('Open issues, last changed first:\n- #7 Pinned notes [ready] (changed 2026-12-31T06:00Z)');
   open = [];
   await h.say('And now?');
   expect(h.prompts[2]).toContain('Open issues, last changed first:\n- none');
@@ -233,6 +239,10 @@ test('a message brings the state of the work when it is new or changed, and name
   await h.say('And now?');
   expect(h.prompts[4]).toContain("Open pull requests of the owner's account: not known now (gh_timeout).\n\nMerged in the last days: not known now (gh_timeout).\n\nLocal branches, some can have a pull request:\n- notes");
   expect(h.prompts[4]).not.toContain('- none');
+  await h.say('And now?');
+  expect(h.opened).toHaveLength(1);
+  expect(h.prompts[5]).toContain('Issues: not readable now.');
+  expect(h.prompts[5]).toContain("Open pull requests of the owner's account: not known now (gh_timeout).");
 });
 
 test('the session has only the served tools, and they reach one repository and one issue', async () => {
