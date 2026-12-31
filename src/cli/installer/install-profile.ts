@@ -1,6 +1,5 @@
 import { globalConfigurationPath, mutateGlobalConfiguration, restoreGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { retryWindowsSharingRace } from '../../effects/atomic-append';
-import { isDesktopRuntime } from './desktop';
 import { bunGlobalPackageRoot, expectedSkillProjections } from './skill-projection';
 import { configurationReceiptPath } from './configuration-ownership';
 import { expectedOf, hostConfigPaths, hostConfigPathsAt, hostPathKey, observeFile, putVault, readLedger, removeTarget, replaceTarget, resolveHostPath, writeLedger, type HostConfigPaths } from '../../effects/host-config/store';
@@ -583,20 +582,14 @@ export function effectiveSkillRoots(plugins: readonly PluginId[], env: NodeJS.Pr
   return [roots.codex, roots.claude, roots.pi].filter((root): root is string => root !== null);
 }
 
-/**
- * Only rh runtime files and the Bun package have whole-file snapshots. Desktop installs no Bun package, so it leaves the
- * global Bun files out: a rollback would undo what another process did there. It still removes the retired command.
- */
-export function installProfileTransactionPaths(env: NodeJS.ProcessEnv = process.env, desktop = isDesktopRuntime()): readonly string[] {
+/** Only rh runtime files and the Bun package have whole-file snapshots. */
+export function installProfileTransactionPaths(env: NodeJS.ProcessEnv = process.env): readonly string[] {
   const home = requireHome(env);
   const bunRoot = env.BUN_INSTALL ?? join(home, '.bun');
   return [
-    join(bunRoot, 'bin', RETIRED_CLI_NAME),
-    ...(desktop ? [] : [
-      ...['rh', 'archctx'].map(name => join(bunRoot, 'bin', name)),
-      ...['package.json', 'bun.lock', 'bun.lockb'].map(name => join(bunRoot, 'install/global', name)),
-      ...['repo-harness', ...ARCHCTX_PACKAGES].map(name => join(bunRoot, 'install/global/node_modules', name)),
-    ]),
+    ...['rh', RETIRED_CLI_NAME, 'archctx'].map(name => join(bunRoot, 'bin', name)),
+    ...['package.json', 'bun.lock', 'bun.lockb'].map(name => join(bunRoot, 'install/global', name)),
+    ...['repo-harness', ...ARCHCTX_PACKAGES].map(name => join(bunRoot, 'install/global/node_modules', name)),
     globalConfigurationPath(env), installProfileStatePath(env), configurationReceiptPath(home), hostConfigPaths(env).ledger,
     ...(process.platform === 'win32' ? [windowsProtectedHelperConfigPath()] : []),
   ];
@@ -789,8 +782,7 @@ function settleOrphanedTransactions(transactionRoot: string, env: NodeJS.Process
     if (owner === 'invalid' || exclusiveDirectoryLockOwnerLiveness({ lockPath: directory, pid: owner.pid, startTime: owner.startTime, token: '' }) !== 'dead') continue;
     for (const entry of readdirSync(directory)) {
       const host = /^\d+$/.test(entry) ? owner.paths[Number(entry)] : undefined;
-      // The stopped run can be of a CLI from before Desktop.
-      if (host !== undefined && installProfileTransactionPaths(env, false).includes(host)) settleTransactionCopy(join(directory, entry), host, env);
+      if (host !== undefined && installProfileTransactionPaths(env).includes(host)) settleTransactionCopy(join(directory, entry), host, env);
     }
     if (readdirSync(directory).every((entry) => entry === TRANSACTION_OWNER || entry === RETIRED_STAGED_SKILLS || (entry === SELF_IGNORE_NAME && isSelfIgnoreGuard(join(directory, entry))))) rmSync(directory, { recursive: true, force: true });
     else process.stderr.write(`[install] kept incomplete transaction for recovery: ${directory}\n`);

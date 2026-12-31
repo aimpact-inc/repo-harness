@@ -2,8 +2,6 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { checkLicenses, writeLicenses } from "./licenses.mjs";
-import { checkMacosMinimum } from "./macos-minimum.mjs";
 import { smoke } from "./smoke-cli.mjs";
 
 const desktop = resolve(import.meta.dir, "..");
@@ -34,7 +32,6 @@ function installRuntime(root) {
   run(root, process.execPath, "install", "--production", "--frozen-lockfile", "--ignore-scripts", "--backend", "copyfile");
   mkdirSync(join(root, "desktop"));
   copyFileSync(join(desktop, "cli.ts"), join(root, "desktop/cli.ts"));
-  copyFileSync(join(desktop, "scripts/install-host.mjs"), join(root, "desktop/install-host.mjs"));
   const bin = join(root, "bin");
   mkdirSync(bin);
   const windows = target === "windows";
@@ -55,13 +52,11 @@ try {
   const mac = target === "macos";
   const runtime = mac ? "Contents/Resources/rh" : "rh";
   const extension = target === "windows" ? ".zip" : ".tar.gz";
-  const archive = `repo-harness-desktop-${target}-${process.arch}${extension}`;
-  for (const file of [name, archive, archive + ".sha256"]) {
+  const archive = name + extension;
+  for (const file of [name, archive]) {
     if (existsSync(join(output, file))) throw new Error(`Use --out with a new directory. ${file} already exists.`);
   }
-  const licenses = mac ? "Contents/Resources/licenses" : "licenses";
   installRuntime(join(app, runtime));
-  writeLicenses(join(app, licenses), join(app, runtime));
   if (mac) {
     run(stage, "codesign", "--force", "--sign", "-", app);
   }
@@ -70,19 +65,11 @@ try {
   const unpacked = mkdtempSync(join(tmpdir(), "rh-desktop-"));
   try {
     run(unpacked, "tar", "-xf", join(scratch, archive));
-    if (mac) {
-      run(unpacked, "codesign", "--verify", "--deep", "--strict", name);
-      const { macos } = await Bun.file(join(desktop, "nsh.json")).json();
-      checkMacosMinimum(join(unpacked, name), macos.infoPlist.LSMinimumSystemVersion);
-    }
-    checkLicenses(join(unpacked, name, licenses), join(unpacked, name, runtime));
+    if (mac) run(unpacked, "codesign", "--verify", "--deep", "--strict", name);
     await smoke(join(unpacked, name, runtime), unpacked);
   } finally {
     rmSync(unpacked, { recursive: true, force: true });
   }
-  const hash = new Bun.CryptoHasher("sha256");
-  for await (const chunk of Bun.file(join(scratch, archive)).stream()) hash.update(chunk);
-  writeFileSync(join(output, archive + ".sha256"), hash.digest("hex") + "\n", { flag: "wx" });
   renameSync(app, join(output, name));
   renameSync(join(scratch, archive), join(output, archive));
   console.log(`Packaged ${join(output, archive)}`);

@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer, type Server, type Socket } from 'node:net';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import {
   createAgentSession, createCodemodeExtension, DefaultResourceLoader, getPackageDir,
@@ -1747,27 +1747,6 @@ describe('Pi hook child boundary', () => {
     child.close();
     expect((await pending)?.message).toBe('PI_HOOK_CANCELLED');
     await expect(child.call(request)).rejects.toThrow('PI_HOOK_CANCELLED');
-  });
-
-  test.skipIf(process.platform === 'win32')('the Desktop package runs its hooks with its own Bun when PATH has none', () => {
-    const root = tmpWorkspace('pi-desktop-package');
-    const repo = join(import.meta.dir, '..');
-    cpSync(join(repo, 'src'), join(root, 'src'), { recursive: true });
-    writeFileSync(join(root, 'package.json'), readFileSync(join(repo, 'package.json')));
-    symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'), 'dir');
-    mkdirSync(join(root, 'bin'));
-    mkdirSync(join(root, 'dist'));
-    symlinkSync(realpathSync(process.execPath), join(root, 'bin/bun'));
-    writeFileSync(join(root, 'dist/hook-entry.js'), `await Bun.stdin.text(); console.log(${JSON.stringify(JSON.stringify(wire))});`);
-    // The Pi extension creates its bridge in this way, without options.
-    writeFileSync(join(root, 'call.ts'), `import { PiHookBridge } from './src/pi/hook-bridge';
-const bridge = new PiHookBridge();
-console.log(JSON.stringify(await bridge.call(${JSON.stringify({ ...request, cwd: root })})));
-bridge.close();
-`);
-    const result = spawnSync(process.execPath, [join(root, 'call.ts')], { cwd: root, encoding: 'utf8', env: { HOME: root, PATH: '/nonexistent' } });
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual(wire);
   });
 
   test('a missing Bun binary blocks execution', async () => {

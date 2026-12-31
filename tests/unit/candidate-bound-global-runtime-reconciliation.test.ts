@@ -1,4 +1,3 @@
-import { desktopInstallerCommand, hasDesktopArchive } from '../../src/cli/installer/desktop';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -1401,8 +1400,6 @@ function checkpoint(step: string) {
       expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
       const runtime = JSON.parse(result.stdout) as { lines: string[] };
       expect(runtime.lines.filter((line) => /^\d+ leftovers \(\d+ removable\)\. Run: rh upgrade$/.test(line))).toHaveLength(1);
-      // One line names the Desktop installer on a CLI-only host that can run Desktop.
-      expect(runtime.lines.filter((line) => line === `[update] Desktop is available for this host. To install it: ${desktopInstallerCommand()}`)).toHaveLength(hasDesktopArchive() ? 1 : 0);
       // The registered-repo line follows the leftover summary.
       expect(runtime.lines.at(-1)).toMatch(/^Registered repos: \d+ of \d+ have pending project upgrade work.* Preview: rh upgrade --registered(\. Apply: rh upgrade --registered --apply --expected-revision sha256:[0-9a-f]{64})?$/);
       expect(readFileSync(bunLog, 'utf-8')).toContain(`${candidateRoot}/src/cli/index.ts upgrade --summary-line`);

@@ -17,10 +17,10 @@
 
 ## Kurulum
 
-Repo Harness Desktop, Bun ile birlikte genel `rh` komutunu ve ajan entegrasyonunu sağlar. Git ve Bash veya Git for Windows gereklidir. Desktop ve CLI güncellemeleri için aynı betiği tekrar çalıştırın.
+**Ön koşullar:** bir Git çalışma ağacı, [Bun](https://bun.sh) ≥ 1.4.0 (kurulum betiği sizin yerinize kurar veya günceller) ve host hazırlığı için [`hc`](https://herdr.dev/) (herdr-core). macOS/Linux için `bash`, Windows için Git for Windows gerekir. Node.js gerekmez. Ayrıntılar için [README.md](README.md#quick-start) dosyasına bakın.
 
 ```bash
-# 1. Repo Harness Desktop
+# 1. Install the CLI and user-level hook adapters
 curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.sh | sh
 ```
 
@@ -28,6 +28,8 @@ curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/insta
 # Windows (PowerShell)
 irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex
 ```
+
+Bun zaten kuruluysa bunun yerine `bunx -p repo-harness@latest rh install` komutunu çalıştırın.
 
 Seçili ana makinelerin kullanıcı dosyalarına `global-working-rules` ve `harness-workflow` bloklarını eklemek için `rh update --report-language follow` çalıştırın. İkinci blok yalnızca `.ai/harness/policy.json` içeren depolarda geçerlidir. Depo kuralları önceliklidir. Kişisel talimatları işaretlerin dışında tutun. Her ana makineyi `rh setup check` ile denetleyin.
 
