@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
@@ -267,7 +268,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       seen: () => own.seen, saw: (text) => { own.seen = text; },
       source: () => own.active?.source ?? null,
       changed: (change) => { own.active?.changes.push(change); },
-      home, ports: options.work_ports(id), turns: () => own.turns.map(turn => publicTurn(turn, null)),
+      home: env.HOME ?? homedir(), ports: options.work_ports(id), turns: () => own.turns.map(turn => publicTurn(turn, null)),
       acted: (action) => { own.active?.actions.push({ ...action, text: publicPmText(action.text) }); },
       settle: (run) => {
         const running = run(AbortSignal.any([closing.signal, AbortSignal.timeout(PM_CHAT_TURN_TIMEOUT_MS)]));
