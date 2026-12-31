@@ -14,6 +14,7 @@ import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
 import { verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
+import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { mailboxClientRequest, mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
 import {
@@ -3643,6 +3644,45 @@ describe('persistent project PM input queue', () => {
     setRepoHarnessAccessMode(path, 'read_only', { env: daemon.env });
     expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
   });
+
+  test.skipIf(process.platform === 'win32')('Supervisor PM driver wakes on startup and after accepted socket inputs, with no fabricated default', async () => {
+    const daemon = makeDaemon();
+    const { registration_id } = pmProject(daemon);
+    const { bbs } = bbsFixture();
+    const first = { op: 'pm_input_accept', registration_id, request_id: randomUUID(), text: 'first', quotes: [] };
+    const second = { ...first, request_id: randomUUID(), text: 'second' };
+    const status = (r: typeof first) => ({ op: 'pm_input_status', registration_id, request_id: r.request_id });
+    const socket = daemon.paths.socketPath;
+    const mask = process.umask();
+    const noDriver = await startSupervisor(daemon.env, { bbs });
+    try {
+      expect(await rpcOk<PmInputReceipt>(socket, daemon.supervisorKey(), first)).toMatchObject({ state: 'queued', attempt_id: null });
+      expect(await rpcOk(socket, daemon.supervisorKey(), status(first))).toMatchObject({ state: 'queued', attempt_id: null });
+    } finally { await noDriver.close(); process.umask(mask); }
+    const ran: string[] = [];
+    const supervisor = await startSupervisor(daemon.env, { bbs }, undefined, async row => {
+      ran.push(row.request_id);
+      return { state: 'completed' };
+    });
+    try {
+      const key = daemon.supervisorKey();
+      async function completed(request: typeof first) {
+        for (let i = 0; i < 100; i++) {
+          const receipt = await rpcOk<PmInputReceipt>(socket, key, status(request));
+          if (receipt.state === 'completed') return receipt;
+          await Bun.sleep(30);
+        }
+        throw new Error('Supervisor PM processing fixture deadline');
+      }
+      await completed(first);
+      expect(ran).toEqual([first.request_id]);
+      // The normal RPC helper disconnects after receipt. The Supervisor owns work, not that socket.
+      expect(await rpcOk<PmInputReceipt>(socket, key, second)).toMatchObject({ state: 'queued' });
+      const done = await completed(second);
+      expect(await rpcOk(socket, key, second)).toEqual(done);
+      expect(ran).toEqual([first.request_id, second.request_id]);
+    } finally { await supervisor.close(); process.umask(mask); }
+  }, 30_000);
 
   test.skipIf(process.platform === 'win32')('supervisor socket keeps accepted inputs durable across restart and refuses unverified identity', async () => {
     const daemon = makeDaemon();

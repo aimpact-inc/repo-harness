@@ -161,7 +161,8 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readonly paths: MailboxServicePaths;
   /** The producer handle lives only in the Supervisor process while the service owns the lock. */
   readonly bbsCache: T | null;
-  claimPmInput(registrationId: string, signal: AbortSignal): Promise<PmInputRow | null>;
+  pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
+  claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
   settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, state: 'completed' | 'unknown'): boolean;
   verifyBbsContext(repositoryId: string, signal: AbortSignal): Promise<boolean>;
   readBbsCounts(repositoryId: string): BbsCountsV1 | null;
@@ -1141,7 +1142,7 @@ function attachConnection(
   access: MailboxBbsAccess,
   supervisorDigest: string,
   sockets: Set<Socket>,
-  notify: (op: string) => void,
+  notify: (op: string, result: unknown) => void,
   { watchAttention, cosign }: Pick<MailboxServiceOptions, 'watchAttention' | 'cosign'>,
   readExecutionSlots: ExecutionSlotReader,
   serviceClosing: AbortSignal,
@@ -1228,14 +1229,14 @@ function attachConnection(
         if (result instanceof Promise) {
           void result.then(
             value => {
-              notify(typeof parsed.op === 'string' ? parsed.op : '');
+              notify(typeof parsed.op === 'string' ? parsed.op : '', value);
               write({ id, ok: true, result: value });
             },
             (error: unknown) => write({ id, ok: false, error: serviceErrorCode(error) }),
           );
           continue;
         }
-        notify(typeof parsed.op === 'string' ? parsed.op : '');
+        notify(typeof parsed.op === 'string' ? parsed.op : '', result);
         write({ id, ok: true, result });
       } catch (error) {
         write({ id, ok: false, error: serviceErrorCode(error) });
@@ -1248,6 +1249,8 @@ export type SupersedeMailboxMessage = (messageId: string) => MailboxMessageRecor
 
 export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort> {
   readonly bbs?: MailboxBbsPort;
+  /** Advisory wake only after a durable PM request mutation has succeeded. */
+  readonly onPmInputChanged?: (repositoryId: string) => void;
   /** Only the local Supervisor supplies this port. Disconnect and service close abort the call without waiting for it. */
   readonly cosign?: MailboxCosignPort;
   /** The explicit read port skips cache creation. Otherwise the daemon supplies its cache factory. */
@@ -1337,8 +1340,11 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     };
     const readTargets = createConversationReader(activeStore, env);
     const activeServer = createServer((socket) => {
-      attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, op => {
+      attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, (op, result) => {
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
+        if ((op === 'pm_input_accept' || op === 'pm_input_cancel_stale') && isRecord(result) && typeof result.repository_id === 'string') {
+          try { options.onPmInputChanged?.(result.repository_id); } catch { /* Committed receipt is still successful. */ }
+        }
       }, options, readExecutionSlots, closing.signal, readTargets, env);
     });
     server = activeServer;
@@ -1374,11 +1380,13 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
   return {
     paths,
     get bbsCache() { return closed ? null : bbsCache; },
-    async claimPmInput(registrationId, signal) {
+    pendingPmInputHeads() { return closed ? [] : openStore.pendingPmInputHeads(); },
+    async claimPmInput(registrationId, signal, expected) {
       if (closed) return null;
       const verified = await verifiedPmInputScope(registrationId, env, signal);
       if (closed || signal.aborted || !verified) return null;
-      return verified.withCurrent(scope => openStore.claimPmInput(scope, randomUUID()));
+      return verified.withCurrent(scope => expected && (scope.repository_id !== expected.repository_id || scope.repo_key !== expected.repo_key)
+        ? null : openStore.claimPmInput(scope, randomUUID()));
     },
     settlePmInput(scope, requestId, attemptId, state) {
       return !closed && openStore.settlePmInput(scope, requestId, attemptId, state);

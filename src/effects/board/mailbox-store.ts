@@ -485,6 +485,13 @@ export class MailboxStore {
     ).get(repositoryId);
   }
 
+  /** A local scan of each repo's first unsettled input, not a second queue. */
+  pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[] {
+    return this.db.query<Pick<PmInputScope, 'repository_id' | 'repo_key'>, []>(
+      "SELECT p.repository_id,p.repo_key FROM pm_inputs p WHERE p.state='queued' AND NOT EXISTS (SELECT 1 FROM pm_inputs earlier WHERE earlier.repository_id=p.repository_id AND earlier.seq<p.seq AND earlier.state NOT IN ('completed','cancelled')) ORDER BY p.seq",
+    ).all();
+  }
+
   private pmReceipt(row: PmInputRow, scope: PmInputScope): PmInputReceipt {
     const { seq, repository_id, pm_id, request_id, state, attempt_id, config_revision } = row;
     let blocked_reason: PmInputBlockedReason = null;

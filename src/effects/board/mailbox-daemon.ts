@@ -2,6 +2,7 @@ import { observeMailboxQuestions } from './attention-inbox/ask-recovery';
 import type { ExecutionSlotReader } from '../../core/board/seats-dispatch/execution-slots';
 import { BbsCacheError, openBbsCache, type BbsCache } from './bbs-cache';
 import { activeScope } from './mailbox-bbs-access';
+import { startPmProcessing, type SupervisorPmExecutor } from './pm-processing';
 import { startMailboxService, type MailboxServiceOptions, type StartedMailboxService } from './mailbox-service';
 import type { MailboxWakeDispatcherOptions } from './mailbox-wake-dispatcher';
 import {
@@ -49,13 +50,14 @@ export interface SupervisorBoardOptions {
 }
 
 /** The mailbox owns admission. Stop all windows before closing their delivery service. */
-export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache>, board?: SupervisorBoardOptions) {
+export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache>, board?: SupervisorBoardOptions, pm?: SupervisorPmExecutor) {
   assertSupervisorLauncher(env);
   const local = supervisorEnvironment(env);
   const shutdown = new AbortController();
   const initial = board?.initial === undefined ? undefined : await selectSupervisorWatch(board.initial, local, shutdown.signal);
   let scheduler: ReturnType<typeof createBoardSupervisor> | undefined;
   let refreshing: Promise<void> | undefined;
+  let processing: ReturnType<typeof startPmProcessing> | undefined;
   function refresh() {
     if (shutdown.signal.aborted || !service.bbsCache) return;
     return refreshing ??= service.bbsCache.refresh(shutdown.signal).catch(() => {
@@ -64,6 +66,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   }
   const service: StartedMailboxService<BbsCache> = await startMailboxService(env, {
     ...options,
+    onPmInputChanged: id => { processing?.wake(id); options.onPmInputChanged?.(id); },
     openBbsCache: options.bbs === undefined ? options.openBbsCache ?? openBbsCache : undefined,
     reconcileDelivery: (delivery, supersede) => {
       void refresh();
@@ -81,6 +84,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   async function initialize() {
     if (!service.bbsCache && options.bbs === undefined) process.stderr.write('supervisor_bbs_unavailable\n');
     await refresh();
+    if (pm) processing = startPmProcessing(service, local, pm);
     if (!board) return;
     const cache = service.bbsCache;
     const restart = await board.compose.createRestart?.({
@@ -110,7 +114,9 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   async function stop() {
     shutdown.abort();
     try {
-      await Promise.all([scheduler?.close(), refreshing]);
+      const results = await Promise.allSettled([scheduler?.close(), refreshing, processing?.close()]);
+      const rejected = results.find(result => result.status === 'rejected');
+      if (rejected?.status === 'rejected') throw rejected.reason;
     } finally {
       await service.close();
     }
