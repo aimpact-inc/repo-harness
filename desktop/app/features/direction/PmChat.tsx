@@ -1,5 +1,6 @@
 import { List, openUrl, platform, Text, View } from "nsh";
 import { PM_CHAT_TEXT_MAX_CHARS, type PmChatChange, type PmChatQuote, type PmChatTurnV1 } from "@rh/core/operator/pm-chat";
+import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
 import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
 import { refusalText } from "../../api/refusal-text";
 import type { OperatorWriteFailure } from "../../api/write-result";
@@ -19,6 +20,8 @@ import {
   Spinner,
 } from "../../ui";
 import type { EntryPlan } from "../architecture/architecture-plan";
+import type { FeatureTreeRead } from "../feature-tree/feature-tree-api";
+import { FeatureQuote } from "../feature-tree/FeatureTreeView";
 import { pmChatText, pmChatTooLong, type PmChat } from "./pm-chat-api";
 
 const OWN_REFUSALS = [
@@ -39,7 +42,8 @@ const openLink = (url: string) => {
   if (url.startsWith("https://")) void openUrl(url).catch(() => {});
 };
 
-const quoteText = ({ id, title }: PmChatQuote) => (id === GOAL ? `${t("direction.goal")}: ${title}` : `${id} ${title}`);
+const quoteText = ({ id, title }: PmChatQuote) =>
+  id === GOAL ? `${t("direction.goal")}: ${title}` : id.startsWith(FEATURE_LABEL_PREFIX) ? title : `${id} ${title}`;
 
 /** The board writes the standing in its own words, the page in the language of the reader. */
 const STANDINGS = { "Decided · Owner": "owner", "Decided · PM": "pm", Assumed: "assumed", Open: "open" } as const;
@@ -150,7 +154,7 @@ function pinnedTo(board: DirectionBoard, on: string | null): string {
 }
 
 /** What the owner points at: the whole entry while it is the last pressed one, else one line. */
-function Quoted(props: PmChatPanelProps & { readonly id: string; readonly board: DirectionBoard }) {
+function Quoted(props: Omit<PmChatPanelProps, "tree"> & { readonly id: string; readonly board: DirectionBoard }) {
   const chat = props.chat;
   const entry = (): BoardEntry | null => props.board.entries.find((each) => each.id === props.id) ?? null;
   const below = (id: string): number =>
@@ -253,6 +257,7 @@ export interface PmChatPanelProps {
   readonly chat: PmChat;
   /** Null while the text has a fault. The PM can repair it, and there is nothing to point at. */
   readonly board: DirectionBoard | null;
+  readonly tree: FeatureTreeRead | null;
   readonly selected: string | null;
   readonly onSelect: (id: string | null) => void;
   readonly onPlan?: (plan: EntryPlan) => void;
@@ -292,15 +297,27 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
       <If when={chat.unread()}>
         <Text testID="pm-unread" class="text-xs text-warning-text">{t("pm.unread")}</Text>
       </If>
-      <If when={props.board}>
-        {(board) => (
-          <Each of={chat.quotes()} key={(id) => id}>
-            {(id) => (
-              <Quoted chat={chat} board={board()} selected={props.selected} onSelect={props.onSelect} onPlan={props.onPlan} id={id()} />
-            )}
-          </Each>
+      <Each of={chat.quotes()} key={(id) => id}>
+        {(id) => (
+          <If
+            when={id().startsWith(FEATURE_LABEL_PREFIX)}
+            else={
+              <If when={props.board}>
+                {(board) => (
+                  <Quoted chat={chat} board={board()} selected={props.selected} onSelect={props.onSelect} onPlan={props.onPlan} id={id()} />
+                )}
+              </If>
+            }
+          >
+            <FeatureQuote
+              id={id().slice(FEATURE_LABEL_PREFIX.length)}
+              tree={props.tree}
+              open={chat.quotes().at(-1) === id()}
+              onRemove={() => chat.unquote(id())}
+            />
+          </If>
         )}
-      </If>
+      </Each>
       <If when={chat.failure()}>
         {(failure) => (
           <Alert testID="pm-failure" variant="destructive" live>

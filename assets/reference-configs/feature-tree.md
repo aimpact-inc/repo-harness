@@ -20,7 +20,7 @@ The tree is one file, `docs/feature-tree.yaml`. It lies in the repository and no
 | State: how far it is | shipped, waits for a release, in work | Computed. Nobody writes it. |
 | Action: the work | issues, pull requests, order, assignee | GitHub. The issue names its feature. |
 
-An issue names its feature with the label `feature:<id>`. One issue has one feature. If work has no feature, ask the PM before you start: the tree or the work is wrong. Repairs and internal work that change nothing for the user need no feature.
+An issue names its feature with the label `feature:<id>`. One issue has one feature. A pull request without such an issue carries the label itself, and it can carry several. If work has no feature, ask the PM before you start: the tree or the work is wrong. Repairs and internal work that change nothing for the user need no feature.
 
 ## Format
 
@@ -52,6 +52,7 @@ needs:
 - **An id never changes,** also when the feature gets a new name or another parent. Issues, tests and journeys point at it.
 - **Only a feature in work needs `story`, `scenarios` and `excludes`.** For a later feature the name is enough.
 - **Cancel, do not delete.** Write `cancelled` with a `reason`, the pull request that removed the code (`removed_by`) and, if there is one, the condition to `look_again`.
+- **`package` is the start of the name of the release file** that brings the feature to users, for example `my-app`. Write it on a need or a feature that has its own package. It counts for everything below. Without it, every release counts.
 - Write in the language of the owner, in plain words. The field names stay as shown.
 
 The parts come from known methods: the levels from the feature tree of requirements work, the first level and the journey from user story mapping, the sentence from the user story, and `given`, `when`, `then` from Gherkin.
@@ -68,13 +69,13 @@ A scenario checks one feature. A journey checks that several features work toget
 
 | State | Condition |
 | --- | --- |
-| Shipped | The merged work is in a release, in a package that users can install |
-| Waits for a release | The work is merged, and no such package has it |
-| In work | An issue or a pull request of the feature is open, and nothing of it is released |
-| Cancelled | The PM cancelled it, and its code is gone or never existed |
+| Shipped | Merged work is in the newest release, and the release has the `package` |
+| In work | Nothing is shipped, and an issue or a pull request is open. An issue with the label `status:deferred` does not count |
+| Waits for a release | The work is merged, and nothing is open or shipped |
+| Cancelled | The PM cancelled it |
 | Not started | None of these |
 
-A version tag alone does not mean shipped. A part that has its own package, such as a desktop app, is shipped only when the release has that package. Only the lowest features have a state of their own. A box above them shows the sums. If a source cannot be read, the state is unknown, never zero.
+The Desktop app computes the states from the labels, and shows them with the tree on the Direction page. Only the lowest features have a state of their own. A box above them shows the sums. If a source cannot be read, the state is unknown, never zero.
 
 ## When a decision is settled
 

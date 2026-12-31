@@ -8,6 +8,7 @@ import * as architecture from "./architecture";
 import * as architectureHistory from "./architecture-history";
 import * as direction from "./direction";
 import * as docs from "./docs";
+import * as featureTree from "./feature-tree";
 import * as pmChat from "./pm-chat";
 import * as tools from "./tools";
 import * as setup from "./setup";
@@ -34,6 +35,7 @@ const en = {
   ...architecture.en,
   ...architectureHistory.en,
   ...direction.en,
+  ...featureTree.en,
   ...pmChat.en,
   ...docs.en,
   ...tools.en,
@@ -61,6 +63,7 @@ const zh: Readonly<Record<OperatorMessageKey, string>> = {
   ...architecture.zh,
   ...architectureHistory.zh,
   ...direction.zh,
+  ...featureTree.zh,
   ...pmChat.zh,
   ...docs.zh,
   ...tools.zh,

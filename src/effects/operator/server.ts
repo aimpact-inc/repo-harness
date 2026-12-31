@@ -11,8 +11,10 @@ import { startBotAccessCollector, type BotAccessCacheV1 } from './bot-access';
 import { startDocsCollector, type DocsRepositoryCache } from './docs-collector';
 import { startTestsCollector, type TestsRepositoryCache } from './tests-collector';
 import { startDirectionCollector, type DirectionRepositoryCache } from './direction-collector';
-import { createDirectionRead } from './direction-reads';
+import { createDirectionRead, createFeatureTreeRead } from './direction-reads';
+import { startFeatureTreeCollector, type FeatureTreeCache } from './feature-tree-collector';
 import { OPERATOR_DIRECTION_ROUTE } from '../../core/operator/direction';
+import { OPERATOR_FEATURE_TREE_ROUTE } from '../../core/operator/feature-tree-view';
 import { startArchitectureMapCollector, type ArchitectureConstraintEvidence, type ArchitectureMapRepositoryCache } from './architecture-map-collector';
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../core/operator/architecture-map';
 import type { DocsRemoteMismatchV1 } from '../../core/operator/docs';
@@ -113,6 +115,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'docs_tree', method: 'GET', pattern: OPERATOR_DOCS_TREE_ROUTE.source, write: false }),
   Object.freeze({ id: 'docs_file', method: 'GET', pattern: OPERATOR_DOCS_FILE_ROUTE.source, write: false }),
   Object.freeze({ id: 'direction', method: 'GET', pattern: OPERATOR_DIRECTION_ROUTE.source, write: false }),
+  Object.freeze({ id: 'feature_tree', method: 'GET', pattern: OPERATOR_FEATURE_TREE_ROUTE.source, write: false }),
   // The PM chat: one restricted session for each repository, whose only write is the whiteboard issue.
   Object.freeze({ id: 'pm_chat', method: 'GET', pattern: OPERATOR_PM_CHAT_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true }),
@@ -189,7 +192,8 @@ export interface OperatorServerOptions {
   readonly tests_collector?: boolean;
   /** Direction board cache reader by repository id; never calls GitHub on GET. */
   readonly read_direction?: (repositoryId: string) => DirectionRepositoryCache;
-  /** Start the in-process direction board collector (operator serve). Ignored when a cache reader is injected. */
+  readonly read_feature_tree?: (repositoryId: string) => FeatureTreeCache;
+  /** Start the in-process collectors of the direction board and the feature tree (operator serve). An injected cache reader replaces its collector. */
   readonly direction_collector?: boolean;
   /** Architecture map cache reader by repository id. GET serves only this cache; it runs no archctx or git. */
   readonly read_architecture_map?: (repositoryId: string) => ArchitectureMapRepositoryCache;
@@ -330,11 +334,12 @@ export async function startOperatorServer(
   // The collectors start below, after the write routes; a request arrives only after both.
   const readGithub = (id: string) => (options.pm_chat?.read_github ?? devActivity?.read_github)?.(id);
   const readDocsCache = (id: string) => (options.read_docs ?? docs?.read ?? (() => ({ state: 'unavailable', reason: 'docs_pending' }) as const))(id);
+  const readFeatureTreeCache = (id: string) => (options.read_feature_tree ?? featureTree?.read ?? (() => ({ state: 'unavailable', reason: 'direction_pending' }) as const))(id);
   const whiteboard = createWhiteboardStore({ env: options.env, read_github: readGithub, run_process: options.pm_chat?.run_process });
   let pmChat: PmChatHost | null = null;
   const pmChatHost = (): PmChatHost => {
     pmChat ??= createPmChatHost({
-      env: options.env, ...options.pm_chat, store: whiteboard, read_github: readGithub, read_docs: readDocsCache,
+      env: options.env, ...options.pm_chat, store: whiteboard, read_github: readGithub, read_docs: readDocsCache, read_features: readFeatureTreeCache,
       read_work: createPmWorkRead({
         env: options.env, read_github: readGithub, run_process: options.pm_chat?.run_process,
         read_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot,
@@ -570,6 +575,7 @@ export async function startOperatorServer(
       || readProgress(read)
       || readDocs(read)
       || readDirection(read)
+      || readFeatureTree(read)
       || readPmChat(read)
       || await readPages(read)
       || await questions.read(read)
@@ -617,17 +623,14 @@ export async function startOperatorServer(
   const tests = options.tests_collector && !options.read_tests
     ? startTestsCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot })
     : null;
-  const direction = options.direction_collector && !options.read_direction
-    ? startDirectionCollector({
-      env: options.env,
-      read_github: devActivity?.read_github
-        ?? ((id) => {
-          // A snapshot that was collected leaves out only a repository that it could not read.
-          const activity = (options.read_dev_activity ?? unavailableDevActivitySnapshot)();
-          return activity.status === 'unavailable' ? undefined : activity.repositories.find(repository => repository.repository_id === id)?.github ?? null;
-        }),
-    })
-    : null;
+  const collectorGithub = devActivity?.read_github
+    ?? ((id: string) => {
+      // A snapshot that was collected leaves out only a repository that it could not read.
+      const activity = (options.read_dev_activity ?? unavailableDevActivitySnapshot)();
+      return activity.status === 'unavailable' ? undefined : activity.repositories.find(repository => repository.repository_id === id)?.github ?? null;
+    });
+  const direction = options.direction_collector && !options.read_direction ? startDirectionCollector({ env: options.env, read_github: collectorGithub }) : null;
+  const featureTree = options.direction_collector && !options.read_feature_tree ? startFeatureTreeCollector({ env: options.env, read_github: collectorGithub }) : null;
   const architectureMap = options.architecture_map_collector && !options.read_architecture_map
     ? startArchitectureMapCollector({
       env: options.env,
@@ -666,6 +669,7 @@ export async function startOperatorServer(
   const collectedDirection = options.read_direction ?? direction?.read ?? (() => ({ state: 'unavailable', reason: 'direction_pending' }) as const);
   const latestDirection = (id: string) => whiteboard.latest(id, collectedDirection(id));
   const readDirection = createDirectionRead(latestDirection);
+  const readFeatureTree = createFeatureTreeRead(readFeatureTreeCache);
   const noteWatch = direction === null && options.pm_chat?.note_interval_ms === undefined ? null : startNoteWatch({
     env: options.env, read_board: latestDirection, read_github: readGithub, run_process: options.pm_chat?.run_process,
     view: id => pmChatHost().view(id),
@@ -701,6 +705,7 @@ export async function startOperatorServer(
       void docs?.close();
       void tests?.close();
       void direction?.close();
+      void featureTree?.close();
       void architectureMap?.close();
       void boardObserver?.close();
       rejectListen(error);
@@ -732,7 +737,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), noteWatch?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), pmChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), featureTree?.close(), noteWatch?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), pmChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

@@ -259,6 +259,10 @@ The whiteboard is a page of its own and stands first among the pages of a projec
 | Panel folded or opened, goal editor | Instant swap | Identical |
 | Refused message or goal | `Alert` `destructive` `live`; the text stays in the field | Identical |
 
+### Feature tree (`app/features/feature-tree/`)
+
+A switch at the start of the control row of the whiteboard page changes between the whiteboard and the feature tree. The conversation with the PM stays beside both. The goal stands in the middle and the user needs to both sides, in the order of the file. A box with parts shows how many features below it are in each state; only a lowest feature has a state of its own. A cancelled one counts nowhere and hides behind one line. A press on a box points at it, as on the whiteboard, and the card in the panel shows its story, its scenarios and its limits. The round control on the outer edge opens and closes a box and points at nothing. One branch is open at a time. When the canvas is too narrow, the columns far from the open end leave first, and the path above the canvas leads back. An open need shows its user journey, and the boxes on it carry the numbers of the steps.
+
 ### Agent settings and tool catalog motion inventory (`app/features/settings/`, `app/components/ToolGroup.tsx`, #4110 b6)
 
 | State change | Tool and tokens | Reduced motion |
