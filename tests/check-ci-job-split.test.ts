@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { analyzeAffectedTests, discoverDailyInputs, localImportClosure, selectAffectedTests, selectCoverage } from '../scripts/select-ci-coverage';
+import { analyzeAffectedTests, discoverDailyInputs, localImportClosure, selectAffectedTests, selectCoverage, parseRawDiff, type RawDiffRecord } from '../scripts/select-ci-coverage';
 import { auditDroppedTests } from '../scripts/ci-edge-audit';
+import { sourceKey, type PathReference } from '../scripts/ci-path-consumers';
 import { replayNeedsSource } from '../scripts/replay-ci-coverage';
 import { changelogPreamble, checkReleasedSections, fragmentMessage, releasedSections, sectionDrift, unreleasedHeading, withoutUnreleasedSection } from '../scripts/check-changelog-released-sections';
 import { assemble, FRAGMENT_PATH_FORM, fragmentPaths, isFragmentPath, KEPT_FILE, parseFragment, renderSection } from '../scripts/changelog-fragments';
@@ -89,6 +90,107 @@ describe('single affected verification and daily fallback', () => {
         expect(invalid.output).toBe('');
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('resolved static import specifiers do not read a different directory with the same name', async () => {
+    const root = 'docs/feature-tree.yaml';
+    const module = 'scripts/i18n/docs.ts';
+    const consumer = 'scripts/i18n/index.ts';
+    const moduleTest = 'tests/module.test.ts';
+    const dataTest = 'tests/data.test.ts';
+    const sources = new Map([
+      [root, 'schema: fixture'], [module, 'export {};'],
+      [consumer, "import './docs';"],
+      [moduleTest, "import '../scripts/i18n/index';"],
+      [dataTest, "readFileSync(join(import.meta.dir, '../docs/feature-tree.yaml'));"],
+    ]);
+    const selected = await analyzeAffectedTests([root], sources, []);
+    expect(selected.tests).toEqual([dataTest]);
+    const baseline = new Map([[root, new Set([consumer, dataTest])], [consumer, new Set([moduleTest])]]);
+    const moduleSource = sources.get(consumer)!;
+    const baselineReference = { path: 'docs', operation: 'literal' as const, rooted: false, start: moduleSource.indexOf("'./docs'"), end: moduleSource.indexOf("'./docs'") + "'./docs'".length };
+    const baselineRefs = new Map([[sourceKey(consumer, moduleSource), [baselineReference]]]);
+    const cut = await auditDroppedTests([root], [moduleTest], baseline, selected.graph, sources, new Map(), baselineRefs);
+    expect(cut.witnesses[0]?.reason).toBe('resolved-static-import');
+    expect(cut.edges[0]?.evidence?.[0]?.text).toBe("'./docs'");
+    // A legacy edge without the exact old source span, or with an additional
+    // old reference, cannot be excused solely by the new graph proof.
+    const opaque = await auditDroppedTests([root], [moduleTest], baseline, selected.graph, sources, new Map());
+    expect(opaque.witnesses[0]?.reason).not.toBe('resolved-static-import');
+    const competing = new Map([[sourceKey(consumer, moduleSource), [baselineReference, { ...baselineReference, start: 0, end: 5 }]]]);
+    const competingCut = await auditDroppedTests([root], [moduleTest], baseline, selected.graph, sources, new Map(), competing);
+    expect(competingCut.witnesses[0]?.reason).not.toBe('resolved-static-import');
+    const genuine = await analyzeAffectedTests([module], sources, []);
+    expect(genuine.tests).toContain(moduleTest);
+    // Directory-index imports keep the real module; unresolved or ambiguous
+    // targets preserve conservative aliases. A second real path literal is not
+    // removed merely because the same text appears in an import.
+    const directory = new Map(sources); directory.delete(module);
+    directory.set('scripts/i18n/docs/index.ts', 'export {};');
+    expect((await analyzeAffectedTests([root], directory, [])).tests).toEqual([dataTest]);
+    expect((await analyzeAffectedTests(['scripts/i18n/docs/index.ts'], directory, [])).tests).toContain(moduleTest);
+    const ambiguous = new Map(directory); ambiguous.set(module, 'export {};');
+    expect((await analyzeAffectedTests([root], ambiguous, [])).tests).toContain(moduleTest);
+    const unresolved = new Map(sources); unresolved.delete(module);
+    expect((await analyzeAffectedTests([root], unresolved, [])).tests).toContain(moduleTest);
+    const actualData = new Map(sources); actualData.set(consumer, "import './docs'; readdirSync('./docs');");
+    expect((await analyzeAffectedTests([root], actualData, [])).tests).toContain(moduleTest);
+    const wildcard = new Map(sources); wildcard.set(consumer, "import './docs'; import './docs/*';");
+    expect((await analyzeAffectedTests([root], wildcard, [])).tests).toContain(moduleTest);
+  });
+
+  test('directory-kind checks omit only ordinary content changes with exact Git endpoint evidence', async () => {
+    const root = 'docs/feature-tree.yaml';
+    const meta = 'src/effects/meta.ts';
+    const metaTest = 'tests/meta.test.ts';
+    const dataTest = 'tests/data.test.ts';
+    const source = "import { lstatSync } from 'node:fs'; import { join } from 'node:path'; export function check(worktree: string) { const docs = join(worktree, 'docs'); const stat = lstatSync(docs, { throwIfNoEntry: false }); return stat === undefined || stat.isSymbolicLink() || !stat.isDirectory(); }";
+    const sources = new Map([
+      [root, 'new'], [meta, source], [metaTest, "import '../src/effects/meta';"],
+      [dataTest, "readFileSync(join(import.meta.dir, '../docs/feature-tree.yaml'));"],
+    ]);
+    const previous = new Map([[root, 'old']]);
+    const raw = `:100644 100644 ${sha} ${'2'.repeat(40)} M\0${root}\0`;
+    const records = parseRawDiff(raw)!;
+    const selected = await analyzeAffectedTests([root], sources, [], previous, new Set(), records);
+    expect(selected.tests).toEqual([dataTest]);
+    expect(selected.uncovered).toEqual([]);
+    const baselineStart = source.indexOf('lstatSync(docs');
+    const baselineEnd = source.indexOf('); return', baselineStart) + 1;
+    const baselineReference: PathReference = { path: 'docs', operation: 'data', rooted: false, start: baselineStart, end: baselineEnd };
+    const baselineRefs = new Map([[sourceKey(meta, source), [baselineReference]]]);
+    const cut = await auditDroppedTests([root], [metaTest], new Map([
+      [root, new Set([meta, dataTest])], [meta, new Set([metaTest])],
+    ]), selected.graph, sources, previous, baselineRefs);
+    expect(cut.witnesses[0]?.reason).toBe('unchanged-directory-kind');
+    expect(cut.edges[0]?.evidence?.[0]?.record).toEqual(records[0]);
+    expect(cut.edges[0]?.evidence?.[0]?.text).toContain('lstatSync(docs');
+    const unsafe: RawDiffRecord[] = [
+      { ...records[0]!, status: 'A', oldMode: '000000', oldSha: '0'.repeat(40) },
+      { ...records[0]!, status: 'D', newMode: '000000', newSha: '0'.repeat(40) },
+      { ...records[0]!, newMode: '120000' },
+      { ...records[0]!, newMode: '100755' },
+      { ...records[0]!, oldMode: '120000', newMode: '120000' },
+      { ...records[0]!, newSha: '0'.repeat(40) },
+      { ...records[0]!, newSha: records[0]!.oldSha },
+    ];
+    for (const record of unsafe) {
+      expect((await analyzeAffectedTests([root], sources, [], previous, new Set(), [record])).tests).toContain(metaTest);
+    }
+    expect((await analyzeAffectedTests([root], sources, [], previous)).tests).toContain(metaTest);
+    expect((await analyzeAffectedTests([root], sources, [], new Map(), new Set(), records)).tests).toContain(metaTest);
+    for (const code of [
+      source.replace('stat.isSymbolicLink()', 'stat.size > 0'),
+      source.replace('return stat === undefined', 'consume(stat); return stat === undefined'),
+      source.replace('return stat === undefined', 'const other = stat; return stat === undefined'),
+      source.replace('const stat =', 'let stat ='),
+      source.replace("'node:fs'", "'custom-fs'"),
+      source.replace('stat.isSymbolicLink()', 'stat.isSymbolicLink(true)'),
+      source.replace('return stat === undefined', "readdirSync(docs); return stat === undefined"),
+    ]) {
+      const retained = new Map(sources); retained.set(meta, code);
+      expect((await analyzeAffectedTests([root], retained, [], previous, new Set(), records)).tests).toContain(metaTest);
+    }
   });
 
   test('rooted paths do not select suffix collisions and unknown roots keep consumers', async () => {
@@ -565,14 +667,14 @@ describe('single affected verification and daily fallback', () => {
   }, 60_000);
 
   test('exact complete diff is required, including draft candidates', () => {
-    expect(selectCoverage({ ...input, diffRaw: record })).toEqual({ mode: 'affected', reason: 'complete-diff', paths: ['src/feature.ts'] });
+    expect(selectCoverage({ ...input, diffRaw: record })).toEqual({ mode: 'affected', reason: 'complete-diff', paths: ['src/feature.ts'], records: [{ path: 'src/feature.ts', oldMode: '100644', newMode: '100644', oldSha: sha, newSha: sha, status: 'M' }] });
     for (const diffRaw of [null, '', record.slice(0, -1), record + '\0', record.replace(' M\0', ' R100\0'), record.replace(sha, 'bad'), record.replace('src/feature.ts', 'src/../feature.ts')]) {
       expect(selectCoverage({ ...input, diffRaw }).mode).toBe('invalid');
     }
     expect(selectCoverage({ ...input, actualHead: '2'.repeat(40), diffRaw: record }).mode).toBe('invalid');
     expect(selectCoverage({ ...input, eventName: 'schedule', diffRaw: null }).mode).toBe('daily');
     expect(selectCoverage({ ...input, eventName: 'push', event: { before: sha }, diffRaw: record }).mode).toBe('report');
-    expect(selectCoverage({ ...input, eventName: 'merge_group', event: { merge_group: { base_sha: sha } }, diffRaw: record })).toEqual({ mode: 'invalid', reason: 'unknown-event', paths: [] });
+    expect(selectCoverage({ ...input, eventName: 'merge_group', event: { merge_group: { base_sha: sha } }, diffRaw: record })).toEqual({ mode: 'invalid', reason: 'unknown-event', paths: [], records: [] });
   });
 
   test('real dependency and runtime consumers expand transitively; unknown coverage fails instead of full-suite', async () => {
