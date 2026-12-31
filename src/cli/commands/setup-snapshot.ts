@@ -19,7 +19,7 @@ import { resolveRepoRoot } from '../hook/runtime';
 import { projectSetupSnapshot, type SetupRawCatalogPackage, type SetupRawFleetRole, type SetupRawSkillRoot } from '../../core/setup/projection';
 import { SETUP_HOSTS, type SetupHookUsage, type SetupSnapshotV2 } from '../../core/setup/types';
 import { antigravitySkillRoot, hostSkillRoot } from '../../effects/host-skill-roots';
-import { AntigravityHooksPathError, checkAntigravityPath } from '../../effects/host-config/gate';
+import { checkAntigravityPath } from '../../effects/host-config/gate';
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import { readHookUsage } from '../../effects/setup/hook-usage';
 import { parseFrontmatter } from '../../effects/terminal/task-role-profiles';
@@ -56,17 +56,20 @@ function skillHome(env: NodeJS.ProcessEnv): string {
 export function readHostSkillRoots(env: NodeJS.ProcessEnv, antigravityOptedIn: boolean): SetupRawSkillRoot[] {
   const home = skillHome(env);
   return SETUP_HOSTS.map((host) => {
-    const root = host === 'antigravity' ? antigravitySkillRoot(home) : hostSkillRoot(home, host, env);
     try {
+      // This reader observes only standard global roots, not an overridden runtime profile.
+      if ((host === 'claude' && env.CLAUDE_CONFIG_DIR !== undefined)
+        || (host === 'codex' && env.CODEX_HOME !== undefined)) return { host, entries: null };
+      const root = host === 'antigravity' ? antigravitySkillRoot(home) : hostSkillRoot(home, host, env);
       if (host === 'antigravity') {
-        if (!antigravityOptedIn) return { host, root, entries: null };
+        if (!antigravityOptedIn) return { host, entries: null };
         checkAntigravityPath(root, 'directory');
       }
       const entries = readdirSync(root, { withFileTypes: true });
-      return { host, root, entries: entries.filter(entry => entry.isDirectory() || entry.isSymbolicLink()).map(entry => entry.name) };
-    } catch (error) {
-      if (error instanceof AntigravityHooksPathError || (error as NodeJS.ErrnoException).code === 'ENOENT') return { host, root, entries: null };
-      throw error;
+      return { host, entries: entries.filter(entry => entry.isDirectory() || entry.isSymbolicLink()).map(entry => entry.name) };
+    } catch {
+      // An unreadable or unsupported root does not invalidate the other host observations.
+      return { host, entries: null };
     }
   });
 }
@@ -97,7 +100,6 @@ export function projectSetupBuild(build: SetupCheckBuild, options: {
     },
     skill_rows: [...(doctorCheck('skill-projection')?.skills ?? []), ...(doctorCheck('antigravity-skills')?.skills ?? [])],
     skill_catalog: skillCatalog(options.env),
-    home: skillHome(options.env),
     skill_roots: readHostSkillRoots(options.env, antigravityOptedIn),
     install_selection: build.status.installState.recorded === true ? build.status.installState.selection : null,
     routes: ROUTES,

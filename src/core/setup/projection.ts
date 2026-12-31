@@ -56,9 +56,7 @@ export interface SetupRawCatalogPackage {
 /** One host skill root as the collector read it. */
 export interface SetupRawSkillRoot {
   readonly host: SetupHost;
-  /** Absolute root path. */
-  readonly root: string;
-  /** Names of the directories and links in the root; null when the root does not exist. */
+  /** Names in the standard global root; null when not inspectable. */
   readonly entries: readonly string[] | null;
 }
 
@@ -90,8 +88,6 @@ export interface SetupProjectionInput {
   readonly skill_rows: readonly SkillProjectionRow[];
   /** Catalog packages by name; null when the catalog is unreadable. */
   readonly skill_catalog: ReadonlyMap<string, SetupRawCatalogPackage> | null;
-  /** The HOME that the skill roots are under. */
-  readonly home: string;
   /** One root per SETUP_HOSTS entry, in that order. */
   readonly skill_roots: readonly SetupRawSkillRoot[];
   /** The install ledger selection; null when the ledger is missing or invalid. */
@@ -161,10 +157,9 @@ function skills(input: SetupProjectionInput): SetupSkill[] {
   });
 }
 
-/** `~` for HOME; any other absolute root is a private path. */
-function publicRoot(root: string, home: string): string {
-  const separator = root[home.length];
-  return redact(root.startsWith(home) && (separator === '/' || separator === '\\') ? `~${root.slice(home.length)}` : root);
+/** Directory identifiers, not prose or a synthetic redacted skill. */
+function publicSkillName(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name) && redact(name) === name;
 }
 
 /**
@@ -174,10 +169,9 @@ function publicRoot(root: string, home: string): string {
 function skillRoots(input: SetupProjectionInput): SetupHostSkillRoot[] {
   const catalog = input.skill_catalog;
   if (catalog === null) return [];
-  return input.skill_roots.map(({ host, root, entries }) => ({
+  return input.skill_roots.map(({ host, entries }) => ({
     host,
-    root: publicRoot(root, input.home),
-    other_skills: entries === null ? null : entries.filter(name => !name.startsWith('.') && !catalog.has(name)).map(redact).sort(),
+    other_skills: entries === null ? null : [...new Set(entries.filter(name => !catalog.has(name) && publicSkillName(name)))].sort(),
   }));
 }
 

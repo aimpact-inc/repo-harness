@@ -57,7 +57,6 @@ export function orderSkills(skills: readonly SetupSkill[]): readonly SetupSkill[
 
 export type SkillCell =
   | "not_supported"
-  | "not_installed"
   | "not_judged"
   | "drift"
   | SetupSkillHostRow["state"];
@@ -76,7 +75,7 @@ export function skillCell(skill: SetupSkill, host: SetupHost): SkillCell {
   const row = skill.hosts[host];
   if (row === null) {
     if (skill.catalog_hosts === null) return "not_judged";
-    return skill.catalog_hosts.includes(host) ? "not_installed" : "not_supported";
+    return skill.catalog_hosts.includes(host) ? "not_judged" : "not_supported";
   }
   if (!row.ok && row.state.startsWith("ok ")) return "drift";
   return row.state;
