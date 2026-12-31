@@ -536,7 +536,7 @@ describe('Pi package and skill installation', () => {
     expect(f.argv().some(args => args[0] === 'remove')).toBe(false);
   }));
 
-  test('a rollback after the retirement does not claim the provider entry that the user installs later', () => fixture(f => {
+  test.each(['the entry', 'the settings file'])('a rollback after the retirement does not claim the provider entry that the user installs later (gone: %s)', gone => fixture(f => {
     const retired = 'npm:pi-antigravity-acp-provider@0.1.23';
     f.setPackages([f.source, retired]);
     const content = readFileSync(f.settings, 'utf8');
@@ -545,7 +545,8 @@ describe('Pi package and skill installation', () => {
       const range = jsonFragment.locate(content, selector)!;
       return { owner: 'pi', selector, kind: 'add' as const, inserted: content.slice(range.start, range.end) };
     }) });
-    f.setPackages([f.source]);
+    if (gone === 'the entry') f.setPackages([f.source]);
+    else rmSync(f.settings);
     const paths = hostConfigPaths(f.env);
     const snapshot = readFileSync(paths.ledger);
     expect(retirePiAntigravityAcpPackage(f.env).status).toBe('ok');
@@ -555,6 +556,22 @@ describe('Pi package and skill installation', () => {
     f.setPackages([f.source, retired]);
     expect(retirePiAntigravityAcpPackage(f.env).status).toBe('skipped');
     expect(f.packages()).toEqual([f.source, retired]);
+  }));
+
+  test.each(['malformed', 'a directory'])('a rollback keeps the claim when the settings are %s, because that does not prove that the entry is gone', state => fixture(f => {
+    f.setPackages([f.source]);
+    recordPiEntry(f.source, f.env);
+    const paths = hostConfigPaths(f.env);
+    const snapshot = readFileSync(paths.ledger);
+    const ledger = JSON.parse(snapshot.toString('utf8'));
+    // A step of the update released the record, and the file changed after that.
+    writeFileSync(paths.ledger, `${JSON.stringify({ ...ledger, fragments: [] }, null, 2)}\n`);
+    rmSync(f.settings);
+    if (state === 'malformed') writeFileSync(f.settings, '{ "packages": [');
+    else mkdirSync(f.settings);
+    const { unresolved } = rollbackHostConfigTransaction(paths, snapshot, mkdtempSync(join(f.env.HOME!, 'tx-')));
+    expect(unresolved).toHaveLength(1);
+    expect(readFileSync(paths.ledger).equals(snapshot)).toBe(true);
   }));
 
   test('a failed staged write of the Pi settings keeps their bytes and the ownership record', () => fixture(f => {

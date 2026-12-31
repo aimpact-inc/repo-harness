@@ -2007,6 +2007,15 @@ function adoptFile(paths: HostConfigPaths, target: string, adoption: HostConfigA
 
 const fragmentKey = (record: FragmentRecord): string => `${record.owner}\0${record.selector}`;
 
+/** True when the file, or its text at `selector`, is absent. A file that rh can't read proves nothing. */
+function fragmentIsGone(path: HostPath, fileFormat: FileFormat | undefined, selector: string): boolean {
+  try {
+    const { observation, bytes } = observeFile(path);
+    if (!observation.existed) return true;
+    return bytes !== null && fragmentFormat(fileFormat, selector)?.strategy.locate(decode(bytes, path), selector) === null;
+  } catch { return false; }
+}
+
 /**
  * The rollback of the gate writes of one transaction on the ledger at `paths`,
  * from the ledger as it was before the transaction (`snapshot`, null when there
@@ -2029,7 +2038,7 @@ const fragmentKey = (record: FragmentRecord): string => `${record.owner}\0${reco
  * caller already put the file back to that backup; otherwise the record
  * stays. A dropped file record stays dropped with its fragments and the
  * retirement of its vault copies (P4, #3227). An added fragment whose record
- * the transaction dropped stays dropped when the file no longer has its text,
+ * the transaction dropped stays dropped when the file or its text is absent,
  * also when other fragments of the file keep their records.
  */
 export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: Buffer | null, transaction: string, options: Pick<HostConfigPathOptions, 'stage'> & {
@@ -2057,13 +2066,8 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
       catch (error) { unresolved.push((error as Error).message); continue; }
     }
     // An added entry that is gone has no text to own. Its claim stays released, so that a later entry of the user is not rh's.
-    const added = dropped.filter((old) => old.kind === 'add');
-    const text = added.length > 0 ? observeFile(path).bytes : null;
-    if (text !== null) {
-      for (const old of added) {
-        const format = fragmentFormat(previous?.format ?? fileFormatOf(path), old.selector);
-        if (format?.strategy.locate(decode(text, path), old.selector) === null) releasedFragments.add(old);
-      }
+    for (const old of dropped) {
+      if (old.kind === 'add' && fragmentIsGone(path, previous?.format ?? fileFormatOf(path), old.selector)) releasedFragments.add(old);
     }
     if (!changed.length && !dropped.length && record.external_backup && record.external_backup !== previous?.external_backup) {
       const current = expectedOf(observeFile(path).observation, path);
