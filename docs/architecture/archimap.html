@@ -368,9 +368,9 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
   <div class="phase" style="left:64px;top:520px;width:1552px;height:240px"></div>
   <div class="phase-label" style="left:80px;top:528px">② Apply validated policy updates through the transaction ledger</div>
 
-  <div class="note" style="left:336px;top:432px;width:432px">Absent policy decodes cleanly; malformed JSON or non-object fails closed</div>
-  <div class="note" style="left:880px;top:432px;width:368px">Read regular file without symlinks (O_NOFOLLOW)</div>
-  <div class="note" style="left:336px;top:672px;width:432px">Render updated JSON members while preserving untouched bytes</div>
+  <div class="note" style="left:336px;top:432px;width:432px">Absent policy decodes as absent; malformed JSON fails closed</div>
+  <div class="note" style="left:880px;top:432px;width:368px">Marks a root that is not an object</div>
+  <div class="note" style="left:336px;top:672px;width:432px">Read a regular file without symlinks; render members, keep other bytes</div>
   <div class="note" style="left:880px;top:672px;width:368px">Expected-hash guard prevents overwrites; recorded in repo ledger</div>
 
   <svg class="edges" width="1680" height="1000">
@@ -390,7 +390,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
   <div class="elabel" style="left:376px;top:556px">updatePolicy(repo, update)</div>
   <div class="elabel" style="left:856px;top:612px">applyAdoptionPlan(plan, ledger)</div>
   <div class="elabel" style="left:376px;top:836px">DecodedWorkflowPolicy or committed ledger update</div>
-  <div class="foot" style="left:64px;top:944px;width:1552px">Malformed policy JSON, invalid roots, or symlinked policy paths fail closed with <span class="mono">PolicyFileError</span> without modifying state.</div>
+  <div class="foot" style="left:64px;top:944px;width:1552px">An update of malformed policy JSON, a root that is not an object, or a symlinked policy path fails closed with <span class="mono">PolicyFileError</span> and changes no file.</div>
 </div>
 </section>
 

@@ -23,7 +23,7 @@ import { windowsProtectedHelperConfigPath } from '../effects/runtime/protected-h
 import { providerSkillLock } from '../effects/host-skill-roots';
 import { withHostConfigFileTransaction } from '../effects/host-config/transaction-files';
 import { hostConfigPaths, readLedger } from '../effects/host-config/store';
-import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, formatRetiredPluginSkillPreview, planSkillSync, previewRetiredPluginSkills, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, withHostConfigTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
+import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, formatPiPackageSwitchPreview, formatRetiredPluginSkillPreview, planPiPackageSwitch, planSkillSync, previewRetiredPluginSkills, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, withHostConfigTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, parseInstallProfile, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
@@ -364,14 +364,16 @@ export async function runGlobalRuntimeBootstrap(
   if (rawOpts.dryRun === true) {
     const fromSync = rawOpts.syncSkill === false ? [] : planSkillSync(plugins, process.env, undefined, undefined, profile).retired;
     const retiredPluginSkills = previewRetiredPluginSkills(process.env);
-    const retiredPiProvider = planRetiredPiProvider(process.env);
+    // On an installed host the plugin switch runs first, so it decides on the recorded Pi entries, not the retirement.
+    const piSwitch = current === null ? [] : planPiPackageSwitch(record, process.env);
+    const retiredPiProvider = piSwitch.length ? [] : planRetiredPiProvider(process.env);
     const removedDanglingSkillLinks = [...new Set([...fromSync, ...retiredPluginSkills])]
       .filter(path => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && !existsSync(path));
     const adapters = previewHostConfig(hostAdapters, overrides, process.env);
     const blocks = previewRuntimeBlocks(target, plugins.includes('pi'), process.env, false,
       rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage));
     const hostConfig = { ...adapters, items: [...(cloudRetirement?.items ?? adapters.items), ...blocks] };
-    if (rawOpts.json === true) console.log(JSON.stringify({ ...plan, profile, removedDanglingSkillLinks, removed_plugin_skills: retiredPluginSkills, released_pi_packages: retiredPiProvider, host_config: hostConfig }, null, 2));
+    if (rawOpts.json === true) console.log(JSON.stringify({ ...plan, profile, removedDanglingSkillLinks, removed_plugin_skills: retiredPluginSkills, released_pi_packages: retiredPiProvider, switched_pi_packages: piSwitch.map(({ source, action }) => ({ source, action })), host_config: hostConfig }, null, 2));
     else {
       console.log(`[profile] ${profile}`);
       console.log(`[plugins] selection=${selectionLabel(selection)}`);
@@ -382,7 +384,7 @@ export async function runGlobalRuntimeBootstrap(
       for (const line of selectionLines(resolved)) console.log(line);
       for (const link of removedDanglingSkillLinks) console.log(`[sync-installed] would remove dangling skill symlink: ${link}`);
       for (const line of formatRetiredPluginSkillPreview(retiredPluginSkills.filter(path => !removedDanglingSkillLinks.includes(path)))) console.log(line);
-      for (const line of formatRetiredPiProviderPreview(retiredPiProvider)) console.log(line);
+      for (const line of [...formatPiPackageSwitchPreview(piSwitch), ...formatRetiredPiProviderPreview(retiredPiProvider)]) console.log(line);
       for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
     }
     process.exit(0);
