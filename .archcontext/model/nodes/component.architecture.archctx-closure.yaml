@@ -21,7 +21,6 @@ source:
     - docs/verification/**
   exclude:
     - src/effects/architecture/archcontext-owners.ts
-    - src/effects/architecture/archcontext-resolve-cache.ts
     - src/effects/architecture/architecture-read.ts
     - src/effects/architecture/capability-resolver.ts
     - src/effects/architecture/model-reader.ts
