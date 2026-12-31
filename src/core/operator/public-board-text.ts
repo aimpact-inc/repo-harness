@@ -25,9 +25,9 @@ const closed = (chars: string): string => `(?:${chars}|\\(${chars}*\\)|\\[(?:${c
 const CHAT_LINK = `(?<![A-Za-z0-9])https:\\/\\/${closed('[^\\x00-\\x20<>"\'`()\\[\\]{}\\x7f-\\u{10ffff}]')}`;
 /**
  * The name of a branch or a file that the shared rules mask as a key, because `task-` ends in `sk-` and 20 signs follow. No
- * part of it is as long as a key, and it is no flag and no name of a value.
+ * part of it is as long as a key, and it is no flag and no name of a credential with its value.
  */
-const TASK_NAME = '(?<![\\w\\\\-])(?:[a-z0-9]+-)*(?:a|de|di|ma|ri|ta)sk-(?!proj-|ant-|or-)(?=[a-z0-9-]{20})[a-z0-9]{1,15}(?:-[a-z0-9]{1,15})+(?![\\w-]|["\'`]?\\s*[:=：＝])(?:\\/[\\w.-]+)*';
+const TASK_NAME = '(?<![\\w\\\\-])(?![\\w-]*(?:token|secret|pass|key|auth|cred|jwt|cookie|session)[\\w-]*["\'`]?\\s*[:=：＝])(?:\\w+-)*(?:a|de|di|ma|ri|ta)sk-(?!proj-|ant-|or-)(?=[\\w-]{20})\\w{1,18}(?:-\\w{1,18})+(?![\\w-])(?:\\/[\\w.-]+)*';
 const HELD_BACK = new RegExp(`${CHAT_LINK}|${TASK_NAME}`, 'gu');
 const FIRST_SIGN = 0xe000;
 const LAST_SIGN = 0xf8ff;
@@ -74,9 +74,13 @@ function withoutPages(text: string): string {
 }
 
 const SECRET_NAME = '(?:token|secret(?:[ _-]?key)?|pass(?:word|wd|phrase|code)|pwd|(?:api|access|private)[ _-]?key|credentials?|密[码碼钥鑰匙]|口令|令牌|私[钥鑰]|金鑰|[凭憑][证證据據]|授权码)';
-/** The forms of a name with its value, for the text of `plain`. The shared assignment rule knows no Chinese name. */
+/** What can stand between a name and its value: signs, a word in brackets before `:`, and line breaks before no new list entry or heading. */
+const NAME_END = `${SECRET_NAME}[^\\p{L}\\p{N}\\n(]{0,12}(?:\\([^()\\n]{0,40}\\)[^\\p{L}\\p{N}\\n]{0,12})?[^\\p{L}\\p{N}\\n]{0,12}[:=]`;
+const ENTRY = '[ \\t]*(?:[-+>|]|#{1,6}|\\d{1,3}[.)])[ \\t]';
 const NAMED_VALUES = [
-  new RegExp(`${SECRET_NAME}[^\\p{L}\\p{N}\\n]{0,12}[:=](?![^\\p{L}\\p{N}\\n#]{0,12}#\\d{1,6}(?!\\w))[^\\p{L}\\p{N}\\n]{0,12}(?:\\n[ \\t]+)?[\\x21-\\x7e]{4}`, 'iu'),
+  // The forms are for the text of `plain`. The shared assignment rule knows no Chinese name. `#12` is an issue.
+  new RegExp(`${NAME_END}(?![^\\p{L}\\p{N}#]*#\\d{1,5}(?!\\w))(?:[^\\p{L}\\p{N}\\n]|\\n(?!${ENTRY}))*?[\\x21-\\x7e]{4}`, 'iu'),
+  new RegExp(`${NAME_END}\\s*\\n${ENTRY}+(?=[\\x21-\\x7e]*[a-z])(?=[\\x21-\\x7e]*\\d)[\\x21-\\x7e]{6,}[ \\t]*(?:\\n|$)`, 'iu'),
   new RegExp(`${SECRET_NAME}[^\\p{L}\\p{N}\\n]{0,12}(?:[是为為]|is\\b)[^\\p{L}\\p{N}\\n]{0,12}(?=[a-z][\\x21-\\x7e]*\\d)[\\x21-\\x7e]{4}`, 'iu'),
   new RegExp(`\\bname:[ \\t]*["']?[\\w-]*${SECRET_NAME}[\\w-]*["']?[ \\t]*\\n[ \\t]*value:`, 'iu'),
 ];

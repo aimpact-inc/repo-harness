@@ -102,7 +102,7 @@ describe('public whiteboard text', () => {
     for (const text of [
       'See https://github.com/owner/repo/issues/7#issuecomment-9, [the plan](https://github.com/owner/repo/blob/main/docs/plan.md#next-step): done.',
       '**P1** 见https://example.com/a/b。下一步', 'Is it https://docs.example.com/guide?', 'Clone git@github.com:owner/repo.git, then read `src/core/a.ts` and and/or.',
-      '见[设计](https://github.com/owner/repo/issues/1)的说明，**[甲](https://example.com/a)**和[乙](https://example.com/b)。', '前端/后端，设计/UI/交互，密钥遮盖：聊天里，密码：由所有者输入', '密码规则：至少八位。密钥：#4700。密码是所有者输入的', '桌面端/web/CLI 和 中/en/ja', '分支 task-4687-whiteboard-pm-chat 和 claude/task-whiteboard-chat-feature/plan.md',
+      '见[设计](https://github.com/owner/repo/issues/1)的说明，**[甲](https://example.com/a)**和[乙](https://example.com/b)。', '前端/后端，设计/UI/交互，密钥遮盖：聊天里，密码：由所有者输入', '密码规则：至少八位。密钥：#4700。密码是所有者输入的', '桌面端/web/CLI 和 中/en/ja', '密钥：\n- GitHub\n- npm\n\n## Overall', '分支 task-4687-whiteboard-pm-chat: ready', '分支 task-4687-whiteboard-pm-chat 和 claude/task-whiteboard-chat-feature/plan.md',
       '合并后（[#12](https://github.com/owner/repo/issues/12)已合并）再看 https://example.com/x，然后看#12。', '|https://example.com/a|https://example.com/b|', 'https://github.com/owner/repo/blob/main/app/[[...slug]]/page.tsx',
       'About ~5/10, _https://example.com/x_ and https://example.com/x，见#12。', '"https://example.com/a", (https://example.com/a(b)/c) and `https://example.com/@scope/x`.',
       '[a](https://github.com/owner/repo/blob/main/app/[id]/page.tsx),[b](https://github.com/owner/repo/blob/main/app/(auth)/C++/README.md#%E7%9B%AE%E6%A0%87)',
@@ -127,7 +127,7 @@ describe('public whiteboard text', () => {
       'https://evil.co—m/Users/someone/.env', 'docs.example.com/plan#synthetic', '写信给某人@example.com', 'git@github.com.中国', '--token $https://example.com/a', '\ue000',
       'curl --token "\nsynthetic" x', 'curl -H "x-api-key:\n# synthetic" x', 'curl --header "x-api-key:\n# synthetic" x', 'curl --proxy-header "x-auth-token:\n synthetic" x', "curl -4H $'x-api-key:\n# synthetic' x", 'curl --oauth2-bearer "\nsynthetic" x', 'curl --token \\\n  synthetic x', 'password: |\n  synthetic', '- name: API_TOKEN\n  value: synthetic',
       '登录 staging，密码：“synthetic”。', '**密码：** synthetic', '密码：「synthetic」', '__密码__＝【synthetic】', 'password：“synthetic”', 'secret key：synthetic', '私钥：\n  synthetic', '密\u200b码：synthetic', '密码是synthetic1', 'ＰＡＳＳＷＯＲＤ：synthetic',
-      '写在/workspace/app/plan', '_/Users/someone/x_', '-~/plans/x', '密码꞉synthetic', 'https://example.com/x）＃synthetic', '[a](https://example.com/x)（草稿）#synthetic', 'https://example.com/x，%23synthetic',
+      '登录。\n密码：\nsynthetic', 'password:\n\nsynthetic', '**密码：**\nsynthetic', '密码：                synthetic', '密码：\n- synthetic9', '密码：#123456', '密码（staging）：synthetic', '写在/workspace/app/plan', '_/Users/someone/x_', '-~/plans/x', '密码꞉synthetic', 'https://example.com/x）＃synthetic', '[a](https://example.com/x)（草稿）#synthetic', 'https://example.com/x，%23synthetic',
       '[a](https://example.com/x)?session=synthetic', '[a](https://example.com/x)/Users/someone', 'https://example.com/a%40b.com', 'https://example.com/%252Fx', 'https://x.localdomain/a', 'https://box.ts.net/a',
       'https://evil.coм/Users/someone/.env', 'https://evil.coм:8443/x', 'https://name.token中文@github.com/owner/repo', 'https://example.com/a)?session=synthetic', 'https://example.com/x)/Users/someone',
       'https://example.com/%2FUsers%2Fsomeone', 'https://github.com/x#access_token%3Dsynthetic', 'https://example.com/x%3Fsession%3Dsynthetic', 'https://example.com/x,https://localhost/y',
@@ -137,12 +137,16 @@ describe('public whiteboard text', () => {
   test('a chat text shows links and names of branches whole, and hides each credential', () => {
     expect(publicPmText(`Read ${token('ghs_')}/x now`, null)).toBe('[withheld]');
     for (const text of [
-      'See claude/task-whiteboard-chat-feature/plan.md and fix-task-4687-whiteboard-pm-chat.', '[a](https://github.com/o/r/tree/task-4687-whiteboard-pm-chat/app/[id]/page.tsx),[b](https://example.com/b)。',
+      'See claude/task-whiteboard-chat-feature/plan.md and fix-task-4687-whiteboard-pm-chat.', 'task-4687-PM-chat-on-the-whiteboard/desktop: ready', '[a](https://github.com/o/r/tree/task-4687-whiteboard-pm-chat/app/[id]/page.tsx),[b](https://example.com/b)。',
     ]) expect(publicPmText(text, null)).toBe(text);
     expect(publicPmText(`ta${token('sk-')} https://example.com/a)/Users/someone/x`, null)).toBe('task-[REDACTED] https://example.com/a)[private path]');
     for (const text of [
       '--task-token synthetic-value', '--mask-password=synthetic-value', '--disk-encryption-access-token synthetic-value', `-H "x-task-api-key: synthetic-value"`, '--task-whiteboard-chat-feature-token=synthetic-value',
     ]) expect(publicPmText(`curl ${text} https://example.com`, null)).not.toContain('synthetic-value');
+  });
+
+  test('refuses a name and its value also as the goal that the page writes', () => {
+    expect(isPrivateBoardText(replaceGoal(BOARD_TEXT, '登录 staging。\n  密码：\n  synthetic', 'https://example.com/goal'))).toBe(true);
   });
 
   test('reads a long board in parts', () => {
