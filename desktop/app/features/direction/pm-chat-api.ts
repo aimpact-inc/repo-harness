@@ -1,3 +1,4 @@
+import { decodePmApprovalList, decodePmApprovalReceipt, matchesPmApprovalTarget, type PmApprovalDecision, type PmApprovalReceipt, type PmApprovalTarget } from "@rh/core/board/pm-native-approval";
 import { PM_CHAT_MAX_QUOTES, PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { batch, signal, untracked, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
@@ -25,6 +26,8 @@ export interface PmChatPorts {
   readonly read: (before: number | null, signal: AbortSignal) => Promise<PmThreadView | null>;
   /** Verifies the exact immutable pending payload; a Thread row UUID alone cannot establish this. */
   readonly verifyPending: (request: PendingAdmission, signal: AbortSignal) => Promise<PmInputReceipt | null>;
+  readonly readApprovals: (signal: AbortSignal) => Promise<readonly PmApprovalReceipt[] | null>;
+  readonly decideApproval: (operationId: string, target: PmApprovalTarget) => Promise<OperatorWriteAnswer<PmApprovalReceipt>>;
   readonly requestId: () => string;
   readonly send: (requestId: string, text: string, quotes: readonly string[]) => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
   readonly stop: (operationId: string, target: PmStopTarget) => Promise<OperatorWriteAnswer<PmInputReceipt>>;
@@ -46,6 +49,16 @@ export function pmChatPorts(_origin: string, repositoryId: string): PmChatPorts 
       const receipt = reply.status === 200 && !abort.aborted ? decodePmInputReceipt(JSON.parse(reply.body)) : null;
       return receipt?.request_id === request.id ? receipt : null;
     },
+    readApprovals: async abort=>{
+      if(abort.aborted)return null;
+      const reply=await OperatorHost.postWrite(`${path}/approvals`,"{}");
+      return reply.status===200&&!abort.aborted?decodePmApprovalList(JSON.parse(reply.body)):null;
+    },
+    decideApproval: (operationId,target)=>postDecodedWrite(`${path}/approval`,{...target},raw=>{
+      const receipt=decodePmApprovalReceipt(raw);
+      if(!receipt||!matchesPmApprovalTarget(receipt,target)||receipt.decision!==target.decision)throw new Error('pm_approval_unverified');
+      return receipt;
+    },operationId),
     requestId: () => OperatorHost.randomUuid(),
     send: (requestId, text, quotes) => postDecodedWrite(`${path}/messages`, { text, quotes }, decodePmChatAccepted, requestId),
     stop: (operationId, target) => postDecodedWrite(`${path}/abort`, { ...target }, raw => {
@@ -65,6 +78,10 @@ export interface GoalDraft {
 export interface PmChat {
   /** The last conversation that was read. */
   readonly view: Accessor<PmThreadView | null>;
+  readonly approvals: Accessor<readonly PmApprovalReceipt[]>;
+  readonly approvalsUnread: Accessor<boolean>;
+  readonly pendingApproval: Accessor<Readonly<Record<string,{readonly target:PmApprovalTarget;readonly operationId:string}>>>;
+  readonly decideApproval: (receipt:PmApprovalReceipt,decision:PmApprovalDecision)=>Promise<boolean>;
   readonly before: Accessor<number | null>;
   readonly pending: Accessor<PendingAdmission | null>;
   readonly unread: Accessor<boolean>;
@@ -110,6 +127,10 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const before = signal<number | null>(null);
   const pending = signal<PendingAdmission | null>(kept?.pending ?? null);
   const unread = signal(false);
+  const approvals = signal<readonly PmApprovalReceipt[]>([]);
+  const approvalsUnread = signal(true);
+  const pendingApproval=signal<Readonly<Record<string,{readonly target:PmApprovalTarget;readonly operationId:string}>>>({});
+  const clearApproval=(relayId:string)=>{const next={...untracked(()=>pendingApproval())};delete next[relayId];pendingApproval.set(next);};
   const draft = signal(kept?.draft ?? "");
   const quotes = signal<readonly string[]>(kept?.quotes ?? []);
   const goalDraft = signal<GoalDraft | null>(kept?.goal ?? null);
@@ -136,6 +157,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
     const own = new AbortController();
     reading = own;
     const waiting = untracked(() => pending());
+    const approvalRead=ports.readApprovals(own.signal).catch(()=>null);
     const verification = waiting === null ? Promise.resolve(null) : ports.verifyPending(waiting, own.signal).catch(() => null);
     const next = await ports.read(untracked(() => before()), own.signal).catch(() => null);
     if (own.signal.aborted || ended) return;
@@ -165,6 +187,15 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       batch(acknowledge);
       keep();
     }
+    const requests=await approvalRead;
+    if(own.signal.aborted||ended)return;
+    batch(()=>{
+      approvalsUnread.set(requests===null);
+      if(requests!==null){
+        approvals.set(requests);
+        for(const receipt of requests)if(receipt.state!=="pending")clearApproval(receipt.relay_id);
+      }
+    });
     timer = setTimeout(() => void read(), next === null ? RETRY_MS : next.first_unresolved !== null || next.blocked_by_other_identity || untracked(() => pending()) !== null ? POLL_MS : QUIET_MS);
   };
 
@@ -194,7 +225,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   };
 
   return {
-    view, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
+    view, approvals, approvalsUnread, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
     setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
     quote: (id) => set(() => {
       if (untracked(() => pending() || busy())) return;
@@ -226,6 +257,22 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
         // Only explicit pre-admission refusals permit a new identity. Keep the exact original input on uncertainty.
         if (untracked(() => pending()?.id) !== own.id) { failure.set(null); return; }
         if (!admissionUncertain(why)) pending.set(null);
+      });
+    },
+    decideApproval: async (receipt,decision)=>{
+      if(untracked(()=>busy()||approvalsUnread())||receipt.state!=="pending"||!receipt.decisions.includes(decision))return false;
+      const target:PmApprovalTarget={relay_id:receipt.relay_id,attempt_id:receipt.attempt_id,native_seq:receipt.native_seq,action_sha256:receipt.action_sha256,decision};
+      const current=untracked(()=>approvals()).find(each=>matchesPmApprovalTarget(each,target)&&each.state==="pending");
+      if(!current)return false;
+      let request=untracked(()=>pendingApproval())[target.relay_id];
+      if(request&&request.target.decision!==decision)return false;
+      if(!request){
+        try{request={target,operationId:ports.requestId()};}catch{failure.set({state:"unreachable"});return false;}
+        pendingApproval.set({...untracked(()=>pendingApproval()),[target.relay_id]:request});
+      }
+      const own=request;
+      return write(()=>ports.decideApproval(own.operationId,own.target),receipt=>{approvals.set(untracked(()=>approvals()).map(each=>each.relay_id===receipt.relay_id?receipt:each));clearApproval(target.relay_id);},why=>{
+        if(!admissionUncertain(why)||why.state==="refused"&&why.error.code==="pm_approval_refused")clearApproval(target.relay_id);
       });
     },
     stop: async (receipt) => {

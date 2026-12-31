@@ -1,3 +1,4 @@
+import { decodePmApprovalList, decodePmApprovalReceipt, matchesPmApprovalTarget, type PmApprovalReceipt, type PmApprovalTarget } from '../../core/board/pm-native-approval';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import type { JsonValue } from '../../core/evidence/types';
@@ -17,6 +18,7 @@ const refusal = (error: string): OperatorWriteRefusal | null => {
     case 'mail_request_invalid': return new OperatorWriteRefusal(400, error, 'The PM input is invalid.', 'Check the message and retry.');
     case 'pm_input_private': return new OperatorWriteRefusal(422, error, 'The durable request contains a recognized credential.', 'Remove the credential and send the intended request.');
     case 'pm_project_unverified': return new OperatorWriteRefusal(503, error, 'The registered project or PM could not be verified.', 'Verify the project configuration.');
+    case 'pm_approval_refused': return new OperatorWriteRefusal(409,error,'This exact native approval is no longer pending.','Read the current approval receipt before making a new decision.');
     case 'pm_input_disposition_refused': return new OperatorWriteRefusal(409, error, 'The exact PM input or attempt no longer permits this stop.', 'Read its current receipt before deciding.');
     case 'pm_input_conflict': return new OperatorWriteRefusal(409, error, 'This request identity already belongs to a different input.', 'Inspect the existing request; do not replay it automatically.');
     case 'supervisor_unavailable_before_request': return new OperatorWriteRefusal(503, error, 'The Supervisor could not be reached before submitting the input.', 'Check the Supervisor and send again.');
@@ -131,6 +133,33 @@ export function createPmSupervisorClient(options: {
       },
     };
   }
-  return { status, thread, inputOperation, goalOperation, stopOperation };
+  async function approvals(registration: string, signal?: AbortSignal): Promise<readonly PmApprovalReceipt[]> {
+    const response=await request({op:'pm_approval_read',registration_id:registration},signal);
+    const receipts=response.ok?decodePmApprovalList(response.result):null;
+    if(!receipts)throw new Error('pm_approval_unavailable');
+    return receipts;
+  }
+  async function approvalStatus(registration:string,relayId:string,signal?:AbortSignal):Promise<PmApprovalReceipt|null>{
+    const response=await request({op:'pm_approval_read',registration_id:registration,relay_id:relayId},signal);
+    if(!response.ok)throw new Error('pm_approval_unavailable');
+    if(response.result===null)return null;
+    const receipt=decodePmApprovalReceipt(response.result);
+    if(!receipt||receipt.relay_id!==relayId)throw new Error('pm_approval_unverified');
+    return receipt;
+  }
+  function approvalOperation(registration:string,target:PmApprovalTarget):OperatorWriteOperation{
+    const proof=(value:unknown)=>{const receipt=decodePmApprovalReceipt(value);return receipt&&matchesPmApprovalTarget(receipt,target)&&receipt.decision===target.decision?receipt:null;};
+    const acceptedDecision=(receipt:PmApprovalReceipt)=>({status:202,body:receipt as unknown as JsonValue});
+    return {operation:'pm_approval_decide',target:`pm_approval:${registration}`,input:target as unknown as JsonValue,
+      async execute(){
+        const response=await request({op:'pm_approval_decide',registration_id:registration,...target});
+        if(!response.ok){const denied=refusal(response.error);if(denied)throw denied;throw new Error('pm_approval_decision_unknown');}
+        const receipt=proof(response.result);if(!receipt)throw new Error('pm_approval_decision_unverified');return acceptedDecision(receipt);
+      },
+      async reconcile(){const receipt=proof(await approvalStatus(registration,target.relay_id));return receipt?acceptedDecision(receipt):null;},
+    };
+  }
+  return { status, thread, inputOperation, goalOperation, stopOperation, approvals, approvalStatus, approvalOperation };
+
 }
 export type PmSupervisorClient = ReturnType<typeof createPmSupervisorClient>;

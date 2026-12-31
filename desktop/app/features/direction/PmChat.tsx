@@ -1,5 +1,6 @@
+import type { PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
 import { PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
-import { List, openUrl, platform, Text, View } from "nsh";
+import { List, Scroll, openUrl, platform, Text, View } from "nsh";
 import type { PmInputReceipt, PmThreadEntry, PmInputEffects, PmInputDistillation } from "@rh/core/board/pm-input-result";
 import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
 import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
@@ -26,7 +27,7 @@ import { pmChatText, pmChatTooLong, type PmChat } from "./pm-chat-api";
 
 const OWN_REFUSALS = [
   "pm_input_private", "pm_project_unverified", "pm_input_conflict", "supervisor_unavailable_before_request", "reconcile_required",
-  "pm_input_disposition_refused", "goal_changed", "goal_same", "goal_invalid", "goal_private",
+  "pm_approval_refused", "pm_approval_unavailable", "pm_input_disposition_refused", "goal_changed", "goal_same", "goal_invalid", "goal_private",
 ] as const;
 const REFUSALS: Readonly<Record<string, OperatorMessageKey>> = {
   ...Object.fromEntries(OWN_REFUSALS.map((code) => [code, `pm.refused.${code}` as OperatorMessageKey])),
@@ -290,6 +291,25 @@ function Quoted(props: Omit<PmChatPanelProps, "tree"> & { readonly id: string; r
   );
 }
 
+function NativeApproval(props:{readonly receipt:PmApprovalReceipt;readonly chat:PmChat}){
+  const receipt=()=>props.receipt;
+  return <Card testID={`pm-native-approval-${receipt().relay_id}`} size="xs" class="gap-2 border-warning">
+    <Text class="text-xs text-warning-text">{t(`pm.approval.${receipt().state}`)}</Text>
+    <Text class="text-xs text-muted-foreground">{receipt().harness} · {receipt().model}</Text>
+    <Text class="text-sm font-semibold">{receipt().title}</Text>
+    <Scroll class="max-h-48"><Text class="text-xs font-mono text-foreground">{receipt().details}</Text></Scroll>
+    <If when={receipt().state==="pending"}>
+      <View class="flex-row gap-2 justify-end">
+        <Each of={receipt().decisions} key={decision=>decision}>
+          {decision=><Button testID={`pm-native-decision-${decision()}`} size="sm" variant={decision()==="allow_once"?"outline":"secondary"}
+            disabled={props.chat.busy()||props.chat.approvalsUnread()||(props.chat.pendingApproval()[receipt().relay_id]!==undefined&&props.chat.pendingApproval()[receipt().relay_id]!.target.decision!==decision())}
+            onPress={()=>void props.chat.decideApproval(receipt(),decision())}>{t(`pm.approval.${decision()}`)}</Button>}
+        </Each>
+      </View>
+    </If>
+  </Card>;
+}
+
 export interface PmChatPanelProps {
   readonly chat: PmChat;
   /** Null while the text has a fault. The PM can repair it, and there is nothing to point at. */
@@ -309,6 +329,12 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
   const tooLong = () => pmChatTooLong(chat.draft());
   const canSend = () => !chat.busy() && (chat.pending() !== null || (!chat.unread() && chat.view() !== null && !tooLong() && pmChatText(chat.draft()) !== ""));
   const send = () => void chat.send().then((sent) => { if (sent) props.onSelect(null); });
+  const approvalCards=()=>{
+    const all=chat.approvals();
+    const active=all.filter(item=>item.state==="pending"||item.state==="deciding");
+    const recent=all.find(item=>item.state!=="pending"&&item.state!=="deciding");
+    return recent?[...active,recent]:active;
+  };
   return (
     <View testID="pm-chat" role="region" accessibilityLabel={t("pm.title")} class="min-h-0 flex-1 gap-3">
       <View class="flex-row items-center justify-between">
@@ -333,6 +359,12 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
           </View>
         )}
       </If>
+      <If when={chat.approvalsUnread() && chat.approvals().some(item=>item.state==="pending"||item.state==="deciding")}>
+        <Text class="text-xs text-warning-text">{t("pm.approval.unread")}</Text>
+      </If>
+      <Each of={approvalCards()} key={item=>item.relay_id}>
+        {item=><NativeApproval receipt={item()} chat={chat} />}
+      </Each>
       <View class="flex-row justify-between">
         <If when={chat.view()?.next_before_seq != null}>
           <Button testID="pm-older" size="sm" variant="ghost" onPress={chat.older}>{t("pm.thread.older")}</Button>

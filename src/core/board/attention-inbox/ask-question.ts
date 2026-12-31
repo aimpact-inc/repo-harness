@@ -77,6 +77,8 @@ export interface AskQuestionV1 {
   readonly protocol: typeof ASK_QUESTION_PROTOCOL;
   readonly kind: typeof ASK_QUESTION_KIND;
   readonly question_id: string;
+  /** Logical inbox delivery; historic unmarked records retain their original native recipient. */
+  readonly delivery?: 'pm_inbox';
   readonly repository_id: string;
   readonly thread_id: string;
   readonly issue: number | null;
@@ -113,6 +115,8 @@ export interface QuestionCardV1 {
 
 export interface CreateAskQuestionInputV1 {
   readonly question_id: string;
+  /** Logical inbox delivery; historic unmarked records retain their original native recipient. */
+  readonly delivery?: 'pm_inbox';
   readonly repository_id: string;
   readonly thread_id: string;
   readonly issue: number | null;
@@ -184,6 +188,7 @@ export function createAskQuestion(input: CreateAskQuestionInputV1): AskQuestionV
     protocol: ASK_QUESTION_PROTOCOL,
     kind: ASK_QUESTION_KIND,
     question_id: questionId,
+    ...(input.delivery && { delivery: input.delivery }),
     repository_id: repositoryId,
     thread_id: threadId,
     issue: input.issue,
@@ -236,7 +241,7 @@ function answeredQuestion(
   answer: AskQuestionAnswerV1,
 ): AskQuestionV1 {
   const voidActionId = askQuestionVoidActionId(question.question_id);
-  const actions = question.layers.actions.some(action => action.action_id === voidActionId)
+  const actions = question.delivery === 'pm_inbox' || question.layers.actions.some(action => action.action_id === voidActionId)
     ? question.layers.actions
     : Object.freeze([
         ...question.layers.actions,
@@ -364,7 +369,7 @@ function mailboxActionResult(
 
 /** The answer settled, but its report can still be acted on. A running or unconfirmed close stays with its caller. */
 export function answeredReportNeedsClose(question: AskQuestionV1, state: MailboxMessageState): boolean {
-  if (question.state !== 'answered' || !canTransitionMailboxMessage(state, 'superseded')) return false;
+  if (question.delivery === 'pm_inbox' || question.state !== 'answered' || !canTransitionMailboxMessage(state, 'superseded')) return false;
   const close = question.layers.actions.find(action => action.kind === 'void_request');
   return close === undefined ? question.void_refusal !== null : close.state === 'pending';
 }
@@ -388,7 +393,7 @@ export function observeAskQuestionDelivery(
   }
   const nextWake = observeAskQuestionWake(layers.wake, wake);
   let recovery: AskQuestionLayersV1['message']['recovery'];
-  if (question.state === 'open' && message.state === 'superseded') {
+  if (question.delivery !== 'pm_inbox' && question.state === 'open' && message.state === 'superseded') {
     // Only a matched report and a check of its wake records can authorize a successor.
     if (nextWake.submission_unknown) recovery = 'pending_wake_confirmation';
     else if (wake.status !== 'unknown' || layers.message.recovery === 'replacement_ready') recovery = 'replacement_ready';
@@ -429,7 +434,7 @@ export function planAskQuestionRecovery(
       kind: action.kind,
       state: action.state,
     }));
-  if (question.state === 'answered' && question.void_refusal === null && !actions.some(action => action.kind === 'void_request')) {
+  if (question.delivery !== 'pm_inbox' && question.state === 'answered' && question.void_refusal === null && !actions.some(action => action.kind === 'void_request')) {
     actions.push({ action_id: askQuestionVoidActionId(question.question_id), kind: 'void_request', state: 'pending' });
   }
 
@@ -451,7 +456,7 @@ export function planAskQuestionRecovery(
   let { message, wake } = observed.layers;
 
   const send = findAction('send_question');
-  const replace = knownObserved && message.state === 'superseded' && message.recovery === 'replacement_ready';
+  const replace = question.delivery !== 'pm_inbox' && knownObserved && message.state === 'superseded' && message.recovery === 'replacement_ready';
   if (!answered && send !== undefined && !wake.submission_unknown && (message.state !== 'superseded' || replace)) {
     if (send.state !== 'outcome_unknown' && (knownAbsent || replace)) {
       if (replace) {
@@ -487,7 +492,8 @@ export function planAskQuestionRecovery(
   }
 
   if (
-    !answered
+    question.delivery !== 'pm_inbox'
+    && !answered
     && observation.message.status === 'observed'
     && observation.message.state === 'queued'
     && observation.wake.status === 'observed'
@@ -528,6 +534,8 @@ export function renderAskQuestionMailBody(question: AskQuestionV1, card: Questio
     `Open question: ${question.question}`,
     `Question ID: ${question.question_id}`,
     `Boundary: ${question.boundary}${issueLine}`,
+    ...(question.delivery === 'pm_inbox' && question.boundary !== 'ordinary'
+      ? ['Owner decision required. This is a question, not authorization; do not settle it in the PM or worker pane.'] : []),
     'Choices:',
     choices,
     `Card: ${JSON.stringify(card)}`,

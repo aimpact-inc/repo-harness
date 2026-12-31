@@ -1,3 +1,5 @@
+import { sha256Prefixed } from "@rh/core/evidence/sha256";
+import { matchesPmApprovalTarget, type PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
 import type { Signal } from "nsh";
 import { matchesPmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmThreadEntry, type PmThreadView } from "@rh/core/board/pm-input-result";
 import { PM_CHAT_ACCEPTED_KIND, PM_CHAT_PROTOCOL, WHITEBOARD_GOAL_KIND } from "@rh/core/operator/pm-chat";
@@ -15,6 +17,7 @@ const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "
 export function fixturePm(board: Signal<string>, goalAccepted = false): PmChatPorts {
   let rows: readonly PmThreadEntry[] = [];
   let requestCount = 0;
+  let approvals: PmApprovalReceipt[]=[];
   const lostOnce = new Set<string>();
   const first = () => rows.find(({ receipt }) => receipt.state !== "completed" && receipt.state !== "cancelled") ?? null;
   const update = (row: PmThreadEntry, change: Partial<PmInputReceipt>) => {
@@ -34,6 +37,14 @@ export function fixturePm(board: Signal<string>, goalAccepted = false): PmChatPo
   };
   return {
     requestId: () => id(++requestCount),
+    readApprovals: async()=>[...approvals],
+    decideApproval: async(_operation,target)=>{
+      const receipt=approvals.find(each=>matchesPmApprovalTarget(each,target));
+      if(!receipt||receipt.state!=="pending")return refused("pm_approval_refused");
+      const answered:PmApprovalReceipt={...receipt,state:"answered",decision:target.decision,decided_at:TIME,answer_seq:4};
+      approvals=approvals.map(each=>each.relay_id===receipt.relay_id?answered:each);
+      return {state:"ok",value:answered};
+    },
     read: async (before) => {
       const now = view(before);
       const row = first();
@@ -42,6 +53,10 @@ export function fixturePm(board: Signal<string>, goalAccepted = false): PmChatPo
       } else if (row?.receipt.state === "running" && row.receipt.stop_requested_at !== null) {
         update(row, { state: "unknown", blocked_reason: "outcome_unknown", settled_at: TIME,
           settlement: { state: "unknown", reason: "native_outcome_unknown", cleanup: "confirmed" } });
+      } else if(row?.receipt.state==="running"&&row.prompt==="permission"){
+        if(approvals.length===0)approvals=[{relay_id:id(999),repository_id:"1",pm_id:"pm",input_request_id:row.receipt.request_id,attempt_id:row.receipt.attempt_id!,config_revision:row.receipt.config_revision,
+          harness:"fixture",model:"fixture-model",native_seq:3,action_sha256:sha256Prefixed("Read sample.txt"),title:"Fixture approval",details:"Read sample.txt",decisions:["allow_once","reject"],state:"pending",created_at:TIME,decision:null,decided_at:null,answer_seq:null}];
+        else if(approvals[0]?.state==="answered")finish(row,"Owner decision answered.",[]);
       } else if (row?.receipt.state === "running" && row.prompt?.startsWith("Pin: ")) {
         const [text, when] = row.prompt.slice(5).split(" when ") as [string, string];
         board.set(pinNote(board(), { on: row.quotes[0] ?? null, text, when }));

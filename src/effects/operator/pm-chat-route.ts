@@ -1,3 +1,4 @@
+import { decodePmApprovalTarget } from '../../core/board/pm-native-approval';
 import { decodePmStopTarget } from '../../core/board/pm-input-result';
 import { decodePmGoalInput, goalFingerprint } from '../../core/board/pm-goal-input';
 import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
@@ -11,6 +12,8 @@ import {
   OPERATOR_PM_CHAT_MESSAGES_ROUTE,
   OPERATOR_PM_THREAD_READ_ROUTE,
   OPERATOR_PM_INPUT_STATUS_ROUTE,
+  OPERATOR_PM_APPROVALS_READ_ROUTE,
+  OPERATOR_PM_APPROVAL_DECIDE_ROUTE,
   OPERATOR_WHITEBOARD_GOAL_ROUTE,
   PM_CHAT_PROTOCOL,
   WHITEBOARD_GOAL_KIND,
@@ -76,6 +79,16 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
         operation: 'pm_input_stop', target: `pm_stop:${id}`, input: target as unknown as JsonValue,
         execute: async () => { throw queueUnavailable(); },
       };
+    },
+  }, {
+    id:'pm_approval_decide',path:OPERATOR_PM_APPROVAL_DECIDE_ROUTE,
+    decode(fields,params){
+      const target=decodePmApprovalTarget(fields);
+      if(!target)throw new Error('pm approval target invalid');
+      const id=params[0]!;
+      if(input.queue)return input.queue.approvalOperation(id,target);
+      return {operation:'pm_approval_decide',target:`pm_approval:${id}`,input:target as unknown as JsonValue,
+        execute:async()=>{throw new OperatorWriteRefusal(503,'pm_approval_unavailable','Native approval relay is unavailable.','Read the current PM Thread.');}};
     },
   }, {
     id: 'whiteboard_goal',
@@ -176,4 +189,26 @@ export async function readPmThread(input: OperatorRead, queue: PmSupervisorClien
   } catch {
     if (!response.destroyed) sendRefusal(request, response, 503, errorBody('pm_thread_unavailable', 'The durable PM Thread could not be read.', 'Check the project Supervisor and try again.'));
   } finally { response.off('close', abort); }
+}
+
+/** Both native approval read and write reject browser-origin calls; the native token never enters JSX. */
+export function admitPmApprovalChannel(input: OperatorRead): boolean {
+  const {request,response}=input;
+  if(request.headers.origin!==undefined||request.headers['sec-fetch-site']!==undefined){
+    sendRefusal(request,response,403,errorBody('origin_not_allowed','Only the native desktop channel can handle PM approvals.','Use the desktop app.'));return false;
+  }
+  return true;
+}
+export async function readPmApprovals(input:OperatorRead,queue:PmSupervisorClient|undefined,token:string):Promise<void>{
+  const {request,response,url}=input;
+  if(!admitPmApprovalChannel(input)||rejectQuery(input,'PM approvals take no query parameters.','Remove them.'))return;
+  const admission=await admitOperatorBody({request,token});
+  if(!admission.ok){const {status,body,close}=admission.reply;sendRefusal(request,response,status,body as unknown as OperatorErrorResponseV1,false,close?{Connection:'close'}:{});return;}
+  const id=OPERATOR_PM_APPROVALS_READ_ROUTE.exec(url.pathname)?.[1];
+  if(!id||Object.keys(admission.fields).length!==0){sendRefusal(request,response,400,errorBody('invalid_body','The PM approvals request is invalid.','Read only the selected project.'));return;}
+  if(!queue){sendRefusal(request,response,503,errorBody('pm_approval_unavailable','The PM approval relay is unavailable.','Check the Supervisor.'));return;}
+  const controller=new AbortController(), abort=()=>controller.abort();response.once('close',abort);
+  try{const receipts=await queue.approvals(id,controller.signal);if(!controller.signal.aborted)sendJson(response,200,receipts as unknown as JsonValue);}
+  catch{if(!response.destroyed)sendRefusal(request,response,503,errorBody('pm_approval_unavailable','PM approvals could not be read.','Check the Supervisor and try again.'));}
+  finally{response.off('close',abort);}
 }

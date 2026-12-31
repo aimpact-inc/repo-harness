@@ -9,10 +9,11 @@ const input = (signal = new AbortController().signal) => ({ harness: 'fixture', 
   attempt_id: '00000000-0000-4000-8000-000000000001', system_prompt: 'fixture system', tools, signal, env: process.env });
 function fixture() {
   const world = { open: 0, prompt: 0, closed: 0, disposed: 0, listed: true, placement: 'isolated', model: 'fixture-model', exit: 'exact',
-    nativeAsk: false, opts: null as unknown };
+    nativeAsk: false, hostAsk: null as null|'clean'|'private', answerCalls: [] as string[], opts: null as unknown };
   const records: RawEvent[] = [];
   const root = { sessionId: 'fixture-session', receivedAt: 0, agentPath: [] };
   let observe: ((e: Event) => void) | null = null;
+  const nativeAnswer=Promise.withResolvers<void>();
   const session = {
     id: root.sessionId,
     get placement() { return world.placement; },
@@ -20,12 +21,18 @@ function fixture() {
     status: () => ({ value: { kind: 'idle' }, seq: 1 }),
     events: (fn: (e: Event) => void) => { observe = fn; return () => { observe = null; }; },
     records: () => records,
+    answerApproval: async (requestId:string,decision:{kind:string})=>{
+      world.answerCalls.push(decision.kind);
+      const response={...root,seq:4,kind:'response' as const,requestId,body:{kind:'answered' as const,native:{decision:decision.kind}}};
+      records.push(response);observe?.({...root,seq:4,kind:'app_answered',requestId});nativeAnswer.resolve();
+      return {kind:'answered' as const,requestId,seq:4,response};
+    },
     dispose: async () => {
       world.disposed++;
-      records.push({ ...root, seq: 4, kind: 'request', id: 'dispose', direction: 'toRuntime', body: { kind: 'dispose' } });
-      if (world.exit === 'exact') records.push({ ...root, seq: 5, kind: 'response', requestId: 'dispose', body: { kind: 'exited', code: 0 } });
-      else if (world.exit === 'failed') records.push({ ...root, seq: 5, kind: 'response', requestId: 'dispose', body: { kind: 'exited', code: 0, reason: 'cleanup unverified' } });
-      else records.push({ ...root, seq: 5, kind: 'response', requestId: 'dispose', body: { kind: 'accepted' } });
+      records.push({ ...root, seq: 100, kind: 'request', id: 'dispose', direction: 'toRuntime', body: { kind: 'dispose' } });
+      if (world.exit === 'exact') records.push({ ...root, seq: 101, kind: 'response', requestId: 'dispose', body: { kind: 'exited', code: 0 } });
+      else if (world.exit === 'failed') records.push({ ...root, seq: 101, kind: 'response', requestId: 'dispose', body: { kind: 'exited', code: 0, reason: 'cleanup unverified' } });
+      else records.push({ ...root, seq: 101, kind: 'response', requestId: 'dispose', body: { kind: 'accepted' } });
     },
   } as unknown as Session;
   const runtime = {
@@ -38,12 +45,18 @@ function fixture() {
     async serve() { return { server: { name: 'fixture', type: 'http', url: 'http://127.0.0.1:1234/mcp', headers: { Authorization: 'fixture-token' } }, listed: () => world.listed, close: async () => { world.closed++; } }; },
     async prompt(_session, context, opts) {
       world.prompt++; expect(context).toBe('owner request'); expect(opts.inputId).toBe(input().attempt_id);
+      if(world.hostAsk){
+        const native={command:world.hostAsk==='private'?'API_KEY=synthetic-test-value':'Read sample.txt',availableDecisions:['accept','acceptForSession','decline']};
+        records.push({...root,seq:3,kind:'request',id:'ask',direction:'toApp',body:{kind:'native',type:'item/commandExecution/requestApproval',native}});
+        observe?.({...root,seq:3,kind:'app_request',requestId:'ask',type:'item/commandExecution/requestApproval'});
+        await Promise.race([nativeAnswer.promise,new Promise<void>(resolve=>{if(opts.signal.aborted)resolve();else opts.signal.addEventListener('abort',()=>resolve(),{once:true});})]);
+      }
       if (world.nativeAsk) observe?.({ ...root, seq: 3, kind: 'app_request', requestId: 'ask', type: 'item/commandExecution/requestApproval' });
       return { kind: 'ended', outcome: { kind: 'completed' }, text: 'Fixture reply.', textParts: [] } as unknown as PromptRun;
     },
     open_ms: 200, cleanup_ms: 200,
   };
-  return { world, ports, runtime, session };
+  return { world, ports, runtime, session, records, root };
 }
 
 test('actual pinned OAR registry has dynamic installed adapters; no provider opens', () => {
@@ -63,6 +76,7 @@ test('actual adapter invokes only fresh exact isolated session with authenticate
     mcpServers: [{ headers: { Authorization: 'fixture-token' } }] });
   expect(f.world.opts).not.toHaveProperty('resume');
   expect(f.world.opts).not.toHaveProperty('nativePermissions');
+  expect(f.world.opts).not.toHaveProperty('approvals');
   expect(f.world.open).toBe(1); expect(f.world.prompt).toBe(1); expect(f.world.disposed).toBe(1); expect(f.world.closed).toBe(1);
 });
 test('missing runtime or declared capability refusal remains pre-submission and never creates a session', async () => {
@@ -92,4 +106,37 @@ test('missing model/tools or refused current scope never invokes the provider; u
 test('native request is not answered by RH or reported complete despite final text', async () => {
   const f = fixture(); f.world.nativeAsk = true;
   expect(await runOarPmBrain(input(), f.ports)).toMatchObject({ outcome: 'unknown', cleanup: 'confirmed', reason: 'oar_native_request_observed' });
+});
+
+
+test('explicit host ask uses actual OAR pending fold and native response proof with durable owner CAS',async()=>{
+  const {MailboxStore}=await import('../../src/effects/board/mailbox-store');
+  const {createPmApprovalRelay}=await import('../../src/effects/board/pm-approval-relay');
+  const {randomUUID}=await import('node:crypto');
+  const scope={repository_id:'101',pm_id:'pm',repo_key:'root',config_revision:'sha256:'+'a'.repeat(64)};
+  for(const mode of ['clean','private','reused'] as const){
+    const f=fixture();f.world.hostAsk=mode==='private'?'private':'clean';const store=new MailboxStore(':memory:');
+    const request=randomUUID();store.acceptPmInput(scope,request,'fixture',new Date().toISOString());const claim=store.claimPmInput(scope,input().attempt_id)!;
+    const relay=createPmApprovalRelay(store);const controller=new AbortController();
+    const running=runOarPmBrain({...input(controller.signal),approvals:'host',holdApproval:(offer,live,signal)=>relay.hold(claim,offer,live,signal)},f.ports);
+    try{
+      for(let i=0;i<100&&!store.listPmApprovals(scope).length;i++)await Bun.sleep(5);
+      const pending=store.listPmApprovals(scope)[0]!;
+      expect(pending?.state).toBe('pending');expect(f.world.opts).toMatchObject({approvals:'host'});expect(f.world.answerCalls).toEqual([]);
+      if(mode==='private'){expect(pending.decisions).toEqual(['reject']);expect(JSON.stringify(pending)).not.toContain('synthetic-test-value');}
+      else expect(pending.decisions).toContain('allow_once');
+      if(mode==='reused')f.records.push({...f.root,seq:4,kind:'request',id:'ask',direction:'toApp',body:{kind:'native',type:'item/commandExecution/requestApproval',native:{command:'different request',availableDecisions:['accept','decline']}}});
+      const result=await relay.decide(scope,{relay_id:pending.relay_id,attempt_id:pending.attempt_id,native_seq:pending.native_seq,action_sha256:pending.action_sha256,decision:mode==='private'?'reject':'allow_once'});
+      if(mode==='reused'){expect(result).toBeNull();expect(f.world.answerCalls).toEqual([]);expect(await running).toMatchObject({outcome:'unknown'});}
+      else{expect(result).toMatchObject({state:'answered',answer_seq:4});expect(f.world.answerCalls).toEqual([mode==='private'?'reject':'allow_once']);expect(await running).toMatchObject({outcome:'completed',cleanup:'confirmed'});}
+    }finally{controller.abort();relay.close();await running;store.close();}
+  }
+});
+
+test('host ask never opens when the owner relay or native approval option is unavailable',async()=>{
+  const f=fixture();
+  expect(await runOarPmBrain({...input(),approvals:'host'},f.ports)).toMatchObject({outcome:'not_submitted',reason:'oar_approval_relay_unavailable'});
+  f.ports.registry.get=()=>({...f.runtime,sessionCapabilities:()=>({mcpTransports:['http'],refusedSessionOptions:{approvals:'fixture'}})});
+  expect(await runOarPmBrain({...input(),approvals:'host',holdApproval:async()=>null},f.ports)).toMatchObject({outcome:'not_submitted',reason:'oar_required_option_refused'});
+  expect(f.world.open).toBe(0);expect(f.world.answerCalls).toEqual([]);
 });

@@ -62,7 +62,7 @@ export function buildAskCommand(deps: AskCommandDeps = {}): Command {
   const stdout = deps.stdout ?? ((line: string) => console.log(line));
   const stderr = deps.stderr ?? ((line: string) => console.error(line));
   return declareCommandEnvironment(new Command('ask'), 'local')
-    .description('Record an open question, mail the orchestrator, and end the worker turn')
+    .description('Record an open question, mail the project PM, and end the worker turn')
     .argument('<question>', 'question for the owner')
     .option('--choice <id=label>', 'card choice; repeat for more choices', (value: string, previous: QuestionChoiceV1[]) => [...previous, parseChoice(value)], [])
     .option('--boundary <kind>', `required; one of: ${BOUNDARY_VALUES}`, parseBoundary)
@@ -82,6 +82,7 @@ export function buildAskCommand(deps: AskCommandDeps = {}): Command {
         const open = deps.openQuestion ?? openAskQuestion;
         const question = open({
           question: questionText,
+          delivery: 'pm_inbox',
           boundary: options.boundary,
           choices: options.choice ?? [],
           issue: options.issue === undefined ? null : Number(options.issue),
@@ -91,7 +92,7 @@ export function buildAskCommand(deps: AskCommandDeps = {}): Command {
         });
         stdout(options.json === true
           ? JSON.stringify({ question, card: questionCard(question) })
-          : `${renderCardText(questionCard(question))}\nThe orchestrator has the question. End this turn and wait for the owner answer.`);
+          : `${renderCardText(questionCard(question))}\nThe question is in the project PM inbox. End this turn and wait for the answer.`);
       } catch (error) {
         if (error instanceof AskQuestionError) {
           stderr(`rh ask: ${error.code}: ${error.message}`);

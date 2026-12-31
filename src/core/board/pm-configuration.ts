@@ -13,6 +13,8 @@ const validId = (value: unknown): value is string => typeof value === 'string' &
 export interface PmConfiguredBrain {
   readonly harness: string;
   readonly model: string;
+  /** Explicit owner opt-in; omission preserves the native OAR default. */
+  readonly approvals?: 'host';
 }
 
 /** Clone-local configuration binds the stable project and PM; it grants no execution authority. */
@@ -52,13 +54,14 @@ function decodeBrains(value: unknown): readonly PmConfiguredBrain[] | null {
   const keys = new Set<string>();
   const brains: PmConfiguredBrain[] = [];
   for (const brain of value) {
-    if (!isRecord(brain) || Object.keys(brain).sort().join() !== 'harness,model'
+    if (!isRecord(brain) || !['harness,model','approvals,harness,model'].includes(Object.keys(brain).sort().join())
+      || (Object.hasOwn(brain,'approvals') && brain.approvals !== 'host')
       || !isAgentRuntimeId(brain.harness) || containsSecret(brain.harness)
       || typeof brain.model !== 'string' || !MODEL_ID.test(brain.model) || containsSecret(brain.model)) return null;
-    const key = canonicalize(brain);
+    const key = canonicalize({ harness: brain.harness, model: brain.model });
     if (keys.has(key)) return null;
     keys.add(key);
-    brains.push(Object.freeze({ harness: brain.harness, model: brain.model }));
+    brains.push(Object.freeze({ harness: brain.harness, model: brain.model, ...(brain.approvals === 'host' ? { approvals: 'host' as const } : {}) }));
   }
   return Object.freeze(brains);
 }

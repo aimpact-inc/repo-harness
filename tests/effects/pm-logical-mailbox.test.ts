@@ -6,6 +6,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { authorizeMailboxOperation, decodePmMailInput, type MailboxSeatRole } from '../../src/core/board/mailbox';
 import { decodePmThreadView, type PmInputSettlement } from '../../src/core/board/pm-input-result';
+import { buildAskCommand } from '../../src/cli/commands/board/ask';
+import { sha256Hex } from '../../src/core/evidence/sha256';
+import { renderAskQuestionMailBody } from '../../src/core/board/attention-inbox/ask-question';
+import { sendPmMessage, inspectPmQuestion, MailboxServiceError } from '../../src/effects/board/mailbox-service';
+import { answerAskQuestionFromCard, answerAskQuestionInPane, readAskQuestionStore, recoverAskQuestions, type AskQuestionMailboxPortV1 } from '../../src/effects/board/attention-inbox/ask-question';
+import { observeMailboxQuestions } from '../../src/effects/board/attention-inbox/ask-recovery';
 import { MailboxStore, MAILBOX_SCHEMA_VERSION, type PmInputScope } from '../../src/effects/board/mailbox-store';
 
 const at = '2027-01-01T00:00:00.000Z';
@@ -153,4 +159,93 @@ test('owner cutover never shadows active legacy PM; only current same-project wo
     expect(authorizeMailboxOperation({binding,currentCallerAssignment:legacy},operation)).toBe('mail_caller_unbound');
     expect(authorizeMailboxOperation({binding:{kind:'supervisor'}},operation)).toBe('mail_scope_denied');
   } finally {store.close();}
+});
+
+test('actual ask command and logical service recover exact lost receipt without native wake, supersede or fake owner authority', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rh-logical-ask-'));
+  const env = {...process.env,REPO_HARNESS_HOME:home,REPO_HARNESS_SEAT_REPOSITORY:'101'};
+  const store = new MailboxStore(':memory:');
+  try {
+    let worker = assignment(store,'worker');
+    let loseReply = false;
+    const binding = () => ({kind:'seat',seat:worker} as const);
+    const inspect = (question: ReturnType<typeof readAskQuestionStore>['store']['questions'][number], message_id = question.layers.message.message_id) =>
+      ({repository_id:question.repository_id,thread_id:question.thread_id,message_id,
+        body_sha256:sha256Hex(renderAskQuestionMailBody({...question,state:'open',answer:null}))});
+    const port: AskQuestionMailboxPortV1 = {
+      callerThread:()=>({status:'ok',repository_id:worker.repository_id,thread_id:worker.thread_id,role:worker.role}),
+      send({question,message_id,body}) {
+        expect(question.delivery).toBe('pm_inbox');
+        try {
+          const result=sendPmMessage(store,binding(),{repository_id:question.repository_id,message_id,purpose:'report',body});
+          return loseReply ? {status:'unknown',error:'mailbox_client_timeout'} : {status:'ok',message_state:result.state};
+        } catch (error) {
+          if (!(error instanceof MailboxServiceError)) throw error;
+          return {status:'explicit_failure',error:error.code};
+        }
+      },
+      inspect({question,message_id}) {
+        try {
+          const result=inspectPmQuestion(store,binding(),inspect(question,message_id));
+          return result.exists && (result.state==='queued'||result.state==='processed')
+            ? {status:'observed',state:result.state} : {status:'absent'};
+        } catch { return {status:'unknown'}; }
+      },
+      voidRequest(){ throw new Error('logical mail must not be voided'); },
+      acknowledgeRequest(){ throw new Error('logical mail must not be acknowledged'); },
+    };
+    let stdout='', stderr='';
+    const ask=async(text:string,boundary='ordinary')=>{
+      await buildAskCommand({env,mailbox:port,stdout:line=>{stdout=line;},stderr:line=>{stderr=line;}})
+        .parseAsync([text,'--boundary',boundary,'--choice','yes=Yes','--json'],{from:'user'});
+      process.exitCode=0;
+    };
+    await ask('First?');
+    const first=readAskQuestionStore(env).store.questions[0]!;
+    expect(first).toMatchObject({delivery:'pm_inbox',state:'open',layers:{actions:[{state:'pending'}]}});
+    expect(stderr).toContain('recorded, but mail delivery failed');
+    expect(store.findPmMessage(first.layers.message.message_id)).toBeNull();
+    expect(store.activatePmInbox(scope)).toBe(true);
+    expect(recoverAskQuestions({env,mailbox:port,question_ids:[first.question_id]})[0]).toMatchObject({applied:['send_question'],question:{layers:{actions:[{state:'completed'}]}}});
+    expect(store.readBbsCounts('101')?.unread).toBe(1);
+    loseReply=true;
+    await ask('Second?');
+    const second=readAskQuestionStore(env).store.questions[1]!;
+    expect(second.layers.actions[0]?.state).toBe('outcome_unknown');
+    expect(store.findPmMessage(second.layers.message.message_id)?.state).toBe('queued');
+    expect(inspectPmQuestion(store,binding(),inspect(second))).toEqual({exists:true,state:'queued'});
+    expect(()=>inspectPmQuestion(store,binding(),{...inspect(second),body_sha256:'0'.repeat(64)})).toThrow('mail_message_conflict');
+    const original=worker;
+    const foreign=assignment(store,'worker','issue:1','202'), other=assignment(store,'worker','issue:2');
+    for (const seat of [foreign,other]) expect(()=>inspectPmQuestion(store,{kind:'seat',seat},inspect(second))).toThrow('mail_scope_denied');
+    worker=assignment(store,'worker');
+    expect(()=>inspectPmQuestion(store,{kind:'seat',seat:original},inspect(second))).toThrow('mail_caller_unbound');
+    expect(inspectPmQuestion(store,binding(),inspect(second))).toEqual({exists:true,state:'queued'});
+    expect(inspectPmQuestion(store,binding(),inspect(second,'ask:absent'))).toEqual({exists:false,state:null});
+    // Supervisor recovery uses immutable exact original body, not an unrelated ID or replacement sender.
+    observeMailboxQuestions(env,store,()=>{throw new Error('no native supersede');});
+    expect(readAskQuestionStore(env).store.questions[1]?.layers.actions[0]?.state).toBe('completed');
+    expect(recoverAskQuestions({env,mailbox:port,question_ids:[second.question_id]})[0]?.applied).toEqual([]);
+    expect(store.listWakes()).toEqual([]);
+    const answered=answerAskQuestionFromCard({env,question_id:first.question_id,choice_id:'yes',mailbox:port});
+    expect(answered).toMatchObject({outcome:'answered',voided:false,question:{layers:{actions:[{state:'completed'}]}}});
+    expect(store.readBbsCounts('101')?.unread).toBe(2);
+    const claim=store.claimPmInput(scope,randomUUID())!;
+    expect(store.readPmMailForClaim(scope,claim.request_id,claim.attempt_id!,claim.payload_sha256)?.message_id).toBe(first.layers.message.message_id);
+    expect(store.settlePmInput(claim,claim.request_id,claim.attempt_id!,completed)).toBe(true);
+    expect(inspectPmQuestion(store,binding(),inspect(first))).toEqual({exists:true,state:'processed'});
+    observeMailboxQuestions(env,store,()=>{throw new Error('no native supersede');});
+    expect(readAskQuestionStore(env).store.questions[0]).toMatchObject({state:'answered',layers:{message:{state:'processed'},actions:[{state:'completed'}]}});
+    expect(store.readBbsCounts('101')?.unread).toBe(1);
+    loseReply=false;
+    await ask('Release approval?','release');
+    const restricted=readAskQuestionStore(env).store.questions[2]!;
+    expect(JSON.parse(stdout).card.answerable_by_card).toBe(false);
+    expect(store.findPmMessage(restricted.layers.message.message_id)?.body).toContain('Owner decision required');
+    expect(()=>answerAskQuestionFromCard({env,question_id:restricted.question_id,choice_id:'yes',mailbox:port})).toThrow();
+    for (const seat_role of ['worker','orchestrator'] as const) {
+      expect(()=>answerAskQuestionInPane({env,question_id:restricted.question_id,answer:'yes',seat_role,thread_id:'issue:1',mailbox:port})).toThrow();
+    }
+    expect(readAskQuestionStore(env).store.questions[2]?.state).toBe('open');
+  } finally { store.close(); rmSync(home,{recursive:true,force:true}); process.exitCode=0; }
 });

@@ -1,3 +1,4 @@
+import { decodePmApprovalOffer, decodePmApprovalReceipt, matchesPmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt, type PmApprovalTarget } from '../../core/board/pm-native-approval';
 import { Database } from 'bun:sqlite';
 import { decodePmGoalInput } from '../../core/board/pm-goal-input';
 import { canonicalize } from '../../core/evidence/canonical-json';
@@ -367,6 +368,27 @@ CREATE TABLE IF NOT EXISTS pm_inputs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pm_inputs_one_running
   ON pm_inputs(repository_id) WHERE state = 'running';
+CREATE TABLE IF NOT EXISTS pm_native_approvals (
+  relay_id TEXT PRIMARY KEY,
+  repository_id TEXT NOT NULL,
+  pm_id TEXT NOT NULL,
+  repo_key TEXT NOT NULL,
+  input_request_id TEXT NOT NULL,
+  attempt_id TEXT NOT NULL,
+  config_revision TEXT NOT NULL,
+  native_session_sha256 TEXT NOT NULL,
+  native_request_sha256 TEXT NOT NULL,
+  native_seq INTEGER NOT NULL,
+  offer_json TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending','deciding','answered','unknown','expired')),
+  created_at TEXT NOT NULL,
+  decision TEXT CHECK(decision IN ('allow_once','reject')),
+  decided_at TEXT,
+  answer_seq INTEGER,
+  FOREIGN KEY(repository_id,input_request_id) REFERENCES pm_inputs(repository_id,request_id),
+  UNIQUE(repository_id,input_request_id,attempt_id,native_session_sha256,native_request_sha256,native_seq)
+);
+CREATE INDEX IF NOT EXISTS pm_native_approvals_repo ON pm_native_approvals(repository_id,pm_id,created_at);
 `;
 
 const legacyMessageColumns = 'seq,message_id,sender_assignment_id,sender_session_id,recipient_repository_id,recipient_thread_id,recipient_role,recipient_assignment_id,recipient_session_id,purpose,body,state,created_at';
@@ -562,6 +584,24 @@ const samePmIdentity = (a: PmInputScope, b: PmInputScope): boolean =>
 const samePmScope = (a: PmInputScope, b: PmInputScope): boolean =>
   samePmIdentity(a, b) && a.config_revision === b.config_revision;
 
+interface PmApprovalRow {
+  readonly relay_id: string; readonly repository_id: string; readonly pm_id: string; readonly repo_key: string;
+  readonly input_request_id: string; readonly attempt_id: string; readonly config_revision: string;
+  readonly native_session_sha256: string; readonly native_request_sha256: string; readonly native_seq: number; readonly offer_json: string;
+  readonly state: PmApprovalReceipt['state']; readonly created_at: string; readonly decision: PmApprovalReceipt['decision'];
+  readonly decided_at: string | null; readonly answer_seq: number | null;
+}
+function pmApprovalReceipt(row: PmApprovalRow): PmApprovalReceipt {
+  const offer = decodePmApprovalOffer(JSON.parse(row.offer_json));
+  if (!offer || offer.native_seq !== row.native_seq || offer.native_session_sha256 !== row.native_session_sha256 || offer.native_request_sha256 !== row.native_request_sha256) throw new Error('pm_approval_offer_invalid');
+  const receipt = decodePmApprovalReceipt({ relay_id:row.relay_id, repository_id:row.repository_id, pm_id:row.pm_id, input_request_id:row.input_request_id,
+    attempt_id:row.attempt_id, config_revision:row.config_revision, harness:offer.harness, model:offer.model, native_seq:offer.native_seq,
+    action_sha256:offer.action_sha256, title:offer.title, details:offer.details, decisions:offer.decisions, state:row.state, created_at:row.created_at,
+    decision:row.decision, decided_at:row.decided_at, answer_seq:row.answer_seq });
+  if (!receipt) throw new Error('pm_approval_receipt_invalid');
+  return receipt;
+}
+
 export class MailboxStore {
   private readonly db: Database;
   private dispatcherError: MailboxDispatcherErrorRecord | null = null;
@@ -616,13 +656,72 @@ export class MailboxStore {
 
   /** Called only by the Supervisor after acquiring its daemon lock. Uncertain effects cannot replay. */
   recoverPmInputs(): void {
-    this.db.query<null, [string, string]>(
+    this.db.transaction(() => {
+      this.db.exec("UPDATE pm_native_approvals SET state='expired' WHERE state='pending'; UPDATE pm_native_approvals SET state='unknown' WHERE state='deciding';");
+      this.db.query<null, [string, string]>(
       "UPDATE pm_inputs SET state='unknown',settlement_json=?,settled_at=? WHERE state='running'",
     ).run(canonicalize(unknownPmInput('supervisor_restart')), new Date().toISOString());
+    })();
   }
 
   private pmInput(repositoryId: string, requestId: string): PmInputRow | null {
     return this.db.query<PmInputRow, [string, string]>('SELECT * FROM pm_inputs WHERE repository_id=? AND request_id=?').get(repositoryId, requestId);
+  }
+
+  private pmApproval(relayId: string): PmApprovalRow | null {
+    return this.db.query<PmApprovalRow,[string]>('SELECT * FROM pm_native_approvals WHERE relay_id=?').get(relayId);
+  }
+  private livePmApprovalInput(row: PmApprovalRow): boolean {
+    const input = this.pmInput(row.repository_id,row.input_request_id);
+    return input !== null && samePmScope(input,row) && input.state==='running' && input.attempt_id===row.attempt_id && input.stop_requested_at===null;
+  }
+  openPmApproval(claim: PmInputRow, relayId: string, offerValue: PmApprovalOffer, now = new Date().toISOString()): PmApprovalReceipt | null {
+    const offer=decodePmApprovalOffer(offerValue);
+    if (!offer || claim.attempt_id===null) return null;
+    return this.db.transaction(() => {
+      const current=this.pmInput(claim.repository_id,claim.request_id);
+      if (!current || !samePmScope(current,claim) || current.seq!==claim.seq || current.state!=='running'
+        || current.attempt_id!==claim.attempt_id || current.payload_sha256!==claim.payload_sha256 || current.stop_requested_at!==null) return null;
+      const insert=this.db.query<null,[string,string,string,string,string,string,string,string,string,number,string,string]>(`INSERT OR IGNORE INTO pm_native_approvals
+        (relay_id,repository_id,pm_id,repo_key,input_request_id,attempt_id,config_revision,native_session_sha256,native_request_sha256,native_seq,offer_json,state,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?)`).run(relayId,claim.repository_id,claim.pm_id,claim.repo_key,claim.request_id,claim.attempt_id!,claim.config_revision,
+        offer.native_session_sha256,offer.native_request_sha256,offer.native_seq,canonicalize(offer),now);
+      return insert.changes===1 ? pmApprovalReceipt(this.pmApproval(relayId)!) : null;
+    })();
+  }
+  readPmApproval(scope: PmInputScope, relayId: string): PmApprovalReceipt | null {
+    const row=this.pmApproval(relayId);
+    return row && samePmIdentity(row,scope) ? pmApprovalReceipt(row) : null;
+  }
+  listPmApprovals(scope: PmInputScope): readonly PmApprovalReceipt[] {
+    return this.db.query<PmApprovalRow,[string,string,string]>(`SELECT * FROM pm_native_approvals WHERE repository_id=? AND pm_id=? AND repo_key=?
+      ORDER BY CASE WHEN state IN ('pending','deciding') THEN 0 ELSE 1 END,created_at DESC,native_seq DESC LIMIT 100`)
+      .all(scope.repository_id,scope.pm_id,scope.repo_key).map(pmApprovalReceipt);
+  }
+  /** Compare and set exactly once, before the original live native callback can answer. */
+  decidePmApproval(scope: PmInputScope, target: PmApprovalTarget, now = new Date().toISOString()): PmApprovalReceipt | null {
+    return this.db.transaction(() => {
+      const row=this.pmApproval(target.relay_id);
+      if (!row || !samePmScope(row,scope) || row.state!=='pending' || !this.livePmApprovalInput(row) || !matchesPmApprovalTarget(pmApprovalReceipt(row),target)) return null;
+      this.db.query<null,[string,string,string]>("UPDATE pm_native_approvals SET state='deciding',decision=?,decided_at=? WHERE relay_id=? AND state='pending'")
+        .run(target.decision,now,target.relay_id);
+      return pmApprovalReceipt(this.pmApproval(target.relay_id)!);
+    })();
+  }
+  finishPmApproval(relayId: string, answerSeq: number | null): PmApprovalReceipt | null {
+    return this.db.transaction(() => {
+      const row=this.pmApproval(relayId);
+      if (!row || row.state!=='deciding') return null;
+      const exact=answerSeq!==null && Number.isSafeInteger(answerSeq) && answerSeq>row.native_seq;
+      this.db.query<null,[string,number|null,string]>("UPDATE pm_native_approvals SET state=?,answer_seq=? WHERE relay_id=? AND state='deciding'").run(exact?'answered':'unknown',exact?answerSeq:null,relayId);
+      return pmApprovalReceipt(this.pmApproval(relayId)!);
+    })();
+  }
+  expirePmApproval(relayId: string): PmApprovalReceipt | null {
+    const row=this.pmApproval(relayId);
+    if (!row) return null;
+    if (row.state==='pending'||row.state==='deciding') this.db.query<null,[string,string]>("UPDATE pm_native_approvals SET state=? WHERE relay_id=?").run(row.state==='pending'?'expired':'unknown',relayId);
+    return pmApprovalReceipt(this.pmApproval(relayId)!);
   }
 
   private firstUnsettledPmInput(repositoryId: string): PmInputRow | null {
@@ -892,6 +991,13 @@ export class MailboxStore {
       // Retrying the identical receipt is harmless, but cannot change an unknown or terminal outcome.
       if (row.state === 'completed' || row.state === 'unknown' || row.state === 'deferred' || row.state === 'cancelled') return row.state === effective.state && row.settlement_json === serialized;
       if (row.state !== 'running') return false;
+      const receiptStates=this.db.query<{state:PmApprovalReceipt['state']},[string,string,string]>("SELECT state FROM pm_native_approvals WHERE repository_id=? AND input_request_id=? AND attempt_id=?")
+        .all(row.repository_id,row.request_id,attemptId);
+      // A live native ask proves this attempt reached an actual request; it cannot be relabeled unsubmitted and replayed.
+      if ((effective.state==='deferred'||effective.state==='cancelled')&&receiptStates.length>0) return false;
+      if (effective.state==='completed'&&receiptStates.some(item=>item.state==='pending'||item.state==='deciding'||item.state==='unknown')) return false;
+      this.db.query<null,[string,string,string]>("UPDATE pm_native_approvals SET state=CASE WHEN state='pending' THEN 'expired' ELSE 'unknown' END WHERE repository_id=? AND input_request_id=? AND attempt_id=? AND state IN ('pending','deciding')")
+        .run(row.repository_id,row.request_id,attemptId);
       const link = this.db.query<{ message_id: string }, [string, string]>("SELECT message_id FROM messages WHERE recipient_kind='pm_inbox' AND recipient_repository_id=? AND pm_input_request_id=?").get(row.repository_id, row.request_id);
       if (effective.state === 'completed') {
         let isMail = false;

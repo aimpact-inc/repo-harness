@@ -3,7 +3,9 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
 import type { PmInputReceipt } from '../../src/core/board/pm-input-result';
-import { sha256Prefixed } from '../../src/core/evidence/sha256';
+import { readAskQuestionStore, answerAskQuestionFromCard, answerAskQuestionInPane } from '../../src/effects/board/attention-inbox/ask-question';
+import { renderAskQuestionMailBody } from '../../src/core/board/attention-inbox/ask-question';
+import { sha256Hex, sha256Prefixed } from '../../src/core/evidence/sha256';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -3894,6 +3896,37 @@ describe('persistent project PM input queue', () => {
     });
   }, 30_000);
 
+  test.skipIf(process.platform === 'win32')('native PM approval RPC is owner-only and exact live callback is invoked once', async () => {
+    const daemon=makeDaemon();
+    const {registration_id,dir,config}=pmProject(daemon);
+    writeFileSync(join(dir,'config.json'),JSON.stringify({pm:{...config.pm,brains:[{harness:'codex',model:'fixture-model',approvals:'host'}]}}));
+    await withService(daemon,{},async service=>{
+      const key=daemon.supervisorKey(),socket=daemon.paths.socketPath;
+      const worker=await register(socket,key,{repository_id:'101',thread_id:'issue:1',role:'worker',session_id:'worker'});
+      const request_id=randomUUID();
+      await rpcOk(socket,key,{op:'pm_input_accept',registration_id,request_id,text:'owner request',quotes:[]});
+      const signal=new AbortController(),row=await service.claimPmInput(registration_id,signal.signal);
+      expect(row).not.toBeNull();let answers=0;
+      const offer={harness:'codex',model:'fixture-model',native_session_sha256:sha256Prefixed('fixture session'),native_request_sha256:sha256Prefixed('fixture request'),
+        native_seq:3,action_sha256:sha256Prefixed('Read sample.txt'),title:'Fixture approval',details:'Read sample.txt',decisions:['allow_once','reject'] as const};
+      const held=service.holdPmApproval(row!,registration_id,offer,{pending:()=>true,answer:async()=>{answers++;return 4;}},signal.signal);
+      const read={op:'pm_approval_read',registration_id};
+      try{
+        let pending:import('../../src/core/board/pm-native-approval').PmApprovalReceipt|undefined;
+        for(let i=0;i<100&&!pending;i++){pending=(await rpcOk<import('../../src/core/board/pm-native-approval').PmApprovalReceipt[]>(socket,key,read))[0];if(!pending)await Bun.sleep(10);}
+        expect(pending?.state).toBe('pending');expect(answers).toBe(0);
+        const decision={op:'pm_approval_decide',registration_id,relay_id:pending!.relay_id,attempt_id:pending!.attempt_id,native_seq:pending!.native_seq,action_sha256:pending!.action_sha256,decision:'reject'};
+        expect(await rpc(socket,worker.key,read)).toMatchObject({ok:false,error:'mail_scope_denied'});
+        expect(await rpc(socket,worker.key,decision)).toMatchObject({ok:false,error:'mail_scope_denied'});
+        expect(await rpc(socket,key,{...decision,native_seq:99})).toMatchObject({ok:false,error:'pm_approval_refused'});
+        const answered=await rpcOk<import('../../src/core/board/pm-native-approval').PmApprovalReceipt>(socket,key,decision);
+        expect(answered).toMatchObject({state:'answered',decision:'reject',answer_seq:4});
+        expect(await rpcOk(socket,key,decision)).toEqual(answered);expect(answers).toBe(1);expect(await held).toEqual(answered);
+        expect(service.settlePmInput(row!,row!.request_id,row!.attempt_id!,completed)).toBe(true);
+      }finally{signal.abort();await held;}
+    });
+  },30_000);
+
   test.skipIf(process.platform === 'win32')('logical PM send is current-seat authorized and unread until exact completed settlement', async () => {
     const daemon = makeDaemon();
     const { registration_id, dir, config } = pmProject(daemon);
@@ -3925,6 +3958,70 @@ describe('persistent project PM input queue', () => {
       expect(service.settlePmInput(row!,row!.request_id,row!.attempt_id!,completed)).toBe(true);
       expect(service.readBbsCounts('101')?.unread).toBe(0);
       expect(await service.readPmMail(row!,registration_id,new AbortController().signal)).toBeNull();
+    });
+  }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('rh ask uses durable logical PM delivery, exact recovery and separate owner decision', async () => {
+    const daemon = makeDaemon();
+    const { registration_id } = pmProject(daemon);
+    await withService(daemon, {}, async service => {
+      const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
+      const registerWorker = (repository_id: string, thread_id: string, session_id: string) =>
+        register(socket,key,{repository_id,thread_id,role:'worker',session_id});
+      const worker = await registerWorker('101','issue:1','first');
+      const workerEnv = (workerKey: string) => ({...daemon.env,REPO_HARNESS_SEAT_MAILBOX_KEY:workerKey,REPO_HARNESS_SEAT_REPOSITORY:'101'});
+      const ask = (workerKey: string, question: string, boundary = 'ordinary') =>
+        runSecondDaemon(workerEnv(workerKey),[join(ROOT,'src/cli/index.ts'),'ask',question,'--boundary',boundary,'--choice','yes=Yes','--json']);
+      // No native fallback on a pre-activation ask; exact stored question is recoverable.
+      expect((await ask(worker.key,'First?')).code).toBe(1);
+      const first = readAskQuestionStore(daemon.env).store.questions[0]!;
+      expect(first).toMatchObject({delivery:'pm_inbox',state:'open',layers:{actions:[{state:'pending'}]}});
+      expect(service.readBbsCounts('101')?.unread).toBe(0);
+      expect(await service.activatePmInbox(registration_id,new AbortController().signal)).toBe(true);
+      // Recover with real client (child avoids blocking the test server's event loop).
+      const recoverScript = `import {takeSeatMailboxKey} from ${JSON.stringify(join(ROOT,'src/effects/seat-mailbox-key.ts'))};
+        import {mailboxClientAskQuestionPort,recoverAskQuestions} from ${JSON.stringify(join(ROOT,'src/effects/board/attention-inbox/ask-question.ts'))};
+        takeSeatMailboxKey(process.env); const results=recoverAskQuestions({mailbox:mailboxClientAskQuestionPort(),question_ids:[process.argv[1]]}); console.log(JSON.stringify(results));`;
+      const recover = (workerKey: string, qid: string) => runSecondDaemon(workerEnv(workerKey),['-e',recoverScript,qid]);
+      const recovered = await recover(worker.key, first.question_id);
+      expect(recovered.code).toBe(0);
+      expect(JSON.parse(recovered.output)[0]).toMatchObject({applied:['send_question'],question:{layers:{actions:[{state:'completed'}]}}});
+      const exact = {op:'inspect_pm_question',repository_id:'101',thread_id:'issue:1',message_id:first.layers.message.message_id,
+        body_sha256:sha256Hex(renderAskQuestionMailBody(first))};
+      expect(await rpcOk(socket,worker.key,exact)).toEqual({exists:true,state:'queued'});
+      expect(await rpc(socket,worker.key,{...exact,body_sha256:'0'.repeat(64)})).toMatchObject({ok:false,error:'mail_message_conflict'});
+      expect(await rpc(socket,worker.key,{op:'inspect_message',message_id:exact.message_id})).toMatchObject({ok:false,error:'mail_scope_denied'});
+      const other = await registerWorker('101','issue:2','other');
+      expect(await rpc(socket,other.key,exact)).toMatchObject({ok:false,error:'mail_scope_denied'});
+      const foreign = await registerWorker('202','issue:1','foreign');
+      expect(await rpc(socket,foreign.key,exact)).toMatchObject({ok:false,error:'mail_scope_denied'});
+      const next = await registerWorker('101','issue:1','replacement');
+      expect(await rpc(socket,worker.key,exact)).toMatchObject({ok:false});
+      expect(await rpcOk(socket,next.key,exact)).toEqual({exists:true,state:'queued'});
+      expect(await rpcOk(socket,next.key,{...exact,message_id:'ask:absent'})).toEqual({exists:false,state:null});
+      expect(service.readBbsCounts('101')?.unread).toBe(1);
+      const answered = answerAskQuestionFromCard({env:daemon.env,question_id:first.question_id,choice_id:'yes',mailbox:null});
+      expect(answered).toMatchObject({outcome:'answered',voided:false,question:{layers:{actions:[{state:'completed'}]}}});
+      expect(service.readBbsCounts('101')?.unread).toBe(1);
+      const row = await service.claimPmInput(registration_id,new AbortController().signal);
+      expect(await service.readPmMail(row!,registration_id,new AbortController().signal)).toMatchObject({message_id:exact.message_id,state:'queued'});
+      expect(service.settlePmInput(row!,row!.request_id,row!.attempt_id!,completed)).toBe(true);
+      expect(await rpcOk(socket,next.key,exact)).toEqual({exists:true,state:'processed'});
+      // Restricted questions reach the PM as escalation only, not a seat or card authorization.
+      const restrictedResult = await ask(next.key,'Release approval?','release');
+      expect(restrictedResult.code).toBe(0);
+      const restricted = readAskQuestionStore(daemon.env).store.questions[1]!;
+      expect(restricted).toMatchObject({delivery:'pm_inbox',boundary:'release',state:'open'});
+      expect(JSON.parse(restrictedResult.output).card.answerable_by_card).toBe(false);
+      expect(() => answerAskQuestionFromCard({env:daemon.env,question_id:restricted.question_id,choice_id:'yes',mailbox:null})).toThrow();
+      const unavailable = {send() { throw new Error('must not send'); },voidRequest() { throw new Error('must not void'); },
+        acknowledgeRequest() { throw new Error('must not acknowledge'); }, inspect() { throw new Error('must not inspect'); }, callerThread() { throw new Error('must not bind'); }};
+      for (const seat_role of ['worker','orchestrator'] as const) {
+        expect(() => answerAskQuestionInPane({env:daemon.env,question_id:restricted.question_id,answer:'yes',seat_role,
+          thread_id:'issue:1',mailbox:unavailable})).toThrow();
+      }
+      expect(readAskQuestionStore(daemon.env).store.questions[1]?.state).toBe('open');
+      expect(service.readBbsCounts('101')?.unread).toBe(1);
     });
   }, 30_000);
 

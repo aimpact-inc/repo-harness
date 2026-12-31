@@ -1,4 +1,14 @@
 export const en = {
+  'pm.approval.pending': 'Native runtime requests your decision',
+  'pm.approval.deciding': 'Decision recorded; native response unconfirmed',
+  'pm.approval.answered': 'Native decision answered',
+  'pm.approval.unknown': 'Native answer outcome unknown; do not retry',
+  'pm.approval.expired': 'Native request expired',
+  'pm.approval.allow_once': 'Allow once',
+  'pm.approval.reject': 'Reject',
+  'pm.approval.unread': 'Native approval status is unavailable. No decision is enabled.',
+  'pm.refused.pm_approval_refused': 'This exact native approval is no longer pending. Read its status again.',
+  'pm.refused.pm_approval_unavailable': 'Native approval relay is unavailable.',
   'pm.refused.pm_input_private': 'The message has a recognized credential. Remove it before sending.',
   'pm.refused.pm_project_unverified': 'The registered project or PM could not be verified.',
   'pm.refused.pm_input_conflict': 'The request identity belongs to a different input. Check the existing request.',
@@ -106,6 +116,16 @@ export const en = {
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
+  'pm.approval.pending': '原生运行时等待你的决定',
+  'pm.approval.deciding': '已记录决定，尚未确认原生响应',
+  'pm.approval.answered': '已确认原生响应',
+  'pm.approval.unknown': '原生响应结果未知，请勿重试',
+  'pm.approval.expired': '原生请求已过期',
+  'pm.approval.allow_once': '仅允许本次',
+  'pm.approval.reject': '拒绝',
+  'pm.approval.unread': '暂无法读取原生授权状态，不能作出决定。',
+  'pm.refused.pm_approval_refused': '此项原生授权不再等待，请重新读取状态。',
+  'pm.refused.pm_approval_unavailable': '原生授权转发不可用。',
   'pm.refused.pm_input_private': '消息含有识别出的凭证，请移除后再发送。',
   'pm.refused.pm_project_unverified': '无法验证已注册项目或 PM。',
   'pm.refused.pm_input_conflict': '此请求身份属于另一条输入，请核对现有请求。',

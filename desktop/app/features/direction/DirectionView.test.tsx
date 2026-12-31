@@ -337,6 +337,18 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:pm-turn-2")).toBe(false);
   });
 
+  test("native approval remains pending until an explicit owner choice",async()=>{
+    const app=await open("./Direction.fixture.tsx",OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input","permission");await app.press("id:pm-send");
+    await app.waitFor("id:pm-native-decision-allow_once");
+    expect(app.texts().join("\n")).toContain("Read sample.txt");
+    expect(app.texts().join("\n")).not.toContain("Owner decision answered.");
+    await app.press("id:pm-native-decision-reject");
+    await app.waitUntil(()=>app.texts().join("\n").includes("Owner decision answered."));
+    expect(app.shows("id:pm-native-decision-allow_once")).toBe(false);
+  });
+
   test("shows partial evidence without claiming completion", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:pm-input");

@@ -1,3 +1,5 @@
+import { decodePmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt } from '../../core/board/pm-native-approval';
+import { createPmApprovalRelay, type PmApprovalLive } from './pm-approval-relay';
 import { decodePmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmThreadView } from '../../core/board/pm-input-result';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -107,6 +109,7 @@ export type MailboxServiceErrorCode =
   | 'pm_input_conflict'
   | 'pm_input_private'
   | 'pm_input_disposition_refused'
+  | 'pm_approval_refused'
   | 'mail_request_invalid'
   | 'mail_message_id_invalid'
   | 'mail_thread_id_invalid'
@@ -174,6 +177,7 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   acceptPmNote(registrationId: string, expected: PmInputScope, note: PmNoteInput, signal: AbortSignal): Promise<PmInputReceipt | null>;
   /** Explicit cutover action is in-process only; no CLI/RPC may manufacture a logical PM route. */
   activatePmInbox(registrationId: string, signal: AbortSignal): Promise<boolean>;
+  holdPmApproval(row: PmInputRow, registrationId: string, offer: PmApprovalOffer, live: PmApprovalLive, signal: AbortSignal): Promise<PmApprovalReceipt | null>;
   readPmMail(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<MailboxPmMessageRecord | null>;
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
   claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
@@ -218,7 +222,7 @@ const WAKE_MODES: readonly MailboxWakeMode[] = ['native', 'herdr_fallback', 'una
 const WAKE_REASONS: readonly MailboxWakeReason[] = ['native_wake_open', 'wake_mode_unavailable', 'turn_end_unobservable'];
 const WAKE_SUBMISSION_OUTCOMES = ['submitted', 'failed', 'unknown'] as const;
 const WAKE_CHECK_OPS: ReadonlySet<string> = new Set([
-  'register_assignment', 'bind_session', 'send', 'conversation_feedback', 'acknowledge', 'supersede_message', 'process_message',
+  'register_assignment', 'bind_session', 'send', 'send_pm', 'conversation_feedback', 'acknowledge', 'supersede_message', 'process_message',
   'record_wake', 'transition_wake', 'acquire_slot', 'release_slot', 'report_wake_submission', 'report_wake_turn_end',
 ]);
 
@@ -491,7 +495,7 @@ function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request
 }
 
 /** Same-project current seat may send to a stable logical PM inbox, never to a native address. */
-function sendPmMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxPmMessageRecord {
+export function sendPmMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxPmMessageRecord {
   assertExactFields(request, 'repository_id', 'message_id', 'purpose', 'body');
   const repositoryId = stringField(request, 'repository_id');
   const messageId = messageIdField(request);
@@ -618,8 +622,35 @@ function inspectMessage(store: MailboxStore, binding: MailboxCallerBinding, requ
   const messageId = stringField(request, 'message_id');
   const message = store.findMessage(messageId);
   // A sender must learn that its message never landed, so an unknown id is an answer and not a refusal.
-  if (message === null) return { exists: false, state: null };
+  if (message === null) {
+    if (store.messageRecipientKind(messageId) !== null) throw new MailboxServiceError('mail_scope_denied');
+    return { exists: false, state: null };
+  }
   authorize(store, binding, { kind: 'inspect_message', sender: messageSenderRef(store, message) });
+  return { exists: true, state: message.state };
+}
+
+/** Exact logical question receipt; redispatch can observe its own thread, never the original sender's authority or body. */
+export function inspectPmQuestion(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  assertExactFields(request, 'repository_id', 'thread_id', 'message_id', 'body_sha256');
+  const repositoryId = stringField(request, 'repository_id');
+  const threadId = stringField(request, 'thread_id');
+  const messageId = messageIdField(request);
+  const bodyDigest = stringField(request, 'body_sha256');
+  if (!/^ask(?:-long)?:[A-Za-z0-9._:-]+$/u.test(messageId) || !/^[a-f0-9]{64}$/u.test(bodyDigest))
+    throw new MailboxServiceError('mail_request_invalid');
+  authorize(store, binding, { kind: 'send_pm', repository_id: repositoryId, purpose: 'report' });
+  if (binding.kind !== 'seat' || binding.seat.role !== 'worker' || binding.seat.thread_id !== threadId)
+    throw new MailboxServiceError('mail_scope_denied');
+  const message = store.findPmMessage(messageId);
+  if (message === null) {
+    if (store.messageRecipientKind(messageId) !== null) throw new MailboxServiceError('mail_message_conflict');
+    return { exists: false, state: null };
+  }
+  if (message.recipient.repository_id !== repositoryId || message.sender_role !== 'worker'
+    || message.sender_thread_id !== threadId || message.purpose !== 'report')
+    throw new MailboxServiceError('mail_scope_denied');
+  if (digestKey(message.body) !== bodyDigest) throw new MailboxServiceError('mail_message_conflict');
   return { exists: true, state: message.state };
 }
 
@@ -1028,13 +1059,38 @@ async function desktopRequest(
 
 function executeRequest(
   store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>, signal: AbortSignal,
-  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign: MailboxCosignPort | undefined, env: NodeJS.ProcessEnv,
+  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign: MailboxCosignPort | undefined, env: NodeJS.ProcessEnv, approvals: ReturnType<typeof createPmApprovalRelay>,
 ): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
   if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal, readTargets);
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
+    case 'pm_approval_read':
+    case 'pm_approval_decide': {
+      authorize(store,binding,{kind:'manage_pm_inputs'});
+      assertExactFields(request,'registration_id',...(op==='pm_approval_read'?['relay_id']:['relay_id','attempt_id','native_seq','action_sha256','decision']));
+      const registrationId=stringField(request,'registration_id');
+      const target=op==='pm_approval_decide'?decodePmApprovalTarget({relay_id:request.relay_id,attempt_id:request.attempt_id,native_seq:request.native_seq,
+        action_sha256:request.action_sha256,decision:request.decision}):null;
+      const relayId=request.relay_id===undefined?null:parseOperatorRequestId(request.relay_id);
+      if (op==='pm_approval_decide'&&!target || request.relay_id!==undefined&&!relayId) throw new MailboxServiceError('mail_request_invalid');
+      return (async()=>{
+        const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+        if(!verified||signal.aborted)throw new MailboxServiceError('pm_project_unverified');
+        if(target!==null){
+          // Once CAS is admitted, socket disconnect does not replay or cancel the live native answer.
+          const decision=verified.withCurrent(scope=>approvals.decide(scope,target));
+          if(decision===null)throw new MailboxServiceError('pm_project_unverified');
+          const receipt=await decision;
+          if(!receipt)throw new MailboxServiceError('pm_approval_refused');
+          return receipt;
+        }
+        const result=verified.withCurrent(scope=>({value:relayId===null?store.listPmApprovals(scope):store.readPmApproval(scope,relayId)}));
+        if(!result)throw new MailboxServiceError('pm_project_unverified');
+        return result.value;
+      })();
+    }
     case 'pm_thread_view': {
       authorize(store, binding, { kind: 'manage_pm_inputs' });
       assertExactFields(request, 'registration_id', 'before_seq');
@@ -1178,6 +1234,8 @@ function executeRequest(
       return acknowledgeMessage(store, binding, request);
     case 'supersede_message':
       return supersedeMessage(store, binding, request);
+    case 'inspect_pm_question':
+      return inspectPmQuestion(store, binding, request);
     case 'inspect_message':
       return inspectMessage(store, binding, request);
     case 'process_message':
@@ -1236,6 +1294,7 @@ function attachConnection(
   serviceClosing: AbortSignal,
   readTargets: ConversationReader,
   env: NodeJS.ProcessEnv,
+  approvals: ReturnType<typeof createPmApprovalRelay>,
 ): void {
   sockets.add(socket);
   socket.setEncoding('utf8');
@@ -1313,7 +1372,7 @@ function attachConnection(
           continue;
         }
         if (parsed.op === 'board_cosign' && Buffer.byteLength(line) > 1024) throw new MailboxServiceError('mail_request_invalid');
-        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env);
+        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env, approvals);
         if (result instanceof Promise) {
           void result.then(
             value => {
@@ -1373,6 +1432,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
 
   let lock: ExclusiveDirectoryLockHandle | null = null;
   let store: MailboxStore | null = null;
+  let approvalRelay: ReturnType<typeof createPmApprovalRelay> | null = null;
   let server: Server | null = null;
   let dispatcher: MailboxWakeDispatcher | null = null;
   const sockets = new Set<Socket>();
@@ -1400,6 +1460,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     store = new MailboxStore(paths.databasePath);
     chmodSync(paths.databasePath, 0o600);
     store.recoverPmInputs();
+    approvalRelay = createPmApprovalRelay(store);
 
     if (!options.bbs && options.openBbsCache) {
       try {
@@ -1436,7 +1497,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         if ((op === 'pm_input_accept' || op === 'pm_goal_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop') && isRecord(result) && typeof result.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.repository_id); } catch { /* Committed receipt is still successful. */ }
         }
-      }, options, readExecutionSlots, closing.signal, readTargets, env);
+      }, options, readExecutionSlots, closing.signal, readTargets, env, approvalRelay!);
     });
     server = activeServer;
     await new Promise<void>((resolve, reject) => {
@@ -1462,12 +1523,14 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       await new Promise<void>(resolve => server!.close(() => resolve()));
     }
     dispatcher?.close();
+    approvalRelay?.close();
     store?.close();
     lock?.release();
     throw error;
   }
 
   const openStore = store;
+  const liveApprovals = approvalRelay!;
   return {
     paths,
     get bbsCache() { return closed ? null : bbsCache; },
@@ -1507,6 +1570,13 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       if (closed || signal.aborted || !verified) return false;
       return verified.withCurrent(scope => openStore.activatePmInbox(scope)) === true;
     },
+    async holdPmApproval(row,registrationId,offer,live,signal) {
+      if(closed||signal.aborted||row.attempt_id===null)return null;
+      const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+      if(closed||signal.aborted||!verified||!verified.brains.some(brain=>brain.harness===offer.harness&&brain.model===offer.model&&brain.approvals==='host'))return null;
+      return verified.withCurrent(scope=>scope.repository_id!==row.repository_id||scope.pm_id!==row.pm_id||scope.repo_key!==row.repo_key||scope.config_revision!==row.config_revision
+        ?null:liveApprovals.hold(row,offer,live,AbortSignal.any([signal,closing.signal])));
+    },
     async readPmMail(row, registrationId, signal) {
       if (closed || signal.aborted || row.attempt_id === null) return null;
       const verified = await verifiedPmInputScope(registrationId, env, signal);
@@ -1525,7 +1595,9 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     },
     pmStopRequested(row) { return !closed && openStore.pmStopRequested(row); },
     settlePmInput(scope, requestId, attemptId, result) {
-      return !closed && openStore.settlePmInput(scope, requestId, attemptId, result);
+      const settled = !closed && openStore.settlePmInput(scope, requestId, attemptId, result);
+      if (settled && result.state === 'completed') dispatcher?.notify();
+      return settled;
     },
     async readPmHistory(row, registrationId, signal) {
       if (closed || signal.aborted || row.attempt_id === null) return null;
@@ -1598,6 +1670,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       access.close();
       // A socket close event can follow the resolved close, so the watches end here.
       closing.abort();
+      liveApprovals.close();
       dispatcher?.close();
       for (const socket of sockets) socket.destroy();
       if (server !== null) {

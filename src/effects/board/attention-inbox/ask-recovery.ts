@@ -55,6 +55,7 @@ export function observeMailboxQuestions(
   };
   let wakes: readonly MailboxWakeRecord[] | undefined;
   const inspect: AskQuestionWakePortV1['inspect'] = ({ question, wake_id }) => {
+    if (question.delivery === 'pm_inbox') return { status: 'unknown' };
     const message = findMessage(question.layers.message.message_id);
     if (message === null) return { status: 'unknown' };
     // A later batch can include still-unacknowledged mail from an earlier sent wake.
@@ -85,7 +86,15 @@ export function observeMailboxQuestions(
   const observed = (report: MailboxMessageRecord | null): AskQuestionMessageObservationV1 =>
     report === null ? { status: 'unknown' } : { status: 'observed', state: report.state };
   reconcileAskQuestionDeliveries(env, {
-    inspect: ({ question, message_id }) => observed(findReport(question, message_id)),
+    inspect: ({ question, message_id }) => {
+      if (question.delivery !== 'pm_inbox') return observed(findReport(question, message_id));
+      const report = delivery.findPmMessage(message_id);
+      if (report === null || report.recipient.repository_id !== question.repository_id
+        || report.sender_role !== 'worker' || report.sender_thread_id !== question.thread_id || report.purpose !== 'report'
+        || report.body !== renderAskQuestionMailBody({ ...question, state: 'open', answer: null }))
+        return { status: 'unknown' };
+      return { status: 'observed', state: report.state };
+    },
     closeReplacedSender({ question, message_id }) {
       const report = findReport(question, message_id);
       if (report === null || delivery.findActiveSeatByAssignmentId(report.sender_assignment_id) !== null) return observed(report);
