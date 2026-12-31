@@ -1,8 +1,15 @@
 import { expect, test } from 'bun:test';
-import { comparePmWorkFact } from '../../src/effects/operator/pm-work-recheck';
+import { comparePmWorkFact, recheckPmWorkFact } from '../../src/effects/operator/pm-work-recheck';
 import { pmCheckEvidence } from '../../src/core/board/pm-work-observation';
 import type { PmWorkInput } from '../../src/core/board/mailbox';
 import type { BoardPullRequestReadV1 } from '../../src/core/board/source';
+import { readFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { boardRestPullFixture } from '../helpers/board-rest-fixture';
+import { installProfileStatePath } from '../../src/effects/host-config/install-state';
+import { readPullRequestsWithRunner } from '../../src/effects/board/board-snapshot/collect-pull-requests';
+import { requiredCheck } from '../../src/core/board/acceptance-gate/review-rules';
 
 const at = '2027-01-01T00:00:00.000Z';
 const head = 'a'.repeat(40);
@@ -39,4 +46,42 @@ test('no complete review evidence cannot be reported as resolved', () => {
   expect(comparePmWorkFact(review, github, read, null)).toBe('changed');
   expect(comparePmWorkFact(review, github, { ...read, comments: { truncated: true, comments: [] } }, null)).toBe('unavailable');
   expect(comparePmWorkFact({ ...review, evidence: { ...review.evidence, url: 'https://github.com/foreign/repo/pull/6#issuecomment-1' } }, github, read, null)).toBe('unavailable');
+});
+
+test('actual shared REST collector and final identity fence recheck the exact event without writes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rh-work-recheck-'));
+  try {
+    const repo = 'Ancienttwo/repo-harness';
+    const env = { HOME: root, USERPROFILE: root, REPO_HARNESS_HOME: join(root, 'rh') };
+    const state = installProfileStatePath(env);
+    mkdirSync(dirname(state), { recursive: true });
+    writeFileSync(state, JSON.stringify({ protocol: 5, core: { version: '1.0.0' }, plugins: [], selection: [], profile: 'cloud', transaction_id: 'fixture', applied_at: at, previous: null }));
+    const pulls = JSON.parse(readFileSync(join(import.meta.dir, '../fixtures/board/pull-requests-1474.graphql.json'), 'utf8')).data.repository;
+    let finalMoved = false, finalReads = 0;
+    const source = async (args: readonly string[]) => {
+      expect(args).not.toContain('--method');
+      if (args[3]?.includes('/protection')) return { status: 0, stdout: JSON.stringify({ required_status_checks: { contexts: ['CI / Check'] } }) };
+      if (args.includes('--jq')) {
+        finalReads++;
+        const raw = JSON.parse(boardRestPullFixture(args, pulls)!.stdout);
+        return { status: 0, stdout: JSON.stringify({ number: raw.number, state: raw.state, draft: raw.draft,
+          head: finalMoved ? 'b'.repeat(40) : raw.head.sha, base: raw.base.sha, base_ref: raw.base.ref, url: raw.html_url }) };
+      }
+      return boardRestPullFixture(args, pulls) ?? { status: 1, stdout: '' };
+    };
+    const [before] = await readPullRequestsWithRunner(source, 'Ancienttwo', 'repo-harness', [1491], { env });
+    expect(before?.number).toBe(1491);
+    const available = before!.readiness_inputs.rollup.find(check => check.status === 'COMPLETED' && check.completed_at !== null)!;
+    expect(available).toBeDefined();
+    const check = requiredCheck(before!, { status: 'observed', contexts: [available.name] });
+    if (check.status !== 'success' && check.status !== 'failure') throw new Error('fixture requires settled check');
+    const event: PmWorkInput = { source: 'work', parent: 1474, issue: 1475, pr: 1491, head_sha: before!.head_sha,
+      fact: check.status === 'success' ? 'checks_green' : 'checks_failed', evidence: pmCheckEvidence(check) };
+    const exact = async (args: readonly string[]) => args[3]?.includes('/protection')
+      ? { status: 0, stdout: JSON.stringify({ required_status_checks: { contexts: [available.name] } }) } : source(args);
+    expect(await recheckPmWorkFact(event, repo, exact, env)).toBe('same');
+    finalMoved = true;
+    expect(await recheckPmWorkFact(event, repo, exact, env)).toBe('obsolete');
+    expect(finalReads).toBe(2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

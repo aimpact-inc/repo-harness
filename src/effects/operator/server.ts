@@ -358,7 +358,7 @@ export async function startOperatorServer(
     return match ? match.path : null;
   };
   const readPages = createPageRead(options.env ?? process.env, resolveRegisteredRepoPath);
-  const questions = createOperatorQuestions({ env: options.env, child_env: boardEnvironment });
+  const questions = createOperatorQuestions({ env: options.env, child_env: boardEnvironment, queue: options.pm_queue });
   const readGoverningAdrs = (target: ArchitectureDriftReadTarget, affectedNodes: readonly string[]): readonly GoverningAdrSummary[] => {
     if (affectedNodes.length === 0) return [];
     const { context } = readCommittedNativeContext(target.repository_path);
@@ -532,6 +532,9 @@ export async function startOperatorServer(
       return;
     }
     if (OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.test(pathname) && !admitPmConfigurationChannel({ request, response, url, headOnly })) return;
+    if (OPERATOR_QUESTION_ANSWERS_ROUTE.test(pathname) && (request.headers.origin !== undefined || request.headers['sec-fetch-site'] !== undefined || url.search !== '')) {
+      sendRefusal(request,response,403,errorBody('origin_not_allowed','Only the native desktop channel can answer questions.','Use the desktop app.'),headOnly);return;
+    }
     const writeMatch = matchWriteRoute(pathname);
     if (pathname === OPERATOR_CONVERSATION_READ_PATH || pathname === OPERATOR_CONVERSATION_CLOSE_PATH
       || (writeMatch && conversation.writeRoutes.includes(writeMatch.route))) {

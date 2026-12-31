@@ -1528,6 +1528,14 @@ export class MailboxStore {
     return this.dispatcherError;
   }
 
+  listQuestionAnswerMessages(repositoryId:string,threadId:string,prefix:string): readonly MailboxMessageRecord[] {
+    return this.db.query<MessageRow,[string,string,string]>(
+      `SELECT seq,message_id,sender_assignment_id,sender_session_id,recipient_repository_id,recipient_thread_id,recipient_role,
+         recipient_assignment_id,recipient_session_id,purpose,body,state,created_at FROM messages
+       WHERE recipient_kind='seat' AND recipient_repository_id=? AND recipient_thread_id=? AND recipient_role='worker'
+         AND message_id GLOB ? ORDER BY seq`).all(repositoryId,threadId,prefix+'*').map(messageFromRow);
+  }
+
   listAllMessages(): readonly MailboxMessageRecord[] {
     const rows = this.db.query<MessageRow, []>(
       `SELECT seq, message_id, sender_assignment_id, sender_session_id,

@@ -19,6 +19,9 @@ import { canonicalize } from '../../core/evidence/canonical-json';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { decodePmGoalInput, goalSourceMatchesProject } from '../../core/board/pm-goal-input';
 import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId, pmWorkRequestId, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
+import { questionCard, questionFingerprint, questionAnswerMessageId, questionAnswerMessagePrefix, renderAskQuestionMailBody, renderLogicalQuestionAnswer,
+  AskQuestionError, type AskQuestionV1, type LogicalQuestionAnswerReceipt, type LogicalQuestionDecision } from '../../core/board/attention-inbox/ask-question';
+import { readAskQuestionStore, settleLogicalQuestion } from './attention-inbox/ask-question';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import { observedPmWork } from '../../core/board/pm-work-observation';
 import type { BoardV1 } from '../../core/board/board-contract';
@@ -110,6 +113,7 @@ export type MailboxServiceErrorCode =
   | 'pm_input_private'
   | 'pm_input_disposition_refused'
   | 'pm_approval_refused'
+  | 'pm_question_refused'
   | 'mail_request_invalid'
   | 'mail_message_id_invalid'
   | 'mail_thread_id_invalid'
@@ -179,6 +183,7 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   activatePmInbox(registrationId: string, signal: AbortSignal): Promise<boolean>;
   holdPmApproval(row: PmInputRow, registrationId: string, offer: PmApprovalOffer, live: PmApprovalLive, signal: AbortSignal): Promise<PmApprovalReceipt | null>;
   readPmMail(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<MailboxPmMessageRecord | null>;
+  answerPmQuestion(row: PmInputRow, registrationId: string, decision: LogicalQuestionDecision, signal: AbortSignal): Promise<LogicalQuestionAnswerReceipt|null>;
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
   claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
   pmStopRequested(row: PmInputRow): boolean;
@@ -222,7 +227,7 @@ const WAKE_MODES: readonly MailboxWakeMode[] = ['native', 'herdr_fallback', 'una
 const WAKE_REASONS: readonly MailboxWakeReason[] = ['native_wake_open', 'wake_mode_unavailable', 'turn_end_unobservable'];
 const WAKE_SUBMISSION_OUTCOMES = ['submitted', 'failed', 'unknown'] as const;
 const WAKE_CHECK_OPS: ReadonlySet<string> = new Set([
-  'register_assignment', 'bind_session', 'send', 'send_pm', 'conversation_feedback', 'acknowledge', 'supersede_message', 'process_message',
+  'register_assignment', 'bind_session', 'send', 'send_pm', 'pm_question_answer', 'conversation_feedback', 'acknowledge', 'supersede_message', 'process_message',
   'record_wake', 'transition_wake', 'acquire_slot', 'release_slot', 'report_wake_submission', 'report_wake_turn_end',
 ]);
 
@@ -469,6 +474,62 @@ function admitMessage(store: MailboxStore, input: InsertMessageInput): MailboxMe
   return store.insertMessage(input);
 }
 
+/** One canonical decision can be redelivered only if the old native recipient never acknowledged it. */
+export function queueLogicalQuestionAnswer(store:MailboxStore,question:AskQuestionV1): {delivery:LogicalQuestionAnswerReceipt['delivery'],inserted:boolean} {
+  if(question.delivery!=='pm_inbox'||!question.answer)return {delivery:'pending',inserted:false};
+  const body=renderLogicalQuestionAnswer(question);
+  if(holdsSecret(body))return {delivery:'unknown',inserted:false};
+  const prior=store.listQuestionAnswerMessages(question.repository_id,question.thread_id,questionAnswerMessagePrefix(question.question_id));
+  if(prior.some(message=>message.sender_assignment_id!==MAILBOX_SUPERVISOR_SENDER || message.purpose!=='report' || message.body!==body
+    ||message.message_id!==questionAnswerMessageId(question.question_id,message.recipient.assignment_id)))return {delivery:'unknown',inserted:false};
+  if(prior.some(message=>message.state==='acknowledged'||message.state==='processed'))return {delivery:'acknowledged',inserted:false};
+  const recipient=store.findActiveAssignment(question.repository_id,question.thread_id,'worker');
+  if(!recipient||store.isRelaunchReserved(recipient.assignment_id))return {delivery:'pending',inserted:false};
+  const messageId=questionAnswerMessageId(question.question_id,recipient.assignment_id);
+  const existing=prior.find(message=>message.message_id===messageId);
+  if(existing)return {delivery:existing.state==='queued'?'queued':'unknown',inserted:false};
+  // A non-answer row with the same stable ID is conflict, not idempotency.
+  if(store.messageRecipientKind(messageId)!==null)return {delivery:'unknown',inserted:false};
+  try {
+    queueExplicitMessage(store,{message_id:messageId,sender_assignment_id:MAILBOX_SUPERVISOR_SENDER,sender_session_id:MAILBOX_SUPERVISOR_SENDER,
+      recipient,purpose:'report',body,created_at:new Date().toISOString()});
+    const stored=store.findMessage(messageId);
+    return stored?.state==='queued'&&stored.body===body&&stored.recipient.assignment_id===recipient.assignment_id
+      ?{delivery:'queued',inserted:true}:{delivery:'unknown',inserted:false};
+  }catch{return {delivery:'unknown',inserted:false};}
+}
+function decisionField(value:unknown): LogicalQuestionDecision|null {
+  if(!isRecord(value)||Object.keys(value).length!==1)return null;
+  if(typeof value.choice_id==='string'&&value.choice_id.length>0&&value.choice_id.length<=128)return {choice_id:value.choice_id};
+  if(typeof value.text==='string'&&value.text.trim().length>0&&value.text.length<=4000&&!holdsSecret(value.text))return {text:value.text};
+  return null;
+}
+function settleQuestionDecision(store:MailboxStore,env:NodeJS.ProcessEnv,question:AskQuestionV1,source:'owner'|'pm',decision:LogicalQuestionDecision): LogicalQuestionAnswerReceipt|null {
+  if(question.delivery!=='pm_inbox'||(source==='pm'&&question.boundary!=='ordinary'))return null;
+  let result:ReturnType<typeof settleLogicalQuestion>;
+  try {result=settleLogicalQuestion({env,repository_id:question.repository_id,question_id:question.question_id,
+    expected_sha256:questionFingerprint(questionCard(question)),source,decision});}
+  catch(error){if(error instanceof AskQuestionError&&['ask_card_choice_invalid','ask_card_out_of_scope','ask_question_invalid'].includes(error.code))return null;throw error;}
+  if(!result)return null;
+  const {delivery}=queueLogicalQuestionAnswer(store,result.question);
+  return {outcome:result.outcome,card:questionCard(result.question),delivery};
+}
+export function answerOwnerLogicalQuestion(store:MailboxStore,env:NodeJS.ProcessEnv,repositoryId:string,questionId:string,expected:string,decision:LogicalQuestionDecision):LogicalQuestionAnswerReceipt|null {
+  const question=readAskQuestionStore(env).store.questions.find(each=>each.question_id===questionId&&each.repository_id===repositoryId);
+  if(!question||questionFingerprint(questionCard(question))!==expected)return null;
+  const mail=store.findPmMessage(question.layers.message.message_id);
+  if(!mail||mail.recipient.repository_id!==repositoryId||mail.sender_thread_id!==question.thread_id||mail.sender_role!=='worker'
+    ||mail.purpose!=='report'||mail.body!==renderAskQuestionMailBody({...question,state:'open',answer:null}))return null;
+  return settleQuestionDecision(store,env,question,'owner',decision);
+}
+export function answerPmMailQuestion(store:MailboxStore,env:NodeJS.ProcessEnv,mail:MailboxPmMessageRecord,decision:LogicalQuestionDecision): LogicalQuestionAnswerReceipt|null {
+  if(mail.state!=='queued'||mail.purpose!=='report'||mail.sender_role!=='worker')return null;
+  const question=readAskQuestionStore(env).store.questions.find(each=>each.delivery==='pm_inbox'&&each.repository_id===mail.recipient.repository_id
+    &&each.thread_id===mail.sender_thread_id&&each.layers.message.message_id===mail.message_id
+    &&renderAskQuestionMailBody({...each,state:'open',answer:null})===mail.body);
+  if(!question||question.boundary!=='ordinary')return null;
+  return settleQuestionDecision(store,env,question,'pm',decision);
+}
 function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
   const messageId = messageIdField(request);
   const recipient = recipientField(request);
@@ -1066,6 +1127,20 @@ function executeRequest(
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
+    case 'pm_question_answer': {
+      authorize(store,binding,{kind:'manage_pm_inputs'});
+      assertExactFields(request,'registration_id','question_id','expected_sha256','decision');
+      const registrationId=stringField(request,'registration_id'),questionId=stringField(request,'question_id');
+      const expected=stringField(request,'expected_sha256'), decision=decisionField(request.decision);
+      if(!decision||!/^[a-f0-9]{64}$/u.test(expected))throw new MailboxServiceError('mail_request_invalid');
+      return (async()=>{
+        const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+        if(!verified||signal.aborted)throw new MailboxServiceError('pm_project_unverified');
+        const output=verified.withCurrent(scope=>answerOwnerLogicalQuestion(store,env,scope.repository_id,questionId,expected,decision));
+        if(!output)throw new MailboxServiceError('pm_question_refused');
+        return output;
+      })();
+    }
     case 'pm_approval_read':
     case 'pm_approval_decide': {
       authorize(store,binding,{kind:'manage_pm_inputs'});
@@ -1512,11 +1587,20 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     dispatcher = startMailboxWakeDispatcher(activeStore, {
       ...(options.wake ?? {}),
       env: options.wake?.env ?? env,
-      observeDelivery: delivery => options.reconcileDelivery?.(delivery, messageId => {
-        const message = supersedeMessage(activeStore, { kind: 'supervisor' }, { message_id: messageId });
-        dispatcher?.notify();
-        return message;
-      }),
+      observeDelivery: delivery => {
+        options.reconcileDelivery?.(delivery, messageId => {
+          const message = supersedeMessage(activeStore, { kind: 'supervisor' }, { message_id: messageId });
+          dispatcher?.notify();
+          return message;
+        });
+        for(const question of readAskQuestionStore(env).store.questions){
+          if(question.delivery!=='pm_inbox'||!question.answer)continue;
+          const mail=activeStore.findPmMessage(question.layers.message.message_id);
+          if(!mail||mail.recipient.repository_id!==question.repository_id||mail.sender_thread_id!==question.thread_id
+            ||mail.sender_role!=='worker'||mail.purpose!=='report'||mail.body!==renderAskQuestionMailBody({...question,state:'open',answer:null}))continue;
+          if(queueLogicalQuestionAnswer(activeStore,question).inserted)dispatcher?.notify();
+        }
+      },
     });
   } catch (error) {
     if (server !== null) {
@@ -1576,6 +1660,18 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       if(closed||signal.aborted||!verified||!verified.brains.some(brain=>brain.harness===offer.harness&&brain.model===offer.model&&brain.approvals==='host'))return null;
       return verified.withCurrent(scope=>scope.repository_id!==row.repository_id||scope.pm_id!==row.pm_id||scope.repo_key!==row.repo_key||scope.config_revision!==row.config_revision
         ?null:liveApprovals.hold(row,offer,live,AbortSignal.any([signal,closing.signal])));
+    },
+    async answerPmQuestion(row,registrationId,decision,signal) {
+      if(closed||signal.aborted||row.attempt_id===null||!decisionField(decision))return null;
+      const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+      if(closed||signal.aborted||!verified)return null;
+      const result=verified.withCurrent(scope=>{
+        if(scope.repository_id!==row.repository_id||scope.pm_id!==row.pm_id||scope.repo_key!==row.repo_key||scope.config_revision!==row.config_revision)return null;
+        const mail=openStore.readPmMailForClaim(scope,row.request_id,row.attempt_id!,row.payload_sha256);
+        return mail?answerPmMailQuestion(openStore,env,mail,decision):null;
+      });
+      if(result)dispatcher?.notify();
+      return result;
     },
     async readPmMail(row, registrationId, signal) {
       if (closed || signal.aborted || row.attempt_id === null) return null;

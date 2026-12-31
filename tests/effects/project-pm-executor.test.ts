@@ -1,3 +1,5 @@
+import { openAskQuestion } from '../../src/effects/board/attention-inbox/ask-question';
+import { answerPmMailQuestion, sendPmMessage } from '../../src/effects/board/mailbox-service';
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -33,7 +35,7 @@ const nativeDone: PiPmBrainResult = { outcome: 'completed', cleanup: 'confirmed'
 const nativeUnavailable: PiPmBrainResult = { outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'pi_unavailable' };
 const signal = () => new AbortController().signal;
 
-async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false) {
+async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release') {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -84,7 +86,12 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     if (mailMode) {
       if (!store.activatePmInbox(scope)) throw new Error('mail fixture activation');
       const worker = store.registerAssignment({ repository_id: scope.repository_id, thread_id: 'issue:7', role: 'worker', assignment_id: randomUUID(), session_id: randomUUID(), host: null, native_session_id: null, hc_address: null, created_at: at }, randomUUID());
-      expect(store.insertPmMessage({ message_id: 'worker-report-7', sender: { ...worker, session_id: worker.session_id! }, repository_id: scope.repository_id, purpose: 'report', body: 'Fixture verified worker report, PR #12.', created_at: at })).not.toBeNull();
+      if(questionBoundary)openAskQuestion({env,repository_id:scope.repository_id,question_id:'q-fixture',delivery:'pm_inbox',question:'Choose a path?',boundary:questionBoundary,
+        choices:[{id:'left',label:'Left'}],mailbox:{callerThread:()=>({status:'ok',repository_id:scope.repository_id,thread_id:worker.thread_id,role:worker.role}),
+          send({question,message_id,body}){const message=sendPmMessage(store,{kind:'seat',seat:{...worker,session_id:worker.session_id!}},
+            {message_id,repository_id:question.repository_id,purpose:'report',body});return {status:'ok',message_state:message.state};},
+          inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ACK');}}});
+      else expect(store.insertPmMessage({ message_id: 'worker-report-7', sender: { ...worker, session_id: worker.session_id! }, repository_id: scope.repository_id, purpose: 'report', body: 'Fixture verified worker report, PR #12.', created_at: at })).not.toBeNull();
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: 'Change the board now.', quotes: [] }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
@@ -123,6 +130,10 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       env, run_process: run, run_brain,
       recheck_work: async () => world.workFact,
       async activatePmInbox(requested) { return requested === registration && world.activateInbox && store.activatePmInbox(scope); },
+      async answerPmQuestion(accepted,requested,decision) {
+        const mail=requested===registration?store.readPmMailForClaim(scope,accepted.request_id,accepted.attempt_id!,accepted.payload_sha256):null;
+        return mail?answerPmMailQuestion(store,env,mail,decision):null;
+      },
       async readPmMail(accepted, requested) { return requested === registration && world.mailReadable ? store.readPmMailForClaim(scope, accepted.request_id, accepted.attempt_id!, accepted.payload_sha256) : null; },
       run_oar: async () => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'fixture_oar_unavailable' }),
       async readPmHistory(accepted: PmInputRow, requested: string) {
@@ -502,4 +513,32 @@ test.skipIf(process.platform === 'win32')('a stopped durable PM attempt waits fo
     expect(f.world.body).toContain('The mailbox queues notices.');
     expect(f.world.comments).toEqual([expect.stringContaining('Whiteboard change'),expect.stringContaining('did not go on the whiteboard')]);
   } finally { release.resolve(); f.close(); }
+});
+
+test.skipIf(process.platform==='win32')('only exact ordinary question has an audited PM answer tool; restricted source remains owner-only', async()=>{
+  const f=await fixture(false,false,true,false,'ordinary');
+  try{
+    const result=await f.executor(async brain=>{
+      expect(brain.before_submit?.()).toBe(true);
+      expect(brain.tools.some(tool=>tool.name==='answer_question')).toBe(true);
+      expect(await call(brain,'answer_question',{choice_id:'left'})).toContain('"delivery":"queued"');
+      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+      return nativeDone;
+    })(f.row,signal(),f.registration);
+    expect(result).toMatchObject({state:'completed',effects:{kind:'resolved',references:['question:q-fixture']},distillation:{kind:'no_change'}});
+    expect(f.store.findPmMessage('ask:q-fixture')?.state).toBe('queued');
+    expect(f.store.listAllMessages()).toHaveLength(1);
+  }finally{f.close();}
+  const r=await fixture(false,false,true,false,'release');
+  try{
+    const result=await r.executor(async brain=>{
+      expect(brain.before_submit?.()).toBe(true);
+      expect(brain.tools.some(tool=>tool.name==='answer_question')).toBe(false);
+      expect(brain.context).toContain('only the native owner decision can answer');
+      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+      return nativeDone;
+    })(r.row,signal(),r.registration);
+    expect(result).toMatchObject({state:'completed',effects:{kind:'none'}});
+    expect(r.store.listAllMessages()).toHaveLength(0);
+  }finally{r.close();}
 });

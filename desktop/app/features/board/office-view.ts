@@ -78,6 +78,7 @@ export interface OfficeDesk {
   readonly since: string | null;
   readonly question: {
     readonly id: string;
+    readonly expected_sha256?:string;
     readonly text: string;
     /** Empty when only the owner's own words in the orchestrator window can answer. `words` then says which. */
     readonly choices: readonly { readonly id: string; readonly label: string }[];

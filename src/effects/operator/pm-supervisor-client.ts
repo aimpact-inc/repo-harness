@@ -1,3 +1,5 @@
+import { decodeLogicalQuestionAnswerReceipt } from '../../core/operator/questions';
+import type { LogicalQuestionDecision } from '../../core/board/attention-inbox/ask-question';
 import { decodePmApprovalList, decodePmApprovalReceipt, matchesPmApprovalTarget, type PmApprovalReceipt, type PmApprovalTarget } from '../../core/board/pm-native-approval';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
@@ -159,7 +161,17 @@ export function createPmSupervisorClient(options: {
       async reconcile(){const receipt=proof(await approvalStatus(registration,target.relay_id));return receipt?acceptedDecision(receipt):null;},
     };
   }
-  return { status, thread, inputOperation, goalOperation, stopOperation, approvals, approvalStatus, approvalOperation };
+  async function answerQuestion(registration:string,questionId:string,expected_sha256:string,decision:LogicalQuestionDecision) {
+    const result=await request({op:'pm_question_answer',registration_id:registration,question_id:questionId,expected_sha256,decision});
+    if(!result.ok){
+      if(result.error==='pm_question_refused')throw new OperatorWriteRefusal(409,result.error,'The exact question is unavailable or changed.','Read the current question again.');
+      const denied=refusal(result.error);if(denied)throw denied;throw new Error('question_answer_unknown');
+    }
+    const receipt=decodeLogicalQuestionAnswerReceipt(result.result);
+    if(receipt.card.question_id!==questionId)throw new Error('question_answer_unverified');
+    return receipt;
+  }
+  return { status, thread, answerQuestion, inputOperation, goalOperation, stopOperation, approvals, approvalStatus, approvalOperation };
 
 }
 export type PmSupervisorClient = ReturnType<typeof createPmSupervisorClient>;

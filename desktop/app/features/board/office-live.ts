@@ -2,7 +2,7 @@ import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type { BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardParentsSeatV1, BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
-import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
+import { questionFingerprint, type QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
 import { hcStatusClass } from "@rh/core/board/seats-dispatch/desk";
 import { isReviewSeat, isWorkerSeat, type SeatId } from "@rh/core/board/seats-settings";
 import { sha256Hex } from "@rh/core/evidence/sha256";
@@ -420,10 +420,11 @@ export function officeRoomView(input: {
       since: claimed ? input.age(claim.created_at) : null,
       question: card === undefined ? null : {
         id: card.question_id,
+        ...(card.delivery==='pm_inbox'&&{expected_sha256:questionFingerprint(card)}),
         text: card.question,
         choices: card.answerable_by_card ? card.choices.map(choice => ({ id: choice.id, label: choice.label })) : [],
         words: card.answerable_by_card ? null
-          : waitPaneWords({ category: card.boundary, target_kind: "question", target_number: card.issue }),
+          : card.delivery==='pm_inbox'?t('questions.ownerDecision'):waitPaneWords({ category: card.boundary, target_kind: "question", target_number: card.issue }),
         answer: null,
       },
     };

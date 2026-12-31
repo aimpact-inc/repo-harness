@@ -11,6 +11,10 @@ import {
   ASK_QUESTION_STORE_PROTOCOL,
   AskQuestionError,
   answerQuestionFromCard,
+  answerLogicalQuestion,
+  questionFingerprint,
+  questionCard,
+  type LogicalQuestionDecision,
   answerQuestionInPane,
   answeredReportNeedsClose,
   createAskQuestion,
@@ -104,7 +108,7 @@ const MESSAGE_STATES: readonly MailboxMessageState[] = ['queued', 'acknowledged'
 const WAKE_STATES: readonly MailboxWakeState[] = ['pending', 'sent', 'held', 'unavailable'];
 const ACTION_STATES: readonly MailboxActionState[] = ['pending', 'running', 'completed', 'outcome_unknown'];
 const ACTION_KINDS: readonly AskQuestionActionKindV1[] = ['send_question', 'void_request'];
-const ANSWER_SOURCES: readonly AskQuestionAnswerSource[] = ['pane', 'card'];
+const ANSWER_SOURCES: readonly AskQuestionAnswerSource[] = ['pane', 'card', 'pm', 'owner'];
 
 function decodeChoice(value: unknown): QuestionChoiceV1 {
   if (!isRecord(value) || !isQuestionIdentifier(value.id) || typeof value.label !== 'string') {
@@ -182,6 +186,9 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
       || !ANSWER_SOURCES.includes(value.answer.source as AskQuestionAnswerSource)
       || typeof value.answer.value !== 'string'
       || typeof value.answer.answered_at !== 'string'
+      || (value.answer.choice_id !== undefined && (typeof value.answer.choice_id !== 'string' || !choices.some(choice=>choice.id===(value.answer as Record<string,unknown>).choice_id)))
+      || ((value.answer.source==='pm'||value.answer.source==='owner') && value.delivery!=='pm_inbox')
+      || (value.answer.source==='pm' && value.boundary!=='ordinary')
       || (value.answer.inbox_claimed !== undefined && (value.answer.source !== 'card' || value.answer.inbox_claimed !== true))) {
       throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid answer');
     }
@@ -193,6 +200,7 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
       source: value.answer.source as AskQuestionAnswerSource,
       value: value.answer.value,
       answered_at: value.answer.answered_at,
+      ...(typeof value.answer.choice_id==='string' && {choice_id:value.answer.choice_id}),
       ...(value.answer.inbox_claimed && { inbox_claimed: true as const }),
     });
   }
@@ -673,6 +681,18 @@ export function answerAskQuestionFromCard(input: AnswerAskQuestionFromCardInputV
     outcome: transition.outcome,
     question: afterVoid,
     voided: voidAction?.state === 'completed',
+  });
+}
+
+/** Single first-answer CAS, scoped to the exact immutable displayed question. The caller supplies verified authority. */
+export function settleLogicalQuestion(input: {env:NodeJS.ProcessEnv,repository_id:string,question_id:string,expected_sha256:string,
+  source:'owner'|'pm',decision:LogicalQuestionDecision,now?:()=>string}): AskQuestionAnswerResultV1 | null {
+  return withQuestionStore(input.env,store=>{
+    const question=store.questions.find(each=>each.question_id===input.question_id&&each.repository_id===input.repository_id);
+    if(!question||question.delivery!=='pm_inbox'||questionFingerprint(questionCard(question))!==input.expected_sha256)
+      return {store,value:null};
+    const settled=answerLogicalQuestion(question,input.source,input.decision,(input.now??(()=>new Date().toISOString()))());
+    return {store:settled.outcome==='answered'?replaceQuestion(store,settled.question):store,value:settled};
   });
 }
 

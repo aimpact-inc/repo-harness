@@ -259,7 +259,7 @@ function OfficeRoom(props: OfficeRoomLiveProps) {
             onAnswer={async (deskId, choiceId) => {
               const question = room().desks.find(desk => desk.id === deskId)?.question;
               if (!question) return false;
-              const answer = await answerQuestion(props.repositoryId, question.id, choiceId);
+              const answer = await answerQuestion(props.repositoryId, question.id, choiceId,question.expected_sha256);
               reread.update(n => n + 1);
               return answer.state === "ok" && answer.value.card.selected_choice_id === choiceId;
             }}

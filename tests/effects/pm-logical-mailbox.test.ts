@@ -8,9 +8,9 @@ import { authorizeMailboxOperation, decodePmMailInput, type MailboxSeatRole } fr
 import { decodePmThreadView, type PmInputSettlement } from '../../src/core/board/pm-input-result';
 import { buildAskCommand } from '../../src/cli/commands/board/ask';
 import { sha256Hex } from '../../src/core/evidence/sha256';
-import { renderAskQuestionMailBody } from '../../src/core/board/attention-inbox/ask-question';
-import { sendPmMessage, inspectPmQuestion, MailboxServiceError } from '../../src/effects/board/mailbox-service';
-import { answerAskQuestionFromCard, answerAskQuestionInPane, readAskQuestionStore, recoverAskQuestions, type AskQuestionMailboxPortV1 } from '../../src/effects/board/attention-inbox/ask-question';
+import { renderAskQuestionMailBody, questionCard, questionFingerprint, questionAnswerMessageId } from '../../src/core/board/attention-inbox/ask-question';
+import { sendPmMessage, inspectPmQuestion, answerPmMailQuestion, answerOwnerLogicalQuestion, queueLogicalQuestionAnswer, MailboxServiceError } from '../../src/effects/board/mailbox-service';
+import { answerAskQuestionFromCard, answerAskQuestionInPane, readAskQuestionStore, openAskQuestion, recoverAskQuestions, type AskQuestionMailboxPortV1 } from '../../src/effects/board/attention-inbox/ask-question';
 import { observeMailboxQuestions } from '../../src/effects/board/attention-inbox/ask-recovery';
 import { MailboxStore, MAILBOX_SCHEMA_VERSION, type PmInputScope } from '../../src/effects/board/mailbox-store';
 
@@ -248,4 +248,54 @@ test('actual ask command and logical service recover exact lost receipt without 
     }
     expect(readAskQuestionStore(env).store.questions[2]?.state).toBe('open');
   } finally { store.close(); rmSync(home,{recursive:true,force:true}); process.exitCode=0; }
+});
+
+test('one exact PM answer and separate restricted owner decision survive worker redispatch and native delivery recovery', ()=>{
+  const home=mkdtempSync(join(tmpdir(),'rh-logical-answer-'));
+  const env={...process.env,REPO_HARNESS_HOME:home};
+  const store=new MailboxStore(':memory:');
+  try{
+    let worker=assignment(store,'worker'); expect(store.activatePmInbox(scope)).toBe(true);
+    const port:AskQuestionMailboxPortV1={
+      callerThread:()=>({status:'ok',repository_id:worker.repository_id,thread_id:worker.thread_id,role:worker.role}),
+      send({question,message_id,body}) {const msg=sendPmMessage(store,{kind:'seat',seat:worker},
+        {repository_id:question.repository_id,message_id,purpose:'report',body});return {status:'ok',message_state:msg.state};},
+      inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ack');}
+    };
+    const ask=(question_id:string,boundary:'ordinary'|'release')=>openAskQuestion({env,mailbox:port,question_id,delivery:'pm_inbox',
+      repository_id:'101',question:'Choose?',boundary,choices:[{id:'yes',label:'Yes'},{id:'no',label:'No'}]});
+    const q=ask('q-answer','ordinary');
+    const claim=store.claimPmInput(scope,randomUUID())!;
+    const mail=store.readPmMailForClaim(scope,claim.request_id,claim.attempt_id!,claim.payload_sha256)!;
+    expect(answerPmMailQuestion(store,env,{...mail,body:'changed'},{choice_id:'yes'})).toBeNull();
+    expect(answerOwnerLogicalQuestion(store,env,'202',q.question_id,questionFingerprint(questionCard(q)),{choice_id:'yes'})).toBeNull();
+    const first=answerPmMailQuestion(store,env,mail,{choice_id:'yes'});
+    expect(first).toMatchObject({outcome:'answered',delivery:'queued',card:{status:'answered',selected_choice_id:'yes'}});
+    const id=questionAnswerMessageId(q.question_id,worker.assignment_id);
+    expect(store.findMessage(id)).toMatchObject({state:'queued',recipient:{assignment_id:worker.assignment_id},body:expect.stringContaining('Decision source: pm')});
+    expect(store.findPmMessage(mail.message_id)?.state).toBe('queued');
+    expect(answerPmMailQuestion(store,env,mail,{choice_id:'no'})).toMatchObject({outcome:'already_answered',card:{selected_choice_id:'yes'},delivery:'queued'});
+    const answered=readAskQuestionStore(env).store.questions[0]!;
+    expect(answered.answer).toMatchObject({source:'pm',value:'Yes'});
+    worker=assignment(store,'worker');
+    expect(store.findMessage(id)?.state).toBe('superseded');
+    expect(queueLogicalQuestionAnswer(store,answered)).toEqual({delivery:'queued',inserted:true});
+    const nextId=questionAnswerMessageId(q.question_id,worker.assignment_id);
+    expect(store.findMessage(nextId)?.state).toBe('queued');
+    expect(queueLogicalQuestionAnswer(store,answered)).toEqual({delivery:'queued',inserted:false});
+    store.setMessageState(nextId,'acknowledged');
+    worker=assignment(store,'worker');
+    expect(queueLogicalQuestionAnswer(store,answered)).toEqual({delivery:'acknowledged',inserted:false});
+    expect(store.findMessage(questionAnswerMessageId(q.question_id,worker.assignment_id))).toBeNull();
+    expect(store.settlePmInput(claim,claim.request_id,claim.attempt_id!,completed)).toBe(true);
+    const restricted=ask('q-owner','release');
+    const second=store.claimPmInput(scope,randomUUID())!;
+    const restrictedMail=store.readPmMailForClaim(scope,second.request_id,second.attempt_id!,second.payload_sha256)!;
+    expect(answerPmMailQuestion(store,env,restrictedMail,{choice_id:'yes'})).toBeNull();
+    expect(answerOwnerLogicalQuestion(store,env,'101',restricted.question_id,'0'.repeat(64),{text:'No release'})).toBeNull();
+    expect(answerOwnerLogicalQuestion(store,env,'101',restricted.question_id,questionFingerprint(questionCard(restricted)),{text:'No release'}))
+      .toMatchObject({outcome:'answered',delivery:'queued',card:{boundary:'release',answerable_by_card:false,status:'answered'}});
+    expect(readAskQuestionStore(env).store.questions[1]?.answer).toMatchObject({source:'owner',value:'No release'});
+    expect(store.findPmMessage(restrictedMail.message_id)?.state).toBe('queued');
+  }finally{store.close();rmSync(home,{recursive:true,force:true});}
 });

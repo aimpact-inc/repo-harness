@@ -1,4 +1,4 @@
-import { AskQuestionError, questionCard, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
+import { AskQuestionError, questionCard, questionFingerprint, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
 import { githubRemoteRepository } from '../../core/board/source';
 import type { JsonValue } from '../../core/evidence/types';
 import {
@@ -9,12 +9,14 @@ import {
   OPERATOR_QUESTIONS_ROUTE,
   decodeOperatorQuestionAnswerRequest,
   type OperatorQuestionAnswerV1,
+  type OperatorQuestionAnswerRequestV1,
   type OperatorQuestionsV1,
 } from '../../core/operator/questions';
 import { answerAskQuestionFromCard, readAskQuestionStore } from '../board/attention-inbox/ask-question';
 import { selectLocalGitHubRepository } from '../board/github-reads';
 import { errorBody, rejectQuery, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
 import { registeredRepositoryPath } from './repository-policy';
+import type { PmSupervisorClient } from './pm-supervisor-client';
 import type { OperatorWriteRoute } from './write-channel';
 import { OperatorWriteRefusal } from './write-run';
 
@@ -26,6 +28,7 @@ export interface OperatorQuestionsOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** The environment of the git and gh children. */
   readonly child_env: NodeJS.ProcessEnv;
+  readonly queue?: PmSupervisorClient;
 }
 
 export function createOperatorQuestions(options: OperatorQuestionsOptions) {
@@ -88,9 +91,19 @@ export function createOperatorQuestions(options: OperatorQuestionsOptions) {
     return true;
   };
 
-  const answer = async (repositoryId: string, questionId: string, choiceId: string): Promise<OperatorQuestionAnswerV1> => {
+  const answer = async (repositoryId: string, request:OperatorQuestionAnswerRequestV1): Promise<OperatorQuestionAnswerV1> => {
+    const questionId=request.question_id;
     const [question] = await repositoryQuestions(repositoryId, { kind: 'answer', questionId });
     if (question === undefined) throw new OperatorWriteRefusal(404, 'ask_question_not_found', 'This repository has no question with this id.', 'Refresh the questions.');
+    if(question.delivery==='pm_inbox'){
+      if(!options.queue)throw new OperatorWriteRefusal(503,'supervisor_unavailable','The logical question owner service is unavailable.','Retry after the Supervisor is running.');
+      if(!('decision' in request))throw new OperatorWriteRefusal(409,'pm_question_refused','This logical question requires an exact displayed decision.','Read the current question again.');
+      if(questionFingerprint(questionCard(question))!==request.expected_sha256)throw new OperatorWriteRefusal(409,'pm_question_refused','The displayed question changed.','Read the current question again.');
+      const receipt=await options.queue.answerQuestion(repositoryId,questionId,request.expected_sha256,request.decision);
+      return {protocol:OPERATOR_QUESTIONS_PROTOCOL,kind:OPERATOR_QUESTION_ANSWER_KIND,repository_id:repositoryId,...receipt};
+    }
+    const choiceId='choice_id' in request?request.choice_id:'choice_id' in request.decision?request.decision.choice_id:null;
+    if(choiceId===null)throw new OperatorWriteRefusal(409,'ask_card_out_of_scope','Historical questions require the original ordinary choice.','Select an offered ordinary choice.');
     try {
       // The Operator has no mailbox binding and never borrows the key of a seat that started it.
       // The seat that asked finishes the pending close.
@@ -120,7 +133,13 @@ export function createOperatorQuestions(options: OperatorQuestionsOptions) {
       const repositoryId = params[0]!;
       return {
         operation: 'question_answer', target: `question_answers:${repositoryId}`, input: { ...request },
-        execute: async () => ({ status: 200, body: await answer(repositoryId, request.question_id, request.choice_id) as unknown as JsonValue }),
+        execute: async () => ({ status: 200, body: await answer(repositoryId, request) as unknown as JsonValue }),
+        ...('decision' in request?{reconcile:async()=>{
+          const [current]=await repositoryQuestions(repositoryId,{kind:'answer',questionId:request.question_id});
+          if(!current||current.delivery!=='pm_inbox'||current.state!=='answered'||questionFingerprint(questionCard(current))!==request.expected_sha256)return null;
+          return {status:200,body:{protocol:OPERATOR_QUESTIONS_PROTOCOL,kind:OPERATOR_QUESTION_ANSWER_KIND,repository_id:repositoryId,
+            outcome:'already_answered',card:questionCard(current),delivery:'unknown'} as unknown as JsonValue};
+        }}:{}),
       };
     },
   };

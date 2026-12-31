@@ -1,6 +1,7 @@
-import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
+import { questionFingerprint, type QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
 import type { BbsFreshness, BbsHomeV1, BbsWaitV1 } from "@rh/core/board/bbs";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
+import { t } from '../../i18n';
 import { registeredLabel } from "../../api/reads";
 
 /** The coding agent family of one worker. The office and the worker tiles draw it. */
@@ -39,6 +40,7 @@ export interface HomeQuestionWait extends WaitBase {
   readonly kind: "question";
   /** The question that an answer names. Null while its card is not read. */
   readonly question_id: string | null;
+  readonly expected_sha256?:string;
   readonly choices: readonly HomeChoice[];
   /** The confirmed answer, once the source records one. */
   readonly answer: string | null;
@@ -48,6 +50,7 @@ export interface HomeQuestionWait extends WaitBase {
 export interface HomeAuthorizationWait extends WaitBase {
   readonly kind: "authorization";
   readonly words: string;
+  readonly logical_question?:true;
 }
 
 /** A plan or page to read before the owner decides. */
@@ -187,9 +190,9 @@ export function homeViewFromBbs(
     };
     if (wait.target_kind === "question" && wait.category === "ordinary" && (card?.answerable_by_card ?? true)) {
       const answer = card?.choices.find(choice => choice.id === card.selected_choice_id)?.label ?? null;
-      return [{ ...base, kind: "question", question_id: card?.question_id ?? null, choices: card?.choices ?? [], answer }];
+      return [{ ...base, kind: "question", question_id: card?.question_id ?? null, ...(card?.delivery==='pm_inbox'&&{expected_sha256:questionFingerprint(card)}), choices: card?.choices ?? [], answer }];
     }
-    return [{ ...base, kind: "authorization", words: format.paneWords(wait) }];
+    return [{ ...base, kind: "authorization", words: card?.delivery==='pm_inbox'?t('questions.ownerDecision'):format.paneWords(wait), ...(card?.delivery==='pm_inbox'&&{logical_question:true as const}) }];
   });
   const repositories: HomeRepository[] = cards.map(card => {
     const waiting = card.owner_waits;
