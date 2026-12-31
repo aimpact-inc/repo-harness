@@ -103,7 +103,8 @@ test('serves a board while the read of another repository still runs', async () 
   });
   collectors.push(handle);
   await asked.promise;
-  expect(handle.read(f.id).state).toBe('ready');
+  // The slow read is held, so this board can only come from its own read. Without that, the test ends by its timeout.
+  while (handle.read(f.id).state !== 'ready') await Bun.sleep(1);
   expect(handle.read(secondId)).toEqual({ state: 'unavailable', reason: 'direction_pending' });
   held.resolve();
   await handle.settled();
