@@ -368,7 +368,26 @@ describe('typed hook runtime', () => {
     } finally { clean(root); }
   }, 30_000);
 
-  test('retired routes fail closed and name the adapter repair command', () => {
+  test('a session kept open across an upgrade gets no decision for retired tool hooks', () => {
+    const root = repo();
+    try {
+      for (const host of ['claude', 'codex', 'antigravity', 'pi']) {
+        for (const route of ['bash']) {
+          const result = spawnSync(process.execPath, [HOOK_ENTRY, 'PreToolUse', '--route', route], {
+            cwd: root, env: { ...env(root), HOOK_HOST: host }, input: '{}', encoding: 'utf8',
+          });
+          expect([result.status, result.stderr]).toEqual([0, '']);
+          if (host === 'pi') expect(JSON.parse(result.stdout)).toMatchObject({
+            protocol: 1, event: 'PreToolUse', route_id: route, decision: 'none', exit_code: 0,
+          });
+          else expect(result.stdout).toBe('');
+        }
+      }
+      expect(existsSync(join(root, '.ai/harness/runs/hook-events.jsonl'))).toBe(false);
+    } finally { clean(root); }
+  }, 30_000);
+
+  test('unknown legacy events name the adapter repair command', () => {
     const root = repo();
     try {
       for (const host of ['claude', 'codex'] as const) {
