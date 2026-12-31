@@ -149,9 +149,15 @@ describe('setup check command', () => {
   test('doctor shares live adapter detection within a setup check and ignores injected status', () => {
     withTempHome((home, repo) => {
       const options = { cwd: repo, target: 'codex' as const, env: { HOME: home, USERPROFILE: home }, toolingReport: baseToolingReport() };
+      mkdirSync(join(repo, '.vscode'), { recursive: true });
+      writeFileSync(join(repo, '.vscode/tasks.json'), JSON.stringify({ tasks: [
+        { label: 'start', type: 'shell', command: 'node -e "console.log(1)"', runOptions: { runOn: 'folderOpen' } },
+      ] }));
       const detect = spyOn(codexTarget, 'detect');
       try {
         const live = buildSetupCheck(CLI_PORTS.doctor, options);
+        expect(live.report.checks.some(check => check.id === 'doctor.security-config')).toBe(false);
+        expect(live.report.agent_actions.some(action => action.id === 'security.review-local-config')).toBe(false);
         expect(detect).toHaveBeenCalledTimes(1);
         expect(live.status.targets.find(row => row.id === 'codex')?.installed).toBe(false);
         const injected = buildSetupCheck(CLI_PORTS.doctor, { ...options, statusReport: baseStatusReport() });

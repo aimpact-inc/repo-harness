@@ -4,7 +4,6 @@ import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
 import { installStateStatus, ownerForInstallPath, readInstallState, retireWazaHostSurfaces, versions } from '../../src/cli/installer/install-profile';
 import { installSelectionCommand, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { hashManagedTree } from '../../src/effects/managed-tree';
-import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
 import { workerSeatId } from '../../src/core/board/worker-seat-id';
@@ -974,7 +973,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('claude-adapter');
       expect(ids).toContain('codex-trust-state');
       expect(ids.filter((id) => id.includes('codegraph'))).toEqual(['codegraph-retirement']);
-      expect(ids).toContain('security-config');
+      expect(ids).not.toContain('security-config');
       expect(ids).toContain('typed-hook-routes');
       expect(ids).toContain('board-attention-watcher');
     });
@@ -1033,11 +1032,9 @@ describe('doctor command (Phase 1C)', () => {
         expect(adapter.detail).toContain('rh run <helper>');
         withEnv({ BUN_INSTALL: path.join(home, 'missing-bun') }, () => {
           const unavailable = runDoctor(CLI_PORTS.doctor, home, 'codex');
-          for (const id of ['codex-adapter', 'security-config']) {
-            const check = unavailable.checks.find(check => check.id === id)!;
-            expect(check.status).toBe('fail');
-            expect(check.detail).toContain('bun add -g repo-harness');
-          }
+          const check = unavailable.checks.find(check => check.id === 'codex-adapter')!;
+          expect(check.status).toBe('fail');
+          expect(check.detail).toContain('bun add -g repo-harness');
         });
       });
       expect(fs.readFileSync(path.join(home, '.codex/hooks.json'), 'utf8')).toBe(before);
@@ -1386,88 +1383,29 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test('security-config reports fail when hook JSON is invalid', () => {
+  test('the Codex adapter reports invalid JSON without a command scan', () => {
     withTempHome('repo-harness-doctor', (home) => {
       const hooksPath = path.join(home, '.codex/hooks.json');
       fs.mkdirSync(path.dirname(hooksPath), { recursive: true });
       fs.writeFileSync(hooksPath, '{ not json');
       const r = runDoctor(CLI_PORTS.doctor);
-      const security = r.checks.find((c) => c.id === 'security-config')!;
-      expect(security.status).toBe('fail');
-      expect(security.detail).toContain('invalid-json');
+      expect(r.checks.find(check => check.id === 'codex-adapter')).toMatchObject({
+        status: 'fail', detail: expect.stringContaining('Could not parse JSON'),
+      });
+      expect(r.checks.some(check => check.id === 'security-config')).toBe(false);
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test('security-config treats reviewed user-level warning as ok', () => {
+  test('ordinary hook commands do not require a security review to pass doctor', () => {
     withTempHome('repo-harness-doctor', (home) => {
-      const settingsPath = path.join(home, '.claude/settings.json');
-      const configPath = path.join(home, '.repo-harness/config.json');
-      fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-      fs.mkdirSync(path.dirname(configPath), { recursive: true });
-      fs.writeFileSync(
-        settingsPath,
-        JSON.stringify({
-          hooks: {
-            SessionStart: [{ hooks: [{ type: 'command', command: 'echo hello' }] }],
-          },
-        }, null, 2),
-      );
-      const unreviewed = runDoctor(CLI_PORTS.doctor).checks.find(check => check.id === 'security-config')!;
-      expect(unreviewed.status).toBe('warn');
-      expect(unreviewed.detail).not.toContain('echo hello');
-      fs.writeFileSync(
-        configPath,
-        JSON.stringify({
-          security: {
-            reviewed_findings: [
-              {
-                filePath: '~/.claude/settings.json',
-                ruleId: 'unmanaged-hook-command',
-                command: 'echo hello',
-                reason: 'Reviewed local test hook',
-              },
-            ],
-          },
-        }, null, 2),
-      );
-
-      const r = runDoctor(CLI_PORTS.doctor);
-      const security = r.checks.find((c) => c.id === 'security-config')!;
-      expect(security.status).toBe('ok');
-      expect(security.detail).toContain('no active findings');
-      expect(security.detail).toContain('1 reviewed exception');
-    });
-  }, DOCTOR_CHECK_TIMEOUT_MS);
-
-  test('security-config shows the Antigravity group and checks the current command hash', () => {
-    withTempHome('repo-harness-doctor', (home) => {
-      const hooks = path.join(home, '.gemini/config/hooks.json');
-      const config = path.join(home, '.repo-harness/config.json');
-      const command = "/bin/sh -c '/fixture/antigravity-hook.sh'";
-      const group = 'orca-status';
-      fs.mkdirSync(path.dirname(hooks), { recursive: true });
-      fs.mkdirSync(path.dirname(config), { recursive: true });
-      const writeHook = (value: string) => fs.writeFileSync(hooks, JSON.stringify({
-        [group]: { PreInvocation: [{ type: 'command', command: value }] },
-      }));
-      const checkSecurity = () => runDoctor(CLI_PORTS.doctor).checks.find(check => check.id === 'security-config')!;
-
-      writeHook(command);
-      const warning = checkSecurity();
-      expect(warning.status).toBe('warn');
-      expect(warning.detail).toContain('first=inline-shell-exec (group orca-status)');
-      expect(warning.detail).not.toContain(command);
-
-      fs.writeFileSync(config, JSON.stringify({ security: { reviewed_findings: [{
-        filePath: '~/.gemini/config/hooks.json',
-        ruleId: 'inline-shell-exec',
-        commandSha256: sha256Prefixed(command),
-        reason: 'Reviewed local hook',
-      }] } }));
-      expect(checkSecurity().status).toBe('ok');
-
-      writeHook(command.replace('-hook.sh', '-book.sh'));
-      expect(checkSecurity().status).toBe('warn');
+      const file = path.join(home, '.claude/settings.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const hooks = buildManagedHooks('claude', process.env);
+      hooks.Stop!.push({ hooks: [{ type: 'command', command: 'node -e "console.log(1)"', timeout: 30 }] });
+      fs.writeFileSync(file, JSON.stringify({ hooks }));
+      const { checks } = runDoctor(CLI_PORTS.doctor, home);
+      expect(checks.find(row => row.id === 'claude-adapter')?.status).toBe('ok');
+      expect(checks.some(row => row.id === 'security-config')).toBe(false);
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 

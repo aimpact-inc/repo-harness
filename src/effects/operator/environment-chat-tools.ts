@@ -297,11 +297,7 @@ function reviewableFindings(findings: readonly SecurityFinding[], home: string):
   });
 }
 
-/**
- * The findings of doctor.security-config through `rh security`. The owner
- * decides which entries are reviewed. The scan and the check use one directory,
- * because the scan also reads the project files of its directory.
- */
+/** Optional CLI scan. Use the setup directory so project files belong to the requested working directory. */
 function securityReviewTools(context: EnvironmentChatToolContext, note: RecordTool): readonly HostTool[] {
   const runSecurity = (argv: readonly string[], signal: AbortSignal) => context.ports.run_rh(['security', ...argv], signal, 'setup_check');
   const command = confirmedCommand(context, note, {
@@ -317,7 +313,7 @@ function securityReviewTools(context: EnvironmentChatToolContext, note: RecordTo
 
   const read: HostTool = {
     name: 'read_security_findings',
-    description: 'Reads the active findings of the check doctor.security-config, one row for each command of a file. Secrets and private paths are masked: `command_shown` is `full`, `masked` or `none`. Only a `reviewable` row can be recorded; the user must correct each other row in the file.',
+    description: 'Runs rh security scan on user request and reads its active findings, one row for each command of a file. Secrets and private paths are masked: `command_shown` is `full`, `masked` or `none`. Only a `reviewable` row can be recorded; the user must correct each other row in the file.',
     inputSchema: toolInput({}, []),
     annotations: { readOnlyHint: true },
     handler: async (_input, { signal }) => {
@@ -399,7 +395,6 @@ export function environmentChatTools(context: EnvironmentChatToolContext): reado
       if (check === undefined) { note('repair', 'run_repair_action', 'ok'); return reply({ result: 'already_passing' }); }
       const plan = environmentRepairPlan(check.command);
       if (plan.kind === 'seat_tiers') return refuse('use_seat_tiers_tools');
-      if (plan.kind === 'security_review') return refuse('use_security_review_tools');
       if (plan.kind === 'command_only') return refuse(plan.reason, { command_for_user: check.command });
       const blocked = await context.ports.shared_settings_refusal();
       if (blocked !== null) return refuse(blocked.code, { message: blocked.message, command_for_user: blocked.next_action });
