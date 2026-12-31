@@ -127,8 +127,11 @@ bun test
 
 ### Success looks like this
 
-In a new repository, init writes `.ai/harness/policy.json`, the former
-`.ai/harness/workflow-contract.json` marker and a managed `.gitignore` block.
+In a new repository, init writes `.ai/harness/policy.json` and a managed
+`.gitignore` block. Hooks installed by repo-harness 0.44.0 and newer recognize
+the policy alone. Upgrade any older host with `rh update` and start a fresh
+session before using the repository. An existing former marker is preserved;
+a marker-only repository must run `rh init --repo <path>` to install its policy.
 It also creates `.ai/context/capabilities.json` for a registry repository.
 The repository owns `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and `package.json`.
 Init leaves them alone. Existing scripts and `private` keep their values.
