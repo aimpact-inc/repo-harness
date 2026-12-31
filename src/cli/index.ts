@@ -14,6 +14,7 @@ import { hostConfigPaths } from '../effects/host-config/store';
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
 import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, previewRuntimeBlocks, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
+import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
 import { prepareHostState, withHostStateLock } from './installer/host-state';
 import { PLUGIN_IDS, type PluginId } from '../core/skill-surface/plugin-manifest';
 import { writeAllSync } from '../effects/write-all-sync';
@@ -65,7 +66,8 @@ import { buildRetentionCommand, type RetentionPorts } from './commands/retention
 import { formatSecurityScan, recordReviewedFindings, runSecurityScan, SecurityReviewError } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
-import { installStateStatus, readInstallState, retireClaudeHookAdapters, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
+import { formatRetiredPluginSkillPreview, formatRetiredWazaHostSurfaceEntry, installStateStatus, previewRetiredPluginSkills, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
+import { formatRetiredPiProviderPreview, planRetiredPiProvider } from './installer/pi-package';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { runAdoptionPlan } from './commands/adoption-plan';
@@ -127,19 +129,24 @@ function runTargetedAntigravityUpdate(
   env: NodeJS.ProcessEnv,
   runtimeLock: RuntimeTransactionContext,
   runAdapters: (transaction: string) => InstallCommandResult,
+  profile: InstallProfile,
 ): InstallCommandResult {
+  assertCodegraphRetirementGate(env, 'antigravity', { profile });
   prepareHostState(env);
   const retirement = planAntigravitySeatAgentUpdate('antigravity', env);
   try {
-    const { adapters, cleanup } = withHostConfigTransaction(env, undefined, transaction => {
+    const { adapters, cleanup, waza } = withHostConfigTransaction(env, undefined, transaction => {
       const cleanup = retirement && applyAntigravitySeatAgentRetirement(retirement, env, transaction);
+      const waza = retireWazaHostSurfaces(env, transaction, 'antigravity');
       const adapters = runAdapters(transaction);
       if (adapters.exitCode !== 0) throw new TargetedAdapterFailure(adapters);
-      return { adapters, cleanup };
+      recordFreshHostCodegraphMarkers(env, ['antigravity']);
+      return { adapters, cleanup, waza };
     }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
     cleanup?.();
     const retirementLines = formatHostConfigPreview({ items: antigravitySeatAgentUpdateItems(retirement), unplanned: [], notListed: [] });
-    return { exitCode: 0, lines: [...adapters.lines, ...retirementLines] };
+    const wazaLines = waza.map((entry) => `[antigravity] ${formatRetiredWazaHostSurfaceEntry(entry)}`);
+    return { exitCode: 0, lines: [...adapters.lines, ...retirementLines, ...wazaLines] };
   } catch (error) {
     if (error instanceof TargetedAdapterFailure) return error.result;
     throw error;
@@ -182,10 +189,13 @@ export function buildProgram(): Command {
         withHostStateLock(env, runtimeLock => {
           const installAntigravity = () => installAntigravityRuntime(env, runtimeLock, adapterOptions);
           assertAdapterInstallProfile(env);
+          assertCodegraphRetirementGate(env, adapterCodegraphGateHosts(target));
           prepareHostState(env);
           if (target === 'antigravity') return installAntigravity();
           return withHostConfigTransaction(env, undefined, () => {
-            return runInstall({ target, location: location ?? 'global' });
+            const installed = runInstall({ target, location: location ?? 'global' });
+            recordFreshHostCodegraphMarkers(env, adapterCodegraphGateHosts(target));
+            return installed;
           }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
         });
       if (target === 'antigravity') {
@@ -197,6 +207,7 @@ export function buildProgram(): Command {
         const adapterOptions = { reportLanguage, syncSkill: rawOpts.syncSkill, hooks: true, updateMode: false };
         if (rawOpts.dryRun) {
           assertAdapterInstallProfile(env);
+          assertCodegraphRetirementGate(env, target);
           const hostConfig = previewHostConfig(target, [], env, adapterOptions);
           if (rawOpts.json) console.log(JSON.stringify({ host_config: hostConfig }, null, 2));
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
@@ -345,13 +356,17 @@ export function buildProgram(): Command {
         const adapterOptions = { reportLanguage, syncSkill: rawOpts.syncSkill, updateMode: true, hooks: rawOpts.hooks !== false };
         if (rawOpts.dryRun) {
           const planningProfile = readInstallState(env)?.profile ?? 'local';
+          assertCodegraphRetirementGate(env, target, { profile: planningProfile });
           const selected = hasRecordedAntigravityState(env);
           const hooks = adapterOptions.hooks && planningProfile !== 'cloud';
           const adapters = previewHostConfig(selected ? target : null, [], env, { ...adapterOptions, hooks });
           const retirement = planAntigravitySeatAgentUpdate(target, env);
+          const waza = previewWazaHostConfigRetirement(env, target);
           const hostConfig = {
             ...adapters,
-            items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement)],
+            // The update releases the Waza records before the adapter runs, so the adapter leaves those links.
+            items: [...adapters.items.filter(item => !waza.items.some(released => released.path === item.path)), ...antigravitySeatAgentUpdateItems(retirement), ...waza.items],
+            unplanned: [...adapters.unplanned, ...waza.unplanned],
           };
           if (rawOpts.json) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
@@ -363,7 +378,7 @@ export function buildProgram(): Command {
           const refreshAdapters = (transaction: string) => hasRecordedAntigravityState(env)
             ? runInstall({ target, location: 'global', ...adapterOptions, hooks, transaction })
             : { exitCode: 0, lines: ['[antigravity] no recorded hook member; run rh install --target antigravity to install it'] };
-          return runTargetedAntigravityUpdate(env, runtimeLock, refreshAdapters);
+          return runTargetedAntigravityUpdate(env, runtimeLock, refreshAdapters, profile);
         });
         if (rawOpts.json) console.log(JSON.stringify(result, null, 2));
         else for (const line of result.lines) console.log(line);
@@ -382,17 +397,23 @@ export function buildProgram(): Command {
       const overrides = resolveOverrides(rawOpts.override, process.env);
       assertOverridesCarried(hostAdapters, overrides, process.env);
       if (rawOpts.dryRun === true) {
+        assertCodegraphRetirementGate(process.env, runtimeCodegraphGateHosts(target), { profile: cloud ? 'cloud' : 'local' });
         const adapters = previewHostConfig(hostAdapters, overrides, process.env);
         const retirement = planAntigravitySeatAgentUpdate(target, process.env);
+        const waza = previewWazaHostConfigRetirement(process.env, target);
         const hostConfig = {
           ...adapters,
           items: [...adapters.items, ...previewRuntimeBlocks(target, pluginSelected(recordedSelection, 'pi'), process.env, true, rawOpts.reportLanguage as ReportLanguageFlag | undefined),
-            ...antigravitySeatAgentUpdateItems(retirement),
+            ...antigravitySeatAgentUpdateItems(retirement), ...waza.items,
             ...(cloud ? retireClaudeHookAdapters(process.env, true).items : [])],
+          unplanned: [...adapters.unplanned, ...waza.unplanned],
         };
-        if (rawOpts.json === true) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
+        const retiredPluginSkills = previewRetiredPluginSkills(process.env);
+        const retiredPiProvider = planRetiredPiProvider(process.env);
+        if (rawOpts.json === true) console.log(JSON.stringify({ host_config: hostConfig, removed_plugin_skills: retiredPluginSkills, released_pi_packages: retiredPiProvider, candidate_changes: 'unavailable' }, null, 2));
         else {
           for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
+          for (const line of [...formatRetiredPluginSkillPreview(retiredPluginSkills), ...formatRetiredPiProviderPreview(retiredPiProvider)]) console.log(line);
           console.log('[update] dry run: the current local host changes only; candidate-version changes are unavailable in a dry run');
         }
         process.exit(0);

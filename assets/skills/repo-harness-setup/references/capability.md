@@ -13,9 +13,9 @@ ChangeSet in `repo-harness-architecture` instead. To move a registry repository
 to ArchContext, follow "Adopt ArchContext in a repository" in that skill's
 worker reference.
 
-1. For each selected prefix, add an entry in `.ai/context/capabilities.json` with explicit `id`, `domain`, `name`, `prefixes`, `contract_files` (`agents` and `claude`), `lsp_profile`, and `verification_hints`.
+1. For each selected prefix, add an entry in `.ai/context/capabilities.json` with explicit `id`, `domain`, `name`, `prefixes`, `architecture_module` (`docs/architecture/modules/<domain>/<name>.md`), `contract_files` (`agents` and `claude`), `lsp_profile`, and `verification_hints`.
 2. Create the local `AGENTS.md` and `CLAUDE.md` contract files for the new capability prefix when needed.
-3. Verify with `bun scripts/capability-resolver.ts validate --repo <repo> --format text` and `bun scripts/capability-resolver.ts match --repo <repo> --path <path> --format json`.
+3. Verify with `rh run capability-resolver validate --repo <repo> --format text` and `rh run capability-resolver match --repo <repo> --path <path> --format json`.
 
 ## Failure Modes
 
@@ -28,4 +28,4 @@ worker reference.
 - Does not install or refresh the full harness.
 - Does not create an application stack.
 - Creates local `AGENTS.md` and `CLAUDE.md` contract files only for requested capabilities.
-- Use `--create-prefix` only when the user explicitly wants the missing directory created.
+- Create a missing prefix directory only when the user explicitly wants it.

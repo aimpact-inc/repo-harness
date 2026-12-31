@@ -86,7 +86,7 @@ reader and writer, so `REPO_HARNESS_HOME` moves all of it.
 | `.ai/harness/workflow-contract.json` | `rh init` writes it when absent for one more release; then removed | `policy.json` is the opt-in marker and holds `minimum_harness_version`. The installed hooks of an earlier release test the old file and exit without a guard when it is absent, also on the host of a teammate who did not update. The edit and shell guards refuse a repository that has only the old file and name `rh init --repo <path>`, because a package update changes the hook before any command can migrate the repository. |
 | `.ai/context/capabilities.json` | Stays tracked, only for `capability_source: registry` | The capability authority of repositories without archctx. |
 | `.ai/context/context-map.json`, `.ai/harness/brain-manifest.json` | Removed | No reader. The capability authority holds the same data. |
-| `.ai/context/capability-source-map.json` | Not written by `init` | `rh capability context sync` makes it with the first entry. |
+| `.ai/context/capability-source-map.json` | Not written by `init` | Nothing writes it since `rh capability` was removed. |
 | `.ai/harness/{runs,evidence,checks,failures,events.jsonl}` | `repos/<key>/worktrees/<worktree key>/` | Local run state. |
 | `.gitkeep` placeholders, an empty `events.jsonl`, `failures/latest.jsonl` | Removed | A writer makes its own directory and file. |
 | `.repo-harness/artifacts`, `.repo-harness/<seat input>` | `repos/<key>/artifacts/` | Local files. `rh` creates no `.repo-harness/` in a repository. |
