@@ -1,4 +1,4 @@
-import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId } from '../../core/board/mailbox';
+import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId, decodePmWorkInput, pmWorkRequestId } from '../../core/board/mailbox';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { isRecord } from '../../core/evidence/is-record';
 import { sha256Prefixed } from '../../core/evidence/sha256';
@@ -20,6 +20,7 @@ import type { DocsRepositoryCache } from './docs-collector';
 import { readFeatureTree } from './feature-tree-collector';
 import { toolInput, type HostTool } from './host-tools';
 import { runPiPmBrain } from './pi-pm-brain';
+import { runOarPmBrain } from './oar-pm-brain';
 import { pmChatTools } from './pm-chat-tools';
 import { PmWorkNotSubmitted, type PmWorkPorts } from './pm-dispatch-tools';
 import { pmSystemPrompt, readPmTurnContext } from './pm-turn-context';
@@ -34,6 +35,7 @@ export interface ProjectPmExecutorOptions {
   readonly readPmHistory: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<PmThreadView | null>;
   readonly run_process?: DevActivityProcessRunner;
   readonly run_brain?: typeof runPiPmBrain;
+  readonly run_oar?: typeof runOarPmBrain;
   readonly work_ports?: (env: NodeJS.ProcessEnv, checkout: () => string | null) => PmWorkPorts;
 }
 
@@ -77,19 +79,25 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
   env.GH_HOST = 'github.com';
   const run = options.run_process ?? runDevActivityProcess;
   const brain = options.run_brain ?? runPiPmBrain;
+  const oar = options.run_oar ?? runOarPmBrain;
   const workPorts = options.work_ports ?? pmWorkPorts;
   return async (row, signal, registrationId) => {
     if (row.state !== 'running' || row.attempt_id === null || row.payload === null || sha256Prefixed(row.payload) !== row.payload_sha256) return blocked('accepted_input_unverified');
     let message: ReturnType<typeof decodePmChatMessage>;
     let queuedNote: ReturnType<typeof decodePmNoteInput>;
+    let queuedWork: ReturnType<typeof decodePmWorkInput>;
     try {
       const raw = JSON.parse(row.payload);
       queuedNote = decodePmNoteInput(raw);
+      queuedWork = decodePmWorkInput(raw);
       if (queuedNote !== null) {
         if (pmNoteRequestId(row.repository_id, queuedNote) !== row.request_id) return blocked('accepted_input_unverified');
         message = { text: 'The service observed the current condition of the quoted whiteboard note.', quotes: [queuedNote.note_id] };
+      } else if (queuedWork !== null) {
+        if (pmWorkRequestId(row.repository_id, queuedWork) !== row.request_id) return blocked('accepted_input_unverified');
+        message = { text: `Supervisor observed worker PR #${queuedWork.pr}, issue #${queuedWork.issue}, parent #${queuedWork.parent}, head ${queuedWork.head_sha}: all required checks were green at observation. Recheck current facts before proposing a next step. This is not an owner instruction.`, quotes: [] };
       } else message = decodePmChatMessage(raw);
-      if (canonicalize(queuedNote ?? message) !== row.payload) return blocked('accepted_input_unverified');
+      if (canonicalize(queuedNote ?? queuedWork ?? message) !== row.payload) return blocked('accepted_input_unverified');
     } catch { return blocked('accepted_input_unverified'); }
     let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
     try { verified = await verifiedPmInputScope(registrationId, env, signal); }
@@ -108,7 +116,20 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
         cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } };
       if (due.state !== 'due') return deferred('note_source_unverified');
     }
-    const choices = project.brains.filter(each => each.harness === 'pi' && nativeModel.test(each.model));
+    if (queuedWork !== null) {
+      try {
+        const read = await run('gh', ['api', '--hostname', 'github.com', `repos/${project.github}/pulls/${queuedWork.pr}`,
+          '--jq', '{number,state,draft,head:.head.sha,url:.html_url}'], { cwd: project.checkout, env, timeout_ms: SOURCE_MS, signal });
+        if (!read.ok || !current() || signal.aborted) return deferred('work_source_unverified');
+        const actual: unknown = JSON.parse(read.stdout);
+        if (!isRecord(actual) || actual.number !== queuedWork.pr || typeof actual.state !== 'string' || typeof actual.draft !== 'boolean'
+          || typeof actual.head !== 'string' || actual.url !== `https://github.com/${project.github}/pull/${queuedWork.pr}`) return deferred('work_source_unverified');
+        if (actual.state !== 'open' || actual.draft || actual.head !== queuedWork.head_sha)
+          return { state: 'completed', reply: 'The previously observed PR head is no longer the open, ready head. No change made.',
+            cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } };
+      } catch { return deferred('work_source_unverified'); }
+    }
+    const choices = project.brains.filter(each => each.harness !== 'pi' || nativeModel.test(each.model));
     if (choices.length === 0) return deferred('brain_unavailable');
     const history = await options.readPmHistory(row, registrationId, signal).catch(() => null);
     const first = history?.first_unresolved;
@@ -148,7 +169,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
       const readWork = createPmWorkRead({ env, run_process: run, read_github: id => id === registrationId && current() ? project.github : null, read_activity: () => activity });
       const context = await readPmTurnContext({ store, read_docs: id => id === registrationId && current() ? docs : { state: 'unavailable', reason: 'docs_pending' },
         read_features: id => id === registrationId && current() ? feature : { state: 'unavailable', reason: 'direction_pending' },
-        read_work: readWork }, registrationId, { source: queuedNote === null ? 'typed' : 'note', ...message }, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)])).catch(() => null);
+        read_work: readWork }, registrationId, { source: queuedNote !== null ? 'note' : queuedWork !== null ? 'work' : 'typed', ...message }, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)])).catch(() => null);
       if (context === null || !current()) return deferred('project_sources_unverified');
       if (queuedNote !== null) {
         try {
@@ -181,7 +202,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
         repository_id: registrationId, repository_database_id: row.repository_id, env, store, run_process: run,
         github: () => callable() ? project.github : null,
         docs: () => callable() ? docs : { state: 'unavailable', reason: 'docs_pending' },
-        seen: () => seen, saw: text => { seen = text; }, source: () => callable() ? queuedNote === null ? 'typed' : 'note' : null,
+        seen: () => seen, saw: text => { seen = text; }, source: () => callable() ? queuedNote !== null ? 'note' : queuedWork !== null ? 'work' : 'typed' : null,
         changed: change => changes.push(change), home: requireHome(env), ports: scopedPorts,
         turns: () => turns, acted: () => {}, // Ownership lives in current Board/assignment state, not chat.
         attempt_id: () => callable() ? attempt : null,
@@ -193,7 +214,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
           void pending.catch(() => {}).finally(() => writes.delete(pending));
           return pending;
         },
-      }).filter(tool => queuedNote === null || ['read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide'].includes(tool.name)).map((tool): HostTool => {
+      }).filter(tool => (queuedNote === null && queuedWork === null) || ['read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide'].includes(tool.name)).map((tool): HostTool => {
         if (tool.name === 'stop_work') return { ...tool, handler: () => refused('worker_ownership_unavailable') };
         if (tool.name !== 'change_board') return tool;
         // An attempted but rejected canonical write is not evidence of no-change.
@@ -240,11 +261,11 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
           return 'Recorded for this attempt; it settles with the actual turn.';
         },
       };
-      const system = `${pmSystemPrompt()}\n\nBefore your final reply, use record_distillation to report the actual canonical write/readback references, or no_change only when nothing enduring changed. A failed canonical write is not no_change. Do not claim a worker task is complete merely because dispatch was acknowledged.`;
+      const system = `${pmSystemPrompt()}${queuedWork === null ? '' : '\n\nThis is a source observation, not a user-authorized merge or dispatch. Read current facts and propose the next action; do not label the observed green checks as accepted.'}\n\nBefore your final reply, use record_distillation to report the actual canonical write/readback references, or no_change only when nothing enduring changed. A failed canonical write is not no_change. Do not claim a worker task is complete merely because dispatch was acknowledged.`;
       for (const choice of choices) {
         if (!current() || signal.aborted) return deferred('project_scope_unverified');
         let result: Awaited<ReturnType<typeof runPiPmBrain>>;
-        try { result = await brain({
+        try { result = await (choice.harness === 'pi' ? brain : (input: Parameters<typeof brain>[0]) => oar({ ...input, harness: choice.harness }))({
           cwd: project.checkout, model: choice.model, context: prompt, system_prompt: system,
           attempt_id: attempt, tools: [...tools, distilled], signal, env,
           before_submit: () => { active = current() && !signal.aborted; return active; },

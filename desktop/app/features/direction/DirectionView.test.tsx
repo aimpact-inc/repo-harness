@@ -286,7 +286,7 @@ describe("Desktop direction board", () => {
     await app.type("id:pm-input", "wait");
     await app.press("id:pm-send");
     await app.waitFor("id:pm-turn-1");
-    expect(app.texts("id:pm-turn-1")).toContain("wait");
+    expect(app.texts("id:pm-turn-1").join("\n")).toContain("wait");
     await app.waitFor("id:pm-stop");
     await app.type("id:pm-input", "second request");
     await app.press("id:pm-send");

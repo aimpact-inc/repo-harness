@@ -117,6 +117,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
       {
         env: local, cache, readBbsCounts: id => service.readBbsCounts(id), restart,
         capacity: board.compose.createCapacity?.({ env: local, service }), clock: board.compose.createClock?.({ env: local }),
+        observePmWork: createPm ? service.observePmWork : undefined,
       },
     );
     if (initial !== undefined) {

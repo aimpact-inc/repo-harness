@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pinNote } from '../../src/core/operator/whiteboard-edit';
 import { readBoardText } from '../../src/core/operator/whiteboard';
-import { pmNoteRequestId, type PmNoteInput } from '../../src/core/board/mailbox';
+import { pmNoteRequestId, pmWorkRequestId, type PmNoteInput, type PmWorkInput } from '../../src/core/board/mailbox';
 import { noteFingerprint, startPmNoteWake } from '../../src/effects/operator/pm-note-wake';
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
@@ -27,7 +27,7 @@ const nativeDone: PiPmBrainResult = { outcome: 'completed', cleanup: 'confirmed'
 const nativeUnavailable: PiPmBrainResult = { outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'pi_unavailable' };
 const signal = () => new AbortController().signal;
 
-async function fixture(noteMode = false) {
+async function fixture(noteMode = false, workMode = false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -69,11 +69,12 @@ async function fixture(noteMode = false) {
     store.settlePmInput(scope, prior, earlier.attempt_id!, { state: 'completed', reply: 'Earlier answer', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
     const noteBoard = pinNote(BOARD_TEXT, { on: 'P14', text: 'Ask two users.', when: '#12 merged' });
     const source: PmNoteInput = { source: 'note', board_issue: 41, note_id: 'N1', note_sha256: noteFingerprint(readBoardText(noteBoard).notes[0]!) };
-    const request = noteMode ? pmNoteRequestId(scope.repository_id, source) : randomUUID();
-    store.acceptPmInput(scope, request, canonicalize(noteMode ? source : { text: 'Change the board now.', quotes: [] }), at);
+    const work: PmWorkInput = { source: 'work', parent: 40, issue: 7, pr: 12, head_sha: 'a'.repeat(40), fact: 'checks_green' };
+    const request = noteMode ? pmNoteRequestId(scope.repository_id, source) : workMode ? pmWorkRequestId(scope.repository_id, work) : randomUUID();
+    store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : { text: 'Change the board now.', quotes: [] }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { body: noteMode ? noteBoard : BOARD_TEXT, noteFact: 'true', comments: [] as string[], visited: [] as string[] };
+    const world = { body: noteMode ? noteBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', comments: [] as string[], visited: [] as string[] };
     const issue = () => ({ number: 41, title: 'Direction', url: `${repo}/issues/41`, updated_at: at, body: world.body });
     const run: DevActivityProcessRunner = async (command, argv, options) => {
       world.visited.push(options.cwd ?? '');
@@ -81,7 +82,9 @@ async function fixture(noteMode = false) {
       const ok = (value: unknown) => ({ ok: true as const, stdout: JSON.stringify(value) });
       if (command === 'gh' && argv[0] === 'api') {
         const target = argv[1]!;
-        if (argv.includes('repos/example/pm/pulls/12')) return { ok: true, stdout: world.noteFact };
+        if (argv.includes('repos/example/pm/pulls/12')) return workMode
+          ? ok({ number: 12, state: world.workState, draft: false, head: world.workHead, url: `${repo}/pull/12` })
+          : { ok: true, stdout: world.noteFact };
         if (target.startsWith('repos/example/pm/issues?state=open&labels=')) return ok([issue()]);
         if (target.startsWith('repos/example/pm/issues?')) return ok({ rows: 0, issues: [] });
         if (argv[1] === '--method') {
@@ -97,7 +100,7 @@ async function fixture(noteMode = false) {
       return { ok: false, code: 'failed' };
     };
     const executor = (run_brain: (input: PiPmBrainInput) => Promise<PiPmBrainResult>) => createProjectPmExecutor({
-      env, run_process: run, run_brain,
+      env, run_process: run, run_brain, run_oar: async () => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'fixture_oar_unavailable' }),
       async readPmHistory(accepted: PmInputRow, requested: string) {
         expect(requested).toBe(registration);
         expect(accepted.attempt_id).toBe(row.attempt_id);
@@ -295,4 +298,31 @@ test.skipIf(process.platform === 'win32')('actual source observation loop admits
     expect(note).toMatchObject({ prompt: 'Whiteboard note N1 condition observed', receipt: { state: 'queued' } });
     expect(f.store.readPmThread(f.scope, null).first_unresolved?.request_id).toBe(f.row.request_id);
   } finally { f.close(); }
+});
+
+
+test.skipIf(process.platform === 'win32')('work fact is not owner authorization and stale PR head never invokes a Brain', async () => {
+  const active = await fixture(false, true);
+  try {
+    let started = 0;
+    const result = await active.executor(async brain => {
+      started++;
+      expect(brain.before_submit?.()).toBe(true);
+      expect(brain.context).toContain('required checks were green at observation');
+      expect(brain.context).not.toContain('# The owner says');
+      expect(brain.tools.some(tool => tool.name === 'merge_pull_request')).toBe(false);
+      expect(brain.tools.some(tool => tool.name === 'dispatch_issue')).toBe(false);
+      expect(brain.system_prompt).toContain('not a user-authorized merge or dispatch');
+      expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toContain('Recorded');
+      return nativeDone;
+    })(active.row, signal(), active.registration);
+    expect(started).toBe(1);
+    expect(result).toMatchObject({ state: 'completed', cleanup: 'confirmed', effects: { kind: 'none' } });
+  } finally { active.close(); }
+  const stale = await fixture(false, true);
+  try {
+    stale.world.workHead = 'b'.repeat(40);
+    expect(await stale.executor(async () => { throw new Error('must not submit'); })(stale.row, signal(), stale.registration))
+      .toMatchObject({ state: 'completed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
+  } finally { stale.close(); }
 });

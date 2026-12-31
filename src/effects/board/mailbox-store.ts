@@ -8,6 +8,9 @@ import type { BbsCountsV1 } from '../../core/board/bbs';
 import {
   decodePmChatMessage,
   decodePmNoteInput,
+  decodePmWorkInput,
+  pmWorkRequestId,
+  type PmWorkInput,
   pmNoteRequestId,
   type PmNoteInput,
   isMailboxNonSeatSender,
@@ -561,6 +564,11 @@ export class MailboxStore {
     return this.pmInput(scope.repository_id, pmNoteRequestId(scope.repository_id, note)) !== null;
   }
 
+  /** Work observations share the same durable input identity, never a second receipt table. */
+  hasPmWork(scope: PmInputScope, work: PmWorkInput): boolean {
+    return this.pmInput(scope.repository_id, pmWorkRequestId(scope.repository_id, work)) !== null;
+  }
+
   /** Existing stale-input action uses the same cancellation authority. */
   cancelUnclaimedPmInput(scope: PmInputScope, requestId: string, expectedSeq: number, expectedRevision: string): PmInputReceipt | null {
     const row = this.pmInput(scope.repository_id, requestId);
@@ -602,13 +610,17 @@ export class MailboxStore {
     const page = rows.slice(0, 100);
     const entries = page.map(row => {
       let prompt: string | null = null;
-      let source: 'typed' | 'note' | null = null;
+      let source: 'typed' | 'note' | 'work' | null = null;
       let quotes: readonly string[] = [];
       if (row.payload !== null) {
         try {
           const payload: unknown = JSON.parse(row.payload);
           const note = decodePmNoteInput(payload);
-          if (note !== null) {
+          const work = decodePmWorkInput(payload);
+          if (work !== null) {
+            source = 'work';
+            prompt = `Worker PR #${work.pr}: required checks observed green`;
+          } else if (note !== null) {
             source = 'note';
             prompt = `Whiteboard note ${note.note_id} condition observed`;
             quotes = [note.note_id];
@@ -793,6 +805,14 @@ export class MailboxStore {
        WHERE hc_address = ? AND status = 'active'`,
     ).all(hcAddress);
     return rows.map(targetFromRow);
+  }
+
+  /** Current worker execution bindings; no credential or message body leaves this port. */
+  listPmWorkerBindings(repositoryId: string): readonly MailboxAssignmentTarget[] {
+    return this.db.query<AssignmentRow, [string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
+       FROM assignments WHERE repository_id = ? AND role = 'worker' AND status = 'active' AND hc_address IS NOT NULL`,
+    ).all(repositoryId).map(targetFromRow).filter(target => !target.seat.session_id.startsWith('launch:'));
   }
 
   listWorkerThreads(repositoryId: string): readonly MailboxWorkerThread[] {

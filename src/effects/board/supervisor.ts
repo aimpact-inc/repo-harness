@@ -32,6 +32,7 @@ interface SupervisorRuntime {
   readonly restart?: SupervisorRestart;
   readonly capacity?: SupervisorCapacity;
   readonly clock?: Pick<SupervisorClock, 'serve' | 'close'>;
+  readonly observePmWork?: (registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal) => Promise<void>;
 }
 
 /** `unavailable` reports a failed read: the prior observation of this parent is stale. */
@@ -181,6 +182,11 @@ export function createBoardSupervisor(compose: (
               freshness: 'fresh', next_check_at: nextCheckMs === null ? null : new Date(nextCheckMs).toISOString(),
               counts: runtime.readBbsCounts(repository_id), questions: repositoryQuestions(runtime.env, repository_id),
             });
+            if (!signal.aborted && runtime.observePmWork) {
+              // A PM source observation must not fail or stale the existing Board publication.
+              try { await runtime.observePmWork(observer.operator_repository_id, repository_id, repoRoot, board, signal); }
+              catch { report('supervisor_pm_work_observation_failed'); }
+            }
           } catch {
             observer.markStale();
             report('supervisor_observation_publish_failed');

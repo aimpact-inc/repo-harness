@@ -277,8 +277,32 @@ export function decodePmNoteInput(value: unknown): PmNoteInput | null {
     || typeof value.note_sha256 !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(value.note_sha256)) return null;
   return { source: 'note', board_issue: value.board_issue, note_id: value.note_id, note_sha256: value.note_sha256 };
 }
-/** UUIDv8 from the canonical source and logical repository, independent of Brain/checkout changes. */
-export function pmNoteRequestId(repositoryId: string, note: PmNoteInput): string {
-  const h = sha256Hex(canonicalize(['rh-pm-note-v1', repositoryId, note.board_issue, note.note_id, note.note_sha256]));
+/** UUIDv8 from a canonical source digest. */
+function pmSourceId(h: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${((Number.parseInt(h[16]!, 16) & 3) | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** Identity independent of Brain/checkout changes. */
+export function pmNoteRequestId(repositoryId: string, note: PmNoteInput): string {
+  return pmSourceId(sha256Hex(canonicalize(['rh-pm-note-v1', repositoryId, note.board_issue, note.note_id, note.note_sha256])));
+}
+
+/** A current observed work fact, not a merge authorization or the worker's text. */
+export interface PmWorkInput {
+  readonly source: 'work';
+  readonly parent: number;
+  readonly issue: number;
+  readonly pr: number;
+  readonly head_sha: string;
+  readonly fact: 'checks_green';
+}
+export function decodePmWorkInput(value: unknown): PmWorkInput | null {
+  const number = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+  if (!isRecord(value) || Object.keys(value).sort().join() !== 'fact,head_sha,issue,parent,pr,source'
+    || value.source !== 'work' || value.fact !== 'checks_green' || !number(value.parent) || !number(value.issue) || !number(value.pr)
+    || typeof value.head_sha !== 'string' || !/^[0-9a-f]{40}$/u.test(value.head_sha)) return null;
+  return { source: 'work', parent: value.parent, issue: value.issue, pr: value.pr, head_sha: value.head_sha, fact: 'checks_green' };
+}
+export function pmWorkRequestId(repositoryId: string, work: PmWorkInput): string {
+  return pmSourceId(sha256Hex(canonicalize(['rh-pm-work-v1', repositoryId, work.parent, work.issue, work.pr, work.head_sha, work.fact])));
 }

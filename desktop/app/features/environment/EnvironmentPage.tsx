@@ -32,6 +32,7 @@ import { BotAccessSection } from "../bots/BotAccessSection";
 import { createBotAccess } from "../bots/bots-api";
 import { createAgentsSettingsForm, type AgentsSettingsForm } from "../settings/settings-api";
 import { DocumentationLanguageControl } from "./DocumentationLanguageControl";
+import { PmConfigurationControl } from "./PmConfigurationControl";
 import { ProjectProfileControl } from "./ProjectProfileControl";
 import { EnvironmentChat } from "./EnvironmentChat";
 import { EnvironmentOverview } from "./EnvironmentOverview";
@@ -356,6 +357,9 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
                     initialProfile={props.initialProjectProfile}
                   />
                 )}
+              </If>
+              <If when={props.repository}>
+                {(repo) => <PmConfigurationControl origin={props.origin} repositoryId={repo().id} repositoryLabel={repo().label} />}
               </If>
               <ReportingLanguageCard
                 origin={props.origin}

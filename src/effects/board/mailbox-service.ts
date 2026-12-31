@@ -15,8 +15,10 @@ import { createServer, type Server, type Socket } from 'node:net';
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
-import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
+import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId, pmWorkRequestId, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import { holdsSecret } from '../../core/security/secret-patterns';
+import { observedPmWork } from '../../core/board/pm-work-observation';
+import type { BoardV1 } from '../../core/board/board-contract';
 import { verifiedPmInputScope } from './pm-input-scope';
 import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
 import { MAX_TAGS, operatorId } from '../../core/board/bbs/contract';
@@ -164,6 +166,7 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readonly bbsCache: T | null;
   /** Supervisor-internal observations only; no public socket accepts a source envelope. */
   hasPmNote(scope: PmInputScope, note: PmNoteInput): boolean;
+  observePmWork(registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal): Promise<void>;
   acceptPmNote(registrationId: string, expected: PmInputScope, note: PmNoteInput, signal: AbortSignal): Promise<PmInputReceipt | null>;
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
   claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
@@ -1427,6 +1430,25 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     paths,
     get bbsCache() { return closed ? null : bbsCache; },
     hasPmNote(scope, note) { return closed || openStore.hasPmNote(scope, note); },
+    async observePmWork(registrationId, repositoryId, repoRoot, board, signal) {
+      if (closed || signal.aborted) return;
+      const project = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !project || project.scope.repository_id !== repositoryId || project.checkout !== repoRoot) return;
+      const accepted = project.withCurrent(scope => {
+        // Short synchronous transaction boundary: read actual active assignments then admit the exact facts.
+        const observations = observedPmWork(repositoryId, project.github, board, openStore.listPmWorkerBindings(repositoryId));
+        let changed = false;
+        for (const { work, worker } of observations) {
+          if (openStore.hasPmWork(scope, work)) continue;
+          const current = openStore.findActiveTarget(worker.seat.assignment_id, worker.seat.session_id);
+          if (!current || !sameMailboxSeatBinding(current.seat, worker.seat) || current.hc_address !== worker.hc_address
+            || current.native_session_id !== worker.native_session_id) continue;
+          changed = openStore.acceptPmInput(scope, pmWorkRequestId(scope.repository_id, work), canonicalize(work), new Date().toISOString()) !== null || changed;
+        }
+        return changed;
+      });
+      if (accepted) try { options.onPmInputChanged?.(repositoryId); } catch { /* durable observation already committed */ }
+    },
     async acceptPmNote(registrationId, expected, note, signal) {
       if (closed || signal.aborted || decodePmNoteInput(note) === null) return null;
       const verified = await verifiedPmInputScope(registrationId, env, signal);
