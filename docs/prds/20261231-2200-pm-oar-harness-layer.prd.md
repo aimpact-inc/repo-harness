@@ -31,7 +31,7 @@ These are temporary probes on one Mac, with Bun 1.5.0 and OAR 0.161.0. Each prob
 | Pi 1.11.0, npm install of the user | Both turns passed | `pi --mode rpc`, without OAR |
 | Pi 1.12.0, official binary for macOS arm64 | Both turns passed | The same code, without OAR and without a Pi package |
 | Antigravity 1.6.7 | Both turns passed | The PM tools need a stdio bridge. See below. |
-| Codex 0.180.0 | **Not proven** | The session opened, but the account had no quota until 2027-01-06. No PM tool call was made. |
+| Codex 0.180.0 | Accepted by the owner | The owner confirmed on 2026-12-31 that Codex passed an earlier acceptance. This probe opened a session but made no tool call, because the account had no quota. |
 
 OAR was also built into one file of 2.75 MB, without its optional packages. Claude passed both turns from that file in a directory without `node_modules`. Codex and Antigravity were not run from it.
 
@@ -95,7 +95,7 @@ The fourth row is a correction to the PM plan. That plan permits another harness
 
 This starts after step 2 of the PM plan, because it needs the durable message queue and a Bot that runs without Desktop.
 
-RH takes all ten chat apps that Mingle supports. For each project, the owner selects none, one or more of them in Desktop. RH connects only the selected apps and has no default.
+RH takes nine of the ten chat apps that Mingle supports. The owner excluded GitHub, because it has no direct chat. For each project, the owner selects none, one or more of them in Desktop. RH connects only the selected apps and has no default.
 
 | Chat app | How the owner connects it | How RH knows the owner |
 | --- | --- | --- |
@@ -105,18 +105,17 @@ RH takes all ten chat apps that Mingle supports. For each project, the owner sel
 | Slack, Telegram | Enter the token | One-time code |
 | Discord | Enter the token | The owner of the Discord app, or a one-time code |
 | iMessage | Allow access on this Mac (macOS only) | The conversation of the owner with themself |
-| GitHub | Enter a token of a separate GitHub account for the Bot | The GitHub login that the owner enters |
 
-**What we take.** Mingle is an application and is not published as a library, so copy the source. The adapter layer does not import the core or the store of Mingle: the contract (`channel.ts`, `mention.ts`), the connection state (`link.ts`), and the ten adapters. Keep the MIT notice of Mingle. The DingTalk adapter also contains code from `dsh-im`, which needs its own MIT notice.
+**What we take.** Mingle is an application and is not published as a library, so copy the source. The adapter layer does not import the core or the store of Mingle: the contract (`channel.ts`, `mention.ts`), the connection state (`link.ts`), and the nine adapters. Keep the MIT notice of Mingle. The DingTalk adapter also contains code from `dsh-im`, which needs its own MIT notice.
 
-Nine adapters passed their own tests under Bun. For iMessage, 22 tests passed and one failed with a disk error while the test wrote its own database; find the cause before release. All these tests use simulated servers. No real chat account was used.
+Eight adapters passed their own tests under Bun. For iMessage, 22 tests passed and one failed with a disk error while the test wrote its own database; find the cause before release. All these tests use simulated servers. No real chat account was used.
 
 **What we do not take.** Mingle's agent runtime, store, memory, group listening and contact system. RH has its own sources for the first three, and the PM is not a member of a group chat.
 
 **What we change in the copied code**
 
 - *Store first, confirm second.* RH must store a message before it confirms it to the platform, or a failed write loses the message. The Telegram, WeChat, Slack and DingTalk adapters confirm first. Check the other adapters for the same fault.
-- *Names and registrations.* The adapters send the name `Mingle` to the platforms, and the GitHub adapter contains the OAuth app of Mingle. Use the name of RH. Do not use the OAuth app of Mingle; the owner enters a token instead.
+- *Names.* The adapters send the name `Mingle` to the platforms. Use the name of RH.
 - *QQ.* The QR code connection needs `@tencent-connect/qqbot-connector`, which npm lists as `UNLICENSED`. Do not ship it. The adapter also accepts the app ID and secret, which do not need this package.
 - *SDKs.* Feishu, DingTalk, WeCom and QQ use an SDK with an MIT license. Build them into the release file, as for OAR, and load an SDK only when its app is selected.
 
@@ -125,7 +124,6 @@ Nine adapters passed their own tests under Bun. For iMessage, 22 tests passed an
 - A messenger is another entrance to the same project PM Bot. It adds no second Bot and no second history. All selected apps and Desktop show the same conversation. An answer goes to the app that asked.
 - Each project uses its own bot account in each app. The account therefore identifies the project, and a message cannot reach the wrong project. WeChat and iMessage use the personal account of the owner. If the platform permits only one connection for that account, only one project can use it, and Desktop says so.
 - The Bot answers only the owner, and only in a direct chat. This check is necessary, because the PM can run any command on the computer and anyone can find a public bot.
-- GitHub has no direct chat. There the Bot answers only when the owner mentions it in an issue or pull request of the project repository. Desktop warns that every reader of the repository can see the answer. The token has the `notifications` and `repo` scopes.
 - The platform message ID is the request identity, so a repeated delivery does not make a second request.
 - One turn shows as one message that RH updates in place where the app permits it. In other apps, RH sends only the final answer.
 - If the result of a send is `uncertain`, RH does not send again by itself.
@@ -138,12 +136,12 @@ Each slice is one pull request.
 
 | Slice | Change | Done when |
 | --- | --- | --- |
-| A. Harness layer | Add OAR, the Pi RPC client and `pm-harness.ts`. The PM chat opens its sessions through it. Remove `pmChatClaudeLaunchArgs`. | The two-turn probe passes on all four harnesses from the built file, Codex included. Pi passes with the npm install and with the binary. The PM chat works in the packaged Desktop app. |
+| A. Harness layer | Add OAR, the Pi RPC client and `pm-harness.ts`. The PM chat opens its sessions through it. Remove `pmChatClaudeLaunchArgs`. | The two-turn probe passes from the built file on Claude, Pi and Antigravity. Codex does not block this slice. Pi passes with the npm install and with the binary. The PM chat works in the packaged Desktop app. |
 | B. Project choice | Each project names a default harness and model, and others in order. Desktop shows the models that each harness reports. | The owner changes the PM of one project from Claude to Pi. The next turn runs on Pi, and other projects do not change. |
-| C. Messenger, first part | After step 2 of the PM plan: the contract, the selection page in Desktop, the owner check, and the apps that need no SDK: Telegram, Slack, Discord, WeChat, GitHub and iMessage. | The acceptance below passes for each app. |
+| C. Messenger, first part | After step 2 of the PM plan: the contract, the selection page in Desktop, the owner check, and the apps that need no SDK: Telegram, Slack, Discord, WeChat and iMessage. | The acceptance below passes for each app. |
 | D. Messenger, second part | Feishu, DingTalk, WeCom and QQ. | The acceptance below passes for each app. |
 
-Acceptance for each app, with a real account: with Desktop closed, the owner sends a request from the app and gets the answer. A message sent during a turn is answered once. A message that the platform delivers twice is answered once. A stranger gets no turn. An app shows in the selection page only after it passes. The messenger work is complete when all ten show.
+Acceptance for each app, with a real account: with Desktop closed, the owner sends a request from the app and gets the answer. A message sent during a turn is answered once. A message that the platform delivers twice is answered once. A stranger gets no turn. An app shows in the selection page only after it passes. The messenger work is complete when all nine show.
 
 Slice A completes the harness part of step 1. Context composition, mail and `trackedIssues` stay in that step.
 
@@ -157,9 +155,8 @@ Slice A completes the harness part of step 1. Context composition, mail and `tra
 
 | Risk | Response |
 | --- | --- |
-| Codex is not proven. | Slice A does not close before the probe passes on Codex. |
 | OAR does not declare support for Bun. | The probes run on Bun for each update of the version. If a harness fails only on Bun, report it upstream and keep the previous version. |
-| Ten chat apps change their interfaces, and RH maintains the copies. | One contract, and one directory for each app. A fault in one app does not stop the others or the PM. Record the Mingle commit of each copy, to compare it with later versions. |
+| Nine chat apps change their interfaces, and RH maintains the copies. | One contract, and one directory for each app. A fault in one app does not stop the others or the PM. Record the Mingle commit of each copy, to compare it with later versions. |
 | OAR changes quickly. | Exact version, one importing module. |
 | RH maintains the Pi client. | It uses the documented RPC mode of Pi, and one module owns it. Run the probe when the Pi version changes. |
 | Two Claude drivers exist after slice A. | Accepted. The other three uses need rules that the PM does not have. |
@@ -171,4 +168,4 @@ To go back, revert the squash commit of the slice. The project facts do not depe
 - OAR for workers, for reviews or for the environment chat.
 - `oar-rs`, or harnesses other than the four.
 - Group chats, or users other than the owner.
-- Chat apps that Mingle does not support.
+- GitHub as a chat app, and chat apps that Mingle does not support.
