@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { basename, dirname, join, relative } from 'path';
 import { formatUpgradeResult, installOwnershipReader, runUpgrade, runUpgradeDecide, UPGRADE_AUDIT_MAX_RECORDS } from '../../src/cli/commands/upgrade';
 import { runAdoptionApply } from '../../src/cli/commands/adoption-plan';
+import { planAdoption } from '../../src/effects/adoption/plan';
 import { LEGACY_WORKTREE_PROVIDER_DEFERRED, runLegacyWorktreeCleanup } from '../../src/effects/upgrade/legacy-worktree-cleanup';
 import { localMergeMode, planManagedWorktreeSweep, sweepManagedWorktrees, type WorktreeSweepPlan } from '../../src/effects/state/coordination-worktree-topology';
 import { taskWorkspaceKey } from '../../src/effects/git/repository-identity';
@@ -131,6 +132,103 @@ describe('upgrade with real release bytes', () => {
       expect(result.items.find((item) => item.path === path)?.action, path).toBe('report');
     }
   }));
+
+
+  test('retired empty brain manifest requires exact historical bytes in HEAD and index', () => sandbox((opts) => {
+    const relativePath = '.ai/harness/brain-manifest.json';
+    const path = join(opts.cwd, relativePath);
+    // pre-2937 init, 692b61f4:standard-plan.ts:602-612, variable project name.
+    const generated = `${JSON.stringify({
+      version: 1, project: basename(opts.cwd), mode: 'repo-contract-external-knowledge',
+      default_brain_path: 'brain/<project>/*', rules: [
+        'repo-local contracts, hooks, scripts, checks, and evidence remain authoritative',
+        'default brain stores long-lived explanations, runbooks, decisions, references, and patterns',
+      ], entries: [],
+    }, null, 2)}\n`;
+    const edited = generated.replace('"entries": []', '"entries": [{"id":"owner"}]');
+    const kept = {
+      '.ai/harness/policy.json': RELEASED_PROJECT['.ai/harness/policy.json']!,
+      '.ai/context/capabilities.json': RELEASED_PROJECT['.ai/context/capabilities.json']!,
+      '.ai/harness/workflow-contract.json': RELEASED_PROJECT['.ai/harness/workflow-contract.json']!,
+      '.ai/harness/standing-orders.md': '# Owner notes\n',
+      '.ai/harness/runs/acceptance.report.json': '{"receipt":"untouched fixture bytes"}\n',
+    };
+    writeTree(opts.cwd, kept);
+    const gitAt = (...args: string[]): string => {
+      const result = spawnSync('git', args, { cwd: opts.cwd, encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout;
+    };
+    const preview = () => runUpgrade({ ...opts, scope: 'project' }).items.find(item => item.path === path);
+    const apply = () => runUpgrade({ ...opts, scope: 'project', apply: true });
+    const init = () => planAdoption({ repoRoot: opts.cwd, mode: 'standard', env: { HOME: opts.home } });
+    put(path, generated);
+    expect(preview()).toMatchObject({ action: 'report', ownership: 'owned-modified', proof: 'generated-shape' });
+    expect(apply().removedPaths).not.toContain(path);
+    expect(readFileSync(path, 'utf8')).toBe(generated);
+    gitAt('add', '-f', '--', relativePath);
+    gitAt('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'historical manifest');
+    put(path, edited);
+    expect(preview()).toMatchObject({ action: 'report', ownership: 'unowned' });
+    expect(apply().removedPaths).not.toContain(path);
+    expect(readFileSync(path, 'utf8')).toBe(edited);
+    // Index holds owner bytes, working copy matches the old generated HEAD.
+    gitAt('add', '--', relativePath);
+    put(path, generated);
+    expect(preview()).toMatchObject({ action: 'report', ownership: 'owned-modified', proof: 'generated-shape' });
+    expect(init().operations.some(op => op.kind === 'remove' && op.path === relativePath)).toBe(false);
+    expect(apply().removedPaths).not.toContain(path);
+    expect(gitAt('show', `:${relativePath}`)).toBe(edited);
+    expect(readFileSync(path, 'utf8')).toBe(generated);
+    gitAt('reset', 'HEAD', '--', relativePath);
+    expect(gitAt('ls-files','--stage','--',relativePath).startsWith('100644 ')).toBe(true);
+    gitAt('update-index','--chmod=+x','--',relativePath);
+    expect(preview()).toMatchObject({action:'report',ownership:'owned-modified',proof:'generated-shape'});
+    expect(apply().removedPaths).not.toContain(path);
+    expect(gitAt('ls-files','--stage','--',relativePath).startsWith('100755 ')).toBe(true);
+    expect(readFileSync(path,'utf8')).toBe(generated);
+    gitAt('reset','HEAD','--',relativePath);
+    let injected = false;
+    const raced = runUpgrade({...opts,scope:'project',apply:true},{beforeRemove(item){
+      if(item.path!==path||injected)return;
+      injected=true;
+      put(path,edited); gitAt('add','--',relativePath); put(path,generated);
+    }});
+    expect(injected).toBe(true);
+    expect(raced.removedPaths).not.toContain(path);
+    expect(raced.keptPaths).toContain(path);
+    expect(readFileSync(path,'utf8')).toBe(generated);
+    expect(gitAt('show',`:${relativePath}`)).toBe(edited);
+    gitAt('reset','HEAD','--',relativePath);
+    expect(preview()).toMatchObject({ action: 'remove', ownership: 'owned-clean', proof: 'generated-shape' });
+    expect(init().operations.some(op => op.kind === 'remove' && op.path === relativePath)).toBe(true);
+    expect(init().operations.some(op => op.kind === 'gitUntrack' && op.path === relativePath)).toBe(true);
+    const removed = apply();
+    expect(removed.exitCode, removed.error).toBe(0);
+    expect(removed.removedPaths).toEqual([path]);
+    expect(existsSync(path)).toBe(false);
+    expect(apply().removedPaths).toEqual([]);
+    expect(init().operations.some(op => op.path === relativePath)).toBe(false);
+    for (const [name, bytes] of Object.entries(kept)) expect(readFileSync(join(opts.cwd, name), 'utf8')).toBe(bytes);
+  }, false));
+
+  test('generated context maps with staged-only edits stay intact during upgrade', () => sandbox((opts) => {
+    const relativePath = '.ai/context/context-map.json';
+    const path = join(opts.cwd, relativePath);
+    const generated = RELEASED_PROJECT[relativePath]!;
+    const edited = `${generated.trimEnd()}\nowner note\n`;
+    put(path, generated);
+    expect(spawnSync('git', ['add', '-f', '--', relativePath], { cwd: opts.cwd }).status).toBe(0);
+    expect(spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'context map'], { cwd: opts.cwd }).status).toBe(0);
+    put(path, edited);
+    expect(spawnSync('git', ['add', '--', relativePath], { cwd: opts.cwd }).status).toBe(0);
+    put(path, generated);
+    const preview = runUpgrade({ ...opts, scope: 'project' });
+    expect(preview.items.find(item => item.path === path)).toMatchObject({ action: 'report', ownership: 'owned-modified', proof: 'generated-shape' });
+    expect(runUpgrade({ ...opts, scope: 'project', apply: true }).removedPaths).not.toContain(path);
+    expect(readFileSync(path, 'utf8')).toBe(generated);
+    expect(spawnSync('git', ['show', `:${relativePath}`], { cwd: opts.cwd, encoding: 'utf8' }).stdout).toBe(edited);
+  }, false));
 
   test('the cleanup audit log keeps only the newest records', () => sandbox((opts) => {
     const auditPath = join(opts.home, '.repo-harness/upgrade-cleanup.log.jsonl');
