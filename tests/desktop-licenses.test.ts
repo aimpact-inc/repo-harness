@@ -100,6 +100,16 @@ test('a license with AND needs each text, and a choice needs one', () => {
   expect(readFileSync(join(out, 'npm/bare-1.0.0/LICENSE-BSD-3-Clause.txt'), 'utf8')).toContain('ships no text of BSD-3-Clause.');
   expect(() => checkLicenses(out, root)).not.toThrow();
   rmSync(out, { recursive: true });
+  // The beginning of a text is not the text, and an exception is a part of the license.
+  const apache = readFileSync(join(import.meta.dir, '../desktop/licenses/spdx/Apache-2.0.txt'), 'utf8');
+  install('bare', { license: 'MIT AND Apache-2.0', optionalDependencies: { '@scope/native': '1' } }, { 'LICENSE-MIT': mit, 'LICENSE-APACHE': apache.slice(0, 200) });
+  write();
+  expect(readFileSync(join(out, 'npm/bare-1.0.0/LICENSE-Apache-2.0.txt'), 'utf8')).toContain('END OF TERMS AND CONDITIONS');
+  rmSync(out, { recursive: true });
+  install('bare', { license: 'Apache-2.0 WITH LLVM-exception', optionalDependencies: { '@scope/native': '1' } }, { 'LICENSE-MIT': '', 'LICENSE-APACHE': apache });
+  write();
+  expect(() => checkLicenses(out, root)).toThrow('a license text for bare 1.0.0 (Apache-2.0-WITH-LLVM-exception)');
+  rmSync(out, { recursive: true });
   bare('MIT AND ISC');
   write();
   expect(() => checkLicenses(out, root)).toThrow('a license text for bare 1.0.0 (ISC)');

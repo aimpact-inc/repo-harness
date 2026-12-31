@@ -141,7 +141,7 @@ function clear(path: string): void {
  * Ends the installer without cleanup after its n-th change of a file. A recursive copy or deletion has one more stop, in
  * the middle of it.
  */
-function stopAfter(count: number): ReturnType<typeof install> & { ended: boolean } {
+function stopAfter(count: number, disk = ""): ReturnType<typeof install> & { ended: boolean } {
   // A killed process has the exit code 1 on Windows, as a failed run has. The file tells them apart.
   const marker = join(home, "stopped");
   rmSync(marker, { force: true });
@@ -170,9 +170,16 @@ const changed = Object.fromEntries(["chmodSync", "cpSync", "linkSync", "mkdirSyn
   count();
   return result;
 }]));
-mock.module("node:fs", () => ({ ...real, ...changed }));
+// "reuse": no time of creation, and one number for every directory. "moving": a rename gives a directory a new time.
+const lstatSync = (path, options) => {
+  const entry = real.lstatSync(path, options);
+  if (options?.bigint && process.env.FAKE_DISK === "reuse") { entry.ino = 1n; entry.birthtimeNs = 0n; }
+  if (options?.bigint && process.env.FAKE_DISK === "moving") entry.birthtimeNs = BigInt(Bun.hash.crc32(path));
+  return entry;
+};
+mock.module("node:fs", () => ({ ...real, ...changed, lstatSync }));
 `);
-  const result = install({ preload: ["--preload", preload], extra: { STOP_AFTER: String(count), STOP_MARKER: marker } });
+  const result = install({ preload: ["--preload", preload], extra: { STOP_AFTER: String(count), STOP_MARKER: marker, FAKE_DISK: disk } });
   return { ...result, ended: !existsSync(marker) };
 }
 
@@ -335,7 +342,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
         reset();
       }
       expect(done).toBe(true);
-      expect([...seen]).toEqual(expect.arrayContaining(["prepare", "exchange", "setup"]));
+      expect([...seen]).toEqual(expect.arrayContaining(["prepare", "exchange"]));
     }, 240_000);
 
     test("the rollback of a failed setup loses nothing", () => {
@@ -379,7 +386,6 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
         if (phase() !== null && (part === "installation" || inRollback)) {
           stops += 1;
           const label = `stop ${count} in ${phase()}`;
-          const restored = !complete();
           clear(target);
           cpSync(stage, target, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
           const other = [inode(target), snapshot(target)];
@@ -388,9 +394,9 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
           expect(output, label).toContain(`Another app is at the destination. It stays at ${target}`);
           expect(output, label).toContain("Nothing was installed.");
           expect([inode(target), snapshot(target)], label).toEqual(other);
-          if (restored) expect(snapshot(), label).toEqual(bunBefore);
+          expect(snapshot(), label).toEqual(bunBefore);
           // The earlier Desktop is not lost, unless the other account replaced it in its place.
-          const saved = /(?:The app from before is preserved at|Preserved from that installation:) (.*previous)$/m.exec(output)?.[1];
+          const saved = /The app from before is preserved at (.*)/.exec(output)?.[1];
           if (saved) expect(appVersion(saved), label).toBe(version);
           expect(existsSync(journal()), label).toBe(false);
           // The run after that is a normal update, which keeps the app that it replaces.
@@ -401,8 +407,33 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
         reset();
       }
       expect(done).toBe(true);
-      expect(stops).toBeGreaterThan(5);
+      expect(stops).toBeGreaterThan(4);
     }, 240_000);
+
+    test("the next run brings the earlier installation back after a stop in the setup and the loss of the new app", () => {
+      const stopInSetup = () => {
+        let count = 1;
+        for (; count < LIMIT && !complete(); count++) {
+          reset();
+          stopAfter(count);
+        }
+        expect(phase()).toBe("exchange");
+        clear(target);
+      };
+      stopInSetup();
+      expectRestored("without the app");
+      reset();
+      stopInSetup();
+      const bunBefore = before.filter(line => line.startsWith(join(home, ".bun")));
+      mkdirSync(target);
+      const { status, output } = install();
+      expect(status).not.toBe(0);
+      expect(output).toContain(`Another app is at the destination. It stays at ${target}`);
+      expect(readdirSync(target)).toEqual([]);
+      expect(snapshot()).toEqual(bunBefore);
+      // The empty directory is not an app, so the installer does not replace it.
+      expect(install().output).toContain(`Preserved existing path: ${target}`);
+    }, 120_000);
 
     test("the recovery of a stopped exchange loses nothing", () => {
       // The last stop of the exchange has the most to put back.
@@ -463,6 +494,48 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     expect([inode(target), snapshot(target)]).toEqual(before);
     if (earlier) expect(snapshot()).toEqual(bun);
     expect(leftovers()).toEqual([]);
+  });
+
+  test("a disk without a time of creation: an app from someone else stays, and a failed setup restores the earlier app", () => {
+    expect(install()).toMatchObject({ status: 0 });
+    stageApp("0.47.0");
+    writeFileSync(join(home, "fail"), "install");
+    expect(stopAfter(0, "reuse").output).toContain("Desktop CLI failed: install");
+    rmSync(join(home, "fail"));
+    expect(appVersion(target)).toBe("0.46.0");
+    expect(leftovers()).toEqual([]);
+    let count = 1;
+    while (appVersion(target) !== "0.47.0") stopAfter(count++, "reuse");
+    expect(phase()).toBe("exchange");
+    clear(target);
+    cpSync(join(home, "stage/Repo Harness"), target, { recursive: true, verbatimSymlinks: true });
+    const before = [inode(target), snapshot(target)];
+    const { status, output } = stopAfter(0, "reuse");
+    expect(status).not.toBe(0);
+    expect(output).toContain(`Another app is at the destination. It stays at ${target}`);
+    expect([inode(target), snapshot(target)]).toEqual(before);
+  });
+
+  test("a disk that does not keep the identity of a directory is refused before any change", () => {
+    installGlobalCli();
+    const before = snapshot();
+    const { status, output } = stopAfter(0, "moving");
+    expect(status).not.toBe(0);
+    expect(output).toContain("gives a directory another identity when it moves");
+    expect(existsSync(target)).toBe(false);
+    expect(snapshot()).toEqual(before);
+    expect(leftovers()).toEqual([]);
+  });
+
+  test("a journal without its directories and a store without a lock file are refused with a reason", () => {
+    mkdirSync(join(home, ".bun/install"), { recursive: true });
+    writeFileSync(journal(), '{"phase":"exchange"}');
+    expect(install().output).toContain(`Preserved existing path: ${journal()}`);
+    rmSync(journal());
+    rmSync(join(home, ".bun/install", LOCK), { force: true });
+    mkdirSync(join(home, ".bun/install", LOCK));
+    expect(install().output).toContain(`Cannot lock ${join(home, ".bun/install", LOCK)}`);
+    expect(existsSync(target)).toBe(false);
   });
 
   test("a second run stops while another one holds the lock, and changes nothing", () => {

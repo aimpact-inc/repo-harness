@@ -83,15 +83,21 @@ export function npmPackages(root) {
 // NSH generates this Cargo workspace for the native modules and builds the release runner from it.
 const workspace = join(desktop, ".nsh/rust/Cargo.toml");
 
-/** How the text of a license reads, for a package that needs more than one. The two BSD texts differ in one clause. */
-const GRANTS = {
-  "MIT": /Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files/,
-  "Apache-2.0": /Apache License,? Version 2\.0, January 2004/,
-  "BSD-3-Clause": /Redistribution and use in source and binary forms.+ endorse or promote products/,
-  "BSD-2-Clause": /Redistribution and use in source and binary forms(?!.+ endorse or promote products)/,
-  "ISC": /Permission to use, copy, modify, and( or)? distribute this software for any purpose/,
-  "Unicode-3.0": /UNICODE LICENSE V3/,
-};
+/**
+ * The first and the last words of a license, for a package that needs more than one text or an exception. The words between
+ * them can differ in a name. The two BSD texts differ in one clause.
+ */
+const APACHE = "Apache License,? Version 2\\.0, January 2004 .+ (?:END OF TERMS AND CONDITIONS|any such warranty or additional liability)";
+const BSD = "Redistribution and use in source and binary forms";
+const GRANTS = Object.fromEntries(Object.entries({
+  "MIT": "Permission is hereby granted, free of charge, to any person obtaining a copy .+ OTHER DEALINGS IN THE SOFTWARE",
+  "Apache-2.0": APACHE,
+  "Apache-2.0-WITH-LLVM-exception": `${APACHE}.+ LLVM Exceptions to the Apache 2\\.0 License .+ of the License`,
+  "BSD-3-Clause": `${BSD}.+ endorse or promote products .+ POSSIBILITY OF SUCH DAMAGE`,
+  "BSD-2-Clause": `${BSD}(?!.+ endorse or promote products).+ POSSIBILITY OF SUCH DAMAGE`,
+  "ISC": "Permission to use, copy, modify, and(?: or)? distribute this software for any purpose .+ PERFORMANCE OF THIS SOFTWARE",
+  "Unicode-3.0": "UNICODE LICENSE V3 .+ prior written authorization of the copyright holder",
+}).map(([id, text]) => [id, new RegExp(text, "i")]));
 
 /**
  * The licenses of an SPDX expression that have no text among `texts`. `AND` needs each side. `OR` and `/` need one, and the
@@ -99,7 +105,7 @@ const GRANTS = {
  */
 function uncovered(license, texts) {
   const plain = texts.map(text => text.replace(/[\s*#/;-]+/g, " "));
-  const words = String(license ?? "").replace(/ WITH [\w.-]+/g, "").match(/[()/]|[\w.+-]+/g) ?? [];
+  const words = String(license ?? "").replace(/ WITH /g, "-WITH-").match(/[()/]|[\w.+-]+/g) ?? [];
   const cost = ids => ids.reduce((sum, id) => sum + (existsSync(spdx(id)) ? 1 : 100), 0);
   const one = () => {
     if (words[0] === "(") {
@@ -126,10 +132,10 @@ function uncovered(license, texts) {
   };
   return either();
 }
-/** A package with one license or a choice can name its text as it likes. With `AND`, each license needs a text that reads as such. */
+/** A package with one license or a choice can name its text as it likes. With `AND` or an exception, each part needs a text that reads as such. */
 function lacks(license, files) {
   const texts = files.filter(file => TEXT.test(basename(file)));
-  if (texts.length && !/\bAND\b/.test(license ?? "")) return [];
+  if (texts.length && !/\b(AND|WITH)\b/.test(license ?? "")) return [];
   return uncovered(license, texts.map(file => readFileSync(file, "utf8")));
 }
 

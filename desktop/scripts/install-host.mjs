@@ -31,9 +31,9 @@ const json = path => { try { return JSON.parse(readFileSync(path, "utf8")); } ca
 const real = path => { try { return realpathSync(path); } catch { return null; } };
 
 // This file names each directory that a run uses, from its first copy to the end of the host setup. The run after a stopped
-// one reads it. The phase is "prepare" (only copies exist), "exchange" (files move) or "setup" (the host setup runs). The new
-// app comes to the destination as the last step of the exchange and leaves it as the first step of a rollback. So while it is
-// there, the installation is complete, and a later run never has to move an app away from the destination.
+// one reads it. The phase is "prepare" (only copies exist) or "exchange" (files move, then the host setup runs). The new app
+// comes to the destination as the last step of the exchange and leaves it as the first step of a rollback. So the app at the
+// destination alone tells if the installation is complete, and a later run never has to move an app away from there.
 const store = dirname(bunGlobal);
 const journal = join(store, ".rh-exchange.json");
 const journalDraft = `${journal}.draft`;
@@ -44,11 +44,15 @@ function writeJournal(record) {
 /** One run at a time. The system holds this lock for the process and drops it when the process ends in any way. */
 function acquire() {
   mkdirSync(store, { recursive: true });
-  const lock = new Database(join(store, ".rh-install.lock"), { create: true });
-  try { lock.exec("PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE"); } catch (error) {
-    throw error.code === "SQLITE_BUSY" ? new Error("Another installation is running. Wait until it ends, then retry.") : error;
+  const path = join(store, ".rh-install.lock");
+  try {
+    const lock = new Database(path, { create: true });
+    lock.exec("PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE");
+    return lock;
+  } catch (error) {
+    throw new Error(error.code === "SQLITE_BUSY" ? "Another installation is running. Wait until it ends, then retry."
+      : `Cannot lock ${path}: ${error.message}. Nothing was installed. Make the directory writable, then retry.`);
   }
-  return lock;
 }
 /** What a global Bun command changes: the manifest, the lock and the installed names. The Desktop link does not count. */
 function fingerprint(dir) {
@@ -62,9 +66,13 @@ function fingerprint(dir) {
 }
 /**
  * The directory itself. A rename keeps it, and a directory that takes the same path later has another one. Linux gives the
- * number of a deleted directory to a new one, so the time of creation is a part of it. It is 0 where the disk has none.
+ * number of a deleted directory to a new one, so the time of creation is a part of it. Bun gives 0 if the disk has no such
+ * time, and then the files take its place.
  */
-const identity = dir => { const { dev, ino, birthtimeNs } = lstatSync(dir, { bigint: true }); return `${dev}:${ino}:${birthtimeNs}`; };
+function identity(dir, files = true) {
+  const { dev, ino, birthtimeNs } = lstatSync(dir, { bigint: true });
+  return `${dev}:${ino}:${birthtimeNs || !files ? birthtimeNs : contents(dir)}`;
+}
 /** The files of an app: a file that someone adds, replaces or removes changes this. */
 function contents(dir) {
   const hash = createHash("sha256");
@@ -106,7 +114,7 @@ function restore(record) {
       : "Another process wrote a command during the installation. It is preserved at", join(saved, name)]) : [];
     if (foreign(record)) kept.push([FOREIGN, target]);
     if (stat(changedApp)) kept.push(["Files of the new app changed during the installation. It is preserved at", changedApp]);
-    if (failures.length === 0 && stat(backup)) kept.push(["The app from before is preserved at", backup]);
+    if (stat(backup)) kept.push([failures.length ? "The app from before is not back at its place. It is at" : "The app from before is preserved at", backup]);
     // The journal goes after the paths, so a stop between the two cannot hide them.
     report(kept);
     if (failures.length === 0) step(() => unlinkSync(journal));
@@ -162,7 +170,7 @@ function restore(record) {
       discard();
       if (stat(next)) discard(next);
       for (const name of readdirSync(saved).filter(name => name.startsWith("packages"))) {
-        if (identity(join(saved, name)) === record.packages && fingerprint(join(saved, name)) === record.print) discard(join(saved, name));
+        if (identity(join(saved, name), false) === record.packages && fingerprint(join(saved, name)) === record.print) discard(join(saved, name));
       }
       removeEmpty(join(saved, "bin"));
       removeEmpty(saved);
@@ -181,16 +189,16 @@ function recover() {
   const record = json(journal);
   const child = (path, parent, prefix) => typeof path === "string" && dirname(path) === parent && basename(path).startsWith(prefix);
   const plain = names => names.every(name => basename(name) === name && /^(rh|repo-harness-hook)(\.\w+)?$/.test(name));
-  if (!record || !["prepare", "exchange", "setup"].includes(record.phase) || !isAbsolute(record.target) ||
+  if (![record?.target, record?.candidate, record?.backup].every(path => typeof path === "string") ||
+    !["prepare", "exchange"].includes(record.phase) || !isAbsolute(record.target) ||
     !child(dirname(record.candidate), dirname(record.target), ".rh-install-") || dirname(record.backup) !== dirname(record.candidate) ||
     (record.saved && !(child(record.saved, store, ".rh-previous-") && child(record.next, store, ".rh-next-"))) ||
-    !plain([...Object.keys(record.launchers), ...record.oldBins]) || (record.phase !== "prepare" && !record.app)) refuse(journal);
+    !record.launchers || !Array.isArray(record.oldBins) || !plain([...Object.keys(record.launchers), ...record.oldBins]) || (record.phase === "exchange" && !record.app)) refuse(journal);
   const other = foreign(record);
-  if (record.phase === "setup" || at(record.target, record.app?.identity)) {
+  if (at(record.target, record.app?.identity)) {
     removeEmpty(dirname(record.candidate));
-    if (!other) console.log("An earlier installation stopped during the host setup. This run completes the setup.");
+    console.log("An earlier installation stopped during the host setup. This run completes the setup.");
     report([record.saved, record.backup].filter(path => path && stat(path)).map(path => ["Preserved from that installation:", path]));
-    if (other) report([[FOREIGN, record.target]]);
     unlinkSync(journal);
   } else {
     const failures = restore(record);
@@ -204,7 +212,7 @@ const lock = acquire();
 recover();
 
 const previous = stat(target) ? identity(target) : null;
-if (previous && (!stat(target).isDirectory() || manifest(target).name !== pkg.name ||
+if (previous && (!stat(target).isDirectory() || json(join(root, "package.json"))?.name !== pkg.name ||
   !existsSync(join(root, "desktop/cli.ts")))) refuse(target);
 
 // `bun add -g repo-harness` leaves a real directory that the global Bun manifest lists. Only that package can move.
@@ -303,21 +311,25 @@ const record = {
   linked: !stat(link), oldBins,
   ...(migrate && { saved, next: join(store, `.rh-next-${randomUUID()}`) }),
 };
-const enter = phase => { record.phase = phase; writeJournal(record); };
 mkdirSync(dirname(target), { recursive: true });
 writeJournal(record);
 try {
   mkdirSync(recovery, { mode: 0o700 });
   let original;
   if (migrate) ({ original, print: record.print } = prepareBunGlobal(record));
-  cpSync(stage, candidate, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
+  const copy = join(recovery, "copy");
+  cpSync(stage, copy, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
+  const own = identity(copy);
+  renameSync(copy, candidate);
+  if (!at(candidate, own)) throw new Error(`The disk of ${target} gives a directory another identity when it moves, so the installer could not tell its app from another one. Nothing was installed.`);
   if (mac && spawnSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidate]).status !== 0) {
     throw new Error("Desktop signature verification failed after copy");
   }
   mkdirSync(bin, { recursive: true });
-  record.app = { identity: identity(candidate), contents: contents(candidate) };
-  if (migrate) record.packages = identity(record.next);
-  enter("exchange");
+  record.app = { identity: own, contents: contents(candidate) };
+  if (migrate) record.packages = identity(record.next, false);
+  record.phase = "exchange";
+  writeJournal(record);
   if (migrate) {
     for (const name of oldBins) renameSync(join(bin, name), join(saved, "bin", name));
     renameSync(bunGlobal, join(saved, "global"));
@@ -333,13 +345,9 @@ try {
   if (previous) renameSync(target, backup);
   renameSync(candidate, target);
   // The new installation is complete. A stop from here leaves it in use, and the next run updates it.
-  enter("setup");
   // The CLI keeps this file in the home directory, also when REPO_HARNESS_HOME names another place.
   run(target, existsSync(join(home, ".repo-harness/install-state.json")) ? "update" : "install", "--no-external-skills");
 } catch (error) {
-  if (record.phase === "setup") {
-    try { enter("exchange"); } catch (failure) { console.error(`Cannot write ${journal}: ${failure.message}`); }
-  }
   const failures = restore(record);
   if (failures.length) {
     if (at(target, record.app?.identity)) {
@@ -351,12 +359,12 @@ try {
   }
   throw error;
 }
-removeEmpty(recovery);
-unlinkSync(journal);
-lock.close();
 console.log(`Installed ${target} with rh ${pkg.version}.`);
 if (migrate) console.log(`Previous CLI from bun add -g preserved at ${saved}`);
 if (previous) console.log(`Previous Desktop preserved at ${backup}`);
+removeEmpty(recovery);
+unlinkSync(journal);
+lock.close();
 
 // The installer ran the CLI with its own PATH. The next terminal has only the PATH of the user.
 const same = (a, b) => windows ? a.toLowerCase() === b.toLowerCase() : a === b;
