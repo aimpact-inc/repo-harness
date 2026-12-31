@@ -105,23 +105,6 @@ export interface SkillSurfaceCatalog {
   readonly retiredPackages: readonly SkillSurfaceRetiredPackage[];
 }
 
-export interface ExternalSkillInstallGroup {
-  readonly provider: string;
-  readonly hosts: readonly SkillSurfaceHost[];
-  readonly skills: readonly string[];
-  readonly integrityBySkill: Readonly<Record<string, string | null>>;
-}
-
-export interface IntegrityBoundExternalSkillInstallGroup extends Omit<ExternalSkillInstallGroup, "integrityBySkill"> {
-  readonly integrityBySkill: Readonly<Record<string, string>>;
-}
-
-export type RequiredExternalDependencyInstallGroups =
-  | { readonly status: "selected"; readonly owner: SurfaceOwner; readonly groups: readonly IntegrityBoundExternalSkillInstallGroup[] }
-  | { readonly status: "missing"; readonly name: string }
-  | { readonly status: "not_explicit_only"; readonly name: string }
-  | { readonly status: "missing_integrity"; readonly name: string };
-
 export type SkillSurfaceCatalogDiagnosticCode =
   | "MANIFEST_MISSING"
   | "INVALID_JSON"
@@ -732,75 +715,6 @@ export function externalSkillsForSelection(
   return catalog.packages
     .filter((pkg) => pkg.kind === "external" && (plugins === undefined || selected(pkg, plugins, profile)))
     .map((pkg) => pkg.name);
-}
-
-/** Stable transitive dependency names for one package, excluding the root. */
-export function dependencyClosureNames(
-  catalog: SkillSurfaceCatalog,
-  rootName: string,
-): readonly string[] {
-  const byName = new Map(catalog.packages.map((pkg) => [pkg.name, pkg]));
-  const ordered: string[] = [];
-  const visited = new Set<string>();
-  const visit = (name: string): void => {
-    if (visited.has(name)) return;
-    visited.add(name);
-    const pkg = byName.get(name);
-    if (pkg === undefined) return;
-    for (const requirement of pkg.requires) {
-      if (!ordered.includes(requirement)) ordered.push(requirement);
-      visit(requirement);
-    }
-  };
-  visit(rootName);
-  return ordered;
-}
-
-/**
- * Resolve all transitive external dependencies of one catalog package and
- * group them by immutable provider/host projection. The root package itself
- * is not selected; an ordinary plugin selection therefore remains unable to
- * trigger explicit-only downloads through a facade dependency edge.
- */
-export function requiredExplicitExternalDependencyInstallGroups(
-  catalog: SkillSurfaceCatalog,
-  rootName: string,
-  hosts: readonly SkillSurfaceHost[],
-): RequiredExternalDependencyInstallGroups {
-  const byName = new Map(catalog.packages.map((pkg) => [pkg.name, pkg]));
-  const root = byName.get(rootName);
-  if (root === undefined) return { status: "missing", name: rootName };
-  const ordered = dependencyClosureNames(catalog, rootName)
-    .map((name) => byName.get(name))
-    .filter((pkg): pkg is SkillSurfacePackage => pkg?.kind === "external");
-
-  const groups = new Map<string, {
-    provider: string;
-    hosts: SkillSurfaceHost[];
-    skills: string[];
-    integrityBySkill: Record<string, string>;
-  }>();
-  for (const pkg of ordered) {
-    if (pkg.provider === null) return { status: "missing", name: pkg.name };
-    if (!pkg.explicitOnly) return { status: "not_explicit_only", name: pkg.name };
-    if (pkg.integrity === null) return { status: "missing_integrity", name: pkg.name };
-    const selectedHosts = hosts.filter((host) => pkg.hosts.includes(host));
-    if (selectedHosts.length === 0) return { status: "missing", name: pkg.name };
-    const key = `${pkg.provider}\u0000${selectedHosts.join("\u0000")}`;
-    const group = groups.get(key) ?? {
-      provider: pkg.provider,
-      hosts: [...selectedHosts],
-      skills: [],
-      integrityBySkill: {},
-    };
-    if (!group.skills.includes(pkg.name)) {
-      group.skills.push(pkg.name);
-      group.integrityBySkill[pkg.name] = pkg.integrity;
-    }
-    groups.set(key, group);
-  }
-  if (groups.size === 0) return { status: "missing", name: rootName };
-  return { status: "selected", owner: root.owner, groups: [...groups.values()] };
 }
 
 /**

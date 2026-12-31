@@ -4,7 +4,7 @@ import { delimiter, join } from "path";
 import type { InstallTargetSpec } from "../install";
 import { runProcess as runBoundedProcess } from "../../../effects/process-runner";
 import type { PluginId } from "../../../core/skill-surface/plugin-manifest";
-import type { SkillSurfaceCatalog, SkillSurfaceHost } from "../../../core/skill-surface/catalog";
+import type { SkillSurfaceCatalog } from "../../../core/skill-surface/catalog";
 import type { GlobalRuntimeResult, GlobalRuntimeStep } from './types';
 
 
@@ -97,12 +97,6 @@ export function hostIds(target: InstallTargetSpec): Array<"codex" | "claude"> {
   if (target === "codex") return ["codex"];
   if (target === "claude") return ["claude"];
   return ["claude", "codex"];
-}
-
-export function targetFromHostIds(hosts: readonly SkillSurfaceHost[]): InstallTargetSpec {
-  const first = hosts[0];
-  if (first !== 'codex' && first !== 'claude') throw new Error('No install host selected');
-  return hosts.includes('codex') && hosts.includes('claude') ? "both" : first;
 }
 
 export function homeDir(env?: NodeJS.ProcessEnv): string {

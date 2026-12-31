@@ -1,12 +1,10 @@
 import { antigravitySkillsDirHostPath, checkAntigravityPath, openHostConfigGate } from "../../../effects/host-config/gate";
 import { pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../../effects/host-config/path-records';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { dirname, join, relative } from "path";
+import { existsSync, readFileSync } from "fs";
+import { join } from "path";
 import { hasRecordedAntigravityState } from "../../installer/targets/antigravity";
 import type { InstallTargetSpec } from "../install";
 import { jsonFragment } from "../../../core/host-config/json-fragment";
-import { skillTreeSha256 } from "../../../effects/skill-tree-integrity";
 import { ownerForInstallPath, withHostConfigTransaction } from "../../installer/install-profile";
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from "../../../effects/host-skill-roots";
 import { MEASURED_INSTALLERS } from "../../../effects/host-config/delegated";
@@ -22,22 +20,6 @@ import type { GlobalRuntimeStep } from './types';
  * `projectStagedSkills` links the host roots from staging.
  */
 const STAGING_PROVIDER_AGENT = "codex";
-function externalSkillStepName(provider: string): string {
-  if (provider === "BfdCampos/dotfiles") return "configure Mermaid skill";
-  return `configure external skills ${provider}`;
-}
-
-/** The path with the links of its nearest existing ancestor followed. */
-function canonicalOfNearestAncestor(path: string): string {
-  let ancestor = path;
-  while (!pathEntryExists(ancestor)) {
-    const parent = dirname(ancestor);
-    if (parent === ancestor) return path;
-    ancestor = parent;
-  }
-  return join(realpathSync(ancestor), relative(ancestor, path));
-}
-
 /** The Skills CLI at the version whose write set was measured (#2852); rh pins it, so the table is the version check. */
 const SKILLS_CLI = `skills@${MEASURED_INSTALLERS.skills}`;
 
@@ -97,124 +79,6 @@ function withNotes(step: GlobalRuntimeStep, notes: readonly string[]): GlobalRun
   return notes.length && step.status === "ok" ? { ...step, detail: [step.detail, ...notes].filter(Boolean).join('; ') } : step;
 }
 
-export function installExternalSkillGroup(
-  sourceRoot: string,
-  target: InstallTargetSpec,
-  piSelected: boolean,
-  provider: string,
-  skills: readonly string[],
-  integrityBySkill: Readonly<Record<string, string | null>>,
-  env?: NodeJS.ProcessEnv,
-  refresh = false,
-  transaction?: string,
-): GlobalRuntimeStep {
-  const stepName = externalSkillStepName(provider);
-  const home = homeDir(env);
-  const skillsRoot = stagedSkillRoot(home);
-  const canonicalSkillsRoot = stagedSkillRoot(realpathSync(home));
-  const preflight = preflightStagedSkillProjection(skills, target, piSelected, env, stepName);
-  if (preflight) return preflight;
-  const missing = skills.filter((skill) => !existsSync(join(skillsRoot, skill, 'SKILL.md')));
-  const selected = refresh ? skills : missing;
-  const ordinaryMissing = selected.filter((skill) => integrityBySkill[skill] == null);
-  let notes: readonly string[] = [];
-  if (ordinaryMissing.length > 0) {
-    const added = addStagedSkills(sourceRoot, provider, ordinaryMissing, env, transaction, stepName);
-    if (added.step.status === 'failed') return withStepName(added.step, stepName, `target=${target}; missing=${ordinaryMissing.join(',')}`);
-    notes = added.notes;
-  }
-
-  const integrityMissing = selected.filter((skill) => integrityBySkill[skill] != null);
-  if (integrityMissing.length > 0) {
-    const isolatedHome = mkdtempSync(join(tmpdir(), "repo-harness-skill-stage-"));
-    const isolatedEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...(env ?? {}),
-      HOME: isolatedHome,
-      USERPROFILE: isolatedHome,
-      XDG_CONFIG_HOME: join(isolatedHome, ".config"),
-      XDG_CACHE_HOME: join(isolatedHome, ".cache"),
-      XDG_STATE_HOME: join(isolatedHome, ".local", "state"),
-      BUN_INSTALL: join(isolatedHome, ".bun"),
-      BUN_INSTALL_CACHE_DIR: join(isolatedHome, ".bun", "install", "cache"),
-      NPM_CONFIG_CACHE: join(isolatedHome, ".npm"),
-      npm_config_cache: join(isolatedHome, ".npm"),
-    };
-    // Custom host roots would defeat isolation even with HOME redirected.
-    for (const key of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "AGENTS_HOME", "SKILLS_HOME"]) {
-      delete isolatedEnv[key];
-    }
-    try {
-      const step = runProcess("bunx", skillsAddArgs(provider, integrityMissing), sourceRoot, isolatedEnv);
-      if (step.status === "failed") {
-        return withStepName(step, stepName, `isolated target=${target}; missing=${integrityMissing.join(',')}`);
-      }
-
-      for (const skill of integrityMissing) {
-        const expected = integrityBySkill[skill]!;
-        const isolatedSkill = join(stagedSkillRoot(isolatedHome), skill);
-        let actual: string;
-        try {
-          actual = skillTreeSha256(isolatedSkill);
-        } catch (error) {
-          return { step: stepName, status: "failed", detail: `cannot verify isolated staging integrity for ${skill}: ${(error as Error).message}` };
-        }
-        if (actual !== expected) {
-          return { step: stepName, status: "failed", detail: `isolated staging integrity mismatch for ${skill}: expected=${expected}; actual=${actual}` };
-        }
-      }
-      // A linked staging root would put the verified trees outside HOME: the write stops first.
-      let parent: string;
-      try {
-        parent = canonicalOfNearestAncestor(skillsRoot);
-      } catch (error) {
-        return { step: stepName, status: "failed", detail: `staging parent escapes canonical authority: expected=${canonicalSkillsRoot}; ${(error as Error).message}` };
-      }
-      if (parent !== canonicalSkillsRoot) {
-        return { step: stepName, status: "failed", detail: `staging parent escapes canonical authority: expected=${canonicalSkillsRoot}; actual=${parent}` };
-      }
-      // The verified trees reach staging through the gate: an unowned or changed entry stops the write, and the
-      // transaction rollback puts back what the gate replaced.
-      const environment = env ?? process.env;
-      try {
-        withHostConfigTransaction(environment, transaction, (txRoot) => openHostConfigGate({ env }).writePaths(integrityMissing.map((skill) => {
-          const path = join(skillsRoot, skill);
-          const owner = ownerForInstallPath(path, environment);
-          if (owner === null) throw new Error(`no skill owner: ${path}`);
-          return { path, owner, entry: { type: 'directory' as const, source: join(stagedSkillRoot(isolatedHome), skill) } };
-        }), { transaction: txRoot }));
-      } catch (error) {
-        return { step: stepName, status: "failed", detail: (error as Error).message };
-      }
-    } finally {
-      rmSync(isolatedHome, { recursive: true, force: true });
-    }
-  }
-  for (const skill of skills) {
-    const expected = integrityBySkill[skill];
-    if (expected === null || expected === undefined) continue;
-    const installed = join(skillsRoot, skill);
-    try {
-      const stat = lstatSync(installed);
-      const canonicalRoot = realpathSync(skillsRoot);
-      if (
-        canonicalRoot !== canonicalSkillsRoot
-        || !stat.isDirectory()
-        || stat.isSymbolicLink()
-        || realpathSync(installed) !== join(canonicalRoot, skill)
-      ) {
-        return { step: stepName, status: "failed", detail: `refusing non-canonical integrity staging root for ${skill}: ${installed}` };
-      }
-      const actual = skillTreeSha256(installed);
-      if (actual !== expected) {
-        return { step: stepName, status: "failed", detail: `staging integrity mismatch for ${skill}: expected=${expected}; actual=${actual}` };
-      }
-    } catch (error) {
-      return { step: stepName, status: "failed", detail: `cannot verify staging integrity for ${skill}: ${(error as Error).message}` };
-    }
-  }
-  return withNotes(projectStagedSkills(skills, target, piSelected, env, stepName, transaction), notes);
-}
 type StagedSkillTarget = InstallTargetSpec | 'antigravity';
 
 /** Pi follows the plugin selection. Antigravity follows explicit installation or its ledger. */
