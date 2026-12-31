@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
 import { decodeDirectionSnapshot, directionRoutePath, type DirectionSnapshotV1 } from '../../src/core/operator/direction';
+import { unavailableDevActivitySnapshot } from '../../src/core/dev-activity/decode';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 import { startDirectionCollector, type DirectionCollectorHandle, type DirectionRepositoryCache } from '../../src/effects/operator/direction-collector';
 import { startOperatorServer } from '../../src/effects/operator/server';
@@ -32,16 +32,14 @@ function fixture() {
   return { id, home, env: { ...process.env, REPO_HARNESS_HOME: home } };
 }
 
-const activity = (id: string, github: string | null = 'owner/repo', collected_at: string | null = AT) =>
-  ({ collected_at, repositories: collected_at === null ? [] : [{ repository_id: id, github }] }) as unknown as DevActivitySnapshotV2;
-
-async function read(f: ReturnType<typeof fixture>, answer: unknown, source = activity(f.id)) {
+async function read(f: ReturnType<typeof fixture>, answer: unknown, ...name: [github?: string | null]) {
+  const github = name.length === 0 ? 'owner/repo' : name[0];
   const calls: { argv: readonly string[]; cwd: string }[] = [];
   const run: DevActivityProcessRunner = async (command, argv, options) => {
     calls.push({ argv: [command, ...argv], cwd: options.cwd });
     return answer === null ? { ok: false, code: 'failed' } : { ok: true, stdout: typeof answer === 'string' ? answer : JSON.stringify(answer) };
   };
-  const handle = startDirectionCollector({ env: f.env, read_dev_activity: () => source, run_process: run, now: () => new Date(AT) });
+  const handle = startDirectionCollector({ env: f.env, read_github: () => github, run_process: run, now: () => new Date(AT) });
   collectors.push(handle);
   const first = handle.read(f.id);
   await handle.settled();
@@ -78,11 +76,108 @@ test('never picks a board: none, several, a failed read and a foreign answer eac
 
 test('asks GitHub nothing until Dev Activity names the repository', async () => {
   const f = fixture();
-  for (const [source, reason] of [[activity(f.id, null), 'github_unknown'], [activity(f.id, 'owner/repo', null), 'direction_pending']] as const) {
-    const { cache, calls } = await read(f, [issue(41)], source);
+  for (const [github, reason] of [[null, 'github_unknown'], [undefined, 'direction_pending']] as const) {
+    const { cache, calls } = await read(f, [issue(41)], github);
     expect(cache).toEqual({ state: 'unavailable', reason });
     expect(calls).toHaveLength(0);
   }
+});
+
+test('serves a board while the read of another repository still runs', async () => {
+  const f = fixture();
+  const slow = 'repo-slow';
+  const registry = JSON.parse(readFileSync(join(f.home, 'registered-repos.json'), 'utf8'));
+  const second = join(f.home, 'second');
+  mkdirSync(second);
+  const secondId = repoHarnessRepoIdFor(second);
+  registry.repos.push({ ...registry.repos[0], id: secondId, path: second });
+  writeFileSync(join(f.home, 'registered-repos.json'), JSON.stringify(registry));
+  const held = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  const handle = startDirectionCollector({
+    env: f.env, now: () => new Date(AT),
+    read_github: id => (id === f.id ? 'owner/repo' : `owner/${slow}`),
+    run_process: async (_command, argv) => {
+      if (argv[1]!.includes(slow)) { asked.resolve(); await held.promise; }
+      return { ok: true, stdout: JSON.stringify([issue(41, argv[1]!.includes(slow) ? `owner/${slow}` : 'owner/repo')]) };
+    },
+  });
+  collectors.push(handle);
+  await asked.promise;
+  // The slow read is held, so this board can only come from its own read. Without that, the test ends by its timeout.
+  while (handle.read(f.id).state !== 'ready') await Bun.sleep(1);
+  expect(handle.read(secondId)).toEqual({ state: 'unavailable', reason: 'direction_pending' });
+  held.resolve();
+  await handle.settled();
+  expect(handle.read(secondId).state).toBe('ready');
+});
+
+test('an injected activity reader names the repositories of the resident collector', async () => {
+  const f = fixture();
+  const bin = join(f.home, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\ncat <<'EOF'\n${JSON.stringify([issue(41)])}\nEOF\n`, { mode: 0o755 });
+  const registryPath = join(f.home, 'registered-repos.json');
+  const registry = JSON.parse(readFileSync(registryPath, 'utf8'));
+  const second = join(f.home, 'second');
+  mkdirSync(second);
+  const secondId = repoHarnessRepoIdFor(second);
+  writeFileSync(registryPath, JSON.stringify({ ...registry, repos: [...registry.repos, { ...registry.repos[0], id: secondId, path: second }] }));
+  const activity = { ...unavailableDevActivitySnapshot(), status: 'ready' as const, collected_at: AT,
+    repositories: [{ repository_id: f.id, display_name: 'repo', github: 'owner/repo', default_branch: 'main', sources: [] }] };
+  const server = await startOperatorServer({
+    port: 0, env: { ...f.env, PATH: `${bin}:${process.env.PATH}` }, direction_collector: true, read_dev_activity: () => activity,
+  });
+  try {
+    let answer = await fetch(`${server.url}${directionRoutePath(f.id)}`);
+    while (answer.status !== 200) {
+      await Bun.sleep(5);
+      answer = await fetch(`${server.url}${directionRoutePath(f.id)}`);
+    }
+    expect((await answer.json() as DirectionSnapshotV1).issue.number).toBe(41);
+    // The collected snapshot leaves this one out, so its name does not stay pending.
+    const left = await fetch(`${server.url}${directionRoutePath(secondId)}`);
+    expect((await left.json() as { error: { code: string } }).error.code).toBe('github_unknown');
+  } finally { await server.close(); }
+});
+
+test('an answer ends with its registration and with the GitHub name that it was read from', async () => {
+  const f = fixture();
+  const registryPath = join(f.home, 'registered-repos.json');
+  const registry = JSON.parse(readFileSync(registryPath, 'utf8'));
+  const second = join(f.home, 'second');
+  mkdirSync(second);
+  const secondId = repoHarnessRepoIdFor(second);
+  const both = [...registry.repos, { ...registry.repos[0], id: secondId, path: second }];
+  const register = (repos: unknown) => writeFileSync(registryPath, JSON.stringify({ ...registry, repos }));
+  // The name of the second repository never arrives, so every cycle is a retry that keeps the older answers.
+  let name = 'owner/repo';
+  const asked: string[] = [];
+  const held = Promise.withResolvers<void>();
+  const handle = startDirectionCollector({
+    env: f.env, now: () => new Date(AT), interval_ms: 1,
+    read_github: id => (id === f.id ? name : undefined),
+    run_process: async () => {
+      asked.push(name);
+      if (name === 'owner/other') await held.promise;
+      return { ok: true, stdout: JSON.stringify([issue(41, name)]) };
+    },
+  });
+  collectors.push(handle);
+  register(both);
+  const until = async (state: () => boolean) => { while (!state()) await Bun.sleep(1); };
+  await until(() => handle.read(f.id).state === 'ready');
+  name = 'owner/other';
+  // The old board is gone before GitHub answers for the new name.
+  await until(() => asked.length === 2);
+  expect(handle.read(f.id)).toEqual({ state: 'unavailable', reason: 'direction_pending' });
+  held.resolve();
+  await until(() => handle.read(f.id).state === 'ready' && (handle.read(f.id) as { snapshot: DirectionSnapshotV1 }).snapshot.issue.url.includes('/other/'));
+  // One question for each name: a retry does not ask again.
+  expect(asked).toEqual(['owner/repo', 'owner/other']);
+  register(both.slice(1));
+  await until(() => handle.read(f.id).state !== 'ready');
+  expect(handle.read(f.id)).toEqual({ state: 'unavailable', reason: 'direction_pending' });
 });
 
 test('the decoder refuses another key set, a URL of another issue and a text over the limit', () => {

@@ -52,12 +52,10 @@ describe("an entry of the direction board on the module map", () => {
 });
 
 describe("Architecture page", () => {
-  test("an entry goes from the board to the map and back, and a layer ends it", async () => {
+  test("an entry goes from the whiteboard to the map and back, and a layer ends it", async () => {
     const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 1100 });
     const text = () => app.texts().join("\n");
-    await app.press("id:switch-arch");
-    await app.press("id:arch-base-layers");
-    await app.press("id:arch-tab-direction");
+    await app.press("id:switch-whiteboard");
     await app.waitFor("id:direction-canvas-node-P13");
     await app.press("id:direction-canvas-node-P13");
     await app.press("id:direction-show-plan");

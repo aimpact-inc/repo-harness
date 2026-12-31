@@ -46,7 +46,7 @@ CI does not start the development app. On macOS, run this command after a change
 bun run verify:app --out /tmp/rh-shots
 ```
 
-It starts the development app and this checkout's Operator off the screen, with a temporary home and one sample repository. It opens the six sidebar pages in light at 1440x900 in English and in dark at 920x620 in Chinese. It fails when the app does not start, a page stays empty or keeps loading, or the app logs an error. The command saves 12 screenshots and `app.log`. Look at the screenshots, because the command does not judge the layout. The first run compiles the Rust host and can take more than 10 minutes on a busy machine. A later run takes about one minute.
+It starts the development app and this checkout's Operator off the screen, with a temporary home and one sample repository. It opens the sidebar pages in light at 1440x900 in English and in dark at 920x620 in Chinese. It fails when the app does not start, a page stays empty or keeps loading, or the app logs an error. The command saves 12 screenshots and `app.log`. Look at the screenshots, because the command does not judge the layout. The first run compiles the Rust host and can take more than 10 minutes on a busy machine. A later run takes about one minute.
 
 The sample has no GitHub access, message service or live seats, so the pages show their unavailable states. To open one more screen, put `nsh test` steps in a file and add `--steps <file>`. The steps run last, in dark and Chinese, and must end in 30 seconds. `app` is the running app and `look("<name>")` saves a screenshot:
 

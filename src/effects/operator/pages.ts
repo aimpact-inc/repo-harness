@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isPathInside } from '../path-containment';
 import { repoHarnessHome } from '../repo-harness-home';
-import { resolveGitCommonDirectory } from '../git/common-directory';
+import { resolveGitCommonDirectory, resolveGitCommonDirectoryAsync } from '../git/common-directory';
 import { pageStoreDirectory } from '../git/repository-identity';
 import { gitExecFileSync } from '../git/runner';
 import { runGhText } from '../board/collect-gh';
@@ -99,20 +99,32 @@ function writeFailure(error: unknown, label: string): PageError {
   return new PageError('page_store_invalid', label);
 }
 
+const repositoryMissing = () => new PageError('page_repo_missing', 'page store requires a Git repository');
+
 /** `<harness home>/repos/<repository key>/artifacts`. Every worktree of one clone shares it. */
 function storePath(env: NodeJS.ProcessEnv, repoRoot: string): string {
   let commonDir: string;
   try {
     commonDir = resolveGitCommonDirectory(repoRoot);
   } catch {
-    throw new PageError('page_repo_missing', 'page store requires a Git repository');
+    throw repositoryMissing();
   }
   return pageStoreDirectory(repoHarnessHome(env), commonDir);
 }
 
-function resolveStoreReadOnly(env: NodeJS.ProcessEnv, repoRoot: string): string | null {
-  const store = storePath(env, repoRoot);
+function existingStore(store: string): string | null {
   return lstatOrNull(store) === null ? null : realpathSync(store);
+}
+
+/** The page store of a repository, or null before its first page. */
+export function openPageStore(env: NodeJS.ProcessEnv, repoRoot: string): string | null {
+  return existingStore(storePath(env, repoRoot));
+}
+
+/** `openPageStore` for the Operator, whose event loop must not wait for git. */
+export async function openPageStoreAsync(env: NodeJS.ProcessEnv, repoRoot: string): Promise<string | null> {
+  const commonDir = await resolveGitCommonDirectoryAsync(repoRoot).catch(() => { throw repositoryMissing(); });
+  return existingStore(pageStoreDirectory(repoHarnessHome(env), commonDir));
 }
 
 function ensureStore(env: NodeJS.ProcessEnv, repoRoot: string): string {
@@ -293,9 +305,8 @@ export function savePage(env: NodeJS.ProcessEnv, repoRoot: string, input: {
   return { page, card: artifactCardForPage(page) };
 }
 
-export function readPageVersion(env: NodeJS.ProcessEnv, repoRoot: string, nameInput: string, versionInput?: number): PageWithHtmlV1 {
+export function readPageVersion(store: string | null, nameInput: string, versionInput?: number): PageWithHtmlV1 {
   const name = parsePageName(nameInput);
-  const store = resolveStoreReadOnly(env, repoRoot);
   if (store === null) throw new PageError('page_not_found', `page ${name} does not exist`);
   const directory = pageDirectoryReadOnly(store, name);
   if (directory === null) throw new PageError('page_not_found', `page ${name} does not exist`);
@@ -316,8 +327,7 @@ export function readPageVersion(env: NodeJS.ProcessEnv, repoRoot: string, nameIn
   return stored;
 }
 
-export function listPages(env: NodeJS.ProcessEnv, repoRoot: string): readonly PageSummaryV1[] {
-  const store = resolveStoreReadOnly(env, repoRoot);
+export function listPages(store: string | null): readonly PageSummaryV1[] {
   if (store === null) return [];
   const names = readdirSync(store)
     .filter(entry => !entry.startsWith('.'))
@@ -593,7 +603,7 @@ function openPagePullRequest(
 
 export function publishPage(env: NodeJS.ProcessEnv, repoRoot: string, input: PublishPageInputV1): PublishedPageV1 {
   const name = parsePageName(input.name);
-  const stored = readPageVersion(env, repoRoot, name, input.version);
+  const stored = readPageVersion(openPageStore(env, repoRoot), name, input.version);
   const base = resolvePublishBase(repoRoot, input.base);
   const targetPath = pagePublishedPath(name);
   const branch = input.branch ?? `artifacts/${name}-v${stored.page.version}`;

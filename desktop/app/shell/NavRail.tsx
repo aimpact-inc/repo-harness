@@ -41,6 +41,7 @@ const WORKSPACE_LABEL_KEY: Readonly<Record<SidebarWorkspace, OperatorMessageKey>
   docs: "nav.docs",
   environment: "nav.environment",
   architecture: "nav.architecture",
+  whiteboard: "nav.whiteboard",
 };
 
 const WORKSPACE_ICON: Readonly<Record<SidebarWorkspace, IconName>> = {
@@ -50,6 +51,7 @@ const WORKSPACE_ICON: Readonly<Record<SidebarWorkspace, IconName>> = {
   docs: "book-open",
   environment: "wrench",
   architecture: "network",
+  whiteboard: "waypoints",
 };
 
 const THEME_ICON: Readonly<Record<ThemePreference, IconName>> = {
@@ -65,10 +67,11 @@ export interface RailCollapseController {
 }
 
 export function createRailCollapseController(): RailCollapseController {
+  // The choice for the pages with a wide drawing: they open with a narrow rail.
   const archChoice = signal<boolean | null>(null);
   const pagesChoice = signal<boolean | null>(null);
 
-  const scopeFor = (ws: Workspace) => (ws === "architecture" ? "architecture" : "pages");
+  const scopeFor = (ws: Workspace) => (ws === "architecture" || ws === "whiteboard" ? "architecture" : "pages");
 
   const collapsed = (ws: Workspace): boolean => {
     const scope = scopeFor(ws);

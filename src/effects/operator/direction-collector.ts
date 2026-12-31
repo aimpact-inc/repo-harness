@@ -1,11 +1,10 @@
 // Background direction board collector. It runs only in the `operator serve`
 // process on a timer; a GET reads `read()` and starts no work. For each registered
-// repository that GitHub named (the Dev Activity cache) it reads, with `gh`, the
+// repository that GitHub named (the Dev Activity collector) it reads, with `gh`, the
 // open issues with the board label. Exactly one is the board. It never picks one
 // of several, and it never writes.
 
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
-import type { DevActivitySnapshotV2 } from '../../core/dev-activity/types';
 import {
   decodeDirectionSnapshot,
   DIRECTION_BOARD_LABEL,
@@ -13,7 +12,7 @@ import {
   type DirectionSnapshotV1,
   type DirectionUnavailableReason,
 } from '../../core/operator/direction';
-import { runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
+import { boundedMap, DEV_ACTIVITY_REPOSITORY_CONCURRENCY, runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { keepObservation, readRepository, startObservationLoop, type RepositoryObservation } from '../observation-loop';
 import { repoHarnessHome } from '../repo-harness-home';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
@@ -29,8 +28,8 @@ export type DirectionRepositoryCache =
 
 export interface DirectionCollectorOptions {
   readonly env?: NodeJS.ProcessEnv;
-  /** The Dev Activity cache: the only source of each repository's GitHub name. */
-  readonly read_dev_activity: () => DevActivitySnapshotV2;
+  /** The Dev Activity collector is the only source of each repository's GitHub name; undefined means not read yet. */
+  readonly read_github: (repositoryId: string) => string | null | undefined;
   readonly interval_ms?: number;
   readonly run_process?: DevActivityProcessRunner;
   readonly now?: () => Date;
@@ -49,13 +48,14 @@ export function startDirectionCollector(options: DirectionCollectorOptions): Dir
   const run = options.run_process ?? runDevActivityProcess;
   const now = options.now ?? (() => new Date());
   const interval = options.interval_ms ?? DIRECTION_COLLECT_INTERVAL_MS;
-  let activityPending = false;
+  // The last answer of each repository, with the GitHub name that it belongs to. `fresh` is one since the last full
+  // gap: a retry for a missing name does not ask GitHub for it again.
+  let answers = new Map<string, { readonly github: string | null; readonly cache: DirectionRepositoryCache; readonly fresh: boolean }>();
+  let namePending = false;
 
-  const collectRepository = async (id: string, activity: DevActivitySnapshotV2, signal: AbortSignal): Promise<DirectionRepositoryCache> => {
+  const collectRepository = async (id: string, github: string | null, signal: AbortSignal): Promise<DirectionRepositoryCache> => {
     const unavailable = (reason: DirectionUnavailableReason): DirectionRepositoryCache => ({ state: 'unavailable', reason });
-    if (activity.collected_at === null) return unavailable('direction_pending');
-    const github = activity.repositories.find(entry => entry.repository_id === id)?.github;
-    if (!github || !GITHUB_REPOSITORY.test(github)) return unavailable('github_unknown');
+    if (github === null || !GITHUB_REPOSITORY.test(github)) return unavailable('github_unknown');
     // GitHub lists a pull request as an issue; a pull request is never the board.
     const fields = '[.[] | select(.pull_request == null) | {number, title, url: .html_url, updated_at, body: (.body // "")}]';
     // gh runs in the repo-harness home, never in the user's repository.
@@ -81,22 +81,32 @@ export function startDirectionCollector(options: DirectionCollectorOptions): Dir
   };
 
   const loop = startObservationLoop<RepositoryObservation<DirectionRepositoryCache>, DirectionUnavailableReason>({
-    cycle: async ({ signal }) => {
+    cycle: async ({ signal, publish }) => {
       let ids: string[];
       try { ids = readRepoHarnessRegistryStrictSnapshot({ env }).repos.map(repo => repo.id); }
       catch { return { state: 'observed', value: { registry: 'failed' } }; }
-      const activity = options.read_dev_activity();
-      activityPending = activity.collected_at === null;
-      const next = new Map<string, DirectionRepositoryCache>();
-      for (const id of ids) {
-        if (signal.aborted) return { state: 'unavailable', reason: 'github_unavailable' };
-        next.set(id, await collectRepository(id, activity, signal));
-      }
-      return { state: 'observed', value: { registry: 'ok', repositories: next, complete: true } };
+      const names = new Map(ids.map(id => [id, options.read_github(id)]));
+      const again = namePending;
+      namePending = [...names.values()].includes(undefined);
+      // An answer ends with its registration, and with the GitHub name that it was read from.
+      answers = new Map([...answers].filter(([id, { github }]) => names.get(id) === github && names.has(id))
+        .map(([id, answer]) => [id, { ...answer, fresh: answer.fresh && again }]));
+      const observed = (complete: boolean): RepositoryObservation<DirectionRepositoryCache> =>
+        ({ registry: 'ok', repositories: new Map([...answers].map(([id, { cache }]) => [id, cache])), complete });
+      // An answer that ended is not served while the reads of this cycle run.
+      publish(observed(false));
+      await boundedMap(ids, DEV_ACTIVITY_REPOSITORY_CONCURRENCY, async (id) => {
+        const github = names.get(id);
+        if (signal.aborted || github === undefined || answers.get(id)?.fresh === true) return;
+        answers.set(id, { github, cache: await collectRepository(id, github, signal), fresh: true });
+        // Each board is served when its own read returns, not after the read of every repository.
+        publish(observed(false));
+      });
+      return signal.aborted ? { state: 'unavailable', reason: 'github_unavailable' } : { state: 'observed', value: observed(!namePending) };
     },
     keep: keepObservation,
     failure: 'direction_pending',
-    interval_ms: () => (activityPending ? Math.min(interval, DIRECTION_PENDING_RETRY_MS) : interval),
+    interval_ms: () => (namePending ? Math.min(interval, DIRECTION_PENDING_RETRY_MS) : interval),
   });
   return Object.freeze({
     read: (repositoryId: string): DirectionRepositoryCache => {

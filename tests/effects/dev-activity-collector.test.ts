@@ -40,7 +40,9 @@ state="$PWD/.git"
 if [ -f "$state/gh-fail" ]; then echo "fatal: secret $PWD" >&2; exit 1; fi
 if [ -f "$state/gh-sleep" ]; then trap 'touch "$state/gh-terminated"; exit 143' TERM; sleep 30 & wait $!; fi
 case "$1 $2" in
-  "repo view") echo '{"nameWithOwner":"acme/widgets","defaultBranchRef":{"name":"main"}}' ;;
+  "repo view")
+    host=github.com; if [ -f "$state/gh-host" ]; then host="$(cat "$state/gh-host")"; fi
+    echo "{\\"nameWithOwner\\":\\"acme/widgets\\",\\"url\\":\\"https://$host/acme/widgets\\",\\"defaultBranchRef\\":{\\"name\\":\\"main\\"}}" ;;
   "pr list")
     while [ $# -gt 0 ]; do if [ "$1" = "--state" ]; then pr_state="$2"; fi; if [ "$1" = "--search" ]; then pr_search="$2"; fi; shift; done
     # A one-day search (merged:2026-10-09) reads gh-prs-<state>-<date>.json; a window search reads gh-prs-<state>.json.
@@ -103,6 +105,40 @@ function prJson(head: string, overrides: Record<string, unknown> = {}): Record<s
 }
 
 describe('dev activity collector on real repositories', () => {
+  test('names every repository before the first pull request query, and one that it cannot read at once', async () => {
+    const f = fixture(['alpha', 'beta']);
+    try {
+      const order: string[] = [];
+      const run: DevActivityProcessRunner = (command, argv, options) => {
+        if (command === 'gh') order.push(argv.slice(0, 2).join(' '));
+        return runDevActivityProcess(command, argv, options);
+      };
+      await collectDevActivity({ env: f.env, run_process: run, max_concurrency: 1, on_named: (id, github) => order.push(`${id} ${github}`) });
+      expect(order[0]).toBe(`${repoHarnessRepoIdFor(join(f.root, 'gone-0'))} null`);
+      // The ids come from the paths, so either repository can be the first.
+      const named = [f.repos.alpha!, f.repos.beta!].map(path => `${repoHarnessRepoIdFor(path)} acme/widgets`);
+      expect([order[1], order[3]]).toEqual(['repo view', 'repo view']);
+      expect([order[2], order[4]].sort()).toEqual(named.sort());
+      expect(order.slice(5).every(entry => entry === 'pr list')).toBe(true);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  });
+
+  test('does not take a repository of another host for the one with its name on github.com', async () => {
+    const f = fixture(['alpha']);
+    try {
+      writeFileSync(join(f.repos.alpha!, '.git', 'gh-host'), 'github.example.com');
+      const asked: string[] = [];
+      const run: DevActivityProcessRunner = (command, argv, options) => {
+        if (command === 'gh') asked.push(argv.slice(0, 2).join(' '));
+        return runDevActivityProcess(command, argv, options);
+      };
+      const { repositories } = await collectDevActivity({ env: f.env, run_process: run });
+      expect(repositories[0]!.github).toBeNull();
+      expect(repositories[0]!.sources.find(source => source.kind === 'github')).toMatchObject({ status: 'not_configured', reason: 'no_github_remote' });
+      expect(asked).toEqual(['repo view']);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  });
+
   test('collects worktrees and PRs, isolates one failing gh repository, and leaks no paths', async () => {
     const f = fixture(['alpha', 'beta']);
     try {
@@ -148,7 +184,7 @@ describe('dev activity collector on real repositories', () => {
       expect(wire).not.toContain(tmpdir());
 
       const argv = readFileSync(f.argvLog, 'utf8').trim().split('\n');
-      const expected = [DEV_ACTIVITY_GH_REPO_VIEW_ARGV, ...devActivityGhPrListArgv(nowMs)].map(command => command.join(' '));
+      const expected = [DEV_ACTIVITY_GH_REPO_VIEW_ARGV, ...devActivityGhPrListArgv('acme/widgets', nowMs)].map(command => command.join(' '));
       expect([...new Set(argv)].sort()).toEqual(expected.sort());
       expect(argv.filter(line => line.startsWith('pr list')).every(line => line.includes('--author @me'))).toBe(true);
       expect(argv.filter(line => line.includes('statusCheckRollup')).every(line => line.includes('--state open'))).toBe(true);
@@ -265,7 +301,7 @@ process.exit(0);
       expect(snapshot.items.filter(item => item.column === 'ready_to_merge')).toHaveLength(1);
 
       const argv = readFileSync(f.argvLog, 'utf8').trim().split('\n');
-      const days = devActivityGhPrDayArgvs('merged', nowMs).map(command => command.join(' '));
+      const days = devActivityGhPrDayArgvs('acme/widgets', 'merged', nowMs).map(command => command.join(' '));
       expect(days).toHaveLength(8);
       for (const day of days) expect(argv).toContain(day);
       expect(argv.filter(line => line.includes('--state closed') && line.includes('closed:2'))).toHaveLength(0);
@@ -340,10 +376,10 @@ process.exit(0);
 
 describe('dev activity collector bounds', () => {
   test('PR queries are author-scoped and bounded to the shipped window by the collector clock', () => {
-    const [open, merged, closed] = devActivityGhPrListArgv(Date.parse('2026-10-10T12:00:00.000Z')).map(argv => argv.join(' '));
-    expect(open).toBe('pr list --state open --author @me --limit 201 --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision,statusCheckRollup,headRefOid,changedFiles,files');
-    expect(merged).toBe('pr list --state merged --author @me --limit 201 --search merged:>=2026-10-03 --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision');
-    expect(closed).toBe('pr list --state closed --author @me --limit 201 --search closed:>=2026-10-03 is:unmerged --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision');
+    const [open, merged, closed] = devActivityGhPrListArgv('acme/widgets', Date.parse('2026-10-10T12:00:00.000Z')).map(argv => argv.join(' '));
+    expect(open).toBe('pr list --repo github.com/acme/widgets --state open --author @me --limit 201 --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision,statusCheckRollup,headRefOid,changedFiles,files');
+    expect(merged).toBe('pr list --repo github.com/acme/widgets --state merged --author @me --limit 201 --search merged:>=2026-10-03 --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision');
+    expect(closed).toBe('pr list --repo github.com/acme/widgets --state closed --author @me --limit 201 --search closed:>=2026-10-03 is:unmerged --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision');
   });
 
   test('an open PR keeps its head and a complete file list; a short, missing or bad list is a reason, never a partial list', () => {

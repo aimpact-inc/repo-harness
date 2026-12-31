@@ -37,6 +37,7 @@ export const en = {
   'environment.reclaimableSpace': 'Reclaimable space',
 
   'nav.architecture': 'Architecture',
+  'nav.whiteboard': 'Whiteboard',
   'rail.toggle': 'Collapse or expand sidebar',
   'rail.chats.none': 'No agent runs in this repository.',
   'rail.chats.unread': 'The agents of this repository cannot be read.',
@@ -118,6 +119,7 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'environment.reclaimableSpace': '可回收空间',
 
   'nav.architecture': '架构',
+  'nav.whiteboard': '白板',
   'rail.toggle': '收起或展开侧栏',
   'rail.chats.none': '这个仓库没有 agent 在运行。',
   'rail.chats.unread': '读不到这个仓库的 agent。',
