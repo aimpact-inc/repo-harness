@@ -83,15 +83,16 @@ export function readProjectPmConfiguration(repository: string, env: NodeJS.Proce
   const section = readGlobalConfiguration(env).config.project_pm;
   if (section === undefined) return null;
   if (!isRecord(section)) return invalid();
-  const entries = Object.entries(section).map(([name, entry]) => {
+  // Check the map's keys as a whole so case aliases cannot name two PMs.
+  // The body and account attribution of another project are not our config.
+  for (const name of Object.keys(section)) {
     if (!GITHUB_REPOSITORY.test(name) || name !== name.toLowerCase() || containsSecret(name)) return invalid();
-    return decodeEntry(name, entry);
-  });
-  if (entries.some(entry => entry.bot_id !== null)) {
-    const bots = new Set(readBotRegistry(env).map(bot => bot.bot_id));
-    if (entries.some(entry => entry.bot_id !== null && !bots.has(entry.bot_id))) {
-      throw new ProjectPmConfigurationError('project_pm_bot_unknown');
-    }
   }
-  return entries.find(entry => entry.identity.repository === repository.toLowerCase()) ?? null;
+  const name = repository.toLowerCase();
+  if (!Object.hasOwn(section, name)) return null;
+  const entry = decodeEntry(name, section[name]);
+  if (entry.bot_id !== null && !readBotRegistry(env).some(bot => bot.bot_id === entry.bot_id)) {
+    throw new ProjectPmConfigurationError('project_pm_bot_unknown');
+  }
+  return entry;
 }

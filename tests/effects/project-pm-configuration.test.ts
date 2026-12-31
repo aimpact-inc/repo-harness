@@ -91,6 +91,25 @@ test('unconfigured projects do not acquire a PM or write a registry on read', ()
   } finally { h.cleanup(); }
 });
 
+test('another canonical project with a malformed body or missing Bot does not block a valid or absent project', () => {
+  const h = home();
+  try {
+    registerBot({ bot_id: 'known', name: 'Known', host: 'Dot' }, h.env);
+    const configured = { ...pm, bot_id: 'known' };
+    for (const [other, error] of [
+      [null, 'project_pm_invalid'],
+      [{ ...pm, bot_id: 'missing' }, 'project_pm_bot_unknown'],
+    ] as const) {
+      h.save({ project_pm: { 'owner/repo': configured, 'other/repo': other } });
+      expect(readProjectPmConfiguration('owner/repo', h.env)?.bot_id).toBe('known');
+      expect(readProjectPmConfiguration('owner/absent', h.env)).toBeNull();
+      expect(() => readProjectPmConfiguration('other/repo', h.env)).toThrow(error);
+    }
+    h.save({ project_pm: { 'owner/repo': pm, 'Owner/Repo': null } });
+    expect(() => readProjectPmConfiguration('owner/repo', h.env)).toThrow('project_pm_invalid');
+  } finally { h.cleanup(); }
+});
+
 test('invalid project config fails rather than selecting an inferred or default PM', () => {
   const h = home();
   try {
