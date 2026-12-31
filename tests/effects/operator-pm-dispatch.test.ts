@@ -8,15 +8,12 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
-import type { BoardV1 } from '../../src/core/board/board-contract';
 import type { DirectionSnapshotV1 } from '../../src/core/operator/direction';
 import { type PmChatSource, type PmChatTurnV1 } from '../../src/core/operator/pm-chat';
-import { changeNews, issueNews, openChanges, trackedIssues, untold } from '../../src/core/operator/pm-dispatch';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 import { directPmTools } from '../helpers/direct-pm-tools';
 import { readPmToolEffects } from '../../src/effects/operator/pm-tool-audit';
 import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
-import { startWorkWatch } from '../../src/effects/operator/work-watch';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -142,26 +139,11 @@ test('a correction changes the issue, keeps the old words and reaches the worker
   expect(actions).toMatchObject([{ kind: 'issue_changed', number: 7, url, issues: [7] }]);
   expect(actions[0]!.text).toContain('> The note stays.');
 
-  // Only the worker's own answer is a confirmation.
-  const turns = h.history(h.id);
-  const [change] = openChanges(turns, Date.now());
-  expect(change).toMatchObject({ issue: 7, url });
-  expect(changeNews(change!, false, Date.now())).toEqual([]);
-  expect(changeNews(change!, false, Date.now() + 31 * 60_000)).toEqual([`The worker of issue #7 has not confirmed the change ${url}`]);
-  const news: string[] = [];
-  const cycle = async () => {
-    const watch = startWorkWatch({ env: h.env, read_github: () => 'owner/repo', read_board: () => ({ state: 'pending' }), turns: h.history, run_process: h.run, agent_ended: async () => false, start: async (_id, text) => { news.push(text); await h.turn(async () => 'It confirmed.', 'work', text); } });
-    await watch.settled();
-    await watch.close();
-  };
-  await cycle();
-  h.post(7, `repo-harness scope change confirmed\nRe: ${url}`, 'NONE');
-  await cycle();
-  expect(news).toEqual([]);
-  h.post(7, `repo-harness scope change confirmed\nRe: ${url}`);
-  await cycle();
-  await cycle();
-  expect(news).toEqual([`The worker of issue #7 confirmed the change ${url}`]);
+  // Delivery is not confirmation. The exact worker is asked to report the canonical confirmation link.
+  const message = h.mailbox.listAllMessages()[0]!;
+  expect(message.body).toContain('Report the confirmation comment URL to the logical PM inbox');
+  expect(message.body).toContain('A mailbox acknowledgment is not confirmation');
+  expect(JSON.parse(said).note).toContain('Mailbox admission is not confirmation');
 });
 
 test('an edit that cannot stand leaves the issue as it was', async () => {
@@ -232,9 +214,6 @@ test('a partially created issue records the known receipt, refuses duplicate ret
   expect(turn.effect_status).toBe('unknown');
   expect(h.world.issues.get(99)?.parent).toBeNull();
   expect(readPmToolEffects(h.id, turn.turn_id, h.env)).toEqual({ kind: 'unknown', references: [`${REPO}/issues/99`] });
-  const failedNews = { ...turn, source: 'work' as const, prompt: 'Ready' };
-  expect(untold([failedNews], ['Ready'])).toEqual([]);
-  expect(untold([{ ...failedNews, effect_status: undefined }], ['Ready'])).toEqual(['Ready']);
 });
 test('a dispatch that rh or its form refuses starts nothing and writes nothing', async () => {
   const h = await start();
@@ -359,105 +338,15 @@ test('the worker mailbox gets the canonical words reference when labels fail; un
   expect(JSON.parse(said)).toMatchObject({ admitted: [7], incomplete: 'GitHub did not take the labels.' });
   expect(actions).toMatchObject([{ kind: 'issue_changed', issues: [7] }]);
   h.world.refuse = null;
-  expect(openChanges(h.history(h.id), Date.now())).toHaveLength(1);
+  expect(h.mailbox.listAllMessages()).toHaveLength(1);
+  expect(h.mailbox.listAllMessages()[0]?.state).toBe('queued');
   await dispatched(h);
   h.world.ended.add('t1');
   expect((await h.use('stop_work', { number: 7 })).said).toContain('worker_ownership_unavailable');
   expect(h.world.stopped).toEqual([]);
   // The unchanged worker still owes its confirmation.
-  expect(openChanges(h.history(h.id), Date.now())).toHaveLength(1);
-});
-
-const board = (more: { item?: object; pr?: object | null; seats?: object[]; at?: string } = {}) => ({
-  observed_at: more.at ?? new Date(Date.now() + 60_000).toISOString(),
-  items: [{ number: 7, state: 'open', pull_requests: [12], open_questions: { status: 'observed', questions: [] }, claim_status: { status_kind: 'none' }, ...more.item }],
-  pull_requests: more.pr === null ? [] : [{ number: 12, state: 'open', is_draft: false, head_sha: HEAD, open_questions: { status: 'observed', questions: [] }, review_fail: null, review_records: { status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } }, required_check: { status: 'pending' }, acceptance: { status: 'not_accepted' }, ...more.pr }],
-  execution: { status: 'observed', terminals: (more.seats ?? []).map(seat => ({ state: 'live', seat_status: 'observed', issue: null, pr: null, status: 'working', ...seat })) },
-}) as unknown as BoardV1;
-
-test('the news name what needs the PM, and say nothing while the worker goes on', () => {
-  const tracked = { issue: 7, parent: 5, url: source, turn: 0, at: new Date().toISOString() };
-  const news = (more: Parameters<typeof board>[0]) => issueNews(board(more), tracked, new Set(['t9']));
-  const pr = 'Pull request #12 of issue #7, head aaaaaaaaa:';
-  const green = { required_check: { status: 'success' } };
-  expect(news({})).toEqual([]);
-  expect(news({ pr: { ...green, is_draft: true } })).toEqual([]);
-  expect(news({ pr: { required_check: { status: 'failure' } } })).toEqual([]);
-  expect(news({ pr: green })).toEqual([`${pr} the checks are green and it is not accepted yet.`]);
-  expect(news({ pr: { ...green, acceptance: { status: 'accepted' } } })).toEqual([`${pr} the checks are green and it is accepted.`]);
-  expect(news({ pr: green, seats: [{ seat: 'gatekeeper', pr: 12, status: 'idle', address: 't3' }] })).toEqual([`${pr} the gatekeeper in terminal t3 has finished and its result is not collected.`]);
-  expect(news({ pr: { ...green, review_fail: { url: `${REPO}/pull/12#issuecomment-1` } } })).toEqual([`${pr} the review found problems: ${REPO}/pull/12#issuecomment-1`]);
-  expect(news({ item: { claim_status: { status_kind: 'observed', status: 'blocked; claim remains active', url: source } } })).toEqual([`The worker of issue #7 is blocked: ${source}`]);
-  expect(news({ item: { open_questions: { status: 'observed', questions: [{ url: source }] } } })).toEqual([`A question to you on issue #7: ${source}`]);
-  expect(news({ item: { state: 'closed' } })).toEqual(['Issue #7 is closed.']);
-  const late = new Date(Date.now() + 11 * 60_000).toISOString();
-  expect(news({ pr: null })).toEqual([]);
-  expect(news({ pr: null, at: late, seats: [{ seat: 'worker-a', issue: 7 }] })).toEqual([]);
-  expect(news({ pr: null, at: late })).toEqual(['The worker of issue #7 has ended without a pull request.']);
-  // The terminal stays open after the agent ended.
-  expect(news({ pr: null, at: late, seats: [{ seat: 'worker-a', issue: 7, address: 't9' }] })).toEqual(['The worker of issue #7 has ended without a pull request.']);
-  // Each of two reviewers is news of its own.
-  const both = [{ seat: 'gatekeeper', pr: 12, status: 'idle', address: 't3' }, { seat: 'reviewer', pr: 12, status: 'done', address: 't4' }];
-  const end = (seat: string, terminal: string) => `${pr} the ${seat} in terminal ${terminal} has finished and its result is not collected.`;
-  expect(news({ pr: green, seats: both })).toEqual([end('gatekeeper', 't3'), end('reviewer', 't4')]);
-  // A terminal that stays open after its result is recorded hides neither the other reviewer nor the acceptance.
-  const records = (reviewer: boolean) => ({ review_records: { status: 'observed', gatekeeper: late, reviewer: reviewer ? late : null, head: { gatekeeper: true, reviewer } } });
-  expect(news({ pr: { ...green, ...records(false) }, seats: both })).toEqual([end('reviewer', 't4')]);
-  expect(news({ pr: { ...green, ...records(true), acceptance: { status: 'accepted' } }, seats: both })).toEqual([`${pr} the checks are green and it is accepted.`]);
-});
-
-test('the same words are news again after a second dispatch', async () => {
-  const h = await start();
-  const cycle = async () => {
-    const watch = startWorkWatch({
-      env: h.env, read_github: () => 'owner/repo', turns: h.history, run_process: h.run, agent_ended: async () => true,
-      read_board: () => ({ state: 'ready', value: board({ pr: null, at: new Date(Date.now() + 11 * 60_000).toISOString(), seats: [{ seat: 'worker-a', issue: 7, address: 't1' }] }), etag: 'x' }),
-      start: (_id, text, seen) => h.turn(async () => 'It ended.', 'work', text, seen),
-    });
-    await watch.settled();
-    await watch.close();
-    return h.history(h.id).filter(turn => turn.source === 'work').map(turn => turn.prompt);
-  };
-  const ended = 'The worker of issue #7 has ended without a pull request.';
-  await dispatched(h);
-  expect(await cycle()).toEqual([ended]);
-  expect(await cycle()).toEqual([ended]);
-  await dispatched(h);
-  expect(await cycle()).toEqual([ended, ended]);
-  expect(await cycle()).toEqual([ended, ended]);
-});
-
-test('each news starts one turn, until the work is closed; a broken turn is tried again, but not for ever', async () => {
-  const h = await start();
-  await dispatched(h);
-  let now = board({ pr: { required_check: { status: 'success' } } });
-  const asked: [string, number][] = [];
-  const cycle = async () => {
-    const watch = startWorkWatch({
-      env: h.env, read_github: () => 'owner/repo', turns: h.history, run_process: h.run,
-      read_board: (id, parent) => { asked.push([id, parent]); return { state: 'ready', value: now, etag: 'x' }; }, agent_ended: async terminal => h.world.ended.has(terminal),
-      start: (_id, text, seen) => h.turn(async () => 'It is ready.', 'work', text, seen),
-    });
-    await watch.settled();
-    await watch.close();
-    return h.history(h.id);
-  };
-  expect(await cycle()).toHaveLength(2);
-  expect(asked).toEqual([[h.id, 5]]);
-  const turns = await cycle();
-  expect(turns).toHaveLength(2);
-  expect(turns[1]).toMatchObject({ source: 'work', state: 'completed', reply: 'It is ready.' });
-  expect(turns[1]?.prompt).toContain('Pull request #12 of issue #7, head aaaaaaaaa: the checks are green');
-  now = board({ item: { state: 'closed' } });
-  expect(await cycle()).toHaveLength(3);
-  asked.length = 0;
-  expect(await cycle()).toHaveLength(3);
-  expect(asked).toEqual([]);
-  expect(trackedIssues(h.history(h.id))).toEqual([]);
-
-  const failed = (count: number): PmChatTurnV1[] => Array.from({ length: count }, () => ({ ...turns[1]!, prompt: 'x', state: 'failed' }));
-  expect(untold(failed(2), ['x'])).toEqual(['x']);
-  expect(untold(failed(3), ['x'])).toEqual([]);
+  expect(h.mailbox.listAllMessages()).toHaveLength(1);
+  expect(h.mailbox.listAllMessages()[0]?.state).toBe('queued');
 });
 
 test('a bundle notice is routed to its exact lead worker, while a mismatched member claim stays pending',async()=>{

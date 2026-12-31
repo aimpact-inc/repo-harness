@@ -5,7 +5,7 @@ export const CONFIRMED_HEADER = `${SCOPE_CHANGE_HEADER} confirmed`;
 
 /** What a worker gets in its logical mailbox. It carries no words of an issue, only where to read them. */
 export const changeNotice = (issue: number, changed: number, url: string): string =>
-  `The PM wrote on issue #${changed}: ${url} Read it before you go on. Then post a comment on issue #${issue} with these two lines, so that the PM knows that you have it:\n${CONFIRMED_HEADER}\nRe: ${url}`;
+  `The PM wrote on issue #${changed}: ${url} Read it before you go on. Then post a comment on issue #${issue} with these two lines:\n${CONFIRMED_HEADER}\nRe: ${url}\nReport the confirmation comment URL to the logical PM inbox with your seat brief's report command and a stable message ID. A mailbox acknowledgment is not confirmation of the scope change.`;
 
 /** Plain issue comments that affect workers carry the same canonical target provenance as body edits. */
 export function renderIssueNotice(words:string,affects:readonly number[]):string {
