@@ -48,8 +48,9 @@ export function startDirectionCollector(options: DirectionCollectorOptions): Dir
   const run = options.run_process ?? runDevActivityProcess;
   const now = options.now ?? (() => new Date());
   const interval = options.interval_ms ?? DIRECTION_COLLECT_INTERVAL_MS;
-  // The answers since the last full gap: a retry for a missing name does not ask GitHub for them again.
-  let round = new Map<string, DirectionRepositoryCache>();
+  // The last answer of each repository, with the GitHub name that it belongs to. `fresh` is one since the last full
+  // gap: a retry for a missing name does not ask GitHub for it again.
+  let answers = new Map<string, { readonly github: string | null; readonly cache: DirectionRepositoryCache; readonly fresh: boolean }>();
   let namePending = false;
 
   const collectRepository = async (id: string, github: string | null, signal: AbortSignal): Promise<DirectionRepositoryCache> => {
@@ -80,30 +81,26 @@ export function startDirectionCollector(options: DirectionCollectorOptions): Dir
   };
 
   const loop = startObservationLoop<RepositoryObservation<DirectionRepositoryCache>, DirectionUnavailableReason>({
-    cycle: async ({ signal, previous, publish }) => {
+    cycle: async ({ signal, publish }) => {
       let ids: string[];
       try { ids = readRepoHarnessRegistryStrictSnapshot({ env }).repos.map(repo => repo.id); }
       catch { return { state: 'observed', value: { registry: 'failed' } }; }
-      if (!namePending) round = new Map();
-      namePending = false;
-      const older = previous.state === 'observed' && previous.value.registry === 'ok' ? previous.value.repositories : new Map<string, DirectionRepositoryCache>();
-      const next = new Map<string, DirectionRepositoryCache>();
+      const names = new Map(ids.map(id => [id, options.read_github(id)]));
+      const again = namePending;
+      namePending = [...names.values()].includes(undefined);
+      // An answer ends with its registration, and with the GitHub name that it was read from.
+      answers = new Map([...answers].filter(([id, { github }]) => names.get(id) === github && names.has(id))
+        .map(([id, answer]) => [id, { ...answer, fresh: answer.fresh && again }]));
+      const observed = (complete: boolean): RepositoryObservation<DirectionRepositoryCache> =>
+        ({ registry: 'ok', repositories: new Map([...answers].map(([id, { cache }]) => [id, cache])), complete });
       await boundedMap(ids, DEV_ACTIVITY_REPOSITORY_CONCURRENCY, async (id) => {
-        if (signal.aborted) return;
-        const github = options.read_github(id);
-        if (github === undefined) {
-          namePending = true;
-          return;
-        }
-        const answer = round.get(id) ?? await collectRepository(id, github, signal);
-        round.set(id, answer);
-        next.set(id, answer);
+        const github = names.get(id);
+        if (signal.aborted || github === undefined || answers.get(id)?.fresh === true) return;
+        answers.set(id, { github, cache: await collectRepository(id, github, signal), fresh: true });
         // Each board is served when its own read returns, not after the read of every repository.
-        publish({ registry: 'ok', repositories: new Map([...older, ...next]), complete: false });
+        publish(observed(false));
       });
-      if (signal.aborted) return { state: 'unavailable', reason: 'github_unavailable' };
-      if (namePending) return { state: 'observed', value: { registry: 'ok', repositories: new Map([...older, ...next]), complete: false } };
-      return { state: 'observed', value: { registry: 'ok', repositories: next, complete: true } };
+      return signal.aborted ? { state: 'unavailable', reason: 'github_unavailable' } : { state: 'observed', value: observed(!namePending) };
     },
     keep: keepObservation,
     failure: 'direction_pending',

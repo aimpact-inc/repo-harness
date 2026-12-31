@@ -166,7 +166,7 @@ describe('dev activity collector on real repositories', () => {
       expect(wire).not.toContain(tmpdir());
 
       const argv = readFileSync(f.argvLog, 'utf8').trim().split('\n');
-      const expected = [DEV_ACTIVITY_GH_REPO_VIEW_ARGV, ...devActivityGhPrListArgv(nowMs)].map(command => command.join(' '));
+      const expected = [DEV_ACTIVITY_GH_REPO_VIEW_ARGV, ...devActivityGhPrListArgv('acme/widgets', nowMs)].map(command => command.join(' '));
       expect([...new Set(argv)].sort()).toEqual(expected.sort());
       expect(argv.filter(line => line.startsWith('pr list')).every(line => line.includes('--author @me'))).toBe(true);
       expect(argv.filter(line => line.includes('statusCheckRollup')).every(line => line.includes('--state open'))).toBe(true);
@@ -283,7 +283,7 @@ process.exit(0);
       expect(snapshot.items.filter(item => item.column === 'ready_to_merge')).toHaveLength(1);
 
       const argv = readFileSync(f.argvLog, 'utf8').trim().split('\n');
-      const days = devActivityGhPrDayArgvs('merged', nowMs).map(command => command.join(' '));
+      const days = devActivityGhPrDayArgvs('acme/widgets', 'merged', nowMs).map(command => command.join(' '));
       expect(days).toHaveLength(8);
       for (const day of days) expect(argv).toContain(day);
       expect(argv.filter(line => line.includes('--state closed') && line.includes('closed:2'))).toHaveLength(0);
@@ -358,10 +358,10 @@ process.exit(0);
 
 describe('dev activity collector bounds', () => {
   test('PR queries are author-scoped and bounded to the shipped window by the collector clock', () => {
-    const [open, merged, closed] = devActivityGhPrListArgv(Date.parse('2026-10-10T12:00:00.000Z')).map(argv => argv.join(' '));
-    expect(open).toBe('pr list --state open --author @me --limit 201 --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision,statusCheckRollup,headRefOid,changedFiles,files');
-    expect(merged).toBe('pr list --state merged --author @me --limit 201 --search merged:>=2026-10-03 --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision');
-    expect(closed).toBe('pr list --state closed --author @me --limit 201 --search closed:>=2026-10-03 is:unmerged --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision');
+    const [open, merged, closed] = devActivityGhPrListArgv('acme/widgets', Date.parse('2026-10-10T12:00:00.000Z')).map(argv => argv.join(' '));
+    expect(open).toBe('pr list --repo github.com/acme/widgets --state open --author @me --limit 201 --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision,statusCheckRollup,headRefOid,changedFiles,files');
+    expect(merged).toBe('pr list --repo github.com/acme/widgets --state merged --author @me --limit 201 --search merged:>=2026-10-03 --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision');
+    expect(closed).toBe('pr list --repo github.com/acme/widgets --state closed --author @me --limit 201 --search closed:>=2026-10-03 is:unmerged --json number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision');
   });
 
   test('an open PR keeps its head and a complete file list; a short, missing or bad list is a reason, never a partial list', () => {

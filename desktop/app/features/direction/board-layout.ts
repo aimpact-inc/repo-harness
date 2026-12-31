@@ -27,6 +27,8 @@ export interface BoardMeasure {
 const COLUMN_GAP = 32;
 const ROW_GAP = 8;
 const MODULE_GAP = 20;
+/** Of an entry under an open one, in the column below the goal. */
+const INDENT = 16;
 
 type Children = ReadonlyMap<string | null, readonly BoardEntry[]>;
 
@@ -106,13 +108,22 @@ export function layoutBoard(board: DirectionBoard, kept: Sides, measure: BoardMe
   }
 
   // The open entries without a parent, and what hangs on them, stand in one column below the goal.
-  const loose = (id: string | null): readonly BoardEntry[] => (children.get(id) ?? []).flatMap((entry) => [entry, ...loose(entry.id)]);
   let y = goal.height / 2 + MODULE_GAP;
-  for (const { id } of loose(null)) {
-    const box = measure.box(id, 0);
-    boxes.set(id, { ...box, x: -box.width / 2, y });
+  const stand = (entry: BoardEntry, indent: number) => {
+    const size = measure.box(entry.id, 0);
+    const box = { ...size, x: indent - size.width / 2, y };
+    boxes.set(entry.id, box);
     y += box.height + ROW_GAP;
-  }
+    if (entry.parent !== null && entry.standing !== "open") {
+      // Down from the parent, then into the entry. The indent keeps the line free of the boxes between them.
+      const from = boxes.get(entry.parent)!;
+      const x = from.x + INDENT / 2;
+      const middle = box.y + box.height / 2;
+      edges.push({ from: entry.parent, to: entry.id, points: [{ x, y: from.y + from.height }, { x, y: middle }, { x: box.x, y: middle }] });
+    }
+    for (const each of children.get(entry.id) ?? []) stand(each, indent + INDENT);
+  };
+  for (const entry of children.get(null) ?? []) stand(entry, 0);
   return { sides, boxes, edges };
 }
 

@@ -100,6 +100,20 @@ describe("direction board text", () => {
     }
   });
 
+  test("draws the entries under an open entry without a parent below the goal, with their lines", () => {
+    const board = readBoardText([
+      "**Goal** Steer.", "## Open & Disputed v1", "- P1 [Open] · [P1](https://example.com/1): Which one?",
+      "## Overall v1", "- **A** [Decided · Owner] G · [A](https://example.com/a): Text.",
+      ...["P2", "P3"].map((id) => `- **${id}** [Assumed] P1 · [${id}](https://example.com/${id}): Text.`),
+    ].join("\n"));
+    const { boxes, edges } = layoutBoard(board, {}, measure);
+    expect(edges.filter((edge) => edge.from === "P1").map((edge) => edge.to)).toEqual(["P2", "P3"]);
+    // The line to the last entry goes past the one between them.
+    const last = edges.find((edge) => edge.to === "P3")!.points;
+    expect(last[0]!.x).toBeLessThan(boxes.get("P2")!.x);
+    expect(last.at(-1)!.x).toBe(boxes.get("P3")!.x);
+  });
+
   test("compares two texts by what a reader judges, with the changed owner decisions first", () => {
     const old = readBoardText(BOARD_TEXT);
     const read = (...edits: readonly (readonly [string, string])[]) =>

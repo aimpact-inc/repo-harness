@@ -14,6 +14,8 @@ import type { ThreadFacts } from "../features/conversation/thread-facts";
 import type { HomeView } from "../features/home/home-view";
 import { PagesPage } from "../features/pages/PagesPage";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
+import { t } from "../i18n";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui";
 
 export interface WorkspaceHostProps {
   readonly store: OperatorStore;
@@ -65,6 +67,10 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
     if (setupLoader.state() === "error") return "unreachable";
     return null;
   });
+
+  // Only a read can say that no repository is registered.
+  const noRepository = () =>
+    props.store.selectedRepoId() === null && props.store.lastRefreshedAt() !== null && props.store.repositoriesError() === null;
 
   const selectedRepository = computed(() => {
     const id = props.store.selectedRepoId();
@@ -177,6 +183,17 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             />
           </View>
         )}
+      </If>
+
+      <If when={workspace() === "whiteboard" && noRepository()}>
+        <View testID="whiteboard-no-repository" class="flex-1">
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>{t("board.parents.noRepository.title")}</EmptyTitle>
+              <EmptyDescription>{t("board.parents.noRepository.body")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </View>
       </If>
 
       <If when={workspace() === "architecture"}>

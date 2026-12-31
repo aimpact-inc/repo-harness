@@ -539,7 +539,7 @@ export async function startOperatorServer(
       || readProgress(read)
       || readDocs(read)
       || readDirection(read)
-      || readPages(read)
+      || await readPages(read)
       || await questions.read(read)
       || await readEnvironment(read)) return;
 
@@ -586,7 +586,11 @@ export async function startOperatorServer(
     ? startTestsCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot })
     : null;
   const direction = options.direction_collector && !options.read_direction
-    ? startDirectionCollector({ env: options.env, read_github: devActivity?.read_github ?? (() => undefined) })
+    ? startDirectionCollector({
+      env: options.env,
+      read_github: devActivity?.read_github
+        ?? (id => options.read_dev_activity?.().repositories.find(repository => repository.repository_id === id)?.github),
+    })
     : null;
   const architectureMap = options.architecture_map_collector && !options.read_architecture_map
     ? startArchitectureMapCollector({

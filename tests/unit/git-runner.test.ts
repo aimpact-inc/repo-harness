@@ -338,6 +338,8 @@ exit 3
       expect(JSON.parse(await gitExecFile(['status'], { gitBin, cwd: root }))).toEqual(started);
       const child = spawnGit(['status'], { gitBin, cwd: root, stdio: ['ignore', 'pipe', 'ignore'] });
       expect(JSON.parse(await text(child.stdout!))).toEqual(started);
+      // A relative path of the git program starts at the repository, not at the start directory.
+      expect(JSON.parse(await gitExecFile(['status'], { gitBin: `./${relative(root, gitBin)}`, cwd: root }))).toEqual(started);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
