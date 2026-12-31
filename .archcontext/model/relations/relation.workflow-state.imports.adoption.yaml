@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.workflow-state.imports.adoption
+kind: depends-on
+source: capability.workflow-engine.workflow-state
+target: capability.public-surface.adoption
+intent: "Apply validated policy updates through the adoption filesystem transaction boundary."

@@ -340,7 +340,7 @@ live terminal and reads the current model from the native turn.
 | host-installer → `public-surface.adoption` | `managed-entries.ts`、`uninstall.ts` 引用 `core/adoption/managed-hook-config.ts` |
 | host-installer → `global-runtime-reconciliation` | `status.ts:242` 调用 `inspectArchitectureProjectionReadiness` |
 | route-runtime → `execution-primitives` | `hook-entry.ts` 与 `runtime.ts` 用 `src/effects/write-all-sync.ts` 写 host 输出（#3504 从 global-runtime-reconciliation 移出，去掉 capability 级回边） |
-| session-lifecycle → `public-surface.adoption` | `run-summary-retention.ts` 引用 `src/effects/path-safety.ts`。只有 `scripts/evidence-gc.ts` 调用它，这是一个版本的一次性清理 |
+| session-lifecycle → `session-lifecycle-effects` | `src/cli/hook/protected-path-notice.ts` 通过 `src/effects/hook-state-file.ts` 写入受保护路径清单（原一次性清理路径已随 #4657 退役） |
 
 host-installer 有 14 个文件、3670 行（2026-10-16），标记为 expandable。可以拆成 installer 与 asset projection 两块。现在不拆。
 

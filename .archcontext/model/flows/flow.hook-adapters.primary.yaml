@@ -11,13 +11,21 @@ participants:
   - id: edit-guards
     nodeId: component.hook-adapters.edit-guards
 steps:
+  - id: prepare
+    from: capability
+    to: route-runtime
+    label: "Validate host, repository opt-in, and route in prepareHook"
+    evidence:
+      entrypointId: entrypoint.hook-adapters.primary
+      sourceSymbol: "runHook"
+      sinkId: sink.hook-adapters.prepare
   - id: dispatch
     from: capability
     to: route-runtime
     label: "Resolve the typed handler for the route"
     evidence:
       entrypointId: entrypoint.hook-adapters.primary
-      sourceSymbol: "runHook"
+      sourceSymbol: "prepareHook"
       sinkId: sink.hook-adapters.primary
 outcomes:
   - id: success
@@ -42,11 +50,11 @@ outcomes:
       - id: invoke-error
         from: capability
         to: route-runtime
-        label: "Return the route failure"
+        label: "Return the route failure from prepareHook"
         evidence:
           entrypointId: entrypoint.hook-adapters.primary
           sourceSymbol: "runHook"
-          sinkId: sink.hook-adapters.primary
+          sinkId: sink.hook-adapters.prepare
     terminal:
       participant: capability
       label: Return typed failure
