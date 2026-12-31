@@ -278,6 +278,43 @@ test('the session has only the served tools, and they reach one repository and o
   expect(options!.appendSystemPrompt).toContain('# Project whiteboard');
 });
 
+test('a first PM turn can discover and read the bounded guide it needs without carrying the whole manual', async () => {
+  const h = await start(async ({ input, call }) => {
+    expect(input).toContain('# The whiteboard now (data)');
+    expect(input).toContain('# The work now (data)');
+    expect(input).not.toContain('# Earlier turns');
+    const index = await call('list_documents', { scope: 'guides' });
+    expect(index.isError).toBe(false);
+    const listed = JSON.parse(index.text);
+    expect(listed.guides.some((guide: { id: string }) => guide.id === 'whiteboard')).toBe(true);
+    expect(listed.guides.some((guide: { id: string }) => guide.id === 'herdr-machines')).toBe(true);
+    expect(listed.guides.every((guide: object) => Object.keys(guide).sort().join(',') === 'description,id')).toBe(true);
+    const selected = await call('read_document', { scope: 'guides', guide_id: 'whiteboard' });
+    expect(selected.isError).toBe(false);
+    expect(JSON.parse(selected.text).content).toContain('## Format');
+    expect(JSON.parse(selected.text).id).toBe('whiteboard');
+    return 'I read the guide.';
+  });
+  expect((await h.view()).turns).toHaveLength(0);
+  await h.say('How does a whiteboard decision work?');
+  const prompt = h.opened[0]!.appendSystemPrompt!;
+  expect(prompt).toContain('list_documents with scope "guides"');
+  expect(prompt).toContain('read_document with scope "guides" and an exact guide_id');
+  expect(prompt).toContain('90-day retention is the target; the host owns retention');
+  expect(prompt).toContain('Before reversing an owner decision');
+  expect(prompt).toContain('No reply from the owner is not approval');
+  expect(prompt).toContain('releases no hold');
+  expect(prompt).toContain('never delete or edit the historical report');
+  expect(prompt).toContain('cannot write the feature tree or architecture model directly');
+  expect(prompt).toContain('read or transfer credentials, authorize irreversible deletion');
+  expect(prompt).toContain('bypass independent review, change permissions');
+  expect(prompt).not.toContain('## Format');
+  expect(prompt).not.toContain('## Commands');
+  expect(prompt).not.toContain('gh issue list --label whiteboard');
+  expect(prompt.length).toBeLessThan(7000);
+  expect(h.opened[0]!.launchArgs).toEqual(pmChatClaudeLaunchArgs());
+});
+
 test('nothing goes on the board unseen, private, broken or without its report', async () => {
   let step: Script = () => '';
   const h = await start(turn => step(turn));
