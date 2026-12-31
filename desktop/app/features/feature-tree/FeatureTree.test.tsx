@@ -1,5 +1,6 @@
 import { describe, expect, open, test } from "nsh/test";
 import { decodeFeatureTree, findFeature, sumStates, type FeatureNeedNode } from "@rh/core/operator/feature-tree-view";
+import { fixturePmRequestId } from "../direction/pm-chat.fixture";
 import { FEATURE_TREE } from "./feature-tree.fixture";
 import { BOX_WIDTH, cancelledOf, GOAL_BOX, keptPath, layoutTree, toggleOf, type TreeView } from "./tree-layout";
 
@@ -111,10 +112,12 @@ describe("the feature tree on the Direction page", () => {
     await app.waitFor("id:pm-quote-pm-chat");
     const detail = app.texts("id:features-detail").join("\n");
     for (const text of ["See where the project goes", "In work", "A press quotes", "Then its title stands above the input", "Not included: Releases"]) expect(detail).toContain(text);
-    expect(app.shows("id:pm-turn-turn-1")).toBe(false);
+    const submittedTurn = `id:pm-turn-${fixturePmRequestId(1)}`;
+    expect(app.shows(submittedTurn)).toBe(false);
     await app.type("id:pm-input", "This is wrong");
     await app.press("id:pm-send");
-    await app.waitFor("id:pm-turn-turn-1");
+    await app.waitFor(submittedTurn);
+    expect(app.texts(submittedTurn).join("\n")).toContain("This is wrong");
     expect(app.shows("id:pm-quote-pm-chat")).toBe(false);
   });
 

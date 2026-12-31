@@ -442,6 +442,7 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-send");
     await app.waitFor("id:pm-failure");
     expect(app.texts().join("\n")).toContain("Claude Code is not enabled.");
+    expect(app.shows("id:pm-pending")).toBe(false);
     await app.type("id:pm-input", "wait");
     await app.press("id:pm-send");
     await app.waitFor("id:pm-stop");

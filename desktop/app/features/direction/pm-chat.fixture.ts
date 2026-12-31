@@ -13,7 +13,9 @@ import type { OperatorWriteAnswer } from "../../api/write-result";
 import type { PmChatPorts } from "./pm-chat-api";
 
 const REPORT = "https://github.com/owner/repo/issues/41#issuecomment-1";
-const refused = (code: string): OperatorWriteAnswer<never> => ({ state: "refused", status: 409, error: { code, message: code, next_action: "" } });
+const refused = (code: string, status = 409): OperatorWriteAnswer<never> => ({ state: "refused", status, error: { code, message: code, next_action: "" } });
+
+export const fixturePmRequestId = (ordinal: number) => `00000000-0000-4000-8000-${String(ordinal).padStart(12, "0")}`;
 
 /** A PM that renames P8 on each message. "wait" keeps it at work until the reader stops it. */
 export function fixturePm(board: Signal<string>): PmChatPorts {
@@ -60,9 +62,9 @@ export function fixturePm(board: Signal<string>): PmChatPorts {
       }
       return now;
     },
-    newRequestId: () => `00000000-0000-4000-8000-${String(++requests).padStart(12, "0")}`,
+    newRequestId: () => fixturePmRequestId(++requests),
     send: async (text, quotes, id) => {
-      if (text === "refuse") return refused("runtime_not_enabled");
+      if (text === "refuse") return refused("runtime_not_enabled", 422);
       const entries = readBoardText(board()).entries;
       if (turns.some(turn => turn.turn_id === id)) return accepted(id);
       turns = [...turns, {

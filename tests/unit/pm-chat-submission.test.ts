@@ -30,6 +30,7 @@ test('audited definite PM pre-acceptance refusals permit a new explicit submissi
     expect(pmSubmissionResult(pending, answer)).toBe('not_sent');
   }
   expect(pmSubmissionResult(pending, refuse(502, 'runtime_unavailable'))).toBe('unknown');
+  expect(pmSubmissionResult(pending, refuse(409, 'runtime_not_enabled'))).toBe('unknown');
 });
 
 test('a positive scoped typed turn readback proves admission, while absence does not', () => {
