@@ -2048,6 +2048,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       cpSync(join(ROOT, 'package.json'), join(checkout, 'package.json'));
       cpSync(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'), join(checkout, 'scripts/run-harness-profile-benchmark.ts'));
       cpSync(join(ROOT, 'scripts/validate-harness-profile-benchmark.ts'), join(checkout, 'scripts/validate-harness-profile-benchmark.ts'));
+      cpSync(join(ROOT, 'scripts/lib/npm-json.ts'), join(checkout, 'scripts/lib/npm-json.ts'));
       cpSync(join(ROOT, 'src'), join(checkout, 'src'), { recursive: true });
       cpSync(join(ROOT, 'assets'), join(checkout, 'assets'), { recursive: true });
       cpSync(join(ROOT, 'evals/harness/scenarios.json'), join(checkout, 'evals/harness/scenarios.json'));
