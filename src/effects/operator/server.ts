@@ -47,6 +47,7 @@ import { createPmChatRead, pmChatWriteRoutes } from './pm-chat-route';
 import { createWhiteboardStore } from './whiteboard-store';
 import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
 import type { EnvironmentChatToolPorts } from './environment-chat-tools';
+import { sharedSettingsRefusal } from './global-cli';
 import { readAgentsConfiguration } from '../configuration/agents-configuration';
 import { readRepoHarnessRegistrySnapshot } from '../repo-registry';
 import { OPERATOR_SETTINGS_SEATS_PATH, OPERATOR_SETTINGS_SEATS_ROUTE, OPERATOR_SETTINGS_SEAT_OVERRIDES_PATH, OPERATOR_SETTINGS_SEAT_OVERRIDES_REVOKE_ROUTE, OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE, seatOverridesRevokeWriteRoute, seatOverridesWriteRoute, seatsSettingsWriteRoute } from './seats-settings-route';
@@ -252,6 +253,7 @@ function environmentChatToolPorts(env: NodeJS.ProcessEnv | undefined): Environme
       });
       return result.ok ? result : { ok: false, stderr: result.stderr ?? '' };
     },
+    shared_settings_refusal: () => sharedSettingsRefusal(childEnv),
     code_roots: () => readRepoHarnessRegistrySnapshot({ env: childEnv }).repos.map(repo => repo.path),
   };
 }
