@@ -101,6 +101,7 @@ async function start(script: Script, noteInterval?: number) {
   const github = fakeGitHub(harness);
   const opened: ClaudeSessionOptions[] = [];
   const prompts: string[] = [];
+  const inputIds: string[] = [];
   const open_session = async (options: ClaudeSessionOptions): Promise<ClaudeSession> => {
     opened.push(options);
     const { url, headers } = options.mcpServer!;
@@ -111,8 +112,9 @@ async function start(script: Script, noteInterval?: number) {
       id: randomUUID(),
       get closed() { return closed; },
       view: () => ({ text: [], tools: [], model: null }),
-      async prompt(text, { signal }) {
+      async prompt(text, { signal, inputId }) {
         prompts.push(text);
+        inputIds.push(inputId);
         const call: Call = async (name, input = {}) => {
           const answer = await client.callTool({ name, arguments: input }) as { content: { text: string }[]; isError?: boolean };
           return { text: answer.content[0]!.text, isError: answer.isError === true };
@@ -154,7 +156,7 @@ async function start(script: Script, noteInterval?: number) {
     return (await ended()).turns.at(-1)!;
   };
   return {
-    id, home, harness, world, serve, github: github.state, opened, prompts, post, view, ended, say,
+    id, home, harness, world, serve, github: github.state, opened, prompts, inputIds, post, view, ended, say,
     goal: (before: string, goal: string) => post(whiteboardGoalPath(id), { before, goal }),
     direction: async () => decodeDirectionSnapshot(await (await fetch(`${server.url}${directionRoutePath(id)}`)).json()),
     restart: async () => { await server.close(); server = await serve(); },
@@ -593,6 +595,75 @@ test('one answer at a time, a stop keeps the conversation, and an unreadable rec
   writeFileSync(record, '{');
   expect(await h.say('lost?')).toEqual([503, 'history_unreadable']);
   expect(readFileSync(record, 'utf8')).toBe('{');
+});
+
+test('the write request ID is the durable typed turn ID, including retries and mismatches', async () => {
+  const running = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<string>();
+  const h = await start(() => { running.resolve(); return release.promise; });
+  const path = `${pmChatPath(h.id)}/messages`;
+  const request_id = randomUUID();
+  const raw = { request_id, text: 'One typed request.', quotes: [] };
+  const accepted = await h.post(path, raw);
+  expect(accepted.status).toBe(202);
+  const receipt = decodePmChatAccepted(await accepted.json());
+  expect(receipt.turn_id).toBe(request_id);
+  await running.promise;
+  expect(h.inputIds).toEqual([request_id]);
+  expect((await h.view()).active_turn).toBe(request_id);
+  const duplicate = await h.post(path, raw);
+  expect(duplicate.status).toBe(202);
+  expect(decodePmChatAccepted(await duplicate.json())).toEqual(receipt);
+  expect(await errorCode(await h.post(path, { ...raw, text: 'Different input.' }))).toEqual([409, 'request_mismatch']);
+  expect(h.prompts).toHaveLength(1);
+  release.resolve('Done.');
+  const finished = await h.ended();
+  expect(finished.turns).toMatchObject([{ turn_id: request_id, state: 'completed', reply: 'Done.' }]);
+  await h.restart();
+  const replay = await h.post(path, raw);
+  expect(replay.status).toBe(202);
+  expect(decodePmChatAccepted(await replay.json())).toEqual(receipt);
+  expect(await h.view()).toEqual(finished);
+  expect(h.prompts).toHaveLength(1);
+});
+
+test('an unavailable audit receipt for a persisted turn is reconciled rather than replayed', async () => {
+  const h = await start(() => 'Done.');
+  const path = `${pmChatPath(h.id)}/messages`;
+  const request_id = randomUUID();
+  const synthetic = `ghp_${'a'.repeat(36)}`;
+  const raw = { request_id, text: `Synthetic test data: ${synthetic}`, quotes: [] };
+  const accepted = await h.post(path, raw);
+  expect(accepted.status).toBe(202);
+  expect(decodePmChatAccepted(await accepted.json()).turn_id).toBe(request_id);
+  const finished = await h.ended();
+  expect(finished.turns).toMatchObject([{ turn_id: request_id, state: 'completed' }]);
+  const audit = join(h.harness, 'operator', 'audit.jsonl');
+  const record = join(h.harness, 'operator', 'pm-chat', h.id, 'owner__repo', 'turns.json');
+  const recordBytes = readFileSync(record, 'utf8');
+  expect(recordBytes).not.toContain(synthetic);
+  const lines = readFileSync(audit, 'utf8').trimEnd().split('\n');
+  expect(lines.join('\n')).not.toContain(synthetic);
+  expect(lines.map(line => JSON.parse(line)).filter(row => row.request_id === request_id).map(row => row.phase)).toEqual(['intent', 'result']);
+  await h.restart();
+  // The request and accepted turn landed, but the outcome record is unavailable.
+  const remaining = lines.filter(line => {
+    const row = JSON.parse(line);
+    return row.request_id !== request_id || row.phase !== 'result';
+  });
+  writeFileSync(audit, remaining.join('\n') + '\n');
+  expect(await errorCode(await h.post(path, raw))).toEqual([409, 'reconcile_required']);
+  expect(await h.view()).toEqual(finished);
+  expect(readFileSync(record, 'utf8')).toBe(recordBytes);
+  expect(h.prompts).toHaveLength(1);
+
+  // Even if the audit index was lost, a colliding persisted turn ID cannot
+  // identify a new request or authorize replay of redacted text.
+  writeFileSync(audit, '');
+  expect(await errorCode(await h.post(path, raw))).toEqual([409, 'reconcile_required']);
+  expect(await h.view()).toEqual(finished);
+  expect(readFileSync(record, 'utf8')).toBe(recordBytes);
+  expect(h.prompts).toHaveLength(1);
 });
 
 test('the message decoder is closed', () => {

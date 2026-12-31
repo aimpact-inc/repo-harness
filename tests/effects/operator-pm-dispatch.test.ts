@@ -115,7 +115,8 @@ async function start() {
   cleanups.push(() => host.close());
   const turn = async (next: typeof script, source: PmChatSource = 'typed', text = 'Go.', seen?: number) => {
     script = next;
-    await host.start(id, { source, text, quotes: [], ...(seen === undefined ? {} : { seen }) });
+    const input = { text, quotes: [], ...(seen === undefined ? {} : { seen }) };
+    await host.start(id, source === 'typed' ? { ...input, source, request_id: randomUUID() } : { ...input, source });
     await host.settled();
     return host.turns(id).at(-1)!;
   };

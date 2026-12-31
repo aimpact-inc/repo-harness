@@ -26,9 +26,10 @@ export interface OperatorWriteRoute {
   readonly path: RegExp;
   /**
    * The closed decoder for the body without `request_id`. It must reject
-   * unknown fields and throw on any invalid value.
+   * unknown fields and throw on any invalid value. The channel also passes
+   * the already validated request ID to routes that bind an execution to it.
    */
-  readonly decode: (fields: Readonly<Record<string, unknown>>, params: readonly string[]) => OperatorWriteOperation;
+  readonly decode: (fields: Readonly<Record<string, unknown>>, params: readonly string[], requestId?: string) => OperatorWriteOperation;
 }
 
 export interface OperatorWriteReply extends OperatorWriteResponse {
@@ -166,7 +167,7 @@ export async function handleOperatorWrite(input: OperatorWriteAdmission): Promis
   }
   let operation: OperatorWriteOperation;
   try {
-    operation = input.route.decode(fields, input.params);
+    operation = input.route.decode(fields, input.params, requestId);
   } catch {
     return refuse(400, 'invalid_body', 'The request body does not match the route schema.', 'Remove unknown fields and correct the values, then retry.');
   }

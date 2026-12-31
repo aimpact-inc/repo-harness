@@ -20,7 +20,7 @@ import { PmChatError, type PmChatFailure, type PmChatHost } from './pm-chat-host
 import { DIRECTION_UNAVAILABLE } from './unavailable-responses';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 import type { OperatorWriteRoute } from './write-channel';
-import { OperatorWriteRefusal } from './write-run';
+import { OperatorWriteRefusal, OPERATOR_RECONCILE_ACTION, parseOperatorRequestId } from './write-run';
 
 type Refusal = { readonly status: number; readonly message: string; readonly next_action: string };
 type PmChatRefusalCode = PmChatFailure | 'text_too_long' | 'runtime_not_enabled' | 'agents_config_unavailable' | 'goal_changed' | 'goal_invalid' | 'goal_same' | 'goal_private' | 'report_failed' | 'write_failed';
@@ -33,6 +33,7 @@ export const PM_CHAT_REFUSALS: Readonly<Record<PmChatRefusalCode, Refusal>> = Ob
   runtime_not_enabled: { status: 422, message: 'Claude Code is not enabled.', next_action: 'Enable Claude Code under Hosts.' },
   agents_config_unavailable: { status: 503, message: 'The host config could not be read, so the enabled runtimes are unknown.', next_action: 'Check ~/.repo-harness/config.json, then retry.' },
   quote_missing: { status: 409, message: 'A quoted entry is no longer on the whiteboard.', next_action: 'Remove that quote, then send again.' },
+  reconcile_required: { status: 409, message: 'This request already has a recorded PM turn, but its write receipt is unavailable.', next_action: OPERATOR_RECONCILE_ACTION },
   history_unreadable: { status: 503, message: 'The record of this conversation cannot be read.', next_action: 'Look at ~/.repo-harness/operator/pm-chat. Nothing was changed there.' },
   text_too_long: { status: 422, message: `The message is longer than ${PM_CHAT_TEXT_MAX_CHARS} characters.`, next_action: 'Shorten the message.' },
   goal_changed: { status: 409, message: 'The goal changed since the page read it.', next_action: 'Read the goal again, then change it.' },
@@ -80,8 +81,10 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
   return [{
     id: 'pm_chat_messages',
     path: OPERATOR_PM_CHAT_MESSAGES_ROUTE,
-    decode(fields, params) {
+    decode(fields, params, requestId) {
       const message = decodePmChatMessage(fields);
+      const request_id = parseOperatorRequestId(requestId);
+      if (request_id === null) throw new Error('pm chat invalid: request_id');
       const id = params[0]!;
       return {
         operation: 'pm_chat_message', target: `pm_chat:${id}`, input: message as unknown as JsonValue,
@@ -89,7 +92,7 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
           if ([...message.text].length > PM_CHAT_TEXT_MAX_CHARS) throw refuse('text_too_long');
           const blocked = runtimeRefusal(input);
           if (blocked !== null) throw blocked;
-          return accepted(await hostCall(() => input.host().start(id, { source: 'typed', ...message })));
+          return accepted(await hostCall(() => input.host().start(id, { source: 'typed', request_id, ...message })));
         },
       };
     },

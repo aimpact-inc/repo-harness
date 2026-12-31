@@ -51,7 +51,7 @@ import { operatorStateDir } from './write-audit';
  * conversation, and each operator reads the record again when it changed.
  */
 
-export type PmChatFailure = 'turn_active' | 'no_active_turn' | 'runtime_unavailable' | 'quote_missing' | 'history_unreadable' | DirectionUnavailableReason;
+export type PmChatFailure = 'turn_active' | 'no_active_turn' | 'runtime_unavailable' | 'quote_missing' | 'history_unreadable' | 'reconcile_required' | DirectionUnavailableReason;
 
 export class PmChatError extends Error {
   constructor(readonly code: PmChatFailure) {
@@ -139,9 +139,21 @@ export interface PmChatHostOptions {
   readonly work_ports: (repositoryId: string) => PmWorkPorts;
 }
 
+/** Accepted typed input uses the write channel's identity. Internal sources
+ * keep their own identity until their durable event admission is integrated.
+ */
+type PmChatStartInput = {
+  readonly text: string;
+  readonly quotes: readonly string[];
+  readonly seen?: number;
+} & (
+  | { readonly source: 'typed'; readonly request_id: string }
+  | { readonly source: Exclude<PmChatSource, 'typed'> }
+);
+
 export interface PmChatHost {
   /** `seen`: the number of turns that news of the work follow from. */
-  readonly start: (repositoryId: string, input: { readonly source: PmChatSource; readonly text: string; readonly quotes: readonly string[]; readonly seen?: number }) => Promise<{ readonly turn_id: string }>;
+  readonly start: (repositoryId: string, input: PmChatStartInput) => Promise<{ readonly turn_id: string }>;
   readonly abort: (repositoryId: string) => { readonly turn_id: string };
   readonly view: (repositoryId: string) => PmChatViewV1;
   /** Every turn, where the view serves the newest ones. */
@@ -300,6 +312,11 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
     const id = own.repository_id;
     // Another operator can have gone on with the conversation. A new session then reads its turns.
     refresh(own, false);
+    const turnId = input.source === 'typed' ? input.request_id : randomUUID();
+    // The write audit owns replay and input binding. If its receipt is absent
+    // but the turn ID already exists, never reconstruct or rerun it from the
+    // sanitized history: the owner must reconcile the existing turn.
+    if (own.turns.some(turn => turn.turn_id === turnId)) throw new PmChatError('reconcile_required');
     if (own.behind) await detach(own);
     own.behind = false;
     const [read, facts] = await Promise.all([options.store.read(id, closing.signal), options.read_work(id, closing.signal)]);
@@ -346,7 +363,7 @@ export function createPmChatHost(options: PmChatHostOptions): PmChatHost {
       history: fresh ? pmChatHistory(own.turns.map(turn => publicTurn(turn, null))) : null,
     });
     const turn: Turn = {
-      turn_id: randomUUID(), at, source: input.source, quotes, prompt: publicPmText(input.text),
+      turn_id: turnId, at, source: input.source, quotes, prompt: publicPmText(input.text),
       state: 'running', reply: '', changes: [], actions: [], writes: new Set(), controller: new AbortController(),
     };
     own.turns.push(turn);
