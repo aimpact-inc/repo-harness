@@ -1,6 +1,6 @@
 # runtime-harness/global-runtime-reconciliation 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:0aed8607dc59ba0842df7c3107948aeaca17adf74293729799dad6321cdede35" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:49a872f711010e96adc9ce42057a2079bc47dc14cc8e06bb99e07e3ac2df92cc" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.global-runtime-reconciliation`(kind `capability`)
 > **Matched Prefixes**:`package.json`、`bun.lock`、`scripts/check-managed-runtime.ts`、`scripts/sync-codex-installed-copies.sh`、`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`src/effects/upgrade/**`、`src/effects/runtime/node-candidates.ts`、`src/effects/runtime/protected-helper-platform.ts`、`src/effects/skill-tree-integrity.ts`、`src/effects/configuration/**`、`src/core/release/**`、`src/effects/release/**`、`scripts/check-npm-release.sh`、`scripts/check-release-published.sh`、`scripts/check-tarball-install-smoke.sh`、`scripts/check-release-upgrade-rehearsal.sh`、`scripts/check-pi-package-smoke.ts`、`scripts/runtime-evidence-receipt.ts`、`install.sh`、`install.ps1`、`tsconfig.json`、`src/effects/runtime/node-runtime.ts`
@@ -74,7 +74,7 @@ flowchart LR
 
 - 規模量級:`20–50` 個文件 / `5000–10000` 行
 - 匹配前綴:`package.json`、`bun.lock`、`scripts/check-managed-runtime.ts`、`scripts/sync-codex-installed-copies.sh`、`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`src/effects/upgrade/**`、`src/effects/runtime/node-candidates.ts`、`src/effects/runtime/protected-helper-platform.ts`、`src/effects/skill-tree-integrity.ts`、`src/effects/configuration/**`、`src/core/release/**`、`src/effects/release/**`、`scripts/check-npm-release.sh`、`scripts/check-release-published.sh`、`scripts/check-tarball-install-smoke.sh`、`scripts/check-release-upgrade-rehearsal.sh`、`scripts/check-pi-package-smoke.ts`、`scripts/runtime-evidence-receipt.ts`、`install.sh`、`install.ps1`、`tsconfig.json`、`src/effects/runtime/node-runtime.ts`
-- 排除前綴:`src/effects/upgrade/legacy-worktree-cleanup.ts`、`src/effects/configuration/agents-configuration.ts`
+- 排除前綴:`src/effects/configuration/agents-configuration.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
 ### 1.4 依賴邊界
@@ -95,11 +95,9 @@ flowchart LR
 - `depends-on` ← `capability.workflow-engine.contract-assets` — Resolve protected helper runtimes and host skill roots for contract assets.
 - `depends-on` ← `capability.verification.evals-checks` — Test Global Runtime Reconciliation behavior through its source modules.
 - `calls` ← `component.hook-adapters.host-installer` — Report architecture projection readiness in status
-- `reads` ← `component.mcp-sidecar.host-setup` — Resolve host skill roots to name leftover ChatGPT skill links for mcp doctor
 - `calls` ← `component.operator.agents-configuration` — Plugin → core: change the agents section through the shared global configuration transaction
 - `calls` ← `component.operator.primary` — Plugin → core: read the architecture history, the hand edits and the history timeout through the architecture read module
 - `calls` ← `component.refactor-program.archctx-provider` — Run the pinned package-local archctx CLI through the shared architecture provider
-- `depends-on` ← `capability.public-surface.strategy-reflection` — Resolve host skill roots for strategy skills.
 - `depends-on` ← `capability.workflow-engine.workflow-state` — Resolve the helper platform for coordination worktrees.
 
 組件出向關係:
@@ -128,17 +126,13 @@ flowchart LR
   - `calls` → `capability.workflow-engine.contract-assets` — Register the init and capability commands
   - `calls` → `component.execution-primitives.hc-client` — Give the hc board and attention host ports to the board command and to the attention watch doctor check
   - `calls` → `capability.runtime-harness.hook-adapters` — Register the install and status and security and hook commands and run host transactions for the plugin selection
-  - `calls` → `capability.runtime-harness.mcp-sidecar` — Guard mcp serve and doctor on the mcp selection, load their actions after the guard, and list the MCP log roots for retention only when the plugin is selected
   - `calls` → `capability.runtime-harness.operator` — Guard the operator, worktrees and catch-up commands on the operator selection and load their actions after the guard
   - `calls` → `component.global-runtime-reconciliation.primary` — Register the update and upgrade commands and run the setup inside the candidate runtime
   - `calls` → `component.architecture.providers` — Register the archctx ownership, display and runtime providers
-  - `reads` → `component.execution-primitives.public-projections` — Pass the MCP audit log path to retention
   - `calls` → `capability.organization.publication` — Register the publication command
   - `calls` → `capability.runtime-harness.refactor-program` — Register the rh arch refactor command
-  - `calls` → `component.execution-primitives.repository-registry` — Set a repository access grant for mcp access set
   - `calls` → `capability.public-surface.root-router` — Register the docs command
   - `calls` → `component.action-commands.skill-surface-catalog` — Parse the skill surface catalog for CLI commands
-  - `calls` → `capability.public-surface.strategy-reflection` — Register the strategy command
   - `calls` → `capability.runtime-harness.task-agent-host` — Load the herdr and events action bodies after the peer-runtime selection gates
   - `calls` → `capability.organization.task-fleet` — Register the fleet command
   - `calls` → `capability.workflow-engine.workflow-state` — Register the state command
@@ -173,9 +167,9 @@ flowchart LR
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.global-runtime-reconciliation.cli-diagnostics` | CLI Diagnostics and Shared Options | `2–5` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.global-runtime-reconciliation.cli-diagnostics` | CLI Diagnostics and Shared Options | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.cli-layer` | Global Runtime Reconciliation (cli) | `2–5` 個文件 / `50–100` 行 | 未宣告 |
-| `component.global-runtime-reconciliation.cli-root` | CLI Composition Root | `10–20` 個文件 / `2000–5000` 行 | `entrypoint.global-runtime-reconciliation.cli-root`、`entrypoint.global-runtime-reconciliation.cli-root-program` |
+| `component.global-runtime-reconciliation.cli-root` | CLI Composition Root | `10–20` 個文件 / `1000–2000` 行 | `entrypoint.global-runtime-reconciliation.cli-root`、`entrypoint.global-runtime-reconciliation.cli-root-program` |
 | `component.global-runtime-reconciliation.global-configuration` | Global Configuration Store | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.managed-runtime-root` | Managed Runtime Check Process Root | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.primary` | Global Runtime Reconciler | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
@@ -185,7 +179,7 @@ flowchart LR
 | `component.global-runtime-reconciliation.release-packaging-assets` | Release Packaging (assets) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.release-packaging-core` | Release Packaging (core) | `1–2` 個文件 / `10–20` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.release-packaging-effects` | Release Packaging (effects) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
-| `component.global-runtime-reconciliation.tests-layer` | Global Runtime Reconciliation (tests) | `2–5` 個文件 / `10k–20k` 行 | 未宣告 |
+| `component.global-runtime-reconciliation.tests-layer` | Global Runtime Reconciliation (tests) | `2–5` 個文件 / `5000–10000` 行 | 未宣告 |
 
 ### 1.6 架構決策 (ADR)
 

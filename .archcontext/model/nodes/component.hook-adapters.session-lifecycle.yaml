@@ -24,14 +24,6 @@ source:
     - src/cli/hook/stop-handler.ts
     - src/cli/hook/subagent-context.ts
   entrypoints:
-    - id: entrypoint.hook-adapters.stop
-      path: src/cli/hook/stop-handler.ts
-      symbols:
-        - name: runStopHandler
-          sinks:
-            - id: sink.hook-adapters.protected-path-notice
-              path: src/cli/hook/protected-path-notice.ts
-              symbol: collectProtectedPathNotice
     - id: entrypoint.hook-adapters.return-channel
       path: src/cli/hook/return-channel.ts
       symbols:

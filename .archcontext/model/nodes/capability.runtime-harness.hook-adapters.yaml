@@ -27,11 +27,19 @@ source:
     - id: entrypoint.hook-adapters.primary
       path: src/cli/hook/runtime.ts
       symbols:
-        - name: runHook
+        - name: prepareHook
           sinks:
             - id: sink.hook-adapters.primary
               path: src/cli/hook/handler-registry.ts
               symbol: getHandlerForRoute
+    - id: entrypoint.hook-adapters.stop
+      path: src/cli/hook/stop-handler.ts
+      symbols:
+        - name: claudeNotices
+          sinks:
+            - id: sink.hook-adapters.protected-path-notice
+              path: src/cli/hook/protected-path-notice.ts
+              symbol: collectProtectedPathNotice
   exclude:
     - src/cli/hook/agent-notice.ts
     - src/cli/installer/command-environment.ts

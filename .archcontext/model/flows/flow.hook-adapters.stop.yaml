@@ -4,6 +4,8 @@ capabilityId: capability.runtime-harness.hook-adapters
 name: "Emit Stop notices and seat reset advisories"
 applicability: required
 participants:
+  - id: capability
+    nodeId: capability.runtime-harness.hook-adapters
   - id: route-runtime
     nodeId: component.hook-adapters.primary
   - id: session-lifecycle
@@ -23,12 +25,12 @@ outcomes:
     label: "Protected path notices and seat reset advisories are evaluated"
     steps:
       - id: collect-protected-notice
-        from: session-lifecycle
+        from: capability
         to: session-lifecycle
         label: "Report changes under _ops/ and _ref/"
         evidence:
           entrypointId: entrypoint.hook-adapters.stop
-          sourceSymbol: "runStopHandler"
+          sourceSymbol: "claudeNotices"
           sinkId: sink.hook-adapters.protected-path-notice
     terminal:
       participant: session-lifecycle
@@ -38,12 +40,12 @@ outcomes:
     label: "A notice error does not block the turn"
     steps:
       - id: skip-protected-notice
-        from: session-lifecycle
+        from: capability
         to: session-lifecycle
         label: "Skip the failing notice and keep Stop non-blocking"
         evidence:
           entrypointId: entrypoint.hook-adapters.stop
-          sourceSymbol: "runStopHandler"
+          sourceSymbol: "claudeNotices"
           sinkId: sink.hook-adapters.protected-path-notice
     terminal:
       participant: session-lifecycle

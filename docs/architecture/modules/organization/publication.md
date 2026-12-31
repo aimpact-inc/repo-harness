@@ -1,6 +1,6 @@
 # organization/publication 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:6523d83a33f539655b58b9ee0266da4b6112bc22bfad4f42ed9a34d6de0093c2" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:df1ba8803f3f74a36cb9493753ea0621e24b7bb203925caf9fe40aadd492410a" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.publication`(kind `capability`)
 > **Matched Prefixes**:`src/core/publication/**`、`src/effects/publication/**`、`src/cli/commands/publication.ts`、`scripts/release-owner-steps.sh`
@@ -66,7 +66,6 @@ flowchart LR
 - `depends-on` ← `capability.workflow-engine.contract-assets` — Read publication merge readiness from the merge helper.
 - `depends-on` ← `capability.verification.evals-checks` — Test PR Publication behavior through its source modules.
 - `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the publication command
-- `calls` ← `component.mcp-sidecar.primary` — Read pull request merge readiness
 - `calls` ← `component.task-agent-host.events-cli` — Publish the GitHub App hook config through core publication after explicit deployment approval.
 
 組件出向關係:

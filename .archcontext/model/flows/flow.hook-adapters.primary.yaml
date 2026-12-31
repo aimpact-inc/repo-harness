@@ -17,7 +17,7 @@ steps:
     label: "Resolve the typed handler for the route"
     evidence:
       entrypointId: entrypoint.hook-adapters.primary
-      sourceSymbol: "runHook"
+      sourceSymbol: "prepareHook"
       sinkId: sink.hook-adapters.primary
 outcomes:
   - id: success
@@ -45,7 +45,7 @@ outcomes:
         label: "Return the route failure"
         evidence:
           entrypointId: entrypoint.hook-adapters.primary
-          sourceSymbol: "runHook"
+          sourceSymbol: "prepareHook"
           sinkId: sink.hook-adapters.primary
     terminal:
       participant: capability

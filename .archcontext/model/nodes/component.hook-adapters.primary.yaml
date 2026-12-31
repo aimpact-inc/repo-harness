@@ -32,7 +32,7 @@ source:
     - id: entrypoint.hook-adapters.runtime
       path: "src/cli/hook/runtime.ts"
       symbols:
-        - name: "runHook"
+        - name: "prepareHook"
           sinks:
             - id: sink.hook-adapters.runtime-handler
               path: "src/cli/hook/handler-registry.ts"

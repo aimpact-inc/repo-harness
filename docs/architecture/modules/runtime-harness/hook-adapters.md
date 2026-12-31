@@ -1,8 +1,8 @@
 # runtime-harness/hook-adapters 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e86280098f5d5a28eb9eb734425dd1b81dd85003340948e29c0c036da7a37bd4" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:10aea6289b56c13a68686362f4929574475a8676508bb9bfd7e3061f190ef696" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.hook-adapters`(kind `capability`)
-> **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/effects/skill-catalog.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
+> **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/effects/skill-catalog.ts`、`src/cli/hook-entry.ts`、`src/effects/segmented-log.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
 > **Local Contracts**:`src/cli/hook/AGENTS.md`、`src/cli/hook/CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
@@ -14,7 +14,6 @@ Installs and runs typed Claude, Codex and Pi host hook routes.
 
 ```mermaid
 flowchart LR
-  p1_capability_runtime_harness_evidence_ledger_2fe63ef5["Evidence Ledger"]:::component
   p1_capability_runtime_harness_hook_adapters_75a11743["Hook Adapters"]:::component
   p1_component_action_commands_skill_surface_catalog_a72c29bc["Skill Surface Catalog"]:::component
   p1_component_execution_primitives_host_roots_5aec22e3["Host Root Resolution"]:::component
@@ -30,7 +29,6 @@ flowchart LR
   p1_component_hook_adapters_session_lifecycle_e389d412["Session Lifecycle Handlers"]:::component
   p1_component_hook_adapters_session_lifecycle_effects_b7b67dd9["Session Lifecycle Handlers (effects)"]:::component
   p1_component_action_commands_skill_surface_catalog_a72c29bc -->|"Resolve the destination roots for the shell skill sync projection"| p1_component_execution_primitives_host_roots_5aec22e3
-  p1_capability_runtime_harness_evidence_ledger_2fe63ef5 -->|"Collect loop state inputs for recovery evidence."| p1_capability_runtime_harness_hook_adapters_75a11743
   p1_component_hook_adapters_edit_guards_019fd22c -->|"Read hook input and use the typed permission and denial results"| p1_component_hook_adapters_contracts_b709bf5d
   p1_component_hook_adapters_hook_root_4ed4a0fc -->|"Register the install ledger reader used by the edit and Bash guards"| p1_component_hook_adapters_edit_guards_019fd22c
   p1_component_hook_adapters_hook_root_4ed4a0fc -->|"Run the hook route runtime for one host event"| p1_component_hook_adapters_primary_1659ffb9
@@ -42,22 +40,23 @@ flowchart LR
   p1_component_hook_adapters_primary_1659ffb9 -->|"Select a route and use the shared input#44; result and context contracts"| p1_component_hook_adapters_contracts_b709bf5d
   p1_component_hook_adapters_primary_1659ffb9 -->|"Bind PreToolUse.edit and the Claude or Pi PreToolUse.bash route to the typed path guards"| p1_component_hook_adapters_edit_guards_019fd22c
   p1_component_hook_adapters_primary_1659ffb9 -->|"Bind SessionStart and Stop and subagent and inbox routes to their typed handlers"| p1_component_hook_adapters_session_lifecycle_e389d412
+  p1_capability_runtime_harness_hook_adapters_75a11743 -->|"Collect the protected path notice while Stop shapes its notices"| p1_component_hook_adapters_session_lifecycle_e389d412
   p1_component_hook_adapters_session_lifecycle_e389d412 -->|"Use shared hook input#44; context sections and result types"| p1_component_hook_adapters_contracts_b709bf5d
-  p1_component_hook_adapters_session_lifecycle_e389d412 -->|"Publish the evidence checkpoint and render handoff and resume from it"| p1_capability_runtime_harness_evidence_ledger_2fe63ef5
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
   classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
   classDef datastore fill:#3f6212,color:#ffffff,stroke:#d9f99d,stroke-width:2px
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:6673f1e1e9d076d2618e5537b802ed9968ee3f104fadf93193e02138f9718801`).
-- Semantic nodes: `15`; declared relations: `15`.
+- Proof: `proven` (`sha256:e52cb3dbf41222b138a444b75968aa5660258b2bf86093894b3000342da2bf9b`).
+- Semantic nodes: `14`; declared relations: `14`.
 
 ### 1.2 模組職責表
 
 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- |
-| `entrypoint.hook-adapters.primary` | `src/cli/hook/runtime.ts#runHook` | `sink.hook-adapters.primary` → `src/cli/hook/handler-registry.ts#getHandlerForRoute` |
+| `entrypoint.hook-adapters.primary` | `src/cli/hook/runtime.ts#prepareHook` | `sink.hook-adapters.primary` → `src/cli/hook/handler-registry.ts#getHandlerForRoute` |
+| `entrypoint.hook-adapters.stop` | `src/cli/hook/stop-handler.ts#claudeNotices` | `sink.hook-adapters.protected-path-notice` → `src/cli/hook/protected-path-notice.ts#collectProtectedPathNotice` |
 
 組件入口:
 
@@ -75,7 +74,6 @@ flowchart LR
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.configuration-ownership` | `src/cli/installer/configuration-ownership.ts#hostConfigurationRoot` | `sink.hook-adapters.configuration-ownership` → `src/effects/repo-harness-home.ts#requireHome` |
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.global-context` | `src/cli/installer/global-context.ts#preflightGlobalContextRefresh` | `sink.hook-adapters.global-context` → `src/cli/installer/global-context.ts#planGlobalContextFile` |
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.install-profile` | `src/cli/installer/install-profile.ts#withHostConfigTransaction` | `sink.hook-adapters.install-profile` → `src/cli/installer/install-profile.ts#beginInstallHostTransaction` |
-| `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.codegraph-retirement` | `src/cli/installer/codegraph-retirement.ts#assertCodegraphRetirementGate` | `sink.hook-adapters.codegraph-retirement` → `src/cli/installer/codegraph-retirement.ts#inspectHostCodegraphRetirement` |
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.install-state` | `src/effects/host-config/install-state.ts#installProfileStatePath` | `sink.hook-adapters.install-state` → `src/effects/repo-harness-home.ts#requireHome` |
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.released-hook-adoption` | `src/cli/installer/released-hook-adoption.ts#adoptReleasedHooks` | `sink.hook-adapters.released-hook-adoption` → `src/cli/installer/released-hook-adoption.ts#planReleasedHookAdoption` |
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.pi-package` | `src/cli/installer/pi-package.ts#installPiPackage` | `sink.hook-adapters.pi-package` → `src/cli/installer/pi-package.ts#planPiPackage` |
@@ -87,17 +85,15 @@ flowchart LR
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.target-registry` | `src/cli/installer/targets/registry.ts#getTarget` | `sink.hook-adapters.target-registry` → `src/cli/installer/targets/registry.ts#findDefaultTarget` |
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.uninstall` | `src/cli/installer/uninstall.ts#runUserUninstall` | `sink.hook-adapters.uninstall` → `src/cli/installer/uninstall.ts#runUserUninstallLocked` |
 | `component.hook-adapters.primary` | `entrypoint.hook-adapters.handler-bindings` | `src/cli/hook/handler-registry.ts#handlers` | `sink.hook-adapters.mutation-guard` → `src/cli/hook/mutation-guard.ts#runMutationGuard`、`sink.hook-adapters.stop-handler` → `src/cli/hook/stop-handler.ts#runStopHandler` |
-| `component.hook-adapters.primary` | `entrypoint.hook-adapters.runtime` | `src/cli/hook/runtime.ts#runHook` | `sink.hook-adapters.runtime-handler` → `src/cli/hook/handler-registry.ts#getHandlerForRoute` |
+| `component.hook-adapters.primary` | `entrypoint.hook-adapters.runtime` | `src/cli/hook/runtime.ts#prepareHook` | `sink.hook-adapters.runtime-handler` → `src/cli/hook/handler-registry.ts#getHandlerForRoute` |
 | `component.hook-adapters.primary` | `entrypoint.hook-adapters.event-telemetry` | `src/cli/hook/event-telemetry.ts#createHookEventTelemetry` | `sink.hook-adapters.telemetry-log` → `src/effects/segmented-log.ts#appendSegmentedLog` |
-| `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.stop` | `src/cli/hook/stop-handler.ts#runStopHandler` | `sink.hook-adapters.evidence-checkpoint` → `src/effects/evidence/checkpoint-store.ts#publishCheckpointFromLedger` |
-| `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.session-context` | `src/cli/hook/session-context.ts#buildSessionStartSections` | `sink.hook-adapters.session-state-section` → `src/cli/hook/session-context.ts#projectEffectiveStateSessionSection` |
 | `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.return-channel` | `src/cli/hook/return-channel.ts#runReturnChannel` | `sink.hook-adapters.return-channel-standing-orders` → `src/cli/hook/standing-orders-context.ts#appendStandingOrders` |
 | `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.subagent-context` | `src/cli/hook/subagent-context.ts#runSubagentContext` | `sink.hook-adapters.subagent-standing-orders` → `src/cli/hook/standing-orders-context.ts#appendStandingOrders` |
 
 ### 1.3 規模信號
 
 - 規模量級:`50–100` 個文件 / `10k–20k` 行
-- 匹配前綴:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/effects/skill-catalog.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
+- 匹配前綴:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/effects/skill-catalog.ts`、`src/cli/hook-entry.ts`、`src/effects/segmented-log.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
 - 排除前綴:`src/cli/hook/agent-notice.ts`、`src/cli/installer/command-environment.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
@@ -109,6 +105,7 @@ flowchart LR
 - `depends-on` → `capability.verification.acceptance-review` — Read the diff fingerprint for mutation guards.
 - `depends-on` → `capability.organization.board` — Read seat reset state and record the orchestrator input sequence. Pass the bound Codex session and transcript path to the Board session store for cosign verification.
 - `calls` → `component.hook-adapters.primary` — Dispatch a host hook route to its typed handler
+- `calls` → `component.hook-adapters.session-lifecycle` — Collect the protected path notice while Stop shapes its notices
 
 入向關係:
 
@@ -119,17 +116,13 @@ flowchart LR
 - `calls` ← `external.codex` — Codex runs the installed repo-harness hook command for each hook event.
 - `calls` ← `component.contract-assets.template-projection` — Read the install state and project skills during init
 - `reads` ← `component.evals-checks.evals-and-benchmarks` — Read hook event telemetry records to measure hook cost in profile benchmarks
-- `depends-on` ← `capability.runtime-harness.evidence-ledger` — Collect loop state inputs for recovery evidence.
-- `depends-on` ← `capability.runtime-mcp.general-repo-access` — Write repository access events through the shared segmented log.
 - `calls` ← `component.architecture.archctx-closure` — Write the private global configuration through the installer ownership writer
 - `calls` ← `component.global-runtime-reconciliation.cli-diagnostics` — Read the install state, skill projections, host targets, the Pi host probe, hook routes and status for the doctor and setup check reports
 - `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the install and status and security and hook commands and run host transactions for the plugin selection
 - `calls` ← `component.global-runtime-reconciliation.primary` — Install host adapters, project owned host skills, and register the Pi package from the installed candidate after mandatory setup succeeds
-- `calls` ← `component.mcp-sidecar.repo-policy-registry` — Append the MCP audit log through the shared segmented log writer
 - `reads` ← `component.operator.activity-feeds` — Read the hook route registry for the runtime and the skills and hooks blocks of the environment page
 - `calls` ← `external.pi` — Pi loads the native extension, which sends mapped session, prompt and tool events to the same-package Bun hook process.
 - `depends-on` ← `capability.organization.publication` — Read the recorded host install profile before publication readiness and merge execution.
-- `depends-on` ← `capability.public-surface.strategy-reflection` — Project and uninstall the explicit strategy skill through the host-config gate and recorded host targets.
 
 組件出向關係:
 
@@ -137,7 +130,7 @@ flowchart LR
   - 無。
 - `component.hook-adapters.edit-guards`:
   - `depends-on` → `component.hook-adapters.contracts` — Read hook input and use the typed permission and denial results
-  - `calls` → `capability.workflow-engine.workflow-state` — Canonicalize edit paths and resolve the owners of edited paths
+  - `calls` → `capability.workflow-engine.workflow-state` — Resolve failure log and canonical repository paths
 - `component.hook-adapters.hook-root`:
   - `calls` → `component.contract-assets.architecture-contracts` — Register the architecture providers after the contract version check
   - `calls` → `component.hook-adapters.edit-guards` — Register the install ledger reader used by the edit and Bash guards
@@ -162,7 +155,7 @@ flowchart LR
   - 無。
 - `component.hook-adapters.primary`:
   - `calls` → `capability.workflow-engine.execution-primitives` — Run the process supervisor and group launcher entries, and write host output through the shared blocking writer
-  - `calls` → `capability.workflow-engine.workflow-state` — Resolve effective state read-only at most once per hook event
+  - `calls` → `capability.workflow-engine.workflow-state` — Resolve capability ownership for SessionStart architecture notices
   - `depends-on` → `component.hook-adapters.contracts` — Select a route and use the shared input, result and context contracts
   - `calls` → `component.hook-adapters.edit-guards` — Bind PreToolUse.edit and the Claude or Pi PreToolUse.bash route to the typed path guards
   - `calls` → `component.hook-adapters.session-lifecycle` — Bind SessionStart and Stop and subagent and inbox routes to their typed handlers
@@ -171,9 +164,7 @@ flowchart LR
 - `component.hook-adapters.session-lifecycle`:
   - `calls` → `capability.public-surface.adoption` — Check the one-release run summary cleanup paths with the shared path safety rules
   - `depends-on` → `component.hook-adapters.contracts` — Use shared hook input, context sections and result types
-  - `calls` → `capability.runtime-harness.evidence-ledger` — Publish the evidence checkpoint and render handoff and resume from it
   - `calls` → `capability.workflow-engine.execution-primitives` — Hold the native role evidence lock
-  - `calls` → `capability.workflow-engine.workflow-state` — Read Effective State snapshots and capability ownership for session context
 - `component.hook-adapters.session-lifecycle-effects`:
   - 無。
 
@@ -186,12 +177,12 @@ flowchart LR
 | `component.hook-adapters.hook-root` | Hook Composition Root | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.hook-adapters.host-config` | Host Config Write Gate | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.hook-adapters.host-config-effects` | Host Config Write Gate (effects) | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
-| `component.hook-adapters.host-installer` | Host Adapter Installer | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.hook-adapters.managed-entries`、`entrypoint.hook-adapters.pi-extension`、`entrypoint.hook-adapters.skill-projection`、`entrypoint.hook-adapters.install-command`、`entrypoint.hook-adapters.config-command`、`entrypoint.hook-adapters.status-command`、`entrypoint.hook-adapters.security-command`、`entrypoint.hook-adapters.architecture-selection`、`entrypoint.hook-adapters.host-state`、`entrypoint.hook-adapters.configuration-ownership`、`entrypoint.hook-adapters.global-context`、`entrypoint.hook-adapters.install-profile`、`entrypoint.hook-adapters.codegraph-retirement`、`entrypoint.hook-adapters.install-state`、`entrypoint.hook-adapters.released-hook-adoption`、`entrypoint.hook-adapters.pi-package`、`entrypoint.hook-adapters.repository-excludes`、`entrypoint.hook-adapters.selection-lines`、`entrypoint.hook-adapters.installer-shared`、`entrypoint.hook-adapters.skill-sync`、`entrypoint.hook-adapters.antigravity-target`、`entrypoint.hook-adapters.target-registry`、`entrypoint.hook-adapters.uninstall` |
+| `component.hook-adapters.host-installer` | Host Adapter Installer | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.hook-adapters.managed-entries`、`entrypoint.hook-adapters.pi-extension`、`entrypoint.hook-adapters.skill-projection`、`entrypoint.hook-adapters.install-command`、`entrypoint.hook-adapters.config-command`、`entrypoint.hook-adapters.status-command`、`entrypoint.hook-adapters.security-command`、`entrypoint.hook-adapters.architecture-selection`、`entrypoint.hook-adapters.host-state`、`entrypoint.hook-adapters.configuration-ownership`、`entrypoint.hook-adapters.global-context`、`entrypoint.hook-adapters.install-profile`、`entrypoint.hook-adapters.install-state`、`entrypoint.hook-adapters.released-hook-adoption`、`entrypoint.hook-adapters.pi-package`、`entrypoint.hook-adapters.repository-excludes`、`entrypoint.hook-adapters.selection-lines`、`entrypoint.hook-adapters.installer-shared`、`entrypoint.hook-adapters.skill-sync`、`entrypoint.hook-adapters.antigravity-target`、`entrypoint.hook-adapters.target-registry`、`entrypoint.hook-adapters.uninstall` |
 | `component.hook-adapters.host-installer-effects` | Host Adapter Installer (effects) | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.hook-adapters.primary` | Hook Route Runtime | `2–5` 個文件 / `500–1000` 行 | `entrypoint.hook-adapters.handler-bindings`、`entrypoint.hook-adapters.runtime`、`entrypoint.hook-adapters.event-telemetry` |
-| `component.hook-adapters.primary-effects` | Hook Route Runtime (effects) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
-| `component.hook-adapters.session-lifecycle` | Session Lifecycle Handlers | `5–10` 個文件 / `1000–2000` 行 | `entrypoint.hook-adapters.stop`、`entrypoint.hook-adapters.session-context`、`entrypoint.hook-adapters.return-channel`、`entrypoint.hook-adapters.subagent-context` |
-| `component.hook-adapters.session-lifecycle-effects` | Session Lifecycle Handlers (effects) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
+| `component.hook-adapters.primary-effects` | Hook Route Runtime (effects) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
+| `component.hook-adapters.session-lifecycle` | Session Lifecycle Handlers | `5–10` 個文件 / `1000–2000` 行 | `entrypoint.hook-adapters.return-channel`、`entrypoint.hook-adapters.subagent-context` |
+| `component.hook-adapters.session-lifecycle-effects` | Session Lifecycle Handlers (effects) | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 
 ### 1.6 架構決策 (ADR)
 
@@ -199,7 +190,7 @@ flowchart LR
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:6673f1e1e9d076d2618e5537b802ed9968ee3f104fadf93193e02138f9718801`); selectors `7/7`.
+> **Proof**: `proven` (`sha256:e52cb3dbf41222b138a444b75968aa5660258b2bf86093894b3000342da2bf9b`); selectors `7/7`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
@@ -255,16 +246,16 @@ sequenceDiagram
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
 sequenceDiagram
   autonumber
+  participant p2_capability_4262990f as Hook Adapters
   participant p2_route_runtime_281dbb1e as Hook Route Runtime
   participant p2_session_lifecycle_f33a8ef2 as Session Lifecycle Handlers
-  participant p2_evidence_edecec53 as Evidence Ledger
   p2_route_runtime_281dbb1e->>p2_session_lifecycle_f33a8ef2: Run the stop handler with the payload identity
-  alt The checkpoint is published and the recovery views are rendered
-  p2_session_lifecycle_f33a8ef2->>p2_evidence_edecec53: Publish the evidence checkpoint from the ledger
-    Note over p2_session_lifecycle_f33a8ef2: Render handoff and resume and exit 0
-  else A failed publish leaves the last published checkpoint in place
-  p2_session_lifecycle_f33a8ef2->>p2_evidence_edecec53: Catch the publish error and keep the last published checkpoint
-    Note over p2_session_lifecycle_f33a8ef2: Render handoff and resume from the last published checkpoint and exit 0
+  alt Protected path notices and seat reset advisories are evaluated
+  p2_capability_4262990f->>p2_session_lifecycle_f33a8ef2: Report changes under _ops/ and _ref/
+    Note over p2_session_lifecycle_f33a8ef2: Return notices and exit 0
+  else A notice error does not block the turn
+  p2_capability_4262990f->>p2_session_lifecycle_f33a8ef2: Skip the failing notice and keep Stop non-blocking
+    Note over p2_session_lifecycle_f33a8ef2: Exit 0 without blocking the turn
   end
 ```
 <!-- END ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" -->
@@ -320,7 +311,7 @@ live terminal and reads the current model from the native turn.
 | `component.hook-adapters.primary`（Hook Route Runtime） | `hook/{runtime,handler-registry,event-telemetry}.ts` | 选择 route、绑定 handler、检查 opt-in、编排 host 输出和遥测 |
 | `component.hook-adapters.contracts`（Hook Contracts） | `hook/{route-registry,handler-contract,hook-input,hook-protocol,session-context-budget,guard-denial,mutation-protected-dirs}.ts` | 定义 route、payload、identity、handler、host 输出、上下文预算、拒绝结构和受保护目录 |
 | `component.hook-adapters.edit-guards`（Edit Guard Handlers） | `hook/{mutation-guard,mutation-bash,safety-hook,shell-words}.ts` | 检查 edit 和 Bash 路径及凭据访问 |
-| `component.hook-adapters.session-lifecycle`（Session Lifecycle Handlers） | `hook/{session-context,stop-handler,return-channel,subagent-context,state-snapshot,mailbox-inbox,mailbox-format}.ts` | SessionStart、Stop 恢复视图、subagent route 与 `UserPromptSubmit.inbox` 邮件增量 |
+| `component.hook-adapters.session-lifecycle`（Session Lifecycle Handlers） | `hook/{session-context,stop-handler,protected-path-notice,return-channel,standing-orders-context,subagent-context,mailbox-inbox,mailbox-format}.ts` | SessionStart、Stop 通知、subagent route 与 `UserPromptSubmit.inbox` 邮件增量 |
 | `component.hook-adapters.host-installer`（Host Adapter Installer） | `src/cli/installer/**`、`src/pi/**`、`commands/{install,status,security}.ts` | 构建 managed entries，选择插件，注册 Pi，检查安装与安全状态 |
 
 组件之间的关系：
@@ -340,7 +331,7 @@ live terminal and reads the current model from the native turn.
 | host-installer → `public-surface.adoption` | `managed-entries.ts`、`uninstall.ts` 引用 `core/adoption/managed-hook-config.ts` |
 | host-installer → `global-runtime-reconciliation` | `status.ts:242` 调用 `inspectArchitectureProjectionReadiness` |
 | route-runtime → `execution-primitives` | `hook-entry.ts` 与 `runtime.ts` 用 `src/effects/write-all-sync.ts` 写 host 输出（#3504 从 global-runtime-reconciliation 移出，去掉 capability 级回边） |
-| session-lifecycle → `public-surface.adoption` | `run-summary-retention.ts` 引用 `src/effects/path-safety.ts`。只有 `scripts/evidence-gc.ts` 调用它，这是一个版本的一次性清理 |
+| session-lifecycle → `execution-primitives` | `subagent-context.ts` 用 `src/effects/locking/exclusive-directory-lock.ts` 取目录锁，`protected-path-notice.ts` 用 `src/effects/git/runner.ts` 运行 git |
 
 host-installer 有 14 个文件、3670 行（2026-10-16），标记为 expandable。可以拆成 installer 与 asset projection 两块。现在不拆。
 
@@ -359,7 +350,7 @@ host-installer 有 14 个文件、3670 行（2026-10-16），标记为 expandabl
 
 按实测的可证伪顺序：
 
-1. **Stop 的延迟工作。** 旧采样里 Stop 是唯一贴到硬上限的 route：675 次 Stop 里 93 次超过 5s、77 次超过 10s，p99 24.4s。当时的主要成本是架构 cascade 和投影 drain。二者已删除（2026-10-10）。refactor recommendation observer 也已移出 Stop（2026-10-10），改由 Bot 按需读取证据。#695 又删除了 journal pass、run summary、状态解析、readiness 行与 140 s deadline。Stop 现在只发布 checkpoint 并渲染 handoff 与 resume。需要重新采样，再判断 Stop 是否仍是最先垮的点。
+1. **Stop 的延迟工作。** 旧采样里 Stop 是唯一贴到硬上限的 route：675 次 Stop 里 93 次超过 5s、77 次超过 10s，p99 24.4s。当时的主要成本是架构 cascade 和投影 drain。二者已删除（2026-10-10）。refactor recommendation observer 也已移出 Stop（2026-10-10），改由 Bot 按需读取证据。#695 又删除了 journal pass、run summary、状态解析、readiness 行与 140 s deadline。checkpoint 发布与 handoff、resume 渲染后来也已删除。Stop 现在只报告受保护路径变更与 seat 提示。需要重新采样，再判断 Stop 是否仍是最先垮的点。
 2. **`PostToolUse.bash` 的单位成本 × 调用量。** p50 52ms 单看不贵，但它是第二高频 route（16,398 次），乘出来就是 26.7% 的总时间。它没有尾延迟问题（p99 244ms），垮的方式是稳态吞吐：命令密度上去后每次 Bash 调用都固定付这 50ms。#695 删除了 importer、输出捕获与 `post-bash-latest.json`，#705 又删除了 Claude/Codex 的这条 route。#766 删除了 Pi 的这条 route 与 command observer。现在没有这项成本。
 3. **`PreToolUse.edit` 阻塞编辑热路径。** mutation-guard 是**同步前置**门，p50 253ms 直接计入用户可感知的编辑延迟，且 max 10.9s 说明它在状态解析退化时会长尾。#692 删除了状态解析、lease 检查、circuit breaker 与 advisory。现在只剩路径边界，以及 owned path 的一次 `git status`。需要重新采样。
 4. **SessionStart 上下文预算（#693 已修正）。** 旧实现把五个 provider 拼成一整块 section，超预算时一起消失。现在每个 provider 是独立 section，各有 id 与 source。`budgetSessionContext` 按 priority 排序，保留 mandatory section，放不下的 optional section 变成 `[ContextRef:<id>] <source>` 指针。#770 删除了 resume 与 active-sprint 两个 provider。`[HarnessState]` 只保留 `references.resume` 指针。它不再输出 sprint 指针。延迟本身不是瓶颈（4.6%、p95 711ms）。

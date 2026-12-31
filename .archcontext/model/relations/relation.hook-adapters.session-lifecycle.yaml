@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.hook-adapters.session-lifecycle
+kind: calls
+source: capability.runtime-harness.hook-adapters
+target: component.hook-adapters.session-lifecycle
+intent: "Collect the protected path notice while Stop shapes its notices"
