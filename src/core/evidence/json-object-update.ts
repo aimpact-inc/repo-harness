@@ -98,3 +98,19 @@ export function renderJsonObjectUpdate(raw: string, next: Record<string, unknown
   const open = raw.indexOf('{');
   return `${raw.slice(0, open)}${editJsonObject(raw, open, next, '', topLevelIndentUnit(raw))}${raw.slice(jsonValueEnd(raw, open))}`;
 }
+
+/** JSON.parse owns syntax validation; scan its valid input for repeated names in each object. */
+export function hasUniqueJsonMembers(text: string): boolean {
+  const objects: Set<string>[] = [];
+  for (const match of text.matchAll(/"(?:\\.|[^"\\])*"(\s*:)?|[{}]/g)) {
+    if (match[0] === '{') objects.push(new Set());
+    else if (match[0] === '}') objects.pop();
+    else if (match[1]) {
+      const key = JSON.parse(match[0].slice(0, -match[1].length)) as string;
+      const keys = objects.at(-1)!;
+      if (keys.has(key)) return false;
+      keys.add(key);
+    }
+  }
+  return true;
+}

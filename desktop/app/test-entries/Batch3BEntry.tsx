@@ -144,6 +144,7 @@ const SAMPLE_SETUP: SetupSnapshotV2 = {
       other_skills: [],
     },
   ],
+  native_tools: { claude_plugins: [{ id: "fixture@market", version: "1.2.3" }], codex_mcp: [{ id: "docs", hostname: "docs.example.com" }] },
   install_selection: "all",
   hooks: [
     {

@@ -595,6 +595,10 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:environment-open-skills");
     expect(app.texts()).not.toContain(wait);
     expect(app.shows("id:skill-row-think")).toBe(true);
+    expect(app.shows("id:native-tools-metadata")).toBe(true);
+    expect(app.texts()).toContain("fixture@market");
+    expect(app.texts()).toContain("1.2.3");
+    expect(app.texts()).toContain("docs.example.com");
     // Antigravity has no judged skill here, so it has no column.
     expect(app.texts()).not.toContain(translate("en", "setup.host.antigravity"));
     for (const skill of TOOL_CATALOG.tools.filter((entry) => entry.kind === "skill")) {

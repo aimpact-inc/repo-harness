@@ -1,3 +1,4 @@
+import { hasUniqueJsonMembers } from '../../core/evidence/json-object-update';
 import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs';
@@ -134,21 +135,6 @@ export function globalConfigurationWriter(env: NodeJS.ProcessEnv, runtimeLock?: 
     mutateGlobalConfiguration(env, mutate, { runtimeLock }).value;
 }
 
-/** JSON.parse owns syntax validation; scan its valid input for repeated names in each object. */
-function assertUniqueConfigurationMembers(text: string): void {
-  const objects: Set<string>[] = [];
-  for (const match of text.matchAll(/"(?:\\.|[^"\\])*"(\s*:)?|[{}]/g)) {
-    if (match[0] === '{') objects.push(new Set());
-    else if (match[0] === '}') objects.pop();
-    else if (match[1]) {
-      const key = JSON.parse(match[0].slice(0, -match[1].length)) as string;
-      const keys = objects.at(-1)!;
-      if (keys.has(key)) throw new GlobalConfigurationError('config_invalid', 'The repo-harness configuration file has duplicate member names. Nothing was changed.');
-      keys.add(key);
-    }
-  }
-}
-
 /** One host configuration document; typed consumers validate their own section. */
 export function readGlobalConfiguration(env: NodeJS.ProcessEnv = process.env): { path: string; config: Record<string, unknown>; revision: string; text: string } {
   const path = globalConfigurationPath(env);
@@ -160,7 +146,7 @@ export function readGlobalConfiguration(env: NodeJS.ProcessEnv = process.env): {
     try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
     catch { throw new GlobalConfigurationError('config_invalid', 'The repo-harness configuration file contains invalid UTF-8. Nothing was changed.'); }
     value = parseJsonText(text, path);
-    assertUniqueConfigurationMembers(text);
+    if (!hasUniqueJsonMembers(text)) throw new GlobalConfigurationError('config_invalid', 'The repo-harness configuration file has duplicate member names. Nothing was changed.');
   } catch (error) {
     if (error instanceof GlobalConfigurationError) throw error;
     const detail = error instanceof FileSyntaxError ? error.detail : error instanceof Error ? error.message : String(error);

@@ -5,6 +5,7 @@
 // summaries, fleet frontmatter, route ids and matchers) is public and is copied
 // verbatim; the decoder still rejects a path-like value there.
 
+import type { SetupNativeTools } from './native-tools';
 import { publicAgentConfigText } from '../operator/agent-config';
 import {
   SETUP_HOOK_EVENTS,
@@ -90,6 +91,7 @@ export interface SetupProjectionInput {
   readonly skill_catalog: ReadonlyMap<string, SetupRawCatalogPackage> | null;
   /** One root per SETUP_HOSTS entry, in that order. */
   readonly skill_roots: readonly SetupRawSkillRoot[];
+  readonly native_tools: SetupNativeTools;
   /** The install ledger selection; null when the ledger is missing or invalid. */
   readonly install_selection: 'all' | readonly string[] | null;
   readonly routes: readonly SetupRawRoute[];
@@ -253,6 +255,7 @@ export function projectSetupSnapshot(input: SetupProjectionInput): SetupSnapshot
     hosts: SETUP_HOSTS.map(host => hostFacts(host, input, checks)),
     skills: skills(input),
     skill_roots: skillRoots(input),
+    native_tools: input.native_tools,
     install_selection: input.install_selection === null || input.install_selection === 'all' ? input.install_selection : [...input.install_selection],
     hooks: hooks(input.routes),
     hook_usage: input.hook_usage,
