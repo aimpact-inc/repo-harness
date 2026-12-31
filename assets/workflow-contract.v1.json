@@ -324,7 +324,7 @@
           "paths": [
             ".ai/context/context-map.json"
           ],
-          "summary": "Remove the context map, which no reader uses. Every entry must have the generated shape, and Git HEAD must hold the same bytes; report a file with a hand-written entry.",
+          "summary": "Remove the context map, which no reader uses. Every entry must have the generated shape, and Git HEAD, index and worktree must agree in bytes and file mode; report a file with a hand-written entry.",
           "retiredBy": "4447",
           "location": "project"
         },
@@ -340,8 +340,22 @@
             ".ai/context/capability-source-map.json",
             "docs/spec.md"
           ],
-          "summary": "Remove the capability source map without entries and the product spec placeholder when Git HEAD holds the same bytes.",
+          "summary": "Remove the capability source map without entries and the product spec placeholder when Git HEAD, index and worktree agree in bytes and file mode.",
           "retiredBy": "4447",
+          "location": "project"
+        },
+        {
+          "id": "retired-brain-manifest",
+          "signal": "retired-brain-manifest",
+          "action": "remove",
+          "risk": "medium",
+          "ownership": "known_generated",
+          "cleanupMode": "generated_shape",
+          "paths": [
+            ".ai/harness/brain-manifest.json"
+          ],
+          "summary": "Remove the exact empty manifest from older rh init only when Git HEAD, index and worktree agree in bytes and file mode; report customized or untracked files.",
+          "retiredBy": "2937",
           "location": "project"
         },
         {

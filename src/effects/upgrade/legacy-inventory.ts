@@ -236,7 +236,19 @@ function onlyKeys(value: unknown, released: readonly string[]): value is Record<
  * The files of a `generated_shape` action, whose released bytes differ per repository. Each test accepts only the keys, the
  * entries and the list values that a release wrote. A changed number or text of a generated key does not keep the file.
  */
-const GENERATED_SHAPES: Readonly<Record<string, (text: string) => boolean>> = {
+const GENERATED_SHAPES: Readonly<Record<string, (text: string, root: string) => boolean>> = {
+  // pre-2937 init generated these exact project-specific bytes when no manifest existed.
+  '.ai/harness/brain-manifest.json': (text, root) => text === `${JSON.stringify({
+    version: 1,
+    project: basename(root),
+    mode: 'repo-contract-external-knowledge',
+    default_brain_path: 'brain/<project>/*',
+    rules: [
+      'repo-local contracts, hooks, scripts, checks, and evidence remain authoritative',
+      'default brain stores long-lived explanations, runbooks, decisions, references, and patterns',
+    ],
+    entries: [],
+  }, null, 2)}\n`,
   '.ai/context/context-map.json': (text) => {
     const map = parseRecord(text);
     return onlyKeys(map, GENERATED_CONTEXT_MAP_KEYS) && allIn(map.root_context_files, GENERATED_ROOT_CONTEXT_FILES)
@@ -258,16 +270,18 @@ function parseRecord(text: string): Record<string, unknown> | null {
   } catch { return null; }
 }
 
-/** The bytes are not a released constant, so removal also needs a Git copy that restores them. */
+/** The bytes are not a released constant: removal needs a matching Git HEAD and index, not staged user changes. */
 function classifyGeneratedShape(root: string, path: string, contractPath: string): Pick<LeftoverItem, 'ownership' | 'proof' | 'reason'> {
   const generated = GENERATED_SHAPES[contractPath];
   if (!generated) throw new Error(`no generated shape for ${contractPath}`);
-  if (!generated(readFileSync(path, 'utf8'))) return { ownership: 'unowned', proof: null, reason: 'No reader uses this file, and it holds content that rh did not generate. Move the content, then record upgrade decide --remove or --keep.' };
-  const committed = runGit(['-C', root, 'rev-parse', '--verify', '--quiet', `HEAD:${contractPath}`]);
-  const current = runGit(['-C', root, 'hash-object', '--no-filters', '--', contractPath]);
-  return committed.ok && current.ok && committed.stdout.trim() === current.stdout.trim()
+  const bytes = readFileSync(path);
+  const text = bytes.toString('utf8');
+  if (!Buffer.from(text).equals(bytes) || !generated(text, root)) return { ownership: 'unowned', proof: null, reason: 'No reader uses this file, and it holds content that rh did not generate. Move the content, then record upgrade decide --remove or --keep.' };
+  const entry = stat(path);
+  const clean = entry?.isFile() && entry.nlink === 1 && restorableTrackedFile(root, contractPath, bytes, Number(entry.mode));
+  return clean
     ? { ownership: 'owned-clean', proof: 'generated-shape' }
-    : { ownership: 'owned-modified', proof: 'generated-shape', reason: 'Git HEAD does not hold these bytes; commit the file, then run the upgrade again.' };
+    : { ownership: 'owned-modified', proof: 'generated-shape', reason: 'Git HEAD, the index and the worktree must match. Keep this file.' };
 }
 
 /** `docs/reference-configs` files that a release wrote. `rh docs show <doc id>` prints the packaged document. */
@@ -352,7 +366,7 @@ function scanInstalledSkills(options: LegacyInventoryOptions, owned: OwnedPathLo
 export const ROOT_CONTEXT_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'] as const;
 
 /** A staged edit can differ from HEAD even when the worktree bytes match it. */
-function restorableRootFile(root: string, name: string, bytes: Buffer, mode: number): boolean {
+function restorableTrackedFile(root: string, name: string, bytes: Buffer, mode: number): boolean {
   const env = withoutRepositorySelectingGitEnv();
   const git = (args: string[], input?: Buffer) => {
     const result = gitSpawnSync(['--no-optional-locks', '--no-replace-objects', '-C', root, ...args], { env, input, encoding: 'utf8' });
@@ -379,7 +393,7 @@ export function rootContextRemovals(root: string): LeftoverItem[] {
     const bytes = readFileSync(path);
     const remaining = withoutReleasedRootRules(bytes);
     if (remaining === undefined) continue;
-    const clean = restorableRootFile(root, name, bytes, Number(entry.mode));
+    const clean = restorableTrackedFile(root, name, bytes, Number(entry.mode));
     items.push({ location: 'project', surface: 'file', path, retiredBy: 'released-root-rules', proof: 'released-root',
       ownership: clean ? 'owned-clean' : 'owned-modified', expectedContentHash: sha256Prefixed(bytes),
       action: !clean ? 'report' : remaining === null ? 'remove' : 'strip',
