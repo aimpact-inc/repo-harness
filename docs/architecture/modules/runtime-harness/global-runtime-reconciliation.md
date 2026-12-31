@@ -224,7 +224,7 @@ sequenceDiagram
 6. **诊断命令不改任何东西。** `doctor` 和 `setup check` 只读（文件头 `src/cli/commands/doctor.ts:1-7`、`src/cli/commands/setup-check.ts:1-8`）。修复动作只出现在 `update`、`install`、`upgrade` 这类显式命令里。
 7. **apply 自己接受 major change。** `architecture-projection apply` 在同一次调用里接受 ArchContext 报告的 major change（PR #617）。人的关口是 PR review。daemon 和 replay cache 已退役。每次 apply 都由 `applyArchitectureProjection` 在进程内持有 ArchContext 写锁，于同一快照直接观察并应用（`src/effects/architecture/projection-apply.ts#applyArchitectureProjection`）。
 8. **发布前先确认版本不存在。** `check-npm-release.sh` 先跑 `check:helpers`，再查询 npm。版本已存在时拒绝发布（`check-npm-release.sh:24-29`）。
-9. **Desktop carries its own CLI.** The native host runs the packaged Bun and `desktop/cli.ts`. A fresh home can run the two Desktop commands without a global installation. Existing profiles retain their environment and plugin checks. The npm entry and its installation rules stay independent.
+9. **Desktop carries its own CLI.** The native host runs the packaged Bun and `desktop/cli.ts`. A fresh home can run the two Desktop commands without a global installation. Existing profiles retain their environment and plugin checks. The terminal installer verifies the native archive and binds the global package path to the app. Host refreshes verify bundled dependencies. Replacing the app updates the CLI.
 
 ### 3.2 关键权衡
 

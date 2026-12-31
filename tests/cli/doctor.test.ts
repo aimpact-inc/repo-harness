@@ -1,3 +1,5 @@
+import { desktopInstallerCommand } from '../../src/cli/installer/desktop';
+import { PACKAGE_ROOT } from '../../src/cli/installer/package-root';
 import { buildProgram, CLI_PORTS } from '../../src/cli/index';
 import { localOnlyCommandPaths } from '../../src/cli/installer/command-environment';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
@@ -1118,6 +1120,19 @@ describe('doctor command (Phase 1C)', () => {
         expect(update.detail).toContain('current=');
         expect(update.detail).toContain('latest=99.0.0');
         expect(update.detail).toContain('agent_action=rh update --target both');
+      });
+    });
+  }, DOCTOR_CHECK_TIMEOUT_MS);
+
+  test('cli-update names the Desktop installer when Desktop supplies the CLI', () => {
+    const runtime = process.execPath;
+    withTempHome('repo-harness-doctor', () => {
+      withEnv({ REPO_HARNESS_CHECK_UPDATES: '1', REPO_HARNESS_LATEST_VERSION: '99.0.0' }, () => {
+        process.execPath = path.join(PACKAGE_ROOT, 'bin', 'bun');
+        try {
+          const update = runDoctor(CLI_PORTS.doctor).checks.find((c) => c.id === 'cli-update')!;
+          expect(update.detail).toEndWith(`latest=99.0.0; agent_action=${desktopInstallerCommand()}`);
+        } finally { process.execPath = runtime; }
       });
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);

@@ -22,12 +22,15 @@ review, hooks, the operator console, skills and maintainer notes.
 
 ## Install in depth
 
-### 1. Install the CLI
+### 1. Install Desktop or the CLI
 
-Prerequisites: a Git working tree, `bun`, and `hc` (herdr-core) >= the `min_version` in the package file `src/core/terminal/herdr-core-pin.json` for host readiness; macOS/Linux also require `bash`,
+Prerequisites: a Git working tree and `hc` (herdr-core) >= the `min_version` in the package file `src/core/terminal/herdr-core-pin.json` for host readiness; macOS/Linux also require `bash`,
 while Windows requires Git for Windows (including its Bash and `usr/bin`
-tools). `jq` is optional. No Node.js required — the installer uses Bun >=
-1.4.0 as the runtime, installing or upgrading Bun first when needed.
+tools). `jq` is optional.
+
+The terminal installer installs Desktop, which includes Bun and the CLI. It moves
+a CLI from `bun add -g` aside and restores it if the installation fails. See
+[Desktop installation](../desktop/README.md#install).
 
 ```bash
 # macOS / Linux
@@ -37,9 +40,10 @@ curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/insta
 irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex
 ```
 
-With Bun >= 1.4.0 already on PATH, skip the shell installer. Package-manager-owned
-Bun installs fail closed with the matching upgrade command (`brew upgrade bun`)
-instead of overwriting manager-owned files.
+For a host without Desktop, such as a cloud session or Linux on arm64, install
+only the CLI. This needs Bun >= 1.4.0. Package-manager-owned Bun installs fail
+closed with the matching upgrade command (`brew upgrade bun`) instead of
+overwriting manager-owned files.
 
 ```bash
 bunx -p repo-harness@latest rh install     # Bun one-shot bootstrap
@@ -55,6 +59,9 @@ drain existing reviewers using the previous version and explicitly rebind termin
 endpoints. See [runtime cutover](https://github.com/aimpact-inc/repo-harness/blob/archive/docs-researches-20261004/docs/researches/20260909-herdr-runtime-cutover.md).
 
 ### 2. Bootstrap the host runtime
+
+The Desktop installer runs this step. Run it yourself after an installation of
+only the CLI, or to change the selected plugins.
 
 ```bash
 rh install
@@ -83,7 +90,8 @@ the install account's absolute `TEMP` directory plus native `System32` tools in 
 helpers do not rediscover tools from a caller's `PATH`; rerun
 `rh update` after relocating or replacing Git for Windows.
 
-The global bootstrap: installs the npm package as the global CLI, refreshes
+The global bootstrap: installs the npm package as the global CLI (Desktop
+supplies its own CLI and skips this part), refreshes
 repo-harness skill aliases, installs user-level hook adapters, and records the
 plugin selection. With no flag it installs core and the hard-dependency plugins
 that the host can run. Select optional plugins with `--plugins <ids>` and include

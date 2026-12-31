@@ -18,6 +18,7 @@ import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isRecord } from '../../core/evidence/is-record';
 import { shellQuote } from '../../core/shell-quote';
+import { isDesktopRuntime } from './desktop';
 import { PACKAGE_ROOT } from './package-root';
 import { readJsonOrEmpty } from './shared';
 import { bunGlobalPackageRoot } from './skill-projection';
@@ -103,7 +104,7 @@ function resolveHookRuntime(env: NodeJS.ProcessEnv): { bun: string; entry: strin
   if (root === null) throw new Error('Cannot resolve the Bun global repo-harness root: set HOME, USERPROFILE or BUN_INSTALL. Run bun add -g repo-harness.');
   const entry = resolvedHookPath(join(root, 'dist/hook-entry.js'), 'global bundle', constants.R_OK);
   const desktopBin = join(PACKAGE_ROOT, 'bin');
-  const separate = dirname(process.execPath) === desktopBin && entry !== join(PACKAGE_ROOT, 'dist', 'hook-entry.js');
+  const separate = isDesktopRuntime() && entry !== join(PACKAGE_ROOT, 'dist', 'hook-entry.js');
   const bun = separate
     ? Bun.which('bun', { PATH: (env.PATH ?? '').split(delimiter).filter(directory => resolve(directory) !== desktopBin).join(delimiter) }) ?? 'bun'
     : process.execPath;

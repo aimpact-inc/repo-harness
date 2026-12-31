@@ -40,13 +40,10 @@ minutes. The human job is one decision: **accept the change or not.**
 
 ## Quick start
 
-**Prerequisites:** a Git working tree and [Bun](https://bun.sh) ≥ 1.4.0 (the
-installer installs or upgrades it). The local profile also needs
-[`hc`](https://herdr.dev/) (herdr-core) ≥ 0.1.23. macOS and Linux need `bash`.
-Windows needs Git for Windows. Node.js is not necessary.
+Install Repo Harness Desktop to get the app, Bun, the global `rh` command and user-level Agent integration. Use a Git working tree. macOS and Linux need Bash. Windows needs Git for Windows. The local profile also uses [Herdr](https://herdr.dev/). The installer verifies the platform archive before it changes your installation.
 
 ```bash
-# 1. Install the CLI and user-level hook adapters
+# 1. Install Desktop and the Agent adapters
 curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.sh | sh
 ```
 
@@ -55,7 +52,12 @@ curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/insta
 irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex
 ```
 
-Already have Bun? Use `bunx -p repo-harness@latest rh install`. The default
+Rerun the terminal installer to replace Desktop and its bundled CLI. Set
+`REPO_HARNESS_VERSION` to pin a release. A release must include the native
+archive and its SHA-256 file. If the installer reports a PATH instruction,
+apply it before using `rh` in a new shell. Review pending hooks in your Agent.
+
+The default
 install has core and every hard-dependency plugin that your host can run. Use
 `--plugins <ids>` to set an exact list. `rh update` keeps that list.
 [Install profiles](docs/reference-configs/install-profiles.md)

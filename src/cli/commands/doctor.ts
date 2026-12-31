@@ -6,6 +6,7 @@
  * Never mutates.
  */
 
+import { desktopInstallerCommand, isDesktopRuntime } from '../installer/desktop';
 import { bunGlobalPackageRoot, expectedSkillProjections, skillLinkMatches, type SkillProjection } from '../installer/skill-projection';
 import { defaultPluginSelection, installStateStatus, readInstallState, type InstallState } from '../installer/install-profile';
 import {
@@ -340,7 +341,7 @@ function checkCliUpdate(target: DoctorTarget): DoctorCheckResult {
       id,
       describe,
       status: 'warn',
-      detail: `current=${CLI_VERSION}; latest=${latest.version}; agent_action=rh update --target ${target}`,
+      detail: `current=${CLI_VERSION}; latest=${latest.version}; agent_action=${isDesktopRuntime() ? desktopInstallerCommand() : `rh update --target ${target}`}`,
     };
   }
   return { id, describe, status: 'ok', detail: `current=${CLI_VERSION}; latest=${latest.version}` };

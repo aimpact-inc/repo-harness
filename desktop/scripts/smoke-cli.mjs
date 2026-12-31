@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { mkdirSync, rmSync } from "node:fs";
 import { devNull } from "node:os";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { version } from "../../package.json";
 
 export async function smoke(root, scratch) {
@@ -14,6 +15,24 @@ export async function smoke(root, scratch) {
   const full = Bun.spawnSync([cli[0], "--no-install", join(root, "src/cli/index.ts"), "--version"], { env, cwd: home });
   assert.equal(full.exitCode, 0);
   assert.equal(full.stdout.toString().trim(), version);
+  // The installer runs with this Bun. Its lock must work here, and a second run must say what it waits for.
+  const store = join(home, ".bun/install");
+  mkdirSync(store, { recursive: true });
+  const app = resolve(root, process.platform === "darwin" ? "../../.." : "..");
+  const target = join(home, "apps", basename(app));
+  mkdirSync(target, { recursive: true });
+  const install = () => Bun.spawnSync([cli[0], "--no-install", "--no-env-file", join(root, "desktop/install-host.mjs"), target], { env, cwd: home });
+  const lock = new Database(join(store, ".rh-install.lock"), { create: true });
+  lock.exec("PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE");
+  const second = install();
+  lock.close();
+  assert.notEqual(second.exitCode, 0);
+  assert.match(second.stderr.toString(), /Another installation is running\. Wait until it ends, then retry\./);
+  // Without the other run, the installer comes past the lock and refuses the directory that is not an app.
+  const alone = install();
+  assert.notEqual(alone.exitCode, 0);
+  assert.match(alone.stderr.toString(), /package\.json/);
+  rmSync(join(home, "apps"), { recursive: true });
   const proc = Bun.spawn([...cli, "operator", "serve", "--port", "0", "--exit-on-stdin-close"], {
     env, cwd: home, stdin: "pipe", stdout: "pipe", stderr: "inherit",
   });
