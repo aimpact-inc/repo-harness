@@ -164,7 +164,10 @@ describe('main automatic check boundary', () => {
   test('credential scan rejects before push and never prints matched bytes', () => {
     const root = fixture(); const secret = ['ghp_', 'A'.repeat(36)].join('');
     writeFileSync(join(root, 'feature.txt'), secret); git(root, 'add', '-A'); git(root, 'commit', '-m', 'unsafe candidate');
-    const r = invoke(root, 'fingerprint');
+    const identity = invoke(root, 'fingerprint', ['--format', 'sha']);
+    expect(identity.status).toBe(0);
+    expect(identity.stdout.trim()).toBe(git(root, 'rev-parse', 'HEAD'));
+    const r = invoke(root, 'pre-push');
     expect(r.status).not.toBe(0); expect(r.stderr).toContain('github-personal-token');
     expect(r.stderr).not.toContain(secret); expect(r.stdout).not.toContain(secret);
   });
@@ -172,7 +175,7 @@ describe('main automatic check boundary', () => {
     const root = fixture(), word = 'BEGIN';
     const lines = [`-----${word} PRIVATE KEY-----`, `-----${word} RSA-PSS PRIVATE KEY-----`, `-----${word} OPENSSH PRIVATE KEY-----`, `-----${word} PGP PRIVATE KEY BLOCK-----`, `-----${word} PGP SECRET KEY BLOCK-----`, `---- ${word} SSH2 ENCRYPTED PRIVATE KEY ----`];
     lines.forEach((line, at) => writeFileSync(join(root, `key-${at}.txt`), line)); git(root, 'add', '-A'); git(root, 'commit', '-m', 'unsafe candidate');
-    const r = invoke(root, 'fingerprint');
+    const r = invoke(root, 'pre-push');
     expect(lines.map((_, at) => r.stderr.includes(`pem-private-key in an added line of key-${at}.txt`))).toEqual(lines.map(() => true));
   });
   test('dirty candidate is refused before provider readback without erasing work', () => {
