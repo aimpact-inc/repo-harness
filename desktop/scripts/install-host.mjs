@@ -1,5 +1,5 @@
 // Invoked by the verified Desktop archive with its own Bun, before any host CLI is on PATH.
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -22,11 +22,85 @@ const manifest = dir => JSON.parse(readFileSync(join(dir, relative, "package.jso
 const refuse = path => { throw new Error(`Preserved existing path: ${path}. Check the installation before retrying.`); };
 const pkg = manifest(stage);
 if (pkg.name !== "repo-harness" || !pkg.version) throw new Error("Invalid Desktop package");
+const json = path => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+const real = path => { try { return realpathSync(path); } catch { return null; } };
+
+// This file exists only while a run exchanges files. It names the directories that hold the installation from before.
+const journal = join(dirname(bunGlobal), ".rh-exchange.json");
+function writeJournal(record) {
+  const draft = `${journal}.${process.pid}`;
+  writeFileSync(draft, JSON.stringify(record));
+  renameSync(draft, journal);
+}
+/** What a global Bun command changes: the manifest, the lock and the installed names. The Desktop link does not count. */
+function fingerprint(dir) {
+  const names = path => existsSync(path) ? readdirSync(path).sort() : [];
+  const modules = join(dir, "node_modules");
+  return JSON.stringify([
+    ...["package.json", "bun.lock", "bun.lockb"].map(file => existsSync(join(dir, file)) ? readFileSync(join(dir, file), "base64") : null),
+    ...names(modules).filter(name => name !== "repo-harness").map(name => name.startsWith("@") ? [name, names(join(modules, name))] : name),
+  ]);
+}
+/** Deletes the copy of the global packages that a run made. A copy that another process changed stays, and its path is returned. */
+function discardCopy(dir, print) {
+  if (!stat(dir)) return [];
+  if (fingerprint(dir) !== print) return [dir];
+  const own = join(dir, "node_modules/repo-harness");
+  if (stat(own)?.isSymbolicLink()) unlinkSync(own);
+  rmSync(dir, { recursive: true, force: true });
+  return [];
+}
+const removeEmpty = dir => { if (stat(dir)?.isDirectory() && readdirSync(dir).length === 0) rmdirSync(dir); };
+function running(pid) {
+  if (pid === process.pid) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
+}
+
+/** Puts back what a stopped run had moved. Each step looks at the files, so a stop in here is safe too. */
+function recover() {
+  if (!stat(journal)) return;
+  const record = json(journal);
+  if (!record || (record.saved && [record.saved, record.next].some(dir => dirname(dir) !== dirname(bunGlobal))) ||
+    dirname(record.candidate) !== dirname(record.backup) || !basename(dirname(record.candidate)).startsWith(".rh-install-")) refuse(journal);
+  if (running(record.pid)) throw new Error(`Another installation is running (process ${record.pid}). Wait until it ends, then retry.`);
+  const kept = [];
+  if (record.saved) {
+    const { saved, next, print } = record;
+    const displaced = join(saved, "displaced");
+    if (stat(join(saved, "global"))) {
+      if (stat(bunGlobal)) renameSync(bunGlobal, displaced);
+      renameSync(join(saved, "global"), bunGlobal);
+    }
+    for (const [name, text] of Object.entries(record.launchers)) {
+      const path = join(bin, name);
+      if (stat(path)?.isFile() && readFileSync(path, "utf8") === text) unlinkSync(path);
+    }
+    for (const name of readdirSync(join(saved, "bin"))) {
+      const path = join(bin, name);
+      if (stat(path)) {
+        renameSync(path, join(saved, `displaced-${name}`));
+        kept.push(join(saved, `displaced-${name}`));
+      }
+      renameSync(join(saved, "bin", name), path);
+    }
+    kept.push(...discardCopy(displaced, print), ...discardCopy(next, print));
+    removeEmpty(join(saved, "bin"));
+    removeEmpty(saved);
+  }
+  if (!stat(record.target) && stat(record.backup)) renameSync(record.backup, record.target);
+  if (stat(record.backup)) kept.push(record.backup);
+  // The stopped run copied the new app to this path and did not move it to its place.
+  rmSync(record.candidate, { recursive: true, force: true });
+  removeEmpty(dirname(record.candidate));
+  unlinkSync(journal);
+  console.log("An earlier installation stopped before its end. The files from before it are back.");
+  for (const path of kept) console.log(`Preserved from that installation: ${path}`);
+}
+recover();
+
 const previous = stat(target);
 if (previous && (!previous.isDirectory() || manifest(target).name !== pkg.name ||
   !existsSync(join(root, "desktop/cli.ts")))) refuse(target);
-const json = path => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
-const real = path => { try { return realpathSync(path); } catch { return null; } };
 
 // `bun add -g repo-harness` leaves a real directory that the global Bun manifest lists. Only that package can move.
 const migrate = Boolean(stat(link)?.isDirectory() && stat(bunGlobal).isDirectory() && json(join(link, "package.json"))?.name === pkg.name &&
@@ -87,12 +161,14 @@ function move(from, to) {
 }
 
 // Bun removes a package that its lock no longer lists, so the manifest and the lock must change together before the link
-// exists. Bun does this in a copy. The installation in use stays complete until the copy is ready.
+// exists. Bun does this in a copy. The installation in use stays complete until the copy is ready. The copy is a sibling
+// of the original, because the lock names a package from a local folder by its path relative to the global directory.
 function prepareBunGlobal() {
   const saved = mkdtempSync(join(dirname(bunGlobal), ".rh-previous-"));
-  const next = join(saved, "next");
+  const next = mkdtempSync(join(dirname(bunGlobal), ".rh-next-"));
   try {
     mkdirSync(join(saved, "bin"));
+    const original = fingerprint(bunGlobal);
     cpSync(bunGlobal, next, { recursive: true, verbatimSymlinks: true });
     const result = spawnSync(join(stage, relative, "bin", windows ? "bun.exe" : "bun"), ["remove", "-g", pkg.name], {
       cwd: next, encoding: "utf8",
@@ -102,12 +178,19 @@ function prepareBunGlobal() {
     if (result.status !== 0 || !manifest || manifest.dependencies?.[pkg.name] !== undefined || stat(join(next, "node_modules/repo-harness"))) {
       throw new Error(`Bun could not release the global repo-harness package: ${result.error?.message ?? result.stderr}`);
     }
-    return { saved, next };
+    return { saved, next, original, print: fingerprint(next) };
   } catch (error) {
-    // This run made the whole directory, and nothing has moved into it yet.
-    rmSync(saved, { recursive: true, force: true });
+    // This run made both directories, and nothing has moved into them yet.
+    for (const dir of [saved, next]) rmSync(dir, { recursive: true, force: true });
     throw error;
   }
+}
+
+/** Publishes the complete launcher in one step, and never over another file. */
+function writeLauncher(path, text) {
+  const draft = join(bin, `.${basename(path)}.${process.pid}`);
+  writeFileSync(draft, text, { mode: 0o755 });
+  try { linkSync(draft, path); } finally { unlinkSync(draft); }
 }
 
 run(stage, "--version");
@@ -116,17 +199,23 @@ mkdirSync(dirname(target), { recursive: true });
 const recovery = mkdtempSync(join(dirname(target), ".rh-install-"));
 const candidate = join(recovery, basename(stage));
 const backup = join(recovery, "previous");
+mkdirSync(dirname(bunGlobal), { recursive: true });
+const record = { pid: process.pid, target, candidate, backup, launchers, ...(global && { saved: global.saved, next: global.next, print: global.print }) };
 try {
   cpSync(stage, candidate, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
   if (mac && spawnSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidate]).status !== 0) {
     throw new Error("Desktop signature verification failed after copy");
   }
   mkdirSync(bin, { recursive: true });
+  writeJournal(record);
   if (previous) move(target, backup);
   move(candidate, target);
   if (global) {
     for (const name of oldBins) move(join(bin, name), join(global.saved, "bin", name));
     move(bunGlobal, join(global.saved, "global"));
+    if (fingerprint(join(global.saved, "global")) !== global.original) {
+      throw new Error("Another process changed the global Bun packages during the installation. Run the installer again.");
+    }
     move(global.next, bunGlobal);
   }
   mkdirSync(dirname(link), { recursive: true });
@@ -137,27 +226,55 @@ try {
   for (const [name, text] of Object.entries(launchers)) {
     const path = join(bin, name);
     if (!stat(path)) {
-      writeFileSync(path, text, { mode: 0o755, flag: "wx" });
+      writeLauncher(path, text);
       undo.push(() => unlinkSync(path));
     }
   }
-  const state = join(process.env.REPO_HARNESS_HOME || join(home, ".repo-harness"), "install-state.json");
-  run(target, existsSync(state) ? "update" : "install", "--no-external-skills");
+  // The new installation is complete. A stop in the host setup leaves it in use, and the next run updates it.
+  unlinkSync(journal);
+  // The CLI keeps this file in the home directory, also when REPO_HARNESS_HOME names another place.
+  run(target, existsSync(join(home, ".repo-harness/install-state.json")) ? "update" : "install", "--no-external-skills");
 } catch (error) {
   const failures = [];
-  for (const step of undo.reverse()) {
-    try { step(); } catch (failure) { failures.push(failure); }
-  }
-  console.error(`Installation stopped. Recovery directory: ${recovery}`);
+  const step = action => { try { action(); } catch (failure) { failures.push(failure); } };
+  step(() => writeJournal(record));
+  for (const action of undo.reverse()) step(action);
   if (failures.length) {
+    console.error(`Installation stopped. Recovery directory: ${recovery}`);
     if (global) console.error(`The previous CLI is in ${global.saved}`);
-    throw new AggregateError([error, ...failures], "Installation failed and the previous installation was not fully restored");
+    throw new AggregateError([error, ...failures], "Installation failed and the previous installation was not fully restored. Run the installer again to restore it");
   }
-  if (global) rmSync(global.saved, { recursive: true, force: true });
+  if (global) {
+    for (const path of discardCopy(global.next, global.print)) {
+      console.error(`Another process changed the global Bun packages during the installation. Its version is preserved at ${path}`);
+    }
+    removeEmpty(join(global.saved, "bin"));
+    removeEmpty(global.saved);
+  }
+  // The previous app is back at its place, so this directory holds only the copy that this run made.
+  rmSync(candidate, { recursive: true, force: true });
+  removeEmpty(recovery);
+  unlinkSync(journal);
   throw error;
 }
 console.log(`Installed ${target} with rh ${pkg.version}.`);
 if (global) console.log(`Previous CLI from bun add -g preserved at ${global.saved}`);
 if (previous) console.log(`Previous Desktop preserved at ${backup}`);
 else rmdirSync(recovery);
+
+// The installer ran the CLI with its own PATH. The next terminal has only the PATH of the user.
+const same = (a, b) => windows ? a.toLowerCase() === b.toLowerCase() : a === b;
+const userPath = (process.env.PATH ?? "").split(delimiter).filter(isAbsolute).map(dir => resolve(dir));
+const local = join(home, ".local/bin");
+const needed = [bin, ...(!windows && existsSync(join(local, "hc")) ? [local] : [])].filter(dir => !userPath.some(entry => same(entry, dir)));
+if (needed.length) {
+  console.log(windows ? `Add ${needed.join(delimiter)} to your user PATH.`
+    : `Add this line to your shell profile: export PATH=${needed.map(quote).join(":")}:"$PATH"`);
+}
+const own = userPath.findIndex(dir => same(dir, bin));
+for (const dir of userPath.slice(0, Math.max(own, 0))) {
+  for (const name of windows ? ["rh.exe", "rh.cmd", "rh.ps1"] : ["rh"]) {
+    if (existsSync(join(dir, name))) console.log(`Another rh comes first on your PATH: ${join(dir, name)}. Remove it, or put ${bin} before it.`);
+  }
+}
 console.log(`Run rh setup check and review the host hooks. CLI directory: ${bin}`);

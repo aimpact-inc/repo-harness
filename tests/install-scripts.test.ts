@@ -70,7 +70,37 @@ echo bad > "$2"
       );
       expect(dryRun.status, dryRun.stderr).toBe(0);
       expect(dryRun.stdout).toContain("DRY RUN:");
-      expect(dryRun.stdout).toMatch(/repo-harness-desktop-windows-(x64|arm64)\.zip/);
+      expect(dryRun.stdout).toContain("repo-harness-desktop-windows-x64.zip");
+      // No release has an archive for Windows on arm64.
+      const arm = spawnSync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(ROOT, "install.ps1")],
+        { cwd: ROOT, encoding: "utf-8", env: { ...process.env, REPO_HARNESS_DRY_RUN: "1", PROCESSOR_ARCHITEW6432: "ARM64" } },
+      );
+      expect(arm.status).not.toBe(0);
+      expect(arm.stderr.replace(/\s+/g, " ")).toContain("bun add -g repo-harness");
     }
+  });
+
+  test.skipIf(process.platform === "win32")("a release without a Desktop archive names the CLI installation", () => {
+    const home = mkdtempSync(join(tmpdir(), "rh-desktop-missing-"));
+    try {
+      writeFileSync(join(home, "curl"), "#!/bin/sh\nexit 22\n", { mode: 0o755 });
+      const result = spawnSync("sh", [join(ROOT, "install.sh")], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, REPO_HARNESS_DESKTOP_DIR: home } });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Nothing was installed.");
+      expect(result.stderr).toContain("bun add -g repo-harness && rh install");
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test("the READMEs link both installers, and the npm package carries them", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+    for (const name of ["README.md", "README.zh-CN.md"]) {
+      const readme = readFileSync(join(ROOT, name), "utf8");
+      expect(readme).toContain("curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.sh | sh");
+      expect(readme).toContain("irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex");
+    }
+    expect(pkg.files).toEqual(expect.arrayContaining(["install.sh", "install.ps1"]));
+    expect(pkg.engines.bun).toBe(">=1.4.0");
   });
 });

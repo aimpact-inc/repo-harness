@@ -60,6 +60,9 @@ endpoints. See [runtime cutover](https://github.com/aimpact-inc/repo-harness/blo
 
 ### 2. Bootstrap the host runtime
 
+The Desktop installer runs this step. Run it yourself after an installation of
+only the CLI, or to change the selected plugins.
+
 ```bash
 rh install
 ```
@@ -87,7 +90,8 @@ the install account's absolute `TEMP` directory plus native `System32` tools in 
 helpers do not rediscover tools from a caller's `PATH`; rerun
 `rh update` after relocating or replacing Git for Windows.
 
-The global bootstrap: installs the npm package as the global CLI, refreshes
+The global bootstrap: installs the npm package as the global CLI (Desktop
+supplies its own CLI and skips this part), refreshes
 repo-harness skill aliases, installs user-level hook adapters, and records the
 plugin selection. With no flag it installs core and the hard-dependency plugins
 that the host can run. Select optional plugins with `--plugins <ids>` and include

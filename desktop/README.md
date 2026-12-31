@@ -10,7 +10,7 @@ The installer checks the SHA-256 file, runs the bundled CLI, installs the app an
 
 Run the installer again to replace the app. It preserves the previous app and restores it if host setup fails. `rh update` refreshes the selected host integrations. The application supplies its own CLI and archctx, so `rh update --version` accepts only the version of the app.
 
-If the host has the CLI from `bun add -g repo-harness`, the installer moves it to a `.rh-previous-*` directory below `~/.bun/install` and prints the path. Other global Bun packages stay installed. If a step fails, the installer puts the previous CLI back. Delete that directory after you have verified the new installation. A global `archctx` stays; repo-harness does not use it. The installer refuses a launcher or a package directory that neither Bun nor Desktop created.
+If the host has the CLI from `bun add -g repo-harness`, the installer moves it to a `.rh-previous-*` directory below `~/.bun/install` and prints the path. Other global Bun packages stay installed. If a step fails, the installer puts the previous CLI back. If the installer is stopped while it moves files, run it again: it first puts the files back. A package that another process adds during a failed installation stays in a directory whose path the installer prints. Delete that directory after you have verified the new installation. A global `archctx` stays; repo-harness does not use it. The installer refuses a launcher or a package directory that neither Bun nor Desktop created.
 
 You can also open an extracted app without activating the terminal integration. For a terminal command in this case, use the included launcher from the target repository. On macOS, for example:
 
@@ -80,7 +80,7 @@ bun run package:macos --out /tmp/rh-nsh-pkg
 
 Each build produces `repo-harness-desktop-<os>-<arch>.tar.gz` or a Windows `.zip` and a matching `.sha256` file with the lowercase digest. The terminal installer expects both files on the same GitHub Release. The OS names are `macos`, `linux` and `windows`. The CPU names are `arm64` and `x64`. The installer stops if an asset is missing or the digest differs. Linux on arm64 has no archive. Use `bun add -g repo-harness` there.
 
-Each archive has a `licenses` directory with the license files of the linked Rust crates, the npm packages, the fonts and Bun. `index.json` in it lists each package. The files of Bun and the fonts are in `desktop/licenses`. Update them with the version that they belong to.
+Each archive has a `licenses` directory with the license files of the linked Rust crates, the npm packages, the fonts and Bun. `index.json` in it lists each package, also those of the bundled CLI. A package that names its license and ships no text gets the standard text from `desktop/licenses/spdx`. The package step refuses an archive with a package that has no text or no entry. The files of Bun and the fonts are in `desktop/licenses`. Update them with the version that they belong to.
 
 ## Verify the package
 

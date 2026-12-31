@@ -61,7 +61,7 @@ try {
   }
   const licenses = mac ? "Contents/Resources/licenses" : "licenses";
   installRuntime(join(app, runtime));
-  writeLicenses(join(app, licenses));
+  writeLicenses(join(app, licenses), join(app, runtime));
   if (mac) {
     run(stage, "codesign", "--force", "--sign", "-", app);
   }
@@ -75,7 +75,7 @@ try {
       const { macos } = await Bun.file(join(desktop, "nsh.json")).json();
       checkMacosMinimum(join(unpacked, name), macos.infoPlist.LSMinimumSystemVersion);
     }
-    checkLicenses(join(unpacked, name, licenses));
+    checkLicenses(join(unpacked, name, licenses), join(unpacked, name, runtime));
     await smoke(join(unpacked, name, runtime), unpacked);
   } finally {
     rmSync(unpacked, { recursive: true, force: true });

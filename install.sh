@@ -29,9 +29,10 @@ case "$(uname -m)" in
   x86_64|amd64) arch=x64 ;;
   *) arch=none ;;
 esac
+cli="Install the CLI with Bun: bun add -g repo-harness && rh install"
 # These hosts have the CLI only.
 case "$os-$arch" in
-  linux-arm64|*-none) die "No Desktop archive for $(uname -sm). Install the CLI with Bun: bun add -g repo-harness && rh install" ;;
+  linux-arm64|*-none) die "No Desktop archive for $(uname -sm). $cli" ;;
 esac
 asset="repo-harness-desktop-$os-$arch.tar.gz"
 if [ "${REPO_HARNESS_DRY_RUN:-0}" = 1 ]; then
@@ -44,7 +45,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/rh-desktop.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 for item in "$asset.sha256" "$asset"; do
-  curl --proto '=https' --proto-redir '=https' -fsSL "$url/$item" -o "$work/$item" || die "Cannot download $item for $version. No application was installed."
+  curl --proto '=https' --proto-redir '=https' -fsSL "$url/$item" -o "$work/$item" ||
+    die "Cannot download $item for $version. Nothing was installed. Releases before 0.46.0 have no Desktop archive. $cli"
 done
 if command -v sha256sum >/dev/null; then
   actual=$(sha256sum "$work/$asset")
@@ -57,7 +59,3 @@ if [ "$os" = macos ]; then
   /usr/bin/codesign --verify --deep --strict "$work/$name"
 fi
 "$work/$runtime/bin/bun" --no-install --no-env-file "$work/$runtime/desktop/install-host.mjs" "$parent/$name"
-case ":$PATH:" in
-  *":${BUN_INSTALL:-$HOME/.bun}/bin:"*) ;;
-  *) printf '%s\n' 'Add this line to your shell profile: export PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"' ;;
-esac

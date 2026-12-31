@@ -25,6 +25,8 @@ source:
   exclude:
     - desktop/cli.ts
     - desktop/scripts/install-host.mjs
+    - desktop/scripts/licenses.mjs
+    - desktop/scripts/macos-minimum.mjs
     - desktop/scripts/package.mjs
     - desktop/scripts/smoke-cli.mjs
   entrypoints:

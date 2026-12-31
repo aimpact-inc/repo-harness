@@ -18,7 +18,7 @@ let link: string;
 function env(): NodeJS.ProcessEnv {
   return {
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: home, TMP: home,
-    HOME: home, USERPROFILE: home, BUN_INSTALL: join(home, ".bun"), REPO_HARNESS_HOME: join(home, ".repo-harness"),
+    HOME: home, USERPROFILE: home, BUN_INSTALL: join(home, ".bun"), REPO_HARNESS_HOME: join(home, "separate-harness-home"),
   };
 }
 
@@ -30,11 +30,19 @@ function writeCli(root: string, version: string): void {
   }));
   // The file "fail" in HOME makes one command fail.
   writeFileSync(join(root, "src/cli/index.ts"), `#!/usr/bin/env bun
-import { appendFileSync, existsSync, readFileSync } from "fs";
+import { spawnSync } from "child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 const command = process.argv[2];
 appendFileSync(join(homedir(), "calls"), "${version} " + process.argv.slice(2).join(" ") + "\\n");
+const packages = join(homedir(), "add-during-" + command);
+if (existsSync(packages)) spawnSync(process.execPath, ["add", "-g", readFileSync(packages, "utf8")]);
+const hc = join(homedir(), "hc-from-install");
+if (command === "install" && existsSync(hc)) {
+  mkdirSync(join(homedir(), ".local/bin"), { recursive: true });
+  writeFileSync(join(homedir(), ".local/bin/hc"), "#!/bin/sh\\necho hc\\n", { mode: 0o755 });
+}
 const fail = join(homedir(), "fail");
 if (existsSync(fail) && readFileSync(fail, "utf8") === command) process.exit(7);
 if (command === "--version") console.log("${version}");
@@ -61,8 +69,8 @@ function stageApp(version: string): void {
   }
 }
 
-function install(): { status: number | null; output: string } {
-  const result = spawnSync(process.execPath, ["--no-install", "--no-env-file", join(runtime, "desktop/install-host.mjs"), target], { encoding: "utf8", env: env(), cwd: home });
+function install({ preload = [] as string[], extra = {} as NodeJS.ProcessEnv } = {}): { status: number | null; output: string } {
+  const result = spawnSync(process.execPath, ["--no-install", "--no-env-file", ...preload, join(runtime, "desktop/install-host.mjs"), target], { encoding: "utf8", env: { ...env(), ...extra }, cwd: home });
   return { status: result.status, output: result.stdout + result.stderr };
 }
 
@@ -194,6 +202,102 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     fail(`rm '${hook}'`);
     symlinkSync(text, hook);
     expect(snapshot()).toEqual(before);
+  }, 60_000);
+
+  test("a stop after any moved file loses nothing, and the next run continues", () => {
+    // Ends the installer without cleanup after its n-th rename.
+    const preload = join(home, "stop.ts");
+    writeFileSync(preload, `import fs, { renameSync } from "node:fs";
+import { mock } from "bun:test";
+let left = Number(process.env.STOP_AFTER);
+const real = renameSync;
+mock.module("node:fs", () => ({ ...fs, renameSync(from: string, to: string) { real(from, to); if (--left === 0) process.kill(process.pid, "SIGKILL"); } }));
+`);
+    installGlobalCli();
+    const before = snapshot();
+    const globalBefore = snapshot(global).map(line => line.slice(global.length));
+    let stops = 0;
+    for (;;) {
+      const stopped = install({ preload: ["--preload", preload], extra: { STOP_AFTER: String(stops + 1) } });
+      if (stopped.status === 0) break;
+      stops += 1;
+      expect(existsSync(join(home, ".bun/install/.rh-exchange.json")), `stop ${stops}`).toBe(true);
+      // The next run first puts everything back. This one then ends before it changes the host.
+      writeFileSync(join(home, "fail"), "--version");
+      const next = install();
+      rmSync(join(home, "fail"));
+      expect(next.output).toContain("The files from before it are back");
+      expect(snapshot(), `stop ${stops}`).toEqual(before);
+      expect(rh()).toBe("0.45.0");
+      rmSync(target, { recursive: true, force: true });
+    }
+    // The record, two or four old commands, the app, the old packages and their replacement.
+    expect(stops).toBe(WINDOWS ? 8 : 6);
+    expect(rh()).toBe("0.46.0");
+    const saved = readdirSync(join(home, ".bun/install")).filter(name => name.startsWith(".rh-"));
+    expect(saved).toHaveLength(1);
+    const kept = join(home, ".bun/install", saved[0]!, "global");
+    expect(snapshot(kept).map(line => line.slice(kept.length))).toEqual(globalBefore);
+  }, 120_000);
+
+  test("keeps a package that another process adds during a host setup that fails", () => {
+    installGlobalCli();
+    const before = snapshot(global);
+    const late = pack("late", root => writeFileSync(join(root, "package.json"), '{"name":"late","version":"1.0.0"}'));
+    writeFileSync(join(home, "add-during-install"), late);
+    writeFileSync(join(home, "fail"), "install");
+    const result = install();
+    expect(result.status).not.toBe(0);
+    expect(snapshot(global)).toEqual(before);
+    expect(rh()).toBe("0.45.0");
+    const saved = /Its version is preserved at (.*)/.exec(result.output)?.[1];
+    expect(saved, result.output).toBeDefined();
+    expect(existsSync(join(saved!, "node_modules/late/package.json"))).toBe(true);
+  }, 60_000);
+
+  test.skipIf(WINDOWS)("stops when another process adds a package while Bun prepares the copy", () => {
+    installGlobalCli();
+    const late = pack("late", root => writeFileSync(join(root, "package.json"), '{"name":"late","version":"1.0.0"}'));
+    const bun = join(runtime, "bin/bun");
+    const real = realpathSync(bun);
+    rmSync(bun);
+    writeFileSync(bun, `#!/bin/sh\nif [ "$1" = remove ]; then env -u BUN_INSTALL_GLOBAL_DIR -u BUN_INSTALL_BIN '${real}' add -g '${late}'; fi\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const result = install();
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain("Another process changed the global Bun packages");
+    expect(rh()).toBe("0.45.0");
+    expect(existsSync(join(global, "node_modules/late/package.json"))).toBe(true);
+    expect(readdirSync(join(home, ".bun/install")).filter(name => name.startsWith(".rh-"))).toEqual([]);
+  }, 60_000);
+
+  test("moves a CLI beside a global package from a local folder", () => {
+    installGlobalCli();
+    const folder = join(home, "folder");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "package.json"), '{"name":"folder","version":"1.0.0"}');
+    bunGlobal("add", "-g", folder);
+    const result = install();
+    expect(result.status, result.output).toBe(0);
+    expect(rh()).toBe("0.46.0");
+    expect(JSON.parse(readFileSync(join(global, "node_modules/folder/package.json"), "utf8")).name).toBe("folder");
+    bunGlobal("add", "-g", pack("later", root => writeFileSync(join(root, "package.json"), '{"name":"later","version":"1.0.0"}')));
+    expect(rh()).toBe("0.46.0");
+  }, 60_000);
+
+  test.skipIf(WINDOWS)("names every directory that a new terminal needs, and another rh that comes first", () => {
+    writeFileSync(join(home, "hc-from-install"), "");
+    const first = install();
+    const line = /Add this line to your shell profile: (.*)/.exec(first.output)?.[1];
+    expect(line, first.output).toBeDefined();
+    const shell = spawnSync("/bin/sh", ["-c", `${line}\ncommand -v rh; command -v hc`], { encoding: "utf8", env: { HOME: home, PATH: "/usr/bin:/bin" } });
+    expect(shell.stdout.trim().split("\n")).toEqual([join(bin, "rh"), join(home, ".local/bin/hc")]);
+
+    const other = join(home, "npm");
+    mkdirSync(other);
+    writeFileSync(join(other, "rh"), "#!/bin/sh\n", { mode: 0o755 });
+    const second = install({ extra: { PATH: [other, bin, join(home, ".local/bin"), process.env.PATH].join(":") } });
+    expect(second.output).not.toContain("shell profile");
+    expect(second.output).toContain(`Another rh comes first on your PATH: ${join(other, "rh")}`);
   }, 60_000);
 
   test("restores the previous app when the update fails", () => {

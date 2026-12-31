@@ -134,7 +134,9 @@ if ($PackageVersion -eq "latest") {
 } else {
   throw "Expected a release version such as 0.46.0"
 }
-$Asset = "repo-harness-desktop-windows-$(Get-NodeBootstrapArch).zip"
+$Cli = "Install the CLI with Bun: bun add -g repo-harness; rh install"
+if ((Get-NodeBootstrapArch) -ne "x64") { throw "No Desktop archive for Windows on arm64. $Cli" }
+$Asset = "repo-harness-desktop-windows-x64.zip"
 $Destination = Join-Path $env:LOCALAPPDATA "Programs\Repo Harness"
 if ($env:REPO_HARNESS_DRY_RUN -eq "1") {
   Write-Host "DRY RUN: $Url/$Asset -> $Destination"
@@ -144,8 +146,12 @@ $Work = Join-Path ([IO.Path]::GetTempPath()) ("rh-desktop-" + [guid]::NewGuid().
 New-Item -ItemType Directory -Path $Work | Out-Null
 try {
   $Zip = Join-Path $Work $Asset
-  Invoke-WebRequest -UseBasicParsing -Uri "$Url/$Asset.sha256" -OutFile "$Zip.sha256"
-  Invoke-WebRequest -UseBasicParsing -Uri "$Url/$Asset" -OutFile $Zip
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri "$Url/$Asset.sha256" -OutFile "$Zip.sha256"
+    Invoke-WebRequest -UseBasicParsing -Uri "$Url/$Asset" -OutFile $Zip
+  } catch {
+    throw "Cannot download $Asset for ${PackageVersion}: $($_.Exception.Message) Nothing was installed. Releases before 0.46.0 have no Desktop archive. $Cli"
+  }
   if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash -ne (Get-Content "$Zip.sha256" -Raw).Trim()) {
     throw "Desktop archive checksum mismatch"
   }
@@ -154,8 +160,6 @@ try {
   $env:REPO_HARNESS_NODE_BIN = Install-CompatibleNode
   & "$Runtime\bin\bun.exe" --no-install --no-env-file "$Runtime\desktop\install-host.mjs" $Destination
   if ($LASTEXITCODE -ne 0) { throw "Desktop integration failed" }
-  $Bin = if ($env:BUN_INSTALL) { Join-Path $env:BUN_INSTALL "bin" } else { Join-Path $HOME ".bun\bin" }
-  if (($env:Path -split ";") -notcontains $Bin) { Write-Host "Add $Bin to your user PATH." }
 } finally {
   Remove-Item -LiteralPath $Work -Recurse -Force
 }

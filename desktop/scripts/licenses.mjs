@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 const desktop = resolve(import.meta.dir, "..");
 const NAME = /^(licen[sc]e|copying|copyright|notice|unlicense|third[-_]party)/i;
+const TEXT = /^(licen[sc]e|copying|unlicen[sc]e)/i;
 // The app draws these icons, so their files must be there and not only an SPDX name.
 const REQUIRED = { "kubai-icons-nsh": ["LICENSE", "THIRD-PARTY-NOTICES.txt"] };
 
@@ -31,60 +32,99 @@ export function cargoPackages(manifest) {
   return metadata.packages.filter(pkg => linked.has(pkg.id)).map(pkg => {
     const dir = dirname(pkg.manifest_path);
     const named = pkg.license_file ? [resolve(dir, pkg.license_file)] : [];
-    return { kind: "cargo", name: pkg.name, version: pkg.version, license: pkg.license, source: pkg.repository, local: pkg.source === null, files: [...new Set([...named, ...licenseFiles(dir)])] };
+    return { kind: "cargo", name: pkg.name, version: pkg.version, license: pkg.license, source: pkg.repository, authors: pkg.authors, local: pkg.source === null, files: [...new Set([...named, ...licenseFiles(dir)])] };
   // The native module of this repository and the generated runner are local crates without a license of their own.
   }).filter(({ local, license, files }) => !local || license || files.length);
 }
 
-/** The production npm packages that the NSH bundle can include. */
+/** The production npm packages that the package.json of `root` needs, as Node resolves them. */
 export function npmPackages(root) {
   const found = new Map();
-  const visit = (name, from) => {
+  const visit = (name, from, optional = false) => {
     let dir = from;
     while (!existsSync(join(dir, "node_modules", name, "package.json"))) {
+      if (dirname(dir) === dir && optional) return;
       if (dirname(dir) === dir) throw new Error(`${name} is not installed for ${from}`);
       dir = dirname(dir);
     }
     dir = join(dir, "node_modules", name);
     if (found.has(dir)) return;
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-    found.set(dir, { kind: "npm", name, version: pkg.version, license: pkg.license, source: pkg.repository?.url ?? pkg.repository, files: licenseFiles(dir) });
-    for (const dep of Object.keys(pkg.dependencies ?? {})) visit(dep, dir);
+    found.set(dir, { kind: "npm", name: pkg.name, version: pkg.version, license: pkg.license, source: pkg.repository?.url ?? pkg.repository, authors: [pkg.author?.name ?? pkg.author].filter(Boolean), files: licenseFiles(dir) });
+    needs(pkg, dir);
   };
-  for (const name of Object.keys(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).dependencies)) visit(name, root);
+  // Bun installs an optional dependency, such as a native module, only for the host that it fits.
+  const needs = (pkg, dir) => {
+    const names = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.optionalDependencies ?? {}), ...Object.keys(pkg.peerDependencies ?? {})];
+    for (const name of new Set(names)) visit(name, dir, pkg.dependencies?.[name] === undefined || pkg.optionalDependencies?.[name] !== undefined);
+  };
+  needs(JSON.parse(readFileSync(join(root, "package.json"), "utf8")), root);
   return [...found.values()];
 }
 
 // NSH generates this Cargo workspace for the native modules and builds the release runner from it.
 const workspace = join(desktop, ".nsh/rust/Cargo.toml");
 
-export function writeLicenses(out, packages = [...cargoPackages(workspace), ...npmPackages(desktop)]) {
+/** The standard text for a package that names its license and ships no text. Null when `licenses/spdx` has no text for it. */
+function standardText({ name, version, license, source, authors }) {
+  const id = String(license ?? "").match(/[\w.+-]+/g)?.find(word => existsSync(join(desktop, "licenses/spdx", `${word}.txt`)));
+  if (!id) return null;
+  return { file: `LICENSE-${id}.txt`, text: [
+    `${name} ${version} names the license "${license}" and ships no license text.`,
+    ...(authors?.length ? [`Authors: ${authors.join(", ")}`] : []), ...(source ? [`Source: ${source}`] : []),
+    `The standard text of ${id} follows.`, "", readFileSync(join(desktop, "licenses/spdx", `${id}.txt`), "utf8"),
+  ].join("\n") };
+}
+
+/** `runtime` is the directory of the packaged CLI. Its packages are not those of the app. */
+export function writeLicenses(out, runtime, packages = [...cargoPackages(workspace), ...npmPackages(desktop), ...npmPackages(runtime)]) {
   mkdirSync(out);
-  const index = packages.map(({ files, local, ...pkg }) => {
-    const dir = `${pkg.kind}/${pkg.name.replace("/", "+")}-${pkg.version}`;
-    if (files.length) mkdirSync(join(out, dir), { recursive: true });
-    return { ...pkg, files: files.map(file => {
+  const unique = new Map(packages.map(pkg => [`${pkg.kind}/${pkg.name.replace("/", "+")}-${pkg.version}`, pkg]));
+  const index = [...unique].map(([dir, { files, local, ...pkg }]) => {
+    mkdirSync(join(out, dir), { recursive: true });
+    const copied = files.map(file => {
       copyFileSync(file, join(out, dir, basename(file)));
       return `${dir}/${basename(file)}`;
-    }) };
+    });
+    const standard = files.some(file => TEXT.test(basename(file))) ? null : standardText(pkg);
+    if (standard) {
+      writeFileSync(join(out, dir, standard.file), standard.text);
+      copied.push(`${dir}/${standard.file}`);
+    }
+    return { ...pkg, files: copied };
   });
   // Bun and the fonts have no package that carries their license.
-  for (const file of readdirSync(join(desktop, "licenses"))) {
+  for (const file of ownTexts()) {
     copyFileSync(join(desktop, "licenses", file), join(out, file));
     index.push({ kind: "file", name: file.replace(/-(LICENSE|OFL)\..+$/, ""), files: [file] });
   }
   writeFileSync(join(out, "index.json"), JSON.stringify(index, null, 1) + "\n");
 }
 
-export function checkLicenses(out) {
+const ownTexts = () => readdirSync(join(desktop, "licenses"), { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
+
+/** Every package directory below `root`, found from the files and not from the dependency graph that wrote the index. */
+function installedPackages(root) {
+  const modules = join(root, "node_modules");
+  if (!existsSync(modules)) return [];
+  const names = readdirSync(modules).flatMap(name => name.startsWith("@") ? readdirSync(join(modules, name)).map(child => `${name}/${child}`) : name);
+  return names.map(name => join(modules, name)).filter(dir => existsSync(join(dir, "package.json")))
+    .flatMap(dir => [JSON.parse(readFileSync(join(dir, "package.json"), "utf8")), ...installedPackages(dir)]);
+}
+
+export function checkLicenses(out, runtime) {
   const index = JSON.parse(readFileSync(join(out, "index.json"), "utf8"));
   const missing = index.flatMap(pkg => pkg.files.filter(file => !existsSync(join(out, file)) || statSync(join(out, file)).size === 0));
-  for (const pkg of index) if (!pkg.files.length && !pkg.license) missing.push(`a license for ${pkg.name} ${pkg.version}`);
+  for (const pkg of index) {
+    if (pkg.kind !== "file" && !pkg.files.some(file => TEXT.test(basename(file)))) missing.push(`a license text for ${pkg.name} ${pkg.version} (${pkg.license})`);
+  }
+  const listed = new Set(index.map(pkg => `${pkg.name} ${pkg.version}`));
+  for (const pkg of installedPackages(runtime)) if (!listed.has(`${pkg.name} ${pkg.version}`)) missing.push(`an entry for ${pkg.name} ${pkg.version}`);
   for (const [name, files] of Object.entries(REQUIRED)) {
     const present = index.filter(pkg => pkg.name === name).flatMap(pkg => pkg.files.map(file => basename(file)));
     for (const file of files) if (!present.includes(file)) missing.push(`${name}/${file}`);
   }
-  for (const file of readdirSync(join(desktop, "licenses"))) if (!existsSync(join(out, file))) missing.push(file);
+  for (const file of ownTexts()) if (!existsSync(join(out, file))) missing.push(file);
   if (missing.length) throw new Error(`The archive has no license file: ${[...new Set(missing)].join(", ")}`);
   console.log(`Verified the licenses of ${index.length} bundled packages`);
 }
