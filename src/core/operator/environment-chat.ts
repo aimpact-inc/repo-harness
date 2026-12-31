@@ -454,6 +454,20 @@ function curlSpans(text: string): RedactionSpan[] {
 /** The part of a line that a reader sees as the value: without a comment after it. */
 const withoutComment = (value: string) => value.replace(/(?:^|[ \t]+)#(?:[ \t].*)?$/u, '').trimEnd();
 
+// A mask of an earlier redaction and the end of its sentence, for example `token=[redacted]. Run: x`.
+const MASKED = /^\[redacted\]\.?(?=\s|$)/iu;
+/** True for a list or an object, which `flowValues` reads. In `[a]b`, the brackets are only a part of the value. */
+function bracketed(value: string): boolean {
+  if (!/^(?:\[|\{(?:$|[\s"'}]|[\w.$-]+[ \t]*:))/u.test(value)) return false;
+  if (MASKED.test(value)) return true;
+  let depth = 0;
+  for (const { 0: part, index } of value.matchAll(/"(?:[^"\\]|\\.)*"|'[^']*'|[[\]{}]/gu)) {
+    if (part === '[' || part === '{') depth++;
+    else if (part.length === 1 && --depth === 0) return /^[\s,;)\]}]*$/u.test(value.slice(index + 1));
+  }
+  return true;
+}
+
 /** A value with its name. `start` and `end` are places in the text. */
 interface NamedValue {
   readonly name: string;
@@ -529,7 +543,7 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
       const { first, end } = lines[at]!;
       const start = first + /^(?:-[ \t]+)*/u.exec(text.slice(first, end))![0].length;
       const last = lastLine(at, dash);
-      if (start < end && entryAt(start, end)?.spaced !== true && !/^[[{]/u.test(text.slice(start, end))) add(name, start, lines[last]!.end);
+      if (start < end && entryAt(start, end)?.spaced !== true && !bracketed(withoutComment(text.slice(start, end)))) add(name, start, lines[last]!.end);
       at = filled(last + 1);
     }
     return index;
@@ -580,8 +594,7 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
         const word = HEADER_WORD.test(value) || name.length === 6 && /^[^\s=]+=/u.test(value);
         if (HEADER_PLAIN.test(value) && !/^\d{4}/u.test(value) && lastLine(index, column) === index || usual && !word && first !== place && !(nested && index === 0) || !name.includes('-') && first !== place && PROSE.test(value)) break;
       } else {
-        // The other scans find a list and an object.
-        if (shown.startsWith('[') || /^\{(?:$|[\s"'}]|[\w.$-]+[ \t]*:)/u.test(shown)) break;
+        if (bracketed(shown)) break;
         const quote = /^["']/u.exec(value)?.[0];
         YAML_SINGLE.lastIndex = start;
         const single = quote === "'" ? YAML_SINGLE.exec(text)?.[0].length ?? 0 : 0;
@@ -608,8 +621,8 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
 function flowValues(text: string, { strings, unsure, comments }: ReturnType<typeof textStrings>): { items: Set<number>; values: NamedValue[] } {
   const items = new Set<number>();
   const values: NamedValue[] = [];
-  // The open brackets. A list has the secret name that it belongs to, or `''`.
-  let stack: { list: boolean; name: string }[] = [];
+  // The open brackets. A list has the secret name that it belongs to, or `''`. `owner` is the secret name before the bracket.
+  let stack: { list: boolean; name: string; owner: string }[] = [];
   let [string, comment, from] = [0, 0, 0];
   // The value without quotes that is open, and its name.
   let name = '';
@@ -679,14 +692,16 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
       at = rest === undefined ? lineRest(at) : at + rest;
       continue;
     } else if (char === '[' || char === '{') {
-      const list = named(at);
+      const list = MASKED.test(text.slice(at, at + 16)) ? '' : named(at);
       close(at);
       const inner = char === '{' ? '' : secretList(list) ? list : top?.list === true ? top.name : '';
-      stack.push({ list: char === '[', name: inner });
+      stack.push({ list: char === '[', name: inner, owner: secretName(list) ? list : top?.list === true ? top.name : inner });
       if (inner !== '') [name, value] = [inner, at + 1];
     } else if (char === ']' || char === '}') {
       close(at);
-      stack.pop();
+      const owner = stack.pop()?.owner ?? '';
+      // In `[a]b`, the brackets are only a part of the value.
+      if (owner !== '' && /^(?:[^\s,;:)\]}]|:\S)/u.test(text.slice(at + 1, at + 3))) [name, value] = [owner, at + 1];
     } else if (char === ',') {
       close(at);
       if (top?.list === true && top.name !== '') [name, value] = [top.name, at + 1];

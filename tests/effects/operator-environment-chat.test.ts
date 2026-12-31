@@ -368,6 +368,14 @@ describe('environment chat contract', () => {
       ['{password: ${PW}, token: hunter2}', '{password: ${PW}, token: [REDACTED]}'],
       ['see `Authorization: a hunter2`', 'see `Authorization: [REDACTED]`'],
       ['x-api-key: [a\n  hunter2]\nb: c', 'x-api-key: [REDACTED]\nb: c'],
+      ...['[a]', '[]', '{}', '[a]:', '{{X}}'].flatMap(start => [
+        [`Token: ${start}hunter2`, 'Token: [REDACTED]'],
+        [`a: b\ntoken: ${start}hunter2\nc: d`, 'a: b\ntoken: [REDACTED]\nc: d'],
+        [JSON.stringify({ headers: [`apikey: ${start}hunter2`] }), '{"headers":["apikey: [REDACTED]"]}'],
+      ] as const),
+      ['token: [redacted]hunter2', 'token: [REDACTED]'],
+      ['password: {a: b}hunter2', 'password: [REDACTED]'],
+      ['{token: []hunter2, a: b}', '{token: [][REDACTED], a: b}'],
       ['x-api-key: |#hunter2', 'x-api-key: [REDACTED]'],
       ['x-api-key: | # hunter2', 'x-api-key: [REDACTED]'],
       [`ab''", env._authToken = '# hunter2:' }`, `ab''", env._authToken = '[REDACTED]' }`],
@@ -376,7 +384,7 @@ describe('environment chat contract', () => {
       ['password="a"b"hunter2"', 'password="[REDACTED]"[REDACTED]"[REDACTED]"'],
       ["client_secret = '''a hunter2 token=", "client_secret = '''[REDACTED]"],
     ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
-    for (const plain of ['{"hotkey":"ctrl+k","monkey":"example"}', `a = 'token=' # c\nn = "password: "`, "'home.problem.key': 'Problem'"]) {
+    for (const plain of ['{"hotkey":"ctrl+k","monkey":"example"}', `a = 'token=' # c\nn = "password: "`, 'failed: token=[redacted]. Run: rh upgrade', 'token: [redacted]. Run it again', "'home.problem.key': 'Problem'"]) {
       expect(publicEnvironmentChatText(plain, null)).toBe(plain);
     }
     const start = performance.now();
