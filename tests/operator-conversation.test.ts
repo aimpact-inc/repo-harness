@@ -181,6 +181,10 @@ describe('conversation text filter', () => {
     'redis://:SYNTH_VALUE@cache.example.invalid:6379/0', 'https://SYNTHVALUE0123456789abc@github.com/o/r.git',
     'https://hooks.slack.com/triggers/T0/1/SYNTH_VALUE', 'https://hooks.zapier.com/hooks/catch/1/SYNTH_VALUE/',
     'https://x.webhook.office.com/webhookb2/a/IncomingWebhook/SYNTH_VALUE/c', 'https://api.telegram.org/file/bot123456789:SYNTH_VALUE/x.jpg',
+    'pip install --extra-index-url https://SYNTHVALUE0123456789abc:@pypi.example.invalid/acme/', 'sql.Open("mysql", "root:SYNTH_VALUE@tcp(127.0.0.1:3306)/app")',
+    'ENV SECRET_KEY SYNTH_VALUE', 'ENV SECRET_KEY_BASE SYNTH_VALUE', 'https://outlook.office.com/webhook/a@b/IncomingWebhook/SYNTH_VALUE/c',
+    'https://open.feishu.cn/open-apis/bot/v2/hook/SYNTH_VALUE', 'https://maker.ifttt.com/trigger/x/with/key/SYNTH_VALUE', 'https://cam.example.invalid/login?user=admin&pwd=SYNTH_VALUE',
+    'const token = "SYNTH_VALUE";', '{"token": "SYNTH_VALUE", "name": "x"}', 'api_key, api_secret = "abc", "SYNTH_VALUE"',
   ];
   test.each(leaks)('masks %j in a message and in a pane', leak => {
     const text = `Before\n${leak}`;
@@ -317,7 +321,7 @@ describe('conversation text filter', () => {
   }, 5_000);
 
   test('keeps ordinary prose, code and repository paths', () => {
-    const text = 'GET /pm-chat https://docs.example.com:3000/guide?p=1#section /Users/First Last/project/src/index.ts\nendpoint: staging\n50%/60% task-0b0b0b0b-1111-2222-3333-444444444444-w 0123456789abcdef0123456789abcdef01234567\nRead src/core/operator/conversation.ts (#4358).\n// Keep the order.\nreturn <View>{a / b}</View>;\nimport x from "../../y";\nuse nsh@1.2.3 at ce5151479';
+    const text = 'GET /pm-chat https://docs.example.com:3000/guide?p=1#section /Users/First Last/project/src/index.ts\nendpoint: staging\n50%/60% task-0b0b0b0b-1111-2222-3333-444444444444-w 0123456789abcdef0123456789abcdef01234567\nRead src/core/operator/conversation.ts (#4358).\n// Keep the order.\nreturn <View>{a / b}</View>;\nimport x from "../../y";\nuse nsh@1.2.3 at ce5151479\nSee https://github.com/o/r/blob/main/src/cli/hook/route.ts and git@github.com:o/r.git, npm:react@latest, metadata:string';
     expect(partsOf(said(text))).toEqual([{ kind: 'text', text, truncated: false }]);
   });
 });

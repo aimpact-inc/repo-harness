@@ -23,8 +23,9 @@ const carriers = (label: string, spaced: string): readonly RegExp[] => [
   /\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]+|\d{6,}:[A-Za-z0-9_-]{25,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/u,
 ];
 const CREDENTIAL_CARRIERS = carriers(`${SECRET_LABEL}|endpoint|connection`, String.raw`[\w-]*`);
-// In prose the label ends its word, so a host name such as `secret-host` is no label. A CLI option can have a suffix.
-const SECRET_CARRIERS = [...carriers(SECRET_LABEL, ''), new RegExp(String.raw`(?:^|\s)--?[\w-]*(?:${SECRET_LABEL})[\w-]*[ \t]+(?=["'\w])`, 'iu')];
+// In prose the label ends its word, so a host name such as `secret-host` is no label. A CLI option or an upper-case variable name can have a suffix.
+const SECRET_CARRIERS = [...carriers(SECRET_LABEL, ''), new RegExp(String.raw`(?:^|\s)--?[\w-]*(?:${SECRET_LABEL})[\w-]*[ \t]+(?=["'\w])`, 'iu'),
+  /\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|(?:API|PRIVATE|ACCESS|SIGNING)_?KEY|CREDENTIAL|WEBHOOK|AUTH|COOKIE|SIGNATURE|DSN)[A-Z0-9_]*[ \t]+(?=["'\w])/u];
 
 /** True when one line can hold a credential. A plain endpoint or connection name is no credential. */
 export const hasCredentialCarrier = (line: string): boolean => SECRET_CARRIERS.some(pattern => pattern.test(line));

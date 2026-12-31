@@ -13,11 +13,13 @@ const TERMINAL_SEQUENCE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|
 // C0 and C1 controls, invisible and direction marks, the private use area and lone surrogates.
 const UNSAFE_CHARACTER = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ue000-\uf8ff\ufeff\p{Surrogate}]/gu;
 
-const UNSAFE_LINK = /(?:javascript|vbscript|data|blob):\S+/giu;
-/** Links that grant access by themselves, and user information that is more than an account name. */
-const PRIVATE_URL = /https?:\/\/(?:api\.telegram\.org\/(?:file\/)?bot|hooks\.(?:slack|zapier)\.com\/|(?:[\w-]+\.)*webhook\.office\.com\/)|:\/\/(?:[^\s/@:]*:[^\s/@]+|[^\s/@:]{20,})@/iu;
-/** The shared rules already hid this value, so its label can show. A plain password line can continue below, so it stays withheld. */
-const HIDDEN_ASSIGNMENT = /\b(?!password\b)[\w-]+["']?\s*[:=]\s*["']?\[REDACTED\](?=[\s"',;)}]|$)/giu;
+const UNSAFE_LINK = /(?<![\w-])(?:javascript|vbscript|data|blob):\S+/giu;
+/** Links that grant access by themselves. A repository page can have a `hook` directory, so GitHub pages are no such link. */
+const PRIVATE_URL = /https?:\/\/(?:api\.telegram\.org\/(?:file\/)?bot|(?:[\w-]+\.)*(?:web)?hooks?\.|(?!github\.com\/)[^\s"'<>]*\/(?:(?:incoming)?webhook\w*|hooks?|trigger)\/)|[?&][\w-]*(?:pwd|pass|passwd|password|credential)=/iu;
+/** User information that is more than an account name. Without a scheme, a package version or an image digest is none. */
+const USER_INFO = /:\/\/(?:[^\s/@:]*:[^\s/@]*|[^\s/@:]{20,})@|(?<![\w:/.-])(?!(?:npm|jsr|workspace):)[A-Za-z][\w.-]*:[^\s/@:"'`]+@(?!sha\d+:)[A-Za-z\[]/iu;
+/** The shared rules already hid this value, so its label can show when nothing follows. A plain password line can continue below, so it stays withheld. */
+const HIDDEN_ASSIGNMENT = /\b(?!password\b)[\w-]+["']?\s*[:=]\s*["']?\[REDACTED\]\s*$/giu;
 const ENCODED_RUN = /[A-Za-z0-9+/]{40,}={0,2}|[A-Za-z0-9_-]{40,}/gu;
 /** The shared credential-label rule is quadratic on one unbroken run, so a longer run never reaches it. */
 const RUN_MAX_CHARS = 200;
@@ -34,7 +36,7 @@ export function publicConversationText(text: string): string {
     run.length > RUN_MAX_CHARS || run.endsWith('=') || opaque(run) ? '[data]' : run);
   const lines = out.split('\n');
   const keys = privateKeyLines(lines);
-  return lines.map((line, at) => keys[at] || PRIVATE_URL.test(line) || hasUnredactedSecret(line)
+  return lines.map((line, at) => keys[at] || PRIVATE_URL.test(line) || USER_INFO.test(line) || hasUnredactedSecret(line)
     || hasCredentialCarrier(line.replace(HIDDEN_ASSIGNMENT, ''))
     ? WITHHELD_LINE : line).join('\n');
 }
