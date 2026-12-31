@@ -32,6 +32,7 @@ interface SupervisorRuntime {
   readonly restart?: SupervisorRestart;
   readonly capacity?: SupervisorCapacity;
   readonly clock?: Pick<SupervisorClock, 'serve' | 'close'>;
+  readonly legacyPmAutomationAllowed?: (repositoryId: string) => boolean;
   readonly observePmWork?: (registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal) => Promise<void>;
 }
 
@@ -115,7 +116,7 @@ export function createBoardSupervisor(compose: (
 
   function checkRestart(repositoryId: number) {
     const repository = repositories.get(repositoryId);
-    if (!runtime?.restart || shutdown.signal.aborted || !repository
+    if (!runtime?.restart || runtime.legacyPmAutomationAllowed?.(String(repositoryId)) === false || shutdown.signal.aborted || !repository
       || ![...repository.parents.values()].some(parent => parent.delivering())) return;
     const failed = () => process.stderr.write(`${JSON.stringify({ ok: false, error: 'supervisor_restart_failed', repositoryId })}\n`);
     void runtime.restart.check(repositoryId).then(result => {
@@ -125,6 +126,7 @@ export function createBoardSupervisor(compose: (
 
   /** Each window of the repository asks after its board read, so a seat transition prompts a check without a timer. */
   function checkCapacity(repositoryId: number, repoRoot: string) {
+    if (runtime?.legacyPmAutomationAllowed?.(String(repositoryId)) === false) return;
     const failed = (reason: string) => {
       if (!shutdown.signal.aborted) process.stderr.write(`${JSON.stringify({ ok: false, error: 'supervisor_capacity_notice_failed', repositoryId, reason })}\n`);
     };

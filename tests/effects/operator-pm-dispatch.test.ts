@@ -1,3 +1,6 @@
+import { MailboxStore } from '../../src/effects/board/mailbox-store';
+import { queuePmWorkerNotice } from '../../src/effects/board/mailbox-service';
+import type { PmWorkerNotice } from '../../src/core/board/pm-worker-notice';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -39,11 +42,19 @@ async function start() {
   const item = (number: number, more: Partial<Item> = {}): [number, Item] => [number, { id: 1000 + number, body: `Body of ${number}.`, labels: [], state: 'open', parent: null, comments: [], ...more }];
   const issues = new Map<number, Item>([item(5), item(7, { parent: 5, body: 'Goal: notes.\r\nThe note stays.', labels: ['bug', 'tier:low'] }), item(8, { parent: 5 }), item(41, { labels: ['whiteboard'] }), item(12)]);
   const pulls = new Map<number, Pull>([[12, { state: 'open', merged: false, head: HEAD, body: 'Closes #7' }]]);
-  const world = { issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as [string, string][], ended: new Set<string>(), stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
+  const mailbox=new MailboxStore(':memory:');cleanups.push(()=>mailbox.close());
+  const world = { issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as PmWorkerNotice[], ended: new Set<string>(), stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
   const post = (number: number, body: string, association = 'OWNER') => {
     const own = issues.get(number)!;
     const url = `${REPO}/issues/${number}#issuecomment-${number}${own.comments.length + 1}`;
     own.comments.push({ url, body, association, created_at: new Date(Date.UTC(2026, 11, 30, 0, 0, world.clock++)).toISOString() });
+    return url;
+  };
+  const writer=(issue:number,bind=true,bundle?:readonly number[])=>{
+    const url=post(issue,['repo-harness issue claim','Status: active','Role: writer','Branch: fixture', 'Coordinator: fixture',
+      ...(bundle?[`Issues: ${bundle.map(n=>`#${n}`).join(', ')}`]:[])].join('\n'));
+    if(bind)mailbox.registerAssignment({repository_id:'1',thread_id:`issue:${bundle?.[0]??issue}`,role:'worker',assignment_id:randomUUID(),
+      session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:at},randomUUID());
     return url;
   };
   const run: DevActivityProcessRunner = async (_command, argv) => {
@@ -83,9 +94,7 @@ async function start() {
         seats:world.seats.map(seat=>({name:null,agent:null,state:'live',status_kind:null,status_msg:null,status_ms:null,turn:1,where:null,branch:null,parent:'5',seat_status:'observed',...seat})) }));
       world.argv.push([...argv]); return world.rh(argv);
     },
-    agent_ended: async (terminal:string)=>world.ended.has(terminal),
-    send: async (terminal:string,text:string)=>{if(terminal==='t9')throw new Error('the program is blocked');world.sent.push([terminal,text]);},
-    stop: async (terminal:string)=>{world.stopped.push(terminal);},
+    notice: async (target:PmWorkerNotice)=>{world.sent.push(target);return queuePmWorkerNotice(mailbox,'1','owner/repo',target);},
   };
   const turn = async (script:(call:Call)=>Promise<string>, source:PmChatSource='typed', text='Go.', _seen?:number) => {
     const direct=directPmTools({repository_id:id,env,github:()=> 'owner/repo',store,docs:()=>({state:'unavailable',reason:'docs_pending'}),
@@ -103,7 +112,7 @@ async function start() {
     const { actions = [] } = await turn(async (call) => { said = await call(name, input); return 'done'; }, source, source === 'work' ? randomUUID() : undefined);
     return { said, actions };
   };
-  return { id, home, env, history, world, post, turn, use, run, body: (number: number) => issues.get(number)!.body, comments: (number: number) => issues.get(number)!.comments.map(each => each.body) };
+  return { id, home, env, history, world, post, writer, mailbox, turn, use, run, body: (number: number) => issues.get(number)!.body, comments: (number: number) => issues.get(number)!.comments.map(each => each.body) };
 }
 
 const source = `${REPO}/issues/7`;
@@ -119,16 +128,17 @@ const dispatched = (h: Awaited<ReturnType<typeof start>>) => {
 test('a correction changes the issue, keeps the old words and reaches the workers, and the answer names who was not reached', async () => {
   const h = await start();
   h.world.seats = [{ seat: 'worker-a', issue: 7, pr: null, address: 't1', status: 'working' }, { seat: 'worker-b', issue: 8, pr: null, address: 't9', status: 'blocked' }, { seat: 'gatekeeper', issue: 7, pr: 12, address: 't3', status: 'working' }];
+  const claim=h.writer(7);h.writer(8,false);
   const { said, actions } = await h.use('change_issue', { number: 7, edits: [{ old_text: 'The note stays.', new_text: 'The note goes.' }], why: 'The owner said so.', affects: [8, 12] });
-  const url = `${REPO}/issues/7#issuecomment-71`;
+  const url = `${REPO}/issues/7#issuecomment-72`;
   expect(h.body(7)).toBe('Goal: notes.\nThe note goes.');
-  expect(h.comments(7)).toEqual(['repo-harness scope change\nRe: coordinator decision\nChanged: the body of this issue; the old and the new words are below\nWhy: The owner said so.\nAffects: #7, #8, #12\n\nOld:\n> The note stays.\n\nNew:\n> The note goes.']);
-  expect(JSON.parse(said)).toMatchObject({ url, told: [7], not_told: [{ issue: 8, why: 'the program is blocked' }, { issue: 12, why: 'No worker runs for this issue.' }] });
-  expect(h.world.sent).toHaveLength(1);
-  expect(h.world.sent[0]![0]).toBe('t1');
-  expect(h.world.sent[0]![1]).toContain(url);
-  // The words of the issue do not go into a terminal.
-  expect(h.world.sent[0]![1]).not.toContain('note goes');
+  expect(h.comments(7).slice(1)).toEqual(['repo-harness scope change\nRe: coordinator decision\nChanged: the body of this issue; the old and the new words are below\nWhy: The owner said so.\nAffects: #7, #8, #12\n\nOld:\n> The note stays.\n\nNew:\n> The note goes.']);
+  expect(JSON.parse(said)).toMatchObject({ url, admitted: [7], not_told: [{ issue: 8, why: 'No current exact worker assignment.' }, { issue: 12, why: 'No exact active writer claim could be verified.' }] });
+  expect(h.world.sent).toHaveLength(2);
+  expect(h.world.sent[0]).toMatchObject({target_issue:7,lead_issue:7,report_url:url,claim_urls:[claim]});
+  expect(h.mailbox.listAllMessages()).toHaveLength(1);
+  expect(h.mailbox.listAllMessages()[0]).toMatchObject({state:'queued',recipient:{thread_id:'issue:7'},body:expect.stringContaining(url)});
+  expect(h.mailbox.listAllMessages()[0]!.body).not.toContain('note goes');
   expect(actions).toMatchObject([{ kind: 'issue_changed', number: 7, url, issues: [7] }]);
   expect(actions[0]!.text).toContain('> The note stays.');
 
@@ -244,42 +254,26 @@ test('a dispatch that rh or its form refuses starts nothing and writes nothing',
   expect((await h.use('dispatch_issue', order, 'note')).said).toContain('no_change_in_this_turn');
 });
 
-test('the PM stops only the work that it dispatched, and the claim is free again', async () => {
-  const h = await start();
-  h.world.seats = [{ seat: 'worker-a', issue: 7, pr: null, address: 't1', status: 'working' }, { seat: 'worker-b', issue: 8, pr: null, address: 't2', status: 'working' }];
-  expect((await h.use('stop_work', { number: 7 })).said).toContain('not_yours');
+test('PM stop is unavailable until exact owning-machine receipt; neither own nor replaced claim is changed', async()=>{
+  const h=await start();
+  const claim=h.writer(7);
   await dispatched(h);
-  const claim = h.post(7, 'repo-harness issue claim\nStatus: active\nRole: writer');
-  const { actions } = await h.use('stop_work', { number: 7 });
-  expect(h.world.stopped).toEqual(['t1']);
-  expect(h.comments(7).at(-1)).toBe(`repo-harness issue claim status\nClaim: ${claim}\nStatus: released`);
-  expect(actions).toMatchObject([{ kind: 'stopped', number: 7 }]);
-  expect((await h.use('stop_work', { number: 7 })).said).toContain('not_yours');
-  expect((await h.use('stop_work', { number: 8 })).said).toContain('not_yours');
-});
-
-test('the PM does not stop somebody else who took the issue after its own work ended', async () => {
-  const h = await start();
-  h.world.seats = [{ seat: 'worker-a', issue: 7, pr: null, address: 't1', status: 'working' }];
-  await dispatched(h);
-  const own = h.post(7, 'repo-harness issue claim\nStatus: active\nRole: writer');
-  h.post(7, `repo-harness issue claim status\nClaim: ${own}\nStatus: released`);
-  const other = h.post(7, 'repo-harness issue claim\nStatus: active\nRole: writer');
-  const { said, actions } = await h.use('stop_work', { number: 7 });
-  expect(said).toContain('not_yours');
-  expect(said).toContain(other);
+  for(const number of [7,8]){
+    expect((await h.use('stop_work',{number})).said).toContain('worker_ownership_unavailable');
+  }
+  expect(h.comments(7).some(body=>body.includes(`Claim: ${claim}`))).toBe(false);
   expect(h.world.stopped).toEqual([]);
-  expect(actions).toEqual([]);
+  expect(h.mailbox.listAllMessages()).toEqual([]);
 });
 
-test('a worker whose agent has ended is not told, and the answer says so', async () => {
-  const h = await start();
-  h.world.seats = [{ seat: 'worker-a', issue: 7, pr: null, address: 't1', status: null }];
-  h.world.ended.add('t1');
-  const { said, actions } = await h.use('change_issue', { number: 7, comment: 'Use the new title.' });
-  expect(h.world.sent).toEqual([]);
-  expect(JSON.parse(said)).toMatchObject({ told: [], not_told: [{ issue: 7, why: 'The worker has ended. Only its shell is open.' }] });
-  expect(actions).toMatchObject([{ kind: 'issue_changed', issues: [] }]);
+test('without a current worker assignment the report remains and delivery is explicitly pending',async()=>{
+  const h=await start();
+  h.writer(7,false);
+  const {said,actions}=await h.use('change_issue',{number:7,comment:'Use the new title.'});
+  expect(JSON.parse(said)).toMatchObject({admitted:[],not_told:[{issue:7,why:'No current exact worker assignment.'}],notices:[{issue:7,status:'pending'}]});
+  expect(h.mailbox.listAllMessages()).toEqual([]);
+  expect(h.comments(7).at(-1)).toContain('Affects: #7');
+  expect(actions).toMatchObject([{kind:'issue_changed',issues:[]}]);
 });
 
 test('a review is started once by rh, and its result is collected when the reviewer has ended', async () => {
@@ -356,21 +350,22 @@ test('an old PASS is not named as the acceptance of a newer commit, and a failed
   expect(actions).toMatchObject([{ kind: 'merged', text: '', issues: [7] }]);
 });
 
-test('the workers get the new words also when the labels fail, and a stop leaves an open shell alone', async () => {
+test('the worker mailbox gets the canonical words reference when labels fail; unsupported stop changes nothing', async () => {
   const h = await start();
   h.world.seats = [{ seat: 'worker-a', issue: 7, pr: null, address: 't1', status: 'working' }];
+  h.writer(7);
   h.world.refuse = '/issues/7';
   const { said, actions } = await h.use('change_issue', { number: 7, comment: 'Use the new title.', tier: 'high', parent: 5 });
-  expect(JSON.parse(said)).toMatchObject({ told: [7], incomplete: 'GitHub did not take the labels.' });
+  expect(JSON.parse(said)).toMatchObject({ admitted: [7], incomplete: 'GitHub did not take the labels.' });
   expect(actions).toMatchObject([{ kind: 'issue_changed', issues: [7] }]);
   h.world.refuse = null;
   expect(openChanges(h.history(h.id), Date.now())).toHaveLength(1);
   await dispatched(h);
   h.world.ended.add('t1');
-  expect(JSON.parse((await h.use('stop_work', { number: 7 })).said)).toMatchObject({ stopped: 7, terminals: 0 });
+  expect((await h.use('stop_work', { number: 7 })).said).toContain('worker_ownership_unavailable');
   expect(h.world.stopped).toEqual([]);
-  // Nobody waits for the confirmation of a worker that was stopped.
-  expect(openChanges(h.history(h.id), Date.now())).toEqual([]);
+  // The unchanged worker still owes its confirmation.
+  expect(openChanges(h.history(h.id), Date.now())).toHaveLength(1);
 });
 
 const board = (more: { item?: object; pr?: object | null; seats?: object[]; at?: string } = {}) => ({
@@ -463,4 +458,21 @@ test('each news starts one turn, until the work is closed; a broken turn is trie
   const failed = (count: number): PmChatTurnV1[] => Array.from({ length: count }, () => ({ ...turns[1]!, prompt: 'x', state: 'failed' }));
   expect(untold(failed(2), ['x'])).toEqual(['x']);
   expect(untold(failed(3), ['x'])).toEqual([]);
+});
+
+test('a bundle notice is routed to its exact lead worker, while a mismatched member claim stays pending',async()=>{
+  const h=await start();
+  const a=h.writer(7,true,[7,8]),b=h.writer(8,false,[7,8]);
+  const turn=await h.turn(async call=>{
+    const result=JSON.parse(await call('change_issue',{number:8,comment:'Clarify scope',affects:[7]}));
+    expect(result.notices).toMatchObject([{issue:8,status:'queued'},{issue:7,status:'queued'}]);
+    return 'done';
+  });
+  expect(h.world.sent).toMatchObject([{target_issue:8,lead_issue:7,claim_urls:[a,b]},{target_issue:7,lead_issue:7,claim_urls:[a,b]}]);
+  expect(h.mailbox.listAllMessages().map(m=>m.recipient.thread_id)).toEqual(['issue:7','issue:7']);
+  expect(readPmToolEffects(h.id,turn.turn_id,h.env).kind).toBe('resolved');
+  h.writer(8,false); // inconsistent new member claim; no bundle mapping may be inferred
+  const failed=await h.use('change_issue',{number:7,comment:'Later clarification'});
+  expect(JSON.parse(failed.said)).toMatchObject({notices:[{issue:7,status:'pending'}]});
+  expect(h.mailbox.listAllMessages()).toHaveLength(2);
 });

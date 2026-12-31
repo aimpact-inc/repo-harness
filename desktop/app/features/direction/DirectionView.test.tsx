@@ -310,6 +310,18 @@ describe("Desktop direction board", () => {
     expect(app.texts().join("\n")).toContain("Queued");
   });
 
+  test("shows retained verified evidence without an invented reply after conversation retirement", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input", "retired fixture");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-retired-conversation");
+    const texts = app.texts("id:pm-turn-1").join("\n");
+    expect(texts).toContain("Conversation text retired; verified evidence retained.");
+    expect(texts).toContain("Canonical evidence");
+    expect(texts).not.toContain("retired fixture");
+  });
+
   test("retries an uncertain admission with the same UUID and original message", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:pm-input");

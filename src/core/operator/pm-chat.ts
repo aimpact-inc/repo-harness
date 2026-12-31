@@ -45,7 +45,7 @@ export const PM_GUIDE_INDEX = {
   'feature-tree': 'Validated product behavior and Given/When/Then acceptance; skill repo-harness-feature-tree',
   'ux-feature-guard': 'Product scope and UX validation; skill repo-harness-product',
   'issue-pipeline': 'Issue scope, dispatch, review and delivery; skill repo-harness-issue-flow',
-  'herdr-skill-context': 'Herdr terminals, connected hosts and actual work observations; skill repo-harness-herdr-portal',
+  'herdr-skill-context': 'Herdr terminals, owner-approved machine direction and test/CI purpose; installed herdr skill',
   'harness-overview': 'RH responsibilities, capability and runtime concepts',
   'agentic-development-flow': 'Evidence-driven planning and iteration',
 } as const;

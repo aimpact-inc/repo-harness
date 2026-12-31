@@ -102,7 +102,12 @@ function SettlementEvidence(props: { readonly receipt: PmInputReceipt }) {
       <If when={completed()}>
         {(own) => (
           <View class="gap-2">
-            <Markdown markdown={own().reply} onLinkPress={openLink} />
+            <If when={own().reply !== null}>
+              <Markdown markdown={own().reply ?? ""} onLinkPress={openLink} />
+            </If>
+            <If when={own().reply === null}>
+              <Text testID="pm-retired-conversation" class="text-xs text-muted-foreground">{t("pm.thread.historyRetired")}</Text>
+            </If>
             <Evidence title={t("pm.thread.effects")} references={effectRefs(own().effects)} />
             <Evidence title={t("pm.thread.distillation")} references={distillationRefs(own().distillation)} />
           </View>
@@ -132,7 +137,7 @@ function Turn(props: { readonly entry: PmThreadEntry; readonly onSelect: (id: st
         <Each of={props.entry.quotes} key={(quote) => quote}>
           {(quote) => <Button size="sm" variant="link" class="h-auto self-start px-0" onPress={() => props.onSelect(quote())}>{quote() === GOAL ? t("direction.goal") : quote()}</Button>}
         </Each>
-        <Text class="text-sm text-foreground">{props.entry.prompt ?? t("pm.thread.promptUnavailable")}</Text>
+        <Text class="text-sm text-foreground">{props.entry.prompt ?? (props.entry.receipt.settlement?.state === "completed" && props.entry.receipt.settlement.reply === null ? t("pm.thread.historyRetired") : t("pm.thread.promptUnavailable"))}</Text>
       </Card>
       <ReceiptStatus receipt={props.entry.receipt} />
       <If when={props.entry.receipt.stop_requested_at === null && (props.entry.receipt.state === "queued" || props.entry.receipt.state === "deferred")}>

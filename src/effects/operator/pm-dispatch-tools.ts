@@ -4,16 +4,18 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { carriedPassContext } from '../../core/board/acceptance-gate/review-rules';
 import { ACCEPTANCE_RECORD_HEADER } from '../../core/board/board-contract';
 import { decodeBoardSeats, type BoardParentsSeatV1 } from '../../core/board/board-snapshot/parents';
-import { CLAIM_HEADER, closedClaimUrls, issueClaim, parseAcceptanceRecord, protocolComments, type BoardCommentPageV1 } from '../../core/board/source';
+import { CLAIM_HEADER, field, issueClaim, parseAcceptanceRecord, protocolComments, type BoardCommentPageV1 } from '../../core/board/source';
 import { NO_COORDINATOR_CLAIM, ROUTE_LABEL_PREFIX } from '../../core/board/seats-dispatch/dispatch';
 import { seatTurnState } from '../../core/board/seats-dispatch/desk';
-import { isReviewSeat, isWorkerSeat, ROUTING_CLASSES } from '../../core/board/seats-settings';
+import { isReviewSeat, ROUTING_CLASSES } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { DIRECTION_BOARD_LABEL } from '../../core/operator/direction';
 import type { PM_CHAT_TOOLS, PmChatAction, PmChatSource, PmChatTurnV1 } from '../../core/operator/pm-chat';
-import { changeNotice, renderInstruction, renderIssueChange, trackedIssues, type PmStatement } from '../../core/operator/pm-dispatch';
+import { renderInstruction, renderIssueChange, type PmStatement } from '../../core/operator/pm-dispatch';
+import {renderIssueNotice,type PmWorkerNotice,type PmWorkerNoticeReceipt} from '../../core/board/pm-worker-notice';
 import { applyBoardEdits, BoardEditError, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import { parseClosingReferences } from '../../core/publication/closing-references';
+import { parseScopeChangeComment, SCOPE_CHANGE_HEADER } from '../../core/board/seats-dispatch/dispatch-input';
 import { errorMessage } from '../../core/evidence/error-message';
 import { newestComments, type GithubGet } from './github-read';
 import type { GithubWrite } from './github-write';
@@ -27,21 +29,11 @@ import { WHITEBOARD_PM } from './whiteboard-store';
  * request of this repository, and no command line, tool, permission or path.
  */
 
-export class PmWorkNotSubmitted extends Error {}
-
-export interface PmWorkerSelection {
-  readonly repository_id: string;
-  readonly issue: number;
-  readonly seat: string;
-}
-
 export interface PmWorkPorts {
-  /** `rh <argv>` in the primary checkout of the repository. The output of a refused command stays readable. */
+  /** `rh <argv>` in the registered project. */
   readonly run_rh: (argv: readonly string[], signal: AbortSignal) => Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string; readonly not_submitted?: true }>;
-  /** True when the agent of a terminal is gone and only its shell is left. */
-  readonly agent_ended: (terminal: string) => Promise<boolean>;
-  readonly send: (terminal: string, text: string, expected?: PmWorkerSelection) => Promise<unknown>;
-  readonly stop: (terminal: string) => Promise<unknown>;
+  /** No terminal address or arbitrary text crosses this port. */
+  readonly notice: (target:PmWorkerNotice,signal:AbortSignal)=>Promise<PmWorkerNoticeReceipt>;
 }
 
 export interface PmDispatchContext {
@@ -153,36 +145,49 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
       return read.seats;
     } catch { throw new Refusal('terminals_unknown'); }
   };
-  const workers = (all: readonly BoardParentsSeatV1[], issue: number) => all.filter(each => each.seat_status === 'observed' && isWorkerSeat(each.seat) && each.issue === issue);
-
-  /** Tells each worker of the issues. A worker that could not be told is named, never left out. */
+  /** Resolve the current exact canonical writer claim and its bundle lead, never infer from a displayed pane. */
+  const noticeTarget=async(target:number,changed:number,url:string,signal:AbortSignal):Promise<PmWorkerNotice|null>=>{
+    const page=await comments(target,signal);
+    const current=issueClaim(page,target);
+    if(current.status!=='active'||current.role!=='writer'||!current.branch||current.branch==='none')return null;
+    const members=current.bundle??[target];
+    const first=protocolComments(page,CLAIM_HEADER).find(each=>each.url===current.url);
+    const coordinator=first&&field(first.body,'Coordinator');
+    if(!coordinator)return null;
+    const claim_urls:string[]=[];
+    for(const issue of members){
+      const source=issue===target?page:await comments(issue,signal),claim=issueClaim(source,issue);
+      if(claim.status!=='active'||claim.role!=='writer'||claim.branch!==current.branch
+        ||JSON.stringify(claim.bundle??[issue])!==JSON.stringify(members))return null;
+      const record=protocolComments(source,CLAIM_HEADER).find(each=>each.url===claim.url);
+      if(!record||field(record.body,'Coordinator')!==coordinator||!claim.url.startsWith(itemUrl('issues',issue)+'#issuecomment-'))return null;
+      claim_urls.push(claim.url);
+    }
+    return {target_issue:target,changed_issue:changed,report_url:url,lead_issue:members[0]!,claim_urls};
+  };
   const tell = async (issues: readonly number[], changed: number, url: string, signal: AbortSignal) => {
-    const told: number[] = [];
-    const not_told: { readonly issue: number; readonly why: string }[] = [];
-    let live: readonly BoardParentsSeatV1[];
+    const admitted:number[]=[];
+    const not_told:{issue:number;why:string}[]=[];
+    const notices:{issue:number;status:PmWorkerNoticeReceipt['status'];message_id?:string}[]=[];
+    let report:ReturnType<typeof parseScopeChangeComment>=null;
     try {
-      live = await seats(signal);
-    } catch (error) {
-      return { told, not_told: issues.map(issue => ({ issue, why: `The terminals are not readable now: ${error instanceof Refusal ? error.detail ?? error.code : errorMessage(error)}` })) };
+      const page=await comments(changed,signal);
+      const record=protocolComments(page,SCOPE_CHANGE_HEADER).find(each=>each.url===url);
+      report=record?parseScopeChangeComment(record):null;
+    }catch{/* Canonical report read failed; no worker notice is submitted. */}
+    for(const issue of issues){
+      if(!report?.affects.includes(issue)){not_told.push({issue,why:'Scope-change report could not be verified.'});notices.push({issue,status:'pending'});continue;}
+      let target:PmWorkerNotice|null=null;
+      try {target=await noticeTarget(issue,changed,url,signal);}catch{/* No submission without exact claim evidence. */}
+      if(!target){not_told.push({issue,why:'No exact active writer claim could be verified.'});notices.push({issue,status:'pending'});continue;}
+      try {
+        const result=await ports.notice(target,signal);
+        if('message_id' in result){
+          admitted.push(issue);notices.push({issue,status:result.status,message_id:result.message_id});
+        }else{not_told.push({issue,why:result.reason});notices.push({issue,status:result.status});}
+      } catch(error){not_told.push({issue,why:errorMessage(error)});notices.push({issue,status:'unknown'});}
     }
-    for (const issue of issues) {
-      const own = workers(live, issue);
-      if (own.length === 0) not_told.push({ issue, why: 'No worker runs for this issue.' });
-      for (const worker of own) {
-        try {
-          if (await ports.agent_ended(worker.address)) {
-            not_told.push({ issue, why: 'The worker has ended. Only its shell is open.' });
-            continue;
-          }
-          await ports.send(worker.address, changeNotice(issue, changed, url),
-            context.repository_database_id === undefined ? undefined : { repository_id: context.repository_database_id, issue, seat: worker.seat });
-          told.push(issue);
-        } catch (error) {
-          not_told.push({ issue, why: errorMessage(error) });
-        }
-      }
-    }
-    return { told: unique(told), not_told };
+    return {admitted:unique(admitted),not_told,notices};
   };
 
   const setParent = async (parent: number, child: Issue, signal: AbortSignal): Promise<void> => {
@@ -271,7 +276,7 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
         await withdraw();
         throw new Refusal('write_failed', 'GitHub did not take the new text of the issue.');
       }
-    } else if (words !== null) url = await comment(number, publicText(words), signal);
+    } else if (words !== null) { written=renderIssueNotice(words,affects); url=await comment(number,publicText(written),signal); }
     let incomplete: string | undefined;
     try {
       if (relabel) {
@@ -286,9 +291,9 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
       incomplete = error.detail ?? error.code;
     }
     // Labels and the parent are for the coordination. Only new words concern a worker.
-    const notice = url === null ? { told: [], not_told: [] } : await tell(affects, number, url, signal);
-    context.acted({ kind: 'issue_changed', number, url: url ?? issue.url, text: written ?? [...(relabel ? labels : []), ...(parent === null ? [] : [`#${parent}`])].join(', '), parent, issues: notice.told });
-    return { changed: number, url: url ?? issue.url, ...notice, ...(incomplete === undefined ? {} : { incomplete }), ...(notice.told.length === 0 ? {} : { note: 'Nobody has confirmed yet. You get the confirmation, or its absence, as news.' }) };
+    const notice = url === null ? { admitted: [], not_told: [], notices: [] } : await tell(affects, number, url, signal);
+    context.acted({ kind: 'issue_changed', number, url: url ?? issue.url, text: written ?? [...(relabel ? labels : []), ...(parent === null ? [] : [`#${parent}`])].join(', '), parent, issues: notice.admitted });
+    return { changed: number, url: url ?? issue.url, ...notice, ...(incomplete === undefined ? {} : { incomplete }), ...(notice.admitted.length === 0 ? {} : { note: 'Mailbox admission is not confirmation of the scope change. Read the worker’s actual confirmation.' }) };
   };
 
   const dispatchIssue = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
@@ -327,29 +332,8 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     return { started: number, instruction: url, rh: display };
   };
 
-  const stopWork = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
-    const number = id(input.number);
-    const work = trackedIssues(context.turns()).find(each => each.issue === number);
-    if (work === undefined) throw new Refusal('not_yours', `You did not dispatch #${number}, or its work has ended.`);
-    const page = await comments(number, signal);
-    const claim = issueClaim(page, number);
-    if (claim.status === 'unknown') throw new Refusal('claim_unknown', 'The claim on the issue is not readable, so nothing is stopped.');
-    // rh posts the claim of a dispatch after its instruction. When that claim is closed, a newer one is somebody else's.
-    const instructed = page.comments.findIndex(each => each.url === work.url);
-    const first = protocolComments({ ...page, comments: page.comments.slice(instructed + 1) }, CLAIM_HEADER)[0];
-    if (claim.status === 'active' && first !== undefined && first.url !== claim.url && closedClaimUrls(page).has(first.url)) throw new Refusal('not_yours', `Your work on #${number} has ended, and somebody else works on it: ${claim.url}`);
-    let terminals = 0;
-    for (const worker of workers(await seats(signal), number)) {
-      try {
-        // A shell that outlived its agent can be in use by the owner.
-        if (await ports.agent_ended(worker.address)) continue;
-        await ports.stop(worker.address);
-        terminals += 1;
-      } catch (error) { throw new Refusal('not_stopped', errorMessage(error)); }
-    }
-    const url = claim.status === 'active' ? await comment(number, `repo-harness issue claim status\nClaim: ${claim.url}\nStatus: released`, signal) : itemUrl('issues', number);
-    context.acted({ kind: 'stopped', number, url, text: '', parent: null, issues: [] });
-    return { stopped: number, terminals, code: 'What the worker wrote stays in its worktree on this computer.' };
+  const stopWork = async () => {
+    throw new Refusal('worker_ownership_unavailable','An exact owning-machine stop receipt is not available. No worker or claim was changed.');
   };
 
   const reviewPullRequest = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
@@ -449,7 +433,7 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     tool('create_issue', 'Creates an issue in this repository. The body says the goal, the scope, what is out of scope and when it counts as done.', toolInput({
       title: { type: 'string' }, body: { type: 'string', description: 'Markdown. It is as public as the repository.' }, ...labelInputs,
     }, ['title', 'body']), createIssue),
-    tool('change_issue', 'Changes the text of an issue or comments on it, and sets its parent, route and tier. A change of the text posts a comment with the old and the new words. The worker of the issue and of each affected issue gets a message and must confirm it.', toolInput({
+    tool('change_issue', 'Changes the text of an issue or comments on it, and sets its parent, route and tier. A change of the text posts a comment with the old and the new words. The current exact worker mailbox receives the report reference; pending delivery is explicit and requires actual worker confirmation.', toolInput({
       number,
       edits: { type: 'array', items: toolInput({ old_text: { type: 'string' }, new_text: { type: 'string' } }, ['old_text', 'new_text']), description: 'Each edit replaces one exact text, which occurs once in the body.' },
       why: { type: 'string', description: 'The reason of the edits, with the link to the decision.' },
@@ -464,7 +448,7 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
       done_when: { type: 'array', minItems: 1, items: statementInput('One scenario that shows that the work is done.') },
       modules: { type: 'array', items: { type: 'string' }, description: 'The names of the modules that the work changes.' },
     }, ['number', 'goal', 'limits', 'done_when']), dispatchIssue),
-    tool('stop_work', 'Stops the agent of an issue that you dispatched and releases its claim. Its code stays on this computer.', toolInput({ number }, ['number']), stopWork),
+    tool('stop_work', 'Unavailable until the exact current worker and owning-machine stop receipt can be verified. Does not stop or release a claim.', toolInput({ number }, ['number']), stopWork),
     tool('review_pull_request', 'Has another agent review a pull request, or collects the result of a review that has ended. rh selects the reviewer, never the agent that wrote the code.', toolInput({ number }, ['number']), reviewPullRequest),
     tool('merge_pull_request', 'Merges a pull request through rh. rh reads the acceptance and the checks of the newest commit from GitHub and refuses without them.', toolInput({ number }, ['number']), mergePullRequest),
   ];

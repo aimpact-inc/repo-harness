@@ -106,6 +106,20 @@ export function decodePmInputSettlement(value: unknown): PmInputSettlement | nul
   return { state: 'completed', reply: publicPmText(value.reply), cleanup: 'confirmed', effects, distillation };
 }
 
+/** A completed receipt with only the original evidence retained, never accepted as an executor settlement. */
+export type PmRetiredSettlement = Omit<Extract<PmInputSettlement, { state: 'completed' }>, 'reply'> & {
+  readonly reply: null;
+  readonly retired_at: string;
+};
+export function decodePmReceiptSettlement(value: unknown): PmInputSettlement | PmRetiredSettlement | null {
+  if (!isRecord(value) || !('retired_at' in value)) return decodePmInputSettlement(value);
+  if (!keys(value, 'cleanup,distillation,effects,reply,retired_at,state') || value.reply !== null
+    || typeof value.retired_at !== 'string' || !Number.isFinite(Date.parse(value.retired_at))) return null;
+  const { retired_at, ...rest } = value;
+  const projected = decodePmInputSettlement({ ...rest, reply: '' });
+  return projected?.state === 'completed' ? { ...projected, reply: null, retired_at } : null;
+}
+
 export const cancelledPmInput = (): PmInputSettlement => ({ state: 'cancelled', reason: 'owner_cancelled_before_submission', cleanup: 'confirmed' });
 
 export const unknownPmInput = (reason: string): PmInputSettlement =>
@@ -125,7 +139,7 @@ export interface PmInputReceipt {
   readonly attempt_id: string | null;
   readonly config_revision: string;
   readonly blocked_reason: PmInputBlockedReason;
-  readonly settlement: PmInputSettlement | null;
+  readonly settlement: PmInputSettlement | PmRetiredSettlement | null;
   readonly settled_at: string | null;
   /** Owner requested this exact input/attempt stop; process/effects need separate settlement. */
   readonly stop_requested_at: string | null;
@@ -166,8 +180,10 @@ export function decodePmInputReceipt(value: unknown): PmInputReceipt | null {
   if (value.state === 'cancelled' && value.stop_requested_at === null || value.state === 'queued' && value.stop_requested_at !== null
     || value.state === 'deferred' && value.stop_requested_at !== null) return null;
   const settled = value.state === 'completed' || value.state === 'unknown' || value.state === 'deferred' || value.state === 'cancelled';
-  const result = decodePmInputSettlement(value.settlement);
+  const result = decodePmReceiptSettlement(value.settlement);
   if (settled ? result?.state !== value.state || !time(value.settled_at) : value.settlement !== null || value.settled_at !== null) return null;
+  if (result?.state === 'completed' && result.reply === null
+    && Date.parse(result.retired_at) < Date.parse(value.settled_at as string)) return null;
   if (value.state === 'unknown' && value.blocked_reason !== 'outcome_unknown') return null;
   if (value.state === 'deferred' && value.blocked_reason !== 'retry_scheduled' && value.blocked_reason !== 'configuration_changed') return null;
   return {
@@ -194,6 +210,7 @@ export function decodePmThreadView(value: unknown): PmThreadView | null {
       || !row.quotes.every(quote => typeof quote === 'string' && PM_CHAT_QUOTE_ID.test(quote))) return null;
     const receipt = decodePmInputReceipt(row.receipt);
     if (!receipt || !same(receipt) || receipt.seq <= prior) return null;
+    if (receipt.settlement?.state === 'completed' && receipt.settlement.reply === null && row.source === 'typed' && row.prompt !== null) return null;
     prior = receipt.seq;
     entries.push({ receipt, created_at: row.created_at, source: row.source as 'typed' | 'note' | 'work' | 'mail' | 'goal' | null, prompt: row.prompt as string | null, quotes: row.quotes as string[] });
   }

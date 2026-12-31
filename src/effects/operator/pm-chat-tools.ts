@@ -18,7 +18,7 @@ import { DocsReadError } from './docs-reader';
 import { githubGet } from './github-read';
 import { createGithubWrite } from './github-write';
 import { toolInput, type HostTool } from './host-tools';
-import { pmDispatchTools, PmWorkNotSubmitted, type PmDispatchContext } from './pm-dispatch-tools';
+import { pmDispatchTools, type PmDispatchContext } from './pm-dispatch-tools';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 import { runOperatorWrite } from './write-run';
 import { pmToolReference, pmToolTarget } from './pm-tool-audit';
@@ -133,27 +133,15 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
       if (mutates && result.not_submitted === true) runtimeNone();
       return result;
     },
-    send: async (...args) => {
+    notice: async (...args) => {
       runtimeBegin();
-      let result: unknown;
-      try { result = await context.ports.send(...args); }
-      catch (error) { if (error instanceof PmWorkNotSubmitted) runtimeNone(); throw error; }
-      // Exact native send acknowledgement, never the worker's later confirmation.
-      if (observation !== null && isRecord(result) && result.started === true && Number.isSafeInteger(result.turn)) {
-        observation.runtime_pending--;
-        observation.runtime_resolved++;
+      const result=await context.ports.notice(...args);
+      if(result.status==='pending')runtimeNone();
+      else if(result.status==='queued'||result.status==='acknowledged'){
+        if(result.report_url!==args[0].report_url||!/^pm-notice:[a-f0-9]{64}:[a-f0-9]{32}$/u.test(result.message_id)
+          ||!runtimeObserved(result.report_url))return {status:'unknown',reason:'The worker notice receipt could not be verified.'};
       }
-      return result;
-    },
-    stop: async (...args) => {
-      runtimeBegin();
-      const result = await context.ports.stop(...args);
-      // The command's observed terminal is finished; this is not removal or worktree cleanup.
-      if (observation !== null && isRecord(result) && result.address === args[0] && result.state === 'finished'
-        && result.pid === null && result.foreground === null) {
-        observation.runtime_pending--;
-        observation.runtime_resolved++;
-      }
+      // An unresolved mailbox insertion leaves the runtime effect pending for the existing audit.
       return result;
     },
   };

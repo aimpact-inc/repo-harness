@@ -9,6 +9,7 @@ import { seatTurnState } from '../board/seats-dispatch/desk';
 import { isReviewSeat, isWorkerSeat } from '../board/seats-settings';
 import { field, protocolComments, type BoardCommentPageV1 } from '../board/source';
 import type { PmChatTurnV1 } from './pm-chat';
+import { CONFIRMED_HEADER } from '../board/pm-worker-notice';
 import { SCOPE_CHANGE_HEADER } from '../board/seats-dispatch/dispatch-input';
 
 /** A statement of an instruction, with the page that it comes from. */
@@ -41,12 +42,6 @@ export function renderIssueChange(input: { readonly edits: readonly { readonly o
     ...input.edits.flatMap(edit => ['', 'Old:', ...quote(edit.old_text), '', 'New:', ...quote(edit.new_text)]),
   ].join('\n');
 }
-
-const CONFIRMED_HEADER = `${SCOPE_CHANGE_HEADER} confirmed`;
-
-/** What a worker gets in its terminal. It carries no words of an issue, only where to read them. */
-export const changeNotice = (issue: number, changed: number, url: string): string =>
-  `The PM wrote on issue #${changed}: ${url} Read it before you go on. Then post a comment on issue #${issue} with these two lines, so that the PM knows that you have it:\n${CONFIRMED_HEADER}\nRe: ${url}`;
 
 export const confirmsChange = (page: BoardCommentPageV1, url: string): boolean =>
   protocolComments(page, CONFIRMED_HEADER).some(comment => field(comment.body, 'Re') === url);

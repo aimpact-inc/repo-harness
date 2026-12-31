@@ -61,6 +61,11 @@ export function fixturePm(board: Signal<string>, goalAccepted = false): PmChatPo
         const [text, when] = row.prompt.slice(5).split(" when ") as [string, string];
         board.set(pinNote(board(), { on: row.quotes[0] ?? null, text, when }));
         finish(row, "Pinned.", [REPORT]);
+      } else if (row?.receipt.state === "running" && row.prompt === "retired fixture") {
+        const receipt: PmInputReceipt = {...row.receipt, state:"completed", settled_at:TIME,
+          settlement:{state:"completed",reply:null,retired_at:"2027-04-02T00:00:00.000Z",cleanup:"confirmed",
+            effects:{kind:"none"},distillation:{kind:"verified",references:[REPORT]}}};
+        rows=rows.map(each=>each.receipt.seq===row.receipt.seq?{...each,prompt:null,receipt}:each);
       } else if (row?.receipt.state === "running" && row.prompt === "dispatch") {
         finish(row, "An agent works on the pinned notes.", ["https://github.com/owner/repo/issues/7", "https://github.com/owner/repo/pull/12"]);
       } else if (row?.receipt.state === "running" && row.prompt === "unknown") {

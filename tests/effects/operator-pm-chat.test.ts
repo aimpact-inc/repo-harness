@@ -117,7 +117,7 @@ async function start(script: Script) {
     prompts.push(prompt);
     last=context.board_text;
     const direct=directPmTools({repository_id:id,env,github:()=>world.github,store,docs:readDocs,run_process:github.run,home,
-      ports:{run_rh:async()=>({ok:false,stdout:'',stderr:''}),agent_ended:async()=>false,send:async()=>{},stop:async()=>{}},
+      ports:{run_rh:async()=>({ok:false,stdout:'',stderr:''}),notice:async()=>({status:'pending',reason:'No worker'})},
     },context.board_text,'typed',turns);
     toolNames.push(direct.tools.map(tool=>tool.name));
     const reply=await script({input:prompt,call:direct.call,signal:new AbortController().signal});

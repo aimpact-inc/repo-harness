@@ -81,6 +81,7 @@ export function supervisorComposition(
   const compose: SupervisorBoardOptions['compose'] = (scope, service, env, signal, slots, observe, checkRestart) => {
     const { parent, repositoryId, repoRoot, deliver } = scope;
     const id = String(repositoryId);
+    const legacy = () => service.legacyPmAutomationAllowed(id);
     const scoped = (read: BoardReapHostPortsV1['seatTerminals']) => (repository: string) => {
       if (repository !== id) throw new AttentionWatchError('Board read changed the selected repository');
       return read(repository);
@@ -100,6 +101,7 @@ export function supervisorComposition(
     });
     const enginePorts: AttentionEnginePortsV1 = {
       isAutopilotActive: () => {
+        if (!legacy()) return false;
         const state = readAutopilotStateIfGitRepo(repoRoot)?.state;
         return !signal.aborted && state !== undefined && isAutopilotEnabled(state);
       },
@@ -122,17 +124,20 @@ export function supervisorComposition(
     const sources = createKeyedSources();
     const read = supervisorObservationCollector(scope, signal,
       () => collectBoardObservation({ repo_root: repoRoot, parent, host, env }, sources), observe);
+    const defaults = deliver ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot)) : undefined;
+    const quota = attentionQuotaWatcher(liveAttentionQuotaPorts(env));
     return {
       review,
+      review_enabled: legacy,
       review_collect: reviewCollect,
       log_path: attentionLogPath(repositoryId, parent, env),
-      run_owner_question_defaults: deliver ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot)) : undefined,
+      run_owner_question_defaults: defaults === undefined ? undefined : (board, now) => legacy() ? defaults(board, now) : [],
       run_engine: deliver ? createSupervisorAttentionEngine(enginePorts, { env, repositoryId: id, parent }) : undefined,
-      observe_quota: attentionQuotaWatcher(liveAttentionQuotaPorts(env)),
+      observe_quota: board => legacy() ? quota(board) : Promise.resolve(undefined),
       collect: () => notices.collect(read),
       subscribe_events: (labels, onItem) => hcEvents(labels, item => {
         // A turn transition only prompts a check. The runner reads the bound terminal and verifies turn end.
-        if (deliver && !signal.aborted && item.type === 'event' && (item.event === 'status' || item.event === 'turn')) {
+        if (deliver && legacy() && !signal.aborted && item.type === 'event' && (item.event === 'status' || item.event === 'turn')) {
           const current = service.readOrchestratorBinding(id);
           if (current.status === 'observed' && current.binding?.hc_address === item.terminal) checkRestart();
         }

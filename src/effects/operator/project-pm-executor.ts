@@ -1,3 +1,4 @@
+import type { PmWorkerNotice, PmWorkerNoticeReceipt } from '../../core/board/pm-worker-notice';
 import { randomUUID } from 'node:crypto';
 import type { StartedMailboxService } from '../board/mailbox-service';
 import { decodePmGoalInput, goalFingerprint, goalSourceMatchesProject } from '../../core/board/pm-goal-input';
@@ -30,7 +31,7 @@ import { toolInput, type HostTool } from './host-tools';
 import { runPiPmBrain } from './pi-pm-brain';
 import { runOarPmBrain } from './oar-pm-brain';
 import { pmChatTools } from './pm-chat-tools';
-import { PmWorkNotSubmitted, type PmWorkPorts } from './pm-dispatch-tools';
+import { type PmWorkPorts } from './pm-dispatch-tools';
 import { pmSystemPrompt, readPmTurnContext } from './pm-turn-context';
 import { readAskQuestionStore } from '../board/attention-inbox/ask-question';
 import { renderAskQuestionMailBody, type LogicalQuestionAnswerReceipt, type LogicalQuestionDecision, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
@@ -46,6 +47,7 @@ export interface ProjectPmExecutorOptions {
   readonly readPmHistory: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<PmThreadView | null>;
   readonly activatePmInbox?: (registrationId: string, signal: AbortSignal) => Promise<boolean>;
   readonly holdPmApproval?: StartedMailboxService['holdPmApproval'];
+  readonly noticePmWorker?: (row:PmInputRow,registrationId:string,target:PmWorkerNotice,signal:AbortSignal)=>Promise<PmWorkerNoticeReceipt>;
   readonly answerPmQuestion?: (row:PmInputRow,registrationId:string,decision:LogicalQuestionDecision,signal:AbortSignal)=>Promise<LogicalQuestionAnswerReceipt|null>;
   readonly readPmMail?: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<MailboxPmMessageRecord | null>;
   readonly run_process?: DevActivityProcessRunner;
@@ -71,7 +73,7 @@ function priorTurns(view: PmThreadView, row: PmInputRow): readonly PmChatTurnV1[
   return view.entries.flatMap(entry => {
     const receipt = entry.receipt;
     if (receipt.seq >= row.seq || receipt.repository_id !== row.repository_id || receipt.pm_id !== row.pm_id
-      || receipt.state !== 'completed' || receipt.settlement?.state !== 'completed' || entry.prompt === null) return [];
+      || receipt.state !== 'completed' || receipt.settlement?.state !== 'completed' || receipt.settlement.reply === null || entry.prompt === null) return [];
     const at = Date.parse(entry.created_at);
     if (!Number.isFinite(at)) return [];
     const result = receipt.settlement;
@@ -291,12 +293,10 @@ ${body}`, quotes: [] };
       const writes = new Set<Promise<unknown>>();
       const callable = () => active && !signal.aborted && current();
       const ports = workPorts(env, () => callable() ? project.checkout : null);
-      // A current assignment/terminal ownership port is needed before stop_work can be served.
-      const scopedPorts: PmWorkPorts = {
+      const scopedPorts:PmWorkPorts={
         ...ports,
-        agent_ended: terminal => callable() ? ports.agent_ended(terminal) : Promise.reject(new Error('project_scope_changed')),
-        send: (terminal, text, expected) => callable() ? ports.send(terminal, text, expected) : Promise.reject(new PmWorkNotSubmitted('project_scope_changed')),
-        stop: () => Promise.reject(new Error('worker_ownership_unavailable')),
+        notice:(target,noticeSignal)=>callable()&&options.noticePmWorker?options.noticePmWorker(row,registrationId,target,AbortSignal.any([signal,noticeSignal]))
+          :Promise.resolve({status:'pending',reason:'The current Supervisor worker mailbox is unavailable.'}),
       };
       const tools = pmChatTools({
         repository_id: registrationId, repository_database_id: row.repository_id, env, store, run_process: run,
@@ -316,7 +316,6 @@ ${body}`, quotes: [] };
         },
       }).filter(tool => queuedGoal !== null ? ['read_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide'].includes(tool.name)
         : (queuedNote === null && queuedWork === null && queuedMail === null) || ['read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide'].includes(tool.name)).map((tool): HostTool => {
-        if (tool.name === 'stop_work') return { ...tool, handler: () => refused('worker_ownership_unavailable') };
         if (tool.name !== 'change_board') return tool;
         // An attempted but rejected canonical write is not evidence of no-change.
         return { ...tool, handler: async (input, call) => {

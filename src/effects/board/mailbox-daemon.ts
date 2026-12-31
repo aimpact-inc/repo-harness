@@ -55,6 +55,7 @@ export type SupervisorPmFactory = (input: {
   readonly readPmHistory: StartedMailboxService['readPmHistory'];
   readonly holdPmApproval: StartedMailboxService['holdPmApproval'];
   readonly readPmMail: StartedMailboxService['readPmMail'];
+  readonly noticePmWorker: StartedMailboxService['noticePmWorker'];
   readonly answerPmQuestion: StartedMailboxService['answerPmQuestion'];
   readonly activatePmInbox: StartedMailboxService['activatePmInbox'];
 }) => SupervisorPmExecutor | Promise<SupervisorPmExecutor>;
@@ -103,7 +104,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   async function initialize() {
     if (!service.bbsCache && options.bbs === undefined) process.stderr.write('supervisor_bbs_unavailable\n');
     await refresh();
-    if (createPm) processing = startPmProcessing(service, local, await createPm({ env: local, readPmHistory: service.readPmHistory, readPmMail: service.readPmMail, answerPmQuestion:service.answerPmQuestion, holdPmApproval: service.holdPmApproval, activatePmInbox: service.activatePmInbox }));
+    if (createPm) processing = startPmProcessing(service, local, await createPm({ env: local, readPmHistory: service.readPmHistory, readPmMail: service.readPmMail, answerPmQuestion:service.answerPmQuestion,noticePmWorker:service.noticePmWorker, holdPmApproval: service.holdPmApproval, activatePmInbox: service.activatePmInbox }));
     if (createPm && createPmBackground) pmBackground = await createPmBackground({ env: local, hasPmNote: service.hasPmNote, acceptPmNote: service.acceptPmNote, activatePmInbox: service.activatePmInbox });
     if (!board) return;
     const cache = service.bbsCache;
@@ -123,6 +124,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
         env: local, cache, readBbsCounts: id => service.readBbsCounts(id), restart,
         capacity: board.compose.createCapacity?.({ env: local, service }), clock: board.compose.createClock?.({ env: local }),
         observePmWork: createPm ? service.observePmWork : undefined,
+        legacyPmAutomationAllowed: service.legacyPmAutomationAllowed,
       },
     );
     if (initial !== undefined) {

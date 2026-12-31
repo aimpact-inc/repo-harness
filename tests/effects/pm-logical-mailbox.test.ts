@@ -1,3 +1,4 @@
+import { workerNoticeMessageId } from '../../src/core/board/pm-worker-notice';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { randomUUID } from 'node:crypto';
@@ -9,7 +10,7 @@ import { decodePmThreadView, type PmInputSettlement } from '../../src/core/board
 import { buildAskCommand } from '../../src/cli/commands/board/ask';
 import { sha256Hex } from '../../src/core/evidence/sha256';
 import { renderAskQuestionMailBody, questionCard, questionFingerprint, questionAnswerMessageId } from '../../src/core/board/attention-inbox/ask-question';
-import { sendPmMessage, inspectPmQuestion, answerPmMailQuestion, answerOwnerLogicalQuestion, queueLogicalQuestionAnswer, MailboxServiceError } from '../../src/effects/board/mailbox-service';
+import { sendPmMessage, inspectPmQuestion, queuePmWorkerNotice, queuePmWorkerNoticeForClaim, answerPmMailQuestion, answerOwnerLogicalQuestion, queueLogicalQuestionAnswer, MailboxServiceError } from '../../src/effects/board/mailbox-service';
 import { answerAskQuestionFromCard, answerAskQuestionInPane, readAskQuestionStore, openAskQuestion, recoverAskQuestions, type AskQuestionMailboxPortV1 } from '../../src/effects/board/attention-inbox/ask-question';
 import { observeMailboxQuestions } from '../../src/effects/board/attention-inbox/ask-recovery';
 import { MailboxStore, MAILBOX_SCHEMA_VERSION, type PmInputScope } from '../../src/effects/board/mailbox-store';
@@ -298,4 +299,72 @@ test('one exact PM answer and separate restricted owner decision survive worker 
     expect(readAskQuestionStore(env).store.questions[1]?.answer).toMatchObject({source:'owner',value:'No release'});
     expect(store.findPmMessage(restrictedMail.message_id)?.state).toBe('queued');
   }finally{store.close();rmSync(home,{recursive:true,force:true});}
+});
+
+test('activated logical route never revives native automation across PM identity/config replacement; other projects unaffected', () => {
+  const store = new MailboxStore(':memory:');
+  try {
+    expect(store.legacyPmAutomationAllowed(scope.repository_id)).toBe(true);
+    expect(store.activatePmInbox(scope, at)).toBe(true);
+    expect(store.legacyPmAutomationAllowed(scope.repository_id)).toBe(false);
+    expect(store.activatePmInbox(replacement, at)).toBe(true);
+    expect(store.legacyPmAutomationAllowed(scope.repository_id)).toBe(false);
+    expect(store.legacyPmAutomationAllowed('102')).toBe(true);
+    expect(() => assignment(store, 'orchestrator', 'orchestrator')).toThrow();
+    expect(assignment(store, 'worker').role).toBe('worker');
+    expect(assignment(store, 'gatekeeper', 'pr:1')).toMatchObject({ role: 'gatekeeper' });
+  } finally { store.close(); }
+});
+
+test('scope notice receipt is idempotent per exact current worker and never confirms a scope change',()=>{
+  const store=new MailboxStore(':memory:');
+  try {
+    const target={target_issue:2,changed_issue:1,lead_issue:1,report_url:'https://github.com/example/pm/issues/1#issuecomment-12',
+      claim_urls:['https://github.com/example/pm/issues/1#issuecomment-4','https://github.com/example/pm/issues/2#issuecomment-5']};
+    expect(queuePmWorkerNotice(store,'101','example/pm',target)).toMatchObject({status:'pending'});
+    const foreign=assignment(store,'worker','issue:1','202');
+    expect(queuePmWorkerNotice(store,'101','example/pm',target)).toMatchObject({status:'pending'});
+    expect(store.listAllMessages()).toEqual([]);
+    let worker=assignment(store,'worker','issue:1');
+    expect(queuePmWorkerNotice(store,'101','example/pm',{...target,report_url:'https://github.com/other/pm/issues/1#issuecomment-12'})).toMatchObject({status:'pending'});
+    expect(queuePmWorkerNotice(store,'101','example/pm',{...target,claim_urls:target.claim_urls.slice(0,1)})).toMatchObject({status:'pending'});
+    const first=queuePmWorkerNotice(store,'101','example/pm',target);
+    const original=workerNoticeMessageId(target.report_url,target.target_issue,worker.assignment_id);
+    expect(first).toEqual({status:'queued',message_id:original,report_url:target.report_url});
+    expect(queuePmWorkerNotice(store,'101','example/pm',target)).toEqual(first);
+    expect(store.listAllMessages()).toHaveLength(1);
+    expect(store.findMessage(original)).toMatchObject({recipient:{assignment_id:worker.assignment_id,thread_id:'issue:1',repository_id:'101'},
+      state:'queued',body:expect.stringContaining('Read it before you go on')});
+    expect(store.listAllMessages().some(m=>m.recipient.assignment_id===foreign.assignment_id)).toBe(false);
+    worker=assignment(store,'worker','issue:1');
+    expect(store.findMessage(original)?.state).toBe('superseded');
+    const next=queuePmWorkerNotice(store,'101','example/pm',target);
+    const messageId=workerNoticeMessageId(target.report_url,target.target_issue,worker.assignment_id);
+    expect(next).toEqual({status:'queued',message_id:messageId,report_url:target.report_url});
+    store.setMessageState(messageId,'acknowledged');
+    expect(queuePmWorkerNotice(store,'101','example/pm',target)).toEqual({status:'acknowledged',message_id:messageId,report_url:target.report_url});
+    // A mailbox ACK is not a GitHub worker scope-change confirmation.
+    expect(store.findMessage(messageId)?.body).toContain('post a comment on issue #2');
+    expect(store.listAllMessages()).toHaveLength(2);
+  }finally{store.close();}
+});
+
+test('Supervisor notice port requires exact running input attempt and does not submit after stop',()=>{
+  const store=new MailboxStore(':memory:');
+  try {
+    assignment(store,'worker','issue:1');
+    const target={target_issue:1,changed_issue:1,lead_issue:1,report_url:'https://github.com/example/pm/issues/1#issuecomment-12',
+      claim_urls:['https://github.com/example/pm/issues/1#issuecomment-4']};
+    const request=randomUUID();
+    store.acceptPmInput(scope,request,JSON.stringify({text:'change issue',quotes:[]}),at);
+    const row=store.claimPmInput(scope,randomUUID())!;
+    for(const wrong of [{...row,attempt_id:randomUUID()},{...row,payload_sha256:'bad'},{...row,pm_id:'foreign'}])
+      expect(queuePmWorkerNoticeForClaim(store,scope,wrong,'example/pm',target)).toMatchObject({status:'pending'});
+    expect(store.listAllMessages()).toEqual([]);
+    expect(queuePmWorkerNoticeForClaim(store,scope,row,'example/pm',target)).toMatchObject({status:'queued'});
+    expect(store.requestPmStop(scope,{target_request_id:request,expected_seq:row.seq,expected_config_revision:row.config_revision,
+      expected_attempt_id:row.attempt_id})?.state).toBe('running');
+    expect(queuePmWorkerNoticeForClaim(store,scope,row,'example/pm',{...target,report_url:'https://github.com/example/pm/issues/1#issuecomment-13'})).toMatchObject({status:'pending'});
+    expect(store.listAllMessages()).toHaveLength(1);
+  }finally{store.close();}
 });

@@ -2,7 +2,7 @@ import { decodePmApprovalOffer, decodePmApprovalReceipt, matchesPmApprovalTarget
 import { Database } from 'bun:sqlite';
 import { decodePmGoalInput } from '../../core/board/pm-goal-input';
 import { canonicalize } from '../../core/evidence/canonical-json';
-import { cancelledPmInput, decodePmInputSettlement, matchesPmStopTarget, unknownPmInput, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
+import { cancelledPmInput, decodePmInputSettlement, decodePmReceiptSettlement, matchesPmStopTarget, unknownPmInput, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { isRecord } from '../../core/evidence/is-record';
 import { publicPmText } from '../../core/security/public-board-text';
@@ -360,6 +360,8 @@ CREATE TABLE IF NOT EXISTS pm_inputs (
   attempt_id TEXT,
   created_at TEXT NOT NULL,
   settlement_json TEXT,
+  retired_settlement_sha256 TEXT,
+  retired_typed_quotes_json TEXT,
   settled_at TEXT,
   stop_requested_at TEXT,
   CHECK ((state IN ('completed','unknown','deferred','cancelled') AND settlement_json IS NOT NULL AND settled_at IS NOT NULL)
@@ -576,6 +578,8 @@ export interface PmInputRow extends PmInputScope {
   readonly created_at: string;
   /** Internal receipt serialization; public receipts use the validated typed value. */
   readonly settlement_json: string | null;
+  readonly retired_settlement_sha256: string | null;
+  readonly retired_typed_quotes_json: string | null;
   readonly settled_at: string | null;
   readonly stop_requested_at: string | null;
 }
@@ -645,6 +649,7 @@ export class MailboxStore {
     const pmColumns = this.db.query<{ name: string }, []>('PRAGMA table_info(pm_inputs)').all();
     const pmSchema = this.db.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE type='table' AND name='pm_inputs'").get()?.sql;
     if (!pmColumns.some(column => column.name === 'settlement_json') || !pmColumns.some(column => column.name === 'settled_at') || !pmColumns.some(column => column.name === 'stop_requested_at')
+    || !pmColumns.some(column => column.name === 'retired_settlement_sha256') || !pmColumns.some(column => column.name === 'retired_typed_quotes_json')
     || !pmSchema?.includes("'deferred'")) {
       throw new Error('pm_input_settlement_schema_unsupported');
     }
@@ -749,6 +754,10 @@ export class MailboxStore {
   pmInbox(repositoryId: string): PmInboxRoute | null {
     return this.db.query<PmInboxRoute, [string]>('SELECT repository_id,repo_key,activated_at FROM pm_inboxes WHERE repository_id=?').get(repositoryId);
   }
+  /** The existing logical recipient is the routing authority, including while its Brain is unavailable. */
+  legacyPmAutomationAllowed(repositoryId: string): boolean {
+    return this.pmInbox(repositoryId) === null;
+  }
   messageRecipientKind(messageId: string): 'seat' | 'pm_inbox' | null {
     return this.db.query<{ recipient_kind: 'seat' | 'pm_inbox' }, [string]>('SELECT recipient_kind FROM messages WHERE message_id=?').get(messageId)?.recipient_kind ?? null;
   }
@@ -837,7 +846,10 @@ export class MailboxStore {
         }
       }
     }
-    const settlement = row.settlement_json === null ? null : decodePmInputSettlement(JSON.parse(row.settlement_json));
+    const settlement = row.settlement_json === null ? null : decodePmReceiptSettlement(JSON.parse(row.settlement_json));
+    const isRetired = settlement?.state === 'completed' && settlement.reply === null;
+    if (isRetired !== (row.retired_settlement_sha256 !== null)
+      || (row.retired_typed_quotes_json !== null && (!isRetired || row.payload !== null))) throw new Error('pm_input_settlement_invalid');
     if (state === 'completed' || state === 'unknown' || state === 'deferred' || state === 'cancelled') {
       if (settlement?.state !== state || row.settled_at === null) throw new Error('pm_input_settlement_invalid');
     } else if (settlement !== null || row.settlement_json !== null || row.settled_at !== null) throw new Error('pm_input_settlement_invalid');
@@ -914,7 +926,10 @@ export class MailboxStore {
       let prompt: string | null = null;
       let source: 'typed' | 'note' | 'work' | 'mail' | 'goal' | null = null;
       let quotes: readonly string[] = [];
-      if (row.payload !== null) {
+      if (row.retired_typed_quotes_json !== null) {
+        source = 'typed';
+        quotes = JSON.parse(row.retired_typed_quotes_json);
+      } else if (row.payload !== null) {
         try {
           const payload: unknown = JSON.parse(row.payload);
           const goal = decodePmGoalInput(payload);
@@ -978,7 +993,7 @@ export class MailboxStore {
   }
 
   /** Atomically records an exact attempt's receipt and preserves the accepted input for retention. */
-  settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement): boolean {
+  settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement, now = new Date().toISOString()): boolean {
     const settlement = decodePmInputSettlement(result);
     if (settlement === null) return false;
     return this.db.transaction(() => {
@@ -989,7 +1004,8 @@ export class MailboxStore {
       if (effective.state === 'cancelled' && row.stop_requested_at === null) return false;
       const serialized = canonicalize(effective);
       // Retrying the identical receipt is harmless, but cannot change an unknown or terminal outcome.
-      if (row.state === 'completed' || row.state === 'unknown' || row.state === 'deferred' || row.state === 'cancelled') return row.state === effective.state && row.settlement_json === serialized;
+      if (row.state === 'completed' || row.state === 'unknown' || row.state === 'deferred' || row.state === 'cancelled') return row.state === effective.state && (row.retired_settlement_sha256 === null
+        ? row.settlement_json === serialized : row.retired_settlement_sha256 === sha256Prefixed(serialized));
       if (row.state !== 'running') return false;
       const receiptStates=this.db.query<{state:PmApprovalReceipt['state']},[string,string,string]>("SELECT state FROM pm_native_approvals WHERE repository_id=? AND input_request_id=? AND attempt_id=?")
         .all(row.repository_id,row.request_id,attemptId);
@@ -1011,8 +1027,50 @@ export class MailboxStore {
       }
       this.db.query<null, [string, string, string, number]>(
         "UPDATE pm_inputs SET state=?,settlement_json=?,settled_at=? WHERE seq=?",
-      ).run(effective.state, serialized, new Date().toISOString(), row.seq);
+      ).run(effective.state, serialized, now, row.seq);
       return true;
+    })();
+  }
+
+  /** Supervisor-owned retention. Only exact old, verified completion loses conversational text. */
+  retirePmConversation(now = new Date().toISOString()): number {
+    const cutoff = new Date(Date.parse(now) - 90 * 24 * 60 * 60 * 1000).toISOString();
+    return this.db.transaction(() => {
+      const rows = this.db.query<PmInputRow, [string, string]>(`SELECT p.* FROM pm_inputs p
+        WHERE p.state='completed' AND p.retired_settlement_sha256 IS NULL AND p.payload IS NOT NULL
+        AND p.created_at<? AND p.settled_at<?
+        AND NOT EXISTS (SELECT 1 FROM pm_native_approvals a WHERE a.repository_id=p.repository_id AND a.input_request_id=p.request_id)
+        AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.recipient_kind='pm_inbox' AND m.recipient_repository_id=p.repository_id AND m.pm_input_request_id=p.request_id AND m.state!='processed')`).all(cutoff, cutoff);
+      let retired = 0;
+      for (const row of rows) {
+        if (row.attempt_id === null || row.settlement_json === null || row.settled_at === null
+          || row.payload === null || sha256Prefixed(row.payload) !== row.payload_sha256
+          || !Number.isFinite(Date.parse(row.created_at)) || !Number.isFinite(Date.parse(row.settled_at))
+          || Date.parse(row.created_at) >= Date.parse(cutoff) || Date.parse(row.settled_at) >= Date.parse(cutoff)) continue;
+        let settlement: PmInputSettlement | null;
+        let payload: unknown;
+        try {
+          settlement = decodePmInputSettlement(JSON.parse(row.settlement_json));
+          payload = JSON.parse(row.payload);
+        } catch { continue; }
+        if (settlement?.state !== 'completed' || canonicalize(settlement) !== row.settlement_json) continue;
+        const mail = decodePmMailInput(payload);
+        const linked = this.db.query<{ message_id: string; state: string }, [string, string]>(
+          "SELECT message_id,state FROM messages WHERE recipient_kind='pm_inbox' AND recipient_repository_id=? AND pm_input_request_id=?"
+        ).get(row.repository_id, row.request_id);
+        if (mail !== null ? linked?.state !== 'processed' || this.linkedPmMail(row) === null : linked !== null) continue;
+        let typedQuotes: string | null = null;
+        if (!mail && !decodePmGoalInput(payload) && !decodePmNoteInput(payload) && !decodePmWorkInput(payload)) {
+          if (!isRecord(payload)) continue;
+          try { typedQuotes = canonicalize(decodePmChatMessage(payload).quotes); } catch { continue; }
+        }
+        const changes = this.db.query<null, [string | null, string | null, string, string, number]>(`UPDATE pm_inputs SET payload=?,retired_typed_quotes_json=?,
+          settlement_json=?,retired_settlement_sha256=? WHERE seq=? AND retired_settlement_sha256 IS NULL`)
+          .run(typedQuotes === null ? row.payload : null, typedQuotes, canonicalize({ ...settlement, reply: null, retired_at: now }),
+            sha256Prefixed(row.settlement_json), row.seq).changes;
+        retired += changes;
+      }
+      return retired;
     })();
   }
 
@@ -1528,7 +1586,7 @@ export class MailboxStore {
     return this.dispatcherError;
   }
 
-  listQuestionAnswerMessages(repositoryId:string,threadId:string,prefix:string): readonly MailboxMessageRecord[] {
+  listWorkerDeliveryMessages(repositoryId:string,threadId:string,prefix:string): readonly MailboxMessageRecord[] {
     return this.db.query<MessageRow,[string,string,string]>(
       `SELECT seq,message_id,sender_assignment_id,sender_session_id,recipient_repository_id,recipient_thread_id,recipient_role,
          recipient_assignment_id,recipient_session_id,purpose,body,state,created_at FROM messages
