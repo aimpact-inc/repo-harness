@@ -40,6 +40,57 @@ describe('single affected verification and daily fallback', () => {
     expect(workflow.jobs.verify.steps.indexOf(binding)).toBeLessThan(workflow.jobs.verify.steps.findIndex((step: any) => step.run === 'bash scripts/check-ci.sh affected'));
   });
 
+  test('only a validated empty affected shard skips runtime setup and the test runner', () => {
+    const steps = workflow.jobs.verify.steps;
+    const gate = steps.find((step: any) => step.id === 'shard');
+    const runner = steps.find((step: any) => step.run === 'bash scripts/check-ci.sh affected');
+    const install = steps.find((step: any) => step.name === 'Install pinned herdr-core runtime');
+    const checkout = steps.find((step: any) => step.name === 'Verify selected checkout');
+    const upload = steps.find((step: any) => step.uses === 'actions/upload-artifact@v4');
+    expect(gate.env.CI_SHARD).toBe(runner.env.CI_SHARD);
+    expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(gate));
+    expect(steps.indexOf(gate)).toBeLessThan(steps.indexOf(install));
+    expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(runner));
+    expect(install.if).toBe("steps.shard.outputs.has_tests == 'true'");
+    expect(runner.if).toBe(install.if);
+    expect(upload.if).toBe("${{ !cancelled() && steps.shard.outputs.has_tests == 'true' }}");
+    const dir = mkdtempSync(join(tmpdir(), 'rh-ci-empty-shard-'));
+    try {
+      mkdirSync(join(dir, 'scripts'));
+      writeFileSync(join(dir, 'scripts/select-test-suite.ts'), readFileSync(join(ROOT, 'scripts/select-test-suite.ts')));
+      const output = join(dir, 'output');
+      const plan = join(dir, '.ci-affected-tests.json');
+      const realPlan = [['tests/second.test.ts', 'tests/first.test.ts'], [], [], []];
+      const run = (value: string | null, shard: string) => {
+        if (value === null) rmSync(plan, { force: true });
+        else writeFileSync(plan, value);
+        writeFileSync(output, '');
+        const result = spawnSync('/bin/bash', ['-e', '-o', 'pipefail', '-c', gate.run], {
+          cwd: dir, encoding: 'utf8',
+          env: { ...process.env, CI_SHARD: shard, GITHUB_OUTPUT: output, PATH: resolve(process.execPath, '..') + ':' + (process.env.PATH ?? '') },
+        });
+        return { result, output: readFileSync(output, 'utf8') };
+      };
+      const nonempty = run(JSON.stringify(realPlan), '0/4');
+      expect(nonempty.result.status, nonempty.result.stderr).toBe(0);
+      expect(nonempty.output).toBe('has_tests=true\n');
+      // The normal runner reads the same plan unchanged and in the same order.
+      const selected = spawnSync(process.execPath, ['scripts/select-test-suite.ts', 'shard', '0/4'], { cwd: dir, encoding: 'utf8' });
+      expect(selected.status, selected.stderr).toBe(0);
+      expect(selected.stdout.trim().split('\n')).toEqual(realPlan[0]!);
+      const empty = run(JSON.stringify(realPlan), '1/4');
+      expect(empty.result.status, empty.result.stderr).toBe(0);
+      expect(empty.output).toBe('has_tests=false\n');
+      expect(empty.result.stdout).toContain('No affected tests');
+      for (const value of [null, '{', '[[]]', JSON.stringify([['tests/a.test.ts'], ['tests/a.test.ts'], [], []]),
+        JSON.stringify([['../tests/a.test.ts'], [], [], []])]) {
+        const invalid = run(value, '1/4');
+        expect(invalid.result.status).not.toBe(0);
+        expect(invalid.output).toBe('');
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('rooted paths do not select suffix collisions and unknown roots keep consumers', async () => {
     const sources = new Map([
       ['scripts/tool.ts', 'export {};'], ['fixtures/scripts/tool.ts', 'export {};'],
