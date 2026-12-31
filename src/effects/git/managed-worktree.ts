@@ -3,7 +3,7 @@ import { tmpdir } from 'os';
 import { basename, dirname } from 'path';
 import { systemWorktreeRoot } from '../../core/worktree-location.mjs';
 
-/** The directory that holds every managed task worktree. The sweep and the Bash guard share this root. */
+/** The directory that holds every managed task worktree. The sweep and the edit guard share this root. */
 export function managedWorktreeRoot(env: NodeJS.ProcessEnv = process.env): string {
   return realpathSync(configuredWorktreeRoot(env));
 }

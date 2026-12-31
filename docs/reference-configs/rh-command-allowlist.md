@@ -369,7 +369,7 @@ Claude Code and Codex allow the exact same 30 subcommands.
 
 ## Explicit Denies and Exclusions
 
-The first two rows are explicitly denied (`permissions.deny` on Claude Code; `decision = "forbidden"` with a `["gh", "api"]` `prompt` floor on Codex). All other rows stay omitted from both allowlists so default host approval prompts and `PreToolUse.bash` I1/I2 denials remain active.
+The first two rows are explicitly denied (`permissions.deny` on Claude Code; `decision = "forbidden"` with a `["gh", "api"]` `prompt` floor on Codex). All other rows stay omitted from both allowlists so the host applies its default approval rules.
 
 | Category | Commands | Host action | Reason |
 |---|---|---|---|
@@ -381,8 +381,8 @@ The first two rows are explicitly denied (`permissions.deny` on Claude Code; `de
 | Review grant mutations | `rh review admit`, `rh review revoke` | Excluded (prompts) | Trusted-Bot grant admission and revocation (`src/effects/admission/control-admission.ts`). |
 | Worktree remote push | `rh worktrees ship` | Excluded (prompts) | Pushes branches and opens PRs (`CLAUDE.md` requires task authorization for push; `GITHUB_WRITE_COMMANDS` in `src/core/board/seats-dispatch/seat-launch-runtimes.ts` does not block `rh worktrees ship` on no-`gh` seats). |
 | Non-rule-2 board utilities | `rh board migrate-dependencies` | Excluded (prompts) | Outside everyday rule 2 execution; omitted for minimal privilege. |
-| I1 (credentials, tokens, secrets) | `security find-generic-password`, `gh auth token`, `printenv`, `env`, reads of `~/.claude.json`, `~/.codex/auth.json`, `.env`, SSH keys, `rh bots register` | Excluded (prompts / `PreToolUse.bash` deny) | Owner I1 invariant; never auto-allowed. |
-| I2 (irreversible deletion & host config) | `rm`, `git push --force`, `git push --force-with-lease`, `git reset --hard`, `git clean`, `rh install`, `rh update`, `rh uninstall`, `rh config restore`, `rh config gc`, `rh retention --apply`, `rh herdr notify install`, `rh herdr notify uninstall`, `rh fleet prune --apply`, `rh fleet remove --apply` | Excluded (prompts / `PreToolUse.bash` deny) | Owner I2 invariant; deletes or rewrites host configuration or non-git-restorable files. |
+| I1 (credentials, tokens, secrets) | `security find-generic-password`, `gh auth token`, `printenv`, `env`, reads of `~/.claude.json`, `~/.codex/auth.json`, `.env`, SSH keys, `rh bots register` | Excluded (host prompts) | Owner I1 invariant; never auto-allowed. |
+| I2 (irreversible deletion & host config) | `rm`, `git push --force`, `git push --force-with-lease`, `git reset --hard`, `git clean`, `rh install`, `rh update`, `rh uninstall`, `rh config restore`, `rh config gc`, `rh retention --apply`, `rh herdr notify install`, `rh herdr notify uninstall`, `rh fleet prune --apply`, `rh fleet remove --apply` | Excluded (host prompts) | Owner I2 invariant; deletes or rewrites host configuration or non-git-restorable files. |
 | Release & production deployment | `npm publish`, `bun publish`, `scripts/release-owner-steps.sh`, `scripts/check-npm-release.sh`, `git tag`, `gh release create`, `rh events install`, `wrangler deploy`, `rh autopilot start`, `rh autopilot stop` | Excluded (prompts) | Requires explicit owner authorization per release, production deployment, or local auto-pilot toggle. |
 
 ## Negative Checks (Automated and Manual)

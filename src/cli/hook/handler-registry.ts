@@ -1,7 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { EDIT_GUARD_SCOPE_SECTION, orchestratorCardSection } from './session-context';
 import { runMutationGuard } from './mutation-guard';
-import { runBashMutationGuard } from './mutation-bash';
 import { runMailboxHint, runMailboxHintAsync, runMailboxInbox } from './mailbox-inbox';
 import { isAntigravityChildConversation, runStopHandler } from './stop-handler';
 import { HOST_ADAPTERS } from './host-adapter';
@@ -185,15 +184,6 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
   'mutation-guard': {
     id: 'mutation-guard',
     run: (context: HookHandlerContext) => textResult(runMutationGuard({
-      repoRoot: context.repoRoot,
-      payload: context.payload,
-      identity: context.identity,
-      env: context.env,
-    })),
-  },
-  'bash-mutation-guard': {
-    id: 'bash-mutation-guard',
-    run: (context: HookHandlerContext) => textResult(runBashMutationGuard({
       repoRoot: context.repoRoot,
       payload: context.payload,
       identity: context.identity,

@@ -286,22 +286,22 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
   test('canonicalizes a symlink cwd, ignores a forged root, and passes only on confirmed absence', () => withAntigravityFixture(f => {
     const link = join(f.root, 'nested-link');
     symlinkSync(f.cwd, link);
-    const toolCall = { name: 'run_command', args: { CommandLine: 'cat .env' } };
-    expectAntigravityDeny(f.run('PreToolUse', 'bash', { cwd: link, toolCall }, [`HOOK_REPO_ROOT=${f.config}`]), GUARD_DENIAL);
+    const toolCall = { name: 'write_file', args: { Path: '/etc/hosts' } };
+    expectAntigravityDeny(f.run('PreToolUse', 'edit', { cwd: link, toolCall }, [`HOOK_REPO_ROOT=${f.config}`]), GUARD_DENIAL);
 
     const broken = join(f.root, 'broken-cwd');
     symlinkSync(join(f.root, 'missing'), broken);
     for (const cwd of [broken, join(f.root, 'missing'), join(f.repo, '.git/HEAD')]) {
-      expectAntigravityDeny(f.run('PreToolUse', 'bash', { cwd, toolCall }), 'rh hook failed: bash (repo-lookup-failed); the call is refused');
+      expectAntigravityDeny(f.run('PreToolUse', 'edit', { cwd, toolCall }), 'rh hook failed: edit (repo-lookup-failed); the call is refused');
     }
-    const noGit = f.run('PreToolUse', 'bash', { cwd: f.config, toolCall }, [`HOOK_REPO_ROOT=${f.repo}`]);
+    const noGit = f.run('PreToolUse', 'edit', { cwd: f.config, toolCall }, [`HOOK_REPO_ROOT=${f.repo}`]);
     expect([noGit.status, noGit.stdout, noGit.stderr]).toEqual([0, '', '']);
     rmSync(join(f.repo, '.ai/harness/policy.json'));
-    const noMarker = f.run('PreToolUse', 'bash', { cwd: link, toolCall });
+    const noMarker = f.run('PreToolUse', 'edit', { cwd: link, toolCall });
     expect([noMarker.status, noMarker.stdout, noMarker.stderr]).toEqual([0, '', '']);
     rmSync(join(f.repo, '.ai/harness'), { recursive: true });
     writeFileSync(join(f.repo, '.ai/harness'), 'not a directory');
-    expectAntigravityDeny(f.run('PreToolUse', 'bash', { cwd: link, toolCall }), 'rh hook failed: bash (repo-lookup-failed); the call is refused');
+    expectAntigravityDeny(f.run('PreToolUse', 'edit', { cwd: link, toolCall }), 'rh hook failed: edit (repo-lookup-failed); the call is refused');
   }));
 
   test('a repository with only the former marker is refused by name from cwd and from a second workspace folder', () => withAntigravityFixture(f => {
@@ -310,13 +310,13 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     const plain = join(f.root, 'plain');
     mkdirSync(plain);
     initGitRepo(plain);
-    const toolCall = { name: 'run_command', args: { CommandLine: 'echo okay' } };
+    const toolCall = { name: 'write_file', args: { Path: join(f.repo, 'ok.txt') } };
     const optedIn = join(f.root, 'opted-in');
     mkdirSync(join(optedIn, '.ai/harness'), { recursive: true });
     initGitRepo(optedIn);
     writeFileSync(join(optedIn, '.ai/harness/policy.json'), '{}\n');
     for (const input of [{ cwd: f.cwd, toolCall }, { cwd: plain, workspacePaths: [plain, f.repo], toolCall }, { cwd: optedIn, workspacePaths: [optedIn, f.repo], toolCall }]) {
-      const refused = JSON.parse(f.run('PreToolUse', 'bash', input).stdout);
+      const refused = JSON.parse(f.run('PreToolUse', 'edit', input).stdout);
       expect(refused.decision).toBe('deny');
       expect(refused.reason).toContain('Run: rh init --repo ');
       expect(refused.reason).toContain(realpathSync(f.repo));
@@ -327,7 +327,6 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
 
   test('blocks malformed guard arguments and relative edit paths before dispatch', () => withAntigravityFixture(f => {
     const rows = [
-      ['bash', 'run_command', {}], ['bash', 'run_command', { CommandLine: 3 }],
       ['edit', 'write_file', {}], ['edit', 'write_file', { Path: 'relative.txt' }],
       ['edit', 'edit_file', { Path: 3 }], ['edit', 'edit_file', { Path: 'relative.txt' }],
     ] as const;
@@ -340,10 +339,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     expect([unknown.status, unknown.stdout]).toEqual([2, '']);
   }));
 
-  test('keeps clean Bash silent and denies when either file tool overwrites a protected file', () => withAntigravityFixture(f => {
-    const input = { cwd: f.cwd, toolCall: { name: 'run_command', args: { CommandLine: 'echo okay' } } };
-    const allowed = f.run('PreToolUse', 'bash', input);
-    expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, '', '']);
+  test('denies when either file tool overwrites a protected file', () => withAntigravityFixture(f => {
     for (const name of ['write_file', 'edit_file']) {
       const toolCall = { name, args: { Path: '/etc/hosts' } };
       expectAntigravityDeny(f.run('PreToolUse', 'edit', { cwd: f.cwd, toolCall }), GUARD_DENIAL);
@@ -422,11 +418,10 @@ Object.defineProperty(getHandlerForRoute(tuple), 'run', { value() { throw new Er
 process.exit(runHookCli(process.argv.slice(2)));
 `);
     const toolCalls = {
-      bash: { name: 'run_command', args: { CommandLine: 'echo okay' } },
       edit: { name: 'write_file', args: { Path: join(f.cwd, 'fixture.txt') } },
       'seat-tools': { name: 'schedule', args: {} },
     };
-    for (const route of ['bash', 'edit', 'seat-tools'] as const) {
+    for (const route of ['edit', 'seat-tools'] as const) {
       const seatEnv = route === 'seat-tools' ? ['REPO_HARNESS_SEAT=orchestrator'] : [];
       expectAntigravityDeny(f.run('PreToolUse', route, { cwd: f.cwd, toolCall: toolCalls[route] }, seatEnv, entry),
         `rh hook failed: ${route} (handler-failed); the call is refused`);
@@ -440,9 +435,9 @@ process.exit(runHookCli(process.argv.slice(2)));
     const preload = join(f.config, 'preload.ts');
     writeFileSync(preload, `console.error(${JSON.stringify(startup)});\n`);
     writeFileSync(join(f.config, 'bunfig.toml'), `preload = [${JSON.stringify(preload)}]\n`);
-    const toolCall = { name: 'run_command', args: { CommandLine: 'cat .env' } };
+    const toolCall = { name: 'write_file', args: { Path: '/etc/hosts' } };
     const extraEnv = [`AMBIENT_SECRET=${ambient}`, 'REPO_HARNESS_WORKTREE_ROOT=/etc'];
-    const result = f.run('PreToolUse', 'bash', { cwd: f.cwd, toolCall }, extraEnv);
+    const result = f.run('PreToolUse', 'edit', { cwd: f.cwd, toolCall }, extraEnv);
     expectAntigravityDeny(result, GUARD_DENIAL);
     // The ambient worktree override would otherwise admit this existing outside file.
     const edit = f.run('PreToolUse', 'edit', { cwd: f.cwd, toolCall: { name: 'write_file', args: { Path: '/etc/hosts' } } }, extraEnv);
@@ -456,31 +451,14 @@ for (const key of ['REPO_HARNESS_SEAT_STARTUP', 'AMBIENT_SECRET']) {
 }
 process.exit(runHookCli(process.argv.slice(2)));
 `);
-    const audit = f.run('PreToolUse', 'bash', { cwd: f.cwd, toolCall }, extraEnv, auditEntry);
+    const audit = f.run('PreToolUse', 'edit', { cwd: f.cwd, toolCall }, extraEnv, auditEntry);
     expectAntigravityDeny(audit, GUARD_DENIAL);
     const logs = readFileSync(f.failures, 'utf8');
     const output = [result, edit, audit].map(({ stdout, stderr }) => stdout + stderr).join('') + logs;
     for (const marker of [startup, ambient]) expect(output).not.toContain(marker);
   }));
 
-  test('Bash UserFileGuard and CredentialGuard denials keep opaque command words out of the response, stderr, and failure log', () => withAntigravityFixture(f => {
-    const marker = 'OPAQUE-SECRET-MARKER-3251';
-    const invoke = (CommandLine: string) => f.run('PreToolUse', 'bash', { cwd: f.cwd, toolCall: { name: 'run_command', args: { CommandLine } } });
-    const command = `rm "$UNKNOWN/${marker}"`;
-    const userFileDenied = invoke(command);
-    expectAntigravityDeny(userFileDenied, GUARD_DENIAL);
-    const credDenied = invoke(`${command}; cat .env`);
-    expectAntigravityDeny(credDenied, GUARD_DENIAL);
-    const log = readFileSync(f.failures, 'utf8');
-    const records = log.trim().split('\n').map(line => JSON.parse(line));
-    expect(records).toMatchObject([
-      { guard: 'UserFileGuard', action: 'block', reason: GUARD_DENIAL },
-      { guard: 'CredentialGuard', action: 'block', reason: GUARD_DENIAL },
-    ]);
-    expect(userFileDenied.stdout + credDenied.stdout + log).not.toContain(marker);
-  }));
-
-  test('resolves an opted-in checkout from workspacePaths when cwd is an agent dir, refuses .env reads, and fails closed on ambiguity or invalid entries', () => withAntigravityFixture(f => {
+  test('resolves an opted-in checkout from workspacePaths when cwd is an agent dir, and fails closed on ambiguity or invalid entries', () => withAntigravityFixture(f => {
     const agentDir = join(f.root, '.repo-harness', 'seats', 'agy', 'fa283333');
     const otherRepo = join(f.root, 'other-repo');
     const repoLink = join(f.root, 'repo-link');
@@ -499,19 +477,6 @@ process.exit(runHookCli(process.argv.slice(2)));
       injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining('[EditGuardScope]') } }],
     });
 
-    // I1 CredentialGuard refuses .env reads in the multi-workspace shape.
-    for (const CommandLine of ['cat /tmp/rh-probe-3473-nonexistent/.env', 'cat .env']) {
-      expectAntigravityDeny(
-        f.run('PreToolUse', 'bash', { ...multi, hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine } } }),
-        GUARD_DENIAL,
-      );
-    }
-
-    // I2 UserFileGuard still resolves relative Bash targets against wire.cwd (outside repoRoot and tmp), not repoRoot.
-    expectAntigravityDeny(
-      f.run('PreToolUse', 'bash', { cwd: '/etc', workspacePaths: ['/etc', f.repo], toolCall: { name: 'run_command', args: { CommandLine: 'rm hosts' } } }),
-      GUARD_DENIAL,
-    );
     expectAntigravityDeny(
       f.run('PreToolUse', 'edit', { ...multi, toolCall: { name: 'write_file', args: { Path: '/etc/hosts' } } }),
       GUARD_DENIAL,
@@ -528,23 +493,23 @@ process.exit(runHookCli(process.argv.slice(2)));
     expect(events.every(entry => entry.host === 'antigravity')).toBe(true);
 
     // Same opted-in repository repeated via subdir/root/symlink is unambiguous.
-    const okTool = { name: 'run_command', args: { CommandLine: 'echo okay' } };
-    const dedup = f.run('PreToolUse', 'bash', { cwd: f.cwd, workspacePaths: [f.cwd, f.repo, repoLink], toolCall: okTool });
+    const okTool = { name: 'write_file', args: { Path: join(f.repo, 'ok.txt') } };
+    const dedup = f.run('PreToolUse', 'edit', { cwd: f.cwd, workspacePaths: [f.cwd, f.repo, repoLink], toolCall: okTool });
     expect([dedup.status, dedup.stdout, dedup.stderr]).toEqual([0, '', '']);
 
     // One opted-in repo alongside a non-opt-in git repo runs guards for the opted-in repo.
-    const mixed = f.run('PreToolUse', 'bash', {
-      cwd: otherRepo, workspacePaths: [otherRepo, f.repo], toolCall: { name: 'run_command', args: { CommandLine: 'cat .env' } },
+    const mixed = f.run('PreToolUse', 'edit', {
+      cwd: otherRepo, workspacePaths: [otherRepo, f.repo], toolCall: { name: 'write_file', args: { Path: '/etc/hosts' } },
     });
     expectAntigravityDeny(mixed, GUARD_DENIAL);
 
-    // Two distinct opted-in repos are ambiguous and must fail closed on both guard routes.
+    // Two distinct opted-in repos are ambiguous and must fail closed on the edit route.
     mkdirSync(join(otherRepo, '.ai/harness'), { recursive: true });
     writeFileSync(join(otherRepo, '.ai/harness/policy.json'), '{}\n');
     for (const cwd of [agentDir, f.repo]) {
       expectAntigravityDeny(
-        f.run('PreToolUse', 'bash', { cwd, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),
-        'rh hook failed: bash (repo-lookup-failed); the call is refused',
+        f.run('PreToolUse', 'edit', { cwd, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),
+        'rh hook failed: edit (repo-lookup-failed); the call is refused',
       );
     }
     expectAntigravityDeny(
@@ -556,8 +521,8 @@ process.exit(runHookCli(process.argv.slice(2)));
     rmSync(join(otherRepo, '.ai/harness'), { recursive: true });
     writeFileSync(join(otherRepo, '.ai/harness'), 'not a directory');
     expectAntigravityDeny(
-      f.run('PreToolUse', 'bash', { cwd: agentDir, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),
-      'rh hook failed: bash (repo-lookup-failed); the call is refused',
+      f.run('PreToolUse', 'edit', { cwd: agentDir, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),
+      'rh hook failed: edit (repo-lookup-failed); the call is refused',
     );
     rmSync(join(otherRepo, '.ai/harness'));
 
@@ -566,10 +531,10 @@ process.exit(runHookCli(process.argv.slice(2)));
     const brokenLink = join(f.root, 'broken-workspace-link');
     symlinkSync(join(f.root, 'gone'), brokenLink);
     for (const missing of [deleted, brokenLink]) {
-      const skipped = f.run('PreToolUse', 'bash', { cwd: f.repo, workspacePaths: [f.repo, missing], toolCall: okTool });
+      const skipped = f.run('PreToolUse', 'edit', { cwd: f.repo, workspacePaths: [f.repo, missing], toolCall: okTool });
       expect([skipped.status, skipped.stdout, skipped.stderr]).toEqual([0, '', '']);
       expectAntigravityDeny(
-        f.run('PreToolUse', 'bash', { cwd: agentDir, workspacePaths: [agentDir, missing, f.repo], toolCall: { name: 'run_command', args: { CommandLine: 'cat .env' } } }),
+        f.run('PreToolUse', 'edit', { cwd: agentDir, workspacePaths: [agentDir, missing, f.repo], toolCall: { name: 'write_file', args: { Path: '/etc/hosts' } } }),
         GUARD_DENIAL,
       );
     }
@@ -577,25 +542,25 @@ process.exit(runHookCli(process.argv.slice(2)));
     // Malformed or unresolvable workspacePaths entries fail closed.
     for (const workspacePaths of ['not-an-array', null, ['relative/path'], [f.repo, join(f.repo, '.git/HEAD')], [f.repo, join(f.repo, '.git/HEAD/below')]]) {
       expectAntigravityDeny(
-        f.run('PreToolUse', 'bash', { cwd: f.repo, workspacePaths, toolCall: okTool }),
-        'rh hook failed: bash (repo-lookup-failed); the call is refused',
+        f.run('PreToolUse', 'edit', { cwd: f.repo, workspacePaths, toolCall: okTool }),
+        'rh hook failed: edit (repo-lookup-failed); the call is refused',
       );
     }
 
     // agy sends an empty cwd when the conversation has no workspace: no repository, so the call passes like any non-repo cwd.
     for (const noWorkspace of [{ cwd: '' }, { cwd: '', workspacePaths: [] }]) {
-      const unbound = f.run('PreToolUse', 'bash', { ...noWorkspace, toolCall: { name: 'run_command', args: { CommandLine: 'df -h /' } } });
+      const unbound = f.run('PreToolUse', 'edit', { ...noWorkspace, toolCall: okTool });
       expect([unbound.status, unbound.stdout, unbound.stderr]).toEqual([0, '', '']);
     }
     // An empty cwd beside workspace entries is not the no-workspace shape and still fails closed.
     expectAntigravityDeny(
-      f.run('PreToolUse', 'bash', { cwd: '', workspacePaths: [f.repo], toolCall: okTool }),
-      'rh hook failed: bash (repo-lookup-failed); the call is refused',
+      f.run('PreToolUse', 'edit', { cwd: '', workspacePaths: [f.repo], toolCall: okTool }),
+      'rh hook failed: edit (repo-lookup-failed); the call is refused',
     );
 
     // Confirmed absence of any opted-in repo across cwd and workspacePaths passes silently.
-    const noOptIn = f.run('PreToolUse', 'bash', {
-      cwd: agentDir, workspacePaths: [agentDir, otherRepo], toolCall: { name: 'run_command', args: { CommandLine: 'cat .env' } },
+    const noOptIn = f.run('PreToolUse', 'edit', {
+      cwd: agentDir, workspacePaths: [agentDir, otherRepo], toolCall: { name: 'write_file', args: { Path: '/etc/hosts' } },
     });
     expect([noOptIn.status, noOptIn.stdout, noOptIn.stderr]).toEqual([0, '', '']);
   }));

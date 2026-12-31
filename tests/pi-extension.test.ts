@@ -229,7 +229,6 @@ describe('Pi real SDK with scripted provider fixture', () => {
       for (const [name, args] of [
         ['write', { path: f.protected, content: 'forbidden' }],
         ['edit', { path: f.protected, oldText: 'protected original', newText: 'forbidden' }],
-        ['bash', { command: `printf forbidden > ${f.protected}` }],
         ['codemode', { code: `await tools.write({path: ${JSON.stringify(f.protected)}, content: "forbidden"});` }],
       ] as const) {
         const result = await f.tool(name, args);
@@ -239,13 +238,13 @@ describe('Pi real SDK with scripted provider fixture', () => {
       }
       const requests = f.bridges.flatMap(bridge => bridge.requests);
       const nested = requests.find(request => request.payload.parent_tool_call_id !== null && request.payload.parent_tool_call_id !== undefined);
-      expect(nested?.payload).toMatchObject({ tool_name: 'Write', tool_call_id: 'fixture-6/1', parent_tool_call_id: 'fixture-6' });
+      expect(nested?.payload).toMatchObject({ tool_name: 'Write', tool_call_id: 'fixture-5/1', parent_tool_call_id: 'fixture-5' });
       expect(nested?.payload.tool_input).toEqual({ file_path: f.protected });
       const toolRecords = records(f.root).filter(record => record.event === 'PreToolUse');
-      expect(toolRecords).toHaveLength(6);
+      expect(toolRecords).toHaveLength(5);
       expect(toolRecords.every(record => record.host === 'pi' && record.session_id === f.session.sessionManager.getSessionId())).toBe(true);
-      expect(new Set(toolRecords.map(record => record.run_id)).size).toBe(6);
-      expect(toolRecords.filter(record => record.blocked)).toHaveLength(4);
+      expect(new Set(toolRecords.map(record => record.run_id)).size).toBe(5);
+      expect(toolRecords.filter(record => record.blocked)).toHaveLength(3);
       expect(existsSync(join(f.home, 'decoy-ran'))).toBe(false);
     } finally { await f.close(); }
   });
@@ -441,7 +440,6 @@ describe('Pi real SDK with scripted provider fixture', () => {
       for (const [name, args] of [
         ['write', { path: f.protected, content: 'forbidden' }],
         ['edit', { path: f.protected, oldText: 'protected original', newText: 'forbidden' }],
-        ['bash', { command: `printf forbidden > ${f.protected}` }],
       ] as const) {
         const result = await f.tool(name, args);
         expect(result.isError).toBe(true);
@@ -502,7 +500,6 @@ describe('Pi real SDK with scripted provider fixture', () => {
       for (const [name, args] of [
         ['write', { path: f.protected, content: 'forbidden' }],
         ['edit', { path: f.protected, oldText: 'protected original', newText: 'forbidden' }],
-        ['bash', { command: `printf forbidden > ${f.protected}` }],
         ['codemode', { code: `await tools.write({path: ${JSON.stringify(f.protected)}, content: "forbidden"});` }],
       ] as const) {
         const result = await f.tool(name, args);
@@ -530,11 +527,9 @@ describe('Pi real SDK with scripted provider fixture', () => {
       expect(f.session.extensionRunner.getExtensionPaths()).toContain(join(import.meta.dir, '../src/pi/extension.ts'));
       expect((await f.tool('write', { path: 'normal.txt', content: 'native entry' })).isError).toBe(false);
       expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('native entry');
-      // The native entry's hook child inherits this process's temp root, so a credential read is the refused call here.
-      const refused = await f.tool('bash', { command: 'cat .env' });
-      expect(refused.isError).toBe(true);
-      expect(JSON.stringify(refused)).toContain('CredentialGuard');
-      expect(records(f.root).some(record => record.host === 'pi' && record.blocked === true)).toBe(true);
+      const shell = await f.tool('bash', { command: 'printf hello' });
+      expect(shell.isError).toBe(false);
+      expect(records(f.root).filter(record => record.event === 'PreToolUse').map(record => record.route_id)).toEqual(['edit']);
     } finally { await f.close(); }
   });
 
@@ -1524,7 +1519,7 @@ describe('Pi extension with the real Pi CLI', () => {
   }
   const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
 
-  test('print mode admits normal edits and blocks outside overwrites through edit, write, bash and nested codemode', () => {
+  test('print mode admits normal edits and blocks outside overwrites through edit, write and nested codemode', () => {
     const f = fixture();
     try {
       const result = print(f, [[
@@ -1532,7 +1527,6 @@ describe('Pi extension with the real Pi CLI', () => {
         ['edit', { path: 'README.md', edits: [{ oldText: 'seed', newText: 'edited' }] }],
         ['write', { path: f.keep, content: 'forbidden' }],
         ['edit', { path: f.keep, edits: [{ oldText: 'protected', newText: 'changed' }] }],
-        ['bash', { command: `printf changed > ${f.keep}` }],
         ['codemode', { code: `await tools.write({path: ${JSON.stringify(f.keep)}, content: "forbidden"}); return "nested";` }],
         ['codemode', { code: 'await tools.write({path: "nested-ok.txt", content: "nested"}); return "nested";' }],
       ]], '-e', 'builtin:codemode', '--tools', '+codemode');
@@ -1543,7 +1537,7 @@ describe('Pi extension with the real Pi CLI', () => {
       expect(readFileSync(f.keep, 'utf8')).toBe(protectedBytes);
       expect(routes(f.root)).toEqual([
         'SessionStart.default', 'UserPromptSubmit.inbox',
-        'PreToolUse.edit', 'PreToolUse.edit', 'PreToolUse.edit blocked', 'PreToolUse.edit blocked', 'PreToolUse.bash blocked',
+        'PreToolUse.edit', 'PreToolUse.edit', 'PreToolUse.edit blocked', 'PreToolUse.edit blocked',
         'PreToolUse.edit blocked', 'PreToolUse.edit', 'Stop.default',
       ]);
       expect(telemetry(f.root).every(record => record.host === 'pi')).toBe(true);
@@ -1551,7 +1545,7 @@ describe('Pi extension with the real Pi CLI', () => {
       expect(runIds.size).toBe(1);
       const final = transcripts(f.log).at(-1)!;
       expect(occurrences(final, '[EditGuardScope]')).toBe(1);
-      expect(final).toContain('The safety hook checks Edit, Write and apply_patch, and Claude and Pi Bash commands.');
+      expect(final).toContain('The safety hook checks Edit, Write and apply_patch.');
       expect(final).toContain('UserFileGuard');
     } finally { f.cleanup(); }
   });
@@ -1589,16 +1583,15 @@ describe('Pi extension with the real Pi CLI', () => {
       print(f, [[
         ['write', { path: f.keep, content: 'forbidden' }],
         ['edit', { path: f.keep, edits: [{ oldText: 'protected', newText: 'changed' }] }],
-        ['bash', { command: `printf changed > ${f.keep}` }],
         ['codemode', { code: `await tools.write({path: ${JSON.stringify(f.keep)}, content: "forbidden"});` }],
       ]], '-e', 'builtin:codemode', '--tools', '+codemode');
       expect(readFileSync(f.keep, 'utf8')).toBe(protectedBytes);
       expect(routes(f.root)).toEqual([
         'SessionStart.default', 'UserPromptSubmit.inbox',
-        'PreToolUse.edit blocked', 'PreToolUse.edit blocked', 'PreToolUse.bash blocked', 'PreToolUse.edit blocked',
+        'PreToolUse.edit blocked', 'PreToolUse.edit blocked', 'PreToolUse.edit blocked',
         'Stop.default',
       ]);
-      expect(telemetry(f.root).filter(record => record.blocked)).toHaveLength(4);
+      expect(telemetry(f.root).filter(record => record.blocked)).toHaveLength(3);
       expect(telemetry(f.root).every(record => record.host === 'pi')).toBe(true);
       expect(telemetry(foreign)).toEqual([]);
       expect(new Set(readFileSync(gitKeys, 'utf8').trim().split('\n'))).toEqual(new Set(['unset']));
@@ -1653,7 +1646,7 @@ describe('Pi extension with the real Pi CLI', () => {
       expect(readFileSync(f.keep, 'utf8')).toBe(protectedBytes);
       expect(routes(f.root)).toEqual([
         'SessionStart.default', 'UserPromptSubmit.inbox', 'PreToolUse.edit blocked', 'Stop.default',
-        'UserPromptSubmit.inbox', 'PreToolUse.bash', 'Stop.default',
+        'UserPromptSubmit.inbox', 'Stop.default',
       ]);
       expect(new Set(telemetry(f.root).filter(record => record.event === 'Stop').map(record => record.run_id)).size).toBe(2);
       const final = transcripts(f.log).at(-1)!;
@@ -1730,7 +1723,7 @@ describe('Pi hook child boundary', () => {
     const entry = childScript('await Bun.stdin.text(); setInterval(() => {}, 1000);');
     const f = await fixture({ bridge: env => new ObservedBridge({ entry, env, timeoutMs: 100 }) });
     try {
-      const result = await f.tool('bash', { command: 'printf forbidden > normal.txt' });
+      const result = await f.tool('write', { path: 'normal.txt', content: 'forbidden' });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result)).toContain('PI_HOOK_TIMEOUT');
       expect(f.bridges.flatMap(bridge => bridge.requests).filter(item => item.event === 'PreToolUse')).toHaveLength(1);

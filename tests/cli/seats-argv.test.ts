@@ -261,7 +261,7 @@ test.each([
 });
 
 type AgyFixture = {
-  home: string; cwd: string; agy: string; agyLog: string; hooks: string; bundle: string; tab: string; env: NodeJS.ProcessEnv;
+  home: string; cwd: string; agy: string; agyLog: string; hooks: string; tab: string; env: NodeJS.ProcessEnv;
   run: (args: string[], extra?: Record<string, string>) => ReturnType<typeof run>;
   configure: (overrides?: Record<string, unknown>, enabled?: boolean) => void;
   catalog: (models: AgyCatalogFixture, version?: string) => void;
@@ -277,7 +277,7 @@ function withAgySeat(callback: (fixture: AgyFixture) => void) {
     mkdirSync(join(cwd, ".ai", "harness"), { recursive: true });
     writeFileSync(join(cwd, ".ai", "harness", "policy.json"), "{}\n");
     const hooks = join(home, ".gemini", "config", "hooks.json");
-    const bundle = join(seedGlobalPackageFixture(setup, { mutable: true }), "dist", "hook-entry.js");
+    seedGlobalPackageFixture(setup, { mutable: true });
     mkdirSync(dirname(hooks), { recursive: true });
     writeFileSync(hooks, JSON.stringify({ "repo-harness": buildAntigravityHooks(setup) }));
     const configure = (overrides: Record<string, unknown> = {}, enabled = true) => {
@@ -322,7 +322,7 @@ console.log(JSON.stringify({ tab: 'tb1', terminal: 't9', args }));
       const result = spawnSync(process.execPath, [CLI, "seats", ...args], { cwd, env: { ...setup, ...extra }, encoding: "utf8", timeout: 40_000 });
       return { status: result.status, signal: result.signal, error: result.error, stdout: result.stdout, stderr: result.stderr };
     };
-    callback({ home, cwd, agy, agyLog, hooks, bundle, tab, env: setup, run, configure, catalog, agyInvocations, agyAutoUpdateValues });
+    callback({ home, cwd, agy, agyLog, hooks, tab, env: setup, run, configure, catalog, agyInvocations, agyAutoUpdateValues });
   }));
 }
 
@@ -476,7 +476,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     }
   }));
 
-  test.each(["missing", "unsupported", "signed out", "unknown", "model absent", "effort mismatch", "outside opt-in", "guard absent", "guard force_ask", "host disabled"])("agy refuses %s before any agent projection or tab", (branch) => withAgySeat(f => {
+  test.each(["missing", "unsupported", "signed out", "unknown", "model absent", "effort mismatch", "outside opt-in", "guard absent", "stale routes", "host disabled"])("agy refuses %s before any agent projection or tab", (branch) => withAgySeat(f => {
     let cwd = f.cwd;
     let error: string;
     switch (branch) {
@@ -492,15 +492,8 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
       case "effort mismatch": f.configure({ orchestrator: { ...AGY_ORCHESTRATOR, effort: "medium" } }); error = "seat_effort_invalid"; break;
       case "outside opt-in": cwd = f.home; error = "seat_checkout_not_opted_in"; break;
       case "guard absent": rmSync(f.hooks); error = "antigravity_guard_unready"; break;
-      case "guard force_ask":
-        writeFileSync(f.bundle, [
-          "const fs = require('node:fs');",
-          "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
-          "const cmd = input.toolCall?.args?.CommandLine ?? '';",
-          "console.log(JSON.stringify(cmd.includes('.env')",
-          "  ? { decision: 'deny', reason: 'rh hook: the tool call is refused' }",
-          "  : { decision: 'force_ask', reason: '[UserFileGuard] I2: This tool call may overwrite or remove an existing file outside the allowed roots.' }));",
-        ].join("\n"));
+      case "stale routes":
+        writeFileSync(f.hooks, JSON.stringify({ "repo-harness": { enabled: true, PreToolUse: [] } }));
         error = "antigravity_guard_unready";
         break;
       case "host disabled": f.configure({}, false); error = "seat_runtime_not_enabled"; break;

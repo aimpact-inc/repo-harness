@@ -90,40 +90,6 @@ function crashGuard(root: string, host: 'claude' | 'codex'): {
 }
 
 describe('hook runtime typed dispatch', () => {
-  test('Bash runs normally and a tripwire crash blocks', () => {
-    const root = fixture();
-    try {
-      const worker = `
-        import { mock } from 'bun:test';
-        const guard = await import(process.env.BASH_MODULE);
-        const originalRun = guard.runBashMutationGuard;
-        let crash = false;
-        mock.module(process.env.BASH_MODULE, () => ({ ...guard,
-          runBashMutationGuard(opts) { if (crash) throw new Error('injected tripwire crash'); return originalRun(opts); }
-        }));
-        const { runHook } = await import(process.env.RUNTIME_MODULE);
-        const opts = { event: 'PreToolUse', routeId: 'bash', cwd: process.env.FIXTURE_ROOT,
-          env: { ...process.env, HOOK_HOST: 'claude', HOOK_REPO_ROOT: process.env.FIXTURE_ROOT },
-          input: JSON.stringify({ cwd: process.env.FIXTURE_ROOT, tool_input: { command: 'git status --short' } }) };
-        const ordinary = runHook(opts);
-        crash = true;
-        const failed = runHook(opts);
-        console.log(JSON.stringify({ ordinary, failed }));
-      `;
-      const child = spawnSync(process.execPath, ['-e', worker], { cwd: root, encoding: 'utf8', timeout: 10_000, env: {
-        ...process.env, FIXTURE_ROOT: root, RUNTIME_MODULE,
-        BASH_MODULE: join(import.meta.dir, '../src/cli/hook/mutation-bash.ts'),
-      } });
-      expect(child.status, child.stderr).toBe(0);
-      expect(JSON.parse(child.stdout)).toMatchObject({
-        ordinary: { exitCode: 0, handler: 'bash-mutation-guard' },
-        failed: { exitCode: 2, reason: 'handler-failed' },
-      });
-      expect(child.stderr).toContain('repo-harness-hook: bash-mutation-guard failed (handler-failed)');
-      expect(child.stderr).not.toContain('injected tripwire crash');
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  });
-
   test('an edit guard crash exits 2 on Claude and Codex', () => {
     const root = fixture();
     try {
@@ -136,17 +102,6 @@ describe('hook runtime typed dispatch', () => {
       }
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 60_000);
-
-  // #3267: `cd` through a file throws ENOTDIR in the parser, before the credential check runs.
-  test.skipIf(process.platform === 'win32')('a Bash guard crash on a real command exits 2, so Claude does not run it unguarded', () => {
-    const root = fixture();
-    try {
-      const command = `cd ${join(root, 'README.md', 'x')} && true; cat ~/.ssh/id_rsa`;
-      const result = runHook({ event: 'PreToolUse', routeId: 'bash', cwd: root, env: env(root),
-        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }) });
-      expect(result).toMatchObject({ exitCode: 2, reason: 'handler-failed', handler: 'bash-mutation-guard' });
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  }, 30_000);
 
   test('a Stop with a symlinked retired handoff directory stays non-blocking and writes nothing', () => {
     const root = fixture();
@@ -477,7 +432,8 @@ describe('host envelopes on the real hook entry (#678)', () => {
     const render = HOST_ADAPTERS.antigravity.render;
     const base = { event: 'PreToolUse' as const, repoRoot: null, exitCode: 0, reason: 'ok', additionalContext: null, diagnostics: '' };
     const fixedDeny = { exitCode: 0, stdout: `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_GUARD_DENIAL })}\n`, stderr: '' };
-    for (const routeId of ['bash', 'edit'] as const) {
+    {
+      const routeId = 'edit';
       expect(render({ ...base, routeId, permission: { decision: 'ask', reason: 'OPAQUE-ASK-REASON' } })).toEqual(fixedDeny);
       expect(render({ ...base, routeId, permission: { decision: 'deny', reason: 'OPAQUE-DENY-REASON' } })).toEqual(fixedDeny);
       expect(render({ ...base, routeId, exitCode: 2, reason: 'blocked' })).toEqual(fixedDeny);

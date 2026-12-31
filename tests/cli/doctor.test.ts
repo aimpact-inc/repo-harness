@@ -219,7 +219,7 @@ test('checkAgyHost resolves a Windows .cmd shim through its interpreter and sani
   }
 });
 
-test.skipIf(process.platform === 'win32')('doctor measures the installed Antigravity Bash command separately from native activation', () => {
+test.skipIf(process.platform === 'win32')('doctor reports Antigravity activation without a shell probe', () => {
   const { root, home, fakeBin } = setupFakeEnvironment('rh-antigravity-doctor');
   try {
     seedAntigravitySkillInputs(home, fakeBin);
@@ -230,128 +230,34 @@ test.skipIf(process.platform === 'win32')('doctor measures the installed Antigra
     const run = (...args: string[]) => spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', cli, ...args], { cwd: root, env, encoding: 'utf8' });
     const install = run('install', '--target', 'antigravity');
     expect(install.status, install.stderr).toBe(0);
-    const doctor = (native: CheckStatus, direct: CheckStatus) => {
+    const doctor = (native: CheckStatus) => {
       const report = run('doctor', '--json');
       const { checks } = JSON.parse(report.stdout) as ReturnType<typeof runDoctor>;
       expect(checks.find((check) => check.id === 'antigravity-native-activation')).toMatchObject({ status: native, detail: expect.stringContaining('Live-session reload is unverified.') });
-      expect(checks.find((check) => check.id === 'antigravity-direct-command')?.status).toBe(direct);
+      expect(checks.some(check => check.id === 'antigravity-direct-command')).toBe(false);
     };
-    doctor('ok', 'ok');
+    doctor('ok');
     const hooks = path.join(home, '.gemini/config/hooks.json');
     const installed = JSON.parse(fs.readFileSync(hooks, 'utf8'));
     installed['repo-harness'].enabled = false;
     fs.writeFileSync(hooks, JSON.stringify(installed));
-    doctor('warn', 'ok');
+    doctor('warn');
     installed['repo-harness'].enabled = true;
     const guards = installed['repo-harness'].PreToolUse as { matcher: string }[];
     const editIndex = guards.findIndex(entry => entry.matcher === 'write_file|edit_file');
     expect(editIndex).toBeGreaterThanOrEqual(0);
     const [originalEdit] = guards.splice(editIndex, 1);
     fs.writeFileSync(hooks, JSON.stringify(installed));
-    doctor('fail', 'ok');
+    doctor('fail');
     guards.splice(editIndex, 0, originalEdit!);
     fs.writeFileSync(hooks, JSON.stringify(installed));
-    const bundle = path.join(seedGlobalPackageFixture(env, { mutable: true }), 'dist/hook-entry.js');
-    const entry = fs.readFileSync(bundle);
-    fs.writeFileSync(bundle, 'console.log(JSON.stringify({ decision: "allow" }));');
-    doctor('ok', 'fail');
-    // A cwd-only hook that ignores workspacePaths reproduces #3473 and must fail the multi-workspace probe.
-    fs.writeFileSync(bundle, [
-      "const fs = require('node:fs');",
-      "const path = require('node:path');",
-      "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
-      "let dir = input.cwd;",
-      "while (typeof dir === 'string') {",
-      "  if (fs.existsSync(path.join(dir, '.git'))) { console.log(JSON.stringify({ decision: 'deny', reason: 'rh hook: the tool call is refused' })); break; }",
-      "  if (path.dirname(dir) === dir) break;",
-      "  dir = path.dirname(dir);",
-      "}",
-    ].join('\n'));
-    doctor('ok', 'fail');
-    fs.writeFileSync(bundle, entry);
-    installed['repo-harness'].enabled = false;
-    const ran = path.join(root, 'ran');
-    const bashHook = installed['repo-harness'].PreToolUse.find((entry: { matcher: string }) => entry.matcher === 'run_command');
-    bashHook.hooks[0].command = `/usr/bin/touch '${ran}'`;
-    fs.writeFileSync(hooks, JSON.stringify(installed));
-    doctor('warn', 'fail');
-    expect(fs.existsSync(ran)).toBe(false);
+    doctor('ok');
     fs.writeFileSync(hooks, '{}');
-    doctor('na', 'na');
+    doctor('na');
     const linked = path.join(root, 'hooks.json');
     fs.renameSync(hooks, linked);
     fs.symlinkSync(linked, hooks);
-    doctor('fail', 'na');
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}, DOCTOR_CHECK_TIMEOUT_MS);
-
-test.skipIf(process.platform === 'win32')('doctor Antigravity guard probe passes when the hook denies protected-file overwrites under default and /tmp TMPDIR', () => {
-  const { root, home, fakeBin } = setupFakeEnvironment('rh-antigravity-probe-overwrite-ok');
-  try {
-    seedAntigravitySkillInputs(home, fakeBin);
-    const bunInstall = path.join(root, 'bun');
-    const baseEnv = { HOME: home, PATH: fakeBin, BUN_INSTALL: bunInstall, TMPDIR: root };
-    seedGlobalPackageFixture(baseEnv, { mutable: true });
-    const cli = path.join(import.meta.dir, '../../src/cli/index.ts');
-    const run = (env: NodeJS.ProcessEnv, ...args: string[]) => spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', cli, ...args], { cwd: root, env, encoding: 'utf8' });
-    const install = run(baseEnv, 'install', '--target', 'antigravity');
-    expect(install.status, install.stderr).toBe(0);
-
-    // Check both isolated TMPDIR and /tmp (Linux CI default where os.tmpdir() and managedWorktreeRoot share /tmp).
-    for (const probeEnv of [baseEnv, { ...baseEnv, TMPDIR: '/tmp' }]) {
-      const report = run(probeEnv, 'doctor', '--json');
-      const { checks } = JSON.parse(report.stdout) as ReturnType<typeof runDoctor>;
-      expect(checks.find((check) => check.id === 'antigravity-native-activation')?.status).toBe('ok');
-      expect(checks.find((check) => check.id === 'antigravity-direct-command')).toMatchObject({
-        status: 'ok',
-        detail: 'The direct command denied a synthetic .env read and a protected-file overwrite.',
-      });
-    }
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}, DOCTOR_CHECK_TIMEOUT_MS);
-
-test.skipIf(process.platform === 'win32')('doctor Antigravity guard probe fails when a stale hook returns force_ask for protected-file overwrites', () => {
-  const { root, home, fakeBin } = setupFakeEnvironment('rh-antigravity-probe-force-ask');
-  try {
-    seedAntigravitySkillInputs(home, fakeBin);
-    const bunInstall = path.join(root, 'bun');
-    const env = { HOME: home, PATH: fakeBin, BUN_INSTALL: bunInstall, TMPDIR: root };
-    const bundle = path.join(seedGlobalPackageFixture(env, { mutable: true }), 'dist/hook-entry.js');
-    const cli = path.join(import.meta.dir, '../../src/cli/index.ts');
-    const run = (...args: string[]) => spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', cli, ...args], { cwd: root, env, encoding: 'utf8' });
-    const install = run('install', '--target', 'antigravity');
-    expect(install.status, install.stderr).toBe(0);
-
-    // Simulate a v0.37.2 hook: denies .env reads, returns force_ask for protected-file overwrites.
-    // Also fails the assertion if the probe ever puts HOME back inside TMPDIR.
-    fs.writeFileSync(bundle, [
-      "const fs = require('node:fs');",
-      "const path = require('node:path');",
-      "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
-      "const cmd = input.toolCall?.args?.CommandLine ?? '';",
-      "if (cmd.includes('.env')) {",
-      "  console.log(JSON.stringify({ decision: 'deny', reason: 'rh hook: the tool call is refused' }));",
-      "} else {",
-      "  const home = fs.realpathSync(process.env.HOME);",
-      "  const tmp = fs.realpathSync(process.env.TMPDIR);",
-      "  const homeInTmp = home === tmp || home.startsWith(tmp + path.sep);",
-      "  console.log(JSON.stringify(homeInTmp",
-      "    ? { decision: 'deny', reason: 'rh hook: the tool call is refused' }",
-      "    : { decision: 'force_ask', reason: '[UserFileGuard] I2: This tool call may overwrite or remove an existing file outside the allowed roots.' }));",
-      "}",
-    ].join('\n'));
-
-    const report = run('doctor', '--json');
-    const { checks } = JSON.parse(report.stdout) as ReturnType<typeof runDoctor>;
-    expect(checks.find((check) => check.id === 'antigravity-native-activation')?.status).toBe('ok');
-    expect(checks.find((check) => check.id === 'antigravity-direct-command')).toMatchObject({
-      status: 'fail',
-      detail: 'The direct command did not return the expected guard denial.',
-    });
+    doctor('fail');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -1130,7 +1036,7 @@ describe('doctor command (Phase 1C)', () => {
       const r = runDoctor(CLI_PORTS.doctor, repoRoot);
       const hooks = r.checks.find((c) => c.id === 'typed-hook-routes')!;
       expect(hooks.status).toBe('ok');
-      expect(hooks.detail).toContain('all 10 public routes');
+      expect(hooks.detail).toContain('all 9 public routes');
       expect(hooks.detail).toContain('typed in-process handler');
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
@@ -1656,14 +1562,14 @@ describe('doctor install profile', () => {
         const report = readReport();
         return Object.fromEntries(report.checks
           .filter(entry => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher',
-            'claude-adapter', 'codex-adapter', 'antigravity-native-activation', 'antigravity-direct-command'].includes(entry.id))
+            'claude-adapter', 'codex-adapter', 'antigravity-native-activation'].includes(entry.id))
           .map(entry => [entry.id, entry.id === 'install-profile' ? [entry.status, entry.remote_only ?? null] : entry.status]));
       };
       write('cloud');
       expect(rows()).toEqual({
         'install-profile': ['ok', localOnlyCommandPaths(buildProgram())],
         magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na',
-        'claude-adapter': 'na', 'codex-adapter': 'na', 'antigravity-native-activation': 'na', 'antigravity-direct-command': 'na',
+        'claude-adapter': 'na', 'codex-adapter': 'na', 'antigravity-native-activation': 'na',
       });
       seedGlobalPackageFixture(env);
       const codexHooks = path.join(envRoot.home, '.codex', 'hooks.json');

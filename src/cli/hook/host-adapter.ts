@@ -37,7 +37,6 @@ export const ANTIGRAVITY_GUARD_DENIAL = 'rh hook: the tool call is refused';
 export { ANTIGRAVITY_BRAIN_ROOTS };
 
 const ANTIGRAVITY_TOOLS = {
-  bash: { run_command: 'Bash' },
   edit: { write_file: 'Write', edit_file: 'Edit' },
   question: { ask_question: 'ask_question' },
 } as const;
@@ -55,7 +54,7 @@ export function antigravityHookMatcher(routeId: AntigravityGuardRoute): string {
 }
 
 export class AntigravityToolInputError extends HookPayloadError {
-  constructor(tool: 'run_command' | 'write_file' | 'edit_file') {
+  constructor(tool: 'write_file' | 'edit_file') {
     super(`rh hook: malformed ${tool} input`);
   }
 }
@@ -94,11 +93,6 @@ function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route
   };
   if (isAntigravityGuard(tuple)) {
     const tool = payloadValue(wire, 'toolCall.name');
-    if (tuple.routeId === 'bash' && tool === 'run_command') {
-      const command = payloadValue(wire, 'toolCall.args.CommandLine');
-      if (typeof command !== 'string' || !command.trim() || command.includes('\0')) throw new AntigravityToolInputError(tool);
-      return { ...payload, tool_name: ANTIGRAVITY_TOOLS.bash[tool], tool_input: { command } };
-    }
     if (tuple.routeId === 'edit' && (tool === 'write_file' || tool === 'edit_file')) {
       const path = payloadValue(wire, 'toolCall.args.Path');
       if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) throw new AntigravityToolInputError(tool);

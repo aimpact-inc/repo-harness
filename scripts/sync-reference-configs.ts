@@ -128,7 +128,7 @@ function escapeMarkdownCell(value: string): string {
 
 function antigravityRouteMatcher(route: Route): string | undefined {
   if (route.event !== "PreToolUse" || !routeSupportsHost(route, "antigravity")) return undefined;
-  if (route.routeId === "edit" || route.routeId === "bash" || route.routeId === "question" || route.routeId === "seat-tools") {
+  if (route.routeId === "edit" || route.routeId === "question" || route.routeId === "seat-tools") {
     return antigravityHookMatcher(route.routeId);
   }
   return undefined;

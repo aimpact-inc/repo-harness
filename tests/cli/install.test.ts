@@ -1232,7 +1232,7 @@ describe('install command (Phase 1B)', () => {
     });
   });
 
-  test('claude --location global creates ~/.claude/settings.json with 8 hooks including Bash tripwire, orchestrator question guard, and PostToolBatch mail hint', () => {
+  test('claude --location global creates ~/.claude/settings.json with 7 hooks including orchestrator question guard, and PostToolBatch mail hint', () => {
     withTempHome('repo-harness-install', (home) => {
       const result = runInstall({ target: 'claude', location: 'global' });
       expect(result.exitCode).toBe(0);
@@ -1240,8 +1240,8 @@ describe('install command (Phase 1B)', () => {
         fs.readFileSync(path.join(home, '.claude/settings.json'), 'utf-8'),
       );
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(8);
-      expect(data.hooks.PreToolUse.map((entry: { matcher: string }) => entry.matcher)).toEqual(['Edit|Write', 'Agent', 'Bash', 'AskUserQuestion']);
+      expect(total).toBe(7);
+      expect(data.hooks.PreToolUse.map((entry: { matcher: string }) => entry.matcher)).toEqual(['Edit|Write', 'Agent', 'AskUserQuestion']);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
       expect(data.hooks.PostToolBatch.length).toBe(1);
       expect(data.hooks.PostToolBatch[0].matcher).toBeUndefined();
@@ -1321,7 +1321,7 @@ describe('install command (Phase 1B)', () => {
       expect(result.exitCode).toBe(0);
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(8);
+      expect(total).toBe(7);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
       // The adoption does not prove that rh created the event array, so it stays, empty.
       expect(data.hooks.SubagentStart).toEqual([]);
@@ -1346,11 +1346,11 @@ describe('install command (Phase 1B)', () => {
       runInstall({ target: 'claude', location: 'global' });
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const pre = data.hooks.PreToolUse as { hooks: { command: string }[] }[];
-      // 2 siblings + 4 managed, including the Bash tripwire and orchestrator question guard.
-      expect(pre.length).toBe(6);
-      expect(pre.slice(0, 4)).toEqual(buildManagedHooks('claude').PreToolUse);
-      expect(pre[4].hooks[0].command).toBe('rtk hook claude');
-      expect(pre[5].hooks[0].command).toBe('echo repo-harness hook is documented');
+      // 2 siblings + 3 managed.
+      expect(pre.length).toBe(5);
+      expect(pre.slice(0, 3)).toEqual(buildManagedHooks('claude').PreToolUse);
+      expect(pre[3].hooks[0].command).toBe('rtk hook claude');
+      expect(pre[4].hooks[0].command).toBe('echo repo-harness hook is documented');
     });
   });
 
