@@ -119,7 +119,7 @@ describe("change hazard list", () => {
     expect(() => renderHazardRegion(doc.replace("<!-- review-hazards:list:end -->", ""), REVIEW_HAZARDS)).toThrow("exactly one");
     // assets/review-high-list.v1.json owns the High list table the same way.
     expect(renderHighListRegion(doc, REVIEW_HIGH_LIST)).toBe(doc);
-    const handEdited = doc.replace("`src/core/security/**`", "`src/core/security/x/**`");
+    const handEdited = doc.replace("`src/effects/evidence/secret-env.ts`", "`src/effects/evidence/x.ts`");
     expect(handEdited).not.toBe(doc);
     expect(renderHighListRegion(handEdited, REVIEW_HIGH_LIST)).not.toBe(handEdited);
   });

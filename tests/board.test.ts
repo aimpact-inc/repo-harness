@@ -473,7 +473,7 @@ test('Low tier covers ordinary changes of any size even without tier: labels; Hi
     await tier([file('tests/moved.ts', 0, 0)], undefined, 'tier:medium', { renamed: { 'tests/moved.ts': 'src/moved.ts' } }),
     await tier([file('src/helper.ts', 0, 0)], undefined, 'tier:medium', { renamed: { 'src/helper.ts': 'tests/helper.ts' } }),
     await tier([file('scripts/owner-steps.sh', 1, 0)], undefined, 'tier:medium', { renamed: { 'scripts/owner-steps.sh': 'scripts/release-owner-steps.sh' } }),
-    await tier([file('src/renamed.ts', 1, 0)], undefined, null, { renamed: { 'src/renamed.ts': 'src/core/security/credentials.ts' } }),
+    await tier([file('src/renamed.ts', 1, 0)], undefined, null, { renamed: { 'src/renamed.ts': 'src/effects/evidence/secret-env.ts' } }),
   ]).toEqual(['low', 'low', 'medium', 'high']);
   // Product spec (docs/spec.md) and architecture decisions (docs/adr/) hold a Medium floor even when small or unlabeled; tier:high still raises it, and a rename source holds the floor.
   expect([
@@ -520,8 +520,8 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
     }
   };
   // An I1 path makes #1491 a dual head: two reviews of its head, one different-family (#3885).
-  const dualPath = (pr: Json) => { pr.files.nodes.push({ path: 'src/core/security/credentials.ts', additions: 1, deletions: 0 }); pr.files.totalCount += 1; };
-  const owners = (results: Json[]) => { results.push({ path: 'src/core/security/credentials.ts', matched: false, ambiguous: false, owningCapabilityId: null }); };
+  const dualPath = (pr: Json) => { pr.files.nodes.push({ path: 'src/effects/evidence/secret-env.ts', additions: 1, deletions: 0 }); pr.files.totalCount += 1; };
+  const owners = (results: Json[]) => { results.push({ path: 'src/effects/evidence/secret-env.ts', matched: false, ambiguous: false, owningCapabilityId: null }); };
   const board = await replay({
     owners,
     parent,
@@ -607,7 +607,7 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
     'tier:high',
     [{ filename: 'src/a.ts', status: 'modified' }, { filename: 'src/other.ts', status: 'modified' }],
   ))).toMatchObject({ acceptance: { status: 'accepted' }, carried_fix_confined: true });
-  const unconfinedCompare = [{ filename: 'src/a.ts', status: 'modified' }, { filename: 'src/core/security/credentials.ts', status: 'modified' }];
+  const unconfinedCompare = [{ filename: 'src/a.ts', status: 'modified' }, { filename: 'src/effects/evidence/secret-env.ts', status: 'modified' }];
   const unconfinedPending = pr1491(await head(
     [['pi', claimUrl(4), 'different-family', 'PASS', OLD], ['claude', claimUrl(6), 'same-family', 'FAIL', OLD]],
     'tier:high',
@@ -2287,7 +2287,7 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
   expect(missingDeltaPending.decision).toMatchObject({ action: 'skip', reason: 'review_round_cap' });
   const i1Hop2 = (base: string) => base === SHA1
     ? compareAnswer([{ filename: 'src/a.ts', status: 'modified' }])
-    : compareAnswer([{ filename: 'src/core/security/secret-patterns.ts', status: 'modified' }]);
+    : compareAnswer([{ filename: 'src/effects/evidence/secret-env.ts', status: 'modified' }]);
   expect((await planBoard(multiHop({ includeR3Pass: false }), i1Hop2)).decision).toMatchObject({
     action: 'start',
     round: 3,
@@ -2594,7 +2594,7 @@ test('Low skip merges directly inside and outside auto-pilot without Rollback/Ve
 });
 
 test.each([
-  ['src/core/security/credentials.ts', 'high_security_uncertain'],
+  ['src/effects/evidence/secret-env.ts', 'high_security_uncertain'],
   ['src/effects/host-config/gate.ts', 'high_security_uncertain'],
   ['src/effects/host-config/gate/host-paths.ts', 'high_security_uncertain'],
   ['src/cli/installer/uninstall.ts', 'high_security_uncertain'],
@@ -2672,7 +2672,7 @@ test('isAutopilotParkReleased requires non-truncated write-access park + strictl
 
 test('auto-pilot owner-park clears only on strictly newer write-access category+head_sha release', async () => {
   for (const [path, category] of [
-    ['src/core/security/credentials.ts', 'high_security_uncertain'],
+    ['src/effects/evidence/secret-env.ts', 'high_security_uncertain'],
     ['deploy/sql/0001.sql', 'deployment_request'],
   ] as const) {
     const decisionWith = async (releaseEdit: (head: string) => readonly Json[]) => {
@@ -2711,7 +2711,7 @@ test('auto-pilot owner-park clears only on strictly newer write-access category+
       const { pr1491 } = data.repository;
       const head = pr1491.headRefOid as string;
       pr1491.changedFiles = 2;
-      pr1491.files = { totalCount: 2, nodes: [{ path: 'src/core/security/credentials.ts', additions: 1, deletions: 1 }, { path: 'deploy/sql/0001.sql', additions: 1, deletions: 0 }] };
+      pr1491.files = { totalCount: 2, nodes: [{ path: 'src/effects/evidence/secret-env.ts', additions: 1, deletions: 1 }, { path: 'deploy/sql/0001.sql', additions: 1, deletions: 0 }] };
       pr1491.comments.nodes.push(
         comment(renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', reason: 'I1' }), '2026-11-02T21:05:00Z'),
         comment(renderMergeHoldReleaseComment({ category: 'high_security_uncertain', subject: head, reason: 'I1 ok' }), '2026-11-02T21:06:00Z'),
@@ -2721,7 +2721,7 @@ test('auto-pilot owner-park clears only on strictly newer write-access category+
         ] : []),
       );
     } }, { ...AUTOPILOT_ON, owners: results => {
-      results.push({ path: 'src/core/security/credentials.ts', matched: false, ambiguous: false, owningCapabilityId: null });
+      results.push({ path: 'src/effects/evidence/secret-env.ts', matched: false, ambiguous: false, owningCapabilityId: null });
       results.push({ path: 'deploy/sql/0001.sql', matched: false, ambiguous: false, owningCapabilityId: null });
     } }));
     return boardMergeDecisions(board).find(entry => entry.pr === 1491);
@@ -2771,7 +2771,7 @@ test('bound release clears only its matching current-head PR park and never unre
 });
 
 test('incomplete file evidence blocks merge independent of category releases and >100-file PRs page REST files', async () => {
-  const securityPath = 'src/core/security/secret-patterns.ts';
+  const securityPath = 'src/effects/evidence/secret-env.ts';
   const deployPath = 'scripts/release-owner-steps.sh';
   const secPark = renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', reason: 'I1' });
   const depPark = renderMergeHoldComment({ issues: null, park: 'deployment_request', reason: 'Deploy' });
@@ -2854,8 +2854,8 @@ test('auto-pilot paginates truncated PR comments for owner-park releases and fai
   }, {
     ...AUTOPILOT_ON,
     profile: 'cloud',
-    renamed: file => file.startsWith('.archcontext/model/') ? 'src/core/security/credentials.ts' : undefined,
-    owners: (results) => { if (!results.some(entry => entry.path === 'src/core/security/credentials.ts')) results.push({ path: 'src/core/security/credentials.ts', matched: false, ambiguous: false, owningCapabilityId: null }); },
+    renamed: file => file.startsWith('.archcontext/model/') ? 'src/effects/evidence/secret-env.ts' : undefined,
+    owners: (results) => { if (!results.some(entry => entry.path === 'src/effects/evidence/secret-env.ts')) results.push({ path: 'src/effects/evidence/secret-env.ts', matched: false, ambiguous: false, owningCapabilityId: null }); },
   }));
 
   const pagesRead: number[] = [];
@@ -4048,7 +4048,7 @@ test('R5 and the effective tier read the High list: board record-writing code is
   expect(await view([boardWriter], 'tier:medium', true)).toEqual(['high', 'not_accepted', 'files_incomplete: #1499']);
 });
 
-test('board review plans two seats for a change to the helper runner', async () => {
+test('the helper runner path alone does not trigger dual review', async () => {
   const path = 'src/effects/runtime/helper-runner.ts';
   const board = await replay(mergeReplay({
     parent: (data) => {
@@ -4073,7 +4073,7 @@ test('board review plans two seats for a change to the helper runner', async () 
     reviewer: DEFAULT_SEATS_CONFIG.reviewer,
   });
   expect(decisions.find(decision => decision.pr === 1491)).toMatchObject({
-    action: 'start', seats: [{ seat: 'gatekeeper' }, { seat: 'reviewer' }],
+    action: 'skip', reason: 'accepted',
   });
 });
 
@@ -9579,7 +9579,7 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
   const validPlanBlock = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: [], seat_limits: { worker: 4 } };
   const filler = Array.from({ length: 100 }, (_, i) => `src/core/board/filler-${i}.ts`);
   const page2File = 'src/effects/terminal/unlisted-mod.ts';
-  const highRiskPage2File = 'src/core/security/secret-patterns.ts';
+  const highRiskPage2File = 'src/effects/evidence/secret-env.ts';
   const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
   const ownerEntry = (path: string, capability: string) => ({
     path,
