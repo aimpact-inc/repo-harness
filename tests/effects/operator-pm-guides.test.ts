@@ -79,6 +79,7 @@ test('PM discovers compact reference descriptions and reads the selected package
     expect(ids).toContain('repo-harness-issue-flow:acceptor');
     expect(ids).toContain('repo-harness-check');
     expect(ids).toContain('seat-tiers');
+    expect(ids).toContain('herdr-machines');
     expect(ids.some(id => /autopilot|orchestrator|seat-handoff|setup|cloud-bridge|herdr-portal/.test(id))).toBe(false);
     expect(new Set(ids).size).toBe(ids.length);
     expect(index.guides.every((guide: object) => Object.keys(guide).sort().join(',') === 'description,id')).toBe(true);
@@ -91,6 +92,17 @@ test('PM discovers compact reference descriptions and reads the selected package
     expect(chosen.source_sha256).toBe(sha256Hex(bytes));
     expect(chosen.content).toBe(bytes.toString('utf8'));
     expect(chosen.guides).toBeUndefined();
+    const herdr = await mcp.call('read_document', { scope: 'guides', guide_id: 'herdr-machines' });
+    expect(herdr.error).toBe(false);
+    const machineGuide = JSON.parse(herdr.text);
+    const machineBytes = readFileSync(new URL('../../assets/reference-configs/herdr-skill-context.md', import.meta.url));
+    const machineMirror = readFileSync(new URL('../../docs/reference-configs/herdr-skill-context.md', import.meta.url));
+    expect(machineGuide.id).toBe('herdr-machines');
+    expect(machineGuide.source_sha256).toBe(sha256Hex(machineBytes));
+    expect(machineGuide.content).toBe(machineBytes.toString('utf8'));
+    expect(machineMirror.equals(machineBytes)).toBe(true);
+    expect(machineGuide.content).toContain('does not authorize B to initiate work on A');
+    expect(machineGuide.content).toContain('free_slots: null');
     expect(fixture.reads).toEqual([]);
     for (const id of ids) {
       const result = await mcp.call('read_document', { scope: 'guides', guide_id: id });

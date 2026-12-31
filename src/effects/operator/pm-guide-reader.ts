@@ -31,6 +31,7 @@ const REFERENCES = [
   { id: 'whiteboard', path: 'assets/reference-configs/whiteboard.md', description: 'Read the whiteboard format and role rules.' },
   { id: 'feature-tree-format', path: 'assets/reference-configs/feature-tree.md', description: 'Read the canonical feature tree format.' },
   { id: 'harness-overview', path: 'assets/reference-configs/harness-overview.md', description: 'Understand roles, resources and the harness workflow.' },
+  { id: 'herdr-machines', path: 'assets/reference-configs/herdr-skill-context.md', description: 'Understand configured machines, approved collaboration direction and remote capacity boundaries.' },
   { id: 'seat-tiers', path: 'assets/skills/repo-harness-setup/references/seat-tiers.md', description: 'Understand worker model tiers, availability and quota as reference only.' },
 ] as const;
 
