@@ -15,7 +15,7 @@ function matchers(event: HookEvent): (string | undefined)[] {
 describe('typed hook route registry', () => {
   test('routes are frozen, ordered, and carry no legacy script field', () => {
     expect(Object.isFrozen(ROUTES)).toBe(true);
-    expect(ROUTES).toHaveLength(10);
+    expect(ROUTES).toHaveLength(9);
     for (const route of ROUTES) {
       expect(Object.isFrozen(route)).toBe(true);
       expect('scripts' in route).toBe(false);
@@ -35,7 +35,6 @@ describe('typed hook route registry', () => {
       'SessionStart.default',
       'PreToolUse.edit',
       'PreToolUse.subagent',
-      'PreToolUse.bash',
       'PreToolUse.question',
       'UserPromptSubmit.inbox',
       'Stop.default',
@@ -44,7 +43,6 @@ describe('typed hook route registry', () => {
     expect(routesForHost('pi').map((route) => `${route.event}.${route.routeId}`)).toEqual([
       'SessionStart.default',
       'PreToolUse.edit',
-      'PreToolUse.bash',
       'PreToolUse.question',
       'UserPromptSubmit.inbox',
       'Stop.default',
@@ -67,11 +65,11 @@ describe('typed hook route registry', () => {
   });
 
   test('matcher partitions remain disjoint', () => {
-    expect(matchers('PreToolUse')).toEqual(['Edit|Write', 'Agent', 'Bash', 'AskUserQuestion', undefined]);
+    expect(matchers('PreToolUse')).toEqual(['Edit|Write', 'Agent', 'AskUserQuestion', undefined]);
   });
 
   test('every route has exactly one exhaustive typed handler binding', () => {
-    expect(new Set(ROUTES.map((route) => `${route.event}.${route.routeId}`)).size).toBe(10);
+    expect(new Set(ROUTES.map((route) => `${route.event}.${route.routeId}`)).size).toBe(9);
     for (const route of ROUTES) expect(getHandlerForRoute(route).id).toBe(route.handler);
   });
 
@@ -85,9 +83,9 @@ describe('typed hook route registry', () => {
     ]);
   });
 
-  test('only the edit, Bash, and Antigravity seat tool guards fail closed', () => {
+  test('only the edit and Antigravity seat tool guards fail closed', () => {
     expect(ROUTES.filter((route) => route.failClosed).map((route) => `${route.event}.${route.routeId}`))
-      .toEqual(['PreToolUse.edit', 'PreToolUse.bash', 'PreToolUse.seat-tools']);
+      .toEqual(['PreToolUse.edit', 'PreToolUse.seat-tools']);
   });
 
   test('events and unknown tuples stay stable', () => {

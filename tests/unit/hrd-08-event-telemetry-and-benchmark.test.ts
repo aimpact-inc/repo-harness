@@ -40,7 +40,7 @@ function binWith(...names: string[]): string {
 /** Names that `finalize` writes for a shell command under a given hook PATH. */
 function recordedNames(command: string, pathValue: string | undefined): string[] {
   const repoRoot = tempDir('hrd08-event-recorded-');
-  return [...createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'bash', pathValue }).finalize({
+  return [...createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'edit', pathValue }).finalize({
     identity: identity(),
     exitCode: 0,
     blocked: false,
@@ -101,7 +101,7 @@ describe('HRD-08 event telemetry authority', () => {
   test('records program names of a shell command and never its arguments', () => {
     const repoRoot = tempDir('hrd08-event-command-names-');
     const record = createHookEventTelemetry({
-      repoRoot, event: 'PreToolUse', routeId: 'bash', pathValue: binWith('cd', 'gh', 'jq', 'bun', 'brew', 'sudo', 'env'),
+      repoRoot, event: 'PreToolUse', routeId: 'edit', pathValue: binWith('cd', 'gh', 'jq', 'bun', 'brew', 'sudo', 'env'),
     }).finalize({
       identity: identity(),
       exitCode: 0,
@@ -197,7 +197,7 @@ describe('HRD-08 event telemetry authority', () => {
     expect(recordedNames('faketool', `relative:${bin}`)).toEqual(['faketool']);
 
     const repoRoot = tempDir('hrd08-event-path-record-');
-    createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'bash', pathValue: bin }).finalize({
+    createHookEventTelemetry({ repoRoot, event: 'PreToolUse', routeId: 'edit', pathValue: bin }).finalize({
       identity: identity(), exitCode: 0, blocked: false, reason: 'ok', command: `faketool ${s}; ${s} --flag; git status`,
     });
     const line = readFileSync(join(repoRoot, HOOK_EVENT_TELEMETRY_PATH), 'utf8');

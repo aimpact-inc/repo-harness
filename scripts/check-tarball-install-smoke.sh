@@ -869,9 +869,8 @@ const core = [
 const { ROUTES } = await import(`${installedRoot}/src/cli/hook/route-registry.ts`);
 for (const route of ROUTES) {
   const payload = { session_id: 'tarball-peer-gate', hook_event_name: route.event, cwd: repo, stop_hook_active: false,
-    tool_name: route.routeId === 'bash' ? 'Bash' : route.routeId === 'subagent' ? 'Agent' : 'Write',
-    tool_input: route.routeId === 'bash' ? { command: 'pwd' }
-      : route.routeId === 'edit' ? { file_path: `${repo}/notes.txt`, content: 'x' }
+    tool_name: route.routeId === 'subagent' ? 'Agent' : 'Write',
+    tool_input: route.routeId === 'edit' ? { file_path: `${repo}/notes.txt`, content: 'x' }
       : route.routeId === 'subagent' ? { prompt: 'Inspect the repository without changes.' } : {} };
   core.push([`hook ${route.event} ${route.routeId}`, run('src/cli/hook-entry.ts', [route.event, '--route', route.routeId], new TextEncoder().encode(JSON.stringify(payload)), route.hosts?.[0] ?? 'claude')]);
 }
@@ -1020,7 +1019,7 @@ JS_EOF
     bun - "$TMP_DIR/antigravity-doctor.json" "$TMP_DIR/antigravity-setup.json" <<'JS_EOF'
 const { checks } = await Bun.file(process.argv[2]).json();
 const { checks: setup } = await Bun.file(process.argv[3]).json();
-for (const id of ['antigravity-native-activation', 'antigravity-direct-command', 'antigravity-global-rules', 'antigravity-skills']) {
+for (const id of ['antigravity-native-activation', 'antigravity-global-rules', 'antigravity-skills']) {
   const check = checks.find(row => row.id === id);
   if (check?.status !== 'ok') throw new Error(`Antigravity doctor ${id}: ${check?.detail ?? 'missing check'}`);
   if (setup.find(row => row.id === `doctor.${id}`)?.status !== 'ok') throw new Error(`Antigravity setup check did not report ${id} as ready`);

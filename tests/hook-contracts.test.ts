@@ -28,10 +28,10 @@ describe("Hook contracts", () => {
 
   test('Antigravity exposes explicit tuples and matches only the agreed guarded tools', () => {
     expect(routesForHost('antigravity').map(({ event, routeId }) => [event, routeId])).toEqual([
-      ['SessionStart', 'default'], ['PreToolUse', 'edit'], ['PreToolUse', 'bash'], ['PreToolUse', 'question'],
+      ['SessionStart', 'default'], ['PreToolUse', 'edit'], ['PreToolUse', 'question'],
       ['PreToolUse', 'seat-tools'], ['UserPromptSubmit', 'inbox'], ['Stop', 'default'],
     ]);
-    expect(antigravityHookMatcher('bash')).toBe('run_command');
+    expect(getRoute('PreToolUse', 'bash')).toBeUndefined();
     expect(antigravityHookMatcher('edit')).toBe('write_file|edit_file');
     expect(antigravityHookMatcher('question')).toBe('ask_question');
     const seatTools = new RegExp(antigravityHookMatcher('seat-tools'), 'u');
@@ -55,11 +55,11 @@ describe("Hook contracts", () => {
   test('Antigravity renders a managed CMD hook with quoted Windows paths and keeps its POSIX command', () => {
     const bun = 'C:\\Bun Home\\bun.exe';
     const entry = 'C:\\User Tools\\hook-entry.js';
-    const command = renderAntigravityHookCommand(bun, entry, 'PreToolUse', 'bash', 'win32');
-    expect(command).toBe(String.raw`>NUL echo repo-harness-managed-hook-v1 & set "HOOK_HOST=antigravity" && "${bun}" --no-env-file --config=\\.\nul "${entry}" PreToolUse --route bash`);
+    const command = renderAntigravityHookCommand(bun, entry, 'PreToolUse', 'edit', 'win32');
+    expect(command).toBe(String.raw`>NUL echo repo-harness-managed-hook-v1 & set "HOOK_HOST=antigravity" && "${bun}" --no-env-file --config=\\.\nul "${entry}" PreToolUse --route edit`);
     expect(isRepoHarnessManagedHookCommand(command)).toBe(true);
-    expect(renderAntigravityHookCommand('/bun home/bun', '/user tools/hook-entry.js', 'PreToolUse', 'bash', 'darwin')).toBe(
-      "HOOK_HOST=antigravity exec '/bun home/bun' --no-env-file --config='/dev/null' '/user tools/hook-entry.js' PreToolUse --route bash",
+    expect(renderAntigravityHookCommand('/bun home/bun', '/user tools/hook-entry.js', 'PreToolUse', 'edit', 'darwin')).toBe(
+      "HOOK_HOST=antigravity exec '/bun home/bun' --no-env-file --config='/dev/null' '/user tools/hook-entry.js' PreToolUse --route edit",
     );
   });
 
@@ -103,7 +103,6 @@ describe("Hook contracts", () => {
       for (const route of [
         getRoute('SessionStart', 'default')!,
         getRoute('PreToolUse', 'edit')!,
-        getRoute('PreToolUse', 'bash')!,
         getRoute('PreToolUse', 'subagent')!,
         getRoute('SubagentStart', 'context')!,
         getRoute('Stop', 'default')!,

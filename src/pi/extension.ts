@@ -9,7 +9,7 @@ import { probePiCapability, type PiCapability } from './compat';
 import { PiHookBridge, type PiHookRequest } from './hook-bridge';
 import type { BridgeHookOutput } from '../cli/hook/hook-protocol';
 import { formatMailboxInboxDelta, type MailboxMessageView } from '../cli/hook/mailbox-format';
-import { writeThroughPath } from '../cli/hook/shell-words';
+import { writeThroughPath } from '../cli/hook/write-through-path';
 import { isMailboxNonSeatSender } from '../core/board/mailbox';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../core/board/seats-dispatch/seat-reset';
 import { MAILBOX_WAKE_MESSAGE, wakeRetryDelayMs } from '../core/board/mailbox-wake';
@@ -961,7 +961,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
       }
       return;
     }
-    if (!['edit', 'write', 'bash'].includes(event.toolName)) return;
+    if (!['edit', 'write'].includes(event.toolName)) return;
     const state = current;
     if (!state || !active(state, ctx)) return { block: true, reason: 'PI_HOOK_STALE_SESSION' };
     if (state.capability.state === 'inactive') return;
@@ -971,12 +971,11 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     state.calls.set(event.toolCallId, runId);
     try {
       const input = event.input as Record<string, unknown>;
-      const bash = event.toolName === 'bash';
-      if (typeof input[bash ? 'command' : 'path'] !== 'string') throw new Error('PI_HOOK_INVALID_INPUT');
-      const output = await call(state, ctx, 'PreToolUse', bash ? 'bash' : 'edit', {
-        tool_name: bash ? 'Bash' : event.toolName === 'write' ? 'Write' : 'Edit',
+      if (typeof input.path !== 'string') throw new Error('PI_HOOK_INVALID_INPUT');
+      const output = await call(state, ctx, 'PreToolUse', 'edit', {
+        tool_name: event.toolName === 'write' ? 'Write' : 'Edit',
         tool_call_id: event.toolCallId, parent_tool_call_id: event.parentToolCallId ?? null,
-        tool_input: bash ? { command: input.command } : { file_path: state.capability.resolveToCwd(input.path as string, ctx.cwd) },
+        tool_input: { file_path: state.capability.resolveToCwd(input.path, ctx.cwd) },
       });
       if (!active(state, ctx) || state.runId !== runId || state.calls.get(event.toolCallId) !== runId) throw new Error('PI_HOOK_STALE_SESSION');
       // A block is the only allowed outcome until Pi can apply the requested input change.

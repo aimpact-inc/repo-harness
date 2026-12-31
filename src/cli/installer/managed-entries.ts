@@ -143,7 +143,7 @@ export function buildAntigravityHooks(env: NodeJS.ProcessEnv, platform: NodeJS.P
     const handler: HookCommand = {
       type: 'command', command: renderAntigravityHookCommand(bun, entry, event, routeId, platform), timeout: ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
     };
-    if (event === 'PreToolUse' && (routeId === 'bash' || routeId === 'edit' || routeId === 'question' || routeId === 'seat-tools')) {
+    if (event === 'PreToolUse' && (routeId === 'edit' || routeId === 'question' || routeId === 'seat-tools')) {
       hooks.PreToolUse.push({ matcher: antigravityHookMatcher(routeId), hooks: [handler] });
     } else if (event === 'UserPromptSubmit' && routeId === 'inbox') {
       hooks.PreInvocation.push(handler);

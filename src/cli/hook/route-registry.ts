@@ -39,7 +39,6 @@ export type AdapterHost = 'claude' | 'codex';
 export type RouteId =
   | 'default'
   | 'edit'
-  | 'bash'
   | 'subagent'
   | 'question'
   | 'seat-tools'
@@ -51,7 +50,6 @@ export type RouteId =
 export type HookHandlerId =
   | 'session-context'
   | 'mutation-guard'
-  | 'bash-mutation-guard'
   | 'return-channel'
   | 'question-guard'
   | 'antigravity-seat-tools'
@@ -124,18 +122,6 @@ export const ROUTES: readonly Route[] = Object.freeze([
     hosts: ['claude'] as const,
     handler: 'return-channel',
     responsibility: 'Append the return-channel contract and standing orders to a Claude `Agent` prompt.',
-  }),
-  Object.freeze({
-    event: 'PreToolUse' as const,
-    routeId: 'bash' as const,
-    matcher: 'Bash',
-    hosts: ['claude', 'pi', 'antigravity'] as const,
-    handler: 'bash-mutation-guard',
-    // Exit 2 denies a credential read (I1), a removal or overwrite of an existing user file (I2) and a whole-repository recursive delete.
-    // A crash must deny too: on exit 1 Claude runs the command with neither guard (#3267).
-    failClosed: true as const,
-    responsibility:
-      'Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root).',
   }),
   Object.freeze({
     event: 'PreToolUse' as const,

@@ -882,7 +882,7 @@ export function runDoctor(
     }
   }
   const skills = observed?.targets.find(entry => entry.id === 'antigravity')?.skillProjection;
-  checks.push(checkCodexTrustState(), ...checkAntigravityHooks(process.env, cloud), checkAntigravityGlobalRules(), skills ?? checkAntigravitySkills());
+  checks.push(checkCodexTrustState(), checkAntigravityHooks(process.env, cloud), checkAntigravityGlobalRules(), skills ?? checkAntigravitySkills());
   if (!cloud) {
     const codegraphRetirement = checkCodegraphRetirement(process.env, target);
     if (codegraphRetirement) checks.push(codegraphRetirement);

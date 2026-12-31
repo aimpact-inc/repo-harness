@@ -37,7 +37,7 @@ minutes. The human job is one decision: **accept the change or not.**
 | Context lives in a chat thread and dies with it. | The **GitHub issue and PR** own the task. A new session re-reads them and continues from the next step. |
 | The cloud agent cannot reach your keys, your accounts or your other agents. | The **local profile** runs seats in Herdr panes on your machine. The **cloud profile** hands local work to it and fails closed on local-only commands. |
 | "Done" means "the agent said it is done." | The PR carries **changed files, executed checks, residual risk and rollback**. Execution evidence and acceptance are separate records. |
-| Agents wander outside the repo or read credentials. | **Typed hooks** guard each tool call. A block prints one `[Guard] reason` line and one `Fix:` line. Seats also run in an **OS sandbox**. |
+| File edits can affect unrelated work. | The edit hook checks the target of a file change. The runtime handles shell commands. |
 
 ## Quick start
 
@@ -146,7 +146,7 @@ flowchart TB
   subgraph Seat["Seat in a Herdr pane (Claude · Codex · Antigravity · Pi)"]
     direction LR
     Start["SessionStart hook<br/><sub>guards + context</sub>"] --> Work["Bounded work<br/><sub>task worktree, OS sandbox</sub>"]
-    Work --> Guard["Tool-call guards<br/><sub>I1 credentials · I2 user files</sub>"]
+    Work --> Guard["Edit guards<br/><sub>file targets</sub>"]
     Guard --> Verify["Typecheck +<br/>affected tests"]
     Verify -->|fail| Work
   end
@@ -234,7 +234,7 @@ sequenceDiagram
 | **Session continuity** | The branch names the issue. The issue and PR carry scope and the next step, so any agent continues without the original chat. |
 | **Cloud and local profiles** | One CLI with a recorded profile. Local-only commands fail closed in the cloud with `remote_only`. |
 | **Seats** | Orchestrator, worker, review and council seats in Herdr panes, with native routes and the OS seat sandbox. |
-| **Safety hooks** | `CredentialGuard` (I1), `UserFileGuard` (I2), `RecursiveDeleteGuard`, `EditScopeGuard`, `SeatEditScopeGuard`, `ApplyPatchScopeGuard`, `WindowsCommandGuard`. |
+| **Edit hooks** | `UserFileGuard`, `EditScopeGuard`, `SeatEditScopeGuard`, `ApplyPatchScopeGuard`. |
 | **Issue board** | `rh board` reads a parent issue, dispatches ready units, starts reviews, merges eligible PRs and closes out seats and worktrees. |
 | **Acceptance review** | A read-only review seat checks the PR head; receipts publish as acceptance records. |
 | **Architecture context** | ArchContext projection, module review prompts, slices, fitness rules and measured refactor findings. |
@@ -345,10 +345,10 @@ route coverage of each host.
 
 | Host | Hook routes | Notes |
 | --- | --- | --- |
-| **Claude** | 7, via `~/.claude/settings.json` | Session context, edit, bash, subagent, question and Stop. No hooks on the cloud profile |
+| **Claude** | 7, via `~/.claude/settings.json` | Session context, edit, subagent, question and Stop. No hooks on the cloud profile |
 | **Codex** | 5, via `~/.codex/hooks.json` | Session context, edit (`apply_patch`), subagent context and Stop. Trust the hooks in Codex with `/hooks` |
-| **Antigravity** | 7, via `rh install --target antigravity` | Adds the seat tool-scope guard |
-| **Pi** | 6 | Optional. Registered when `pi` is on `PATH` |
+| **Antigravity** | 6, via `rh install --target antigravity` | Adds the seat tool-scope guard |
+| **Pi** | 5 | Optional. Registered when `pi` is on `PATH` |
 
 ## What repo-harness is not
 

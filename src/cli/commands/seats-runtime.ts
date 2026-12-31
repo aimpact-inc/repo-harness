@@ -316,8 +316,8 @@ export function checkAgyLaunchTarget(id: SeatId, seat: SeatConfigV1, models: rea
   let optedIn = false;
   try { optedIn = resolveAntigravityRepository({ cwd }).status === 'opted-in'; } catch { /* refuse unresolved checkouts */ }
   if (!optedIn) throw new SeatsCommandError('seat_checkout_not_opted_in', `Start the agy ${id} in a repo-harness opt-in checkout.`);
-  const [activation, direct] = checkAntigravityHooks(env);
-  if (activation.status !== 'ok' || direct.status !== 'ok') {
-    throw new SeatsCommandError('antigravity_guard_unready', `On-disk activation: ${activation.status}. Direct guard: ${direct.status}. Run rh doctor for details.`);
+  const activation = checkAntigravityHooks(env);
+  if (activation.status !== 'ok') {
+    throw new SeatsCommandError('antigravity_guard_unready', `On-disk activation: ${activation.status}. Run rh doctor for details.`);
   }
 }
