@@ -512,7 +512,7 @@ template-projection 标记为可扩展。`assets/templates/helpers/` 现在只�
 
 ### 2026-07-13 Deploy SQL Policy Authority
 
-- The optional `operations.deploy_sql` key in `.ai/harness/policy.json` is the sole authority for established alternate SQL roots, naming modes, and invariant files. Its absence keeps the generated `deploy/sql/` plus `ordered4` default.
+- The optional `operations.deploy_sql` key in `.ai/harness/policy.json` is the sole authority for established alternate SQL roots, naming modes, and invariant files. Its absence keeps the default downstream deploy SQL directory plus `ordered4` mode (enforced by `scripts/check-deploy-sql-order.sh`).
 - Policy generators deliberately do not seed the optional object. Their existing default merge preserves an explicit repo override while avoiding a second steady-state authority.
 - Root guidance, generated partials, deploy scaffolds, the deploy skill, and installed hooks are projections of that precedence. Existing parity and scaffold tests guard against self-host/generated drift; the module boundary and dependency direction are unchanged.
 

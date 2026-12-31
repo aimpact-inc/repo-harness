@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.hook-adapters.imports.evidence-ledger
+kind: depends-on
+source: capability.runtime-harness.hook-adapters
+target: capability.runtime-harness.evidence-ledger
+intent: "Use shared pure JSON/TOML syntax, record-guard, object-update, and SHA-256 helpers from evidence core."
