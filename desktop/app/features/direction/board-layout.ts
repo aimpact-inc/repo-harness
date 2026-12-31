@@ -27,8 +27,8 @@ export interface BoardMeasure {
 const COLUMN_GAP = 32;
 const ROW_GAP = 8;
 const MODULE_GAP = 20;
-/** Of an entry under an open one, in the column below the goal. */
-const INDENT = 16;
+/** Of an entry under an open one, in the column below the goal. One indent stays clear of the lines beside the goal. */
+const INDENT = 12;
 
 type Children = ReadonlyMap<string | null, readonly BoardEntry[]>;
 
@@ -108,7 +108,10 @@ export function layoutBoard(board: DirectionBoard, kept: Sides, measure: BoardMe
   }
 
   // The open entries without a parent, and what hangs on them, stand in one column below the goal.
-  let y = goal.height / 2 + MODULE_GAP;
+  // A deeper chain would reach the modules beside the goal, so the column then begins below them.
+  const deep = (children.get(null) ?? []).some(({ id }) => (children.get(id) ?? []).some((each) => children.has(each.id)));
+  const above = deep ? [...boxes.values()] : [boxes.get(GOAL)!];
+  let y = Math.max(...above.map((box) => box.y + box.height)) + MODULE_GAP;
   const stand = (entry: BoardEntry, indent: number) => {
     const size = measure.box(entry.id, 0);
     const box = { ...size, x: indent - size.width / 2, y };

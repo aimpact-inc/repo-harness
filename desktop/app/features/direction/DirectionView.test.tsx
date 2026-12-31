@@ -112,6 +112,21 @@ describe("direction board text", () => {
     const last = edges.find((edge) => edge.to === "P3")!.points;
     expect(last[0]!.x).toBeLessThan(boxes.get("P2")!.x);
     expect(last.at(-1)!.x).toBe(boxes.get("P3")!.x);
+    // One indent stays between the goal and the lines beside it.
+    const box = boxes.get("P3")!;
+    expect(box.x + box.width).toBeLessThan(boxes.get("A")!.x - 16);
+  });
+
+  test("begins a deep chain of loose entries below the modules", () => {
+    const modules = Array.from({ length: 16 }, (_, index) => `- **M${index + 1}** [Decided · Owner] G · [M](https://example.com/m): Text.`);
+    const board = readBoardText([
+      "**Goal** Steer.", "## Open & Disputed v1", "- P1 [Open] · [P1](https://example.com/1): Which one?", "## Overall v1", ...modules,
+      ...["P2", "P3", "P4"].map((id, index) => `- **${id}** [Assumed] P${index + 1} · [${id}](https://example.com/${id}): Text.`),
+    ].join("\n"));
+    const { boxes } = layoutBoard(board, {}, measure);
+    const bottom = Math.max(...[...boxes].filter(([id]) => id.startsWith("M")).map(([, box]) => box.y + box.height));
+    expect(boxes.size).toBe(21);
+    expect(boxes.get("P1")!.y).toBeGreaterThan(bottom);
   });
 
   test("compares two texts by what a reader judges, with the changed owner decisions first", () => {

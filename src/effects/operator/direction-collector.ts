@@ -93,6 +93,8 @@ export function startDirectionCollector(options: DirectionCollectorOptions): Dir
         .map(([id, answer]) => [id, { ...answer, fresh: answer.fresh && again }]));
       const observed = (complete: boolean): RepositoryObservation<DirectionRepositoryCache> =>
         ({ registry: 'ok', repositories: new Map([...answers].map(([id, { cache }]) => [id, cache])), complete });
+      // An answer that ended is not served while the reads of this cycle run.
+      publish(observed(false));
       await boundedMap(ids, DEV_ACTIVITY_REPOSITORY_CONCURRENCY, async (id) => {
         const github = names.get(id);
         if (signal.aborted || github === undefined || answers.get(id)?.fresh === true) return;

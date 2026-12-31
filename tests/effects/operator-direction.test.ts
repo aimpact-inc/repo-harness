@@ -117,6 +117,12 @@ test('an injected activity reader names the repositories of the resident collect
   const bin = join(f.home, 'bin');
   mkdirSync(bin);
   writeFileSync(join(bin, 'gh'), `#!/bin/sh\ncat <<'EOF'\n${JSON.stringify([issue(41)])}\nEOF\n`, { mode: 0o755 });
+  const registryPath = join(f.home, 'registered-repos.json');
+  const registry = JSON.parse(readFileSync(registryPath, 'utf8'));
+  const second = join(f.home, 'second');
+  mkdirSync(second);
+  const secondId = repoHarnessRepoIdFor(second);
+  writeFileSync(registryPath, JSON.stringify({ ...registry, repos: [...registry.repos, { ...registry.repos[0], id: secondId, path: second }] }));
   const activity = { ...unavailableDevActivitySnapshot(), status: 'ready' as const, collected_at: AT,
     repositories: [{ repository_id: f.id, display_name: 'repo', github: 'owner/repo', default_branch: 'main', sources: [] }] };
   const server = await startOperatorServer({
@@ -129,6 +135,9 @@ test('an injected activity reader names the repositories of the resident collect
       answer = await fetch(`${server.url}${directionRoutePath(f.id)}`);
     }
     expect((await answer.json() as DirectionSnapshotV1).issue.number).toBe(41);
+    // The collected snapshot leaves this one out, so its name does not stay pending.
+    const left = await fetch(`${server.url}${directionRoutePath(secondId)}`);
+    expect((await left.json() as { error: { code: string } }).error.code).toBe('github_unknown');
   } finally { await server.close(); }
 });
 
@@ -144,11 +153,13 @@ test('an answer ends with its registration and with the GitHub name that it was 
   // The name of the second repository never arrives, so every cycle is a retry that keeps the older answers.
   let name = 'owner/repo';
   const asked: string[] = [];
+  const held = Promise.withResolvers<void>();
   const handle = startDirectionCollector({
     env: f.env, now: () => new Date(AT), interval_ms: 1,
     read_github: id => (id === f.id ? name : undefined),
     run_process: async () => {
       asked.push(name);
+      if (name === 'owner/other') await held.promise;
       return { ok: true, stdout: JSON.stringify([issue(41, name)]) };
     },
   });
@@ -157,6 +168,10 @@ test('an answer ends with its registration and with the GitHub name that it was 
   const until = async (state: () => boolean) => { while (!state()) await Bun.sleep(1); };
   await until(() => handle.read(f.id).state === 'ready');
   name = 'owner/other';
+  // The old board is gone before GitHub answers for the new name.
+  await until(() => asked.length === 2);
+  expect(handle.read(f.id)).toEqual({ state: 'unavailable', reason: 'direction_pending' });
+  held.resolve();
   await until(() => handle.read(f.id).state === 'ready' && (handle.read(f.id) as { snapshot: DirectionSnapshotV1 }).snapshot.issue.url.includes('/other/'));
   // One question for each name: a retry does not ask again.
   expect(asked).toEqual(['owner/repo', 'owner/other']);

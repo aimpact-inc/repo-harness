@@ -189,8 +189,8 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         <View testID="whiteboard-no-repository" class="flex-1">
           <Empty>
             <EmptyHeader>
-              <EmptyTitle>{t("board.parents.noRepository.title")}</EmptyTitle>
-              <EmptyDescription>{t("board.parents.noRepository.body")}</EmptyDescription>
+              <EmptyTitle>{t(props.store.staleRegistrations() > 0 ? "repositories.unreachable.title" : "board.parents.noRepository.title")}</EmptyTitle>
+              <EmptyDescription>{t(props.store.staleRegistrations() > 0 ? "repositories.unreachable.body" : "board.parents.noRepository.body")}</EmptyDescription>
             </EmptyHeader>
           </Empty>
         </View>

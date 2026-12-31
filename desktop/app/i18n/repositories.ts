@@ -2,6 +2,8 @@ export const en = {
   'repository.select': 'Select repository',
 
   'repositories.stale': 'Stale registrations: {count}',
+  'repositories.unreachable.title': 'The registered repositories cannot be read now',
+  'repositories.unreachable.body': 'Connect the disk that holds them. This page then opens by itself.',
   'repositories.staleBody': 'Their paths no longer exist. Preview what would be removed:',
   'repositories.staleApply': 'Applying removes those rows without a backup:',
   'repositories.staleReason': 'Their paths no longer exist, but they are still registered.',
@@ -19,6 +21,8 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'repository.select': '选择仓库',
 
   'repositories.stale': '{count} 条失效登记',
+  'repositories.unreachable.title': '登记过的仓库现在读不到',
+  'repositories.unreachable.body': '接上它们所在的磁盘，这一页会自己打开。',
   'repositories.staleBody': '这些路径已经不存在。先预览会删掉什么：',
   'repositories.staleApply': '执行后会直接删除这些行，不留备份：',
   'repositories.staleReason': '这些路径已经不存在，但还登记着',

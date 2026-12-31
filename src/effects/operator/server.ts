@@ -589,7 +589,11 @@ export async function startOperatorServer(
     ? startDirectionCollector({
       env: options.env,
       read_github: devActivity?.read_github
-        ?? (id => options.read_dev_activity?.().repositories.find(repository => repository.repository_id === id)?.github),
+        ?? ((id) => {
+          // A snapshot that was collected leaves out only a repository that it could not read.
+          const activity = (options.read_dev_activity ?? unavailableDevActivitySnapshot)();
+          return activity.status === 'unavailable' ? undefined : activity.repositories.find(repository => repository.repository_id === id)?.github ?? null;
+        }),
     })
     : null;
   const architectureMap = options.architecture_map_collector && !options.read_architecture_map

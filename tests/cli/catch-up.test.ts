@@ -54,7 +54,7 @@ if (command === 'git') {
   else process.exit(2);
 } else {
   if (config.ghFail) { console.error('authentication failed: private details'); process.exit(1); }
-  if (argv[0] === 'repo') console.log(JSON.stringify({ nameWithOwner: 'acme/widgets', defaultBranchRef: { name: 'main' } }));
+  if (argv[0] === 'repo') console.log(JSON.stringify({ nameWithOwner: 'acme/widgets', url: 'https://github.com/acme/widgets', defaultBranchRef: { name: 'main' } }));
   else if (argv[0] === 'pr') console.log(JSON.stringify(argv[argv.indexOf('--state') + 1] === 'open' ? config.pullRequests : []));
   else process.exit(2);
 }

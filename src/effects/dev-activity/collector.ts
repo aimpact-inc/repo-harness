@@ -45,7 +45,7 @@ export const DEV_ACTIVITY_GIT_WORKTREE_LIST_ARGV = Object.freeze(['--no-optional
 export const DEV_ACTIVITY_GIT_STATUS_ARGV = Object.freeze(['--no-optional-locks', 'status', '--porcelain=v2', '--branch'] as const);
 export const DEV_ACTIVITY_GIT_REMOTE_ARGV = Object.freeze(['--no-optional-locks', 'remote', '-v'] as const);
 export const DEV_ACTIVITY_GIT_ORIGIN_HEAD_ARGV = Object.freeze(['--no-optional-locks', 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'] as const);
-export const DEV_ACTIVITY_GH_REPO_VIEW_ARGV = Object.freeze(['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'] as const);
+export const DEV_ACTIVITY_GH_REPO_VIEW_ARGV = Object.freeze(['repo', 'view', '--json', 'nameWithOwner,url,defaultBranchRef'] as const);
 const DEV_ACTIVITY_GH_PR_BASE_FIELDS = 'number,title,state,isDraft,headRefName,baseRefName,url,createdAt,updatedAt,mergedAt,closedAt,mergeStateStatus,reviewDecision';
 export const DEV_ACTIVITY_GH_OPEN_PR_FIELDS = `${DEV_ACTIVITY_GH_PR_BASE_FIELDS},statusCheckRollup,headRefOid,changedFiles,files`;
 export const DEV_ACTIVITY_GH_CLOSED_PR_FIELDS = DEV_ACTIVITY_GH_PR_BASE_FIELDS;
@@ -237,10 +237,12 @@ const isoTime = (value: unknown): string => { const s = str(value); if (!Number.
 const optionalTime = (value: unknown): string | null =>
   (value === null || value === undefined || value === '' || value === '0001-01-01T00:00:00Z' ? null : isoTime(value));
 
-export function parseGhRepoView(stdout: string): { github: string; default_branch: string | null } {
+/** null when gh selected a repository on another host: its name can also exist on github.com. */
+export function parseGhRepoView(stdout: string): { github: string; default_branch: string | null } | null {
   const view = record(JSON.parse(stdout));
   const github = str(view.nameWithOwner);
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(github)) throw new Error('gh_output_invalid');
+  if (new URL(str(view.url)).host !== 'github.com') return null;
   const ref = view.defaultBranchRef === null ? null : record(view.defaultBranchRef);
   return { github, default_branch: ref === null || ref.name === '' ? null : str(ref.name) };
 }
@@ -333,7 +335,7 @@ async function nameRepository(repo: RepoHarnessRegisteredRepo, ctx: CollectionCo
   if (!/github\.com[:/]/u.test(remotes.stdout)) return unnamed('no_github_remote', 'not_configured');
   const view = await ctx.run('gh', DEV_ACTIVITY_GH_REPO_VIEW_ARGV, options);
   if (!view.ok) return unnamed(failureReason('gh', view.code));
-  try { return parseGhRepoView(view.stdout); }
+  try { return parseGhRepoView(view.stdout) ?? unnamed('no_github_remote', 'not_configured'); }
   catch { return unnamed('gh_output_invalid'); }
 }
 

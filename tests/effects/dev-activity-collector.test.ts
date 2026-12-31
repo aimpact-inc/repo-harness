@@ -40,7 +40,9 @@ state="$PWD/.git"
 if [ -f "$state/gh-fail" ]; then echo "fatal: secret $PWD" >&2; exit 1; fi
 if [ -f "$state/gh-sleep" ]; then trap 'touch "$state/gh-terminated"; exit 143' TERM; sleep 30 & wait $!; fi
 case "$1 $2" in
-  "repo view") echo '{"nameWithOwner":"acme/widgets","defaultBranchRef":{"name":"main"}}' ;;
+  "repo view")
+    host=github.com; if [ -f "$state/gh-host" ]; then host="$(cat "$state/gh-host")"; fi
+    echo "{\\"nameWithOwner\\":\\"acme/widgets\\",\\"url\\":\\"https://$host/acme/widgets\\",\\"defaultBranchRef\\":{\\"name\\":\\"main\\"}}" ;;
   "pr list")
     while [ $# -gt 0 ]; do if [ "$1" = "--state" ]; then pr_state="$2"; fi; if [ "$1" = "--search" ]; then pr_search="$2"; fi; shift; done
     # A one-day search (merged:2026-10-09) reads gh-prs-<state>-<date>.json; a window search reads gh-prs-<state>.json.
@@ -118,6 +120,22 @@ describe('dev activity collector on real repositories', () => {
       expect([order[1], order[3]]).toEqual(['repo view', 'repo view']);
       expect([order[2], order[4]].sort()).toEqual(named.sort());
       expect(order.slice(5).every(entry => entry === 'pr list')).toBe(true);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  });
+
+  test('does not take a repository of another host for the one with its name on github.com', async () => {
+    const f = fixture(['alpha']);
+    try {
+      writeFileSync(join(f.repos.alpha!, '.git', 'gh-host'), 'github.example.com');
+      const asked: string[] = [];
+      const run: DevActivityProcessRunner = (command, argv, options) => {
+        if (command === 'gh') asked.push(argv.slice(0, 2).join(' '));
+        return runDevActivityProcess(command, argv, options);
+      };
+      const { repositories } = await collectDevActivity({ env: f.env, run_process: run });
+      expect(repositories[0]!.github).toBeNull();
+      expect(repositories[0]!.sources.find(source => source.kind === 'github')).toMatchObject({ status: 'not_configured', reason: 'no_github_remote' });
+      expect(asked).toEqual(['repo view']);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 
