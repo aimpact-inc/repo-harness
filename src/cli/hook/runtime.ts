@@ -122,7 +122,7 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
   };
   // Open sessions can retain a released command until the host reloads its hooks.
   // A retired event has no decision. Pi still needs its normal bridge response.
-  if (!route && opts.event === 'PreToolUse' && String(opts.routeId) === 'bash') {
+  if (!route && opts.event === 'PreToolUse' && ['bash', 'edit'].includes(opts.routeId)) {
     return early(0, 'retired-route', null);
   }
   const refuseFormerMarker = (root: string): { readonly early: RunHookResult } => {

@@ -361,7 +361,7 @@ describe('typed hook runtime', () => {
     const root = repo();
     try {
       for (const host of ['claude', 'codex', 'antigravity', 'pi']) {
-        for (const route of ['bash']) {
+        for (const route of ['bash', 'edit']) {
           const result = spawnSync(process.execPath, [HOOK_ENTRY, 'PreToolUse', '--route', route], {
             cwd: root, env: { ...env(root), HOOK_HOST: host }, input: '{}', encoding: 'utf8',
           });
@@ -380,7 +380,7 @@ describe('typed hook runtime', () => {
     const root = repo();
     try {
       for (const host of ['claude', 'codex'] as const) {
-        for (const [event, route] of [['PreToolUse', 'edit'], ['PreToolUse', 'bash'], ['PostToolUse', 'edit'], ['PostToolUse', 'always'], ['PostToolUse', 'bash'],
+        for (const [event, route] of [['PostToolUse', 'edit'], ['PostToolUse', 'always'], ['PostToolUse', 'bash'],
           ['UserPromptSubmit', 'default'], ['UserPromptSubmit', 'delegation'], ['SubagentStop', 'quality']]) {
           const result = spawnSync(process.execPath, [HOOK_ENTRY, event, '--route', route], {
             cwd: root, env: env(root, host), input: '{}', encoding: 'utf8',
