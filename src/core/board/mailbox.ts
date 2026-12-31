@@ -292,24 +292,40 @@ export function pmNoteRequestId(repositoryId: string, note: PmNoteInput): string
   return pmSourceId(sha256Hex(canonicalize(['rh-pm-note-v1', repositoryId, note.board_issue, note.note_id, note.note_sha256])));
 }
 
-/** A current observed work fact, not a merge authorization or the worker's text. */
-export interface PmWorkInput {
+/** One observed work fact, not a merge authorization or the worker's text. */
+interface PmWorkBase {
   readonly source: 'work';
   readonly parent: number;
   readonly issue: number;
   readonly pr: number;
   readonly head_sha: string;
-  readonly fact: 'checks_green';
 }
+export type PmWorkInput = PmWorkBase & (
+  | { readonly fact: 'checks_green' | 'checks_failed'; readonly evidence: { readonly completed_at: string; readonly contexts_sha256: string } }
+  | { readonly fact: 'review_failed'; readonly evidence: { readonly url: string; readonly recorded_at: string } }
+);
 export function decodePmWorkInput(value: unknown): PmWorkInput | null {
   const number = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
-  if (!isRecord(value) || Object.keys(value).sort().join() !== 'fact,head_sha,issue,parent,pr,source'
-    || value.source !== 'work' || value.fact !== 'checks_green' || !number(value.parent) || !number(value.issue) || !number(value.pr)
-    || typeof value.head_sha !== 'string' || !/^[0-9a-f]{40}$/u.test(value.head_sha)) return null;
-  return { source: 'work', parent: value.parent, issue: value.issue, pr: value.pr, head_sha: value.head_sha, fact: 'checks_green' };
+  const instant = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(v) && Number.isFinite(Date.parse(v));
+  if (!isRecord(value) || Object.keys(value).sort().join() !== 'evidence,fact,head_sha,issue,parent,pr,source'
+    || value.source !== 'work' || !number(value.parent) || !number(value.issue) || !number(value.pr)
+    || typeof value.head_sha !== 'string' || !/^[0-9a-f]{40}$/u.test(value.head_sha) || !isRecord(value.evidence)) return null;
+  const base = { source: 'work' as const, parent: value.parent, issue: value.issue, pr: value.pr, head_sha: value.head_sha };
+  const evidence = value.evidence;
+  if ((value.fact === 'checks_green' || value.fact === 'checks_failed') && Object.keys(evidence).sort().join() === 'completed_at,contexts_sha256'
+    && instant(evidence.completed_at) && typeof evidence.contexts_sha256 === 'string' && /^sha256:[0-9a-f]{64}$/u.test(evidence.contexts_sha256))
+    return { ...base, fact: value.fact, evidence: { completed_at: evidence.completed_at, contexts_sha256: evidence.contexts_sha256 } };
+  if (value.fact === 'review_failed' && Object.keys(evidence).sort().join() === 'recorded_at,url' && instant(evidence.recorded_at)
+    && typeof evidence.url === 'string' && new RegExp(`^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:pull|issues)/${value.pr}#issuecomment-[1-9][0-9]{0,19}$`, 'u').test(evidence.url))
+    return { ...base, fact: 'review_failed', evidence: { url: evidence.url, recorded_at: evidence.recorded_at } };
+  return null;
 }
 export function pmWorkRequestId(repositoryId: string, work: PmWorkInput): string {
-  return pmSourceId(sha256Hex(canonicalize(['rh-pm-work-v1', repositoryId, work.parent, work.issue, work.pr, work.head_sha, work.fact])));
+  return pmSourceId(sha256Hex(canonicalize(['rh-pm-work-v2', repositoryId, work])));
+}
+export function pmWorkLabel(work: PmWorkInput): string {
+  return work.fact === 'review_failed' ? 'unresolved review FAIL observed' : work.fact === 'checks_failed'
+    ? 'required checks observed failed' : 'required checks observed green';
 }
 
 /** Logical mail is an existing durable data source, not a copied user prompt. */

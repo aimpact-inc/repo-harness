@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { decodeBoard } from '../../src/core/board/board-snapshot/board';
-import { observedPmWork, type PmObservedWorker } from '../../src/core/board/pm-work-observation';
+import { observedPmWork, pmCheckEvidence, type PmObservedWorker } from '../../src/core/board/pm-work-observation';
 import { decodePmChatMessage, decodePmWorkInput, pmWorkRequestId } from '../../src/core/board/mailbox';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
 import { MailboxStore, type PmInputScope } from '../../src/effects/board/mailbox-store';
@@ -29,7 +29,8 @@ function fixture() {
 test('one current exact worker and full head are required for a green PR observation', () => {
   const f = fixture();
   const read = (board = f.board, workers = [f.worker], now = Date.parse(at)) => observedPmWork('101', f.board.repository, board, workers, now);
-  expect(read()).toEqual([{ work: { source: 'work', parent: 1474, issue: 1475, pr: 1491, head_sha: f.pr.head_sha, fact: 'checks_green' }, worker: f.worker }]);
+  if (f.pr.required_check.status !== 'success') throw new Error('fixture check');
+  expect(read()).toEqual([{ work: { source: 'work', parent: 1474, issue: 1475, pr: 1491, head_sha: f.pr.head_sha, fact: 'checks_green', evidence: pmCheckEvidence(f.pr.required_check) }, worker: f.worker }]);
   expect(read(f.board, [])).toEqual([]);
   expect(read(f.board, [f.worker, { ...f.worker, seat: { ...f.worker.seat, assignment_id: randomUUID() } }])).toEqual([]);
   expect(read(f.board, [{ ...f.worker, hc_address: 't1' }])).toEqual([]);
@@ -68,4 +69,24 @@ test('work source identity survives redispatch and changed config, changed full 
     expect(store.hasPmWork(scope, work)).toBe(true);
     expect(store.acceptPmInput(scope, id, canonicalize(work), at)?.state).toBe('unknown');
   } finally { store.close(); }
+});
+
+test('same-head check reruns and independent review failures have stable distinct source identities', () => {
+  const f = fixture();
+  const read = (value: Partial<typeof f.pr>) => observedPmWork('101', f.board.repository,
+    { ...f.board, pull_requests: f.board.pull_requests.map(pr => pr.number === 1491 ? { ...pr, ...value } : pr) }, [f.worker], Date.parse(at)).map(x => x.work);
+  const failed = { status: 'failure' as const, completed_at: at, contexts: [{ name: 'Verify', status: 'failure' as const }] };
+  const red = read({ required_check: failed });
+  expect(red[0]?.fact).toBe('checks_failed');
+  expect(pmWorkRequestId('101', red[0]!)).toBe(pmWorkRequestId('101', read({ required_check: failed })[0]!));
+  const rerun = read({ required_check: { ...failed, completed_at: '2027-01-01T00:01:00.000Z' } });
+  expect(pmWorkRequestId('101', rerun[0]!)).not.toBe(pmWorkRequestId('101', red[0]!));
+  const green = read({ required_check: { status: 'success', completed_at: at, contexts: [{ name: 'Verify', status: 'success' }] } });
+  expect(pmWorkRequestId('101', green[0]!)).not.toBe(pmWorkRequestId('101', red[0]!));
+  const review = { url: `https://github.com/${f.board.repository}/pull/1491#issuecomment-1`, recorded_at: at };
+  expect(read({ required_check: { status: 'pending', contexts: [] }, review_fail: review }).map(x => x.fact)).toEqual(['review_failed']);
+  const combined = read({ required_check: failed, review_fail: review });
+  expect(combined.map(x => x.fact)).toEqual(['checks_failed', 'review_failed']);
+  expect(pmWorkRequestId('101', combined[1]!)).not.toBe(pmWorkRequestId('101', read({ required_check: failed, review_fail: { ...review, url: review.url.replace('-1','-2') } })[1]!));
+  expect(read({ required_check: { status: 'unavailable', reason: 'missing' }, review_fail: { ...review, url: 'https://github.com/foreign/repo/pull/1491#issuecomment-1' } })).toEqual([]);
 });

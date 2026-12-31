@@ -14,7 +14,7 @@ import {
   type PmMailInput,
   isMailboxMessageId,
   decodePmNoteInput,
-  decodePmWorkInput,
+  decodePmWorkInput, pmWorkLabel,
   pmWorkRequestId,
   type PmWorkInput,
   pmNoteRequestId,
@@ -930,7 +930,7 @@ export class MailboxStore {
             prompt = message === null ? null : `Project mailbox message #${message.seq}`;
           } else if (work !== null) {
             source = 'work';
-            prompt = `Worker PR #${work.pr}: required checks observed green`;
+            prompt = `Worker PR #${work.pr}: ${pmWorkLabel(work)}`;
           } else if (note !== null) {
             source = 'note';
             prompt = `Whiteboard note ${note.note_id} condition observed`;

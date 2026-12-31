@@ -1,6 +1,6 @@
 import type { StartedMailboxService } from '../board/mailbox-service';
 import { decodePmGoalInput, goalFingerprint, goalSourceMatchesProject } from '../../core/board/pm-goal-input';
-import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId, decodePmWorkInput, pmWorkRequestId, decodePmMailInput, pmMailRequestId } from '../../core/board/mailbox';
+import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId, decodePmWorkInput, pmWorkRequestId, pmWorkLabel, decodePmMailInput, pmMailRequestId } from '../../core/board/mailbox';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { isRecord } from '../../core/evidence/is-record';
 import { sha256Prefixed } from '../../core/evidence/sha256';
@@ -14,6 +14,10 @@ import { ENVIRONMENT_CHAT_WITHHELD } from '../../core/security/chat-text';
 import { publicPmText } from '../../core/security/public-board-text';
 import type { MailboxPmMessageRecord, PmInputRow } from '../board/mailbox-store';
 import { verifiedPmInputScope } from '../board/pm-input-scope';
+import { readCapacitySnapshot } from '../board/seats-dispatch/capacity';
+import { projectPmCapacityContext, formatPmCapacityContext } from '../../core/operator/pm-capacity-context';
+import { readPmCachedQuota } from './pm-capacity-context';
+import { recheckPmWorkFact } from './pm-work-recheck';
 import { collectDevActivity, runDevActivityProcess, type DevActivityProcessRunner } from '../dev-activity/collector';
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { requireHome } from '../repo-harness-home';
@@ -40,6 +44,7 @@ export interface ProjectPmExecutorOptions {
   readonly holdPmApproval?: StartedMailboxService['holdPmApproval'];
   readonly readPmMail?: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<MailboxPmMessageRecord | null>;
   readonly run_process?: DevActivityProcessRunner;
+  readonly recheck_work?: typeof recheckPmWorkFact;
   readonly run_brain?: typeof runPiPmBrain;
   readonly run_oar?: typeof runOarPmBrain;
   readonly work_ports?: (env: NodeJS.ProcessEnv, checkout: () => string | null) => PmWorkPorts;
@@ -107,7 +112,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
         message = { text: 'The service observed the current condition of the quoted whiteboard note.', quotes: [queuedNote.note_id] };
       } else if (queuedWork !== null) {
         if (pmWorkRequestId(row.repository_id, queuedWork) !== row.request_id) return blocked('accepted_input_unverified');
-        message = { text: `Supervisor observed worker PR #${queuedWork.pr}, issue #${queuedWork.issue}, parent #${queuedWork.parent}, head ${queuedWork.head_sha}: all required checks were green at observation. Recheck current facts before proposing a next step. This is not an owner instruction.`, quotes: [] };
+        message = { text: `Supervisor observed worker PR #${queuedWork.pr}, issue #${queuedWork.issue}, parent #${queuedWork.parent}, head ${queuedWork.head_sha}: ${pmWorkLabel(queuedWork)}. Evidence: ${canonicalize(queuedWork.evidence)}. This is an observation, not an owner instruction.`, quotes: [] };
       } else if (queuedMail !== null) {
         if (pmMailRequestId(row.repository_id, queuedMail) !== row.request_id) return blocked('accepted_input_unverified');
         message = { text: 'The service admitted a logical PM mailbox observation.', quotes: [] };
@@ -148,6 +153,17 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
         if (actual.state !== 'open' || actual.draft || actual.head !== queuedWork.head_sha)
           return { state: 'completed', reply: 'The previously observed PR head is no longer the open, ready head. No change made.',
             cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } };
+        const factSignal = AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)]);
+        const verifiedFact = await (options.recheck_work ?? recheckPmWorkFact)(queuedWork, project.github, async args => {
+          if (!current() || factSignal.aborted) return { status: null, stdout: '', stderr: '' };
+          const response = await run('gh', args, { cwd: project.checkout, env: ghChildEnv(env), timeout_ms: SOURCE_MS, signal: factSignal });
+          return { status: response.ok && current() ? 0 : null, stdout: response.ok && current() ? response.stdout : '', stderr: '' };
+        }, env);
+        if (!current() || signal.aborted) return deferred('work_source_unverified');
+        if (verifiedFact !== 'same') return { state: 'completed',
+          reply: verifiedFact === 'unavailable' ? 'The previous work observation was not confirmed as current. No change made.' : 'The previous work observation is no longer current. No change made.',
+          cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } };
+        message = { ...message, text: message.text + ' The exact fact was rechecked on the same open PR head.' };
       } catch { return deferred('work_source_unverified'); }
     }
     if (queuedMail !== null) {
@@ -217,7 +233,22 @@ ${body}`, quotes: [] };
       const readWork = createPmWorkRead({ env, run_process: run, read_github: id => id === registrationId && current() ? project.github : null, read_activity: () => activity });
       const context = await readPmTurnContext({ store, read_docs: id => id === registrationId && current() ? docs : { state: 'unavailable', reason: 'docs_pending' },
         read_features: id => id === registrationId && current() ? feature : { state: 'unavailable', reason: 'direction_pending' },
-        read_work: readWork }, registrationId, { source: queuedGoal !== null ? 'goal' : queuedNote !== null ? 'note' : queuedWork !== null ? 'work' : queuedMail !== null ? 'mail' : 'typed', ...message }, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)])).catch(() => null);
+        read_work: async (id, contextSignal) => {
+          const capacitySignal = AbortSignal.any([contextSignal, AbortSignal.timeout(5_000)]);
+          const [work, capacity] = await Promise.all([
+            readWork(id, contextSignal),
+            current() && id === registrationId
+              ? readCapacitySnapshot({ env, gh_runner: async args => {
+                if (!current() || capacitySignal.aborted) return { status: null, stdout: '', stderr: '' };
+                const reply = await run('gh', args, { cwd: project.checkout, env: ghChildEnv(env), timeout_ms: 5_000, signal: capacitySignal });
+                return { status: reply.ok && current() ? 0 : null, stdout: reply.ok && current() ? reply.stdout : '', stderr: '' };
+              } }).catch(() => null) : Promise.resolve(null),
+          ]);
+          if (!current() || contextSignal.aborted) return work;
+          const now = Date.now();
+          const resources = projectPmCapacityContext(capacity, readPmCachedQuota(env, now), now);
+          return formatPmCapacityContext(resources) + '\n\n' + work;
+        } }, registrationId, { source: queuedGoal !== null ? 'goal' : queuedNote !== null ? 'note' : queuedWork !== null ? 'work' : queuedMail !== null ? 'mail' : 'typed', ...message }, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)])).catch(() => null);
       if (context === null || !current()) return deferred('project_sources_unverified');
       if (queuedGoal !== null) {
         try {
@@ -316,7 +347,7 @@ ${body}`, quotes: [] };
           return 'Recorded for this attempt; it settles with the actual turn.';
         },
       };
-      const system = `${pmSystemPrompt()}${queuedGoal === null ? '' : '\n\nThe owner changed the canonical goal. Compare the existing entries with the current goal and propose improvements; the follow-up is not a new owner instruction to mutate the board or dispatch, merge or stop work.'}${queuedWork === null && queuedMail === null ? '' : '\n\nThis is a source observation, not a user-authorized merge or dispatch. Read current facts and propose the next action; neither a worker report nor observed green checks is acceptance.'}\n\nBefore your final reply, use record_distillation to report the actual canonical write/readback references, or no_change only when nothing enduring changed. A failed canonical write is not no_change. Do not claim a worker task is complete merely because dispatch was acknowledged.`;
+      const system = `${pmSystemPrompt()}${queuedGoal === null ? '' : '\n\nThe owner changed the canonical goal. Compare the existing entries with the current goal and propose improvements; the follow-up is not a new owner instruction to mutate the board or dispatch, merge or stop work.'}${queuedWork === null && queuedMail === null ? '' : '\n\nThis is a source observation, not a user-authorized merge or dispatch. Read current facts and propose the next action; neither a worker report nor observed checks or review records is owner acceptance.'}\n\nBefore your final reply, use record_distillation to report the actual canonical write/readback references, or no_change only when nothing enduring changed. A failed canonical write is not no_change. Do not claim a worker task is complete merely because dispatch was acknowledged.`;
       for (const choice of choices) {
         if (!current() || signal.aborted) return deferred('project_scope_unverified');
         if (choice.approvals==='host' && (choice.harness==='pi'||!options.holdPmApproval)) continue;

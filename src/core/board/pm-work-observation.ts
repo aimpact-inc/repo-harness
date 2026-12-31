@@ -1,4 +1,6 @@
-import type { BoardV1 } from './board-contract';
+import { canonicalize } from '../evidence/canonical-json';
+import { sha256Prefixed } from '../evidence/sha256';
+import type { BoardRequiredCheckV1, BoardV1 } from './board-contract';
 import { decodePmWorkInput, type MailboxSeatBinding, type PmWorkInput } from './mailbox';
 import { isWorkerSeat } from './seats-settings';
 
@@ -14,6 +16,17 @@ export interface PmWorkObservation {
   readonly worker: PmObservedWorker;
 }
 
+export function pmCheckEvidence(check: Extract<BoardRequiredCheckV1, { status: 'success' | 'failure' }>) {
+  const contexts = check.contexts.map(c => [c.name, c.status]).sort((a,b) => {
+    const x = JSON.stringify(a), y = JSON.stringify(b); return x < y ? -1 : x > y ? 1 : 0;
+  });
+  return { completed_at: check.completed_at, contexts_sha256: sha256Prefixed(canonicalize(contexts)) };
+}
+export function pmReviewMatchesProject(url: string, github: string, pr: number): boolean {
+  return [`https://github.com/${github}/pull/${pr}#issuecomment-`, `https://github.com/${github}/issues/${pr}#issuecomment-`]
+    .some(prefix => url.toLowerCase().startsWith(prefix.toLowerCase()) && /^[1-9][0-9]{0,19}$/u.test(url.slice(prefix.length)));
+}
+
 /** One actual parent window can report its own exact worker/PR/head facts; ambiguous observations are absent. */
 export function observedPmWork(repositoryId: string, github: string, board: BoardV1,
   workers: readonly PmObservedWorker[], now = Date.now()): readonly PmWorkObservation[] {
@@ -27,7 +40,7 @@ export function observedPmWork(repositoryId: string, github: string, board: Boar
     if (item.state !== 'open' || completion === null || completion.branch === null || !item.pull_requests.includes(completion.pr)) return [];
     const prs = board.pull_requests.filter(pr => pr.number === completion.pr);
     const pr = prs[0];
-    if (prs.length !== 1 || !pr || pr.state !== 'open' || pr.is_draft || pr.required_check.status !== 'success'
+    if (prs.length !== 1 || !pr || pr.state !== 'open' || pr.is_draft
       || pr.head_sha !== completion.head_sha || pr.head_ref !== completion.branch
       || pr.url.toLowerCase() !== `https://github.com/${github}/pull/${pr.number}`.toLowerCase()) return [];
     const matches = workers.filter(worker => {
@@ -41,7 +54,16 @@ export function observedPmWork(repositoryId: string, github: string, board: Boar
         && terminal.branch === pr.head_ref;
     });
     if (matches.length !== 1) return [];
-    const work = decodePmWorkInput({ source: 'work', parent: board.parent.number, issue: item.number, pr: pr.number, head_sha: pr.head_sha, fact: 'checks_green' });
-    return work === null ? [] : [{ work, worker: matches[0]! }];
+    const base = { source: 'work', parent: board.parent.number, issue: item.number, pr: pr.number, head_sha: pr.head_sha };
+    const facts: unknown[] = [];
+    const check = pr.required_check;
+    if (check.status === 'success' || check.status === 'failure')
+      facts.push({ ...base, fact: check.status === 'success' ? 'checks_green' : 'checks_failed', evidence: pmCheckEvidence(check) });
+    if (pr.review_fail !== null && pmReviewMatchesProject(pr.review_fail.url, github, pr.number))
+      facts.push({ ...base, fact: 'review_failed', evidence: pr.review_fail });
+    return facts.flatMap(fact => {
+      const work = decodePmWorkInput(fact);
+      return work === null ? [] : [{ work, worker: matches[0]! }];
+    });
   });
 }

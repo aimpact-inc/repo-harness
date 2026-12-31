@@ -10,6 +10,11 @@ import { pmNoteRequestId, pmWorkRequestId, type PmNoteInput, type PmWorkInput } 
 import { noteFingerprint, startPmNoteWake } from '../../src/effects/operator/pm-note-wake';
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
+import { pmCheckEvidence } from '../../src/core/board/pm-work-observation';
+import type { PmWorkRecheck } from '../../src/effects/operator/pm-work-recheck';
+import { buildCapacitySnapshot, decodeCapacityConfig, encodeCapacitySnapshotBody } from '../../src/core/board/seats-dispatch/capacity';
+import { QUOTA_PROTOCOL } from '../../src/core/board/seats-dispatch/quota';
+import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
 import { MailboxStore, type PmInputRow } from '../../src/effects/board/mailbox-store';
 import { gitExecFileSync } from '../../src/effects/git/runner';
@@ -70,7 +75,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     store.settlePmInput(scope, prior, earlier.attempt_id!, { state: 'completed', reply: 'Earlier answer', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
     const noteBoard = pinNote(BOARD_TEXT, { on: 'P14', text: 'Ask two users.', when: '#12 merged' });
     const source: PmNoteInput = { source: 'note', board_issue: 41, note_id: 'N1', note_sha256: noteFingerprint(readBoardText(noteBoard).notes[0]!) };
-    const work: PmWorkInput = { source: 'work', parent: 40, issue: 7, pr: 12, head_sha: 'a'.repeat(40), fact: 'checks_green' };
+    const work: PmWorkInput = { source: 'work', parent: 40, issue: 7, pr: 12, head_sha: 'a'.repeat(40), fact: 'checks_green', evidence: pmCheckEvidence({ status: 'success', completed_at: at, contexts: [{ name: 'Verify', status: 'success' }] }) };
     const goalSentence = 'Compare the existing entries with the new goal.';
     const goalReport = `${repo}/issues/41#issuecomment-99`;
     const goalBoard = replaceGoal(BOARD_TEXT, goalSentence, goalReport);
@@ -83,7 +88,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: 'Change the board now.', quotes: [] }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', mailReadable: true, activateInbox: true, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
+    const world = { body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, capacityBody: null as string | null, capacityReads: 0, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
     const issue = () => ({ number: 41, title: 'Direction', url: `${repo}/issues/41`, updated_at: at, body: world.body });
     const run: DevActivityProcessRunner = async (command, argv, options) => {
       world.visited.push(options.cwd ?? '');
@@ -91,6 +96,11 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       const ok = (value: unknown) => ({ ok: true as const, stdout: JSON.stringify(value) });
       if (command === 'gh' && argv[0] === 'api') {
         const target = argv[1]!;
+        if (argv.includes('repos/fixture/private/issues/4242')) {
+          world.capacityReads++;
+          expect(argv).toEqual(['api', '--hostname', 'github.com', 'repos/fixture/private/issues/4242']);
+          return world.capacityBody === null ? { ok: false, code: 'failed' } : ok({ number: 4242, state: 'open', body: world.capacityBody });
+        }
         if (argv.includes('repos/example/pm/pulls/12')) return workMode
           ? ok({ number: 12, state: world.workState, draft: false, head: world.workHead, url: `${repo}/pull/12` })
           : { ok: true, stdout: world.noteFact };
@@ -111,6 +121,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     };
     const executor = (run_brain: (input: PiPmBrainInput) => Promise<PiPmBrainResult>) => createProjectPmExecutor({
       env, run_process: run, run_brain,
+      recheck_work: async () => world.workFact,
       async activatePmInbox(requested) { return requested === registration && world.activateInbox && store.activatePmInbox(scope); },
       async readPmMail(accepted, requested) { return requested === registration && world.mailReadable ? store.readPmMailForClaim(scope, accepted.request_id, accepted.attempt_id!, accepted.payload_sha256) : null; },
       run_oar: async () => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'fixture_oar_unavailable' }),
@@ -156,6 +167,33 @@ test.skipIf(process.platform === 'win32')('actual one-project source readers, fr
     const ref = `${repo}/issues/41#issuecomment-1`;
     expect(result).toEqual({ state: 'completed', reply: 'Done.', cleanup: 'confirmed', effects: { kind: 'resolved', references: [ref] }, distillation: { kind: 'verified', references: [ref] } });
     expect(f.world.body).toContain('The mailbox keeps notices.');
+  } finally { f.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('actual PM composes one shared capacity read without cross-project work disclosure', async () => {
+  const f = await fixture();
+  try {
+    const now = Date.now(), observed = new Date(now).toISOString();
+    const config = { machine_alias: 'local', allowed_machine_aliases: ['remote'], allowed_spaces: ['foreign-project'], repository: 'fixture/private', issue: 4242 };
+    writeFileSync(join(repoHarnessHome(f.env), 'config.json'), JSON.stringify({ capacity: config }));
+    f.world.capacityBody = encodeCapacitySnapshotBody(buildCapacitySnapshot({
+      observed_at: observed, quota: { protocol: QUOTA_PROTOCOL, read_at: observed, accounts: [] }, probes: [], seats: DEFAULT_SEATS_CONFIG,
+      config: decodeCapacityConfig(config),
+      herdr: { local_inventory_complete: true, machines: [{ name: 'remote', online: true }], workers: [{ machine: 'remote', space_id: 'foreign-project', space_name: 'foreign-project', issue: '999999', status: 'working', status_ms: now }] },
+    }));
+    const outcome = await f.executor(async brain => {
+      expect(brain.before_submit?.()).toBe(true);
+      expect(brain.context).toContain('Owner-global read-only resource observations');
+      expect(brain.context).toContain('"alias":"remote","online":true,"runtimes":null,"free_slots":null');
+      expect(brain.context).not.toContain('foreign-project');
+      expect(brain.context).not.toContain('999999');
+      expect(brain.context).not.toContain('fixture/private');
+      expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toContain('Recorded');
+      return nativeDone;
+    })(f.row, signal(), f.registration);
+    expect(outcome.state).toBe('completed');
+    expect(f.world.capacityReads).toBe(1);
+    expect(f.world.comments).toHaveLength(0);
   } finally { f.close(); }
 });
 
@@ -321,7 +359,8 @@ test.skipIf(process.platform === 'win32')('work fact is not owner authorization 
     const result = await active.executor(async brain => {
       started++;
       expect(brain.before_submit?.()).toBe(true);
-      expect(brain.context).toContain('required checks were green at observation');
+      expect(brain.context).toContain('required checks observed green');
+      expect(brain.context).toContain('exact fact was rechecked');
       expect(brain.context).not.toContain('# The owner says');
       expect(brain.tools.some(tool => tool.name === 'merge_pull_request')).toBe(false);
       expect(brain.tools.some(tool => tool.name === 'dispatch_issue')).toBe(false);
@@ -338,6 +377,15 @@ test.skipIf(process.platform === 'win32')('work fact is not owner authorization 
     expect(await stale.executor(async () => { throw new Error('must not submit'); })(stale.row, signal(), stale.registration))
       .toMatchObject({ state: 'completed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
   } finally { stale.close(); }
+  for (const current of ['changed', 'unavailable'] as const) {
+    const f = await fixture(false, true);
+    try {
+      f.world.workFact = current;
+      const result = await f.executor(async () => { throw new Error('must not submit obsolete work'); })(f.row, signal(), f.registration);
+      expect(result).toMatchObject({ state: 'completed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
+      expect(result).toMatchObject({ reply: current === 'unavailable' ? 'The previous work observation was not confirmed as current. No change made.' : 'The previous work observation is no longer current. No change made.' });
+    } finally { f.close(); }
+  }
 });
 
 
