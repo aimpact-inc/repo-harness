@@ -101,6 +101,7 @@ export type MailboxServiceErrorCode =
   | 'pm_project_unverified'
   | 'pm_input_conflict'
   | 'pm_input_private'
+  | 'pm_input_disposition_refused'
   | 'mail_request_invalid'
   | 'mail_message_id_invalid'
   | 'mail_thread_id_invalid'
@@ -999,12 +1000,19 @@ function executeRequest(
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
     case 'pm_input_accept':
-    case 'pm_input_status': {
+    case 'pm_input_status':
+    case 'pm_input_cancel_stale': {
       authorize(store, binding, { kind: 'manage_pm_inputs' });
-      assertExactFields(request, 'registration_id', 'request_id', ...(op === 'pm_input_accept' ? ['text', 'quotes'] : []));
+      assertExactFields(request, 'registration_id', 'request_id', ...(op === 'pm_input_accept' ? ['text', 'quotes'] : op === 'pm_input_cancel_stale' ? ['expected_seq', 'expected_config_revision'] : []));
       const registrationId = stringField(request, 'registration_id');
       const requestId = parseOperatorRequestId(request.request_id);
       if (!requestId) throw new MailboxServiceError('mail_request_invalid');
+      let cancellation: { seq: number; revision: string } | null = null;
+      if (op === 'pm_input_cancel_stale') {
+        if (typeof request.expected_seq !== 'number' || !Number.isSafeInteger(request.expected_seq) || request.expected_seq < 1
+          || typeof request.expected_config_revision !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(request.expected_config_revision)) throw new MailboxServiceError('mail_request_invalid');
+        cancellation = { seq: request.expected_seq, revision: request.expected_config_revision };
+      }
       let payload: string | undefined;
       if (op === 'pm_input_accept') {
         let message: ReturnType<typeof decodePmChatMessage>;
@@ -1023,10 +1031,12 @@ function executeRequest(
         if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
         // Distinguish an authorized status lookup with no receipt from failed admission.
         const current = verified.withCurrent(scope => ({
-          receipt: payload === undefined ? store.readPmInput(scope, requestId)
+          receipt: cancellation ? store.cancelUnclaimedPmInput(scope, requestId, cancellation.seq, cancellation.revision)
+            : payload === undefined ? store.readPmInput(scope, requestId)
             : store.acceptPmInput(scope, requestId, payload, new Date().toISOString()),
         }));
         if (!current) throw new MailboxServiceError('pm_project_unverified');
+        if (cancellation && !current.receipt) throw new MailboxServiceError('pm_input_disposition_refused');
         if (payload !== undefined && !current.receipt) throw new MailboxServiceError('pm_input_conflict');
         return current.receipt;
       })();

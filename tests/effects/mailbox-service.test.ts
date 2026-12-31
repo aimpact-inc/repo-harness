@@ -3569,6 +3569,36 @@ describe('persistent project PM input queue', () => {
     } finally { observed.close(); }
   });
 
+  test('stale unclaimed input needs exact owner disposition; an unknown attempt cannot be cancelled', () => {
+    const store = new MailboxStore(':memory:');
+    const v1: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'root', config_revision: 'sha256:'+'a'.repeat(64) };
+    const v2 = { ...v1, config_revision: 'sha256:'+'b'.repeat(64) };
+    const at = '2027-01-01T00:00:00Z';
+    const a = randomUUID(), b = randomUUID();
+    const first = store.acceptPmInput(v1, a, 'A', at)!;
+    expect(store.acceptPmInput(v2, b, 'B', at)?.blocked_reason).toBe('earlier_configuration_changed');
+    expect(store.readPmInput(v2, a)?.blocked_reason).toBe('configuration_changed');
+    expect(store.claimPmInput(v2, randomUUID())).toBeNull();
+    expect(store.cancelUnclaimedPmInput(v2, a, first.seq + 1, v1.config_revision)).toBeNull();
+    expect(store.cancelUnclaimedPmInput(v1, a, first.seq, v1.config_revision)).toBeNull();
+    expect(store.cancelUnclaimedPmInput({ ...v2, pm_id: 'another' }, a, first.seq, v1.config_revision)).toBeNull();
+    const cancelled = store.cancelUnclaimedPmInput(v2, a, first.seq, v1.config_revision);
+    expect(cancelled?.state).toBe('cancelled');
+    expect(store.cancelUnclaimedPmInput(v2, a, first.seq, v1.config_revision)).toEqual(cancelled);
+    expect(store.acceptPmInput(v2, a, 'A', at)).toEqual(cancelled);
+    const attempt = randomUUID();
+    expect(store.claimPmInput(v2, attempt)?.request_id).toBe(b);
+    expect(store.claimPmInput(v2, randomUUID())).toBeNull();
+    store.recoverPmInputs();
+    expect(store.readPmInput(v2, b)?.blocked_reason).toBe('outcome_unknown');
+    expect(store.cancelUnclaimedPmInput(v2, b, first.seq + 1, v2.config_revision)).toBeNull();
+    const c = randomUUID();
+    expect(store.acceptPmInput(v2, c, 'C', at)?.blocked_reason).toBe('earlier_outcome_unknown');
+    expect(store.claimPmInput(v2, randomUUID())).toBeNull();
+    expect(store.readPmInput({ ...v2, repo_key: 'other' }, b)).toBeNull();
+    store.close();
+  });
+
   function pmProject(daemon: MailboxDaemon) {
     const { env } = daemon;
     const path = join(daemon.home, 'project');
