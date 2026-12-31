@@ -30,7 +30,8 @@ const MODULE_GAP = 20;
 
 type Children = ReadonlyMap<string | null, readonly BoardEntry[]>;
 
-const childrenOf = (board: DirectionBoard): Children => Map.groupBy(board.entries, (entry) => entry.parent);
+const childrenOf = ({ entries }: DirectionBoard): Children =>
+  new Map(entries.map(({ parent }) => [parent, entries.filter((entry) => entry.parent === parent)]));
 const countOf = (children: Children, id: string): number =>
   (children.get(id) ?? []).reduce((sum, entry) => sum + countOf(children, entry.id), 1);
 
