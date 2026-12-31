@@ -20,41 +20,13 @@ const PATH_CHARS = '[\\w.~%+-]';
 /** Closed brackets, so a link ends before the bracket that is not its own. `[[...slug]]` is one level deeper. */
 const closed = (chars: string): string => `(?:${chars}|\\(${chars}*\\)|\\[(?:${chars}|\\[${chars}*\\])*\\])*`;
 
-// The shared rules read the `//` of a link as a local path and `task-` as the start of a key. So the chat holds back a link
-// without a credential and a name such as `task-4687-pm-chat`: signs of the private use area with the same length stand for it.
-const CHAT_LINK = `(?<![A-Za-z0-9])https:\\/\\/${closed('[^\\x00-\\x20<>"\'`()\\[\\]{}\\x7f-\\u{10ffff}]')}`;
-/**
- * The name of a branch or a file that the shared rules mask as a key, because `task-` ends in `sk-` and 20 signs follow. No
- * part of it is as long as a key, and it is no flag and no name of a credential with its value.
- */
-const TASK_NAME = '(?<![\\w\\\\-])(?![\\w-]*(?:token|secret|pass|key|auth|cred|jwt|cookie|session)[\\w-]*[\\\\"\'`]*\\s*[:=：＝])(?:\\w+-)*[A-Za-z]{1,20}sk-(?!proj-|ant-|or-)(?=[\\w-]{20})\\w{1,18}(?:-\\w{1,18})+(?![\\w-])(?:\\/[\\w.-]+)*';
-const HELD_BACK = new RegExp(`${CHAT_LINK}|${TASK_NAME}`, 'gu');
-const FIRST_SIGN = 0xe000;
-const LAST_SIGN = 0xf8ff;
-const SIGNS = /([\ue000-\uf8ff])\1*/gu;
-
-function hold(text: string): { readonly held: string; readonly release: (shown: string) => string } {
-  const parts: string[] = [];
-  const held = text.replace(HELD_BACK, (part) => {
-    if (holdsSecret(part) || FIRST_SIGN + parts.length > LAST_SIGN) return part;
-    parts.push(part);
-    return String.fromCharCode(FIRST_SIGN + parts.length - 1).repeat(part.length);
-  });
-  return { held, release: shown => shown.replace(SIGNS, (run, sign: string) => {
-    const part = parts[sign.charCodeAt(0) - FIRST_SIGN];
-    return part?.length === run.length ? part : '[REDACTED]';
-  }) };
-}
-
 export function publicPmText(text: string, home: string | null): string {
-  const { held, release } = hold(text.replace(SIGNS, ''));
-  const shown = release(publicEnvironmentChatText(held, home).replace(TOKEN, '[REDACTED]'));
-  // A mask can make the text after it look like a path, and the view takes no such text.
+  const shown = publicEnvironmentChatText(text, home).replace(TOKEN, '[REDACTED]');
   return isPublicPmText(shown) ? shown : ENVIRONMENT_CHAT_WITHHELD;
 }
 
 export const isPublicPmText = (value: unknown): value is string =>
-  typeof value === 'string' && isPublicEnvironmentChatText(hold(value).held) && !holdsSecret(value);
+  isPublicEnvironmentChatText(value) && !holdsSecret(value);
 
 /** Signs that stand for a plain page: a bare link, and the target of a Markdown link. */
 const LINK = '\ue000';
@@ -100,9 +72,9 @@ const PRIVATE_FORMS = [
   /(?:(?![\x00-\x7f])[\p{L}\p{N}\p{M}]|[_~-])(?:[a-z]:[\\/]|\/(?:[\w.-]+\/[\w-]+(?:\/|\.[a-z])|(?:users|home|root|private|tmp|var|etc|opt|usr|mnt|srv|volumes)\/))/iu,
 ];
 
-/** The text without plain pages, the address of a clone, which is no email address, and names of branches. */
+/** The text without plain pages, the address of a clone, which is no email address. */
 const withoutNames = (text: string): string => withoutPages(text)
-  .replace(/(?<![\w.+-])git@github\.com(?=:[\w-]+\/)/gu, 'git').replace(new RegExp(TASK_NAME, 'gu'), 'name');
+  .replace(/(?<![\w.+-])git@github\.com(?=:[\w-]+\/)/gu, 'git');
 
 const ASSIGNMENTS = { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true };
 
@@ -140,7 +112,7 @@ export function isPrivateBoardText(text: string): boolean {
   const lines = text.split('\n');
   const shared = (part: string) => holdsSecret(part) || redactSecretAssignments(part, ASSIGNMENTS) !== part;
   const masked = (part: string) => chunks(part).some(chunk => publicEnvironmentChatText(chunk, null) !== chunk);
-  return text.search(SIGNS) >= 0 || masked(joined(withoutNames(text))) || [...new Set([text, ...lines])].some((part) => {
+  return /[\ue000\ue001]/u.test(text) || masked(joined(withoutNames(text))) || [...new Set([text, ...lines])].some((part) => {
     const rest = withoutNames(part);
     const words = plain(part);
     return shared(part) || shared(words) || NAMED_VALUES.some(form => form.test(words)) || masked(rest) || PRIVATE_FORMS.some(form => form.test(rest));

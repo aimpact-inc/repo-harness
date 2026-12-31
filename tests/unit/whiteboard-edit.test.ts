@@ -136,11 +136,12 @@ describe('public whiteboard text', () => {
   });
 
   test('a chat text shows links and names of branches whole, and hides each credential', () => {
-    expect(publicPmText(`Read ${token('ghs_')}/x now`, null)).toBe('[withheld]');
+    expect(publicPmText(`Read ${token('ghs_')}/x now`, null)).toBe('Read [REDACTED]/x now');
     for (const text of [
+      'GET /pm-chat', '50%/60%', 'task-4687-whiteboard-pm-chat', 'https://docs.example.com/guide#section',
       'See claude/task-whiteboard-chat-feature/plan.md and fix-task-4687-whiteboard-pm-chat.', 'task-4687-PM-chat-on-the-whiteboard/desktop: ready', 'subtask-4687-whiteboard-pm-chat/plan.md', '[a](https://github.com/o/r/tree/task-4687-whiteboard-pm-chat/app/[id]/page.tsx),[b](https://example.com/b)。',
     ]) expect(publicPmText(text, null)).toBe(text);
-    expect(publicPmText(`ta${token('sk-')} https://example.com/a)/Users/someone/x`, null)).toBe('task-[REDACTED] https://example.com/a)[private path]');
+    expect(publicPmText(`key ${token('sk-')} https://example.com/a)/Users/someone/x`, null)).toBe('key sk-[REDACTED] https://example.com/a)[private path]');
     for (const text of [
       '--task-token synthetic-value', '--mask-password=synthetic-value', '--disk-encryption-access-token synthetic-value', `-H "x-task-api-key: synthetic-value"`, '--task-whiteboard-chat-feature-token=synthetic-value',
     ]) expect(publicPmText(`curl ${text} https://example.com`, null)).not.toContain('synthetic-value');

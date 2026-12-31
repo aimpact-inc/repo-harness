@@ -151,8 +151,8 @@ export function decodeEnvironmentChatAccepted(value: unknown): EnvironmentChatAc
 /** The one text of a withheld field. */
 export const ENVIRONMENT_CHAT_WITHHELD = '[withheld]';
 const PUBLIC_TEXT_MAX_CHARS = 20_000;
-// A `/` starts an absolute path unless a word character, `.`, `-`, `/` or `~` precedes it. `~/x` stays a home path.
-const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./~-])\/[^\s"'`)\]>}]+|(?<![\p{L}\p{N}\p{M}_])[A-Za-z]:[\\/][^\s"'`)\]>}]*/gu;
+// A link, a route after an HTTP method and a ratio are not local file targets.
+const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./%\]~-])(?<!https?:)(?<!\b(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) )\/[^\s"'`)\]>}]+|(?<![\p{L}\p{N}\p{M}_])[A-Za-z]:[\\/][^\s"'`)\]>}]*/gu;
 const PRIVATE_PATH = '[private path]';
 // `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
 const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\?")?\$[a-z_{(]|[<[])(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
