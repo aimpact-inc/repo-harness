@@ -648,6 +648,9 @@ describe('environment chat contract', () => {
       // Plural names and names in parts.
       '{"api":{"keys":["hunter2"]}}', '[api]\nkeys = ["hunter2"]', 'api:\n  keys:\n    - hunter2', 'api.keys = ["hunter2"]', '{"api.keys":["hunter2"]}', '{"private":{"keys":["hunter2"]}}', '{"signing":{"keys":["hunter2"]}}', '{"connection":{"string":"hunter2"}}', '[connection]\nstring = "hunter2"',
       'connection:\n  string: hunter2', 'connection.string = "hunter2"', '{"connection.string":"hunter2"}', 'connection.strings = ["hunter2"]', '{"api.keys":"hunter2"}',
+      // A pair of a name and a value, and a password beside a user name.
+      'env:\n  - name: DB_PASSWORD\n    value: hunter2 # note', 'env:\n  - value: hunter2\n    name: DB_PASSWORD', '{"key":"api_key","value":"hunter2"}', '[{"Value":"hunter2","Name":"Authorization"}]', '[[env]]\nname = "API_KEY"\nvalue = "hunter2"',
+      '{"auth":{"user":"sam","pass":"hunter2"}}', 'smtp:\n  pwd: hunter2\n  email: a@example.org', '[db]\nusername = "sam"\npass = "hunter2"', 's: &p hunter2\na: {name: token, value: *p}',
     ]) {
       for (const raw of [text, JSON.stringify({ text }), JSON.stringify({ text: JSON.stringify({ text }) })]) {
         const shown = publicEnvironmentChatText(raw, null);
@@ -663,7 +666,7 @@ describe('environment chat contract', () => {
       expect(shown).not.toContain(value);
       expect(shown).toContain('[REDACTED]');
     }
-    for (const text of ['x-api-key: ""', 'password = """"""', 'note: "\\U000FFFFFa"', '"a\\U000FFFFF": 1', 'a: &x\n  - *x']) expect(publicEnvironmentChatText(text, null)).toBe(text);
+    for (const text of ['env:\n  - name: LOG_LEVEL\n    value: debug', 'env:\n  - name: DB_PASSWORD\n    value: $DB_PASSWORD', 'env:\n  - name: DB_PASSWORD\n    valueFrom:\n      secretKeyRef: {name: db, key: password}', 'pwd: ~/x\npass: some', '{"pass":"12","fail":"0"}', '{"name":"token","title":"a"}', 'x-api-key: ""', 'password = """"""', 'note: "\\U000FFFFFa"', '"a\\U000FFFFF": 1', 'a: &x\n  - *x']) expect(publicEnvironmentChatText(text, null)).toBe(text);
   });
 
   test('a document that the masks cannot repair is written again as JSON', () => {

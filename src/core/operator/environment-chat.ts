@@ -1320,6 +1320,16 @@ function locatedTree({ part, format, value }: TextDocument, { TOML, YAML }: Text
 /** Finds the token of a marked string. A folded block scalar can have line ends before its text. */
 const tokenOf = (marked: string, tokens: readonly DocumentToken[]) => MARKS_START.test(marked.trimStart()) ? tokens[marked.trimStart().codePointAt(0)! - FIRST_MARK] : undefined;
 
+/**
+ * The name that counts for each entry of one object. In `{name: DB_PASSWORD, value: x}` the string under `name` or `key`
+ * is the name of `value`. `pass` and `pwd` are secret names only beside a user name.
+ */
+function entryNames(entries: readonly (readonly [own: string, text: string | null])[]): (own: string) => string {
+  const label = entries.find(([own, text]) => /^(?:name|key)$/iu.test(own) && text !== null && (secretName(text) || secretList(text) || secretObject(text)))?.[1] ?? null;
+  const user = entries.some(([own]) => /^(?:user(?:[-_ ]?name)?|login|uid|email)$/iu.test(own));
+  return own => label !== null && /^value$/iu.test(own) ? label : user && /^(?:pass|pwd)$/iu.test(own) ? 'password' : own;
+}
+
 /** A value below a secret name. The place of the value is known only with its token. */
 interface SecretLeaf {
   readonly name: string;
@@ -1348,10 +1358,12 @@ function secretLeaves(tree: unknown, format: TextDocument['format'], tokens?: re
       for (const item of value) walk(item, name, secret);
       return;
     }
+    const read = (marked: string) => ((tokens === undefined ? undefined : tokenOf(marked, tokens))?.text ?? marked).trim();
+    const nameOf = entryNames(Object.entries(value).map(([key, item]) => [read(key), typeof item === 'string' ? read(item) : null]));
     for (const [key, item] of Object.entries(value)) {
       const token = tokens === undefined ? undefined : tokenOf(key, tokens);
-      const own = (token?.text ?? key).trim();
-      if (token?.kind === 'plain' && !isPlainKey(own)) {
+      const own = nameOf(read(key));
+      if (token?.kind === 'plain' && !isPlainKey(read(key))) {
         walk(item, '', secret);
         continue;
       }
@@ -1455,8 +1467,10 @@ function rebuiltDocument({ value, format, part }: TextDocument, shown: string, r
     if (typeof item !== 'object' || item === null) return item;
     if (open.has(item)) throw new Error('environment_chat_document_cycle');
     open.add(item);
+    const nameOf = entryNames(Object.entries(item).map(([key, entry]) => [key.trim(), typeof entry === 'string' ? entry.trim() : null]));
+    const field = (own: string, entry: unknown) => build(entry, itemName(name, secret, own), secretItem(name, secret, own, entry, typeof entry === 'string' ? `"${entry}"` : ''));
     const built = Array.isArray(item) ? item.map(entry => build(entry, name, secret))
-      : Object.fromEntries(Object.entries(item).map(([key, entry]) => [known(key), build(entry, itemName(name, secret, key.trim()), secretItem(name, secret, key.trim(), entry, typeof entry === 'string' ? `"${entry}"` : ''))]));
+      : Object.fromEntries(Object.entries(item).map(([key, entry]) => [known(key), field(nameOf(key.trim()), entry)]));
     open.delete(item);
     return built;
   };
