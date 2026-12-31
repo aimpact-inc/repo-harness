@@ -23,7 +23,7 @@ import {
   publicEnvironmentChatText,
   type EnvironmentChatToolV1,
 } from '../../src/core/operator/environment-chat';
-import { checkSeatTiers, checkSecurityConfig } from '../../src/cli/commands/doctor';
+import { checkSeatTiers } from '../../src/cli/commands/doctor';
 import { buildSetupCheck } from '../../src/cli/commands/setup-check';
 import { projectSetupBuild } from '../../src/cli/commands/setup-snapshot';
 import { CLI_PORTS } from '../../src/cli/index';
@@ -1195,7 +1195,7 @@ describe('environment chat security review', () => {
 
   /** A HOME with three user hooks that repo-harness does not manage. The check and the scan run outside HOME, as in the Desktop app. */
   function reviewChat(script: (served: (name: string, args?: Record<string, unknown>) => Promise<string>) => Script) {
-    const real: { check?: () => Promise<ReturnType<typeof checkSecurityConfig>> } = {};
+    const real: { check?: () => Promise<{ status: string }> } = {};
     const chat = directChat(turn => script((name, args = {}) => callServed(chat.opened.at(-1)?.mcpServer, name, args))(turn), undefined, {
       ports: (home) => {
         const env = realSetupEnvironment(home);
@@ -1203,18 +1203,9 @@ describe('environment chat security review', () => {
         real.check = async () => {
           const scan = await run_rh(['security', 'scan', '--json'], new AbortController().signal, 'setup_check');
           if (!scan.ok) throw new Error(scan.stderr);
-          return checkSecurityConfig(JSON.parse(scan.stdout));
+          return JSON.parse(scan.stdout);
         };
-        return {
-          run_rh,
-          check: async () => {
-            const build = buildSetupCheck(CLI_PORTS.doctor, {
-              cwd: home, target: 'both', checkUpdates: false, env, toolingReport: { tools: {} },
-              doctorReport: { checks: [await real.check!()], summary: { ok: 0, warn: 0, fail: 0, na: 0 } },
-            });
-            return { ok: true, snapshot: projectSetupBuild(build, { env, collected_at: new Date().toISOString() }) };
-          },
-        };
+        return { run_rh };
       },
     });
     const settings = join(chat.home, '.claude', 'settings.json');
@@ -1230,11 +1221,11 @@ describe('environment chat security review', () => {
 
   interface Row { id: string; command: string; command_shown: string; found: string[]; reviewable: boolean }
   const rowsOf = async (served: (name: string) => Promise<string>) => (JSON.parse(await served('read_security_findings')) as { findings: Row[] }).findings;
-  const repair = { session_id: null, runtime: 'claude', model: null, text: 'Review the hooks', source: 'repair_prefill', action_id: ACTION } as const;
+  const request = { session_id: null, runtime: 'claude', model: null, text: 'Review the hooks', source: 'typed', action_id: null } as const;
   const typed = (sessionId: string, text: string) => ({ session_id: sessionId, runtime: null, model: null, text, source: 'typed', action_id: null }) as const;
   const recorded = (config: string) => (JSON.parse(readFileSync(config, 'utf8')) as { security?: { reviewed_findings: { commandSha256: string; reason: string }[] } }).security?.reviewed_findings ?? [];
 
-  test('the repair turn only previews, the confirmation turn records only the previewed entries, and the check passes after the last one', async () => {
+  test('an explicit request only previews, the confirmation turn records only the previewed entries, and the manual scan passes after the last one', async () => {
     const refusals: string[] = [];
     let rows: Row[] = [];
     const h = reviewChat(served => async ({ input }) => {
@@ -1264,12 +1255,12 @@ describe('environment chat security review', () => {
     const hooks = readFileSync(h.settings, 'utf8');
     expect((await h.check()).status).toBe('warn');
 
-    const { session_id: id } = await h.host.start(repair);
+    const { session_id: id } = await h.host.start(request);
     await h.host.settled();
-    expect(refusals).toEqual(['use_security_review_tools', 'preview_required', 'confirmation_required', 'confirmation_required']);
+    expect(refusals).toEqual(['action_not_authorized', 'preview_required', 'confirmation_required', 'confirmation_required']);
     expect(rows.map(row => [row.command_shown, row.found.length, row.reviewable])).toEqual([['masked', 1, true], ['full', 2, true], ['masked', 1, true]]);
     expect(readFileSync(h.config, 'utf8')).toBe(before);
-    expect(h.host.view(id)!.turns[0]!.recheck).toEqual({ action_id: ACTION, state: 'still_failing' });
+    expect(h.host.view(id)!.turns[0]!.recheck).toBeNull();
 
     await h.host.start(typed(id, 'confirmed'));
     await h.host.settled();
@@ -1298,7 +1289,7 @@ describe('environment chat security review', () => {
       if (input === 'confirmed') await served('apply_security_review').catch((error: Error) => { refused = JSON.parse(error.message).refused; });
       else await served('preview_security_review', { entries: (await rowsOf(served)).map(({ id }) => ({ id, reason: 'mine' })) });
     });
-    const { session_id: id } = await h.host.start(repair);
+    const { session_id: id } = await h.host.start(request);
     await h.host.settled();
     writeFileSync(h.settings, readFileSync(h.settings, 'utf8').replaceAll('echo mine', 'echo other'));
     await h.host.start(typed(id, 'confirmed'));

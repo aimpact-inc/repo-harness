@@ -299,6 +299,8 @@ input=$(cat); printf '%s' "$input" | repo-harness-hook statusline >/dev/null; pr
 
 ## Reviewed security findings
 
+`rh doctor` and `rh setup check` report adapter status. Neither scans user commands. Run the optional scan only when you want to review hooks and automatic tasks.
+
 Run `rh security scan --json` to get the fields for a reviewed exception. Then record the
 findings that you reviewed with `rh security review --file <json>`. The file is a JSON array.
 Each entry has `filePath`, `ruleId`, `commandSha256` and `reason`, and also `group` when the

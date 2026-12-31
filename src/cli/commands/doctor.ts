@@ -44,8 +44,6 @@ import { CODEX_HOOK_TRUST_STEP } from '../installer/targets/codex';
 import { ALL_TARGETS } from '../installer/targets/registry';
 import { CLI_VERSION, formatManagedHookProjectionMismatch, inspectManagedProjection, readRepoStatus, type StatusReport } from './status';
 import { compareVersions, readLatestPackageVersion } from './package-version';
-import { runSecurityScan } from './security';
-import type { SecurityScanReport } from '../../core/security/scan-report';
 import { ROUTES } from '../hook/route-registry';
 import { inspectWorkflowMarker } from '../../effects/adoption/workflow-marker';
 import { architecturePort, isArchitectureUnavailable } from '../../core/architecture/contracts';
@@ -388,7 +386,7 @@ function checkCloudClaudeHooks(file: string | undefined, inactive: DoctorCheckRe
 }
 
 function checkTargetInstall(
-  target: (typeof ALL_TARGETS)[number], cloud: boolean, securityReport: SecurityScanReport,
+  target: (typeof ALL_TARGETS)[number], cloud: boolean,
   observed?: StatusReport['targets'][number],
 ): DoctorCheckResult {
   const id = `${target.id}-adapter`;
@@ -396,20 +394,18 @@ function checkTargetInstall(
   const inactive = { id, describe, status: 'na' as const, detail: 'The cloud profile installs no hook adapters.' };
   const det = observed ?? target.detect('global');
   if (cloud && target.id === 'claude') return checkCloudClaudeHooks(det.configPath, inactive);
-  if (cloud && !det.alreadyConfigured) {
-    const diagnostic = securityReport.findings.find(finding => finding.filePath === det.configPath && finding.ruleId === 'invalid-json');
-    if (diagnostic) {
-      try {
-        const recorded = openHostConfigGate().recorded(diagnostic.filePath);
-        if (recorded.some(entry => entry.owner === 'core' && entry.selector.startsWith('hooks.'))) {
-          return { id, describe, status: 'fail', detail: `${diagnostic.filePath}: ${diagnostic.summary}` };
-        }
-      } catch (error) {
-        return { id, describe, status: 'fail', detail: (error as Error).message };
+  if (!det.alreadyConfigured && det.configPath && fs.existsSync(det.configPath)) {
+    try {
+      // In cloud mode only an adapter recorded by RH needs a diagnostic.
+      if (!cloud || openHostConfigGate().recorded(det.configPath).some(entry => entry.owner === 'core' && entry.selector.startsWith('hooks.'))) {
+        readHostSettings(det.configPath);
       }
+    } catch (error) {
+      const detail = error instanceof SyntaxError ? `${det.configPath}: Could not parse JSON` : (error as Error).message;
+      return { id, describe, status: 'fail', detail };
     }
-    return inactive;
   }
+  if (cloud && !det.alreadyConfigured) return inactive;
   if (!det.installed) {
     return {
       id,
@@ -460,31 +456,6 @@ function checkCodexTrustState(env: NodeJS.ProcessEnv = process.env): DoctorCheck
   if (skipped.length === 0) return { ...check, status: 'ok', detail: `Codex trusts ${listed.length} repo-harness hooks.` };
   const names = skipped.map(hook => `${hook.event} (${hook.enabled ? hook.trust : 'disabled'})`).join(', ');
   return { ...check, status: 'warn', detail: `Codex skips ${skipped.length} of ${listed.length} repo-harness hooks: ${names}. ${CODEX_HOOK_TRUST_STEP}` };
-}
-
-export function checkSecurityConfig(report: SecurityScanReport): DoctorCheckResult {
-  const id = 'security-config';
-  const describe = 'Local hook and VS Code automatic task security scan';
-  const reviewed = report.reviewedFindings.length;
-  if (report.status === 'ok') {
-    return {
-      id,
-      describe,
-      status: 'ok',
-      detail: `scanned ${report.scannedFiles.length} files; no active findings${reviewed > 0 ? `; ${reviewed} reviewed exception(s)` : ''}`,
-    };
-  }
-
-  const high = report.findings.filter((finding) => finding.severity === 'high').length;
-  const fail = report.findings.filter((finding) => finding.severity === 'fail').length;
-  const warn = report.findings.filter((finding) => finding.severity === 'warn').length;
-  const first = report.findings[0];
-  return {
-    id,
-    describe,
-    status: report.status === 'fail' ? 'fail' : 'warn',
-    detail: `${report.findings.length} finding(s): ${high} high, ${warn} warn, ${fail} fail${reviewed > 0 ? `; ${reviewed} reviewed exception(s)` : ''}; first=${first.ruleId}${first.group ? ` (group ${first.group})` : ''} at ${first.filePath}${first.ruleId === 'managed-hook-runtime-unavailable' ? `; ${first.recommendation}` : ''}`,
-  };
 }
 
 function checkTypedHookRoutes({ repoRoot, optIn }: StatusReport['repo']): DoctorCheckResult {
@@ -863,7 +834,6 @@ export function runDoctor(
   observed?: Pick<StatusReport, 'targets' | 'repo'>,
 ): DoctorReport {
   const checks: DoctorCheckResult[] = [];
-  const securityReport = runSecurityScan({ cwd });
   const { profile, ...installProfile } = checkInstallProfile(process.env, ports.localOnlyCommands);
   const cloud = profile === 'cloud';
   checks.push(checkPath());
@@ -878,7 +848,7 @@ export function runDoctor(
   checks.push(checkCliUpdate(target));
   for (const target of ALL_TARGETS) {
     if (target.supportsLocation('global')) {
-      checks.push(checkTargetInstall(target, cloud, securityReport, observed?.targets.find(entry => entry.id === target.id)));
+      checks.push(checkTargetInstall(target, cloud, observed?.targets.find(entry => entry.id === target.id)));
     }
   }
   const skills = observed?.targets.find(entry => entry.id === 'antigravity')?.skillProjection;
@@ -888,7 +858,6 @@ export function runDoctor(
     if (codegraphRetirement) checks.push(codegraphRetirement);
   }
   checks.push(...checkArchitectureProjectionSelection(process.env));
-  checks.push(checkSecurityConfig(securityReport));
   const repo = observed?.repo ?? readRepoStatus(cwd);
   checks.push(checkTypedHookRoutes(repo), checkCapabilityRegistry(repo));
   if (cloud) {

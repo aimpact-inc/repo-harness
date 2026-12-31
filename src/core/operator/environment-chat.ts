@@ -585,8 +585,6 @@ export type EnvironmentRepairPlan =
   | { readonly kind: 'run'; readonly argv: readonly string[] }
   /** The worker tiers have no repair command: the owner confirms a table that the seat tier tools propose. */
   | { readonly kind: 'seat_tiers' }
-  /** The scan only reads: the owner confirms which findings are reviewed, through the security review tools. */
-  | { readonly kind: 'security_review' }
   | { readonly kind: 'command_only'; readonly reason: 'hard_boundary' | 'not_allowed' | 'no_command' };
 
 const INSTALL_HOST = /^rh install --target (claude|codex|pi|antigravity) --location global$/u;
@@ -606,7 +604,6 @@ export function environmentRepairPlan(command: string | null): EnvironmentRepair
   if (host !== null) return { kind: 'run', argv: Object.freeze(['install', '--target', host[1]!, '--location', 'global']) };
   if (command === 'rh install --target both') return { kind: 'run', argv: Object.freeze(['install', '--target', 'both']) };
   if (command === 'rh seats pool --json') return { kind: 'seat_tiers' };
-  if (command === 'rh security scan --json') return { kind: 'security_review' };
   return { kind: 'command_only', reason: HARD_BOUNDARY.test(command) ? 'hard_boundary' : 'not_allowed' };
 }
 
