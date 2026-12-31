@@ -1,11 +1,8 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 
 import flowSchema from 'archctx-contracts/schemas/repo/architecture-flow.schema.json';
 import nodeSchema from 'archctx-contracts/schemas/repo/architecture-node.schema.json';
@@ -37,13 +34,13 @@ import { readCommittedNativeContext } from '../architecture/model-reader';
 import { gitExecFile, gitExecFileSync, gitSpawnSync } from '../git/runner';
 import { executionChildEnvironment } from '../git/execution-child-environment';
 import { runSetupProcess, type SetupProcessRunner } from '../setup/collector';
-import { openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
+import { serveHostTools, toolInput, type HostTool } from './host-tools';
+import { disposeClaudeSessionBounded, openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 
 const RH_CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
 const ARCHIMAP_MEASURE_ENTRY = fileURLToPath(new URL('../../../assets/skills/repo-harness-archimap/scripts/measure.ts', import.meta.url));
 const STATUS_COMMAND_TIMEOUT_MS = 30_000;
 const RUN_COMMAND_TIMEOUT_MS = 5 * 60_000;
-const DISPOSE_TIMEOUT_MS = 10_000;
 /** Desktop waits 30 seconds for the answer to a start. */
 const DEFAULT_BRANCH_TIMEOUT_MS = 20_000;
 export const ARCHITECTURE_DOCS_TURN_TIMEOUT_MS = 15 * 60_000;
@@ -262,18 +259,6 @@ export async function readArchitectureDocsStatus(
   });
 }
 
-async function disposeBounded(session: ClaudeSession): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    session.dispose().catch(() => {}),
-    new Promise<void>(resolve => { timer = setTimeout(resolve, DISPOSE_TIMEOUT_MS); }),
-  ]);
-  clearTimeout(timer);
-}
-
-const OBJECT = (properties: Record<string, object>, required: string[]): Tool['inputSchema'] =>
-  Object.freeze({ type: 'object', properties, required, additionalProperties: false });
-
 async function serveArchitectureDocsTools(input: {
   readonly worktreePath: string;
   /** Outside the worktree, so the grouping of a first draw is not part of the result. */
@@ -281,15 +266,15 @@ async function serveArchitectureDocsTools(input: {
   readonly runCli: NonNullable<ArchitectureDocsHostOptions['run_cli']>;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly server: ClaudeMcpServer; readonly close: () => Promise<void> }> {
-  const tools = [
+  const tools: readonly HostTool[] = [
     {
       name: 'run_rh_arch',
       description: 'Runs an allowlisted `rh <argv>` command in this isolated worktree with no shell.',
-      inputSchema: OBJECT({
+      inputSchema: toolInput({
         argv: { type: 'array', items: { type: 'string' } },
         operations: { type: 'array', items: { type: 'object' }, description: 'The ChangeSet operations of `arch plan --operations-file -`.' },
       }, ['argv']),
-      handler: async (args: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
+      handler: async (args, { signal }) => {
         const refused = architectureDocsCommandRefusal(args.argv);
         if (refused !== null) {
           return { content: [{ type: 'text' as const, text: JSON.stringify({ refused }) }], isError: true };
@@ -305,13 +290,13 @@ async function serveArchitectureDocsTools(input: {
     {
       name: 'run_archimap_measure',
       description: 'Runs the repo-harness-archimap measure.ts script in this isolated worktree.',
-      inputSchema: OBJECT({
+      inputSchema: toolInput({
         modules: {
           type: 'array', items: { type: 'object' },
           description: 'The map modules ({ id, include, exclude?, nodes? }) for a first draw. Without it, the grouping comes from docs/architecture/archimap.html.',
         },
       }, []),
-      handler: async (args: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
+      handler: async (args, { signal }) => {
         let targetFlag = ['--map', 'docs/architecture/archimap.html'];
         if (args.modules !== undefined) {
           writeFileSync(input.modulesPath, JSON.stringify({ modules: args.modules }));
@@ -332,48 +317,7 @@ async function serveArchitectureDocsTools(input: {
       },
     },
   ];
-  const mcp = new Server({ name: ARCHITECTURE_DOCS_MCP_SERVER, version: '1' }, { capabilities: { tools: {} }, instructions: SYSTEM_PROMPT });
-  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true });
-  const closing = new AbortController();
-  const authorization = `Bearer ${randomBytes(32).toString('base64url')}`;
-  const expected = Buffer.from(authorization);
-  mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: tools.map(({ handler: _handler, ...definition }) => definition),
-  }));
-  mcp.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
-    const tool = tools.find(candidate => candidate.name === params.name);
-    if (tool === undefined) return { content: [{ type: 'text', text: 'Unknown architecture docs tool' }], isError: true };
-    return tool.handler(params.arguments ?? {}, AbortSignal.any([signal, closing.signal]));
-  });
-  await mcp.connect(transport);
-  try {
-    const http = Bun.serve({
-      hostname: '127.0.0.1',
-      port: 0,
-      idleTimeout: 0,
-      maxRequestBodySize: 1024 * 1024,
-      async fetch(request, listener) {
-        if (new URL(request.url).pathname !== '/mcp') return new Response(null, { status: 404 });
-        const origin = request.headers.get('origin');
-        if (request.headers.get('host') !== listener.url.host || (origin !== null && origin !== listener.url.origin)) {
-          return new Response(null, { status: 403 });
-        }
-        const received = Buffer.from(request.headers.get('authorization') ?? '');
-        if (received.length !== expected.length || !timingSafeEqual(received, expected)) return new Response(null, { status: 401 });
-        return transport.handleRequest(request);
-      },
-    });
-    return {
-      server: { name: ARCHITECTURE_DOCS_MCP_SERVER, type: 'http', url: new URL('/mcp', http.url).href, headers: { Authorization: authorization } },
-      async close() {
-        closing.abort();
-        try { await mcp.close(); } finally { await http.stop(true); }
-      },
-    };
-  } catch (error) {
-    await mcp.close();
-    throw error;
-  }
+  return serveHostTools(ARCHITECTURE_DOCS_MCP_SERVER, tools, SYSTEM_PROMPT);
 }
 
 function createIsolatedWorktree(repoPath: string, baseSha: string, runId: string): { readonly parentDir: string; readonly worktreePath: string } {
@@ -577,7 +521,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
             mcpServer: mcp.server,
           });
           if (closed) {
-            await disposeBounded(session);
+            await disposeClaudeSessionBounded(session);
             record.state = 'failed';
             record.summary = 'Operator server closed before docs run started.';
             return;
@@ -625,7 +569,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
           try {
             if (session !== null) {
               liveSessions.delete(session);
-              await disposeBounded(session);
+              await disposeClaudeSessionBounded(session);
             }
             if (mcp !== null) await mcp.close().catch(() => {});
             if (worktree !== null) removeIsolatedWorktree(input.repository_path, worktree.parentDir, worktree.worktreePath);
@@ -661,7 +605,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
       for (const active of activeByRepo.values()) active.controller.abort();
       await Promise.allSettled([...pendingWork]);
       activeByRepo.clear();
-      await Promise.allSettled([...liveSessions].map(disposeBounded));
+      await Promise.allSettled([...liveSessions].map(session => disposeClaudeSessionBounded(session)));
       liveSessions.clear();
     },
   };
