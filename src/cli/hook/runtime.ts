@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { getRoute, routeSupportsHost, type HookEvent, type HookHandlerId, type RouteHost, type RouteId } from './route-registry';
-import { AntigravityToolInputError, HOST_ADAPTERS, antigravityEnvironment, resolveAntigravityRepository } from './host-adapter';
+import { HOST_ADAPTERS, antigravityEnvironment, resolveAntigravityRepository } from './host-adapter';
 import { getHandlerForRoute } from './handler-registry';
 import { budgetSessionContext } from './session-context-budget';
 import { writeAllSync } from '../../effects/write-all-sync';
@@ -122,7 +122,7 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
   };
   // Open sessions can retain a released command until the host reloads its hooks.
   // A retired event has no decision. Pi still needs its normal bridge response.
-  if (!route && opts.event === 'PreToolUse' && String(opts.routeId) === 'bash') {
+  if (!route && opts.event === 'PreToolUse' && ['bash', 'edit'].includes(opts.routeId)) {
     return early(0, 'retired-route', null);
   }
   const refuseFormerMarker = (root: string): { readonly early: RunHookResult } => {
@@ -138,9 +138,8 @@ function prepareHook(opts: RunHookOptions): { readonly early: RunHookResult } | 
   if (antigravity) {
     try {
       payload = adapter.decode(opts.input, opts);
-    } catch (error) {
-      const permission = error instanceof AntigravityToolInputError ? { decision: 'deny' as const, reason: error.message } : undefined;
-      return early(1, 'invalid-payload', null, '', permission);
+    } catch {
+      return early(1, 'invalid-payload', null);
     }
     try {
       const repository = resolveAntigravityRepository(payload);

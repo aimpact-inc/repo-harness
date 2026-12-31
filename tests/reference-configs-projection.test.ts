@@ -165,8 +165,8 @@ describe("hook route table projection", () => {
     }
 
     const editedCount = doc
-      .replace(`lists the ${ROUTES.length} entries`, "lists the 8 entries")
-      .replace(`Antigravity installs ${routesForHost("antigravity").length}`, "Antigravity installs 5");
+      .replace(`lists the ${ROUTES.length} entries`, `lists the ${ROUTES.length + 1} entries`)
+      .replace(`Antigravity installs ${routesForHost("antigravity").length}`, `Antigravity installs ${routesForHost("antigravity").length + 1}`);
     expect(editedCount).not.toBe(doc);
     expect(renderHookRoutesRegion(editedCount, ROUTES)).not.toBe(editedCount);
     expect(renderHookRoutesRegion(editedCount, ROUTES)).toBe(doc);

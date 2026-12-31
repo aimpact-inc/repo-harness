@@ -959,31 +959,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
         const denial = reviewToolSearchDenial(state, ctx, (event.input ?? {}) as Record<string, unknown>);
         if (denial) return denial;
       }
-      return;
     }
-    if (!['edit', 'write'].includes(event.toolName)) return;
-    const state = current;
-    if (!state || !active(state, ctx)) return { block: true, reason: 'PI_HOOK_STALE_SESSION' };
-    if (state.capability.state === 'inactive') return;
-    if (state.capability.state === 'unavailable' || state.capability.state === 'unknown') return { block: true, reason: state.capability.code };
-    const runId = state.runId;
-    if (!runId) return { block: true, reason: 'PI_HOOK_MISSING_RUN' };
-    state.calls.set(event.toolCallId, runId);
-    try {
-      const input = event.input as Record<string, unknown>;
-      if (typeof input.path !== 'string') throw new Error('PI_HOOK_INVALID_INPUT');
-      const output = await call(state, ctx, 'PreToolUse', 'edit', {
-        tool_name: event.toolName === 'write' ? 'Write' : 'Edit',
-        tool_call_id: event.toolCallId, parent_tool_call_id: event.parentToolCallId ?? null,
-        tool_input: { file_path: state.capability.resolveToCwd(input.path, ctx.cwd) },
-      });
-      if (!active(state, ctx) || state.runId !== runId || state.calls.get(event.toolCallId) !== runId) throw new Error('PI_HOOK_STALE_SESSION');
-      // A block is the only allowed outcome until Pi can apply the requested input change.
-      if (output.updated_input) throw new Error('PI_HOST_UPDATED_INPUT_UNSUPPORTED');
-      if (output.decision === 'block' || output.exit_code !== 0) return { block: true, reason: output.diagnostics || output.reason };
-    } catch (error) {
-      return { block: true, reason: error instanceof Error ? error.message : String(error) };
-    } finally { state.calls.delete(event.toolCallId); }
   });
 
   pi.on('turn_end', async (event, ctx) => {

@@ -78,7 +78,7 @@ test('A9: after a user edit, uninstall removes the intact managed entries, keeps
   writeFileSync(settings, `${JSON.stringify(data, null, 4)}\n`);
   const result = runUserUninstall({ target: 'claude', env: process.env });
   expect(result.status).toBe('partial');
-  expect(result.lines).toContain(`[unresolved] ${settings}: changed since rh wrote it; preserved: hooks.PreToolUse[edit]`);
+  expect(result.lines).toContain(`[unresolved] ${settings}: changed since rh wrote it; preserved: hooks.PreToolUse[subagent]`);
   const after = JSON.parse(readFileSync(settings, 'utf8'));
   expect({ theme: after.theme, statusLine: after.statusLine, events: Object.keys(after.hooks).sort() }).toEqual({ theme: 'dark', statusLine: undefined, events: ['PreToolUse', 'SessionStart', 'Stop'] });
   expect(after.hooks.SessionStart).toEqual([]);
@@ -92,18 +92,18 @@ test('the JSON migration adopts a tagged entry with the old writer shape, keeps 
   type Row = [kept: string | null, edit: (data: any) => void, hashed?: boolean];
   const rows: Record<string, Row> = {
     'within the shape': [null, (data) => { data.hooks.PreToolUse[0].hooks[0].timeout = 99; }],
-    'an extra hook field': ['hooks.PreToolUse[edit]', (data) => { data.hooks.PreToolUse[0].hooks[0].async = true; }],
-    'an extra entry field': ['hooks.PreToolUse[edit]', (data) => { data.hooks.PreToolUse[0].description = 'user note'; }],
+    'an extra hook field': ['hooks.PreToolUse[subagent]', (data) => { data.hooks.PreToolUse[0].hooks[0].async = true; }],
+    'an extra entry field': ['hooks.PreToolUse[subagent]', (data) => { data.hooks.PreToolUse[0].description = 'user note'; }],
     'a status line command edit': ['statusLine', (data) => { data.statusLine.command += '; user-status-command'; }],
     // The tag and the suffix stay, so only an exact match against rh's rendering finds the edit (#3232).
     'a status line inline segment': ['statusLine', (data) => { data.statusLine.command = data.statusLine.command.replace('; exec ', `; EXAMPLE_TOKEN=${INLINE_TOKEN} exec `); }],
     // No manifest hash, so only an exact match against rh's rendering finds the edit (#3237).
-    'a hook command inline segment': ['hooks.PreToolUse[edit]', (data) => { data.hooks.PreToolUse[0].hooks[0].command = data.hooks.PreToolUse[0].hooks[0].command.replace('; export ', `; EXAMPLE_TOKEN=${INLINE_TOKEN}; export `); }],
+    'a hook command inline segment': ['hooks.PreToolUse[subagent]', (data) => { data.hooks.PreToolUse[0].hooks[0].command = data.hooks.PreToolUse[0].hooks[0].command.replace('; export ', `; EXAMPLE_TOKEN=${INLINE_TOKEN}; export `); }],
     // Text inside a quoted path proves only as the path of an existing file with the released name.
-    'a hook Bun path segment': ['hooks.PreToolUse[edit]', (data) => { data.hooks.PreToolUse[0].hooks[0].command = data.hooks.PreToolUse[0].hooks[0].command.replace(/ exec '([^']*)'/, ` exec '$1 --token=${INLINE_TOKEN}'`); }],
+    'a hook Bun path segment': ['hooks.PreToolUse[subagent]', (data) => { data.hooks.PreToolUse[0].hooks[0].command = data.hooks.PreToolUse[0].hooks[0].command.replace(/ exec '([^']*)'/, ` exec '$1 --token=${INLINE_TOKEN}'`); }],
     'a status line bundle path segment': ['statusLine', (data) => { data.statusLine.command = data.statusLine.command.replace("/dist/hook-entry.js'", `/${INLINE_TOKEN}/dist/hook-entry.js'`); }],
     // A path segment longer than a file name can be: its lookup fails, and the error would name the path.
-    'an overlong Bun path segment': ['hooks.PreToolUse[edit]', (data) => { data.hooks.PreToolUse[0].hooks[0].command = data.hooks.PreToolUse[0].hooks[0].command.replace(/ exec '[^']*'/, ` exec '/opt/${INLINE_TOKEN.repeat(10)}/bun'`); }],
+    'an overlong Bun path segment': ['hooks.PreToolUse[subagent]', (data) => { data.hooks.PreToolUse[0].hooks[0].command = data.hooks.PreToolUse[0].hooks[0].command.replace(/ exec '[^']*'/, ` exec '/opt/${INLINE_TOKEN.repeat(10)}/bun'`); }],
   };
   for (const [name, [kept, edit]] of Object.entries(rows)) withClaudeHome((home, settings) => {
     const env = process.env;
@@ -116,9 +116,9 @@ test('the JSON migration adopts a tagged entry with the old writer shape, keeps 
       adoptReleasedHooks(env);
       expect(openHostConfigGate({ env }).recorded(settings).find((entry) => entry.selector === 'statusLine')!.preimage, name).toBe(`"statusLine": ${JSON.stringify(data.statusLine, null, 2).replaceAll('\n', '\n  ')}`);
       const installed = claudeTarget.install('global', {});
-      const record = openHostConfigGate({ env }).recorded(settings).find((entry) => entry.selector === 'hooks.PreToolUse[edit]')!;
+      const record = openHostConfigGate({ env }).recorded(settings).find((entry) => entry.selector === 'hooks.PreToolUse[subagent]')!;
       expect(record.preimage, name).toBe(JSON.stringify(data.hooks.PreToolUse[0], null, 2).replaceAll('\n', '\n      '));
-      expect(installed.notes, name).toContain(`refreshed the adopted entry hooks.PreToolUse[edit] in ${settings}: timeout 99 -> 30`);
+      expect(installed.notes, name).toContain(`refreshed the adopted entry hooks.PreToolUse[subagent] in ${settings}: timeout 99 -> 30`);
       expect(JSON.parse(readFileSync(settings, 'utf8')).hooks.PreToolUse[0], name).toEqual(hooks.PreToolUse![0]);
       return;
     }
@@ -138,16 +138,16 @@ test('the JSON migration adopts a tagged entry with the old writer shape, keeps 
     expect(() => claudeTarget.install('global', {}), name).toThrow(`${settings}: ${kept} are not rh's text any more, so rh kept them. Delete those hook entries, then run rh install again; rh writes them anew`);
     if (name === 'an extra entry field') {
       // The user's override selection lets rh write its entry over the edited one.
-      claudeTarget.install('global', { overrides: [{ path: realpathSync(settings), selector: 'hooks.PreToolUse[edit]' }] });
+      claudeTarget.install('global', { overrides: [{ path: realpathSync(settings), selector: 'hooks.PreToolUse[subagent]' }] });
       expect(JSON.parse(readFileSync(settings, 'utf8')).hooks.PreToolUse[0], name).toEqual(hooks.PreToolUse![0]);
     }
     if (name !== 'an extra hook field') return;
     // The user deletes the refused entry by a text edit; rh writes it anew.
     const content = readFileSync(settings, 'utf8');
-    const deletion = removeJsonFragment(content, 'hooks.PreToolUse[edit]');
+    const deletion = removeJsonFragment(content, 'hooks.PreToolUse[subagent]');
     writeFileSync(settings, content.slice(0, deletion.at) + content.slice(deletion.at + deletion.removed.length));
     claudeTarget.install('global', {});
-    expect(JSON.parse(readFileSync(settings, 'utf8')).hooks.PreToolUse.map((entry: any) => entry.hooks[0].async), name).toStrictEqual([undefined, undefined, undefined]);
+    expect(JSON.parse(readFileSync(settings, 'utf8')).hooks.PreToolUse.map((entry: any) => entry.hooks[0].async), name).toStrictEqual([undefined, undefined]);
   });
 });
 
@@ -213,6 +213,18 @@ test('the hook adoption proves a tagged hook only under a route that a release w
   entry.hooks[0]!.command = entry.hooks[0]!.command.replace(' Stop --route default', ' Stop --route quality');
   writeFileSync(settings, JSON.stringify({ hooks: { Stop: [entry] } }, null, 2));
   expect(planReleasedHookAdoption(process.env)[0]!.adoption.fragments.map((fragment) => [fragment.selector, fragment.inserted])).toEqual([['hooks.Stop[quality]', '']]);
+}));
+
+test('refresh retires the old managed edit hook but preserves a user edit hook', () => withClaudeHome((_home, settings) => {
+  const hooks = buildManagedHooks('claude', process.env);
+  const edit = structuredClone(hooks.SessionStart![0]!);
+  edit.matcher = 'Edit|Write';
+  edit.hooks[0]!.command = edit.hooks[0]!.command.replace(' SessionStart --route default', ' PreToolUse --route edit');
+  const user = { matcher: 'Edit', hooks: [{ type: 'command', command: 'echo user' }] };
+  writeFileSync(settings, JSON.stringify({ hooks: { PreToolUse: [edit, user] } }, null, 2));
+  adoptReleasedHooks(process.env);
+  claudeTarget.install('global', {});
+  expect(JSON.parse(readFileSync(settings, 'utf8')).hooks.PreToolUse).toEqual([...hooks.PreToolUse!, user]);
 }));
 
 test('the hook adoption accepts only exact released guard and marker combinations', () => {

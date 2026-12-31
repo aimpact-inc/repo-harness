@@ -16,7 +16,7 @@ import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { SEAT_SANDBOX_SBPL_HEADER } from "../../src/effects/runtime/seat-sandbox";
 import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
 import { HANDOFF_SECTIONS, SEAT_RESET_REQUEST_TTL_MS, SEAT_SESSION_SOURCES, seatResetTranscriptBytes, isSeatSessionSource, missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetAckPath, seatResetRelaunchPath, seatResetRequestPath, seatResetSessionStartedPath, seatHandoffSteps, seatResumePrompt } from "../../src/core/board/seats-dispatch/seat-reset";
-import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
+import { WORKTREE_SECTION } from "../../src/cli/hook/session-context";
 import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatResetAck, readSeatResetSessionStarted, readSeatSession, recordSeatResetSessionStarted, recordSeatSession, runSeatReset, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seats-dispatch/seat-reset";
 import { seatHandoff, seatResetLaunch, seatResetTarget } from "../../src/cli/commands/seats";
 import { resolveCouncilMemberSeat } from "../../src/cli/commands/seats-runtime";
@@ -351,7 +351,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(AGY_READONLY_COMMAND_PREFIXES.some(prefix => ["git", "gh", "hc", "rh"].includes(prefix))).toBe(false);
     const executable = [f.agy, "--dangerously-skip-permissions", "--model", "gemini-4-neon-high",
       "--settings", JSON.stringify(settings)];
-    const seatEnv = ["REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_TOOLS=gh,mcp,net,read,shell,tasks", "REPO_HARNESS_SEAT_EDIT_SCOPE=none"];
+    const seatEnv = ["REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_TOOLS=gh,mcp,net,read,shell,tasks"];
     expect(stripSandboxEnv(agent(labeled))).toEqual([...UNSET_SEAT_WRAPPED, ...seatEnv, "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
       "REPO_HARNESS_SEAT_MODEL=gemini-4-neon-high", AGY_NO_AUTO_UPDATE, ...executable]);
     expect(labeled.brief).toContain("Never read auth or credential files.");
@@ -418,7 +418,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(launch).toMatchObject({ seat: "orchestrator", runtime: "agy" });
     const argv = agent(launch);
     expect(argv).toEqual(expect.arrayContaining([
-      "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_TOOLS=gh,mcp,net,read,shell,tasks", "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
+      "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_TOOLS=gh,mcp,net,read,shell,tasks",
     ]));
     expect(argv).not.toContain("--add-dir");
     expect(argv).not.toContain("--agent");
@@ -449,7 +449,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
       expect(permissions.allow).toContain("command(rh seats handoff)");
       expect(permissions.deny).not.toContain("command(rh seats handoff)");
       expect(argv).not.toContain("--add-dir");
-      expect(argv).toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
+      expect(argv).not.toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
       expect(permissions.deny).toContain("write_file(*)");
       const env = { ...f.env, ...Object.fromEntries(argv.filter(value => /^REPO_HARNESS_SEAT(?:_REPOSITORY)?=/u.test(value)).map(value => value.split("="))) };
       const transcript = join(f.home, ".gemini", "antigravity-cli", "brain", "handoff-fixture", ".system_generated", "logs", "transcript.jsonl");
@@ -552,7 +552,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "orchestrator", reposit
     expect(argv.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
     expect(argv).not.toContain("--add-dir");
     expect(argv).not.toContain("--agent");
-    expect(argv).toEqual(expect.arrayContaining([f.agy, "REPO_HARNESS_SEAT_EDIT_SCOPE=none", `REPO_HARNESS_SEAT_REPOSITORY=${repository}`]));
+    expect(argv).toEqual(expect.arrayContaining([f.agy, `REPO_HARNESS_SEAT_REPOSITORY=${repository}`]));
     expect(existsSync(f.tab)).toBe(false);
   }));
 
@@ -656,15 +656,15 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "orchestrator", reposit
     })(),
   );
 
-  test("native agy workers carry workspace edit scope and gh-aware command rules", withAgySeat(f => {
+  test("native agy workers carry gh-aware command rules", withAgySeat(f => {
     f.configure(workerMap(AGY_WORKER, AGY_WORKER_NO_GH));
     const raw = f.run(["argv", "worker-neon-high", "--repository-id", "1186405141", "--issue", "3377", "--parent", "3375", "--json"]);
     expect(raw.status, raw.stderr).toBe(0);
     const worker = childJson(raw);
     const workerAgentArgs = stripSandboxEnv(agent(worker));
     expect(workerAgentArgs.slice(0, UNSET_SEAT_WRAPPED.length)).toEqual(UNSET_SEAT_WRAPPED);
-    expect(workerAgentArgs.slice(UNSET_SEAT_WRAPPED.length, UNSET_SEAT_WRAPPED.length + 7)).toEqual([
-      "REPO_HARNESS_SEAT=worker-neon-high", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=workspace", "REPO_HARNESS_SEAT_HARNESS=guided", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", AGY_NO_AUTO_UPDATE, f.agy,
+    expect(workerAgentArgs.slice(UNSET_SEAT_WRAPPED.length, UNSET_SEAT_WRAPPED.length + 6)).toEqual([
+      "REPO_HARNESS_SEAT=worker-neon-high", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_HARNESS=guided", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", AGY_NO_AUTO_UPDATE, f.agy,
     ]);
     expect(worker.argv).toContain("--dangerously-skip-permissions");
     expect(worker.argv).not.toContain("--mode");
@@ -779,7 +779,7 @@ try {
     expect(gk.argv).not.toContain("--add-dir");
     expect(gk.argv).not.toContain("--agent");
     expect(agent(gk)).toEqual(expect.arrayContaining([
-      `REPO_HARNESS_SEAT=${reviewSeat}`, "REPO_HARNESS_SEAT_TOOLS=net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
+      `REPO_HARNESS_SEAT=${reviewSeat}`, "REPO_HARNESS_SEAT_TOOLS=net,read,shell",
     ]));
     expect(gk.brief).toContain("Do not edit files.");
     const parsedSettings = JSON.parse(gk.argv[gk.argv.indexOf("--settings") + 1]);
@@ -811,7 +811,7 @@ try {
     expect(tabArg.argv.at(-2)).toBe("-i");
     expect(tabArg.argv.at(-1)).toContain("Secret focus?");
     expect(tabArg.argv).toEqual(expect.arrayContaining([
-      "REPO_HARNESS_SEAT=council", "REPO_HARNESS_SEAT_TOOLS=net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
+      "REPO_HARNESS_SEAT=council", "REPO_HARNESS_SEAT_TOOLS=net,read,shell",
     ]));
     expect(tabArg.argv).not.toContain("--add-dir");
     expect(tabArg.argv).not.toContain("--agent");
@@ -1116,19 +1116,19 @@ try {
 
   test("every native agy seat launches the default agent with hook inputs and permission rules", () => {
     const cwd = "/tmp/repo";
-    for (const [seat, config, scope, toolDenials] of [
-      ["orchestrator", AGY_ORCHESTRATOR, "none", ["write_file(*)"]],
-      ...workerSeatIds(FIXED_SEATS).map(seat => [seat, AGY_WORKER, "workspace", ["mcp(*)"]] as const),
-      ["council", AGY_COUNCIL, "none", ["write_file(*)", "mcp(*)"]],
-      ["gatekeeper", AGY_FALLBACK, "none", ["write_file(*)", "mcp(*)"]],
+    for (const [seat, config, toolDenials] of [
+      ["orchestrator", AGY_ORCHESTRATOR, ["write_file(*)"]],
+      ...workerSeatIds(FIXED_SEATS).map(seat => [seat, AGY_WORKER, ["mcp(*)"]] as const),
+      ["council", AGY_COUNCIL, ["write_file(*)", "mcp(*)"]],
+      ["gatekeeper", AGY_FALLBACK, ["write_file(*)", "mcp(*)"]],
     ] as const) {
       const result = buildSeatLaunch(seat, config, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd } });
       expect(result.argv, seat).toContain("--dangerously-skip-permissions");
       expect(result.argv, seat).not.toContain("--mode");
       expect(result.argv, seat).not.toContain("accept-edits");
       expect(result.argv, seat).not.toContain("--agent");
-      expect(result.argv.slice(UNSET_SEAT.length, UNSET_SEAT.length + 3), seat).toEqual([
-        `REPO_HARNESS_SEAT=${seat}`, `REPO_HARNESS_SEAT_TOOLS=${config.tools.join(",")}`, `REPO_HARNESS_SEAT_EDIT_SCOPE=${scope}`,
+      expect(result.argv.slice(UNSET_SEAT.length, UNSET_SEAT.length + 2), seat).toEqual([
+        `REPO_HARNESS_SEAT=${seat}`, `REPO_HARNESS_SEAT_TOOLS=${config.tools.join(",")}`,
       ]);
       const settings = JSON.parse(result.argv[result.argv.indexOf("--settings") + 1]!);
       const rules = agySeatCommandRules(seat, config);
@@ -2039,13 +2039,12 @@ process.stdout.write(${JSON.stringify(list)});
     withHome(seats, home => {
       const neon = launch(home, "orchestrator");
       const roleDirectory = (value: { argv: string[] }) => {
-        const [editScope, assignment] = bare(value.argv) as string[];
-        expect(editScope).toBe("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
+        const [assignment] = bare(value.argv) as string[];
         return assignment!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
       };
       const directory = roleDirectory(neon);
       expect(directory.startsWith(join(realpathSync(home), ".repo-harness", "seats", "pi-fleet"))).toBe(true);
-      expect((bare(neon.argv) as string[]).slice(2, 7)).toEqual(["pi", "--provider", "zai", "--model", "glm-5.3-flash"]);
+      expect((bare(neon.argv) as string[]).slice(1, 6)).toEqual(["pi", "--provider", "zai", "--model", "glm-5.3-flash"]);
       expect(readdirSync(directory)).toEqual(["rh-explorer.md"]);
       const explorer = readFileSync(join(directory, "rh-explorer.md"), "utf8");
       expect(explorer).toContain("name: rh-explorer\n");
@@ -2065,8 +2064,8 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("Pi reset seats inject REPO_HARNESS_SEAT* with repositoryId while Pi workers export seat/repository without reset-only or edit-scope env", () => {
     const piOrchestrator = buildSeatLaunch("orchestrator", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net", "tasks", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
-    expect(bare([...piOrchestrator.argv]).slice(0, 6)).toEqual([
-      "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
+    expect(bare([...piOrchestrator.argv]).slice(0, 5)).toEqual([
+
       "REPO_HARNESS_SEAT=orchestrator",
       "REPO_HARNESS_SEAT_REPOSITORY=12345",
       "REPO_HARNESS_SEAT_MODEL=google-ai-ultra/gemini-4-neon",
@@ -2078,7 +2077,7 @@ process.stdout.write(${JSON.stringify(list)});
     expect(piOrchestrator.brief).toContain("Do not call a blocking question tool");
 
     const unlabeled = buildSeatLaunch("orchestrator", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", [], { piRoleDirectory: "/tmp/pi-fleet" });
-    expect(bare([...unlabeled.argv]).slice(0, 3)).toEqual(["REPO_HARNESS_SEAT_EDIT_SCOPE=none", "PI_SUBAGENT_EXTRA_AGENT_DIRS=/tmp/pi-fleet", "pi"]);
+    expect(bare([...unlabeled.argv]).slice(0, 2)).toEqual(["PI_SUBAGENT_EXTRA_AGENT_DIRS=/tmp/pi-fleet", "pi"]);
     const piWorker = buildSeatLaunch("worker-pi-neon-xhigh", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     const workerBare = bare([...piWorker.argv]);
     expect(workerBare.slice(0, 3)).toEqual(["REPO_HARNESS_SEAT=worker-pi-neon-xhigh", "REPO_HARNESS_SEAT_REPOSITORY=12345", "pi"]);
@@ -2086,7 +2085,7 @@ process.stdout.write(${JSON.stringify(list)});
     expect(workerBare.some(arg => typeof arg === "string" && /^REPO_HARNESS_SEAT_(?:EDIT_SCOPE|TOOLS|MODEL|EFFORT|STARTED_AT)=/u.test(arg))).toBe(false);
 
     const codexOrchestrator = buildSeatLaunch("orchestrator", { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "high", tools: ["read", "shell", "net", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
-    expect(bare([...codexOrchestrator.argv]).slice(0, 2)).toEqual(["REPO_HARNESS_SEAT_EDIT_SCOPE=none", "codex"]);
+    expect(bare([...codexOrchestrator.argv]).slice(0, 1)).toEqual(["codex"]);
     expect(codexOrchestrator.brief).toContain("Do not call a blocking question tool");
   });
 
@@ -2096,7 +2095,7 @@ process.stdout.write(${JSON.stringify(list)});
     withHome({ ...PI_ULTRA_SEATS, orchestrator, pi_sub_agent_models: { explorer: override } }, home => {
       const previousUmask = process.umask(0o022);
       try {
-        const directory = String(bare(launch(home, "orchestrator").argv)[1]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
+        const directory = String(bare(launch(home, "orchestrator").argv)[0]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
         const explorer = join(directory, "rh-explorer.md");
         expect(readFileSync(explorer, "utf8")).toContain(`model: ${JSON.stringify(override)}\n`);
         expect(statSync(directory).mode & 0o777).toBe(0o700);
@@ -2104,7 +2103,7 @@ process.stdout.write(${JSON.stringify(list)});
 
         chmodSync(directory, 0o755);
         chmodSync(explorer, 0o644);
-        expect(bare(launch(home, "orchestrator").argv)[1]).toBe(`PI_SUBAGENT_EXTRA_AGENT_DIRS=${directory}`);
+        expect(bare(launch(home, "orchestrator").argv)[0]).toBe(`PI_SUBAGENT_EXTRA_AGENT_DIRS=${directory}`);
         expect(statSync(directory).mode & 0o777).toBe(0o700);
         expect(statSync(explorer).mode & 0o777).toBe(0o600);
       } finally {
@@ -2249,8 +2248,7 @@ process.stdout.write(${JSON.stringify(list)});
       withHome(PI_ULTRA_SEATS, piHome => {
         const pi = launch(piHome, "orchestrator");
         expect(pi.source).toBe("seats");
-        expect(bare(pi.argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT_EDIT_SCOPE=none",
-          "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-neon"]);
+        expect(bare(pi.argv).slice(0, 5)).toEqual(["pi", "--provider", "google-ai-ultra", "--model", "gemini-4-neon"]);
         expect(pi.argv.at(-1)).toBe(pi.brief);
       });
       withHome({ ...DEFAULT_SEATS_CONFIG, orchestrator: { ...CLAUDE_READONLY, tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] } }, claudeHome => {
@@ -2309,9 +2307,8 @@ process.stdout.write(${JSON.stringify(list)});
   test("the orchestrator seat names its triage queue and allows exactly its groups' tools, with explorer Agent", () => {
     withHome(DEFAULT_SEATS_CONFIG, (home) => {
       const orchestrator = launch(home, "orchestrator").argv;
-      expect(bare(orchestrator).slice(0, 3)).toEqual([
+      expect(bare(orchestrator).slice(0, 2)).toEqual([
         "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
-        "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
         "claude",
       ]);
       expect(tools(orchestrator)).toEqual(["ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "WebFetch", "WebSearch", "Read", "Glob", "Grep",
@@ -2440,7 +2437,7 @@ process.stdout.write(${JSON.stringify(list)});
         ? "Do not use the network."
         : "The host refuses only common commands for these limits. Keep them yourself. Do not use the network.");
       const readOnly = launch(home, "orchestrator");
-      expect(bare(readOnly.argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT_EDIT_SCOPE=none", "codex", "-s", EXPECTED_CODEX_RO_SANDBOX, "-c", 'web_search="disabled"']);
+      expect(bare(readOnly.argv).slice(0, 5)).toEqual(["codex", "-s", EXPECTED_CODEX_RO_SANDBOX, "-c", 'web_search="disabled"']);
       expect(readOnly.limits).toContainEqual({ subject: "net", level: IS_DARWIN ? "instructions_only" : "common_commands" });
       expect(readOnly.limits).toContainEqual({ subject: "edit", level: "common_commands" });
       expect(readOnly.limits).toContainEqual({ subject: "fleet", level: "instructions_only" });
@@ -2472,7 +2469,7 @@ process.stdout.write(${JSON.stringify(list)});
     };
     withHome(seats, (home) => {
       const readOnly = launch(home, "orchestrator").argv;
-      expect(bare(readOnly).slice(0, 4)).toEqual(["REPO_HARNESS_SEAT_EDIT_SCOPE=none", "codex", "-s", EXPECTED_CODEX_RO_SANDBOX]);
+      expect(bare(readOnly).slice(0, 3)).toEqual(["codex", "-s", EXPECTED_CODEX_RO_SANDBOX]);
       expect(readOnly.join(" ")).not.toContain("network_access");
       expect(readOnly).not.toContain('web_search="disabled"');
       expect(tools(launch(home, workerSeatId(claudeWorker)).argv)).toEqual(expect.arrayContaining(["Edit", "WebFetch"]));
@@ -2690,8 +2687,8 @@ process.stdout.write(${JSON.stringify(list)});
         const named = (cwd: string, ...args: string[]) => childJson(run(registryEnv(home), [...args, "--repository-id", "1186405141", "--json"], cwd));
         const orchestrator = named(repo, "orchestrator");
         expect([orchestrator.name, orchestrator.tab]).toEqual(["rh-orch", "orch"]);
-        expect(stripSandboxEnv(agent(orchestrator)).slice(0, UNSET_SEAT_WRAPPED.length + 9)).toEqual([...UNSET_SEAT_WRAPPED, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
-          "REPO_HARNESS_SEAT_EDIT_SCOPE=none", "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
+        expect(stripSandboxEnv(agent(orchestrator)).slice(0, UNSET_SEAT_WRAPPED.length + 8)).toEqual([...UNSET_SEAT_WRAPPED, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
+          "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
         // A linked worktree resolves to its primary checkout; the Codex worker has no session name flag.
         const worker = named(worktree, workerId, "--parent", "1000", "--issue", "1508", "--pr", "1521", "--qualifier", "device");
         expect([worker.name, worker.tab]).toEqual(["rh-w-1508-device", "#1508"]);
@@ -4357,7 +4354,7 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
     const probePath = join(home, "startup-probe.json");
     const response = { type: "system", subtype: "hook_response", hook_event: "SessionStart", hook_name: "SessionStart:startup",
       outcome: "success", exit_code: 0, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart",
-        additionalContext: outcome === "missing hook" ? "Unrelated hook" : EDIT_GUARD_SCOPE_SECTION.content } }) };
+        additionalContext: outcome === "missing hook" ? "Unrelated hook" : WORKTREE_SECTION.content } }) };
     if (outcome === "executable missing") rmSync(executable);
     else {
       const prelude = readFileSync(executable, "utf8").split("\n").slice(1).join("\n");
@@ -4548,8 +4545,7 @@ describe("rh seats overrides (#3641)", () => {
       expect(JSON.parse(migrated)).toEqual({ seats: JSON.parse(JSON.stringify(migratedSeats)),
         seat_overrides: { orchestrator: { ...override, model: override.model.replace("magpie/agy-cli/", "google-ai-ultra/") } }, other: true });
       const launched = launch(home, "orchestrator");
-      expect(bare(launched.argv).slice(0, 8)).toEqual([
-        "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
+      expect(bare(launched.argv).slice(0, 7)).toEqual([
         "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-carbon", "--thinking", "medium",
       ]);
       expect(noLiveTerminal({ HOME: home })).toBe(false);
@@ -4744,7 +4740,7 @@ describe("advisor seat migration, cross-host edit scope, pointer handoff, and br
     });
   });
 
-  test("Claude, Pi, Codex, and Antigravity launches set REPO_HARNESS_SEAT_EDIT_SCOPE of the orchestrator", () => {
+  test("Claude, Pi, Codex, and Antigravity launches do not set REPO_HARNESS_SEAT_EDIT_SCOPE of the orchestrator", () => {
     const { orchestrator } = DEFAULT_SEATS_CONFIG;
     for (const [label, config, options] of [
       ["claude", orchestrator, {}],
@@ -4752,8 +4748,8 @@ describe("advisor seat migration, cross-host edit scope, pointer handoff, and br
       ["codex", { ...orchestrator, runtime: "codex" as const, model: "gpt-6.3-astra", fleet: [] }, {}],
       ["agy", AGY_ORCHESTRATOR, { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } }],
     ] as const) {
-      expect(buildSeatLaunch("orchestrator", config, "seats", [], options).argv, `${label} unlabeled`).toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
-      expect(buildSeatLaunch("orchestrator", config, "seats", [], { ...options, repositoryId: "99" }).argv, `${label} labeled`).toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
+      expect(buildSeatLaunch("orchestrator", config, "seats", [], options).argv, `${label} unlabeled`).not.toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
+      expect(buildSeatLaunch("orchestrator", config, "seats", [], { ...options, repositoryId: "99" }).argv, `${label} labeled`).not.toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
     }
   });
 
@@ -5565,7 +5561,7 @@ process.exit(0);
         rmSync(foreignTmpWt, { recursive: true, force: true });
       }
 
-      // 5) win32: stays unwrapped so Windows safety-hook remains the active guard; Codex keeps `-s workspace-write`.
+      // 5) win32: stays unwrapped; Codex keeps `-s workspace-write`.
       const winWorker = await effectiveSeatLaunch(codexWorkerId, {}, env, worktree, { platform: "win32", providerUnavailable });
       expect(winWorker.launch.argv[0]).toBe("env");
       expect(winWorker.launch.argv).toContain("workspace-write");

@@ -527,8 +527,6 @@ run_recorded_selection_hook() {
     exit 1
   fi
 }
-run_recorded_selection_hook PreToolUse edit \
-  "{\"session_id\":\"tarball-smoke\",\"hook_event_name\":\"PreToolUse\",\"cwd\":\"$TARGET_REPO\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TARGET_REPO/notes.txt\",\"content\":\"x\"}}"
 run_recorded_selection_hook Stop default \
   "{\"session_id\":\"tarball-smoke\",\"hook_event_name\":\"Stop\",\"cwd\":\"$TARGET_REPO\",\"stop_hook_active\":false}"
 
@@ -778,7 +776,6 @@ assertSeatsArgvRoute(seatsArgv.stdout, fail, 'seats argv gatekeeper --json with 
 const core = [
   ['status --json', cli('status', '--json')],
   ['quota --json', cli('quota', '--json')],
-  ['hook PreToolUse edit', hook('PreToolUse', 'edit', { tool_name: 'Write', tool_input: { file_path: `${repo}/notes.txt`, content: 'x' } })],
   ['hook Stop default', hook('Stop', 'default', { stop_hook_active: false })],
 ];
 for (const [name, result] of core) {
@@ -870,8 +867,7 @@ const { ROUTES } = await import(`${installedRoot}/src/cli/hook/route-registry.ts
 for (const route of ROUTES) {
   const payload = { session_id: 'tarball-peer-gate', hook_event_name: route.event, cwd: repo, stop_hook_active: false,
     tool_name: route.routeId === 'subagent' ? 'Agent' : 'Write',
-    tool_input: route.routeId === 'edit' ? { file_path: `${repo}/notes.txt`, content: 'x' }
-      : route.routeId === 'subagent' ? { prompt: 'Inspect the repository without changes.' } : {} };
+    tool_input: route.routeId === 'subagent' ? { prompt: 'Inspect the repository without changes.' } : {} };
   core.push([`hook ${route.event} ${route.routeId}`, run('src/cli/hook-entry.ts', [route.event, '--route', route.routeId], new TextEncoder().encode(JSON.stringify(payload)), route.hosts?.[0] ?? 'claude')]);
 }
 for (const [name, result] of core) {
@@ -987,16 +983,9 @@ function invoke(event, handler, extra = {}, env = {}) {
   return result.stdout.length ? JSON.parse(result.stdout.toString()) : null;
 }
 
-if (hooks.PreToolUse.some(group => group.matcher.split('|').includes('run_command'))) throw new Error('Unexpected Antigravity command hook');
-const edit = hooks.PreToolUse.find(group => group.matcher.split('|').includes('write_file')).hooks[0];
 invoke('SessionStart', hooks.SessionStart[0]);
-for (const [handler, toolCall, decision] of [
-  // The hook only judges the target path. It never opens or edits this file.
-  [edit, { name: 'write_file', args: { Path: '/etc/hosts' } }, 'deny'],
-]) {
-  if (invoke('PreToolUse', handler, { toolCall })?.decision !== decision) {
-    throw new Error(`Expected Antigravity ${toolCall.name} to return ${decision}`);
-  }
+if (hooks.PreToolUse.some(({matcher}) => /run_command|write_file|edit_file/.test(matcher))) {
+  throw new Error('Antigravity registered a retired command or file route');
 }
 const recorded = (event, route) => [...readSegmentedLog(join(repo, HOOK_EVENT_TELEMETRY_PATH), repo) ?? []]
   .map(line => JSON.parse(line))

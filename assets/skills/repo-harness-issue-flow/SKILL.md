@@ -32,7 +32,7 @@ Default active roles are **Orchestrator**, **Worker**, and (**High/ADR/I1/I2/I3 
 
 | Agent | Suggested model | Claim roles | Never does |
 |---|---|---|---|
-| Orchestrator | `claude` / `opus` (`high`), started from `rh seats argv orchestrator` | Coordinator, integrator (`REPO_HARNESS_SEAT_EDIT_SCOPE=none`); dispatches workers, launches required reviews, merges | Implements child issues, edits repo files, or runs code review as a sub-agent |
+| Orchestrator | `claude` / `opus` (`high`), started from `rh seats argv orchestrator` | Coordinator, integrator; dispatches workers, launches required reviews, merges | Implements child issues, edits repo files, or runs code review as a sub-agent |
 | Worker | The owner's lists `deep`, `normal`, `fast` and `frontend` (`references/orchestrator.md#71-quota-check`); a worker seat is named by its model and effort, such as `worker-opus-xhigh` | Writer, head owner (except native `codex` sandbox workers, where the coordinator pushes) | Posts its own claim, merges, or pushes to another owner's branch |
 | Acceptor *(High/ADR/I1/I2/I3 only)* | `gatekeeper` (`astra` `high`, or `gatekeeper-fallback` / `--gatekeeper-light`) and `reviewer` (`opus` `high`), read-only ([references/acceptor.md §1](references/acceptor.md#1-who-accepts), [§2.2](references/acceptor.md#22-rounds)) | Acceptor (`Seat: gatekeeper` or `Seat: reviewer`) | Reviews its own code, edits files, or pushes |
 | Council / Gap reviewer *(optional, large batches)* | `rh seats council` (`{fable, carbon, astra}`) / different-family draft reviewer | None; read-only proposals or draft gap notes | Edits source, writes GitHub, or decides scope |
