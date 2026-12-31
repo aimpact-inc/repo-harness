@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.inspection-migration.primary.workflow-state
+kind: reads
+source: component.inspection-migration.primary
+target: capability.workflow-engine.workflow-state
+intent: "Read the canonical workflow policy path constant during read-only repository inspection"
