@@ -135,6 +135,40 @@ describe("Desktop terminal installer", () => {
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
+  // Windows PowerShell on Windows. Set PWSH to run it with PowerShell 7 on another host.
+  const powershell = process.platform === "win32" ? "powershell.exe" : process.env.PWSH;
+  test.skipIf(!powershell || process.arch !== "x64")("install.ps1 downloads both files from the release that was the latest one", async () => {
+    const home = mkdtempSync(join(tmpdir(), "rh-desktop-ps-"));
+    const requests: string[] = [];
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request): Response {
+      const { pathname } = new URL(request.url);
+      requests.push(`${request.method} ${pathname}`);
+      if (pathname === "/releases/latest") return new Response(null, { status: 302, headers: { location: "/releases/tag/v0.46.0" } });
+      if (pathname.startsWith("/releases/tag/")) return new Response("page");
+      if (pathname.endsWith(".sha256")) return new Response("0".repeat(64));
+      return pathname.endsWith(".zip") ? new Response("bad") : new Response("", { status: 404 });
+    } });
+    try {
+      // The real cmdlet answers. Only the address changes.
+      const script = `function Invoke-WebRequest { param([switch]$UseBasicParsing, [string]$Method = 'Get', [string]$Uri, [string]$OutFile)
+$More = @{}; if ($OutFile) { $More.OutFile = $OutFile }
+Microsoft.PowerShell.Utility\\Invoke-WebRequest -UseBasicParsing -Method $Method -Uri $Uri.Replace('https://github.com/aimpact-inc/repo-harness', 'http://127.0.0.1:${server.port}') @More }
+& '${join(ROOT, "install.ps1").replaceAll("'", "''")}'`;
+      const child = Bun.spawn([powershell!, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
+        cwd: home, stdout: "pipe", stderr: "pipe",
+        env: { ...process.env, REPO_HARNESS_VERSION: undefined, REPO_HARNESS_DRY_RUN: undefined, LOCALAPPDATA: home, PROCESSOR_ARCHITECTURE: "AMD64" },
+      });
+      const error = await new Response(child.stderr).text();
+      expect(await child.exited, error).not.toBe(0);
+      expect(error.replace(/\s+/g, " ")).toContain("checksum mismatch");
+      const asset = "/releases/download/v0.46.0/repo-harness-desktop-windows-x64.zip";
+      expect(requests.filter(line => line.includes("/download/"))).toEqual([`GET ${asset}.sha256`, `GET ${asset}`]);
+    } finally {
+      server.stop(true);
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("the READMEs link both installers, and the npm package carries them", () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
     for (const name of ["README.md", "README.zh-CN.md"]) {
