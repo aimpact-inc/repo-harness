@@ -313,7 +313,7 @@ const LINE_GUTTER = /[ \t]*\d+(?:→|\t|:|[ \t]*\|)|[+>]/uy;
 const LINE_INDENT = /^([ \t]*\d+(?:→|\t|:|[ \t]*\|)|[-+>])?([ \t]*)(\S?)/u;
 // The same text at the start of each line of a comment or a log.
 const LINE_LABEL = /^[ \t]*(?:#+|\/\/+|\*|;+|(?:(?:\[[^[\]\n]{0,64}\]|\d[\dTZ:.,+-]*)[ \t]+){0,3}(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR)\b:?)(?=[ \t])/u;
-// The entries that describe an object in a list, for example `{name: x, value: y}`.
+// The entries that describe an object, for example `{name: x, value: y}`. They are labels, not credentials.
 const PLAIN_ENTRY = /^(?:name|id|type|kind|title|description)$/iu;
 // A template with only names, for example `{{ .Values.token | quote }}`.
 const TEMPLATE = /^\{\{-?\s*[\w.$]+(?:\s*\|\s*\w+)*\s*-?\}\}[,;]?$/u;
@@ -658,8 +658,8 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
     else add(name, start, last > at ? end : lines[at]!.end);
   };
   /** Finds the items of a list below its name, or the text of a value that starts below its name. The result is the last line, or -1. */
-  // The lines of an object below a secret name. In a list of objects, an entry such as `name` stays.
-  const scopes: { name: string; last: number; listed: boolean }[] = [];
+  // The lines of an object below a secret name. An entry such as `name` stays.
+  const scopes: { name: string; last: number }[] = [];
   const below = (name: string, index: number, column: number, gutter: boolean, prose: boolean) => {
     // An empty line or a comment can stand before the value and between the items.
     const filled = (at: number) => {
@@ -676,7 +676,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
       const start = firstOf(head, gutter, column);
       const last = lastLine(index, column, gutter);
       if (entryAt(start, head.end)?.spaced === true) {
-        scopes.push({ name, last, listed: false });
+        scopes.push({ name, last });
         return index;
       }
       if (!secretEntry(name, text.slice(start, lines[last]!.end)) || prose && PROSE.test(text.slice(start, head.end))) return index;
@@ -697,7 +697,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
       } else if (!(prose && PROSE.test(text.slice(start, end)))) addBelow(name, start, at, last);
       at = filled(last + 1);
     }
-    scopes.push({ name, last: at - 1, listed: true });
+    scopes.push({ name, last: at - 1 });
     return index;
   };
 
@@ -713,7 +713,7 @@ function lineValues(text: string, { strings, comments }: ReturnType<typeof textS
     const scope = scopes.at(-1);
     for (let step = 0; step < 8 && place < end; step++) {
       const entry = entryAt(place, end);
-      const scoped = entry?.spaced === true && !secretList(entry.name) && scope !== undefined && !(scope.listed && PLAIN_ENTRY.test(entry.name));
+      const scoped = entry?.spaced === true && !secretList(entry.name) && scope !== undefined && !PLAIN_ENTRY.test(entry.name);
       if (entry === null || !scoped && !secretList(entry.name)) {
         LINE_PREFIX.lastIndex = place;
         // A name that is not secret can also be a label before the entry, for example `header: x-api-key: x`.
@@ -828,7 +828,7 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
   const values: NamedValue[] = [];
   // The open brackets. A list has the secret name that it belongs to, or `''`. `owner` is the secret name before the bracket.
   // An object below a secret name has that name in `object`, and each value in it is secret. `indent` is the indentation of its line.
-  let stack: { list: boolean; name: string; owner: string; object: string; listed: boolean; gutter: boolean; indent: number }[] = [];
+  let stack: { list: boolean; name: string; owner: string; object: string; gutter: boolean; indent: number }[] = [];
   let [string, comment, from] = [0, 0, 0];
   // The text before the last comments, which can hold a name, and the place where it starts.
   let [carry, origin] = ['', 0];
@@ -934,7 +934,7 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
       const listed = char === '{' && secret === '' && top?.list === true && top.name !== '';
       const object = listed ? top!.name : char === '{' && !/=>\s*$/u.test(text.slice(Math.max(0, at - 16), at)) ? secret : '';
       const [, gutter, indent] = LINE_INDENT.exec(text.slice(text.lastIndexOf('\n', at) + 1, at))!;
-      stack.push({ list: char === '[', name: inner, owner: secretName(list) ? list : top?.list === true ? top.name : inner, object, listed, gutter: gutter !== undefined, indent: indent!.length });
+      stack.push({ list: char === '[', name: inner, owner: secretName(list) ? list : top?.list === true ? top.name : inner, object, gutter: gutter !== undefined, indent: indent!.length });
       if (inner + object !== '') [name, value, keyed] = [inner + object, at + 1, false];
     } else if (char === '}' && top !== undefined && top.object !== '' && value !== -1 && /[^\s{]$/u.test(text.slice(value, at)) && /[\p{L}\p{N}]/u.test(text[at + 1] ?? '')) {
       // In `a}b`, the bracket is a part of the value.
@@ -951,7 +951,7 @@ function flowValues(text: string, { strings, unsure, comments }: ReturnType<type
       else if (top !== undefined && top.object !== '') [name, value, keyed] = [top.object, at + 1, false];
     } else if (/[:=]/u.test(char) && top !== undefined && top.object !== '' && !keyed && (value === -1 || /^\s*[\w.$/@-]*\??\s*$/u.test(text.slice(value, at)))) {
       // The text before is the name of an entry.
-      if (top.listed && PLAIN_ENTRY.test(named(at + 1))) {
+      if (PLAIN_ENTRY.test(named(at + 1))) {
         [value, keyed] = [-1, true];
         at++;
         continue;
@@ -1086,7 +1086,7 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
     };
     // An alias gives the same object again.
     const seen = new Map<object, Set<string>>();
-    const walk = (value: unknown, name: string, secret: boolean, listed = false) => {
+    const walk = (value: unknown, name: string, secret: boolean) => {
       if (typeof value === 'string') {
         if (secret) leaf(value, name);
         return;
@@ -1094,12 +1094,12 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
       if (typeof value !== 'object' || value === null) return;
       const names = seen.get(value) ?? new Set();
       seen.set(value, names);
-      const reading = `${secret} ${listed} ${name}`;
+      const reading = `${secret} ${name}`;
       if (names.has(reading)) return;
       names.add(reading);
       if (Array.isArray(value)) {
-        // An object in a list, such as `{name: x, value: y}`, has a name that is no secret.
-        for (const item of value) walk(item, name, secret, true);
+        // Each item has the name of the list.
+        for (const item of value) walk(item, name, secret);
         return;
       }
       for (const [key, item] of Object.entries(value)) {
@@ -1109,7 +1109,7 @@ function parsedValues(text: string, strings: readonly TextString[], { TOML, YAML
           continue;
         }
         const full = `${name}.${own}`;
-        walk(item, own, secret && !(listed && PLAIN_ENTRY.test(own)) || secretName(own) || secretName(full) || (typeof item === 'string' ? secretEntry(own, original(item)) : secretList(own)));
+        walk(item, own, secret && !PLAIN_ENTRY.test(own) || secretName(own) || secretName(full) || (typeof item === 'string' ? secretEntry(own, original(item)) : secretList(own)));
       }
     };
     walk(parsed, '', false);

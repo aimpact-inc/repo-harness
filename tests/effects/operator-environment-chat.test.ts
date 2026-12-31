@@ -500,7 +500,7 @@ describe('environment chat contract', () => {
       ...['+', '> ', '1\t', '12: '].flatMap(prefix => [`${prefix}token:\n${prefix}  ["hunter2"]`, `${prefix}x-api-key:\n${prefix}  ["a",\n${prefix}   hunter2]`, `${prefix}token:\n${prefix}  {value: hunter2}`]),
       'password: {dev: hunter2}\nb: 1', '{"api_key": {"dev": "hunter2", "test": ["a", "hunter2"]}}', '[api]\nkey = "\\u0068unter2"\nb = "[REDACTED]"',
       // An object below a secret name, in a text that no parser reads.
-      'api_key: {value: "hunter2"};', 'token: {value: "hunter2"}\n}', '+password: {value: "hunter2"}', 'INFO password: {value: hunter2}', 'Api-Key:\npassword:{ hunter2', 'password: {a: {b: "hunter2"}, "c":[hunter2]', 'password: {a: x:hunter2}}',
+      'api_key: {value: "hunter2"};', 'token: {name: a, value: "hunter2"', '{"token":{"name":"a","dev":"hunter2"}}', 'token:\n  name: a\n  dev: hunter2\n}', 'token: {value: "hunter2"}\n}', '+password: {value: "hunter2"}', 'INFO password: {value: hunter2}', 'Api-Key:\npassword:{ hunter2', 'password: {a: {b: "hunter2"}, "c":[hunter2]', 'password: {a: x:hunter2}}',
       'password:\n  dev: hunter2\n}', 'password:\n  a:\n    b: hunter2\n  c:\n  - hunter2\n}', 'passwords: [{name: a, value: "hunter2"}, {name: b, c: hunter2}', 'passwords:\n  - name: a\n    value: hunter2\n}', 'password:\n-\n "n": hunter2',
       ...['+', '-', '> ', '1\t'].flatMap(prefix => ['password: {\n  a: 1,\n  "b": "hunter2"\n}', 'password:\n  a: hunter2'].map(text => text.replace(/^/gmu, prefix))),
       // The same text before each line, and text below a complete value.
@@ -521,7 +521,7 @@ describe('environment chat contract', () => {
     }
     for (const text of [
       ...['true', 'false', 'null', '12', '[]', '{}', '["${A}"]', '{"a": 1}'].map(value => `{\n  "password": ${value}, "n": 1\n}`),
-      'api_keys: 4096', '{"api_keys": "4096"}', 'secrets: inherit', 'tokens: 4096', 'list.map(token => { return ok; })', 'token: {type: string, max: 12}', 'password: {a: $x, b: "${y}"}', 'passwords: [{name: "ok", id: 12}]', 'Client-Secret: 7 # note',
+      'api_keys: 4096', '{"api_keys": "4096"}', 'secrets: inherit', 'tokens: 4096', 'list.map(token => { return ok; })', 'token: {type: string, max: 12}', 'password: {a: $x, b: "${y}"}', 'passwords: [{name: "ok", id: 12}]', 'imagePullSecrets:\n- name: regcred', '{"token":{"type":"string","description":"The key"}}', 'token: {name: "a b", id: x', 'token:\n  name: a\n  id: b\n}', 'auth: # note\n  name: a', 'Client-Secret: 7 # note',
       'Api-Key: ${VAR},', 'Client-Secret: 5,', 'x-api-key: ${VAR},', 'x-api-key: true,', 'x-api-key: 5,', 'db-password: $PW;', 'authorization: $PW,', 'db-password: 25 # note', 'x-api-key: {{ .Values.token | quote }}',
       'password: $PW #comment', 'password: true #comment', 'password: 5 #comment', 'Password: the password of the account', 'Password:\n- see the docs', 'RECOVER_KEY="$2"',
       'a: &x\n  b: 1\nc: *x', '- Authorization: the owner approved pinning archctx 0.5.13 and preparing this release.',
