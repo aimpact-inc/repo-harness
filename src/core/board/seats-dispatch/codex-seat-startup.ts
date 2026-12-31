@@ -73,17 +73,6 @@ function unwrapCodexArgv(argv: readonly string[]): readonly string[] | null {
     else if (script.includes('shift 2 && exec "$@"') && index + 6 <= argv.length) index += 6;
     else return null;
   }
-  if (
-    index + 3 <= argv.length
-    && executableBasename(argv[index]!) === 'sandbox-exec'
-    && argv[index + 1] === '-f'
-  ) {
-    index += 3;
-  } else if (index < argv.length && executableBasename(argv[index]!) === 'bwrap') {
-    const separator = argv.indexOf('--', index + 1);
-    if (separator === -1) return null;
-    index = separator + 1;
-  }
   if (index < argv.length && (argv[index] === 'env' || argv[index] === '/usr/bin/env')) {
     index += 1;
     while (index < argv.length) {

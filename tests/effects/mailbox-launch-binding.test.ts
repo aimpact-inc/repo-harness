@@ -14,7 +14,7 @@ import { observeTerminal } from '../../src/effects/board/mailbox-wake-adapter';
 import type { HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { effectiveSeatLaunch } from '../../src/cli/commands/seats-launch';
-import { SEAT_SANDBOX_ENV } from '../../src/core/security/seat-sandbox';
+const SEAT_SANDBOX_ENV = 'REPO_HARNESS_SEAT_SANDBOX';
 import { ensureSupervisor } from '../../src/effects/board/supervisor-start';
 import { processExists } from '../../src/effects/process-group-termination';
 import { exclusiveDirectoryLockOwnerLiveness } from '../../src/effects/locking/exclusive-directory-lock';
@@ -287,7 +287,7 @@ describe('seat launch mailbox binding', () => {
     expect(readFileSync(keyOut, 'utf8')).toBe('');
   });
 
-  test('a live launch from an unbound shell starts one service and mounts its socket; argv and seat contexts start none', async () => {
+  test('a live launch from an unbound shell starts one service without a socket mount; argv and seat contexts start none', async () => {
     const home = makeHome();
     const { bin } = installFakeHc(home);
     const { repo, env } = prepareRepoLaunchEnv(home, bin);
@@ -309,7 +309,8 @@ describe('seat launch mailbox binding', () => {
     const printed = await launch('45', env, false);
     expect(printed.launch.argv).not.toContain(socket);
     const printedRun = spawnSync(printed.launch.argv[0]!, printed.launch.argv.slice(1), { env: env, cwd: repo, encoding: 'utf8' });
-    expect([printedRun.status, JSON.parse(printedRun.stderr).error]).toEqual([1, 'seat_mailbox_unavailable']);
+    expect([printedRun.status, JSON.parse(printedRun.stderr).error]).toEqual([1, 'seat_mailbox_binding_failed']);
+    expect(printedRun.stderr).toContain('supervisor_not_running');
     for (const bound of [{ [SEAT_SANDBOX_ENV]: 'linux' }, { REPO_HARNESS_SEAT: 'orchestrator' }]) {
       await expect(launch('45', { ...env, ...bound }, true)).rejects.toMatchObject({ code: 'seat_mailbox_unavailable' });
     }
@@ -318,8 +319,8 @@ describe('seat launch mailbox binding', () => {
     const { launch: { argv } } = await launch('45', env, true);
     const owner = mailboxServiceOwner(join(home, '.repo-harness'))!;
     expect(exclusiveDirectoryLockOwnerLiveness(owner)).toBe('live');
-    const mount = argv.indexOf(socket);
-    expect(argv.slice(mount - 1, mount + 2)).toEqual(['--bind', socket, socket]);
+    expect(argv).not.toContain('--bind');
+    expect(argv).not.toContain(socket);
     expect(argv.join(' ')).not.toContain(readFileSync(mailboxServicePaths(env).supervisorKeyPath, 'utf8').trim());
 
     // A seat reuses the running service, and the wrapper then binds against it.

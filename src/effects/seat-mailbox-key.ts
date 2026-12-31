@@ -4,8 +4,8 @@ let heldKey: string | null = null;
 
 /**
  * Move the seat mailbox key out of the process environment, so that no child process inherits it.
- * Each process that a seat or its launch wrapper starts calls this first: the CLI, the hook entry and
- * the Pi Ultra launcher. Every other rh process is a child of one of them.
+ * Each process that a seat starts calls this first: the CLI and the hook entry. Every other rh process
+ * is a child of one of them.
  */
 export function takeSeatMailboxKey(env: NodeJS.ProcessEnv): void {
   const key = env[SEAT_MAILBOX_KEY_ENV];

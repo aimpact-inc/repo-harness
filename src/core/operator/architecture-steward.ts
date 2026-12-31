@@ -506,12 +506,6 @@ export const ARCHITECTURE_REPAIR_CLAUDE_TOOLS = WORKTREE_CLAUDE_FILE_TOOLS;
  */
 const ARCHITECTURE_REPAIR_ALLOWED_RULES = WORKTREE_CLAUDE_ALLOWED_EDIT_RULES;
 
-/**
- * In-repository credential files a repair session must not read. The names
- * mirror the seat sandbox credential matcher in
- * `src/effects/runtime/seat-sandbox.ts` (`.env` family and credential JSON),
- * which `src/core` cannot import. Deny rules win over every allow rule.
- */
 const ARCHITECTURE_REPAIR_DENIED_RULES = WORKTREE_CLAUDE_DENIED_READ_RULES;
 
 /**
