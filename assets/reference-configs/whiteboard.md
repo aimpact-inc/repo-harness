@@ -47,6 +47,9 @@ PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 
 ## Expansion: M1 <title> v2
 <entries and graph of the part in work>
+
+## Notes v1
+- **N1** P2: <text> When: <condition>
 ```
 
 - The reader is the owner. Write in the language that the owner reads, in plain words, so that a person who did not follow the work understands each entry. The format words stay as shown.
@@ -66,6 +69,16 @@ PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 | Open | Nobody has settled it yet. | None |
 
 The text owns the standing. Draw the graph from the text. If they differ, the text wins and the PM corrects the graph.
+
+### Notes
+
+A note keeps a thought that is not yet part of the direction. The owner asks the PM for it, and the PM writes it. It stands beside the graph, in `Notes`, before `Earlier options`.
+
+- One line: a stable ID, the entry that it is pinned to, the text, and after `When:` the condition that moves it into the graph. The entry and the condition are optional. The text has at most 280 characters and the condition at most 160.
+- A note is no decision and no task. Nobody acts on it or relies on it.
+- The app checks two kinds of condition on GitHub: `#<n>` closed or merged, and `v<x.y.z>` released. The PM judges every other condition from evidence.
+- When the condition is met, the PM moves the thought into the graph as an entry with its own standing, takes the note off and posts one report. If the thought no longer fits, the PM only takes the note off and says why. A note never becomes `[Decided · Owner]` by itself, because the owner named a thought, not a choice.
+- An ID never comes back. In the Desktop app, the tool of the PM gives a new note its ID.
 
 ## Read
 

@@ -2,7 +2,7 @@
 // this module gives the changed sections their versions, draws the graphs from the text and words the change report, so
 // none of these can differ from the change itself.
 import { isPrivateBoardText } from './public-board-text';
-import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from './whiteboard';
+import { GOAL, readBoardText, type BoardEntry, type BoardNote, type DirectionBoard } from './whiteboard';
 
 /** One exact replacement. `old_text` occurs once in the board. */
 export interface BoardEdit {
@@ -60,6 +60,51 @@ export function replaceGoal(text: string, goal: string, source: string): string 
   } catch { /* the check below names the fault */ }
   if (read !== lines.join('\n')) throw new BoardEditError('The board cannot hold this goal. Use plain sentences without headings or code blocks.');
   return next;
+}
+
+const NOTE_TEXT_MAX_CHARS = 280;
+const NOTE_WHEN_MAX_CHARS = 160;
+
+const noteText = ({ id, on, text, when }: BoardNote) => `- **${id}**${on === null ? '' : ` ${on}`}: ${text}${when === null ? '' : ` When: ${when}`}`;
+
+/** Pins a note beside the chart. Its id is new: the version of the section grows with each change, so no id comes back. */
+export function pinNote(text: string, note: Omit<BoardNote, 'id'>): string {
+  const board = readable(text);
+  if ([...note.text].length > NOTE_TEXT_MAX_CHARS || [...(note.when ?? '')].length > NOTE_WHEN_MAX_CHARS) {
+    throw new BoardEditError(`The text of a note has at most ${NOTE_TEXT_MAX_CHARS} characters, and its condition ${NOTE_WHEN_MAX_CHARS}.`);
+  }
+  if (note.on !== null && note.on !== GOAL && !board.entries.some((entry) => entry.id === note.on)) throw new BoardEditError(`${note.on} is not on the board.`);
+  const version = sectionsOf(text).find((section) => section.name === 'Notes')?.version ?? 0;
+  const used = [...text.matchAll(/\bN(\d{1,6})\b/gu)].map((match) => Number(match[1]));
+  const pinned: BoardNote = { ...note, id: `N${Math.max(version, ...used) + 1}` };
+  const lines = text.trimEnd().split('\n');
+  const head = lines.findIndex((line) => /^## Notes v\d+\s*$/u.test(line));
+  const next = (from: number) => {
+    const at = lines.findIndex((line, index) => index >= from && /^## /u.test(line));
+    return at < 0 ? lines.length : at;
+  };
+  if (head >= 0) {
+    let end = next(head + 1);
+    while (lines[end - 1]!.trim() === '') end -= 1;
+    lines.splice(end, 0, ...(end === head + 1 ? [''] : []), noteText(pinned));
+  } else {
+    const earlier = lines.findIndex((line) => /^## Earlier options/u.test(line));
+    const at = earlier < 0 ? lines.length : earlier;
+    lines.splice(at, 0, ...(earlier < 0 ? [''] : []), '## Notes v1', '', noteText(pinned), '');
+  }
+  const out = `${lines.join('\n').trimEnd()}\n`;
+  const read = readable(out).notes.find((each) => each.id === pinned.id);
+  // A text that the format reads as something else does not come back as the note.
+  if (read === undefined || noteText(read) !== noteText(pinned) || read.text !== pinned.text) throw new BoardEditError('The board cannot hold this note. Use one plain line.');
+  return out;
+}
+
+function readable(text: string): DirectionBoard {
+  try {
+    return readBoardText(text);
+  } catch (error) {
+    throw new BoardEditError(`The board has a fault: ${error instanceof Error ? error.message : String(error)}.`);
+  }
 }
 
 interface Section {
@@ -181,7 +226,7 @@ export interface ChangedEntry {
   readonly before: string | null;
 }
 
-/** What a reader finds changed: the goal and each entry that is new, different or gone. */
+/** What a reader finds changed: the goal, and each entry and note that is new, different or gone. */
 export function changedEntries(before: string, after: string): ChangedEntry[] {
   const now = readBoardText(after);
   let old: DirectionBoard | null = null;
@@ -189,6 +234,8 @@ export function changedEntries(before: string, after: string): ChangedEntry[] {
     old = readBoardText(before);
   } catch { /* every entry of a repaired board is new */ }
   const last = new Map(old?.entries.map((entry) => [entry.id, entry]));
+  const notes = new Map(old?.notes.map((note) => [note.id, noteText(note)]));
+  const noteWords = (note: BoardNote | undefined) => (note === undefined ? null : `${note.text}${note.when === null ? '' : ` When: ${note.when}`}`);
   const words = (entry: BoardEntry | undefined) => (entry === undefined ? null : `[${standing(entry)}] ${entry.title}: ${entry.sentence}`);
   const left = new Set(now.entries.map((entry) => entry.id));
   return [
@@ -197,6 +244,8 @@ export function changedEntries(before: string, after: string): ChangedEntry[] {
       ...now.entries.filter((entry) => { const own = last.get(entry.id); return own === undefined || entryText(own) !== entryText(entry); }),
       ...(old?.entries.filter((entry) => !left.has(entry.id)) ?? []),
     ].map(({ id, title }) => ({ id, title, before: words(last.get(id)) })),
+    ...[...now.notes.filter((note) => notes.get(note.id) !== noteText(note)), ...(old?.notes.filter((note) => !now.notes.some(({ id }) => id === note.id)) ?? [])]
+      .map((note) => ({ id: note.id, title: note.text, before: noteWords(old?.notes.find(({ id }) => id === note.id)) })),
   ];
 }
 
@@ -263,6 +312,14 @@ function entryDifferences(before: string, after: string, quote: (text: string) =
     else changed(entry.id, last, text);
   }
   for (const [id, text] of left) lines.push(`Removed: ${id} ${quote(text)}`);
+  const notes = new Map(old.notes.map((note) => [note.id, noteText(note)]));
+  for (const note of now.notes) {
+    const last = notes.get(note.id);
+    notes.delete(note.id);
+    if (last === undefined) lines.push(`Pinned: ${quote(noteText(note))}`);
+    else changed(`the note ${note.id}`, last, noteText(note));
+  }
+  for (const text of notes.values()) lines.push(`Removed: the note ${quote(text)}`);
   changed('the text of Open & Disputed', old.open, now.open);
   changed('the text of Earlier options', old.earlier, now.earlier);
   return lines;

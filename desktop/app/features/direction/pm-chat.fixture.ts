@@ -8,6 +8,7 @@ import {
   type PmChatViewV1,
 } from "@rh/core/operator/pm-chat";
 import { readBoardText } from "@rh/core/operator/whiteboard";
+import { pinNote } from "@rh/core/operator/whiteboard-edit";
 import type { OperatorWriteAnswer } from "../../api/write-result";
 import type { PmChatPorts } from "./pm-chat-api";
 
@@ -32,7 +33,11 @@ export function fixturePm(board: Signal<string>): PmChatPorts {
     read: async () => {
       const now = view();
       const turn = turns.at(-1);
-      if (turn?.state === "running" && turn.source === "typed" && turn.prompt !== "wait") {
+      if (turn?.state === "running" && turn.prompt.startsWith("Pin: ")) {
+        const [text, when] = turn.prompt.slice(5).split(" when ") as [string, string];
+        board.set(pinNote(board(), { on: turn.quotes[0]?.id ?? null, text, when }));
+        last({ state: "completed", tool: null, reply: "Pinned.", changes: [{ report: REPORT, entries: [{ id: "N1", title: text, before: null }] }] });
+      } else if (turn?.state === "running" && turn.source === "typed" && turn.prompt !== "wait") {
         board.set(board().replace("P2 · [PM discretion]", "P2 · [PM asks first]"));
         last({
           state: "completed",

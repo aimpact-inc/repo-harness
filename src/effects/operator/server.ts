@@ -41,6 +41,7 @@ import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
 import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
+import { startNoteWatch } from './note-watch';
 import { createPmChatHost, type PmChatHost, type PmChatHostOptions } from './pm-chat-host';
 import { createPmWorkRead } from './pm-work';
 import { createPmChatRead, pmChatWriteRoutes } from './pm-chat-route';
@@ -221,7 +222,7 @@ export interface OperatorServerOptions {
     readonly home?: string;
   };
   /** The PM chat ports. Production opens claude and runs gh; only tests inject others. */
-  readonly pm_chat?: Pick<PmChatHostOptions, 'home' | 'open_session' | 'run_process'> & { readonly read_github?: PmChatHostOptions['read_github'] };
+  readonly pm_chat?: Pick<PmChatHostOptions, 'home' | 'open_session' | 'run_process'> & { readonly read_github?: PmChatHostOptions['read_github']; readonly note_interval_ms?: number };
   /** Architecture Steward OAR repair, live contract-drift and constraint-evidence ports (tests inject fakes). */
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;
@@ -663,7 +664,17 @@ export async function startOperatorServer(
     maxConcurrency, timeoutMs, isClosed,
   );
   const collectedDirection = options.read_direction ?? direction?.read ?? (() => ({ state: 'unavailable', reason: 'direction_pending' }) as const);
-  const readDirection = createDirectionRead(id => whiteboard.latest(id, collectedDirection(id)));
+  const latestDirection = (id: string) => whiteboard.latest(id, collectedDirection(id));
+  const readDirection = createDirectionRead(latestDirection);
+  const noteWatch = direction === null && options.pm_chat?.note_interval_ms === undefined ? null : startNoteWatch({
+    env: options.env, read_board: latestDirection, read_github: readGithub, run_process: options.pm_chat?.run_process,
+    view: id => pmChatHost().view(id),
+    start: async (id, note) => {
+      if (!readAgentsConfiguration(options.env).agents.enabled.includes('claude')) return;
+      await pmChatHost().start(id, { source: 'note', text: `${note.text} (${note.when})`, quotes: [note.id] });
+    },
+    first_cycle_after: direction?.settled(), interval_ms: options.pm_chat?.note_interval_ms,
+  });
   const readPmChat = createPmChatRead(pmChatHost, id => resolveRegisteredRepoPath(id) !== null);
   const readEnvironment = createEnvironmentRead(
     options, readSetupCache, readAgentRuntimes, options.read_bot_access ?? botAccess?.read ?? (() => ({ state: 'pending' }) as const),
@@ -721,7 +732,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), pmChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), noteWatch?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), pmChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();
