@@ -74,12 +74,12 @@ describe('whiteboard change', () => {
 
   test('the report withholds old text that cannot be public, also next to the change', () => {
     const key = ['-----BEGIN PRIVATE KEY-----', 'c3ludGhldGlj', '-----END PRIVATE KEY-----'];
-    const old = ['someone@example.com', '~/plans/next.md', 'API_TOKEN=synthetic-value', '--token synthetic-value', 'curl --token \\', '  synthetic-below', '', 'API_TOKEN: |', '  synthetic-scalar', '', 'password: |', '  synthetic-lower', '', ...key];
+    const old = ['someone@example.com', '~/plans/next.md', 'API_TOKEN=synthetic-value', '--token synthetic-value', 'curl --token \\', '  synthetic-below', '', 'API_TOKEN: |', '  synthetic-scalar', '', 'password: |', '  synthetic-lower', '', '- run it with --token', '- synthetic-item', '- name: API_TOKEN', '  value: synthetic-named', '', ...key];
     const before = `${BOARD_TEXT}\n## Private notes\n\n${old.map(line => `${line}\n`).join('')}`;
     for (const taken of [old, old.slice(0, 1), ['c3ludGhldGlj']]) {
       const report = boardReport(before, before.replace(`${taken.join('\n')}\n`, ''), reason)!;
       expect(report).toContain('\n-[withheld]');
-      for (const line of [...old.slice(0, 4), 'synthetic-below', 'synthetic-scalar', 'synthetic-lower', key[1]!]) expect(report).not.toContain(line);
+      for (const line of [...old.slice(0, 4), 'synthetic-below', 'synthetic-scalar', 'synthetic-lower', 'synthetic-item', 'synthetic-named', key[1]!]) expect(report).not.toContain(line);
     }
     const entry = BOARD_TEXT.replace('The mailbox queues notices.', 'The mailbox of someone@example.com queues notices.');
     const report = boardReport(entry, BOARD_TEXT, reason)!;
@@ -102,6 +102,7 @@ describe('public whiteboard text', () => {
     for (const text of [
       'See https://github.com/owner/repo/issues/7#issuecomment-9, [the plan](https://github.com/owner/repo/blob/main/docs/plan.md#next-step): done.',
       '**P1** 见https://example.com/a/b。下一步', 'Is it https://docs.example.com/guide?', 'Clone git@github.com:owner/repo.git, then read `src/core/a.ts` and and/or.',
+      '见[设计](https://github.com/owner/repo/issues/1)的说明，**[甲](https://example.com/a)**和[乙](https://example.com/b)。', '前端/后端，设计/UI/交互，密钥遮盖：聊天里，密码：由所有者输入',
       'About ~5/10, _https://example.com/x_ and https://example.com/x，见#12。', '"https://example.com/a", (https://example.com/a(b)/c) and `https://example.com/@scope/x`.',
       '[a](https://github.com/owner/repo/blob/main/app/[id]/page.tsx),[b](https://github.com/owner/repo/blob/main/app/(auth)/C++/README.md#%E7%9B%AE%E6%A0%87)',
       '[设计](https://github.com/owner/repo/blob/main/docs/%E8%AE%BE%E8%AE%A1.md)：完成', 'https://github.com/owner/repo/blob/main/a.ts#L1-L9',
@@ -120,6 +121,8 @@ describe('public whiteboard text', () => {
       'https://127.0.0.1/x', 'https://example.com:8443/x', 'https://build.internal/x', 'http://example.com/x', 'https\u02d0//example.com/x', '%APPDATA%\\x', '%userprofile%\\x', 'git@github.com.example.org', 'example.com/x?session=synthetic', 'www.example.com/#access_token=synthetic',
       'https://docs.example.com/白板#access_token=synthetic', 'https://docs.example.com/白板?session=synthetic', 'https://docs.example.com/白板?t%6fken=synthetic',
       'https://github.com/owner/repo/blob/main/docs/设计.md#access_token=synthetic', "https://example.com/team/O'Brien?token=synthetic", 'https://example.com/a\u200b?t=synthetic',
+      'Login owner, password: synthetic', 'api_key=synthetic', 'api-key: synthetic', '{"password": "synthetic"}', '密码：synthetic', 'password：synthetic', '计划写在/Users/someone/plan.md里', '写在/Users/张三', '写在C:\\x',
+      '[a](https://example.com/x)?session=synthetic', '[a](https://example.com/x)/Users/someone', 'https://example.com/a%40b.com', 'https://example.com/%252Fx', 'https://x.localdomain/a', 'https://box.ts.net/a',
       'https://evil.coм/Users/someone/.env', 'https://evil.coм:8443/x', 'https://name.token中文@github.com/owner/repo', 'https://example.com/a)?session=synthetic', 'https://example.com/x)/Users/someone',
       'https://example.com/%2FUsers%2Fsomeone', 'https://github.com/x#access_token%3Dsynthetic', 'https://example.com/x%3Fsession%3Dsynthetic', 'https://example.com/x,https://localhost/y',
     ]) expect([text, isPrivateBoardText(`First line.\n${text}`)]).toEqual([text, true]);

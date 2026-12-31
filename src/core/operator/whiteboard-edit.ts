@@ -285,7 +285,8 @@ export function boardReport(before: string, after: string, reason: BoardReason):
   if (differences.length === 0) return null;
   const hidden = new Set([before, after].flatMap((text) => [...privateBoardLines(text)]));
   const exact = differences.map((line) => (hidden.has(line.slice(1)) || isPrivateBoardText(line.slice(1)) ? `${line[0]}${WITHHELD}` : line));
-  const lines = entryDifferences(before, after, (text) => (isPrivateBoardText(text) ? WITHHELD : JSON.stringify(text))) ?? [];
+  const held = [...hidden].join('\n');
+  const lines = entryDifferences(before, after, (text) => ((text !== '' && held.includes(text)) || isPrivateBoardText(text) ? WITHHELD : JSON.stringify(text))) ?? [];
   // Longer than each fence in the lines, so none of them ends this block.
   const fence = '`'.repeat(Math.max(3, ...exact.flatMap((line) => line.match(/`{3,}/gu) ?? []).map((run) => run.length)) + 1);
   const versions = new Map(sectionsOf(before).map((section) => [section.name, section.version]));

@@ -32,39 +32,59 @@ export function publicPmText(text: string, home: string | null): string {
 export const isPublicPmText = (value: unknown): value is string =>
   typeof value === 'string' && isPublicEnvironmentChatText(hold(value)) && !holdsSecret(value);
 
+const PAGE = /https:\/\/((?:[a-z0-9-]+\.)+[a-z]{2,})((?:\/@?(?:[\w.~%+-]|\([\w.~%+-]*\)|\[[\w.~%+-]*\])*)*)(#[\w%.-]+)?/u.source;
 /**
- * One plain page: a domain name, a path with closed brackets, a fragment. The link must end there: closing signs, then a
- * space, the end, a sign outside ASCII or the next Markdown link. So no port, query, user name or letter outside ASCII
- * can follow the part that this rule has read.
+ * One plain page: a domain name, a path with closed brackets, a fragment. The link must end there, so no port, query, user
+ * name or letter outside ASCII can follow the part that this rule has read: the target of a Markdown link ends at its
+ * bracket, a bare link at closing signs and then a space, the end or a sign outside ASCII.
  */
-const PAGE = /(?<![A-Za-z0-9])https:\/\/((?:[a-z0-9-]+\.)+[a-z]{2,})((?:\/@?(?:[\w.~%+-]|\([\w.~%+-]*\)|\[[\w.~%+-]*\])*)*)(#[\w%.-]+)?(?=[)\]}>"'`*_.,:;!?|]{0,12}(?:\s|$|(?![\x00-\x7f])[\p{P}\p{S}])|\)[,;|]?[[(])/giu;
-const LOCAL_HOST = /\.(?:arpa|corp|home|internal|intranet|lan|local|localhost)$/iu;
-/** Percent signs that hide a path, a query or a fragment. */
-const HIDDEN_SIGN = /%(?:2[36f]|3[df]|5c)/iu;
+const PAGES = [
+  new RegExp(`(?<=\\]\\()${PAGE}(?=\\))`, 'giu'),
+  new RegExp(`(?<![A-Za-z0-9])${PAGE}(?=[)\\]}>"'\`*_.,:;!?|]{0,12}(?:\\s|$|(?![\\x00-\\x7f])[\\p{P}\\p{S}]))`, 'giu'),
+];
+const LOCAL_HOST = /\.(?:arpa|corp|home|internal|intranet|lan|local|localdomain|localhost|ts\.net)$/iu;
+/** Percent signs that hide a path, a query, a fragment or an address. */
+const HIDDEN_SIGN = /%(?:2[356f]|3[df]|40|5c)/iu;
 /** GitHub uses fragments for comments, headings and lines. Elsewhere one can hold a credential. */
-const withoutPages = (text: string): string => text.replace(PAGE, (link, host: string, _path: string, fragment?: string) =>
-  (LOCAL_HOST.test(host) || HIDDEN_SIGN.test(link) || (fragment !== undefined && host.toLowerCase() !== 'github.com') ? link : 'link'));
+const withoutPages = (text: string): string => PAGES.reduce((rest, page) => rest.replace(page, (link, host: string, _path: string, fragment?: string) =>
+  (LOCAL_HOST.test(host) || HIDDEN_SIGN.test(link) || (fragment !== undefined && host.toLowerCase() !== 'github.com') ? link : 'link')), text);
 
+const SECRET_NAME = '(?:token|secret|pass(?:word|wd|phrase)|api[ _-]?key|credentials?|密码|口令|密钥|令牌)';
 const PRIVATE_FORMS = [
   // A link that is no plain page, and a query without its scheme.
   /[:\u02d0]\/\//u, /[?&#;][\w%.~-]+=[^\s=]/u,
   // Home paths, network paths and email addresses. `git@github.com` is the address of a clone.
   /(?<![\w./~-])(?:~(?:[a-z_][\w.-]*)?|\$HOME|\$\{HOME\}|%[a-z_]+%)[\\/]/iu, /(?<![\w\\])\\\\[\w.-]+\\/u,
   /(?<![\w.+-])(?!git@github\.com(?![\w-]|\.\w))[\w.+-]+@(?:[\p{L}\p{N}_-]+\.)+\p{L}{2,}/iu,
+  // Chinese text has no space before a path. `前端/后端` and `设计/UI/交互` are words.
+  /(?![\x00-\x7f])[\p{L}\p{N}\p{M}](?:[a-z]:[\\/]|\/(?:[\w.-]+\/[\w.-]|(?:users|home|root|private|tmp|var|etc|opt|usr|mnt|srv|volumes)\/))/iu,
+  // The shared assignment rule knows neither a Chinese name nor a full-width sign.
+  new RegExp(`${SECRET_NAME}["'\`*_]*\\s*[:：=＝]\\s*["'\`*_]*[\\x21-\\x7e]{4}`, 'iu'),
 ];
+
+const withoutAssignments = (text: string): string => redactSecretAssignments(text, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true });
 
 function isPrivatePart(text: string): boolean {
   const rest = withoutPages(text);
-  return holdsSecret(text) || publicEnvironmentChatText(rest, null) !== rest || PRIVATE_FORMS.some(form => form.test(rest));
+  return holdsSecret(text) || withoutAssignments(text) !== text || publicEnvironmentChatText(rest, null) !== rest || PRIVATE_FORMS.some(form => form.test(rest));
 }
 
 /** True for a text that cannot go on the public whiteboard: a credential, a local or network path, an email address or a link that can hold one. */
-export const isPrivateBoardText = (text: string): boolean => [text, ...text.split('\n')].some(isPrivatePart);
+export const isPrivateBoardText = (text: string): boolean => [...new Set([text, ...text.split('\n')])].some(isPrivatePart);
 
-/** The lines that a report must not repeat. A line below a key header or a flag looks like nothing alone, so its whole block goes. */
+const NAME_AT_END = new RegExp(`${SECRET_NAME}["'\`*_:：=＝\\\\\\s]*$`, 'iu');
+
+/** The lines that a report must not repeat. A line below a key header, a flag or a name looks like nothing alone. */
 export function privateBoardLines(text: string): ReadonlySet<string> {
-  const kept = [withoutSecrets(text), redactSecretAssignments(text, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true })].map(each => new Set(each.split('\n')));
-  const hidden = new Set(text.split('\n').filter(line => kept.some(lines => !lines.has(line))));
-  for (const block of text.split(/\n(?=\s*\n|- |#)/u)) if (isPrivateBoardText(block)) for (const line of block.split('\n')) hidden.add(line);
+  const lines = text.split('\n');
+  const kept = [withoutSecrets(text), withoutAssignments(text)].map(each => new Set(each.split('\n')));
+  const hidden = new Set(lines.filter(line => kept.some(each => !each.has(line))));
+  for (const block of new Set(text.split(/\n(?=\s*\n|- |#)/u))) if (isPrivateBoardText(block)) for (const line of block.split('\n')) hidden.add(line);
+  let named = false;
+  for (const line of lines) {
+    if (line.trim() === '') continue;
+    if (named) hidden.add(line);
+    named = NAME_AT_END.test(line);
+  }
   return hidden;
 }
