@@ -54,7 +54,8 @@ import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } fr
 import { fakeHc } from '../helpers/fake-hc';
 import { createServer as createSocketServer, type Socket } from 'node:net';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
-import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV } from '../../src/core/security/seat-sandbox';
+const SEAT_SANDBOX_ENV = 'REPO_HARNESS_SEAT_SANDBOX';
+const SEAT_SANDBOX_POLICY_ENV = 'REPO_HARNESS_SEAT_SANDBOX_POLICY';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { OPERATOR_HOME_BBS_PATH } from '../../src/effects/operator/bbs-home';
 import * as conversation from '../../src/effects/operator/conversation';

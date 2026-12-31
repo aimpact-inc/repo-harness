@@ -144,7 +144,7 @@ flowchart TB
   Issue --> Dispatch["rh board dispatch<br/><sub>local machine</sub>"]
   subgraph Seat["Seat in a Herdr pane (Claude · Codex · Antigravity · Pi)"]
     direction LR
-    Start["SessionStart hook<br/><sub>project context</sub>"] --> Work["Bounded work<br/><sub>task worktree, OS sandbox</sub>"]
+    Start["SessionStart hook<br/><sub>project context</sub>"] --> Work["Bounded work<br/><sub>task worktree, host permissions</sub>"]
     Work --> Guard["Agent runtime"]
     Guard --> Verify["Typecheck +<br/>affected tests"]
     Verify -->|fail| Work
@@ -178,8 +178,7 @@ opens up to three read-only council panes for one issue.
 
 - Seats take native routes first: the official `claude`, `codex` and `agy`
   CLIs. `rh seats pool` shows which models this machine can serve.
-- Managed seat launches run inside the OS seat sandbox (macOS Seatbelt,
-  Linux bwrap and Landlock). `rh seats argv <seat>` prints the exact command.
+- Each runtime controls its seat permissions. `rh seats argv <seat>` prints the exact command.
 - `rh quota` reads the rate-limit windows of each provider account, so the
   orchestrator can route work by remaining quota.
 - With local auto-pilot on (`rh autopilot start`), the attention watcher
@@ -232,7 +231,7 @@ sequenceDiagram
 | --- | --- |
 | **Session continuity** | The branch names the issue. The issue and PR carry scope and the next step, so any agent continues without the original chat. |
 | **Cloud and local profiles** | One CLI with a recorded profile. Local-only commands fail closed in the cloud with `remote_only`. |
-| **Seats** | Orchestrator, worker, review and council seats in Herdr panes, with native routes and the OS seat sandbox. |
+| **Seats** | Orchestrator, worker, review and council seats in Herdr panes, with native permissions. |
 | **Issue board** | `rh board` reads a parent issue, dispatches ready units, starts reviews, merges eligible PRs and closes out seats and worktrees. |
 | **Acceptance review** | A read-only review seat checks the PR head; receipts publish as acceptance records. |
 | **Architecture context** | ArchContext projection, module review prompts, slices, fitness rules and measured refactor findings. |

@@ -7,13 +7,12 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "os";
 import { basename, delimiter, dirname, join } from "path";
 import { GITHUB_WRITE_COMMANDS } from "../../src/core/board/seats-dispatch/seat-launch-runtimes";
-import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatCommandRules, agySeatLimits, buildSeatLaunch } from "../../src/core/board/seats-dispatch/seat-launch";
+import { agySeatLimits, buildSeatLaunch } from "../../src/core/board/seats-dispatch/seat-launch";
 import { seatPaneName, seatTabName } from "../../src/core/board/seats-dispatch/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-migration";
 import { effectiveSeatLaunch } from "../../src/cli/commands/seats-launch";
 import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
-import { SEAT_SANDBOX_SBPL_HEADER } from "../../src/effects/runtime/seat-sandbox";
 import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
 import { HANDOFF_SECTIONS, SEAT_RESET_REQUEST_TTL_MS, SEAT_SESSION_SOURCES, seatResetTranscriptBytes, isSeatSessionSource, missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetAckPath, seatResetRelaunchPath, seatResetRequestPath, seatResetSessionStartedPath, seatHandoffSteps, seatResumePrompt } from "../../src/core/board/seats-dispatch/seat-reset";
 import { WORKTREE_SECTION } from "../../src/cli/hook/session-context";
@@ -23,12 +22,10 @@ import { resolveCouncilMemberSeat } from "../../src/cli/commands/seats-runtime";
 import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, seatModelBlock, type SeatPoolProbe } from "../../src/core/board/seats-dispatch/seat-pool";
 import { applySeatsSettings, collectSeatPoolSnapshot, readSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-configuration";
-import { NATIVE_PI_AGENT_DIR_ENV } from "../../src/effects/pi-agent-dir";
 import { repoHarnessRepoIdFor } from "../../src/effects/repo-registry";
 import { classifyQuotaReading, decodeCodexRateLimitsResult } from "../../src/core/board/seats-dispatch/quota";
 import { effectiveSeatConfig, formatSeatRoutes, seatAccountQuotas } from "../../src/core/board/seats-dispatch/seat-routing";
 import { assertPiShell } from "../../src/effects/board/seats-dispatch/pi-shell";
-import { runPiUltraSeat } from "../../src/effects/board/seats-dispatch/pi-ultra-launcher";
 import { readClaudeQuota } from "../../src/effects/board/quota";
 import { buildAntigravityHooks } from "../../src/cli/installer/managed-entries";
 import { runUserUninstall } from "../../src/cli/installer/uninstall";
@@ -166,13 +163,8 @@ function withRepository(home: string, panePrefix: string | undefined, fn: (repo:
 }
 const denied = (args: string[]) => values(args, "--disallowedTools");
 const agent = (launch: { argv: string[] }) => launch.argv.slice(launch.argv.indexOf("env"));
-const IS_DARWIN = process.platform === "darwin";
-const IS_LINUX = process.platform === "linux";
-const LINUX_BWRAP_USABLE = IS_LINUX && spawnSync("bwrap", ["--ro-bind", "/", "/", "/bin/true"], { stdio: "ignore" }).status === 0;
-const EXPECTED_CODEX_EDIT_SANDBOX = IS_DARWIN ? "danger-full-access" : "workspace-write";
-const EXPECTED_CODEX_RO_SANDBOX = IS_DARWIN ? "danger-full-access" : "read-only";
-const CLAUDE_TMP_ONLY_TEMP_ARGS = IS_DARWIN ? [`CLAUDE_CODE_TMPDIR=${realpathSync(tmpdir())}`] : [];
-/** `bare` checks and drops the OS sandbox wrapper, shared unset options, and sandbox env markers. */
+const EXPECTED_CODEX_EDIT_SANDBOX = "workspace-write";
+const EXPECTED_CODEX_RO_SANDBOX = "read-only";
 const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MAILBOX_KEY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT", "-u", "REPO_HARNESS_SEAT_ROUTE",
   "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_HARNESS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
   "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS",
@@ -187,45 +179,10 @@ const UNSET_SEAT_WRAPPED = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNES
   "-u", "TELEGRAM_BOT_TOKEN", "-u", "TELEGRAM_CHAT_ID", "-u", "CLOUDFLARE_ACCOUNT_ID", "-u", "CLOUDFLARE_API_TOKEN", "-u", "OSC7577_TOKEN"];
 /** Every native `agy` launch pins its own switch, so an exported `false` cannot leave the background updater running (#3705). */
 const AGY_NO_AUTO_UPDATE = "AGY_CLI_DISABLE_AUTO_UPDATE=true";
-function unwrapSandboxPrefix(args: string[]): { readonly inner: string[]; readonly policyPath?: string } {
-  if (args[1]?.endsWith("/pi-ultra-launcher.ts")) return { inner: args.slice(3) };
-  if (args[0] === "/usr/bin/sandbox-exec") {
-    expect(args[1]).toBe("-f");
-    expect(args[2]).toMatch(/\.sb$/u);
-    return { inner: args.slice(3), policyPath: args[2] };
-  }
-  if (args[0] === "bwrap") {
-    const sep = args.indexOf("--");
-    expect(sep).toBeGreaterThan(0);
-    return { inner: args.slice(sep + 1) };
-  }
-  return { inner: args };
-}
-function stripSandboxEnv(args: string[]): string[] {
-  return args.filter(arg => !arg.startsWith("REPO_HARNESS_SEAT_SANDBOX=") && !arg.startsWith("REPO_HARNESS_SEAT_SANDBOX_POLICY="));
-}
-/**
- * A Linux orchestrator argv hides each foreign directory of the shared `/tmp` with `--tmpfs`,
- * read when the argv is built. Parallel test files add such directories between two builds,
- * so two builds are compared without the overlays that only one of them saw.
- */
-function dropUnsharedTmpOverlays(args: readonly string[], other: readonly string[]): string[] {
-  const overlay = (list: readonly string[], i: number) => list[i] === "--tmpfs" && /^\/tmp\/[^/]+$/.test(list[i + 1] ?? "");
-  const seen = new Set(other.filter((_, i) => overlay(other, i - 1)));
-  return args.filter((arg, i) => !(overlay(args, i) && !seen.has(args[i + 1]!)) && !(overlay(args, i - 1) && !seen.has(arg)));
-}
 function bare(args: string[]): unknown[] {
-  const { inner, policyPath } = unwrapSandboxPrefix(args);
-  const expectedUnset = inner.includes("REPO_HARNESS_SEAT_MAILBOX_KEY") ? UNSET_SEAT : UNSET_SEAT_WRAPPED;
-  expect(inner.slice(0, expectedUnset.length)).toEqual(expectedUnset);
-  const rest = inner.slice(expectedUnset.length);
-  if (policyPath !== undefined) {
-    expect(rest).toContain("REPO_HARNESS_SEAT_SANDBOX=darwin");
-    expect(rest).toContain(`REPO_HARNESS_SEAT_SANDBOX_POLICY=${policyPath}`);
-  } else if (args[0] === "bwrap") {
-    expect(rest).toContain("REPO_HARNESS_SEAT_SANDBOX=linux");
-  }
-  return stripSandboxEnv(rest);
+  const expectedUnset = args.includes("REPO_HARNESS_SEAT_MAILBOX_KEY") ? UNSET_SEAT : UNSET_SEAT_WRAPPED;
+  expect(args.slice(0, expectedUnset.length)).toEqual(expectedUnset);
+  return args.slice(expectedUnset.length);
 }
 
 const AGY_ORCHESTRATOR = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["gh", "mcp", "net", "read", "shell", "tasks"], fleet: [] } as const;
@@ -334,40 +291,30 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
   test("renders the exact labeled and unlabeled orchestrator argv and sends the first task once through Herdr", withAgySeat(f => {
     const task = "Private first turn";
     const labels = ["--repository-id", "1186405141"];
-    // The Linux sandbox of a printed argv mounts the mailbox socket only while the service runs.
     startLaunchedMailboxService(f.home);
     const raw = f.run(["argv", "orchestrator", ...labels, "--json"]);
     expect(raw.status, raw.stderr).toBe(0);
     const labeled = childJson(raw);
     expect(labeled.argv).not.toContain("--add-dir");
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
-    const rules = agySeatCommandRules("orchestrator", AGY_ORCHESTRATOR);
-    const settings = { trustedWorkspaces: [f.cwd], permissions: {
-      allow: rules.allow.map(command => `command(${command})`),
-      deny: [...rules.deny.map(command => `command(${command})`), "write_file(*)"],
-    } };
-    expect(AGY_READONLY_COMMAND_PREFIXES.some(prefix => "rh board --parent 123 merge".startsWith(prefix))).toBe(false);
-    expect(AGY_WORKER_COMMAND_PREFIXES.some(prefix => ["git", "gh", "hc", "rh"].includes(prefix))).toBe(false);
-    expect(AGY_READONLY_COMMAND_PREFIXES.some(prefix => ["git", "gh", "hc", "rh"].includes(prefix))).toBe(false);
-    const executable = [f.agy, "--dangerously-skip-permissions", "--model", "gemini-4-neon-high",
+    const settings = { trustedWorkspaces: [f.cwd], permissions: { deny: ["write_file(*)"] } };
+    const executable = [f.agy, "--model", "gemini-4-neon-high",
       "--settings", JSON.stringify(settings)];
     const seatEnv = ["REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_TOOLS=gh,mcp,net,read,shell,tasks"];
-    expect(stripSandboxEnv(agent(labeled))).toEqual([...UNSET_SEAT_WRAPPED, ...seatEnv, "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
+    expect(agent(labeled)).toEqual([...UNSET_SEAT_WRAPPED, ...seatEnv, "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
       "REPO_HARNESS_SEAT_MODEL=gemini-4-neon-high", AGY_NO_AUTO_UPDATE, ...executable]);
     expect(labeled.brief).toContain("Never read auth or credential files.");
     const unlabeled = f.run(["argv", "orchestrator", "--json"]);
     expect(unlabeled.status, unlabeled.stderr).toBe(0);
     const unlabeledArgv = childJson(unlabeled).argv as string[];
-    if (IS_DARWIN) expect(unlabeledArgv[0]).toBe("/usr/bin/sandbox-exec");
-    if (IS_LINUX) expect(unlabeledArgv[0]).toBe("bwrap");
     expect(bare(unlabeledArgv)).toEqual([...seatEnv, AGY_NO_AUTO_UPDATE, ...executable]);
     expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
     const opened = f.run([...agyTabArgs(f.cwd, task), ...labels]);
     expect(opened.status, opened.stderr).toBe(0);
     const sent = JSON.parse(readFileSync(f.tab, "utf8"));
     const printed = [...labeled.argv, "-i", task];
-    expect({ ...sent, argv: dropUnsharedTmpOverlays(sent.argv, printed) }).toEqual({ name: labeled.tab, space: "sp1", folder: f.cwd,
-      focus: false, argv: dropUnsharedTmpOverlays(printed, sent.argv) });
+    expect({ ...sent, argv: sent.argv }).toEqual({ name: labeled.tab, space: "sp1", folder: f.cwd,
+      focus: false, argv: printed });
     expect(opened.stdout).not.toContain(task);
     expect(childJson(opened).placement).toEqual({ tab: "tb1", terminal: "t9" });
   }));
@@ -378,16 +325,14 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     const raw = f.run(["argv", seat, "--json"], inherited);
     expect(raw.status, raw.stderr).toBe(0);
     const argv = childJson(raw).argv as string[];
-    if (IS_DARWIN) expect(argv[0]).toBe("/usr/bin/sandbox-exec");
-    if (IS_LINUX) expect(argv[0]).toBe("bwrap");
     const innerArgv = agent({ argv });
     expect(innerArgv.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
     expect(argv).toContain(AGY_NO_AUTO_UPDATE);
     // The stub exits 93 for any argv other than its probe and catalog answers, and records the switch every time.
-    const execArgv = IS_LINUX && !LINUX_BWRAP_USABLE ? innerArgv : argv;
+    const execArgv = argv;
     const launched = spawnSync(execArgv[0]!, execArgv.slice(1), { env: { ...f.env, ...inherited }, encoding: "utf8" });
     expect(launched.status).toBe(93);
-    expect(f.agyInvocations().some(call => call[0] === "--dangerously-skip-permissions")).toBe(true);
+    expect(f.agyInvocations().some(call => call[0] === "--model")).toBe(true);
     const observed = f.agyAutoUpdateValues();
     expect(observed.length).toBeGreaterThan(1);
     expect(observed.every(value => value === "true")).toBe(true);
@@ -410,7 +355,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(f.agyInvocations()).toHaveLength(calls.length);
   }));
 
-  test("renders the native orchestrator argv, command rules and read-only edit scope", withAgySeat(f => {
+  test("renders the native orchestrator argv and read-only edit scope", withAgySeat(f => {
     f.configure();
     const raw = f.run(["argv", "orchestrator", "--repository-id", "1186405141", "--json"]);
     expect(raw.status, raw.stderr).toBe(0);
@@ -425,15 +370,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(launch.brief).toContain("Never edit repository files.");
     expect(launch.brief).toContain("triage queue in your own scratch files under /tmp");
     const { permissions } = JSON.parse(argv[argv.indexOf("--settings") + 1]);
-    expect(permissions.allow).toEqual(expect.arrayContaining([
-      "command(rh board attention)", "command(rh board dispatch)", "command(rh board review)",
-      "command(rh seats launch)", "command(rh publication merge)", "command(rh review collect)",
-      "command(rh worktrees clean)", "command(git worktree list)", "command(gh issue edit)", "command(gh run rerun)",
-    ]));
-    expect(permissions.deny).toEqual([
-      "command(git reset --hard)", "command(git clean)", "command(gh release create)",
-      "command(npm publish)", "command(bun publish)", "write_file(*)",
-    ]);
+    expect(permissions).toEqual({ deny: ["write_file(*)"] });
   }));
 
   test("the native agy orchestrator can write and hash a handoff through its CLI", withAgySeat(f => {
@@ -446,8 +383,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
       expect(launch.status, launch.stderr).toBe(0);
       const argv = agent(childJson(launch));
       const { permissions } = JSON.parse(argv[argv.indexOf("--settings") + 1]);
-      expect(permissions.allow).toContain("command(rh seats handoff)");
-      expect(permissions.deny).not.toContain("command(rh seats handoff)");
+      expect(permissions.allow).toBeUndefined();
       expect(argv).not.toContain("--add-dir");
       expect(argv).not.toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
       expect(permissions.deny).toContain("write_file(*)");
@@ -656,17 +592,17 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "orchestrator", reposit
     })(),
   );
 
-  test("native agy workers carry gh-aware command rules", withAgySeat(f => {
+  test("native agy workers do not grant shell commands", withAgySeat(f => {
     f.configure(workerMap(AGY_WORKER, AGY_WORKER_NO_GH));
     const raw = f.run(["argv", "worker-neon-high", "--repository-id", "1186405141", "--issue", "3377", "--parent", "3375", "--json"]);
     expect(raw.status, raw.stderr).toBe(0);
     const worker = childJson(raw);
-    const workerAgentArgs = stripSandboxEnv(agent(worker));
+    const workerAgentArgs = agent(worker);
     expect(workerAgentArgs.slice(0, UNSET_SEAT_WRAPPED.length)).toEqual(UNSET_SEAT_WRAPPED);
     expect(workerAgentArgs.slice(UNSET_SEAT_WRAPPED.length, UNSET_SEAT_WRAPPED.length + 6)).toEqual([
       "REPO_HARNESS_SEAT=worker-neon-high", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_HARNESS=guided", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", AGY_NO_AUTO_UPDATE, f.agy,
     ]);
-    expect(worker.argv).toContain("--dangerously-skip-permissions");
+    expect(worker.argv).not.toContain("--dangerously-skip-permissions");
     expect(worker.argv).not.toContain("--mode");
     expect(worker.argv).not.toContain("accept-edits");
     expect(worker.argv).not.toContain("--add-dir");
@@ -680,39 +616,18 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "orchestrator", reposit
     expect(worker.brief).toContain("Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.");
     expect(worker.brief).not.toContain("When Stop requests a handoff");
     const parsedSettings = JSON.parse(worker.argv[worker.argv.indexOf("--settings") + 1]);
-    expect(parsedSettings.permissions.allow).toEqual(expect.arrayContaining([
-      "command(hc ls)", "command(hc send)",
-      "command(bun)", "command(git commit)", "command(git push)", "command(gh pr create)", "command(gh run rerun)",
-      ...[
-        "rh arch projection status", "rh arch projection slice", "rh arch prepare", "rh arch checkpoint", "rh arch complete",
-        "rh arch verify", "rh arch debt", "rh arch refactor verify", "rh arch refactor resolve",
-        "rh doctor", "rh quota", "rh seats pool", "rh mail", "rh ask", "rh run", "bash scripts/check-ci.sh",
-        "git worktree list", "git merge-tree",
-        "git restore --staged -- ./", "git mv -- ./", "git stash push", "git stash list", "git stash show",
-      ].map(command => `command(${command})`),
-    ]));
-    expect(parsedSettings.permissions.deny).not.toContain("command(git push)");
-    expect(parsedSettings.permissions.deny).not.toContain("write_file(*)");
-    expect(parsedSettings.permissions.deny).toContain("mcp(*)");
-    expect(parsedSettings.permissions.deny).toEqual(expect.arrayContaining([
-      "command(rh publication merge)", "command(rh board merge)", "command(gh pr merge)", "command(gh release create)",
-      "command(gh issue close)", "command(git reset --hard)", "command(git clean)",
-    ]));
+    expect(parsedSettings.permissions).toEqual({ deny: ["mcp(*)"] });
     expect(worker.limits).toEqual(agySeatLimits("worker-neon-high", AGY_WORKER));
     expect(worker.limits.some((limit: { subject: string }) => limit.subject === "edit" || limit.subject === "gh")).toBe(false);
 
-    // Worker with gh disabled denies git push and gh pr create and reports gh: common_commands.
     const noGhRaw = f.run(["argv", "worker-helium-xhigh", "--repository-id", "1186405141", "--issue", "3377", "--json"]);
     expect(noGhRaw.status, noGhRaw.stderr).toBe(0);
     const noGh = childJson(noGhRaw);
     expect(noGh.argv[noGh.argv.indexOf("--model") + 1]).toBe("gemini-helium-xhigh");
     expect(noGh.argv[noGh.argv.indexOf("--effort") + 1]).toBe("xhigh");
     const noGhSettings = JSON.parse(noGh.argv[noGh.argv.indexOf("--settings") + 1]);
-    expect(noGhSettings.permissions.allow).not.toContain("command(git push)");
-    expect(noGhSettings.permissions.allow).not.toContain("command(gh pr create)");
-    expect(noGhSettings.permissions.allow).not.toContain("command(gh run rerun)");
-    expect(noGhSettings.permissions.deny).toEqual(expect.arrayContaining(["command(git push)", "command(gh pr create)", "command(gh pr merge)", "command(gh run rerun)", "command(git reset --hard)"]));
-    expect(noGh.limits).toContainEqual({ subject: "gh", level: "common_commands" });
+    expect(noGhSettings.permissions).toEqual({ deny: ["mcp(*)"] });
+    expect(noGh.limits).toContainEqual({ subject: "gh", level: "instructions_only" });
     expect(noGh.limits.some((limit: { subject: string }) => limit.subject === "edit")).toBe(false);
   }));
 
@@ -783,8 +698,7 @@ try {
     ]));
     expect(gk.brief).toContain("Do not edit files.");
     const parsedSettings = JSON.parse(gk.argv[gk.argv.indexOf("--settings") + 1]);
-    expect(parsedSettings.permissions.allow).not.toContain("command(rh seats council)");
-    expect(parsedSettings.permissions.deny).toEqual(expect.arrayContaining(["command(rh publication merge)", "command(rh board merge)", "command(gh pr merge)", "command(git reset --hard)"]));
+    expect(parsedSettings.permissions).toEqual({ deny: ["write_file(*)", "mcp(*)"] });
 
     // Removing hooks still blocks the launch.
     rmSync(f.hooks);
@@ -817,8 +731,7 @@ try {
     expect(tabArg.argv).not.toContain("--agent");
     expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
     const parsedSettings = JSON.parse(tabArg.argv[tabArg.argv.indexOf("--settings") + 1]);
-    expect(parsedSettings.permissions.allow).not.toContain("command(rh seats council)");
-    expect(parsedSettings.permissions.deny).toEqual(expect.arrayContaining(["command(rh publication merge)", "command(rh board merge)", "command(gh pr merge)", "command(git reset --hard)"]));
+    expect(parsedSettings.permissions).toEqual({ deny: ["write_file(*)", "mcp(*)"] });
 
     // Herdr failure redacts the private task in stderr.
     const failed = f.run(["council", "--issue", "3377", "--members", "carbon", "--qualifier", "b", "--repository-id", "1186405141", "--question", "Secret focus?"], { AGY_HERDR_FAIL: "1" });
@@ -997,80 +910,6 @@ try {
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
   }));
 
-  test.each([
-    "git worktree remove --force ../dirty", "git worktree remove ../dirty --force", "git worktree remove ../dirty -f",
-    "git restore -- src/file.ts", "git restore --staged --worktree src/file.ts", "git restore --staged src/file.ts --worktree",
-    "git restore --staged --no-staged src/file.ts", "git rm -f src/file.ts", "git rm --force src/file.ts", "git rm src/file.ts --force",
-    "git stash drop stash@{0}", "git stash clear",
-    "git checkout -- src/file.ts", "git checkout -f main", "git checkout main --force",
-    "git switch -f main", "git switch main --discard-changes", "git switch --discard-changes main",
-    "git mv src/file.ts dst.ts --force", "git merge --abort",
-  ])("an agy worker needs approval for %s", command => {
-    const { allow } = agySeatCommandRules("worker-neon-high", AGY_WORKER);
-    expect(allow.find(prefix => command.startsWith(prefix))).toBeUndefined();
-  });
-
-  test("an agy worker needs approval for submodule removal and worktree creation or pruning", () => {
-    const { allow } = agySeatCommandRules("worker-neon-high", AGY_WORKER);
-    for (const command of ["git rm -- ./submodule", "git worktree add -B existing ../checkout", "git worktree prune"]) {
-      expect(allow.find(prefix => command.startsWith(prefix))).toBeUndefined();
-    }
-  });
-
-  test("an agy orchestrator needs approval for commands outside the coordinator grants", () => {
-    const { allow } = agySeatCommandRules("orchestrator", AGY_ORCHESTRATOR);
-    for (const command of [
-      "git worktree add -B existing ../checkout", "git worktree prune", "rh worktrees prune",
-      "git push origin topic --force-with-lease", "git push origin --delete topic", "git push origin topic",
-      "gh api repos/org/repo", "gh issue delete 42", "gh run delete 42", "gh pr merge 42 --admin",
-      "rh board --parent 42 merge", "hc keys t1", "hc run --help",
-    ]) {
-      expect(allow.find(prefix => command.startsWith(prefix)), command).toBeUndefined();
-    }
-  });
-
-  test("an agy orchestrator needs approval for Git commands that can write output files", () => {
-    const { allow } = agySeatCommandRules("orchestrator", AGY_ORCHESTRATOR);
-    for (const subcommand of ["diff", "log", "show"]) {
-      const prefix = `git ${subcommand}`;
-      const output = `${prefix} --output=/tmp/existing-user-file`;
-      expect(allow.some(rule => prefix.startsWith(rule) || output.startsWith(rule)), output).toBe(false);
-    }
-  });
-
-  test("a native agy council cannot write a seat handoff", () => {
-    const { allow } = agySeatCommandRules("council", AGY_FALLBACK);
-    expect(allow.some(prefix => "rh seats handoff".startsWith(prefix))).toBe(false);
-  });
-
-  test("Antigravity grants rh seats use to the orchestrator and requires approval for read-only seats and workers", () => {
-    const command = "rh seats use reviewer claude/opus --issue 3925";
-    const allows = (rules: ReturnType<typeof agySeatCommandRules>) => rules.allow.some(prefix => command.startsWith(prefix));
-    expect([
-      allows(agySeatCommandRules("orchestrator", AGY_ORCHESTRATOR)),
-      allows(agySeatCommandRules("reviewer", AGY_FALLBACK)),
-      allows(agySeatCommandRules("worker-helium-xhigh", AGY_WORKER_NO_GH)),
-    ]).toEqual([true, false, false]);
-  });
-
-  test("agySeatCommandRules refuses bare command names and mutation-capable prefixes across all allowed seats", () => {
-    for (const [seat, config] of [
-      ["council", AGY_FALLBACK],
-      ["gatekeeper", AGY_FALLBACK],
-      ["worker-neon-high", AGY_WORKER],
-      ["worker-helium-xhigh", AGY_WORKER_NO_GH],
-    ] as const) {
-      const rules = agySeatCommandRules(seat, config);
-      for (const prefix of rules.allow) {
-        expect(["git", "gh", "hc", "rh", "bash", "sh", "gh api", "rh board --parent"]).not.toContain(prefix);
-      }
-      expect(rules.deny).toEqual(expect.arrayContaining(["rh publication merge", "rh board merge", "gh pr merge", "git reset --hard"]));
-      if (seat === "council" || seat === "gatekeeper") {
-        expect(rules.allow).not.toContain("rh arch refactor decide");
-        expect(rules.deny).toContain("rh arch refactor decide");
-      }
-    }
-  });
 
   test("a Claude seat with shell denies the GitHub write commands only without gh", () => {
     const writes = GITHUB_WRITE_COMMANDS.map(command => `Bash(${command} *)`);
@@ -1101,7 +940,6 @@ try {
       if (config.runtime === "pi") expect(result.argv).not.toContain("--no-skills");
     }
 
-    expect(agySeatCommandRules("orchestrator", AGY_ORCHESTRATOR).allow).toContain("herdr-app ls");
 
     const claudeReviewer = buildSeatLaunch("reviewer", { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] }, "seats", []);
     expect(tools([...claudeReviewer.argv])).not.toContain("Skill");
@@ -1123,7 +961,7 @@ try {
       ["gatekeeper", AGY_FALLBACK, ["write_file(*)", "mcp(*)"]],
     ] as const) {
       const result = buildSeatLaunch(seat, config, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd } });
-      expect(result.argv, seat).toContain("--dangerously-skip-permissions");
+      expect(result.argv, seat).not.toContain("--dangerously-skip-permissions");
       expect(result.argv, seat).not.toContain("--mode");
       expect(result.argv, seat).not.toContain("accept-edits");
       expect(result.argv, seat).not.toContain("--agent");
@@ -1131,40 +969,31 @@ try {
         `REPO_HARNESS_SEAT=${seat}`, `REPO_HARNESS_SEAT_TOOLS=${config.tools.join(",")}`,
       ]);
       const settings = JSON.parse(result.argv[result.argv.indexOf("--settings") + 1]!);
-      const rules = agySeatCommandRules(seat, config);
-      expect(settings, seat).toEqual({
-        trustedWorkspaces: [cwd],
-        permissions: {
-          allow: rules.allow.map(command => `command(${command})`),
-          deny: [...rules.deny.map(command => `command(${command})`), ...toolDenials],
-        },
-      });
+      expect(settings, seat).toEqual({ trustedWorkspaces: [cwd], permissions: { deny: toolDenials } });
     }
   });
 
-  test("rh seats argv emits honest agy limit lines under --dangerously-skip-permissions", withAgySeat(f => {
+  test("rh seats argv emits honest agy limit lines with host-native permissions", withAgySeat(f => {
     expect(agySeatLimits("worker-neon-high", AGY_WORKER)).toEqual([
       { subject: "tasks", level: "instructions_only" },
       { subject: "schedule", level: "instructions_only" },
       { subject: "mcp", level: "common_commands" },
       { subject: "fleet", level: "instructions_only" },
-      { subject: "hook", level: "common_commands" },
     ]);
     expect(agySeatLimits("council", AGY_FALLBACK)).toEqual([
       { subject: "edit", level: "common_commands" },
       { subject: "tasks", level: "instructions_only" },
       { subject: "schedule", level: "instructions_only" },
       { subject: "mcp", level: "common_commands" },
-      { subject: "gh", level: "common_commands" },
+      { subject: "gh", level: "instructions_only" },
       { subject: "fleet", level: "instructions_only" },
-      { subject: "hook", level: "common_commands" },
     ]);
 
     f.configure();
     const plain = f.run(["argv", "orchestrator"]);
     expect(plain.status, plain.stderr).toBe(0);
     const parsedArgv = childJson(plain) as string[];
-    expect(parsedArgv).toContain("--dangerously-skip-permissions");
+    expect(parsedArgv).not.toContain("--dangerously-skip-permissions");
     expect(parsedArgv).not.toContain("--mode");
     expect(parsedArgv).not.toContain("accept-edits");
     expect(parsedArgv).toContain("--settings");
@@ -1173,7 +1002,6 @@ try {
       "limit edit: common_commands",
       "limit schedule: instructions_only (written into the launch instructions only)",
       "limit fleet: instructions_only (written into the launch instructions only)",
-      "limit hook: common_commands",
     ]);
   }));
 });
@@ -1614,270 +1442,6 @@ describe("rh seats argv", () => {
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, fast: routeList(id) } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route fast: none (chatgpt exhausted)");
   });
 
-  test.each([
-    ["darwin", "steady"],
-    ["linux", "steady"],
-    ["darwin", "transient refresh failure"],
-    ["darwin", "sleep past deadline recovers"],
-    ["darwin", "refresh failure past deadline"],
-    ["darwin", "exit during refresh"],
-    ["darwin", "native extensions"],
-    ["linux", "native extensions"],
-  ] as const)("Google AI Ultra launcher rotates an access-only bearer outside the %s sandbox (%s)", async (platform, scenario) => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-")));
-    const home = join(root, "home");
-    const state = join(home, ".repo-harness", "pi-seats");
-    const scratch = join(root, "scratch");
-    const repo = join(root, "repo");
-    const native = join(home, ".pi", "agent");
-    const nativeStore = join(native, "synthetic-provider-store");
-    const finished = join(root, "finished");
-    for (const path of [join(native, "sessions"), scratch, repo, state]) mkdirSync(path, { recursive: true, mode: 0o700 });
-    const nativeRecord = JSON.stringify({ "google-ai-ultra": { refresh: "synthetic-refresh-secret" } });
-    writeFileSync(nativeStore, nativeRecord);
-    symlinkSync(nativeStore, join(native, "auth.json"));
-    for (const dir of [join(native, "npm", "node_modules", "demo"), join(native, "bin"), join(native, "skills", "in-root"), join(home, "local-pkg"), join(home, "real-skill")]) mkdirSync(dir, { recursive: true });
-    symlinkSync(join(home, "real-skill"), join(home, "outside-skill"));
-    writeFileSync(join(native, "AGENTS.md"), "global context\n");
-    writeFileSync(join(home, "local-pkg", ".env"), "SYNTHETIC=1\n");
-    writeFileSync(join(native, "mcp-auth.json"), "{}\n");
-    const realExtensions = join(home, "real-extensions");
-    const hasExtensions = scenario === "native extensions";
-    if (hasExtensions) {
-      mkdirSync(join(realExtensions, "demo"), { recursive: true });
-      writeFileSync(join(realExtensions, "demo", ".env"), "SYNTHETIC=1\n");
-      symlinkSync(realExtensions, join(native, "extensions"));
-    }
-    const packages = ["../../local-pkg", "npm:demo", { source: "../../filtered-pkg", extensions: [] }];
-    const skills = ["../../outside-skill", "skills/in-root", "~/home-skill", "!skills/in-root/old"];
-    writeFileSync(join(native, "settings.json"), JSON.stringify({ theme: "dark", packages, skills }));
-    const pi = join(root, "pi");
-    writeFileSync(pi, `#!/bin/sh
-[ "$PI_CODING_AGENT_DIR" = "$TEST_NATIVE_PI" ] || exit 2
-if [ "$*" = list ]; then
-  [ "$PI_OFFLINE" = 1 ] || exit 5
-  printf '%s\\n' 'User packages:' '  ../../local-pkg' '    ${join(home, "local-pkg")}' '  npm:demo' '    ${join(native, "npm", "node_modules", "demo")}' '  ../../filtered-pkg (filtered)' '    ${join(home, "filtered-pkg")}'
-  exit 0
-fi
-[ "$*" = 'auth print-bearer-token --provider google-ai-ultra --min-expiry 15m' ] || exit 3
-if [ -f "$TEST_REFRESHED" ]; then
-  if [ -n "$TEST_FAIL_ALWAYS" ]; then
-    exit 4
-  fi
-  if [ -n "$TEST_FAIL_ONCE" ] && [ ! -f "$TEST_FAIL_ONCE" ]; then
-    touch "$TEST_FAIL_ONCE"
-    exit 4
-  fi
-  if [ -n "$TEST_BLOCK_REFRESH" ]; then
-    printf '%s\\n' "$$" > "$TEST_BLOCK_REFRESH"
-    exec /bin/sleep 30
-  fi
-  printf '%s\\n' synthetic-second-access
-else
-  touch "$TEST_REFRESHED" && printf '%s\\n' synthetic-first
-fi
-`, { mode: 0o700 });
-    const argv = ["env", platform === "darwin" ? pi : "pi", "--provider", "google-ai-ultra", "--model", "gemini-helium"];
-    const path = [...(platform === "darwin" ? [] : [root]), "/usr/bin", "/bin"].join(delimiter);
-    const transient = scenario === "transient refresh failure";
-    const sleepPastDeadline = scenario === "sleep past deadline recovers";
-    const deadlineExhausted = scenario === "refresh failure past deadline";
-    const blockedRefresh = scenario === "exit during refresh" ? join(root, "refresh-pid") : undefined;
-    const env = { HOME: home, PATH: path, TEST_NATIVE_PI: native, TEST_REFRESHED: join(root, "refreshed"),
-      ...(transient ? { TEST_FAIL_ONCE: join(root, "failed-once") } : {}),
-      ...(deadlineExhausted ? { TEST_FAIL_ALWAYS: "1" } : {}),
-      ...(blockedRefresh ? { TEST_BLOCK_REFRESH: blockedRefresh } : {}) };
-    let stagedRoot = "";
-    let bearer = "";
-    let rotations = 0;
-    let fakeNow = 1_000;
-    try {
-      const gone = spawn("/bin/sh", ["-c", "exit 0"]);
-      await once(gone, "exit");
-      const stale = mkdtempSync(join(state, `rh-pi-seat-${gone.pid!}-`));
-      const live = mkdtempSync(join(state, `rh-pi-seat-${process.pid}-`));
-      const link = join(state, `rh-pi-seat-${gone.pid!}-linked`);
-      symlinkSync(native, link);
-      writeFileSync(join(stale, "synthetic-bearer"), "synthetic-orphan");
-      const run = () => runPiUltraSeat({ sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform },
-        agentDirectory: native, piIndex: 1, requiresZaiEnvAuth: false }, argv, env, {
-        now: () => fakeNow,
-        startSeat(command, args, options) {
-          const agent = args.find(arg => arg.startsWith("PI_CODING_AGENT_DIR="))!.slice("PI_CODING_AGENT_DIR=".length);
-          expect(args).toContain(`${NATIVE_PI_AGENT_DIR_ENV}=${native}`);
-          stagedRoot = dirname(agent);
-          expect(dirname(stagedRoot)).toBe(state);
-          expect(existsSync(stale)).toBe(false);
-          expect(existsSync(live)).toBe(true);
-          expect(lstatSync(link).isSymbolicLink()).toBe(true);
-          bearer = join(stagedRoot, "bearer", "token.json");
-          for (const name of ["npm", "bin", "AGENTS.md"]) expect(readlinkSync(join(agent, name))).toBe(join(native, name));
-          expect(existsSync(join(agent, "mcp-auth.json"))).toBe(false);
-          const stagedExtensions = join(agent, "extensions");
-          expect(existsSync(stagedExtensions)).toBe(hasExtensions);
-          if (hasExtensions && platform === "darwin") expect(readlinkSync(stagedExtensions)).toBe(realExtensions);
-          const stagedSettings = join(agent, "settings.json");
-          expect(lstatSync(stagedSettings).isFile()).toBe(true);
-          expect(statSync(stagedSettings).mode & 0o777).toBe(0o400);
-          expect(JSON.parse(readFileSync(stagedSettings, "utf8"))).toEqual({ theme: "dark",
-            packages: [join(home, "local-pkg"), "npm:demo", { source: join(home, "filtered-pkg"), extensions: [] }],
-            skills: [join(home, "real-skill"), ...skills.slice(1)] });
-          const emptyAuth = join(agent, "auth.json");
-          expect(statSync(emptyAuth).size).toBe(3);
-          expect(statSync(emptyAuth).mode & 0o777).toBe(0o400);
-          expect(statSync(bearer).mode & 0o777).toBe(0o600);
-          expect(statSync(bearer).size).toBe("synthetic-first".length);
-          const { providers } = JSON.parse(readFileSync(join(agent, "models.json"), "utf8"));
-          expect(providers["google-ai-ultra"]).toEqual({ apiKey: `!/bin/cat '${bearer}'`, authHeader: true });
-          expect(JSON.stringify([args, options.env, providers])).not.toMatch(/synthetic-(?:refresh|first|second)/u);
-          if (platform === "darwin") {
-            expect(command).toBe("/usr/bin/sandbox-exec");
-            const policy = readFileSync(args[1]!, "utf8");
-            const [writes, reads] = policy.split("(deny file-read-data");
-            const deniedWrites = writes!.split("(deny file-write*").at(-1);
-            expect(deniedWrites).toContain(`(literal "${emptyAuth}")`);
-            expect(deniedWrites).toContain(`(subpath "${dirname(bearer)}")`);
-            const [deniedReads, allowedReads] = reads!.split("(allow file-read-data");
-            expect(deniedReads).toContain(`(literal "${nativeStore}")`);
-            expect(allowedReads).not.toContain(native);
-            expect(allowedReads).toContain(`(literal "${bearer}")`);
-          } else {
-            expect(command).toBe("bwrap");
-            const mounts = args.join("\n");
-            expect(mounts).toContain(`--ro-bind\n/dev/null\n${nativeStore}`);
-            expect(mounts).toContain(`--ro-bind\n${dirname(bearer)}\n${dirname(bearer)}`);
-            expect(mounts).toContain(`--ro-bind-try\n${emptyAuth}\n${emptyAuth}`);
-            expect(mounts).toContain(`--ro-bind\n/dev/null\n${join(home, "local-pkg", ".env")}`);
-            const mountTargets = args.flatMap((arg, index) => /^--(?:ro-)?bind/u.test(arg) ? [args[index + 2]!] : []);
-            for (const target of mountTargets.filter(path => path.startsWith(`${stagedRoot}/`))) {
-              expect(lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() ?? false).toBe(false);
-            }
-            if (hasExtensions) {
-              const writableAgent = mounts.indexOf(`--bind\n${agent}\n${agent}`);
-              expect(writableAgent).toBeGreaterThan(-1);
-              for (const path of [realExtensions, stagedExtensions]) {
-                const bind = mounts.indexOf(`--ro-bind\n${realExtensions}\n${path}\n`);
-                expect(bind).toBeGreaterThan(writableAgent);
-                expect(mounts.indexOf(`--ro-bind\n/dev/null\n${join(path, "demo", ".env")}`)).toBeGreaterThan(bind);
-              }
-            }
-            for (const grant of ["local-pkg", "real-skill"]) expect(mounts).toContain(`${join(home, grant)}\n${join(home, grant)}`);
-          }
-          return spawn("/bin/sh", ["-c", 'while [ ! -s "$1" ] && [ ! -f "$2" ]; do sleep .01; done', "sh", blockedRefresh ?? finished, finished]);
-        },
-        async waitForRefresh(signal, delayMs) {
-          if (rotations++ === 0) {
-            if (sleepPastDeadline || deadlineExhausted) fakeNow += 20 * 60_000;
-            return;
-          }
-          if (transient && rotations === 2) {
-            expect(delayMs).toBe(5_000);
-            expect(statSync(bearer).size).toBe("synthetic-first".length);
-            return;
-          }
-          if (transient || sleepPastDeadline) expect(delayMs).toBe(5 * 60_000);
-          expect(statSync(bearer).size).toBe("synthetic-second-access".length);
-          writeFileSync(finished, "");
-          await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
-        },
-      });
-      if (deadlineExhausted) {
-        await expect(run()).rejects.toThrow(/pi_ultra_refresh_window_closed/u);
-      } else {
-        expect(await run()).toBe(0);
-      }
-      if (blockedRefresh !== undefined) {
-        const pid = Number(readFileSync(blockedRefresh, "utf8"));
-        expect(pid).toBeGreaterThan(0);
-        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
-      }
-      expect(existsSync(stagedRoot)).toBe(false);
-      expect(readFileSync(nativeStore, "utf8")).toBe(nativeRecord);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 10_000);
-
-  test.each([
-    ["a resource path that names the native directory", { skills: [".."] }, undefined],
-    ["a pattern that leaves the agent directory", { prompts: ["!../shared/*.md"] }, undefined],
-    ["a resource path that names HOME", { skills: ["../.."] }, undefined],
-    ["a resource path that names another host's directory", { skills: ["../../.codex"] }, undefined],
-    ["a resource path that holds the real MCP auth store", { skills: ["../../vault"] }, ["mcp-auth.json", "vault/store"]],
-    ["a linked agent entry that names another host's directory", {}, ["skills", ".codex"]],
-  ] as const)("Google AI Ultra launcher refuses %s", async (_case, settings, link) => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-settings-")));
-    const home = join(root, "home");
-    const native = join(home, ".pi", "agent");
-    for (const path of [native, join(root, "scratch"), join(root, "repo"), join(home, ".repo-harness", "pi-seats")]) mkdirSync(path, { recursive: true, mode: 0o700 });
-    for (const dir of [".codex", "vault/store"]) mkdirSync(join(home, dir), { recursive: true });
-    if (link !== undefined) symlinkSync(join(home, link[1]), join(native, link[0]));
-    writeFileSync(join(native, "settings.json"), JSON.stringify(settings));
-    const pi = join(root, "pi");
-    writeFileSync(pi, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-    try {
-      await expect(runPiUltraSeat({
-        sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: join(root, "scratch"), repoRoot: join(root, "repo"), platform: "darwin" },
-        agentDirectory: native, piIndex: 1, requiresZaiEnvAuth: false,
-      }, ["env", pi, "--provider", "google-ai-ultra", "--model", "gemini-4-hydrogen"], {
-        HOME: home, PATH: ["/usr/bin", "/bin"].join(delimiter),
-      })).rejects.toThrow(/pi_ultra_unsafe_settings_path/u);
-      expect(readdirSync(join(home, ".repo-harness", "pi-seats"))).toEqual([]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("Google AI Ultra launcher reports pi_ultra_refresh_failed when native auth.json is absent", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-missing-auth-")));
-    const home = join(root, "home");
-    const scratch = join(root, "scratch");
-    const repo = join(root, "repo");
-    const native = join(home, ".pi", "agent");
-    for (const path of [native, scratch, repo, join(home, ".repo-harness", "pi-seats")]) mkdirSync(path, { recursive: true, mode: 0o700 });
-    const pi = join(root, "pi");
-    writeFileSync(pi, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-    try {
-      await expect(runPiUltraSeat({
-        sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform: "darwin" },
-        agentDirectory: native, piIndex: 1, requiresZaiEnvAuth: false,
-      }, ["env", pi, "--provider", "google-ai-ultra", "--model", "gemini-helium"], {
-        HOME: home, PATH: ["/usr/bin", "/bin"].join(delimiter),
-      })).rejects.toThrow(/pi_ultra_refresh_failed/u);
-      expect(readdirSync(join(home, ".repo-harness", "pi-seats"))).toEqual([]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("a subsequent Pi launch uses the native agent directory inherited from an Ultra seat", () => {
-    withHome(PI_ULTRA_SEATS, home => {
-      const native = join(home, "custom-pi");
-      mkdirSync(native);
-      writeFileSync(join(native, "settings.json"), JSON.stringify({ shellPath: join(home, "good-shell") }));
-      const staged = join(home, ".repo-harness", "pi-seats", "rh-pi-seat-123-abcdef", "agent");
-      const env = { ...registryEnv(home), PI_CODING_AGENT_DIR: staged, [NATIVE_PI_AGENT_DIR_ENV]: native };
-      const probeLog = join(home, "unexpected-pi-probe");
-      const bin = join(home, "bin");
-      mkdirSync(bin);
-      writeFileSync(join(bin, "pi"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(probeLog)}, 'unexpected auth check');\n`, { mode: 0o755 });
-      expect(collectSeatPoolSnapshot({ ...env, PATH: bin }).probes.find(p => p.id === "pi")?.piProviders?.["google-ai-ultra"]).toBe("unknown");
-      expect(existsSync(probeLog)).toBe(false);
-
-      const ultra = run(env, ["worker-pi-neon-high", "--json"]);
-      expect(ultra.status, ultra.stderr).toBe(0);
-      const plan = JSON.parse(childJson(ultra).argv[2]);
-      expect(plan.agentDirectory).toBe(native);
-      expect(plan.sandbox.hostConfigDir).toBe(native);
-
-      const otherPi = run(env, ["worker-glm-flash-default", "--json"]);
-      expect(otherPi.status, otherPi.stderr).toBe(0);
-      expect(childJson(otherPi).argv).toEqual(expect.arrayContaining([
-        NATIVE_PI_AGENT_DIR_ENV, `PI_CODING_AGENT_DIR=${native}`,
-      ]));
-    });
-  });
-
   test("Google AI Ultra refuses a configured fleet before writing roles or starting Pi", () => {
     withHome(withWorker(PI_ULTRA_SEATS, PI_ULTRA_WORKER_NEON), home => {
       const result = run({ HOME: home, ZAI_API_KEY: "" }, ["worker-pi-neon-high", "--json"]);
@@ -1901,7 +1465,7 @@ fi
       expect(status, stderr).toBe(0);
       expect(stdout).not.toContain(key);
       const launch = JSON.parse(stdout);
-      expect(JSON.parse(launch.argv[2])).toMatchObject({ requiresZaiEnvAuth: true });
+      expect(launch.argv).toContain("pi");
       expect(launch.argv).toContain(packageDirectory);
       const roles = launch.argv.find((arg: string) => arg.startsWith("PI_SUBAGENT_EXTRA_AGENT_DIRS=")).split("=", 2)[1];
       expect(readFileSync(join(roles, "rh-explorer.md"), "utf8")).toContain(`model: ${JSON.stringify(PI_SUB_AGENT_DEFAULTS.explorer.model)}`);
@@ -1917,33 +1481,7 @@ fi
     });
   });
 
-  test("an isolated Ultra pool uses its staged bearer and inherited Z.ai key without a native auth probe", () => {
-    withHome(undefined, home => {
-      const stagedRoot = join(home, ".repo-harness", "pi-seats", "rh-pi-seat-123-abcdef");
-      const agent = join(stagedRoot, "agent");
-      const bearer = join(stagedRoot, "bearer", "token.json");
-      mkdirSync(agent, { recursive: true });
-      mkdirSync(dirname(bearer), { recursive: true });
-      writeFileSync(bearer, "synthetic-ultra-bearer", { mode: 0o600 });
-      const bin = join(home, "bin");
-      mkdirSync(bin);
-      const probeLog = join(home, "unexpected-pi-probe");
-      writeFileSync(join(bin, "pi"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(probeLog)}, 'unexpected auth check');\n`, { mode: 0o755 });
-      const env = { ...registryEnv(home), PATH: bin, PI_CODING_AGENT_DIR: agent,
-        [NATIVE_PI_AGENT_DIR_ENV]: join(home, ".pi", "agent"), ZAI_API_KEY: "synthetic-zai-key" };
-      const { probes } = collectSeatPoolSnapshot(env);
-      const pi = probes.find(probe => probe.id === "pi");
-      expect(pi).toMatchObject({ zaiEnvAuth: true, piProviders: { "google-ai-ultra": "available", zai: "available" } });
-      const defaults = resolveDefaultSeats(probes, { enabledRuntimes: ["pi"] });
-      expect(defaults.resolved["gatekeeper-light"]).toMatchObject({ status: "resolved", seat: { model: "google-ai-ultra/gemini-helium" } });
-      utimesSync(bearer, 0, 0);
-      const stale = collectSeatPoolSnapshot({ ...env, ZAI_API_KEY: "" }).probes.find(probe => probe.id === "pi");
-      expect(stale).toMatchObject({ zaiEnvAuth: false, piProviders: { "google-ai-ultra": "unknown", zai: "signed_out" } });
-      expect(existsSync(probeLog)).toBe(false);
-    });
-  });
-
-  test("Windows Google AI Ultra is excluded by pool and board and refused by use and launch", async () => {
+  test("Windows Ultra follows native provider availability", async () => {
     const home = mkdtempSync(join(tmpdir(), "seats-ultra-windows-"));
     try {
       const env = registryEnv(home);
@@ -1953,24 +1491,17 @@ fi
       writeFileSync(join(env.REPO_HARNESS_HOME, "config.json"), JSON.stringify({ seats: PI_ULTRA_SEATS }));
       const configuration = readSeatsConfiguration(env);
       const probes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "available"), platform: "win32", piProviders: { "google-ai-ultra": "available" } }];
-      const code = "pi_ultra_sandbox_required";
-      const message = SEAT_POOL_REASONS[code];
       const pool = decodeSeatPool(buildSeatPool(configuration.seats, probes, new Date().toISOString()));
-      expect(pool.workers.find(row => row.seat === workerId)).toMatchObject({ configured: { reason: code, in_pool: false } });
-      expect(pool.models).toContainEqual(expect.objectContaining({ runtime: "pi", model: workerNeon.model, status: code, reason: message }));
+      expect(pool.workers.find(row => row.seat === workerId)).toMatchObject({ configured: { reason: "available", in_pool: true } });
+      expect(pool.models).toContainEqual(expect.objectContaining({ runtime: "pi", model: workerNeon.model, status: "available" }));
       const missingPiProbes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "not_installed"), platform: "win32" }];
       const missingPiPool = decodeSeatPool(buildSeatPool(configuration.seats, missingPiProbes, new Date().toISOString()));
       expect(missingPiPool.workers.find(row => row.seat === workerId)).toMatchObject({ configured: { reason: "not_installed", in_pool: false } });
       expect(missingPiPool.models).toContainEqual(expect.objectContaining({ runtime: "pi", model: workerNeon.model, status: "not_installed" }));
       const unknownAuthProbes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "available"), platform: "win32", piProviders: { "google-ai-ultra": "unknown" } }];
-      expect(seatModelBlock(workerId, workerNeon, configuration.seats, unknownAuthProbes)).toContain(message);
-      expect(seatModelBlock(workerId, workerNeon, configuration.seats, probes)).toContain(message);
-      await expect(applySeatsSettings({ expected_revision: configuration.revision, selection: {
-        seat: "orchestrator", selector: `pi/${PI_ULTRA_ORCHESTRATOR.model}`, audit: () => { throw new Error("unexpected audit"); },
-      } }, env, { platform: "win32" })).rejects.toMatchObject({ code, message });
-      await expect(effectiveSeatLaunch(workerId, {}, env, home, {
-        platform: "win32", providerUnavailable: reason => new Error(reason),
-      })).rejects.toMatchObject({ code, message });
+      const unknown = buildSeatPool(configuration.seats, unknownAuthProbes, new Date().toISOString());
+      expect(unknown.workers.find(row => row.seat === workerId)).toMatchObject({ configured: { reason: "unknown", in_pool: false } });
+      expect(seatModelBlock(workerId, workerNeon, configuration.seats, probes)).toBeNull();
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -2394,7 +1925,7 @@ process.stdout.write(${JSON.stringify(list)});
       const instructions = args.at(-1)!;
       expect(bare(args).slice(0, -1)).toEqual([
         "codex", "-m", "gpt-6.3-astra", "-c", 'model_reasoning_effort="medium"', "-s", EXPECTED_CODEX_EDIT_SANDBOX,
-        ...(IS_DARWIN ? [] : ["-c", "sandbox_workspace_write.network_access=false"]),
+        "-c", "sandbox_workspace_write.network_access=false",
         "-c", 'web_search="disabled"',
         "-c",
       ]);
@@ -2402,9 +1933,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(JSON.parse(instructions.slice("developer_instructions=".length))).toContain(handoff);
       expect(instructions).toContain("project typecheck, build, and affected tests");
       expect(JSON.parse(instructions.slice("developer_instructions=".length))).toContain(
-        IS_DARWIN
-          ? "These limits are instructions only; the host does not enforce them. Keep them yourself. Do not use the network. Do not use the task list tools. Do not use MCP tools. Do not write to GitHub."
-          : "These limits are instructions only; the host does not enforce them. Keep them yourself. Do not use the task list tools. Do not use MCP tools. Do not write to GitHub.",
+        "These limits are instructions only; the host does not enforce them. Keep them yourself. Do not use the task list tools. Do not use MCP tools. Do not write to GitHub.",
       );
       expect(result.stderr).toContain("limit fleet: instructions_only (written into the launch instructions only)");
       expect(result.stderr).toContain("limit mcp: instructions_only (written into the launch instructions only)");
@@ -2428,17 +1957,13 @@ process.stdout.write(${JSON.stringify(list)});
     withHome(seats, (home) => {
       const worker = launch(home, workerSeatId(codexWorker));
       expect(worker.argv).toEqual(expect.arrayContaining(
-        IS_DARWIN ? ["danger-full-access", 'web_search="disabled"'] : ["sandbox_workspace_write.network_access=false", 'web_search="disabled"'],
+        ["sandbox_workspace_write.network_access=false", 'web_search="disabled"'],
       ));
-      // Under macOS outer Seatbelt, network stays open for Codex API calls so `!net` is instructions_only;
-      // on Linux/Windows Codex's own sandbox applies and MCP keeps net partial (`common_commands`).
-      expect(worker.limits).toContainEqual({ subject: "net", level: IS_DARWIN ? "instructions_only" : "common_commands" });
-      expect(worker.brief).toContain(IS_DARWIN
-        ? "Do not use the network."
-        : "The host refuses only common commands for these limits. Keep them yourself. Do not use the network.");
+      expect(worker.limits).toContainEqual({ subject: "net", level: "common_commands" });
+      expect(worker.brief).toContain("The host refuses only common commands for these limits. Keep them yourself. Do not use the network.");
       const readOnly = launch(home, "orchestrator");
       expect(bare(readOnly.argv).slice(0, 5)).toEqual(["codex", "-s", EXPECTED_CODEX_RO_SANDBOX, "-c", 'web_search="disabled"']);
-      expect(readOnly.limits).toContainEqual({ subject: "net", level: IS_DARWIN ? "instructions_only" : "common_commands" });
+      expect(readOnly.limits).toContainEqual({ subject: "net", level: "common_commands" });
       expect(readOnly.limits).toContainEqual({ subject: "edit", level: "common_commands" });
       expect(readOnly.limits).toContainEqual({ subject: "fleet", level: "instructions_only" });
     });
@@ -2450,7 +1975,7 @@ process.stdout.write(${JSON.stringify(list)});
     withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(codexWorker) }, (home) => {
       const worker = launch(home, codexId);
       expect(worker.argv).toEqual(expect.arrayContaining(
-        IS_DARWIN ? ["danger-full-access"] : ["workspace-write", "sandbox_workspace_write.network_access=true"],
+        ["workspace-write", "sandbox_workspace_write.network_access=true"],
       ));
       expect(worker.argv).not.toContain('web_search="disabled"');
       expect(worker.brief).not.toContain("Do not use the network.");
@@ -2459,7 +1984,7 @@ process.stdout.write(${JSON.stringify(list)});
     const claudeWorker = { runtime: "claude", model: null, advisor_model: null, effort: null, tools: editNet, fleet: [] } as SeatConfigV1;
     withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap({ ...codexWorker, tools: editNet }) }, (home) => {
       expect(launch(home, codexId).argv).toEqual(expect.arrayContaining(
-        IS_DARWIN ? ["danger-full-access"] : ["workspace-write", "sandbox_workspace_write.network_access=true"],
+        ["workspace-write", "sandbox_workspace_write.network_access=true"],
       ));
     });
     const seats = {
@@ -2630,9 +2155,7 @@ process.stdout.write(${JSON.stringify(list)});
           [{}, "terminal_unknown", []],
         ] as const) {
           writeFileSync(log, "");
-          const execWorkerArgv = IS_LINUX && !LINUX_BWRAP_USABLE
-            ? [...worker.argv.slice(0, worker.argv.indexOf("bwrap")), ...agent(worker)]
-            : worker.argv;
+          const execWorkerArgv = worker.argv;
           const result = spawnSync(execWorkerArgv[0], execWorkerArgv.slice(1), { env: { ...registryEnv(home), PATH: `${bin}:/bin:/usr/bin`, ...env }, encoding: "utf8", cwd: repo });
           const lines = readFileSync(log, "utf8").split("\n").filter(Boolean);
           const failure = error === null ? null : JSON.parse(result.stderr.trim().split("\n").at(-1)!);
@@ -2667,9 +2190,7 @@ process.stdout.write(${JSON.stringify(list)});
       const launch = run({ ...env, PATH: `${launchBin}:${bunBin}:/bin:/usr/bin` }, [workerSeatId(piWorker), "--repository-id", "1186405141", "--issue", "3300"], repo);
       expect(launch.status, launch.stderr).toBe(0);
       const parsedLaunch = childJson(launch) as string[];
-      const execLaunch = IS_LINUX && !LINUX_BWRAP_USABLE
-        ? [...parsedLaunch.slice(0, parsedLaunch.indexOf("bwrap")), ...parsedLaunch.slice(parsedLaunch.indexOf("env"))]
-        : parsedLaunch;
+      const execLaunch = parsedLaunch;
       const [command, ...args] = execLaunch;
       const result = spawnSync(command, args, { cwd: repo, encoding: "utf8",
         env: { ...env, ZDOTDIR: home, BUN_INSTALL: join(home, ".bun"), HC_TERMINAL_ID: "t5", PATH: `${paneBin}:/bin:/usr/bin`,
@@ -2687,7 +2208,7 @@ process.stdout.write(${JSON.stringify(list)});
         const named = (cwd: string, ...args: string[]) => childJson(run(registryEnv(home), [...args, "--repository-id", "1186405141", "--json"], cwd));
         const orchestrator = named(repo, "orchestrator");
         expect([orchestrator.name, orchestrator.tab]).toEqual(["rh-orch", "orch"]);
-        expect(stripSandboxEnv(agent(orchestrator)).slice(0, UNSET_SEAT_WRAPPED.length + 8)).toEqual([...UNSET_SEAT_WRAPPED, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
+        expect(agent(orchestrator).slice(0, UNSET_SEAT_WRAPPED.length + 8)).toEqual([...UNSET_SEAT_WRAPPED, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
           "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
         // A linked worktree resolves to its primary checkout; the Codex worker has no session name flag.
         const worker = named(worktree, workerId, "--parent", "1000", "--issue", "1508", "--pr", "1521", "--qualifier", "device");
@@ -2763,7 +2284,7 @@ process.stdout.write(${JSON.stringify(list)});
           expect(args).toContain(EXPECTED_CODEX_RO_SANDBOX);
           expect(args.some(arg => arg.startsWith("projects="))).toBe(false);
         } else {
-          const expectedPrefix = [...CLAUDE_TMP_ONLY_TEMP_ARGS, "claude", "-n", "rh-cn-42-fable", "--model", model];
+          const expectedPrefix = ["claude", "-n", "rh-cn-42-fable", "--model", model];
           expect(args.slice(0, expectedPrefix.length)).toEqual(expectedPrefix);
           expect(tools(args)).toContain("Agent");
           expect(tools(args)).not.toContain("Write");
@@ -4892,7 +4413,7 @@ describe("rh seats tiers (#4469)", () => {
   }));
 });
 
-describe("seat defaults, detected hosts and the OS seat sandbox (#4031, #4049)", () => {
+describe("seat defaults, detected hosts and native launch parameters", () => {
   test("resolveDefaultSeats resolves native-first routes from detected hosts and fails closed without inventing hosts (#4031)", () => {
     const claudeOk: SeatPoolProbe = {
       id: "claude", installation: "available", sign_in: "logged_in", models: "ok",
@@ -5262,314 +4783,23 @@ process.exit(0);
     }
   });
 
-  test("OS seat sandbox wraps darwin/linux launches, keeps win32 unwrapped, composes Codex outer Seatbelt, and honors dry-run (#4049)", async () => {
-    const sandboxPiWorker = { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: [] } as const;
-    const sandboxCodexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.3-astra", effort: "high", tools: ["edit", "read", "shell"] } as const;
-    const [piWorkerId, codexWorkerId] = [workerSeatId(sandboxPiWorker), workerSeatId(sandboxCodexWorker)];
-    const seats = {
-      ...DEFAULT_SEATS_CONFIG,
-      orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: "claude" as const, model: "opus", effort: "high" },
-      ...workerMap(sandboxPiWorker, sandboxCodexWorker),
-      reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.3-astra", effort: "high", tools: ["read", "shell"] as const },
-    };
-    const providerUnavailable = (message: string) => new Error(message);
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-sandbox-4049-")));
-    const home = join(root, "home");
-    const repo = join(root, "repo");
-    const worktree = join(root, "worktree.with-dots");
-    const scratch = join(root, "tmp");
+  test("Codex runs directly with the configured native sandbox on each platform", async () => {
+    const home = mkdtempSync(join(tmpdir(), "seat-native-codex-"));
     try {
-      for (const dir of [join(home, ".repo-harness"), join(home, ".pi", "agent"), repo, scratch]) mkdirSync(dir, { recursive: true });
-      writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({ seats }));
-      writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ shellPath: stubShell(home, "good-shell", GOOD_PROBE_OUTPUT) }));
-      const piHookDir = join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi");
-      mkdirSync(piHookDir, { recursive: true });
-      writeFileSync(join(piHookDir, "extension.ts"), "");
-      git(repo, "init", "-q");
-      git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init");
-      git(repo, "worktree", "add", "-q", worktree);
-      const at = "2026-11-03T00:00:00.000Z";
-      writeFileSync(join(home, ".repo-harness", "registered-repos.json"), JSON.stringify({
-        version: 1, authorizationRevision: 0,
-        repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: "read_only", source: "manual", registeredAt: at, lastSeenAt: at, panePrefix: "rh" }],
-      }));
-      const {
-        PI_CODING_AGENT_DIR: _piDir,
-        CLAUDE_CONFIG_DIR: _claudeDir,
-        CODEX_HOME: _codexHome,
-        GH_CONFIG_DIR: _ghDir,
-        XDG_CONFIG_HOME: _xdgConfig,
-        REPO_HARNESS_WORKTREE_ROOT: _wtRoot,
-        HC_SOCKET: _hcSocket,
-        ...baseEnv
-      } = process.env;
-      const env: NodeJS.ProcessEnv = { ...baseEnv, ...registryEnv(home), TMPDIR: scratch };
-
-      // 1) darwin: Codex worker uses outer Seatbelt + `-s danger-full-access`, includes worktree & git common dir, and exposes unwrapped agentArgv + sandboxWrap.
-      const darwinWorker = await effectiveSeatLaunch(codexWorkerId, { repositoryId: "1186405141", issue: "4049" }, env, worktree, {
-        platform: "darwin", providerUnavailable,
-      });
-      const sbIdx = darwinWorker.launch.argv.indexOf("/usr/bin/sandbox-exec");
-      expect(sbIdx).toBeGreaterThan(-1);
-      const policyPath = darwinWorker.launch.argv[sbIdx + 2]!;
-      expect(existsSync(policyPath)).toBe(true);
-      const policyText = readFileSync(policyPath, "utf8");
-      expect(policyText.startsWith(`${SEAT_SANDBOX_SBPL_HEADER}\n`)).toBe(true);
-      expect(policyText).toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
-      expect(policyText).toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
-      const pageStore = pageStoreDirectory(realpathSync(join(home, ".repo-harness")), realpathSync(join(repo, ".git")));
-      expect(policyText).toContain(`(subpath ${JSON.stringify(pageStore)})`);
-      if (process.platform === "darwin") {
-        expect(spawnSync("/usr/bin/sandbox-exec", ["-f", policyPath, "/bin/sh", "-c", `echo ok > "${join(pageStore, "page.txt")}"`], { encoding: "utf8" }).status).toBe(0);
-      }
-      expect(darwinWorker.agentArgv[0]).toBe("env");
-      expect(darwinWorker.agentArgv).toContain("danger-full-access");
-      expect(darwinWorker.agentArgv).not.toContain("workspace-write");
-      const reviewCwd = realpathSync(worktree);
-      const codexTrustArgs = ["--cd", reviewCwd, "-c", `projects={${JSON.stringify(reviewCwd)}={trust_level="untrusted"}}`];
-      expect(darwinWorker.sandboxWrap(["/bin/true"])).toEqual(["/usr/bin/sandbox-exec", "-f", policyPath, "/bin/true"]);
-
-      // 2) darwin: orchestrator denies repoRoot while re-allowing gitCommonDir; reviewer denies worktree & gitCommonDir and omits raw /tmp.
-      const darwinOrch = await effectiveSeatLaunch("orchestrator", {}, env, repo, { platform: "darwin", providerUnavailable });
-      const orchPolicy = readFileSync(darwinOrch.launch.argv[2]!, "utf8");
-      const orchDenyIdx = orchPolicy.indexOf("(deny file-write*\n");
-      const orchReallowIdx = orchPolicy.indexOf("(allow file-write*\n", orchDenyIdx);
-      expect(orchDenyIdx).toBeGreaterThan(-1);
-      expect(orchReallowIdx).toBeGreaterThan(orchDenyIdx);
-      expect(orchPolicy.slice(orchDenyIdx, orchReallowIdx)).toContain(`(subpath ${JSON.stringify(realpathSync(repo))})`);
-      expect(orchPolicy.slice(orchReallowIdx, orchPolicy.indexOf("(deny file-read-data"))).toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
-
-      const darwinRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, env, worktree, { platform: "darwin", providerUnavailable });
-      const revPolicyPath = darwinRev.launch.argv[2]!;
-      const revPolicy = readFileSync(revPolicyPath, "utf8");
-      const revAllowBlock = revPolicy.slice(revPolicy.indexOf("(allow file-write*\n"), revPolicy.indexOf("(deny file-write*\n"));
-      const revDenyBlock = revPolicy.slice(revPolicy.indexOf("(deny file-write*\n"), revPolicy.indexOf("(deny file-read-data"));
-      const posixTmp = realpathSync("/tmp");
-      expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
-      expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
-      expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(posixTmp)})`);
-      expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(pageStore)})`);
-      expect(revDenyBlock).toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
-      expect(revDenyBlock).toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
-      expect(revDenyBlock).toContain(`(literal ${JSON.stringify(join(home, ".codex", "config.toml"))})`);
-      const cdIdx = darwinRev.agentArgv.indexOf("--cd");
-      expect(darwinRev.agentArgv.slice(cdIdx, cdIdx + 4)).toEqual(codexTrustArgs);
-      const claudeRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, { ...env, CLAUDE_CODE_TMPDIR: posixTmp }, worktree, {
-        platform: "darwin", configuredOverride: { ...seats.orchestrator, fleet: [] }, providerUnavailable,
-      });
-      const claudePolicyPath = claudeRev.launch.argv[2]!;
-      expect(basename(claudePolicyPath)).toStartWith("seat-claude-tmp_only-");
-      const claudeFlags = claudeRev.agentArgv.slice(0, claudeRev.agentArgv.indexOf("claude"));
-      expect(claudeFlags.filter(arg => arg.startsWith("CLAUDE_CODE_TMPDIR="))).toEqual([`CLAUDE_CODE_TMPDIR=${scratch}`]);
-      const claudePolicy = readFileSync(claudePolicyPath, "utf8");
-      const claudeAllowBlock = claudePolicy.slice(claudePolicy.indexOf("(allow file-write*\n"), claudePolicy.indexOf("(deny file-write*\n"));
-      expect(claudeAllowBlock).toContain(`(subpath ${JSON.stringify(scratch)})`);
-      expect(claudeAllowBlock).not.toContain(`(subpath ${JSON.stringify(posixTmp)})`);
-      if (process.platform === "darwin") {
-        expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(worktree, "pwn.txt")}"`], { encoding: "utf8" }).status).not.toBe(0);
-        expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(repo, ".git", "pwn")}"`], { encoding: "utf8" }).status).not.toBe(0);
-        expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo ok > "${join(scratch, "rev.txt")}"`], { encoding: "utf8" }).status).toBe(0);
-      }
-
-      // 3) dry-run (`prepareFleet: false`) writes no policy file on disk.
-      const dryScratch = join(root, "dry-tmp");
-      mkdirSync(dryScratch, { recursive: true });
-      const dryCouncil = await effectiveSeatLaunch("council", { repositoryId: "1186405141", issue: "4049" }, { ...env, TMPDIR: dryScratch }, repo, {
-        platform: "darwin", prepareFleet: false, configuredOverride: seats.reviewer, extraWritableDirs: [dryScratch], providerUnavailable,
-      });
-      const drySbIdx = dryCouncil.launch.argv.indexOf("/usr/bin/sandbox-exec");
-      expect(drySbIdx).toBeGreaterThan(-1);
-      expect(existsSync(dryCouncil.launch.argv[drySbIdx + 2]!)).toBe(false);
-
-      // 4) linux: wraps with bwrap (`--ro-bind / /`, `--tmpfs home`), isolates host /tmp for non-orchestrator seats,
-      // keeps Codex `-s workspace-write` / `read-only`, mounts non-worker checkouts, harness authority, Claude fleet,
-      // and gh auth read-only, and hides/masks sibling worktrees when orchestrator shares /tmp.
-      const linuxWorker = await effectiveSeatLaunch(codexWorkerId, {}, env, worktree, { platform: "linux", prepareFleet: false, providerUnavailable });
-      expect(linuxWorker.launch.argv[0]).toBe("bwrap");
-      expect(linuxWorker.launch.argv).toContain("workspace-write");
-      expect(linuxWorker.launch.argv).toContain("REPO_HARNESS_SEAT_SANDBOX=linux");
-      expect(linuxWorker.launch.argv.some((arg, i) => arg === "--tmpfs" && linuxWorker.launch.argv[i + 1] === posixTmp)).toBe(true);
-      expect(linuxWorker.launch.argv.some((arg, i) => arg === "--bind" && linuxWorker.launch.argv[i + 1] === posixTmp)).toBe(false);
-
-      const homeRepo = join(home, "projects", "home-repo");
-      const homeGhDir = join(home, ".config", "gh");
-      const customGhDir = join(home, "custom-gh");
-      const notifyEnvPath = join(home, ".repo-harness", "herdr", "notify.env");
-      const matchingTmpWt = join(posixTmp, `home-repo-wt-4049-${process.pid}-${Date.now()}`);
-      const foreignTmpWt = join(posixTmp, `other-repo-wt-4049-${process.pid}-${Date.now()}`);
-      for (const dir of [homeRepo, homeGhDir, customGhDir, join(home, ".repo-harness", "herdr"), matchingTmpWt, foreignTmpWt]) mkdirSync(dir, { recursive: true });
-      try {
-        writeFileSync(join(homeGhDir, "config.yml"), "git_protocol: https\n");
-        writeFileSync(join(homeGhDir, "hosts.yml"), "github.com:\n  oauth_token: test\n");
-        writeFileSync(notifyEnvPath, "WEBHOOK_KEY=secret\n");
-        writeFileSync(join(matchingTmpWt, ".env"), "MATCHING_WT_SECRET=1\n");
-        writeFileSync(join(foreignTmpWt, ".env"), "FOREIGN_WT_SECRET=1\n");
-        git(homeRepo, "init", "-q");
-        git(homeRepo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init");
-        writeFileSync(join(homeRepo, ".env"), "HOME_REPO_SECRET=1\n");
-        const linuxHomeRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, env, homeRepo, { platform: "linux", prepareFleet: false, providerUnavailable });
-        const revTmpfsIdx = linuxHomeRev.launch.argv.indexOf("--tmpfs");
-        const revRepoIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(homeRepo));
-        const revGitIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(join(homeRepo, ".git")));
-        const revEnvIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(join(homeRepo, ".env")));
-        const revConfigIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(join(home, ".repo-harness", "config.json")));
-        const revRegistryIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(join(home, ".repo-harness", "registered-repos.json")));
-        const revGhIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(homeGhDir));
-        const revNotifyIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(notifyEnvPath));
-        expect(revRepoIdx).toBeGreaterThan(revTmpfsIdx);
-        expect(linuxHomeRev.launch.argv[revRepoIdx - 1]).toBe("--ro-bind-try");
-        expect(revGitIdx).toBeGreaterThan(revTmpfsIdx);
-        expect(linuxHomeRev.launch.argv[revGitIdx - 1]).toBe("--ro-bind-try");
-        expect(revConfigIdx).toBeGreaterThan(revTmpfsIdx);
-        expect(linuxHomeRev.launch.argv[revConfigIdx - 1]).toBe("--ro-bind-try");
-        expect(revRegistryIdx).toBeGreaterThan(revTmpfsIdx);
-        expect(linuxHomeRev.launch.argv[revRegistryIdx - 1]).toBe("--ro-bind-try");
-        expect(revGhIdx).toBeGreaterThan(revTmpfsIdx);
-        expect(linuxHomeRev.launch.argv[revGhIdx - 1]).toBe("--ro-bind-try");
-        expect(revNotifyIdx).toBeGreaterThan(revTmpfsIdx);
-        expect(linuxHomeRev.launch.argv[revNotifyIdx - 2]).toBe("--ro-bind");
-        expect(linuxHomeRev.launch.argv[revNotifyIdx - 1]).toBe("/dev/null");
-        expect(revEnvIdx).toBeGreaterThan(revRepoIdx);
-        expect(linuxHomeRev.launch.argv[revEnvIdx - 2]).toBe("--ro-bind");
-        expect(linuxHomeRev.launch.argv[revEnvIdx - 1]).toBe("/dev/null");
-
-        const linuxHomeOrch = await effectiveSeatLaunch("orchestrator", {}, env, homeRepo, { platform: "linux", prepareFleet: false, providerUnavailable });
-        const orchTmpfsIdx = linuxHomeOrch.launch.argv.indexOf("--tmpfs");
-        const orchRepoIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(homeRepo));
-        const orchGitIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(join(homeRepo, ".git")));
-        const orchConfigIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(join(home, ".repo-harness", "config.json")));
-        const orchRegistryIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(join(home, ".repo-harness", "registered-repos.json")));
-        const orchGhIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(homeGhDir));
-        const orchClaudeAgentsIdx = linuxHomeOrch.launch.argv.indexOf(join(realpathSync(home), ".claude", "agents"));
-        const orchClaudePluginsIdx = linuxHomeOrch.launch.argv.indexOf(join(realpathSync(home), ".claude", "plugins", "installed_plugins.json"));
-        const orchBindTmpIdx = linuxHomeOrch.launch.argv.findIndex((arg, i) => arg === "--bind" && linuxHomeOrch.launch.argv[i + 1] === posixTmp);
-        const orchHideForeignIdx = linuxHomeOrch.launch.argv.findIndex((arg, i) => arg === "--tmpfs" && linuxHomeOrch.launch.argv[i + 1] === foreignTmpWt);
-        const orchMatchingWtEnvIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(join(matchingTmpWt, ".env")));
-        expect(linuxHomeOrch.launch.argv[orchRepoIdx - 1]).toBe("--ro-bind-try");
-        expect(linuxHomeOrch.launch.argv[orchGitIdx - 1]).toBe("--bind");
-        expect(orchConfigIdx).toBeGreaterThan(orchTmpfsIdx);
-        expect(linuxHomeOrch.launch.argv[orchConfigIdx - 1]).toBe("--ro-bind-try");
-        expect(orchRegistryIdx).toBeGreaterThan(orchTmpfsIdx);
-        expect(linuxHomeOrch.launch.argv[orchRegistryIdx - 1]).toBe("--ro-bind-try");
-        expect(orchGhIdx).toBeGreaterThan(orchTmpfsIdx);
-        expect(linuxHomeOrch.launch.argv[orchGhIdx - 1]).toBe("--ro-bind-try");
-        expect(orchClaudeAgentsIdx).toBeGreaterThan(orchTmpfsIdx);
-        expect(linuxHomeOrch.launch.argv[orchClaudeAgentsIdx - 1]).toBe("--ro-bind-try");
-        expect(orchClaudePluginsIdx).toBeGreaterThan(orchTmpfsIdx);
-        expect(linuxHomeOrch.launch.argv[orchClaudePluginsIdx - 1]).toBe("--ro-bind-try");
-        expect(orchBindTmpIdx).toBeGreaterThan(-1);
-        expect(orchHideForeignIdx).toBeGreaterThan(orchBindTmpIdx);
-        expect(orchMatchingWtEnvIdx).toBeGreaterThan(orchBindTmpIdx);
-        expect(linuxHomeOrch.launch.argv[orchMatchingWtEnvIdx - 2]).toBe("--ro-bind");
-        expect(linuxHomeOrch.launch.argv[orchMatchingWtEnvIdx - 1]).toBe("/dev/null");
-        expect(linuxHomeOrch.launch.argv).toContain(realpathSync(join(homeRepo, ".env")));
-
-        const linuxCustomGh = await effectiveSeatLaunch("reviewer", { pr: "4049" }, { ...env, GH_CONFIG_DIR: customGhDir }, homeRepo, {
-          platform: "linux", prepareFleet: false, providerUnavailable,
-        });
-        const customGhIdx = linuxCustomGh.launch.argv.indexOf(realpathSync(customGhDir));
-        expect(customGhIdx).toBeGreaterThan(linuxCustomGh.launch.argv.indexOf("--tmpfs"));
-        expect(linuxCustomGh.launch.argv[customGhIdx - 1]).toBe("--ro-bind-try");
-        expect(linuxCustomGh.launch.argv).not.toContain(realpathSync(homeGhDir));
-
-        // Symlinked $HOME executable targets (e.g. ~/.local/bin/claude -> ~/.local/share/claude/versions/...) and HC_SOCKET under isolated /tmp are preserved.
-        const localBin = join(home, ".local", "bin");
-        const claudeVersionDir = join(home, ".local", "share", "claude", "versions", "2.1.0");
-        mkdirSync(localBin, { recursive: true });
-        mkdirSync(claudeVersionDir, { recursive: true });
-        writeFileSync(join(claudeVersionDir, "claude"), "#!/bin/sh\n", { mode: 0o755 });
-        symlinkSync(join(claudeVersionDir, "claude"), join(localBin, "claude"));
-        const sockDir = realpathSync(mkdtempSync(join(tmpdir(), "rh-sock-")));
-        const hcSocketPath = join(sockDir, "hc.sock");
-        let sockServer: Server | null = null;
-        try {
-          if (process.platform !== "win32") {
-            sockServer = createServer();
-            await new Promise<void>((resolveListen, rejectListen) => {
-              sockServer!.once("error", rejectListen);
-              sockServer!.listen(hcSocketPath, () => resolveListen());
-            });
-          }
-          const linuxWithExecAndSock = await effectiveSeatLaunch(codexWorkerId, {}, {
-            ...env,
-            PATH: `${localBin}${delimiter}${env.PATH ?? ""}`,
-            ...(process.platform !== "win32" ? { HC_SOCKET: hcSocketPath } : {}),
-          }, worktree, { platform: "linux", prepareFleet: false, providerUnavailable });
-          const claudeShareIdx = linuxWithExecAndSock.launch.argv.indexOf(realpathSync(join(home, ".local", "share", "claude")));
-          expect(claudeShareIdx).toBeGreaterThan(linuxWithExecAndSock.launch.argv.indexOf("--tmpfs"));
-          expect(linuxWithExecAndSock.launch.argv[claudeShareIdx - 1]).toBe("--ro-bind-try");
-          if (process.platform !== "win32") {
-            expect(linuxWithExecAndSock.launch.argv.some((arg, i) => arg === "--bind" && linuxWithExecAndSock.launch.argv[i + 1] === hcSocketPath)).toBe(true);
-            expect(linuxWithExecAndSock.launch.argv.some((arg, i) => arg === "--bind" && linuxWithExecAndSock.launch.argv[i + 1] === sockDir)).toBe(false);
-          }
-
-          // Executing the generated env prefix unsets inherited notify credentials and OSC7577_TOKEN even across terminal-mediated launches.
-          if (process.platform !== "win32") {
-            const cmdIdx = darwinWorker.agentArgv.indexOf("codex");
-            expect(cmdIdx).toBeGreaterThan(0);
-            const envPrefix = darwinWorker.agentArgv.slice(0, cmdIdx);
-            const probe = spawnSync(envPrefix[0]!, [
-              ...envPrefix.slice(1),
-              "/bin/sh", "-c", 'printf "%s|%s|%s" "$TELEGRAM_BOT_TOKEN" "$WEBHOOK_KEY" "$OSC7577_TOKEN"',
-            ], {
-              env: { ...env, TELEGRAM_BOT_TOKEN: "tg-sentinel", WEBHOOK_KEY: "wh-sentinel", OSC7577_TOKEN: "osc-sentinel" },
-              encoding: "utf8",
-            });
-            expect(probe.status, probe.stderr).toBe(0);
-            expect(probe.stdout).toBe("||");
-          }
-
-          // PI_CODING_AGENT_DIR and CLAUDE_CONFIG_DIR overrides are preserved on Linux seats with proper read-only/writable splits.
-          const piWork = join(home, "pi-work");
-          mkdirSync(join(piWork, "extensions"), { recursive: true });
-          writeFileSync(join(piWork, "settings.json"), JSON.stringify({ shellPath: stubShell(home, "good-shell-pi-work", GOOD_PROBE_OUTPUT) }));
-          writeFileSync(join(piWork, "auth.json"), "{}\n");
-          const linuxPiOverride = await effectiveSeatLaunch(piWorkerId, {}, { ...env, PI_CODING_AGENT_DIR: piWork }, homeRepo, {
-            platform: "linux", prepareFleet: false, providerUnavailable,
+      const env = registryEnv(home);
+      for (const platform of ["darwin", "linux", "win32"]) {
+        for (const [seat, expected] of [["orchestrator", "read-only"], ["worker-astra-medium", "workspace-write"]] as const) {
+          const config = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime: "codex" as const,
+            tools: expected === "read-only" ? ["read" as const, "shell" as const] : WORKER_TOOLS, fleet: [] };
+          const { launch } = await effectiveSeatLaunch(seat, {}, env, home, {
+            configuredOverride: config, platform, prepareFleet: false, providerUnavailable: reason => new Error(reason),
           });
-          const realPiWork = realpathSync(piWork);
-          expect(linuxPiOverride.launch.argv.some((arg, i) => arg === "--bind" && linuxPiOverride.launch.argv[i + 1] === realPiWork)).toBe(true);
-          expect(linuxPiOverride.launch.argv).toContain(join(realPiWork, "auth.json"));
-          expect(linuxPiOverride.launch.argv).toContain(join(realPiWork, "settings.json"));
-          expect(linuxPiOverride.launch.argv).toContain(join(realPiWork, "extensions"));
-          expect(linuxPiOverride.launch.argv).not.toContain(join(realpathSync(home), ".pi", "agent"));
-
-          const claudeWork = join(home, "claude-work");
-          const dedicatedWtRoot = join(root, "wt-root");
-          mkdirSync(join(claudeWork, "agents"), { recursive: true });
-          mkdirSync(dedicatedWtRoot, { recursive: true });
-          writeFileSync(join(claudeWork, "settings.json"), "{}\n");
-          const linuxClaudeOverride = await effectiveSeatLaunch("orchestrator", {}, {
-            ...env,
-            CLAUDE_CONFIG_DIR: claudeWork,
-            REPO_HARNESS_WORKTREE_ROOT: dedicatedWtRoot,
-          }, homeRepo, {
-            platform: "linux", prepareFleet: false, providerUnavailable,
-          });
-          const realClaudeWork = realpathSync(claudeWork);
-          expect(linuxClaudeOverride.launch.argv).toContain(join(realClaudeWork, "agents"));
-          expect(linuxClaudeOverride.launch.argv).toContain(join(realClaudeWork, "settings.json"));
-          expect(linuxClaudeOverride.launch.argv.some((arg, i) => arg === "--bind" && linuxClaudeOverride.launch.argv[i + 1] === join(realClaudeWork, "sessions"))).toBe(true);
-        } finally {
-          if (sockServer !== null) {
-            await new Promise<void>(resolveClose => sockServer!.close(() => resolveClose()));
-          }
-          rmSync(sockDir, { recursive: true, force: true });
+          expect(launch.argv[0]).toBe("env");
+          expect(launch.argv[launch.argv.indexOf("-s") + 1]).toBe(expected);
+          expect(launch.argv).not.toContain("danger-full-access");
         }
-      } finally {
-        rmSync(matchingTmpWt, { recursive: true, force: true });
-        rmSync(foreignTmpWt, { recursive: true, force: true });
       }
-
-      // 5) win32: stays unwrapped; Codex keeps `-s workspace-write`.
-      const winWorker = await effectiveSeatLaunch(codexWorkerId, {}, env, worktree, { platform: "win32", providerUnavailable });
-      expect(winWorker.launch.argv[0]).toBe("env");
-      expect(winWorker.launch.argv).toContain("workspace-write");
-      expect(winWorker.launch.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_SANDBOX="))).toBe(false);
-      expect(winWorker.sandboxWrap(["/bin/true"])).toEqual(["/bin/true"]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 });
 

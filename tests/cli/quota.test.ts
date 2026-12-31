@@ -43,7 +43,6 @@ import { modelFamily } from '../../src/core/review/model-family';
 import { AGY_HELIUM_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogModelIds, resolveCatalogRoute } from '../../src/core/board/model-catalog';
 import { SEAT_RECOMMENDED_MODELS, SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
-import { isSeatSandboxSupportedPlatform } from '../../src/core/security/seat-sandbox';
 import { workerSeatId } from '../../src/core/board/worker-seat-id';
 import { DEFAULT_SEATS_CONFIG, decodeSeatsConfig, defaultSeatsConfig, getSeatConfig, newWorkerSeat, seatModelShapeValid, type CodexCreditMode, type SeatConfigV1, type SeatRoutingV1 } from '../../src/core/board/seats-settings';
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
@@ -1069,19 +1068,15 @@ process.exit(1);
       { model: 'magpie/zcode/GLM-5.4', status: 'available' },
       { model: 'zai/glm-5.3-flash', status: 'available' },
     ]);
-    const ultraSupported = isSeatSandboxSupportedPlatform(process.platform);
     expect(piModels.filter(entry => entry.status !== 'available')).toEqual(expect.arrayContaining([
-      ultraSupported
-        ? expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'signed_out',
-          hint: 'Run pi auth login google-ai-ultra (or /login google-ai-ultra in pi); sign-in expires every 7 days and is per machine.' })
-        : expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'pi_ultra_sandbox_required',
-          reason: SEAT_POOL_REASONS.pi_ultra_sandbox_required, hint: null }),
-      expect.objectContaining({ model: 'google-ai-ultra/gemini-helium', status: ultraSupported ? 'signed_out' : 'pi_ultra_sandbox_required' }),
+      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'signed_out',
+        hint: 'Run pi auth login google-ai-ultra (or /login google-ai-ultra in pi); sign-in expires every 7 days and is per machine.' }),
+      expect.objectContaining({ model: 'google-ai-ultra/gemini-helium', status: 'signed_out' }),
       expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }),
     ]));
     expect(pool.seats.find(row => row.seat === 'orchestrator')?.pool).toEqual([]);
     expect(pool.workers.find(row => row.seat === 'worker-pi-neon-xhigh')?.configured).toMatchObject({
-      in_pool: false, reason: ultraSupported ? 'signed_out' : 'pi_ultra_sandbox_required',
+      in_pool: false, reason: 'signed_out',
     });
     expect(result.stdout).not.toContain('signed in');
     expect(JSON.parse(readFileSync(f.cache, 'utf8'))).toEqual(JSON.parse(result.stdout));
@@ -1096,7 +1091,7 @@ process.exit(1);
     expect(unknown.status, unknown.stderr).toBe(0);
     const { models } = decodeSeatPool(JSON.parse(unknown.stdout));
     expect(models).toContainEqual(expect.objectContaining({
-      model: 'google-ai-ultra/gemini-4-neon', status: ultraSupported ? 'unknown' : 'pi_ultra_sandbox_required',
+      model: 'google-ai-ultra/gemini-4-neon', status: 'unknown',
     }));
     expect(models).toContainEqual(expect.objectContaining({ model: 'zai/glm-5.3-flash', status: 'unknown' }));
   });

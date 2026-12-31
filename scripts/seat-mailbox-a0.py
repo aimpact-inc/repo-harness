@@ -120,15 +120,12 @@ def seat_prefix(host):
     plan = json.loads(result.stdout)
     argv = plan.pop("argv")
     seat = plan["seat"]
-    if plan["runtime"] != host or argv[:2] != ["/usr/bin/sandbox-exec", "-f"]:
+    if plan["runtime"] != host or argv[:1] != ["env"]:
         log("launch", host=host, seat=seat, result="unexpected_route_or_wrapper", runtime=plan["runtime"])
         return None
-    if plan["source"] == "worker_profile":
-        log("profile", **plan)
-        return argv
-    runtime_index = argv.index(host, 3)
+    runtime_index = argv.index(host, 1)
     host_args = argv[runtime_index + 1:]
-    log("launch", host=host, seat=seat, result="seatbelt_argv",
+    log("launch", host=host, seat=seat, result="native_argv",
         pi_no_mcp="--no-mcp" in host_args, pi_builtin_mcp="builtin:mcp" in host_args,
         pi_managed_extensions="--no-extensions" in host_args and "-e" in host_args,
         codex_outer_seatbelt="danger-full-access" in host_args)
@@ -179,9 +176,8 @@ def measure(control_only):
             if prefix is None:
                 reached = False
                 continue
-            reached = probe(f"seatbelt_{host}", prefix, endpoints, letter) and reached
+            reached = probe(f"native_{host}", prefix, endpoints, letter) and reached
 
-        # Run this separately. Codex uses the OS wrapper for rh macOS seats.
         codex = ["codex", "sandbox", "-c", 'sandbox_mode="workspace-write"',
                  "-c", "sandbox_workspace_write.network_access=false", "--"]
         reached = probe("codex_workspace_write_network_off", codex, endpoints, letter) and reached

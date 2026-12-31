@@ -1,7 +1,6 @@
 import { isRecord } from '../../evidence/is-record';
 import { PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND, PI_GOOGLE_AI_ULTRA_PREFIX, PI_GOOGLE_AI_ULTRA_PROVIDER } from '../google-ai-ultra-models';
 import { modelFamily } from '../../review/model-family';
-import { isSeatSandboxSupportedPlatform } from '../../security/seat-sandbox';
 import { SEAT_RECOMMENDED_MODELS, WORKER_MODELS, checkedModelsForSeat, isWorkerModel } from '../recommended-models';
 import { EFFORT_LEVELS, splitAgyModel } from '../seat-model-ids';
 import { applySeatOverrideToConfig, SeatOverrideValidationError, type SeatOverridesV1 } from './seat-overrides';
@@ -25,7 +24,6 @@ export const SEAT_POOL_REASONS = {
   not_listed: 'Model missing from the runtime catalog',
   disabled: 'Model disabled by the runtime',
   provider_unavailable: 'Provider marked unavailable in seats.routing.unavailable_pi_providers',
-  pi_ultra_sandbox_required: 'Google AI Ultra Pi seats require a macOS or Linux OS seat sandbox',
   pi_ultra_fleet_unsupported: 'Google AI Ultra Pi fleets require the built-in Z.ai explorer model and an inherited ZAI_API_KEY',
   unknown: 'Runtime or catalog check failed',
   outside_recommendations: 'Configured model is outside this seat’s recommendations',
@@ -33,7 +31,7 @@ export const SEAT_POOL_REASONS = {
 } as const;
 
 type SeatPoolReason = keyof typeof SEAT_POOL_REASONS;
-export type PiUltraSeatRestriction = 'pi_ultra_sandbox_required' | 'pi_ultra_fleet_unsupported';
+export type PiUltraSeatRestriction = 'pi_ultra_fleet_unsupported';
 type ModelStatus = Exclude<SeatPoolReason, 'outside_recommendations' | 'no_model'>;
 const available = (status: SeatPoolReason): boolean => status === 'available';
 
@@ -45,9 +43,8 @@ interface PiUltraEligibility {
   readonly piSubAgentModels?: PiSubAgentModels;
 }
 
-export function piUltraSeatRestriction(route: SeatModelRoute, { platform, zaiEnvAuth, piSubAgentModels }: PiUltraEligibility = {}): PiUltraSeatRestriction | null {
+export function piUltraSeatRestriction(route: SeatModelRoute, { zaiEnvAuth, piSubAgentModels }: PiUltraEligibility = {}): PiUltraSeatRestriction | null {
   if (route.runtime !== 'pi' || route.model?.startsWith(PI_GOOGLE_AI_ULTRA_PREFIX) !== true) return null;
-  if (platform !== undefined && !isSeatSandboxSupportedPlatform(platform)) return 'pi_ultra_sandbox_required';
   const unsupported = route.fleet?.some(role => !zaiEnvAuth || !isSeatScaffoldSubAgent(role)
     || piSubAgentModel(role, piSubAgentModels) !== PI_SUB_AGENT_DEFAULTS.explorer.model);
   return unsupported ? 'pi_ultra_fleet_unsupported' : null;
@@ -491,7 +488,7 @@ export function decodeSeatPoolProbe(id: SeatRuntime, value: unknown): SeatPoolPr
   return { ...runtime, listed };
 }
 
-const PI_ONLY_STATUSES = ['pi_on_path', 'provider_unavailable', 'provider_missing', 'pi_ultra_sandbox_required', 'pi_ultra_fleet_unsupported'] as const;
+const PI_ONLY_STATUSES = ['pi_on_path', 'provider_unavailable', 'provider_missing', 'pi_ultra_fleet_unsupported'] as const;
 const MODEL_STATUSES = ['available', 'not_installed', 'signed_out', 'not_listed', 'disabled', 'unknown', ...PI_ONLY_STATUSES] as const satisfies readonly ModelStatus[];
 
 const configuredReason = (value: unknown): unknown => value === 'pi_on_path' ? 'unknown' : value;
