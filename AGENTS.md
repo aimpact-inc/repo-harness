@@ -23,8 +23,7 @@ RH provides only state, tools and facts. Help users and agents track project sta
 
 ## Testing
 - Run `bun run check:type`, `check:state-boundaries`, `check:cli-manifest` and `bun run test:files <affected tests> --timeout 60000 --max-concurrency 1`.
-- Extend boundary tests. Keep assertions. Run offered repairs until checks pass.
-- When you remove a released surface, test the update from the published version.
+- Extend boundary tests. Keep assertions. Run offered repairs until checks pass. Remove a released surface: test the update from the published version.
 
 ## Writing
 - ASD-STE100. Evidence first.
