@@ -1339,6 +1339,54 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:arch-map-browse-modules")).toBe(true);
   });
 
+  test("ArchitectureWorkspace lists each module as one row that fits the list and marks only what needs work", async () => {
+    const app = await open("./test-entries/Batch3CEntry.tsx", { width: 920, height: 620 });
+    await app.press("id:switch-arch-pending");
+    await app.waitFor("id:arch-map-unavailable-architecture_map_pending");
+    await app.press("id:arch-map-browse-modules");
+    await app.waitFor("id:arch-module-list");
+    expect(app.shows("Select a module.")).toBe(true);
+
+    const row = (id: string) => `id:arch-open-module-${id}`;
+    const runtime = "capability.runtime-harness.global-runtime-reconciliation";
+    const herdr = "capability.runtime-harness.herdr-notify-relay";
+    // The Operator does not check the summary, so an unknown value is no mark.
+    expect(app.texts(row(runtime))).toEqual(["Global Runtime Reconciliation13"]);
+    expect(app.accessibility(row(runtime))?.name).toBe("Global Runtime Reconciliation, Components: 13");
+    expect(app.accessibility(row(herdr))?.name).toBe(
+      "Herdr Notify Relay and Events, deprecated, Components: 4, Model: invalid, Generated summary: stale, §3: pending",
+    );
+    for (const text of ["deprecated", "Model: invalid", "Generated summary: stale", "§3: pending"]) {
+      expect(app.shows(text)).toBe(true);
+    }
+
+    type Node = ReturnType<typeof app.layoutTree>[number];
+    const find = (nodes: readonly Node[]): Node | undefined => {
+      for (const node of nodes) {
+        const found = node.testID === "arch-module-list" ? node : find(node.children);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    const list = find(app.layoutTree())!;
+    const outside: string[] = [];
+    const visit = (node: Node) => {
+      if (node.frame.x < list.frame.x || node.frame.x + node.frame.width > list.frame.x + list.frame.width) {
+        outside.push(node.testID ?? node.type);
+      }
+      node.children.forEach(visit);
+    };
+    visit(list);
+    expect(outside).toEqual([]);
+
+    const operator = row("capability.core.operator");
+    expect(app.accessibility(operator)?.selected).toBe(false);
+    await app.press(operator);
+    await app.waitFor("id:arch-module-page");
+    expect(app.shows("Select a module.")).toBe(false);
+    expect(app.accessibility(operator)?.selected).toBe(true);
+  });
+
   test("ArchitectureWorkspace drops its loading banner once a read answers", async () => {
     const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-arch-read");

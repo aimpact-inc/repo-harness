@@ -23,8 +23,6 @@ import {
   Badge,
   Button,
   Card,
-  CardContent,
-  CardHeader,
   CardTitle,
   Empty,
   EmptyHeader,
@@ -33,6 +31,8 @@ import {
   EmptyDescription,
   Icon,
   Item,
+  ItemContent,
+  ItemTitle,
   Spinner,
   Tabs,
   TabsList,
@@ -206,33 +206,35 @@ function EmptyState(props: { readonly title: string; readonly body?: string }) {
   );
 }
 
+const STATE_KINDS = ["model_valid", "generated_summary", "section3"] as const;
 const STATE_BADGE: Readonly<Record<string, BadgeVariant>> = {
-  valid: "success",
-  fresh: "success",
-  present: "success",
   invalid: "destructive",
   stale: "warning",
   pending: "warning",
-  unknown: "outline",
 };
 
+/**
+ * The states that ask for work, in words. A good state needs no mark. `unknown` gets none: the Operator does not run
+ * the summary check, so the value is `unknown` for every module.
+ */
+function openStates(state: ModuleState): { readonly kind: string; readonly variant: BadgeVariant; readonly text: string }[] {
+  return STATE_KINDS.flatMap((kind) => {
+    const variant = STATE_BADGE[state[kind]];
+    if (variant === undefined) return [];
+    const text = `${t(`architecture.state.${kind}` as OperatorMessageKey)}: ${t(`architecture.value.${state[kind]}` as OperatorMessageKey)}`;
+    return [{ kind, variant, text }];
+  });
+}
+
 function ModuleStates(props: { readonly state: ModuleState }) {
-  const kinds = ["model_valid", "generated_summary", "section3"] as const;
   return (
-    <View class="flex-row flex-wrap items-center gap-1.5" accessibilityLabel={t("architecture.states")}>
-      <Each of={kinds} key={(k) => k}>
-        {(kind) => {
-          const val = () => props.state[kind()];
-          return (
-            <Badge variant={STATE_BADGE[val()] ?? "secondary"}>
-              {`${t(`architecture.state.${kind()}` as OperatorMessageKey)}: ${t(
-                `architecture.value.${val()}` as OperatorMessageKey,
-              )}`}
-            </Badge>
-          );
-        }}
-      </Each>
-    </View>
+    <If when={openStates(props.state).length > 0}>
+      <View class="flex-row flex-wrap items-center gap-1.5">
+        <Each of={openStates(props.state)} key={(item) => item.kind}>
+          {(item) => <Badge variant={item().variant}>{item().text}</Badge>}
+        </Each>
+      </View>
+    </If>
   );
 }
 
@@ -255,49 +257,52 @@ function ModuleList(props: {
       when={domainEntries().length > 0}
       else={<EmptyState title={t("architecture.empty")} />}
     >
-      <Scroll testID="arch-module-list" class="flex-1" contentClass="gap-4 pb-4">
-        <Each of={domainEntries()} key={([domain]) => domain}>
-          {(entry) => (
-            <Card size="sm">
-              <CardHeader class="flex-row items-start justify-between gap-2">
-                <View class="min-w-0 flex-1">
-                  <CardTitle>{entry()[0]}</CardTitle>
+      <View class="flex-1 min-h-0 gap-3">
+        <View class="flex-row items-center justify-between gap-2 px-2.25">
+          <Text class="text-sm font-semibold text-strong">
+            {t("architecture.list.modules", { count: props.index.modules.length })}
+          </Text>
+          <Text class="text-xs text-muted-foreground">{t("architecture.list.components")}</Text>
+        </View>
+        {/* The inset keeps the focus ring of a row inside the clip; the margin puts the row back on the page edge. */}
+        <Scroll testID="arch-module-list" class="-mx-1 flex-1" contentClass="gap-4 px-1 pb-4">
+          <Each of={domainEntries()} key={([domain]) => domain}>
+            {(entry) => (
+              <View class="gap-1">
+                <Text role="header" class="px-2.25 text-xs text-muted-foreground">{entry()[0]}</Text>
+                <View>
+                  <Each of={entry()[1]} key={(m) => m.id}>
+                    {(mod) => (
+                      <Item
+                        testID={`arch-open-module-${mod().id}`}
+                        size="sm"
+                        selected={mod().id === props.current}
+                        class="items-baseline gap-2 px-2 py-1"
+                        accessibilityLabel={[
+                          mod().name,
+                          ...(mod().status === "active" ? [] : [mod().status]),
+                          t("architecture.components", { count: mod().components }),
+                          ...openStates(mod().state).map((item) => item.text),
+                        ].join(", ")}
+                        onPress={() => props.onModule(mod().id)}
+                      >
+                        <ItemContent>
+                          <ItemTitle wrap>{mod().name}</ItemTitle>
+                          <If when={mod().status !== "active"}>
+                            <Text class="text-xs text-muted-foreground">{mod().status}</Text>
+                          </If>
+                          <ModuleStates state={mod().state} />
+                        </ItemContent>
+                        <Text class="text-xs text-muted-foreground tabular-nums">{String(mod().components)}</Text>
+                      </Item>
+                    )}
+                  </Each>
                 </View>
-                <Badge variant="secondary">{String(entry()[1].length)}</Badge>
-              </CardHeader>
-              <CardContent class="gap-2">
-                <Each of={entry()[1]} key={(m) => m.id}>
-                  {(mod) => (
-                    <Item
-                      testID={`arch-module-row-${mod().id}`}
-                      variant="muted"
-                      size="sm"
-                      selected={mod().id === props.current}
-                      class="flex-wrap justify-between gap-2"
-                    >
-                      <View class="flex-row flex-wrap items-center gap-2 min-w-0">
-                        <Button
-                          testID={`arch-open-module-${mod().id}`}
-                          size="sm"
-                          variant="outline"
-                          onPress={() => props.onModule(mod().id)}
-                        >
-                          {mod().name}
-                        </Button>
-                        <Text class="font-mono text-xs text-muted-foreground">{mod().id}</Text>
-                        <Text class="text-xs text-muted-foreground">
-                          {mod().status} · {t("architecture.components", { count: mod().components })}
-                        </Text>
-                      </View>
-                      <ModuleStates state={mod().state} />
-                    </Item>
-                  )}
-                </Each>
-              </CardContent>
-            </Card>
-          )}
-        </Each>
-      </Scroll>
+              </View>
+            )}
+          </Each>
+        </Scroll>
+      </View>
     </If>
   );
 }
@@ -837,7 +842,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               {provenance()}
             </View>
             <View testID="arch-module-drawer" class="flex-1 flex-row gap-3 min-h-0">
-              <View class="w-80 shrink-0 flex-col gap-3 min-h-0">
+              <View class="w-64 shrink-0 flex-col gap-3 min-h-0">
                 <ReadStatusBanner read={indexRead()} loadingKey="architecture.loading" />
                 <If when={indexRead().value}>
                   {(val) => (
@@ -849,8 +854,15 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
                   )}
                 </If>
               </View>
-              <View class="flex-1 flex-col gap-3 min-h-0">
-                <If when={props.moduleId !== null}>
+              <View class="flex-1 flex-col gap-3 min-w-0 min-h-0">
+                <If
+                  when={props.moduleId !== null}
+                  else={
+                    <If when={(indexRead().value?.modules.length ?? 0) > 0}>
+                      <EmptyState title={t("architecture.list.pick")} />
+                    </If>
+                  }
+                >
                   <ReadStatusBanner read={detailRead()} loadingKey="architecture.module.loading" />
                 </If>
                 <If when={props.moduleId === null ? null : detailRead().value}>
