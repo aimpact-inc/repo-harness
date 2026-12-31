@@ -88,13 +88,11 @@ const RELEASED_ROUTES: ReadonlySet<string> = new Set([
 
 /**
  * True when the command is a tagged command that a release wrote for one
- * released route of a host. It checks the opt-in marker first:
- * `workflow-contract.json`, then `policy.json` or the former marker.
+ * released route of a host. Earlier releases had no seat guard; the seat
+ * guard shipped only with the policy-or-former marker check.
  */
-const RELEASED_MARKER_TESTS: readonly string[] = [
-  '[ -f "$repo/.ai/harness/workflow-contract.json" ]',
-  `{ [ -f "$repo/${POLICY_PATH}" ] || [ -f "$repo/${FORMER_OPT_IN_MARKER_PATH}" ]; }`,
-];
+const FORMER_MARKER_TEST = `[ -f "$repo/${FORMER_OPT_IN_MARKER_PATH}" ]`;
+const CURRENT_MARKER_TEST = `{ [ -f "$repo/${POLICY_PATH}" ] || [ -f "$repo/${FORMER_OPT_IN_MARKER_PATH}" ]; }`;
 
 function isReleasedHookCommand(command: string, host: HookHost, event: string, routeId: string): boolean {
   if (!RELEASED_ROUTES.has(`${event} ${routeId}`)) return false;
@@ -107,9 +105,16 @@ function isReleasedHookCommand(command: string, host: HookHost, event: string, r
     );
   }
   const guard = seatHookShellGuard(event as HookEvent, routeId as RouteId, 'posix');
-  const prefixes = guard ? ['', guard] : [''];
-  return prefixes.some((prefix) => RELEASED_MARKER_TESTS.some((test) => isReleasedExec(command,
-    `${TAGGED}${prefix}repo=$(git rev-parse --show-toplevel 2>/dev/null) && ${test} || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} `, tail)));
+  const forms: readonly (readonly [string, string])[] = [
+    ['', FORMER_MARKER_TEST],
+    ['', CURRENT_MARKER_TEST],
+    ...(guard ? [[guard, CURRENT_MARKER_TEST] as const] : []),
+  ];
+  return forms.some(([prefix, test]) => isReleasedExec(
+    command,
+    `${TAGGED}${prefix}repo=$(git rev-parse --show-toplevel 2>/dev/null) && ${test} || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} `,
+    tail,
+  ));
 }
 
 /**

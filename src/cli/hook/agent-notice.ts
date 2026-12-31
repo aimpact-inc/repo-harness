@@ -63,6 +63,8 @@ interface Observation {
   readonly unmeasured?: unknown;
   readonly archimap?: { readonly paths: readonly string[]; readonly block: NoticeBlock } | null;
   readonly archimapError?: unknown;
+  /** True when SessionStart task posture preparation can run even if review-base ownership failed. */
+  readonly taskReady?: boolean;
 }
 
 type ChangedPaths = () => ReadonlySet<string>;
@@ -251,13 +253,13 @@ function registryAbsent(repoRoot: string): boolean {
   return loadRegistryAuthority(repoRoot, readWorkflowPolicy(repoRoot), read).status === 'absent';
 }
 
-function observe(repoRoot: string, ownership: (options: ArchctxProviderOptions) => CapabilityOwnership | null, options: ArchctxProviderOptions): Observation | null {
+function observe(repoRoot: string, ownership: (options: ArchctxProviderOptions) => CapabilityOwnership | null, options: ArchctxProviderOptions, point: AgentNoticePoint): Observation | null {
   let source: ReturnType<typeof capabilitySource>;
   try { source = capabilitySource(repoRoot); }
   catch (error) { return { status: statusOf(error), unowned: null, debt: null }; }
   if (source === 'unadopted') return null;
-  // No declared capability authority: the architecture loop does not apply (#737).
-  // Ownership cannot prove this, because Effective State leaves it null on a clean tree.
+  // No declared capability authority: the architecture loop does not apply.
+  // Ownership alone cannot prove absence: callers may return null on a clean tree, and a missing review base throws before registry lookup.
   try { if (source === 'registry' && registryAbsent(repoRoot)) return null; }
   catch (error) { return { status: statusOf(error), unowned: null, debt: null }; }
   const now = options.nowMs ?? Date.now;
@@ -271,6 +273,11 @@ function observe(repoRoot: string, ownership: (options: ArchctxProviderOptions) 
   const changed = owned?.review_base ? changedFor(owned.review_base) : null;
   // Measure debt before the optional map and posture reads spend the shared budget.
   const rest = failed ? { status: statusOf(ownershipError), unowned: null, debt: null } : observeDebt(repoRoot, source, owned, changed, options);
+  let taskReady = rest.status.kind === 'active';
+  if (point === 'session-start' && !taskReady && failed && !(ownershipError instanceof CapabilityOwnershipError) && !noticeTimeout(ownershipError)) {
+    try { taskReady = readiness(repoRoot, options.env).kind === 'active'; }
+    catch { taskReady = false; }
+  }
   // An ownership answer carries its review base. Without one (an archctx
   // failure, or no answer on a clean tree), read the same policy base from Git.
   const mapBase = () => !failed && owned ? owned.review_base : policyReviewBase(readWorkflowPolicy(repoRoot));
@@ -280,7 +287,7 @@ function observe(repoRoot: string, ownership: (options: ArchctxProviderOptions) 
     const paths = archimapPaths(repoRoot, mapBase, changedFor);
     archimap = paths.length > 0 ? { paths, block: archimapBlock(paths) } : null;
   } catch (error) { archimapError = error; }
-  return { ...rest, archimap, ...(archimapError === undefined ? {} : { archimapError }) };
+  return { ...rest, taskReady, archimap, ...(archimapError === undefined ? {} : { archimapError }) };
 }
 
 function observeDebt(repoRoot: string, source: ReturnType<typeof capabilitySource>, owned: CapabilityOwnership | null, changed: ChangedPaths | null, options: ArchctxProviderOptions): Observation {
@@ -452,7 +459,7 @@ function fitNoticeBlocks(blocks: readonly NoticeBlock[]): NoticeBlock[] {
 export function collectAgentNotice(repoRoot: string, ownership: (options: ArchctxProviderOptions) => CapabilityOwnership | null, options: ArchctxProviderOptions = {}, point: AgentNoticePoint = 'turn'): AgentNotice {
   const now = options.nowMs ?? Date.now;
   if (point === 'session-start') options = { ...options, deadlineMs: Math.min(options.deadlineMs ?? Infinity, now() + 3_000) };
-  const observation = observe(repoRoot, ownership, options);
+  const observation = observe(repoRoot, ownership, options, point);
   if (!observation) return {};
   const blocks: NoticeBlock[] = [];
   const problems = noticeProblems();
@@ -476,7 +483,7 @@ export function collectAgentNotice(repoRoot: string, ownership: (options: Archct
   if (point === 'session-start') {
     try { if (![STATUS_MARKER, MARKER, ARCHIMAP_MARKER].every(path => ignored(repoRoot, path, options))) blocks.push(unignoredBlock()); }
     catch (error) { problems.add(error); }
-    if (status.kind === 'active') {
+    if (observation.taskReady) {
       try {
         const block = taskNotice(repoRoot, options);
         if (block) blocks.push(block);

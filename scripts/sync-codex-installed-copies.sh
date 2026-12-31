@@ -374,7 +374,7 @@ remove_retired_owned_facades() {
     if path_in_list "$dest" < "$REPO_HARNESS_SYNC_RETIRED_PATHS_FILE"; then
       remove_managed_dest "$dest"
     else
-      echo "[sync-installed] preserving retired facade $dest. Run: rh upgrade" >&2
+      echo "[sync-installed] preserving retired facade $dest. Run: rh update" >&2
     fi
   done
 }

@@ -2028,3 +2028,82 @@ test('codegraph_retired ledger decoder rejects malformed markers and gate writes
   expect(f.gate().revert([codex])).toEqual([{ path: codex, action: 'released', baseline: 'unknown' }]);
   expect(readFileSync(codex, 'utf8')).toBe('model = "other"\n');
 });
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('rollbackWholePaths keeps ownership records on Darwin when a device-changed removal stops halfway', () => {
+  const f = fixture();
+  const env = { HOME: f.home };
+  const paths = hostConfigPaths(env);
+  const gate = f.gate();
+  const claudeSkills = join(f.home, '.claude', 'skills');
+  const codexSkills = join(f.home, '.codex', 'skills');
+  const stagedSkills = join(f.home, '.agents', 'skills');
+  const removedFirst = join(claudeSkills, 'obsidian-memory');
+  const failedMidway = join(codexSkills, 'colab-gpu-runner');
+  const unreachedCopy = join(stagedSkills, 'obsidian-markdown');
+  const target = join(f.home, 'target-skill');
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, 'SKILL.md'), '# skill\n');
+
+  gate.writePaths([
+    { path: removedFirst, owner: 'core', entry: { type: 'symlink', target } },
+    { path: failedMidway, owner: 'core', entry: { type: 'symlink', target } },
+    { path: unreachedCopy, owner: 'core', entry: { type: 'directory', source: target } },
+  ]);
+  const liveIdentities = {
+    removedFirst: observeEntryIdentity(removedFirst)!,
+    failedMidway: observeEntryIdentity(failedMidway)!,
+    unreachedCopy: observeEntryIdentity(unreachedCopy)!,
+  };
+  const ledger = f.ledger();
+  for (const key of [removedFirst, failedMidway, unreachedCopy]) {
+    ledger.paths[key] = { ...ledger.paths[key], identity: withStaleDevice(ledger.paths[key].identity) };
+  }
+  const beforeLedger = Buffer.from(JSON.stringify(ledger));
+  writeFileSync(paths.ledger, beforeLedger);
+
+  const tx = join(f.home, 'tx-macos-partial-removal');
+  mkdirSync(tx, { recursive: true });
+  // Make `.codex/skills` non-writable so `removedFirst` deletes, `failedMidway` fails after keepPreimage, and `unreachedCopy` is never reached.
+  chmodSync(codexSkills, 0o500);
+  try {
+    onPlatform('darwin', () => {
+      expect(() => gate.revertPaths([removedFirst, failedMidway, unreachedCopy], { transaction: tx, allowDeviceChange: true })).toThrow();
+      expect(lstatSync(removedFirst, { throwIfNoEntry: false })).toBeUndefined();
+      expect(lstatSync(failedMidway, { throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
+      expect(existsSync(join(unreachedCopy, 'SKILL.md'))).toBe(true);
+      expect(f.ledger().paths[removedFirst]).toBeUndefined();
+      expect(f.ledger().paths[failedMidway]).toBeUndefined();
+      expect(f.ledger().paths[unreachedCopy]).toBeUndefined();
+
+      const rollback = rollbackHostConfigTransaction(paths, beforeLedger, tx);
+      expect(rollback.unresolved).toEqual([]);
+      expect(readlinkSync(removedFirst)).toBe(target);
+      expect(readlinkSync(failedMidway)).toBe(target);
+      expect(readFileSync(join(unreachedCopy, 'SKILL.md'), 'utf8')).toBe('# skill\n');
+      expect(f.ledger().paths[removedFirst]?.identity).toBe(observeEntryIdentity(removedFirst));
+      expect(f.ledger().paths[failedMidway]).toEqual(ledger.paths[failedMidway]);
+      expect(f.ledger().paths[unreachedCopy]).toEqual(ledger.paths[unreachedCopy]);
+      expect(observeEntryIdentity(failedMidway)).toBe(liveIdentities.failedMidway);
+      expect(observeEntryIdentity(unreachedCopy)).toBe(liveIdentities.unreachedCopy);
+    });
+  } finally {
+    chmodSync(codexSkills, 0o700);
+  }
+
+  // Negative: an entry replaced with a new copy (same bytes, new inode) is still not treated as intact on Darwin rollback.
+  const txReplaced = join(f.home, 'tx-macos-replaced');
+  mkdirSync(txReplaced, { recursive: true });
+  const beforeReplaced = readFileSync(paths.ledger);
+  const replaced = f.ledger();
+  delete replaced.paths[unreachedCopy];
+  writeFileSync(paths.ledger, JSON.stringify(replaced));
+  renameSync(unreachedCopy, `${unreachedCopy}.parked`);
+  mkdirSync(unreachedCopy, { recursive: true });
+  writeFileSync(join(unreachedCopy, 'SKILL.md'), '# skill\n');
+  onPlatform('darwin', () => {
+    const rollback = rollbackHostConfigTransaction(paths, beforeReplaced, txReplaced);
+    expect(rollback.unresolved).toEqual([]);
+    expect(f.ledger().paths[unreachedCopy]).toBeUndefined();
+    expect(readFileSync(join(unreachedCopy, 'SKILL.md'), 'utf8')).toBe('# skill\n');
+  });
+});

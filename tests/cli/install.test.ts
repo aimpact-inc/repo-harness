@@ -15,7 +15,9 @@ import { requestUserInputFragment } from '../../src/cli/installer/targets/codex'
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
 import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store';
-import { supportedPathRecord } from '../../src/cli/installer/install-profile';
+import { planSkillSync, supportedPathRecord } from '../../src/cli/installer/install-profile';
+import { hostSkillRoot } from '../../src/effects/host-skill-roots';
+import { pathRecordKey } from '../../src/effects/host-config/path-records';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { antigravityHookCommands, checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
@@ -837,6 +839,53 @@ describe('install command (Phase 1B)', () => {
         expect(fs.readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);
         expect(fs.readdirSync(path.join(home, '.codex'))).toEqual(['skills']);
         expect(fs.readdirSync(path.join(home, '.claude'))).toEqual(['skills']);
+      }
+    });
+  }, 30_000);
+
+  test('dry-run includes proven dangling retired Pi links while keeping them excluded from skill sync adoption', () => {
+    withTempHome('repo-harness-install-pi-dry-run', (home) => {
+      const bin = path.join(home, 'pi-bin');
+      fs.mkdirSync(bin, { recursive: true });
+      writeShellExecutableFixture(home, path.join(bin, 'pi'), '#!/bin/sh\nexit 0\n');
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
+      delete env.CODEX_SKILLS_ROOT; delete env.CLAUDE_SKILLS_ROOT; delete env.PI_CODING_AGENT_DIR;
+      const piSkills = hostSkillRoot(home, 'pi', env);
+      fs.mkdirSync(piSkills, { recursive: true });
+      const shipTarget = path.join(home, 'gone', 'repo-harness-ship');
+      const obsidianTarget = path.join(home, 'gone', 'obsidian-memory');
+      const recreatedTarget = path.join(home, 'gone', 'colab-gpu-runner');
+      const shipLink = path.join(piSkills, 'repo-harness-ship');
+      const obsidianLink = path.join(piSkills, 'obsidian-memory');
+      const recreatedLink = path.join(piSkills, 'colab-gpu-runner');
+      const gate = openHostConfigGate({ env });
+      gate.writePaths([
+        { path: shipLink, owner: 'pi', entry: { type: 'symlink', target: shipTarget } },
+        { path: obsidianLink, owner: 'pi', entry: { type: 'symlink', target: obsidianTarget } },
+        { path: recreatedLink, owner: 'pi', entry: { type: 'symlink', target: recreatedTarget } },
+      ]);
+      // Recreate colab-gpu-runner with the same target (new inode): it must stay excluded from both sync and dry-run removal.
+      fs.renameSync(recreatedLink, path.join(home, 'parked-recreated-link'));
+      fs.symlinkSync(recreatedTarget, recreatedLink, 'dir');
+
+      const syncPlan = planSkillSync(['pi'], env);
+      for (const link of [shipLink, obsidianLink, recreatedLink]) {
+        expect(syncPlan.declared.map((entry) => entry.path)).not.toContain(link);
+      }
+      const ledgerBefore = fs.readFileSync(hostConfigPaths(env).ledger);
+      for (const json of [false, true]) {
+        const result = spawnSync(process.execPath, [CLI, 'install', '--plugins', 'pi', '--dry-run', ...(json ? ['--json'] : [])], {
+          cwd: home, encoding: 'utf-8', env,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        for (const expectedLink of [pathRecordKey(env, shipLink), pathRecordKey(env, obsidianLink)]) {
+          if (json) expect(JSON.parse(result.stdout).removedDanglingSkillLinks).toContain(expectedLink);
+          else expect(result.stdout).toContain(`would remove dangling skill symlink: ${expectedLink}`);
+        }
+        const recreatedKey = pathRecordKey(env, recreatedLink);
+        if (json) expect(JSON.parse(result.stdout).removedDanglingSkillLinks).not.toContain(recreatedKey);
+        else expect(result.stdout).not.toContain(recreatedKey);
+        expect(fs.readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);
       }
     });
   }, 30_000);
@@ -1735,6 +1784,65 @@ describe('Windows native hook rendering (#3939)', () => {
       expect(buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'win32')).toBe(
         buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'darwin'),
       );
+    });
+  });
+
+  test('a Windows host without a ledger fails closed on PowerShell Codex hooks and adopts Git Bash Claude hooks', () => {
+    withTempHome('rh-win32-no-ledger-codex', (home) => {
+      const codexPath = path.join(home, '.codex', 'hooks.json');
+      fs.mkdirSync(path.dirname(codexPath), { recursive: true });
+      const codexOriginal = `${JSON.stringify({ hooks: buildManagedHooks('codex', process.env, 'win32') }, null, 2)}\n`;
+      fs.writeFileSync(codexPath, codexOriginal);
+      expect(fs.existsSync(hostConfigPaths(process.env).ledger)).toBe(false);
+
+      const [plannedCodex] = planReleasedHookAdoption(process.env, [codexPath]);
+      expect(plannedCodex?.adoption.externalChange).toBe(true);
+      const codexInbox = plannedCodex?.adoption.fragments.find((fragment) => fragment.selector === 'hooks.UserPromptSubmit[inbox]');
+      expect(codexInbox).toMatchObject({ inserted: '' });
+      expect(codexInbox?.preimage).toBeUndefined();
+      expect(plannedCodex?.adoption.fragments.every((fragment) => fragment.inserted === '' && fragment.preimage === undefined)).toBe(true);
+
+      const codexInstall = runInstall({ target: 'codex', location: 'global', platform: 'win32' });
+      expect(codexInstall.exitCode).not.toBe(0);
+      expect(fs.readFileSync(codexPath, 'utf8')).toBe(codexOriginal);
+      const codexLedger = readLedger(hostConfigPaths(process.env));
+      const codexKey = Object.keys(codexLedger.files).find((file) => file.endsWith(path.join('.codex', 'hooks.json')));
+      expect(codexKey).toBeDefined();
+      expect(codexLedger.files[codexKey!]?.external_change).toBe(true);
+      expect(codexLedger.fragments.filter((fragment) => fragment.file === codexKey).every((fragment) => fragment.inserted === '')).toBe(true);
+    });
+
+    withTempHome('rh-win32-no-ledger-claude', (home) => {
+      const claudePath = path.join(home, '.claude', 'settings.json');
+      fs.mkdirSync(path.dirname(claudePath), { recursive: true });
+      const claudeOriginal = `${JSON.stringify({ hooks: buildManagedHooks('claude', process.env, 'win32') }, null, 2)}\n`;
+      fs.writeFileSync(claudePath, claudeOriginal);
+      expect(fs.existsSync(hostConfigPaths(process.env).ledger)).toBe(false);
+
+      const [plannedClaude] = planReleasedHookAdoption(process.env, [claudePath]);
+      expect(plannedClaude?.adoption.externalChange).toBe(false);
+      for (const selector of ['hooks.PreToolUse[question]', 'hooks.UserPromptSubmit[inbox]']) {
+        const fragment = plannedClaude?.adoption.fragments.find((entry) => entry.selector === selector);
+        expect(fragment?.inserted.length).toBeGreaterThan(0);
+        expect(fragment?.preimage).toBeDefined();
+      }
+
+      const claudeInstall = runInstall({ target: 'claude', location: 'global', platform: 'win32' });
+      expect(claudeInstall.exitCode, claudeInstall.lines.join('\n')).toBe(0);
+      const afterClaude = JSON.parse(fs.readFileSync(claudePath, 'utf8'));
+      expect(compareManagedHookProjection(afterClaude.hooks, 'claude', process.env, 'win32').status).toBe('consistent');
+      const claudeLedger = readLedger(hostConfigPaths(process.env));
+      const claudeKey = Object.keys(claudeLedger.files).find((file) => file.endsWith(path.join('.claude', 'settings.json')));
+      expect(claudeKey).toBeDefined();
+      expect(claudeLedger.files[claudeKey!]?.external_change).not.toBe(true);
+      for (const selector of ['hooks.PreToolUse[question]', 'hooks.UserPromptSubmit[inbox]']) {
+        const recorded = claudeLedger.fragments.find((fragment) => fragment.file === claudeKey && fragment.selector === selector);
+        expect(recorded?.inserted.length).toBeGreaterThan(0);
+      }
+
+      const secondClaude = runInstall({ target: 'claude', location: 'global', platform: 'win32' });
+      expect(secondClaude.exitCode, secondClaude.lines.join('\n')).toBe(0);
+      expect(secondClaude.lines).toContain(`[claude] unchanged: ${claudePath}`);
     });
   });
 });

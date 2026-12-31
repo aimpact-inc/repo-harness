@@ -145,7 +145,7 @@ flowchart TB
   Issue --> Dispatch["rh board dispatch<br/><sub>local machine</sub>"]
   subgraph Seat["Seat in a Herdr pane (Claude · Codex · Antigravity · Pi)"]
     direction LR
-    Start["SessionStart hook<br/><sub>effective state + context</sub>"] --> Work["Bounded work<br/><sub>task worktree, OS sandbox</sub>"]
+    Start["SessionStart hook<br/><sub>guards + context</sub>"] --> Work["Bounded work<br/><sub>task worktree, OS sandbox</sub>"]
     Work --> Guard["Tool-call guards<br/><sub>I1 credentials · I2 user files</sub>"]
     Guard --> Verify["Typecheck +<br/>affected tests"]
     Verify -->|fail| Work
@@ -155,7 +155,7 @@ flowchart TB
   PR --> Review["Review seat<br/><sub>when risk requires it</sub>"]
   Review --> Merge["Merge<br/><sub>policy-gated</sub>"]
   Merge --> Closeout["rh board closeout<br/><sub>close seats, remove worktree</sub>"]
-  Work -. Stop hook .-> Checkpoint["Evidence checkpoint"]
+  Work -. Stop hook .-> StopCheck["Protected-path & meter notices"]
 ```
 
 Three layers, each with one owner:
@@ -204,8 +204,8 @@ sequenceDiagram
   A->>R: Work on a branch, run checks
   A->>I: Push commits, write result and next step in the PR
   Note over A: Session ends (context limit, reboot)
-  A-->>R: Stop hook publishes the existing evidence checkpoint
-  B->>R: SessionStart emits Effective State<br/>(issue + branch from the branch name)
+  A-->>R: Stop hook reports protected-path changes and seat reset notices
+  B->>R: SessionStart emits edit-guard scope and architecture notices
   B->>I: Re-read issue, latest claim, PR
   B->>R: Continue from the step the PR names
   B->>I: Final checks, risk and rollback in PR

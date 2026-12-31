@@ -110,15 +110,19 @@ describe('Bot access collector', () => {
     const f = fixture();
     try {
       let notify: NotifyCacheV1 = { state: 'pending' };
+      let notifyReads = 0;
       let release!: () => void;
       const notifyFirstCycle = new Promise<void>(resolve => { release = resolve; });
       const handle = startBotAccessCollector({ env: f.env, now: () => NOW, interval_ms: 60_000, first_cycle_after: notifyFirstCycle,
-        read_notify: () => notify });
+        read_notify: () => { notifyReads++; return notify; } });
       await Bun.sleep(20);
+      expect(notifyReads).toBe(0);
+      expect(f.hc.argv()).toEqual([]);
       expect(handle.read()).toEqual({ state: 'pending' });
       notify = notifyOk();
       release();
       await handle.settled();
+      expect(notifyReads).toBe(1);
       const cache = handle.read();
       expect(cache.state === 'ok' && cache.snapshot.notify.state).toBe('ok');
       await handle.close();
@@ -141,12 +145,18 @@ describe('Bot access collector', () => {
   test('the collector serves its cache and starts no work on read', async () => {
     const f = fixture();
     try {
-      const handle = startBotAccessCollector({ env: f.env, now: () => NOW, interval_ms: 60_000, read_notify: notifyOk });
+      let notifyReads = 0;
+      const handle = startBotAccessCollector({ env: f.env, now: () => NOW, interval_ms: 60_000,
+        read_notify: () => { notifyReads++; return notifyOk(); } });
       expect(handle.read()).toEqual({ state: 'pending' });
       await handle.settled();
       const first = handle.read();
       expect(first.state === 'ok' && first.snapshot.kind).toBe('operator_bot_access');
       expect(handle.read()).toEqual(first);
+      expect(handle.read()).toEqual(first);
+      // One cycle reads notify once and queries hc once; handle.read() never starts a cycle.
+      expect(notifyReads).toBe(1);
+      expect(f.hc.argv()).toEqual(['server status --json', 'events --json --label repo-harness.role=task-session']);
       await handle.close();
     } finally { f.cleanup(); }
   });

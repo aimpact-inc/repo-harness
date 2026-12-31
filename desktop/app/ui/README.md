@@ -148,9 +148,9 @@ so the kit stays free of the app's i18n.
 
 1. Add reusable control variants and icon names upstream in [NSH Design](https://github.com/aimpact-inc/nsh-design).
    Include a gallery example and a test with the shared change.
-2. `nsh.json` pins both packages to a commit until the owner releases an `nsh-design` with the `kubai` feature and a
-   `dev-ui` for NSH 0.12 to crates.io. Then use version requirements again and keep `"features": ["kubai"]`. Run
-   `nsh update nsh-design dev-ui` and commit `nsh.lock`. Both packages must resolve to one `nsh-design`. Keep app-specific components,
-   local fonts and palette choices in the app.
+2. `nsh.json` uses a version requirement for `dev-ui` and pins `nsh-design` to a commit until the owner releases an
+   `nsh-design` with the `kubai` feature to crates.io. Then use a version requirement for `nsh-design` again and keep
+   `"features": ["kubai"]`. Run `nsh update nsh-design dev-ui` and commit `nsh.lock`. Both packages must resolve to
+   one `nsh-design`. Keep app-specific components, local fonts and palette choices in the app.
 3. Exercise the integration in `theme.fixture.tsx` and cover new tokens in `theme.test.tsx`.
    Run `bun run check:ui` and `bun run test`. Screens importing `nsh-design` directly fail the UI check.
