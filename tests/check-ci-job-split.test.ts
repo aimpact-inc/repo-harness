@@ -18,7 +18,7 @@ import { fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository 
 const ROOT = resolve(import.meta.dir, '..');
 const workflow = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8')) as any;
 const sha = '1'.repeat(40);
-const input = { eventName: 'pull_request', event: { pull_request: { draft: true, base: { sha } } }, headSha: sha, actualHead: sha };
+const input = { eventName: 'pull_request', event: { pull_request: { draft: true, base: { sha } } }, headSha: sha, actualHead: sha, testedBase: sha };
 
 function writeSelectionFixture(write: (path: string, content: string) => void) {
   write('bunfig.toml', '[test]\npreload = ["./tests/preload.ts"]\n');
@@ -672,6 +672,7 @@ describe('single affected verification and daily fallback', () => {
       expect(selectCoverage({ ...input, diffRaw }).mode).toBe('invalid');
     }
     expect(selectCoverage({ ...input, actualHead: '2'.repeat(40), diffRaw: record }).mode).toBe('invalid');
+    expect(selectCoverage({ ...input, testedBase: undefined, diffRaw: record }).reason).toBe('pull-request-base-unverified');
     expect(selectCoverage({ ...input, eventName: 'schedule', diffRaw: null }).mode).toBe('daily');
     expect(selectCoverage({ ...input, eventName: 'push', event: { before: sha }, diffRaw: record }).mode).toBe('report');
     expect(selectCoverage({ ...input, eventName: 'merge_group', event: { merge_group: { base_sha: sha } }, diffRaw: record })).toEqual({ mode: 'invalid', reason: 'unknown-event', paths: [], records: [] });
@@ -977,15 +978,99 @@ describe('single affected verification and daily fallback', () => {
       write('src/feature.ts', 'export const feature=1;');
       write('tests/feature.test.ts', "import { feature } from '../src/feature';");
       git('add', '.'); git('commit', '-qm', 'base'); const base = git('rev-parse', 'HEAD');
-      write('src/feature.ts', 'export const feature=2;'); git('add', '.'); git('commit', '-qm', 'candidate'); const head = git('rev-parse', 'HEAD');
+      write('src/feature.ts', 'export const feature=2;'); git('add', '.'); git('commit', '-qm', 'candidate'); const prHead = git('rev-parse', 'HEAD');
+      const head = git('commit-tree', git('rev-parse', `${prHead}^{tree}`), '-p', base, '-p', prHead, '-m', 'GitHub merge candidate');
+      git('checkout', '-q', '--detach', head);
       const event = join(repo, '.git/event.json'); const output = join(repo, '.git/output');
-      writeFileSync(event, JSON.stringify({ pull_request: { draft: true, base: { sha: base } } })); writeFileSync(output, '');
-      const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
+      writeFileSync(event, JSON.stringify({ number: 42, pull_request: { number: 42, draft: true, base: { sha: base }, head: { sha: prHead } } })); writeFileSync(output, '');
+      const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/42/merge', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
       expect(result.status).toBe(0);
       expect(JSON.parse(readFileSync(join(repo, '.ci-affected-tests.json'), 'utf8'))).toEqual([['tests/feature.test.ts']]);
       expect(readFileSync(output, 'utf8')).toBe(`mode=affected\nsha=${head}\n`);
     } finally { rmSync(repo, { recursive: true, force: true }); }
   });
+
+  test('stale event base cannot add merged changes or hide a reversal on the tested first parent', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'rh-ci-tested-pr-base-'));
+    const git = (...args: string[]) => { const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' }); if (result.status !== 0) throw Error(result.stderr); return result.stdout.trim(); };
+    const write = (path: string, content: string) => { mkdirSync(resolve(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), content); };
+    try {
+      writeSelectionFixture(write);
+      git('init', '-q'); git('config', 'user.name', 'CI fixture'); git('config', 'user.email', 'ci@example.invalid'); git('config', 'commit.gpgsign', 'false');
+      for (const name of ['feature', 'reader', 'unrelated']) {
+        write(`src/${name}.ts`, 'export const value=1;');
+        write(`tests/${name}.test.ts`, `import { value } from '../src/${name}';`);
+      }
+      git('add', '.'); git('commit', '-qm', 'event base'); const stale = git('rev-parse', 'HEAD');
+      // Main introduces work after the event. The PR reverses a main change
+      // and deletes the file that only the actual base reader imported.
+      write('src/unrelated.ts', 'export const value=2;');
+      write('src/reader.ts', "import { value } from './temporary'; export { value };");
+      write('src/temporary.ts', 'export const value=3;');
+      git('add', '.'); git('commit', '-qm', 'current main'); const first = git('rev-parse', 'HEAD');
+      write('src/feature.ts', 'export const value=2;');
+      write('src/reader.ts', 'export const value=1;'); rmSync(join(repo, 'src/temporary.ts'));
+      git('add', '.'); git('commit', '-qm', 'PR head'); const second = git('rev-parse', 'HEAD');
+      const tree = git('rev-parse', `${second}^{tree}`);
+      const candidate = git('commit-tree', tree, '-p', first, '-p', second, '-m', 'GitHub merge candidate');
+      const wrongOrder = git('commit-tree', tree, '-p', second, '-p', first, '-m', 'wrong parent order');
+      const unrelated = git('commit-tree', tree, '-m', 'rewritten base lineage');
+      const extra = git('commit-tree', tree, '-p', first, '-p', second, '-p', unrelated, '-m', 'extra merge parent');
+      expect(git('diff', '--name-only', stale, candidate).split('\n')).toEqual(['src/feature.ts', 'src/unrelated.ts']);
+      expect(git('diff', '--name-only', first, candidate).split('\n')).toEqual(['src/feature.ts', 'src/reader.ts', 'src/temporary.ts']);
+      const event = join(repo, '.git/event.json'), output = join(repo, '.git/output'), plan = join(repo, '.ci-affected-tests.json');
+      const payload = (base: string, head: string, number: number | string = 42) => ({ number, pull_request: { number, base: { sha: base }, head: { sha: head } } });
+      const run = (checkout: string, body: unknown, ref = 'refs/pull/42/merge', sha = checkout) => {
+        git('checkout', '-q', '--detach', checkout);
+        rmSync(plan, { force: true });
+        writeFileSync(event, JSON.stringify(body)); writeFileSync(output, '');
+        return spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8',
+          env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: ref, GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: sha, CI_SHARD_TOTAL: '1' } });
+      };
+      const result = run(candidate, payload(stale, second));
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(`base=${first}\nevent_base=${stale}`);
+      expect(readFileSync(output, 'utf8')).toBe(`mode=affected\nsha=${candidate}\n`);
+      // Reading the old source from the stale event base would miss the
+      // removed main-only file's previous import and fail unknown coverage.
+      expect(JSON.parse(readFileSync(plan, 'utf8'))).toEqual([['tests/feature.test.ts', 'tests/reader.test.ts']]);
+      const same = run(candidate, payload(first, second));
+      expect(same.status, same.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(plan, 'utf8'))).toEqual([['tests/feature.test.ts', 'tests/reader.test.ts']]);
+
+      const invalid: [string, string, unknown, string, string?, string?][] = [
+        ['wrong ref', candidate, payload(stale, second), 'refs/pull/43/merge', undefined, 'pull-request-identity-unverified'],
+        ['missing ref', candidate, payload(stale, second), '', undefined, 'pull-request-identity-unverified'],
+        ['head ref instead of merge ref', candidate, payload(stale, second), 'refs/pull/42/head', undefined, 'pull-request-identity-unverified'],
+        ['noncanonical number', candidate, payload(stale, second, '42'), 'refs/pull/42/merge', undefined, 'pull-request-identity-unverified'],
+        ['mismatched number', candidate, { ...payload(stale, second), number: 43 }, 'refs/pull/43/merge', undefined, 'pull-request-identity-unverified'],
+        ['missing head', candidate, { number: 42, pull_request: { base: { sha: stale } } }, 'refs/pull/42/merge', undefined, 'pull-request-identity-unverified'],
+        ['bad base', candidate, payload('bad', second), 'refs/pull/42/merge', undefined, 'pull-request-identity-unverified'],
+        ['checkout mismatch', candidate, payload(stale, second), 'refs/pull/42/merge', second, 'checkout-mismatch'],
+        ['single parent', second, payload(stale, second), 'refs/pull/42/merge', undefined, 'pull-request-merge-parents-unverified'],
+        ['wrong order', wrongOrder, payload(stale, second), 'refs/pull/42/merge', undefined, 'pull-request-merge-parents-unverified'],
+        ['wrong event head', candidate, payload(stale, first), 'refs/pull/42/merge', undefined, 'pull-request-merge-parents-unverified'],
+        ['extra parent', extra, payload(stale, second), 'refs/pull/42/merge', undefined, 'pull-request-merge-parents-unverified'],
+        ['rewritten base', candidate, payload(unrelated, second), 'refs/pull/42/merge', undefined, 'pull-request-base-ancestry-unverified'],
+        ['unknown base', candidate, payload('f'.repeat(40), second), 'refs/pull/42/merge', undefined, 'pull-request-base-ancestry-unverified'],
+      ];
+      for (const [name, checkout, body, ref, sha, error] of invalid) {
+        const rejected = run(checkout, body, ref, sha);
+        expect({ name, failed: rejected.status !== 0, classified: rejected.stderr.includes(error!) }).toEqual({ name, failed: true, classified: true });
+        expect(readFileSync(output, 'utf8'), name).toBe('');
+        expect(existsSync(plan), name).toBe(false);
+      }
+      // Unknown changed file still fails even with a fully verified parent.
+      git('checkout', '-q', '--detach', second);
+      write('unknown/product.conf', 'unknown'); git('add', '.'); git('commit', '-qm', 'unowned change'); const unowned = git('rev-parse', 'HEAD');
+      const unownedMerge = git('commit-tree', git('rev-parse', `${unowned}^{tree}`), '-p', first, '-p', unowned, '-m', 'unknown candidate');
+      const rejected = run(unownedMerge, payload(stale, unowned));
+      expect(rejected.status).not.toBe(0);
+      expect(rejected.stderr).toContain('coverage is unknown');
+      expect(readFileSync(output, 'utf8')).toBe('');
+      expect(existsSync(plan)).toBe(false);
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  }, 120_000);
 
   test('documentation diffs select named readers; root-process consumers run daily; program-input documents select their readers', () => {
     const repo = mkdtempSync(join(tmpdir(), 'rh-ci-documentation-selection-'));
@@ -1017,7 +1102,6 @@ describe('single affected verification and daily fallback', () => {
       write('tests/root.test.ts', "import { join } from 'node:path'; import { spawnSync } from 'node:child_process'; const ROOT = join(import.meta.dir, '..'); spawnSync('bun', ['scripts/check.ts'], { cwd: ROOT });");
       git('add', '.'); git('commit', '-qm', 'base'); const base = git('rev-parse', 'HEAD');
       const event = join(repo, '.git/event.json'); const output = join(repo, '.git/output'); const selected = join(repo, '.ci-affected-tests.json');
-      writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: base } } }));
       const rows: [string, string[], string, string[] | null, string?, string?][] = [
         ['named read', ['docs/guide.md', 'tasks/lessons.md'], 'affected', ['tests/guide.test.ts']],
         ['helper import', ['docs/helper.md'], 'affected', ['tests/helper.test.ts']],
@@ -1047,9 +1131,12 @@ describe('single affected verification and daily fallback', () => {
           if (path.startsWith('-')) rmSync(join(repo, path.slice(1)));
           else write(path, path.endsWith('.json') ? (manifestText ?? manifest({ changed: true })) : `${readFileSync(join(repo, path), 'utf8')}\nchanged\n`);
         }
-        git('add', '.'); git('commit', '-qm', name); const head = git('rev-parse', 'HEAD');
+        git('add', '.'); git('commit', '-qm', name); const prHead = git('rev-parse', 'HEAD');
+        const head = git('commit-tree', git('rev-parse', `${prHead}^{tree}`), '-p', base, '-p', prHead, '-m', 'GitHub merge candidate');
+        git('checkout', '-q', '--detach', head);
+        writeFileSync(event, JSON.stringify({ number: 42, pull_request: { number: 42, base: { sha: base }, head: { sha: prHead } } }));
         writeFileSync(output, '');
-        const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
+        const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/42/merge', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
         if (mode === 'error') { expect({ name, failed: result.status !== 0, stderr: result.stderr.includes(message!) }).toEqual({ name, failed: true, stderr: true }); continue; }
         expect({ name, status: result.status }, result.stderr).toEqual({ name, status: 0 });
         expect({ name, output: readFileSync(output, 'utf8') }).toEqual({ name, output: `mode=${mode}\nsha=${head}\n` });

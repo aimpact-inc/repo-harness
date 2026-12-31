@@ -10,6 +10,8 @@ const DESKTOP_WORKFLOW = '.github/workflows/desktop.yml';
 
 export type CoverageInput = {
   eventName: string; event: unknown; headSha: string; actualHead: string; diffRaw: string | null;
+  /** Present for PRs only after the checkout's ordered merge parents were verified. */
+  testedBase?: string;
 };
 export type RawDiffRecord = { path: string; oldMode: string; newMode: string; oldSha: string; newSha: string; status: 'A' | 'M' | 'D' };
 export type CoverageSelection = { mode: 'affected' | 'documentation' | 'daily' | 'report' | 'invalid'; reason: string; paths: string[]; records: RawDiffRecord[] };
@@ -56,6 +58,7 @@ export function selectCoverage(input: CoverageInput): CoverageSelection {
   if (eventName === 'schedule' || eventName === 'workflow_dispatch') return result('daily', 'fixed-main-snapshot');
   if (!['pull_request', 'push', 'local'].includes(eventName)) return result('invalid', 'unknown-event');
   if (!validSha(diffBase(eventName, event))) return result('invalid', 'invalid-diff-endpoint');
+  if (eventName === 'pull_request' && !validSha(input.testedBase)) return result('invalid', 'pull-request-base-unverified');
   if (eventName === 'local' && diffRaw === '') return result('affected', 'complete-diff');
   if (diffRaw === null || !diffRaw) return result('invalid', 'diff-unavailable-or-empty');
   const records = parseRawDiff(diffRaw);
@@ -274,6 +277,47 @@ function git(args: string[]): string {
   if (result.status !== 0) throw new Error(result.stderr || `git ${args[0]} failed`);
   return result.stdout;
 }
+/** A pull_request workflow tests the immutable GitHub merge candidate, not
+ * the event's possibly stale base, a moving main ref, or the PR head alone.
+ * Only a proved first parent is a safe diff/previous-source endpoint. */
+export function testedPullRequestBase(event: unknown, headSha: string, actualHead: string, ref: string | undefined): string {
+  if (!validSha(headSha) || actualHead !== headSha) throw new Error('checkout-mismatch');
+  const payload = event as any;
+  const number = payload?.number;
+  const pr = payload?.pull_request;
+  const eventBase = pr?.base?.sha, eventHead = pr?.head?.sha;
+  if (!Number.isSafeInteger(number) || number < 1 || (pr?.number !== undefined && pr.number !== number)
+    || !validSha(eventBase) || !validSha(eventHead) || eventBase === eventHead
+    || ref !== `refs/pull/${number}/merge`) throw new Error('pull-request-identity-unverified');
+
+  let parents: string[];
+  try {
+    parents = git(['rev-list', '--parents', '-n', '1', headSha]).trim().split(/\s+/);
+  } catch {
+    throw new Error('pull-request-merge-parents-unverified');
+  }
+  const [candidate, first, second] = parents;
+  if (parents.length !== 3 || candidate !== headSha || !validSha(first) || !validSha(second)
+    || first === second || first === headSha || second === headSha || second !== eventHead) {
+    throw new Error('pull-request-merge-parents-unverified');
+  }
+  try {
+    // Shallow, missing, or rewritten objects cannot furnish proof.
+    if (git(['rev-parse', '--verify', `${first}^{commit}`]).trim() !== first
+      || git(['rev-parse', '--verify', `${second}^{commit}`]).trim() !== second) {
+      throw new Error('missing merge parent');
+    }
+  } catch {
+    throw new Error('pull-request-merge-parents-unverified');
+  }
+  try {
+    git(['merge-base', '--is-ancestor', eventBase, first]);
+  } catch {
+    throw new Error('pull-request-base-ancestry-unverified');
+  }
+  return first;
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const local = args.length === 2 && args[0] === '--base' && !!args[1] && !args[1].startsWith('-');
@@ -283,10 +327,12 @@ if (import.meta.main) {
   const headSha = local ? actualHead : process.env.GITHUB_SHA ?? '';
   const event = local ? { before: git(['rev-parse', '--verify', `${args[1]}^{commit}`]).trim() }
     : JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH!, 'utf8'));
-  const base = diffBase(eventName, event);
+  const eventBase = diffBase(eventName, event);
+  const base = eventName === 'pull_request' ? testedPullRequestBase(event, headSha, actualHead, process.env.GITHUB_REF) : eventBase;
+  const testedBase = eventName === 'pull_request' && validSha(base) ? base : undefined;
   const diffRaw = validSha(base) && validSha(headSha) && actualHead === headSha
     ? git(['diff', '--raw', '--no-abbrev', '--no-renames', '-z', base, ...(local ? [] : [headSha]), '--']) : null;
-  const input = { eventName, event, headSha, actualHead, diffRaw };
+  const input = { eventName, event, headSha, actualHead, diffRaw, testedBase };
   const selection = selectCoverage(input);
   if (selection.mode === 'invalid') throw new Error(selection.reason);
   if (selection.mode === 'daily' && process.env.GITHUB_REF !== 'refs/heads/main') throw new Error('Daily validation requires the fixed main snapshot');
@@ -344,5 +390,6 @@ if (import.meta.main) {
     if (referenceCache) savePathReferences(referenceCache, analyzer, [...sources, ...previousSources]);
   }
   console.log(`mode=${selection.mode}\nreason=${selection.reason}\nhead=${headSha}\nbase=${base ?? headSha}`);
+  if (eventName === 'pull_request') console.log(`event_base=${eventBase}`);
   if (!local) appendFileSync(process.env.GITHUB_OUTPUT!, `mode=${selection.mode}\nsha=${headSha}\n`);
 }
