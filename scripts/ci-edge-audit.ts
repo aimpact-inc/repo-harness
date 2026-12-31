@@ -1,8 +1,9 @@
 import { posix } from 'node:path';
-import { discoverPathReferences, sourceKey, sourceEvidence } from './ci-path-consumers';
+import { discoverPathReferences, sourceKey, sourceEvidence, type PathReference } from './ci-path-consumers';
+import type { ExcludedReference, RawDiffRecord } from './select-ci-coverage';
 
 type Graph = ReadonlyMap<string, ReadonlySet<string>>;
-export type EdgeEvidence = { source: string; line: number; text: string; reason: string };
+export type EdgeEvidence = { source: string; line: number; text: string; reason: string; record?: RawDiffRecord };
 export type RemovedEdge = { dependency: string; consumer: string; reason: string; evidence?: EdgeEvidence[] };
 export type DroppedWitness = { test: string; path: string[]; removedEdge: number; reason: string };
 
@@ -31,8 +32,9 @@ function resolvedMatch(dependency: string, consumer: string, raw: string): boole
 /** Audit every boundary edge and retain one baseline path per dropped test. */
 export async function auditDroppedTests(
   roots: readonly string[], dropped: readonly string[], baseline: Graph,
-  current: { reverse: Graph; data: Graph },
+  current: { reverse: Graph; data: Graph; excluded?: ReadonlyMap<string, readonly ExcludedReference[]> },
   sources: ReadonlyMap<string, string>, previous: ReadonlyMap<string, string>,
+  baselineReferences?: ReadonlyMap<string, readonly PathReference[]>,
 ): Promise<{ witnesses: DroppedWitness[]; edges: RemovedEdge[] }> {
   const parents = new Map<string, string | null>(roots.map(path => [path, null]));
   const queue = [...roots];
@@ -49,6 +51,42 @@ export async function auditDroppedTests(
     const key = dependency + '\0' + consumer;
     if (reasons.has(key)) return reasons.get(key)!;
     const variants = [sources.get(consumer), previous.get(consumer)].filter((x): x is string => x !== undefined);
+    // The current graph records the exact source span and raw Git endpoint
+    // evidence for each narrowly suppressed reference. A competing retained
+    // path is not excused by this proof.
+    const exclusions = !current.reverse.get(dependency)?.has(consumer) && !current.data.get(dependency)?.has(consumer)
+      ? current.excluded?.get(key) : undefined;
+    if (exclusions?.length && baselineReferences) {
+      // Compare source-bound references from the actual baseline scanner,
+      // not only its graph. For old analyzers without this evidence, keep the
+      // existing conservative classifier below. Every potentially matching
+      // baseline source reference must be covered by an exact new proof.
+      const proof: EdgeEvidence[] = [];
+      let missingBaseline = false;
+      for (const source of variants) {
+        const sourceId = sourceKey(consumer, source);
+        const old = baselineReferences.get(sourceId);
+        if (!old) { missingBaseline = true; break; }
+        for (const reference of old) {
+          const value = reference.path.split('*')[0]!.replace(/\/$/, '');
+          const directory = dependency.startsWith(value + '/');
+          if (directory && (reference.operation === 'constructed' || (reference.operation !== 'execute' && !rootSet.has(dependency)))) continue;
+          if (!resolvedMatch(dependency, consumer, reference.rooted ? '/__repo_harness_ci__/' + reference.path : reference.path)) continue;
+          const item = exclusions.find(item => item.source === sourceId && item.start === reference.start && item.end === reference.end
+            && (item.reason === 'resolved-static-import' ? reference.operation === 'literal' : reference.operation === 'data'));
+          if (!item) { missingBaseline = true; break; }
+          proof.push({ source: item.source, line: source.slice(0, item.start).split('\n').length,
+            text: source.slice(item.start, item.end), reason: item.reason, ...(item.record ? { record: item.record } : {}) });
+        }
+        if (missingBaseline) break;
+      }
+      if (!missingBaseline && proof.length) {
+        const reason = [...new Set(proof.map(item => item.reason))].sort().join('+');
+        reasons.set(key, reason);
+        citations.set(key, proof);
+        return reason;
+      }
+    }
     let reason = 'unclassified';
     const candidates: string[] = [];
     const evidenceRefs: EdgeEvidence[] = [];
