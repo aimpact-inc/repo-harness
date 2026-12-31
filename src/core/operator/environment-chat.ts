@@ -314,7 +314,7 @@ const PLAIN_VALUE = /^(?:~|null|none|redacted|true|false|yes|no|on|off|undefined
 const JSON_PLAIN = /^(?:-?\d[\d.e+-]*|true|false|null)[\s,}\]]*$/iu;
 // An explanation after a usual word, for example `password: the password of the account`.
 const PROSE = /^(?:[Aa]n?|any|each|for|from|if|in|is|it|must|no|not|only|see|set|that|[Tt]he|this|to|use|when|which|with|your)(?:[ \t]+(?:\p{Lu}?[\p{Ll}'’-]+|\p{Lu}{1,4})[,)]*){2,}[.:;]?$/u;
-const BLOCK_SCALAR = /^(?:[!&]\S*[ \t]+)*[|>][-+\d]{0,2}(?:[ \t]+#[^\\]*)?$/u;
+const BLOCK_SCALAR = /^(?:[!&][\w!:/.-]*[ \t]+)*[|>][-+\d]{0,2}(?:[ \t]+#[^\\]*)?$/u;
 const ESCAPE = /^\\(?:u([0-9a-f]{4})|([nrtbf"'\\/]))/iu;
 const ESCAPES: Readonly<Record<string, string>> = { n: '\n', r: '\n', t: '\t', b: ' ', f: ' ' };
 
@@ -629,7 +629,7 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
       if (!secretName(name)) break;
       if (BLOCK_SCALAR.test(value) && spaced) {
         const last = lastLine(index, column);
-        if (header && value !== shown) add(name, start, start + value.length, true);
+        if (header && !/^[|>][-+\d]{0,2}$/u.test(value)) add(name, start, start + value.length, true);
         if (last > index) values.push({ name, start: lines.slice(index + 1).find(line => line.first < line.end)!.first, end: lines[last]!.end });
         index = last;
         break;
