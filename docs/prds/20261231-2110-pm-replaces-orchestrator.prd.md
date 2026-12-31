@@ -33,6 +33,20 @@ The facts below come from the code at `75f8de97e`. No live run was made.
 
 Do not take the Alma hook that restricts the commands of a lead. RH removed the same kind of check in #4713. Do not take ranks or squads.
 
+## What we take from Mingle
+
+Source: [Mingle at `8760f444d69c`](https://github.com/earayu/Mingle/blob/8760f444d69cb46e06ebf7ee677e26c4ef3c42c9/docs/spec.md#12-一等对象是-agent不是会话). This is a source-level comparison, not a test of Mingle or its harnesses.
+
+| Mingle reference | RH adaptation |
+| --- | --- |
+| A named Agent stays the same across entrances and replacement sessions ([spec](https://github.com/earayu/Mingle/blob/8760f444d69cb46e06ebf7ee677e26c4ef3c42c9/docs/spec.md#41-一个-agent一个长期会话), [runtime](https://github.com/earayu/Mingle/blob/8760f444d69cb46e06ebf7ee677e26c4ef3c42c9/src/core/runtime.ts#L279-L350)). | The configured project PM Bot is the identity; ignore late events from retired execution instances and recover from project facts plus outstanding operational records. |
+| An explicit inbound transition table rejects late or repeated events from the wrong prior state ([inbound](https://github.com/earayu/Mingle/blob/8760f444d69cb46e06ebf7ee677e26c4ef3c42c9/src/core/inbound.ts#L69-L98)). | Reuse RH's mailbox and input lifecycle; separate receipt, delivery, processing and unknown external effects. Reconcile an interrupted effect before retrying; never replay a completed or unknown external action just because a session ended. |
+| A fresh-session briefing and an idle memory tidy pass keep old chat out of new context ([cold](https://github.com/earayu/Mingle/blob/8760f444d69cb46e06ebf7ee677e26c4ef3c42c9/src/core/cold.ts#L187-L239), [home](https://github.com/earayu/Mingle/blob/8760f444d69cb46e06ebf7ee677e26c4ef3c42c9/src/core/home.ts#L86-L131)). | Compose the authoritative briefing every turn, distill into whiteboard, feature tree, architecture model and ADR, and retire settled transitional records under RH's policy. Do not introduce a parallel MEMORY.md or task archive. |
+| A uniform harness contract reports delivery outcomes, runtime capability and allowance windows rather than assuming success ([harness](https://github.com/earayu/Mingle/blob/8760f444d69cb46e06ebf7ee677e26c4ef3c42c9/src/harness/harness.ts#L57-L89), [delivery](https://github.com/earayu/Mingle/blob/8760f444d69cb46e06ebf7ee677e26c4ef3c42c9/src/harness/harness.ts#L161-L184), [allowance](https://github.com/earayu/Mingle/blob/8760f444d69cb46e06ebf7ee677e26c4ef3c42c9/src/harness/harness.ts#L211-L247)). | Reuse RH's existing harness and capability readers; distinguish an unavailable pre-submission candidate, a definitive refusal and an unknown outcome. A known shared account allowance is not a separate budget per Bot or seat. Only group resource observations when the current authoritative runtime identifies the same allowance scope; a late report from a retired execution must not clear newer facts. Preserve weekly/monthly windows and unknown data. |
+| Isolated one-turn checks avoid filling the main conversation ([rounds](https://github.com/earayu/Mingle/blob/8760f444d69cb46e06ebf7ee677e26c4ef3c42c9/src/core/rounds.ts#L6-L16)). | Reuse the existing deterministic watcher; only actionable changes wake the PM through its mailbox. Do not start an additional concurrent PM writer or invent a second scheduling/task layer. |
+
+Do not adopt Mingle's default long-lived conversation, shared memory across all chats, automatic message replay after an interrupted turn, account heuristics, or dependency on the desktop daemon lifecycle. RH isolates projects, queues while busy, requires reconciliation, and runs the configured Bot in the existing local Supervisor independently of the Desktop window. Do not add OAR as a dependency merely because Mingle uses it. Mingle's README reports end-to-end core coverage for Claude Code, Codex, OpenCode and Kimi Code; it is not evidence that the four RH harnesses can call RH's PM tools. Keep the approved five-step order and all existing approval and review gates.
+
 ## Design
 
 ### Roles
