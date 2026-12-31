@@ -121,6 +121,10 @@ test.skipIf(process.platform === 'win32')('actual one-project source readers, fr
       expect(f.world.comments).toHaveLength(0);
       expect(brain.before_submit?.()).toBe(true);
       expect(await call(brain, 'read_document', { path: 'docs/adr/0001.md' })).toContain('Verified local committed document');
+      expect(brain.system_prompt).toContain('read_guide');
+      expect(brain.system_prompt).not.toContain('# Project whiteboard');
+      expect(await call(brain, 'read_guide', { id: 'whiteboard' })).toContain('# Project whiteboard');
+      expect(await call(brain, 'read_guide', { id: '../unknown' })).toMatchObject({ isError: true });
       const changed = JSON.parse(await call(brain, 'change_board', input) as string);
       expect(changed.changed).toBe(true);
       expect(await call(brain, 'record_distillation', { kind: 'verified', references: [changed.report] })).toContain('Recorded');

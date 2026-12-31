@@ -28,6 +28,7 @@ const WORK_MAX_CHARS = 24_000;
 const REPOSITORY = String.raw`^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})`;
 export const OPERATOR_PM_CHAT_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat$`, 'u');
 export const OPERATOR_PM_THREAD_READ_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/read$`, 'u');
+export const OPERATOR_PM_INPUT_STATUS_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/status$`, 'u');
 export const OPERATOR_PM_CHAT_MESSAGES_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/messages$`, 'u');
 export const OPERATOR_PM_CHAT_ABORT_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/abort$`, 'u');
 export const OPERATOR_WHITEBOARD_GOAL_ROUTE = new RegExp(String.raw`${REPOSITORY}\/direction\/goal$`, 'u');
@@ -38,9 +39,20 @@ export const whiteboardGoalPath = (repositoryId: string) => `/api/v1/repositorie
 /** The name of the served MCP server; claude names its tools `mcp__<name>__<tool>`. */
 export const PM_CHAT_MCP_SERVER = 'rh_pm' as const;
 export const PM_CHAT_TOOLS = [
-  'read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document',
+  'read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide',
   'create_issue', 'change_issue', 'dispatch_issue', 'stop_work', 'review_pull_request', 'merge_pull_request',
 ] as const;
+
+/** Progressive disclosure of existing packaged guidance, not a parallel guide or memory system. */
+export const PM_GUIDE_INDEX = {
+  whiteboard: 'Intent, proposal/decision state, notes and whiteboard changes',
+  'feature-tree': 'Validated product behavior and Given/When/Then acceptance; skill repo-harness-feature-tree',
+  'ux-feature-guard': 'Product scope and UX validation; skill repo-harness-product',
+  'issue-pipeline': 'Issue scope, dispatch, review and delivery; skill repo-harness-issue-flow',
+  'herdr-skill-context': 'Herdr terminals, connected hosts and actual work observations; skill repo-harness-herdr-portal',
+  'harness-overview': 'RH responsibilities, capability and runtime concepts',
+  'agentic-development-flow': 'Evidence-driven planning and iteration',
+} as const;
 
 /** No built-in tool, no prompt, no bypass, and only the served tools pre-approved. */
 export function pmChatClaudeLaunchArgs(): readonly string[] {

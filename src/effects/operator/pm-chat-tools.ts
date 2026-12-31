@@ -6,7 +6,7 @@ import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import { withoutSecrets } from '../../core/security/public-board-text';
-import { changedQuote, type PM_CHAT_TOOLS, type PmChatChange, type PmChatSource } from '../../core/operator/pm-chat';
+import { changedQuote, PM_GUIDE_INDEX, type PM_CHAT_TOOLS, type PmChatChange, type PmChatSource } from '../../core/operator/pm-chat';
 import { applyBoardEdits, BoardEditError, pinNote, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import type { BoardNote } from '../../core/operator/whiteboard';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
@@ -343,9 +343,21 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
+  const readGuide: HostTool = {
+    name: 'read_guide',
+    description: 'Read one packaged Repo-Harness reference identified by the PM guide index. Uses the existing rh docs show command; no project or user configuration is changed.',
+    inputSchema: toolInput({ id: { type: 'string', enum: Object.keys(PM_GUIDE_INDEX) } }, ['id']),
+    handler: async ({ id }, { signal }) => {
+      if (typeof id !== 'string' || !Object.hasOwn(PM_GUIDE_INDEX, id)) return refuse('invalid_input', 'Use an id from the guide index.');
+      if (github() === null) return refuse('github_unknown');
+      const result = await context.ports.run_rh(['docs', 'show', id], signal);
+      return result.ok ? readable(result.stdout) : refuse('guide_unavailable');
+    },
+  };
+
   const tools: readonly (HostTool & { readonly name: typeof PM_CHAT_TOOLS[number] })[] = [
     { ...readBoard, name: 'read_board' }, { ...audited(changeBoard), name: 'change_board' }, { ...readIssue, name: 'read_issue' },
-    { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' },
+    { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' }, { ...readGuide, name: 'read_guide' },
     ...pmDispatchTools({
       ...context, github, get, write: trackedWrite, ports, runtime_observed: runtimeObserved, runtime_none: runtimeNone,
       acted: action => { reference(action.url); context.acted(action); },

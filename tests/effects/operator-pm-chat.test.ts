@@ -326,7 +326,9 @@ test('the session has only the served tools, and they reach one repository and o
   expect(options!.launchArgs.join(' ')).toBe(`--tools  --permission-mode dontAsk --allowed-tools ${PM_CHAT_TOOLS.map(name => `mcp__rh_pm__${name}`).join(',')}`);
   expect(options!.excludeUserSettings).toBe(true);
   expect(options!.cwd.startsWith(join(h.harness, 'operator', 'pm-chat'))).toBe(true);
-  expect(options!.appendSystemPrompt).toContain('# Project whiteboard');
+  expect(options!.appendSystemPrompt).toContain('read_guide');
+  expect(options!.appendSystemPrompt).toContain('whiteboard:');
+  expect(options!.appendSystemPrompt).not.toContain('# Project whiteboard');
 });
 
 test('nothing goes on the board unseen, private, broken or without its report', async () => {

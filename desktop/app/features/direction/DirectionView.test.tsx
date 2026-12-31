@@ -266,29 +266,81 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-unquote-M1");
     await app.waitUntil(() => !app.shows("id:pm-quote-M1"));
     await app.press("id:pm-send");
-    await app.waitFor("id:pm-changed-P8");
+    await app.waitUntil(() => app.texts().join("\n").includes("now says that the PM asks first"));
     expect(app.shows("id:pm-quote-P8")).toBe(false);
-    expect(app.texts().join("\n")).toContain("Before: Decided · Owner · PM discretion:");
+    expect(app.texts().join("\n")).toContain("Verified effects");
     // The graph has the new text at once.
     await app.waitFor("label:P8, PM asks first, Decided · Owner");
-    await app.press("id:pm-changed-P8");
+    await app.press("id:direction-canvas-node-P8");
     await app.waitFor("id:pm-quote-P8");
   });
 
-  test("keeps the message and names the reason when the service refuses it, and stops the PM", async () => {
+  test("keeps a refused message, admits more input while the PM runs, and does not show a fake stop", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:pm-input");
     await app.type("id:pm-input", "refuse");
     await app.press("id:pm-send");
     await app.waitFor("id:pm-failure");
-    expect(app.texts().join("\n")).toContain("Claude Code is not enabled.");
+    expect(app.texts().join("\n")).toContain("The message has a recognized credential.");
     await app.type("id:pm-input", "wait");
     await app.press("id:pm-send");
-    await app.waitFor("id:pm-stop");
-    expect(app.texts().join("\n")).toContain("Reading the whiteboard");
-    await app.press("id:pm-stop");
-    await app.waitUntil(() => !app.shows("id:pm-stop"));
-    expect(app.texts().join("\n")).toContain("Stopped.");
+    await app.waitFor("id:pm-stop-unavailable");
+    expect(app.shows("id:pm-stop")).toBe(false);
+    await app.type("id:pm-input", "second request");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-turn-2");
+    expect(app.texts().join("\n")).toContain("Queued");
+    await app.type("id:pm-input", "lost response");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-turn-3");
+    await app.waitUntil(() => !app.shows("id:pm-admission-unknown"));
+    await app.waitFor("id:pm-older");
+    expect(app.texts("id:pm-first-unresolved").join("\n")).toContain("Request #1");
+    await app.press("id:pm-older");
+    await app.waitFor("id:pm-turn-1");
+    expect(app.texts("id:pm-first-unresolved").join("\n")).toContain("Request #1");
+    await app.press("id:pm-latest");
+    await app.waitFor("id:pm-turn-3");
+  });
+
+  test("retries an uncertain admission with the same UUID and original message", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input", "retry id");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-admission-unknown");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-turn-1");
+    await app.waitUntil(() => !app.shows("id:pm-admission-unknown"));
+    expect(app.shows("id:pm-turn-2")).toBe(false);
+  });
+
+  test("a visible receipt with a matching UUID but different payload does not clear the pending message", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input", "collision");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-turn-1");
+    await app.waitFor("id:pm-admission-unknown");
+    expect(app.texts().join("\n")).toContain("different payload");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-failure");
+    expect(app.texts().join("\n")).toContain("The request identity belongs to a different input.");
+    expect(app.shows("id:pm-admission-unknown")).toBe(true);
+    expect(app.shows("id:pm-turn-2")).toBe(false);
+  });
+
+  test("shows partial evidence without claiming completion", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input", "unknown");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-pending-evidence");
+    const shown = app.texts().join("\n");
+    expect(shown).toContain("Outcome unknown");
+    expect(shown).toContain("Attempt cleanup confirmed");
+    expect(shown).toContain("Partial evidence only");
+    expect(shown).toContain("Partial answer.");
   });
 
   test("changes the goal in place, and hides the conversation until a box is pressed", async () => {
@@ -313,12 +365,11 @@ describe("Desktop direction board", () => {
     await app.waitFor("id:pm-input");
     await app.type("id:pm-input", "dispatch");
     await app.press("id:pm-send");
-    await app.waitFor("id:pm-action-dispatched-7");
+    await app.waitUntil(() => app.texts().join("\n").includes("An agent works on the pinned notes."));
     const shown = app.texts().join("\n");
-    expect(shown).toContain("Started an agent on issue #7");
-    expect(shown).toContain("Goal: Keep a thought for later");
-    expect(shown).toContain("Merged pull request #12");
-    expect(shown).toContain("without a review");
+    expect(shown).toContain("Verified effects");
+    expect(shown).toContain("https://github.com/owner/repo/issues/7");
+    expect(shown).toContain("https://github.com/owner/repo/pull/12");
   });
 
   test("shows a note that the PM pinned, and a press points at it", async () => {
@@ -331,8 +382,8 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-send");
     await app.waitFor("id:direction-note-N1");
     expect(app.texts().join("\n")).toContain("Note · P2 · #12 merged");
-    await app.waitFor("id:pm-changed-N1");
-    await app.press("id:pm-changed-N1");
+    await app.waitUntil(() => app.texts().join("\n").includes("Pinned."));
+    await app.press("id:direction-note-N1");
     await app.waitFor("id:pm-quote-N1");
     expect(app.texts().join("\n")).toContain("Pinned to P2 One writer");
     expect(app.texts().join("\n")).toContain("Into the graph when: #12 merged");

@@ -1,12 +1,6 @@
 import type { Signal } from "nsh";
-import {
-  PM_CHAT_ACCEPTED_KIND,
-  PM_CHAT_PROTOCOL,
-  PM_CHAT_VIEW_KIND,
-  WHITEBOARD_GOAL_KIND,
-  type PmChatTurnV1,
-  type PmChatViewV1,
-} from "@rh/core/operator/pm-chat";
+import type { PmInputReceipt, PmInputSettlement, PmThreadEntry, PmThreadView } from "@rh/core/board/pm-input-result";
+import { PM_CHAT_ACCEPTED_KIND, PM_CHAT_PROTOCOL, WHITEBOARD_GOAL_KIND } from "@rh/core/operator/pm-chat";
 import { readBoardText } from "@rh/core/operator/whiteboard";
 import { pinNote } from "@rh/core/operator/whiteboard-edit";
 import type { OperatorWriteAnswer } from "../../api/write-result";
@@ -14,64 +8,67 @@ import type { PmChatPorts } from "./pm-chat-api";
 
 const REPORT = "https://github.com/owner/repo/issues/41#issuecomment-1";
 const refused = (code: string): OperatorWriteAnswer<never> => ({ state: "refused", status: 409, error: { code, message: code, next_action: "" } });
+const TIME = "2026-12-31T00:00:00.000Z";
+const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 
-/** A PM that renames P8 on each message. "wait" keeps it at work until the reader stops it. */
+/** A durable queue fixture with FIFO processing and exact request-ID readback after a lost admission response. */
 export function fixturePm(board: Signal<string>): PmChatPorts {
-  let turns: readonly PmChatTurnV1[] = [];
-  const view = (): PmChatViewV1 => ({
-    protocol: PM_CHAT_PROTOCOL,
-    kind: PM_CHAT_VIEW_KIND,
-    repository_id: "repo-a",
-    turns: [...turns],
-    active_turn: turns.find((turn) => turn.state === "running")?.turn_id ?? null,
-  });
-  const accepted = (id: string) => ({ state: "ok" as const, value: { protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_ACCEPTED_KIND, turn_id: id } });
-  const last = (change: Partial<PmChatTurnV1>) => {
-    turns = turns.map((turn, index) => (index === turns.length - 1 ? { ...turn, ...change } : turn));
+  let rows: readonly PmThreadEntry[] = [];
+  let requestCount = 0;
+  const lostOnce = new Set<string>();
+  const first = () => rows.find(({ receipt }) => receipt.state !== "completed" && receipt.state !== "cancelled") ?? null;
+  const update = (row: PmThreadEntry, change: Partial<PmInputReceipt>) => {
+    rows = rows.map((each) => each.receipt.seq === row.receipt.seq ? { ...each, receipt: { ...each.receipt, ...change } } : each);
+  };
+  const view = (before: number | null): PmThreadView => {
+    const available = rows.filter(({ receipt }) => before === null || receipt.seq < before);
+    const entries = available.slice(-2);
+    return { repository_id: "1", pm_id: "pm", thread_id: "main", entries, first_unresolved: first()?.receipt ?? null,
+      blocked_by_other_identity: false, next_before_seq: available.length > entries.length ? entries[0]!.receipt.seq : null };
+  };
+  const accepted = (requestId: string) => ({ state: "ok" as const, value: { protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_ACCEPTED_KIND, turn_id: requestId } });
+  const finish = (row: PmThreadEntry, reply: string, references: readonly string[]) => {
+    const settlement: PmInputSettlement = { state: "completed", cleanup: "confirmed", reply,
+      effects: references.length > 0 ? { kind: "resolved", references } : { kind: "none" }, distillation: { kind: "no_change" } };
+    update(row, { state: "completed", settlement, settled_at: TIME });
   };
   return {
-    read: async () => {
-      const now = view();
-      const turn = turns.at(-1);
-      if (turn?.state === "running" && turn.prompt.startsWith("Pin: ")) {
-        const [text, when] = turn.prompt.slice(5).split(" when ") as [string, string];
-        board.set(pinNote(board(), { on: turn.quotes[0]?.id ?? null, text, when }));
-        last({ state: "completed", tool: null, reply: "Pinned.", changes: [{ report: REPORT, entries: [{ id: "N1", title: text, before: null }] }] });
-      } else if (turn?.state === "running" && turn.prompt === "dispatch") {
-        const issue = "https://github.com/owner/repo/issues/7";
-        last({
-          state: "completed",
-          tool: null,
-          reply: "An agent works on the pinned notes.",
-          actions: [
-            { kind: "dispatched", number: 7, url: `${issue}#issuecomment-2`, text: `Goal: Keep a thought for later ([source](${issue}))`, parent: 5, issues: [] },
-            { kind: "merged", number: 12, url: "https://github.com/owner/repo/pull/12", text: "", parent: null, issues: [6] },
-          ],
-        });
-      } else if (turn?.state === "running" && turn.source === "typed" && turn.prompt !== "wait") {
+    requestId: () => id(++requestCount),
+    read: async (before) => {
+      const now = view(before);
+      const row = first();
+      if (row?.receipt.state === "queued") {
+        update(row, { state: "running", attempt_id: id(100 + row.receipt.seq), blocked_reason: null });
+      } else if (row?.receipt.state === "running" && row.prompt?.startsWith("Pin: ")) {
+        const [text, when] = row.prompt.slice(5).split(" when ") as [string, string];
+        board.set(pinNote(board(), { on: row.quotes[0] ?? null, text, when }));
+        finish(row, "Pinned.", [REPORT]);
+      } else if (row?.receipt.state === "running" && row.prompt === "dispatch") {
+        finish(row, "An agent works on the pinned notes.", ["https://github.com/owner/repo/issues/7", "https://github.com/owner/repo/pull/12"]);
+      } else if (row?.receipt.state === "running" && row.prompt === "unknown") {
+        update(row, { state: "unknown", blocked_reason: "outcome_unknown", settled_at: TIME,
+          settlement: { state: "unknown", reason: "distillation_unverified", cleanup: "confirmed", pending: { reply: "Partial answer.", effects: { kind: "resolved", references: [REPORT] }, distillation_refs: [] } } });
+      } else if (row?.receipt.state === "running" && row.prompt !== "wait") {
         board.set(board().replace("P2 · [PM discretion]", "P2 · [PM asks first]"));
-        last({
-          state: "completed",
-          tool: null,
-          reply: "**P8** now says that the PM asks first.",
-          changes: [{ report: REPORT, entries: [{ id: "P8", title: "PM asks first", before: "[Decided · Owner] PM discretion: The PM may change every entry." }] }],
-        });
+        finish(row, "**P8** now says that the PM asks first.", [REPORT]);
       }
       return now;
     },
-    send: async (text, quotes) => {
-      if (text === "refuse") return refused("runtime_not_enabled");
-      const entries = readBoardText(board()).entries;
-      const id = `turn-${turns.length + 1}`;
-      turns = [...turns, {
-        turn_id: id, at: "2026-12-31T00:00:00.000Z", source: "typed", prompt: text, state: "running", reply: "", tool: "read_board", changes: [],
-        quotes: quotes.map((each) => ({ id: each, title: entries.find((entry) => entry.id === each)?.title ?? (each.startsWith("feature:") ? each.slice(8) : "Goal") })),
-      }];
-      return accepted(id);
+    verifyPending: async (request) => {
+      const row = rows.find(({ receipt }) => receipt.request_id === request.id);
+      return row?.prompt === request.text && JSON.stringify(row.quotes) === JSON.stringify(request.quotes) ? row.receipt : null;
     },
-    stop: async () => {
-      last({ state: "aborted", tool: null });
-      return accepted(turns.at(-1)!.turn_id);
+    send: async (requestId, text, quotes) => {
+      if (text === "refuse") return refused("pm_input_private");
+      if (text === "retry id" && !lostOnce.has(requestId)) { lostOnce.add(requestId); return { state: "unreachable" }; }
+      const existing = rows.find(({ receipt }) => receipt.request_id === requestId);
+      if (existing) return existing.prompt === text && JSON.stringify(existing.quotes) === JSON.stringify(quotes)
+        ? accepted(requestId) : refused("pm_input_conflict");
+      const seq = rows.length + 1;
+      rows = [...rows, { receipt: { seq, repository_id: "1", pm_id: "pm", request_id: requestId, state: "queued", attempt_id: null,
+        config_revision: `sha256:${"0".repeat(64)}`, blocked_reason: null, settlement: null, settled_at: null }, created_at: TIME, prompt: text === "collision" ? "different payload" : text, quotes }];
+      if (text === "collision" || text === "lost response") return { state: "unreachable" };
+      return accepted(requestId);
     },
     changeGoal: async (before, goal) => {
       const old = readBoardText(board()).goal.sentence;

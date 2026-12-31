@@ -1,11 +1,15 @@
 import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import type { JsonValue } from '../../core/evidence/types';
+import { canonicalize } from '../../core/evidence/canonical-json';
+import { sha256Prefixed } from '../../core/evidence/sha256';
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import {
   decodeGoalChange,
   OPERATOR_PM_CHAT_ABORT_ROUTE,
   OPERATOR_PM_CHAT_MESSAGES_ROUTE,
   OPERATOR_PM_CHAT_ROUTE,
   OPERATOR_PM_THREAD_READ_ROUTE,
+  OPERATOR_PM_INPUT_STATUS_ROUTE,
   OPERATOR_WHITEBOARD_GOAL_ROUTE,
   PM_CHAT_ACCEPTED_KIND,
   PM_CHAT_PROTOCOL,
@@ -161,7 +165,7 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
   }];
 }
 
-export function createPmChatRead(host: () => PmChatHost, known: (repositoryId: string) => boolean) {
+export function createPmChatRead(host: () => PmChatHost, known: (repositoryId: string) => boolean, durable = false) {
   return (read: OperatorRead): boolean => {
     const { request, response, headOnly, url } = read;
     const route = OPERATOR_PM_CHAT_ROUTE.exec(url.pathname);
@@ -173,6 +177,10 @@ export function createPmChatRead(host: () => PmChatHost, known: (repositoryId: s
       return true;
     };
     if (!known(route[1]!)) return refusal('repository_not_found');
+    if (durable) {
+      sendRefusal(request, response, 410, errorBody('pm_chat_retired', 'The resident PM chat was retired.', 'Read the native PM Thread instead.'), headOnly);
+      return true;
+    }
     try {
       sendJson(response, 200, host().view(route[1]!), headOnly);
       return true;
@@ -198,11 +206,23 @@ export async function readPmThread(input: OperatorRead, queue: PmSupervisorClien
     sendRefusal(request, response, status, body as unknown as OperatorErrorResponseV1, false, close ? { Connection: 'close' } : {});
     return;
   }
-  const id = OPERATOR_PM_THREAD_READ_ROUTE.exec(url.pathname)?.[1];
+  const statusRoute = OPERATOR_PM_INPUT_STATUS_ROUTE.exec(url.pathname);
+  const id = statusRoute?.[1] ?? OPERATOR_PM_THREAD_READ_ROUTE.exec(url.pathname)?.[1];
+  let expected: { id: string; digest: string } | null = null;
   const before = admission.fields.before_seq ?? null;
-  if (!id || Object.keys(admission.fields).some(field => field !== 'before_seq')
-    || (before !== null && (typeof before !== 'number' || !Number.isSafeInteger(before) || before < 1))) {
-    sendRefusal(request, response, 400, errorBody('invalid_body', 'The PM Thread request is invalid.', 'Check the selected project and page cursor.'));
+  try {
+    if (!id) throw new Error('missing project');
+    if (statusRoute) {
+      const { request_id, ...fields } = admission.fields;
+      const requestId = parseOperatorRequestId(request_id);
+      if (!requestId) throw new Error('invalid request ID');
+      const message = decodePmChatMessage(fields);
+      if ([...message.text].length > PM_CHAT_TEXT_MAX_CHARS) throw new Error('input too long');
+      expected = { id: requestId, digest: sha256Prefixed(canonicalize(message as unknown as JsonValue)) };
+    } else if (Object.keys(admission.fields).some(field => field !== 'before_seq')
+      || (before !== null && (typeof before !== 'number' || !Number.isSafeInteger(before) || before < 1))) throw new Error('invalid cursor');
+  } catch {
+    sendRefusal(request, response, 400, errorBody('invalid_body', 'The PM Thread request is invalid.', 'Check the selected project, request and page cursor.'));
     return;
   }
   if (!queue) {
@@ -214,7 +234,9 @@ export async function readPmThread(input: OperatorRead, queue: PmSupervisorClien
   const abort = () => controller.abort();
   response.once('close', abort);
   try {
-    const view = await queue.thread(id, before as number | null, controller.signal);
+    const view = expected === null
+      ? await queue.thread(id, before as number | null, controller.signal)
+      : await queue.status(id, expected.id, expected.digest, controller.signal);
     if (!controller.signal.aborted) sendJson(response, 200, view as unknown as JsonValue);
   } catch {
     if (!response.destroyed) sendRefusal(request, response, 503, errorBody('pm_thread_unavailable', 'The durable PM Thread could not be read.', 'Check the project Supervisor and try again.'));

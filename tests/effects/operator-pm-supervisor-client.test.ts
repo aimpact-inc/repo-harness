@@ -77,8 +77,10 @@ test('the actual operator native read route requires token and never audits/star
   const queue = createPmSupervisorClient({ env, cliArgv: [],
     async request(request) {
       requests.push(String(request.op));
-      if (request.op !== 'pm_thread_view' || request.registration_id !== 'repo_abc') return { ok: false, error: 'mail_request_invalid' };
-      return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null) };
+      if (request.registration_id !== 'repo_abc') return { ok: false, error: 'mail_request_invalid' };
+      if (request.op === 'pm_thread_view') return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null) };
+      if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string, request.expected_payload_sha256 as string) };
+      return { ok: false, error: 'mail_request_invalid' };
     },
   });
   const server = await startOperatorServer({ port: 0, env, pm_queue: queue });
@@ -93,6 +95,17 @@ test('the actual operator native read route requires token and never audits/star
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ thread_id: 'main', entries: [{ receipt: { request_id: id }, prompt: 'owner request' }] });
     expect(requests).toEqual(['pm_thread_view']);
+    const statusUrl = server.url + '/api/v1/repositories/repo_abc/pm-chat/status';
+    const status = (text: string, token = true) => fetch(statusUrl, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token } : {}) },
+      body: JSON.stringify({ request_id: id, text, quotes: [] }),
+    });
+    expect((await status('owner request', false)).status).toBe(403);
+    expect(await (await status('wrong input for same UUID')).json()).toBeNull();
+    const matching = await status('owner request');
+    expect(matching.status).toBe(200);
+    expect(await matching.json()).toMatchObject({ request_id: id, state: 'queued' });
+    expect(requests).toEqual(['pm_thread_view', 'pm_input_status', 'pm_input_status']);
     expect(existsSync(operatorAuditPath(env))).toBe(false);
   } finally { await server.close(); store.close(); rmSync(home, { recursive: true, force: true }); }
 });
@@ -129,6 +142,14 @@ test('the CLI uses the actual registered checkout and same audit/queue contract'
         return { ok: false, error: 'mail_request_invalid' };
       },
     });
+    const { startOperatorServer } = await import('../../src/effects/operator/server');
+    const operator = await startOperatorServer({ port: 0, env, pm_queue: client });
+    try {
+      const old = await fetch(operator.url + '/api/v1/repositories/' + registration + '/pm-chat');
+      expect(old.status).toBe(410);
+      expect(await old.json()).toMatchObject({ error: { code: 'pm_chat_retired' } });
+      expect(accepted).toBe(0);
+    } finally { await operator.close(); }
     const ports = { env, cwd: project, client };
     const requestId = randomUUID();
     const command = { action: 'send', text: 'CLI owner input', quotes: [], requestId } as const;

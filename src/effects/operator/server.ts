@@ -42,7 +42,7 @@ import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSe
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
-import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
+import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_CHAT_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
 import { isLeftoverShell } from '../terminal/herdr-board-ports';
 import { hcGetAsync } from '../terminal/herdr-core';
 import { startNoteWatch } from './note-watch';
@@ -124,6 +124,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   // The PM chat: one restricted session for each repository, whose only write is the whiteboard issue.
   Object.freeze({ id: 'pm_chat', method: 'GET', pattern: OPERATOR_PM_CHAT_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_thread_read', method: 'POST', pattern: OPERATOR_PM_THREAD_READ_ROUTE.source, write: false }),
+  Object.freeze({ id: 'pm_input_status', method: 'POST', pattern: OPERATOR_PM_INPUT_STATUS_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true }),
   Object.freeze({ id: 'whiteboard_goal', method: 'POST', pattern: OPERATOR_WHITEBOARD_GOAL_ROUTE.source, write: true }),
@@ -527,7 +528,7 @@ export async function startOperatorServer(
       });
       return;
     }
-    if (OPERATOR_PM_THREAD_READ_ROUTE.test(pathname)) {
+    if (OPERATOR_PM_THREAD_READ_ROUTE.test(pathname) || OPERATOR_PM_INPUT_STATUS_ROUTE.test(pathname)) {
       if (write) await readPmThread({ request, response, url, headOnly }, options.pm_queue, writeToken);
       else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, {
         Allow: OPERATOR_WRITE_ALLOWED_METHODS,
@@ -686,7 +687,7 @@ export async function startOperatorServer(
   const latestDirection = (id: string) => whiteboard.latest(id, collectedDirection(id));
   const readDirection = createDirectionRead(latestDirection);
   const readFeatureTree = createFeatureTreeRead(readFeatureTreeCache);
-  const noteWatch = direction === null && options.pm_chat?.note_interval_ms === undefined ? null : startNoteWatch({
+  const noteWatch = options.pm_queue !== undefined || (direction === null && options.pm_chat?.note_interval_ms === undefined) ? null : startNoteWatch({
     env: options.env, read_board: latestDirection, read_github: readGithub, run_process: options.pm_chat?.run_process,
     view: id => pmChatHost().view(id),
     start: async (id, note) => {
@@ -695,7 +696,7 @@ export async function startOperatorServer(
     },
     first_cycle_after: direction?.settled(), interval_ms: options.pm_chat?.note_interval_ms,
   });
-  const workWatch = devActivity === null && options.pm_chat?.work_interval_ms === undefined ? null : startWorkWatch({
+  const workWatch = options.pm_queue !== undefined || (devActivity === null && options.pm_chat?.work_interval_ms === undefined) ? null : startWorkWatch({
     env: options.env, read_github: readGithub, read_board: (id, parent) => boardReads.board(id, parent), run_process: options.pm_chat?.run_process,
     turns: id => pmChatHost().turns(id),
     agent_ended: async terminal => isLeftoverShell(await hcGetAsync(terminal, { env: options.env })),
@@ -705,7 +706,7 @@ export async function startOperatorServer(
     },
     first_cycle_after: devActivity?.settled(), interval_ms: options.pm_chat?.work_interval_ms,
   });
-  const readPmChat = createPmChatRead(pmChatHost, id => resolveRegisteredRepoPath(id) !== null);
+  const readPmChat = createPmChatRead(pmChatHost, id => resolveRegisteredRepoPath(id) !== null, options.pm_queue !== undefined);
   const readEnvironment = createEnvironmentRead(
     options, readSetupCache, readAgentRuntimes, options.read_bot_access ?? botAccess?.read ?? (() => ({ state: 'pending' }) as const),
     environmentChatHost, isClosed,

@@ -1,17 +1,18 @@
 import { PM_CHAT_MAX_QUOTES, PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { batch, signal, untracked, type Accessor } from "nsh";
+import { OperatorHost } from "repo-harness-native";
+import { decodePmInputReceipt, decodePmThreadView, type PmInputReceipt, type PmThreadView } from "@rh/core/board/pm-input-result";
 import {
   decodePmChatAccepted,
-  decodePmChatView,
   decodeWhiteboardGoal,
   pmChatPath,
   whiteboardGoalPath,
   type PmChatAcceptedV1,
-  type PmChatViewV1,
   type WhiteboardGoalV1,
 } from "@rh/core/operator/pm-chat";
-import { getJson } from "../../api/client";
 import { postDecodedWrite, type OperatorWriteAnswer, type OperatorWriteFailure } from "../../api/write-result";
+
+import { admissionUncertain, type PendingAdmission } from "./pm-chat-admission";
 
 const POLL_MS = 1000;
 const RETRY_MS = 3000;
@@ -21,21 +22,31 @@ const QUIET_MS = 15_000;
 /** The calls of the chat; tests give their own. */
 export interface PmChatPorts {
   /** Null when the conversation cannot be read now. */
-  readonly read: (signal: AbortSignal) => Promise<PmChatViewV1 | null>;
-  readonly send: (text: string, quotes: readonly string[]) => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
-  readonly stop: () => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
+  readonly read: (before: number | null, signal: AbortSignal) => Promise<PmThreadView | null>;
+  /** Verifies the exact immutable pending payload; a Thread row UUID alone cannot establish this. */
+  readonly verifyPending: (request: PendingAdmission, signal: AbortSignal) => Promise<PmInputReceipt | null>;
+  readonly requestId: () => string;
+  readonly send: (requestId: string, text: string, quotes: readonly string[]) => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
   readonly changeGoal: (before: string, goal: string) => Promise<OperatorWriteAnswer<WhiteboardGoalV1>>;
 }
 
-export function pmChatPorts(origin: string, repositoryId: string): PmChatPorts {
+export function pmChatPorts(_origin: string, repositoryId: string): PmChatPorts {
   const path = pmChatPath(repositoryId);
   return {
-    read: async (abort) => {
-      const answer = await getJson(origin, path, decodePmChatView, abort);
-      return answer.ok ? answer.data : null;
+    read: async (before, abort) => {
+      // The native token stays in Rust. This read is not a write admission and carries no request UUID.
+      if (abort.aborted) return null;
+      const reply = await OperatorHost.postWrite(`${path}/read`, JSON.stringify(before === null ? {} : { before_seq: before }));
+      return reply.status === 200 && !abort.aborted ? decodePmThreadView(JSON.parse(reply.body)) : null;
     },
-    send: (text, quotes) => postDecodedWrite(`${path}/messages`, { text, quotes }, decodePmChatAccepted),
-    stop: () => postDecodedWrite(`${path}/abort`, {}, decodePmChatAccepted),
+    verifyPending: async (request, abort) => {
+      if (abort.aborted) return null;
+      const reply = await OperatorHost.postWrite(`${path}/status`, JSON.stringify({ request_id: request.id, text: request.text, quotes: request.quotes }));
+      const receipt = reply.status === 200 && !abort.aborted ? decodePmInputReceipt(JSON.parse(reply.body)) : null;
+      return receipt?.request_id === request.id ? receipt : null;
+    },
+    requestId: () => OperatorHost.randomUuid(),
+    send: (requestId, text, quotes) => postDecodedWrite(`${path}/messages`, { text, quotes }, decodePmChatAccepted, requestId),
     changeGoal: (before, goal) => postDecodedWrite(whiteboardGoalPath(repositoryId), { before, goal }, decodeWhiteboardGoal),
   };
 }
@@ -47,12 +58,14 @@ export interface GoalDraft {
 
 export interface PmChat {
   /** The last conversation that was read. */
-  readonly view: Accessor<PmChatViewV1 | null>;
+  readonly view: Accessor<PmThreadView | null>;
+  readonly before: Accessor<number | null>;
+  readonly pending: Accessor<PendingAdmission | null>;
   readonly unread: Accessor<boolean>;
   readonly draft: Accessor<string>;
   /** The entries that the next message points at. */
   readonly quotes: Accessor<readonly string[]>;
-  /** A message, a stop or a goal is on its way. */
+  /** A local HTTP request or goal write is on its way, not a running PM attempt. */
   readonly busy: Accessor<boolean>;
   readonly failure: Accessor<OperatorWriteFailure | null>;
   /** The goal in work, with the text that it started from; null when nobody edits it. */
@@ -63,7 +76,8 @@ export interface PmChat {
   readonly unquote: (id: string) => void;
   readonly clearQuotes: () => void;
   readonly send: () => Promise<boolean>;
-  readonly stop: () => void;
+  readonly older: () => void;
+  readonly latest: () => void;
   readonly editGoal: (draft: GoalDraft | null) => void;
   /** `shown` is the goal that the page shows, so the reader never replaces a text that they did not see. */
   readonly saveGoal: (shown: string) => Promise<boolean>;
@@ -72,13 +86,20 @@ export interface PmChat {
 }
 
 /** What the reader wrote stays when they look at another page and come back. */
-const drafts = new Map<string, { readonly draft: string; readonly quotes: readonly string[]; readonly goal: GoalDraft | null }>();
+const drafts = new Map<string, { readonly draft: string; readonly quotes: readonly string[]; readonly goal: GoalDraft | null; readonly pending: PendingAdmission | null }>();
 
-const reportsOf = (view: PmChatViewV1) => view.turns.flatMap((turn) => turn.changes.map((change) => change.report));
+const reportsOf = (view: PmThreadView) => view.entries.flatMap(({ receipt }) => {
+  const result = receipt.settlement;
+  if (result?.state === "completed") return [...(result.effects.kind === "resolved" ? result.effects.references : []), ...(result.distillation.kind === "verified" ? result.distillation.references : [])];
+  if (result?.state === "unknown" && result.pending) return [...(result.pending.effects.kind === "resolved" ? result.pending.effects.references : []), ...result.pending.distillation_refs];
+  return [];
+});
 
 export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: () => void): PmChat {
   const kept = drafts.get(key);
-  const view = signal<PmChatViewV1 | null>(null);
+  const view = signal<PmThreadView | null>(null);
+  const before = signal<number | null>(null);
+  const pending = signal<PendingAdmission | null>(kept?.pending ?? null);
   const unread = signal(false);
   const draft = signal(kept?.draft ?? "");
   const quotes = signal<readonly string[]>(kept?.quotes ?? []);
@@ -89,39 +110,56 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   let reading: AbortController | null = null;
   let ended = false;
 
-  const keep = () => drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), goal: goalDraft() })));
+  const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), goal: goalDraft(), pending: pending() }))); };
+  const acknowledge = () => {
+    pending.set(null);
+    draft.set("");
+    quotes.set([]);
+    failure.set(null);
+  };
 
   const read = async () => {
     clearTimeout(timer);
     reading?.abort();
     const own = new AbortController();
     reading = own;
-    const next = await ports.read(own.signal).catch(() => null);
+    const waiting = untracked(() => pending());
+    const verification = waiting === null ? Promise.resolve(null) : ports.verifyPending(waiting, own.signal).catch(() => null);
+    const next = await ports.read(untracked(() => before()), own.signal).catch(() => null);
     if (own.signal.aborted || ended) return;
     const last = untracked(() => view());
     batch(() => {
       unread.set(next === null);
       if (next !== null && JSON.stringify(next) !== JSON.stringify(last)) view.set(next);
     });
+    keep();
     if (next !== null && last !== null) {
       const known = new Set(reportsOf(last));
       if (reportsOf(next).some((report) => !known.has(report))) onBoardChanged();
     }
-    timer = setTimeout(() => void read(), next === null ? RETRY_MS : next.active_turn !== null ? POLL_MS : QUIET_MS);
+    const confirmed = await verification;
+    if (own.signal.aborted || ended) return;
+    // The status route verifies both UUID and canonical request digest. A Thread row (even the earliest) can be a collision.
+    if (waiting !== null && confirmed?.request_id === waiting.id && untracked(() => pending()) === waiting) {
+      batch(acknowledge);
+      keep();
+    }
+    timer = setTimeout(() => void read(), next === null ? RETRY_MS : next.first_unresolved !== null || next.blocked_by_other_identity || untracked(() => pending()) !== null ? POLL_MS : QUIET_MS);
   };
 
   /** One write at a time. What the reader wrote goes only after the service took it. */
-  const write = async <T,>(call: () => Promise<OperatorWriteAnswer<T>>, taken: () => void): Promise<boolean> => {
+  const write = async <T,>(call: () => Promise<OperatorWriteAnswer<T>>, taken: (value: T) => void, refused?: (failure: OperatorWriteFailure) => void): Promise<boolean> => {
     if (untracked(() => busy())) return false;
     batch(() => {
       busy.set(true);
       failure.set(null);
     });
     const answer = await call().catch((): OperatorWriteAnswer<T> => ({ state: "unreachable" }));
+    if (ended) return false;
     batch(() => {
       busy.set(false);
-      if (answer.state === "ok") taken();
-      else failure.set(answer);
+      if (answer.state === "ok") taken(answer.value);
+      else { failure.set(answer); refused?.(answer); }
     });
     keep();
     if (!ended) void read();
@@ -134,25 +172,45 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   };
 
   return {
-    view, unread, draft, quotes, busy, failure, goalDraft,
-    setDraft: (text) => set(() => draft.set(text)),
+    view, before, pending, unread, draft, quotes, busy, failure, goalDraft,
+    setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
     quote: (id) => set(() => {
+      if (untracked(() => pending() || busy())) return;
       const [now, text] = untracked(() => [quotes(), draft()] as const);
       if (now.includes(id)) return;
       quotes.set(text.trim() === "" ? [id] : [...now, id].slice(-PM_CHAT_MAX_QUOTES));
     }),
-    unquote: (id) => set(() => quotes.set(untracked(() => quotes()).filter((each) => each !== id))),
-    clearQuotes: () => set(() => quotes.set([])),
-    send: () => {
-      const text = pmChatText(untracked(() => draft()));
-      if (text === "" || pmChatTooLong(text)) return Promise.resolve(false);
-      const pointed = untracked(() => quotes());
-      return write(() => ports.send(text, pointed), () => {
-        draft.set("");
-        quotes.set([]);
+    unquote: (id) => { if (!untracked(() => pending() || busy())) set(() => quotes.set(untracked(() => quotes()).filter((each) => each !== id))); },
+    clearQuotes: () => { if (!untracked(() => pending() || busy())) set(() => quotes.set([])); },
+    send: async () => {
+      if (untracked(() => busy())) return false;
+      let request = untracked(() => pending());
+      if (request === null) {
+        if (untracked(() => unread() || view() === null)) return false;
+        const text = pmChatText(untracked(() => draft()));
+        if (text === "" || pmChatTooLong(text)) return false;
+        try { request = { id: ports.requestId(), text, quotes: [...untracked(() => quotes())] }; }
+        catch { failure.set({ state: "unreachable" }); return false; }
+        set(() => pending.set(request));
+      }
+      const own = request;
+      return write(async () => {
+        const answer = await ports.send(own.id, own.text, own.quotes);
+        return answer.state === "ok" && answer.value.turn_id !== own.id ? { state: "unreadable" } as const : answer;
+      }, () => {
+        if (untracked(() => pending()?.id) === own.id) acknowledge();
+        before.set(null);
+      }, (why) => {
+        // Only explicit pre-admission refusals permit a new identity. Keep the exact original input on uncertainty.
+        if (untracked(() => pending()?.id) !== own.id) { failure.set(null); return; }
+        if (!admissionUncertain(why)) pending.set(null);
       });
     },
-    stop: () => void write(ports.stop, () => {}),
+    older: () => {
+      const cursor = untracked(() => view()?.next_before_seq ?? null);
+      if (cursor !== null) { before.set(cursor); void read(); }
+    },
+    latest: () => { before.set(null); void read(); },
     editGoal: (next) => set(() => {
       goalDraft.set(next);
       if (next === null) failure.set(null);

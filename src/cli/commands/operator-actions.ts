@@ -150,6 +150,7 @@ function withOperatorRuntimeLock<T>(env: NodeJS.ProcessEnv, nextAction: string, 
 export async function runOperatorServe(options: OperatorServeOptions): Promise<void> {
   const server = await startOperatorServer({
     ...options,
+    pm_queue: options.pm_queue ?? createPmSupervisorClient({ env: options.env ?? process.env, cliArgv: [process.execPath, process.argv[1]!] }),
     language_settings: createOperatorLanguageSettings(options.env),
     runtime_collector: true,
     dev_activity_collector: true,

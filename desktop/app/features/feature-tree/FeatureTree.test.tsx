@@ -111,10 +111,10 @@ describe("the feature tree on the Direction page", () => {
     await app.waitFor("id:pm-quote-pm-chat");
     const detail = app.texts("id:features-detail").join("\n");
     for (const text of ["See where the project goes", "In work", "A press quotes", "Then its title stands above the input", "Not included: Releases"]) expect(detail).toContain(text);
-    expect(app.shows("id:pm-turn-turn-1")).toBe(false);
+    expect(app.shows("id:pm-turn-1")).toBe(false);
     await app.type("id:pm-input", "This is wrong");
     await app.press("id:pm-send");
-    await app.waitFor("id:pm-turn-turn-1");
+    await app.waitFor("id:pm-turn-1");
     expect(app.shows("id:pm-quote-pm-chat")).toBe(false);
   });
 
