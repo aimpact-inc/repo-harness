@@ -187,7 +187,7 @@ const FLAG_VALUE = new RegExp(String.raw`${FLAG_START}--?(?:[a-z0-9]+[-_])*(?:to
   + String.raw`(?:${FLAG_ITEM}(?<open>\\*["'])|(?:=|(?=(?<gap>(?:[ \t]|\\+[\nnt])+))\k<gap>(?<![ \t](?=-)))(?<open>(?:\\*\$)?${QUOTES})?)`, 'giu');
 // The start of the value in a curl header, for example `-H "x-api-key: ` or `-sH "X-Auth-Token: `.
 const HEADER_VALUE = new RegExp(String.raw`${FLAG_START}(?:-[a-z0-9]{0,64}H|--(?:proxy-)?header)(?:=|${FLAG_ITEM}|(?:[ \t]|\\+[\nnt])*)`
-  + String.raw`(?:(?:\\*\$)?(?<open>${QUOTES})[ \t]*${ENTRY_NAME}(?<shut>\k<open>)?|${ENTRY_NAME}):[ \t]*`, 'giu');
+  + String.raw`(?:(?:\\*\$)?(?<open>${QUOTES})[ \t]*${HEADER_NAME}(?<shut>\k<open>)?|${HEADER_NAME}):[ \t]*`, 'giu');
 // The first part of a bare value, and the parts without a space that a shell joins to a value. The lookahead takes a whole run of quotes.
 const VALUE_FIRST = new RegExp(String.raw`^(?:\$\([^)]*\)|(?=(${QUOTES}))\1(?:(?!\1)(?:\\[^\n]|[^\\\n]))*\1|\\+[^ \t\n"'\\]|\\+ |[^ \t\n"'\\])`, 'u');
 // `stop` is the end of the string around the command.
@@ -214,25 +214,6 @@ const reference = (body: string) => new RegExp(String.raw`^(?:\\*["'])*?(?:(\\*[
 const FLAG_REFERENCE = reference(REFERENCE_BODY);
 const HEADER_VALUE_REFERENCE = reference(String.raw`(?:(?:token|bearer|basic)[ \t]+)?${REFERENCE_BODY}`);
 
-// A flag with one of these words can stand alone, for example `--ask-password`.
-const FLAG_ALONE = /^--?(?:ask|get|no|print|prompt|read|require|reset|show|skip|use|with|without)[-_]/iu;
-// The start and the end of a list item with a flag and its value, for example `"--password=x y",`.
-const INLINE_ITEM = /(?:^|[\s,[(:])(\\*["'])$/u;
-const INLINE_END = /^(?:\s|\\+[nrt])*(?:[,\]}]|$)/u;
-
-/** The place of the quote run that ends a value, or the length of the line. */
-function quoteEnd(line: string, quote: string): number {
-  if (quote === '') return 0;
-  const depth = quote.search(/[^\\]/u);
-  let end = 0;
-  while (end < line.length && !line.startsWith(quote, end)) {
-    // A backslash is literal in single quotes. In double quotes, the number of backslashes tells if a quote is part of the value.
-    const run = quote.endsWith("'") ? 0 : /^\\*/u.exec(line.slice(end, end + 256))![0].length;
-    end += run === 0 ? 1 : run % (2 * depth + 2) === depth && line.startsWith(quote, end + run - depth) ? run - depth : run + 1;
-  }
-  return Math.min(end, line.length);
-}
-
 /** Finds the value after each start. When the end of a value is not certain, the span covers the rest of the line. */
 function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
   const spans: RedactionSpan[] = [];
@@ -241,9 +222,9 @@ function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
   let seen = 0;
   starts.lastIndex = 0;
   for (let start = starts.exec(text); start !== null; start = starts.exec(text)) {
-    const { open: opens = '', shut, item } = start.groups ?? {};
-    const from = starts.lastIndex - opens.length;
-    const rest = /^(?:\\\n|[^\n])*/u.exec(text.slice(from))![0];
+    const { open = '', shut, item } = start.groups ?? {};
+    const at = starts.lastIndex;
+    const line = /^(?:\\\n|[^\n])*/u.exec(text.slice(at))![0];
     for (; seen < start.index; seen++) {
       const char = text[seen]!;
       if (char === '\n') around = '';
@@ -251,21 +232,21 @@ function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
       else if (around === '' ? char === '"' || char === "'" : char === around) around = around === '' ? char : '';
     }
     const { joined, end: valueEnd } = VALUE_PARTS.get(around)!;
-    // In a list item such as `"--password=x y"`, the value goes to the end of the item.
-    const inline = starts === FLAG_VALUE && text[from - 1] === '=' ? INLINE_ITEM.exec(text.slice(Math.max(0, start.index - 64), start.index))?.[1] ?? '' : '';
-    const inlineEnd = inline.length > 1 || inline === around ? quoteEnd(rest, inline) : 0;
-    const whole = inlineEnd > 0 && INLINE_END.test(rest.slice(inlineEnd + inline.length));
-    const open = whole ? '' : opens;
-    const at = from + open.length;
-    const line = rest.slice(open.length);
-    const quote = whole ? inline : shut === undefined ? open.replace(/^\\*\$/u, '') : '';
-    let end = quoteEnd(line, quote);
+    const quote = shut === undefined ? open.replace(/^\\*\$/u, '') : '';
+    const depth = quote.search(/[^\\]/u);
+    let end = 0;
+    while (quote !== '' && end < line.length && !line.startsWith(quote, end)) {
+      // A backslash is literal in single quotes. In double quotes, the number of backslashes tells if a quote is part of the value.
+      const run = quote.endsWith("'") ? 0 : /^\\*/u.exec(line.slice(end, end + 256))![0].length;
+      end += run === 0 ? 1 : run % (2 * depth + 2) === depth && line.startsWith(quote, end + run - depth) ? run - depth : run + 1;
+    }
+    end = Math.min(end, line.length);
     const value = line.slice(0, end);
     const close = quote !== '' && end < line.length ? quote : '';
     end = value.length + close.length;
-    const listed = (whole || item !== undefined) && close !== '';
+    const listed = item !== undefined && close !== '';
     if (value === '' && !listed) end += VALUE_FIRST.exec(line.slice(end))?.[0].length ?? 0;
-    if (listed && !whole && value.startsWith('-') && FLAG_ALONE.test(start[0])) {
+    if (listed && value.startsWith('-')) {
       starts.lastIndex = at;
       continue;
     }
@@ -274,16 +255,15 @@ function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
     // An odd number of `'` can leave a quoted part open.
     const paired = (quote + word).split("'").length % 2 === 1;
     const certain = listed || paired && !NEXT_FLAG.test(word) && !ANSI_ESCAPE.test(text.slice(start.index, at) + word) && valueEnd.test(line.slice(end));
-    // No shell reads an item of an argument list, so `"--password=$x"` in it is not a variable.
-    const literal = starts === FLAG_VALUE && (FLAG_LITERAL.test(quote + word) || whole && /^(?:\s|\\+[nrt])*[,\]]/u.test(line.slice(end)));
+    const literal = starts === FLAG_VALUE && FLAG_LITERAL.test(quote + word);
     if (certain && (/^\s*$/u.test(listed ? value : word) || !literal && (starts === FLAG_VALUE ? FLAG_REFERENCE : HEADER_VALUE_REFERENCE).test(quote + word))) {
       starts.lastIndex = at + end;
       continue;
     }
     // The quotes of a header and of a list item stay.
-    const keeps = starts !== FLAG_VALUE || whole || item !== undefined;
+    const keeps = starts === HEADER_VALUE || item !== undefined;
     const kept = keeps && certain && close !== '' && word.endsWith(close) ? close.length : 0;
-    const scheme = starts !== FLAG_VALUE ? HEADER_SCHEME.exec(value)?.[0].length ?? 0 : 0;
+    const scheme = starts === HEADER_VALUE ? HEADER_SCHEME.exec(value)?.[0].length ?? 0 : 0;
     const next = at + (certain ? end : line.length);
     spans.push({ start: keeps ? at + scheme : at - open.length, end: next - kept });
     starts.lastIndex = next;
@@ -294,7 +274,7 @@ function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
 // A secret name in JSON, YAML, TOML, code or a header line. These names with `key` are not secret.
 const SECRET_NAME = new RegExp(String.raw`(?:^|[^a-z0-9])${ENTRY_NAME}$`, 'iu');
 const KEY_ALONE = /(?:^|[^a-z0-9_-])[_-]*key$/iu;
-const KEY_OF_SECRET = /(?:api|secret|private|access|auth|signing|encryption|master|service)[^a-z0-9]+key$/iu;
+const KEY_OF_SECRET = /(?:api|secret|private|access|auth|signing|encryption|master|service|session|deploy|ssh|openai|anthropic)[^a-z0-9]+key$/iu;
 // The word before `key` must be complete, and an ordinary word such as `monkey` has no separator. So `CACHE_KEY` and
 // `hotkey` are open, but `CONVERSION_KEY` and `DAEMON_KEY` are not.
 const WORD_START = String.raw`(?:^|[^A-Za-z0-9]|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))`;
@@ -307,6 +287,8 @@ const secretName = (name: string) => {
 // A list can also have a plural name. `keys` and `tokens` alone are usual words.
 const SECRET_NAMES = /(?:passwords|passphrases|secrets|connection[-_]?strings|(?:api|secret|access|private|auth|signing|encryption)[-_]?keys|(?:api|access|auth|refresh|bearer|bot|session)[-_]?tokens)$/iu;
 const secretList = (name: string) => secretName(name) || SECRET_NAMES.test(name.slice(-128));
+// A flag with one of these words can stand alone, for example `--ask-password`.
+const FLAG_ALONE = /^--?(?:ask|get|no|print|prompt|read|require|reset|show|skip|use|with|without)[-_]/iu;
 const FLAG_NAME = String.raw`--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)`;
 const LISTED_FLAG = new RegExp(`^${FLAG_NAME}$`, 'iu');
 const INLINE_FLAG = new RegExp(`^${FLAG_NAME}=`, 'iu');
@@ -314,6 +296,9 @@ const INLINE_FLAG = new RegExp(`^${FLAG_NAME}=`, 'iu');
 const SHELL_COMMAND = /^"\$\((?:[^()"\n]|(?<=[ =])"[^"\n]*"(?=[ )]))*\)"/u;
 // A header or a YAML entry in backticks.
 const HEADER_TICK = /(?<=^|[\s,[({=:"'])`[ \t]*(?<name>[\w-]+)[ \t]*:[ \t]*/gmu;
+// A header flag in an argument list, and the item with its header.
+const LISTED_HEADER = /^(?:-[a-z0-9]{0,64}H|--(?:proxy-)?header)$/iu;
+const HEADER_ITEM = new RegExp(String.raw`^(?<flag>-[a-z0-9]{0,64}H|--(?:proxy-)?header=)?[ \t]*${ENTRY_NAME}:[ \t]*`, 'iu');
 const HEADER_WORD = /^(?:(?:token|bearer|basic|digest|apikey)[ \t]+)?\S+$/iu;
 // A scheme that is alone, a number, a boolean or a workflow expression in a header line stays readable.
 const HEADER_PLAIN = /^(?:bearer|basic|true|false|null|\d+|\$\{\{[^{}]*\}\})$/iu;
@@ -329,7 +314,7 @@ const PLAIN_VALUE = /^(?:~|null|none|redacted|true|false|yes|no|on|off|undefined
 const JSON_PLAIN = /^(?:-?\d[\d.e+-]*|true|false|null)[\s,}\]]*$/iu;
 // An explanation after a usual word, for example `password: the password of the account`.
 const PROSE = /^(?:[Aa]n?|any|each|for|from|if|in|is|it|must|no|not|only|see|set|that|[Tt]he|this|to|use|when|which|with|your)(?:[ \t]+(?:\p{Lu}?[\p{Ll}'’-]+|\p{Lu}{1,4})[,)]*){2,}[.:;]?$/u;
-const BLOCK_SCALAR = /^(?:[!&]\S*[ \t]+)*[|>][-+\d]{0,2}[ \t]*(?:#[^\\]*)?$/u;
+const BLOCK_SCALAR = /^(?:[!&]\S*[ \t]+)*[|>][-+\d]{0,2}(?:[ \t]+#[^\\]*)?$/u;
 const ESCAPE = /^\\(?:u([0-9a-f]{4})|([nrtbf"'\\/]))/iu;
 const ESCAPES: Readonly<Record<string, string>> = { n: '\n', r: '\n', t: '\t', b: ' ', f: ' ' };
 
@@ -383,9 +368,11 @@ function textStrings(text: string): { strings: TextString[]; unsure: { start: nu
     // A quote in a comment is not a part of the text around it.
     const mark = char === '#' ? 1 : text.startsWith('//', at) ? 2 : 0;
     const last = strings.at(-1);
-    if (mark > 0 && (/^\s?$/u.test(text[at - 1] ?? '') || char === '#' && last !== undefined && last.end + last.size === at && /^\s?$/u.test(text[at + 1] ?? ''))) {
+    if (mark > 0 && (/^\s?$/u.test(text[at - 1] ?? '') || char === '#' && last !== undefined && last.end + last.size === at && /^#(?:[ \t][^"'\n]*)?(?:\n|$)/u.test(text.slice(at)))) {
       const next = text.indexOf('\n', at);
       comments.push({ start: at + mark, end: next === -1 ? text.length : next });
+      // This quote can also open a string, for example `'# x'` in a cut text.
+      if (/^["']$/u.test(text[at - 1] ?? '')) lineAt(at);
       if (next === -1) break;
       at = next;
       continue;
@@ -393,16 +380,18 @@ function textStrings(text: string): { strings: TextString[]; unsure: { start: nu
     // An escape outside a string shows that the text is a part of a string.
     if (char === '\\') lineAt(at++);
     if (char !== '"' && (char !== "'" || /[\p{L}\p{N}]$/u.test(text.slice(Math.max(0, at - 1), at)) && !/(?:^|[^\w'"])[bfru]{1,2}$/iu.test(text.slice(Math.max(0, at - 3), at)))) continue;
-    // The `'s` after `config.toml` in backticks, quotes or brackets opens no string.
-    if (char === "'" && /^[^\s=:,([{]'s(?![\w'])/u.test(text.slice(Math.max(0, at - 1), at + 3))) {
+    // The `'s` after `config.toml` in backticks or brackets opens no string. After a quote it can be a part of a value.
+    if (char === "'" && /^[`"')\]}]'s(?![\w'])/u.test(text.slice(Math.max(0, at - 1), at + 3))) {
       lineAt(at);
-      continue;
+      if (!/["']/u.test(text[at - 1]!)) continue;
     }
     // In a YAML value, `''` in single quotes is one quote.
     YAML_SINGLE.lastIndex = at;
     const place = char === "'" ? YAML_PLACE.exec(text.slice(Math.max(0, at - 64), at)) : null;
     const yaml = place === null || place[1] !== undefined && /^'{3}[^\n]*?'{3}/u.test(text.slice(at)) ? 0 : YAML_SINGLE.exec(text)?.[0].length ?? 0;
     if (yaml > 0) {
+      // In a cut text, `'''` can also be the end of a TOML string.
+      if (text.startsWith("'''", at)) lineAt(at);
       strings.push({ start: at + 1, end: at + yaml - 1, size: 1 });
       at += yaml - 1;
       continue;
@@ -570,12 +559,15 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
       if (bracket && value.endsWith(']')) value = value.slice(0, -1);
       const shown = withoutComment(value);
       if (shown === '') {
+        // In a header, a `#` starts no comment.
+        if (header && value !== '') add(name, start, start + value.length, true);
         if (spaced && !usual) index = below(name, index, column);
         break;
       }
       if (!secretName(name)) break;
       if (BLOCK_SCALAR.test(value) && spaced) {
         const last = lastLine(index, column);
+        if (header && value !== shown) add(name, start, start + value.length, true);
         if (last > index) values.push({ name, start: lines.slice(index + 1).find(line => line.first < line.end)!.first, end: lines[last]!.end });
         index = last;
         break;
@@ -596,8 +588,9 @@ function lineValues(text: string, inside: (place: number) => boolean, nested: bo
           values.push({ name, start: start + 1, end: close });
           break;
         }
-        // `check:token` is not an entry.
-        if (quoted && JSON_PLAIN.test(value) || !spaced && !(usual && HEADER_WORD.test(shown)) || usual && !HEADER_WORD.test(shown) || !compound && PROSE.test(shown)) break;
+        // `check:token` is not an entry. A complete string such as `apikey:x` is a header.
+        const whole = nested && place === 0 && !text.trimEnd().includes('\n');
+        if (quoted && JSON_PLAIN.test(value) || !spaced && !((usual || whole) && HEADER_WORD.test(shown)) || usual && !HEADER_WORD.test(shown) || !compound && PROSE.test(shown)) break;
         if (value.endsWith(',')) to--;
       }
       const last = bracket || !header && (!spaced || usual) ? index : lastLine(index, column);
@@ -715,8 +708,8 @@ function entrySpans(text: string): RedactionSpan[] {
     if (view.length < 4) return;
     budget -= view.length;
     if (budget < 0) return;
-    const hide = (name: string, start: number, value: string) => {
-      if (/^["'\s]*$/u.test(value) || HEADER_VALUE_REFERENCE.test(value)) return;
+    const hide = (name: string, start: number, value: string, literal = false) => {
+      if (/^["'\s]*$/u.test(value) || !literal && HEADER_VALUE_REFERENCE.test(value)) return;
       const scheme = /auth|^x-/iu.test(name) ? HEADER_SCHEME.exec(value)?.[0].length ?? 0 : 0;
       spans.push({ start: at[start + scheme]!, end: at[start + value.length]! });
     };
@@ -749,16 +742,23 @@ function entrySpans(text: string): RedactionSpan[] {
     strings.forEach((string, index) => {
       const open = string.start - string.size;
       // A name in a comment does not name the string after it.
-      let comment: { end: number } | undefined;
-      while (noted < comments.length && comments[noted]!.end <= open) comment = comments[noted++];
-      const before = view.slice(comment?.end ?? last, open);
+      let before = '';
+      for (; noted < comments.length && comments[noted]!.end <= open; noted++) {
+        if (comments[noted]!.start < last) continue;
+        before += view.slice(last, comments[noted]!.start);
+        last = comments[noted]!.end;
+      }
+      const next = view.slice(last, open);
+      before += next;
       const previous = strings[index - 1];
       const value = view.slice(string.start, string.end);
       last = string.end + string.size;
       const separator = /(?::=|=>|[:=,])$/u.exec(before.trimEnd())?.[0] ?? '';
       const rest = before.trimEnd().slice(0, before.trimEnd().length - separator.length).trimEnd();
-      const quoted = rest === '' && previous !== undefined && comment === undefined;
-      const name = quoted ? unescaped(view, previous.start, previous.end)[0].trim() : separator === ',' ? '' : bareName(rest);
+      const quoted = rest === '' && previous !== undefined;
+      // The first part of a TOML name such as `aws.secret."key"`.
+      const prefix = quoted ? /[\w.-]{1,128}\.$/u.exec(view.slice(Math.max(0, previous.start - previous.size - 129), previous.start - previous.size))?.[0] ?? '' : '';
+      const name = quoted ? prefix + unescaped(view, previous.start, previous.end)[0].trim() : separator === ',' ? '' : bareName(rest);
       if (open < shell) return;
       // `$1` is an argument of a shell script.
       if (separator === '=' && /=$/u.test(before) && view[open] === '"') {
@@ -768,15 +768,20 @@ function entrySpans(text: string): RedactionSpan[] {
       const inline = /^\s*[,\])]/u.test(view.slice(last, last + 64)) ? INLINE_FLAG.exec(value.slice(0, 256))?.[0].length ?? 0 : 0;
       const flag = separator === ',' && quoted && LISTED_FLAG.test(name.slice(0, 256)) && !(FLAG_ALONE.test(name) && value.startsWith('-'));
       // `"a"'b'c"d"` is one value in a shell command.
-      const joined = hidden && previous !== undefined && /^[^\s"',;:)}\]]*$/u.test(before);
+      const joined = hidden && previous !== undefined && /^[^\s"',;:)}\]]*$/u.test(next);
       hidden = joined || flag || items.has(index) || separator !== '' && separator !== ',' && secretName(name);
       if (hidden) {
-        hide(name, string.start, value);
-        // A shell also joins the word next to the string. A `#` there starts a comment in TOML.
-        const next = view.slice(last, last + 256);
-        if (!(/\s$/u.test(before) ? /^#/u : /^#(?:\s|$)/u).test(next)) hide('', last, /^[^\s"',;:)}\]]*/u.exec(next)![0]);
+        // No shell reads an argument list, so `$x` in it is not a variable.
+        hide(name, string.start, value, flag);
+        // A shell also joins the word next to the string. A `#` there stays, because it starts a comment in TOML.
+        const rest = last + (view[last] === '#' ? 1 : 0);
+        hide('', rest, /^[^\s"',;:)}\]]*/u.exec(view.slice(rest, rest + 256))![0]);
       }
-      if (!hidden && inline > 0) hide('', string.start + inline, value.slice(inline));
+      const header = HEADER_ITEM.exec(value.slice(0, 256));
+      if (header !== null && (header.groups!.flag !== undefined || separator === ',' && quoted && LISTED_HEADER.test(name))) {
+        hide('authorization', string.start + header[0].length, value.slice(header[0].length));
+      }
+      if (!hidden && inline > 0) hide('', string.start + inline, value.slice(inline), true);
       if (view[open] === '"') decoded(string.start, string.end);
       else part(string.start, string.end);
     });

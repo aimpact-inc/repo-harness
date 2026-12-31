@@ -197,7 +197,7 @@ describe('environment chat contract', () => {
 
   test('a value stored under a secret name is masked in JSON, TOML and header lines, and the text stays valid', () => {
     const json = ['{"env":{"OPENAI_API_KEY":"hunter2"}}', '{"api_key": "hunter2"}', '{"token":"hunter2","n":1}', '{"headers":{"x-api-key":"hunter2"}}', '{"headers":{"Authorization":"Bearer hunter2","b":"c"}}',
-      '{"clientSecret":"a\\"hunter2","password":"-hunter2","b":"c"}', '{"headers":["x-api-key: hunter2","b"]}', '{"args":["--token","","--password","\\"hunter2","u"]}', '{"args":["wget","--password=-hunter2 hunter2","u"]}'];
+      '{"clientSecret":"a\\"hunter2","password":"-hunter2","b":"c"}', '{"headers":["x-api-key: hunter2","b"]}', '{"args":["--token","","--password","\\"hunter2","u"]}'];
     const text = ['api_key = "hunter2"', "api_key = 'hunter2' # c", 'headers = { "X-Api-Key" = "hunter2" }', '[mcp.headers]\n"X-Api-Key" = "hunter2"\na = "b"', 'password = """\nhunter2\nhunter2"""\nb = 1',
       'x-api-key: hunter2', 'X-Auth: Bearer hunter2', '  - x-api-key: hunter2 b', 'a: b\n  - x-api-key: hunter2 hunter2\nb: c', 'const apiKey = "hunter2";'];
     for (const plain of [...json, ...text]) {
@@ -225,8 +225,8 @@ describe('environment chat contract', () => {
     const forms: ((name: string, value: string) => string)[] = [
       (name, value) => JSON.stringify({ env: { [name]: value }, n: 1 }),
       (name, value) => JSON.stringify({ prompt: 'Enter the password: ', [name]: value, match: 'token=' }, null, 2),
-      (name, value) => JSON.stringify({ a: [`${name}: `, `\t${name.replace('.', '-')}: ${value}`].slice(/^(?:DD|X)-/u.test(name) ? 0 : 2), args: ['wget', '--proxy-password=example', '--password', value, 'u'] }),
-      (_, value) => JSON.stringify({ args: ['wget', `--password=${value}`], text: `next: a\nx-api-key: ${value}\nb: c` }, null, 2),
+      (name, value) => JSON.stringify({ a: [`${name}: `, `\t${name.replace('.', '-')}: ${value}`].slice(/^(?:DD|X)-/u.test(name) ? 0 : 2), args: ['wget', '--password', value, 'u'] }),
+      (_, value) => JSON.stringify({ text: `next: a\nx-api-key: ${value}\nb: c` }, null, 2),
       (name, value) => JSON.stringify({ toml: `${name.includes('.') ? name : `env.${name}`} = ${JSON.stringify(value)}\nb = 1` }),
       (name, value) => JSON.stringify({ toml: `headers."${name}" = ${JSON.stringify(value)}\n{ a = "token: ", ${JSON.stringify(name)} = ${JSON.stringify(value)} }` }),
     ];
@@ -259,6 +259,32 @@ describe('environment chat contract', () => {
     }
   });
 
+  test('each credential in an argument list is masked, also after another credential', () => {
+    const values = ['hunter2', '-hunter2', '$hunter2', '${hunter2}', '$(hunter2)', 'a hunter2', "it's hunter2", '"hunter2', 'hunter2 --x'];
+    const items = (value: string) => [[`--password=${value}`], [`--proxy-password=${value}`], ['--password', value], [`--header=Authorization: Basic ${value}`], [`--proxy-header=X-Auth-Token: a ${value}`],
+      ['-H', `Authorization: Bearer ${value}`], ['--header', `apikey: a ${value}`]];
+    // `$x` in a header is a variable.
+    const secret = (item: readonly string[], value: string) => !value.startsWith('$') || !/header|-H/u.test(item[0]!);
+    for (const value of values) for (const first of items(value)) for (const second of items(value)) {
+      if (!secret(first, value) || !secret(second, value)) continue;
+      for (const args of [['wget', ...first, ...second, 'u'], ['wget', '-x', ...first, 'u', ...second]]) {
+        let text = JSON.stringify({ args });
+        for (let depth = 0; depth < 3; depth++) {
+          const shown = publicEnvironmentChatText(text, null);
+          expect(shown).not.toContain('hunter2');
+          expect(isPublicEnvironmentChatText(shown)).toBe(true);
+          text = JSON.stringify({ text });
+        }
+      }
+    }
+    for (const name of ['apikey', 'apiKey', 'token', 'auth', 'jwt', 'pat', 'authorization', 'Token']) {
+      const text = JSON.stringify({ headers: [`${name}: hunter2`] });
+      const masked = JSON.stringify({ headers: [`${name}: [REDACTED]`] });
+      expect(publicEnvironmentChatText(text, null)).toBe(masked);
+      expect(publicEnvironmentChatText(JSON.stringify({ text }), null)).toBe(JSON.stringify({ text: masked }));
+    }
+  });
+
   test('only a complete word before key makes a name public', () => {
     for (const name of ['DAEMON_KEY', 'SCREENSHOT_KEY', 'CLOUDFLARE_TURN_KEY', 'COMMON_KEY', 'RETURN_KEY', 'CONVERSION_KEY', 'screenshotKey', 'daemonKey',
       'turnKey', 'openai.api.key', 'API Key', 'private key']) {
@@ -288,7 +314,7 @@ describe('environment chat contract', () => {
       `a = "b" # password: \n'apiKey' = 'hunter2' # it's "x`,
       `api_key = """"hunter2""""\nb = '''\'hunter'''\'`,
       `db.password = "basic hunter2"\nn = ["password: ", 'token=']`,
-      ...['"', "'", "'''", '"""'].map(quote => `password = ${quote}hunter2${quote}# note\nn = 1`),
+      ...['"', "'", "'''", '"""'].map(quote => ['password = ', 'password='].flatMap(start => ['# note', '#note'].map(note => `${start}${quote}hunter2${quote}${note}\nn = 1`))).flat(),
       `aws.secret.key = "hunter2"\nn = 1`,
     ];
     for (const document of documents) {
@@ -316,6 +342,17 @@ describe('environment chat contract', () => {
       ["const dir = 'a\\\\'; const apiKey = '-hunter2';", "const dir = 'a\\\\'; const apiKey = '[REDACTED]';"],
       ["`config.toml`'s password = '!hunter2'", "`config.toml`'s password = '[REDACTED]'"],
       ['{"db-password":"basic hunter2"}', '{"db-password":"[REDACTED]"}'],
+      [`"config.toml"'s password = '!hunter2'`, `"config.toml"'s password = '[REDACTED]'`],
+      ["password: 'it''s hunter2'", "password: '[REDACTED]'"],
+      ['aws.secret."key" = "hunter2"', 'aws.secret."key" = "[REDACTED]"'],
+      ['"password": # the login\n  "hunter2"', '"password": # the login\n  "[REDACTED]"'],
+      ['"deploy key": "hunter2"', '"deploy key": "[REDACTED]"'],
+      ['x-api-key: # hunter2', 'x-api-key: [REDACTED]'],
+      ['x-api-key: |#hunter2', 'x-api-key: [REDACTED]'],
+      ['x-api-key: | # hunter2', 'x-api-key: [REDACTED]'],
+      [`ab''", env._authToken = '# hunter2:' }`, `ab''", env._authToken = '[REDACTED]' }`],
+      ['"apiKey = \\"# hunter2{', '"apiKey = \\"[REDACTED]'],
+      [`api_key="it"'s hunter2'`, `api_key="[REDACTED]"'[REDACTED]'`],
       ['password="a"b"hunter2"', 'password="[REDACTED]"[REDACTED]"[REDACTED]"'],
       ["client_secret = '''a hunter2 token=", "client_secret = '''[REDACTED]"],
     ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
