@@ -188,7 +188,7 @@ The board rule R5 reads only the rows with `path_visible: true`: a changed path 
 
 | High signal | Paths that R5 reads |
 | --- | --- |
-| Reads, moves or exposes credentials, tokens or secrets, or changes guards for these operations. | `src/effects/evidence/secret-env.ts` |
+| Reads, moves or exposes credentials, tokens or secrets, or changes guards for these operations. | None (`path_visible: false`) |
 | Changes paths that delete files, worktrees, branches or seats, or guard against deletion or overwrite. | `src/effects/board/closeout.ts`, `src/cli/installer/uninstall.ts`, `scripts/ship-worktrees.sh`, `src/effects/state/coordination-worktree-topology.ts` |
 | Changes release, publish or deploy, including `deploy/sql/`. | `deploy/sql/**`, `src/core/release/**`, `src/effects/release/**`, `scripts/check-npm-release.sh`, `scripts/check-release-published.sh` |
 <!-- review-high-list:list:end -->

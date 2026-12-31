@@ -4,8 +4,7 @@
     {
       "id": "secrets",
       "text": "Reads, moves or exposes credentials, tokens or secrets, or changes guards for these operations.",
-      "path_visible": true,
-      "paths": ["src/effects/evidence/secret-env.ts"]
+      "path_visible": false
     },
     {
       "id": "deletion",

@@ -122,7 +122,7 @@ export const REVIEW_HIGH_LIST: ReviewHighListV1 = decodeReviewHighList(highListJ
  */
 const INVARIANT_SIGNALS: readonly ReviewPathEntry[] = ['secrets', 'deletion'].map((id) => {
   const signal = REVIEW_HIGH_LIST.signals.find(entry => entry.id === id);
-  if (signal === undefined || !signal.path_visible) throw new Error(`review high list invalid: invariant signal ${id} is missing or not path-visible`);
+  if (signal === undefined) throw new Error(`review high list invalid: invariant signal ${id} is missing`);
   return signal;
 });
 

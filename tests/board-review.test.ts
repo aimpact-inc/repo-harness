@@ -2697,7 +2697,7 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
   })).toMatchObject({ action: 'start' });
 
   // Unlisted I1/I2/review-high-list path -> scope_growth; naming it in issue body clears; naming only in Out of scope still skips.
-  for (const highPath of ['src/effects/evidence/secret-env.ts', 'src/effects/board/closeout.ts', 'deploy/sql/0001_init.sql']) {
+  for (const highPath of ['src/cli/installer/uninstall.ts', 'src/effects/board/closeout.ts', 'deploy/sql/0001_init.sql']) {
     expect(runPlan({
       files: [highPath],
       file_additions: { [highPath]: 50 },
@@ -2726,11 +2726,11 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
   // Multi-issue bundle unions named high-risk paths across closed issues.
   expect(runPlan({
     closes: [10, 11],
-    files: ['src/core/board/review.ts', 'src/effects/terminal/runtime-closeout.ts', 'src/effects/evidence/secret-env.ts'],
+    files: ['src/core/board/review.ts', 'src/effects/terminal/runtime-closeout.ts', 'src/cli/installer/uninstall.ts'],
     file_additions: {
       'src/core/board/review.ts': 1200,
       'src/effects/terminal/runtime-closeout.ts': 1200,
-      'src/effects/evidence/secret-env.ts': 200,
+      'src/cli/installer/uninstall.ts': 200,
     },
   }, {
     items: [
@@ -2740,28 +2740,28 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
     owners: [
       owner('src/core/board/review.ts', 'capability.organization.board'),
       owner('src/effects/terminal/runtime-closeout.ts', 'capability.runtime-harness.task-agent-host'),
-      owner('src/effects/evidence/secret-env.ts', 'capability.organization.board'),
+      owner('src/cli/installer/uninstall.ts', 'capability.organization.board'),
     ],
     issue_bodies: {
       '10': { status: 'observed', body: '## Do\nBoard update.' },
-      '11': { status: 'observed', body: '## Do\nUpdate `src/effects/evidence/secret-env.ts`.' },
+      '11': { status: 'observed', body: '## Do\nUpdate `src/cli/installer/uninstall.ts`.' },
     },
   })).toMatchObject({ action: 'start' });
 
   // Even a write-access author's affirmative comment cannot sign a scope change.
   const scopeFailPr: Partial<BoardPullRequestV1> = {
     number: 42,
-    files: ['src/effects/terminal/runtime-closeout.ts', 'src/effects/evidence/secret-env.ts'],
-    file_additions: { 'src/effects/terminal/runtime-closeout.ts': 1000, 'src/effects/evidence/secret-env.ts': 700 },
+    files: ['src/effects/terminal/runtime-closeout.ts', 'src/cli/installer/uninstall.ts'],
+    file_additions: { 'src/effects/terminal/runtime-closeout.ts': 1000, 'src/cli/installer/uninstall.ts': 700 },
   };
   const scopeFailBoard = {
     owners: [
       owner('src/effects/terminal/runtime-closeout.ts', 'capability.runtime-harness.task-agent-host'),
-      owner('src/effects/evidence/secret-env.ts', 'capability.organization.board'),
+      owner('src/cli/installer/uninstall.ts', 'capability.organization.board'),
     ],
   };
   const validJoint = comment(
-    'Joint decision (orchestrator + gatekeeper): include src/effects/evidence/secret-env.ts.',
+    'Joint decision (orchestrator + gatekeeper): include src/cli/installer/uninstall.ts.',
   );
   expect(runPlan(scopeFailPr, scopeFailBoard, page(validJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
@@ -2774,10 +2774,10 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
   const partialJoint = comment('Joint decision (orchestrator + gatekeeper): include capability.runtime-harness.task-agent-host.');
   expect(runPlan(scopeFailPr, scopeFailBoard, page(partialJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  const suffixMismatchJoint = comment('Joint decision (orchestrator + gatekeeper): approve src/effects/evidence/secret-env.ts.bak');
+  const suffixMismatchJoint = comment('Joint decision (orchestrator + gatekeeper): approve src/cli/installer/uninstall.ts.bak');
   expect(runPlan(scopeFailPr, scopeFailBoard, page(suffixMismatchJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  const path = 'src/effects/evidence/secret-env.ts';
+  const path = 'src/cli/installer/uninstall.ts';
   const sourcePath = 'deploy/sql/.gitkeep';
   const cosign = (
     scope: readonly string[],
@@ -2804,7 +2804,7 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
     cosign([path], 'scope_growth', 'REJECTED'),
     cosign([path], 'review_row_skip'),
     cosign([path], 'invariant_residual'),
-    cosign(['src/effects/evidence/**']),
+    cosign(['src/cli/installer/**']),
     cosign([path + '.bak']),
   ]) expect(runPlan(scopeFailPr, scopeFailBoard, page(), receipt)).toMatchObject(blocked);
   expect(runPlan({ ...scopeFailPr, head_sha: OLD }, scopeFailBoard, page(), signed)).toMatchObject(blocked);

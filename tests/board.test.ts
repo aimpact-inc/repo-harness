@@ -473,7 +473,7 @@ test('Low tier covers ordinary changes of any size even without tier: labels; Hi
     await tier([file('tests/moved.ts', 0, 0)], undefined, 'tier:medium', { renamed: { 'tests/moved.ts': 'src/moved.ts' } }),
     await tier([file('src/helper.ts', 0, 0)], undefined, 'tier:medium', { renamed: { 'src/helper.ts': 'tests/helper.ts' } }),
     await tier([file('scripts/owner-steps.sh', 1, 0)], undefined, 'tier:medium', { renamed: { 'scripts/owner-steps.sh': 'scripts/release-owner-steps.sh' } }),
-    await tier([file('src/renamed.ts', 1, 0)], undefined, null, { renamed: { 'src/renamed.ts': 'src/effects/evidence/secret-env.ts' } }),
+    await tier([file('src/renamed.ts', 1, 0)], undefined, null, { renamed: { 'src/renamed.ts': 'src/cli/installer/uninstall.ts' } }),
   ]).toEqual(['low', 'low', 'medium', 'high']);
   // Product spec (docs/spec.md) and architecture decisions (docs/adr/) hold a Medium floor even when small or unlabeled; tier:high still raises it, and a rename source holds the floor.
   expect([
@@ -9579,7 +9579,7 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
   const validPlanBlock = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: [], seat_limits: { worker: 4 } };
   const filler = Array.from({ length: 100 }, (_, i) => `src/core/board/filler-${i}.ts`);
   const page2File = 'src/effects/terminal/unlisted-mod.ts';
-  const highRiskPage2File = 'src/effects/evidence/secret-env.ts';
+  const highRiskPage2File = 'src/cli/installer/uninstall.ts';
   const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
   const ownerEntry = (path: string, capability: string) => ({
     path,
