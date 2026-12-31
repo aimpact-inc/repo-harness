@@ -1266,6 +1266,8 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:architecture-workspace")).toBe(true);
     expect(app.shows("id:arch-docs-action-bar")).toBe(true);
     expect(app.shows("id:arch-docs-action-button")).toBe(true);
+    // The page says before the start what the button does.
+    expect(app.texts("id:arch-docs-action-hint").join(" ")).toBe(translate("en", "architecture.docsAction.hint.cli.pull_request"));
     expect(app.shows("id:arch-open-archimap")).toBe(true);
     expect(app.shows("id:arch-view-modules")).toBe(true);
     expect(app.shows("id:arch-tab-map")).toBe(true);

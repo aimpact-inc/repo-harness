@@ -352,6 +352,7 @@ describe("Architecture page: working tree", () => {
     await app.press("id:arch-live-other");
     await app.waitFor("id:arch-docs-action-button");
     expect(app.shows("id:arch-docs-run-merge")).toBe(false);
+    expect(app.texts("id:arch-docs-action-hint").join(" ")).toBe(translate("en", "architecture.docsAction.hint.agent.pull_request"));
   });
 
   test("a docs run that the server lost releases the button", async () => {
