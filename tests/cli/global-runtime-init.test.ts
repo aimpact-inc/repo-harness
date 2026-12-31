@@ -2110,7 +2110,7 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
+        env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_BUN_EXECUTABLE: join(fakeBin, 'bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
       });
       expect(result.exitCode, result.stdout).toBe(0);
       expect(result.steps.find((step) => step.step === 'install repo-harness CLI')).toMatchObject({

@@ -971,6 +971,18 @@ describe('install command (Phase 1B)', () => {
         expect(fs.readlinkSync(live)).toBe(path.join(home, 'packages', names[0]));
         expect(fs.readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);
       }
+      // On an installed host the switch away from Pi comes first and takes out the entry, or refuses an edited one.
+      recordPluginSelection(env, ['architecture', 'pi']);
+      const preview = (...extra: string[]) => spawnSync(process.execPath, [CLI, 'install', '--plugins', 'architecture', '--dry-run', ...extra], { cwd: home, encoding: 'utf-8', env });
+      for (const [action, line] of [['remove', 'would remove the package entry'], ['edited', 'would refuse the plugin switch']] as const) {
+        if (action === 'edited') fs.writeFileSync(settings, JSON.stringify({ packages: [provider] }).replace('npm:', 'npm\\u003a'));
+        const json = preview('--json');
+        expect(json.status, json.stderr).toBe(0);
+        expect(JSON.parse(json.stdout)).toMatchObject({ released_pi_packages: [], switched_pi_packages: [{ source: provider, action }] });
+        const text = preview();
+        expect(text.stdout).toContain(line);
+        expect(text.stdout).not.toContain('pi remove');
+      }
     });
   }, 30_000);
 
