@@ -22,7 +22,7 @@ Codex runs a hook of `~/.codex/hooks.json` only after the user trusts it: start
 `codex`, enter `/hooks`, and review the hooks. All managed entries use a 30-second deadline.
 Stop has no deferred work: it requests a seat handoff reset when a reset seat
 reaches the transcript size bound (or emits a soft-watermark context/worker
-meter advisory), and reports protected path changes. Stop does not run the
+meter advisory). Stop does not run the
 architecture notice or projection and does not record architecture drift.
 
 Measure `Stop.default` using
@@ -38,7 +38,7 @@ This table is the one route inventory. It lists the 6 entries of `ROUTES` in `sr
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
 | `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Record the orchestrator session id and monotone input sequence without the prompt text, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
-| `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Request a seat handoff reset when a reset seat reaches the transcript size bound (or emit a soft-watermark context/worker meter advisory), and report protected path changes. |
+| `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Request a seat handoff reset when a reset seat reaches the transcript size bound (or emit a soft-watermark context/worker meter advisory). |
 | `PostToolBatch.mail-hint` | after tool batch | Claude | `mail-hint` | Prepend the new mailbox message metadata delta after a tool batch with a separate hint cursor, skipping unbound sessions and subagents; never exits 2 or blocks the loop. |
 <!-- hook-routes:table:end -->
 
@@ -330,32 +330,14 @@ The host handles file edits and shell commands. RH does not intercept them.
 After an upgrade, update managed hooks and reload the host.
 `rh doctor` checks Antigravity configuration on disk, not live activation.
 
-Stop reports a change under `_ops/` or `_ref/` after the fact. Agent edits,
-Bash, scripts and the person can all change these directories. The report
-cannot tell which one. It does not block.
+### Check local changes on demand
 
-- Stop walks `_ops/` and `_ref/` with `lstat`. It does not follow symbolic links.
-  It records the size and mtime of each entry in the Git-ignored
-  `.ai/harness/state/protected-paths.json`. A state path that Git does not
-  ignore gets no write and one stderr diagnostic.
-- Stop compares the walk with the manifest of the previous Stop, and reports
-  added, modified and deleted paths. The first Stop records the baseline and
-  reports nothing. When both directories are absent, the baseline is an empty
-  manifest, so the first file that Bash creates there is reported. An empty
-  baseline on a state path that Git does not ignore is skipped without a
-  diagnostic. An unchanged manifest is not rewritten.
-- The dedupe key is SHA-256 of JSON `[branch, sorted changed paths]`. Stop keeps
-  only the last reported key. The same path set on the same branch is not
-  reported again until a different path set is reported, also when a script
-  writes the same log again. The key has no change kind, so a delete that
-  follows a reported change of the same path is not reported.
-- More than 5,000 entries, or an I/O or Git failure, gives no report, no state
-  write and one stderr diagnostic at exit 0.
-- Claude gets one `[ProtectedPathChange]` block in `additionalContext` (at most
-  five paths and 800 bytes) and one human `systemMessage`. Codex Stop writes no
-  stdout, so Codex gets one `repo-harness: Protected paths: ...` line on stderr
-  for the operator. The Codex model does not see it.
-- A continued Stop (`stop_hook_active`) skips the check.
+Stop does not scan `_ops/` or `_ref/`. Run `rh run check-protected-paths --changes`
+to compare sizes and modification times since the last observation. The first
+check records a baseline in the Git-ignored `.ai/harness/state/protected-paths.json`.
+An existing Stop baseline remains usable. Symbolic links are not followed.
+The command reports paths, not contents or authors. An unreadable directory,
+more than 5,000 entries or an unsafe state path returns exit 2.
 
 ### Git boundary
 
