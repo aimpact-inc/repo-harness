@@ -28,6 +28,10 @@ export type ArchitectureDocsRunState = (typeof ARCHITECTURE_DOCS_RUN_STATES)[num
 export const ARCHITECTURE_DOCS_DELIVERIES = ['none', 'pull_request', 'local_branch', 'up_to_date'] as const;
 export type ArchitectureDocsDelivery = (typeof ARCHITECTURE_DOCS_DELIVERIES)[number];
 
+/** Where a run that starts now puts its result: a pull request with the remote `origin`, else a local branch. */
+export const ARCHITECTURE_DOCS_RUN_TARGETS = ['pull_request', 'local_branch'] as const satisfies readonly ArchitectureDocsDelivery[];
+export type ArchitectureDocsRunTarget = (typeof ARCHITECTURE_DOCS_RUN_TARGETS)[number];
+
 export const ARCHITECTURE_DOCS_RUNTIME_IDS = ['claude'] as const;
 export type ArchitectureDocsRuntimeId = (typeof ARCHITECTURE_DOCS_RUNTIME_IDS)[number];
 
@@ -67,6 +71,7 @@ export interface ArchitectureDocsStatusV1 extends ArchitectureDocsStatusFacts {
   readonly kind: typeof ARCHITECTURE_DOCS_STATUS_KIND;
   readonly repository_id: string;
   readonly head_sha: string | null;
+  readonly delivery: ArchitectureDocsRunTarget;
   readonly recommended_action: ArchitectureDocsRecommendedAction;
   readonly active_run_id: string | null;
 }
@@ -142,6 +147,7 @@ export function decodeArchitectureDocsStatus(value: unknown): ArchitectureDocsSt
       'kind',
       'repository_id',
       'head_sha',
+      'delivery',
       'adopted',
       'projection_fresh',
       'archimap_present',
@@ -155,6 +161,7 @@ export function decodeArchitectureDocsStatus(value: unknown): ArchitectureDocsSt
     || typeof value.repository_id !== 'string'
     || !REPOSITORY_ID_PATTERN.test(value.repository_id)
     || !(value.head_sha === null || (typeof value.head_sha === 'string' && COMMIT_SHA_PATTERN.test(value.head_sha)))
+    || !oneOf(ARCHITECTURE_DOCS_RUN_TARGETS, value.delivery)
     || typeof value.adopted !== 'boolean'
     || !(value.projection_fresh === null || typeof value.projection_fresh === 'boolean')
     || typeof value.archimap_present !== 'boolean'
@@ -170,6 +177,7 @@ export function decodeArchitectureDocsStatus(value: unknown): ArchitectureDocsSt
     kind: ARCHITECTURE_DOCS_STATUS_KIND,
     repository_id: value.repository_id,
     head_sha: value.head_sha as string | null,
+    delivery: value.delivery,
     adopted: value.adopted,
     projection_fresh: value.projection_fresh as boolean | null,
     archimap_present: value.archimap_present,

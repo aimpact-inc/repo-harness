@@ -60,6 +60,11 @@ export const ARCHITECTURE_DOCS_REFUSALS: Readonly<
     message: 'Could not read repository HEAD or architecture docs status.',
     next_action: 'Confirm the repository is a git checkout with a commit.',
   },
+  default_branch_unreachable: {
+    status: 503,
+    message: 'Could not read the default branch of origin, so no architecture docs run started.',
+    next_action: 'Check the network and the Git sign-in for origin, then retry.',
+  },
   runtime_not_enabled: {
     status: 422,
     message: 'The selected agent runtime is not enabled.',

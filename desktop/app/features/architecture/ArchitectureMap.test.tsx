@@ -333,7 +333,7 @@ describe("Architecture page: working tree", () => {
           const repository = /repositories\/([^/]+)\//u.exec(request.url)![1]!;
           return {
             body: {
-              protocol: 1, kind: "architecture_docs_status", repository_id: repository, head_sha: HEAD, adopted: true, projection_fresh: true,
+              protocol: 1, kind: "architecture_docs_status", repository_id: repository, head_sha: HEAD, delivery: "pull_request", adopted: true, projection_fresh: true,
               archimap_present: true, stale_anchors: 0, unapplied_adrs: 0, recommended_action: "up_to_date",
               active_run_id: repository === "repo_other" ? null : run,
             },
@@ -352,6 +352,7 @@ describe("Architecture page: working tree", () => {
     await app.press("id:arch-live-other");
     await app.waitFor("id:arch-docs-action-button");
     expect(app.shows("id:arch-docs-run-merge")).toBe(false);
+    expect(app.texts("id:arch-docs-action-hint").join(" ")).toBe(translate("en", "architecture.docsAction.hint.agent.pull_request"));
   });
 
   test("a docs run that the server lost releases the button", async () => {
@@ -364,7 +365,7 @@ describe("Architecture page: working tree", () => {
       network: {
         "http://127.0.0.1:43123/api/v1/repositories/*/architecture/docs-status": () => ({
           body: {
-            protocol: 1, kind: "architecture_docs_status", repository_id: "repo_0123456789abcdef", head_sha: HEAD, adopted: true, projection_fresh: true,
+            protocol: 1, kind: "architecture_docs_status", repository_id: "repo_0123456789abcdef", head_sha: HEAD, delivery: "pull_request", adopted: true, projection_fresh: true,
             archimap_present: true, stale_anchors: 0, unapplied_adrs: 0, recommended_action: "up_to_date", active_run_id: run,
           },
         }),
