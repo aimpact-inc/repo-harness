@@ -1,4 +1,12 @@
 export const en = {
+  'setup.nativeTools.title': "Native tool metadata",
+  'setup.nativeTools.note': "Observed in standard global provider files. This does not verify enablement, connections, or project availability. Other providers and profiles are not inspected.",
+  'setup.nativeTools.claude': "Claude user-scope installed plugins",
+  'setup.nativeTools.codex': "Codex globally configured MCP servers",
+  'setup.nativeTools.empty': "No entries in this readable source",
+  'setup.nativeTools.unknown': "Unknown · source not readable or unsupported",
+  'setup.nativeTools.versionUnknown': "Version unknown",
+  'setup.nativeTools.hostnameUnknown': "Hostname not shown",
   'skills.tier.hard-dependency': 'Hard dependency',
   'skills.tier.optional': 'Optional',
   'setup.skills.unknownTier': 'Tier unavailable',
@@ -27,6 +35,14 @@ export const en = {
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
+  'setup.nativeTools.title': "原生工具元数据",
+  'setup.nativeTools.note': "来自标准全局配置文件。尚未确认启用、连接或项目可用性。其他提供方及自定义配置未检查。",
+  'setup.nativeTools.claude': "Claude 用户范围已安装插件",
+  'setup.nativeTools.codex': "Codex 全局配置的 MCP 服务",
+  'setup.nativeTools.empty': "此可读取来源中没有条目",
+  'setup.nativeTools.unknown': "未知 · 来源无法读取或不支持",
+  'setup.nativeTools.versionUnknown': "版本未知",
+  'setup.nativeTools.hostnameUnknown': "未显示主机名",
   'skills.tier.hard-dependency': '硬依赖',
   'skills.tier.optional': '可选',
   'setup.skills.unknownTier': '层级未知',

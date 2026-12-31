@@ -86,6 +86,7 @@ function input(overrides: Partial<SetupProjectionInput> = {}): SetupProjectionIn
       { host: 'pi', entries: [] },
       { host: 'antigravity', entries: null },
     ],
+    native_tools: { claude_plugins: null, codex_mcp: null },
     install_selection: ['architecture', 'product'],
     routes: ROUTES,
     fleet_roles: [
@@ -267,6 +268,8 @@ describe('setup snapshot decoder', () => {
     rejects(s => { s.skills[0].summary = 'two\nlines'; });
     rejects(s => { s.fleet[0].model = 'opus at high'; });
     rejects(s => { s.extra = true; });
+    rejects(s => { s.native_tools.codex_mcp = [{ id: 'docs', hostname: 'https://docs.example.com/mcp' }]; });
+    rejects(s => { Object.assign(s, unavailableSetupSnapshot(), { native_tools: { claude_plugins: [], codex_mcp: null } }); });
     rejects(s => { s.hosts[0].adapter.mismatches[0] = { kind: 'missing', event: 'Stop', route_id: null, field: null, expected: 'x' }; });
     rejects(s => { s.hosts.reverse(); });
     rejects(s => { s.hosts[0].reported = false; });
