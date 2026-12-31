@@ -1067,8 +1067,64 @@ const FIRST_MARK = 0xf0000;
 const MARKS = /[\u{f0000}-\u{10fffd}]/gu;
 const MARKS_START = /^[\u{f0000}-\u{10fffd}]/u;
 const JSON_STRING = /"(?:[^"\\\n]|\\.)*"/gu;
-// The places where a text can change from prose to a document: a fence or a document marker, and an empty line.
-const DOCUMENT_BREAKS = Object.freeze([/^[ \t]*(?:```|~~~|---[ \t]*$).*$/gmu, /^[ \t]*$/gmu]);
+type Range = readonly [start: number, end: number];
+/** The parts of a text between the lines that match. */
+const between = (lines: RegExp) => (text: string): Range[] => {
+  const ranges: Range[] = [];
+  let start = 0;
+  for (const { index, 0: line } of text.matchAll(lines)) {
+    if (index > start) ranges.push([start, index]);
+    start = index + line.length;
+  }
+  return [...ranges, [start, text.length]];
+};
+/** The parts in and between fences. A fence ends with a line of the same sign that has at least its length. */
+function fencedParts(text: string): Range[] {
+  const ranges: Range[] = [];
+  let start = 0;
+  let open: string | null = null;
+  for (const { index, 0: line, 1: fence, 2: info } of text.matchAll(/^[ \t]*(`{3,}|~{3,})(.*)$/gmu)) {
+    if (open !== null && !(fence![0] === open[0] && fence!.length >= open.length && info!.trim() === '')) continue;
+    open = open === null ? fence! : null;
+    if (index > start) ranges.push([start, index]);
+    start = index + line.length;
+  }
+  return [...ranges, [start, text.length]];
+}
+// The places where a text can change from prose to a document: a fence, also in a fence, a document marker, an empty line
+// before a line without indentation, and each empty line.
+const DOCUMENT_PARTS = Object.freeze([fencedParts, between(/^---[ \t]*$/gmu), between(/^[ \t]*\n(?=[^\s\-\]}])/gmu), between(/^[ \t]*$/gmu)]);
+const PARAGRAPHS = DOCUMENT_PARTS.length - 1;
+const PLAIN_NAME = /[{,]\s*[\p{L}_$][^\s:,{}[\]"]*\s*:/u;
+
+/** Finds the end of each bracket that has one. A bracket in a string starts a reading of its own. */
+function bracketEnds(text: string): Map<number, number> {
+  const ends = new Map<number, number>();
+  const read = new Set<number>();
+  let budget = 32 * (text.length + 1024);
+  for (const { index: first } of text.matchAll(/[[{]/gu)) {
+    if (read.has(first)) continue;
+    const open: number[] = [];
+    let quote = '';
+    let before = '';
+    for (let at = first; at < text.length && --budget > 0; at++) {
+      const char = text[at]!;
+      if (quote !== '') {
+        if (char === '\\' && quote === '"') at++;
+        else if (char === quote) quote = '';
+        continue;
+      }
+      // In YAML an apostrophe can also stand in a word.
+      if (char === '"' || char === "'" && /[[{,:]/u.test(before)) quote = char;
+      else if (char === '[' || char === '{') {
+        open.push(at);
+        read.add(at);
+      } else if ((char === ']' || char === '}') && open.length > 0) ends.set(open.pop()!, at + 1);
+      if (/\S/u.test(char)) before = char;
+    }
+  }
+  return ends;
+}
 
 function parsedObject(parse: (text: string) => unknown, text: string): object | null {
   try {
@@ -1085,30 +1141,62 @@ interface TextDocument {
   readonly offset: number;
   readonly format: 'json' | 'toml' | 'yaml';
   readonly value: object;
+  /** An object in a text that has a name without quotes can be code. It gets masks, but it is never written again. */
+  readonly code?: boolean;
 }
 
-/** Finds the complete documents of a text: the text itself, or its parts between fences and empty lines. */
+/**
+ * Finds the complete documents of a text: the text itself, or its parts between fences and empty lines. In a part that
+ * is no document, each object or list in brackets can be one, for example JSON after a log time.
+ */
 function documents(text: string, { TOML, YAML }: TextParsers): TextDocument[] {
   const found: TextDocument[] = [];
-  const split = (from: number, to: number, level: number) => {
+  const inBrackets = (from: number, to: number, accepts: RegExp): Range[] => {
+    const part = text.slice(from, to);
+    const rest: Range[] = [];
+    let start = 0;
+    // The objects around this place that are no document. Below 32 of them only a short object is tried, so the time stays linear.
+    const around: number[] = [];
+    for (const [open, end] of [...bracketEnds(part)].sort(([a], [b]) => a - b)) {
+      const object = part.slice(open, end);
+      while (around.length > 0 && around.at(-1)! <= open) around.pop();
+      if (open < start || !object.includes(':') || !accepts.test(object) || around.length >= 32 && object.length > 256) continue;
+      const json = parsedObject(JSON.parse, object);
+      const value = json ?? parsedObject(YAML.parse, object);
+      if (value === null) {
+        around.push(end);
+        continue;
+      }
+      found.push({ part: object, offset: from + open, format: json === null ? 'yaml' : 'json', value, code: json === null && PLAIN_NAME.test(object.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/gsu, '""')) });
+      rest.push([from + start, from + open]);
+      start = end;
+    }
+    return [...rest, [from + start, to]];
+  };
+  const split = (from: number, to: number, level: number, parsed = false) => {
     const part = text.slice(from, to);
     if (!/[:=]/u.test(part)) return;
-    for (const [format, parse] of [['json', JSON.parse], ['toml', TOML.parse], ['yaml', YAML.parse]] as const) {
+    if (!parsed) for (const [format, parse] of [['json', JSON.parse], ['toml', TOML.parse], ['yaml', YAML.parse]] as const) {
       const value = parsedObject(parse, part);
       if (value === null) continue;
       found.push({ part, offset: from, format, value });
       return;
     }
-    if (level === DOCUMENT_BREAKS.length) return;
-    let start = from;
-    for (const { index, 0: line } of part.matchAll(DOCUMENT_BREAKS[level]!)) {
-      if (from + index > start) split(start, from + index, level + 1);
-      start = from + index + line.length;
+    if (level > PARAGRAPHS) {
+      inBrackets(from, to, /:/u);
+      return;
     }
-    split(start, to, level + 1);
+    // An object with an empty line in it is no paragraph.
+    const places = level < PARAGRAPHS ? [[from, to] as const] : inBrackets(from, to, /\n[ \t]*\n/u);
+    for (const [start, end] of places) {
+      for (const [first, last] of DOCUMENT_PARTS[level]!(text.slice(start, end))) {
+        const whole = last - first === to - from;
+        split(start + first, start + last, level === 0 && !whole ? 0 : level + 1, whole);
+      }
+    }
   };
   split(0, text.length, 0);
-  return found;
+  return found.sort((a, b) => a.offset - b.offset);
 }
 
 /** The one rule for an entry `own` below `name`: `value` is its text when it is a string, with the quotes that are certain. */
@@ -1138,12 +1226,12 @@ function parsedValues(text: string, parsers: TextParsers, depth = 0): NamedValue
     const { part, offset, format, value } = document;
     const located = locatedTree(document, parsers);
     // A document whose values have no certain place is masked whole.
-    if (located === null) return secretLeaves(value, format).some(isSecretLeaf) ? [{ name: '', start: offset, end: offset + part.length, literal: true }] : [];
+    if (located === null) return document.code !== true && secretLeaves(value, format).some(isSecretLeaf) ? [{ name: '', start: offset, end: offset + part.length, literal: true }] : [];
     const { tree, tokens } = located;
     const values = secretLeaves(tree, format, tokens).flatMap(({ name, token }) => token === undefined || readableToken(name, token) ? [] : [{ name, start: offset + token.start, end: offset + token.end, literal: true }]);
-    // The text of a block scalar can be a document too.
+    // The text of a scalar without quotes can have a document in it too. The scan reads the strings with quotes.
     for (const token of depth < 4 ? tokens : []) {
-      if (token.kind !== 'block' || !/[:=]/u.test(token.text)) continue;
+      if (token.kind === 'string' || !/[:=]/u.test(token.text)) continue;
       const places: number[] = [];
       let content = '';
       for (const line of part.slice(token.start, token.end).matchAll(/([ \t]*)([^\n]*\n?)/gu)) {
@@ -1388,30 +1476,54 @@ const isSecretLeaf = ({ name, value, token }: SecretLeaf) => token === undefined
 const maskWords = (shown: string) => shown.replace(/\[((?:[A-Z]+ ){0,2}REDACTED|private path)\]/gu, (mask, words: string) => ` ${words}`.padEnd(mask.length));
 const MASK_WORD = /^(?:[A-Z]+ ){0,2}REDACTED$/u;
 
+/** The place of each character of `shown` in `text`: the parts between the masks stand in `text` in the same order. */
+function aligned(text: string, shown: string): Redaction {
+  const origin: number[] = [];
+  let from = 0;
+  for (const part of shown.split(/(\[(?:(?:[A-Z]+ ){0,2}REDACTED|private path|withheld)\])/u)) {
+    const place = text.indexOf(part, from);
+    for (let at = 0; at < part.length; at++) origin.push(place === -1 ? -1 : place + at);
+    if (place !== -1) from = place + part.length;
+  }
+  return { text: shown, origin };
+}
+
+/** The part of a redacted text that shows the characters from `start` to `end`, with the masks for the hidden ones. */
+function shownPart({ text, origin }: Redaction, start: number, end: number): string {
+  let first = origin.findIndex(place => place >= start);
+  if (first === -1 || origin[first]! >= end) return '';
+  let last = origin.length - 1;
+  while (origin[last] === -1 || origin[last]! >= end) last--;
+  if (origin[first]! > start) while (origin[first - 1] === -1) first--;
+  if (origin[last]! < end - 1) while (origin[last + 1] === -1) last++;
+  return text.slice(first, last + 1);
+}
+
+/** True when a reader of a document finds a value below a secret name. */
+const showsSecret = (document: TextDocument, parsers: TextParsers): boolean => {
+  const located = locatedTree(document, parsers);
+  return secretLeaves(located?.tree ?? document.value, document.format, located?.tokens).some(leaf => !MASK_WORD.test(leaf.value) && isSecretLeaf(leaf));
+};
+
 /**
  * The last check: finds the documents of `first` that still show a value below a secret name in `shown`. It reads the
- * output as a reader does, so it does not use the places of the masks.
+ * output of each document as a reader does. The masks must not break a document that has a secret value.
  */
-function exposedDocuments(first: string, shown: string, parsers: TextParsers, depth = 0): TextDocument[] {
-  const before = documents(first, parsers);
-  const after = documents(shown, parsers);
-  const others = after.length === before.length ? after : documents(maskWords(shown), parsers);
-  const visible = (document: TextDocument) => {
-    const located = locatedTree(document, parsers);
-    const leaves = secretLeaves(located?.tree ?? document.value, document.format, located?.tokens);
-    return leaves.some(leaf => !MASK_WORD.test(leaf.value) && isSecretLeaf(leaf));
-  };
-  return before.filter((document, index) => {
-    const { value, format, part } = document;
+function exposedDocuments(first: string, shown: Redaction, parsers: TextParsers, depth = 0): TextDocument[] {
+  return documents(first, parsers).filter(document => {
+    const { value, format, part, offset, code } = document;
+    if (code) return false;
+    const output = shownPart(shown, offset, offset + part.length);
+    if (output.trim() === '') return false;
+    const [other] = [output, maskWords(output)].flatMap(text => documents(text, parsers).filter(({ part: found }) => found.trim().length === text.trim().length));
     const located = locatedTree(document, parsers);
     const secrets = secretLeaves(located?.tree ?? value, format, located?.tokens).filter(isSecretLeaf).map(({ value: leaf }) => leaf);
-    // Without the same documents, there is nothing to compare.
-    if (others.length !== before.length) return secrets.length > 0;
-    const other = others[index]!;
-    if (visible(other)) return true;
+    const nested = (text: string) => depth < 4 && exposedDocuments(text, aligned(text, text), parsers, depth + 1).length > 0;
+    if (other === undefined) return secrets.length > 0 || nestedTexts(value, value).some(([text]) => nested(text));
+    if (showsSecret(other, parsers)) return true;
     // The value of an alias can also stand at its anchor.
     if (secrets.length > 0 && format === 'yaml' && /[&*]/u.test(part) && scalars(other.value).some(text => secrets.includes(text.trim()))) return true;
-    return depth < 4 && nestedTexts(value, other.value).some(([text, next]) => exposedDocuments(text, next, parsers, depth + 1).length > 0);
+    return nestedTexts(value, other.value).some(([text, next]) => nested(next) || depth < 4 && text !== next && exposedDocuments(text, aligned(text, next), parsers, depth + 1).length > 0);
   });
 }
 
@@ -1504,7 +1616,7 @@ function rebuiltText({ text, origin }: Redaction, parts: readonly TextDocument[]
 
 /** True when a complete document in `first` has a value below a secret name that `shown` still shows. */
 export function environmentChatShowsSecret(first: string, shown: string): boolean {
-  return exposedDocuments(first, shown, textParsers()).length > 0;
+  return exposedDocuments(first, aligned(first, shown), textParsers()).length > 0;
 }
 
 /**
@@ -1595,7 +1707,7 @@ function entrySpans(text: string): RedactionSpan[] {
         hide(name, string.start, value, flag);
         // A shell also joins the word next to the string. A `#` there stays, because it starts a comment in TOML.
         const rest = last + (view[last] === '#' ? 1 : 0);
-        if (!complete) hide('', rest, /^[^\s"',;:)}\]]*/u.exec(view.slice(rest, rest + 256))![0]);
+        if (!complete) hide('', rest, /^(?:\[REDACTED\])?[^\s"',;:)}\]]*/u.exec(view.slice(rest, rest + 256))![0]);
       }
       const header = HEADER_ITEM.exec(value.slice(0, 256));
       if (header !== null && (header.groups!.flag !== undefined || separator === ',' && quoted && LISTED_HEADER.test(name))) {
@@ -1768,12 +1880,12 @@ function publicText(text: string, home: string | null, rebuilds: number): string
   out = masked.text;
   if (hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS) return ENVIRONMENT_CHAT_WITHHELD;
   const parsers = textParsers();
-  const exposed = exposedDocuments(first.text, out, parsers);
+  const exposed = exposedDocuments(first.text, masked, parsers);
   if (exposed.length === 0) return out;
   // The masks are not complete, so each of these documents is written again from its parsed value.
   const rebuilt = rebuilds === 0 ? null : rebuiltText(masked, exposed, value => publicText(value, home, rebuilds - 1));
   if (rebuilt === null) return ENVIRONMENT_CHAT_WITHHELD;
-  return isPublicEnvironmentChatText(rebuilt) && exposedDocuments(rebuilt, rebuilt, parsers).length === 0 ? rebuilt : publicText(rebuilt, home, rebuilds - 1);
+  return isPublicEnvironmentChatText(rebuilt) && !environmentChatShowsSecret(rebuilt, rebuilt) ? rebuilt : publicText(rebuilt, home, rebuilds - 1);
 }
 
 /** True when the text passes the view decoder: no absolute path, no control character and no unredacted secret. */

@@ -645,6 +645,12 @@ describe('environment chat contract', () => {
       'password: [REDACTED] hunter2', 's: &p |\n  $hunter2\npassword: *p', `s: &p | # ${'c'.repeat(260)}\n  [hunter2]\npassword: *p`,
       // A TOML part with a comment that has quotes.
       '```yaml\ncommand: /usr/local/bin/tool --flag\n```\n\n```toml\n[api]\nfoo = 1# use """ for multiline text\nkey = "hunter2"\nnote = """line"""\n```',
+      // JSON that touches other text, also more than one object.
+      ...['{"api":{"key":"hunter2"}}', '{\n  "connection": {\n\n    "string": "hunter2"\n  }\n}', "{'api': {'key': 'hunter2'}}", '[{"name":"DB_PASSWORD","value":"hunter2"}]'].flatMap(json => [`The file has:\n${json}`, `${json}\nIt's all.`, `2026-12-31T08:00:00Z ${json}`, `// note\n${json}`, `config = ${json};`, `[info] {x} ${json}`, `it's {${json}`]),
+      '{"a":1}\n{"api":{"key":"hunter2"}}\n{"user":"sam","pass":"hunter2"}', '```\n{"a":1}\n{"api":{"key":"hunter2"}}\n```', '{"a":1} {"api":{"key":"hunter2"}}', 'Use `{"api":{"key":"hunter2"}}` here.', '> {"api":{"key":"hunter2"}}', '| a | {"api":{"key":"hunter2"}} |', 'note: see {"api":{"key":"hunter2"}} here',
+      // A fence in a fence, and YAML with an empty line in it.
+      '````\n```\n~~~\napi:\n  key: hunter2\n~~~\n```\n````', '```yaml\nnote: |\n  ~~~\napi:\n  key: hunter2\n```', 'Your file is this.\n\napi:\n\n  keys:\n    - hunter2\n\nThat is all.',
+      '```toml\napikey="hunter2"#x\n```',
       // Plural names and names in parts.
       '{"api":{"keys":["hunter2"]}}', '[api]\nkeys = ["hunter2"]', 'api:\n  keys:\n    - hunter2', 'api.keys = ["hunter2"]', '{"api.keys":["hunter2"]}', '{"private":{"keys":["hunter2"]}}', '{"signing":{"keys":["hunter2"]}}', '{"connection":{"string":"hunter2"}}', '[connection]\nstring = "hunter2"',
       'connection:\n  string: hunter2', 'connection.string = "hunter2"', '{"connection.string":"hunter2"}', 'connection.strings = ["hunter2"]', '{"api.keys":"hunter2"}',
@@ -666,7 +672,7 @@ describe('environment chat contract', () => {
       expect(shown).not.toContain(value);
       expect(shown).toContain('[REDACTED]');
     }
-    for (const text of ['env:\n  - name: LOG_LEVEL\n    value: debug', 'env:\n  - name: DB_PASSWORD\n    value: $DB_PASSWORD', 'env:\n  - name: DB_PASSWORD\n    valueFrom:\n      secretKeyRef: {name: db, key: password}', 'pwd: ~/x\npass: some', '{"pass":"12","fail":"0"}', '{"name":"token","title":"a"}', 'x-api-key: ""', 'password = """"""', 'note: "\\U000FFFFFa"', '"a\\U000FFFFF": 1', 'a: &x\n  - *x']) expect(publicEnvironmentChatText(text, null)).toBe(text);
+    for (const text of ['env:\n  - name: LOG_LEVEL\n    value: debug', 'env:\n  - name: DB_PASSWORD\n    value: $DB_PASSWORD', 'env:\n  - name: DB_PASSWORD\n    valueFrom:\n      secretKeyRef: {name: db, key: password}', 'pwd: ~/x\npass: some', 'if (a) {\n  save({ mode: "x", token: options.token });\n}', 'The list [a: b] and {c: d}.', '{"pass":"12","fail":"0"}', '{"name":"token","title":"a"}', 'x-api-key: ""', 'password = """"""', 'note: "\\U000FFFFFa"', '"a\\U000FFFFF": 1', 'a: &x\n  - *x']) expect(publicEnvironmentChatText(text, null)).toBe(text);
   });
 
   test('a document that the masks cannot repair is written again as JSON', () => {
