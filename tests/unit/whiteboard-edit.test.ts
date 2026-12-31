@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test';
 
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { readBoardText } from '../../src/core/operator/whiteboard';
-import { applyBoardEdits, BoardEditError, boardReport, changedEntries, finishBoard, replaceGoal } from '../../src/core/operator/whiteboard-edit';
+import { isPrivateBoardText, publicPmText, withoutSecrets } from '../../src/core/operator/public-board-text';
+import { replaceSecrets } from '../../src/core/security/secret-patterns';
+import { applyBoardEdits, BoardEditError, boardReport, changedEntries, finishBoard, lineDifferences, replaceGoal } from '../../src/core/operator/whiteboard-edit';
 
 const stamp = { pm: 'PM chat', checked: new Date('2026-12-31T05:00:30Z'), report: 'https://example.com/report-2' };
 const reason = { why: 'The owner said so.', decided_by: 'owner', affects: 'nothing' } as const;
@@ -48,6 +50,8 @@ describe('whiteboard change', () => {
       '**Whiteboard change** · Overall v4',
       'Removed: P1 "[Decided · PM] G · [Portability](https://example.com/p1): Keep the contract usable across runtimes."',
       'Why: The owner said so.', 'Decided by: owner', 'Affects: nothing',
+      '', '<details><summary>Exact lines</summary>', '', '````diff', expect.stringMatching(/^ - \*\*/u),
+      '-- **P1** [Decided · PM] G · [Portability](https://example.com/p1): Keep the contract usable across runtimes.', '````', '', '</details>',
     ]);
     const places = boardReport(BOARD_TEXT, change('meets `capability.core.board`', 'meets `capability.core.review`'), reason);
     expect(places).toContain('(lands in capability.core.operator; meets capability.core.board)" to "');
@@ -57,11 +61,77 @@ describe('whiteboard change', () => {
     expect(boardReport(BOARD_TEXT, finishBoard(BOARD_TEXT, BOARD_TEXT, stamp), reason)).toBeNull();
   });
 
+  test('the report also holds what is in no entry: a source of the goal, an unknown section and the order of lines', () => {
+    const report = (after: string) => boardReport(BOARD_TEXT, finishBoard(BOARD_TEXT, after, stamp), reason);
+    expect(report(BOARD_TEXT.replace('https://example.com/goal', 'https://example.com/other'))).toMatch(/\n-\*\*Goal\*\* .*example\.com\/goal\)\n\+\*\*Goal\*\* .*example\.com\/other\)\n/u);
+    expect(report(`${BOARD_TEXT}\n## Private notes\n\nTwice.\nTwice.\n`)).toContain('\n+## Private notes\n+Twice.\n+Twice.\n');
+    // The order and the repeats of the lines count.
+    expect(lineDifferences('a\nb\nb\nc', 'b\nc\na\nb')).toEqual(['-a', ' b', '-b', ' c', '+a', '+b']);
+    expect(lineDifferences('a\nb', 'a\nb')).toEqual([]);
+    const graph = `${BOARD_TEXT}\n\`\`\`mermaid\nflowchart LR\n\`\`\`\n`;
+    expect(report(graph)).toContain('\n+```mermaid\n+flowchart LR\n+```\n````\n');
+  });
+
+  test('the report withholds old text that cannot be public, also next to the change', () => {
+    const key = ['-----BEGIN PRIVATE KEY-----', 'c3ludGhldGlj', '-----END PRIVATE KEY-----'];
+    const old = ['someone@example.com', '~/plans/next.md', 'API_TOKEN=synthetic-value', '--token synthetic-value', ...key];
+    const before = `${BOARD_TEXT}\n## Private notes\n\n${old.map(line => `${line}\n`).join('')}`;
+    for (const taken of [old, old.slice(0, 1), ['c3ludGhldGlj']]) {
+      const report = boardReport(before, before.replace(`${taken.join('\n')}\n`, ''), reason)!;
+      expect(report).toContain('\n-[withheld]');
+      for (const line of [...old.slice(0, 4), key[1]!]) expect(report).not.toContain(line);
+    }
+    const entry = BOARD_TEXT.replace('The mailbox queues notices.', 'The mailbox of someone@example.com queues notices.');
+    const report = boardReport(entry, BOARD_TEXT, reason)!;
+    expect(report).toMatch(/\nChanged: \w+ from \[withheld\] to ".*The mailbox queues notices\. /u);
+    expect(report).not.toContain('someone@');
+  });
+
   test('a board with a fault can be repaired, and the report names the lines', () => {
     const broken = BOARD_TEXT.replace('- **M3** [Decided · Owner]', '- **M3** [Decided]');
     const after = finishBoard(broken, broken.replace('- **M3** [Decided]', '- **M3** [Decided · Owner]'), stamp);
     expect(readBoardText(after).entries.some(entry => entry.id === 'M3')).toBe(true);
     expect(boardReport(broken, after, reason)).toContain('- **M3** [Decided] G');
+  });
+});
+
+describe('public whiteboard text', () => {
+  const token = (prefix: string) => `${prefix}${'a1'.repeat(20)}`;
+
+  test('takes plain words and links that anybody can open', () => {
+    for (const text of [
+      'See https://github.com/owner/repo/issues/7#issuecomment-9, [the plan](https://github.com/owner/repo/blob/main/docs/plan.md#next-step): done.',
+      '**P1** 见https://example.com/a/b。下一步', 'Is it https://docs.example.com/guide?', 'Clone git@github.com:owner/repo.git, then read `src/core/a.ts` and and/or.',
+      'task_live_0123456789abcdef, highs_somethingLongEnough20 and ASIAPACIFICNORTHEAST are names.',
+    ]) expect([text, isPrivateBoardText(text)]).toEqual([text, false]);
+  });
+
+  test('refuses what can hold a credential, a path of a computer or an address of a person', () => {
+    for (const text of [
+      ...['gho_', 'ghs_', 'glpat-', 'npm_', 'ya29.', 'sk_live_', 'rk_live_'].map(token), `AIza${'b'.repeat(35)}`, 'ASIA0123456789ABCDEF',
+      '--token synthetic-value', `curl -H 'x-api-key: synthetic-value' https://example.com/x`, 'API_TOKEN=synthetic-value',
+      '~/plans/next.md', '$HOME/plans', '/Users/someone/plan.md', '\\\\server\\share',
+      'someone@example.com', 'mailto:someone@example.com', 'someone@github.com', '写信给someone@example.com。',
+      'https://name@github.com/owner/repo', 'https://someone@example.com/x', 'https://example.com/cb#access_token=synthetic', 'https://example.com/x#synthetic',
+      'https://example.com/x?t%6fken=synthetic', 'https://example.com/x?session=synthetic', 'https://localhost/Users/someone/.env', 'https://Users/someone/x',
+      'https://127.0.0.1/x', 'https://example.com:8443/x', 'https://build.internal/x', 'http://example.com/x', 'https\u02d0//example.com/x',
+    ]) expect([text, isPrivateBoardText(`First line.\n${text}`)]).toEqual([text, true]);
+  });
+
+  test('a token that only the chat knows cuts no text that the shared rules hide whole', () => {
+    for (const first of ['gho_', 'ghs_', 'sk_live_'].map(token)) {
+      for (const text of [
+        `https://example.com/hook?token=${first}&secret=synthetic-rest`, `https://name:${first}@example.com/synthetic-rest`,
+        `https://hooks.slack.com/services/${first}/synthetic-rest`, `//registry.example.com/${first}/:_auth=synthetic-rest`, `curl -u name:${first}synthetic-rest https://example.com`,
+      ]) {
+        expect(withoutSecrets(text)).toBe(replaceSecrets(text).replace(first, '[REDACTED]'));
+        for (const shown of [withoutSecrets(text), publicPmText(text, null)]) {
+          expect(shown).not.toContain('synthetic-rest');
+          expect(shown).not.toContain(first);
+        }
+      }
+    }
+    expect(withoutSecrets(JSON.stringify({ body: `Line\n${token('ghs_')}` }))).toBe('{"body":"Line\\n[REDACTED]"}');
   });
 });
 

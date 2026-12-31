@@ -1,6 +1,7 @@
 // Changes the text of a whiteboard in the format of docs/reference-configs/whiteboard.md. The writer changes the words;
 // this module gives the changed sections their versions, draws the graphs from the text and words the change report, so
 // none of these can differ from the change itself.
+import { isPrivateBoardText, withoutSecrets } from './public-board-text';
 import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from './whiteboard';
 
 /** One exact replacement. `old_text` occurs once in the board. */
@@ -19,6 +20,8 @@ export class BoardEditError extends Error {
 
 /** GitHub's limit of an issue body, in characters. */
 const BODY_MAX_CHARS = 65_536;
+/** Stands for the address of a report that is not posted yet. It is as long as an address can get. */
+export const REPORT_TO_COME = '9'.repeat(20);
 export const GOAL_MAX_CHARS = 600;
 export const GOAL_MAX_LINES = 8;
 
@@ -34,9 +37,12 @@ export function applyBoardEdits(text: string, edits: readonly BoardEdit[]): stri
 
 const GOAL_START = /^\*\*Goal\*\* /u;
 
+/** The goal as the board holds it: no blank lines and no spaces at the ends. */
+export const goalText = (goal: string) => goal.replace(/\r\n?/gu, '\n').split('\n').map((line) => line.trim()).filter((line) => line !== '').join('\n');
+
 /** Puts another goal on the board and links it to the report of this change. */
 export function replaceGoal(text: string, goal: string, source: string): string {
-  const lines = goal.replace(/\r\n?/gu, '\n').split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  const lines = goalText(goal).split('\n').filter((line) => line !== '');
   if (lines.length === 0) throw new BoardEditError('The goal is empty.');
   if (lines.length > GOAL_MAX_LINES || [...lines.join('\n')].length > GOAL_MAX_CHARS) {
     throw new BoardEditError(`The goal is longer than ${GOAL_MAX_LINES} lines or ${GOAL_MAX_CHARS} characters.`);
@@ -194,27 +200,57 @@ export function changedEntries(before: string, after: string): ChangedEntry[] {
   ];
 }
 
+const WITHHELD = '[withheld]';
+
 export interface BoardReason {
   readonly why: string;
   readonly decided_by: 'owner' | 'pm';
   readonly affects: string;
 }
 
-/** Each difference of two board texts, with the old and the new words in full. Empty when they say the same. */
-export function boardDifferences(before: string, after: string): readonly string[] {
-  const now = readBoardText(after);
+/** The lines that a writer can change: no first line, no version, no drawn graph and no blank line. */
+const ownLines = (text: string): string[] => sectionsOf(text)
+  .flatMap(({ name, lines }) => (name === null ? lines.filter((line) => !/^PM: /u.test(line)) : [`## ${name}`, ...(hasEntries(name) ? wordsOf(lines) : lines)]))
+  .filter((line) => line.trim() !== '');
+
+/** The exact lines that differ, in order, each group below the line before it. Read backwards, it gives the old text. */
+export function lineDifferences(before: string, after: string): string[] {
+  const [from, to] = [ownLines(before), ownLines(after)];
+  // common[a][b] is the longest common part of from[a..] and to[b..].
+  const common = Array.from({ length: from.length + 1 }, () => new Uint32Array(to.length + 1));
+  for (let a = from.length - 1; a >= 0; a -= 1) {
+    for (let b = to.length - 1; b >= 0; b -= 1) common[a]![b] = from[a] === to[b] ? common[a + 1]![b + 1]! + 1 : Math.max(common[a + 1]![b]!, common[a]![b + 1]!);
+  }
+  const out: string[] = [];
+  let same: string | null = null;
+  for (let a = 0, b = 0; a < from.length || b < to.length;) {
+    if (a < from.length && from[a] === to[b]) {
+      same = ` ${from[a]}`;
+      a += 1;
+      b += 1;
+      continue;
+    }
+    if (same !== null) out.push(same);
+    same = null;
+    if (b >= to.length || (a < from.length && common[a + 1]![b]! >= common[a]![b + 1]!)) out.push(`-${from[a++]}`);
+    else out.push(`+${to[b++]}`);
+  }
+  return out;
+}
+
+/** What differs between two boards in the words of the format. Null when one text has a fault, so it has no entries. */
+function entryDifferences(before: string, after: string, quote: (text: string) => string = JSON.stringify): readonly string[] | null {
   const lines: string[] = [];
   const changed = (name: string, from: string, to: string) => {
-    if (from !== to) lines.push(`Changed: ${name} from ${JSON.stringify(from)} to ${JSON.stringify(to)}`);
+    if (from !== to) lines.push(`Changed: ${name} from ${quote(from)} to ${quote(to)}`);
   };
-  let old: DirectionBoard | null = null;
+  let old: DirectionBoard;
+  let now: DirectionBoard;
   try {
     old = readBoardText(before);
-  } catch { /* a board with a fault has no entries to compare, so the lines are compared */ }
-  if (old === null) {
-    const [from, to] = [before.split('\n'), after.split('\n')];
-    changed('the lines', from.filter((line) => !to.includes(line)).join('\n'), to.filter((line) => !from.includes(line)).join('\n'));
-    return lines;
+    now = readBoardText(after);
+  } catch {
+    return null;
   }
   changed('goal', old.goal.sentence, now.goal.sentence);
   changed('order', old.order ?? '', now.order ?? '');
@@ -223,19 +259,39 @@ export function boardDifferences(before: string, after: string): readonly string
     const text = entryText(entry);
     const last = left.get(entry.id);
     left.delete(entry.id);
-    if (last === undefined) lines.push(`Added: ${entry.id} ${JSON.stringify(text)}`);
+    if (last === undefined) lines.push(`Added: ${entry.id} ${quote(text)}`);
     else changed(entry.id, last, text);
   }
-  for (const [id, text] of left) lines.push(`Removed: ${id} ${JSON.stringify(text)}`);
+  for (const [id, text] of left) lines.push(`Removed: ${id} ${quote(text)}`);
   changed('the text of Open & Disputed', old.open, now.open);
   changed('the text of Earlier options', old.earlier, now.earlier);
   return lines;
 }
 
-/** The change report, or null when the two texts say the same. It holds every old text in full, because it is the way back. */
+/** Each difference of two boards. Empty when they say the same. */
+export function boardDifferences(before: string, after: string): readonly string[] {
+  const entries = entryDifferences(before, after) ?? [];
+  const lines = lineDifferences(before, after);
+  return entries.length > 0 || lines.length === 0 ? entries : ['Changed lines:', ...lines];
+}
+
+/**
+ * The change report, or null when the two texts say the same. It names each change in the words of the format, and then
+ * holds the exact lines, because it is the way back: a source, an unknown section or a broken line is in no entry.
+ * It withholds old text that cannot be public, so a change can take such a text off the board.
+ */
 export function boardReport(before: string, after: string, reason: BoardReason): string | null {
-  const lines = boardDifferences(before, after);
-  if (lines.length === 0) return null;
+  const differences = lineDifferences(before, after);
+  if (differences.length === 0) return null;
+  // A key block holds lines that look like nothing alone.
+  const secret = new Set([before, after].flatMap((text) => {
+    const kept = new Set(withoutSecrets(text).split('\n'));
+    return text.split('\n').filter((line) => !kept.has(line));
+  }));
+  const exact = differences.map((line) => (secret.has(line.slice(1)) || isPrivateBoardText(line.slice(1)) ? `${line[0]}${WITHHELD}` : line));
+  const lines = entryDifferences(before, after, (text) => (isPrivateBoardText(text) ? WITHHELD : JSON.stringify(text))) ?? [];
+  // Longer than each fence in the lines, so none of them ends this block.
+  const fence = '`'.repeat(Math.max(3, ...exact.flatMap((line) => line.match(/`{3,}/gu) ?? []).map((run) => run.length)) + 1);
   const versions = new Map(sectionsOf(before).map((section) => [section.name, section.version]));
   const raised = sectionsOf(after).filter(({ name, version }) => version !== null && versions.get(name) !== version).map(({ name, version }) => `${name} v${version}`);
   return [
@@ -244,5 +300,6 @@ export function boardReport(before: string, after: string, reason: BoardReason):
     `Why: ${reason.why}`,
     `Decided by: ${reason.decided_by === "owner" ? "owner" : "PM"}`,
     `Affects: ${reason.affects}`,
-  ].join('\n');
+    '', '<details><summary>Exact lines</summary>', '', `${fence}diff`, ...exact, fence, '', '</details>',
+  ].join('\n').replace(new RegExp(`https://github\\.com/[^\\s)]+#issuecomment-${REPORT_TO_COME}`, 'gu'), 'this report');
 }

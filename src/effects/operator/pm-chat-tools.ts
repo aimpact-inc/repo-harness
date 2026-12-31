@@ -1,7 +1,7 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
-import { ENVIRONMENT_CHAT_WITHHELD, publicEnvironmentChatText } from '../../core/operator/environment-chat';
-import { shortQuote, type PM_CHAT_TOOLS, type PmChatChange } from '../../core/operator/pm-chat';
+import { holdsSecret, withoutSecrets } from '../../core/operator/public-board-text';
+import { changedQuote, type PM_CHAT_TOOLS, type PmChatChange } from '../../core/operator/pm-chat';
 import { applyBoardEdits, BoardEditError, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { isRecord } from '../../core/evidence/is-record';
@@ -29,7 +29,6 @@ const REPORT_LINK = '{report}';
 export interface PmChatToolContext {
   readonly repository_id: string;
   readonly env?: NodeJS.ProcessEnv;
-  readonly home: string;
   readonly github: () => string | null | undefined;
   readonly store: WhiteboardStore;
   readonly docs: () => DocsRepositoryCache;
@@ -42,6 +41,11 @@ export interface PmChatToolContext {
   readonly changed: (change: PmChatChange) => void;
 }
 
+/** The model gets no credential that somebody left in an issue or a document. */
+const readable = (text: string): string | CallToolResult => {
+  const shown = withoutSecrets(text);
+  return holdsSecret(shown) ? refuse('holds_secret', 'This text holds a credential, so it is not shown.') : cut(shown);
+};
 const cut = (text: string) => ([...text].length > TEXT_MAX_CHARS ? `${[...text].slice(0, TEXT_MAX_CHARS).join('')}\n[cut]` : text);
 const answer = (value: unknown) => JSON.stringify(value);
 const refuse = (code: string, detail?: string): CallToolResult =>
@@ -66,17 +70,13 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     const name = context.github();
     return typeof name === 'string' && GITHUB_REPOSITORY.test(name) ? name : null;
   };
-  /** The board is public with its repository, so a text for it carries no local path and no secret. */
-  const isPublic = (text: string) => {
-    const shown = publicEnvironmentChatText(text, context.home);
-    return shown !== ENVIRONMENT_CHAT_WITHHELD && shown === text.replace(/\r\n?/gu, '\n');
-  };
 
   const readBoard: HostTool = {
     name: 'read_board',
     description: 'Reads the whiteboard from GitHub now.',
     inputSchema: toolInput({}, []),
     handler: async (_input, { signal }) => {
+      if (github() === null) return refuse('github_unknown');
       const board = await context.store.read(context.repository_id, signal);
       if (board.state !== 'ready') return refuse(board.reason);
       const text = boardLines(board.snapshot.issue.body);
@@ -90,17 +90,17 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     description: `Changes the whiteboard and posts the change report. Each edit replaces one exact text, which occurs once in the board. Write ${REPORT_LINK} where an entry links to the report of this change, for example when the owner decided it here. The tool itself writes the section versions, the graphs, the first line and the old and new texts of the report: do not edit them.`,
     inputSchema: toolInput({
       edits: { type: 'array', minItems: 1, items: toolInput({ old_text: { type: 'string' }, new_text: { type: 'string' } }, ['old_text', 'new_text']) },
-      why: { type: 'string', description: 'The reason, with the link to the evidence. It is public: quote no conversation.' },
+      why: { type: 'string', description: 'The reason, with the link to the evidence. It is public: quote no conversation, and name no person, customer or local branch that is not public already.' },
       decided_by: { type: 'string', enum: ['owner', 'pm'], description: '`owner` only for what the owner said in this conversation.' },
       affects: { type: 'string', description: 'The work that changes, or "nothing".' },
     }, ['edits', 'why', 'decided_by', 'affects']),
     handler: async (input, { signal }) => {
       if (!context.may_change()) return refuse('no_change_in_this_turn');
+      if (github() === null) return refuse('github_unknown');
       const list = edits(input.edits);
       const { why, affects, decided_by: decidedBy } = input;
       if (list === null || typeof why !== 'string' || typeof affects !== 'string' || why.trim() === '' || affects.trim() === '' || (decidedBy !== 'owner' && decidedBy !== 'pm')) return refuse('invalid_input');
       const line = (text: string) => text.replace(/\s+/gu, ' ').trim();
-      if (![why, affects, ...list.map(edit => edit.new_text)].every(isPublic)) return refuse('private_text', 'The board is public. Leave out local paths and secrets.');
       const seen = context.seen();
       if (seen === null) return refuse('board_not_read', 'Call read_board first.');
       try {
@@ -109,9 +109,10 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
         );
         if (result.ok) {
           context.saw(result.text);
-          context.changed({ report: result.report, entries: result.entries.map(entry => ({ ...shortQuote(entry), before: entry.before })) });
+          context.changed({ report: result.report, entries: result.entries.map(changedQuote) });
           return answer({ changed: true, report: result.report });
         }
+        if (result.code === 'private') return refuse('private_text', 'The board is public. Leave out credentials, local, home and network paths, and email addresses. A link is a plain https address of a public page, without a user name, a port or a query, and with a fragment only on github.com.');
         if (result.code !== 'changed') return refuse(result.code);
         context.saw(result.text);
         return refuse('board_changed', `Somebody changed the board. Compare again. The board now:\n${result.text}`);
@@ -135,7 +136,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
       if (!isRecord(issue)) return refuse('not_readable');
       const page = Math.max(1, Math.ceil(Number(issue.comments) / COMMENTS));
       const comments = Number(issue.comments) === 0 ? [] : await get([`${path}/comments?per_page=${COMMENTS}&page=${page}`, '--jq', '[.[] | {url: .html_url, author: .user.login, created_at, body}]'], signal);
-      return cut(answer({ ...issue, newest_comments: comments ?? 'not readable' }));
+      return readable(answer({ ...issue, newest_comments: comments ?? 'not readable' }));
     },
   };
 
@@ -152,7 +153,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
         '{total: .total_count, items: [.items[] | {number, title, state, url: .html_url, updated_at, labels: [.labels[].name], pull_request: (.pull_request != null)}]}'], signal);
       if (!isRecord(found) || !Array.isArray(found.items)) return refuse('not_readable');
       const own = `https://github.com/${name}/`.toLowerCase();
-      return answer({ ...found, items: found.items.filter(item => isRecord(item) && typeof item.url === 'string' && item.url.toLowerCase().startsWith(own)) });
+      return readable(answer({ ...found, items: found.items.filter(item => isRecord(item) && typeof item.url === 'string' && item.url.toLowerCase().startsWith(own)) }));
     },
   };
 
@@ -161,6 +162,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     description: 'Lists the committed documents of this repository.',
     inputSchema: toolInput({}, []),
     handler: () => {
+      if (github() === null) return refuse('github_unknown');
       const docs = context.docs();
       return docs.state === 'ready' ? cut(answer({ ref: docs.tree.ref, files: docs.tree.files.map(file => file.path) })) : refuse(docs.reason);
     },
@@ -171,10 +173,11 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     description: 'Reads one document that list_documents names.',
     inputSchema: toolInput({ path: { type: 'string' } }, ['path']),
     handler: async ({ path }) => {
+      if (github() === null) return refuse('github_unknown');
       const docs = context.docs();
       if (docs.state !== 'ready') return refuse(docs.reason);
       try {
-        return cut((await docs.reader.file(path)).text);
+        return readable((await docs.reader.file(path)).text);
       } catch (error) {
         if (error instanceof DocsReadError) return refuse(error.code);
         throw error;

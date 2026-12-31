@@ -62,6 +62,7 @@ const SYSTEM_PROMPT = [
   'For doctor.seat-tiers, call read_seat_tiers and preview_seat_tiers, show the user the table and ask for confirmation. Call apply_seat_tiers only after the user confirms that table in a later message. Never change seats with a config file tool.',
   'For doctor.security-config, call read_security_findings and explain each finding in plain words: the file, what runs, when it runs, and that a masked or missing command must be read in that file. Call preview_security_review with the entries you propose, list every proposed entry with its reason and ask for confirmation. For a part of the list, preview that part again. Call apply_security_review only after the user confirms that list in a later message. Never remove or change a hook to pass this check.',
   'You never write code and never change a code repository.',
+  'When a tool refuses with global_cli_outdated or global_cli_version_unknown, stop, tell the user why and give the command in the answer. Try no other tool.',
   'Credentials, login, permissions and deletion stay with the user: give the command, do not act.',
 ].join(' ');
 

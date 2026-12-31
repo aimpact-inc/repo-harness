@@ -14,8 +14,7 @@ import {
   type WhiteboardGoalV1,
 } from '../../core/operator/pm-chat';
 import { readBoardText } from '../../core/operator/whiteboard';
-import { BoardEditError, replaceGoal } from '../../core/operator/whiteboard-edit';
-import { isPublicEnvironmentChatText } from '../../core/operator/environment-chat';
+import { BoardEditError, goalText, replaceGoal } from '../../core/operator/whiteboard-edit';
 import { errorBody, rejectQuery, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
 import { PmChatError, type PmChatFailure, type PmChatHost } from './pm-chat-host';
 import { DIRECTION_UNAVAILABLE } from './unavailable-responses';
@@ -39,7 +38,7 @@ export const PM_CHAT_REFUSALS: Readonly<Record<PmChatRefusalCode, Refusal>> = Ob
   goal_changed: { status: 409, message: 'The goal changed since the page read it.', next_action: 'Read the goal again, then change it.' },
   goal_same: { status: 409, message: 'The goal already says this.', next_action: 'There is nothing to change.' },
   goal_invalid: { status: 422, message: 'The whiteboard cannot hold this goal.', next_action: 'Use at most 8 short lines and 600 characters, without headings or code.' },
-  goal_private: { status: 422, message: 'The goal holds a local path or a secret, and the whiteboard is as public as the repository.', next_action: 'Take the path or the secret out.' },
+  goal_private: { status: 422, message: 'The goal holds a local path, an email address, a secret or a link that can hold one, and the whiteboard is as public as the repository.', next_action: 'Take it out. A link needs no user name, port or query.' },
   report_failed: { status: 503, message: 'GitHub did not take the change report, so nothing was changed.', next_action: 'Check `gh auth status`, then retry.' },
   write_failed: { status: 503, message: 'GitHub did not take the change of the whiteboard.', next_action: 'Read the whiteboard again, then retry.' },
 });
@@ -111,7 +110,6 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
       return {
         operation: 'whiteboard_goal', target: `whiteboard:${id}`, input: { repository_id: id, ...change },
         execute: async () => {
-          if (!isPublicEnvironmentChatText(change.goal)) throw refuse('goal_private');
           const signal = AbortSignal.timeout(60_000);
           const read = await input.store.read(id, signal);
           if (read.state !== 'ready') throw refuse(read.reason);
@@ -119,6 +117,7 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
           let current: string;
           try { current = readBoardText(text).goal.sentence; } catch { throw refuse('goal_invalid', 'The whiteboard has a fault. Ask the PM to repair it.'); }
           if (current !== change.before) throw refuse('goal_changed');
+          if (current === goalText(change.goal)) throw refuse('goal_same');
           let result;
           try {
             result = await input.store.change(id, text, report => replaceGoal(text, change.goal, report),
@@ -127,7 +126,7 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
             if (error instanceof BoardEditError) throw refuse('goal_invalid', error.message);
             throw error;
           }
-          if (!result.ok) throw refuse(result.code === 'changed' ? 'goal_changed' : result.code === 'same' ? 'goal_same' : result.code);
+          if (!result.ok) throw refuse(result.code === 'changed' ? 'goal_changed' : result.code === 'same' ? 'goal_same' : result.code === 'private' ? 'goal_private' : result.code);
           // The goal is on the board. A PM that cannot start now sees the new board with the next message.
           const goal = readBoardText(result.text).goal.sentence;
           const started = runtimeRefusal(input) === null && await input.host().start(id, { source: 'goal', text: goal, quotes: [] }).then(() => true, () => false);

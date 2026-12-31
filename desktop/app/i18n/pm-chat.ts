@@ -9,7 +9,7 @@ export const en = {
   'pm.quote.remove': 'Do not point at {id}',
   'pm.quote.below': 'Includes the {count} entries below it.',
   'pm.goal.edit': 'Change the goal',
-  'pm.goal.hint': 'A few short sentences: what the product is, for whom and for which work, what it achieves, and the least that counts as success.',
+  'pm.goal.hint': 'A few short sentences: what the product is, for whom and for which work, what it achieves, and the least that counts as success. It is as public as the repository.',
   'pm.goal.now': 'The goal now: {text}',
   'pm.goal.save': 'Save',
   'pm.goal.cancel': 'Cancel',
@@ -37,7 +37,7 @@ export const en = {
   'pm.refused.goal_changed': 'The goal has changed in the meantime. Compare it with your text.',
   'pm.refused.goal_same': 'The goal already says this.',
   'pm.refused.goal_invalid': 'Use at most 8 short lines and 600 characters, without headings or code.',
-  'pm.refused.goal_private': 'The goal holds a local path or a secret. The whiteboard is as public as the repository.',
+  'pm.refused.goal_private': 'The goal holds a local path, an email address, a secret or a link with a query or a user name. The whiteboard is as public as the repository.',
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
@@ -51,7 +51,7 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'pm.quote.remove': '不指着 {id}',
   'pm.quote.below': '包括它下面的 {count} 条。',
   'pm.goal.edit': '改目标',
-  'pm.goal.hint': '几句短话：产品是什么，给谁用、做什么事，达到什么效果，最少做到什么才算成功。',
+  'pm.goal.hint': '几句短话：产品是什么，给谁用、做什么事，达到什么效果，最少做到什么才算成功。它和仓库一样公开。',
   'pm.goal.now': '现在的目标：{text}',
   'pm.goal.save': '保存',
   'pm.goal.cancel': '取消',
@@ -79,5 +79,5 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'pm.refused.goal_changed': '目标在这期间变了，请和你写的对比一下。',
   'pm.refused.goal_same': '目标已经是这样写的。',
   'pm.refused.goal_invalid': '最多 8 行短句、600 个字符，不能有标题和代码。',
-  'pm.refused.goal_private': '目标里有本机路径或密钥。白板和仓库一样公开。',
+  'pm.refused.goal_private': '目标里有本机路径、邮箱地址、密钥，或带参数、用户名的链接。白板和仓库一样公开。',
 };
