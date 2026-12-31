@@ -1024,6 +1024,23 @@ function removeOwnedSkillLockEntries(env: NodeJS.ProcessEnv, skillNames: Readonl
 }
 
 /**
+ * What a switch to `plugins` does with each recorded Pi package entry. Only an entry that the ledger records under
+ * owner `pi`, as rh wrote it, is rh's to remove. A switch that keeps Pi changes none.
+ */
+export function planPiPackageSwitch(plugins: readonly PluginId[], env: NodeJS.ProcessEnv) {
+  if (plugins.includes('pi')) return [];
+  return [...recordedPiPackages(env)].map(([source, recorded]) => ({ source, recorded, action: piPackageRemoval(source, recorded, env) }));
+}
+
+export function formatPiPackageSwitchPreview(entries: ReturnType<typeof planPiPackageSwitch>): string[] {
+  return entries.map(({ source, action }) => ({
+    remove: `[pi] would remove the package entry from the Pi settings: ${source}`,
+    released: `[pi] would give up the record of a package entry that is not in the Pi settings: ${source}`,
+    edited: `[pi] would refuse the plugin switch, because the package entry changed since rh wrote it: ${source}`,
+  })[action]);
+}
+
+/**
  * Remove the owned paths and Pi packages of each plugin that the target
  * selection drops. A changed path stops the switch. The gate undoes each path
  * and drops its record, and keeps its entry in `transaction` for a rollback.
@@ -1042,17 +1059,16 @@ function removeRetiredOwnedSurfaces(
   if (planned) throw refusal(planned);
   const ownedSkills = new Set(selectionOwnedSkillNames(loadSkillSurfaceCatalog()));
   const removedSkills = new Set(retired.filter((key) => records[key]!.host === 'staged' && ownedSkills.has(basename(key))).map((key) => basename(key)));
-  // Only an entry that the ledger records under owner `pi`, as rh wrote it, is rh's to remove.
-  const piPackages: ReadonlyMap<string, string> = plugins.includes('pi') ? new Map() : recordedPiPackages(env);
-  const editedPi = [...piPackages].find(([source, recorded]) => piPackageRemoval(source, recorded, env) === 'edited');
+  const piPackages = planPiPackageSwitch(plugins, env);
+  const editedPi = piPackages.find(({ action }) => action === 'edited');
   if (editedPi) {
-    throw new Error(`refusing plugin switch because managed surface drifted: ${editedPi[0]}. rh does not delete an edited entry. Remove its entry from packages in ${piSettingsPath(env)} and run the command again.`);
+    throw new Error(`refusing plugin switch because managed surface drifted: ${editedPi.source}. rh does not delete an edited entry. Remove its entry from packages in ${piSettingsPath(env)} and run the command again.`);
   }
-  for (const [source, recorded] of piPackages) removePiPackage(source, recorded, env);
+  for (const { source, recorded } of piPackages) removePiPackage(source, recorded, env);
   const changed = openHostConfigGate({ env }).revertPaths(retired, { transaction }).find((entry) => entry.action === 'kept_edited');
   if (changed) throw refusal(changed.path);
   removeOwnedSkillLockEntries(env, removedSkills);
-  return [...piPackages.keys(), ...retired];
+  return [...piPackages.map(({ source }) => source), ...retired];
 }
 
 /** Partition recorded retired-plugin skills into edited copies kept on disk and removable entries. */

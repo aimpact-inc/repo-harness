@@ -545,7 +545,9 @@ describe('exclusive directory lock crash and contention', () => {
       const old = new Date(Date.now() - 60_000);
       utimesSync(process.env.LOCK_PATH, old, old);
       writeFileSync(process.env.READY_PATH, 'ready\\n');
+      const goDeadline = Date.now() + 10_000;
       while (!existsSync(process.env.GO_PATH)) {
+        if (Date.now() > goDeadline) process.exit(1);
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
@@ -565,18 +567,23 @@ describe('exclusive directory lock crash and contention', () => {
       stdout: 'pipe',
       stderr: 'pipe',
     });
-    const readyDeadline = Date.now() + 5_000;
-    while (!existsSync(readyPath) && Date.now() < readyDeadline) await Bun.sleep(5);
-    expect(existsSync(readyPath)).toBe(true);
-    expect(existsSync(lockPath)).toBe(true);
-    expect(readdirSync(criticalDir)).toEqual([]);
-    writeFileSync(goPath, 'go\n');
-    withExclusiveDirectoryLock(root, LOCK, () => {
-      expect(existsSync(finishedPath)).toBe(true);
+    try {
+      const readyDeadline = Date.now() + 5_000;
+      while (!existsSync(readyPath) && Date.now() < readyDeadline) await Bun.sleep(5);
+      expect(existsSync(readyPath)).toBe(true);
+      expect(existsSync(lockPath)).toBe(true);
       expect(readdirSync(criticalDir)).toEqual([]);
-    });
-    const [ownerExit, ownerStderr] = await Promise.all([owner.exited, new Response(owner.stderr).text()]);
-    expect(ownerExit, ownerStderr).toBe(0);
+      writeFileSync(goPath, 'go\n');
+      withExclusiveDirectoryLock(root, LOCK, () => {
+        expect(existsSync(finishedPath)).toBe(true);
+        expect(readdirSync(criticalDir)).toEqual([]);
+      });
+      const [ownerExit, ownerStderr] = await Promise.all([owner.exited, new Response(owner.stderr).text()]);
+      expect(ownerExit, ownerStderr).toBe(0);
+    } finally {
+      owner.kill();
+      await owner.exited;
+    }
     expect(existsSync(lockPath)).toBe(false);
   }, 15_000);
 });
