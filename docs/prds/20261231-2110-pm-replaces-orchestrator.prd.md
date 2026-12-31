@@ -46,6 +46,7 @@ Do not take the Alma hook that restricts the commands of a lead. RH removed the 
 | Who works on it? | Claim comment and live terminal | Dispatch tool and worker |
 | What is the result? | Pull request and CI | Worker and GitHub |
 | What needs attention now? | Mailbox | Watcher, worker and PM |
+| Which correction has each worker received? | The issue's recorded change reference and the corresponding per-recipient mailbox message and receipt | PM and worker |
 
 The mailbox tells the PM Bot that something happened. It is not a second record of the state. After a wake, the PM reads the current state from its source. Chat history is never a source of project state.
 
@@ -55,7 +56,7 @@ Each turn receives context composed from the configured PM Bot's instructions, t
 
 The stable project identity and durable configuration survive closing the conversation, ending a process and a later configured harness change. A new conversation recovers open work and pending acknowledgements without the user's repeating the project history. If a source is unavailable, the PM says what it cannot confirm.
 
-When the user corrects the intent, the PM updates the whiteboard and the affected scenarios, updates the issues, and sends mail to the workers on those issues. Then it tells the user who acknowledged the change and who did not.
+When the user corrects the intent, the PM updates the whiteboard and the affected scenarios, updates the issues, and sends mail to the workers on those issues. Then it tells the user who acknowledged the change and who did not. Each correction must name its durable issue change reference and the intended worker recipient; correlate this with the existing message ID and receipt. An ACK for an earlier correction does not confirm a later correction. Do not infer an ACK from a reply in the PM's conversation.
 
 ### One persistent PM Bot, two entrances
 
@@ -122,7 +123,7 @@ Each step is one or more separate pull requests. A step starts after the previou
 Notes:
 
 - **Step 4:** Input confirmation protects owner input from an automatic restart. Preserve the input and existing confirmation/review safeguards, and do not change them without a separate owner decision and verified replacement.
-- **Step 5:** The project stage is `seed`, so replace the name directly and add no migration code or alias. The pull request gives the manual recovery step for local seat settings and the mailbox. Preserve the configured project Bot and its durable inbox. Document manual recovery for local settings before the update; do not discard unprocessed mail.
+- **Step 5:** The project stage is `seed`, so replace the name directly and add no migration code or alias. The pull request gives the manual recovery step for local seat settings and the mailbox. Preserve the configured project Bot and its durable inbox. Document and review manual recovery for local settings and the inbox before the update; do not discard unprocessed mail.
 - **Open pull requests:** #4718, #4724 and #4725 change the same launch and hook code. Finish them before step 3.
 
 ## Final acceptance
@@ -134,8 +135,8 @@ Run this once with real harnesses after step 4:
 ## Verification and recovery
 
 - For each pull request, extend the existing boundary tests of the mailbox, dispatch, PM chat and merge. Run the affected tests, `bun run check:type`, `bun run check:state-boundaries` and `bun run check:cli-manifest`.
-- Steps 1 to 4 each need one authorized live run. First use deterministic fixtures; tests with simulated terminals do not prove a real harness turn or a wake. Name each harness that was not tested.
-- Main risks: losing or duplicating mail between conversations, two execution instances acting for the same Bot, and a missed notification. Test queued, acknowledged, processed and interrupted/outcome-unknown messages, later conversation without old chat, partial source reads, explicit harness change and concurrent entrances. Assert no duplicate external action or false completion and that worker redispatch still follows its existing rule.
+- Each step first needs deterministic integration fixtures. Real harness acceptance remains a separate gate before declaring the step fully accepted. Run it only in an explicitly approved environment with available capacity; do not require a paid model or a Codex Cloud run merely to test the state and conversation contracts. Tests with simulated terminals do not prove a real harness turn or a wake. Name each harness that was not tested.
+- Main risks: losing or duplicating mail between conversations, two execution instances acting for the same Bot, and a missed notification. Test queued, acknowledged, processed and interrupted/outcome-unknown messages, later conversation without old chat, partial source reads, two successive corrections with an old ACK, explicit harness change and concurrent entrances. Assert no duplicate external action or false completion and that worker redispatch still follows its existing rule.
 - Revert the squash commit of a step to restore the earlier behavior. A revert does not restore mail already changed or a merge already made; retain the durable receipts and document recovery.
 
 ## Not in this plan
