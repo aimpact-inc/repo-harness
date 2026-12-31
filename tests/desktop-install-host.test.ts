@@ -121,14 +121,21 @@ const rh = () => command("rh");
  * Ends the installer without cleanup after its n-th change of a file. A recursive copy or deletion has one more stop, in
  * the middle of it.
  */
-function stopAfter(count: number, extra: NodeJS.ProcessEnv = {}): ReturnType<typeof install> {
+function stopAfter(count: number): ReturnType<typeof install> & { ended: boolean } {
+  // A killed process has the exit code 1 on Windows, as a failed run has. The file tells them apart.
+  const marker = join(home, "stopped");
+  rmSync(marker, { force: true });
   const preload = join(home, "stop.ts");
   writeFileSync(preload, `import fs from "node:fs";
 import { join } from "node:path";
 import { mock } from "bun:test";
 const real = { ...fs };
 let left = Number(process.env.STOP_AFTER);
-const count = () => { if (--left === 0) process.kill(process.pid, "SIGKILL"); };
+const count = () => {
+  if (--left !== 0) return;
+  real.writeFileSync(process.env.STOP_MARKER, "");
+  process.kill(process.pid, "SIGKILL");
+};
 const changed = Object.fromEntries(["chmodSync", "cpSync", "linkSync", "mkdirSync", "renameSync", "rmSync", "rmdirSync", "symlinkSync", "unlinkSync", "writeFileSync"].map(name => [name, (...args) => {
   if (name === "cpSync" && !real.existsSync(args[1])) {
     real.mkdirSync(args[1], { recursive: true });
@@ -145,7 +152,8 @@ const changed = Object.fromEntries(["chmodSync", "cpSync", "linkSync", "mkdirSyn
 }]));
 mock.module("node:fs", () => ({ ...real, ...changed }));
 `);
-  return install({ preload: ["--preload", preload], extra: { STOP_AFTER: String(count), ...extra } });
+  const result = install({ preload: ["--preload", preload], extra: { STOP_AFTER: String(count), STOP_MARKER: marker } });
+  return { ...result, ended: !existsSync(marker) };
 }
 
 const calls = () => readFileSync(join(home, "calls"), "utf8").trim().split("\n");
@@ -291,7 +299,8 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
       let done = false;
       for (let count = 1; count < LIMIT && !done; count++) {
         const stopped = stopAfter(count);
-        done = stopped.status === 0;
+        done = stopped.ended;
+        if (done) expect(stopped.status).toBe(0);
         const at = phase();
         seen.add(at);
         const label = `stop ${count} in ${at}`;
@@ -316,8 +325,9 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
         writeFileSync(join(home, "fail"), "install");
         const stopped = stopAfter(count);
         const inRollback = existsSync(join(home, "calls")) && calls().some(line => line === `${next()} install --no-external-skills`);
-        done = stopped.status === 1;
+        done = stopped.ended;
         if (done) {
+          expect(stopped.output).toContain("Desktop CLI failed: install");
           expect(inRollback).toBe(true);
           expect(state()).toEqual(before);
         } else if (inRollback && phase() !== "setup") {
@@ -347,7 +357,7 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
         stopAfter(last);
         expect(phase()).toBe("exchange");
         writeFileSync(join(home, "fail"), "--version");
-        done = stopAfter(count).status === 1;
+        done = stopAfter(count).ended;
         stops += 1;
         expectRestored(`recovery stop ${count}`);
         reset();
