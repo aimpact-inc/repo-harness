@@ -3,7 +3,7 @@
 // `operator serve` event loop: the builder is synchronous and spawns its own
 // probes. It reads only the builder result, the skill catalog that the skill
 // projection check reads, the route registry, the packaged agent fleet, and
-// the entry names of each host skill root. It never runs the fleet install
+// the entry names of each host skill root and bounded global native tool metadata. It never runs the fleet install
 // script, never reads credential files and never changes a host skill root.
 
 import { readdirSync, readFileSync } from 'node:fs';
@@ -21,6 +21,7 @@ import { SETUP_HOSTS, type SetupHookUsage, type SetupSnapshotV2 } from '../../co
 import { antigravitySkillRoot, hostSkillRoot } from '../../effects/host-skill-roots';
 import { checkAntigravityPath } from '../../effects/host-config/gate';
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
+import { readSetupNativeTools } from '../../effects/setup/native-tools';
 import { readHookUsage } from '../../effects/setup/hook-usage';
 import { parseFrontmatter } from '../../effects/terminal/task-role-profiles';
 
@@ -101,6 +102,7 @@ export function projectSetupBuild(build: SetupCheckBuild, options: {
     skill_rows: [...(doctorCheck('skill-projection')?.skills ?? []), ...(doctorCheck('antigravity-skills')?.skills ?? [])],
     skill_catalog: skillCatalog(options.env),
     skill_roots: readHostSkillRoots(options.env, antigravityOptedIn),
+    native_tools: readSetupNativeTools(options.env),
     install_selection: build.status.installState.recorded === true ? build.status.installState.selection : null,
     routes: ROUTES,
     fleet_roles: readFleetRoles(options.fleet_dir),

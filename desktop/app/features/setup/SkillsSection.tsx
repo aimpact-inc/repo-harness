@@ -6,6 +6,7 @@ import {
   skillTierForOwner,
   type SkillTier,
 } from "@rh/core/skill-surface/plugin-manifest";
+import type { SetupNativeTools } from "@rh/core/setup/native-tools";
 import type { SetupHost, SetupHostSkillRoot, SetupSkill, SetupSnapshotV2 } from "@rh/core/setup/types";
 import { HostMatrixHead, HostMatrixRow } from "../../components/HostMatrix";
 import { StatusMark, type StatusTone } from "../../components/StatusMark";
@@ -102,6 +103,33 @@ function OtherSkills(props: { readonly root: SetupHostSkillRoot }) {
   );
 }
 
+/** A standard global file observation, not a runtime probe or project effective inventory. */
+function NativeTools(props: { readonly tools: SetupNativeTools }) {
+  return (
+    <Card size="sm" testID="native-tools-metadata">
+      <SectionHeading title={t("setup.nativeTools.title")} subtitle={t("setup.nativeTools.note")} />
+      <Text class="text-sm font-medium text-strong">{t("setup.nativeTools.claude")}</Text>
+      <If when={props.tools.claude_plugins !== null}>
+        <If when={(props.tools.claude_plugins?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
+          <Each of={props.tools.claude_plugins ?? []} key={entry => entry.id}>
+            {(entry) => <Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().version ?? t("setup.nativeTools.versionUnknown")}</Text></Row>}
+          </Each>
+        </If>
+      </If>
+      <If when={props.tools.claude_plugins === null}><Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text></If>
+      <Text class="text-sm font-medium text-strong">{t("setup.nativeTools.codex")}</Text>
+      <If when={props.tools.codex_mcp !== null}>
+        <If when={(props.tools.codex_mcp?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
+          <Each of={props.tools.codex_mcp ?? []} key={entry => entry.id}>
+            {(entry) => <Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></Row>}
+          </Each>
+        </If>
+      </If>
+      <If when={props.tools.codex_mcp === null}><Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text></If>
+    </Card>
+  );
+}
+
 /** The repo-harness skills on each host, the other skills in the host roots and the recommended skills. */
 export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null; readonly repair?: CheckRepair }) {
   return (
@@ -188,6 +216,7 @@ export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null; r
                   </View>
                 </If>
               </Card>
+              <NativeTools tools={setup().native_tools} />
             </View>
           );
         }}

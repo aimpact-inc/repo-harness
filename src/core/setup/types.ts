@@ -5,6 +5,7 @@
 // packaged agent fleet. Values that have no authority are null; consumers must
 // not infer them. Free text is redacted with `publicAgentConfigText`.
 
+import type { SetupNativeTools } from './native-tools';
 import type { SkillProjectionState } from '../skill-surface/projection-state';
 
 export const SETUP_PROJECTION = 'repo-harness.setup.v2' as const;
@@ -197,6 +198,8 @@ export interface SetupSnapshotV2 {
   skills: SetupSkill[];
   /** Always claude, codex, pi in that order when data is present. */
   skill_roots: SetupHostSkillRoot[];
+  /** Read-only global provider-file observations. Null per provider means unknown, not absent. */
+  native_tools: SetupNativeTools;
   /** Null when the install ledger is missing or invalid; then `rh update` cannot run. */
   install_selection: SetupInstallSelection | null;
   hooks: SetupHookEvent[];

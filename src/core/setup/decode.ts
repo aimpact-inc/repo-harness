@@ -5,6 +5,7 @@
 // frontmatter) is public: it is a bounded plain string with no control
 // characters and no absolute-path-looking token.
 
+import { decodeSetupNativeTools, unknownNativeTools } from './native-tools';
 import { decodeReaders } from '../evidence/decode-readers';
 import { publicAgentConfigText } from '../operator/agent-config';
 import {
@@ -26,7 +27,7 @@ import { SKILL_PROJECTION_STATES } from '../skill-surface/projection-state';
 export function unavailableSetupSnapshot(reason: SetupReason = 'collection_pending'): SetupSnapshotV2 {
   return {
     projection_version: SETUP_PROJECTION, status: 'unavailable', reason, collected_at: null,
-    setup_status: null, summary: null, checks: [], hosts: [], skills: [], skill_roots: [], install_selection: null, hooks: [], hook_usage: null, fleet: [],
+    setup_status: null, summary: null, checks: [], hosts: [], skills: [], skill_roots: [], native_tools: unknownNativeTools(), install_selection: null, hooks: [], hook_usage: null, fleet: [],
   };
 }
 
@@ -51,7 +52,7 @@ export function decodeSetupSnapshot(value: unknown): SetupSnapshotV2 {
   };
 
   const v = obj(value, ['projection_version', 'status', 'reason', 'collected_at', 'setup_status', 'summary', 'checks',
-    'hosts', 'skills', 'skill_roots', 'install_selection', 'hooks', 'hook_usage', 'fleet'], 'snapshot');
+    'hosts', 'skills', 'skill_roots', 'native_tools', 'install_selection', 'hooks', 'hook_usage', 'fleet'], 'snapshot');
   if (v.projection_version !== SETUP_PROJECTION) fail('projection_version');
   const status = oneOf(v.status, SETUP_SNAPSHOT_STATUSES, 'status');
   const reason = nullable(v.reason, x => oneOf(x, SETUP_REASONS, 'reason'));
@@ -150,6 +151,8 @@ export function decodeSetupSnapshot(value: unknown): SetupSnapshotV2 {
       return names;
     });
   });
+  const nativeTools = decodeSetupNativeTools(v.native_tools);
+  if (nativeTools === null || (!hasData && (nativeTools.claude_plugins !== null || nativeTools.codex_mcp !== null))) fail('native tools');
   nullable(v.install_selection, x => (x === 'all' ? x : array(x, 'install selection').map(plugin => packageScalar(plugin, 'install selection plugin'))));
   if (!hasData && v.install_selection !== null) fail('unavailable snapshot carries data');
 
