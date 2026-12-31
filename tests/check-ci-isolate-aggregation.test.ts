@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, delimiter, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { assertShardPlan, discoverTestFiles, integrationFiles, loadTestDurations, planShards, selectTestSuite, serialFiles } from '../scripts/select-test-suite';
@@ -372,10 +372,16 @@ describe("ci isolate-mode test loop", () => {
     }
   });
 
-  test("a gate run that nests the gate leaves one JUnit run directory and none of the nested reports", () => {
-    // The gate resolves its repository root from the library location, so a copy under a throwaway root keeps the real checkout untouched.
+  test("a nested gate leaves only outer JUnit in runner temp and preserves historical checkout reports", () => {
+    // Separate synthetic checkout and runner authority (including a space).
     const root = mkdtempSync(join(tmpdir(), "rh-ci-junit-nest-"));
+    const runner = mkdtempSync(join(tmpdir(), "rh runner temp-"));
     try {
+      const historical = join(root, ".ai/harness/runs/junit/old");
+      mkdirSync(historical, { recursive: true });
+      writeFileSync(join(historical, "historical.xml"), "<testsuite/>");
+      const old = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+      utimesSync(historical, old, old);
       mkdirSync(join(root, "scripts"), { recursive: true });
       cpSync(join(REPO_ROOT, "scripts/lib"), join(root, "scripts/lib"), { recursive: true });
       const lib = join(root, "scripts/lib/ci-run-tests.sh");
@@ -398,17 +404,49 @@ describe("ci isolate-mode test loop", () => {
         encoding: "utf-8",
         env: gateEnv({
           BUN_TEST_ISOLATE_FILES: "1", BUN_TEST_FILES: outer, BUN_TEST_TIMEOUT_MS: "60000", BUN_TEST_MAX_CONCURRENCY: "1",
-          NESTED_LIB: lib, NESTED_ROOT: root, NESTED_FILE: inner, BUN_TEST_JUNIT_DIR: "",
+          NESTED_LIB: lib, NESTED_ROOT: root, NESTED_FILE: inner, BUN_TEST_JUNIT_DIR: "", RUNNER_TEMP: runner,
         }),
       });
       expect(result.status).toBe(0);
-      const runs = readdirSync(join(root, ".ai/harness/runs/junit"));
+      const runs = readdirSync(join(runner, "rh-ci-junit"));
       expect(runs).toHaveLength(1);
-      const reports = readdirSync(join(root, ".ai/harness/runs/junit", runs[0]!));
+      const reports = readdirSync(join(runner, "rh-ci-junit", runs[0]!));
       expect(reports).toHaveLength(1);
       expect(reports[0]).toContain("outer-nesting.test.ts");
+      expect(readdirSync(join(root, ".ai/harness/runs/junit"))).toEqual(["old"]);
+      expect(readFileSync(join(historical, "historical.xml"), "utf8")).toBe("<testsuite/>");
     } finally {
       rmSync(root, { recursive: true, force: true });
+      rmSync(runner, { recursive: true, force: true });
+    }
+  });
+
+  test("default local JUnit runs are distinct native temporary directories outside the checkout", () => {
+    const root = mkdtempSync(join(tmpdir(), "rh-ci-junit-local-"));
+    const temp = mkdtempSync(join(tmpdir(), "rh local temp-"));
+    try {
+      const probe = writeTestFile(root, "local-report.test.ts", true);
+      const run = () => spawnSync("bash", ["-c", 'set -euo pipefail; source "$1"; run_bun_tests "$2"; printf "%s" "$BUN_TEST_JUNIT_DIR"', "local-junit", LIB_PATH, probe], {
+        cwd: root, encoding: "utf8",
+        env: gateEnv({
+          RUNNER_TEMP: "", BUN_TEST_JUNIT_DIR: "", TMPDIR: temp, TMP: temp, TEMP: temp,
+          BUN_TEST_ISOLATE_FILES: "0",
+        }),
+      });
+      const first = run();
+      const second = run();
+      expect(first.status, first.stderr).toBe(0);
+      expect(second.status, second.stderr).toBe(0);
+      const dirs = readdirSync(temp).filter(name => name.startsWith("rh-ci-junit-")).sort();
+      expect(dirs).toHaveLength(2);
+      for (const dir of dirs) {
+        const reports = readdirSync(join(temp, dir));
+        expect(reports).toEqual([probe.replace(/[\\/:]/g, "__") + ".xml"]);
+      }
+      expect(existsSync(join(root, ".ai/harness/runs/junit"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(temp, { recursive: true, force: true });
     }
   });
 
@@ -588,8 +626,9 @@ describe("ci isolate-mode job pool", () => {
         writeFileSync(file, "", "utf-8");
       }
 
-      const baseline = runIsolatedGate(files, { binDir });
-      const explicit = runIsolatedGate(files, { binDir, jobs: "1" });
+      const junitDir = join(root, "reports");
+      const baseline = runIsolatedGate(files, { binDir, junitDir });
+      const explicit = runIsolatedGate(files, { binDir, junitDir, jobs: "1" });
 
       expect(baseline.status).toBe(1);
       expect(explicit.stdout).toBe(baseline.stdout);
