@@ -9,7 +9,7 @@ import { decodeToolCatalog, TOOL_CATALOG, toolStatus, type ToolCatalogEntry } fr
 import { renderToolCatalogRegion } from "../scripts/sync-reference-configs";
 
 const ROOT = join(import.meta.dir, "..");
-const DOC = readFileSync(join(ROOT, "assets/reference-configs/external-tooling.md"), "utf8");
+const DOC = readFileSync(join(ROOT, "docs/reference-configs/external-tooling.md"), "utf8");
 
 /** A deep copy of the packaged catalog with one tool changed. */
 function withTool(index: number, change: (tool: Record<string, unknown>) => void): unknown {

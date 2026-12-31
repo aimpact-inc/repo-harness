@@ -8,6 +8,6 @@ export function renderHerdrSkill(upstream) {
   if (!normalized.startsWith(MANUAL_HEADING) || !normalized.includes("$HC_TERMINAL_ID")) {
     throw new Error("hc --skill did not return the hc manual");
   }
-  const context = readFileSync(new URL("../../../assets/reference-configs/herdr-skill-context.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const context = readFileSync(new URL("../../../docs/reference-configs/herdr-skill-context.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   return context.trimEnd() + "\n\n" + normalized;
 }

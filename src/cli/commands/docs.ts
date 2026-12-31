@@ -3,6 +3,7 @@ import { declareCommandEnvironment } from '../installer/command-environment';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { PACKAGE_ROOT } from '../installer/package-root';
+import { files as PACKAGE_FILES } from '../../../package.json';
 
 export interface RuntimeDocEntry {
   id: string;
@@ -11,7 +12,9 @@ export interface RuntimeDocEntry {
   title: string;
 }
 
-const DOCS_ROOT = join(PACKAGE_ROOT, 'assets', 'reference-configs');
+const DOCS_ROOT = join(PACKAGE_ROOT, 'docs', 'reference-configs');
+const REFERENCE_PREFIX = 'docs/reference-configs/';
+const PACKAGED_REFERENCES = new Set(PACKAGE_FILES.filter(path => path.startsWith(REFERENCE_PREFIX) && path.endsWith('.md')).map(path => path.slice(REFERENCE_PREFIX.length)));
 const TEMPLATES_ROOT = join(PACKAGE_ROOT, 'assets', 'templates');
 
 function normalizeDocId(value: string): string {
@@ -29,10 +32,10 @@ function titleFromContent(path: string, fallback: string): string {
   }
 }
 
-function docEntries(root: string, suffix: string): RuntimeDocEntry[] {
+function docEntries(root: string, suffix: string, allowed?: ReadonlySet<string>): RuntimeDocEntry[] {
   if (!existsSync(root)) return [];
   return readdirSync(root)
-    .filter((fileName) => fileName.endsWith(suffix))
+    .filter((fileName) => fileName.endsWith(suffix) && (allowed === undefined || allowed.has(fileName)))
     .sort()
     .map((fileName) => {
       const id = normalizeDocId(fileName);
@@ -48,7 +51,7 @@ function docEntries(root: string, suffix: string): RuntimeDocEntry[] {
 
 /** Reference documents and the workflow templates. A skill reads a template from the package, not a repository copy. */
 export function listRuntimeDocs(): RuntimeDocEntry[] {
-  return [...docEntries(DOCS_ROOT, '.md'), ...docEntries(TEMPLATES_ROOT, '.template.md')];
+  return [...docEntries(DOCS_ROOT, '.md', PACKAGED_REFERENCES), ...docEntries(TEMPLATES_ROOT, '.template.md')];
 }
 
 export function resolveRuntimeDoc(docId: string): RuntimeDocEntry | null {

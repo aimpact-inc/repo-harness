@@ -382,8 +382,8 @@ bun run check:ci   # the single CI-equivalent gate
 ```
 
 Hook handlers live in `src/cli/hook/`, helpers in `scripts/`, canonical
-reference docs in `assets/reference-configs/` (projected into
-`docs/reference-configs/`). Each PR adds one changelog fragment under
+reference docs in `docs/reference-configs/` (the packaged subset is listed in
+`package.json`). Each PR adds one changelog fragment under
 `docs/changelog.d/`. See the [maintainer reference](docs/usage.md#maintainer-reference)
 for release lanes and skill sync.
 

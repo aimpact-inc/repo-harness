@@ -20,7 +20,6 @@ source:
     - bun.lock
     - scripts/check-managed-runtime.ts
     - scripts/sync-codex-installed-copies.sh
-    - assets/reference-configs/external-tooling.md
     - docs/reference-configs/external-tooling.md
     - docs/reference-configs/install-profiles.md
     - src/effects/upgrade/**

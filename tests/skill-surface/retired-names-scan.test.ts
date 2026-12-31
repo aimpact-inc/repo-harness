@@ -135,7 +135,6 @@ const RETIRED_REFERENCE_CONFIG_NAMES = [
 ];
 
 const RETIRED_REFERENCE_CONFIG_SURFACES = [
-  "assets/reference-configs",
   "docs/reference-configs",
   "assets/skills",
 ];

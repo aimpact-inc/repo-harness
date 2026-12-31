@@ -778,8 +778,8 @@ function sanitizedChildEnv(home: string): NodeJS.ProcessEnv {
 
 const workflow = renderHarnessWorkflowBlock(ROOT);
 function setupFakeSource(root: string): void {
-  mkdirSync(join(root, 'assets', 'reference-configs'), { recursive: true });
-  copyFileSync(join(ROOT, 'assets/reference-configs/harness-workflow.md'), join(root, 'assets/reference-configs/harness-workflow.md'));
+  mkdirSync(join(root, 'docs', 'reference-configs'), { recursive: true });
+  copyFileSync(join(ROOT, 'docs/reference-configs/harness-workflow.md'), join(root, 'docs/reference-configs/harness-workflow.md'));
   mkdirSync(join(root, 'scripts'), { recursive: true });
   mkdirSync(join(root, 'assets', 'skills', 'repo-harness-cross-review'), { recursive: true });
   // installMermaidSkill()/syncCrossReviewSkills() now read
@@ -1680,9 +1680,9 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       // Host-file notice path: each call and the prose line give a notice; the exclusions and the managed rules block that update writes do not.
       const agents = join(home, '.codex', 'AGENTS.md');
       // The refresh renders the rules block from the source template.
-      const template = join(source, 'assets', 'reference-configs', 'global-working-rules.md');
+      const template = join(source, 'docs', 'reference-configs', 'global-working-rules.md');
       mkdirSync(dirname(template), { recursive: true });
-      copyFileSync(join(ROOT, 'assets', 'reference-configs', 'global-working-rules.md'), template);
+      copyFileSync(join(ROOT, 'docs', 'reference-configs', 'global-working-rules.md'), template);
       const userText = [...RETIRED_CLI_LINES.calls, RETIRED_CLI_LINES.prose, ...RETIRED_CLI_LINES.excluded].join('\n');
       const managedBlock = renderGlobalRulesBlock(ROOT, { preset: 'en', instruction: 'Use English to report to user.' });
       writeFileSync(agents, `${userText}\n${managedBlock}`);
@@ -3427,10 +3427,10 @@ describe('Global Working Rules refresh during install and update', () => {
     try {
       for (const dir of [home, repo, source, fakeBin, join(home, '.codex')]) mkdirSync(dir, { recursive: true });
       setupFakeSource(source);
-      mkdirSync(join(source, 'assets', 'reference-configs'), { recursive: true });
+      mkdirSync(join(source, 'docs', 'reference-configs'), { recursive: true });
       copyFileSync(
-        join(ROOT, 'assets', 'reference-configs', 'global-working-rules.md'),
-        join(source, 'assets', 'reference-configs', 'global-working-rules.md'),
+        join(ROOT, 'docs', 'reference-configs', 'global-working-rules.md'),
+        join(source, 'docs', 'reference-configs', 'global-working-rules.md'),
       );
       writeExecutable(tmp, join(fakeBin, 'bun'), '#!/bin/bash\nif [[ "${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
       writeFakeHc(fakeBin);

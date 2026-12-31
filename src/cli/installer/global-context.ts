@@ -72,7 +72,7 @@ export const GLOBAL_RULES_UNBALANCED = 'unbalanced repo-harness markers; repair 
 
 /**
  * Every section title that repo-harness ever shipped in
- * `assets/reference-configs/global-working-rules.md`. Outside the markers, a
+ * `docs/reference-configs/global-working-rules.md`. Outside the markers, a
  * section with one of these titles is replaced on sync only when its text
  * equals a released section. Every other section is user content and is kept.
  */
@@ -118,7 +118,7 @@ export function globalContextPath(home: string, host: GlobalContextHost): string
 }
 
 function readGlobalRulesTemplate(sourceRoot: string): string {
-  const file = join(sourceRoot, 'assets', 'reference-configs', 'global-working-rules.md');
+  const file = join(sourceRoot, 'docs', 'reference-configs', 'global-working-rules.md');
   const raw = readFileSync(file, 'utf-8').replace(/\r\n/g, '\n');
   const match = raw.match(/```md\n([\s\S]*?)\n```/);
   return match?.[1] ?? raw;
@@ -183,7 +183,7 @@ export function renderGlobalRulesBlock(sourceRoot: string, language: ReportingLa
 }
 
 export function renderHarnessWorkflowBlock(sourceRoot: string): string {
-  const file = join(sourceRoot, 'assets', 'reference-configs', 'harness-workflow.md');
+  const file = join(sourceRoot, 'docs', 'reference-configs', 'harness-workflow.md');
   const template = readFileSync(file, 'utf8').replaceAll('\r\n', '\n').match(/^```md\n([\s\S]*?)\n```$/m)?.[1];
   if (!template?.trim()) throw new Error(`${file} needs a nonempty md fence`);
   const { begin, end } = markedBlockMarkers(WORKFLOW_SELECTOR);

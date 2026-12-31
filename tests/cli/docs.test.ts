@@ -29,7 +29,7 @@ describe('docs command', () => {
     expect(parsed.docs.some((entry: { id: string }) => entry.id === 'harness-overview')).toBe(true);
     expect(parsed.docs.some((entry: { fileName: string }) => entry.fileName === 'AGENTS.md')).toBe(false);
     expect(parsed.docs.find((entry: { id: string }) => entry.id === 'harness-overview').path).toContain(
-      'assets/reference-configs/harness-overview.md',
+      'docs/reference-configs/harness-overview.md',
     );
   }, 30_000);
 
@@ -37,7 +37,7 @@ describe('docs command', () => {
     const pathResult = runDocs(['path', id]);
     expect(pathResult.status).toBe(0);
     const docPath = pathResult.stdout.trim();
-    expect(docPath.endsWith(`assets/reference-configs/${id}.md`)).toBe(true);
+    expect(docPath.endsWith(`docs/reference-configs/${id}.md`)).toBe(true);
     expect(existsSync(docPath)).toBe(true);
     expect(readFileSync(docPath, 'utf-8')).toContain(`# ${title}`);
 
@@ -60,6 +60,7 @@ describe('docs command', () => {
 
   test('exports reusable doc resolution helpers', () => {
     expect(listRuntimeDocs().map((entry) => entry.id)).toContain('harness-overview');
+    for (const id of ['dot-review-protocol', 'long-run-continuation', 'rh-command-allowlist']) expect(resolveRuntimeDoc(id)).toBeNull();
     expect(resolveRuntimeDoc('harness-overview.md')?.title).toBe('Harness Overview');
   });
 });
