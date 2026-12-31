@@ -40,8 +40,10 @@ const reads: Readonly<Record<string, DirectionRead>> = {
   github: { state: "unavailable", reason: "github_unavailable" },
 };
 
-const names = ["board", "goal-accepted", ...Object.keys(reads)];
-const pms = new Map(names.map((name) => [name, fixturePm(live, name === "goal-accepted")]));
+const names = ["board", "goal-accepted", "legacy-mail", "new-mail", ...Object.keys(reads)];
+const pms = new Map(names.map((name) => [name, fixturePm(live, name === "goal-accepted",
+  name === "legacy-mail" ? {state:"legacy_reconciliation_pending",legacy_active:1,legacy_queued:2,legacy_acknowledged:3}
+    : name === "new-mail" ? {state:"logical_not_activated",legacy_active:0,legacy_queued:0,legacy_acknowledged:0} : undefined)]));
 const shown = signal("board");
 const entry = signal<string | null>(null);
 

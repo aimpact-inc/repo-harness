@@ -310,6 +310,20 @@ describe("Desktop direction board", () => {
     expect(app.texts().join("\n")).toContain("Queued");
   });
 
+  test("shows current logical mailbox route and old records without claiming process cleanup", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-mailbox-route");
+    expect(app.texts("id:pm-mailbox-route").join("\n")).toContain("Logical PM mailbox active.");
+    await app.press("id:fixture-legacy-mail");
+    await app.waitUntil(()=>app.texts("id:pm-mailbox-route").join("\n").includes("Old PM mailbox needs reconciliation before activation."));
+    const old=app.texts("id:pm-mailbox-route").join("\n");
+    expect(old).toContain("1 active assignments, 2 unread, 3 acknowledged but unprocessed");
+    expect(old).toContain("These records do not prove that any process stopped.");
+    await app.press("id:fixture-new-mail");
+    await app.waitUntil(()=>app.texts("id:pm-mailbox-route").join("\n").includes("Logical PM mailbox not activated yet."));
+    expect(app.texts("id:pm-mailbox-route").join("\n")).not.toContain("Old records:");
+  });
+
   test("shows retained verified evidence without an invented reply after conversation retirement", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:pm-input");

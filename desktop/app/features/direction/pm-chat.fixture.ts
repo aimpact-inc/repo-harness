@@ -1,7 +1,7 @@
 import { sha256Prefixed } from "@rh/core/evidence/sha256";
 import { matchesPmApprovalTarget, type PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
 import type { Signal } from "nsh";
-import { matchesPmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmThreadEntry, type PmThreadView } from "@rh/core/board/pm-input-result";
+import { matchesPmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmThreadEntry, type PmThreadView, type PmMailboxRouteStatus } from "@rh/core/board/pm-input-result";
 import { PM_CHAT_ACCEPTED_KIND, PM_CHAT_PROTOCOL, WHITEBOARD_GOAL_KIND } from "@rh/core/operator/pm-chat";
 import { readBoardText } from "@rh/core/operator/whiteboard";
 import { pinNote } from "@rh/core/operator/whiteboard-edit";
@@ -14,7 +14,8 @@ const TIME = "2026-12-31T00:00:00.000Z";
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 
 /** A durable queue fixture with FIFO processing and exact request-ID readback after a lost admission response. */
-export function fixturePm(board: Signal<string>, goalAccepted = false): PmChatPorts {
+export function fixturePm(board: Signal<string>, goalAccepted = false,
+  mailboxRoute: PmMailboxRouteStatus = {state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0}): PmChatPorts {
   let rows: readonly PmThreadEntry[] = [];
   let requestCount = 0;
   let approvals: PmApprovalReceipt[]=[];
@@ -26,7 +27,7 @@ export function fixturePm(board: Signal<string>, goalAccepted = false): PmChatPo
   const view = (before: number | null): PmThreadView => {
     const available = rows.filter(({ receipt }) => before === null || receipt.seq < before);
     const entries = available.slice(-2);
-    return { repository_id: "1", pm_id: "pm", thread_id: "main", entries, first_unresolved: first()?.receipt ?? null,
+    return { repository_id: "1", pm_id: "pm", thread_id: "main", mailbox_route:mailboxRoute, entries, first_unresolved: first()?.receipt ?? null,
       blocked_by_other_identity: false, next_before_seq: available.length > entries.length ? entries[0]!.receipt.seq : null };
   };
   const accepted = (requestId: string) => ({ state: "ok" as const, value: { protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_ACCEPTED_KIND, turn_id: requestId } });

@@ -90,9 +90,11 @@ test('the actual operator native read route requires token and never audits/star
     expect((await post({})).status).toBe(403);
     expect((await post({ [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token, Origin: 'http://invalid.example' })).status).toBe(403);
     expect(requests).toEqual([]);
+    store.registerAssignment({repository_id:scope.repository_id,thread_id:'orchestrator',role:'orchestrator',assignment_id:randomUUID(),
+      session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:'2027-01-01T00:00:00Z'},randomUUID());
     const response = await post({ [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ thread_id: 'main', entries: [{ receipt: { request_id: id }, prompt: 'owner request' }] });
+    expect(await response.json()).toMatchObject({ thread_id: 'main', mailbox_route:{state:'legacy_reconciliation_pending',legacy_active:1,legacy_queued:0,legacy_acknowledged:0}, entries: [{ receipt: { request_id: id }, prompt: 'owner request' }] });
     expect(requests).toEqual(['pm_thread_view']);
     const statusUrl = server.url + '/api/v1/repositories/repo_abc/pm-chat/status';
     const status = (text: string, token = true) => fetch(statusUrl, { method: 'POST',

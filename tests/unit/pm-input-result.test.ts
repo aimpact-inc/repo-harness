@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { decodePmInputSettlement } from '../../src/core/board/pm-input-result';
+import { decodePmInputSettlement, decodePmMailboxRouteStatus } from '../../src/core/board/pm-input-result';
 
 test('reclaimed Brain with pending extraction retains reply and operational evidence without marking no-change', () => {
   const ref = 'https://github.com/example/pm/issues/41#issuecomment-8';
@@ -29,4 +29,17 @@ test('only known non-submission and confirmed cleanup can schedule deferral', ()
   expect(decodePmInputSettlement({ ...value, cleanup: 'unknown' })).toBeNull();
   expect(decodePmInputSettlement({ ...value, retry_at: 'invalid' })).toBeNull();
   expect(decodePmInputSettlement({ ...value, pending: {} })).toBeNull();
+});
+
+test('mailbox route projection rejects contradictory, missing and malformed counts', () => {
+  const active = {state:'logical_active',legacy_active:0,legacy_queued:0,legacy_acknowledged:0} as const;
+  expect(decodePmMailboxRouteStatus(active)).toEqual(active);
+  expect(decodePmMailboxRouteStatus({...active,legacy_queued:1})).toBeNull();
+  expect(decodePmMailboxRouteStatus({...active,state:'legacy_reconciliation_pending'})).toBeNull();
+  expect(decodePmMailboxRouteStatus({...active,state:'legacy_reconciliation_pending',legacy_acknowledged:2})).not.toBeNull();
+  expect(decodePmMailboxRouteStatus({...active,state:'identity_mismatch',legacy_active:2})).not.toBeNull();
+  expect(decodePmMailboxRouteStatus({...active,legacy_active:-1})).toBeNull();
+  expect(decodePmMailboxRouteStatus({...active,legacy_active:0.5})).toBeNull();
+  expect(decodePmMailboxRouteStatus({...active,legacy_queued:undefined})).toBeNull();
+  expect(decodePmMailboxRouteStatus({...active,state:'unknown'})).toBeNull();
 });

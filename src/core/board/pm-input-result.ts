@@ -151,10 +151,28 @@ export interface PmThreadEntry {
   readonly prompt: string | null;
   readonly quotes: readonly string[];
 }
+/** Observed mailbox route, not a native-process or cleanup receipt. */
+export interface PmMailboxRouteStatus {
+  readonly state: 'logical_active' | 'logical_not_activated' | 'legacy_reconciliation_pending' | 'identity_mismatch';
+  readonly legacy_active: number;
+  readonly legacy_queued: number;
+  readonly legacy_acknowledged: number;
+}
+export function decodePmMailboxRouteStatus(value: unknown): PmMailboxRouteStatus | null {
+  if (!isRecord(value) || !keys(value, 'legacy_acknowledged,legacy_active,legacy_queued,state')
+    || !['logical_active','logical_not_activated','legacy_reconciliation_pending','identity_mismatch'].includes(value.state as string)) return null;
+  const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  if (!count(value.legacy_active) || !count(value.legacy_queued) || !count(value.legacy_acknowledged)) return null;
+  const legacy = value.legacy_active > 0 || value.legacy_queued > 0 || value.legacy_acknowledged > 0;
+  if (value.state !== 'identity_mismatch' && (value.state === 'legacy_reconciliation_pending') !== legacy) return null;
+  return { state:value.state as PmMailboxRouteStatus['state'], legacy_active:value.legacy_active,
+    legacy_queued:value.legacy_queued, legacy_acknowledged:value.legacy_acknowledged };
+}
 export interface PmThreadView {
   readonly repository_id: string;
   readonly pm_id: string;
   readonly thread_id: 'main';
+  readonly mailbox_route: PmMailboxRouteStatus;
   readonly entries: readonly PmThreadEntry[];
   readonly first_unresolved: PmInputReceipt | null;
   readonly blocked_by_other_identity: boolean;
@@ -195,10 +213,12 @@ export function decodePmInputReceipt(value: unknown): PmInputReceipt | null {
 
 /** Strict bounded transport projection for native-only readers, not another history store. */
 export function decodePmThreadView(value: unknown): PmThreadView | null {
-  if (!isRecord(value) || !keys(value, 'blocked_by_other_identity,entries,first_unresolved,next_before_seq,pm_id,repository_id,thread_id')
+  if (!isRecord(value) || !keys(value, 'blocked_by_other_identity,entries,first_unresolved,mailbox_route,next_before_seq,pm_id,repository_id,thread_id')
     || !repositoryId(value.repository_id) || !pmId(value.pm_id) || value.thread_id !== 'main'
     || typeof value.blocked_by_other_identity !== 'boolean' || (value.next_before_seq !== null && !positive(value.next_before_seq))
     || !Array.isArray(value.entries) || value.entries.length > 100) return null;
+  const mailbox_route = decodePmMailboxRouteStatus(value.mailbox_route);
+  if (mailbox_route === null) return null;
   const same = (receipt: PmInputReceipt) => receipt.repository_id === value.repository_id && receipt.pm_id === value.pm_id;
   const entries: PmThreadEntry[] = [];
   let prior = 0;
@@ -218,7 +238,7 @@ export function decodePmThreadView(value: unknown): PmThreadView | null {
   if (value.first_unresolved !== null && (!first || !same(first) || first.state === 'completed' || first.state === 'cancelled')) return null;
   if (value.blocked_by_other_identity && first !== null) return null;
   if (value.next_before_seq !== null && value.next_before_seq !== entries[0]?.receipt.seq) return null;
-  return { repository_id: value.repository_id, pm_id: value.pm_id, thread_id: 'main', entries,
+  return { repository_id: value.repository_id, pm_id: value.pm_id, thread_id: 'main', mailbox_route, entries,
     first_unresolved: first, blocked_by_other_identity: value.blocked_by_other_identity, next_before_seq: value.next_before_seq as number | null };
 }
 

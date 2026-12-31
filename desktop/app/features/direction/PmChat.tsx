@@ -346,6 +346,17 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
         <Text role="header" class="text-base font-semibold text-strong">{t("pm.title")}</Text>
         <Button testID="pm-fold" size="sm" variant="ghost" onPress={props.onFold}>{t("pm.fold")}</Button>
       </View>
+      <If when={!chat.unread() && chat.view()?.mailbox_route}>
+        {(route) => (
+          <View testID="pm-mailbox-route" class="gap-1">
+            <Text class={`text-xs ${route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch" ? "text-warning-text" : "text-muted-foreground"}`}>{t(`pm.mailbox.route.${route().state}`)}</Text>
+            <If when={route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch"}>
+              <Text class="text-xs text-muted-foreground">{t("pm.mailbox.legacyCounts", { active: route().legacy_active, queued: route().legacy_queued, acknowledged: route().legacy_acknowledged })}</Text>
+              <Text class="text-xs text-muted-foreground">{t("pm.mailbox.manualReconciliation")}</Text>
+            </If>
+          </View>
+        )}
+      </If>
       <If when={chat.view()?.blocked_by_other_identity}>
         <Text testID="pm-other-identity" class="text-xs text-warning-text">{t("pm.thread.otherIdentity")}</Text>
       </If>

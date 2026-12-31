@@ -2,7 +2,7 @@ import { decodePmApprovalOffer, decodePmApprovalReceipt, matchesPmApprovalTarget
 import { Database } from 'bun:sqlite';
 import { decodePmGoalInput } from '../../core/board/pm-goal-input';
 import { canonicalize } from '../../core/evidence/canonical-json';
-import { cancelledPmInput, decodePmInputSettlement, decodePmReceiptSettlement, matchesPmStopTarget, unknownPmInput, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
+import { cancelledPmInput, decodePmInputSettlement, decodePmReceiptSettlement, matchesPmStopTarget, unknownPmInput, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView, type PmMailboxRouteStatus } from '../../core/board/pm-input-result';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { isRecord } from '../../core/evidence/is-record';
 import { publicPmText } from '../../core/security/public-board-text';
@@ -738,18 +738,37 @@ export class MailboxStore {
   /** Explicit verified Supervisor cutover only. Never binds a native session or discards old unread mail. */
   activatePmInbox(scope: Pick<PmInputScope, 'repository_id' | 'repo_key'>, now = new Date().toISOString()): boolean {
     return this.db.transaction(() => {
-      const prior = this.pmInbox(scope.repository_id);
-      if (prior !== null) return prior.repo_key === scope.repo_key && !this.hasLegacyPmRecipient(scope.repository_id);
-      if (this.hasLegacyPmRecipient(scope.repository_id)) return false;
+      const status = this.readPmMailboxRoute(scope);
+      if (status.state === 'logical_active') return true;
+      if (status.state !== 'logical_not_activated') return false;
       this.db.query<null, [string, string, string]>('INSERT INTO pm_inboxes(repository_id,repo_key,activated_at) VALUES(?,?,?)')
         .run(scope.repository_id, scope.repo_key, now);
       return true;
     })();
   }
+  private legacyPmCounts(repositoryId: string): Omit<PmMailboxRouteStatus,'state'> {
+    const counts = this.db.query<Omit<PmMailboxRouteStatus,'state'>,[string]>(`SELECT
+      (SELECT COUNT(*) FROM assignments WHERE repository_id=?1 AND role='orchestrator' AND status='active') AS legacy_active,
+      COUNT(CASE WHEN state='queued' THEN 1 END) AS legacy_queued,
+      COUNT(CASE WHEN state='acknowledged' THEN 1 END) AS legacy_acknowledged
+      FROM messages WHERE recipient_repository_id=?1 AND recipient_kind='seat' AND recipient_role='orchestrator'`).get(repositoryId);
+    if (counts === null) throw new Error('pm_mailbox_route_unreadable');
+    return counts;
+  }
+  private legacyPmPending(counts: Omit<PmMailboxRouteStatus,'state'>): boolean {
+    return counts.legacy_active > 0 || counts.legacy_queued > 0 || counts.legacy_acknowledged > 0;
+  }
   private hasLegacyPmRecipient(repositoryId: string): boolean {
-    return this.db.query<{ present: number }, [string]>(`SELECT 1 AS present FROM assignments WHERE repository_id=?1 AND role='orchestrator' AND status='active'
-      UNION ALL SELECT 1 FROM messages WHERE recipient_repository_id=?1 AND recipient_kind='seat' AND recipient_role='orchestrator'
-      AND state IN ('queued','acknowledged') LIMIT 1`).get(repositoryId) !== null;
+    return this.legacyPmPending(this.legacyPmCounts(repositoryId));
+  }
+  /** This is the current durable route, not proof that a former native process stopped. */
+  readPmMailboxRoute(scope: Pick<PmInputScope,'repository_id'|'repo_key'>): PmMailboxRouteStatus {
+    const counts = this.legacyPmCounts(scope.repository_id);
+    const current = this.pmInbox(scope.repository_id);
+    const state = current !== null && current.repo_key !== scope.repo_key ? 'identity_mismatch'
+      : this.legacyPmPending(counts) ? 'legacy_reconciliation_pending'
+      : current !== null ? 'logical_active' : 'logical_not_activated';
+    return {...counts,state};
   }
   pmInbox(repositoryId: string): PmInboxRoute | null {
     return this.db.query<PmInboxRoute, [string]>('SELECT repository_id,repo_key,activated_at FROM pm_inboxes WHERE repository_id=?').get(repositoryId);
@@ -963,7 +982,7 @@ export class MailboxStore {
     const first = this.firstUnsettledPmInput(scope.repository_id);
     const own = first !== null && samePmIdentity(first, scope);
     return {
-      repository_id: scope.repository_id, pm_id: scope.pm_id, thread_id: 'main',
+      repository_id: scope.repository_id, pm_id: scope.pm_id, thread_id: 'main', mailbox_route: this.readPmMailboxRoute(scope),
       entries, first_unresolved: own ? this.pmReceipt(first, scope) : null,
       blocked_by_other_identity: first !== null && !own,
       next_before_seq: rows.length > 100 ? page[page.length - 1]!.seq : null,

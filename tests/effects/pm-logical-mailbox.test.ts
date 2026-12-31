@@ -147,6 +147,34 @@ test('cancelled linked mail stays unread without automatic re-intake; explicit a
   } finally { store.close(); }
 });
 
+test('logical route status counts exact old PM records without altering them or activating a route', () => {
+  const store = new MailboxStore(':memory:');
+  try {
+    const normal = {state:'logical_not_activated',legacy_active:0,legacy_queued:0,legacy_acknowledged:0} as const;
+    expect(decodePmThreadView(store.readPmThread(scope,null))?.mailbox_route).toEqual(normal);
+    expect(store.pmInbox(scope.repository_id)).toBeNull();
+    const legacy=assignment(store,'orchestrator','orchestrator'), worker=assignment(store,'worker');
+    const send=(message_id:string,recipient=legacy)=>store.insertMessage({message_id,sender_assignment_id:worker.assignment_id,sender_session_id:worker.session_id,
+      recipient,purpose:'report',body:'do not move '+message_id,created_at:at});
+    send('old-queued');send('old-acknowledged');send('old-processed');send('other-worker',worker);
+    store.setMessageState('old-acknowledged','acknowledged');
+    store.setMessageState('old-processed','processed');
+    assignment(store,'orchestrator','orchestrator','202');
+    const before = store.listAllMessages();
+    const status = {state:'legacy_reconciliation_pending',legacy_active:1,legacy_queued:1,legacy_acknowledged:1} as const;
+    expect(decodePmThreadView(store.readPmThread(scope,null))?.mailbox_route).toEqual(status);
+    expect(store.activatePmInbox(scope)).toBe(false);
+    expect(store.pmInbox(scope.repository_id)).toBeNull();
+    expect(store.listAllMessages()).toEqual(before);
+    expect(store.findActiveAssignment(scope.repository_id,'orchestrator','orchestrator')?.assignment_id).toBe(legacy.assignment_id);
+    const fresh={...scope,repository_id:'303'};
+    expect(store.activatePmInbox(fresh)).toBe(true);
+    expect(decodePmThreadView(store.readPmThread(fresh,null))?.mailbox_route).toEqual({...normal,state:'logical_active'});
+    expect(decodePmThreadView(store.readPmThread({...fresh,repo_key:'mismatch'},null))?.mailbox_route).toEqual({...normal,state:'identity_mismatch'});
+    expect(store.activatePmInbox({...fresh,repo_key:'mismatch'})).toBe(false);
+  } finally {store.close();}
+});
+
 test('owner cutover never shadows active legacy PM; only current same-project worker/gatekeeper can send', () => {
   const store=new MailboxStore(':memory:');
   try {
