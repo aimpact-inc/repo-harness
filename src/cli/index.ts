@@ -436,10 +436,10 @@ export function buildProgram(): Command {
         overrides,
       });
       if (result.exitCode === 0) {
-        result.lines.push(updateLeftoverSummary(process.cwd(), rawOpts.cli !== false));
-        result.lines.push(updateRegisteredUpgradeSummary(process.cwd(), rawOpts.cli !== false));
         // Update never moves a host to Desktop by itself.
         if (!cloud && !isDesktopRuntime() && hasDesktopArchive()) result.lines.push(`[update] Desktop is available for this host. To install it: ${desktopInstallerCommand()}`);
+        result.lines.push(updateLeftoverSummary(process.cwd(), rawOpts.cli !== false));
+        result.lines.push(updateRegisteredUpgradeSummary(process.cwd(), rawOpts.cli !== false));
       }
       if (rawOpts.json === true) {
         console.log(JSON.stringify(result, null, 2));
