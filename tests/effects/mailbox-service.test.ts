@@ -3602,6 +3602,14 @@ describe('persistent project PM input queue', () => {
     expect(accepted?.withCurrent(() => 'old')).toBeNull();
     expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
     writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
+    const verifiedOrigin = await verifiedPmInputScope(registration_id, daemon.env, signal);
+    expect(verifiedOrigin?.scope.repository_id).toBe('101');
+    gitExecFileSync(['-C', path, 'remote', 'set-url', 'origin', 'https://github.com/example/replacement.git'], { env: daemon.env });
+    let admitted = false;
+    expect(verifiedOrigin?.withCurrent(() => { admitted = true; return 'accepted'; })).toBeNull();
+    expect(admitted).toBe(false);
+    expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
+    gitExecFileSync(['-C', path, 'remote', 'set-url', 'origin', 'https://github.com/example/pm.git'], { env: daemon.env });
     setRepoHarnessAccessMode(path, 'read_only', { env: daemon.env });
     expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
   });

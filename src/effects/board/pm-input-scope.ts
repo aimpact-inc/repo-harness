@@ -7,9 +7,9 @@ import { sha256Prefixed } from '../../core/evidence/sha256';
 import { isRecord } from '../../core/evidence/is-record';
 import { parseJsonText } from '../../core/evidence/file-syntax';
 import { containsSecret } from '../../core/security/secret-patterns';
-import { resolveGitCommonDirectoryAsync } from '../git/common-directory';
+import { resolveGitCommonDirectory, resolveGitCommonDirectoryAsync } from '../git/common-directory';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
-import { gitExecFile, withoutRepositorySelectingGitEnv } from '../git/runner';
+import { gitExecFile, gitExecFileSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable, repoHarnessCheckoutRejection, withRepoHarnessRegistryAuthorizationLock } from '../repo-registry';
 import { repoHarnessHome } from '../repo-harness-home';
 import { readGhJsonAsync } from './collect-gh';
@@ -84,6 +84,14 @@ export async function verifiedPmInputScope(
       return withRepoHarnessRegistryAuthorizationLock({ env }, current => {
         if (signal.aborted || current.authorizationRevision !== registry.authorizationRevision
           || !current.repos.some(row => row.id === entry.id && row.path === entry.path && row.accessMode === 'read_write')
+          || !registeredRootReadable(entry) || repoHarnessCheckoutRejection(entry.path, clean) !== null) return null;
+        // The provider read was asynchronous; the checkout and effective origin can change
+        // without changing its registered path. Recheck the local binding before the store write.
+        const currentCommon = resolveGitCommonDirectory(entry.path, undefined, 2_000, clean);
+        const currentOrigin = githubRemoteRepository(gitExecFileSync(['remote', 'get-url', 'origin'], {
+          cwd: entry.path, env: clean, timeout: 2_000, encoding: 'utf8',
+        }));
+        if (hostConfigRepositoryKey(currentCommon) !== repoKey || currentOrigin !== origin
           || readPmConfig(root, repoKey)?.config_revision !== pm.config_revision) return null;
         return action(scope);
       });
