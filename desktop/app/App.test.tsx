@@ -1294,8 +1294,8 @@ describe("Batch 3C headless native views", () => {
     await app.press("id:arch-tab-history");
     expect(app.shows("id:arch-history")).toBe(true);
 
-    await app.press("id:arch-tab-direction");
-    expect(app.shows("id:direction-view")).toBe(true);
+    // The whiteboard has its own page.
+    expect(app.shows("id:arch-tab-direction")).toBe(false);
 
     await app.press("id:arch-tab-map");
     expect(app.shows("id:arch-view-modules")).toBe(true);

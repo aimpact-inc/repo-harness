@@ -12,7 +12,7 @@ import {
   type SpawnSyncOptionsWithStringEncoding,
   type SpawnSyncReturns,
 } from 'node:child_process';
-import { parse, resolve } from 'node:path';
+import * as path from 'node:path';
 import {
   currentReadonlyObservation,
   observationExecFileSync,
@@ -335,7 +335,7 @@ export function gitSpawnSync(args: readonly string[], options: GitSpawnOptions =
 function gitEntersDirectory(args: readonly string[], cwd: string | undefined): { readonly argv: string[]; readonly cwd: string | undefined } {
   return cwd === undefined
     ? { argv: [...args], cwd }
-    : { argv: ['-C', resolve(cwd), ...args], cwd: parse(process.execPath).root };
+    : { argv: ['-C', path.resolve(cwd), ...args], cwd: path.parse(process.execPath).root };
 }
 
 export function spawnGit(args: readonly string[], options: Omit<SpawnOptions, 'cwd'> & { readonly cwd?: string } & GitCallFields = {}): ChildProcess {
