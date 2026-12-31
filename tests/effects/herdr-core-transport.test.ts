@@ -10,7 +10,7 @@ import {
   seatLoginShell, withPendingTabPlacements, type HerdrAppTab, type ResolveRepositorySpaceOptions,
 } from '../../src/effects/terminal/herdr-app';
 import {
-  attentionHostPorts, boardHostPorts, boardSeatTerminals,
+  attentionHostPorts, boardHostPorts, boardSeatTerminals, isLeftoverShell,
 } from '../../src/effects/terminal/herdr-board-ports';
 import {
   HerdrCoreError, hcEvents, hcGet, hcKill, hcKillAsync, hcLabel, hcList, hcListAsync, hcListTerminals,
@@ -469,6 +469,14 @@ posixTest('acting on one terminal: send, keys, read, wait, kill and rm check it 
   expect(await hcSendAsync('t4', 'hello', options)).toEqual({ started: true, turn: 3 });
   expect(await hcKillAsync('t4', options)).toMatchObject({ state: 'finished', reason: 'killed' });
   expect(act.argv().slice(before)).toEqual([...GET, 'send', '--json', '--', 't4', 'hello', ...GET, 'kill', '--json', '--', 't4']);
+});
+
+test('the shell that an ended agent leaves is known in one and in two login shells', () => {
+  const foreground = (pid: number, name: string, ...argv: string[]) => ({ foreground: { pid, name, argv: [name, ...argv], cwd: '/w' } });
+  // The terminal has pid 9. A new tab wraps the login shell of the seat in one of its own, so the open shell has another pid.
+  expect([foreground(9, '/bin/zsh', '-li'), foreground(12, 'zsh', '-li'), foreground(9, '-zsh')].map(isLeftoverShell)).toEqual([true, true, true]);
+  // The agent runs, a shell still starts it, or hc names no process.
+  expect([foreground(12, 'claude'), foreground(9, '/bin/zsh', '-lic', '"$@"', '/bin/zsh', 'claude'), foreground(9, '/bin/sh', '-c', 'exec claude'), { foreground: null }].map(isLeftoverShell)).toEqual([false, false, false, false]);
 });
 
 posixTest('timeout: a hung hc is killed at the transport timeout', async () => {
