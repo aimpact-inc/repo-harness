@@ -366,6 +366,8 @@ describe('environment chat contract', () => {
       ['see `password:!@#$`', 'see `password:[REDACTED]`'],
       ['{password: ${PW:-hunter2}, a: b}', '{password: [REDACTED], a: b}'],
       ['{password: ${PW}, token: hunter2}', '{password: ${PW}, token: [REDACTED]}'],
+      ['see `Authorization: a hunter2`', 'see `Authorization: [REDACTED]`'],
+      ['x-api-key: [a\n  hunter2]\nb: c', 'x-api-key: [REDACTED]\nb: c'],
       ['x-api-key: |#hunter2', 'x-api-key: [REDACTED]'],
       ['x-api-key: | # hunter2', 'x-api-key: [REDACTED]'],
       [`ab''", env._authToken = '# hunter2:' }`, `ab''", env._authToken = '[REDACTED]' }`],

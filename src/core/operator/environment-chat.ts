@@ -439,9 +439,11 @@ function bareName(text: string): string {
   return text.slice(start);
 }
 
+/** True for a value that is only a reference or a placeholder. `[a` and `b]` on two lines are not a placeholder. */
+const isReference = (value: string) => HEADER_VALUE_REFERENCE.test(value) && !/[<[][^\]>]*\n/u.test(value);
 const MEMBER = /^(?:[a-z_$][\w$]*\??\.)+(?<last>[a-z_$][\w$]*)[,;)]*$/iu;
 /** True for a value without quotes that is not a credential: also a bracket that opens a block. In code, `options.token` is a name. */
-const readable = (value: string) => /^[[{(|>]?$/u.test(value) || PLAIN_VALUE.test(value) || HEADER_VALUE_REFERENCE.test(value.replace(/[,;]$/u, '')) || secretName(MEMBER.exec(value)?.groups!.last ?? '');
+const readable = (value: string) => /^[[{(|>]?$/u.test(value) || PLAIN_VALUE.test(value) || isReference(value.replace(/[,;]$/u, '')) || secretName(MEMBER.exec(value)?.groups!.last ?? '');
 
 /** The path mask takes the backslash of `\\"/a/b\\" -u user:x`, so the curl rule also reads each such command in the first text. */
 function curlSpans(text: string): RedactionSpan[] {
@@ -714,7 +716,7 @@ function entrySpans(text: string): RedactionSpan[] {
     budget -= view.length;
     if (budget < 0) return;
     const hide = (name: string, start: number, value: string, literal = false) => {
-      if (/^["'\s]*$/u.test(value) || !literal && HEADER_VALUE_REFERENCE.test(value)) return;
+      if (/^["'\s]*$/u.test(value) || !literal && isReference(value)) return;
       const scheme = /auth|^x-/iu.test(name) ? HEADER_SCHEME.exec(value)?.[0].length ?? 0 : 0;
       spans.push({ start: at[start + scheme]!, end: at[start + value.length]! });
     };
@@ -797,7 +799,7 @@ function entrySpans(text: string): RedactionSpan[] {
       if (!secretName(name) || around(start - 1) > 0) continue;
       const value = view.slice(start).split('`', 1)[0]!.split('\n', 1)[0]!.trimEnd();
       if (HEADER_PLAIN.test(value)) continue;
-      if (name.includes('-') || (!readable(value) || /^(?:[A-Z]|authorization$)/u.test(name)) && HEADER_WORD.test(value) || /^[^A-Z].*:[ \t]+$/u.test(match[0].slice(1).trimStart()) && !readable(value) && !PROSE.test(value)) hide(name, start, value);
+      if (/-|^authorization$/iu.test(name) || (!readable(value) || /^(?:[A-Z]|authorization$)/u.test(name)) && HEADER_WORD.test(value) || /^[^A-Z].*:[ \t]+$/u.test(match[0].slice(1).trimStart()) && !readable(value) && !PROSE.test(value)) hide(name, start, value);
     }
 
     for (const { start, end } of unsure) {
