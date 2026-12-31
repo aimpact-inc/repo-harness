@@ -576,7 +576,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
         { path: "tasks/workstreams/**/*.md", purpose: "capability-workstream", char_budget: 1200 },
         { path: "docs/reference-configs/*.md", purpose: "deep-doc", char_budget: 900 },
       ], budgets: { root_total_chars: 12000, per_discoverable_file_chars: 1200 } };
-      const generatedMap = `${JSON.stringify(map)}\n`;
+      const generatedMap = `${JSON.stringify({ version: 1, root_context_files: ["CLAUDE.md", "AGENTS.md", "docs/spec.md", ".ai/context/capabilities.json", ".ai/harness/policy.json"], discoverable_contexts: [] }, null, 2)}\n`;
       write(".ai/context/context-map.json", generatedMap);
       write(".ai/harness/runs/.gitkeep", "");
       const kept = {
@@ -607,6 +607,10 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
       // One hand-written entry, key or value keeps the whole file, and the plan reports it.
       const [entry] = map.discoverable_contexts;
       for (const [path, content] of [
+        [".ai/context/context-map.json", map],
+        [".ai/context/context-map.json", { ...map, budgets: { ...map.budgets, root_total_chars: 99999 } }],
+        [".ai/context/context-map.json", { ...map, discoverable_contexts: [{ ...entry, char_budget: 12345 }] }],
+        [".ai/context/context-map.json", { ...JSON.parse(generatedMap), version: 2 }],
         [".ai/context/context-map.json", { ...map, discoverable_contexts: [{ ...entry, purpose: "team-runbook" }] }],
         [".ai/context/context-map.json", { ...map, discoverable_contexts: [{ ...entry, owner_note: "ask Kim" }] }],
         [".ai/context/context-map.json", { ...map, discoverable_contexts: [{ ...entry, path: "docs/team-runbook.md", purpose: "deep-doc" }] }],
@@ -614,7 +618,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
         [".ai/context/context-map.json", { ...map, root_context_files: ["CLAUDE.md", "docs/team-rules.md"] }],
         [".ai/context/context-map.json", { ...map, owner_notes: "keep" }],
       ] as const) {
-        write(path, `${JSON.stringify(content)}\n`);
+        write(path, `${JSON.stringify(content, null, 2)}\n`);
         commitAll();
         const leftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: repo, packageRoot: ROOT, installOwnership: () => () => null }).items;
         expect(leftovers.filter((item) => item.path === join(repo, path)).map((item) => item.action), JSON.stringify(content)).toEqual(["report"]);
