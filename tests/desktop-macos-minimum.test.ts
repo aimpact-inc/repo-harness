@@ -14,7 +14,7 @@ beforeEach(() => {
 afterEach(() => rmSync(app, { recursive: true, force: true }));
 
 /** A Mach-O file with one LC_UUID and then, unless null, its LC_BUILD_VERSION. */
-function thin(minimum: [number, number] | null): Buffer {
+function thin(minimum: [number, number, number?] | null): Buffer {
   const bytes = Buffer.alloc(32 + 24 + 24);
   bytes.writeUInt32LE(0xfeedfacf, 0);
   bytes.writeUInt32LE(minimum ? 2 : 1, 16);
@@ -24,7 +24,7 @@ function thin(minimum: [number, number] | null): Buffer {
     bytes.writeUInt32LE(0x32, 56);
     bytes.writeUInt32LE(24, 60);
     bytes.writeUInt32LE(1, 64);
-    bytes.writeUInt32LE((minimum[0] << 16) | (minimum[1] << 8), 68);
+    bytes.writeUInt32LE((minimum[0] << 16) | (minimum[1] << 8) | (minimum[2] ?? 0), 68);
     bytes.writeUInt32LE(26 << 16, 72); // the SDK, which must not count
   }
   return bytes;
@@ -58,6 +58,10 @@ test('a newer file is refused by name, also as one slice of a universal file', (
   put('both', fat(thin([26, 0]), thin([11, 0])));
   expect(() => checkMacosMinimum(app, '14.0')).toThrow(/late \(14\.2\)/);
   expect(() => checkMacosMinimum(app, '14.0')).toThrow(/both \(26\.0\)/);
+  put('late', thin([14, 0, 1]));
+  put('both', thin([14, 0]));
+  expect(() => checkMacosMinimum(app, '14.0')).toThrow(/late \(14\.0\.1\)/);
+  expect(() => checkMacosMinimum(app, '14.0.1')).not.toThrow();
 });
 
 test('a Mach-O file without a version, and an app without a Mach-O file, are refused', () => {

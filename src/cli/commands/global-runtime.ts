@@ -2,11 +2,12 @@ import { requireHome } from "../../effects/repo-harness-home";
 import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { importBunBootstrapRecord } from "../../effects/host-config/tools";
 import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
+import { desktopInstallerCommand, hasDesktopArchive, isDesktopRuntime } from "../installer/desktop";
 import { PACKAGE_ROOT } from "../installer/package-root";
 import { bunGlobalPackageRoot } from "../installer/skill-projection";
 import { installPiPackage, retirePiAntigravityAcpPackage } from '../installer/pi-package';
 import { migrateSeatsConfiguration } from '../../effects/board/seats-dispatch/seats-migration';
-import { delimiter, dirname, join } from "path";
+import { delimiter } from "path";
 import { applyGlobalContextRefresh, globalRuntimeContextHosts, preflightGlobalContextRefresh } from "../installer/global-context";
 import { syncCrossReviewSkills } from "./init";
 import { hasRecordedAntigravityState } from "../installer/targets/antigravity";
@@ -186,8 +187,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   steps.push(protectedHelperPlatform);
   if (protectedHelperPlatform.status === 'failed') return finalizeRuntimeResult(steps);
 
-  // Desktop ships Bun in its own bin directory. Its CLI and archctx change with the app.
-  const desktop = dirname(process.execPath) === join(sourceRoot, "bin");
+  const desktop = isDesktopRuntime(sourceRoot);
   if (!desktop && opts.installCli !== false) {
     const install = installCli(sourceRoot, cwd, bunExecutable, env, opts.installSpec);
     steps.push(install);
@@ -205,13 +205,16 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   }
   else {
     const version = packageVersion(sourceRoot);
-    const requested = opts.installSpec?.match(/^repo-harness@(\d.*)$/)?.[1];
-    if (desktop && requested !== undefined && requested !== version) {
-      steps.push({ step: "install repo-harness CLI", status: "failed",
-        detail: `Desktop supplies rh ${version}. To get ${requested}, run the Desktop installer with REPO_HARNESS_VERSION=${requested}.` });
+    const requested = opts.installSpec?.replace(/^repo-harness@/, '');
+    if (desktop && requested !== undefined && requested !== 'latest' && requested !== version) {
+      const instead = /^\d+\.\d+\.\d+$/.test(requested)
+        ? `To get ${requested}, run the Desktop installer with REPO_HARNESS_VERSION=${requested}`
+        : `Desktop has no ${requested} version. To get the latest release, run the Desktop installer`;
+      steps.push({ step: "install repo-harness CLI", status: "failed", detail: `Desktop supplies rh ${version}. ${instead}: ${desktopInstallerCommand()}` });
       return finalizeRuntimeResult(steps);
     }
-    steps.push({ step: "install repo-harness CLI", status: "skipped", detail: desktop ? `Desktop supplies rh ${version}` : "disabled" });
+    steps.push({ step: "install repo-harness CLI", status: "skipped",
+      detail: desktop ? `Desktop supplies rh ${version}. The Desktop installer updates it: ${desktopInstallerCommand()}` : "disabled" });
     if (updateMode && opts.installSpec) steps.push(reconcileManagedRuntime(cwd, bunExecutable, env, opts.installSpec, plugins, !desktop));
     if (updateMode && steps.some((step) => step.status === "failed")) return finalizeRuntimeResult(steps);
   }

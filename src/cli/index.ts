@@ -14,6 +14,7 @@ import { hostConfigPaths } from '../effects/host-config/store';
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
 import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, previewRuntimeBlocks, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
+import { desktopInstallerCommand, hasDesktopArchive, isDesktopRuntime } from './installer/desktop';
 import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
 import { prepareHostState, withHostStateLock } from './installer/host-state';
 import { PLUGIN_IDS, type PluginId } from '../core/skill-surface/plugin-manifest';
@@ -437,6 +438,8 @@ export function buildProgram(): Command {
       if (result.exitCode === 0) {
         result.lines.push(updateLeftoverSummary(process.cwd(), rawOpts.cli !== false));
         result.lines.push(updateRegisteredUpgradeSummary(process.cwd(), rawOpts.cli !== false));
+        // Update never moves a host to Desktop by itself.
+        if (!cloud && !isDesktopRuntime() && hasDesktopArchive()) result.lines.push(`[update] Desktop is available for this host. To install it: ${desktopInstallerCommand()}`);
       }
       if (rawOpts.json === true) {
         console.log(JSON.stringify(result, null, 2));

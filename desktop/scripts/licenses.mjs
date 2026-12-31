@@ -7,6 +7,24 @@ const NAME = /^(licen[sc]e|copying|copyright|notice|unlicense|third[-_]party)/i;
 const TEXT = /^(licen[sc]e|copying|unlicen[sc]e)/i;
 // The app draws these icons, so their files must be there and not only an SPDX name.
 const REQUIRED = { "kubai-icons-nsh": ["LICENSE", "THIRD-PARTY-NOTICES.txt"] };
+const FONT = /SIL OPEN FONT LICENSE Version 1\.1[\s\S]+Permission is hereby granted, free of charge/;
+/**
+ * What the app carries without a package: Bun and the fonts. Each file must hold its license, and the check reads this
+ * list and not the source directory. Bun ships its notices without a license text, and names MIT for itself, LGPL-2 for
+ * JavaScriptCore and LGPL-2.1 for TinyCC, which it links statically.
+ */
+const MATERIALS = [
+  {
+    name: "Bun", version: Bun.version, license: "MIT", source: "https://github.com/oven-sh/bun",
+    files: { "Bun-LICENSE.md": /Bun itself is MIT-licensed[\s\S]+JavaScriptCore/ },
+    standard: { "MIT": /Permission is hereby granted, free of charge/, "LGPL-2.0-only": /GNU LIBRARY GENERAL PUBLIC LICENSE\s+Version 2,/, "LGPL-2.1-only": /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 2\.1,/ },
+  },
+  { name: "IBMPlexSans", license: "OFL-1.1", files: { "IBMPlexSans-OFL.txt": FONT } },
+  { name: "JetBrainsMono", license: "OFL-1.1", files: { "JetBrainsMono-OFL.txt": FONT } },
+  { name: "SpaceGrotesk", license: "OFL-1.1", files: { "SpaceGrotesk-OFL.txt": FONT } },
+];
+const spdx = id => join(desktop, "licenses/spdx", `${id}.txt`);
+const materialFiles = ({ name, files, standard = {} }) => ({ ...files, ...Object.fromEntries(Object.entries(standard).map(([id, text]) => [`${name}-LICENSE-${id}.txt`, text])) });
 
 function licenseFiles(dir) {
   // nsh-design keeps the licenses of its fonts and icons beside the generated files.
@@ -65,14 +83,21 @@ export function npmPackages(root) {
 // NSH generates this Cargo workspace for the native modules and builds the release runner from it.
 const workspace = join(desktop, ".nsh/rust/Cargo.toml");
 
-/** The standard text for a package that names its license and ships no text. Null when `licenses/spdx` has no text for it. */
+/**
+ * The standard text for a package that names its license and ships no text. A choice (`OR`, `/`) needs one of its licenses,
+ * and `AND` needs each of them. Null when `licenses/spdx` lacks a text.
+ */
 function standardText({ name, version, license, source, authors }) {
-  const id = String(license ?? "").match(/[\w.+-]+/g)?.find(word => existsSync(join(desktop, "licenses/spdx", `${word}.txt`)));
-  if (!id) return null;
-  return { file: `LICENSE-${id}.txt`, text: [
+  const expression = String(license ?? "").replace(/ WITH [\w.-]+/g, "");
+  const ids = part => part.match(/[\w.+-]+/g)?.filter(word => word !== "AND" && word !== "OR") ?? [];
+  // With both operators and parentheses, every license counts.
+  const choices = /\bAND\b/.test(expression) && expression.includes("(") ? [ids(expression)] : expression.split(/ OR |\//).map(ids);
+  const chosen = choices.find(choice => choice.length && choice.every(id => existsSync(spdx(id))));
+  if (!chosen) return null;
+  return { file: `LICENSE-${chosen.join("+")}.txt`, text: [
     `${name} ${version} names the license "${license}" and ships no license text.`,
     ...(authors?.length ? [`Authors: ${authors.join(", ")}`] : []), ...(source ? [`Source: ${source}`] : []),
-    `The standard text of ${id} follows.`, "", readFileSync(join(desktop, "licenses/spdx", `${id}.txt`), "utf8"),
+    ...chosen.flatMap(id => [`The standard text of ${id} follows.`, "", readFileSync(spdx(id), "utf8")]),
   ].join("\n") };
 }
 
@@ -93,15 +118,18 @@ export function writeLicenses(out, runtime, packages = [...cargoPackages(workspa
     }
     return { ...pkg, files: copied };
   });
-  // Bun and the fonts have no package that carries their license.
-  for (const file of ownTexts()) {
-    copyFileSync(join(desktop, "licenses", file), join(out, file));
-    index.push({ kind: "file", name: file.replace(/-(LICENSE|OFL)\..+$/, ""), files: [file] });
+  for (const { files, standard = {}, ...material } of MATERIALS) {
+    for (const file of Object.keys(files)) copyFileSync(join(desktop, "licenses", file), join(out, file));
+    for (const id of Object.keys(standard)) {
+      writeFileSync(join(out, `${material.name}-LICENSE-${id}.txt`), [
+        `${material.name} ${material.version} ships no text of ${id}. ${Object.keys(files)[0]} says what the license covers.`,
+        `Source: ${material.source}`, `The standard text of ${id} follows.`, "", readFileSync(spdx(id), "utf8"),
+      ].join("\n"));
+    }
+    index.push({ kind: "file", ...material, files: Object.keys(materialFiles({ ...material, files, standard })) });
   }
   writeFileSync(join(out, "index.json"), JSON.stringify(index, null, 1) + "\n");
 }
-
-const ownTexts = () => readdirSync(join(desktop, "licenses"), { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
 
 /** Every package directory below `root`, found from the files and not from the dependency graph that wrote the index. */
 function installedPackages(root) {
@@ -124,7 +152,12 @@ export function checkLicenses(out, runtime) {
     const present = index.filter(pkg => pkg.name === name).flatMap(pkg => pkg.files.map(file => basename(file)));
     for (const file of files) if (!present.includes(file)) missing.push(`${name}/${file}`);
   }
-  for (const file of ownTexts()) if (!existsSync(join(out, file))) missing.push(file);
+  for (const material of MATERIALS) {
+    if (!index.some(pkg => pkg.kind === "file" && pkg.name === material.name)) missing.push(`an entry for ${material.name}`);
+    for (const [file, text] of Object.entries(materialFiles(material))) {
+      if (!existsSync(join(out, file)) || !text.test(readFileSync(join(out, file), "utf8"))) missing.push(file);
+    }
+  }
   if (missing.length) throw new Error(`The archive has no license file: ${[...new Set(missing)].join(", ")}`);
   console.log(`Verified the licenses of ${index.length} bundled packages`);
 }

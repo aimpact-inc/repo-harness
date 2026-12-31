@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error The Desktop scripts are plain JavaScript.
@@ -51,4 +51,39 @@ test('a listed file that the archive lost is refused', () => {
   write();
   rmSync(join(out, 'npm/@scope+native-1.0.0/LICENSE-MIT.txt'));
   expect(() => checkLicenses(out, root)).toThrow('npm/@scope+native-1.0.0/LICENSE-MIT.txt');
+});
+
+test('Bun and the fonts carry their license texts, and the check does not take the list from the source directory', () => {
+  write();
+  expect(readFileSync(join(out, 'Bun-LICENSE-MIT.txt'), 'utf8')).toContain('Permission is hereby granted, free of charge');
+  expect(readFileSync(join(out, 'Bun-LICENSE.md'), 'utf8')).toContain('Linked libraries');
+  const index = JSON.parse(readFileSync(join(out, 'index.json'), 'utf8')) as { kind: string; name: string; files: string[] }[];
+  const files = index.filter(entry => entry.kind === 'file').flatMap(entry => entry.files);
+  expect([...files].sort()).toEqual(readdirSync(out).filter(name => /\.(txt|md)$/.test(name)).sort());
+  // Every text that this repository keeps is in use.
+  for (const name of readdirSync(join(import.meta.dir, '../desktop/licenses'))) if (name !== 'spdx') expect(files).toContain(name);
+  for (const file of files) {
+    const text = readFileSync(join(out, file), 'utf8');
+    writeFileSync(join(out, file), 'Bun itself is MIT-licensed.\n');
+    expect(() => checkLicenses(out, root), file).toThrow(file);
+    writeFileSync(join(out, file), text);
+  }
+  expect(() => checkLicenses(out, root)).not.toThrow();
+});
+
+test('a license with AND needs each text, and a choice needs one', () => {
+  const bare = (license: string) => install('bare', { license, optionalDependencies: { '@scope/native': '1' } });
+  bare('MIT AND BSD-3-Clause');
+  write();
+  const both = readFileSync(join(out, 'npm/bare-1.0.0/LICENSE-MIT+BSD-3-Clause.txt'), 'utf8');
+  expect(both).toContain('Permission is hereby granted, free of charge');
+  expect(both).toContain('Redistributions in binary form');
+  rmSync(out, { recursive: true });
+  bare('LicenseRef-Unknown OR MIT');
+  write();
+  expect(() => checkLicenses(out, root)).not.toThrow();
+  rmSync(out, { recursive: true });
+  bare('MIT AND LicenseRef-Unknown');
+  write();
+  expect(() => checkLicenses(out, root)).toThrow('a license text for bare 1.0.0');
 });

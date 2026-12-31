@@ -1,10 +1,30 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { spawnSync } from "child_process";
 import { join } from "path";
 
 const ROOT = join(import.meta.dir, "..");
+// No release has an archive for Linux or Windows on arm64.
+const SUPPORTED = process.platform === "darwin" || process.arch === "x64";
+
+/**
+ * A `curl` that answers from files. The first call resolves the latest release to `latest`. A later call copies the file
+ * that the address ends with from `served`, and fails without one.
+ */
+function fakeCurl(home: string, latest: string): string {
+  const served = join(home, "served");
+  mkdirSync(served);
+  writeFileSync(join(home, "curl"), `#!/bin/sh
+echo "$*" >> "$HOME/requests"
+case "$*" in *url_effective*) printf %s '${latest}'; exit 0 ;; esac
+for url; do case "$url" in https://*) break ;; esac; done
+while [ "$1" != "-o" ]; do shift; done
+cp "$HOME/served/\${url##*/}" "$2"
+`, { mode: 0o755 });
+  return served;
+}
+const RELEASES = "https://github.com/aimpact-inc/repo-harness/releases";
 
 describe("Desktop terminal installer", () => {
   test.skipIf(process.platform === "win32")("selects a pinned native archive without changing the host", () => {
@@ -13,6 +33,11 @@ describe("Desktop terminal installer", () => {
       const env = { HOME: home, PATH: "/usr/bin:/bin", REPO_HARNESS_DRY_RUN: "1", REPO_HARNESS_VERSION: "0.46.0" };
       const args = [join(ROOT, "install.sh")];
       const result = spawnSync("sh", args, { encoding: "utf8", env });
+      if (!SUPPORTED) {
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain("No Desktop archive for");
+        return;
+      }
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toMatch(/releases\/download\/v0\.46\.0\/repo-harness-desktop-(macos|linux)-(x64|arm64)\.tar\.gz/);
       expect(existsSync(join(home, ".bun"))).toBe(false);
@@ -20,20 +45,36 @@ describe("Desktop terminal installer", () => {
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
-  test.skipIf(process.platform === "win32")("refuses a damaged archive before unpacking or changing an existing installation", () => {
+  test.skipIf(process.platform === "win32" || !SUPPORTED)("refuses a damaged archive before unpacking or changing an existing installation", () => {
     const home = mkdtempSync(join(tmpdir(), "rh-desktop-checksum-"));
     try {
-      writeFileSync(join(home, "curl"), `#!/bin/sh
-while [ "$1" != "-o" ]; do shift; done
-echo bad > "$2"
-`, { mode: 0o755 });
+      const served = fakeCurl(home, `${RELEASES}/tag/v0.46.0`);
+      for (const os of ["linux-x64", "macos-x64", "macos-arm64"]) {
+        writeFileSync(join(served, `repo-harness-desktop-${os}.tar.gz`), "bad");
+        writeFileSync(join(served, `repo-harness-desktop-${os}.tar.gz.sha256`), "0".repeat(64));
+      }
       const marker = join(home, "unpacked");
       writeFileSync(join(home, "tar"), '#!/bin/sh\ntouch "$HOME/unpacked"\n', { mode: 0o755 });
       const env = { HOME: home, PATH: `${home}:/usr/bin:/bin`, REPO_HARNESS_DESKTOP_DIR: home };
       const result = spawnSync("sh", [join(ROOT, "install.sh")], { encoding: "utf8", env, timeout: 10000 });
       expect(result.status).toBe(1);
+      expect(result.stderr).toContain("checksum mismatch");
       expect(existsSync(marker)).toBe(false);
       expect(existsSync(join(home, ".bun"))).toBe(false);
+      // Both downloads name the release that was the latest one at the start.
+      const requests = readFileSync(join(home, "requests"), "utf8").trim().split("\n");
+      expect(requests).toHaveLength(3);
+      for (const request of requests.slice(1)) expect(request).toContain(`${RELEASES}/download/v0.46.0/repo-harness-desktop-`);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test.skipIf(process.platform === "win32" || !SUPPORTED)("stops when the latest release has no readable version", () => {
+    const home = mkdtempSync(join(tmpdir(), "rh-desktop-latest-"));
+    try {
+      fakeCurl(home, RELEASES);
+      const result = spawnSync("sh", [join(ROOT, "install.sh")], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, REPO_HARNESS_DESKTOP_DIR: home } });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Cannot read a release version");
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
@@ -68,10 +109,11 @@ echo bad > "$2"
         ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(ROOT, "install.ps1")],
         { cwd: ROOT, encoding: "utf-8", env: { ...process.env, REPO_HARNESS_DRY_RUN: "1" } },
       );
-      expect(dryRun.status, dryRun.stderr).toBe(0);
-      expect(dryRun.stdout).toContain("DRY RUN:");
-      expect(dryRun.stdout).toContain("repo-harness-desktop-windows-x64.zip");
-      // No release has an archive for Windows on arm64.
+      if (SUPPORTED) {
+        expect(dryRun.status, dryRun.stderr).toBe(0);
+        expect(dryRun.stdout).toContain("DRY RUN:");
+        expect(dryRun.stdout).toContain("repo-harness-desktop-windows-x64.zip");
+      } else expect(dryRun.stderr).toContain("No Desktop archive");
       const arm = spawnSync(
         "powershell.exe",
         ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(ROOT, "install.ps1")],
@@ -82,14 +124,14 @@ echo bad > "$2"
     }
   });
 
-  test.skipIf(process.platform === "win32")("a release without a Desktop archive names the CLI installation", () => {
+  test.skipIf(process.platform === "win32" || !SUPPORTED)("a failed download asks for a new try, and names the CLI only for a host without Desktop", () => {
     const home = mkdtempSync(join(tmpdir(), "rh-desktop-missing-"));
     try {
-      writeFileSync(join(home, "curl"), "#!/bin/sh\nexit 22\n", { mode: 0o755 });
+      fakeCurl(home, `${RELEASES}/tag/v0.45.0`);
       const result = spawnSync("sh", [join(ROOT, "install.sh")], { encoding: "utf8", env: { HOME: home, PATH: `${home}:/usr/bin:/bin`, REPO_HARNESS_DESKTOP_DIR: home } });
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("Nothing was installed.");
-      expect(result.stderr).toContain("bun add -g repo-harness && rh install");
+      expect(result.stderr).toContain("of release 0.45.0. Nothing was installed. Run this installer again.");
+      expect(result.stderr).toContain("for a host without Desktop: bun add -g repo-harness && rh install");
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 

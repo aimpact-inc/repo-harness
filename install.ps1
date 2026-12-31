@@ -134,13 +134,26 @@ if ($PackageVersion -eq "latest") {
 } else {
   throw "Expected a release version such as 0.46.0"
 }
-$Cli = "Install the CLI with Bun: bun add -g repo-harness; rh install"
+$Cli = "The CLI alone, for a host without Desktop: bun add -g repo-harness; rh install"
 if ((Get-NodeBootstrapArch) -ne "x64") { throw "No Desktop archive for Windows on arm64. $Cli" }
 $Asset = "repo-harness-desktop-windows-x64.zip"
 $Destination = Join-Path $env:LOCALAPPDATA "Programs\Repo Harness"
 if ($env:REPO_HARNESS_DRY_RUN -eq "1") {
   Write-Host "DRY RUN: $Url/$Asset -> $Destination"
   return
+}
+# One release for all downloads, also when a new one appears between them.
+if ($PackageVersion -eq "latest") {
+  try {
+    $Response = (Invoke-WebRequest -UseBasicParsing -Method Head -Uri "$Base/latest").BaseResponse
+  } catch {
+    throw "Cannot find the latest release: $($_.Exception.Message) Nothing was installed. Run this installer again."
+  }
+  # Windows PowerShell and PowerShell 7 name the final address differently.
+  $Final = if ($Response.ResponseUri) { $Response.ResponseUri } else { $Response.RequestMessage.RequestUri }
+  if ("$Final" -notmatch '/v([0-9]+\.[0-9]+\.[0-9]+)$') { throw "Cannot read a release version from $Final. Nothing was installed." }
+  $PackageVersion = $Matches[1]
+  $Url = "$Base/download/v$PackageVersion"
 }
 $Work = Join-Path ([IO.Path]::GetTempPath()) ("rh-desktop-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $Work | Out-Null
@@ -150,7 +163,7 @@ try {
     Invoke-WebRequest -UseBasicParsing -Uri "$Url/$Asset.sha256" -OutFile "$Zip.sha256"
     Invoke-WebRequest -UseBasicParsing -Uri "$Url/$Asset" -OutFile $Zip
   } catch {
-    throw "Cannot download $Asset for ${PackageVersion}: $($_.Exception.Message) Nothing was installed. Releases before 0.46.0 have no Desktop archive. $Cli"
+    throw "Cannot download $Asset of release ${PackageVersion}: $($_.Exception.Message) Nothing was installed. Run this installer again. Releases before 0.46.0 have no Desktop archive. $Cli"
   }
   if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash -ne (Get-Content "$Zip.sha256" -Raw).Trim()) {
     throw "Desktop archive checksum mismatch"
@@ -158,7 +171,7 @@ try {
   Expand-Archive -LiteralPath $Zip -DestinationPath $Work
   $Runtime = Join-Path $Work "Repo Harness\rh"
   $env:REPO_HARNESS_NODE_BIN = Install-CompatibleNode
-  & "$Runtime\bin\bun.exe" --no-install --no-env-file "$Runtime\desktop\install-host.mjs" $Destination
+  & "$Runtime\bin\bun.exe" --no-install --no-env-file "$Runtime\desktop\install-host.mjs" $Destination $PackageVersion
   if ($LASTEXITCODE -ne 0) { throw "Desktop integration failed" }
 } finally {
   Remove-Item -LiteralPath $Work -Recurse -Force

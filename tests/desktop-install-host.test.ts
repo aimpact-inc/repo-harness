@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -69,8 +69,8 @@ function stageApp(version: string): void {
   }
 }
 
-function install({ preload = [] as string[], extra = {} as NodeJS.ProcessEnv } = {}): { status: number | null; output: string } {
-  const result = spawnSync(process.execPath, ["--no-install", "--no-env-file", ...preload, join(runtime, "desktop/install-host.mjs"), target], { encoding: "utf8", env: { ...env(), ...extra }, cwd: home });
+function install({ preload = [] as string[], extra = {} as NodeJS.ProcessEnv, release = [] as string[] } = {}): { status: number | null; output: string } {
+  const result = spawnSync(process.execPath, ["--no-install", "--no-env-file", ...preload, join(runtime, "desktop/install-host.mjs"), target, ...release], { encoding: "utf8", env: { ...env(), ...extra }, cwd: home });
   return { status: result.status, output: result.stdout + result.stderr };
 }
 
@@ -90,7 +90,10 @@ function pack(name: string, write: (root: string) => void): string {
 }
 
 function installGlobalCli(): void {
-  bunGlobal("add", "-g", pack("other", root => writeFileSync(join(root, "package.json"), '{"name":"other","version":"1.0.0"}')));
+  bunGlobal("add", "-g", pack("other", root => {
+    writeFileSync(join(root, "package.json"), '{"name":"other","version":"1.0.0","bin":{"other":"index.js"}}');
+    writeFileSync(join(root, "index.js"), '#!/usr/bin/env bun\nconsole.log("other");\n');
+  }));
   bunGlobal("add", "-g", pack("cli", root => writeCli(root, "0.45.0")));
 }
 
@@ -106,11 +109,43 @@ function snapshot(root = join(home, ".bun")): string[] {
   });
 }
 
-function rh(): string {
+function command(name: string): string {
   const result = WINDOWS
-    ? spawnSync("cmd.exe", ["/d", "/c", "rh", "--version"], { encoding: "utf8", env: { ...env(), PATH: `${bin};${process.env.PATH}` } })
-    : spawnSync(join(bin, "rh"), ["--version"], { encoding: "utf8", env: env() });
-  return result.stdout.trim();
+    ? spawnSync("cmd.exe", ["/d", "/c", name, "--version"], { encoding: "utf8", env: { ...env(), PATH: `${bin};${process.env.PATH}` } })
+    : spawnSync(join(bin, name), ["--version"], { encoding: "utf8", env: env() });
+  return (result.stdout ?? "").trim();
+}
+const rh = () => command("rh");
+
+/**
+ * Ends the installer without cleanup after its n-th change of a file. A recursive copy or deletion has one more stop, in
+ * the middle of it.
+ */
+function stopAfter(count: number, extra: NodeJS.ProcessEnv = {}): ReturnType<typeof install> {
+  const preload = join(home, "stop.ts");
+  writeFileSync(preload, `import fs from "node:fs";
+import { join } from "node:path";
+import { mock } from "bun:test";
+const real = { ...fs };
+let left = Number(process.env.STOP_AFTER);
+const count = () => { if (--left === 0) process.kill(process.pid, "SIGKILL"); };
+const changed = Object.fromEntries(["chmodSync", "cpSync", "linkSync", "mkdirSync", "renameSync", "rmSync", "rmdirSync", "symlinkSync", "unlinkSync", "writeFileSync"].map(name => [name, (...args) => {
+  if (name === "cpSync" && !real.existsSync(args[1])) {
+    real.mkdirSync(args[1], { recursive: true });
+    count();
+    real.rmdirSync(args[1]);
+  }
+  if (name === "rmSync" && real.lstatSync(args[0], { throwIfNoEntry: false })?.isDirectory()) {
+    for (const child of real.readdirSync(args[0]).slice(0, 1)) real.rmSync(join(args[0], child), { recursive: true });
+    count();
+  }
+  const result = real[name](...args);
+  count();
+  return result;
+}]));
+mock.module("node:fs", () => ({ ...real, ...changed }));
+`);
+  return install({ preload: ["--preload", preload], extra: { STOP_AFTER: String(count), ...extra } });
 }
 
 const calls = () => readFileSync(join(home, "calls"), "utf8").trim().split("\n");
@@ -146,6 +181,14 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     expect(JSON.parse(readFileSync(join(saved, "rh/package.json"), "utf8")).version).toBe("0.46.0");
   }, 60_000);
 
+  test("refuses an archive that holds another version than the release", () => {
+    const other = install({ release: ["0.46.1"] });
+    expect(other.status).not.toBe(0);
+    expect(other.output).toContain("The archive of release 0.46.1 holds rh 0.46.0");
+    expect(existsSync(target)).toBe(false);
+    expect(install({ release: ["0.46.0"] })).toMatchObject({ status: 0 });
+  }, 60_000);
+
   test("moves a CLI from bun add -g aside and keeps the other global packages", () => {
     installGlobalCli();
     expect(rh()).toBe("0.45.0");
@@ -155,7 +198,8 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     expect(result.status, result.output).toBe(0);
     expect(rh()).toBe("0.46.0");
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
-    expect(readdirSync(bin).sort()).toEqual(WINDOWS ? ["repo-harness-hook.cmd", "rh.cmd"] : ["repo-harness-hook", "rh"]);
+    expect(readdirSync(bin).sort()).toEqual(WINDOWS ? ["other.bunx", "other.exe", "repo-harness-hook.cmd", "rh.cmd"] : ["other", "repo-harness-hook", "rh"]);
+    expect(command("other")).toBe("other");
     const manifest = JSON.parse(readFileSync(join(global, "package.json"), "utf8"));
     expect(Object.keys(manifest.dependencies)).toEqual(["other"]);
     expect(existsSync(join(global, "node_modules/other/package.json"))).toBe(true);
@@ -204,41 +248,114 @@ describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
     expect(snapshot()).toEqual(before);
   }, 60_000);
 
-  test("a stop after any moved file loses nothing, and the next run continues", () => {
-    // Ends the installer without cleanup after its n-th rename.
-    const preload = join(home, "stop.ts");
-    writeFileSync(preload, `import fs, { renameSync } from "node:fs";
-import { mock } from "bun:test";
-let left = Number(process.env.STOP_AFTER);
-const real = renameSync;
-mock.module("node:fs", () => ({ ...fs, renameSync(from: string, to: string) { real(from, to); if (--left === 0) process.kill(process.pid, "SIGKILL"); } }));
-`);
-    installGlobalCli();
-    const before = snapshot();
-    const globalBefore = snapshot(global).map(line => line.slice(global.length));
-    let stops = 0;
-    for (;;) {
-      const stopped = install({ preload: ["--preload", preload], extra: { STOP_AFTER: String(stops + 1) } });
-      if (stopped.status === 0) break;
-      stops += 1;
-      expect(existsSync(join(home, ".bun/install/.rh-exchange.json")), `stop ${stops}`).toBe(true);
-      // The next run first puts everything back. This one then ends before it changes the host.
+  describe.each([
+    ["a CLI from bun add -g", "0.45.0", installGlobalCli],
+    ["an earlier Desktop", "0.46.0", () => { expect(install().status).toBe(0); stageApp("0.47.0"); }],
+    ["no CLI", "", () => {}],
+  ] as const)("a stop after any change of a file, on a host with %s", (_, version, prepare) => {
+    // More than the changes of any run, so a run that never ends as expected does not loop forever.
+    const LIMIT = 200;
+    const journal = () => join(home, ".bun/install/.rh-exchange.json");
+    const phase = () => existsSync(journal()) ? JSON.parse(readFileSync(journal(), "utf8")).phase : null;
+    const state = () => [...snapshot(), ...snapshot(join(home, "apps"))];
+    const next = () => JSON.parse(readFileSync(join(runtime, "package.json"), "utf8")).version;
+    const other = () => { if (version === "0.45.0") expect(command("other")).toBe("other"); };
+    let before: string[];
+    beforeEach(() => {
+      prepare();
+      // The installer keeps these directories when it ends early.
+      for (const path of [join(home, "apps"), bin, join(global, "node_modules")]) mkdirSync(path, { recursive: true });
+      before = state();
+      for (const path of [".bun", "apps"]) cpSync(join(home, path), join(home, `original${path}`), { recursive: true, verbatimSymlinks: true });
+    });
+    const reset = () => {
+      for (const path of [".bun", "apps"]) {
+        rmSync(join(home, path), { recursive: true, force: true });
+        cpSync(join(home, `original${path}`), join(home, path), { recursive: true, verbatimSymlinks: true });
+      }
+      for (const path of ["fail", "calls"]) rmSync(join(home, path), { force: true });
+    };
+    /** The next run puts everything back first. This one then ends before it changes the host. */
+    const expectRestored = (label: string) => {
       writeFileSync(join(home, "fail"), "--version");
-      const next = install();
+      const { output } = install();
       rmSync(join(home, "fail"));
-      expect(next.output).toContain("The files from before it are back");
-      expect(snapshot(), `stop ${stops}`).toEqual(before);
-      expect(rh()).toBe("0.45.0");
-      rmSync(target, { recursive: true, force: true });
-    }
-    // The record, two or four old commands, the app, the old packages and their replacement.
-    expect(stops).toBe(WINDOWS ? 8 : 6);
-    expect(rh()).toBe("0.46.0");
-    const saved = readdirSync(join(home, ".bun/install")).filter(name => name.startsWith(".rh-"));
-    expect(saved).toHaveLength(1);
-    const kept = join(home, ".bun/install", saved[0]!, "global");
-    expect(snapshot(kept).map(line => line.slice(kept.length))).toEqual(globalBefore);
-  }, 120_000);
+      expect(output, label).toContain("Desktop CLI failed: --version");
+      expect(state(), label).toEqual(before);
+      if (version) expect(rh(), label).toBe(version);
+      other();
+    };
+
+    test("the installation loses nothing", () => {
+      const seen = new Set<string | null>();
+      let done = false;
+      for (let count = 1; count < LIMIT && !done; count++) {
+        const stopped = stopAfter(count);
+        done = stopped.status === 0;
+        const at = phase();
+        seen.add(at);
+        const label = `stop ${count} in ${at}`;
+        if (done || at === "setup" || (at === null && seen.has("setup"))) {
+          // The new installation is complete. The next run goes on with it and moves nothing back.
+          expect(rh(), label).toBe(next());
+          other();
+          expect(install().status, label).toBe(0);
+          expect(rh(), label).toBe(next());
+          expect(existsSync(journal()), label).toBe(false);
+        } else expectRestored(label);
+        reset();
+      }
+      expect(done).toBe(true);
+      expect([...seen]).toEqual(expect.arrayContaining(["prepare", "exchange", "setup"]));
+    }, 240_000);
+
+    test("the rollback of a failed setup loses nothing", () => {
+      let stops = 0;
+      let done = false;
+      for (let count = 1; count < LIMIT && !done; count++) {
+        writeFileSync(join(home, "fail"), "install");
+        const stopped = stopAfter(count);
+        const inRollback = existsSync(join(home, "calls")) && calls().some(line => line === `${next()} install --no-external-skills`);
+        done = stopped.status === 1;
+        if (done) {
+          expect(inRollback).toBe(true);
+          expect(state()).toEqual(before);
+        } else if (inRollback && phase() !== "setup") {
+          stops += 1;
+          expectRestored(`rollback stop ${count}`);
+        }
+        reset();
+      }
+      expect(done).toBe(true);
+      expect(stops).toBeGreaterThan(5);
+    }, 240_000);
+
+    test("the recovery of a stopped exchange loses nothing", () => {
+      // The last stop of the exchange has the most to put back.
+      let last = 0;
+      for (let count = 1; count < LIMIT; count++) {
+        stopAfter(count);
+        const at = phase();
+        reset();
+        if (at === "exchange") last = count;
+        if (at === "setup") break;
+      }
+      expect(last).toBeGreaterThan(0);
+      let done = false;
+      let stops = 0;
+      for (let count = 1; count < LIMIT && !done; count++) {
+        stopAfter(last);
+        expect(phase()).toBe("exchange");
+        writeFileSync(join(home, "fail"), "--version");
+        done = stopAfter(count).status === 1;
+        stops += 1;
+        expectRestored(`recovery stop ${count}`);
+        reset();
+      }
+      expect(done).toBe(true);
+      expect(stops).toBeGreaterThan(5);
+    }, 240_000);
+  });
 
   test("keeps a package that another process adds during a host setup that fails", () => {
     installGlobalCli();

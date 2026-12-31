@@ -29,7 +29,7 @@ case "$(uname -m)" in
   x86_64|amd64) arch=x64 ;;
   *) arch=none ;;
 esac
-cli="Install the CLI with Bun: bun add -g repo-harness && rh install"
+cli="The CLI alone, for a host without Desktop: bun add -g repo-harness && rh install"
 # These hosts have the CLI only.
 case "$os-$arch" in
   linux-arm64|*-none) die "No Desktop archive for $(uname -sm). $cli" ;;
@@ -40,13 +40,22 @@ if [ "${REPO_HARNESS_DRY_RUN:-0}" = 1 ]; then
   exit 0
 fi
 
-umask 077
+# One release for all downloads, also when a new one appears between them.
+if [ "$version" = latest ]; then
+  url=$(curl --proto '=https' --proto-redir '=https' -fsSLI -o /dev/null -w '%{url_effective}' "$release/latest") ||
+    die "Cannot find the latest release. Nothing was installed. Run this installer again."
+  version=${url##*/v}
+  printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "Cannot read a release version from $url. Nothing was installed."
+  url="$release/download/v$version"
+fi
+
+# mktemp makes a directory that only this user can read. The app itself keeps the modes of the archive.
 work=$(mktemp -d "${TMPDIR:-/tmp}/rh-desktop.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 for item in "$asset.sha256" "$asset"; do
   curl --proto '=https' --proto-redir '=https' -fsSL "$url/$item" -o "$work/$item" ||
-    die "Cannot download $item for $version. Nothing was installed. Releases before 0.46.0 have no Desktop archive. $cli"
+    die "Cannot download $item of release $version. Nothing was installed. Run this installer again. Releases before 0.46.0 have no Desktop archive. $cli"
 done
 if command -v sha256sum >/dev/null; then
   actual=$(sha256sum "$work/$asset")
@@ -58,4 +67,4 @@ tar -xzf "$work/$asset" -C "$work"
 if [ "$os" = macos ]; then
   /usr/bin/codesign --verify --deep --strict "$work/$name"
 fi
-"$work/$runtime/bin/bun" --no-install --no-env-file "$work/$runtime/desktop/install-host.mjs" "$parent/$name"
+"$work/$runtime/bin/bun" --no-install --no-env-file "$work/$runtime/desktop/install-host.mjs" "$parent/$name" "$version"

@@ -6,11 +6,12 @@ const FAT = 0xcafebabe; // big-endian; a Java class file starts with it too
 const LC_VERSION_MIN_MACOSX = 0x24;
 const LC_BUILD_VERSION = 0x32;
 
-const compare = (a, b) => a[0] - b[0] || a[1] - b[1];
+const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+const text = version => version.join(".").replace(/\.0$/, "");
 const parse = version => {
-  const match = /^(\d+)\.(\d+)(\.\d+)?$/.exec(version);
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?$/.exec(version);
   if (!match) throw new Error(`Not a macOS version: ${version}`);
-  return [Number(match[1]), Number(match[2])];
+  return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
 };
 
 function sliceMinimum(view, start) {
@@ -21,7 +22,7 @@ function sliceMinimum(view, start) {
     const field = { [LC_BUILD_VERSION]: 12, [LC_VERSION_MIN_MACOSX]: 8 }[command];
     if (field) {
       const version = view.getUint32(at + field, true);
-      return [version >>> 16, (version >>> 8) & 0xff];
+      return [version >>> 16, (version >>> 8) & 0xff, version & 0xff];
     }
     at += view.getUint32(at + 4, true);
   }
@@ -58,9 +59,9 @@ export function checkMacosMinimum(app, declared) {
       return minimum ? [{ file: relative(app, file), minimum }] : [];
     });
   if (found.length === 0) throw new Error(`No Mach-O file in ${app}`);
-  for (const { file, minimum } of found) console.log(`macOS ${minimum.join(".")} or later: ${file}`);
+  for (const { file, minimum } of found) console.log(`macOS ${text(minimum)} or later: ${file}`);
   const newer = found.filter(item => compare(item.minimum, limit) > 0);
   if (newer.length) {
-    throw new Error(`The app declares macOS ${declared}, but these files need a newer one: ${newer.map(item => `${item.file} (${item.minimum.join(".")})`).join(", ")}`);
+    throw new Error(`The app declares macOS ${declared}, but these files need a newer one: ${newer.map(item => `${item.file} (${text(item.minimum)})`).join(", ")}`);
   }
 }
