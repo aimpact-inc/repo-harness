@@ -450,10 +450,11 @@ describe("orchestrator card", () => {
       expect(Math.ceil(bytes(context) / 4)).toBeLessThanOrEqual(SESSION_CONTEXT_TOKEN_BUDGET);
       for (const kept of [
         "You do not dispatch sub-agents", "Load the `herdr` skill", "resolve an explicit `--pane <id>`",
-        "Do not call a blocking question tool", "triage queue in your own scratch files under /tmp", "Do not schedule recurring jobs.",
+        "triage queue in your own scratch files under /tmp", "Do not schedule recurring jobs.",
         "Never read auth or credential files.", "Never edit repository files.",
       ]) expect(context).toContain(kept);
       expect(context).not.toMatch(RAW_MERGE);
+      expect(context).not.toContain("Do not call a blocking question tool");
       expect(context).not.toContain("You are the orchestrator seat.");
     } finally { f.cleanup(); }
   });

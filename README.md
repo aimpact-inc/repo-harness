@@ -343,10 +343,10 @@ route coverage of each host.
 
 | Host | Hook routes | Notes |
 | --- | --- | --- |
-| **Claude** | 6, via `~/.claude/settings.json` | Session context, subagent, question and Stop. No hooks on the cloud profile |
+| **Claude** | 5, via `~/.claude/settings.json` | Context, subagent delivery, inbox, mail hint and Stop. No hooks on the cloud profile |
 | **Codex** | 4, via `~/.codex/hooks.json` | Session context, subagent context and Stop. Trust the hooks in Codex with `/hooks` |
-| **Antigravity** | 5, via `rh install --target antigravity` | Adds the seat tool-scope guard |
-| **Pi** | 4 | Optional. Registered when `pi` is on `PATH` |
+| **Antigravity** | 3, via `rh install --target antigravity` | Session context, inbox and Stop |
+| **Pi** | 3 | Optional. Registered when `pi` is on `PATH` |
 
 ## What repo-harness is not
 

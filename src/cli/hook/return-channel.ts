@@ -13,7 +13,7 @@ export interface ReturnChannelInput {
 }
 
 const RETURN_CONTRACT_MARKER = '[repo-harness:return-channel]';
-const RETURN_CONTRACT_TEXT = '[repo-harness:return-channel] Your final text message is the only channel returned to your caller. Put the complete findings/report in final text. Do not call SendUserMessage for report delivery; content sent through SendUserMessage is delivered outside the Agent tool result.';
+const RETURN_CONTRACT_TEXT = '[repo-harness:return-channel] Your final text message is the only channel returned to your caller. Put the complete findings/report in final text.';
 
 const NO_OUTPUT: HookHandlerResult = { exitCode: 0 };
 

@@ -7,7 +7,6 @@ import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { shellQuote } from '../../core/shell-quote';
 import { HookPayloadError, parseHookPayload, payloadValue, type HookPayload } from './hook-input';
 import { HOST_RENDERERS, type HookOutcome, type HostOutput } from './hook-protocol';
-import { ORCHESTRATOR_QUESTION_DENIAL } from './question-guard';
 import type { HookEvent, Route, RouteHost, RouteId } from './route-registry';
 
 interface HostCapabilities {
@@ -30,23 +29,6 @@ function legacyAdapter(host: keyof typeof HOST_RENDERERS, capabilities: Partial<
     render: outcome => ({ ...HOST_RENDERERS[host](outcome), exitCode: outcome.exitCode }),
     capabilities: { ...LEGACY_CAPABILITIES, ...capabilities },
   };
-}
-
-export const ANTIGRAVITY_GUARD_DENIAL = 'rh hook: the tool call is refused';
-const ANTIGRAVITY_TOOLS = {
-  question: { ask_question: 'ask_question' },
-} as const;
-
-const ANTIGRAVITY_SEAT_TOOL_MATCHER = /^(?:invoke_subagent|define_subagent|manage_subagents|send_message|run_workflow|swarm|schedule)$/u;
-
-type AntigravityGuardRoute = keyof typeof ANTIGRAVITY_TOOLS | 'seat-tools';
-
-function isAntigravityGuard(tuple: Pick<Route, 'event' | 'routeId'>): tuple is { event: 'PreToolUse'; routeId: AntigravityGuardRoute } {
-  return tuple.event === 'PreToolUse' && (tuple.routeId === 'seat-tools' || Object.hasOwn(ANTIGRAVITY_TOOLS, tuple.routeId));
-}
-
-export function antigravityHookMatcher(routeId: AntigravityGuardRoute): string {
-  return routeId === 'seat-tools' ? ANTIGRAVITY_SEAT_TOOL_MATCHER.source : Object.keys(ANTIGRAVITY_TOOLS[routeId]).join('|');
 }
 
 function decodeOptionalField<T extends 'boolean' | 'string'>(
@@ -81,23 +63,6 @@ function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route
     ...(parentConversationId !== undefined ? { parent_conversation_id: parentConversationId } : {}),
     ...(rootConversationId !== undefined ? { root_conversation_id: rootConversationId } : {}),
   };
-  if (isAntigravityGuard(tuple)) {
-    const tool = payloadValue(wire, 'toolCall.name');
-    if (tuple.routeId === 'question' && tool === 'ask_question') {
-      return { ...payload, tool_name: ANTIGRAVITY_TOOLS.question[tool] };
-    }
-    if (tuple.routeId === 'seat-tools' && typeof tool === 'string' && ANTIGRAVITY_SEAT_TOOL_MATCHER.test(tool)) {
-      const typeName = payloadValue(wire, 'toolCall.args.TypeName');
-      const workspace = payloadValue(wire, 'toolCall.args.Workspace');
-      const toolInput: Record<string, unknown> = {};
-      if (typeName !== undefined) toolInput.TypeName = typeName;
-      if (workspace !== undefined) toolInput.Workspace = workspace;
-      return Object.keys(toolInput).length > 0
-        ? { ...payload, tool_name: tool, tool_input: toolInput }
-        : { ...payload, tool_name: tool };
-    }
-    throw new HookPayloadError('tool does not match the route');
-  }
   if (tuple.event === 'SessionStart') return { ...payload, source: 'startup' };
   if (tuple.event === 'Stop') {
     const fullyIdle = decodeOptionalField(wire, 'fullyIdle', 'fully_idle', 'boolean');
@@ -218,18 +183,7 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
   if (outcome.reason === 'unknown-route' || outcome.reason === 'unsupported-host-route') {
     return { stdout: '', stderr: 'repo-harness-hook: invalid Antigravity route\n', exitCode: outcome.exitCode };
   }
-  if (isAntigravityGuard(outcome)) {
-    if (outcome.reason === 'former-marker') return emit({ decision: 'deny', reason: outcome.diagnostics.trimEnd() });
-    if ((outcome.reason === 'invalid-payload' || outcome.reason === 'seat-tool-scope') && outcome.permission?.decision === 'deny') {
-      return emit({ decision: 'deny', reason: outcome.permission.reason });
-    }
-    // agy 1.5.16 auto-approves force_ask without a prompt in always-proceed and auto file-write modes, so ask also denies.
-    if (outcome.reason === 'blocked' || outcome.permission?.decision === 'deny' || outcome.permission?.decision === 'ask') {
-      return emit({ decision: 'deny', reason: outcome.routeId === 'question' ? ORCHESTRATOR_QUESTION_DENIAL : ANTIGRAVITY_GUARD_DENIAL });
-    }
-    // The reason is a fixed code, so the agent and the person see why without payload text.
-    if (outcome.exitCode !== 0) return emit({ decision: 'deny', reason: `rh hook failed: ${outcome.routeId} (${outcome.reason}); the call is refused` });
-  }
+  if (outcome.reason === 'former-marker') return { stdout: '', stderr: outcome.diagnostics, exitCode: outcome.exitCode };
   if (outcome.event === 'Stop' && outcome.reason === 'blocked') {
     return emit({ decision: 'continue', reason: outcome.diagnostics.trimEnd() });
   }
@@ -255,13 +209,6 @@ export const HOST_ADAPTERS: Readonly<Record<RouteHost, HostAdapter>> = Object.fr
 /** Shell short-circuit emitted before Git/Bun startup for seat-only hook routes. */
 export function seatHookShellGuard(event: HookEvent, routeId: RouteId, shell: 'posix' | 'cmd' | 'powershell'): string {
   if (shell === 'posix') {
-    if (event === 'PreToolUse' && routeId === 'question') {
-      return `[ "\${${SEAT_ENV}-}" = orchestrator ] || exit 0; `;
-    }
-    // Use `+x` (definedness) so an explicit empty REPO_HARNESS_SEAT still runs the fail-closed handler.
-    if (event === 'PreToolUse' && routeId === 'seat-tools') {
-      return `[ -n "\${${SEAT_ENV}+x}" ] || exit 0; `;
-    }
     if (event === 'UserPromptSubmit' && routeId === 'inbox') {
       return `[ -n "\${${SEAT_ENV}-}\${${SEAT_MAILBOX_KEY_ENV}-}" ] || exit 0; `;
     }
@@ -274,12 +221,6 @@ export function seatHookShellGuard(event: HookEvent, routeId: RouteId, shell: 'p
     return '';
   }
   // Wrap `if ... exit /b 0` in parentheses so CMD does not swallow `& set ...` into the `if` body.
-  if (event === 'PreToolUse' && routeId === 'question') {
-    return `(if /I not "%${SEAT_ENV}%"=="orchestrator" exit /b 0) & `;
-  }
-  if (event === 'PreToolUse' && routeId === 'seat-tools') {
-    return `(if not defined ${SEAT_ENV} exit /b 0) & `;
-  }
   if (event === 'UserPromptSubmit' && routeId === 'inbox') {
     return `(if not defined ${SEAT_ENV} if not defined ${SEAT_MAILBOX_KEY_ENV} exit /b 0) & `;
   }
