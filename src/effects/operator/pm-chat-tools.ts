@@ -130,7 +130,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
           context.changed({ report: result.report, entries: result.entries.map(changedQuote) });
           return answer({ changed: true, report: result.report });
         }
-        if (result.code === 'private') return refuse('private_text', 'The board is public. Leave out credentials, local, home and network paths, and email addresses. A link is a plain https address of a public page, without a user name, a port or a query, and with a fragment only on github.com. Write it as [words](address), or put a space after it.');
+        if (result.code === 'private') return refuse('private_text', 'The board is public. Leave out credentials, local, home and network paths, and email addresses. Use public HTTPS links without credentials or session parameters. Write it as [words](address), or put a space after it.');
         if (result.code !== 'changed') return refuse(result.code);
         context.saw(result.text);
         return refuse('board_changed', `Somebody changed the board. Compare again. The board now:\n${result.text}`);

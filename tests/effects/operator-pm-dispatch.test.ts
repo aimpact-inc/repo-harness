@@ -79,7 +79,7 @@ async function start() {
   let script: (call: Call) => Promise<string> = async () => 'ok';
   const prompts: string[] = [];
   const host = createPmChatHost({
-    env, home, read_github: () => 'owner/repo', read_docs: () => ({ state: 'unavailable', reason: 'docs_pending' }), read_features: () => ({ state: 'unavailable', reason: 'direction_pending' }), read_work: async () => 'none', run_process: run,
+    env, read_github: () => 'owner/repo', read_docs: () => ({ state: 'unavailable', reason: 'docs_pending' }), read_features: () => ({ state: 'unavailable', reason: 'direction_pending' }), read_work: async () => 'none', run_process: run,
     store: { ...createWhiteboardStore({ env, read_github: () => 'owner/repo' }), read: async () => ({ state: 'ready', snapshot }) },
     work_ports: () => ({
       run_rh: async (argv) => {

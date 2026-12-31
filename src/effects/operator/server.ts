@@ -230,7 +230,7 @@ export interface OperatorServerOptions {
     readonly home?: string;
   };
   /** The PM chat ports. Production opens claude and runs gh; only tests inject others. */
-  readonly pm_chat?: Pick<PmChatHostOptions, 'home' | 'open_session' | 'run_process'> & { readonly read_github?: PmChatHostOptions['read_github']; readonly note_interval_ms?: number; readonly work_interval_ms?: number; readonly work_ports?: PmChatHostOptions['work_ports'] };
+  readonly pm_chat?: Pick<PmChatHostOptions, 'open_session' | 'run_process'> & { readonly read_github?: PmChatHostOptions['read_github']; readonly note_interval_ms?: number; readonly work_interval_ms?: number; readonly work_ports?: PmChatHostOptions['work_ports'] };
   /** Architecture Steward OAR repair, live contract-drift and constraint-evidence ports (tests inject fakes). */
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;

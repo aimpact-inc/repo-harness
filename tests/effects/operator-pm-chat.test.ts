@@ -127,7 +127,7 @@ async function start(script: Script, noteInterval?: number) {
   };
   const serve = async () => {
     const server = await startOperatorServer({
-      port: 0, env, read_dev_activity: () => activity(id, world.fault), pm_chat: { home, open_session, run_process: github.run, read_github: () => world.github, note_interval_ms: noteInterval },
+      port: 0, env, read_dev_activity: () => activity(id, world.fault), pm_chat: { open_session, run_process: github.run, read_github: () => world.github, note_interval_ms: noteInterval },
       read_feature_tree: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_feature_tree', repository_id: id, collected_at: at, needs: [{ id: 'direction', name: 'See where it goes', journey: [], features: [
         { id: 'pm-chat', name: 'Talk with the PM', story: null, scenarios: [], excludes: ['releases'], cancelled: null, state: 'doing', features: [] }] }] } }),
       read_direction: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_direction', repository_id: id, collected_at: at, issue: { number: 41, title: 'Direction', url: URL_41, updated_at: '2026-12-30T00:00:00Z', body: BOARD_TEXT } } }),
@@ -320,15 +320,17 @@ test('nothing goes on the board unseen, private, broken or without its report', 
 
 test('a change can cite its evidence, and the report never shows a credential that it takes off the board', async () => {
   const key = `AIza${'k'.repeat(35)}`;
-  const why = 'See https://github.com/owner/repo/issues/7#issuecomment-9 and https://example.com/a/b.';
+  const evidence = 'GET /pm-chat · 50%/60% · token：12000 一轮 · 密钥：GitHub Actions 里 · https://docs.example.com:3000/guide?query=1#section';
+  const why = 'See https://github.com/owner/repo/issues/7#issuecomment-9 and ' + evidence;
   const h = await start(async ({ call }) => {
-    const answer = await call('change_board', { ...reason, why, edits: [{ old_text: `The mailbox queues notices ${key}.`, new_text: 'The mailbox queues notices.' }, { ...live, new_text: `${live.new_text}({report})` }, { old_text: '(https://example.com/p14)', new_text: '' }] });
+    const answer = await call('change_board', { ...reason, why, edits: [{ old_text: `The mailbox queues notices ${key}.`, new_text: `The mailbox queues notices. ${evidence}` }, { ...live, new_text: `${live.new_text}({report})` }, { old_text: '(https://example.com/p14)', new_text: '' }] });
     return answer.isError ? answer.text : 'See https://github.com/owner/repo/issues/7.';
   });
   h.github.body = h.github.body.replace('The mailbox queues notices.', `The mailbox queues notices ${key}.`);
   expect(await h.say('Take the key off.')).toMatchObject({ reply: 'See https://github.com/owner/repo/issues/7.', changes: [{ report: `${URL_41}#issuecomment-1` }] });
   const [report] = h.github.comments;
   expect(report).toContain(`Why: ${why}`);
+  expect(h.github.body).toContain(evidence);
   expect(report).toContain('[withheld]');
   expect(report).not.toContain(key);
   expect(report).toContain('[Live trial](this report)');
@@ -350,13 +352,14 @@ test('two operators share one conversation, and another project in the same fold
   const running = Promise.withResolvers<void>();
   const release = Promise.withResolvers<string>();
   const h = await start(({ input }) => { if (!input.endsWith('hold')) return 'ok'; running.resolve(); return release.promise; });
-  await h.say('first');
+  const first = 'Compare /Users/example/src with https://docs.example.com/#/guide/setup and https://example.com/docs?page=/intro';
+  await h.say(first);
   const other = await h.serve();
   const from = async (server: { readonly url: string; readonly write_token: string }, text: string) => fetch(`${server.url}${pmChatPath(h.id)}/messages`, {
     method: 'POST', headers: { 'content-type': 'application/json', origin: server.url, 'x-repo-harness-write-token': server.write_token }, body: JSON.stringify({ request_id: randomUUID(), text, quotes: [] }),
   });
   const seen = async () => decodePmChatView(await (await fetch(`${other.url}${pmChatPath(h.id)}`)).json());
-  expect((await seen()).turns.map(turn => turn.prompt)).toEqual(['first']);
+  expect((await seen()).turns.map(turn => turn.prompt)).toEqual([first]);
   expect((await from(other, 'hold')).status).toBe(202);
   await running.promise;
   // The first operator shows the turn of the second one, and does not start its own beside it.
@@ -366,7 +369,7 @@ test('two operators share one conversation, and another project in the same fold
   await h.ended();
   await h.say('third');
   expect(h.prompts.at(-1)).toContain('PM: held');
-  expect((await seen()).turns.map(turn => turn.prompt)).toEqual(['first', 'hold', 'third']);
+  expect((await seen()).turns.map(turn => turn.prompt)).toEqual([first, 'hold', 'third']);
 
   h.world.github = undefined;
   expect((await fetch(`${other.url}${pmChatPath(h.id)}`)).status).toBe(503);
@@ -481,7 +484,7 @@ test('a second operator gives a met note no second turn', async () => {
   const host = () => {
     const env = { ...process.env, HOME: harness, REPO_HARNESS_HOME: harness };
     const own = createPmChatHost({
-      env, home: harness, read_github: () => 'owner/repo', read_docs: () => ({ state: 'unavailable', reason: 'docs_pending' }), read_features: () => ({ state: 'unavailable', reason: 'direction_pending' }), read_work: async () => 'none',
+      env, read_github: () => 'owner/repo', read_docs: () => ({ state: 'unavailable', reason: 'docs_pending' }), read_features: () => ({ state: 'unavailable', reason: 'direction_pending' }), read_work: async () => 'none',
       work_ports: () => ({ run_rh: async () => ({ ok: false, stdout: '', stderr: '' }), agent_ended: async () => false, send: async () => {}, stop: async () => {} }),
       store: { ...createWhiteboardStore({ env, read_github: () => 'owner/repo' }), read: async () => ({ state: 'ready', snapshot }) },
       open_session: async () => ({
