@@ -19,6 +19,7 @@ import {
   InputGroupTextarea,
   Markdown,
   Spinner,
+  Tooltip,
 } from "../../ui";
 import type { EntryPlan } from "../architecture/architecture-plan";
 import type { FeatureTreeRead } from "../feature-tree/feature-tree-api";
@@ -285,11 +286,25 @@ export interface PmChatPanelProps {
   readonly onPlan?: (plan: EntryPlan) => void;
 }
 
+/** Shows or hides the conversation, as the button of the navigation rail does on the other side. */
+export function PmChatToggle(props: { readonly onPress: () => void }) {
+  return (
+    <Tooltip content={t("pm.toggle")} placement="bottom">
+      <Button testID="pm-toggle" variant="ghost" size="icon-sm" accessibilityLabel={t("pm.toggle")} onPress={props.onPress}>
+        <Icon name="panel-right" class="text-muted-foreground" />
+      </Button>
+    </Tooltip>
+  );
+}
+
 /**
  * The conversation with the PM beside the graph. A press on a box points at it here and sends nothing. A turn shows
  * which entries it changed, and the graph marks the same ones.
  */
-export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => void }) {
+export function PmChatPanel(props: PmChatPanelProps & {
+  /** Set while the panel lies over the page and covers the button there. */
+  readonly onFold?: () => void;
+}) {
   const chat = props.chat;
   const running = () => chat.view()?.active_turn != null;
   const tooLong = () => pmChatTooLong(chat.draft());
@@ -299,7 +314,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
     <View testID="pm-chat" role="region" accessibilityLabel={t("pm.title")} class="min-h-0 flex-1 gap-3">
       <View class="flex-row items-center justify-between">
         <Text role="header" class="text-base font-semibold text-strong">{t("pm.title")}</Text>
-        <Button testID="pm-fold" size="sm" variant="ghost" onPress={props.onFold}>{t("pm.fold")}</Button>
+        <If when={props.onFold !== undefined}><PmChatToggle onPress={() => props.onFold?.()} /></If>
       </View>
       <List
         each={[...(chat.view()?.turns ?? [])]}

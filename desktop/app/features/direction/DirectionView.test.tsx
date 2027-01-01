@@ -321,7 +321,11 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-goal-save");
     await app.waitUntil(() => !app.shows("id:pm-goal-editor"));
     await app.waitUntil(() => app.texts().join("\n").includes("One look gives the direction."));
-    await app.press("id:pm-fold");
+    await app.press("id:pm-toggle");
+    await app.waitUntil(() => !app.shows("id:pm-chat"));
+    await app.press("id:pm-toggle");
+    await app.waitFor("id:pm-chat");
+    await app.press("id:pm-toggle");
     await app.waitUntil(() => !app.shows("id:pm-chat"));
     await app.press("id:direction-canvas-node-M1");
     await app.waitFor("id:pm-quote-M1");

@@ -1,6 +1,6 @@
 export const en = {
   'pm.title': 'Talk with the PM',
-  'pm.fold': 'Hide',
+  'pm.toggle': 'Show or hide the conversation',
   'pm.resize': 'Width of the conversation',
   'pm.empty': 'Say what is wrong or what you want done. Press a box to point at it. For a thought that can wait, ask the PM to pin a note.',
   'pm.field': 'What should change?',
@@ -65,7 +65,7 @@ export const en = {
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
   'pm.title': '和 PM 对话',
-  'pm.fold': '收起',
+  'pm.toggle': '显示或隐藏对话',
   'pm.resize': '对话的宽度',
   'pm.empty': '哪里不对、想要什么，直接说。点图里的框，就能指着它说。以后再说的想法，让 PM 钉一张便签。',
   'pm.field': '想改什么，直接说',

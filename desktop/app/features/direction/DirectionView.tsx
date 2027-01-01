@@ -40,7 +40,7 @@ import { DOT_LINE, dotSize, hasHead, measureBoard } from "./board-measure";
 import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from "./board-sides";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
 import { MemoPaper } from "./MemoPaper";
-import { PmChatPanel } from "./PmChat";
+import { PmChatPanel, PmChatToggle } from "./PmChat";
 import { createPmChat, pmChatPorts, pmChatText, type PmChatPorts } from "./pm-chat-api";
 
 const REFRESH_MS = 60_000;
@@ -689,8 +689,8 @@ function Board(props: {
           <If when={onBoard() ? compared() : null}>
             {(own) => <Changes changes={own()} onSelect={select} onSeen={markSeen} />}
           </If>
-          <If when={folded()}>
-            <Button testID="pm-unfold" size="sm" variant="outline" onPress={() => folded.set(false)}>{t("pm.title")}</Button>
+          <If when={wide() || folded()}>
+            <PmChatToggle onPress={() => folded.set(!folded())} />
           </If>
         </View>
       </View>
@@ -760,7 +760,7 @@ function Board(props: {
       selected={selected()}
       onSelect={select}
       onPlan={props.onPlan}
-      onFold={() => folded.set(true)}
+      onFold={wide() ? undefined : () => folded.set(true)}
     />
   );
   return (
