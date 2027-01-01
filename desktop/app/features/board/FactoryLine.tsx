@@ -4,9 +4,12 @@ import { dayLine, eventsUntil, LINE_STAGES, type LineCard, type LineStage } from
 import { ageWords, localTimeWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Icon, motion, Slider, Spinner, StatusIcon, Tabs, TabsList, TabsTrigger, type StatusTone } from "../../ui";
-import { createDayFeed, localDay } from "./day-api";
+import { createDayFeeds, localDay, type DayRead } from "./day-api";
 import type { FactoryArtName } from "../../theme/factory-art";
 import { FLIGHT_MS, MergeRocket } from "./MergeRocket";
+import { agentOf } from "./factory-agents";
+import { FactoryCampus } from "./FactoryCampus";
+import type { BoardRepositoryOption } from "./board-api";
 import { PixelArt } from "./PixelArt";
 import { createPlayback, SPEEDS, type Speed } from "./playback";
 
@@ -17,20 +20,6 @@ const CARD_HEIGHT = 136;
 /** Cards of one column before and after "show all". The log has every event. */
 const FEW = 4;
 const MANY = 30;
-
-const AGENTS = [
-  { match: /^claude/iu, name: "Claude", art: "claude" },
-  { match: /^(codex|gpt)/iu, name: "Codex", art: "codex" },
-  { match: /^pi\b/iu, name: "Pi", art: "pi" },
-  { match: /^(agy|gemini)/iu, name: "agy", art: "cat" },
-] as const;
-
-/** The agent that a record names. A name without a picture stays a name; anything else is unknown. */
-function agentOf(detail: string | null) {
-  if (detail === null || !/^[A-Za-z0-9][\w./-]*$/u.test(detail)) return null;
-  const known = AGENTS.find((agent) => agent.match.test(detail));
-  return { name: known?.name ?? detail, art: known?.art ?? null };
-}
 
 const EVENT_TONE: Readonly<Record<DayEventKind, StatusTone>> = {
   opened: "muted", work_started: "info", commit_observed: "muted", check_started: "muted", check_failed: "destructive", check_passed: "success",
@@ -156,20 +145,54 @@ function LineCardView(props: {
   );
 }
 
-/** One repository for one day: where each pull request stands at the chosen time. It only shows; it changes nothing. */
-export function FactoryLine(props: { readonly origin: string | null; readonly repositoryId: string | null }) {
+/** The campus and the line share the date, playback cursor and repository reads. */
+export function FactoryLine(props: {
+  readonly origin: string | null;
+  readonly repositoryId: string | null;
+  readonly repositories: readonly BoardRepositoryOption[];
+  readonly campus: boolean;
+  readonly onLine: () => void;
+}) {
   /** Null is today. */
   const date = signal<string | null>(null);
   const followed = signal<number | null>(null);
   const all = signal(false);
   const width = signal(0);
 
-  const read = createDayFeed({ origin: () => props.origin, repositoryId: () => props.repositoryId, date });
+  const selected = signal<string | null>(null);
+  const full = signal(false);
+  const current = computed(() => props.repositories.find((r) => r.id === selected())?.id ?? props.repositoryId);
+  const reads = createDayFeeds({
+    origin: () => props.origin, date,
+    ids: () => props.campus ? props.repositories.map((r) => r.id) : current() ? [current()!] : [],
+  });
+  const read = (): DayRead => reads().get(current() ?? "") ?? { state: "pending" };
   const day = computed(() => {
     const now = read();
     return now.state === "ok" ? now.day : null;
   });
-  const play = createPlayback(day);
+  const timeline = computed(() => {
+    if (!props.campus) return day();
+    const days = [...reads().values()].flatMap((entry) => entry.state === "ok" ? [entry.day] : []);
+    if (!days.length) return null;
+    const last = days.reduce((a, b) => Date.parse(a.to) > Date.parse(b.to) ? a : b);
+    return {
+      from: last.from, to: last.to, observed_at: last.observed_at,
+      events: days.flatMap((d) => d.events).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
+    };
+  });
+  const play = createPlayback(timeline);
+  const enter = (id: string, pr?: number) => {
+    selected.set(id);
+    full.set(false);
+    followed.set(pr ?? null);
+    props.onLine();
+  };
+  effect(() => {
+    const campus = props.campus;
+    untracked(() => { if (campus) followed.set(null); else full.set(false); });
+  });
+  effect(() => { void props.repositoryId; untracked(() => selected.set(null)); });
   effect(() => {
     void props.repositoryId;
     date();
@@ -180,8 +203,8 @@ export function FactoryLine(props: { readonly origin: string | null; readonly re
     });
   });
 
-  const count = computed(() => (day() === null ? 0 : eventsUntil(day()!, play.at())));
-  const cards = computed(() => (day() === null ? [] : dayLine(day()!, count())));
+  const count = computed(() => (props.campus || day() === null ? 0 : eventsUntil(day()!, play.at())));
+  const cards = computed(() => (props.campus || day() === null ? [] : dayLine(day()!, count())));
   const columns = computed(() => new Map(LINE_STAGES.map((stage) => [stage, cards().filter((card) => card.stage === stage)])));
   const limit = () => (all() ? MANY : FEW);
   const placed = computed(() =>
@@ -195,7 +218,7 @@ export function FactoryLine(props: { readonly origin: string | null; readonly re
   const today = computed(() => {
     const first = play.from();
     const own = followed();
-    return (day()?.events ?? []).filter((event) => Date.parse(event.at) >= first && (own === null || event.pull_request === own));
+    return (timeline()?.events ?? []).filter((event) => Date.parse(event.at) >= first && (own === null || event.pull_request === own));
   });
   const log = computed(() => {
     const before = count();
@@ -218,9 +241,9 @@ export function FactoryLine(props: { readonly origin: string | null; readonly re
   return (
     <View
       testID="factory-line"
-      class="gap-4"
+      class={full() ? "fixed inset-0 gap-2 bg-background p-3" : "gap-4"}
       onKeyDown={(event) => {
-        if (event.key === "Escape") followed.set(null);
+        if (event.key === "Escape") { full.set(false); followed.set(null); }
       }}
     >
       <View class="flex-row flex-wrap items-center gap-2">
@@ -232,6 +255,14 @@ export function FactoryLine(props: { readonly origin: string | null; readonly re
           <Icon name="chevron-right" />
         </Button>
         <View class="flex-1" />
+        <If when={!props.campus}>
+          <Text testID="line-repo" class="text-sm font-medium text-foreground">{props.repositories.find((r) => r.id === current())?.label ?? ""}</Text>
+        </If>
+        <If when={props.campus}>
+          <Button size="sm" variant="outline" testID="campus-full" onPress={() => full.update((v) => !v)}>
+            {t(full() ? "campus.exit" : "campus.full")}
+          </Button>
+        </If>
         <If when={followed()}>
           {(number) => (
             <Button size="sm" variant="secondary" testID="line-unfollow" onPress={() => followed.set(null)}>
@@ -241,18 +272,23 @@ export function FactoryLine(props: { readonly origin: string | null; readonly re
         </If>
       </View>
 
+      <If when={props.campus}>
+        <FactoryCampus repositories={props.repositories} reads={reads()} at={play.at()} full={full()} enter={enter} words={eventWords} />
+      </If>
       <If
-        when={day()}
+        when={timeline()}
         else={
-          <If when={read().state === "unavailable"} else={<Spinner label={t("line.loading")} />}>
-            <Empty>
-              <EmptyHeader>
-                <EmptyTitle>{t("line.failed")}</EmptyTitle>
-                <EmptyDescription>
-                  {t(`line.reason.${(read() as { readonly reason?: string }).reason ?? "unreachable"}` as OperatorMessageKey)}
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
+          <If when={!props.campus}>
+            <If when={read().state === "unavailable"} else={<Spinner label={t("line.loading")} />}>
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>{t("line.failed")}</EmptyTitle>
+                  <EmptyDescription>
+                    {t(`line.reason.${(read() as { readonly reason?: string }).reason ?? "unreachable"}` as OperatorMessageKey)}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            </If>
           </If>
         }
       >
@@ -274,7 +310,7 @@ export function FactoryLine(props: { readonly origin: string | null; readonly re
               </Tabs>
               <View class="flex-1" />
               <Text testID="line-read-at" class="text-xs text-muted-foreground">
-                {t("line.readAt", { time: localTimeWords(day()!.observed_at, Date.now()) })}
+                {t("line.readAt", { time: localTimeWords(timeline()!.observed_at, Date.now()) })}
               </Text>
             </View>
             <View>
@@ -294,87 +330,89 @@ export function FactoryLine(props: { readonly origin: string | null; readonly re
             </View>
           </View>
 
-          <If when={cut().length > 0}>
-            <Text testID="line-cut" class="text-xs text-warning-text">
-              {cut().some((gap) => gap.pull_request === null) ? t("line.cut.day") : t("line.cut.some", { count: new Set(cut().map((gap) => gap.pull_request)).size })}
-            </Text>
-          </If>
+          <If when={!props.campus}>
+            <If when={cut().length > 0}>
+              <Text testID="line-cut" class="text-xs text-warning-text">
+                {cut().some((gap) => gap.pull_request === null) ? t("line.cut.day") : t("line.cut.some", { count: new Set(cut().map((gap) => gap.pull_request)).size })}
+              </Text>
+            </If>
 
-          <View class="gap-2">
-            <View class="flex-row gap-2">
-              {LINE_STAGES.map((stage: LineStage) => (
-                <View class="min-w-0 flex-1 flex-row items-center justify-between gap-1 px-1">
-                  <Text class="text-sm font-semibold text-foreground line-clamp-1">{t(`line.stage.${stage}` as OperatorMessageKey)}</Text>
-                  <Text testID={`line-count-${stage}`} class="text-sm text-muted-foreground tabular-nums">{String(columns().get(stage)!.length)}</Text>
-                </View>
-              ))}
-            </View>
-            <Belt at={play.at()} />
-            <View
-              testID="line-board"
-              class="relative"
-              style={{ height: rows() * (CARD_HEIGHT + GAP) - GAP }}
-              onLayout={({ bounds }) => width.set(bounds.size.width)}
-            >
-              <If when={cards().length === 0}>
-                <Text testID="line-empty" class="py-6 text-center text-sm text-muted-foreground">{t("line.empty")}</Text>
-              </If>
-              <If when={width() > 0}>
-                <Each of={placed()} key={(place) => place.card.pull_request}>
-                  {(place) => (
-                    <View
-                      class={`absolute left-0 top-0 ${play.dragging() ? "" : "transition-transform duration-500 ease-in-out motion-reduce:transition-none"}`}
-                      style={{
-                        width: step() - GAP, height: CARD_HEIGHT,
-                        transform: [{ translateX: place().column * step() }, { translateY: place().row * (CARD_HEIGHT + GAP) }],
-                      }}
-                    >
-                      <LineCardView
-                        card={place().card}
-                        now={ageNow()}
-                        at={play.at()}
-                        followed={followed()}
-                        onPress={() => followed.update((now) => (now === place().card.pull_request ? null : place().card.pull_request))}
-                      />
-                    </View>
-                  )}
-                </Each>
-              </If>
-            </View>
-            <If when={all() || hidden() > 0}>
-              <View class="flex-row items-center gap-2">
-                <Button size="sm" variant="ghost" testID="line-more" expanded={all()} onPress={() => all.set(!all())}>
-                  {all() ? t("line.less") : t("line.more", { count: hidden() })}
-                </Button>
-                <If when={all() && hidden() > 0}>
-                  <Text class="text-xs text-muted-foreground">{t("line.rest", { count: hidden() })}</Text>
+            <View class="gap-2">
+              <View class="flex-row gap-2">
+                {LINE_STAGES.map((stage: LineStage) => (
+                  <View class="min-w-0 flex-1 flex-row items-center justify-between gap-1 px-1">
+                    <Text class="text-sm font-semibold text-foreground line-clamp-1">{t(`line.stage.${stage}` as OperatorMessageKey)}</Text>
+                    <Text testID={`line-count-${stage}`} class="text-sm text-muted-foreground tabular-nums">{String(columns().get(stage)!.length)}</Text>
+                  </View>
+                ))}
+              </View>
+              <Belt at={play.at()} />
+              <View
+                testID="line-board"
+                class="relative"
+                style={{ height: rows() * (CARD_HEIGHT + GAP) - GAP }}
+                onLayout={({ bounds }) => width.set(bounds.size.width)}
+              >
+                <If when={cards().length === 0}>
+                  <Text testID="line-empty" class="py-6 text-center text-sm text-muted-foreground">{t("line.empty")}</Text>
+                </If>
+                <If when={width() > 0}>
+                  <Each of={placed()} key={(place) => place.card.pull_request}>
+                    {(place) => (
+                      <View
+                        class={`absolute left-0 top-0 ${play.dragging() ? "" : "transition-transform duration-500 ease-in-out motion-reduce:transition-none"}`}
+                        style={{
+                          width: step() - GAP, height: CARD_HEIGHT,
+                          transform: [{ translateX: place().column * step() }, { translateY: place().row * (CARD_HEIGHT + GAP) }],
+                        }}
+                      >
+                        <LineCardView
+                          card={place().card}
+                          now={ageNow()}
+                          at={play.at()}
+                          followed={followed()}
+                          onPress={() => followed.update((now) => (now === place().card.pull_request ? null : place().card.pull_request))}
+                        />
+                      </View>
+                    )}
+                  </Each>
                 </If>
               </View>
-            </If>
-          </View>
-
-          <Card size="xs" class="gap-2">
-            <Text class="text-sm font-semibold text-foreground">{t("line.log")}</Text>
-            <List
-              testID="line-log"
-              class="h-56"
-              each={log()}
-              keyExtractor={(event) => event.id}
-              estimatedItemSize={28}
-              empty={<Text class="text-xs text-muted-foreground">{t("line.log.empty")}</Text>}
-            >
-              {(event) => (
-                <View class="h-7 flex-row items-center gap-2">
-                  <Text class="w-11 shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{localTimeWords(event().at, Date.parse(event().at))}</Text>
-                  <StatusIcon tone={EVENT_TONE[event().kind]} />
-                  <Text class="w-12 shrink-0 font-mono text-xs text-muted-foreground">{`#${event().pull_request}`}</Text>
-                  <Text class="shrink-0 text-xs text-foreground">{eventWords(event())}</Text>
-                  <Text class="min-w-0 flex-1 text-xs text-muted-foreground line-clamp-1">{titles().get(event().pull_request) ?? ""}</Text>
+              <If when={all() || hidden() > 0}>
+                <View class="flex-row items-center gap-2">
+                  <Button size="sm" variant="ghost" testID="line-more" expanded={all()} onPress={() => all.set(!all())}>
+                    {all() ? t("line.less") : t("line.more", { count: hidden() })}
+                  </Button>
+                  <If when={all() && hidden() > 0}>
+                    <Text class="text-xs text-muted-foreground">{t("line.rest", { count: hidden() })}</Text>
+                  </If>
                 </View>
-              )}
-            </List>
-            <Text class="text-xs text-muted-foreground">{t("line.note")}</Text>
-          </Card>
+              </If>
+            </View>
+
+            <Card size="xs" class="gap-2">
+              <Text class="text-sm font-semibold text-foreground">{t("line.log")}</Text>
+              <List
+                testID="line-log"
+                class="h-56"
+                each={log()}
+                keyExtractor={(event) => event.id}
+                estimatedItemSize={28}
+                empty={<Text class="text-xs text-muted-foreground">{t("line.log.empty")}</Text>}
+              >
+                {(event) => (
+                  <View class="h-7 flex-row items-center gap-2">
+                    <Text class="w-11 shrink-0 font-mono text-xs text-muted-foreground tabular-nums">{localTimeWords(event().at, Date.parse(event().at))}</Text>
+                    <StatusIcon tone={EVENT_TONE[event().kind]} />
+                    <Text class="w-12 shrink-0 font-mono text-xs text-muted-foreground">{`#${event().pull_request}`}</Text>
+                    <Text class="shrink-0 text-xs text-foreground">{eventWords(event())}</Text>
+                    <Text class="min-w-0 flex-1 text-xs text-muted-foreground line-clamp-1">{titles().get(event().pull_request) ?? ""}</Text>
+                  </View>
+                )}
+              </List>
+              <Text class="text-xs text-muted-foreground">{t("line.note")}</Text>
+            </Card>
+          </If>
         </View>
       </If>
     </View>

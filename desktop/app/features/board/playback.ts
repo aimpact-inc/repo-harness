@@ -14,7 +14,7 @@ const LEAD_MS = 10 * 60_000;
  * The time that the page shows. Null is the end of what was read, so a new read moves it forward; a chosen time is
  * absolute, so a new read leaves it alone.
  */
-export function createPlayback(day: Accessor<BoardDayV1 | null>) {
+export function createPlayback(day: Accessor<Pick<BoardDayV1, "from" | "to" | "events"> | null>) {
   const chosen = signal<number | null>(null);
   const playing = signal(false);
   const dragging = signal(false);
