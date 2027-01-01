@@ -519,6 +519,7 @@ export function createOperatorConversation(options: {
       if ((await liveShells(view)).length >= CONVERSATION_MAX_SHELLS) {
         throw new OperatorWriteRefusal(409, 'conversation_shell_limit', `A project can have ${CONVERSATION_MAX_SHELLS} shells.`, 'End a shell, then try again.');
       }
+      check(view);
       const { address } = await ports.openShell({ labels: codeShellLabels(id), cwd: view.registration.root }, submitted(view));
       return { thread_id: conversationShell(id, shellRegistration(view), address).thread_id };
     })());
@@ -535,6 +536,7 @@ export function createOperatorConversation(options: {
       catch { throw shellUnavailable(); }
       if (!isShell(view, address, terminal)) throw shellUnavailable();
       // hc removes this terminal as soon as it ends, so a kill that worked can answer that the terminal is not there.
+      check(view);
       try { await ports.endShell(address, submitted(view)); }
       catch (error) { if (!(error instanceof HerdrCoreError && error.kind === 'not_found')) throw error; }
     })());

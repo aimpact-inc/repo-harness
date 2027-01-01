@@ -1067,3 +1067,61 @@ test('a shell opens in the checkout of a writable project without an agent, runs
   expect(decodeOperatorConversation((await post('read', refreshRead)).data).shells).toEqual([]);
   expect(JSON.stringify(audit())).not.toContain(address);
 });
+
+
+for (const operation of ['shell-open', 'shell-end'] as const) {
+  for (const change of ['dismiss', 'switch', 'registration', 'read-only'] as const) {
+    test(`${operation} refuses a late proof after ${change}`, async () => {
+      const { state, ports, post } = fixture();
+      state.targets = [];
+      state.registration = { ...state.registration!, writable: true };
+      state.shells.set('t90', { labels: codeShellLabels(repo), cwd: state.registration.root });
+      const { shells } = decodeOperatorConversation((await post('read', openRead)).data);
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const list = ports.listShells;
+      const terminal = ports.terminal;
+      const open = ports.openShell;
+      const end = ports.endShell;
+      let submissions = 0;
+      Object.assign(ports, {
+        listShells: async (...args: Parameters<ConversationPorts['listShells']>) => {
+          const proof = await list(...args);
+          if (operation === 'shell-open') {
+            started.resolve();
+            await finish.promise;
+          }
+          return proof;
+        },
+        terminal: async (...args: Parameters<ConversationPorts['terminal']>) => {
+          const proof = await terminal(...args);
+          if (operation === 'shell-end') {
+            started.resolve();
+            await finish.promise;
+          }
+          return proof;
+        },
+        openShell: async (...args: Parameters<ConversationPorts['openShell']>) => { submissions++; return open(...args); },
+        endShell: async (...args: Parameters<ConversationPorts['endShell']>) => { submissions++; return end(...args); },
+      });
+      const waiting = post(operation, {
+        ...selected, request_id: randomUUID(),
+        ...(operation === 'shell-end' ? { binding: shells[0]!.binding } : {}),
+      });
+      await started.promise;
+      try {
+        // The previous observation may still return despite cancellation; only the current view may submit.
+        Object.assign(ports, { listShells: list, terminal });
+        if (change === 'dismiss') expect((await post('close')).status).toBe(200);
+        if (change === 'switch') expect((await post('read', { ...openRead, repository_id: other })).status).toBe(200);
+        if (change === 'registration') state.registration = { ...state.registration!, generation: 'replacement' };
+        if (change === 'read-only') state.registration = { ...state.registration!, writable: false };
+      } finally {
+        finish.resolve();
+      }
+      expect((await waiting).data.error.code).toBe('conversation_access_ended');
+      expect(submissions).toBe(0);
+      expect([...state.shells.keys()]).toEqual(['t90']);
+    });
+  }
+}
