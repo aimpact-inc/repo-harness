@@ -8,7 +8,7 @@ import { delimiter, dirname, join } from "path";
 import { budgetSessionContext, SESSION_CONTEXT_TOKEN_BUDGET } from "../src/cli/hook/session-context-budget";
 import { agySeatBrief, buildSeatLaunch } from "../src/core/board/seats-dispatch/seat-launch";
 import { SEAT_MAILBOX_KEY_ENV, seatSessionPath } from "../src/core/board/seats-dispatch/seat-reset";
-import { launchMailboxAddress } from "../src/cli/commands/seats-labels";
+import { historicalOrchestratorAddress } from "./helpers/mailbox-service-fixture";
 import * as mailbox from "../src/effects/board/mailbox-client";
 import * as seatKey from "../src/effects/seat-mailbox-key";
 import { MailboxDaemon, seedHistoricalAssignment } from "./helpers/mailbox-service-fixture";
@@ -329,7 +329,7 @@ describe("orchestrator card", () => {
   const agyConfig = { runtime: "agy", model: null, effort: null, advisor_model: null, tools: AGY_TOOLS, fleet: [] } as const;
   const repository = String(9_500_000_000 + process.pid);
   const label = { REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: repository };
-  const address = launchMailboxAddress("orchestrator", { repositoryId: repository })!;
+  const address=historicalOrchestratorAddress(repository);
   const assignment = { ...address, assignment_id: "a1", session_id: "card" };
   const sessionPath = seatSessionPath({ seat: "orchestrator", repository });
   const bytes = (text: string) => Buffer.byteLength(text, "utf-8");
@@ -381,8 +381,8 @@ describe("orchestrator card", () => {
   test("orchestrator brief generation fails closed across all runtimes", () => {
     for (const runtime of ["claude", "codex", "pi", "agy"] as const) {
       expect(() => buildSeatLaunch(
-        "orchestrator", { ...agyConfig, runtime, model: "opus" }, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } },
-      )).toThrow("The orchestrator seat is retired");
+        "orchestrator" as never, { ...agyConfig, runtime, model: "opus" }, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } },
+      )).toThrow("Retired or unknown seat cannot launch.");
     }
   });
 

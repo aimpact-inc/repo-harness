@@ -188,7 +188,7 @@ describe('seat quota routing', () => {
     expect(lines).toContain(reserved ? `explorer: haiku high (claude ${account.state === 'exhausted' ? 'exhausted' : mode}; pass model haiku when you call the explorer)` : 'explorer: default');
     expect(effectiveSeatConfig('orchestrator', seats, quota)).toEqual(reserved
       ? { ...seats.orchestrator, model: 'opus', effort: 'high' } : seats.orchestrator);
-    if (reserved) expect(lines).toContain(`reviewer: none (claude ${account.state}, reserved for the orchestrator)`);
+    if (reserved) expect(lines).toContain(`reviewer: none (claude ${account.state}, configured quota saving mode)`);
     expect(lines.some(line => line.includes('fallback'))).toBe(false);
   });
 
@@ -229,11 +229,11 @@ describe('seat quota routing', () => {
       routing: { ...FIXED_SEATS.routing, normal: routeList('worker-opus-high', 'worker-neon-high', 'worker-astra-medium'), fast: routeList('worker-astra-medium') } };
     const quota = seatAccountQuotas([claude({ seven_day: week(81, 84) })], seats.routing);
     const lines = formatSeatRoutes(seats, quota).split('\n');
-    expect(lines).toContain('route deep: worker-neon-xhigh (agy gemini-4-neon-xhigh; agy_gemini unknown, by priority 2); skipped worker-opus-high: claude tight, reserved for the orchestrator');
-    expect(lines).toContain('route normal: worker-neon-high (agy gemini-4-neon-high; agy_gemini unknown, by priority 2); skipped worker-opus-high: claude tight, reserved for the orchestrator');
+    expect(lines).toContain('route deep: worker-neon-xhigh (agy gemini-4-neon-xhigh; agy_gemini unknown, by priority 2); skipped worker-opus-high: claude tight, configured quota saving mode');
+    expect(lines).toContain('route normal: worker-neon-high (agy gemini-4-neon-high; agy_gemini unknown, by priority 2); skipped worker-opus-high: claude tight, configured quota saving mode');
     const claudeOnly = { ...seats, routing: { ...seats.routing, frontend: routeList('worker-opus-high') } };
     expect(selectSeatRoute('frontend', claudeOnly, quota).line)
-      .toBe('route frontend: none (claude tight, reserved for the orchestrator)');
+      .toBe('route frontend: none (claude tight, configured quota saving mode)');
   });
 
   test('saving reads an important route without a Claude-account seat as stored (#2679)', () => {
@@ -413,7 +413,7 @@ describe('seat quota routing', () => {
     const quota = seatAccountQuotas([claude({ five_hour: week(99, 2) })], FIXED_SEATS.routing);
     expect(quota.claude).toMatchObject({ mode: 'unknown', state: 'exhausted', remaining: null });
     expect(formatSeatModes(FIXED_SEATS, quota)).toBe('claude mode: unknown (weekly quota unavailable)\ncodex mode: unknown (weekly quota unavailable)');
-    expect(formatSeatRoutes(FIXED_SEATS, quota)).toContain('route frontend: worker-neon-high (agy gemini-4-neon-high; agy_gemini unknown, by priority 2); skipped worker-opus-high: claude exhausted, reserved for the orchestrator');
+    expect(formatSeatRoutes(FIXED_SEATS, quota)).toContain('route frontend: worker-neon-high (agy gemini-4-neon-high; agy_gemini unknown, by priority 2); skipped worker-opus-high: claude exhausted, configured quota saving mode');
     const missing = seatAccountQuotas([], FIXED_SEATS.routing);
     expect(formatSeatRoutes(FIXED_SEATS, missing)).toContain('worker-opus-high (claude opus high; claude unknown, by priority 1)');
   });
@@ -428,7 +428,7 @@ describe('seat quota routing', () => {
     const quota = seatAccountQuotas(accounts, seats.routing);
     // Saving wins below its own threshold, also at or above the Claude hyper threshold.
     expect(formatSeatModes(seats, quota)).toBe('claude mode: saving (50% left < 60%)\ncodex mode: normal (60% left)');
-    expect(formatSeatRoutes(seats, quota)).toContain('route frontend: worker-neon-high (agy gemini-4-neon-high; agy_gemini unknown, by priority 2); skipped worker-opus-high: claude exhausted, reserved for the orchestrator');
+    expect(formatSeatRoutes(seats, quota)).toContain('route frontend: worker-neon-high (agy gemini-4-neon-high; agy_gemini unknown, by priority 2); skipped worker-opus-high: claude exhausted, configured quota saving mode');
   });
 
   test.each([
@@ -456,7 +456,7 @@ describe('seat quota routing', () => {
     };
     expect(line(pi, 98)).toBe('gatekeeper: gatekeeper-fallback (pi magpie/group/deepseek-v4.1-flash; gatekeeper: chatgpt exhausted)');
     expect(line(null, 98)).toBe('gatekeeper: none (chatgpt exhausted)');
-    expect(line(FIXED_SEATS.reviewer, 98, 98)).toBe('gatekeeper: none (chatgpt exhausted; gatekeeper-fallback: claude exhausted, reserved for the orchestrator)');
+    expect(line(FIXED_SEATS.reviewer, 98, 98)).toBe('gatekeeper: none (chatgpt exhausted; gatekeeper-fallback: claude exhausted, configured quota saving mode)');
     expect(line(pi, 40)).toBe(line(null, 40));
     const routes = formatSeatRoutes(FIXED_SEATS, seatAccountQuotas([codex(10)], FIXED_SEATS.routing)).split('\n');
     expect(routes.some(entry => entry.startsWith('gatekeeper-deep:'))).toBe(false);
@@ -2047,9 +2047,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     }));
     const result = quota([], f.env);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('route deep: none (claude tight, reserved for the orchestrator; Antigravity is disabled in Hosts)');
-    expect(result.stdout).toContain('route normal: worker-astra-medium (codex gpt-6.3-astra medium; chatgpt normal, share left today 12.9%, priority 1, pace +9.4); skipped worker-neon-high: Antigravity is disabled in Hosts; skipped worker-opus-high: claude tight, reserved for the orchestrator');
-    expect(result.stdout).toContain('route frontend: none (claude tight, reserved for the orchestrator; Antigravity is disabled in Hosts)');
+    expect(result.stdout).toContain('route deep: none (claude tight, configured quota saving mode; Antigravity is disabled in Hosts)');
+    expect(result.stdout).toContain('route normal: worker-astra-medium (codex gpt-6.3-astra medium; chatgpt normal, share left today 12.9%, priority 1, pace +9.4); skipped worker-neon-high: Antigravity is disabled in Hosts; skipped worker-opus-high: claude tight, configured quota saving mode');
+    expect(result.stdout).toContain('route frontend: none (claude tight, configured quota saving mode; Antigravity is disabled in Hosts)');
     const json = quota(['--json'], f.env);
     expect(json.status, json.stderr).toBe(0);
     expect(decodeQuotaReport(JSON.parse(json.stdout)).accounts.slice(2)).toEqual([

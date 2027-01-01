@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
+import { historicalOrchestratorAddress, historicalOrchestratorLabels } from '../helpers/mailbox-service-fixture';
 import { SEAT_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { conversationSeatRef, decodeOperatorConversation, type ConversationLogMessage } from '../../src/core/operator/conversation';
 import type { MailboxClientResponse } from '../../src/effects/board/mailbox-client';
@@ -422,10 +422,8 @@ test('an orchestrator launched with an issue or PR label takes feedback and focu
   let accepted = 0;
   for (const item of [{ issue: '11' }, { pr: '12' }, { issue: '11', pr: '12' }]) {
     const launch = { repositoryId: seat.repository_id, ...item };
-    expect(launchMailboxAddress('orchestrator', launch)).toEqual({
-      repository_id: seat.repository_id, role: seat.role, thread_id: seat.thread_id,
-    });
-    pane = { ...unlabeled, labels: seatLabels('orchestrator', launch)! };
+    expect(seat).toMatchObject(historicalOrchestratorAddress(launch.repositoryId));
+    pane = { ...unlabeled, labels: historicalOrchestratorLabels(launch) };
     await readTargets.bound(target);
     // The service admits feedback through the feedback-only roster.
     expect(await readTargets(seat.repository_id, true, signal)).toEqual([target]);

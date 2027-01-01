@@ -10,7 +10,6 @@ import {
 import {
   AgySeatSettingsError,
   DEFAULT_SEATS_CONFIG,
-  isCouncilSeat,
   isWorkerSeat,
   seatConfigField,
   seatHostId,
@@ -67,23 +66,23 @@ export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, c
   const launchedId = gatekeeper?.id === 'gatekeeper-fallback' ? 'gatekeeper-fallback' : id;
   const seat = gatekeeper?.id === 'gatekeeper-fallback'
     ? gatekeeper.seat
-    : isCouncilSeat(id) ? configured : effectiveSeatConfig(id, withSeatConfig(seats, id, configured), quota, overrides)!;
+    : effectiveSeatConfig(id, withSeatConfig(seats, id, configured), quota, overrides)!;
   const account = seatAccount(seat);
   if (account !== null && seatState(launchedId, seat, quota) === 'exhausted') {
     throw new SeatsCommandError('seat_quota_exhausted', `The ${account} account is exhausted. Wait for quota before launching ${id}.${gatekeeper === null ? '' : ` Route ${gatekeeper.line}`}`);
   }
-  const reserved = account === 'claude' && id !== 'orchestrator' && claudeReserved(quota);
+  const reserved = account === 'claude' && claudeReserved(quota);
   if (reserved && ownerException === undefined) {
     throw new SeatsCommandError(
       'seat_quota_reserved',
-      'Claude is reserved for the orchestrator. Use the quota routes, or pass --owner-exception <owner decision URL> for one launch.',
+      'Claude is in the configured quota saving mode. Use the quota routes, or pass --owner-exception <owner decision URL> for one launch.',
     );
   }
   // The exception lifts only this refusal, so a launch without one has nothing to record.
   if (!reserved && ownerException !== undefined) {
     throw new SeatsCommandError('owner_exception_invalid', `The ${id} launch has no quota reservation to lift. Launch it without --owner-exception.`);
   }
-  return { id: launchedId, seat, modeKnown: account === null || quota[account].remaining !== null, claudeSaving: !isCouncilSeat(id) && quota.claude.mode === 'saving' };
+  return { id: launchedId, seat, modeKnown: account === null || quota[account].remaining !== null, claudeSaving: quota.claude.mode === 'saving' };
 }
 
 /** The rh Pi extension of the installed package. A Pi review seat without it would run with no hook, so a missing file stops the launch. */
