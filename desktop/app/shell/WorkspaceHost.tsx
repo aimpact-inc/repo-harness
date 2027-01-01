@@ -6,6 +6,7 @@ import { registeredLabel } from "../api/reads";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import type { EntryPlan } from "../features/architecture/architecture-plan";
 import { BoardPage } from "../features/board/BoardPage";
+import type { CodeLayouts } from "../features/conversation/CodeArea";
 import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DirectionProjectView } from "../features/direction/DirectionView";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
@@ -37,6 +38,7 @@ export interface WorkspaceHostProps {
  * Routes the operator workspaces to native NSH components.
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
+  const layouts: CodeLayouts = new Map();
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
   const directionPage = signal<"board" | "features">("board");
@@ -120,29 +122,13 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
 
   return (
     <View testID="workspace-host" class="flex-1 min-w-0 bg-background">
-      <If when={workspace() === "home"}>
-        <HomePage
-          view={props.home}
-          repositories={props.store.repositories()}
-          onNavigate={props.store.navigate}
-          onOpenChat={() => props.store.openConversation(props.store.selectedRepoId())}
-        />
-      </If>
-
-      <If when={workspace() === "board"}>
-        <BoardPage
-          locationItem={loc().item}
-          repositories={props.store.repositories()}
-          selectedRepoId={props.store.selectedRepoId()}
-          origin={props.origin}
-          refreshTick={props.store.refreshTick()}
-          onOpen={props.store.navigate}
-        />
-      </If>
-
-      <If when={workspace() === "chat"}>
+      <If when={workspace() === "chat" || props.store.code() !== null}>
         <ConversationPage
-          openedRepositoryId={props.store.conversationRepoId()}
+          openedRepositoryId={props.store.code()?.repositoryId ?? props.store.conversationRepoId()}
+          code={props.store.code()}
+          layouts={layouts}
+          writable={props.store.repositories().some(r => r.repository_id === props.store.code()?.repositoryId && r.access_mode === "read_write")}
+          onCode={props.store.setCode}
           selection={selectedRepository()}
           onConnect={props.store.openConversation}
           origin={props.origin}
@@ -154,122 +140,144 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
-      <Each of={[props.origin ?? ""]} key={origin => origin}>
-        {(origin) => <EnvironmentWorkspace
-          active={workspace() === "environment"}
-          snapshot={setupLoader.data()}
-          loading={setupPending()}
-          failedReason={setupFailedReason()}
-          refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
-          repository={selectedRepository()}
-          staleRegistrations={props.store.staleRegistrations()}
-          origin={origin() || null}
-          refreshTick={props.store.refreshTick()}
-          onOpenTools={() => props.store.navigate(toolsLocation("skills"))}
-        />}
-      </Each>
+      <View class="flex-1 min-h-0" style={{ display: props.store.code() || workspace() === "chat" ? "none" : "flex" }}>
+        <If when={workspace() === "home"}>
+          <HomePage
+            view={props.home}
+            repositories={props.store.repositories()}
+            onNavigate={props.store.navigate}
+            onOpenChat={() => props.store.openConversation(props.store.selectedRepoId())}
+          />
+        </If>
 
-      <If when={workspace() === "tools"}>
-        <ToolsPage
-          snapshot={setupLoader.data()}
-          loading={setupPending()}
-          failedReason={setupFailedReason()}
-          refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
-          repository={selectedRepository()}
-          projectDeclarations={!projectToolsLoader.error() ? selectedProjectTools(projectToolsLoader.data(), props.origin, selectedRepository()?.id ?? null) : null}
-          projectLoading={projectToolsLoader.refreshing()}
-          tab={toolTab(loc().item)}
-          onTab={(tab) => props.store.navigate(toolsLocation(tab))}
-        />
-      </If>
+        <If when={workspace() === "board"}>
+          <BoardPage
+            locationItem={loc().item}
+            repositories={props.store.repositories()}
+            selectedRepoId={props.store.selectedRepoId()}
+            origin={props.origin}
+            refreshTick={props.store.refreshTick()}
+            onOpen={props.store.navigate}
+          />
+        </If>
 
-      <If when={workspace() === "docs"}>
-        <DocsPage
-          repositoryId={props.store.selectedRepoId()}
-          path={loc().item}
-          origin={props.origin}
-          refreshTick={props.store.refreshTick()}
-          onOpen={props.store.navigate}
-        />
-      </If>
+        <Each of={[props.origin ?? ""]} key={origin => origin}>
+          {(origin) => <EnvironmentWorkspace
+            active={workspace() === "environment"}
+            snapshot={setupLoader.data()}
+            loading={setupPending()}
+            failedReason={setupFailedReason()}
+            refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
+            repository={selectedRepository()}
+            staleRegistrations={props.store.staleRegistrations()}
+            origin={origin() || null}
+            refreshTick={props.store.refreshTick()}
+            onOpenTools={() => props.store.navigate(toolsLocation("skills"))}
+          />}
+        </Each>
 
-      <If when={workspace() === "pages"}>
-        <PagesPage
-          origin={props.origin}
-          repositoryId={props.store.selectedRepoId()}
-          item={loc().item}
-          refreshTick={props.store.refreshTick()}
-          onOpen={props.store.navigate}
-        />
-      </If>
+        <If when={workspace() === "tools"}>
+          <ToolsPage
+            snapshot={setupLoader.data()}
+            loading={setupPending()}
+            failedReason={setupFailedReason()}
+            refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
+            repository={selectedRepository()}
+            projectDeclarations={!projectToolsLoader.error() ? selectedProjectTools(projectToolsLoader.data(), props.origin, selectedRepository()?.id ?? null) : null}
+            projectLoading={projectToolsLoader.refreshing()}
+            tab={toolTab(loc().item)}
+            onTab={(tab) => props.store.navigate(toolsLocation(tab))}
+          />
+        </If>
 
-      <If when={(workspace()==="whiteboard"||workspace()==="pm")&&props.origin?selectedRepository():null}>
-        {(repository) => <ProjectPmScope origin={props.origin!} repositoryId={repository().id}
-          render={pm=>{
-            const current=()=>workspace()==="whiteboard"&&props.origin===pm.origin&&selectedRepository()?.id===pm.repositoryId;
-            return <>
-              <If when={workspace()==="pm"}>
-                <View testID="project-pm-page" class="flex-1 min-h-0 p-4">
-                  <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null}/>
-                </View>
-              </If>
-              <If when={workspace()==="whiteboard"}>
-                <View testID="whiteboard-page" class="flex-1 min-h-0 p-4">
-                  <DirectionProjectView origin={pm.origin} repositoryId={pm.repositoryId} pm={pm}
-                    page={directionPage} onPage={next=>directionPage.set(next)}
-                    refreshGeneration={props.store.refreshTick()} entry={loc().item}
-                    onEntry={id=>{if(current())props.store.navigate({workspace:"whiteboard",module:null,item:id});}}
-                    onPlan={next=>{if(current()){
-                      planned.set({repositoryId:pm.repositoryId,plan:next});
-                      props.store.navigate({workspace:"architecture",module:null,item:null});
-                    }}}
-                  />
-                </View>
-              </If>
-            </>;
-          }}/>}
-      </If>
+        <If when={workspace() === "docs"}>
+          <DocsPage
+            repositoryId={props.store.selectedRepoId()}
+            path={loc().item}
+            origin={props.origin}
+            refreshTick={props.store.refreshTick()}
+            onOpen={props.store.navigate}
+          />
+        </If>
 
-      <If when={workspace() === "pm" && !noRepository() && (!props.origin || !selectedRepository())}>
-        <View testID="project-pm-unavailable" class="flex-1">
-          <Empty><EmptyHeader><EmptyTitle>{t("pm.title")}</EmptyTitle>
-            <EmptyDescription>{t("pm.unread")}</EmptyDescription></EmptyHeader></Empty>
-        </View>
-      </If>
+        <If when={workspace() === "pages"}>
+          <PagesPage
+            origin={props.origin}
+            repositoryId={props.store.selectedRepoId()}
+            item={loc().item}
+            refreshTick={props.store.refreshTick()}
+            onOpen={props.store.navigate}
+          />
+        </If>
 
-      <If when={(workspace() === "whiteboard" || workspace() === "pm") && noRepository()}>
-        <View testID="whiteboard-no-repository" class="flex-1">
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>{t(props.store.staleRegistrations() > 0 ? "repositories.unreachable.title" : "board.parents.noRepository.title")}</EmptyTitle>
-              <EmptyDescription>{t(props.store.staleRegistrations() > 0 ? "repositories.unreachable.body" : "board.parents.noRepository.body")}</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        </View>
-      </If>
+        <If when={(workspace()==="whiteboard"||workspace()==="pm")&&props.origin?selectedRepository():null}>
+          {(repository) => <ProjectPmScope origin={props.origin!} repositoryId={repository().id}
+            render={pm=>{
+              const current=()=>workspace()==="whiteboard"&&props.origin===pm.origin&&selectedRepository()?.id===pm.repositoryId;
+              return <>
+                <If when={workspace()==="pm"}>
+                  <View testID="project-pm-page" class="flex-1 min-h-0 p-4">
+                    <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null}/>
+                  </View>
+                </If>
+                <If when={workspace()==="whiteboard"}>
+                  <View testID="whiteboard-page" class="flex-1 min-h-0 p-4">
+                    <DirectionProjectView origin={pm.origin} repositoryId={pm.repositoryId} pm={pm}
+                      page={directionPage} onPage={next=>directionPage.set(next)}
+                      refreshGeneration={props.store.refreshTick()} entry={loc().item}
+                      onEntry={id=>{if(current())props.store.navigate({workspace:"whiteboard",module:null,item:id});}}
+                      onPlan={next=>{if(current()){
+                        planned.set({repositoryId:pm.repositoryId,plan:next});
+                        props.store.navigate({workspace:"architecture",module:null,item:null});
+                      }}}
+                    />
+                  </View>
+                </If>
+              </>;
+            }}/>}
+        </If>
 
-      <If when={workspace() === "architecture"}>
-        <ArchitectureWorkspace
-          repositoryId={props.store.selectedRepoId()}
-          github={
-            props.store.devActivity()?.repositories.find(
-              (r) => r.repository_id === props.store.selectedRepoId(),
-            )?.github ?? null
-          }
-          origin={props.origin}
-          moduleId={loc().module}
-          onModule={(id) =>
-            props.store.navigate({ workspace: "architecture", module: id, item: null })
-          }
-          onOpenDoc={(path) =>
-            props.store.navigate({ workspace: "docs", module: null, item: path })
-          }
-          refreshGeneration={props.store.refreshTick()}
-          plan={plan()}
-          onPlanEnd={() => planned.set(null)}
-          onBoard={() => props.store.navigate({ workspace: "whiteboard", module: null, item: plan()?.id ?? null })}
-        />
-      </If>
+        <If when={workspace() === "pm" && !noRepository() && (!props.origin || !selectedRepository())}>
+          <View testID="project-pm-unavailable" class="flex-1">
+            <Empty><EmptyHeader><EmptyTitle>{t("pm.title")}</EmptyTitle>
+              <EmptyDescription>{t("pm.unread")}</EmptyDescription></EmptyHeader></Empty>
+          </View>
+        </If>
+
+        <If when={(workspace() === "whiteboard" || workspace() === "pm") && noRepository()}>
+          <View testID="whiteboard-no-repository" class="flex-1">
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>{t(props.store.staleRegistrations() > 0 ? "repositories.unreachable.title" : "board.parents.noRepository.title")}</EmptyTitle>
+                <EmptyDescription>{t(props.store.staleRegistrations() > 0 ? "repositories.unreachable.body" : "board.parents.noRepository.body")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </View>
+        </If>
+
+        <If when={workspace() === "architecture"}>
+          <ArchitectureWorkspace
+            repositoryId={props.store.selectedRepoId()}
+            github={
+              props.store.devActivity()?.repositories.find(
+                (r) => r.repository_id === props.store.selectedRepoId(),
+              )?.github ?? null
+            }
+            origin={props.origin}
+            moduleId={loc().module}
+            onModule={(id) =>
+              props.store.navigate({ workspace: "architecture", module: id, item: null })
+            }
+            onOpenDoc={(path) =>
+              props.store.navigate({ workspace: "docs", module: null, item: path })
+            }
+            refreshGeneration={props.store.refreshTick()}
+            plan={plan()}
+            onPlanEnd={() => planned.set(null)}
+            onBoard={() => props.store.navigate({ workspace: "whiteboard", module: null, item: plan()?.id ?? null })}
+          />
+        </If>
+      </View>
     </View>
   );
 }

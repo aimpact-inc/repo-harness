@@ -34,6 +34,7 @@ const unavailable = () => new OperatorWriteRefusal(503, 'conversation_unavailabl
 const d = decodeReaders(() => { throw unavailable(); });
 
 interface Registration {
+  readonly writable: boolean;
   readonly root: string;
   readonly generation: string;
 }
@@ -42,7 +43,7 @@ function registration(env: NodeJS.ProcessEnv, id: string): Registration | null {
   const { repos, authorizationRevision } = readRepoHarnessRegistryStrictSnapshot({ env });
   const entry = repos.find(repo => repo.id === id);
   if (!entry || !registeredRootReadable(entry)) return null;
-  return { root: entry.path, generation: canonicalize([authorizationRevision, entry.registeredAt, entry.accessMode]) };
+  return { root: entry.path, writable: entry.accessMode === 'read_write', generation: canonicalize([authorizationRevision, entry.registeredAt, entry.accessMode]) };
 }
 
 export interface ConversationPorts {
@@ -238,7 +239,7 @@ export function createOperatorConversation(options: {
     if (closed || current !== view || view.controller.signal.aborted || isSeatContext(env)
       || (view.grant && view.grant.expires_at <= Date.now())) throw noAccess();
     const entry = ports.registration(env, view.id);
-    if (!entry || entry.root !== view.registration.root || entry.generation !== view.registration.generation) throw noAccess();
+    if (!entry || entry.root !== view.registration.root || entry.generation !== view.registration.generation || entry.writable !== view.registration.writable) throw noAccess();
   }
 
   async function acquire(view: View): Promise<Grant> {
@@ -411,11 +412,11 @@ export function createOperatorConversation(options: {
 
   // The native observer resolves the address from this view, then returns only hc
   // identity facts. Never issue a new grant or use a previous roster on renewal.
-  async function observe(id: string, thread: string, binding: string, proof: unknown, signal: AbortSignal) {
+  async function observe(id: string, thread: string, binding: string, interactive: boolean, proof: unknown, signal: AbortSignal) {
     const view = current;
     const grant = view?.grant;
     const target = view?.displayed?.get(binding);
-    if (!view || view.id !== id || !grant || !target || target.seat.role !== 'worker'
+    if (!view || view.id !== id || !grant || !target || (interactive && !view.registration.writable)
       || mailboxThreadRef(id, target.seat.thread_id).thread_id !== thread) throw noAccess();
     if (!bound(target) || !target.hc_address) throw workerPaneUnavailable();
     check(view);
@@ -428,7 +429,7 @@ export function createOperatorConversation(options: {
       throw workerPaneUnavailable();
     }
     const response = await ports.request(env, grant.key, {
-      op: 'conversation_observe', address: target.hc_address, pid: terminal.foreground.pid,
+      op: 'conversation_observe', address: target.hc_address, pid: terminal.foreground.pid, role: target.seat.role,
     });
     check(view);
     const shown = view.displayed?.get(binding);
@@ -440,7 +441,7 @@ export function createOperatorConversation(options: {
     if (pinned && pinned !== identity) throw workerPaneUnavailable();
     check(view);
     (view.observed ??= new Map()).set(binding, identity);
-    return { expires_at: grant.expires_at };
+    return { expires_at: grant.expires_at, interactive };
   }
 
   function prepare(id: string, binding: string, body?: string): () => Promise<void> {

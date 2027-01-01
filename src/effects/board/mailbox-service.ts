@@ -1156,14 +1156,15 @@ async function conversationRequest(
 ) {
   const { op } = request;
   if (op === 'conversation_observe') {
-    assertExactFields(request, 'address', 'pid');
+    assertExactFields(request, 'address', 'pid', 'role');
+    const role = enumField(request, 'role', ['worker', 'orchestrator'] as const);
     const { address, pid } = request;
     if (typeof address !== 'string' || !isHcAddress(address) || typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
       throw new MailboxServiceError('mail_request_invalid');
     }
     if (!await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
     authorize(store, { kind: 'conversation', repository_id }, { kind: 'conversation_roster', repository_id });
-    return { targets: readTargets.worker(repository_id, address, pid) };
+    return { targets: readTargets.terminal(repository_id, address, pid, role) };
   }
   if (op === 'conversation_reports') return conversationReports(store, access, digest, repository_id, request, signal);
   if (op !== 'conversation_feedback' && op !== 'conversation_roster' && op !== 'revoke_conversation') {
