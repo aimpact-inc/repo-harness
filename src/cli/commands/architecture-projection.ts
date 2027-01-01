@@ -1,50 +1,14 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 
-export interface ProjectionCommandOptions {
-  json?: boolean;
-  changedPath?: string[];
-  requestId?: string;
-  adoptionPlanId?: string;
-  expectedWorktreeDigest?: string;
-}
-
 const actions = () => import('./architecture-projection-actions');
 
 export function buildArchitectureProjectionCommand(): Command {
-  const command = declareCommandEnvironment(new Command('projection'), 'both').description('Run the configured deterministic architecture projection provider');
+  const command = declareCommandEnvironment(new Command('projection'), 'both').description('Read architecture provider status and machine evidence');
   command.command('policy').requiredOption('--json', 'Output the global execution policy without invoking the provider').action(async () => (await actions()).policy());
   command.command('status').requiredOption('--json', 'Output readiness JSON').action(async () => (await actions()).status());
-  for (const name of ['check', 'plan', 'apply'] as const) {
-    command.command(name)
-      .requiredOption('--json', 'Output ProjectionResultV4 JSON')
-      .option('--changed-path <path...>', 'Changed repository-relative paths')
-      .option('--request-id <id>', 'Stable request id')
-      .option('--expected-worktree-digest <digest>', 'Refuse a worktree that differs from the reviewed plan')
-      .action(async (options: ProjectionCommandOptions) => (await actions()).execute(name, options));
-  }
-  command.command('adopt')
-    .requiredOption('--json', 'Output ProjectionResultV4 JSON')
-    .requiredOption('--adoption-plan-id <id>', 'Approved ArchContext adoption plan id')
-    .option('--expected-worktree-digest <digest>', 'Refuse a worktree that differs from the reviewed plan')
-    .option('--changed-path <path...>', 'Changed repository-relative paths')
-    .option('--request-id <id>', 'Stable request id')
-    .action(async (options: ProjectionCommandOptions) => (await actions()).execute('adopt', options));
-  command.command('slice')
-    .description('Print the changed architecture slice for the pull request')
-    .requiredOption('--base <ref>', 'Review base')
-    .option('--json', 'Output the ArchContext envelope')
-    .action(async (options: { base: string; json?: boolean }) => (await actions()).slice(options));
-  // A signal, not a gate: findings keep exit 0. Only a failed run exits 1.
-  command.command('anchors').requiredOption('--json', 'Output the read-only archctx docs anchors report').action(async () => (await actions()).anchors());
-  command.command('render-check').requiredOption('--json', 'Compare generated output using archctx target decisions').action(async () => (await actions()).renderCheck());
-  command.command('hand-edits').requiredOption('--json', 'Report archctx generated-region hand edits')
-    .option('--base <ref>', 'Limit warnings to paths changed in this PR')
-    .action(async (options: { base?: string }) => (await actions()).handEdits(options));
-  command.command('publish').argument('<mode>', 'status, once or follow')
-    .option('--base-sha <sha>', 'Publish only for this 40-hex base commit SHA (once mode only)')
-    .description('Run the archctx rolling writer for this repository: remote origin, base main, branch archctx/projection, publisher gh')
-    .action(async (mode: string, options: { baseSha?: string }) => (await actions()).publish(mode, options));
+  // A signal, not a gate: canonical node citations remain readable.
+  command.command('anchors').requiredOption('--json', 'Output the read-only archctx anchors report').action(async () => (await actions()).anchors());
   // Set after the subcommands so that they keep strict option parsing. A registered subcommand wins;
   // another archctx projection subcommand goes through the `rh arch` disposition check.
   command.argument('[subcommand]', 'archctx projection subcommand').argument('[args...]', 'arguments passed to archctx unchanged')

@@ -26,7 +26,7 @@ export function buildArchitectureSliceCommand(): Command {
     .option('--domain <name>', 'Include all capabilities in a domain and their descendants (repeatable)', collectOption, [])
     .option('--exclude <id>', 'Hard-exclude a node and its descendants (repeatable)', collectOption, [])
     .option('--references <policy>', 'Boundary reference policy: omit, name-only, or include', 'name-only')
-    .option('--hide <field>', 'Omit a field or section: source, notes, decisions, flows, section3, verification (repeatable)', collectOption, [])
+    .option('--hide <field>', 'Omit a field or section: source, notes, decisions, flows, verification (repeatable)', collectOption, [])
     .option('--format <format>', 'Output format: llms, llms-full, or json', 'llms')
     .option('--title <text>', 'Custom title for the slice header')
     .option('--audience <text>', 'Target audience label for the slice header')

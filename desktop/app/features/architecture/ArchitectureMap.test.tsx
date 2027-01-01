@@ -333,15 +333,14 @@ describe("Architecture page: working tree", () => {
           const repository = /repositories\/([^/]+)\//u.exec(request.url)![1]!;
           return {
             body: {
-              protocol: 1, kind: "architecture_docs_status", repository_id: repository, head_sha: HEAD, delivery: "pull_request", adopted: true, projection_fresh: true,
-              archimap_present: true, stale_anchors: 0, unapplied_adrs: 0, recommended_action: "up_to_date",
+              protocol: 2, kind: "architecture_docs_status", repository_id: repository, head_sha: HEAD, delivery: "pull_request", adopted: true, model_valid: true, unapplied_adrs: 0, recommended_action: "up_to_date",
               active_run_id: repository === "repo_other" ? null : run,
             },
           };
         },
         "http://127.0.0.1:43123/api/v1/architecture/docs-runs/*": () => ({
           body: {
-            protocol: 1, kind: "architecture_docs_run_view", run_id: run, repository_id: "repo_0123456789abcdef", action: "refresh_docs", mode: "agent",
+            protocol: 2, kind: "architecture_docs_run_view", run_id: run, repository_id: "repo_0123456789abcdef", action: "refresh_docs", mode: "agent",
             state: "completed", delivery: "local_branch", pr_url: null, branch: "archctx/docs-steward-11111111", commit_sha: HEAD, summary: "",
           },
         }),
@@ -365,15 +364,14 @@ describe("Architecture page: working tree", () => {
       network: {
         "http://127.0.0.1:43123/api/v1/repositories/*/architecture/docs-status": () => ({
           body: {
-            protocol: 1, kind: "architecture_docs_status", repository_id: "repo_0123456789abcdef", head_sha: HEAD, delivery: "pull_request", adopted: true, projection_fresh: true,
-            archimap_present: true, stale_anchors: 0, unapplied_adrs: 0, recommended_action: "up_to_date", active_run_id: run,
+            protocol: 2, kind: "architecture_docs_status", repository_id: "repo_0123456789abcdef", head_sha: HEAD, delivery: "pull_request", adopted: true, model_valid: true, unapplied_adrs: 0, recommended_action: "up_to_date", active_run_id: run,
           },
         }),
         "http://127.0.0.1:43123/api/v1/architecture/docs-runs/*": () => lost
           ? { status: 404, body: { protocol: 1, kind: "error", error: { code: "run_not_found", message: "run not found" } } }
           : {
             body: {
-              protocol: 1, kind: "architecture_docs_run_view", run_id: run, repository_id: "repo_0123456789abcdef", action: "refresh_docs", mode: "agent",
+              protocol: 2, kind: "architecture_docs_run_view", run_id: run, repository_id: "repo_0123456789abcdef", action: "refresh_docs", mode: "agent",
               state: "running", delivery: "none", pr_url: null, branch: null, commit_sha: null, summary: "",
             },
           },

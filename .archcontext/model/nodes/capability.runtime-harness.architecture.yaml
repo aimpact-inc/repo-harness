@@ -6,17 +6,17 @@ status: active
 layer: effects
 summary: "The Architecture plugin: the rh arch command tree, the pinned archctx closure, architecture reads and checks, the task posture notice and the architecture skills."
 responsibilities:
-  - "Run the pinned package-local archctx on a trusted Node runtime, and apply and check the architecture projection."
+  - "Run pinned package-local archctx on a trusted Node runtime; read canonical native model and sync/check actual machine facts."
   - "Provide the ownership, display, notice, runtime and setup ports that core reads; the roots register them only when the install selection includes architecture."
-  - "Own rh arch: pass commands to the pinned package-local archctx by disposition, and expose projection, debt, module, refactor, slice, snapshot-diff and fitness under one command tree."
+  - "Own rh arch: pass commands to the pinned package-local archctx by disposition, and expose model readiness, explicit official retirement, debt, module, refactor, slice, snapshot-diff and fitness under one command tree."
   - "Export audience- and module-scoped architecture slices (llms, llms-full and JSON) with explicit boundary reference and field-hiding policies."
   - "Compute semantic architecture model snapshot diffs with baseline consumer impact analysis and evaluate declarative fail-closed architecture fitness policies."
-  - "Run rh arch verify over validate, flows, state machines, constraints, document anchors, projection and debt; retain each check result in one verdict."
+  - "Run rh arch verify over model validation, flows, state machines, constraints, active contract evidence and debt; retain actual machine check results in one verdict."
   - "Read task posture at SessionStart from the local issue branch within the shared notice deadline; emit only complete blocks and record only delivered notices."
-  - "Own the archctx part of the managed runtime readback and the global architecture projection configuration."
+  - "Own the archctx part of the managed runtime readback and the global architecture provider and timeout configuration."
   - Resolve path ownership under capability_source archcontext and keep the resolve answer cache of a worktree.
   - "Own the core/plugin tier authority of the StateBoundaries rule, the test capability projection Check and the standalone capability resolver projection."
-  - Own the repo-harness-architecture and repo-harness-archimap skills.
+  - Own the repo-harness-architecture skill and model-bound architecture measurement.
   - "Own the rh arch module command and the read contracts of the committed model: the module views, the module review prompt and the model reader."
 source:
   include:
@@ -29,7 +29,7 @@ source:
     - scripts/axr5-archctx-clean-room.ts
     - scripts/project-test-capabilities.ts
     - scripts/sync-helper-sources.ts
-    - assets/skills/repo-harness-archimap/**
+    - scripts/architecture-measure.ts
     - assets/skill-commands/repo-harness-architecture/**
   exclude:
     - src/effects/architecture/capability-resolver.ts
@@ -64,14 +64,6 @@ source:
             - id: sink.architecture.projection-compare
               path: src/effects/source-projection.ts
               symbol: sameProjectionBytes
-    - id: entrypoint.architecture.writer
-      path: src/cli/commands/architecture-projection-actions.ts
-      symbols:
-        - name: publish
-          sinks:
-            - id: sink.architecture.writer
-              path: src/effects/architecture/projection-writer.ts
-              symbol: runArchitectureWriter
 extensions:
   harnessTier: plugin
   harnessContract: Check

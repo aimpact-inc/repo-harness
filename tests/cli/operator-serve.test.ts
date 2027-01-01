@@ -1100,7 +1100,7 @@ test('architecture slow git leaves health responsive and returns a bounded timeo
 
 test('architecture public outputs hide secrets and path escape never reads an outside file', async () => {
   const secrets = ['sk-' + 'a'.repeat(32), 'https://hooks.slack.com/services/TFAKE/BFAKE/secret', 'https://user:pass@host.invalid/db', 'https://host.invalid/endpoint?token=fake', '/Users/fake/private-file'];
-  const root = realpathSync(moduleRepository({ section3: secrets.join('\n') })), registry = registryHome([{ path: root, accessMode: 'read_only' }]);
+  const root = realpathSync(moduleRepository({ contractText: secrets.join('\n') })), registry = registryHome([{ path: root, accessMode: 'read_only' }]);
   const node = Bun.YAML.parse(readFileSync(join(root, MODULE_NODE), 'utf8')) as Record<string, unknown>;
   node.name = secrets[0]; node.summary = secrets.join(' '); fixtureWrite(root, MODULE_NODE, fixtureYaml(node)); fixtureCommit(root);
   const server = await startOperatorServer({ port: 0, env: { ...process.env, ...registry.env } });
@@ -1116,7 +1116,7 @@ test('architecture public outputs hide secrets and path escape never reads an ou
     const spy = spyOn(fs, 'readFileSync').mockImplementation(((path: unknown, ...args: unknown[]) => { reads.push(String(path)); return original(path as never, ...args as [never]); }) as typeof fs.readFileSync);
     try {
       // The committed path is regular. Its worktree replacement must still be refused.
-      rmSync(join(root, MODULE_DOC)); symlinkSync(join(outside, 'private.md'), join(root, MODULE_DOC));
+      rmSync(join(root, 'AGENTS.md')); symlinkSync(join(outside, 'private.md'), join(root, 'AGENTS.md'));
       expect(() => readArchitecture({ kind: 'architecture_module', repository_id: registry.ids[0], capability_id: MODULE_ID }, registry.env)).toThrow('path_escape');
       expect(reads.length).toBeGreaterThan(0);
       expect(reads.some(path => path.startsWith(outside))).toBe(false);

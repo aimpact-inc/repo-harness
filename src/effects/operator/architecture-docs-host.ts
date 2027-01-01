@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,6 @@ import {
   ARCHITECTURE_DOCS_RUN_VIEW_KIND,
   architectureDocsClaudeLaunchArgs,
   architectureDocsCommandRefusal,
-  architectureDocsModeForAction,
   decodeArchitectureDocsRunView,
   decodeArchitectureDocsStatus,
   isArchitectureDocsRunId,
@@ -23,18 +22,19 @@ import {
   type ArchitectureDocsDelivery,
   type ArchitectureDocsRunMode,
   type ArchitectureDocsRunState,
-  type ArchitectureDocsRunViewV1,
+  type ArchitectureDocsRunViewV2,
   type ArchitectureDocsRuntimeId,
-  type ArchitectureDocsStatusV1,
+  type ArchitectureDocsStatusV2,
 } from '../../core/operator/architecture-docs-action';
 import { gitExecFile, gitExecFileSync, gitSpawnSync } from '../git/runner';
+import { ArchctxClientError } from '../../core/architecture/projection';
+import { readArchitectureNativeContext } from '../architecture/architecture-read';
 import { executionChildEnvironment } from '../git/execution-child-environment';
 import { runSetupProcess, type SetupProcessRunner } from '../setup/collector';
 import { serveHostTools, toolInput, type HostTool } from './host-tools';
 import { disposeClaudeSessionBounded, openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 
 const RH_CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
-const ARCHIMAP_MEASURE_ENTRY = fileURLToPath(new URL('../../../assets/skills/repo-harness-archimap/scripts/measure.ts', import.meta.url));
 const STATUS_COMMAND_TIMEOUT_MS = 30_000;
 const RUN_COMMAND_TIMEOUT_MS = 5 * 60_000;
 /** Desktop waits 30 seconds for the answer to a start. */
@@ -43,10 +43,10 @@ export const ARCHITECTURE_DOCS_TURN_TIMEOUT_MS = 15 * 60_000;
 const MAX_RETAINED_RUNS = 32;
 
 const SYSTEM_PROMPT = [
-  'repo-harness Architecture Docs Steward opened this session in an isolated git worktree.',
-  'Use only run_rh_arch and run_archimap_measure to run CLI tools; use Read/Glob/Grep inside this worktree, and Edit/Write only under docs/architecture/ and docs/adr/.',
+  'repo-harness Architecture Model Steward opened this session in an isolated git worktree.',
+  'Use only run_rh_arch to run CLI tools; use Read/Glob/Grep inside this worktree, and Edit/Write only under docs/adr/.',
   'Never invent or create new ADR files from code. Only normalize and bind existing docs/adr/ADR-*.md files.',
-  'Never edit generated regions by hand; update them via run_rh_arch projection commands.',
+  'Do not generate or change static architecture documents or maps.',
 ].join(' ');
 
 export type ArchitectureDocsHostFailure =
@@ -89,7 +89,7 @@ export interface ArchitectureDocsCliResult {
 export interface ArchitectureDocsHostOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly runtime: ArchitectureDocsRuntimePort;
-  readonly read_status?: (target: ArchitectureDocsTarget) => Promise<ArchitectureDocsStatusV1> | ArchitectureDocsStatusV1;
+  readonly read_status?: (target: ArchitectureDocsTarget) => Promise<ArchitectureDocsStatusV2> | ArchitectureDocsStatusV2;
   readonly run_cli?: (cwd: string, argv: readonly string[], signal: AbortSignal, stdin?: string) => Promise<ArchitectureDocsCliResult>;
   readonly turn_timeout_ms?: number;
 }
@@ -117,7 +117,7 @@ interface DocsRunRecord {
 export interface ArchitectureDocsHost {
   readonly activeRunId: (repositoryId: string) => string | null;
   readonly dispatch: (input: ArchitectureDocsRunDispatchInput) => Promise<{ readonly run_id: string; readonly mode: ArchitectureDocsRunMode }>;
-  readonly view: (runId: string) => ArchitectureDocsRunViewV1 | null;
+  readonly view: (runId: string) => ArchitectureDocsRunViewV2 | null;
   readonly close: () => Promise<void>;
 }
 
@@ -155,15 +155,6 @@ function listExistingAdrPaths(repoPath: string): string[] {
   }
 }
 
-function parseEnvelopeJson(stdout: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(stdout);
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
-  } catch {
-    return null;
-  }
-}
-
 export function createDefaultCliRunner(env?: NodeJS.ProcessEnv, runProcess: SetupProcessRunner = runSetupProcess) {
   const childEnv = executionChildEnvironment({ ...process.env, ...env });
   return async (cwd: string, argv: readonly string[], signal: AbortSignal, stdin?: string): Promise<ArchitectureDocsCliResult> => {
@@ -191,57 +182,32 @@ export async function readArchitectureDocsStatus(
   options: {
     readonly env?: NodeJS.ProcessEnv;
     readonly activeRunId?: string | null;
-    readonly run_cli?: ArchitectureDocsHostOptions['run_cli'];
     readonly signal?: AbortSignal;
   } = {},
-): Promise<ArchitectureDocsStatusV1> {
+): Promise<ArchitectureDocsStatusV2> {
   const root = target.repository_path;
   const headSha = readHeadSha(root);
   const delivery = hasOrigin(root) ? 'pull_request' as const : 'local_branch' as const;
-  const adopted = existsSync(join(root, '.archcontext', 'manifest.yaml')) && existsSync(join(root, '.archcontext', 'product.yaml'));
-  const archimapPresent = existsSync(join(root, 'docs', 'architecture', 'archimap.html'));
-  let projectionFresh: boolean | null = null;
-  let staleAnchors: number | null = null;
+  const adopted = headSha !== null && ['.archcontext/manifest.yaml', '.archcontext/product.yaml'].every(path =>
+    gitSpawnSync(['-C', root, 'cat-file', '-e', `${headSha}:${path}`], { stdio: 'ignore' }).status === 0);
+  let modelValid: boolean | null = null;
   let unappliedAdrs: number | null = null;
 
-  if (adopted) {
-    const runCli = options.run_cli ?? createDefaultCliRunner(options.env);
-    const timeoutSignal = AbortSignal.timeout(STATUS_COMMAND_TIMEOUT_MS);
-    const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+  if (adopted && headSha !== null && !options.signal?.aborted) {
     try {
-      const freshness = await runCli(root, ['arch', 'projection', 'freshness', '--json'], signal);
-      const parsed = parseEnvelopeJson(freshness.stdout);
-      const data = parsed?.data as Record<string, unknown> | undefined;
-      const evaluation = data?.freshness as Record<string, unknown> | undefined;
-      if (freshness.ok && typeof evaluation?.ok === 'boolean') projectionFresh = evaluation.ok;
-    } catch {
-      projectionFresh = null;
-    }
-    try {
-      const anchors = await runCli(root, ['arch', 'docs', 'anchors', '--json'], signal);
-      const parsed = parseEnvelopeJson(anchors.stdout);
-      const data = parsed?.data as Record<string, unknown> | undefined;
-      const summary = data?.summary as Record<string, unknown> | undefined;
-      if (anchors.ok && summary && typeof summary.findings === 'number' && Number.isSafeInteger(summary.findings) && summary.findings >= 0) {
-        staleAnchors = summary.findings;
-      }
-    } catch {
-      staleAnchors = null;
-    }
-    try {
-      const { readCommittedNativeContext } = require('../architecture/model-reader') as typeof import('../architecture/model-reader');
-      const { context } = readCommittedNativeContext(root);
+      const context = readArchitectureNativeContext(root, { kind: 'ref', commit: headSha }, {
+        env: options.env, deadlineMs: Date.now() + STATUS_COMMAND_TIMEOUT_MS,
+      });
+      modelValid = true;
       unappliedAdrs = context.decisions.filter(decision => decision.appliesTo.length === 0).length;
-    } catch {
-      unappliedAdrs = null;
+    } catch (error) {
+      if (error instanceof ArchctxClientError && error.code === 'AC_SCHEMA_INVALID') modelValid = false;
     }
   }
 
   const facts = {
     adopted,
-    projection_fresh: projectionFresh,
-    archimap_present: archimapPresent,
-    stale_anchors: staleAnchors,
+    model_valid: modelValid,
     unapplied_adrs: unappliedAdrs,
   };
   return decodeArchitectureDocsStatus({
@@ -258,10 +224,7 @@ export async function readArchitectureDocsStatus(
 
 async function serveArchitectureDocsTools(input: {
   readonly worktreePath: string;
-  /** Outside the worktree, so the grouping of a first draw is not part of the result. */
-  readonly modulesPath: string;
   readonly runCli: NonNullable<ArchitectureDocsHostOptions['run_cli']>;
-  readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly server: ClaudeMcpServer; readonly close: () => Promise<void> }> {
   const tools: readonly HostTool[] = [
     {
@@ -280,35 +243,6 @@ async function serveArchitectureDocsTools(input: {
         const result = await input.runCli(input.worktreePath, args.argv as string[], signal, stdin);
         return {
           content: [{ type: 'text' as const, text: JSON.stringify({ ok: result.ok, stdout: result.stdout.slice(0, 16_000), stderr: result.stderr.slice(0, 4_000) }) }],
-          isError: !result.ok,
-        };
-      },
-    },
-    {
-      name: 'run_archimap_measure',
-      description: 'Runs the repo-harness-archimap measure.ts script in this isolated worktree.',
-      inputSchema: toolInput({
-        modules: {
-          type: 'array', items: { type: 'object' },
-          description: 'The map modules ({ id, include, exclude?, nodes? }) for a first draw. Without it, the grouping comes from docs/architecture/archimap.html.',
-        },
-      }, []),
-      handler: async (args, { signal }) => {
-        let targetFlag = ['--map', 'docs/architecture/archimap.html'];
-        if (args.modules !== undefined) {
-          writeFileSync(input.modulesPath, JSON.stringify({ modules: args.modules }));
-          targetFlag = ['--modules', input.modulesPath];
-        }
-        const result = await runSetupProcess([ARCHIMAP_MEASURE_ENTRY, ...targetFlag, '--model', '.archcontext/model/nodes'], {
-          cwd: input.worktreePath,
-          env: executionChildEnvironment({ ...process.env, ...input.env }),
-          service: 'architecture-docs-measure',
-          timeout_ms: RUN_COMMAND_TIMEOUT_MS,
-          signal,
-          capture_stderr: true,
-        });
-        return {
-          content: [{ type: 'text' as const, text: JSON.stringify({ ok: result.ok, stdout: result.ok ? result.stdout.slice(0, 16_000) : '', stderr: result.ok ? '' : (result.stderr ?? '').slice(0, 4_000) }) }],
           isError: !result.ok,
         };
       },
@@ -428,7 +362,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
       if (closed) throw new ArchitectureDocsHostError('runtime_unavailable');
       if (activeByRepo.has(input.repository_id)) throw new ArchitectureDocsHostError('docs_run_active');
       const runId = randomUUID();
-      const mode = architectureDocsModeForAction(input.action);
+      const mode = 'agent' as const;
       const claim = { run_id: runId, controller: new AbortController() };
       activeByRepo.set(input.repository_id, claim);
       const release = () => {
@@ -461,7 +395,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
         pr_url: null,
         branch: null,
         commit_sha: null,
-        summary: mode === 'cli' ? 'Syncing projected architecture documents…' : 'Running architecture docs agent in isolated worktree…',
+        summary: 'Running architecture model agent in isolated worktree…',
       };
       runs.set(runId, record);
       trimHistory();
@@ -478,38 +412,13 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
             });
           }
           worktree = createIsolatedWorktree(input.repository_path, baseSha, runId);
-          if (mode === 'cli') {
-            await runCli(worktree.worktreePath, ['arch', 'index', 'seed', '--json'], claim.controller.signal);
-            const sync = await runCli(worktree.worktreePath, ['arch', 'projection', 'apply', '--json'], claim.controller.signal);
-            if (!sync.ok) {
-              record.state = 'failed';
-              record.summary = sanitizeArchitectureDocsSummary(sync.stderr || sync.stdout || 'CLI projection sync failed.');
-              return;
-            }
-            const delivered = await deliverWorktreeChanges({
-              repoPath: input.repository_path,
-              worktreePath: worktree.worktreePath,
-              toOrigin,
-              runId,
-              action: input.action,
-              env: options.env,
-            });
-            record.state = delivered.ok ? 'completed' : 'failed';
-            record.delivery = delivered.delivery;
-            record.pr_url = delivered.prUrl;
-            record.branch = delivered.branch;
-            record.commit_sha = delivered.commitSha;
-            record.summary = sanitizeArchitectureDocsSummary(delivered.note);
-            return;
-          }
-
           // The facts of the prompt are those of the commit that the agent works on, not of the checkout.
           const target = { repository_id: input.repository_id, repository_path: worktree.worktreePath };
           const status = options.read_status
             ? await options.read_status(target)
-            : await readArchitectureDocsStatus(target, { env: options.env, activeRunId: runId, run_cli: runCli });
+            : await readArchitectureDocsStatus(target, { env: options.env, activeRunId: runId });
           mcp = await serveArchitectureDocsTools({
-            worktreePath: worktree.worktreePath, modulesPath: join(worktree.parentDir, 'modules.json'), runCli, env: options.env });
+            worktreePath: worktree.worktreePath, runCli });
           session = await options.runtime.open(input.runtime, {
             cwd: worktree.worktreePath,
             launchArgs: architectureDocsClaudeLaunchArgs(),
@@ -526,10 +435,9 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
           liveSessions.add(session);
           const prompt = renderArchitectureDocsAgentPrompt({
             repositoryId: input.repository_id,
-            action: input.action as Exclude<ArchitectureDocsActionKind, 'sync_projection'>,
-            staleAnchors: status.stale_anchors,
+            action: input.action,
+            modelValid: status.model_valid,
             unappliedAdrs: status.unapplied_adrs,
-            archimapPresent: status.archimap_present,
             existingAdrPaths: listExistingAdrPaths(worktree.worktreePath),
             schemas: {
               node: require('archctx-contracts/schemas/repo/architecture-node.schema.json'),

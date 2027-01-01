@@ -329,8 +329,7 @@ all architecture debt is absent.
 
 Known limits:
 
-- A session receives the architecture notice once at `SessionStart`. Debt or
-  Archimap staleness introduced during a session reaches the next session or
+- A session receives the architecture notice once at `SessionStart`. Model debt introduced during a session reaches the next session or
   the PR lane (`rh arch debt --json`).
 - Under archcontext, checkpoint receives only owned changed paths, so new
   unowned files reach the CI lane, not the session.
@@ -344,10 +343,8 @@ count; commands are never cut. No debt means no model text.
 
 The marker `.ai/harness/state/agent-notice` must be Git-ignored. It stores
 SHA-256 keys derived from JSON `[branch, sorted item ids, sorted unowned paths]`
-for `unowned` and `checkpoint` blocks, and `.ai/harness/state/agent-notice-archimap`
-tracks `[branch, archimap paths]`. archctx calls the stable identity field
-`id`. All sessions share the marker. A manifest refresh does not renew an
-unchanged set. Hooks never project or apply architecture.
+for `unowned` and `checkpoint` blocks. archctx calls the stable identity field
+`id`. All sessions share the marker. An unchanged set is not renewed. Hooks never project or apply architecture.
 
 Registry repositories also get `[ArchitectureDebt] N unowned changed path(s)`
 from the registry ownership answer, with no checkpoint call. A branch that is
@@ -376,8 +373,7 @@ marker. A marker that cannot be written drops only its own text and adds to the
 stderr diagnostic.
 
 When Git does not ignore `.ai/harness/state/`, no marker can record a delivery.
-`SessionStart` checks all three markers (`agent-notice-status`, `agent-notice`,
-`agent-notice-archimap`) even when it writes none. It then emits one
+`SessionStart` checks both markers (`agent-notice-status`, `agent-notice`) even when it writes none. It then emits one
 `[Architecture] notice unavailable: .ai/harness/state/ is not Git-ignored`
 line and one human `systemMessage`. This line replaces undeduplicable marker
 deliveries so unignored state does not hide or repeat across sessions. `Stop`
@@ -387,7 +383,7 @@ the repository's `.git/info/exclude`.
 
 | Point | Hosts | Behavior |
 | --- | --- | --- |
-| `SessionStart.default` | Claude, Codex, Pi, Antigravity | Runs `collectArchitectureNotice(..., 'session-start')` once per session using `resolveCapabilityOwnership`; emits `[ArchitectureDebt]`, `[Archimap]`, or status notices under the 800-byte notice cap and 1,500-token session budget, including worker sessions |
+| `SessionStart.default` | Claude, Codex, Pi, Antigravity | Runs `collectArchitectureNotice(..., 'session-start')` once per session using `resolveCapabilityOwnership`; emits `[ArchitectureDebt]` or status notices under the 800-byte notice cap and 1,500-token session budget, including worker sessions |
 | `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `inbox`; injects mailbox message lines, settles an id-addressed owner answer in the worker or orchestrator pane, recovers the asking seat's unfinished questions, and carries the Antigravity soft-watermark advisory; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
 | `Stop.default` | Claude, Codex, Pi, Antigravity | Makes no ownership lookup, checkpoint, or architecture notice call |
 | `PostToolBatch.mail-hint` | Claude | Bound to `mail-hint`; emits a mid-turn mailbox metadata hint after a tool batch using a separate hint cursor; makes no ownership lookup, checkpoint, or architecture notice call |

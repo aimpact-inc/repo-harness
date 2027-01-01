@@ -17,7 +17,7 @@ such a branch, and when the user asks about architecture drift or ownership. A
 evidence.
 
 At `done`, run only the cheap checks below: path ownership, and
-`rh arch projection check` when the model or documents changed. Do not run
+`rh arch validate --json` when the canonical model changed. Do not run
 `rh arch refactor recommendations --json` at `done` or on worker `Stop`
 hooks. Run the repository-scoped scan once per merge on a fixed checkout and
 branch (the `main` checkout after the merge), before a refactor is planned, or when
@@ -46,45 +46,31 @@ Read the cheap signal first:
    An entry with `"matched": false` has no capability owner. Act only on source
    or runtime config files. Plans, task files and CI files need no owner. Have a
    `repo-harness-architecture` worker claim an unowned source file in the same branch.
-2. Documents. Run the `check` below. It can take a minute on a large model.
-   `freshness.staleTargets` names the targets whose render differs from the committed
-   manifest. A module is stale when one of them is its module document.
-   Save the check output to a file. Give the file to `rh arch module list`
-   or `rh arch module review-prompt` with `--projection-check <file>`. Then
-   `generated_summary` is `fresh` or `stale`. Without the file it is `unknown`.
-   The file must come from a check at the current HEAD.
+2. Model evidence. `rh arch module list --json` and
+   `rh arch module review-prompt <id> --json` read the committed model, actual
+   declared contract evidence, and linked ADRs. Their result is independent
+   of generated Markdown. Do not infer model validity from a rendered page.
 3. Model diff and validation. When the diff changes files under `.archcontext/model/`,
    inspect `git diff -- .archcontext/model/` and the inline `rh arch apply`
    output in the PR body. Confirm `rh arch validate --format json` and
-   `rh arch projection check --json` (or `rh arch sync --check --json`) pass at HEAD.
+   `rh arch flows check --json` pass at HEAD.
 
-Human-written sections have a citation signal. Run
+Canonical node prose has a citation signal. Run
 `rh arch projection anchors --json`. The command is read-only
 and writes no file. It lists cited paths that are missing, line numbers out of
-range, symbols that are missing and lines that moved. It reads all human-written
-text after the generated summary, including §3, §4 History, the backlog and the
-node prose. A finding does not fail the command. The anchors report carries no
+range, symbols that are missing and lines that moved. The projection-specific command can also inspect human document text,
+but the model review prompt keeps only findings originating in canonical node prose. A finding does not fail the command. The anchors report carries no
 commit. Run the command at the same HEAD as the review, on a clean worktree.
 Save the output to a file and give it to `rh arch module review-prompt <id> --anchors <file>`.
 The prompt then has a STALE CITATIONS section.
 
-## Architecture documents
+## Static document retirement
 
-Run `rh arch projection render-check --json`. It reads the
-per-target output decisions from the managed provider.
-`renderEquivalent: null` means the check could not cover all targets; it is not
-a clean result. The command exits 1 for false or null. It needs built-in code facts.
-Use `rh arch projection status --json` for provider readiness.
-Agents fix model debt and human prose in their feature PR. The upstream rolling
-writer publishes generated files. Do not run apply to refresh a feature PR.
-
-| Result | Meaning | Bot decision |
-| --- | --- | --- |
-| `renderEquivalent: true` | Generated output matches. | Schedule nothing. |
-| `renderEquivalent: false` | archctx reports changed output in `differingPaths`. | Inspect `rh arch projection publish status` with the writer's own `ARCHCONTEXT_STATE_DIR` (another state dir reports an empty state) and the open rolling PR. An open rolling PR (`archctx/projection`) merges on green CI when `publication.acceptance_merge` is `on` (otherwise the owner merges). Without one, repair the writer or the reported model debt. The writer publishes generated output. |
-| `human-action-required` with `unresolved-major-change` | ArchContext observed a major change that no rolling PR merge accepted yet. The writer accepts proven changes, so the writer did not run, its rolling PR is open, or the proof is unprovable. | Inspect `rh arch projection publish status` with the writer's own `ARCHCONTEXT_STATE_DIR` and the open rolling PR. An open rolling PR (`archctx/projection`) merges on green CI; its merge is the acceptance. A writer result with `unprovable-required-flow` or `projectionStatus: "applied-partial"` needs the missing proof in a model PR; start from `rh arch debt --json`. A feature worker does not commit generated docs. |
-| Other `humanActions` reason codes, or `adoption-required` | Ownership, conflict or proof needs a decision; coverage is incomplete. | Assign the bounded model or adoption repair. Preserve the writer as owner of subsequent generated updates. |
-| Command error, `blocked` or a failure status | Environment, provider or incomplete render check. | Read the check and writer logs. Fix the reported cause; do not synthesize output or refresh stamps. |
+Generated Markdown and HTML are not acceptance evidence. For an explicit
+owner-approved retirement, review the official dry plan
+`rh arch docs retire --json`, curate unique human facts and use the exact
+approved `retirementDigest` (not the worktree digest alone). Retained graph facts and agent contract evidence
+remain available through native reads.
 
 ## Refactor suggestions
 

@@ -1136,13 +1136,13 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:docs-retired-options")).toBe(true);
     expect(app.texts().join(" ")).toContain("Antigravity ACP provider");
 
-    expect(app.shows("id:docs-intent-docs/architecture/archimap.html")).toBe(false);
+    expect(app.shows("id:docs-intent-docs/artifacts/review-summary.html")).toBe(false);
     await app.press("id:docs-archive-toggle");
-    await app.press("id:docs-dir-docs/architecture");
-    await app.press("id:docs-file-docs/architecture/archimap.html");
+    await app.press("id:docs-dir-docs/artifacts");
+    await app.press("id:docs-file-docs/artifacts/review-summary.html");
     expect(app.shows("id:docs-source")).toBe(true);
-    expect(app.shows("id:docs-baseline-stale")).toBe(true);
-    expect(app.texts().join(" ")).toContain("a819074c");
+    expect(app.shows("id:docs-baseline-stale")).toBe(false);
+    expect(app.texts().join(" ")).toContain("Review summary");
 
     const treePart = partitionIntentDocs({
       protocol: 1,
@@ -1155,7 +1155,7 @@ describe("Batch 3C headless native views", () => {
         { path: "docs/CHANGELOG.md", size: 10, sha256: "1".repeat(64) },
         { path: "docs/spec.md", size: 20, sha256: "2".repeat(64) },
         { path: "docs/adr/ADR-0006-seats.md", size: 30, sha256: "3".repeat(64) },
-        { path: "docs/architecture/archimap.html", size: 40, sha256: "4".repeat(64) },
+        { path: "docs/artifacts/review-summary.html", size: 40, sha256: "4".repeat(64) },
       ],
     });
     expect(treePart.specPath).toBe("docs/spec.md");
@@ -1176,8 +1176,8 @@ describe("Batch 3C headless native views", () => {
       ),
     ).toBe("docs/spec.md");
     const parsedOverview = parseIntentOverview(
-      "docs/architecture/archimap.html",
-      '<script id="archimap-meta">{"base":"a819074cb418","generated":"2026-11-28"}</script>',
+      "docs/artifacts/review-summary.md",
+      "Baseline: a819074cb418",
       null,
     );
     expect(
@@ -1215,9 +1215,11 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:architecture-workspace")).toBe(true);
     expect(app.shows("id:arch-docs-action-bar")).toBe(true);
     expect(app.shows("id:arch-docs-action-button")).toBe(true);
-    // The page says before the start what the button does.
-    expect(app.texts("id:arch-docs-action-hint").join(" ")).toBe(translate("en", "architecture.docsAction.hint.cli.pull_request"));
-    expect(app.shows("id:arch-open-archimap")).toBe(false);
+    // The current model steward action states the agent work and GitHub delivery.
+    expect(app.texts("id:arch-docs-action-button").join(" ")).toBe(translate("en", "architecture.docsAction.button.refresh_docs"));
+    expect(app.texts("id:arch-docs-action-hint").join(" ")).toBe(translate("en", "architecture.docsAction.hint.agent.pull_request"));
+    expect(app.texts().join(" ")).not.toContain("Sync projections (CLI)");
+    expect(app.texts().join(" ")).not.toContain("Refresh docs & archimap (Agent)");
     expect(app.shows("id:arch-view-modules")).toBe(true);
     expect(app.shows("id:arch-tab-map")).toBe(true);
     expect(app.shows("id:arch-tab-history")).toBe(true);
@@ -1299,14 +1301,17 @@ describe("Batch 3C headless native views", () => {
     const row = (id: string) => `id:arch-open-module-${id}`;
     const runtime = "capability.runtime-harness.global-runtime-reconciliation";
     const herdr = "capability.runtime-harness.herdr-notify-relay";
-    // The Operator does not check the summary, so an unknown value is no mark.
+    // Unknown model status has no badge.
     expect(app.texts(row(runtime))).toEqual(["Global Runtime Reconciliation13"]);
     expect(app.accessibility(row(runtime))?.name).toBe("Global Runtime Reconciliation, Components: 13");
     expect(app.accessibility(row(herdr))?.name).toBe(
-      "Herdr Notify Relay and Events, deprecated, Components: 4, Model: invalid, Generated summary: stale, §3: pending",
+      "Herdr Notify Relay and Events, deprecated, Components: 4, Model: invalid",
     );
-    for (const text of ["deprecated", "Model: invalid", "Generated summary: stale", "§3: pending"]) {
+    for (const text of ["deprecated", "Model: invalid"]) {
       expect(app.shows(text)).toBe(true);
+    }
+    for (const text of ["Generated summary: stale", "§3: pending"]) {
+      expect(app.shows(text)).toBe(false);
     }
 
     type Node = ReturnType<typeof app.layoutTree>[number];

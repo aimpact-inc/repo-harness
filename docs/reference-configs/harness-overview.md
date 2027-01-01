@@ -46,8 +46,7 @@ The roles in the [EDD SOP](agentic-development-flow.md#bot-and-worker) are respo
 - CI: run typecheck and the affected tests on the PR head. Run the full
   suite daily and before a release. A pending main-push run does not block
   the next merge.
-- Architecture: read `docs/architecture/archimap.html` and the linked
-  capability pages. Update the architecture model only for a real
+- Architecture: read the model and declared contracts with `repo-harness-architecture`; RH.app presents the architecture. Update the architecture model only for a real
   responsibility change.
 
 ## Boundaries

@@ -73,7 +73,7 @@ export function matchRecord(filePath: string, winner: CapabilityPathMatch | null
       capability_id: "root",
       architecture_domain: "root",
       architecture_capability: "_root",
-      architecture_module: "docs/architecture/index.md",
+      architecture_module: null,
     };
   }
   return {

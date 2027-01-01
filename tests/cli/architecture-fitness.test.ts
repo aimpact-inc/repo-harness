@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { NativeContextExportV1, NativeModelRecord } from 'archctx-contracts';
+import type { NativeContextExportV2, NativeModelRecord } from 'archctx-contracts';
 import {
   ARCH_FITNESS_POLICY_SCHEMA,
   ARCH_FITNESS_REPORT_SCHEMA,
@@ -13,11 +13,11 @@ import {
   FitnessError,
   formatArchitectureFitnessText,
   formatArchitectureSnapshotDiffText,
-  parseArchimapMeasureReport,
+  parseArchitectureMeasureReport,
   parseFitnessPolicy,
   SNAPSHOT_IMPACT_KINDS,
   STANDARD_FITNESS_POLICY,
-  type ArchimapMeasureFactsV1,
+  type ArchitectureMeasureFactsV1,
   type FitnessPolicyV1,
 } from '../../src/core/architecture/arch-verify';
 import {
@@ -44,7 +44,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const MEASURE_SCRIPT = resolve(import.meta.dir, '../../assets/skills/repo-harness-archimap/scripts/measure.ts');
+const MEASURE_SCRIPT = resolve(import.meta.dir, '../../scripts/architecture-measure.ts');
 
 function makeContext(overrides: Partial<{
   commit: string;
@@ -53,10 +53,9 @@ function makeContext(overrides: Partial<{
   nodes: NativeModelRecord[];
   relations: NativeModelRecord[];
   flows: NativeModelRecord[];
-  decisions: NativeContextExportV1['decisions'];
-  capabilityProfiles: NativeContextExportV1['capabilityProfiles'];
-  documents: NativeContextExportV1['documents'];
-}> = {}): NativeContextExportV1 {
+  decisions: NativeContextExportV2['decisions'];
+  capabilityProfiles: NativeContextExportV2['capabilityProfiles'];
+}> = {}): NativeContextExportV2 {
   const commit = overrides.commit ?? 'a'.repeat(40);
   const source = overrides.source ?? 'ref';
   const nodes: NativeModelRecord[] = overrides.nodes ?? [
@@ -177,7 +176,6 @@ function makeContext(overrides: Partial<{
       status: 'active',
       domain: 'alpha',
       name: 'Orders',
-      modulePath: 'docs/architecture/modules/alpha/orders.md',
       contractFiles: { agents: 'AGENTS.md', claude: 'CLAUDE.md' },
       includeAnchors: ['src/orders'],
       lspProfile: 'typescript-lsp',
@@ -190,7 +188,6 @@ function makeContext(overrides: Partial<{
       status: 'active',
       domain: 'beta',
       name: 'Billing',
-      modulePath: 'docs/architecture/modules/beta/billing.md',
       contractFiles: { agents: 'AGENTS.md', claude: 'CLAUDE.md' },
       includeAnchors: ['src/billing'],
       lspProfile: 'typescript-lsp',
@@ -200,31 +197,8 @@ function makeContext(overrides: Partial<{
     },
   ];
 
-  const documents = overrides.documents ?? [
-    {
-      path: 'docs/architecture/modules/alpha/orders.md',
-      targetId: 'target.orders',
-      capabilityNodeIds: ['capability.alpha.orders'],
-      presence: 'present',
-      markerState: 'present',
-      humanRegions: [],
-      section3: { state: 'present', heading: null, bodyRanges: [], body: 'Keep orders immutable.' },
-      backlog: { state: 'absent', heading: null, bodyRanges: [], body: null },
-    },
-    {
-      path: 'docs/architecture/modules/beta/billing.md',
-      targetId: 'target.billing',
-      capabilityNodeIds: ['capability.beta.billing'],
-      presence: 'present',
-      markerState: 'present',
-      humanRegions: [],
-      section3: { state: 'empty', heading: null, bodyRanges: [], body: '' },
-      backlog: { state: 'absent', heading: null, bodyRanges: [], body: null },
-    },
-  ];
-
   return {
-    schemaVersion: 'archcontext.native-context-export/v1',
+    schemaVersion: 'archcontext.native-context-export/v2',
     profile: 'repo-harness/v1',
     snapshot: source === 'ref'
       ? { source: 'ref', commitSha: commit, treeOid: 'b'.repeat(40), validation: 'immutable-tree' }
@@ -246,13 +220,12 @@ function makeContext(overrides: Partial<{
     },
     capabilityProfiles,
     contracts: [],
-    documents,
     decisions,
   };
 }
 
-describe('diffArchitectureSnapshots: semantic deltas, baseline impacts, and archimap refresh', () => {
-  test('identical snapshots report zero changes, zero impacts, and no archimap refresh', () => {
+describe('diffArchitectureSnapshots: semantic deltas, baseline impacts', () => {
+  test('identical snapshots report zero changes, zero impacts', () => {
     const base = makeContext({ commit: '1'.repeat(40) });
     const target = makeContext({ commit: '2'.repeat(40) });
     const diff = diffArchitectureSnapshots(base, target);
@@ -260,8 +233,6 @@ describe('diffArchitectureSnapshots: semantic deltas, baseline impacts, and arch
     expect(diff.schema_version).toBe(ARCH_SNAPSHOT_DIFF_SCHEMA);
     expect(diff.summary.has_changes).toBe(false);
     expect(diff.impacts).toEqual([]);
-    expect(diff.archimap_refresh).toEqual({ required: false, affected_boards: [], reasons: [] });
-    expect(formatArchitectureSnapshotDiffText(diff)).toContain('archimap refresh: not required');
   });
 
   test('detects node/relation/flow/decision deltas, baseline consumer impacts, and skips orphan node removal', () => {
@@ -410,16 +381,12 @@ describe('diffArchitectureSnapshots: semantic deltas, baseline impacts, and arch
     expect(tierChanged.callers.map((c) => c.id)).toEqual(['capability.beta.billing']);
     expect(tierChanged.callees.map((c) => c.id)).toEqual(['component.orders.store']);
 
-    // All 4 archimap boards affected
-    expect(diff.archimap_refresh.required).toBe(true);
-    expect(diff.archimap_refresh.affected_boards).toEqual(['overview', 'dependencies', 'sequences', 'behavior']);
 
     const text = formatArchitectureSnapshotDiffText(diff);
     expect(text).toContain('baseline consumer impacts (4):');
-    expect(text).toContain('archimap refresh: required (overview, dependencies, sequences, behavior)');
   });
 
-  test('non-visual summary/decision-only change does not require archimap refresh', () => {
+  test('summary/decision-only change remains a recorded snapshot change', () => {
     const base = makeContext();
     const target = makeContext({
       nodes: base.model.nodes.map((node) =>
@@ -429,12 +396,10 @@ describe('diffArchitectureSnapshots: semantic deltas, baseline impacts, and arch
     });
     const diff = diffArchitectureSnapshots(base, target);
     expect(diff.summary.has_changes).toBe(true);
-    expect(diff.archimap_refresh.required).toBe(false);
-    expect(diff.archimap_refresh.affected_boards).toEqual([]);
   });
 });
 
-describe('parseFitnessPolicy and parseArchimapMeasureReport: fail-closed validation', () => {
+describe('parseFitnessPolicy and parseArchitectureMeasureReport: fail-closed validation', () => {
   test('rejects invalid schemaVersion, empty rules, duplicate IDs, unknown kind, unknown keys, and negative limits', () => {
     expect(() => parseFitnessPolicy(null)).toThrow(FitnessError);
     expect(() => parseFitnessPolicy({ schemaVersion: 'wrong/v1', rules: [] })).toThrow(FitnessError);
@@ -444,6 +409,12 @@ describe('parseFitnessPolicy and parseArchimapMeasureReport: fail-closed validat
       extraTopLevel: true,
       rules: STANDARD_FITNESS_POLICY.rules,
     })).toThrow(/unknown key/);
+
+    // No retired human-document rule may silently pass as model evidence.
+    expect(() => parseFitnessPolicy({
+      schemaVersion: ARCH_FITNESS_POLICY_SCHEMA,
+      rules: [{ id: 'old', name: 'Old projection', kind: 'node-field-required', severity: 'error', field: 'section3' }],
+    })).toThrow(/field must be one of/);
 
     // Duplicate rule ID
     expect(() => parseFitnessPolicy({
@@ -499,33 +470,33 @@ describe('parseFitnessPolicy and parseArchimapMeasureReport: fail-closed validat
     })).toThrow(/impactKinds/);
   });
 
-  test('parseArchimapMeasureReport validates schema and rejects malformed reports', () => {
-    const valid = parseArchimapMeasureReport({
-      schema: 'archimap-measure/v1',
+  test('parseArchitectureMeasureReport validates schema and rejects malformed reports', () => {
+    const valid = parseArchitectureMeasureReport({
+      schema: 'architecture-measure/v1',
       head: 'a'.repeat(40),
       modules: [{ id: 'orders', files: 3, loc: 250, self: 1 }],
       edges: [{ from: 'billing', to: 'orders', value: 2 }],
       unresolved: { count: 0, examples: [] },
       overlaps: { total: 0, examples: [] },
-      model: { uncoveredNodes: [], unknownNodes: [], duplicateNodes: [], undocumentedNodes: [] },
+      model: { uncoveredNodes: [], unknownNodes: [], duplicateNodes: [] },
     });
     expect(valid.modules[0]?.loc).toBe(250);
-    expect(() => parseArchimapMeasureReport({ schema: 'wrong/v1' })).toThrow(FitnessError);
-    expect(() => parseArchimapMeasureReport({
-      schema: 'archimap-measure/v1',
+    expect(() => parseArchitectureMeasureReport({ schema: 'wrong/v1' })).toThrow(FitnessError);
+    expect(() => parseArchitectureMeasureReport({
+      schema: 'architecture-measure/v1',
       head: 'a'.repeat(40),
       modules: [{ id: 'orders', files: -1, loc: 10, self: 0 }],
       edges: [],
       unresolved: { count: 0, examples: [] },
       overlaps: { total: 0, examples: [] },
-      model: { uncoveredNodes: [], unknownNodes: [], duplicateNodes: [], undocumentedNodes: [] },
+      model: { uncoveredNodes: [], unknownNodes: [], duplicateNodes: [] },
     })).toThrow(FitnessError);
   });
 });
 
 describe('evaluateArchitectureFitness: all 6 rule kinds and verdicts', () => {
-  const sampleMeasure: ArchimapMeasureFactsV1 = {
-    schema: 'archimap-measure/v1',
+  const sampleMeasure: ArchitectureMeasureFactsV1 = {
+    schema: 'architecture-measure/v1',
     head: '2'.repeat(40),
     modules: [
       { id: 'orders', files: 4, loc: 600, self: 1 },
@@ -538,7 +509,6 @@ describe('evaluateArchitectureFitness: all 6 rule kinds and verdicts', () => {
       uncoveredNodes: ['capability.gamma.orphan'],
       unknownNodes: [],
       duplicateNodes: [],
-      undocumentedNodes: ['capability.beta.billing'],
     },
   };
 
@@ -561,7 +531,6 @@ describe('evaluateArchitectureFitness: all 6 rule kinds and verdicts', () => {
     const policy: FitnessPolicyV1 = parseFitnessPolicy({
       schemaVersion: ARCH_FITNESS_POLICY_SCHEMA,
       rules: [
-        { id: 'req-section3', name: 'Capabilities need section3', kind: 'node-field-required', severity: 'error', field: 'section3', nodeKinds: ['capability'] },
         { id: 'req-verification', name: 'Capabilities need verification', kind: 'node-field-required', severity: 'error', field: 'verification', nodeKinds: ['capability'] },
         { id: 'req-flow', name: 'Capabilities need flow', kind: 'capability-has-flow', severity: 'error' },
         { id: 'valid-decisions', name: 'Decisions valid', kind: 'decision-applies-to-valid', severity: 'error', allowedTargets: ['global'] },
@@ -575,7 +544,6 @@ describe('evaluateArchitectureFitness: all 6 rule kinds and verdicts', () => {
           maxUnresolvedImports: 1,
           maxOverlaps: 0,
           maxUncoveredNodes: 0,
-          maxUndocumentedNodes: 0,
           forbiddenEdges: [{ from: 'orders', to: 'billing' }],
         },
         { id: 'impact-guard', name: 'No dropped relations', kind: 'diff-impact-guard', severity: 'error', impactKinds: ['relation_removed'] },
@@ -595,20 +563,19 @@ describe('evaluateArchitectureFitness: all 6 rule kinds and verdicts', () => {
     expect(archVerifyExitCode(report.verdict)).toBe(1);
 
     const byId = new Map(report.rules.map((r) => [r.id, r]));
-    expect(byId.get('req-section3')?.violations.map((v) => v.subject_id)).toEqual(['capability.beta.billing']);
     expect(byId.get('req-verification')?.violations.map((v) => v.subject_id)).toEqual(['capability.beta.billing']);
     expect(byId.get('req-flow')?.violations.map((v) => v.subject_id)).toEqual(['capability.beta.billing']);
     // `global` is allowed, `capability.unknown.x` is flagged, and `adr.empty` is flagged
     expect(byId.get('valid-decisions')?.violations.map((v) => v.subject_id)).toEqual(['adr.bad', 'adr.empty']);
     expect(byId.get('fan-limit')?.status).toBe('findings');
     expect(byId.get('fan-limit')?.violations.map((v) => v.subject_id)).toEqual(['capability.alpha.orders']);
-    // Measure budget: 1 LOC + 1 unresolved + 1 overlap + 1 uncovered + 1 undocumented + 1 forbidden edge = 6
-    expect(byId.get('measure-limits')?.count).toBe(6);
+    // Measure budget: 1 LOC + 1 unresolved + 1 overlap + 1 uncovered + 1 forbidden edge = 5
+    expect(byId.get('measure-limits')?.count).toBe(5);
     expect(byId.get('impact-guard')?.violations.map((v) => v.subject_id)).toEqual(['relation.billing.orders']);
 
     const text = formatArchitectureFitnessText(report);
     expect(text).toContain('verdict  findings');
-    expect(text).toContain('req-section3  error  findings  1');
+    expect(text).toContain('req-verification  error  findings  1');
   });
 
   test('measure-budget and diff-impact-guard return unavailable when inputs omitted; all-unavailable verdict is error (exit 2)', () => {
@@ -666,12 +633,12 @@ describe('CLI command environment declarations', () => {
   });
 });
 
-describe('Real multi-commit Git repository & measure.ts end-to-end integration', () => {
+describe('Real multi-commit Git repository & architecture-measure.ts end-to-end integration', () => {
   function setupMultiCommitRepo(): { root: string; baseSha: string; headSha: string; measurePath: string } {
     const root = realpathSync(moduleRepository());
     roots.push(root);
 
-    // Add product.yaml, projection manifest for measure.ts, and a second capability + relation in base commit
+    // Add product.yaml, and a second capability + relation in base commit
     fixtureWrite(root, '.archcontext/product.yaml', fixtureYaml({
       schemaVersion: 'archcontext.product/v1',
       id: 'product.test',
@@ -712,20 +679,7 @@ describe('Real multi-commit Git repository & measure.ts end-to-end integration',
     }));
     fixtureWrite(root, 'src/consumer/index.ts', "import { read } from '../module/read';\nexport const run = () => read();\n");
     fixtureWrite(root, 'docs/architecture/modules/test/consumer.md', '## 1. Generated summary\nSummary.\n\n## 3. Decisions\nDelegate cleanly.\n');
-    fixtureWrite(root, 'docs/architecture/.projection-manifest.json', JSON.stringify({
-      schemaVersion: 'archcontext.architecture-docs-projection-manifest/v5',
-      semanticBaseline: {
-        capabilities: [
-          { capabilityId: MODULE_ID, memberNodeIds: ['component.module.core'] },
-          { capabilityId: 'capability.test.consumer', memberNodeIds: [] },
-        ],
-      },
-      targets: {
-        'target.module': { type: 'entity-summary', scope: { kind: 'entity', entityKind: 'capability', id: MODULE_ID }, path: 'docs/architecture/modules/test/module.md' },
-        'target.consumer': { type: 'entity-summary', scope: { kind: 'entity', entityKind: 'capability', id: 'capability.test.consumer' }, path: 'docs/architecture/modules/test/consumer.md' },
-      },
-    }, null, 2));
-    fixtureWrite(root, 'archimap-modules.json', JSON.stringify({
+    fixtureWrite(root, 'architecture-modules.json', JSON.stringify({
       modules: [
         { id: 'module', include: ['src/module/**'], nodes: [MODULE_ID] },
         { id: 'consumer', include: ['src/consumer/**'], nodes: ['capability.test.consumer'] },
@@ -757,15 +711,15 @@ describe('Real multi-commit Git repository & measure.ts end-to-end integration',
     }));
     const headSha = fixtureCommit(root);
 
-    // Run real measure.ts to produce an archimap-measure/v1 JSON artifact
+    // Run real architecture-measure.ts to produce an architecture-measure/v1 JSON artifact
     const measureRun = spawnSync('bun', [
       MEASURE_SCRIPT,
-      '--modules', join(root, 'archimap-modules.json'),
+      '--modules', join(root, 'architecture-modules.json'),
       '--model', '.archcontext/model/nodes',
       '--root', root,
     ], { encoding: 'utf8' });
     if (measureRun.status !== 0) {
-      throw new Error(`measure.ts failed (${measureRun.status}): ${measureRun.stderr}`);
+      throw new Error(`architecture-measure.ts failed (${measureRun.status}): ${measureRun.stderr}`);
     }
     const measurePath = join(root, 'measure-report.json');
     fixtureWrite(root, 'measure-report.json', measureRun.stdout);
@@ -792,8 +746,6 @@ describe('Real multi-commit Git repository & measure.ts end-to-end integration',
       'relation_removed:relation.consumer.module',
       `tier_or_layer_changed:${MODULE_ID}`,
     ]);
-    expect(diff.archimap_refresh.required).toBe(true);
-    expect(diff.archimap_refresh.affected_boards).toEqual(['dependencies']);
 
     const textRes = runSnapshotDiffEffect(root, { base: baseSha, worktree: true });
     if (!textRes.ok) throw new Error(textRes.error);
@@ -801,7 +753,7 @@ describe('Real multi-commit Git repository & measure.ts end-to-end integration',
     expect(textRes.document).toContain('worktree:');
   }, 60_000);
 
-  test('runFitnessCheckEffect resolves presets, default .ai/harness/fitness.yaml, real measure.ts report, and --base diff', () => {
+  test('runFitnessCheckEffect resolves presets, default .ai/harness/fitness.yaml, real architecture-measure.ts report, and --base diff', () => {
     const { root, baseSha, measurePath } = setupMultiCommitRepo();
 
     // Missing default policy fails closed (exit 2)
@@ -855,7 +807,7 @@ describe('Real multi-commit Git repository & measure.ts end-to-end integration',
     expect(unavailRes.exitCode).toBe(2);
     expect(JSON.parse(unavailRes.document).verdict).toBe('error');
 
-    // With real measure.ts report + --base, both rules evaluate and report findings (exit 1)
+    // With real architecture-measure.ts report + --base, both rules evaluate and report findings (exit 1)
     const evalRes = runFitnessCheckEffect(root, { measure: measurePath, base: baseSha, json: true });
     if (!evalRes.ok) throw new Error(evalRes.error);
     expect(evalRes.exitCode).toBe(1);
@@ -881,13 +833,13 @@ describe('Real multi-commit Git repository & measure.ts end-to-end integration',
       }),
       policySource: 'test.yaml',
       measure: {
-        schema: 'archimap-measure/v1',
+        schema: 'architecture-measure/v1',
         head: '4'.repeat(40),
         modules: [{ id: 'orders', files: 1, loc: 10, self: 0 }],
         edges: [],
         unresolved: { count: 0, examples: [] },
         overlaps: { total: 0, examples: [] },
-        model: { uncoveredNodes: [], unknownNodes: [], duplicateNodes: [], undocumentedNodes: [] },
+        model: { uncoveredNodes: [], unknownNodes: [], duplicateNodes: [] },
       },
     })).toThrow(/fitness_measure_commit_mismatch/);
   }, 60_000);

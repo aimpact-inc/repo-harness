@@ -86,7 +86,7 @@ const UNATTENDED_RUNTIME_FILES = [
   /^runs\/hook-events\.jsonl$/u,
   /^runs\/hook-events\.jsonl\.archive\/\d{13}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/u,
   /^runs\/continuation\/attempts\.jsonl$/u,
-  /^state\/(?:agent-notice(?:-status|-archimap)?|circuit-breaker\.json|protected-paths\.json)$/u,
+  /^state\/(?:agent-notice(?:-status)?|circuit-breaker\.json|protected-paths\.json)$/u,
   /^failures\/latest\.jsonl$/u,
 ];
 const CLOSEOUT_RUNTIME_FILES = [
@@ -116,6 +116,17 @@ function isRegenerableOutput(worktree: string, entry: string, unattended = false
   const runtime = entry.startsWith('.ai/harness/') ? entry.slice('.ai/harness/'.length) : '';
   // Wildcard output names never authorize hidden local files.
   if (runtime.split('/').some(component => component.startsWith('.'))) return false;
+  // The retired hook wrote exactly one SHA-256 line at this fixed, ignored path.
+  // Recognize that historical receipt only during normal guarded worktree closeout.
+  if (runtime === 'state/agent-notice-archimap') {
+    if (!isRealPath(worktree, entry, 'file')) return false;
+    const fd = openSync(join(worktree, entry), fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    try {
+      if (fstatSync(fd).size !== 65) return false;
+      const bytes = Buffer.alloc(65);
+      return readSync(fd, bytes, 0, 65, 0) === 65 && /^[a-f0-9]{64}\n$/u.test(bytes.toString('utf8'));
+    } finally { closeSync(fd); }
+  }
   const runtimeFiles = unattended ? UNATTENDED_RUNTIME_FILES : CLOSEOUT_RUNTIME_FILES;
   const allowedCheck = !unattended && entry === CHANGE_ASSESSMENT_EVIDENCE_PATH;
   return (entry === '.ci-affected-tests.json' || allowedCheck

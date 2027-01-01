@@ -4,7 +4,6 @@ import {
   validateJsonSchema,
   type Json,
 } from 'archctx-contracts';
-import projectionResultSchema from 'archctx-contracts/schemas/runtime/projection-result.schema.json';
 import docsAnchorsSchema from 'archctx-contracts/schemas/runtime/docs-anchors.schema.json';
 import architectureDebtSchema from 'archctx-contracts/schemas/runtime/architecture-debt.schema.json';
 import architectureDebtDeltaSchema from 'archctx-contracts/schemas/runtime/architecture-debt-delta.schema.json';
@@ -13,7 +12,6 @@ import dependencyConstraintEvaluationSchema from 'archctx-contracts/schemas/runt
 import refImpactSchema from 'archctx-contracts/schemas/runtime/ref-impact.schema.json';
 import refImpactBatchSchema from 'archctx-contracts/schemas/runtime/ref-impact-batch.schema.json';
 import runtimeVerifySchema from 'archctx-contracts/schemas/runtime/runtime-verify.schema.json';
-import projectionSliceSchema from 'archctx-contracts/schemas/runtime/projection-slice.schema.json';
 import stateMachineCheckSchema from 'archctx-contracts/schemas/runtime/state-machine-check.schema.json';
 import projectionPrVerificationSchema from 'archctx-contracts/schemas/runtime/projection-pr-verification.schema.json';
 import nativeContextExportSchema from 'archctx-contracts/schemas/runtime/native-context-export.schema.json';
@@ -38,7 +36,6 @@ const resolveNativeContextSchema = nativeContextSchemaResolver({
 });
 
 export const ARCHCTX_SCHEMAS = {
-  projectionResult: projectionResultSchema,
   docsAnchors: docsAnchorsSchema,
   architectureDebt: architectureDebtSchema,
   architectureDebtDelta: architectureDebtDeltaSchema,
@@ -47,7 +44,6 @@ export const ARCHCTX_SCHEMAS = {
   refImpact: refImpactSchema,
   refImpactBatch: refImpactBatchSchema,
   runtimeVerify: runtimeVerifySchema,
-  projectionSlice: projectionSliceSchema,
   indexSeed: indexSeedSchema,
 } as const;
 

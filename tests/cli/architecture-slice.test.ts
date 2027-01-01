@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { NativeContextExportV1 } from 'archctx-contracts';
+import type { NativeContextExportV2 } from 'archctx-contracts';
 import {
   ARCHITECTURE_SLICE_SCHEMA,
   SliceError,
@@ -13,7 +13,7 @@ import type { ArchitectureProjectionPolicy } from '../../src/core/architecture/c
 import { exportArchitectureSlice } from '../../src/effects/architecture/slice-export';
 import { buildArchitectureSliceCommand } from '../../src/cli/commands/architecture-slice';
 import { commandEnvironment } from '../../src/cli/installer/command-environment';
-import { MODULE_ID, fixtureCommit, fixtureGit, fixtureWrite, moduleRepository } from '../helpers/module-repository';
+import { MODULE_ID, MODULE_NODE, fixtureCommit, fixtureGit, fixtureWrite, moduleRepository } from '../helpers/module-repository';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -22,7 +22,7 @@ afterEach(() => {
 
 const policy: ArchitectureProjectionPolicy = {
   provider: 'archctx',
-  applyMode: 'manual',
+
   requiredVersion: ARCHCTX_REQUIRED_VERSION,
   timeoutMs: 120_000,
 };
@@ -30,12 +30,11 @@ const policy: ArchitectureProjectionPolicy = {
 function makeFixtureContext(overrides?: {
   alphaSummary?: string;
   alphaNotes?: string[];
-  alphaSection3?: string;
-}): NativeContextExportV1 {
+}): NativeContextExportV2 {
   const commitSha = 'a'.repeat(40);
   const digest = `sha256:${'1'.repeat(64)}`;
   return {
-    schemaVersion: 'archcontext.native-context-export/v1',
+    schemaVersion: 'archcontext.native-context-export/v2',
     profile: 'repo-harness/v1',
     snapshot: { source: 'ref', commitSha, treeOid: 'b'.repeat(40), validation: 'immutable-tree' },
     inputDigest: digest,
@@ -180,7 +179,6 @@ function makeFixtureContext(overrides?: {
         status: 'active',
         domain: 'billing',
         name: 'Invoicing',
-        modulePath: 'docs/architecture/modules/billing/invoicing.md',
         contractFiles: { agents: 'AGENTS.md', claude: 'CLAUDE.md' },
         includeAnchors: ['src/billing'],
         lspProfile: 'typescript-lsp',
@@ -193,7 +191,6 @@ function makeFixtureContext(overrides?: {
         status: 'active',
         domain: 'payments',
         name: 'Payments Ledger',
-        modulePath: 'docs/architecture/modules/payments/ledger.md',
         contractFiles: { agents: 'AGENTS.md', claude: 'CLAUDE.md' },
         includeAnchors: ['src/payments'],
         lspProfile: 'typescript-lsp',
@@ -206,7 +203,6 @@ function makeFixtureContext(overrides?: {
         status: 'active',
         domain: 'admin',
         name: 'Admin Audit',
-        modulePath: 'docs/architecture/modules/admin/audit.md',
         contractFiles: { agents: 'AGENTS.md', claude: 'CLAUDE.md' },
         includeAnchors: ['src/admin'],
         lspProfile: 'typescript-lsp',
@@ -216,38 +212,6 @@ function makeFixtureContext(overrides?: {
       },
     ],
     contracts: [],
-    documents: [
-      {
-        path: 'docs/architecture/modules/billing/invoicing.md',
-        targetId: 'target.billing',
-        capabilityNodeIds: ['capability.billing.invoicing'],
-        presence: 'present',
-        markerState: 'present',
-        humanRegions: [],
-        section3: {
-          state: 'present',
-          heading: { text: '## 3. Decisions', range: { startByte: 0, endByte: 15, startLine: 1, endLine: 1 } },
-          bodyRanges: [],
-          body: overrides?.alphaSection3 ?? 'Use integer cents for invoice totals.',
-        },
-        backlog: { state: 'absent', heading: null, bodyRanges: [], body: null },
-      },
-      {
-        path: 'docs/architecture/modules/payments/ledger.md',
-        targetId: 'target.payments',
-        capabilityNodeIds: ['capability.payments.ledger'],
-        presence: 'present',
-        markerState: 'present',
-        humanRegions: [],
-        section3: {
-          state: 'present',
-          heading: { text: '## 3. Decisions', range: { startByte: 0, endByte: 15, startLine: 1, endLine: 1 } },
-          bodyRanges: [],
-          body: 'Ledger entries are append-only.',
-        },
-        backlog: { state: 'absent', heading: null, bodyRanges: [], body: null },
-      },
-    ],
     decisions: [
       {
         id: 'adr-001',
@@ -336,7 +300,7 @@ describe('selectArchitectureSlice', () => {
     const context = makeFixtureContext();
     const slice = selectArchitectureSlice(context, {
       capabilities: ['capability.billing.invoicing'],
-      hide: ['source', 'notes', 'verification', 'section3', 'flows', 'decisions'],
+      hide: ['source', 'notes', 'verification', 'flows', 'decisions'],
     });
 
     const invoicing = slice.nodes.find((n) => n.id === 'capability.billing.invoicing')!;
@@ -344,7 +308,6 @@ describe('selectArchitectureSlice', () => {
     expect(invoicing.entrypoints).toBeUndefined();
     expect(invoicing.notes).toBeUndefined();
     expect(invoicing.verification).toBeUndefined();
-    expect(invoicing.section3).toBeUndefined();
     expect(slice.flows).toEqual([]);
     expect(slice.decisions).toEqual([]);
   });
@@ -404,7 +367,7 @@ describe('renderArchitectureSliceLlms', () => {
     const compact = renderArchitectureSliceLlms(slice, 'compact');
     expect(compact).toContain('# Billing Context');
     expect(compact).toContain('- Audience: worker-billing');
-    expect(compact).toContain('- capability.billing.invoicing (billing, interface, active): Issue customer invoices. [doc: docs/architecture/modules/billing/invoicing.md]');
+    expect(compact).toContain('- capability.billing.invoicing (billing, interface, active): Issue customer invoices.');
     expect(compact).toContain('capability.billing.invoicing -> capability.payments.ledger (writes-to)');
     expect(compact).not.toContain('Use integer cents for invoice totals.');
 
@@ -415,11 +378,11 @@ describe('renderArchitectureSliceLlms', () => {
     expect(full).toContain('Tax Calculator');
     expect(full).toContain('Compute subtotal and tax');
     expect(full).toContain('Store money in minor units');
-    expect(full).toContain('Use integer cents for invoice totals.');
+    expect(full).not.toContain('Use integer cents for invoice totals.');
 
     const hiddenSlice = selectArchitectureSlice(context, {
       domains: ['billing'],
-      hide: ['source', 'section3', 'notes', 'flows', 'decisions'],
+      hide: ['source', 'notes', 'flows', 'decisions'],
     });
     const fullHidden = renderArchitectureSliceLlms(hiddenSlice, 'full');
     expect(fullHidden).not.toContain('src/billing/**');
@@ -459,12 +422,12 @@ describe('machine-readable slice rendering', () => {
     const clean = selectArchitectureSlice(makeFixtureContext(), { domains: ['billing'] });
     const tabSecretSlice = {
       ...clean,
-      nodes: clean.nodes.map((node, idx) => (idx === 0 ? { ...node, section3: 'Authorization:\tBearer abcdef1234567890' } : node)),
+      nodes: clean.nodes.map((node, idx) => (idx === 0 ? { ...node, notes: ['Authorization:\tBearer abcdef1234567890'] } : node)),
     };
     for (const detail of ['compact', 'full'] as const) {
       expect(() => renderArchitectureSliceLlms(tabSecretSlice, detail)).toThrow('slice_secret_detected');
     }
-    const leakyContext = makeFixtureContext({ alphaSection3: 'Authorization:\tBearer abcdef1234567890' });
+    const leakyContext = makeFixtureContext({ alphaNotes: ['Authorization:\tBearer abcdef1234567890'] });
     expect(() => selectArchitectureSlice(leakyContext, { domains: ['billing'] })).toThrow('slice_secret_detected');
   });
 });
@@ -509,13 +472,13 @@ describe('exportArchitectureSlice (real Git repository fixture)', () => {
     // Atomic rename leaves no sibling temporary file behind.
     expect(readdirSync(join(root, 'out/nested'))).toEqual(['slice.json']);
 
-    // --worktree reads uncommitted section3 edits without requiring a commit.
+    // --worktree ignores history page edits and reads the canonical node.
     fixtureWrite(root, 'docs/architecture/modules/test/module.md',
       '## 1. Generated summary\nCommitted summary.\n\n## 3. Decisions\nUncommitted worktree rationale.\n');
     const worktreeFull = exportArchitectureSlice(root, { capabilities: [MODULE_ID], format: 'llms-full', worktree: true }, { policy });
     expect(worktreeFull.ok).toBe(true);
     if (!worktreeFull.ok) throw new Error(worktreeFull.error);
-    expect(worktreeFull.output).toContain('Uncommitted worktree rationale.');
+    expect(worktreeFull.output).not.toContain('Uncommitted worktree rationale.');
     expect(worktreeFull.output).toContain(`- Snapshot: worktree @ ${head}`);
   });
 
@@ -531,9 +494,11 @@ describe('exportArchitectureSlice (real Git repository fixture)', () => {
     const flagRef = exportArchitectureSlice(root, { ref: '--all' }, { policy });
     expect(flagRef).toEqual({ ok: false, exitCode: 2, error: 'slice_ref_invalid: --all' });
 
-    // Commit a tab-separated credential header into section3 and verify every supported machine format fails closed.
-    fixtureWrite(root, 'docs/architecture/modules/test/module.md',
-      '## 1. Generated summary\nCommitted summary.\n\n## 3. Decisions\nAuthorization:\tBearer abcdef1234567890\n');
+    // Commit a tab-separated credential header into canonical node notes and verify every supported format fails closed.
+    const nodePath = MODULE_NODE;
+    const node = JSON.parse(readFileSync(join(root, nodePath), 'utf8'));
+    node.notes = ['Authorization:\tBearer abcdef1234567890'];
+    fixtureWrite(root, nodePath, JSON.stringify(node));
     fixtureCommit(root);
     for (const format of ['json', 'llms', 'llms-full'] as const) {
       const secretExport = exportArchitectureSlice(root, { capabilities: [MODULE_ID], format }, { policy });

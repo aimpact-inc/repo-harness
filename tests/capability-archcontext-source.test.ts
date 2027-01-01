@@ -239,13 +239,14 @@ const MATCH_OWNER_IDS: Readonly<Record<string, string>> = {
 };
 
 function withOwnerId(command: readonly string[], stdout: string): string {
+  if (command[0] === "list" && command.includes("json")) return stdout.replace(/("architecture_module": )"[^"]+"/g, "$1null");
   if (command[0] !== "match") return stdout;
   const ownerId = MATCH_OWNER_IDS[command[2]!]!;
-  return stdout.replace(/^(\s*"?(?:functional_block|matched_prefix)"?: "?)[^",\n]+/gm, `$1${ownerId}`);
+  return stdout.replace(/("architecture_module": )"[^"]+"/g, "$1null").replace(/^architecture_module: .*$/gm, "architecture_module: null").replace(/^(\s*"?(?:functional_block|matched_prefix)"?: "?)[^",\n]+/gm, `$1${ownerId}`);
 }
 
 describe("capability source: archcontext file-source parity", () => {
-  test("both authorities produce the same stdout for every read command, with owner ids for matches", () => {
+  test("both authorities produce the same ownership facts; native matches use stable owner ids, not projected pages", () => {
     const registryCwd = registryWorkspace("capability-source-registry");
     const archcontextCwd = archcontextWorkspace("capability-source-archcontext");
     try {
@@ -671,7 +672,7 @@ describe("capability source: native authority", () => {
     const cwd = archcontextWorkspace("capability-source-native-drift");
     try {
       const context = readArchitectureNativeContext(cwd, { kind: "worktree" });
-      const authority = capabilityRegistryFromNativeContext({ ...context, capabilityProfiles: context.capabilityProfiles.map((profile) => ({ ...profile, modulePath: "docs/architecture/modules/drift/wrong.md" })) }, { repoRoot: cwd });
+      const authority = capabilityRegistryFromNativeContext({ ...context, capabilityProfiles: context.capabilityProfiles.map((profile) => ({ ...profile, domain: "drift" })) }, { repoRoot: cwd });
       expect(authority.status).toBe("invalid");
       expect(authority.diagnostics.map((item) => item.code)).toEqual(TWIN_NODES.map(() => "ARCHCONTEXT_NODE_ID_INVALID"));
     } finally { rmSync(cwd, { recursive: true, force: true }); }
@@ -696,7 +697,7 @@ describe("capability source: native authority", () => {
     try {
       const result = runResolver(cwd, ["list", "--format", "json"]);
       expect(result.status, result.stderr).toBe(0);
-      expect(JSON.parse(result.stdout)).toEqual(TWIN_CAPABILITIES);
+      expect(JSON.parse(result.stdout)).toEqual(TWIN_CAPABILITIES.map(capability => ({ ...capability, architecture_module: null })));
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 });
@@ -750,7 +751,7 @@ describe("capability source: native status and ownership", () => {
     ]);
     try {
       mkdirSync(join(cwd, "src/app/[locale]"), { recursive: true });
-      // A non-active capability still owns its architecture module, so it is no orphan.
+      // Native ownership never depends on historical module Markdown.
       writeFile(cwd, "docs/architecture/modules/future/planned.md", "# Planned\n");
 
       const list = runResolver(cwd, ["list", "--format", "text"]);

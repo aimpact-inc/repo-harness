@@ -39,23 +39,18 @@ and keeps going after a failure, then prints `[ci] failed test files (N):`.
 
 ## The gate lanes
 
-`scripts/check-ci.sh [affected|all|governance|functional|architecture]` defaults to `affected`. `ledger --base <ref>` runs LedgerEnforcement on `tasks/lessons.md`.
-PR checks select affected tests. Daily CI selects `governance`, `architecture`
-and `functional` as separate jobs. The release gate selects `all`, which runs
-all three.
+`scripts/check-ci.sh [affected|all|governance|functional]` defaults to `affected`. `ledger --base <ref>` runs LedgerEnforcement on `tasks/lessons.md`.
+PR checks select affected tests. Daily CI selects `governance` and `functional` as separate jobs. The `all` lane runs both.
 
-The `architecture` lane runs `rh arch projection check --json`
-and fails when the status is not `noop`. When `ARCHITECTURE_SUMMARY` names a
-file, the lane writes the JSON summary there. The daily report puts it in the
-repair issue. `architecture-advisory --base <ref>` is the PR lane, and
-`Required / CI` reads the `Static checks` job that runs it. It first runs the package-local archctx
+`architecture-advisory --base <ref>` is the PR lane, and
+`Required / CI` reads the `Static checks` job that runs it. It runs the package-local archctx
 `constraints check --json` and fails unless `constraint.surface.plugin-internals` (ADR-0002 rule 5) was
 evaluated with 0 violations, `coverage: complete`, no reason codes and no
 unresolved imports. It does not read the archctx exit code or the global status.
 Then it runs `rh arch debt --json --base <ref>` and prints one
 `::warning::` line for each debt item that is new since the base, at most 20.
-It prints coverage gaps in the log. Then it runs the check and warns when the
-documents are stale. Only the constraint result can fail the lane.
+It prints coverage gaps in the log. Generated documents and HTML maps are not
+accepted as model evidence and have no CI check or reminder job.
 
 Before release, run the package/install smoke through bun run check:release. Ordinary affected tests do not prove packaged installation.
 

@@ -259,10 +259,10 @@ function architectureReadinessStep(repoRoot: string, selected: boolean, env: Nod
     return {
       step: READINESS_STEP,
       status: !initialized ? 'skipped' : provider.state === 'ready' || provider.state === 'disabled' ? 'ok' : 'failed',
-      detail: !initialized ? 'global architecture is not initialized; run rh update once for this account' : provider.state === 'ready' && !readiness.apply.enabled
+      detail: !initialized ? 'global architecture is not initialized; run rh update once for this account' : provider.state === 'ready' && readiness.next !== null
         ? readiness.next
           ? `global provider ready; ${readiness.next}`
-          : 'global provider ready; global architecture.projection_apply=disabled'
+          : 'global provider ready'
         : provider.reason,
     };
   } catch (error) {

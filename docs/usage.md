@@ -351,9 +351,7 @@ for scope and recorded verification.
 in-process against the checkout YAML, with no background service. Standalone
 `rh arch validate` validates the same checkout YAML directly.
 
-`rh arch projection slice --base <ref>` prints the changed architecture slice
-from a clean checkout with a current code-facts index. It links to the document
-at the resolved base SHA or marks it absent at base.
+`rh arch snapshot-diff --base <ref>` compares the committed architecture model and identifies baseline consumer impacts. `rh arch slice --capability <id> --ref <rev> --format json` reads the selected model scope and its declared contracts.
 
 ### Refactor recommendations
 
@@ -934,7 +932,6 @@ control context loading. They do not add a host permission boundary.
 | `repo-harness-setup` | Worker | Assigned install, migration, repair or scaffold |
 | `repo-harness-test` | Worker | Explicit-only source tests and real fixtures |
 | `repo-harness-architecture` | Worker | Explicit-only model, projection or diagram work |
-| `repo-harness-archimap` | Worker | Draw or refresh the human-facing architecture map `docs/architecture/archimap.html` |
 | `windows-python-first` | Worker | Native Windows file, text and shell work through Python |
 
 Planning is merged into `repo-harness-check`. No separate planning alias remains.

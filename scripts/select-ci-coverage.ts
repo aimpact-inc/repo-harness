@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, posix } from 'node:path';
 import { createHash } from 'node:crypto';
 import { discoverPathReferences, loadPathReferences, savePathReferences, sourceKey, type PathReference } from './ci-path-consumers';
-import { isDocumentationPath, PROJECTION_DIRECTORY, PROJECTION_MANIFEST, projectionOutputs } from '../src/core/ci/documentation-path';
+import { isDocumentationPath } from '../src/core/ci/documentation-path';
 import { loadTestDurations, planShards } from './select-test-suite';
 
 const DESKTOP_WORKFLOW = '.github/workflows/desktop.yml';
@@ -90,7 +90,7 @@ export function configuredTestPreloads(sources: ReadonlyMap<string, string>): st
   return preload.map((path: string) => path.replace(/^\.\//, ''));
 }
 
-export async function analyzeAffectedTests(paths: readonly string[], sources: ReadonlyMap<string, string>, documentationConsumers: readonly string[], previousSources: ReadonlyMap<string, string> = new Map(), outputs: ReadonlySet<string> = new Set(), records: readonly RawDiffRecord[] = []) {
+export async function analyzeAffectedTests(paths: readonly string[], sources: ReadonlyMap<string, string>, documentationConsumers: readonly string[], previousSources: ReadonlyMap<string, string> = new Map(), records: readonly RawDiffRecord[] = []) {
   const files = [...sources.keys()];
   const allTests = files.filter(file => /^tests\/.*\.test\.tsx?$/.test(file)).sort();
   const globalInputs = localImportClosure(configuredTestPreloads(sources), sources).add(CI_TEST_RUNNER);
@@ -181,8 +181,6 @@ export async function analyzeAffectedTests(paths: readonly string[], sources: Re
   const tests = new Set<string>();
   const uncovered: string[] = [], dailyOnly: string[] = [], retired: string[] = [];
   for (const path of paths) {
-    // A projection output selects no test by name, and it needs no coverage of its own.
-    if (outputs.has(path)) continue;
     if (isDocumentationPath(path)) { for (const test of documentationConsumers) if (sources.has(test)) tests.add(test); continue; }
     if (fullReasons.includes(path)) continue;
     // Eval fixtures are inputs to the eval suite; a rename or deletion must run it.
@@ -347,17 +345,13 @@ if (import.meta.main) {
   // name a changed document; with none, it runs no build or test job. A test that only may read
   // any document (a child process in the checkout root) runs in the daily suite.
   let documentationConsumers: string[] = [];
-  // A projection output counts as documentation only when no code path joins it, and no test is
-  // selected for it by name. A missing or invalid manifest stops the selection.
-  const outputs = selection.mode === 'affected' && selection.paths.some(path => path.startsWith(PROJECTION_DIRECTORY))
-    ? projectionOutputs(readFileSync(PROJECTION_MANIFEST, 'utf8')) : new Set<string>();
-  const documentsOnly = selection.paths.length > 0 && selection.paths.every(path => isDocumentationPath(path) || outputs.has(path));
-  if (selection.mode === 'affected' && (documentsOnly || selection.paths.some(path => isDocumentationPath(path) && !outputs.has(path)))) {
+  const documentsOnly = selection.paths.length > 0 && selection.paths.every(isDocumentationPath);
+  if (selection.mode === 'affected' && selection.paths.some(isDocumentationPath)) {
     const { discoverDocumentationReaders, namedDocumentReaders } = await import('./ci-documentation-consumers');
     // Changed paths add the base-tree documents that the head no longer has, so a deletion keeps its readers.
     const tracked = git(['ls-files', '-z']).split('\0').filter(isDocumentationPath);
     const readers = await discoverDocumentationReaders(process.cwd(), new Set([...tracked, ...selection.paths.filter(isDocumentationPath)]));
-    documentationConsumers = documentsOnly ? namedDocumentReaders(readers, selection.paths.filter(path => !outputs.has(path))) : [...readers.keys()];
+    documentationConsumers = documentsOnly ? namedDocumentReaders(readers, selection.paths) : [...readers.keys()];
     if (!documentationConsumers.length && documentsOnly) selection.mode = 'documentation';
   }
   // The push-to-main run fills the cache that PR runs restore; it runs no test.
@@ -376,7 +370,7 @@ if (import.meta.main) {
         const old = spawnSync('git', ['show', `${base}:${file}`], { encoding: 'utf8' });
         if (old.status === 0) previousSources.set(file, old.stdout);
       }
-      const coverage = await analyzeAffectedTests(selection.paths, sources, documentationConsumers, previousSources, outputs, local ? [] : selection.records);
+      const coverage = await analyzeAffectedTests(selection.paths, sources, documentationConsumers, previousSources, local ? [] : selection.records);
       if (coverage.uncovered.length) throw new Error(`Affected coverage is unknown for: ${coverage.uncovered.join(', ')}`);
       for (const path of coverage.dailyOnly) console.log(`daily-only=${path}; not verified by this PR`);
       const tests = coverage.tests;

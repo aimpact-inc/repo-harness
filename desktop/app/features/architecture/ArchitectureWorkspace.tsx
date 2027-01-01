@@ -1,8 +1,8 @@
 import { effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { Json } from "archctx-contracts";
 import type {
-  ModuleDetailV1,
-  ModuleIndexV1,
+  ModuleDetailV2,
+  ModuleIndexV2,
   ModuleState,
 } from "@rh/core/architecture/module-view";
 import {
@@ -50,7 +50,7 @@ import {
   type ArchitectureDocsRunDispatcher,
 } from "./ArchitectureDocsActionBar";
 import type { ArchitectureDocsStatusReader } from "./architecture-docs-api";
-import type { ArchitectureDocsStatusV1 } from "@rh/core/operator/architecture-docs-action";
+import type { ArchitectureDocsStatusV2 } from "@rh/core/operator/architecture-docs-action";
 import {
   ArchitectureMap,
   type ArchitectureSelect,
@@ -206,16 +206,13 @@ function EmptyState(props: { readonly title: string; readonly body?: string }) {
   );
 }
 
-const STATE_KINDS = ["model_valid", "generated_summary", "section3"] as const;
+const STATE_KINDS = ["model_valid"] as const;
 const STATE_BADGE: Readonly<Record<string, BadgeVariant>> = {
   invalid: "destructive",
-  stale: "warning",
-  pending: "warning",
 };
 
 /**
- * The states that ask for work, in words. A good state needs no mark. `unknown` gets none: the Operator does not run
- * the summary check, so the value is `unknown` for every module.
+ * The states that ask for work, in words. A good state needs no mark. Unknown is not a failure.
  */
 function openStates(state: ModuleState): { readonly kind: string; readonly variant: BadgeVariant; readonly text: string }[] {
   return STATE_KINDS.flatMap((kind) => {
@@ -239,13 +236,13 @@ function ModuleStates(props: { readonly state: ModuleState }) {
 }
 
 function ModuleList(props: {
-  readonly index: ModuleIndexV1;
+  readonly index: ModuleIndexV2;
   /** The open module; `null` in list mode. */
   readonly current: string | null;
   readonly onModule: (id: string) => void;
 }) {
   const domainEntries = () => {
-    const map = new Map<string, ModuleIndexV1["modules"][number][]>();
+    const map = new Map<string, ModuleIndexV2["modules"][number][]>();
     for (const module of props.index.modules) {
       map.set(module.domain, [...(map.get(module.domain) ?? []), module]);
     }
@@ -334,7 +331,7 @@ function FlowLineRow(props: { readonly value: Json; readonly outcome: boolean })
 }
 
 function ModulePage(props: {
-  readonly detail: ModuleDetailV1;
+  readonly detail: ModuleDetailV2;
   readonly onModule: (id: string) => void;
   readonly onOpenDoc?: (path: string) => void;
   /** The sequence base map of the module's flows. */
@@ -456,18 +453,6 @@ function ModulePage(props: {
               </Card>
             )}
           </Each>
-        </If>
-      </Card>
-
-      <Card size="sm" class="gap-2">
-        <CardTitle>{t("architecture.section3")}</CardTitle>
-        <If
-          when={props.detail.section3 !== null}
-          else={<Text class="text-xs text-muted-foreground">{t("architecture.section3.pending")}</Text>}
-        >
-          <Card variant="muted" size="xs">
-            <Text class="font-mono text-sm text-foreground">{props.detail.section3 ?? ""}</Text>
-          </Card>
         </If>
       </Card>
 
@@ -669,8 +654,8 @@ export interface ArchitectureWorkspaceProps {
   readonly refreshGeneration: number;
   readonly initialLayer?: MapLayerId;
   readonly initialMap?: ArchitectureMapV1 | null;
-  readonly initialIndex?: ModuleIndexV1 | null;
-  readonly initialDetail?: ModuleDetailV1 | null;
+  readonly initialIndex?: ModuleIndexV2 | null;
+  readonly initialDetail?: ModuleDetailV2 | null;
   readonly initialRefactor?: ArchitectureRefactorDecisionsV1 | null;
   readonly initialHistory?: Timeline | null;
   readonly readMap?: ArchitectureMapReader;
@@ -680,7 +665,7 @@ export interface ArchitectureWorkspaceProps {
   readonly onPlanEnd?: () => void;
   readonly onBoard?: () => void;
   readonly readConditional?: ArchitectureConditionalReader;
-  readonly initialDocsStatus?: ArchitectureDocsStatusV1 | null;
+  readonly initialDocsStatus?: ArchitectureDocsStatusV2 | null;
   readonly readDocsStatus?: ArchitectureDocsStatusReader;
   readonly dispatchDocsRun?: ArchitectureDocsRunDispatcher;
 }

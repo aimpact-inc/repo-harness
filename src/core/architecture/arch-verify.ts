@@ -10,7 +10,7 @@ import {
   type DocsAnchorsReportV2,
   type Json,
   type NativeContextDecision,
-  type NativeContextExportV1,
+  type NativeContextExportV2,
   type NativeContextSnapshot,
   type NativeModelRecord,
   type ProjectionPrVerificationV1,
@@ -291,7 +291,7 @@ export function formatArchVerifyText(report: ArchVerifyReportV1): string {
 // Semantic Architecture Snapshot Diff & Baseline Consumer Impact
 // ---------------------------------------------------------------------------
 
-export const ARCH_SNAPSHOT_DIFF_SCHEMA = 'repo-harness.arch-snapshot-diff.v1' as const;
+export const ARCH_SNAPSHOT_DIFF_SCHEMA = 'repo-harness.arch-snapshot-diff.v2' as const;
 
 export const SNAPSHOT_IMPACT_KINDS = [
   'node_removed',
@@ -301,8 +301,6 @@ export const SNAPSHOT_IMPACT_KINDS = [
 ] as const;
 export type SnapshotImpactKind = (typeof SNAPSHOT_IMPACT_KINDS)[number];
 
-export const ARCHIMAP_BOARDS = ['overview', 'dependencies', 'sequences', 'behavior'] as const;
-export type ArchimapBoard = (typeof ARCHIMAP_BOARDS)[number];
 
 export interface SnapshotRefMetadataV1 {
   readonly source: 'ref' | 'worktree';
@@ -344,12 +342,6 @@ export interface SnapshotImpactV1 {
   readonly callers: readonly SnapshotPartyRef[];
   readonly callees: readonly SnapshotPartyRef[];
   readonly flows: readonly string[];
-}
-
-export interface ArchimapRefreshAssessmentV1 {
-  readonly required: boolean;
-  readonly affected_boards: readonly ArchimapBoard[];
-  readonly reasons: readonly string[];
 }
 
 export interface ArchitectureSnapshotDiffSummaryV1 {
@@ -399,7 +391,6 @@ export interface ArchitectureSnapshotDiffV1 {
     readonly changed: readonly SnapshotEntityChangeV1[];
   };
   readonly impacts: readonly SnapshotImpactV1[];
-  readonly archimap_refresh: ArchimapRefreshAssessmentV1;
   readonly summary: ArchitectureSnapshotDiffSummaryV1;
 }
 
@@ -415,7 +406,7 @@ function normalizedField(value: unknown): unknown {
   return value === undefined ? null : value;
 }
 
-function snapshotMetadata(context: NativeContextExportV1): SnapshotRefMetadataV1 {
+function snapshotMetadata(context: NativeContextExportV2): SnapshotRefMetadataV1 {
   const snap: NativeContextSnapshot = context.snapshot;
   return {
     source: snap.source,
@@ -492,7 +483,7 @@ function extractEntrypoints(node: NativeModelRecord): ParsedEntrypointSummary[] 
   return result.sort((a, b) => compareText(a.id, b.id));
 }
 
-function buildDomainLookup(context: NativeContextExportV1): ReadonlyMap<string, string> {
+function buildDomainLookup(context: NativeContextExportV2): ReadonlyMap<string, string> {
   const profileDomain = new Map<string, string>();
   for (const profile of context.capabilityProfiles) {
     if (profile.domain) profileDomain.set(profile.nodeId, profile.domain);
@@ -529,19 +520,14 @@ function buildDomainLookup(context: NativeContextExportV1): ReadonlyMap<string, 
   return resolved;
 }
 
-function hasBehaviorSpecs(node: NativeModelRecord): boolean {
-  const specs = nodeFieldValue(node, 'extensions.behaviorSpecs');
-  return Array.isArray(specs) && specs.length > 0;
-}
-
 /**
- * Computes a deterministic semantic diff between two NativeContextExportV1 snapshots,
+ * Computes a deterministic semantic diff between two NativeContextExportV2 snapshots,
  * evaluating consumer impacts strictly against the baseline graph and determining
  * which Archimap boards require refresh.
  */
 export function diffArchitectureSnapshots(
-  baseline: NativeContextExportV1,
-  target: NativeContextExportV1,
+  baseline: NativeContextExportV2,
+  target: NativeContextExportV2,
 ): ArchitectureSnapshotDiffV1 {
   const baseLayers = [...(baseline.model.layers ?? [])];
   const targetLayers = [...(target.model.layers ?? [])];
@@ -827,55 +813,6 @@ export function diffArchitectureSnapshots(
   const kindOrder = (kind: SnapshotImpactKind): number => SNAPSHOT_IMPACT_KINDS.indexOf(kind);
   impacts.sort((a, b) => kindOrder(a.kind) - kindOrder(b.kind) || compareText(a.subject_id, b.subject_id));
 
-  // Archimap refresh assessment
-  const affectedSet = new Set<ArchimapBoard>();
-  const reasons: string[] = [];
-
-  const overviewFieldSet = new Set(['parent', 'layer', 'name', 'status']);
-  const overviewChangedNodes = nodesChanged.filter((change) => change.fields.some((f) => overviewFieldSet.has(f.field)));
-  if (layersChanged || nodesAdded.length > 0 || nodesRemoved.length > 0 || overviewChangedNodes.length > 0) {
-    affectedSet.add('overview');
-    const parts: string[] = [];
-    if (layersChanged) parts.push('layers changed');
-    if (nodesAdded.length > 0) parts.push(`${nodesAdded.length} node(s) added`);
-    if (nodesRemoved.length > 0) parts.push(`${nodesRemoved.length} node(s) removed`);
-    if (overviewChangedNodes.length > 0) parts.push(`${overviewChangedNodes.length} node(s) changed parent/layer/name/status`);
-    reasons.push(`overview: ${parts.join(', ')}`);
-  }
-
-  const depFieldSet = new Set(['source.include', 'source.exclude']);
-  const depChangedNodes = nodesChanged.filter((change) => change.fields.some((f) => depFieldSet.has(f.field)));
-  if (relationsAdded.length > 0 || relationsRemoved.length > 0 || relationsChanged.length > 0 || depChangedNodes.length > 0) {
-    affectedSet.add('dependencies');
-    const parts: string[] = [];
-    if (relationsAdded.length > 0) parts.push(`${relationsAdded.length} relation(s) added`);
-    if (relationsRemoved.length > 0) parts.push(`${relationsRemoved.length} relation(s) removed`);
-    if (relationsChanged.length > 0) parts.push(`${relationsChanged.length} relation(s) changed`);
-    if (depChangedNodes.length > 0) parts.push(`${depChangedNodes.length} node(s) changed source include/exclude`);
-    reasons.push(`dependencies: ${parts.join(', ')}`);
-  }
-
-  if (flowsAdded.length > 0 || flowsRemoved.length > 0 || flowsChanged.length > 0) {
-    affectedSet.add('sequences');
-    const parts: string[] = [];
-    if (flowsAdded.length > 0) parts.push(`${flowsAdded.length} flow(s) added`);
-    if (flowsRemoved.length > 0) parts.push(`${flowsRemoved.length} flow(s) removed`);
-    if (flowsChanged.length > 0) parts.push(`${flowsChanged.length} flow(s) changed`);
-    reasons.push(`sequences: ${parts.join(', ')}`);
-  }
-
-  const behaviorChangedNodes = nodesChanged.filter((change) =>
-    change.fields.some((f) => f.field === 'extensions.behaviorSpecs'));
-  const behaviorAddedNodes = nodesAdded.filter((n) => hasBehaviorSpecs(targetNodes.get(n.id)!));
-  const behaviorRemovedNodes = nodesRemoved.filter((n) => hasBehaviorSpecs(baseNodes.get(n.id)!));
-  if (behaviorChangedNodes.length > 0 || behaviorAddedNodes.length > 0 || behaviorRemovedNodes.length > 0) {
-    affectedSet.add('behavior');
-    const count = behaviorChangedNodes.length + behaviorAddedNodes.length + behaviorRemovedNodes.length;
-    reasons.push(`behavior: ${count} node(s) changed extensions.behaviorSpecs`);
-  }
-
-  const affectedBoards = ARCHIMAP_BOARDS.filter((board) => affectedSet.has(board));
-
   const hasChanges =
     layersChanged
     || nodesAdded.length > 0
@@ -901,11 +838,6 @@ export function diffArchitectureSnapshots(
     flows: { added: flowsAdded, removed: flowsRemoved, changed: flowsChanged },
     decisions: { added: decisionsAdded, removed: decisionsRemoved, changed: decisionsChanged },
     impacts,
-    archimap_refresh: {
-      required: affectedBoards.length > 0,
-      affected_boards: affectedBoards,
-      reasons,
-    },
     summary: {
       has_changes: hasChanges,
       nodes_added: nodesAdded.length,
@@ -963,12 +895,6 @@ export function formatArchitectureSnapshotDiffText(diff: ArchitectureSnapshotDif
   } else {
     lines.push('baseline consumer impacts (0): none');
   }
-  if (diff.archimap_refresh.required) {
-    lines.push(`archimap refresh: required (${diff.archimap_refresh.affected_boards.join(', ')})`);
-    for (const reason of diff.archimap_refresh.reasons) lines.push(`  - ${reason}`);
-  } else {
-    lines.push('archimap refresh: not required');
-  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -987,7 +913,6 @@ export const FITNESS_NODE_REQUIRED_FIELDS = [
   'responsibilities',
   'verification',
   'entrypoints',
-  'section3',
   'harnessTier',
   'harnessContract',
 ] as const;
@@ -1042,7 +967,6 @@ export interface MeasureBudgetRuleV1 extends FitnessRuleBaseV1 {
   readonly maxUnresolvedImports?: number;
   readonly maxOverlaps?: number;
   readonly maxUncoveredNodes?: number;
-  readonly maxUndocumentedNodes?: number;
   readonly forbiddenEdges?: readonly ForbiddenMeasureEdgeV1[];
 }
 
@@ -1069,31 +993,30 @@ export interface FitnessPolicyV1 {
   readonly rules: readonly FitnessRuleV1[];
 }
 
-export interface ArchimapMeasureModuleV1 {
+export interface ArchitectureMeasureModuleV1 {
   readonly id: string;
   readonly files: number;
   readonly loc: number;
   readonly self: number;
 }
 
-export interface ArchimapMeasureEdgeV1 {
+export interface ArchitectureMeasureEdgeV1 {
   readonly from: string;
   readonly to: string;
   readonly value: number;
 }
 
-export interface ArchimapMeasureFactsV1 {
-  readonly schema: 'archimap-measure/v1';
+export interface ArchitectureMeasureFactsV1 {
+  readonly schema: 'architecture-measure/v1';
   readonly head: string;
-  readonly modules: readonly ArchimapMeasureModuleV1[];
-  readonly edges: readonly ArchimapMeasureEdgeV1[];
+  readonly modules: readonly ArchitectureMeasureModuleV1[];
+  readonly edges: readonly ArchitectureMeasureEdgeV1[];
   readonly unresolved: { readonly count: number; readonly examples: readonly string[] };
   readonly overlaps: { readonly total: number; readonly examples: readonly unknown[] };
   readonly model: {
     readonly uncoveredNodes: readonly string[];
     readonly unknownNodes: readonly string[];
     readonly duplicateNodes: readonly string[];
-    readonly undocumentedNodes: readonly string[];
   };
 }
 
@@ -1198,7 +1121,7 @@ const RULE_ALLOWED_KEYS: Readonly<Record<FitnessRuleV1['kind'], ReadonlySet<stri
   'capability-has-flow': new Set(['id', 'name', 'kind', 'severity', 'suggestion', 'statuses', 'domains', 'exempt']),
   'decision-applies-to-valid': new Set(['id', 'name', 'kind', 'severity', 'suggestion', 'statuses', 'allowedTargets']),
   'relation-fan-limit': new Set(['id', 'name', 'kind', 'severity', 'suggestion', 'nodeKinds', 'maxInDegree', 'maxOutDegree', 'exempt']),
-  'measure-budget': new Set(['id', 'name', 'kind', 'severity', 'suggestion', 'maxModuleLoc', 'maxUnresolvedImports', 'maxOverlaps', 'maxUncoveredNodes', 'maxUndocumentedNodes', 'forbiddenEdges']),
+  'measure-budget': new Set(['id', 'name', 'kind', 'severity', 'suggestion', 'maxModuleLoc', 'maxUnresolvedImports', 'maxOverlaps', 'maxUncoveredNodes', 'forbiddenEdges']),
   'diff-impact-guard': new Set(['id', 'name', 'kind', 'severity', 'suggestion', 'impactKinds', 'domains', 'idPrefix', 'exempt']),
 };
 
@@ -1384,14 +1307,12 @@ export function parseFitnessPolicy(raw: unknown): FitnessPolicyV1 {
         const maxUnresolvedImports = optionalNonNegativeInt(entry.maxUnresolvedImports, `${where}.maxUnresolvedImports`);
         const maxOverlaps = optionalNonNegativeInt(entry.maxOverlaps, `${where}.maxOverlaps`);
         const maxUncoveredNodes = optionalNonNegativeInt(entry.maxUncoveredNodes, `${where}.maxUncoveredNodes`);
-        const maxUndocumentedNodes = optionalNonNegativeInt(entry.maxUndocumentedNodes, `${where}.maxUndocumentedNodes`);
         const forbiddenEdges = parseForbiddenEdges(entry.forbiddenEdges, `${where}.forbiddenEdges`);
         if (
           maxModuleLoc === undefined
           && maxUnresolvedImports === undefined
           && maxOverlaps === undefined
           && maxUncoveredNodes === undefined
-          && maxUndocumentedNodes === undefined
           && forbiddenEdges === undefined
         ) {
           throw new FitnessError('fitness_policy_invalid', `${where} must specify at least one measure budget constraint`);
@@ -1403,7 +1324,6 @@ export function parseFitnessPolicy(raw: unknown): FitnessPolicyV1 {
           ...(maxUnresolvedImports === undefined ? {} : { maxUnresolvedImports }),
           ...(maxOverlaps === undefined ? {} : { maxOverlaps }),
           ...(maxUncoveredNodes === undefined ? {} : { maxUncoveredNodes }),
-          ...(maxUndocumentedNodes === undefined ? {} : { maxUndocumentedNodes }),
           ...(forbiddenEdges === undefined ? {} : { forbiddenEdges }),
         });
         break;
@@ -1457,13 +1377,13 @@ function assertMeasureStringList(value: unknown, where: string): readonly string
   return [...value];
 }
 
-/** Strictly validates an `archimap-measure/v1` JSON report produced by measure.ts. */
-export function parseArchimapMeasureReport(raw: unknown): ArchimapMeasureFactsV1 {
+/** Strictly validates an `architecture-measure/v1` JSON report produced by architecture-measure.ts. */
+export function parseArchitectureMeasureReport(raw: unknown): ArchitectureMeasureFactsV1 {
   if (!isRecord(raw)) {
     throw new FitnessError('fitness_measure_invalid', 'measure report must be a JSON object');
   }
-  if (raw.schema !== 'archimap-measure/v1') {
-    throw new FitnessError('fitness_measure_invalid', `schema must be "archimap-measure/v1", got ${JSON.stringify(raw.schema)}`);
+  if (raw.schema !== 'architecture-measure/v1') {
+    throw new FitnessError('fitness_measure_invalid', `schema must be "architecture-measure/v1", got ${JSON.stringify(raw.schema)}`);
   }
   if (typeof raw.head !== 'string' || raw.head.trim() === '') {
     throw new FitnessError('fitness_measure_invalid', 'measure.head must be a non-empty string');
@@ -1471,7 +1391,7 @@ export function parseArchimapMeasureReport(raw: unknown): ArchimapMeasureFactsV1
   if (!Array.isArray(raw.modules)) {
     throw new FitnessError('fitness_measure_invalid', 'measure.modules must be an array');
   }
-  const modules: ArchimapMeasureModuleV1[] = raw.modules.map((entry, idx) => {
+  const modules: ArchitectureMeasureModuleV1[] = raw.modules.map((entry, idx) => {
     const where = `measure.modules[${idx}]`;
     if (!isRecord(entry) || typeof entry.id !== 'string' || entry.id.trim() === '') {
       throw new FitnessError('fitness_measure_invalid', `${where}.id must be a non-empty string`);
@@ -1487,7 +1407,7 @@ export function parseArchimapMeasureReport(raw: unknown): ArchimapMeasureFactsV1
   if (!Array.isArray(raw.edges)) {
     throw new FitnessError('fitness_measure_invalid', 'measure.edges must be an array');
   }
-  const edges: ArchimapMeasureEdgeV1[] = raw.edges.map((entry, idx) => {
+  const edges: ArchitectureMeasureEdgeV1[] = raw.edges.map((entry, idx) => {
     const where = `measure.edges[${idx}]`;
     if (!isRecord(entry) || typeof entry.from !== 'string' || entry.from === '' || typeof entry.to !== 'string' || entry.to === '') {
       throw new FitnessError('fitness_measure_invalid', `${where} must have non-empty "from" and "to" strings`);
@@ -1522,11 +1442,10 @@ export function parseArchimapMeasureReport(raw: unknown): ArchimapMeasureFactsV1
     uncoveredNodes: assertMeasureStringList(raw.model.uncoveredNodes, 'measure.model.uncoveredNodes'),
     unknownNodes: assertMeasureStringList(raw.model.unknownNodes, 'measure.model.unknownNodes'),
     duplicateNodes: assertMeasureStringList(raw.model.duplicateNodes, 'measure.model.duplicateNodes'),
-    undocumentedNodes: assertMeasureStringList(raw.model.undocumentedNodes, 'measure.model.undocumentedNodes'),
   };
 
   return {
-    schema: 'archimap-measure/v1',
+    schema: 'architecture-measure/v1',
     head: raw.head,
     modules,
     edges,
@@ -1537,17 +1456,17 @@ export function parseArchimapMeasureReport(raw: unknown): ArchimapMeasureFactsV1
 }
 
 export interface FitnessEvaluationInput {
-  readonly context: NativeContextExportV1;
+  readonly context: NativeContextExportV2;
   readonly policy: FitnessPolicyV1;
   readonly policySource: string;
-  readonly measure?: ArchimapMeasureFactsV1;
+  readonly measure?: ArchitectureMeasureFactsV1;
   readonly diff?: ArchitectureSnapshotDiffV1;
 }
 
 function nodeHasRequiredField(
   node: NativeModelRecord,
   field: FitnessNodeRequiredField,
-  context: NativeContextExportV1,
+  context: NativeContextExportV2,
 ): boolean {
   const nodeId = recordString(node, 'id');
   switch (field) {
@@ -1567,16 +1486,6 @@ function nodeHasRequiredField(
     }
     case 'entrypoints':
       return isRecord(node.source) && Array.isArray(node.source.entrypoints) && node.source.entrypoints.length > 0;
-    case 'section3': {
-      const profile = context.capabilityProfiles.find((p) => p.nodeId === nodeId);
-      const doc = context.documents.find(
-        (d) => d.capabilityNodeIds.includes(nodeId) || (profile !== undefined && d.path === profile.modulePath),
-      );
-      return doc !== undefined
-        && doc.section3.state === 'present'
-        && typeof doc.section3.body === 'string'
-        && doc.section3.body.trim().length > 0;
-    }
     case 'harnessTier':
       return isRecord(node.extensions)
         && typeof node.extensions.harnessTier === 'string'
@@ -1604,7 +1513,7 @@ function sortViolations(violations: FitnessViolationV1[]): FitnessViolationV1[] 
   );
 }
 
-/** Evaluates a validated FitnessPolicyV1 against a NativeContextExportV1 and optional measure/diff facts. */
+/** Evaluates a validated FitnessPolicyV1 against a NativeContextExportV2 and optional measure/diff facts. */
 export function evaluateArchitectureFitness(input: FitnessEvaluationInput): FitnessReportV1 {
   const { context, policy, policySource, measure, diff } = input;
   if (measure !== undefined && measure.head !== undefined) {
@@ -1791,15 +1700,6 @@ export function evaluateArchitectureFitness(input: FitnessEvaluationInput): Fitn
               rule,
               'measure.model.uncoveredNodes',
               `uncovered capability nodes ${facts.model.uncoveredNodes.length} exceeds budget ${rule.maxUncoveredNodes}`,
-            ),
-          );
-        }
-        if (rule.maxUndocumentedNodes !== undefined && facts.model.undocumentedNodes.length > rule.maxUndocumentedNodes) {
-          violations.push(
-            makeViolation(
-              rule,
-              'measure.model.undocumentedNodes',
-              `undocumented capability nodes ${facts.model.undocumentedNodes.length} exceeds budget ${rule.maxUndocumentedNodes}`,
             ),
           );
         }

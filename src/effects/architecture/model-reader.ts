@@ -1,11 +1,11 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { parseRefactorDecisionFile, REFACTOR_DECISION_DIRECTORY, type DocsAnchorsReportV2, type NativeContextExportV1, type RefactorDecisionV1 } from 'archctx-contracts';
+import { parseRefactorDecisionFile, REFACTOR_DECISION_DIRECTORY, type DocsAnchorsReportV2, type NativeContextExportV2, type RefactorDecisionV1 } from 'archctx-contracts';
 import { capabilityRegistryFromNativeContext, archcontextNodeId, type ArchcontextCapabilityOwners } from '../../core/capabilities/registry';
-import { generatedSummaryState, moduleDetail, ModuleReadError, type ModelNode, type ModelRelation, type ModelFlow, type ModuleIndexV1, type ModuleDetailV1, type LinkedModuleDoc } from '../../core/architecture/module-view';
-import { buildModuleReviewPrompt, moduleStaleCitations, type ModuleRefactorDecision, type ModuleReviewPromptV1, type PromptSource } from '../../core/review/module-review-prompt';
+import { moduleDetail, ModuleReadError, type ModelNode, type ModelRelation, type ModelFlow, type ModuleIndexV2, type ModuleDetailV2, type LinkedModuleDoc } from '../../core/architecture/module-view';
+import { buildModuleReviewPrompt, moduleStaleCitations, type ModuleRefactorDecision, type ModuleReviewPromptV2, type PromptSource } from '../../core/review/module-review-prompt';
 import { sha256Hex } from '../../core/evidence/sha256';
-import { ARCHCONTEXT_MANIFEST, ArchctxClientError, type GeneratedSummaryFreshness } from '../../core/architecture/projection';
+import { ARCHCONTEXT_MANIFEST, ArchctxClientError } from '../../core/architecture/projection';
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { markdownHeader } from '../../core/state/artifact-parsers';
@@ -126,7 +126,7 @@ function repositoryRoot(cwd: string): string {
   return realpathSync(runGit(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').trim());
 }
 /** The decoded HEAD model shared by module and Engineer readers. */
-export function readCommittedNativeContext(cwd: string): { commit: string; context: NativeContextExportV1 } {
+export function readCommittedNativeContext(cwd: string): { commit: string; context: NativeContextExportV2 } {
   const root = repositoryRoot(cwd);
   const commit = resolveRevision(root, 'HEAD');
   return { commit, context: readArchitectureNativeContext(root, { kind: 'ref', commit }) };
@@ -146,11 +146,7 @@ function modelReadFailure(error: unknown): ModuleReadError {
   }
 }
 
-export interface ModuleReadOptions {
-  /** A decoded `rh arch projection check` result for this commit. */
-  freshness?: GeneratedSummaryFreshness;
-}
-export interface ModuleReviewOptions extends ModuleReadOptions {
+export interface ModuleReviewOptions {
   shard?: number;
   base?: string;
   head?: string;
@@ -166,7 +162,7 @@ export class ArchitectureModelReader {
   readonly commit: string;
   private readonly snapshot: CommitSnapshot;
   private readonly owners: ArchcontextCapabilityOwners;
-  private readonly context: NativeContextExportV1;
+  private readonly context: NativeContextExportV2;
   private readonly nodes: ModelFile<ModelNode>[];
   private readonly relations: ModelFile<ModelRelation>[];
   private readonly flows: ModelFile<ModelFlow>[];
@@ -280,16 +276,6 @@ export class ArchitectureModelReader {
   private anchors(node: ModelNode): string[] {
     return this.context.capabilityProfiles.find(profile => profile.nodeId === node.id)?.includeAnchors ?? [];
   }
-  private docPath(id: string): string {
-    const profile = this.context.capabilityProfiles.find(profile => profile.nodeId === id);
-    if (!profile) throw new ModuleReadError('model_invalid');
-    return profile.modulePath;
-  }
-  private section(path: string, name: 'section3' | 'backlog'): string | null {
-    this.safePath(path); this.snapshot.entry(path);
-    const section = this.context.documents.find(document => document.path === path)?.[name];
-    return section?.state === 'present' ? section.body!.trim() : null;
-  }
   private input(path: string): { path: string; bytes: number; sha256: string } | null {
     this.safePath(path); this.snapshot.entry(path);
     const input = this.context.inputs.find(input => input.path === path);
@@ -300,11 +286,6 @@ export class ArchitectureModelReader {
     const input = this.input(path);
     if (!input) throw new ModuleReadError('source_missing', path);
     return input;
-  }
-  private freshness(options: ModuleReadOptions): GeneratedSummaryFreshness | null {
-    if (options.freshness === undefined) return null;
-    if (options.freshness.commit !== this.commit) throw new ModuleReadError('projection_check_commit_mismatch');
-    return options.freshness;
   }
   private subtreeNodeIds(capabilityId: string): ReadonlySet<string> {
     const parents = new Map(this.nodes.map(({ value }) => [value.id, value.parent]));
@@ -323,6 +304,12 @@ export class ArchitectureModelReader {
     }
     return subtree;
   }
+  private contracts(id: string) {
+    const subtree = this.subtreeNodeIds(id);
+    const contracts = this.context.contracts.filter(contract => contract.capabilityNodeIds.some(target => subtree.has(target)));
+    for (const contract of contracts) this.safePath(contract.path);
+    return contracts.sort((a, b) => a.path.localeCompare(b.path, 'en'));
+  }
   private linkedDocs(id: string) {
     const subtree = this.subtreeNodeIds(id);
     const linked = [
@@ -333,10 +320,12 @@ export class ArchitectureModelReader {
     return linked;
   }
 
-  detail(id: string, options: ModuleReadOptions = {}): ModuleDetailV1 {
+  detail(id: string): ModuleDetailV2 {
     const node = this.capability(id);
-    const section3 = this.section(this.docPath(id), 'section3');
-    const linked: LinkedModuleDoc[] = this.linkedDocs(id).map(({ path, kind, status }) => ({ path, kind, status }));
+    const linked: LinkedModuleDoc[] = [
+      ...this.linkedDocs(id).map(({ path, kind, status }) => ({ path, kind, status })),
+      ...this.contracts(id).filter(file => file.presence === 'present').map(file => ({ path: file.path, kind: 'contract' as const, status: null })),
+    ].sort((a, b) => a.path.localeCompare(b.path, 'en'));
     const flows: ModelFlow[] = this.flows.map(({ value }) => {
       const identity = { id: value.id, capabilityId: value.capabilityId, name: value.name };
       return value.applicability === 'not-applicable'
@@ -345,18 +334,14 @@ export class ArchitectureModelReader {
           participants: value.participants.map(({ id, nodeId }) => ({ id, nodeId })), steps: value.steps, outcomes: value.outcomes };
     });
     return moduleDetail(this.commit, node, this.nodes.map(file => file.value), this.relations.map(file => file.value),
-      flows, section3, linked,
-      { model_valid: 'valid', generated_summary: generatedSummaryState(this.freshness(options), this.docPath(id)) });
+      flows, linked, { model_valid: 'valid' });
   }
-  list(options: ModuleReadOptions = {}): ModuleIndexV1 {
-    const freshness = this.freshness(options);
-    return { schema_version: 'repo-harness.architecture-modules.v1', commit: this.commit,
+  list(): ModuleIndexV2 {
+    return { schema_version: 'repo-harness.architecture-modules.v2', commit: this.commit,
       modules: this.nodes.filter(file => file.value.kind === 'capability').map(({ value }) => {
-        const docPath = this.docPath(value.id);
-        const section3 = this.section(docPath, 'section3');
         return { id: value.id, domain: value.id.split('.')[1], name: value.name, status: value.status,
           components: this.nodes.filter(file => file.value.parent === value.id).length,
-          state: { model_valid: 'valid' as const, generated_summary: generatedSummaryState(freshness, docPath), section3: section3 ? 'present' as const : 'pending' as const } };
+          state: { model_valid: 'valid' as const } };
       }) };
   }
 
@@ -416,9 +401,9 @@ export class ArchitectureModelReader {
     return owned.length ? this.git(['diff', '--no-ext-diff', '--no-textconv', base, head, '--', ...owned]).toString('utf8') : '';
   }
 
-  reviewPrompt(id: string, options: ModuleReviewOptions = {}): ModuleReviewPromptV1 {
+  reviewPrompt(id: string, options: ModuleReviewOptions = {}): ModuleReviewPromptV2 {
     if ((options.base === undefined) !== (options.head === undefined)) throw new ModuleReadError('diff_refs_required');
-    const node = this.capability(id), detail = this.detail(id, options), docPath = this.docPath(id), doc = this.input(docPath);
+    const node = this.capability(id), detail = this.detail(id), contracts = this.contracts(id);
     const base = options.base === undefined ? null : this.resolveCommit(options.base);
     const head = options.head === undefined ? null : this.resolveCommit(options.head);
     const diff = base && head ? this.moduleDiff(id, base, head, options.archctx ?? {}) : null;
@@ -447,25 +432,26 @@ export class ArchitectureModelReader {
     const sources: PromptSource[] = [
       { ...this.requiredInput(ARCHCONTEXT_MANIFEST), class: 'required' as const, disposition: 'included' as const },
       ...model.map(file => ({ ...this.requiredInput(file.path), class: file.path.includes('/flows/') ? 'optional' as const : 'required' as const, disposition: 'included' as const })),
-      ...(doc ? [{ ...doc, class: 'optional' as const, disposition: 'included' as const }] : []),
+      ...contracts.filter(file => file.presence === 'present').map(file => ({ ...this.requiredInput(file.path), class: 'required' as const, disposition: 'included' as const })),
       ...linked.map(file => ({ path: file.path, bytes: file.bytes.length, sha256: sha256Hex(file.bytes), class: 'optional' as const, disposition: 'included' as const })),
       ...activeDecisions.map(file => ({ path: file.path, bytes: file.bytes.length, sha256: sha256Hex(file.bytes), class: 'optional' as const, disposition: 'included' as const })),
       ...(diff === null ? [] : [{ path: 'diff', bytes: Buffer.byteLength(diff), sha256: sha256Hex(diff), class: 'required' as const, disposition: 'included' as const }]),
       ...(anchorsText === null ? [] : [{ path: 'anchors', bytes: Buffer.byteLength(anchorsText), sha256: sha256Hex(anchorsText), class: 'optional' as const, disposition: 'included' as const }]),
     ].sort((a, b) => a.path.localeCompare(b.path, 'en'));
-    const sourceSections: Record<string, string[]> = { [ARCHCONTEXT_MANIFEST]: ['identity'], [docPath]: ['section3', 'backlog'], diff: ['diff'], anchors: ['stale_citations'] };
+    const sourceSections: Record<string, string[]> = { [ARCHCONTEXT_MANIFEST]: ['identity'], diff: ['diff'], anchors: ['stale_citations'] };
     for (const file of model) sourceSections[file.path] = file.path.includes('/flows/') ? ['flows'] : file.path.includes('/relations/') ? ['relations'] : ['model', 'relations'];
     for (const file of linked) sourceSections[file.path] = ['linked_docs'];
+    for (const file of contracts) sourceSections[file.path] = ['contracts', 'linked_docs'];
     for (const file of activeDecisions) sourceSections[file.path] = ['refactor_decisions'];
     // The whole model and refactor-decisions directories are in scope, so new and deleted files show as dirty too.
-    const scope = [...new Set([...this.anchors(node), ARCHCONTEXT_MANIFEST, MODEL_ROOT, REFACTOR_DECISION_DIRECTORY, docPath, ...linked.map(file => file.path)])].sort();
+    const scope = [...new Set([...this.anchors(node), ARCHCONTEXT_MANIFEST, MODEL_ROOT, REFACTOR_DECISION_DIRECTORY, ...contracts.map(file => file.path), ...linked.map(file => file.path)])].sort();
     for (let attempt = 0; attempt < 2; attempt++) {
       const before = this.dirty(scope);
       const packet = buildModuleReviewPrompt({ detail, package_version: PACKAGE_VERSION, repository_id: repoHarnessRepoIdFor(this.root), input_cap_bytes: this.budget,
         worktree_dirty_paths: before.paths, dirty_content_sha256: before.digest,
         model_sha256: sha256Hex(canonicalize(model.map(file => ({ path: file.path, sha256: this.requiredInput(file.path).sha256 })))),
-        doc_sha256: doc?.sha256 ?? null, sources, source_sections: sourceSections, module_doc_path: docPath, base, head, diff,
-        backlog: this.section(docPath, 'backlog'), stale_citations: staleCitations, refactor_decisions: refactorDecisions }, options.shard);
+        input_digest: this.context.inputDigest, sources, source_sections: sourceSections, base, head, diff,
+        contracts, stale_citations: staleCitations, refactor_decisions: refactorDecisions }, options.shard);
       const after = this.dirty(scope);
       if (before.digest === after.digest) return packet;
     }

@@ -129,7 +129,7 @@ export async function replayCoverage(count: number, ref = 'origin/main', baselin
       const previous = new Map(paths.filter(path => base.has(path)).map(path => [path, base.get(path)!]));
       const documentationConsumers = paths.some(isDocumentationPath)
         ? await discoverDocumentationConsumers('/__repo_harness_history__', undefined, sources) : [];
-      const result = await analyzeAffectedTests(paths, sources, documentationConsumers, previous, new Set(), records);
+      const result = await analyzeAffectedTests(paths, sources, documentationConsumers, previous, records);
       const before = old ? await old.select(paths, sources, documentationConsumers, previous) : undefined;
       const selected = new Set(result.tests);
       const dropped = before?.filter(file => !selected.has(file)) ?? [];

@@ -195,72 +195,10 @@ export function ghTestReportReader(repo: string, runId: number): TestReportReade
   };
 }
 
-/** The daily CI job that checks render equivalence. Keep its provider identity stable. */
-export const ARCHITECTURE_JOB = 'Daily architecture freshness';
-/** The daily architecture job uploads this file; ci-report.yml downloads it here. */
-export const ARCHITECTURE_SUMMARY_PATH = '.ci-architecture/summary.json';
-/** The Bot decision table for each architecture check result. */
-export const ARCHITECTURE_EVIDENCE = 'assets/skill-commands/repo-harness-check/references/architecture-evidence.md';
-/** First cell of each row in the architecture evidence table. */
-const ARCHITECTURE_ROWS = {
-  equivalent: '`renderEquivalent: true`',
-  drift: '`renderEquivalent: false`',
-  major: '`human-action-required` with `unresolved-major-change`',
-  decision: 'Other `humanActions` reason codes, or `adoption-required`',
-  error: 'Command error, `blocked` or a failure status',
-} as const;
-/** null when the archimap link check gave no result. */
-export interface ArchimapLinks { dead: string[]; missing: string[] }
-export interface ArchitectureSummary { status: string; renderEquivalent: boolean | null; differingPaths: string[]; humanActions: Record<string, unknown>[]; freshness: string; unpublishedSince: string; archimapLinks: ArchimapLinks | null }
-/** summaryText is null when the daily job uploaded no summary. */
-export interface ArchitectureInput { summaryText: string | null; evidence: string }
-
-export function parseArchitectureSummary(text: string): ArchitectureSummary {
-  const summary = record(JSON.parse(text), 'Architecture summary');
-  const strings = (value: unknown, label: string): string[] => {
-    if (!Array.isArray(value) || value.some(entry => typeof entry !== 'string')) throw new Error(`Architecture summary ${label} must be a string array`);
-    return value;
-  };
-  if (typeof summary.status !== 'string' || !summary.status) throw new Error('Architecture summary status must be a string');
-  if (!Array.isArray(summary.humanActions)) throw new Error('Architecture summary humanActions must be an array');
-  if (summary.renderEquivalent !== null && typeof summary.renderEquivalent !== 'boolean') throw new Error('Architecture summary renderEquivalent must be boolean or null');
-  // check-ci.sh writes freshness from classifyArchitectureFreshness; the reporter names it and selects the reminder verdicts.
-  if (typeof summary.freshness !== 'string' || !summary.freshness) throw new Error('Architecture summary freshness must be a string');
-  if (typeof summary.unpublishedSince !== 'string' || !summary.unpublishedSince) throw new Error('Architecture summary unpublishedSince must be a string');
-  const linkList = (field: 'dead' | 'missing') => strings(record(summary.archimapLinks, 'Architecture summary archimapLinks')[field], `archimapLinks.${field}`);
-  return { status: summary.status, renderEquivalent: summary.renderEquivalent, differingPaths: strings(summary.differingPaths, 'differingPaths'),
-    humanActions: summary.humanActions.map(action => record(action, 'Architecture human action')),
-    freshness: summary.freshness, unpublishedSince: summary.unpublishedSince,
-    archimapLinks: summary.archimapLinks === null ? null : { dead: linkList('dead'), missing: linkList('missing') } };
-}
-
-/** The writer has not published these verdicts yet. The daily lane passes, and the report opens the reminder issue. */
-const ARCHITECTURE_REMINDERS: ReadonlySet<string> = new Set(['stale', 'human-action']);
-
-/** A dead or missing link, or no link result, fails the daily architecture lane. */
-function linksBroken(summary: ArchitectureSummary): boolean {
-  return summary.archimapLinks === null || summary.archimapLinks.dead.length + summary.archimapLinks.missing.length > 0;
-}
-
-/** Returns the evidence table row for a summary. A missing summary means the check gave no result. */
-export function architectureActionRow(summary: Pick<ArchitectureSummary, 'status' | 'renderEquivalent' | 'humanActions'> | null, evidence: string): string {
-  const status = summary?.status;
-  const kind: keyof typeof ARCHITECTURE_ROWS = !summary ? 'error'
-    : summary.renderEquivalent === true ? 'equivalent'
-    : summary.renderEquivalent === false ? 'drift'
-    : status === 'human-action-required' && summary.humanActions.length > 0
-      && summary.humanActions.every(action => action.reasonCode === 'unresolved-major-change') ? 'major'
-    : status === 'human-action-required' || status === 'adoption-required' ? 'decision'
-    : 'error';
-  const row = evidence.split('\n').find(line => line.startsWith(`| ${ARCHITECTURE_ROWS[kind]} |`));
-  if (!row) throw new Error(`No action row starts with ${ARCHITECTURE_ROWS[kind]} in ${ARCHITECTURE_EVIDENCE}`);
-  return row;
-}
-
 /** The workflows whose fixed-main runs ci-report.yml reports. */
 const REPORTED_WORKFLOWS: readonly unknown[] = ['.github/workflows/ci.yml', '.github/workflows/desktop.yml'];
 
-export async function reportCI(repo: string, runId: number, api: GitHubAPI, architecture?: ArchitectureInput, testReports?: TestReportReader): Promise<CIReport> {
+export async function reportCI(repo: string, runId: number, api: GitHubAPI, testReports?: TestReportReader): Promise<CIReport> {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !positive(runId)) throw new Error('Invalid provider repository/run identity');
   const root = `/repos/${repo}`;
   const run = record(await api(`${root}/actions/runs/${runId}`), 'CI run');
@@ -280,14 +218,12 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
     report.errors.push(`Provider unavailable (attention_owner: external): ${label}: ${message(error)}`);
     return true;
   };
-  // The marker key stays the dedupe identity. An architecture repair only changes the title and body.
-  const repair = async (identity: string, detail: string, requireOpen = false, cause?: { subject: string; body: string }, subject?: string): Promise<void> => {
+  const repair = async (identity: string, detail: string, requireOpen = false, subject?: string): Promise<void> => {
     const key = requireOpen ? `${CI_REPAIR_KEY_PREFIX}${identity}` : `${CI_REPAIR_KEY_PREFIX}${run.id}:${run.run_attempt}:${identity}`;
-    const action = cause ? `${cause.body}\n\nFollow this action in a repair PR. Do not weaken assertions.`
-      : 'Investigate the real failure; open a repair PR and run typecheck + affected tests once. Do not weaken assertions.';
+    const action = 'Investigate the real failure; open a repair PR and run typecheck + affected tests once. Do not weaken assertions.';
     try {
       const task = await ensureRepairIssue(api, root, key,
-        `[CI repair] ${safeText(cause?.subject ?? subject ?? identity)} @ ${headSha.slice(0, 12)}`,
+        `[CI repair] ${safeText(subject ?? identity)} @ ${headSha.slice(0, 12)}`,
         `Fixed main SHA: \`${run.head_sha}\`\nRun: ${run.html_url}\nAttempt: ${run.run_attempt}\nCheck: ${safeText(identity)}\n\n${detail}\n\n${action} Credentials/permissions and production operations require user approval.`, requireOpen,
         `<!-- ci-repair-evidence:${run.id}:${run.run_attempt} -->`);
       report.repairs.push({ key, ...task });
@@ -296,31 +232,6 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
       report.repairs.push({ key, issue_url: null, delivery: 'pending', error: message(error) });
       if (!providerUnavailable(`Repair dispatch pending: ${identity}`, error)) report.errors.push(`Repair dispatch pending: ${identity}: ${message(error)}`);
     }
-  };
-  let architectureReported = false;
-  const architectureCause = (): { subject: string; body: string } => {
-    architectureReported = true;
-    const lines: string[] = [];
-    let summary: ArchitectureSummary | null = null;
-    if (!architecture || architecture.summaryText === null) {
-      lines.push('The job uploaded no architecture summary: the check or the oldest unpublished commit read gave no result. Read the job log.');
-    } else {
-      try { summary = parseArchitectureSummary(architecture.summaryText); } catch (error) {
-        lines.push(`The architecture summary is not valid: ${safeText(message(error))}`);
-        report.errors.push(`Architecture summary invalid: ${message(error)}`);
-      }
-    }
-    if (summary) lines.push('Architecture summary:', '', '```json', JSON.stringify(summary, null, 2), '```', '', `Render differences: ${summary.differingPaths.join(', ') || 'none'}`, `Freshness: ${summary.freshness}; oldest unpublished main commit: ${summary.unpublishedSince}`,
-      summary.archimapLinks === null ? 'Archimap module links: the link check gave no result. Read the job log.'
-        : `Archimap module links: dead ${summary.archimapLinks.dead.join(', ') || 'none'}; missing ${summary.archimapLinks.missing.join(', ') || 'none'}`);
-    if (summary?.archimapLinks && linksBroken(summary)) lines.push('Archimap action: refresh `docs/architecture/archimap.html` with the `repo-harness-archimap` skill so that it links every `modules[].docs` path of measure.ts and no removed document.');
-    try {
-      lines.push('', `Action from \`${ARCHITECTURE_EVIDENCE}\`:`, '', '| Result | Meaning | Bot decision |', '| --- | --- | --- |', architectureActionRow(summary, architecture?.evidence ?? ''));
-    } catch (error) {
-      lines.push(safeText(message(error)));
-      report.errors.push(`Architecture action unavailable: ${message(error)}`);
-    }
-    return { subject: `architecture ${summary ? `${summary.freshness} (${summary.status})${linksBroken(summary) ? ', archimap links' : ''}` : 'without summary'}`, body: lines.join('\n') };
   };
   if (run.conclusion !== 'success') {
     try {
@@ -346,13 +257,12 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
       const reported = new Set<string>();
       for (const test of tests) {
         for (const job of test.jobs) reported.add(job.name);
-        await repair(testIdentity(test), failingTestDetail(test), true, undefined, testLabel(test));
+        await repair(testIdentity(test), failingTestDetail(test), true, testLabel(test));
       }
       for (const job of failed) {
         if (reported.has(job.name)) continue;
         const note = unreadable.has(job.name) ? ' The test report could not be read; the job key is used.' : '';
-        await repair(`job:${job.name}`, `${job.name}: ${job.conclusion}. Check: ${job.url}${note}`,
-          true, job.name === ARCHITECTURE_JOB ? architectureCause() : undefined);
+        await repair(`job:${job.name}`, `${job.name}: ${job.conclusion}. Check: ${job.url}${note}`, true);
       }
     } catch (error) {
       // The observed failed run justifies this repair, so a provider 5xx changes only the error owner.
@@ -360,14 +270,6 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
       await repair(`run-${run.id}`, 'Failed run/check observation was incomplete.');
     }
   }
-  if (!architectureReported && architecture && architecture.summaryText !== null) {
-    try {
-      if (ARCHITECTURE_REMINDERS.has(parseArchitectureSummary(architecture.summaryText).freshness)) {
-        await repair(`job:${ARCHITECTURE_JOB}`, `${ARCHITECTURE_JOB}: the rolling writer has not published the current model.`, true, architectureCause());
-      }
-    } catch (error) { report.errors.push(`Architecture summary invalid: ${message(error)}`); }
-  }
-
   // Historical rollback evidence is useful but does not diagnose a current
   // failed check. Keep uncertainty explicit without dispatching repair work or
   // inventing a revert command. Provider outages remain separately reported.
@@ -529,11 +431,7 @@ if (import.meta.main) {
       if (observation.delivery === 'pending') process.exitCode = 1;
     } else {
       if (!positive(selectedRunId)) throw new Error('CI event run identity unavailable');
-      const architecture: ArchitectureInput = {
-        summaryText: existsSync(ARCHITECTURE_SUMMARY_PATH) ? readFileSync(ARCHITECTURE_SUMMARY_PATH, 'utf8') : null,
-        evidence: readFileSync(join(import.meta.dir, '..', ARCHITECTURE_EVIDENCE), 'utf8'),
-      };
-      const report = await reportCI(repo, selectedRunId, api, architecture, ghTestReportReader(repo, selectedRunId));
+      const report = await reportCI(repo, selectedRunId, api, ghTestReportReader(repo, selectedRunId));
       writeFileSync('.ci-report/report.json', JSON.stringify(report, null, 2));
       writeFileSync('.ci-report/report.md', renderReport(report));
       if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, renderReport(report));

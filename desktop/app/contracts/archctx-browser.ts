@@ -104,13 +104,8 @@ const serverOnly = (): never => {
   throw new Error("Server-only archctx-contracts helper is unavailable in the desktop UI");
 };
 export const NATIVE_CONTEXT_PROFILE = "repo-harness/v1" as const;
-export const NATIVE_CONTEXT_SCHEMA_VERSION = "archcontext.native-context/v1" as const;
-export interface NativeContextExportV1 {
-  readonly schemaVersion: typeof NATIVE_CONTEXT_SCHEMA_VERSION;
-  readonly profile: typeof NATIVE_CONTEXT_PROFILE;
-  readonly snapshot: { readonly source: "ref" | "worktree"; readonly commitSha?: string };
-  readonly [key: string]: unknown;
-}
+export const NATIVE_CONTEXT_SCHEMA_VERSION = "archcontext.native-context-export/v2" as const;
+export type { NativeContextExportV2 } from "archctx-contracts-upstream/native-context";
 export const ARCHCTX_CAPABILITIES_SCHEMA_VERSION = undefined as unknown as typeof ProjectionMod.ARCHCTX_CAPABILITIES_SCHEMA_VERSION;
 export const INDEX_SEED_SCHEMA_VERSION = undefined as unknown as typeof IndexSeedMod.INDEX_SEED_SCHEMA_VERSION;
 export const nativeContextSchemaResolver: (schemas: {

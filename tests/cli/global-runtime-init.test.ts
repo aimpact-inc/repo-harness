@@ -866,9 +866,11 @@ test.skipIf(process.platform === 'win32')('runtime update adopts legacy package 
       const path = join(roots[host], pkg.name);
       return path === restored ? [] : [{ path, target: join(packageRoot, pkg.source), adopt: selected.has(pkg.name) }];
     }));
-    // The retired seat-handoff facade is not part of the current catalog.
-    expect(legacy.some(({ path }) => path === join(roots.antigravity, 'repo-harness-seat-handoff'))).toBe(false);
-    expect(legacy).toHaveLength(15);
+    // Neither the retired seat-handoff nor static Archimap facade belongs to the current catalog.
+    for (const name of ['repo-harness-seat-handoff', 'repo-harness-archimap']) {
+      expect(legacy.some(({ path }) => path === join(roots.antigravity, name))).toBe(false);
+    }
+    expect(legacy).toHaveLength(13);
     const routerLinks = Object.values(roots).map(root => ({ path: join(root, catalog.router), target: packageRoot, adopt: true }));
     const unrecorded = [...legacy, ...routerLinks];
     for (const { path, target } of unrecorded) {
@@ -1223,7 +1225,7 @@ describe('install command global runtime bootstrap', () => {
       });
       expect(readFileSync(bunLog, 'utf-8')).toBe('--version\nupgrade\n--version\n');
       expect(JSON.parse(readFileSync(join(home, '.repo-harness/config.json'), 'utf8')).architecture).toEqual({
-        projection_provider: 'archctx', projection_apply: 'manual', projection_timeout_ms: 120000,
+        projection_provider: 'archctx', projection_timeout_ms: 120000,
       });
       expect(result.steps.find((step) => step.step === 'global architecture projection')?.status).toBe('ok');
       expect(JSON.parse(readFileSync(join(home, '.repo-harness/config.json'), 'utf8')).refactor_recommendations).toBeUndefined();

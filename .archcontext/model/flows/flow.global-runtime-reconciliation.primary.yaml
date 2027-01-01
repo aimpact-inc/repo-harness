@@ -39,7 +39,7 @@ outcomes:
       - id: configure-architecture
         from: reconciler
         to: archctx-closure
-        label: Configure the global architecture projection through the setup port when the architecture plugin is selected
+        label: Configure the global architecture provider and timeout through the selected architecture setup port
         evidence:
           entrypointId: entrypoint.global-runtime-reconciliation.update
           sourceSymbol: runGlobalRuntimeSetupInTransaction

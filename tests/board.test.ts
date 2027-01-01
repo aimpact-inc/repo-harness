@@ -5465,7 +5465,7 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
     '.ci-affected-tests.json',
   ]) {
     mkdirSync(join(withKnownRuntime, rel, '..'), { recursive: true });
-    writeFileSync(join(withKnownRuntime, rel), 'runtime\n');
+    writeFileSync(join(withKnownRuntime, rel), rel.endsWith('/agent-notice-archimap') ? `${'a'.repeat(64)}\n` : 'runtime\n');
   }
   mkdirSync(join(withKnownRuntime, '.ai/harness/runs/continuation/attempts.lock'), { recursive: true });
 

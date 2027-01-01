@@ -15,8 +15,8 @@ if [[ "$#" -eq 2 && "$1" == --base && -n "$2" && "$2" != -* ]]; then
 fi
 # Only the affected lane takes an optional base. The PR architecture advisory and the ledger lane need one.
 if [[ "$#" -gt 0 || ( -n "$base" && "$lane" != affected && "$lane" != architecture-advisory && "$lane" != ledger ) || ( -z "$base" && ( "$lane" == architecture-advisory || "$lane" == ledger ) ) ]] \
-  || [[ "$lane" != all && "$lane" != governance && "$lane" != functional && "$lane" != affected && "$lane" != architecture && "$lane" != architecture-advisory && "$lane" != ledger && "$lane" != release ]]; then
-  echo "Usage: scripts/check-ci.sh [affected|all|governance|functional|architecture|release] [--base <git-ref>]" >&2
+  || [[ "$lane" != all && "$lane" != governance && "$lane" != functional && "$lane" != affected && "$lane" != architecture-advisory && "$lane" != ledger && "$lane" != release ]]; then
+  echo "Usage: scripts/check-ci.sh [affected|all|governance|functional|release] [--base <git-ref>]" >&2
   echo "       scripts/check-ci.sh architecture-advisory|ledger --base <git-ref>" >&2
   exit 2
 fi
@@ -49,16 +49,6 @@ record_architecture_selection() {
   bun -e 'const version = (await Bun.file("package.json").json()).version; await Bun.write(process.argv[1], `${JSON.stringify({ protocol: 5, core: { version }, plugins: [{ id: "architecture", version }], selection: ["architecture"], transaction_id: "ci", applied_at: new Date(0).toISOString(), pi_packages: [], previous: null })}\n`);' "$1/.repo-harness/install-state.json"
 }
 
-# Runs "$@" with a private HOME that selects the architecture plugin.
-with_architecture_selection() {
-  local selection_home status=0
-  selection_home="$(mktemp -d /tmp/rh-arch-selection-XXXXXX)"
-  record_architecture_selection "$selection_home"
-  HOME="$selection_home" "$@" || status=$?
-  rm -rf "$selection_home"
-  return "$status"
-}
-
 ARCH_CI_HOME=""
 ARCH_CI_STATE_DIR=""
 ARCH_CI_SEED_STATUS=""
@@ -76,7 +66,7 @@ ensure_architecture_home() {
   if [[ -z "$ARCH_CI_HOME" ]]; then
     ARCH_CI_HOME="$(mktemp -d /tmp/rh-arch-home-XXXXXX)"
     record_architecture_selection "$ARCH_CI_HOME"
-    printf '%s\n' '{"architecture":{"projection_provider":"archctx","projection_apply":"manual","projection_timeout_ms":600000}}' > "$ARCH_CI_HOME/.repo-harness/config.json"
+    printf '%s\n' '{"architecture":{"projection_provider":"archctx","projection_timeout_ms":600000}}' > "$ARCH_CI_HOME/.repo-harness/config.json"
   fi
   if [[ -z "$ARCH_CI_STATE_DIR" ]]; then
     ARCH_CI_STATE_DIR="$(mktemp -d /tmp/rh-arch-state-XXXXXX)"
@@ -116,39 +106,6 @@ prepare_oar_generated_build() {
   bun run build:oar-process-bundle || return
   observation="$(with_architecture_home bun src/cli/index.ts arch constraints generated-build --output dist/oar-process.js --source-digest "$digest" --json)" || return
   bun -e 'import { mkdtempSync, writeFileSync, renameSync, rmSync } from "node:fs"; const [json, digest, receipt] = process.argv.slice(1); const r = JSON.parse(json); const d = r.data; if (r.schemaVersion !== "archcontext.envelope/v1" || r.ok !== true || r.requestId !== "constraints.generated-build" || !d || Object.keys(d).length !== 5 || d.schemaVersion !== "archcontext.generated-module-build/v1" || d.output !== "dist/oar-process.js" || d.producer !== "scripts/build-oar-process-bundle.ts" || d.sourceDigest !== digest || !/^sha256:[a-f0-9]{64}$/.test(d.outputDigest)) throw new Error("invalid OAR generated module receipt"); const dir = mkdtempSync("dist/.archctx-receipt-"); try { const staged = dir + "/receipt.json"; writeFileSync(staged, JSON.stringify(d) + "\n"); renameSync(staged, receipt); } finally { rmSync(dir, { recursive: true, force: true }); }' "$observation" "$digest" "$receipt" || return
-}
-
-# Runs the read-only architecture check and writes its JSON result to $1.
-run_architecture_check() {
-  with_architecture_home bun src/cli/index.ts arch projection render-check --json > "$1"
-}
-
-# Prints the committer time of the oldest unpublished main commit for the
-# render-check summary $1. M is the newest first-parent commit that changes the
-# projection manifest; only the rolling writer changes it, and with manifest v4
-# only when a rendered output or the semantic baseline changes. Of the
-# first-parent commits after M, readRenderClockStart picks the first that
-# changes an input of a differing target; else M itself counts, because a
-# product commit can sit between the rendered base and M. The squash body names
-# the rendered base only as text, so it is not read.
-architecture_unpublished_since() {
-  local shallow manifest_commit after start
-  # A shallow clone ends at a boundary commit that git log reports as a manifest change.
-  shallow="$(git rev-parse --is-shallow-repository)" || return 1
-  if [[ "$shallow" != false ]]; then
-    echo "[ci] The checkout is shallow, so the newest projection manifest commit is unknown. Check out the full history." >&2
-    return 1
-  fi
-  manifest_commit="$(git log --first-parent -1 --format=%H -- docs/architecture/.projection-manifest.json)" || return 1
-  if [[ -z "$manifest_commit" ]]; then
-    echo "[ci] No first-parent commit changes docs/architecture/.projection-manifest.json." >&2
-    return 1
-  fi
-  after="$(git rev-list --first-parent --reverse "$manifest_commit..HEAD")" || return 1
-  # The rule validates the differing targets also when no commit follows M.
-  # shellcheck disable=SC2086 # one argument per commit
-  start="$(with_architecture_selection bun -e 'const { readRenderClockStart } = await import("./src/effects/architecture/architecture-read.ts"); const [summaryPath, manifestCommit, ...shas] = process.argv.slice(1); const targets = JSON.parse(await Bun.file(summaryPath).text()).differingTargets; if (!Array.isArray(targets) || !targets.every(target => typeof target?.targetId === "string" && typeof target.layoutChanged === "boolean")) throw new Error("render-check summary differingTargets must be an array of { targetId, layoutChanged }"); console.log(readRenderClockStart(process.cwd(), targets, manifestCommit, shas));' "$1" "$manifest_commit" $after)" || return 1
-  git show -s --format=%cI "$start" || return 1
 }
 
 # Prints a GitHub Actions warning annotation. The title must not contain ':' or ','.
@@ -313,23 +270,6 @@ if [[ "$lane" == architecture-advisory ]]; then
   fi
   rm -f "$debt_json" "$debt_err"
 
-  echo "[ci] architecture hand edits"
-  arch_json="$(mktemp /tmp/rh-arch-check-XXXXXX)"
-  arch_status=0
-  with_architecture_home bun src/cli/index.ts arch projection hand-edits --json --base "$base" > "$arch_json" || arch_status=$?
-  if [[ "$arch_status" -eq 0 ]]; then
-    arch_lines="$(bun -e 'const r = JSON.parse(await Bun.file(process.argv[1]).text()); if (!Array.isArray(r.edits) || r.edits.some(e => typeof e.path !== "string" || typeof e.reasonCode !== "string")) throw Error("Invalid hand-edit report"); console.log(r.edits.map(e => `${e.path}: ${e.reasonCode}`.replace(/\s+/g, " ")).join("\n"));' "$arch_json")" || arch_status=$?
-  fi
-  if [[ "$arch_status" -ne 0 ]]; then
-    warn "Architecture check failed" "rh arch projection hand-edits --json --base $base failed. Read the job log."
-  elif [[ -n "$arch_lines" ]]; then
-    while IFS= read -r edit; do
-      warn "Architecture generated output hand edited" "$edit. Keep model and human prose changes in this PR; the archctx rolling writer owns generated output."
-    done <<< "$arch_lines"
-  else
-    echo "[ci] No hand-edited generated output in this PR."
-  fi
-  rm -f "$arch_json"
   if [[ "$constraint_status" -ne 0 ]]; then
     echo "[ci] The plugin-internals constraint failed." >&2
     exit 1
@@ -373,47 +313,6 @@ if [[ "$lane" == all || "$lane" == governance ]]; then
   echo "[ci] repository inspection"
   bun scripts/inspect-project-state.ts --repo . --format text >/dev/null
   bun src/cli/index.ts init --repo . --dry-run >/dev/null
-fi
-
-# Daily lane: a render difference or a human action means that the rolling writer
-# has not published yet. It is no defect of main, so the lane warns and passes.
-# The daily report opens the reminder issue from the summary (scripts/report-ci.ts).
-# An incomplete check fails. ARCHITECTURE_SUMMARY names the file for that report;
-# the job writes no summary when the check or its freshness input gave no result.
-# A dead or missing archimap module document link also fails; the summary keeps
-# its lists in archimapLinks (null when the link check gave no result).
-if [[ "$lane" == all || "$lane" == architecture ]]; then
-  echo "[ci] archimap module links"
-  links_status=0
-  links_json="$(bun scripts/check-archimap-links.ts)" || links_status=$?
-  echo "${links_json:-null}"
-  echo "[ci] architecture projection"
-  arch_json="$(mktemp /tmp/rh-arch-check-XXXXXX)"
-  arch_freshness=""
-  arch_input_failed=false
-  run_architecture_check "$arch_json" || true
-  if [[ -s "$arch_json" ]] && { unpublished_since="$(architecture_unpublished_since "$arch_json")" || { arch_input_failed=true; false; }; } \
-    && arch_classified="$(bun -e 'const { classifyArchitectureFreshness } = await import("./src/core/architecture/projection.ts"); const summary = JSON.parse(await Bun.file(process.argv[1]).text()); const since = new Date(process.argv[2]); if (Number.isNaN(since.getTime())) throw new Error(`invalid commit time ${process.argv[2]}`); const freshness = classifyArchitectureFreshness(summary, since, new Date()); console.log(freshness); console.log(JSON.stringify({ ...summary, freshness, unpublishedSince: since.toISOString(), archimapLinks: JSON.parse(process.argv[3] || "null") }, null, 2));' "$arch_json" "$unpublished_since" "$links_json")"; then
-    arch_freshness="${arch_classified%%$'\n'*}"
-    arch_summary="${arch_classified#*$'\n'}"
-    printf '%s\n' "$arch_summary"
-    if [[ -n "${ARCHITECTURE_SUMMARY:-}" ]]; then
-      mkdir -p "$(dirname "$ARCHITECTURE_SUMMARY")"
-      printf '%s\n' "$arch_summary" > "$ARCHITECTURE_SUMMARY"
-    fi
-  else
-    cat "$arch_json"
-  fi
-  rm -f "$arch_json"
-  case "$arch_freshness" in
-    fresh) ;;
-    lag) warn "Architecture projection lag" "The render differs, and the oldest unpublished main commit ($unpublished_since) is younger than 3 h. The rolling writer publishes it." ;;
-    stale) warn "Architecture projection stale" "The render differs, and the oldest unpublished main commit ($unpublished_since) is 3 h or older. Inspect archctx writer status and the rolling PR." ;;
-    human-action) warn "Architecture projection needs action" "The render check reports a human action. The daily report names it in the reminder issue." ;;
-    *) if [[ "$arch_input_failed" == true ]]; then echo "[ci] The oldest unpublished main commit could not be read. Read the git or ownership error above." >&2; exit 1; fi
-       echo "[ci] Architecture check is incomplete${arch_freshness:+ ($arch_freshness)}. Inspect the reported human action or provider error." >&2; exit 1 ;;
-  esac
-  if [[ "$links_status" -ne 0 ]]; then echo "[ci] The archimap module document links do not match modules[].docs. Read the [archimap] lines above." >&2; exit 1; fi
 fi
 
 if [[ "$lane" == all || "$lane" == functional ]]; then

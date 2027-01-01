@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256Hex } from '../../src/core/evidence/sha256';
-import { MODULE_DOC, MODULE_ID, fixtureCommit, fixtureGit, fixtureWrite, isNativeExportGitRead, moduleRepository, projectionCheckResult } from '../helpers/module-repository';
+import { MODULE_DOC, MODULE_ID, fixtureCommit, fixtureGit, fixtureWrite, isNativeExportGitRead, moduleRepository } from '../helpers/module-repository';
 import { pluginSelectionEnv } from '../helpers/install-ownership';
 
 const cli = new URL('../../src/cli/index.ts', import.meta.url).pathname;
@@ -29,11 +29,11 @@ function snapshot(root: string, path = ''): Record<string, string> {
 test('CLI JSON is deterministic and exports the recorded schema and shard fields without writes', () => {
   const root = repo(), before = snapshot(root);
   const list = run(root, ['list', '--json']); expect(list.status).toBe(0);
-  expect(JSON.parse(list.stdout)).toMatchObject({ schema_version: 'repo-harness.architecture-modules.v1', modules: [{ id: MODULE_ID, state: { model_valid: 'valid' } }] });
+  expect(JSON.parse(list.stdout)).toMatchObject({ schema_version: 'repo-harness.architecture-modules.v2', modules: [{ id: MODULE_ID, state: { model_valid: 'valid' } }] });
   const first = run(root, ['review-prompt', MODULE_ID, '--json']), second = run(root, ['review-prompt', MODULE_ID, '--json']);
   expect(first.status).toBe(0); expect(first.stderr).toBe(''); expect(second.stdout).toBe(first.stdout);
   const packet = JSON.parse(first.stdout);
-  expect(packet.schema_version).toBe('repo-harness.module-review-prompt.v1'); expect(packet.digest).toMatch(/^[0-9a-f]{64}$/);
+  expect(packet.schema_version).toBe('repo-harness.module-review-prompt.v2'); expect(packet.digest).toMatch(/^[0-9a-f]{64}$/);
   const text = run(root, ['review-prompt', MODULE_ID]); expect(text.status).toBe(0); expect(text.stdout).toBe(packet.prompt + '\n');
   expect(snapshot(root)).toEqual(before);
 });
@@ -144,23 +144,22 @@ test('one CommitSnapshot lists its tree once and batches the document index besi
   expect(readCalls()).toHaveLength(4);
 });
 
-test('a saved projection check sets generated_summary and a saved anchors report adds stale citations', () => {
-  const root = repo(), commit = JSON.parse(run(root, ['review-prompt', MODULE_ID, '--json']).stdout).commit;
+test('a saved anchors report adds canonical stale citations; old projection option is retired', () => {
+  const root = repo();
   const check = join(root, '.git/check.json'), anchors = join(root, '.git/anchors.json');
-  writeFileSync(check, JSON.stringify(projectionCheckResult(commit, [MODULE_DOC])));
   const list = run(root, ['list', '--json', '--projection-check', check]);
-  expect(list.status).toBe(0); expect(JSON.parse(list.stdout).modules[0].state.generated_summary).toBe('stale');
+  expect(list.status).not.toBe(0);
   writeFileSync(anchors, JSON.stringify({ schemaVersion: 'archcontext.docs-anchors/v2', profile: 'repo-harness/v1', codeFacts: { availability: 'ready' },
     summary: { nodes: 1, documents: 1, citations: 1, findings: 1, unchecked: 0, byKind: { 'line-moved': 0, 'line-out-of-range': 0, 'missing-path': 1, 'missing-symbol': 0, 'unknown-selector': 0 } },
-    nodes: [{ nodeId: MODULE_ID, documentPath: MODULE_DOC, citationCount: 1, findings: [{ kind: 'missing-path', origin: { kind: 'document', path: MODULE_DOC, line: 2 }, citation: { text: 'src/module/gone.ts', path: 'src/module/gone.ts' } }], unchecked: [] }] }));
-  const prompt = run(root, ['review-prompt', MODULE_ID, '--json', '--projection-check', check, '--anchors', anchors]);
+    nodes: [{ nodeId: MODULE_ID, documentPath: MODULE_DOC, citationCount: 1, findings: [{ kind: 'missing-path', origin: { kind: 'node-summary' }, citation: { text: 'src/module/gone.ts', path: 'src/module/gone.ts' } }], unchecked: [] }] }));
+  const prompt = run(root, ['review-prompt', MODULE_ID, '--json', '--anchors', anchors]);
   expect(prompt.status).toBe(0);
   const packet = JSON.parse(prompt.stdout);
-  expect(packet.prompt).toContain('STALE CITATIONS'); expect(packet.prompt).toContain('src/module/gone.ts'); expect(packet.prompt).toContain('"generated_summary":"stale"');
+  expect(packet.prompt).toContain('STALE CITATIONS'); expect(packet.prompt).toContain('src/module/gone.ts'); expect(packet.prompt).not.toContain('generated_summary');
   writeFileSync(anchors, '{"schemaVersion":"archcontext.docs-anchors/v2"}');
   const invalid = run(root, ['review-prompt', MODULE_ID, '--json', '--anchors', anchors]);
   expect(invalid.status).toBe(1); expect(JSON.parse(invalid.stdout).error.code).toBe('anchors_invalid');
   fixtureWrite(root, 'src/module/read.ts', 'export const read = () => 3;\n'); fixtureCommit(root);
   const moved = run(root, ['list', '--json', '--projection-check', check]);
-  expect(moved.status).toBe(1); expect(JSON.parse(moved.stdout).error.code).toBe('projection_check_commit_mismatch');
+  expect(moved.status).not.toBe(0);
 });

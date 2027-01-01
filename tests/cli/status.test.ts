@@ -233,7 +233,7 @@ describe('status command (Phase 1C)', () => {
     });
   }, 30_000);
 
-  test('reports model authority, projection provider, code facts, and apply independently', () => {
+  test('reports model authority, provider and code facts independently without retired apply mode', () => {
     registerArchitecturePlugin();
     withTempHome('repo-harness-status', () => {
       const repo = fs.realpathSync(
@@ -276,7 +276,7 @@ describe('status command (Phase 1C)', () => {
         execSync('git -c user.name=Test -c user.email=test@example.com commit -m fixture', { cwd: repo, stdio: 'ignore' });
         const report = runStatus(repo);
         expect(report.architectureProjection).toEqual({
-          schemaVersion: 'repo-harness.architecture-projection-readiness/v1',
+          schemaVersion: 'repo-harness.architecture-model-readiness/v2',
           modelAuthority: { source: 'archcontext', ready: true },
           projectionProvider: {
             provider: 'disabled',
@@ -288,14 +288,14 @@ describe('status command (Phase 1C)', () => {
             reason: 'global architecture configuration is missing; run rh update once',
           },
           codeFacts: { requirement: 'required', state: 'not-evaluated' },
-          apply: { mode: 'disabled', enabled: false },
           next: null,
         });
         const text = formatStatus(report, false);
         expect(text).toContain('model authority: archcontext (ready)');
         expect(text).toContain('provider: disabled (disabled)');
         expect(text).toContain('code facts: not-evaluated');
-        expect(text).toContain('apply: disabled');
+        expect(text).not.toContain('apply:');
+        expect(report.architectureProjection).not.toHaveProperty('apply');
       } finally {
         fs.rmSync(repo, { recursive: true, force: true });
       }

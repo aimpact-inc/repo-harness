@@ -9,7 +9,6 @@ import { sourceKey, type PathReference } from '../scripts/ci-path-consumers';
 import { replayNeedsSource } from '../scripts/replay-ci-coverage';
 import { changelogPreamble, checkReleasedSections, fragmentMessage, releasedSections, sectionDrift, unreleasedHeading, withoutUnreleasedSection } from '../scripts/check-changelog-released-sections';
 import { assemble, FRAGMENT_PATH_FORM, fragmentPaths, isFragmentPath, KEPT_FILE, parseFragment, renderSection } from '../scripts/changelog-fragments';
-import { ARCHITECTURE_JOB, ARCHITECTURE_SUMMARY_PATH } from '../scripts/report-ci';
 import type { ArchitectureDebtOutputV1 } from '../src/cli/commands/architecture-debt-report';
 import { ARCHCTX_REQUIRED_VERSION } from '../src/core/architecture/projection';
 import { ArchctxClient, runArchctxIndexSeed } from '../src/effects/architecture/archctx-provider';
@@ -152,7 +151,7 @@ describe('single affected verification and daily fallback', () => {
     const previous = new Map([[root, 'old']]);
     const raw = `:100644 100644 ${sha} ${'2'.repeat(40)} M\0${root}\0`;
     const records = parseRawDiff(raw)!;
-    const selected = await analyzeAffectedTests([root], sources, [], previous, new Set(), records);
+    const selected = await analyzeAffectedTests([root], sources, [], previous, records);
     expect(selected.tests).toEqual([dataTest]);
     expect(selected.uncovered).toEqual([]);
     const baselineStart = source.indexOf('lstatSync(docs');
@@ -175,10 +174,10 @@ describe('single affected verification and daily fallback', () => {
       { ...records[0]!, newSha: records[0]!.oldSha },
     ];
     for (const record of unsafe) {
-      expect((await analyzeAffectedTests([root], sources, [], previous, new Set(), [record])).tests).toContain(metaTest);
+      expect((await analyzeAffectedTests([root], sources, [], previous, [record])).tests).toContain(metaTest);
     }
     expect((await analyzeAffectedTests([root], sources, [], previous)).tests).toContain(metaTest);
-    expect((await analyzeAffectedTests([root], sources, [], new Map(), new Set(), records)).tests).toContain(metaTest);
+    expect((await analyzeAffectedTests([root], sources, [], new Map(), records)).tests).toContain(metaTest);
     for (const code of [
       source.replace('stat.isSymbolicLink()', 'stat.size > 0'),
       source.replace('return stat === undefined', 'consume(stat); return stat === undefined'),
@@ -189,7 +188,7 @@ describe('single affected verification and daily fallback', () => {
       source.replace('return stat === undefined', "readdirSync(docs); return stat === undefined"),
     ]) {
       const retained = new Map(sources); retained.set(meta, code);
-      expect((await analyzeAffectedTests([root], retained, [], previous, new Set(), records)).tests).toContain(metaTest);
+      expect((await analyzeAffectedTests([root], retained, [], previous, records)).tests).toContain(metaTest);
     }
   });
 
@@ -762,7 +761,7 @@ describe('single affected verification and daily fallback', () => {
       ['Typecheck', "needs.selection.outputs.mode != 'documentation'", 'bun run check:type'],
       ['State boundaries', `\${{ ${afterInstall} && needs.selection.outputs.mode != 'documentation' }}`, 'bun run check:state-boundaries'],
       ['Release versions', `\${{ ${afterInstall} && needs.selection.outputs.mode != 'documentation' }}`, 'bun scripts/check-skill-version.ts --project .'],
-      ['PR architecture constraint and freshness', `\${{ ${afterInstall} && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}`, 'bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"'],
+      ['PR architecture constraint and evidence', `\${{ ${afterInstall} && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}`, 'bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"'],
       ['Published ArchContext integration evidence', `\${{ ${afterInstall} && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}`, publishedCommand],
       [undefined, "steps.archctx-release.outputs.verified == 'true'", undefined],
       // LedgerEnforcement runs on each PR, a documentation-only PR included.
@@ -814,7 +813,7 @@ describe('single affected verification and daily fallback', () => {
     expect(upload.with.path).toBe('.ci-affected-tests.json');
     expect(upload.with['include-hidden-files']).toBe(true);
     expect(upload.with['if-no-files-found']).toBe('error');
-    for (const id of ['governance', 'architecture', 'test', 'native-path-matrix']) {
+    for (const id of ['governance', 'test', 'native-path-matrix']) {
       expect(jobs[id].if).toBe("needs.selection.outputs.mode == 'daily'");
       expect(jobs[id].steps.find((step: any) => step.uses === 'actions/checkout@v4').with.ref).toBe('${{ needs.selection.outputs.sha }}');
       expect(jobs[id]['continue-on-error']).toBeUndefined();
@@ -830,7 +829,7 @@ describe('single affected verification and daily fallback', () => {
     for (const retired of ['pm-acceptance.yml', 'windows-protected-helper.yml']) {
       expect(existsSync(join(ROOT, '.github/workflows', retired))).toBe(false);
     }
-    for (const lane of ['governance', 'architecture', 'test', 'native-path-matrix']) {
+    for (const lane of ['governance', 'test', 'native-path-matrix']) {
       expect(workflow.jobs[lane].if).toBe("needs.selection.outputs.mode == 'daily'");
     }
     const job = workflow.jobs['native-path-matrix'];
@@ -1114,12 +1113,14 @@ describe('single affected verification and daily fallback', () => {
       write('docs/architecture/.projection-manifest.json', manifest());
       write('docs/architecture/modules/x.md', '# Module');
       write('docs/architecture/generated.svg', '<svg/>');
+      write('docs/architecture/source.ts', 'export const source = 1;');
+      write('tests/architecture-source.test.ts', "import { source } from '../docs/architecture/source';");
       write('docs/architecture/diagrams/not-a-target.mmd', 'graph TD');
       write('tests/modules.test.ts', "import { join } from 'node:path'; import { readdirSync } from 'node:fs'; const ROOT = join(import.meta.dir, '..'); readdirSync(join(ROOT, 'docs/architecture/modules'));");
       write('src/feature.ts', "export const targetDirectories = ['docs', 'plans'];");
       write('src/manifest.ts', "import { readFileSync } from 'node:fs'; import { join } from 'node:path'; export const manifest = () => readFileSync(join(import.meta.dir, '../docs/architecture/.projection-manifest.json'));");
       write('tests/feature.test.ts', "import { targetDirectories } from '../src/feature';");
-      write('tests/manifest.test.ts', "import { manifest } from '../src/manifest';");
+      write('tests/manifest.test.ts', "import { manifest } from '../src/manifest'; import { join } from 'node:path'; import { readFileSync } from 'node:fs'; readFileSync(join(import.meta.dir, '..', 'docs/architecture/.projection-manifest.json'));");
       write('tests/guide.test.ts', "import { join } from 'node:path'; import { readFileSync } from 'node:fs'; const ROOT = join(import.meta.dir, '..'); readFileSync(join(ROOT, 'docs/guide.md'));");
       write('tests/ref-guide.test.ts', "import { join } from 'node:path'; import { readFileSync } from 'node:fs'; const ROOT = join(import.meta.dir, '..'); readFileSync(join(ROOT, 'references/guide.md'));");
       write('tests/helpers/doc.ts', "import { join } from 'node:path'; import { readFileSync } from 'node:fs'; export const helper = () => readFileSync(join(import.meta.dir, '../..', 'docs/helper.md'));");
@@ -1139,19 +1140,18 @@ describe('single affected verification and daily fallback', () => {
         ['glob', ['docs/glob/one.md'], 'affected', ['tests/glob.test.ts']],
         // Deleted documents are matched as well: the base tree still names them.
         ['deleted document keeps its named reader', ['-docs/named.md'], 'affected', ['tests/named.test.ts']],
-        ['mixed diff keeps every documentation consumer', ['docs/unread.md', 'src/feature.ts'], 'affected', ['tests/directory.test.ts', 'tests/feature.test.ts', 'tests/glob.test.ts', 'tests/guide.test.ts', 'tests/helper.test.ts', 'tests/modules.test.ts', 'tests/named.test.ts', 'tests/ref-guide.test.ts', 'tests/root.test.ts']],
-        ['projection output is documentation', ['docs/architecture/.projection-manifest.json'], 'documentation', null],
-        ['projection output skips the reader of its directory', ['docs/architecture/.projection-manifest.json', 'docs/architecture/modules/x.md'], 'documentation', null],
-        // A projection output adds no document reader to a mixed diff; src/feature.ts selects its own tests.
-        ['manifest with a code path stays affected', ['docs/architecture/.projection-manifest.json', 'src/feature.ts'], 'affected', ['tests/feature.test.ts', 'tests/named.test.ts']],
+        ['mixed diff keeps every documentation consumer', ['docs/unread.md', 'src/feature.ts'], 'affected', ['tests/directory.test.ts', 'tests/feature.test.ts', 'tests/glob.test.ts', 'tests/guide.test.ts', 'tests/helper.test.ts', 'tests/manifest.test.ts', 'tests/modules.test.ts', 'tests/named.test.ts', 'tests/ref-guide.test.ts', 'tests/root.test.ts']],
+        ['manifest is ordinary documentation and keeps named test', ['docs/architecture/.projection-manifest.json'], 'affected', ['tests/manifest.test.ts']],
+        ['old module document keeps directory reader', ['docs/architecture/.projection-manifest.json', 'docs/architecture/modules/x.md'], 'affected', ['tests/manifest.test.ts', 'tests/modules.test.ts']],
+        ['manifest with a source path still selects source tests', ['docs/architecture/.projection-manifest.json', 'src/feature.ts'], 'affected', ['tests/directory.test.ts', 'tests/feature.test.ts', 'tests/glob.test.ts', 'tests/guide.test.ts', 'tests/helper.test.ts', 'tests/manifest.test.ts', 'tests/modules.test.ts', 'tests/named.test.ts', 'tests/ref-guide.test.ts', 'tests/root.test.ts']],
         ['code path that a target names stays affected without the manifest', ['src/manifest.ts'], 'affected', ['tests/manifest.test.ts']],
-        // The manifest lists src/manifest.ts as a target; the docs/architecture/ bound keeps it out of the output set.
-        ['target outside docs/architecture stays affected', ['docs/architecture/.projection-manifest.json', 'src/manifest.ts'], 'affected', ['tests/manifest.test.ts']],
-        ['unlisted diagram is not documentation', ['docs/architecture/diagrams/not-a-target.mmd'], 'error', null, undefined, 'coverage is unknown'],
-        ['generated target with a code path selects without an uncovered path', ['docs/architecture/generated.svg', 'src/feature.ts'], 'affected', ['tests/feature.test.ts', 'tests/named.test.ts']],
-        ['manifest without targets stops the selection', ['docs/architecture/.projection-manifest.json'], 'error', null, '{}', 'has no targets object'],
-        ...['', 'docs/architecture/../other.svg', 'docs/architecture//file.svg'].map((path): [string, string[], string, string[] | null, string, string] =>
-          [`target path ${JSON.stringify(path)} stops the selection`, ['docs/architecture/.projection-manifest.json'], 'error', null, JSON.stringify({ targets: { bad: { path } } }), 'has a target with an invalid path']),
+        ['manifest cannot exclude external source coverage', ['docs/architecture/.projection-manifest.json', 'src/manifest.ts'], 'affected', ['tests/directory.test.ts', 'tests/glob.test.ts', 'tests/guide.test.ts', 'tests/helper.test.ts', 'tests/manifest.test.ts', 'tests/modules.test.ts', 'tests/named.test.ts', 'tests/ref-guide.test.ts', 'tests/root.test.ts']],
+        ['actual TypeScript under architecture docs stays source', ['docs/architecture/source.ts'], 'affected', ['tests/architecture-source.test.ts']],
+        ['unlisted diagram is ordinary documentation', ['docs/architecture/diagrams/not-a-target.mmd'], 'documentation', null],
+        ['old static diagram with code still selects real source tests', ['docs/architecture/generated.svg', 'src/feature.ts'], 'affected', ['tests/directory.test.ts', 'tests/feature.test.ts', 'tests/glob.test.ts', 'tests/guide.test.ts', 'tests/helper.test.ts', 'tests/manifest.test.ts', 'tests/modules.test.ts', 'tests/named.test.ts', 'tests/ref-guide.test.ts', 'tests/root.test.ts']],
+        ['malformed manifest no longer stops selection', ['docs/architecture/.projection-manifest.json'], 'affected', ['tests/manifest.test.ts'], '{}'],
+        ['deleted manifest no longer stops selection and keeps reader', ['-docs/architecture/.projection-manifest.json', 'docs/architecture/modules/x.md'], 'affected', ['tests/manifest.test.ts', 'tests/modules.test.ts']],
+        ['unparseable manifest cannot prevent mixed source coverage', ['docs/architecture/.projection-manifest.json', 'src/feature.ts'], 'affected', ['tests/directory.test.ts', 'tests/feature.test.ts', 'tests/glob.test.ts', 'tests/guide.test.ts', 'tests/helper.test.ts', 'tests/manifest.test.ts', 'tests/modules.test.ts', 'tests/named.test.ts', 'tests/ref-guide.test.ts', 'tests/root.test.ts'], 'not-json'],
         ['no reader', ['tasks/lessons.md'], 'documentation', null],
         ['unconsumed reference doc is documentation', ['references/unread.md'], 'documentation', null],
         ['named reference doc read', ['references/guide.md'], 'affected', ['tests/ref-guide.test.ts']],
@@ -1256,40 +1256,26 @@ describe('single affected verification and daily fallback', () => {
 
   test('local affected shell rejects invalid base arguments before running a gate', () => {
     for (const args of [['affected', '--base'], ['all', '--base', 'origin/main'], ['affected', '--base', '--bad'], ['affected', '--base', 'origin/main', '--extra'],
-      ['architecture', '--base', 'origin/main'], ['architecture-advisory'], ['architecture-advisory', '--base']]) {
+      ['architecture'], ['architecture', '--base', 'origin/main'], ['architecture-advisory'], ['architecture-advisory', '--base']]) {
       const result = spawnSync('/bin/bash', [join(ROOT, 'scripts/check-ci.sh'), ...args], { encoding: 'utf8' });
       expect(result.status).toBe(2); expect(result.stderr).toContain('Usage:');
       expect(result.stdout).not.toContain('[ci] install');
     }
   });
 
-  test('architecture runs as one daily job and one step of the static job that the required aggregate reads', () => {
+  test('retired static architecture job is absent; actual PR constraints remain in the required static job', () => {
     const { jobs } = workflow;
-    const daily = jobs.architecture;
-    expect(daily.name).toBe(ARCHITECTURE_JOB);
-    const check = daily.steps.find((step: any) => step.name === 'Check architecture documents');
-    expect(check.run).toBe('bash scripts/check-ci.sh architecture');
-    expect(check.env.ARCHITECTURE_SUMMARY).toBe('${{ runner.temp }}/architecture/summary.json');
-    const upload = daily.steps.find((step: any) => step.uses === 'actions/upload-artifact@v4');
-    expect(upload.if).toBe('always()');
-    expect(upload.with.name).toBe('architecture-freshness-${{ github.run_attempt }}');
-    expect(upload.with.path).toBe(check.env.ARCHITECTURE_SUMMARY);
-    expect(daily.steps.indexOf(upload)).toBeGreaterThan(daily.steps.indexOf(check));
+    expect(jobs.architecture).toBeUndefined();
     expect(jobs.governance.steps.some((step: any) => step.run === 'bash scripts/check-ci.sh governance')).toBe(true);
-
     const reporter = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/ci-report.yml'), 'utf8')) as any;
-    const download = reporter.jobs.report.steps.find((step: any) => step.uses === 'actions/download-artifact@v4');
-    expect(download.with).toEqual({
-      pattern: 'architecture-freshness-${{ github.event.workflow_run.run_attempt }}', path: ARCHITECTURE_SUMMARY_PATH.split('/')[0],
-      'merge-multiple': true, 'run-id': '${{ github.event.workflow_run.id }}', 'github-token': '${{ github.token }}',
-    });
+    expect(reporter.jobs.report.steps.some((step: any) => step.with?.pattern?.includes('architecture-freshness'))).toBe(false);
     expect(reporter.jobs.report.permissions).toEqual({ actions: 'read', contents: 'read', issues: 'write' });
 
     const statics = jobs['static-checks'];
     expect(statics.permissions).toBeUndefined();
     expect(jobs.required.steps[0].env.STATIC_RESULT).toBe('${{ needs.static-checks.result }}');
     expect(statics.steps.some((step: any) => step.with?.path === '.git/repo-harness/cache/arch-debt')).toBe(false);
-    const warn = statics.steps.find((step: any) => step.name === 'PR architecture constraint and freshness');
+    const warn = statics.steps.find((step: any) => step.name === 'PR architecture constraint and evidence');
     expect(warn.env).toEqual({ BASE_SHA: '${{ github.event.pull_request.base.sha }}' });
     expect(statics.steps.find((step: any) => step.uses === 'actions/checkout@v4').with['fetch-depth']).toBe(0);
   });
@@ -1304,8 +1290,6 @@ describe('architecture lanes', () => {
     head: { sha: 'a'.repeat(40), debt: { coverage: coverage.head ?? 'complete', coverageReasonCodes: coverage.headCodes ?? [], items: introduced } },
     base: { ref: 'abc123', sha: 'b'.repeat(40), debtDigest: 'sha256:base', coverage: coverage.base ?? 'complete', coverageReasonCodes: coverage.baseCodes ?? [] },
     introduced, resolvedIds: ['debt.gone'] });
-  const planned = JSON.stringify({ edits: [{ path: 'docs/architecture/a.md', reasonCode: 'projection-generated-region-manually-edited' }] });
-  const noop = JSON.stringify({ edits: [] });
   const PLUGIN_INTERNALS = 'constraint.surface.plugin-internals';
   const LAYER_DIRECTION = 'constraint.architecture.layer-direction';
   const constraintViolation = (constraintId: string) => ({ constraintId, fromPath: 'src/effects/operator/a.ts', toPath: 'src/effects/terminal/herdr-core.ts',
@@ -1321,7 +1305,7 @@ describe('architecture lanes', () => {
   const generatedEnvelope = (data: unknown) => JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'constraints.generated-build', data });
 
   // Run the real lane with fixture CLI results, or route its debt command to a real checkout.
-  function runLane(args: string[], fixture: { debt?: string; debtCheckout?: { root: string; env: NodeJS.ProcessEnv }; debtExit?: number; check?: string; checkExit?: number; indexSeedExit?: number; constraints?: string; generated?: { capture?: string; captureExit?: number; buildExit?: number; observe?: string; observeExit?: number }; summary?: boolean; history?: Array<{ manifest: boolean; hoursAgo: number }>; clockStart?: number; shallow?: boolean; gitFails?: string; changelog?: string; changelogExit?: number; links?: { dead: string[]; missing: string[] } }) {
+  function runLane(args: string[], fixture: { debt?: string; debtCheckout?: { root: string; env: NodeJS.ProcessEnv }; debtExit?: number; indexSeedExit?: number; constraints?: string; generated?: { capture?: string; captureExit?: number; buildExit?: number; observe?: string; observeExit?: number }; changelog?: string; changelogExit?: number; }) {
     const root = mkdtempSync(join(tmpdir(), 'rh-ci-architecture-'));
     const bin = join(root, 'bin');
     try {
@@ -1332,7 +1316,6 @@ describe('architecture lanes', () => {
       // The lane records its architecture selection with the package version.
       writeFileSync(join(root, 'repo/package.json'), readFileSync(join(ROOT, 'package.json')));
       writeFileSync(join(root, 'debt.json'), fixture.debt ?? '');
-      writeFileSync(join(root, 'check.json'), fixture.check ?? '');
       writeFileSync(join(root, 'constraints.json'), fixture.constraints ?? constraints());
       // Fixture does not purport to be real ArchContext or a real OAR artifact.
       // Exercise the real lane's capture/build/observe ordering and strict receipt parser.
@@ -1341,26 +1324,6 @@ describe('architecture lanes', () => {
       mkdirSync(join(root, 'repo/dist'), { recursive: true });
       writeFileSync(join(root, 'repo/dist/oar-process.js.archctx-build.json'), 'stale receipt');
 
-      // First-parent main history for the daily freshness input: each commit changes the projection manifest or a product file.
-      if (fixture.history) {
-        const git = (gitArgs: string[], date?: string) => spawnSync('git', gitArgs, { cwd: join(root, 'repo'), encoding: 'utf8',
-          env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
-        git(['init', '-q']);
-        mkdirSync(join(root, 'repo/docs/architecture'), { recursive: true });
-        fixture.history.forEach(({ manifest, hoursAgo }, index) => {
-          const path = manifest ? 'docs/architecture/.projection-manifest.json' : 'product.txt';
-          writeFileSync(join(root, 'repo', path), String(index));
-          git(['add', path]);
-          expect(git(['commit', '-q', '-m', String(index)], new Date(Date.now() - hoursAgo * 3_600_000).toISOString()).status).toBe(0);
-        });
-        // A shallow file marks the clone boundary, as a checkout without fetch-depth 0 leaves it.
-        if (fixture.shallow) writeFileSync(join(root, 'repo/.git/shallow'), `${git(['rev-parse', 'HEAD']).stdout.trim()}\n`);
-      }
-      if (fixture.gitFails) writeFileSync(join(bin, 'git'), [
-        '#!/bin/bash',
-        `if [[ "$1" == ${fixture.gitFails} ]]; then echo "fatal: injected $1 failure" >&2; exit 128; fi`,
-        `exec ${JSON.stringify(Bun.which('git'))} "$@"`,
-      ].join('\n'), { mode: 0o755 });
       writeFileSync(join(bin, 'bun'), [
         '#!/bin/bash',
         'if [[ "$1" == install ]]; then exit 0; fi',
@@ -1381,9 +1344,7 @@ describe('architecture lanes', () => {
         `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == constraints && "$4" == generated-build && "$5" == --output && "$6" == dist/oar-process.js && "$7" == --source-digest && "$8" == ${generatedDigest} && "$9" == --json ]]; then echo observe >> ${JSON.stringify(join(root, 'generated-steps'))}; cat ${JSON.stringify(join(root, 'observe.json'))}; exit ${fixture.generated?.observeExit ?? 0}; fi`,
         `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == constraints && "$4" == check ]]; then echo check >> ${JSON.stringify(join(root, 'generated-steps'))}; cat ${JSON.stringify(join(root, 'constraints.json'))}; exit 0; fi`,
         `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == debt ]]; then echo "$*" > ${JSON.stringify(join(root, 'debt-args'))}; cat ${JSON.stringify(join(root, 'debt.json'))}; if [[ ${fixture.debtExit ?? 0} -ne 0 ]]; then echo "$6 does not resolve to a commit" >&2; fi; exit ${fixture.debtExit ?? 0}; fi`,
-        // The fixture has no architecture model; the clock rule is covered by the provider test.
-        ...(fixture.clockStart === undefined ? [] : [`if [[ "$1" == -e && "$2" == *readRenderClockStart* ]]; then git rev-list --first-parent --reverse HEAD | sed -n ${fixture.clockStart + 1}p; exit 0; fi`]),
-        `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == projection ]]; then touch ${JSON.stringify(join(root, 'checked'))}; cat ${JSON.stringify(join(root, 'check.json'))}; exit ${fixture.checkExit ?? 1}; fi`,
+        `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == projection ]]; then touch ${JSON.stringify(join(root, 'checked'))}; echo "unexpected static projection" >&2; exit 99; fi`,
         `exec ${JSON.stringify(process.execPath)} "$@"`,
       ].join('\n'), { mode: 0o755 });
       // Built-in code facts run through `bun src/cli/index.ts arch index seed`; npm must never run in the architecture lanes.
@@ -1397,10 +1358,6 @@ describe('architecture lanes', () => {
         `if (${JSON.stringify(fixture.changelog ?? '')}) console.log(${JSON.stringify(fixture.changelog ?? '')});`,
         `if (${fixture.changelogExit ?? 0} !== 0) { console.error('[changelog] the merge result does not keep the bytes of the 0.31.0 section.'); process.exit(${fixture.changelogExit ?? 0}); }`,
       ].join('\n'));
-      // The archimap link check prints its lists and exits 1 when one is not empty.
-      const links = fixture.links ?? { dead: [], missing: [] };
-      writeFileSync(join(root, 'repo/scripts/check-archimap-links.ts'), `console.log(${JSON.stringify(JSON.stringify(links))}); process.exit(${links.dead.length + links.missing.length > 0 ? 1 : 0});`);
-      const summaryPath = join(root, 'out/architecture/summary.json');
       const debtOutput = join(root, 'real-debt.json');
       const result = spawnSync('/bin/bash', ['scripts/check-ci.sh', ...args], {
         cwd: join(root, 'repo'), encoding: 'utf8',
@@ -1414,7 +1371,6 @@ describe('architecture lanes', () => {
           RH_TEST_DEBT_BUN: process.execPath,
           RH_TEST_DEBT_CLI: join(ROOT, 'src/cli/index.ts'),
           RH_TEST_DEBT_JSON: debtOutput,
-          ...(fixture.summary ? { ARCHITECTURE_SUMMARY: summaryPath } : {}),
         },
       });
       const indexSeedCallsPath = join(root, 'index-seed-calls');
@@ -1427,7 +1383,6 @@ describe('architecture lanes', () => {
         debtOutput: existsSync(debtOutput) ? readFileSync(debtOutput, 'utf8') : null,
         debtArgs: existsSync(join(root, 'debt-args')) ? readFileSync(join(root, 'debt-args'), 'utf8').trim() : null,
         changelogArgs: existsSync(join(root, 'changelog-args')) ? readFileSync(join(root, 'changelog-args'), 'utf8').trim() : null,
-        summary: existsSync(summaryPath) ? JSON.parse(readFileSync(summaryPath, 'utf8')) : null,
       };
     } finally {
       // Remove the link first, so the recursive delete cannot reach the real source tree.
@@ -1439,29 +1394,28 @@ describe('architecture lanes', () => {
   const errors = (stdout: string) => stdout.split('\n').filter(line => line.startsWith('::error '));
 
   test('the PR lane runs the released-CHANGELOG check with the PR base and fails on a changed released section', () => {
-    const passed = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), check: noop, checkExit: 0 });
+    const passed = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]) });
     expect(passed.status, passed.stderr).toBe(0);
     expect(passed.changelogArgs).toBe('--base abc123');
     expect(passed.stdout).toContain('[ci] released CHANGELOG sections');
 
     // A changed released section stops the lane before the archctx gate.
-    const failed = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), check: noop, checkExit: 0, changelogExit: 1 });
+    const failed = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), changelogExit: 1 });
     expect(failed.status, failed.stderr).toBe(1);
     expect(failed.stderr).toContain('[changelog] the merge result does not keep the bytes of the 0.31.0 section.');
     expect(errors(failed.stdout)).toEqual(['::error title=Released CHANGELOG sections::scripts/check-changelog-released-sections.ts failed for base abc123. Read the [changelog] line in the job log.']);
     expect(failed.checked).toBe(false);
   });
 
-  test('new PR debt warns once per item with its subjects and action, then hand-edited generated output warns, and the lane exits 0', () => {
-    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([debtItem(1), debtItem(2, [])]), check: planned, checkExit: 0 });
+  test('new PR debt warns once per item without static projection checks and the lane exits 0', () => {
+    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([debtItem(1), debtItem(2, [])]) });
     expect(result.status, result.stderr).toBe(0);
     expect(result.debtArgs).toBe('src/cli/index.ts arch debt --json --base abc123');
-    expect(result.checked).toBe(true);
+    expect(result.checked).toBe(false);
     expect(result.stdout).toContain('[ci] Architecture debt: head coverage complete. Introduced 2. Resolved 1.');
     expect(warnings(result.stdout)).toEqual([
       '::warning title=Architecture debt introduced::flow-proof-failed (no-direct-call) in capability.module-1. Action: rh arch debt --json',
       '::warning title=Architecture debt introduced::flow-proof-failed (no-direct-call) in src/module-2.ts. Action: rh arch debt --json',
-      '::warning title=Architecture generated output hand edited::docs/architecture/a.md: projection-generated-region-manually-edited. Keep model and human prose changes in this PR; the archctx rolling writer owns generated output.',
     ]);
   });
 
@@ -1477,7 +1431,7 @@ describe('architecture lanes', () => {
       GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TRACE: trace,
       CODEGRAPH_DIR: undefined, CODEGRAPH_NO_DOWNLOAD: '1', DO_NOT_TRACK: '1',
     };
-    const policy = { provider: 'archctx', applyMode: 'manual', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 30_000 } as const;
+    const policy = { provider: 'archctx', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 30_000 } as const;
 
     const constraintPath = '.archcontext/model/constraints/constraint.surface.plugin-internals.yaml';
     const constraintBody = readFileSync(join(ROOT, constraintPath), 'utf8');
@@ -1522,7 +1476,7 @@ describe('architecture lanes', () => {
       runArchctxIndexSeed(checkout, { env, policy });
       expect(existsSync(join(checkout, '.codegraph'))).toBe(false);
       const constraintReport = () => JSON.stringify(client.json(['constraints', 'check', '--json'], policy.timeoutMs));
-      const pass = runLane(['architecture-advisory', '--base', base], { constraints: constraintReport(), debt: debt([]), check: noop, checkExit: 0 });
+      const pass = runLane(['architecture-advisory', '--base', base], { constraints: constraintReport(), debt: debt([]) });
       expect(pass.status, pass.stdout + pass.stderr).toBe(0);
       expect(pass.stdout).toContain(`[ci] ${PLUGIN_INTERNALS}: 0 violations, coverage complete.`);
 
@@ -1541,7 +1495,7 @@ describe('architecture lanes', () => {
       expect(existsSync(join(root, '.git/archcontext/codegraph'))).toBe(false);
       const ref = 'HEAD^';
       const gated = runLane(['architecture-advisory', '--base', ref], {
-        constraints: constraintReport(), debtCheckout: { root: checkout, env }, check: noop, checkExit: 0,
+        constraints: constraintReport(), debtCheckout: { root: checkout, env },
       });
       expect(gated.status, gated.stdout + gated.stderr).toBe(1);
       expect(gated.debtOutput, gated.stdout + gated.stderr).toBeTruthy();
@@ -1578,25 +1532,24 @@ describe('architecture lanes', () => {
 
   test('a stale-anchor action names the repo-harness anchors command, never a bare archctx from PATH', () => {
     const staleAnchor = { ...debtItem(1), kind: 'stale-anchor', reasonCode: 'missing-path', action: 'archctx docs anchors --json' };
-    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([staleAnchor]), check: noop, checkExit: 0 });
+    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([staleAnchor]) });
     expect(result.status, result.stderr).toBe(0);
     expect(warnings(result.stdout)).toEqual([
       '::warning title=Architecture debt introduced::stale-anchor (missing-path) in capability.module-1. Action: rh arch projection anchors --json',
     ]);
   });
 
-  test('a PR without new debt and with current documents prints no warning', () => {
-    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), check: noop, checkExit: 0 });
+  test('a PR without new debt needs no static documents and prints no warning', () => {
+    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]) });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.checked).toBe(true);
+    expect(result.checked).toBe(false);
     expect(result.indexSeedCalls).toHaveLength(1);
     expect(warnings(result.stdout)).toEqual([]);
     expect(result.stdout).toContain('[ci] No new architecture debt.');
-    expect(result.stdout).toContain('[ci] No hand-edited generated output in this PR.');
   });
 
   test('debt annotations stop at 20 and one more warning counts the rest', () => {
-    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt(Array.from({ length: 23 }, (_, n) => debtItem(n))), check: noop, checkExit: 0 });
+    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt(Array.from({ length: 23 }, (_, n) => debtItem(n))) });
     expect(result.status, result.stderr).toBe(0);
     const debtWarnings = warnings(result.stdout).filter(line => line.startsWith('::warning title=Architecture debt introduced::'));
     expect(debtWarnings).toHaveLength(21);
@@ -1607,7 +1560,6 @@ describe('architecture lanes', () => {
   test('a coverage gap prints its reason codes and never claims that the PR has no debt', () => {
     const result = runLane(['architecture-advisory', '--base', 'abc123'], {
       debt: debt([], { head: 'partial', headCodes: ['practices:not-enabled', 'practices:not-evaluated'], base: 'unknown', baseCodes: ['flows:not-evaluated'] }),
-      check: noop, checkExit: 0,
     });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('[ci] Head coverage is partial. Reason codes: practices:not-enabled, practices:not-evaluated. Debt outside the covered checks is not measured.');
@@ -1616,26 +1568,26 @@ describe('architecture lanes', () => {
     expect(warnings(result.stdout)).toEqual([]);
   });
 
-  test('debt and check failures become warnings, not PR failures', () => {
+  test('debt failures become warnings, not PR failures', () => {
     const failed = runLane(['architecture-advisory', '--base', 'missing'], { debtExit: 1 });
     expect(failed.status, failed.stderr).toBe(0);
-    expect(failed.checked).toBe(true);
+    expect(failed.checked).toBe(false);
     expect(warnings(failed.stdout)[0]).toStartWith('::warning title=Architecture debt check failed::rh arch debt --json --base missing failed: ');
     expect(warnings(failed.stdout)[0]).toContain('missing does not resolve to a commit');
-    expect(warnings(failed.stdout)[1]).toStartWith('::warning title=Architecture check failed::');
+    expect(warnings(failed.stdout)).toHaveLength(1);
 
-    const malformed = runLane(['architecture-advisory', '--base', 'abc123'], { debt: JSON.stringify({ kind: 'repo-harness-architecture-debt', base: null }), check: noop, checkExit: 0 });
+    const malformed = runLane(['architecture-advisory', '--base', 'abc123'], { debt: JSON.stringify({ kind: 'repo-harness-architecture-debt', base: null }) });
     expect(malformed.status, malformed.stderr).toBe(0);
     expect(warnings(malformed.stdout)).toHaveLength(1);
     expect(warnings(malformed.stdout)[0]).toContain('not an architecture debt report with a base');
 
-    // Without code facts the debt and hand-edit checks only warn; the constraint gate fails.
+    // Without code facts the debt check only warns; the constraint gate fails.
     const noFacts = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([debtItem(1)]), indexSeedExit: 1 });
     expect(noFacts.status, noFacts.stderr).toBe(1);
     expect(noFacts.indexSeedCalls).toHaveLength(1);
     expect(noFacts.debtArgs).toBeNull();
     expect(noFacts.checked).toBe(false);
-    expect(warnings(noFacts.stdout).map(line => line.split('::')[1])).toEqual(['warning title=Architecture debt check failed', 'warning title=Architecture check failed']);
+    expect(warnings(noFacts.stdout).map(line => line.split('::')[1])).toEqual(['warning title=Architecture debt check failed']);
     expect(errors(noFacts.stdout)).toEqual(['::error title=Plugin internals constraint::archctx constraints check --json gave no valid report. Read the job log.']);
   });
 
@@ -1651,16 +1603,16 @@ describe('architecture lanes', () => {
       ['unresolved import ./missing from src/effects/operator/a.ts']],
     ['constraint not evaluated', constraints({ constraintIds: [LAYER_DIRECTION] }), [`${PLUGIN_INTERNALS} was not evaluated`]],
   ])('the PR lane gates only on the plugin-internals result: %s', (_name, report, failures) => {
-    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), check: noop, checkExit: 0, constraints: report });
+    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), constraints: report });
     expect(result.status, result.stderr).toBe(failures.length === 0 ? 0 : 1);
     expect(errors(result.stdout)).toEqual(failures.map(failure => `::error title=Plugin internals constraint::${failure}. ${RULE}`));
     if (failures.length === 0) expect(result.stdout).toContain(`[ci] ${PLUGIN_INTERNALS}: 0 violations, coverage complete.`);
-    // The warning steps still run after a gate failure.
-    expect(result.checked).toBe(true);
+    // No static projection command runs even after a genuine gate failure.
+    expect(result.checked).toBe(false);
   });
 
   test('the existing PR constraint check follows one actual build receipt sequence', () => {
-    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), check: noop, checkExit: 0 });
+    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]) });
     expect(result.status, result.stderr).toBe(0);
     expect(result.generatedSteps).toEqual(['capture', 'build', 'observe', 'check']);
     expect(JSON.parse(result.generatedReceipt!)).toEqual(generatedObservation);
@@ -1673,70 +1625,19 @@ describe('architecture lanes', () => {
     ['observe refused', { observeExit: 1 }, ['capture', 'build', 'observe']],
     ['mismatched observation', { observe: generatedEnvelope({ ...generatedObservation, sourceDigest: 'sha256:' + 'c'.repeat(64) }) }, ['capture', 'build', 'observe']],
   ] as const)('invalid generated build evidence cannot make the real constraint gate pass: %s', (_name, generated, steps) => {
-    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), check: noop, checkExit: 0, generated });
+    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), generated });
     expect(result.status).toBe(1);
     expect(result.generatedSteps).toEqual([...steps]);
     expect(result.generatedReceipt).toBeNull();
-    expect(result.checked).toBe(true);
+    expect(result.checked).toBe(false);
   });
 
   test('a failed archctx envelope fails the gate without reading its exit code', () => {
-    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), check: noop, checkExit: 0,
+    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]),
       constraints: JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: false, requestId: 'constraints', error: { code: 'AC_CODE_FACTS_UNAVAILABLE' } }) });
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain('archctx constraints check failed: {"code":"AC_CODE_FACTS_UNAVAILABLE"}');
     expect(errors(result.stdout)).toEqual(['::error title=Plugin internals constraint::archctx constraints check --json gave no valid report. Read the job log.']);
-  });
-
-  const equivalent = { status: 'planned', renderEquivalent: true, differingPaths: [], differingTargets: [], humanActions: [] };
-  const differs = { status: 'planned', renderEquivalent: false, differingPaths: ['docs/architecture/a.md'], differingTargets: [{ targetId: 'projection_target.a', layoutChanged: false }], humanActions: [] };
-  const humanAction = { status: 'human-action-required', renderEquivalent: null, differingPaths: [], differingTargets: [], humanActions: [{ reasonCode: 'unprovable-required-flow' }] };
-  const incomplete = { status: 'planned-partial', renderEquivalent: null, differingPaths: [], differingTargets: [], humanActions: [] };
-  // M is the newest commit that changes the manifest. The first commit after M that changes a render input, else M, dates the unpublished difference.
-  const afterM = (hoursAgo: number) => [{ manifest: true, hoursAgo: 30 }, { manifest: false, hoursAgo }, { manifest: false, hoursAgo: 0.1 }];
-  const onlyM = (hoursAgo: number) => [{ manifest: false, hoursAgo: 30 }, { manifest: true, hoursAgo }];
-  test.each([
-    ['no difference', equivalent, afterM(30), undefined, 30, 'fresh', 0],
-    ['difference, input commit after M younger than 3 h', differs, afterM(1), 1, 1, 'lag', 0],
-    ['difference, input commit after M older than 3 h', differs, afterM(4), 1, 4, 'stale', 0],
-    ['difference, no commit after M changes an input', differs, afterM(1), 0, 30, 'stale', 0],
-    ['difference, no commit after M, M younger than 3 h', differs, onlyM(1), 1, 1, 'lag', 0],
-    ['difference, no commit after M, M older than 3 h', differs, onlyM(4), 1, 4, 'stale', 0],
-    ['human action', humanAction, afterM(1), undefined, 30, 'human-action', 0],
-    ['incomplete check', incomplete, afterM(1), undefined, 30, 'incomplete', 1],
-  ] as const)('daily classifies %s from the git history and saves the writer repair summary', (_name, summary, history, clockStart, sinceHours, freshness, exit) => {
-    const result = runLane(['architecture'], { check: JSON.stringify(summary), checkExit: summary.renderEquivalent === true ? 0 : 1, summary: true, history: [...history], clockStart });
-    expect(result.status, result.stderr).toBe(exit);
-    expect(result.checked).toBe(true);
-    expect(result.debtArgs).toBeNull();
-    expect(result.summary).toMatchObject({ ...summary, freshness, archimapLinks: { dead: [], missing: [] } });
-    expect(Math.round((Date.now() - Date.parse(result.summary.unpublishedSince)) / 3_600_000)).toBe(sinceHours);
-    expect(warnings(result.stdout).length).toBe(['lag', 'stale', 'human-action'].includes(freshness) ? 1 : 0);
-    expect(result.stdout).not.toContain('[ci] typecheck');
-  });
-
-  test('daily fails on a dead or missing archimap module link and saves the lists in the summary', () => {
-    const links = { dead: ['docs/architecture/modules/a/gone.md'], missing: ['docs/architecture/modules/b/new.md'] };
-    const result = runLane(['architecture'], { check: JSON.stringify(equivalent), checkExit: 0, summary: true, history: afterM(30), links });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain('The archimap module document links do not match modules[].docs.');
-    expect(result.summary).toMatchObject({ ...equivalent, freshness: 'fresh', archimapLinks: links });
-  });
-
-  test.each([
-    ['no commit changes the projection manifest', { history: [{ manifest: false, hoursAgo: 1 }] }, 'No first-parent commit changes docs/architecture/.projection-manifest.json.'],
-    // The young boundary commit of a shallow clone would read as M and give a false lag.
-    ['the checkout is shallow', { history: afterM(4), shallow: true }, 'The checkout is shallow'],
-    // Without the status check, the failed read would fall back to the time of M and pass as lag.
-    ['the commits after M cannot be read', { history: [{ manifest: true, hoursAgo: 1 }, { manifest: false, hoursAgo: 0.5 }], gitFails: 'rev-list' }, 'fatal: injected rev-list failure'],
-    // With M at HEAD the real rule still validates the differing targets; the fixture manifest is no v4 manifest.
-    ['M is HEAD and the rule rejects the committed manifest', { history: onlyM(1) }, 'docs/architecture/.projection-manifest.json is invalid'],
-  ])('daily fails closed with no summary when %s', (_name, fixture, message) => {
-    const result = runLane(['architecture'], { check: JSON.stringify(differs), checkExit: 1, summary: true, ...fixture });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(message);
-    expect(result.stderr).toContain('The oldest unpublished main commit could not be read.');
-    expect(result.summary).toBeNull();
   });
 
 });

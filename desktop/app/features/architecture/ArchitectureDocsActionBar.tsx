@@ -1,10 +1,9 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import {
-  architectureDocsModeForAction,
   type ArchitectureDocsActionKind,
-  type ArchitectureDocsRunViewV1,
-  type ArchitectureDocsStatusV1,
+  type ArchitectureDocsRunViewV2,
+  type ArchitectureDocsStatusV2,
 } from "@rh/core/operator/architecture-docs-action";
 import { refusalText } from "../../api/refusal-text";
 import { CopyButton } from "../../components/CommandLine";
@@ -23,16 +22,15 @@ import {
 
 const RUN_POLL_MAX_FAILED_READS = 5;
 
-const STATUS_VARIANT: Readonly<Record<ArchitectureDocsStatusV1["recommended_action"], BadgeVariant>> = {
+const STATUS_VARIANT: Readonly<Record<ArchitectureDocsStatusV2["recommended_action"], BadgeVariant>> = {
   bootstrap_model: "warning",
-  sync_projection: "warning",
   refresh_docs: "warning",
   up_to_date: "success",
 };
 
-/** A failed check asks for a sync too, but it does not prove that the projection is stale. */
-const isUnknown = (status: ArchitectureDocsStatusV1) =>
-  status.recommended_action === "sync_projection" && status.projection_fresh !== false;
+/** An unavailable model observation is not evidence of invalidity. */
+const isUnknown = (status: ArchitectureDocsStatusV2) =>
+  status.adopted && (status.model_valid === null || status.unapplied_adrs === null);
 
 const docsRefusal = (code: string) =>
   refusalText(code, {
@@ -52,7 +50,7 @@ export function ArchitectureDocsActionBar(props: {
   readonly repositoryId: string;
   readonly origin: string | null;
   readonly refreshGeneration: number;
-  readonly initialStatus?: ArchitectureDocsStatusV1 | null;
+  readonly initialStatus?: ArchitectureDocsStatusV2 | null;
   readonly readStatus?: ArchitectureDocsStatusReader;
   readonly dispatchRun?: ArchitectureDocsRunDispatcher;
   readonly onCompleted?: () => void;
@@ -60,7 +58,7 @@ export function ArchitectureDocsActionBar(props: {
   const statusRead = signal<ArchitectureDocsStatusRead | null>(
     props.initialStatus ? { state: "ok", status: props.initialStatus } : null,
   );
-  const activeRun = signal<ArchitectureDocsRunViewV1 | null>(null);
+  const activeRun = signal<ArchitectureDocsRunViewV2 | null>(null);
   const dispatchError = signal<string | null>(null);
   const localRefresh = signal(0);
   const polls = new AbortController();
@@ -164,7 +162,7 @@ export function ArchitectureDocsActionBar(props: {
       return;
     }
     activeRun.set({
-      protocol: 1,
+      protocol: 2,
       kind: "architecture_docs_run_view",
       run_id: answer.value.run_id,
       repository_id: answer.value.repository_id,
@@ -175,9 +173,7 @@ export function ArchitectureDocsActionBar(props: {
       pr_url: null,
       branch: null,
       commit_sha: null,
-      summary: answer.value.mode === "cli"
-        ? t("architecture.docsAction.running.cli")
-        : t("architecture.docsAction.running.agent"),
+      summary: t("architecture.docsAction.running.agent"),
     });
     if (!props.dispatchRun) pollRun(origin, answer.value.run_id);
   };
@@ -200,11 +196,7 @@ export function ArchitectureDocsActionBar(props: {
               onPress={() => void handlePress()}
             >
               {running()
-                ? t(
-                    activeRun()?.mode === "cli"
-                      ? "architecture.docsAction.running.cli"
-                      : "architecture.docsAction.running.agent",
-                  )
+                ? t("architecture.docsAction.running.agent")
                 : t(`architecture.docsAction.button.${status().recommended_action}` as OperatorMessageKey)}
             </Button>
           </>
@@ -213,7 +205,7 @@ export function ArchitectureDocsActionBar(props: {
       <If when={running() ? null : currentStatus()}>
         {(status) => (
           <Text testID="arch-docs-action-hint" class="min-w-0 max-w-full text-xs text-muted-foreground">
-            {t(`architecture.docsAction.hint.${architectureDocsModeForAction(buttonAction())}.${status().delivery}` as OperatorMessageKey)}
+            {t(`architecture.docsAction.hint.agent.${status().delivery}` as OperatorMessageKey)}
           </Text>
         )}
       </If>

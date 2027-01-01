@@ -8,7 +8,7 @@
 
 import { readFileSync, realpathSync } from 'node:fs';
 
-import { isRepoRelativePosixPath, type ArchitectureDebtReportV1, type ArchitectureFlowSelectorCheckV2, type DependencyConstraintEvaluationV1, type DocsAnchorsReportV2, type NativeContextExportV1, type RefImpactBatchItemV1, type RefImpactV1 } from 'archctx-contracts';
+import { isRepoRelativePosixPath, type ArchitectureDebtReportV1, type ArchitectureFlowSelectorCheckV2, type DependencyConstraintEvaluationV1, type DocsAnchorsReportV2, type NativeContextExportV2, type RefImpactBatchItemV1, type RefImpactV1 } from 'archctx-contracts';
 import {
   ARCHCTX_REQUIRED_VERSION,
   ArchctxClientError,
@@ -663,7 +663,7 @@ function flowEvidence(nodes: readonly Record_[], selectors: ReadonlySet<string>,
 const publicPath = (path: string | null): string | null => (path !== null && isPublicRepoPath(path) ? path : null);
 
 /** The public node, relation, flow and decision fields of the committed model, redacted before projection. */
-function modelEntities(context: Pick<NativeContextExportV1, 'model' | 'capabilityProfiles' | 'decisions'>, root: string): {
+function modelEntities(context: Pick<NativeContextExportV2, 'model' | 'capabilityProfiles' | 'decisions'>, root: string): {
   readonly nodes: ArchitectureMapNodeV1[];
   readonly relations: ArchitectureMapRelationV1[];
   readonly flows: ArchitectureMapFlowV1[];

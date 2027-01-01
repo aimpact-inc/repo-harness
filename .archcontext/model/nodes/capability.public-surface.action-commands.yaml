@@ -28,7 +28,6 @@ source:
               path: src/effects/skill-catalog.ts
               symbol: readSkillSurfaceCatalog
   exclude:
-    - assets/skills/repo-harness-archimap/**
     - assets/skill-commands/repo-harness-architecture/**
     - src/core/skill-surface/plugin-manifest.ts
     - src/core/skill-surface/cli-name.ts

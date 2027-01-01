@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "child_process";
 import { existsSync, readFileSync } from "fs";
-import { join, posix } from "path";
+import { join } from "path";
 import { decodePlanBlock } from "../src/core/board/plan-block";
 
 const ROOT = join(import.meta.dir, "..");
@@ -24,7 +24,6 @@ const TARGET_FACADE_KIND_PACKAGES = [
   "repo-harness-feature-tree",
   "repo-harness-cloud-bridge",
   "repo-harness-architecture",
-  "repo-harness-archimap",
   "windows-python-first",
   // Post-cutover addition: the testing router, sourced from
   // assets/skills/repo-harness-test, projected to both hosts by core.
@@ -175,34 +174,8 @@ describe("repo-harness action command skills", () => {
     expect(product).not.toContain("references/sprint.md");
   });
 
-  test("archimap node links resolve relative to the map directory", () => {
-    const template = readFileSync(join(SKILLS_ROOT, "repo-harness-archimap", "assets", "template.html"), "utf-8");
-    // measure.ts reports docs/architecture/modules/... from the repository root. The map links
-    // them from docs/architecture/archimap.html, so each href must resolve back to that document
-    // and must not repeat the prefix.
-    const mapDir = "docs/architecture";
-    const hrefs = [...template.matchAll(/<a class="node[^>]*href="([^"]+)"/g)].map((match) => match[1]!);
-    expect(hrefs.length).toBeGreaterThan(0);
-    for (const href of hrefs) {
-      expect(href.startsWith("docs/")).toBe(false);
-      expect(posix.join(mapDir, href)).toMatch(/^docs\/architecture\/modules\/[a-z-]+\/[a-z-]+\.md$/);
-    }
-  });
-
-  test("archimap links every path of every module's docs", () => {
-    const template = readFileSync(join(SKILLS_ROOT, "repo-harness-archimap", "assets", "template.html"), "utf-8");
-
-    // The overview node links only the first path; the documents board must link the rest.
-    const meta = /<script type="application\/json" id="archimap-meta">([\s\S]*?)<\/script>/.exec(template);
-    const modules = (JSON.parse(meta![1]!) as { modules: { docs: string[] }[] }).modules;
-    const docs = modules.flatMap((module) => module.docs);
-    expect(docs.length).toBeGreaterThan(modules.length);
-    const hrefs = new Set([...template.matchAll(/<a\b[^>]*\bhref="([^"#]+)"/g)].map((match) => match[1]!));
-    for (const doc of docs) expect(hrefs.has(posix.relative("docs/architecture", doc))).toBe(true);
-  });
-
-  test("archimap measure refuses to run without --model", () => {
-    const measure = join(SKILLS_ROOT, "repo-harness-archimap", "scripts", "measure.ts");
+  test("architecture measure refuses to run without --model", () => {
+    const measure = join(ROOT, "scripts", "architecture-measure.ts");
     let failure: { status?: number | null; stderr?: Buffer | string } | undefined;
     try {
       execFileSync("bun", [measure], { cwd: ROOT, encoding: "utf-8", stdio: "pipe" });
@@ -236,14 +209,18 @@ describe("repo-harness action command skills", () => {
     const archEv = flat(readFileSync(join(COMMAND_ROOT, "repo-harness-check/references/architecture-evidence.md"), "utf-8"));
     const extTooling = flat(readFileSync(join(ROOT, "docs/reference-configs/external-tooling.md"), "utf-8"));
     expect(archEv).not.toContain("waits for the owner's GO");
-    expect(archEv).toContain("merges on green CI");
-    expect(extTooling).not.toContain("owner's GO to merge the rolling PR");
-    expect(extTooling).toContain("The rolling PR (`archctx/projection`) merges on green CI");
+    expect(archEv).toContain("owner-approved retirement");
+    expect(archEv).toContain("approved `retirementDigest`");
+    expect(extTooling).toContain("The RH rolling human-document writer is retired.");
+    expect(extTooling).toContain("--approved --expected-retirement-digest");
+    expect(extTooling).not.toContain("The rolling PR (`archctx/projection`) merges on green CI");
 
     const flow = flat(readFileSync(join(ROOT, "docs/reference-configs/agentic-development-flow.md"), "utf-8"));
     const globalRules = flat(readFileSync(join(ROOT, "docs/reference-configs/global-working-rules.md"), "utf-8"));
     const overview = flat(readFileSync(join(ROOT, "docs/reference-configs/harness-overview.md"), "utf-8"));
     expect(flow).toContain("merge_outcome_unknown");
+    expect(flow).toContain("Main publication requires explicit current-task authority, applicable acceptance and exact-head required checks");
+    expect(flow).toContain("evidence and risk determine whether to request independent review");
     expect(globalRules).not.toContain("Security stays with the owner: credentials, tokens and secrets; permissions");
     expect(globalRules).toContain("list narrowed 2026-11-16");
     expect(overview).not.toContain("sandbox grants and confirmation bypass");

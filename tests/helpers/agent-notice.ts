@@ -5,7 +5,7 @@ import { AGENT_NOTICE_PROVIDER } from '../../src/cli/hook/agent-notice';
 import { moduleRepository, fixtureWrite, fixtureGit, fixtureCommit, MODULE_ID, MODULE_DOC } from './module-repository';
 
 const NOTICE_IGNORE = '.ai/harness/state/\n.ai/harness/runs/\n.ai/harness/handoff/\n.ai/harness/journal/\n.ai/harness/checks/\n.ai/harness/events.jsonl\nhome/\n';
-const NOTICE_GLOBAL_CONFIG = JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'manual', projection_timeout_ms: 120000 } });
+const NOTICE_GLOBAL_CONFIG = JSON.stringify({ architecture: { projection_provider: 'archctx', projection_timeout_ms: 120000 } });
 
 /** A JSON capability registry that owns `src/module/` only. */
 export function writeNoticeRegistry(root: string): void {

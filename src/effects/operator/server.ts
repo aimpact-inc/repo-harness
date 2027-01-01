@@ -731,7 +731,6 @@ export async function startOperatorServer(
     architectureDocsHost,
     docsEnv: options.env,
     readDocsStatus: options.architecture_docs?.read_status,
-    runDocsCli: options.architecture_docs?.run_cli,
     isClosed,
     readMap: options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const),
   };

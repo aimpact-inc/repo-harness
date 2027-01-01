@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { ARCHCONTEXT_CODE_FACTS_VERSION, projectionResultReceiptDigest, type ProjectionFreshnessReasonCode, type ProjectionResultV4 } from 'archctx-contracts';
 
 export const MODULE_ID = 'capability.test.module';
 export const MODULE_DOC = 'docs/architecture/modules/test/module.md';
@@ -23,7 +22,7 @@ export function fixtureCommit(root: string): string {
   return fixtureGit(root, ['rev-parse', 'HEAD']);
 }
 /** A real committed Git repository. No subprocess, schema or source reads are mocked. */
-export function moduleRepository(options: { section3?: string; budget?: number; include?: string; flow?: boolean; capabilityId?: string; flowId?: string } = {}): string {
+export function moduleRepository(options: { section3?: string; contractText?: string; budget?: number; include?: string; flow?: boolean; capabilityId?: string; flowId?: string } = {}): string {
   const root = mkdtempSync('/tmp/rh-module-');
   const capabilityId = options.capabilityId ?? MODULE_ID;
   const [, domain, name] = capabilityId.split('.');
@@ -50,7 +49,7 @@ export function moduleRepository(options: { section3?: string; budget?: number; 
   fixtureWrite(root, 'plans/plan-test.md', `> **Capability ID**: ${capabilityId}\n> **Status**: Approved\n\nPrivate plan body is not prompt input.\n`);
   fixtureWrite(root, 'tasks/contracts/test.contract.md', `> **Capability ID**: ${capabilityId}\n> **Status**: Active\n\ntokens: null\n`);
   fixtureWrite(root, 'src/module/read.ts', 'export const read = () => 1;\n'); fixtureWrite(root, 'src/module/core.ts', 'export const project = () => 1;\n');
-  fixtureWrite(root, 'AGENTS.md', 'Fixture rules.\n'); fixtureWrite(root, 'CLAUDE.md', 'Fixture rules.\n');
+  fixtureWrite(root, 'AGENTS.md', options.contractText ?? 'Keep one model authority.\n'); fixtureWrite(root, 'CLAUDE.md', 'Fixture rules.\n');
   fixtureCommit(root); return root;
 }
 
@@ -65,24 +64,6 @@ export function writeStateMachine(root: string, confirmedDigest?: string): void 
       steps: [{ when: { read: ['idle'] }, then: { read: 'done' } }] }],
     rules: [{ id: 'never-done', label: 'Never done', never: { read: ['done'], gate: ['open'] }, finding: { tracking: 'https://github.com/example/repo/issues/1' } }],
   }));
-}
-
-/** A schema-valid `rh arch projection check` result for one commit; each stale path is one stale target. */
-export function projectionCheckResult(commit: string, stalePaths: string[],
-  reasonCodes: ProjectionFreshnessReasonCode[] = stalePaths.length ? ['projection-output-changed'] : []): ProjectionResultV4 {
-  const digest = (value: string) => `sha256:${value.repeat(64)}` as const;
-  const snapshot: ProjectionResultV4['inputSnapshot'] = {
-    repositoryId: 'repo.0123456789abcdef', workspaceId: 'workspace.0123456789abcdef', headSha: commit, worktreeDigest: digest('1'),
-    baseHeadSha: commit, sourceTreeDigest: digest('2'), modelDigest: digest('3'), codeFactsDigest: digest('4'), indexedWorktreeDigest: digest('1'),
-    projectionInputDigest: digest('5'), rendererVersion: 'archcontext.docs-renderer/v6', layoutVersion: 'archcontext.docs-layout/v1',
-    generatedFrom: { codeFactsProvider: 'builtin', codeFactsVersion: ARCHCONTEXT_CODE_FACTS_VERSION, codeFactsStatus: 'ready' },
-  };
-  const body: Omit<ProjectionResultV4, 'receiptDigest'> = {
-    schemaVersion: 'archcontext.projection-result/v4', requestId: 'repo-harness.check', status: 'noop',
-    inputSnapshot: snapshot, outputSnapshot: snapshot, affectedNodeIds: [], files: [], humanActions: [], refreshSignals: [],
-    freshness: { ok: reasonCodes.length === 0, reasonCodes, staleTargets: [...stalePaths].sort().map(path => ({ targetId: `projection_target.entity.${path}`, path, committedOutputDigest: digest('6'), renderedOutputDigest: digest('7') })) },
-  };
-  return { ...body, receiptDigest: projectionResultReceiptDigest(body) };
 }
 
 /** The native export uses its own read-only Git boundary. */

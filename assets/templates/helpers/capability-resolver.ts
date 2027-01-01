@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// @generated-from src/core/capabilities/registry.ts sha256:9006e22bc33df5bd2bc8c818c689fd2dafa479f07565867c15d00a7a8807ca6d
+// @generated-from src/core/capabilities/registry.ts sha256:431d2f9eefe48472117b8ce70893073777d63a7fa962e22a4107d3fc434a27bb
 // Standalone typed Bun projection. Regenerate from the capability resolver library; do not edit by hand.
 export const CAPABILITY_REGISTRY_VERSION = 1 as const;
 
@@ -21,7 +21,6 @@ export interface NativeCapabilityProfileInput {
   readonly status: string;
   readonly domain: string;
   readonly name: string;
-  readonly modulePath: string;
   readonly contractFiles: Readonly<Record<string, string>>;
   readonly includeAnchors: readonly string[];
   readonly lspProfile: string | null;
@@ -229,6 +228,8 @@ export function validateCapabilityRegistryValue(
     readonly sharedPrefixes?: boolean;
     /** ArchContext capabilities may own paths only through globs, so they can have no anchor. */
     readonly anchorless?: boolean;
+    /** Native model ownership is independent of projected document paths. */
+    readonly modelOnly?: boolean;
   } = {},
 ): CapabilityRegistryResolution {
   const repoRoot = options.repoRoot ?? "";
@@ -279,6 +280,7 @@ export function validateCapabilityRegistryValue(
       : "(unknown)";
     for (const field of REQUIRED_STRING_FIELDS) {
       const fieldValue = rawCapability[field];
+      if (field === "architecture_module" && options.modelOnly && fieldValue === null) continue;
       if (typeof fieldValue !== "string" || fieldValue.trim() === "") {
         diagnostics.push(diagnostic(
           "FIELD_REQUIRED",
@@ -698,7 +700,7 @@ export function capabilityIdentityFromNodeId(nodeId: string): CapabilityIdentity
     id: `${parts.domain}-${parts.name}`,
     domain: parts.domain,
     name: parts.name,
-    architecture_module: architectureModulePathFor(parts.domain, parts.name),
+    architecture_module: null,
   };
 }
 
@@ -713,11 +715,11 @@ export function capabilityRegistryFromNativeContext(
 
   for (const profile of context.capabilityProfiles) {
     const identity = capabilityIdentityFromNodeId(profile.nodeId);
-    if (!identity || identity.domain !== profile.domain || identity.name !== profile.name || identity.architecture_module !== profile.modulePath) {
+    if (!identity || identity.domain !== profile.domain || identity.name !== profile.name) {
       diagnostics.push(diagnostic(
         "ARCHCONTEXT_NODE_ID_INVALID",
         profile.nodeId,
-        `${profile.nodeId}: domain, name and modulePath must match the capability identity`,
+        `${profile.nodeId}: domain and name must match the capability identity`,
       ));
       continue;
     }
@@ -735,7 +737,7 @@ export function capabilityRegistryFromNativeContext(
       name: profile.name,
       prefixes: [...profile.includeAnchors],
       contract_files: { agents: profile.contractFiles.agents, claude: profile.contractFiles.claude },
-      architecture_module: profile.modulePath,
+      architecture_module: null,
       lsp_profile: profile.lspProfile,
       verification_hints: [...profile.verification],
     });
@@ -745,7 +747,7 @@ export function capabilityRegistryFromNativeContext(
   capabilities.sort((left, right) => byteCompare(left.id, right.id));
   const validated = validateCapabilityRegistryValue(
     { version: CAPABILITY_REGISTRY_VERSION, capabilities },
-    { repoRoot: options.repoRoot, sharedPrefixes: true, anchorless: true },
+    { repoRoot: options.repoRoot, sharedPrefixes: true, anchorless: true, modelOnly: true },
   );
   if (validated.status !== "valid") return { status: "invalid", registry: null, owners: null, diagnostics: validated.diagnostics };
   return {
@@ -872,7 +874,7 @@ export function matchRecord(filePath: string, winner: CapabilityPathMatch | null
       capability_id: "root",
       architecture_domain: "root",
       architecture_capability: "_root",
-      architecture_module: "docs/architecture/index.md",
+      architecture_module: null,
     };
   }
   return {
@@ -945,17 +947,15 @@ export const ARCHITECTURE_CONTRACT_VERSION = 3;
 export type ArchitectureContractVersion = typeof ARCHITECTURE_CONTRACT_VERSION;
 
 export type ProjectionProvider = 'disabled' | 'archctx';
-export type ProjectionApplyMode = 'disabled' | 'manual';
 
 export interface ArchitectureProjectionPolicy {
   provider: ProjectionProvider;
-  applyMode: ProjectionApplyMode;
   requiredVersion: string;
   timeoutMs: number;
 }
 
-export interface ArchitectureProjectionReadinessV1 {
-  schemaVersion: 'repo-harness.architecture-projection-readiness/v1';
+export interface ArchitectureModelReadinessV2 {
+  schemaVersion: 'repo-harness.architecture-model-readiness/v2';
   modelAuthority: { source: 'registry' | 'archcontext' | 'unadopted'; ready: boolean };
   /**
    * `command` is the managed invocation `[nodePath, binaryPath]`. Guidance runs
@@ -964,7 +964,6 @@ export interface ArchitectureProjectionReadinessV1 {
    */
   projectionProvider: { provider: ProjectionProvider; state: 'disabled' | 'missing' | 'mismatch' | 'error' | 'ready'; binaryPath: string | null; nodePath: string | null; command: [string, string] | null; version: string | null; reason: string; reasonCode?: string };
   codeFacts: { requirement: 'required'; state: 'not-evaluated' | 'ready' | 'not-ready' | 'index-missing' | 'unavailable'; issues?: Array<{ code: string; message: string }>; reasonCode?: string; message?: string };
-  apply: { mode: ProjectionApplyMode; enabled: boolean };
   /** The next operator step for adoption, code facts or provider repair; null when none is needed. */
   next: string | null;
 }
@@ -1088,7 +1087,7 @@ export interface ArchitectureSetupPort {
   readManagedPackages(globalPackageRoot: string, cwd: string, env: NodeJS.ProcessEnv): ManagedArchctxReadback;
   /** Migrates a retired section and writes the default section when it is absent. */
   ensureGlobalConfiguration(env: NodeJS.ProcessEnv, write: GlobalConfigurationWrite): ArchitectureSetupStep;
-  readiness(repoRoot: string, env?: NodeJS.ProcessEnv): ArchitectureProjectionReadinessV1;
+  readiness(repoRoot: string, env?: NodeJS.ProcessEnv): ArchitectureModelReadinessV2;
   configuration(env?: NodeJS.ProcessEnv): ArchitectureProjectionConfiguration;
 }
 
@@ -2134,9 +2133,7 @@ export function readRegistry(repo: string): CapabilityRegistry {
   return resolution.registry;
 }
 
-// Anchors must exist only for listed (active) capabilities. Every capability
-// node, whatever its status, still owns its architecture module. Under a
-// projection manifest, a page is an orphan when the manifest does not project it.
+// Anchors must exist only for listed (active) capabilities. Registry mode may check explicit module pages; native ownership has no human document prerequisite.
 function validateRegistryEffects(
   registry: CapabilityRegistry,
   repo: string,
@@ -2158,12 +2155,12 @@ function validateRegistryEffects(
     for (const path of projectedPages) architectureModules.add(path);
   } else {
     for (const capability of allCapabilities) {
-      architectureModules.add(normalizeCapabilityPath(capability.architecture_module!, repo));
+      if (capability.architecture_module !== null) architectureModules.add(normalizeCapabilityPath(capability.architecture_module, repo));
     }
   }
 
   const modulesRoot = resolve(repo, "docs/architecture/modules");
-  if (existsSync(modulesRoot)) {
+  if ((projectedPages !== null || architectureModules.size > 0) && existsSync(modulesRoot)) {
     const stack = [modulesRoot];
     while (stack.length > 0) {
       const current = stack.pop()!;

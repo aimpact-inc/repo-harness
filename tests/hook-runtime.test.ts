@@ -144,7 +144,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
     gitIn('checkout', '-q', '-b', 'feature');
     writeFileSync(join(root, 'src/owned/a.ts'), 'export const a = 2;\n');
     gitIn('commit', '-q', '-am', 'change owned code');
-    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'manual', projection_timeout_ms: 120000 } }));
+    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'archctx', projection_timeout_ms: 120000 } }));
     return root;
   }
 
@@ -180,7 +180,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
     return envelope.hookSpecificOutput.additionalContext;
   }
 
-  test('Antigravity SessionStart injects Archimap drift and PreInvocation stays silent', () => {
+  test('Antigravity SessionStart does not request obsolete Archimap regeneration and PreInvocation stays silent', () => {
     const root = registryNoticeFixture();
     try {
       fixtureGit(root, ['checkout', '-q', 'main']);
@@ -190,7 +190,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
       fixtureWrite(root, '.archcontext/model/nodes/capability.test.yaml', 'name: Test\n');
       const start = host(root, 'antigravity', 'SessionStart', 'default', { cwd: root, conversationId: 'agy-3409' });
       expect(start.status, start.stderr).toBe(0);
-      expect(JSON.parse(start.stdout)).toEqual({ injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining('[Archimap]') } }] });
+      expect(start.stdout).not.toContain('[Archimap]');
       const turn = host(root, 'antigravity', 'UserPromptSubmit', 'inbox', {
         hookEventName: 'PreInvocation', cwd: root, conversationId: 'agy-3409', invocationNum: 0,
       });

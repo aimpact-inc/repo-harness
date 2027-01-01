@@ -1,14 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
-
-import {
-  ARCHITECTURE_DOCS_PROJECTION_MANIFEST_SCHEMA_VERSION,
-  ARCHITECTURE_DOCS_RENDERER_VERSION,
-  architectureDocsProjectionManifestIssues,
-  type ArchitectureDocsProjectionManifestV5,
-} from "archctx-contracts";
-import { architectureModulePathFor } from '../src/core/capabilities/registry';
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -47,51 +39,6 @@ describe("AXR7 repo-harness architecture consumer", () => {
     expect(flows.every((flow) => flow.schemaVersion === "archcontext.flow/v1")).toBe(true);
     expect(flows.every((flow) => flow.applicability === "required")).toBe(true);
     expect(new Set(flows.map((flow) => flow.capabilityId))).toEqual(new Set(capabilities.map((node) => node.id)));
-  });
-
-  test("projects every model capability as a Mermaid-only document and one archimap HTML artifact", () => {
-    const architectureRoot = join(ROOT, "docs", "architecture");
-    const moduleDocs = filesUnder(join(architectureRoot, "modules")).filter((path) => path.endsWith(".md"));
-    const html = filesUnder(architectureRoot).filter((path) => path.endsWith(".html"));
-
-    const capabilities = yamlFiles(join(ROOT, ".archcontext", "model", "nodes")).filter(node => node.kind === "capability");
-    const expectedPaths = capabilities.map(node => {
-      const [, domain, name] = String(node.id).split('.');
-      return architectureModulePathFor(domain, name);
-    }).sort();
-    expect(moduleDocs.map(path => relative(ROOT, path)).sort()).toEqual(expectedPaths);
-    expect(html.map((path) => relative(ROOT, path))).toEqual(["docs/architecture/archimap.html"]);
-    for (const path of moduleDocs) {
-      const body = readFileSync(path, "utf8");
-      expect(body.match(/^```mermaid$/gm)?.length ?? 0).toBeGreaterThanOrEqual(2);
-      expect(body.match(/^flowchart (?:LR|TD)$/gm)).toHaveLength(1);
-      expect(body.match(/^sequenceDiagram$/gm)?.length ?? 0).toBeGreaterThanOrEqual(1);
-      expect(body).toContain('"actorTextColor":"#ffffff"');
-      expect(body).toContain('"signalTextColor":"#e5e7eb"');
-      expect(body).toContain("- Proof: `proven`");
-      expect(body).toContain("> **Proof**: `proven`");
-      expect(body).not.toContain("human-action-required");
-      expect(body).not.toMatch(/<(?:html|body|style|svg|div)\b/i);
-    }
-  });
-
-  test("binds the projection to exact renderer, layout, code-facts provenance, and output digests", () => {
-    const manifestPath = join(ROOT, "docs", "architecture", ".projection-manifest.json");
-    expect(existsSync(manifestPath)).toBe(true);
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as ArchitectureDocsProjectionManifestV5;
-    expect(architectureDocsProjectionManifestIssues(manifest)).toEqual([]);
-    expect(manifest.schemaVersion).toBe(ARCHITECTURE_DOCS_PROJECTION_MANIFEST_SCHEMA_VERSION);
-    expect(manifest.profile).toBe("repo-harness/v1");
-    expect(manifest.rendererVersion).toBe(ARCHITECTURE_DOCS_RENDERER_VERSION);
-    expect(manifest.layoutVersion).toBe("archcontext.docs-layout/v1");
-    // The manifest keeps only reproducible provenance fields, not local index state.
-    expect(Object.keys(manifest.generatedFrom).sort()).toEqual(["codeFactsProvider", "codeFactsVersion"]);
-    expect(manifest.generatedFrom.codeFactsProvider).toMatch(/\S/);
-    expect(manifest.generatedFrom.codeFactsVersion).toMatch(/\S/);
-    expect(manifest.semanticBaseline.modelDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
-    const targets = Object.values(manifest.targets);
-    expect(targets.length).toBeGreaterThan(0);
-    for (const target of targets) expect(target.outputDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
   });
 
   test("authors no repository architecture policy or host projection preferences", () => {
