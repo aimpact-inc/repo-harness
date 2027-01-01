@@ -1,4 +1,5 @@
 import { describe, expect, open, test, type App, type OpenOptions } from "nsh/test";
+import { classifyQuotaReading, decodeClaudeQuotaCapture } from "@rh/core/board/seats-dispatch/quota";
 import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
@@ -37,17 +38,20 @@ interface Shown { readonly id: string; readonly title: string; readonly body: st
 async function openShell(
   home: HomeReply | (() => HomeReply),
   {
-    repositories = REPOSITORIES as readonly object[], replies = {} as Readonly<Record<string, object>>, slow = "",
+    repositories = REPOSITORIES as readonly object[] | (() => readonly object[]), replies = {} as Readonly<Record<string, object>>, slow = "",
     activity = (): object => homeActivity(Date.now()), dock = [] as string[], shown = [] as Shown[], options = {} as OpenOptions,
-    nativeWrite = (_path:string,_body:string):{status:number;body:string}|null => null, nativeUuid="request",
+    nativeWrite = (_path:string,_body:string):{status:number;body:string}|null => null, nativeUuid="request", chosen = () => ({ ok: false, cancelled: true }) as object,
   } = {},
 ): Promise<App> {
   const app = await open("../test-entries/ReadyShell.tsx", {
     platform: "macos", width: 1280, height: 800, ...options,
     network: {
-      [`${ORIGIN}/api/v1/repositories`]: {
-        body: { protocol: 1, kind: "operator_repositories", repositories, stale_registrations: 0 },
-      },
+      [`${ORIGIN}/api/v1/repositories`]: () => ({
+        body: {
+          protocol: 1, kind: "operator_repositories", stale_registrations: 0,
+          repositories: typeof repositories === "function" ? repositories() : repositories,
+        },
+      }),
       [`${ORIGIN}/api/v1/dev-activity`]: () => ({ body: activity() }),
       [`${ORIGIN}/api/v1/runtime/status`]: { body: TERMINALS },
       ...Object.fromEntries(Object.entries(replies).map(([path, body]) => [`${ORIGIN}/api/v1/${path}`, { body }])),
@@ -64,6 +68,7 @@ async function openShell(
             : { status: 200, body: JSON.stringify(reply) };
         },
         "OperatorHost.randomUuid": nativeUuid,
+        "OperatorHost.chooseRepository": chosen,
         "OperatorHost.setDockBadge": (label: string) => { dock.push(label); },
       },
       nsh: {
@@ -92,6 +97,68 @@ async function chooseRepository(app: App, id: string) {
 /** The title bar is the first text of the window. */
 const breadcrumb = (app: App) => app.texts().slice(0, 2);
 const says = (app: App, id: string, text: string) => app.shows(`id:${id} >> text:${text}`);
+
+describe("Open repository", () => {
+  const path = "/work/existing app";
+  const added = { repository_id: "repo_00000000000000aa", display_name: "existing app", access_mode: "read_only" };
+  const pickFolder = async (app: App) => {
+    await openSwitch(app);
+    await app.press("id:repository-open-folder");
+  };
+
+  test("registers the chosen folder and opens it; a cancel writes nothing", async () => {
+    const writes: unknown[] = [];
+    let picks = 0;
+    const app = await openShell(HOME_BOARD, {
+      repositories: () => (writes.length > 0 ? [...REPOSITORIES, added] : REPOSITORIES),
+      replies: { [`repositories/${added.repository_id}/questions`]: { protocol: 1, kind: "operator_questions", repository_id: added.repository_id, questions: [] } },
+      chosen: () => (picks++ === 0 ? { ok: false, cancelled: true } : { ok: true, cancelled: false, value: path }),
+      nativeWrite: (to, body) => {
+        if (to !== "/api/v1/repositories/open") return null;
+        writes.push(JSON.parse(body));
+        return { status: 200, body: JSON.stringify({ repository_id: added.repository_id }) };
+      },
+    });
+    await pickFolder(app);
+    await app.waitUntil(() => picks === 1 && !app.shows("id:repository-list"));
+    expect(writes).toEqual([]);
+    expect(app.shows("id:open-repository-dialog")).toBe(false);
+    await pickFolder(app);
+    await app.waitUntil(() => breadcrumb(app)[0] === added.display_name);
+    expect(writes).toEqual([{ request_id: "request", path }]);
+    // Opening the folder refreshes the same verified host registry that owns the question feed.
+    await app.waitUntil(() => app.requests().some(request => request.url.endsWith(`/repositories/${added.repository_id}/questions`)));
+  });
+
+  test("a folder without repo-harness is set up with one press; a failed setup shows its reason and can run again", async () => {
+    const calls: string[] = [];
+    const error = (code: string, message: string) => JSON.stringify({ error: { code, message, next_action: "private" } });
+    const app = await openShell(HOME_BOARD, {
+      repositories: () => (calls.length === 3 ? [...REPOSITORIES, added] : REPOSITORIES),
+      chosen: () => ({ ok: true, cancelled: false, value: path }),
+      nativeWrite: (to, body) => {
+        if (!to.startsWith("/api/v1/repositories/")) return null;
+        expect(JSON.parse(body).path).toBe(path);
+        calls.push(to.slice("/api/v1/repositories/".length));
+        if (calls.length === 1) return { status: 409, body: error("repository_not_adopted", "private") };
+        if (calls.length === 2) return { status: 422, body: error("repository_setup_failed", "disk is full") };
+        return { status: 200, body: JSON.stringify({ repository_id: added.repository_id }) };
+      },
+    });
+    await pickFolder(app);
+    await app.waitFor("id:open-repository-dialog");
+    expect(app.texts()).toContain(zh("openRepository.notAdopted"));
+    expect(app.texts()).toContain(path);
+    expect(app.texts()).not.toContain("private");
+    expect(calls).toEqual(["open"]);
+    await app.press("id:open-repository-setup");
+    await app.waitFor("text:disk is full");
+    await app.press("id:open-repository-setup");
+    await app.waitUntil(() => breadcrumb(app)[0] === added.display_name);
+    expect(app.shows("id:open-repository-dialog")).toBe(false);
+    expect(calls).toEqual(["open", "setup", "setup"]);
+  });
+});
 
 describe("Sidebar", () => {
   test("the zoom shortcuts change the text size between its limits, and back to normal", async () => {
@@ -195,43 +262,6 @@ describe("Sidebar", () => {
     expect(app.texts()).toContain("hc server restart");
   });
 
-  test("Home and current project share one question read before the delayed Dev Activity reply; a later poll is not a duplicate",async()=>{
-    const id="shared-question";
-    const card=questionCard(createAskQuestion({question_id:id,repository_id:"77",thread_id:"fixture",issue:213,
-      question:"Shared observed question",boundary:"ordinary",choices:[{id:"yes",label:"Yes"}],created_at:"2026-12-20T03:15:00Z"}));
-    const board={...HOME_BOARD,owner_waits:[HOME_BOARD.owner_waits[0]!,{...HOME_BOARD.owner_waits[1]!,id:sha256Hex(id)}]};
-    const app=await openShell(board,{options:STILL_CLOCK,slow:"dev-activity",replies:{[`repositories/${SECOND}/questions`]:{protocol:1,kind:"operator_questions",repository_id:SECOND,questions:[card]}}});
-    const reads=()=>app.requests().filter(request=>request.url.endsWith(`/repositories/${SECOND}/questions`)).length;
-    // Default Progress also renders answer cards; it must consume the same app-owned read.
-    await app.waitFor(`id:question-${id}`);expect(reads()).toBe(1);
-    await app.press("id:nav-item-home");await app.waitFor("text:Shared observed question");
-    expect(reads()).toBe(1);
-    await app.clock!.runFor(3_001);await app.waitUntil(()=>reads()===2);expect(reads()).toBe(2);
-  });
-
-  test("an old host registry response cannot replace a newer host observation",async()=>{
-    const replaced="http://127.0.0.1:43211";
-    const registry=(repositories:readonly object[])=>({protocol:1,kind:"operator_repositories",repositories,stale_registrations:0});
-    const app=await open("../test-entries/RegistryRefreshEntry.tsx",{
-      ...STILL_CLOCK,platform:"macos",width:800,height:600,
-      network:{
-        [`${ORIGIN}/api/v1/repositories`]:{delay:40_000,body:registry([REPOSITORIES[1]!])},
-        [`${ORIGIN}/api/v1/dev-activity`]:{body:homeActivity(Date.now())},
-        [`${replaced}/api/v1/repositories`]:{body:registry([REPOSITORIES[0]!])},
-        [`${replaced}/api/v1/dev-activity`]:{delay:40_000,body:homeActivity(Date.now())},
-      },
-    });
-    await app.press("id:registry-old");
-    await app.waitUntil(()=>app.requests().some(request=>request.url===`${ORIGIN}/api/v1/repositories`));
-    await app.press("id:registry-new");
-    await app.waitFor(`text:new:${SECOND}`);
-    expect(app.texts()).toContain("registry settled");
-    await app.clock!.runFor(40_001);
-    await app.waitFor("text:refresh settled");
-    expect(app.texts()).toContain(`new:${SECOND}`);
-    expect(app.texts()).not.toContain(`old:${FIRST}`);
-  });
-
   test("the footer shows what is left of the week at each maker, and a press opens the quota area", async () => {
     const weekly = (used: number, state: string) => ({
       window: "weekly", window_minutes: 10080, used_percent: used, resets_at: "2026-12-24T00:00:00.000Z",
@@ -280,6 +310,58 @@ describe("Sidebar", () => {
     const bound = zh("rail.quota.atMost", { account: zh("setup.quota.account.agy_gemini"), percent: 55 });
     await app.waitFor(`label:${bound} · ${zh("rail.quota.observedAt", { time: observedAt })}`);
     expect(says(app, "rail-quota-claude", "–")).toBe(true);
+    expect(says(app, "rail-quota-codex", "–")).toBe(true);
+  });
+
+  test("Home and current project share one question read before the delayed Dev Activity reply; a later poll is not a duplicate",async()=>{
+    const id="shared-question";
+    const card=questionCard(createAskQuestion({question_id:id,repository_id:"77",thread_id:"fixture",issue:213,
+      question:"Shared observed question",boundary:"ordinary",choices:[{id:"yes",label:"Yes"}],created_at:"2026-12-20T03:15:00Z"}));
+    const board={...HOME_BOARD,owner_waits:[HOME_BOARD.owner_waits[0]!,{...HOME_BOARD.owner_waits[1]!,id:sha256Hex(id)}]};
+    const app=await openShell(board,{options:STILL_CLOCK,slow:"dev-activity",replies:{[`repositories/${SECOND}/questions`]:{protocol:1,kind:"operator_questions",repository_id:SECOND,questions:[card]}}});
+    const reads=()=>app.requests().filter(request=>request.url.endsWith(`/repositories/${SECOND}/questions`)).length;
+    // Default Progress also renders answer cards; it must consume the same app-owned read.
+    await app.waitFor(`id:question-${id}`);expect(reads()).toBe(1);
+    await app.press("id:nav-item-home");await app.waitFor("text:Shared observed question");
+    expect(reads()).toBe(1);
+    await app.clock!.runFor(3_001);await app.waitUntil(()=>reads()===2);expect(reads()).toBe(2);
+  });
+
+  test("an old host registry response cannot replace a newer host observation",async()=>{
+    const replaced="http://127.0.0.1:43211";
+    const registry=(repositories:readonly object[])=>({protocol:1,kind:"operator_repositories",repositories,stale_registrations:0});
+    const app=await open("../test-entries/RegistryRefreshEntry.tsx",{
+      ...STILL_CLOCK,platform:"macos",width:800,height:600,
+      network:{
+        [`${ORIGIN}/api/v1/repositories`]:{delay:40_000,body:registry([REPOSITORIES[1]!])},
+        [`${ORIGIN}/api/v1/dev-activity`]:{body:homeActivity(Date.now())},
+        [`${replaced}/api/v1/repositories`]:{body:registry([REPOSITORIES[0]!])},
+        [`${replaced}/api/v1/dev-activity`]:{delay:40_000,body:homeActivity(Date.now())},
+      },
+    });
+    await app.press("id:registry-old");
+    await app.waitUntil(()=>app.requests().some(request=>request.url===`${ORIGIN}/api/v1/repositories`));
+    await app.press("id:registry-new");
+    await app.waitFor(`text:new:${SECOND}`);
+    expect(app.texts()).toContain("registry settled");
+    await app.clock!.runFor(40_001);
+    await app.waitFor("text:refresh settled");
+    expect(app.texts()).toContain(`new:${SECOND}`);
+    expect(app.texts()).not.toContain(`old:${FIRST}`);
+  });
+
+  test("an aged exhausted weekly reading displays an upper bound and its observation time", async () => {
+    const readAt = "2026-12-20T03:15:00.000Z", observedAt = "2026-12-20T02:15:00.000Z";
+    const account = classifyQuotaReading(decodeClaudeQuotaCapture({ observed_at: observedAt, rate_limits: {
+      seven_day: { used_percentage: 98, resets_at: Date.parse("2026-12-24T00:00:00.000Z") / 1000 },
+    } }), Date.parse(readAt));
+    expect(account.state).toBe("exhausted");
+    const app = await openShell(HOME_BOARD, {
+      replies: { quota: { protocol: "repo-harness.quota.v1", read_at: readAt, accounts: [account] } },
+    });
+    await app.waitFor("id:rail-quota-claude >> text:≤2%");
+    const bound = zh("rail.quota.atMost", { account: "Claude Code", percent: 2 });
+    await app.waitFor(`label:${bound} · ${zh("rail.quota.observedAt", { time: observedAt })}`);
     expect(says(app, "rail-quota-codex", "–")).toBe(true);
   });
 

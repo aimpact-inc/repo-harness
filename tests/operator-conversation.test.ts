@@ -2,7 +2,7 @@ import { mailboxThreadId } from '../src/core/board/mailbox';
 import { describe, expect, test } from 'bun:test';
 import {
   beginConversationRequest, buildOperatorConversation, conversationBinding, conversationReport, conversationSeatRef, createConversationView,
-  CONVERSATION_MAX_BYTES, CONVERSATION_MAX_MESSAGES, decodeOperatorConversation, projectConversationMessages,
+  CONVERSATION_MAX_BYTES, CONVERSATION_MAX_MESSAGES, CONVERSATION_MAX_SHELLS, conversationShell, decodeOperatorConversation, projectConversationMessages,
   selectConversationRepository, settleConversationRequest,
   type ConversationLogMessage, type ConversationMessageV1, type ConversationProjectionV1, type ConversationThreadV1, type OperatorConversationV1,
 } from '../src/core/operator/conversation';
@@ -28,7 +28,7 @@ const thread = (projection: ConversationProjectionV1, id = 'orchestrator', sourc
   host: 'claude', availability: { state: 'available', source }, ...projection,
 });
 const page = (orchestrator: ConversationThreadV1 | null, workers: readonly ConversationThreadV1[] = []) =>
-  buildOperatorConversation({ repository_id: REPOSITORY, orchestrator, workers });
+  buildOperatorConversation({ repository_id: REPOSITORY, orchestrator, workers, shells: [] });
 
 /** A 1x1 PNG with an extra text chunk before its pixels. The projector reads the chunk layout, not the checksums. */
 const chunk = (type: string, body: string) => `${String.fromCharCode(0, 0, 0, body.length)}${type}${body}\0\0\0\0`;
@@ -383,6 +383,12 @@ describe('conversation page', () => {
     const built = page(thread(out), Array.from({ length: 32 }, (_, index) => thread(out, `issue:${index}`)));
     expect(new TextEncoder().encode(JSON.stringify(built)).length).toBeLessThanOrEqual(CONVERSATION_MAX_BYTES);
     expect([built.orchestrator!, ...built.workers].every(row => row.messages.at(-1)?.id === 'm399')).toBe(true);
+    // A full page still has room for every shell.
+    const say = (size: number) => project('claude', Array.from({ length: 300 }, () => ({ type: 'assistant', message: { role: 'assistant', content: 'so '.repeat(size) } })));
+    const shells = Array.from({ length: CONVERSATION_MAX_SHELLS }, (_, index) => conversationShell(REPOSITORY, 'r1', `t${index}`));
+    const full = buildOperatorConversation({ repository_id: REPOSITORY, orchestrator: thread(say(900)),
+      workers: Array.from({ length: 32 }, (_, index) => thread(say(20), `issue:${index}`)), shells });
+    expect(full.shells).toEqual(shells);
     const short = project('claude', Array.from({ length: 250 }, () => ({ type: 'assistant', message: { role: 'assistant', content: 'ok' } })));
     expect([short.messages.length, short.omitted_messages]).toEqual([CONVERSATION_MAX_MESSAGES, 50]);
     // Rows that the page never shows are not omitted messages.

@@ -2,8 +2,8 @@ import { Command } from 'commander';
 import { delimiter, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { SeatPaneNameError, isPaneQualifier } from '../../core/board/seats-dispatch/seat-pane-name';
-import { LAUNCH_ROLE_SEAT_IDS, isCouncilSeat, isLaunchSeatId, isReviewSeat, isWorkerSeat, type LaunchSeatId } from '../../core/board/seats-settings';
-import { ORCHESTRATOR_THREAD_ID, type MailboxSeatRole } from '../../core/board/mailbox';
+import { LAUNCH_ROLE_SEAT_IDS, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, COUNCIL_SEAT_RETIRED_MESSAGE, isLaunchSeatId, isReviewSeat, isWorkerSeat, type LaunchSeatId } from '../../core/board/seats-settings';
+import { type MailboxSeatRole } from '../../core/board/mailbox';
 import { shellQuote } from '../../core/shell-quote';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { githubRemoteRepository } from '../../core/board/source';
@@ -103,9 +103,6 @@ export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels 
   if (isReviewSeat(seat) && (input.pr === undefined || input.issue !== undefined || release !== undefined)) {
     throw new SeatPaneNameError(`The ${seat} seat needs --pr and takes no --issue or --release.`);
   }
-  if (isCouncilSeat(seat) && (input.issue === undefined || input.pr !== undefined || release !== undefined)) {
-    throw new SeatPaneNameError('The council seat needs --issue and takes no --pr or --release.');
-  }
   if (repositoryId === undefined) {
     if (isReviewSeat(seat) && input.parent === undefined && qualifier === undefined) return undefined;
     if ([...Object.values(dispatch), release, qualifier].some(value => value !== undefined)) {
@@ -128,6 +125,8 @@ export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels 
 
 /** The gatekeeper-fallback seat is no launch target: `seats argv gatekeeper` launches it when it is the effective gatekeeper. */
 export function seatId(seat: string): LaunchSeatId {
+  if(seat==='orchestrator')throw new SeatsCommandError('seat_retired',ORCHESTRATOR_SEAT_RETIRED_MESSAGE);
+  if(seat==='council')throw new SeatsCommandError('seat_retired',COUNCIL_SEAT_RETIRED_MESSAGE);
   if (!isLaunchSeatId(seat)) {
     throw new SeatsCommandError('seat_unknown', `Unknown seat ${seat}. Use one of: ${LAUNCH_ROLE_SEAT_IDS.join(', ')}, or a worker-<model>-<effort> seat.`);
   }
@@ -186,14 +185,12 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
 
 function launchMailboxRole(seat: LaunchSeatId): MailboxSeatRole | null {
   if (isWorkerSeat(seat)) return 'worker';
-  if (seat === 'orchestrator') return 'orchestrator';
   if (isReviewSeat(seat)) return 'gatekeeper';
   return null;
 }
 
 function launchMailboxThread(seat: LaunchSeatId, input: SeatLabelInput): string | null {
   if (isReviewSeat(seat)) return input.pr === undefined ? null : `pr:${input.pr}:${seat}`;
-  if (seat === 'orchestrator') return ORCHESTRATOR_THREAD_ID;
   if (input.issue !== undefined) return input.qualifier === undefined ? `issue:${input.issue}` : `issue:${input.issue}:${input.qualifier}`;
   if (input.pr !== undefined) return `pr:${input.pr}`;
   return null;

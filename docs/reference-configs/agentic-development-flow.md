@@ -14,7 +14,7 @@ Evidence-Driven Development (EDD) is the general engineering SOP. Start with the
 
 ## Bot and worker
 
-PM is a coordination role. The configured project PM executes through the host’s project PM executor, not a new standalone runtime or grant. Follow the shared role boundary in the `repo-harness` Skill (`references/pm-boundary.md`). A host can assign or resume this role within its actual callable tools. Coding agents and direct Code sessions keep their own work scope.
+PM is a coordination role. The configured project PM executes through the host’s project PM executor, not a new standalone runtime or grant. Follow the shared role boundary in the `repo-harness` Skill (`references/pm-boundary.md`). A host can assign or resume this role within its actual callable tools. Coding agents and direct Code sessions keep their own work scope. The PM uses read_bbs for verified project context. Bound Workers and reviewers can read rh board context or rh mail match within their project; Workers can send coordinate mail to another current Worker there. Reports and review results go to the project PM. These observations and messages do not grant new work or approval authority.
 
 | Role | Responsibility | Evidence and authority |
 | --- | --- | --- |

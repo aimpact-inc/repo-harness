@@ -1,5 +1,5 @@
-import { isCouncilSeat, isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
-import { SEAT_CONTEXT_ENV, SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
+import { isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
+import { SEAT_CONTEXT_ENV, SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
 import { NOTIFY_SECRET_KEYS } from '../../decision/notify-secret-keys';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
@@ -120,7 +120,6 @@ export function claudeLaunch(
   name: string | undefined,
   repositoryId: string | undefined,
   claudeSaving: boolean,
-  orchestratorTaskListId: string,
   piExtraAgentDirsEnv: string,
   extraUnsetEnv?: readonly string[],
   startedAtMs?: number,
@@ -129,12 +128,10 @@ export function claudeLaunch(
 ): RuntimeLaunch {
   const on = (group: SeatTool) => config.tools.includes(group);
   // `--tools` cannot name agent types (`Agent(<type>)` there removes the Agent tool), so a fleet keeps the Agent
-  // tool and denies every other known type by name. An orchestrator seat keeps `Skill` when `shell` is on so
-  // `Skill(herdr)` stays callable without opening a shell-preprocessing side path on read-only seats.
+  // tool and denies every other known type by name.
   const tools = [
     ...config.tools.flatMap(group => CLAUDE_GROUP_TOOLS[group]),
     ...(config.fleet.length > 0 ? ['Agent'] : []),
-    ...(seat === 'orchestrator' && on('shell') ? ['Skill'] : []),
   ];
   const denied = [
     ...(on('shell') && !on('gh') ? GITHUB_WRITE_COMMANDS.map(command => `Bash(${command} *)`) : []),
@@ -155,13 +152,6 @@ export function claudeLaunch(
     // Saving mode must also stop the advisor that a persistent `advisorModel` setting turns on; the absent `--advisor`
     // flag leaves that setting in effect (#3091).
     ...(claudeSaving ? [`${CLAUDE_DISABLE_ADVISOR_ENV}=1`] : []),
-    ...(seat === 'orchestrator' && on('tasks') ? [`CLAUDE_CODE_TASK_LIST_ID=${orchestratorTaskListId}`] : []),
-    ...(isResetSeat(seat) && repositoryId !== undefined ? [
-      `${SEAT_ENV}=${seat}`,
-      `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
-      ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]),
-      ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
-    ] : []),
     ...workerSeatEnv(seat, repositoryId, startedAtMs),
     ...reviewSeatEnv(seat),
   ];
@@ -226,7 +216,7 @@ export function codexLaunch(
 }
 
 export function usesExplicitPiExtensions(seat: LaunchSeatId): boolean {
-  return isReviewSeat(seat) || isWorkerSeat(seat) || isCouncilSeat(seat);
+  return isReviewSeat(seat) || isWorkerSeat(seat);
 }
 
 export function piLaunch(
@@ -246,7 +236,7 @@ export function piLaunch(
   const explicitExtensions = usesExplicitPiExtensions(seat);
   const disableMcp = explicitExtensions && !config.tools.includes('mcp');
   const fleetExtension = config.fleet.length > 0 && roleDirectory !== undefined ? subagentsExtension : undefined;
-  const excludeEdits = review || isCouncilSeat(seat);
+  const excludeEdits = review;
   const excludedTools = excludeEdits ? ['edit', 'write'] : [];
   // Pi's denylist blocks the edit/write tools; shell paths stay open. pi-subagents does not refuse a role outside the fleet.
   const limits: SeatLimitV1[] = [
@@ -260,12 +250,6 @@ export function piLaunch(
   const text = brief(seat, config, config.fleet, limits, roleName, repositoryId);
   const slash = config.model?.indexOf('/') ?? -1;
   const env = [
-    ...(isResetSeat(seat) && repositoryId !== undefined ? [
-      `${SEAT_ENV}=${seat}`,
-      `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
-      ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]),
-      ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
-    ] : []),
     ...workerSeatEnv(seat, repositoryId, startedAtMs),
     ...reviewSeatEnv(seat),
     ...(roleDirectory === undefined ? [] : [`${piExtraAgentDirsEnv}=${roleDirectory}`]),

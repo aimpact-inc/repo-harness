@@ -56,6 +56,8 @@ export interface DocsCollectorOptions {
 export interface DocsCollectorHandle {
   /** Cache read only; never starts work. */
   readonly read: (repositoryId: string) => DocsRepositoryCache;
+  /** A repository registered since the last cycle, so a read is pending and not refused until the next one. */
+  readonly registered: (repositoryId: string) => void;
   readonly settled: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
@@ -196,6 +198,9 @@ export function startDocsCollector(options: DocsCollectorOptions): DocsCollector
     first_cycle_after: firstCycleAfter,
   });
   return Object.freeze({
+    registered: (repositoryId: string): void => {
+      if (knownRegisteredIds !== null) knownRegisteredIds = new Set([...knownRegisteredIds, repositoryId]);
+    },
     read: (repositoryId: string): DocsRepositoryCache => {
       if (onDemand) {
         leases.set(repositoryId, performance.now() + leaseMs);
@@ -207,7 +212,7 @@ export function startDocsCollector(options: DocsCollectorOptions): DocsCollector
         const hasEntry = state.state === 'observed' && state.value.registry === 'ok' && state.value.repositories.has(repositoryId);
         if (!hasEntry) loop.wake();
       }
-      const read = readRepository(loop.read(), repositoryId, 'docs_pending');
+      const read = readRepository(loop.read(), repositoryId, 'docs_pending', knownRegisteredIds?.has(repositoryId));
       return 'value' in read ? read.value : { state: 'unavailable', reason: read.reason };
     },
     settled: () => (demandResolved ? loop.settled() : Promise.resolve()),

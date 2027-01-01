@@ -29,7 +29,7 @@ import { observedPmWork } from '../../core/board/pm-work-observation';
 import type { BoardV1 } from '../../core/board/board-contract';
 import { createPmDisplayScopeReader, createPmWakeScopeReader, verifiedPmInputScope, type VerifiedPmInputScope } from './pm-input-scope';
 import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
-import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
+import { decodeBbsContext, type BbsContextV1, type BbsCountsV1, type BbsError } from '../../core/board/bbs';
 import { MAX_TAGS, operatorId } from '../../core/board/bbs/contract';
 import { isMatchTag } from '../../core/board/bbs/tags';
 import {
@@ -176,6 +176,7 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   /** Explicit cutover action is in-process only; no CLI/RPC may manufacture a logical PM route. */
   activatePmInbox(registrationId: string, signal: AbortSignal): Promise<boolean>;
   holdPmApproval(row: PmInputRow, registrationId: string, offer: PmApprovalOffer, live: PmApprovalLive, signal: AbortSignal): Promise<PmApprovalReceipt | null>;
+  readPmBbs(row: PmInputRow, registrationId: string, since: string | undefined, signal: AbortSignal): Promise<BbsContextV1 | null>;
   readPmMail(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<MailboxPmMessageRecord | null>;
   verifyPmDispatchClaims(row:PmInputRow,registrationId:string,proofs:readonly PmDispatchClaimProof[],signal:AbortSignal):Promise<boolean>;
   /** Current logical project-cycle facts; no native device or process control. */
@@ -583,7 +584,7 @@ export function queuePmWorkerNoticeForClaim(store:MailboxStore,scope:PmInputScop
   return queuePmWorkerNotice(store,scope.repository_id,github,target);
 }
 
-function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
+export function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
   const messageId = messageIdField(request);
   const recipient = recipientField(request);
   const purpose = enumField(request, 'purpose', PURPOSES);
@@ -1059,10 +1060,41 @@ async function readBbs(
     ? access.port.context(repositoryId, since)
     : access.port.match(repositoryId, tags as string[]);
   const current = access.scope([repositoryId]);
+  authorize(store, binding, { kind, repository_id: repositoryId });
   if (scope.authorizationRevision !== current.authorizationRevision || current.repositories.get(repositoryId) !== registration) {
     throw new MailboxServiceError('mail_scope_denied');
   }
   return result;
+}
+
+/** No socket operation accepts PM BBS authority: the existing host attempt supplies its row and verified project. */
+export async function readClaimedPmBbs(
+  store: MailboxStore, access: MailboxBbsAccess, project: VerifiedPmInputScope,
+  row: PmInputRow, since: string | undefined, signal: AbortSignal, isClosed: () => boolean,
+): Promise<BbsContextV1 | null> {
+  const current = (scope: PmInputScope) => !isClosed() && !signal.aborted
+    && store.isCurrentPmReadClaim(scope, row) && store.readPmMailboxRoute(scope).state === 'logical_active';
+  try {
+    if (since !== undefined && (typeof since !== 'string' || since.length === 0 || since.length > 4096)) return null;
+    if (!await project.readObservationCurrent(current)) return null;
+    // Bind the BBS observation to the exact operator registration, not only to a numeric id.
+    const registration = await access.port.resolveConversation(project.registration_id, signal);
+    if (!registration || registration.operator_repository_id !== project.registration_id
+      || registration.repository_id !== row.repository_id) return null;
+    const scope = await access.verifiedScope(signal, [row.repository_id]);
+    const active = () => {
+      const latest = access.scope([row.repository_id]);
+      return scope.authorizationRevision === registration.authorizationRevision
+        && scope.repositories.get(row.repository_id) === registration.registration_id
+        && latest.authorizationRevision === scope.authorizationRevision
+        && latest.repositories.get(row.repository_id) === registration.registration_id;
+    };
+    return await project.readObservationCurrent(checked => {
+      if (!current(checked) || !active()) return null;
+      const result = decodeBbsContext(access.port.context(row.repository_id, since));
+      return result.repository_id === row.repository_id && current(checked) && active() ? result : null;
+    });
+  } catch { return null; }
 }
 
 /** The orchestrator session that the user saw. */
@@ -1839,6 +1871,12 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       });
       if(result)dispatcher?.notify();
       return result;
+    },
+    async readPmBbs(row, registrationId, since, signal) {
+      if (closed || signal.aborted || row.attempt_id === null) return null;
+      const readSignal = AbortSignal.any([signal, closing.signal]);
+      const verified = await verifiedPmInputScope(registrationId, env, readSignal);
+      return verified ? readClaimedPmBbs(openStore, access, verified, row, since, readSignal, () => closed) : null;
     },
     async readPmMail(row, registrationId, signal) {
       if (closed || signal.aborted || row.attempt_id === null) return null;

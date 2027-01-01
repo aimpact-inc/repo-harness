@@ -1,8 +1,8 @@
 // The launch of one seat in a Herdr pane (#1473): the argv for its runtime and
 // the seat brief. Each limit names what the host does with it, so the output
 // never claims a limit that the host cannot apply.
-import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, seatConfigField, workerHarness, type LaunchSeatId, type RoutingClass, type SeatConfigV1, type SeatTool, type WorkerHarness } from '../seats-settings';
-import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
+import { AgySeatSettingsError, agyEffortValid, isLaunchSeatId, isWorkerSeat, seatConfigField, workerHarness, type LaunchSeatId, type RoutingClass, type SeatConfigV1, type SeatTool, type WorkerHarness } from '../seats-settings';
+import { SEAT_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV } from './seat-reset';
 import { brief } from './seat-launch-brief';
 import { AGY_DISABLE_AUTO_UPDATE_ENV, SEAT_HARNESS_ENV, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv } from './seat-launch-runtimes';
 
@@ -43,9 +43,6 @@ export const CLAUDE_BUILTIN_AGENT_TYPES = ['claude', 'claude-code-guide', 'Explo
 /** pi-subagents reads this variable per process for extra role directories. */
 export const PI_EXTRA_AGENT_DIRS_ENV = 'PI_SUBAGENT_EXTRA_AGENT_DIRS';
 
-/** The triage queue of the orchestrator seat keeps its name when the seat restarts (#1510). */
-export const ORCHESTRATOR_TASK_LIST_ID = 'repo-harness-orchestrator';
-
 /**
  * pi-subagents 0.87.0 ranks the extra role directory below the user and project role directories, so a
  * hand-written `explorer` there would shadow a generated one. The generated roles carry this prefix instead.
@@ -69,6 +66,7 @@ export function agySeatLimits(_seat: LaunchSeatId, config: SeatConfigV1): readon
 }
 
 export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1, repositoryId?: string): string {
+  if(!isLaunchSeatId(seat))throw new Error("Retired or unknown seat cannot launch.");
   const limits = agySeatLimits(seat, config);
   return [
     brief(seat, config, [], limits, undefined, repositoryId),
@@ -106,10 +104,7 @@ function agyLaunch(
     `${SEAT_ENV}=${seat}`,
     `${SEAT_TOOLS_ENV}=${config.tools.join(',')}`,
   ];
-  if (isResetSeat(seat) && repositoryId !== undefined) {
-    env.push(`${SEAT_REPOSITORY_ENV}=${repositoryId}`, `${SEAT_MODEL_ENV}=${model}`);
-    if (config.effort !== null) env.push(`${SEAT_EFFORT_ENV}=${config.effort}`);
-  } else if (worker) {
+  if (worker) {
     env.push(`${SEAT_HARNESS_ENV}=${workerHarness(config)}`);
     if (repositoryId !== undefined) env.push(`${SEAT_REPOSITORY_ENV}=${repositoryId}`);
     if (isPositiveSafeInteger(startedAtMs)) env.push(`${SEAT_STARTED_AT_ENV}=${Math.trunc(startedAtMs)}`);
@@ -159,7 +154,7 @@ export interface SeatLaunchOptions {
 
 function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, config: SeatConfigV1, claudeAgentTypes: readonly string[], options: SeatLaunchOptions): RuntimeLaunch {
   switch (runtime) {
-    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv);
+    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv);
     case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, {
       reviewCwd: options.codexReviewCwd, unsetMailboxKey: options.unsetMailboxKey,
       repositoryId: options.repositoryId,
@@ -174,6 +169,7 @@ function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, con
 }
 
 export function buildSeatLaunch(seat: LaunchSeatId, config: SeatConfigV1, source: SeatLaunchSource, claudeAgentTypes: readonly string[], options: SeatLaunchOptions = {}): SeatLaunchV1 {
+  if(!isLaunchSeatId(seat))throw new Error("Retired or unknown seat cannot launch.");
   return {
     protocol: 1, kind: 'seat_launch', seat, runtime: config.runtime, source,
     ...(isWorkerSeat(seat) ? { harness: workerHarness(config) } : {}),

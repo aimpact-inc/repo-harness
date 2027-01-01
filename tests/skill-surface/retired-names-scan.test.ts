@@ -68,9 +68,6 @@ const FILE_ALLOWLIST: Record<string, string> = {
   // Historical upgrade cleanup entry removing retired cross-review references from existing installs.
   "assets/workflow-contract.v1.json":
     "retired-skill-references migration path for existing host installs",
-  // Runtime task-list identifier constant.
-  "src/core/board/seats-dispatch/seat-launch.ts":
-    "ORCHESTRATOR_TASK_LIST_ID runtime identifier",
   // Historical decision record for #2869 disposition-table retirement.
   "docs/architecture/modules/runtime-harness/architecture.md":
     "historical decision-log entry",

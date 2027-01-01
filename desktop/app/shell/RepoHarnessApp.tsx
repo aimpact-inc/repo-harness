@@ -1,4 +1,4 @@
-import { CodeDock, type DockCommands } from "../features/conversation/code-dock";
+import { CodeDock, CodeShell, type DockCommands, type OpenedShell } from "../features/conversation/code-dock";
 import { cleanup, computed, effect, keymap, signal, untracked, View } from "nsh";
 import { Application } from "nsh/desktop";
 import { OperatorHost, type HostStatus } from "repo-harness-native";
@@ -44,6 +44,7 @@ export interface AppControllerProps {
 export function RepoHarnessApp(props: AppControllerProps = {}) {
   const store = createOperatorStore();
   const dock = signal<DockCommands | null>(null);
+  const openedShell = signal<OpenedShell | null>(null);
   const rail = createRailCollapseController();
   const hostStatus = signal<HostStatus>(
     props.statusOverride ?? OperatorHost.status(),
@@ -265,12 +266,12 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
               </View>
             }
           >
-            <CodeDock.Provider value={dock}>
+            <CodeShell.Provider value={openedShell}><CodeDock.Provider value={dock}>
               <View testID="console-shell" class="flex-1 flex-col bg-background">
                 <OperatorHeader
                   store={store}
                   rail={rail}
-                  origin={origin()}
+                  host={() => { const host = readyHost(); return currentHost(host) ? host : null; }}
                   home={home()}
                   onRefresh={refreshData}
                 />
@@ -281,14 +282,14 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                     origin={origin()}
                     home={home()}
                     threads={threads.selected()}
-                    questions={questionViews}
                     quota={quota}
+                    questions={questionViews}
                     onChooseEditor={handleChooseEditor}
                     onRefresh={refreshData}
                   />
                 </View>
               </View>
-            </CodeDock.Provider>
+            </CodeDock.Provider></CodeShell.Provider>
           </If>
         }
       >

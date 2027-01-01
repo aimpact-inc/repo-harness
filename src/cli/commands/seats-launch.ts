@@ -10,7 +10,6 @@ import {
   AgySeatSettingsError,
   allSeatIds,
   getSeatConfig,
-  isCouncilSeat,
   isReviewSeat,
   isWorkerSeat,
   seatConfigField,
@@ -107,8 +106,6 @@ async function installedPiSubagentsExtension(env: NodeJS.ProcessEnv, cwd: string
   return undefined;
 }
 
-export const ORCHESTRATOR_SEAT_RETIRED_MESSAGE = 'The orchestrator seat is retired and cannot be launched. Use the project PM Bot instead; for existing projects with historical orchestrator state, run rh operator pm cutover.';
-export const COUNCIL_SEAT_RETIRED_MESSAGE = 'The council seat is retired and cannot be launched.';
 
 /** The launch and the effective seat config that it starts. */
 export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, env: NodeJS.ProcessEnv, cwd: string,
@@ -122,8 +119,6 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   readonly effective: SeatConfigV1; readonly effectiveId: SeatId; readonly modeKnown: boolean;
 }> {
   const id = seatId(seat);
-  if (id === 'orchestrator') throw new SeatsCommandError('seat_retired', ORCHESTRATOR_SEAT_RETIRED_MESSAGE);
-  if (id === 'council') throw new SeatsCommandError('seat_retired', COUNCIL_SEAT_RETIRED_MESSAGE);
   const resolvedSeats = configuredSeats(env, preflight?.probes, preflight?.agyProbe);
   const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes, agy_probe: resolvedAgyProbe } = resolvedSeats;
   const configured = configuredOverride ?? getSeatConfig(seats, id);
@@ -203,7 +198,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   if (effective.runtime === 'pi') await assertPiShell(piEnv, cwd, { trustProject: !isReviewSeat(effectiveId) });
   // The pane name needs the registry prefix, so it comes only with the seat labels; the base tab name does not.
   const name = labels.repositoryId === undefined ? null : seatPaneName({
-    prefix: panePrefix(cwd, env), seat: id, issue: isWorkerSeat(id) || isCouncilSeat(id) ? labels.issue : undefined,
+    prefix: panePrefix(cwd, env), seat: id, issue: isWorkerSeat(id) ? labels.issue : undefined,
     pr: isReviewSeat(id) ? labels.pr : undefined, release: labels.release, qualifier: labels.qualifier,
   });
   const tab = seatTabName(id, { issue: labels.issue, pr: labels.pr });

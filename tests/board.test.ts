@@ -1295,8 +1295,7 @@ test('attention rules use worker seats and delivery windows also count review se
   }
 });
 
-test('worker briefs batch read-only probes across runtimes and council brief is retired', () => {
-  const native = DEFAULT_SEATS_CONFIG;
+test('worker briefs batch read-only probes across runtimes', () => {
   const magpieWorker = { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: 'high' } as const;
   const workers = { ...FIXED_SEATS.workers, ...workerSeats(magpieWorker) };
   const instructions = 'Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.';
@@ -1306,7 +1305,6 @@ test('worker briefs batch read-only probes across runtimes and council brief is 
     agySeatBrief('worker-neon-high', workers['worker-neon-high']!),
     buildSeatLaunch('worker-deepseek-flash-high', workers['worker-deepseek-flash-high']!, 'defaults', []).brief,
   ]) expect(brief).toContain(instructions);
-  expect(() => buildSeatLaunch('council', { ...native.reviewer, model: 'fable' }, 'seats', [])).toThrow('council seat is retired');
 });
 
 test('the room counts follow the recorded PRs and the plan: queue and worker limit', async () => {

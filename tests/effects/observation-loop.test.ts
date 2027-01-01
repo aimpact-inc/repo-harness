@@ -145,6 +145,37 @@ describe('observation loop', () => {
     expect(timers.size).toBe(0);
   });
 
+  test('an opt-in trailing wake coalesces demands without overlap or bypassing a protected gap', async () => {
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let runs = 0, active = 0, peak = 0, gapMs = 1000;
+    const loop = startObservationLoop<number, Reason>({
+      cycle: async () => {
+        const run = runs++;
+        peak = Math.max(peak, ++active);
+        await gates[run]?.promise;
+        active--;
+        return { state: 'observed', value: runs };
+      },
+      keep: replaceObservation, failure: 'cycle_failed', interval_ms: () => gapMs,
+      trailing_wake: true, wakeable_gap: ms => ms <= 1000,
+    });
+    try {
+      const first = loop.settled();
+      loop.wake(); loop.wake();
+      expect([runs, active]).toEqual([1, 1]);
+      gates[0]!.resolve();
+      await first;
+      expect([runs, active, peak]).toEqual([2, 1, 1]);
+      loop.wake(); loop.wake();
+      gapMs = 60_000;
+      gates[1]!.resolve();
+      await loop.settled();
+      expect([runs, active, peak]).toEqual([2, 0, 1]);
+      expect(loop.read()).toMatchObject({ state: 'observed', value: 2 });
+    } finally { for (const gate of gates) gate.resolve(); await loop.close(); }
+    expect(runs).toBe(2);
+  });
+
   test('a repository read serves pending before the first cycle and repository_not_found only after a complete one', () => {
     expect(readRepository({ state: 'pending' }, 'repo-a', 'pending')).toEqual({ reason: 'pending' });
     const partial = { state: 'observed' as const, observed_at: '2026-11-10T00:00:00.000Z',

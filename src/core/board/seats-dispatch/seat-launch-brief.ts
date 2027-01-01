@@ -32,12 +32,6 @@ export function seatReportCommand(purpose: SeatReportPurpose, repositoryId?: str
 }
 
 function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName, repositoryId?: string): string[] {
-  if (seat === 'orchestrator') {
-    throw new Error('The orchestrator seat is retired and has no launch brief. Use the project PM Bot (or run rh operator pm cutover for existing projects).');
-  }
-  if (seat === 'council') {
-    throw new Error('The council seat is retired and has no launch brief.');
-  }
   if (isReviewSeat(seat)) {
     // The coordinator publishes the round with `rh review collect` from the receipt the seat prints (#2838).
     const pointerRule = config.tools.includes('shell')
@@ -93,8 +87,7 @@ const KEEP_YOURSELF = {
  */
 export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], limits: readonly SeatLimitV1[], name: RoleName = role => role, repositoryId?: string): string {
   const kept = (Object.keys(KEEP_YOURSELF) as (keyof typeof KEEP_YOURSELF)[]).flatMap((level) => {
-    const groups = limits.flatMap(limit => (limit.level === level && limit.subject !== 'fleet' && limit.subject !== 'hook'
-      ? [GROUP_TEXT[limit.subject]] : []));
+    const groups = limits.flatMap(limit => (limit.level === level && limit.subject !== 'fleet' && limit.subject !== 'hook' ? [GROUP_TEXT[limit.subject]] : []));
     return groups.length === 0 ? [] : [`${KEEP_YOURSELF[level]} ${groups.join(' ')}`];
   });
   return [
