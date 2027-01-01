@@ -22,9 +22,12 @@ export function verifiedPmInputScope(
   return verifyScope(registrationId, env, signal);
 }
 
+/** Metadata for an observed read; deliberately does not contain the authority callback. */
+export type PmObservedProject = Pick<VerifiedPmInputScope, 'registration_id' | 'checkout' | 'github'>;
+
 type DisplayJoin = (revision: string, ...args: Parameters<PmProviderRead>) => Promise<unknown>;
 
-/** Supervisor-local, display-only in-flight provider observation. Never hold a
+/** Supervisor-local, read-only in-flight provider observation. Never hold a
  * finished result, even a successful one: gh does not expose an authoritative
  * local revocation/identity epoch. Every non-overlapping view is a fresh read,
  * and each caller independently rechecks its registry and PM configuration. */
@@ -39,10 +42,12 @@ export function createPmDisplayScopeReader(env: NodeJS.ProcessEnv) {
     flights.set(key, next);
     return next;
   };
-  return async <T>(registrationId: string, signal: AbortSignal, read: (scope: PmInputScope) => T): Promise<T | null> => {
+  return async <T>(registrationId: string, signal: AbortSignal, read: (scope: PmInputScope, project: PmObservedProject) => T): Promise<T | null> => {
     try {
       const observed = await verifyScope(registrationId, env, signal, join);
-      return observed === null ? null : await observed.readDisplayCurrent(read);
+      return observed === null ? null : await observed.readDisplayCurrent(scope => read(scope, {
+        registration_id: observed.registration_id, checkout: observed.checkout, github: observed.github,
+      }));
     } catch { return null; }
   };
 }

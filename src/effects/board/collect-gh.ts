@@ -57,7 +57,7 @@ export interface GhInput {
 }
 
 export type GhAsyncRunner = (args: readonly string[]) => GhCallResult | Promise<GhCallResult>;
-export type GhAsyncInput = Omit<GhInput, 'gh_runner'> & { readonly gh_runner?: GhAsyncRunner };
+export type GhAsyncInput = Omit<GhInput, 'gh_runner'> & { readonly gh_runner?: GhAsyncRunner; readonly signal?: AbortSignal };
 export type LeafGhAsync = (args: readonly string[]) => Promise<GhCallResult>;
 export type ConcurrencyLimiter = <T>(task: () => Promise<T>) => Promise<T>;
 
@@ -151,31 +151,36 @@ export function runGh(input: GhInput, args: readonly string[], stdin?: string): 
 
 /** Async counterpart of `runGh`: uses `execFile` with the same timeout, SIGKILL, `GH_MAX_BUFFER_BYTES` and `gh_runner` seam. */
 export async function runGhAsync(input: GhAsyncInput, args: readonly string[], stdin?: string): Promise<GhCallResult> {
+  if (input.signal?.aborted) throw new DOMException("GitHub read aborted", "AbortError");
   if (input.gh_runner !== undefined) {
     const result = await input.gh_runner(args);
+    if (input.signal?.aborted) throw new DOMException("GitHub read aborted", "AbortError");
     if (isBufferLimitError(result.error)) throw bufferLimitError(args);
     return result;
   }
   const env = input.env ?? process.env;
   const result = await new Promise<GhCallResult>((resolve) => {
+    let outcome: GhCallResult;
     const child = execFile(input.gh_bin ?? env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
       cwd: input.repo_root,
       env: { ...env, GH_HOST: 'github.com' },
       encoding: 'utf-8',
+      signal: input.signal,
       timeout: input.timeout_ms ?? GH_TIMEOUT_MS,
       killSignal: 'SIGKILL',
       maxBuffer: GH_MAX_BUFFER_BYTES,
     }, (error: ExecFileException | null, stdout: string, stderr: string) => {
       if (error === null) {
-        resolve({ status: 0, stdout, stderr, signal: null });
+        outcome = { status: 0, stdout, stderr, signal: null };
         return;
       }
       if (typeof error.code === 'number') {
-        resolve({ status: error.code, stdout, stderr, signal: error.signal ?? null });
+        outcome = { status: error.code, stdout, stderr, signal: error.signal ?? null };
         return;
       }
-      resolve({ status: null, stdout, stderr, signal: error.signal ?? null, error });
+      outcome = { status: null, stdout, stderr, signal: error.signal ?? null, error };
     });
+    child.once("close", () => resolve(outcome));
     if (stdin !== undefined) {
       // A gh that exits before it reads its input breaks the pipe. Without a listener that error ends the process; the exit status reports the failure.
       child.stdin?.on('error', () => {});

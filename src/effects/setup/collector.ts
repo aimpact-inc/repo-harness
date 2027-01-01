@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 import { spawnRegisteredProcessGroup } from '../process-group-registry';
 import { terminateProcessGroup } from '../process-group-termination';
+import { withHeavyChildSlot } from '../process-budget';
 import { startObservationLoop } from '../observation-loop';
 
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../core/setup/decode';
@@ -64,7 +65,7 @@ export const runSetupProcess: SetupProcessRunner = (argv, options) => new Promis
   const group = process.platform !== 'win32';
   let child: ReturnType<typeof spawn>;
   try {
-    child = spawnRegisteredProcessGroup(options.service ?? 'setup-collector', () => spawn(process.execPath, [...argv], {
+    child = spawnRegisteredProcessGroup(options.service ?? 'setup-collector', () => spawn(process.execPath, ['--smol', ...argv], {
       cwd: options.cwd, env: options.env, stdio: [options.stdin === undefined ? 'ignore' : 'pipe', 'pipe', options.capture_stderr === true ? 'pipe' : 'ignore'], detached: group, windowsHide: true,
     }));
   } catch {
@@ -122,6 +123,8 @@ export interface SetupCollectorOptions {
   readonly run_process?: SetupProcessRunner;
   /** Also probe agent runtime installations in each cycle (operator serve). */
   readonly agent_runtimes?: { readonly run_process?: SetupProcessRunner; readonly timeout_ms?: number };
+  /** Wait for the first read or wake before running the initial setup check and runtime probe. */
+  readonly on_demand?: boolean;
 }
 
 export interface SetupCollectorHandle {
@@ -146,12 +149,18 @@ function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 /** A ready snapshot from the child, or the fixed reason it is not one. */
 export async function collectSetupSnapshot(options: SetupCollectorOptions & { readonly signal: AbortSignal }):
 Promise<{ readonly ok: true; readonly snapshot: SetupSnapshotV2 } | { readonly ok: false; readonly reason: SetupReason | null }> {
-  const result = await (options.run_process ?? runSetupProcess)(SETUP_CHILD_ARGV, {
+  const invoke = () => (options.run_process ?? runSetupProcess)(SETUP_CHILD_ARGV, {
     cwd: options.cwd ?? process.cwd(),
     env: childEnv(options.env ?? process.env),
     timeout_ms: options.timeout_ms ?? SETUP_TIMEOUT_MS,
     signal: options.signal,
   });
+  let result: SetupProcessResult;
+  try {
+    result = options.run_process ? await invoke() : await withHeavyChildSlot(invoke, options.signal);
+  } catch {
+    return { ok: false, reason: options.signal.aborted ? null : 'setup_check_failed' };
+  }
   if (!result.ok) {
     if (result.code === 'aborted') return { ok: false, reason: null };
     return { ok: false, reason: result.code === 'timeout' ? 'setup_check_timeout' : 'setup_check_failed' };
@@ -172,13 +181,19 @@ export async function collectAgentRuntimeProbe(options: {
   readonly timeout_ms?: number;
   readonly signal: AbortSignal;
 }): Promise<{ readonly ok: true; readonly probe: AgentRuntimeProbeV1 } | { readonly ok: false; readonly reason: AgentRuntimesReason | null }> {
-  const result = await (options.run_process ?? runSetupProcess)(AGENT_RUNTIME_PROBE_ARGV, {
+  const invoke = () => (options.run_process ?? runSetupProcess)(AGENT_RUNTIME_PROBE_ARGV, {
     cwd: options.cwd ?? process.cwd(),
     env: childEnv(options.env ?? process.env),
     timeout_ms: options.timeout_ms ?? AGENT_RUNTIME_PROBE_TIMEOUT_MS,
     signal: options.signal,
     service: 'agent-runtime-probe',
   });
+  let result: SetupProcessResult;
+  try {
+    result = options.run_process ? await invoke() : await withHeavyChildSlot(invoke, options.signal);
+  } catch {
+    return { ok: false, reason: options.signal.aborted ? null : 'probe_failed' };
+  }
   if (!result.ok) {
     if (result.code === 'aborted') return { ok: false, reason: null };
     return { ok: false, reason: result.code === 'timeout' ? 'probe_timeout' : 'probe_failed' };
@@ -198,6 +213,17 @@ export async function collectAgentRuntimeProbe(options: {
  */
 export function startSetupCollector(options: SetupCollectorOptions = {}): SetupCollectorHandle {
   let runtimes: AgentRuntimesCacheV1 = { status: 'unavailable', reason: 'collection_pending' };
+  let demandResolved = options.on_demand !== true;
+  let releaseDemand: (() => void) | null = null;
+  const firstCycleAfter = options.on_demand === true
+    ? new Promise<void>((resolve) => { releaseDemand = resolve; })
+    : undefined;
+  const ensureDemanded = () => {
+    if (demandResolved) return;
+    demandResolved = true;
+    releaseDemand?.();
+    releaseDemand = null;
+  };
   const probe = async (signal: AbortSignal): Promise<void> => {
     if (options.agent_runtimes === undefined) return;
     const outcome = await collectAgentRuntimeProbe({
@@ -227,15 +253,27 @@ export function startSetupCollector(options: SetupCollectorOptions = {}): SetupC
       : { state: 'unavailable', reason },
     failure: 'setup_check_failed',
     interval_ms: options.interval_ms ?? SETUP_INTERVAL_MS,
+    first_cycle_after: firstCycleAfter,
   });
   return Object.freeze({
     read: (): SetupSnapshotV2 => {
+      ensureDemanded();
       const state = loop.read();
       return state.state === 'observed' ? state.value : unavailableSetupSnapshot(state.state === 'unavailable' ? state.reason : 'collection_pending');
     },
-    read_agent_runtimes: () => runtimes,
-    settled: loop.settled,
-    wake: loop.wake,
-    close: loop.close,
+    read_agent_runtimes: () => {
+      ensureDemanded();
+      return runtimes;
+    },
+    settled: () => (demandResolved ? loop.settled() : Promise.resolve()),
+    wake: () => {
+      ensureDemanded();
+      loop.wake();
+    },
+    close: async () => {
+      const closing = loop.close();
+      ensureDemanded();
+      await closing;
+    },
   });
 }

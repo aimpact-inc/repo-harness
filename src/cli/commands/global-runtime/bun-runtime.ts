@@ -1,15 +1,9 @@
 import { realPathOrResolved } from '../../../effects/path-identity';
 import { delimiter, dirname, join, resolve, sep } from "path";
-import { compareVersions } from "../package-version";
+import { compareVersions, MIN_BUN_VERSION, bunVersionIsSupported } from "../package-version";
 import { appendOutput, findOnPath, homeDir, runProcess, withStepName } from './shared';
 import type { GlobalRuntimeStep } from './types';
 
-export const MIN_BUN_VERSION = "1.4.0";
-export function bunVersionIsSupported(version: string | undefined): boolean {
-  if (!version) return false;
-  const comparison = compareVersions(version, MIN_BUN_VERSION);
-  return comparison !== null && comparison >= 0;
-}
 export function resolveBunExecutable(env?: NodeJS.ProcessEnv): string {
   const explicit = env?.REPO_HARNESS_BUN_EXECUTABLE ?? process.env.REPO_HARNESS_BUN_EXECUTABLE;
   if (explicit) return resolve(explicit);

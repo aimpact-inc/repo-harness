@@ -17,6 +17,21 @@ export function pmToolReference(value: unknown, github: string): value is string
   return value.toLowerCase().startsWith(prefix) && /^(?:issues|pull)\/\d+(?:#issuecomment-\d+)?$/u.test(value.slice(prefix.length));
 }
 
+/** Only one ordered intent/result pair can bind a request ID, across the whole account log. */
+function orderedPairs(records:ReadonlyArray<OperatorWriteIntentRecordV1|OperatorWriteResultRecordV1>,requested:ReadonlySet<string>) {
+  const pairs=new Map<string,{intent:OperatorWriteIntentRecordV1;result?:OperatorWriteResultRecordV1}|null>();
+  for(const record of records){
+    if(!requested.has(record.request_id))continue;
+    const existing=pairs.get(record.request_id);
+    if(record.phase==='intent'){
+      pairs.set(record.request_id,pairs.has(record.request_id)?null:{intent:record});
+    }else{
+      pairs.set(record.request_id,existing&&!existing.result?{intent:existing.intent,result:record}:null);
+    }
+  }
+  return pairs;
+}
+
 /** On restart an intent without its matching result is never a no-effect receipt. */
 export function readPmToolEffects(repositoryId: string, attemptId: string, env: NodeJS.ProcessEnv): PmToolEffects {
   const references = new Set<string>();
@@ -24,11 +39,12 @@ export function readPmToolEffects(repositoryId: string, attemptId: string, env: 
     const target = pmToolTarget(repositoryId, attemptId);
     const records = readOperatorAuditRecords(operatorAuditPath(env));
     const intents = records.filter(record => record.phase === 'intent' && record.target === target);
-    let uncertain = new Set(intents.map(intent => intent.request_id)).size !== intents.length;
+    const requested = new Set(intents.map(intent => intent.request_id));
+    let uncertain = requested.size !== intents.length;
+    const pairs = orderedPairs(records,requested);
     for (const intent of intents) {
-      const results = records.filter(record => record.phase === 'result' && record.request_id === intent.request_id);
-      const result = results[0];
-      if (result?.phase !== 'result' || results.length !== 1 || result.binding_sha256 !== intent.binding_sha256 || !isRecord(result.body)) {
+      const result = pairs.get(intent.request_id)?.result;
+      if (!result || result.binding_sha256 !== intent.binding_sha256 || !isRecord(result.body)) {
         uncertain = true;
         continue;
       }
@@ -54,19 +70,14 @@ function dispatchProofIndex(registrationId:string,env:NodeJS.ProcessEnv):Readonl
   try{
     const records=readOperatorAuditRecords(operatorAuditPath(env));
     const prefix=`pm_tool:${registrationId}:`;
-    const intents=new Map<string,OperatorWriteIntentRecordV1[]>(),results=new Map<string,OperatorWriteResultRecordV1[]>();
-    for(const record of records){
-      if(record.phase==='intent')intents.set(record.request_id,[...(intents.get(record.request_id)??[]),record]);
-      else results.set(record.request_id,[...(results.get(record.request_id)??[]),record]);
-    }
+    const requested=new Set(records.flatMap(record=>record.phase==='intent'&&record.operation==='pm_dispatch_issue'&&record.target.startsWith(prefix)?[record.request_id]:[]));
     const matches=new Map<string,PmDispatchClaimProof|null>();
-    for(const [id,each] of intents){
-      const [intent]=each;
-      if(each.length!==1||!intent||intent.operation!=='pm_dispatch_issue'||!intent.target.startsWith(prefix))continue;
+    for(const pair of orderedPairs(records,requested).values()){
+      if(!pair)continue;
+      const {intent,result}=pair;
       const attempt_id=intent.target.slice(prefix.length);
       if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(attempt_id))continue;
-      const candidate=results.get(id),result=candidate?.[0];
-      if(candidate?.length!==1||!result||result.binding_sha256!==intent.binding_sha256||result.status!==200
+      if(!result||result.binding_sha256!==intent.binding_sha256||result.status!==200
         ||!isRecord(result.body)||result.body.effect!=='resolved'||!Array.isArray(result.body.references))continue;
       for(const claim_url of new Set(result.body.references.filter((ref):ref is string=>typeof ref==='string'))){
         matches.set(claim_url,matches.has(claim_url)?null:{claim_url,attempt_id});
@@ -77,10 +88,12 @@ function dispatchProofIndex(registrationId:string,env:NodeJS.ProcessEnv):Readonl
 }
 
 /** Candidate issue numbers only; an audit reference is not proof of a current writer claim or process. */
-export function priorDispatchIssueCandidates(registrationId:string,github:string,env:NodeJS.ProcessEnv):ReadonlySet<number> {
+export function priorDispatchIssueCandidates(registrationId:string,github:string,env:NodeJS.ProcessEnv):ReadonlySet<number>|null {
+  const index=dispatchProofIndex(registrationId,env);
+  if(!index)return null;
   const candidates=new Set<number>();
   const prefix=`https://github.com/${github.toLowerCase()}/issues/`;
-  for(const [ref,proof] of dispatchProofIndex(registrationId,env)??[]){
+  for(const [ref,proof] of index){
     if(!proof||!ref.toLowerCase().startsWith(prefix))continue;
     const match=/^([1-9][0-9]*)#issuecomment-[1-9][0-9]*$/u.exec(ref.slice(prefix.length));
     if(match&&Number.isSafeInteger(Number(match[1])))candidates.add(Number(match[1]));

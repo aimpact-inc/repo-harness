@@ -169,6 +169,13 @@ with either the accepted reason or the concrete repair command. This includes
 non-authoritative skill eval evidence. Do not rely only on npm or GitHub release
 metadata for this local audit trail.
 
+Historical filings retired from the old archive remain in the exact Git tree
+at [9c97cb9a](https://github.com/aimpact-inc/repo-harness/tree/9c97cb9a846c91b0071a7f13d4170d1a71580043/deploy/release-checklists/archive).
+To read a retired filing locally, use
+`git show 9c97cb9a846c91b0071a7f13d4170d1a71580043:deploy/release-checklists/archive/<filename>`.
+They retain their original recorded evidence and are not current release
+instructions. Unresolved records and current release filings remain available.
+
 Use [Owner Release GO](#owner-release-go) for the filing's "Owner steps"
 section. The sequence ends with verification of the tag and GitHub Release.
 

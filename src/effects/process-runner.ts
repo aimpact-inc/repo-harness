@@ -129,6 +129,7 @@ function runSupervisedProcess(
   const environment = opts.inheritEnv === false ? opts.env : { ...process.env, ...(opts.env ?? {}) };
   try {
     const supervisorArgs = [
+      "--smol",
       PROCESS_SUPERVISOR,
       ...PROCESS_SUPERVISOR_PREFIX_ARGS,
       "--metadata", receiptPath,

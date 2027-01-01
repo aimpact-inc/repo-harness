@@ -4,6 +4,7 @@ import { existsSync, chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "os";
 import { join } from "path";
 import { capProcessOutput, runProcess } from "../src/effects/process-runner";
+import { createAsyncSemaphore } from "../src/effects/process-budget";
 import {
   processGroupExists,
   taskkillAttemptSucceeded,
@@ -91,7 +92,18 @@ describe("process runner", () => {
           expect(noExecResult.ok).toBe(false);
           expect(noExecResult.timedOut).toBe(false);
           expect(noExecResult.launchFailed).toBe(true);
+          const invalidInterpreter = join(root, "invalid-interpreter");
+          writeFileSync(invalidInterpreter, `#!${join(root, "missing-interpreter")}\n`);
+          chmodSync(invalidInterpreter, 0o755);
+          const interpreterResult = runProcess(invalidInterpreter, [], { processGroup });
+          expect(interpreterResult.ok).toBe(false);
+          expect(interpreterResult.timedOut).toBe(false);
+          expect(interpreterResult.launchFailed).toBe(true);
+          expect(interpreterResult.error).not.toBe("");
         }
+        const nonzeroExit = runProcess(process.execPath, ["-e", "process.exit(127)"], { processGroup });
+        expect(nonzeroExit.status).toBe(127);
+        expect(nonzeroExit.launchFailed).toBe(false);
 
         const exitResult = runProcess(process.execPath, ["-e", "process.exit(1)"], { processGroup });
         expect(exitResult.ok).toBe(false);
@@ -305,5 +317,32 @@ describe.skipIf(process.platform === "win32")("process group termination", () =>
     await new Promise((resolve) => child.once("exit", resolve));
 
     expect(await terminateProcessGroup(child.pid!, 10_000)).toEqual({ confirmed: true, forced: false });
+  });
+
+  test("createAsyncSemaphore bounds concurrency and cancels queued waiters on abort without leaking slots", async () => {
+    const sem = createAsyncSemaphore(1);
+    let active = 0;
+    let maxActive = 0;
+    let releaseFirst!: () => void;
+    const first = sem.run(async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise<void>(resolve => { releaseFirst = resolve; });
+      active--;
+      return "first";
+    });
+    const controller = new AbortController();
+    const aborted = sem.run(async () => "never", controller.signal);
+    const third = sem.run(async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      active--;
+      return "third";
+    });
+    controller.abort();
+    await expect(aborted).rejects.toThrow("subprocess wait aborted");
+    releaseFirst();
+    expect(await Promise.all([first, third])).toEqual(["first", "third"]);
+    expect(maxActive).toBe(1);
   });
 });

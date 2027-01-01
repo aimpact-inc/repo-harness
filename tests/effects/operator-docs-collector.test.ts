@@ -213,6 +213,28 @@ test('closing ends every resident process', async () => {
   expect(cache.reader.running).toBe(false);
 });
 
+test('on-demand docs collector starts no cat-file process until read and retires it after lease expiry', async () => {
+  const f = fixture();
+  const docs = startDocsCollector({
+    env: f.env,
+    read_dev_activity: () => activity(f.id, 'owner/repo', 'main'),
+    git_bin: f.gitBin,
+    interval_ms: 40,
+    on_demand: true,
+    lease_ms: 80,
+  });
+  collectors.push(docs);
+  await docs.settled();
+  expect(existsSync(f.pids)).toBe(false);
+  expect(docs.read(f.id)).toEqual({ state: 'unavailable', reason: 'docs_pending' });
+  for (let attempt = 0; attempt < 200 && docs.read(f.id).state !== 'ready'; attempt++) await Bun.sleep(10);
+  const ready = docs.read(f.id);
+  if (ready.state !== 'ready') throw new Error('on-demand docs read did not become ready');
+  expect(ready.reader.running).toBe(true);
+  for (let attempt = 0; attempt < 200 && ready.reader.running; attempt++) await Bun.sleep(10);
+  expect(ready.reader.running).toBe(false);
+});
+
 test('the docs mismatch decoder accepts the GitHub slug grammar and refuses everything else', () => {
   const detail = (github: string) => ({ github, remote_repositories: [github] });
   expect(decodeDocsRemoteMismatch(detail(`${'a'.repeat(39)}/${'r'.repeat(100)}`)).github).toHaveLength(140);

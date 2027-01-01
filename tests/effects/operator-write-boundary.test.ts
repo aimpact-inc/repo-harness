@@ -42,7 +42,7 @@ import {
   OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE,
 } from '../../src/effects/operator/seats-settings-route';
 import { OPERATOR_QUOTA_PATH } from '../../src/core/board/seats-dispatch/quota';
-import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE } from '../../src/effects/operator/environment-chat-route';
+import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE } from '../../src/effects/operator/environment-chat-route';
 import { OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from '../../src/effects/operator/architecture-steward-route';
 
 /**
@@ -70,7 +70,7 @@ describe('operator structural write boundary', () => {
       'architecture_repairs',
       'architecture_docs_runs',
     ];
-    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_close', ...admittedWrites.slice(0, 4),
+    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_close', ...admittedWrites.slice(0, 4), 'environment_chat_history',
       'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_configuration_read', ...admittedWrites.slice(4)];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
@@ -115,9 +115,11 @@ describe('operator structural write boundary', () => {
       'project_tool_declarations',
       'environment_chat_messages',
       'environment_chat_abort',
+      'environment_chat_history',
       'environment_chat',
       'bot_access',
       'board',
+      'board_day',
       'board_seats',
       'board_parents',
       'docs_tree',
@@ -184,6 +186,7 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'setup')).toEqual({ id: 'setup', method: 'GET', pattern: '/api/v1/setup', write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_messages')).toEqual({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_abort')).toEqual({ id: 'environment_chat_abort', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE.source, write: true });
+    expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_history')).toEqual({ id: 'environment_chat_history', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat')).toEqual({ id: 'environment_chat', method: 'GET', pattern: OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.filter(route => ['pm_thread_read','pm_input_status','pm_approvals_read','pm_configuration_read','pm_configuration_apply','pm_approval_decide'].includes(route.id))).toEqual([
       { id: 'pm_thread_read', method: 'POST', pattern: OPERATOR_PM_THREAD_READ_ROUTE.source, write: false },

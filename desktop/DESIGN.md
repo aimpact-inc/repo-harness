@@ -107,6 +107,27 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Copy (branch, SHA, command) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
 | Seat meter | `Progress`: instant value change | Identical |
 
+### Line motion inventory (`app/features/board/`: `FactoryLine`)
+
+The Line is the second view of Progress: one repository, one day, one card for each pull request. Each motion comes from an event or from the time that moves.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| List / Line switch, speed | `Tabs` (`default`): the indicator slides; labels `motion.color` | The indicator snaps |
+| A card changes its stage or its row | One keyed layer: `transition-transform duration-500 ease-in-out` from place to place. No transition during a drag of the time, and no transition on the first place | `motion-reduce:transition-none`: the card cuts to its place |
+| A card arrives or leaves | Instant. Its place is its stage | Identical |
+| A check fails or a review returns the work | Instant: the border and the reason turn to `destructive`, and the bug stands on the card | Identical |
+| Follow one card | The other cards go to `opacity-30`, `transition-opacity duration-200` | `motion-reduce:transition-none` |
+| Card hover, press and focus | `hover:bg-accent/30`, `active:bg-accent/50` with `motion.color`; `focus-visible:ring-2` | `motion-reduce:transition-none` |
+| Play and pause | `Button` `motion.press`; the icon and the word change together | Scale clamps to `1` |
+| Campus | Drag to pan. Zoom and fit snap to device pixels. Full screen keeps the same clock. | Identical |
+| A handoff or merge | A crate follows the track or a rocket leaves the pad. Smoke and working characters move with the playback cursor only. | Show the destination, a still worker and a still rocket |
+| The time moves | The slider thumb, the clock and the belt follow the time (20 steps a second). No easing: the value changes all the time | The belt rests. The thumb and the clock still move, because they are the time |
+| A card enters Merged | A pixel rocket fires and lifts off in the card over 48 playback minutes (2 seconds at 1×). Pause and seek use the same clock as the belt. | The rocket stays on the pad |
+| The user drags the time | The thumb follows the pointer 1:1, and the cards cut to their places | Identical |
+| First read of a day, and a new read | `Spinner` until the first read ends. A later read replaces the day without motion | The spinner stops turning |
+| The log | Instant re-render of the rows | Identical |
+
 ### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ThreadsPane`, `ConversationThread`)
 
 The conversation is the `Conversation` page (`#chat`), with the orchestrator and the input at the left, and the threads at the right. Each pane keeps at least `280pt`.
@@ -177,7 +198,7 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 |---|---|---|
 | Copy (Mermaid, diagram source) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
 | Refusal and stale-baseline notices | `Alert` (`warning` / `destructive`) appears in place, no motion | Identical |
-| Intent row pick (`docs/spec.md`, `docs/adr/ADR-*.md`, `archimap.html`) | `Button` (`ghost`) `selected`: `motion.color` to `bg-accent`; instant swap of the preview and retired-options strip | `motion-reduce:transition-none` |
+| Intent row pick (`docs/spec.md`, `docs/adr/ADR-*.md`) | `Button` (`ghost`) `selected`: `motion.color` to `bg-accent`; instant swap of the preview and retired-options strip | `motion-reduce:transition-none` |
 | Cross-surface jump (`#board`, `#architecture`, `#architecture/<cap>`) | `Button` (`outline` / `ghost`) `motion.press` and `motion.color`; workspace swaps in the same pass | Scale clamps to `1`, no transition |
 | All `docs/` archive disclosure and tree folder toggle | `Button` (`ghost`) `motion.color`; the chevron swaps and the children appear in place | `motion-reduce:transition-none` |
 | Docs file pick | `Button` (`ghost`) `selected`: `motion.color` to `bg-accent`; instant swap of the preview | `motion-reduce:transition-none` |

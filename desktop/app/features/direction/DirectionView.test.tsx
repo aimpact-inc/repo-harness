@@ -489,6 +489,51 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:pm-brain-fallback")).toBe(true);
   });
 
+  test("pinned unknown effect has a read-only diagnostic even outside the current page", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input","effect unknown");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-unknown-parked");
+    const diagnostic=()=>app.texts("id:pm-unknown-parked").join("\n");
+    expect(diagnostic()).toContain("Other projects can continue. Do not rerun this work.");
+    expect(diagnostic()).toContain("Check the original project changes and their receipts");
+    expect(diagnostic()).toContain("00000000-0000-4000-8000-000000000001");
+    expect(diagnostic()).toContain("00000000-0000-4000-8000-000000000101");
+    expect(app.shows("id:pm-unknown-copy")).toBe(true);
+    expect(app.shows("id:pm-stop")).toBe(false);
+    expect(app.shows("id:pm-pending-evidence")).toBe(false);
+    for(const request of ["later one","later two"]){
+      await app.type("id:pm-input",request);
+      await app.press("id:pm-send");
+      await app.waitUntil(()=>app.texts().join("\n").includes(request));
+    }
+    await app.waitFor("id:pm-turn-3");
+    expect(app.texts("id:pm-turn-3").join("\n")).toContain("An earlier request has an unknown outcome.");
+    expect(app.shows("id:pm-turn-1")).toBe(false);
+    expect(diagnostic()).toContain("00000000-0000-4000-8000-000000000101");
+    await app.press("id:pm-older");
+    await app.waitFor("id:pm-turn-1");
+    expect(diagnostic()).toContain("00000000-0000-4000-8000-000000000101");
+    await app.press("id:pm-latest");
+    await app.waitFor("id:pm-turn-3");
+    await app.press("id:pm-refresh");
+    await app.waitFor("id:pm-unknown-parked");
+    expect(app.shows("id:pm-turn-4")).toBe(false);
+    await app.press("id:fixture-pm-offline");
+    await app.press("id:pm-refresh");
+    await app.waitFor("id:pm-unread");
+    expect(app.shows("id:pm-unknown-parked")).toBe(false);
+    expect(app.shows("id:pm-unknown-copy")).toBe(false);
+    await app.press("id:fixture-pm-online");
+    await app.press("id:pm-refresh");
+    await app.waitFor("id:pm-unknown-parked");
+    expect(diagnostic()).toContain("00000000-0000-4000-8000-000000000101");
+    expect(app.shows("id:pm-turn-4")).toBe(false);
+    await app.press("id:fixture-zh");
+    await app.waitUntil(()=>diagnostic().includes("项目队列暂停"));
+  });
+
   test("changes the goal in place, and hides the conversation until a box is pressed", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:direction-canvas-node-G");

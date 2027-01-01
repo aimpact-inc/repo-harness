@@ -16,11 +16,15 @@ import { decodeDocsRemoteMismatch, decodeDocsTree, OPERATOR_DOCS_TREE_KIND, type
 import { githubRemoteRepository } from '../../core/board/source';
 import type { DevActivitySnapshotV2 } from '../../core/dev-activity/types';
 import { withoutRepositorySelectingGitEnv, spawnGit } from '../git/runner';
+import { boundedMap } from '../dev-activity/collector';
+import { withGitSlot } from '../process-budget';
 import { readRepoHarnessRegistryStrictSnapshot, type RepoHarnessRegisteredRepo } from '../repo-registry';
 import { DocsReadError, DocsReader, validDocsRef } from './docs-reader';
 import { keepObservation, readRepository, startObservationLoop, type RepositoryObservation } from '../observation-loop';
 
 export const DOCS_COLLECT_INTERVAL_MS = 60_000;
+export const DOCS_LEASE_MS = 10 * 60_000;
+const DOCS_COLLECT_CONCURRENCY = 2;
 /** Retry delay while Dev Activity has no first cycle, so the docs do not wait a full interval for it. */
 const DOCS_PENDING_RETRY_MS = 1_000;
 const REMOTE_TIMEOUT_MS = 5_000;
@@ -44,6 +48,9 @@ export interface DocsCollectorOptions {
   readonly timeout_ms?: number;
   readonly git_bin?: string;
   readonly now?: () => Date;
+  /** Keep resident `git cat-file` readers only for repositories leased by `read()`. */
+  readonly on_demand?: boolean;
+  readonly lease_ms?: number;
 }
 
 export interface DocsCollectorHandle {
@@ -99,7 +106,20 @@ function readFailure(error: unknown): DocsPlainReason {
 /** Collect at start, then every interval after the previous cycle settles. Cycles never overlap. */
 export function startDocsCollector(options: DocsCollectorOptions): DocsCollectorHandle {
   const env = options.env ?? process.env;
+  const onDemand = options.on_demand === true;
+  const leaseMs = options.lease_ms ?? DOCS_LEASE_MS;
   const readers = new Map<string, DocsReader>();
+  const leases = new Map<string, number>();
+  let knownRegisteredIds: ReadonlySet<string> | null = null;
+  let demandResolved = !onDemand;
+  let releaseDemand: (() => void) | null = null;
+  const firstCycleAfter = onDemand ? new Promise<void>((resolve) => { releaseDemand = resolve; }) : undefined;
+  const ensureDemanded = () => {
+    if (demandResolved) return;
+    demandResolved = true;
+    releaseDemand?.();
+    releaseDemand = null;
+  };
   let activityPending = false;
 
   const retire = (id: string) => { readers.get(id)?.close(); readers.delete(id); };
@@ -111,7 +131,9 @@ export function startDocsCollector(options: DocsCollectorOptions): DocsCollector
     const source = activity.repositories.find(entry => entry.repository_id === repo.id);
     // Only GitHub names the default branch; Dev Activity's local fallback is not used.
     if (!source?.github || !source.default_branch) return unavailable('default_branch_unknown');
-    const urls = await remoteUrls(repo.path, env, options.git_bin);
+    const urls = options.git_bin
+      ? await remoteUrls(repo.path, env, options.git_bin)
+      : await withGitSlot(() => remoteUrls(repo.path, env, undefined), signal).catch(() => null);
     // close() ran during the await: start no process and no scan. No later await comes before reader.start().
     if (signal.aborted || urls === null) return unavailable('docs_reader_unavailable');
     const github = source.github.toLowerCase();
@@ -150,32 +172,51 @@ export function startDocsCollector(options: DocsCollectorOptions): DocsCollector
     cycle: async ({ signal }) => {
       let repos: readonly RepoHarnessRegisteredRepo[];
       try { repos = readRepoHarnessRegistryStrictSnapshot({ env }).repos; }
-      catch { return { state: 'observed', value: { registry: 'failed' } }; }
+      catch { knownRegisteredIds = null; return { state: 'observed', value: { registry: 'failed' } }; }
+      knownRegisteredIds = new Set(repos.map(repo => repo.id));
+      const nowMs = performance.now();
+      if (onDemand) {
+        for (const [id, until] of leases) if (until <= nowMs) leases.delete(id);
+      }
+      const targetRepos = onDemand ? repos.filter(repo => leases.has(repo.id)) : repos;
       const activity = options.read_dev_activity();
-      activityPending = activity.collected_at === null;
+      activityPending = activity.collected_at === null && targetRepos.length > 0;
       const next = new Map<string, DocsRepositoryCache>();
-      const collected = await Promise.all(repos.map(async (repo) => ({ id: repo.id, cache: await collectRepository(repo, activity, signal) })));
+      const collected = await boundedMap(targetRepos, DOCS_COLLECT_CONCURRENCY, async (repo) => ({ id: repo.id, cache: await collectRepository(repo, activity, signal) }));
       for (const entry of collected) next.set(entry.id, entry.cache);
-      // A repository that left the registry keeps no reader.
+      // A repository that left the registry or whose lease expired keeps no reader.
       for (const id of [...readers.keys()]) if (signal.aborted || !next.has(id)) retire(id);
-      return { state: 'observed', value: { registry: 'ok', repositories: next, complete: true } };
+      return { state: 'observed', value: { registry: 'ok', repositories: next, complete: !onDemand } };
     },
     // Keep rule: a cycle that throws keeps the last cache; its trees keep their own collection time.
     keep: keepObservation,
     // A cycle that throws before its first success reads as pending, as it did on main.
     failure: 'docs_pending',
     interval_ms: () => (activityPending ? Math.min(options.interval_ms ?? DOCS_COLLECT_INTERVAL_MS, DOCS_PENDING_RETRY_MS) : options.interval_ms ?? DOCS_COLLECT_INTERVAL_MS),
+    first_cycle_after: firstCycleAfter,
   });
   return Object.freeze({
     read: (repositoryId: string): DocsRepositoryCache => {
+      if (onDemand) {
+        leases.set(repositoryId, performance.now() + leaseMs);
+        ensureDemanded();
+        if (knownRegisteredIds !== null && !knownRegisteredIds.has(repositoryId)) {
+          return { state: 'unavailable', reason: 'repository_not_found' };
+        }
+        const state = loop.read();
+        const hasEntry = state.state === 'observed' && state.value.registry === 'ok' && state.value.repositories.has(repositoryId);
+        if (!hasEntry) loop.wake();
+      }
       const read = readRepository(loop.read(), repositoryId, 'docs_pending');
       return 'value' in read ? read.value : { state: 'unavailable', reason: read.reason };
     },
-    settled: loop.settled,
+    settled: () => (demandResolved ? loop.settled() : Promise.resolve()),
     close: async () => {
       // Closing the readers fails their pending requests, so a long first listing does not hold shutdown.
       for (const id of [...readers.keys()]) retire(id);
-      await loop.close();
+      const closing = loop.close();
+      ensureDemanded();
+      await closing;
     },
   });
 }

@@ -12,6 +12,7 @@ import {
   decodeEnvironmentChatAccepted,
   decodeEnvironmentChatMessageRequest,
   decodeEnvironmentChatView,
+  decodeEnvironmentChatHistory,
   ENVIRONMENT_CHAT_RUNTIME_IDS,
   ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
   ENVIRONMENT_DOC_ZONES,
@@ -1027,6 +1028,59 @@ describe('environment chat routes', () => {
 
     h.recheck = () => [WARN];
     expect((await recheckOf((await start()).session_id)).recheck).toEqual({ action_id: REPAIR.id, state: 'passed', collected_at: '2026-12-10T00:00:00.000Z' });
+  });
+
+  test('native history lists only recorded current-profile identities and opens a bounded read-only transcript', async () => {
+    const h = await startChat(() => {});
+    const root = join(h.harnessHome, 'operator', 'environment-chat');
+    const path = '/api/v1/environment/chat/history';
+    const post = (body: unknown, headers: Record<string,string> = {}) => fetch(h.server.url + path, {
+      method:'POST', headers:{'Content-Type':'application/json','X-Repo-Harness-Write-Token':h.server.write_token,...headers},body:JSON.stringify(body),
+    });
+    expect((await fetch(h.server.url+path)).status).toBe(405);
+    expect(await errorCode(await post({}, {'X-Repo-Harness-Write-Token':'wrong'}))).toEqual([403,'write_token_invalid']);
+    expect(await errorCode(await post({}, {Origin:h.server.url}))).toEqual([403,'origin_not_allowed']);
+    expect(await errorCode(await post({}, {'Sec-Fetch-Site':'same-origin'}))).toEqual([403,'origin_not_allowed']);
+    expect(await errorCode(await post({path:'/external'}))).toEqual([400,'invalid_body']);
+    expect(decodeEnvironmentChatHistory(await (await post({})).json())).toMatchObject({ complete:true,sessions:[] });
+    expect(existsSync(root)).toBe(false);
+
+    const seed = (base: string, sid: string) => {
+      const dir=join(base,sid);
+      mkdirSync(dir,{recursive:true});
+      const record={protocol:1,session_id:sid,runtime:'claude',model:null,native_session_id:'synthetic-native-reference'};
+      writeFileSync(join(dir,'session.json'),JSON.stringify(record));
+      const turns=[{turn_id:randomUUID(),source:'typed',action_id:null,prompt:'Historical synthetic prompt',state:'running',
+        cleanup:'pending',launch:'pending',reply:'Historical synthetic reply',tools:[],recheck:null}];
+      writeFileSync(join(dir,'turns.json'),JSON.stringify(turns));
+      return {dir, turns};
+    };
+    const sid=randomUUID(), foreign=randomUUID(), linked=randomUUID(), malformed=randomUUID();
+    const seeded=seed(root,sid);
+    const foreignRoot=join(h.home,'other-profile','operator','environment-chat');
+    const foreignRecord=seed(foreignRoot,foreign);
+    if(process.platform!=='win32')symlinkSync(foreignRecord.dir,join(root,linked));
+    mkdirSync(join(root,malformed));writeFileSync(join(root,malformed,'session.json'),'{');
+    const bytes=readFileSync(join(seeded.dir,'turns.json'),'utf8');
+    const listResponse=await post({});
+    expect(listResponse.status).toBe(200);
+    const listText=await listResponse.text();
+    expect(decodeEnvironmentChatHistory(JSON.parse(listText))).toEqual({protocol:1,kind:'repo-harness.environment-chat-history',complete:false,sessions:[{session_id:sid,runtime:'claude'}]});
+    for (const value of ['synthetic-native-reference','Historical synthetic prompt','Historical synthetic reply',h.home,foreign,linked,malformed]) expect(listText).not.toContain(value);
+    const read=await post({session_id:sid});
+    expect(read.status).toBe(200);
+    expect(decodeEnvironmentChatView(await read.json())).toMatchObject({session_id:sid,active_turn:null,pending_seat_tiers_turn:null,
+      turns:[{turn_id:seeded.turns[0]!.turn_id,state:'failed',cleanup:'unknown',launch:'unknown',prompt:'Historical synthetic prompt'}]});
+    expect(await errorCode(await post({session_id:foreign}))).toEqual([404,'session_not_found']);
+    expect(await errorCode(await post({session_id:linked}))).toEqual([404,'session_not_found']);
+    expect(await errorCode(await post({session_id:malformed}))).toEqual([404,'session_not_found']);
+    expect(await errorCode(await post({session_id:sid,extra:true}))).toEqual([400,'invalid_body']);
+    expect(readFileSync(join(seeded.dir,'turns.json'),'utf8')).toBe(bytes);
+    expect(h.opened).toHaveLength(0);
+    expect(h.ran).toHaveLength(0);
+    expect(existsSync(operatorAuditPath({HOME:h.home,REPO_HARNESS_HOME:h.harnessHome}))).toBe(false);
+    expect(()=>decodeEnvironmentChatHistory({protocol:1,kind:'repo-harness.environment-chat-history',complete:true,
+      sessions:[{session_id:sid,runtime:'claude',prompt:'not allowed'}]})).toThrow('environment_chat_invalid');
   });
 
   test('the chat routes are POST-only writes and the view is GET-only', async () => {

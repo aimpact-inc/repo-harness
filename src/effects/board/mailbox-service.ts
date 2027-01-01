@@ -1626,6 +1626,27 @@ export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort
   ) => Promise<void>;
 }
 
+/** Board wake hints are observations only. The canonical source cycle separately
+ * verifies and admits work; no write authority or native binding leaves here. */
+export async function readPmWorkWakeClaims(
+  store: MailboxStore, readScope: ReturnType<typeof createPmDisplayScopeReader>,
+  registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1,
+  signal: AbortSignal, isClosed: () => boolean,
+): Promise<readonly string[]> {
+  if(isClosed()||signal.aborted)return [];
+  return await readScope(registrationId,signal,(scope,project)=>{
+    if(isClosed()||signal.aborted||scope.repository_id!==repositoryId||project.checkout!==repoRoot)return [];
+    return store.readPmMailboxRoute(scope).state==='logical_active'?
+      [...new Set(observedPmWork(repositoryId,project.github,board,store.listPmWorkerBindings(repositoryId)).flatMap(({worker,work})=>{
+        const current=store.findActiveTarget(worker.seat.assignment_id,worker.seat.session_id);
+        const claim=board.items.find(item=>item.number===work.issue)?.claim;
+        return !store.hasPmWork(scope,work)&&!!current&&sameMailboxSeatBinding(current.seat,worker.seat)
+          &&current.hc_address===worker.hc_address&&current.native_session_id===worker.native_session_id
+          &&claim?.status==='active'&&claim.role==='writer'?[claim.url]:[];
+      }))]:[];
+  })??[];
+}
+
 export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsPort>(
   env: NodeJS.ProcessEnv = process.env,
   options: MailboxServiceOptions<T> = {},
@@ -1647,6 +1668,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
   let closed = false;
   const closing = new AbortController();
   let readExecutionSlots: ExecutionSlotReader;
+  const readPmDisplayScope = createPmDisplayScopeReader(env);
   let nextPmRetention = 0;
   const retirePmConversation = (active: MailboxStore) => {
     if (Date.now() < nextPmRetention) return;
@@ -1702,7 +1724,6 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       }
     };
     const readTargets = createConversationReader(activeStore, env);
-    const readPmDisplayScope = createPmDisplayScopeReader(env);
     const activeServer = createServer((socket) => {
       attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, (op, result) => {
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
@@ -1762,18 +1783,8 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     paths,
     get bbsCache() { return closed ? null : bbsCache; },
     hasPmNote(scope, note) { return closed || openStore.hasPmNote(scope, note); },
-    async newPmWorkClaims(registrationId,repositoryId,repoRoot,board,signal) {
-      if(closed||signal.aborted)return [];
-      const project=await verifiedPmInputScope(registrationId,env,signal);
-      if(closed||signal.aborted||!project||project.scope.repository_id!==repositoryId||project.checkout!==repoRoot)return [];
-      return project.withCurrent(scope=>openStore.readPmMailboxRoute(scope).state==='logical_active'?
-        [...new Set(observedPmWork(repositoryId,project.github,board,openStore.listPmWorkerBindings(repositoryId)).flatMap(({worker,work})=>{
-          const current=openStore.findActiveTarget(worker.seat.assignment_id,worker.seat.session_id);
-          const claim=board.items.find(item=>item.number===work.issue)?.claim;
-          return !openStore.hasPmWork(scope,work)&&!!current&&sameMailboxSeatBinding(current.seat,worker.seat)
-            &&current.hc_address===worker.hc_address&&current.native_session_id===worker.native_session_id
-            &&claim?.status==='active'&&claim.role==='writer'?[claim.url]:[];
-        }))]:[])??[];
+    newPmWorkClaims(registrationId,repositoryId,repoRoot,board,signal) {
+      return readPmWorkWakeClaims(openStore,readPmDisplayScope,registrationId,repositoryId,repoRoot,board,signal,()=>closed);
     },
     pmSources:{
       workers:project=>closed?[]:project.withCurrent(scope=>openStore.readPmMailboxRoute(scope).state==='logical_active'?openStore.listPmSourceWorkers(scope.repository_id):[])??[],

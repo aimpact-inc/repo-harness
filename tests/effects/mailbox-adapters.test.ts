@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
 import { MAILBOX_FEEDBACK_SENDER } from '../../src/core/board/mailbox';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { mailboxClientRequest } from '../../src/effects/board/mailbox-client';
@@ -101,6 +102,37 @@ function register(env: NodeJS.ProcessEnv, role: 'worker' | 'orchestrator' | 'gat
 }
 
 describe('rh mail CLI and mailbox MCP server', () => {
+  test('the mailbox MCP CLI negotiates an SDK-supported protocol before mailbox access', async () => {
+    const offered = '2099-01-01';
+    const child = spawn(process.execPath, ['--smol', CLI, 'mail', 'mcp'], {
+      env: baseEnv(makeHome()), stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    const response = await new Promise<{ id: number; result?: { protocolVersion: string } }>((resolve, reject) => {
+      let text = '';
+      const timer = setTimeout(() => reject(new Error('MCP initialize timed out')), 5_000);
+      child.once('error', error => { clearTimeout(timer); reject(error); });
+      child.once('exit', code => { clearTimeout(timer); reject(new Error(`MCP exited before initialize (${code})`)); });
+      child.stdout!.setEncoding('utf8');
+      child.stdout!.on('data', (chunk: string) => {
+        text += chunk;
+        const newline = text.indexOf('\n');
+        if (newline === -1) return;
+        clearTimeout(timer);
+        try { resolve(JSON.parse(text.slice(0, newline))); } catch (error) { reject(error); }
+      });
+      child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+        protocolVersion: offered, capabilities: {}, clientInfo: { name: 'fixture', version: '1' },
+      } }) + '\n');
+    });
+    try {
+      expect(response.id).toBe(1);
+      expect(response.result?.protocolVersion).toBe(LATEST_PROTOCOL_VERSION);
+      expect(SUPPORTED_PROTOCOL_VERSIONS).toContain(response.result?.protocolVersion ?? '');
+      expect(response.result?.protocolVersion).not.toBe(offered);
+    } finally { child.stdin!.end(); }
+  });
+
   test('read, send and ack use the Supervisor service, and the orchestrator thread is refused when supplied', async () => {
     const home = makeHome();
     const env = baseEnv(home);

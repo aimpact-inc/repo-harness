@@ -1,7 +1,7 @@
 import type { PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
 import { PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { cleanup, List, Scroll, openUrl, platform, Text, View } from "nsh";
-import type { PmInputReceipt, PmThreadEntry, PmInputEffects, PmInputDistillation } from "@rh/core/board/pm-input-result";
+import type { PmInputReceipt, PmThreadEntry, PmInputEffects, PmInputDistillation, PmInputSettlement } from "@rh/core/board/pm-input-result";
 import { boardContext } from "@rh/core/operator/pm-chat";
 import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
 import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
@@ -94,6 +94,37 @@ function ReceiptStatus(props: { readonly receipt: PmInputReceipt }) {
       </If>
     </View>
   );
+}
+
+/** Read-only diagnostic for the pinned, current identity's earliest unknown outcome. */
+function ParkedUnknown(props: { readonly receipt: PmInputReceipt; readonly settlement: Extract<PmInputSettlement, {state:"unknown"}> }) {
+  const investigation = ():OperatorMessageKey => {
+    const result=props.settlement;
+    if(result.cleanup==="unknown")return "pm.thread.parked.cleanup";
+    if(result.reason==="project_effect_unknown")return "pm.thread.parked.effects";
+    if(result.reason==="project_scope_changed_after_submission")return "pm.thread.parked.scope";
+    if(result.reason==="legacy_recovery_source_unverified")return "pm.thread.parked.legacy";
+    if(result.pending || result.reason==="distillation_pending" || result.reason==="distillation_unverified")return "pm.thread.parked.evidence";
+    return "pm.thread.parked.unverified";
+  };
+  const diagnostic = () => {
+    const receipt=props.receipt, result=props.settlement;
+    return JSON.stringify({repository_id:receipt.repository_id,pm_id:receipt.pm_id,seq:receipt.seq,
+      request_id:receipt.request_id,attempt_id:receipt.attempt_id,settled_at:receipt.settled_at,
+      stop_requested_at:receipt.stop_requested_at,reason:result.reason,cleanup:result.cleanup},null,2);
+  };
+  return <View testID="pm-unknown-parked" class="gap-1">
+    <Text class="text-xs font-semibold text-warning-text">{t("pm.thread.parked.title")}</Text>
+    <Text class="text-xs text-muted-foreground">{t("pm.thread.parked.body")}</Text>
+    <Text testID="pm-unknown-investigation" class="text-xs text-foreground">{t(investigation())}</Text>
+    <Text class="text-xs text-muted-foreground">{t("pm.thread.parked.refresh")}</Text>
+    <Text class="text-xs text-muted-foreground">{t("pm.thread.parked.request",{id:props.receipt.request_id})}</Text>
+    <Text class="text-xs text-muted-foreground">{t("pm.thread.parked.attempt",{id:props.receipt.attempt_id??""})}</Text>
+    <Text class="text-xs text-muted-foreground">{t("pm.thread.parked.recorded",{time:props.receipt.settled_at??""})}</Text>
+    <View class="items-start">
+      <CopyButton testID="pm-unknown-copy" size="sm" variant="ghost" label={t("pm.thread.parked.copy")} value={diagnostic()} />
+    </View>
+  </View>;
 }
 
 function SettlementEvidence(props: { readonly receipt: PmInputReceipt }) {
@@ -359,6 +390,12 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
   let visible=true;
   cleanup(()=>{visible=false;});
   const canSelectQuote = (id:string) => props.board !== null && (id === GOAL || props.board.entries.some(entry=>entry.id===id) || props.board.notes.some(note=>note.id===id));
+  const parked = () => {
+    const current=chat.view(),receipt=current?.first_unresolved;
+    if(chat.unread()||!current||current.blocked_by_other_identity||!receipt||receipt.repository_id!==current.repository_id
+      ||receipt.pm_id!==current.pm_id||receipt.state!=="unknown"||receipt.settlement?.state!=="unknown")return null;
+    return receipt.settlement;
+  };
   const tooLong = () => pmChatTooLong(chat.draft());
   const canSend = () => !chat.busy() && (chat.pending() !== null || (!chat.unread() && chat.view() !== null && !tooLong() && pmChatText(chat.draft()) !== ""));
   const send = () => void chat.send().then((sent) => { if (sent && visible) props.onSelect?.(null); });
@@ -402,6 +439,9 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
           <View testID="pm-first-unresolved" class="gap-1 border-b border-border pb-2">
             <Text class="text-xs text-muted-foreground">{t("pm.thread.earliest")}</Text>
             <ReceiptStatus receipt={receipt()} />
+            <If when={parked()}>
+              {(result) => <ParkedUnknown receipt={receipt()} settlement={result()} />}
+            </If>
             <If when={!chat.view()?.entries.some(({ receipt: row }) => row.seq === receipt().seq)}>
               <SettlementEvidence receipt={receipt()} />
             </If>
