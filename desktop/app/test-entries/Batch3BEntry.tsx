@@ -529,7 +529,7 @@ function Batch3BTestRoot() {
             </View>
             <ToolsPage snapshot={setupReady() ? SAMPLE_SETUP : null} loading={!setupReady()} failedReason={null}
               refreshFailed={false} repository={{id:toolsProject(),label:"repo-harness"}}
-              projectDeclarations={toolsReceipt() === "a" ? {protocol:1,kind:"project_tool_declarations",repository_id:REPO_ID,claude_skill_folders:["project-only-skill"],claude_mcp:[{id:"project-mcp",hostname:"project.example.com"}]} : {protocol:1,kind:"project_tool_declarations",repository_id:"repo_b",claude_skill_folders:[],claude_mcp:[]}}
+              projectDeclarations={toolsReceipt() === "a" ? {protocol:1,kind:"project_tool_declarations",repository_id:REPO_ID,claude_skill_folders:["project-only-skill"],claude_mcp:[{id:"project-mcp",hostname:"project.example.com"}],codex_skill_folders:["codex-project-skill"],codex_mcp:[{id:"codex-project-mcp",hostname:"codex.example.com"}]} : {protocol:1,kind:"project_tool_declarations",repository_id:"repo_b",claude_skill_folders:[],claude_mcp:[],codex_skill_folders:[],codex_mcp:[]}}
               onOpenEnvironment={() => tab.set("environment")} />
           </If>
 
