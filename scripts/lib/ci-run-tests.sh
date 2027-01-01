@@ -291,7 +291,8 @@ _ci_build_runtime_bundles_if_selected() {
   if grep -qsE 'hook-entry\.js|seedGlobalPackageFixture' -- "$@"; then
     (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && bun run build:hook-bundle) || return $?
   fi
-  if grep -qsE 'loadOarProcessBundle|operator/oar-pm-brain|runOarPmBrain|oar-process\.js|oar-process-NOTICE\.txt' -- "$@"; then
+  # The architecture model names dist/oar-process.js, so an export of this repository's own nodes needs the file.
+  if grep -qsE 'loadOarProcessBundle|operator/oar-pm-brain|runOarPmBrain|oar-process\.js|oar-process-NOTICE\.txt|archcontext-nodes-v2' -- "$@"; then
     (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && bun run build:oar-process-bundle) || return $?
   fi
   return 0
