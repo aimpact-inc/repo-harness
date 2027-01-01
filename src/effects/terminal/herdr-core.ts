@@ -368,6 +368,11 @@ export function hcRun(input: {
   return terminalSummary(hc('run', [...args, '--', ...input.argv], options));
 }
 
+/** The login shell of this machine in a new terminal without a parent. hc removes the terminal when the shell ends. */
+export async function hcOpenShellAsync(input: { readonly labels: HcLabels; readonly cwd: string }, options: HerdrCoreOptions = {}): Promise<HcTerminalSummary> {
+  return terminalSummary(await invokeAsync('hc', ['run', '--json', '--bg', '--no-parent', '--rm', ...labelArgs(input.labels), '--cwd', input.cwd], options));
+}
+
 export interface HcListOptions extends HerdrCoreOptions {
   /** `--all`: finished terminals too, not only live ones. */
   readonly all?: boolean;

@@ -333,10 +333,11 @@ are refused.
 
 ### Desktop conversation
 
-The owner approved two rights for the native Desktop. The first shows the
+The owner approved three rights for the native Desktop. The first shows the
 visible messages of the current orchestrator and worker sessions of one
 registered repository. The second sends ordinary feedback, started by the user,
-to the current orchestrator of that repository. No seat gets a new right.
+to the current orchestrator of that repository. The third opens a login shell in
+the registered checkout and ends it. No seat gets a new right.
 
 The Operator exchanges the Supervisor key for a conversation grant, separate
 from the home grant. The grant lasts at most five minutes and names one
@@ -419,6 +420,14 @@ view. A `busy` or `audit_unavailable` refusal happens before focus and allows a
 deliberate retry. A missing confirmation leaves the focus result uncertain and
 is not retried. The owner gives any authority or direct input in the focused
 pane.
+
+A shell is for the owner. It is not a seat, a recipient or a focus target, and
+the mailbox service does not know it. Only a user action opens or ends one, with
+the live grant and write access to the repository. The request names no program,
+directory or address. The Operator lists only the terminals with its shell label
+and the registry id of that checkout, and it ends only a terminal on that list
+after it reads the two labels again. The end of the grant ends the view of a
+shell, not the shell.
 
 ### Orchestrator input evidence and restart authority
 
