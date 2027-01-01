@@ -1522,6 +1522,24 @@ ${catalog}`, { mode: 0o755 });
     expect([retired.status,retired.stdout,JSON.parse(retired.stderr).error]).toEqual([1,'','seat_retired']);
   });
 
+  test('unchanged retired seat on a disabled host cannot block edits to current seats', async () => {
+    const retired = { runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['gh', 'mcp', 'net', 'read', 'shell', 'tasks'] } as const;
+    const council = { runtime: 'agy', model: 'gemini-4-carbon-high', effort: null, advisor_model: null, tools: ['net', 'read', 'shell'], fleet: [] } as const;
+    const harness = await startHarness({ agents: PANE_AGENTS, seats: { ...DEFAULT_SEATS_CONFIG, orchestrator: retired, council } });
+    const { revision, ...section } = (await seats(harness)).config;
+    const active = { ...section.reviewer, advisor_model: null };
+    const worker = newWorkerSeat({ runtime: 'claude', model: 'sonnet', effort: 'high' });
+    const response = await post(harness, { expected_revision: revision, seats: { ...section, reviewer: active, workers: only(worker) } }, 'seats');
+    expect(response.status).toBe(200);
+    const { revision: nextRevision, ...saved } = (await seats(harness)).config;
+    expect(saved.orchestrator).toEqual(section.orchestrator);
+    expect(saved.council).toEqual(section.council);
+    expect(saved.workers).toEqual(only(worker));
+    const denied = await post(harness, { expected_revision: nextRevision, seats: { ...saved, reviewer: { ...saved.reviewer, runtime: 'agy', model: 'gemini-4-carbon-high', effort: null } } }, 'seats');
+    expect(denied.status).toBe(422);
+    expect((await denied.json()).error.code).toBe('seat_runtime_not_enabled');
+  });
+
   test('settings GET and the browser decoder serve the cached pool, with a stale mark and no free model id in the pool', async () => {
     const freeModel = 'custom/private-settings-model';
     const freeWorker = newWorkerSeat({ runtime: 'pi', model: freeModel, effort: null });

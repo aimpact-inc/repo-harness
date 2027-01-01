@@ -23,7 +23,7 @@ import {
 } from '../../../core/board/seats-dispatch/seat-overrides';
 import {
   AgySeatSettingsError, DEFAULT_SEATS_CONFIG, SEAT_RUNTIMES, SEAT_SCAFFOLD_SUB_AGENTS,
-  agyEffortValid, allSeatIds, decodeSeatsConfig, getSeatConfig, isRoleSeatId,
+  agyEffortValid, allSeatIds, changedSeatFields, decodeSeatsConfig, getSeatConfig, isRoleSeatId,
   retiredSeatModelField, seatConfigField, seatHostId, seatModelShapeValid, seatRequiresEnabledHost, seatTakesFleet, seatsConfigInvalidMessage, withSeatConfig, workerSeatIds,
   type AgyCatalogModel, type RoleSeatId, type SeatConfigV1, type SeatId, type SeatModelV1, type SeatRoutingV1, type SeatRuntime,
   type SeatsConfigV1, type SeatsRangesV1, type SeatsSettingsResultV1,
@@ -659,7 +659,13 @@ export async function applySeatsSettings(
       } else {
         for (const id of options.edit_seat === undefined ? options.check_seats ?? seatIds : [options.edit_seat]) {
           const seat = getSeatConfig(requested, id);
-          if (seat !== null) checkSeat(id, seat, enabled, requireCatalog.has(id));
+          const prior = getSeatConfig(previous, id);
+          // Retired control seats remain exact historical settings. An unrelated active-seat
+          // update must not require their disabled host to be re-enabled. A deliberate edit
+          // is still subject to the same validation, as is every current Worker/Review seat.
+          const unchangedRetired = (id === 'orchestrator' || id === 'council') && options.edit_seat === undefined
+            && (prior === null || seat === null ? prior === seat : changedSeatFields(prior, seat).length === 0);
+          if (!unchangedRetired && seat !== null) checkSeat(id, seat, enabled, requireCatalog.has(id));
         }
       }
       if (catalog !== null) for (const { id, seat } of agyChecks) checkAgyEffort(id, seat, catalog);

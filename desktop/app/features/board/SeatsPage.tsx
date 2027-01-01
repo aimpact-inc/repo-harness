@@ -1300,7 +1300,7 @@ export function SeatsSaveBar(props: { readonly form: SeatsSettingsForm }) {
       .filter((entry) => !entry.enabled)
       .map((entry) => ({
         runtime: entry.id,
-        seats: allSeatIds(d).filter((id) => {
+        seats: allSeatIds(d).filter(currentSeat).filter((id) => {
           const cfg = getSeatConfig(d, id);
           return cfg !== null && cfg.runtime === entry.id && seatRequiresEnabledHost(id, cfg);
         }),
