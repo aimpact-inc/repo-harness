@@ -254,49 +254,52 @@ needs:
       - id: feature-tree
         name: "功能树"
       - id: project-docs
-        name: "项目文档"
+        name: "查阅有效规格、决定和项目资料"
+        story: "负责人从项目找到当前适用的需求规格、ADR 与仍有实际用途的项目资料，不误把临时过程或旧快照当作当前事实。"
+        scenarios:
+          - id: current-spec
+            name: "找到现行需求与决定"
+            given: "项目中有当前需求规格和 ADR"
+            when: "负责人从项目资料打开对应内容"
+            then: "能读到实际现行文件，区分正式决定和其他资料；不能读取的来源不冒充已核实内容"
       - id: arch-map
-        name: "架构图"
+        name: "理解架构与判断改动影响"
         features:
-          - id: arch-modules
-            name: "模块图"
-            features:
-              - id: module-detail
-                name: "看一个模块"
-                features:
-                  - id: module-duties
-                    name: "它负责什么"
-                  - id: module-callers
-                    name: "谁用它，它用谁"
-                  - id: module-tests
-                    name: "有哪些测试"
-                  - id: module-docs
-                    name: "相关的决定和文档"
-              - id: module-list
-                name: "模块清单"
-              - id: module-board-links
-                name: "白板的决定落在哪里"
-              - id: module-pr-impact
-                name: "PR 会碰到哪些模块"
-              - id: module-changes
-                name: "今天改了哪些模块"
-          - id: arch-layers
-            name: "分层图"
-            features:
-              - id: layer-deps
-                name: "各层谁依赖谁"
-              - id: layer-violations
-                name: "标出越界的依赖"
-          - id: arch-sequence
-            name: "时序图"
-          - id: arch-topology
-            name: "拓扑图"
-          - id: arch-history
-            name: "架构历史"
+          - id: module-pr-impact
+            name: "看改动影响、风险与架构演变"
+            replaces:
+              - {id: module-board-links, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: module-changes, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: layer-violations, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: arch-history, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+            story: "负责人和 PM 从白板决定或 PR 的实际改动判断涉及哪些架构边界、证据与风险，并可对照真实 Git 历史。"
+            scenarios:
+              - id: change-impact
+                name: "找到实际改动涉及的模块"
+                given: "项目已有架构事实，GitHub PR 或白板条目有真实关联"
+                when: "负责人查看改动的架构影响"
+                then: "能定位相关模块和链接，识别近期改动、相关测试及越界依赖；无证据的关联不显示为已确认"
+              - id: compare-history
+                name: "对照两个实际版本"
+                given: "项目存在可读取的两个架构版本及其 Git 来源"
+                when: "负责人选中版本比较"
+                then: "能看到实际模块、关系和变化；来源不可读时说明缺失，不编造历史，也不依赖永久保存的旧人读快照"
           - id: arch-docs-update
             name: "一键更新架构文档"
           - id: architecture-model-first-view
             name: "在 APP 查阅现行架构，不维护重复的静态文档"
+            replaces:
+              - {id: arch-modules, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: module-detail, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: module-duties, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: module-callers, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: module-tests, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: module-docs, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: module-list, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: arch-layers, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: layer-deps, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: arch-sequence, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+              - {id: arch-topology, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
             story: "负责人在 APP 理解当前产品架构和相关决策，PM 与 Worker 从同一架构事实读到所需信息，不再维护另一套人读生成文档。"
             scenarios:
               - id: scenario-1
@@ -309,6 +312,11 @@ needs:
                 given: "PM 已提炼仍有价值的内容，并完成已确认归属的旧生成文档退休"
                 when: "重新执行正式架构更新或安装"
                 then: "APP 和 Agent 仍能读取当前架构，过时的人读生成文档不再出现，人工决定与有效规格不丢失"
+              - id: inspect-structure
+                name: "理解当前结构和关系"
+                given: "项目已有当前架构事实及有效决定"
+                when: "负责人查看模块清单并选择一个模块、它所在的层、调用流程或系统关系"
+                then: "可辨认模块职责、上下游、依赖方向、相关测试及有效决定；这些视图来自同一现行架构，缺失和过期事实明确显示"
             excludes:
               - "在当前仓库永久保存旧架构快照或重复的人读视图"
               - "自动删除用户编辑或尚未确认归属的文件"
@@ -750,26 +758,27 @@ needs:
     journey:
       - id: step-1
         step: "选一个已确定的用户目标和旅程"
-        features: [persona-journey-brief]
+        features: [isolated-persona-tester]
       - id: step-2
         step: "让不同使用习惯的 Tester 独立尝试，真实记录何时放弃"
-        features: [isolated-persona-tester, persona-abandonment]
+        features: [isolated-persona-tester]
       - id: step-3
         step: "看每一步的漏斗和摩擦证据，找出更简单的办法"
-        features: [journey-friction-funnel, behavior-simplification]
+        features: [behavior-simplification]
       - id: step-4
         step: "修改后独立重跑同一验收场景，确认简化有价值"
         features: [journey-retest]
     features:
-      - id: persona-journey-brief
-        name: "按功能树的用户目标选不同 Persona 和验收场景"
       - id: isolated-persona-tester
-        name: "隔离的视觉 Tester 只看正常用户界面，不知道答案"
-      - id: persona-abandonment
-        name: "真实模拟不同耐心的用户，遇到摩擦可以放弃"
-      - id: journey-friction-funnel
-        name: "分 Persona 看各步完成、求助、重试、放弃和未知的证据"
+        name: "用不同 Persona 独立尝试用户旅程，只看正常界面、遇到摩擦可以放弃"
+        story: "按功能树的用户目标选择验收旅程，Tester 不知道答案，独立使用正常视觉界面，按自己的耐心决定继续或放弃。"
+        replaces:
+          - {id: persona-journey-brief, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
+          - {id: persona-abandonment, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
       - id: behavior-simplification
-        name: "从行为和架构证据提出减步骤、减等待和更简单机制的方案"
+        name: "从观察的漏斗、摩擦和架构证据提出减步骤、减等待或更简单的机制"
+        story: "分 Persona 观察各步完成、求助、重试、放弃和未知，区分实际观察和假设，建议减少可避免的摩擦。"
+        replaces:
+          - {id: journey-friction-funnel, at: 925b121ea16b2ac0e8685c84e72338112eaed52c}
       - id: journey-retest
         name: "用独立对照重跑验证简化，不把模拟当真实转化率"
