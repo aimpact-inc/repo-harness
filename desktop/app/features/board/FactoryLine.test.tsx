@@ -1,0 +1,114 @@
+import { describe, expect, open, test, type OpenOptions, type StubResponse } from "nsh/test";
+import { projectBoardDay, type BoardDayV1, type DayPullRequestV1 } from "@rh/core/board/day";
+import { translate } from "../../i18n";
+
+const DAY = "http://127.0.0.1:43123/api/v1/repositories/repo_0123456789abcdef/board/day?date=2027-01-01";
+const HEAD = "a".repeat(40);
+const at = (hour: number, minute = 0) => new Date(2027, 0, 1, hour, minute).toISOString();
+const pull = (number: number, fields: Partial<DayPullRequestV1> = {}): DayPullRequestV1 => ({
+  number, title: `Title ${number}`, issues: [], created_at: at(8), merged_at: null, closed_at: null, commits: [], reviews: [],
+  comments: { truncated: false, comments: [] }, truncated: [], ...fields,
+});
+const FAILED = pull(1, { commits: [{ oid: HEAD, authored_at: at(8), observed_at: at(8), checks: [
+  { id: "1", name: "Required / CI", started_at: at(9), completed_at: at(10), result: "failed" },
+] }] });
+const MERGED = pull(2, { merged_at: at(11), closed_at: at(11) });
+const day = (until: string, pulls: readonly DayPullRequestV1[] = [FAILED, MERGED]): BoardDayV1 => projectBoardDay({
+  repository: "o/r", from: at(0), to: until, observed_at: until, pulls, pulls_truncated: false, launches: [], merged: null, day_finished: false,
+});
+const ok = (value: BoardDayV1): StubResponse => ({ headers: { etag: `"${value.to}"` }, body: value });
+const refused = (code: string): StubResponse => ({ status: 503, body: { error: { code, message: "private detail", next_action: "private" } } });
+const openLine = async (reply: () => StubResponse, options: OpenOptions = {}) => {
+  const asked = { count: 0 };
+  const app = await open("./FactoryLine.fixture.tsx", {
+    platform: "macos", width: 920, height: 1600, clock: { time: new Date(2027, 0, 1, 12) },
+    network: { [DAY]: () => { asked.count += 1; return reply(); } }, ...options,
+  });
+  return { app, asked };
+};
+
+describe("the Line on Progress", () => {
+  test("the list stays first and reads no day; the Line shows a failed check, an unknown agent and no released word", async () => {
+    const { app, asked } = await openLine(() => ok(day(at(12))));
+    expect(app.shows("id:board-parents-filter")).toBe(true);
+    expect(asked.count).toBe(0);
+    await app.press("id:board-view-line");
+    await app.waitFor("id:line-card-1");
+    expect(app.shows("id:board-parents-filter")).toBe(false);
+    const card = app.texts("id:line-card-1").join("\n");
+    expect(card).toContain(translate("en", "line.blocked.check", { checks: "Required / CI" }));
+    expect(card).toContain(translate("en", "line.agent.unknown"));
+    expect(app.shows("id:line-art-1-bug")).toBe(true);
+    expect(app.texts("id:line-count-test")).toEqual(["1"]);
+    expect(app.texts("id:line-count-merged")).toEqual(["1"]);
+    await app.press("id:zh");
+    const said = app.texts().join("\n");
+    for (const word of ["开工", "执行位", "assignment", "session", "lease"]) expect(said).not.toContain(word);
+  });
+
+  test("play starts before the first event, moves the cards and stops at the end", async () => {
+    const { app } = await openLine(() => ok(day(at(12))));
+    await app.press("id:board-view-line");
+    await app.waitFor("id:line-card-1");
+    await app.press("id:line-play");
+    await app.wait(200);
+    expect(app.shows("id:line-empty")).toBe(true);
+    // 08:00 to 11:00 is 7.5 s at speed 1.
+    await app.wait(4_000);
+    expect(app.texts("id:line-count-build")).toEqual(["1"]);
+    expect(app.texts("id:line-count-test")).toEqual(["1"]);
+    expect(app.texts("id:line-count-merged")).toEqual(["0"]);
+    await app.wait(8_000);
+    expect(app.texts("id:line-clock")).toEqual(["12:00"]);
+    expect(app.texts("id:line-count-merged")).toEqual(["1"]);
+    expect(app.texts("id:line-play").join("")).toContain(translate("en", "line.play"));
+  });
+
+  test("a new read moves the latest time forward and leaves a chosen time alone", async () => {
+    let now = at(12);
+    const { app } = await openLine(() => ok(day(now)));
+    await app.press("id:board-view-line");
+    await app.waitFor("id:line-card-1");
+    now = at(13);
+    await app.wait(31_000);
+    expect(app.texts("id:line-clock")).toEqual(["13:00"]);
+    await app.press("id:line-play");
+    await app.wait(2_000);
+    await app.press("id:line-play");
+    const chosen = app.texts("id:line-clock");
+    expect(chosen).not.toEqual(["13:00"]);
+    now = at(14);
+    await app.wait(31_000);
+    expect(app.texts("id:line-clock")).toEqual(chosen);
+    await app.press("id:line-live");
+    expect(app.texts("id:line-clock")).toEqual(["14:00"]);
+  });
+
+  test("one followed card keeps only its own events in the log, and Escape shows all again", async () => {
+    const { app } = await openLine(() => ok(day(at(12))));
+    await app.press("id:board-view-line");
+    await app.waitFor("id:line-card-1");
+    const log = () => app.texts("id:line-log").join("");
+    expect(log()).toContain("#1");
+    await app.press("id:line-card-2");
+    expect(log()).not.toContain("#1");
+    expect(log()).toContain("#2");
+    expect(app.shows("id:line-unfollow")).toBe(true);
+    await app.keyboard.press("Escape");
+    expect(app.shows("id:line-unfollow")).toBe(false);
+    expect(log()).toContain("#1");
+  });
+
+  test("a first read in progress, a failed read and a cut read are said in words", async () => {
+    let reply = refused("day_pending");
+    const { app } = await openLine(() => reply);
+    await app.press("id:board-view-line");
+    await app.waitFor(`text:${translate("en", "line.loading")}`);
+    reply = refused("day_read_failed");
+    await app.waitFor(`text:${translate("en", "line.reason.day_read_failed")}`);
+    expect(app.texts().join("\n")).not.toContain("private");
+    reply = ok(day(at(12), [pull(1, { truncated: ["checks"] })]));
+    await app.wait(31_000);
+    expect(app.texts("id:line-cut")).toEqual([translate("en", "line.cut.some", { count: 1 })]);
+  });
+});

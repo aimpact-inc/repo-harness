@@ -66,8 +66,9 @@ export { OPERATOR_RUNTIME_STATUS_PATH, OPERATOR_DEV_ACTIVITY_PATH, OPERATOR_REPO
 import { handleArchitectureRead } from './architecture-reads';
 import { createEnvironmentRead, OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH } from './environment-reads';
 export { OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH };
-import { createProgressRead, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE } from './progress-reads';
-export { OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE };
+import { createBoardDayCache } from './board-day-cache';
+import { createProgressRead, OPERATOR_BOARD_DAY_ROUTE, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE } from './progress-reads';
+export { OPERATOR_BOARD_DAY_ROUTE, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE };
 import { createDocsRead, OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE } from './docs-reads';
 export { OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE };
 import { createPageRead, OPERATOR_PAGES_ROUTE, OPERATOR_PAGE_VERSION_ROUTE } from './page-reads';
@@ -117,6 +118,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'environment_chat', method: 'GET', pattern: OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.source, write: false }),
   Object.freeze({ id: 'bot_access', method: 'GET', pattern: OPERATOR_BOT_ACCESS_PATH, write: false }),
   Object.freeze({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false }),
+  Object.freeze({ id: 'board_day', method: 'GET', pattern: OPERATOR_BOARD_DAY_ROUTE.source, write: false }),
   Object.freeze({ id: 'board_seats', method: 'GET', pattern: OPERATOR_BOARD_SEATS_ROUTE.source, write: false }),
   Object.freeze({ id: 'board_parents', method: 'GET', pattern: OPERATOR_BOARD_PARENTS_ROUTE.source, write: false }),
   Object.freeze({ id: 'docs_tree', method: 'GET', pattern: OPERATOR_DOCS_TREE_ROUTE.source, write: false }),
@@ -689,7 +691,11 @@ export async function startOperatorServer(
     isClosed,
     readMap: options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const),
   };
-  const readProgress = createProgressRead(boardReads);
+  const readProgress = createProgressRead(boardReads, createBoardDayCache({
+    env: boardEnvironment,
+    repository: resolveRegisteredRepoPath,
+    changed: id => JSON.stringify(home.activity().items.flatMap(item => item.repository_id === id && item.pull_request !== null ? [item.pull_request] : [])),
+  }));
   const readDocs = createDocsRead(
     readDocsCache,
     maxConcurrency, timeoutMs, isClosed,

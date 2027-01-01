@@ -93,7 +93,7 @@ The approved mockup is [software-factory.html](../design/operator-console/mockup
 
 - Grid / breakpoints: desktop only, from the app minimum of 920 × 620.
 - Campus: the picture fills the page. The repository list is top right, the last events are bottom right, and the scale controls are bottom left. Full screen hides the navigation.
-- Line: the agents stand on top of the board. Six columns are under one conveyor belt.
+- Line: the agents stand on top of the board. Four columns are under one conveyor belt. Request and Needs you come when they have a source with times.
 - The timeline is at the same place in both views.
 - Key components and hierarchy: needs you, then stuck or no data, then moving work, then finished work.
 

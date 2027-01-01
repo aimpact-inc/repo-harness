@@ -116,6 +116,7 @@ describe('operator structural write boundary', () => {
       'environment_chat',
       'bot_access',
       'board',
+      'board_day',
       'board_seats',
       'board_parents',
       'docs_tree',

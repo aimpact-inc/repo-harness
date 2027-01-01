@@ -70,6 +70,7 @@ import {
 } from "./board-api";
 import { TaskMap, TaskMapTabs, type TaskMapMode } from "./TaskMap";
 import { TaskDrawer } from "./TaskDrawer";
+import { FactoryLine } from "./FactoryLine";
 
 const INFLIGHT_PREVIEW = 4;
 const SKILL_UPDATE_COMMAND = "rh update";
@@ -158,6 +159,7 @@ export function BoardPage(props: BoardPageProps) {
   const boardQuery = signal("");
   const inflightExpanded = signal(false);
   const shippedOpen = signal(false);
+  const view = signal<"list" | "line">("list");
 
   const parentsRead = signal<{ readonly key: string; readonly read: BoardParentsRead } | null>(
     null,
@@ -283,6 +285,19 @@ export function BoardPage(props: BoardPageProps) {
       <QuestionsSection origin={props.origin} repositoryId={activeRepoId()} refreshTick={props.refreshTick} />
 
       <If when={place() === null}>
+        <Tabs value={view()} onValueChange={(next) => view.set(next === "line" ? "line" : "list")}>
+          <TabsList accessibilityLabel={t("board.view.label")}>
+            <TabsTrigger value="list">{t("board.view.list")}</TabsTrigger>
+            <TabsTrigger value="line" testID="board-view-line">{t("board.view.line")}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </If>
+
+      <If when={place() === null && view() === "line"}>
+        <FactoryLine origin={props.origin} repositoryId={listRepository()} />
+      </If>
+
+      <If when={place() === null && view() === "list"}>
         <View class="gap-4">
           <View class="flex-row flex-wrap items-center justify-between gap-3">
             <Text class="text-lg font-semibold text-foreground">{t("board.subject.title")}</Text>
