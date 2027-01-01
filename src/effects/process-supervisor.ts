@@ -226,6 +226,7 @@ async function superviseTarget(options: SupervisorOptions, expensiveLock: Expens
   if (!parentIsAlive(options.parentPid)) throw new Error('helper caller exited before supervised process start');
   const launcherResultPath = `${options.metadataPath}.launcher.json`;
   const child = spawn(process.execPath, [
+    '--smol',
     PROCESS_GROUP_LAUNCHER,
     ...PROCESS_GROUP_LAUNCHER_PREFIX_ARGS,
     '--result', launcherResultPath,

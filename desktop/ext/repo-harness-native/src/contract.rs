@@ -57,7 +57,7 @@ pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
         let paths = bun.parent().map(Path::to_path_buf).into_iter().chain(std::env::split_paths(&path));
         cmd.env("PATH", std::env::join_paths(paths).map_err(io::Error::other)?);
     }
-    cmd.args(["--no-env-file", "--no-install", if cfg!(windows) { "--config=NUL" } else { "--config=/dev/null" }]);
+    cmd.args(["--smol", "--no-env-file", "--no-install", if cfg!(windows) { "--config=NUL" } else { "--config=/dev/null" }]);
     cmd.arg(entry);
     Ok(cmd)
 }

@@ -14,31 +14,14 @@ import * as os from 'os';
 import { basename, dirname, join, resolve } from 'path';
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
-import { PACKAGE_ROOT } from '../installer/package-root';
 import { shellQuote } from '../../core/shell-quote';
-import { runDoctor, type CheckStatus, type DoctorPorts, type DoctorReport, type DoctorTarget } from './doctor';
-import {
-  formatManagedHookProjectionMismatch,
-  runStatus,
-  type StatusReport,
-} from './status';
+import type { CheckStatus, DoctorPorts, DoctorReport, DoctorTarget } from './doctor';
+import type { StatusReport } from './status';
 import type { InstallTargetSpec } from './install';
 import { stripRepoHarnessManagedHooks } from '../../core/adoption/managed-hook-config';
-import { planAdoption } from '../../effects/adoption/plan';
 import type { AdoptionPlan } from '../../core/adoption/operations';
-import { isRepoHarnessSourceCheckout } from '../../effects/source-checkout';
-import { resolveToolingBashBin, type ProtectedHelperFileAccess } from '../../effects/runtime/protected-helper-platform';
-import { resolveRepoRoot } from '../hook/runtime';
-import { openHostConfigGate, piRulesPrecedenceConflict, resolveUserConfigFile } from '../../effects/host-config/gate';
-import {
-  GLOBAL_RULES_EDITED,
-  globalContextRecords,
-  GLOBAL_RULES_UNBALANCED,
-  globalContextPath,
-  globalRuntimeContextHosts,
-  inspectGlobalContext,
-  type GlobalContextInspection,
-} from '../installer/global-context';
+import type { ProtectedHelperFileAccess } from '../../effects/runtime/protected-helper-platform';
+import type { GlobalContextInspection } from '../installer/global-context';
 
 export type InitHookTarget = InstallTargetSpec;
 export type InitHookStatus = 'ok' | 'attention' | 'blocked';
@@ -284,7 +267,7 @@ function statusChecks(
       : entry.alreadyConfigured
       && entry.projection?.status === 'drift'
       && entry.projection.mismatches.length > 0
-      ? `; projection drift: ${entry.projection.mismatches.map(formatManagedHookProjectionMismatch).join('; ')}`
+      ? `; projection drift: ${entry.projection.mismatches.map((require('./status') as typeof import('./status')).formatManagedHookProjectionMismatch).join('; ')}`
       : '';
     checks.push({
       id: `status.adapter.${id}`,
@@ -364,6 +347,7 @@ function adoptionRefreshCheck(
     };
   }
 
+  const { isRepoHarnessSourceCheckout } = require('../../effects/source-checkout') as typeof import('../../effects/source-checkout');
   if (isRepoHarnessSourceCheckout(report.repo.repoRoot)) {
     return {
       id,
@@ -374,6 +358,7 @@ function adoptionRefreshCheck(
     };
   }
 
+  const { planAdoption } = require('../../effects/adoption/plan') as typeof import('../../effects/adoption/plan');
   const plan = planAdoption({ repoRoot: report.repo.repoRoot, mode: 'standard', apply: false });
   if (plan.summary.plannedTotal === 0) {
     return {
@@ -499,6 +484,15 @@ function globalRulesChecks(
   checkUpdates: boolean,
   actions: ActionLedger,
 ): InitHookCheck[] {
+  const {
+    GLOBAL_RULES_EDITED,
+    globalContextRecords,
+    GLOBAL_RULES_UNBALANCED,
+    globalContextPath,
+    globalRuntimeContextHosts,
+    inspectGlobalContext,
+  } = require('../installer/global-context') as typeof import('../installer/global-context');
+  const { openHostConfigGate, piRulesPrecedenceConflict, resolveUserConfigFile } = require('../../effects/host-config/gate') as typeof import('../../effects/host-config/gate');
   const home = homeDir(env);
   const checks: InitHookCheck[] = [];
   const missing: string[] = [];
@@ -685,6 +679,7 @@ function collectToolingReport(sourceRoot: string, cwd: string, target: InitHookT
   const childEnv = { ...process.env, ...env };
   let bashBin: string;
   try {
+    const { resolveToolingBashBin } = require('../../effects/runtime/protected-helper-platform') as typeof import('../../effects/runtime/protected-helper-platform');
     bashBin = resolveToolingBashBin(childEnv, runtime.platform, runtime.fileAccess);
   } catch (error) {
     return { command: ['bash', ...args], error: error instanceof Error ? error.message : String(error) };
@@ -805,6 +800,7 @@ function legacyAdapterDetail(filePath: string): { readonly legacy: boolean; read
 
 function legacyChecks(cwd: string, home: string, target: InitHookTarget, checkUpdates: boolean, actions: ActionLedger): InitHookCheck[] {
   const ids = ['legacy.project-claude-settings', 'legacy.project-codex-hooks'] as const;
+  const { resolveRepoRoot } = require('../hook/runtime') as typeof import('../hook/runtime');
   const repoRoot = resolveRepoRoot(cwd);
   // Outside a repository, <cwd>/.claude and <cwd>/.codex can be the user-level adapters (cwd = $HOME).
   if (repoRoot === null) {
@@ -897,6 +893,9 @@ export interface SetupCheckBuild {
 
 /** The one `setup check` builder. `runInitHook` returns its report. */
 export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}): SetupCheckBuild {
+  const { PACKAGE_ROOT } = require('../installer/package-root') as typeof import('../installer/package-root');
+  const { runStatus } = require('./status') as typeof import('./status');
+  const { runDoctor } = require('./doctor') as typeof import('./doctor');
   const cwd = resolve(opts.cwd ?? process.cwd());
   const sourceRoot = resolve(opts.sourceRoot ?? PACKAGE_ROOT);
   const target = opts.target ?? 'both';

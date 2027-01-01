@@ -1178,13 +1178,19 @@ describe('registry-bound CLI update (#701)', () => {
 });
 
 describe('install command global runtime bootstrap', () => {
-  test('the CLI rejects Bun 1.3.14 before command dispatch', async () => {
+  test('the CLI uses the stable Bun minimum and semver precedence before command dispatch', async () => {
     const originalVersion = process.versions.bun;
-    Object.defineProperty(process.versions, 'bun', { value: '1.3.14', configurable: true, writable: true });
     try {
-      await expect(runCli(['bun', CLI, '--version'])).rejects.toThrow(
-        'repo-harness requires Bun >= 1.4.0; found 1.3.14. Upgrade Bun and retry.',
-      );
+      for (const version of ['1.3.14', '1.4.0-canary', '1.4.0.1', 'not-a-version']) {
+        Object.defineProperty(process.versions, 'bun', { value: version, configurable: true, writable: true });
+        await expect(runCli(['bun', CLI, '--version'])).rejects.toThrow(
+          `repo-harness requires Bun >= 1.4.0; found ${version}. Upgrade Bun and retry.`,
+        );
+      }
+      for (const version of ['1.4.0', '1.4.0+build.1', '1.4.1-canary']) {
+        Object.defineProperty(process.versions, 'bun', { value: version, configurable: true, writable: true });
+        await expect(runCli(['bun', CLI, '--version'])).resolves.toBeUndefined();
+      }
     } finally {
       Object.defineProperty(process.versions, 'bun', { value: originalVersion, configurable: true, writable: true });
     }

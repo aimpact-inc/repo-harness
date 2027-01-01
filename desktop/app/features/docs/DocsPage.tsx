@@ -246,10 +246,21 @@ export function DocsPage(props: DocsPageProps) {
       return;
     }
     const ctrl = new AbortController();
-    void fetchDocsTree(o, rid, ctrl.signal).then((read) => {
-      if (!ctrl.signal.aborted) treeState.set({ repoId: rid, read });
-    });
-    return () => ctrl.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () => {
+      void fetchDocsTree(o, rid, ctrl.signal).then((read) => {
+        if (ctrl.signal.aborted) return;
+        treeState.set({ repoId: rid, read });
+        if (read.state === "unavailable" && read.reason === "docs_pending") {
+          timer = setTimeout(load, 1000);
+        }
+      });
+    };
+    load();
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
   });
 
   const activeTree = computed<DocsRead<DocsTreeV1> | null>(() => {

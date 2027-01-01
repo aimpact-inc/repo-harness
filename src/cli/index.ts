@@ -7,82 +7,37 @@
  */
 
 import { seatMailboxKey, takeSeatMailboxKey } from '../effects/seat-mailbox-key';
-import { mailboxClientRequest } from '../effects/board/mailbox-client';
-import { CLI_NAME } from '../core/skill-surface/cli-name';
+import { version as PACKAGE_VERSION } from '../../package.json';
+import type { Command } from 'commander';
 import type { RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
-import { hostConfigPaths } from '../effects/host-config/store';
-import { Command, CommanderError } from 'commander';
-import { resolve } from 'path';
-import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, previewRuntimeBlocks, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
-import { desktopInstallerCommand, hasDesktopArchive, isDesktopRuntime } from './installer/desktop';
-import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
-import { prepareHostState, withHostStateLock } from './installer/host-state';
-import { PLUGIN_IDS, type PluginId } from '../core/skill-surface/plugin-manifest';
-import { writeAllSync } from '../effects/write-all-sync';
-import { runInit } from './commands/init';
-import { CLI_VERSION, formatStatus, runStatus } from './commands/status';
-import { formatDoctor, runDoctor, type DoctorPorts } from './commands/doctor';
+import type { InstallCommandOptions, InstallCommandResult } from './commands/install';
+import type { PluginId } from '../core/skill-surface/plugin-manifest';
+import type { DoctorPorts } from './commands/doctor';
+import type { GlobalRuntimeCommandOptions } from './runtime-transaction';
+import type { ReportLanguageFlag } from './installer/global-context';
+import type { InstallProfile } from '../effects/host-config/install-state';
+import type { RetentionPorts } from './commands/retention';
+import { pluginSelected, readRecordedSelection, recordedProfile } from './installer/architecture-selection';
 import { buildSetupCommand } from './commands/setup-check';
-import { buildReviewCommand } from './commands/review';
-import { assertPluginCommandSelected, declareArchitectureSelection, pluginSelected, readRecordedSelection, recordedPlugins, recordedProfile } from './installer/architecture-selection';
-import { assertCommandRunsInEnvironment, declareCommandEnvironment, localOnlyCommandPaths } from './installer/command-environment';
-import { buildHerdrCommand } from './commands/herdr';
-import { buildEventsCommand } from './commands/events';
-import { buildDocsCommand } from './commands/docs';
-import { buildConfigCommand } from './commands/config';
-import { buildMailCommand } from './commands/board/mail';
-import { buildRunCommand } from './commands/run';
-import { buildVerifyCommand } from './commands/verify';
-import { buildProjectProfileCommand } from './commands/project-profile';
-import { buildPublicationCommand } from './commands/publication';
-import { buildAutopilotCommand, buildOwnerCommand } from './commands/autopilot';
-import { buildBoardCommand } from './commands/board';
-import { buildAskCommand } from './commands/board/ask';
-import { buildPageCommand } from './commands/page';
-import { attentionWatchDoctorCheck } from '../effects/board/attention-inbox/attention-watch';
-import { readLocalRepositoryId } from '../effects/board/github-reads';
-import { recordLifecycleEvents } from '../effects/board/board-snapshot/lifecycle-index';
-import { isOwnerNotifyConfigured } from '../effects/board/attention-inbox/owner-inbox';
-import { buildMergeOutcomeUnknownNotifyEvent } from '../core/board/attention-inbox/owner-inbox';
-import { githubRemoteRepository } from '../core/board/source';
-import { attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-board-ports';
-import { buildFleetCommand } from './commands/fleet';
-import { buildBotsCommand } from './commands/bots';
-import { buildOperatorCommand } from './commands/operator';
-import { buildWorktreesCommand } from './commands/worktrees';
-import { buildSeatsCommand } from './commands/seats';
-import { buildCatchUpCommand } from './commands/catch-up';
-import { buildQuotaCommand } from './commands/quota';
-import { buildCapacityCommand } from './commands/capacity';
-import { buildRulesCommand } from './commands/rules';
-import { buildArchCommand } from './commands/arch';
-import { buildArchitectureDebtCommand } from './commands/architecture-debt';
-import { buildArchitectureFitnessCommand, buildArchitectureSnapshotDiffCommand } from './commands/architecture-fitness';
-import { buildArchitectureProjectionCommand } from './commands/architecture-projection';
-import { buildArchitectureSliceCommand } from './commands/architecture-slice';
-import { buildModuleCommand } from './commands/module';
-import { buildRefactorCommand } from './commands/refactor';
-import { buildRetentionCommand, type RetentionPorts } from './commands/retention';
-import { formatSecurityScan, recordReviewedFindings, runSecurityScan, SecurityReviewError } from './commands/security';
-import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime } from './commands/global-runtime';
-import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
-import { formatRetiredPluginSkillPreview, formatRetiredWazaHostSurfaceEntry, installStateStatus, previewRetiredPluginSkills, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
-import { formatRetiredPiProviderPreview, planRetiredPiProvider } from './installer/pi-package';
-import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES, type InstallProfile } from '../effects/host-config/install-state';
-import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
-import { runAdoptionPlan } from './commands/adoption-plan';
-import { buildCommandsCommand, recordCommandPlugin } from './commands/commands';
-import { assertAdapterTarget, assertTarget, assertLocation, assertAdoptionMode } from './commands/validators';
-import { registerArchitecturePlugin, runGlobalRuntimeBootstrap, runTransactionalRuntimeRefresh, runTransactionalSelectionProjection, type GlobalRuntimeCommandOptions } from './runtime-transaction';
-import { runCandidateRuntimeReconciliation } from './candidate-runtime-reconciliation';
+import { MIN_BUN_VERSION, bunVersionIsSupported } from './commands/package-version';
 
 // The recorded selection, read once per process. Core reaches the architecture code only through the ports.
 const recordedSelection = readRecordedSelection();
-if (pluginSelected(recordedSelection, 'architecture')) registerArchitecturePlugin();
-else declareArchitectureSelection(recordedSelection);
+let architectureSelectionInitialized = false;
+export function ensureArchitectureSelection(): void {
+  if (architectureSelectionInitialized) return;
+  architectureSelectionInitialized = true;
+  if (pluginSelected(recordedSelection, 'architecture')) {
+    (require('./runtime-transaction') as typeof import('./runtime-transaction')).registerArchitecturePlugin();
+  } else {
+    (require('./installer/architecture-selection') as typeof import('./installer/architecture-selection')).declareArchitectureSelection(recordedSelection);
+  }
+}
 
 /** A plugin command stays in help; its handler checks the selection before any probe or write, then loads the plugin code. */
 function pluginCommand(command: Command, id: PluginId, name: string = command.name()): Command {
+  const { recordCommandPlugin } = require('./commands/commands') as typeof import('./commands/commands');
+  const { assertPluginCommandSelected } = require('./installer/architecture-selection') as typeof import('./installer/architecture-selection');
   recordCommandPlugin(command, id);
   return command.hook('preAction', () => assertPluginCommandSelected(recordedSelection, id, name));
 }
@@ -97,8 +52,17 @@ export const CLI_PORTS: {
   readonly retention: RetentionPorts;
 } = {
   doctor: {
-    attentionWatchCheck: (cwd) => attentionWatchDoctorCheck(attentionHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
-    localOnlyCommands: () => localOnlyCommandPaths(buildProgram()),
+    attentionWatchCheck: (cwd) => {
+      const { attentionWatchDoctorCheck } = require('../effects/board/attention-inbox/attention-watch') as typeof import('../effects/board/attention-inbox/attention-watch');
+      const { attentionHostPorts } = require('../effects/terminal/herdr-board-ports') as typeof import('../effects/terminal/herdr-board-ports');
+      const { readLocalRepositoryId } = require('../effects/board/github-reads') as typeof import('../effects/board/github-reads');
+      const { githubRemoteRepository } = require('../core/board/source') as typeof import('../core/board/source');
+      return attentionWatchDoctorCheck(attentionHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null));
+    },
+    localOnlyCommands: () => {
+      const { localOnlyCommandPaths } = require('./installer/command-environment') as typeof import('./installer/command-environment');
+      return localOnlyCommandPaths(buildProgram());
+    },
   },
   retention: {
     rotatingLogs: [],
@@ -120,6 +84,7 @@ class TargetedAdapterFailure extends Error {
 }
 
 function assertAdapterInstallProfile(env: NodeJS.ProcessEnv): void {
+  const { readInstallState } = require('./installer/install-profile') as typeof import('./installer/install-profile');
   if (readInstallState(env)?.profile === 'cloud') {
     throw new Error('The cloud profile has no hook adapters. Run rh install --profile local to install hooks.');
   }
@@ -131,6 +96,12 @@ function runTargetedAntigravityUpdate(
   runAdapters: (transaction: string) => InstallCommandResult,
   profile: InstallProfile,
 ): InstallCommandResult {
+  const { hostConfigPaths } = require('../effects/host-config/store') as typeof import('../effects/host-config/store');
+  const { formatHostConfigPreview } = require('./commands/install') as typeof import('./commands/install');
+  const { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers } = require('./installer/codegraph-retirement') as typeof import('./installer/codegraph-retirement');
+  const { prepareHostState } = require('./installer/host-state') as typeof import('./installer/host-state');
+  const { formatRetiredWazaHostSurfaceEntry, retireWazaHostSurfaces, withHostConfigTransaction } = require('./installer/install-profile') as typeof import('./installer/install-profile');
+  const { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } = require('./installer/targets/antigravity') as typeof import('./installer/targets/antigravity');
   assertCodegraphRetirementGate(env, 'antigravity', { profile });
   prepareHostState(env);
   const retirement = planAntigravitySeatAgentUpdate('antigravity', env);
@@ -154,6 +125,69 @@ function runTargetedAntigravityUpdate(
 }
 
 export function buildProgram(): Command {
+  ensureArchitectureSelection();
+  const { Command } = require('commander') as typeof import('commander');
+  const { mailboxClientRequest } = require('../effects/board/mailbox-client') as typeof import('../effects/board/mailbox-client');
+  const { CLI_NAME } = require('../core/skill-surface/cli-name') as typeof import('../core/skill-surface/cli-name');
+  const { hostConfigPaths } = require('../effects/host-config/store') as typeof import('../effects/host-config/store');
+  const { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, previewRuntimeBlocks, resolveOverrides, runInstall, runUninstall } = require('./commands/install') as typeof import('./commands/install');
+  const { desktopInstallerCommand, hasDesktopArchive, isDesktopRuntime } = require('./installer/desktop') as typeof import('./installer/desktop');
+  const { adapterCodegraphGateHosts, assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } = require('./installer/codegraph-retirement') as typeof import('./installer/codegraph-retirement');
+  const { prepareHostState, withHostStateLock } = require('./installer/host-state') as typeof import('./installer/host-state');
+  const { PLUGIN_IDS } = require('../core/skill-surface/plugin-manifest') as typeof import('../core/skill-surface/plugin-manifest');
+  const { writeAllSync } = require('../effects/write-all-sync') as typeof import('../effects/write-all-sync');
+  const { runInit } = require('./commands/init') as typeof import('./commands/init');
+  const { formatStatus, runStatus } = require('./commands/status') as typeof import('./commands/status');
+  const { formatDoctor, runDoctor } = require('./commands/doctor') as typeof import('./commands/doctor');
+  const { buildReviewCommand } = require('./commands/review') as typeof import('./commands/review');
+  const { recordedPlugins } = require('./installer/architecture-selection') as typeof import('./installer/architecture-selection');
+  const { assertCommandRunsInEnvironment, declareCommandEnvironment } = require('./installer/command-environment') as typeof import('./installer/command-environment');
+  const { buildHerdrCommand } = require('./commands/herdr') as typeof import('./commands/herdr');
+  const { buildEventsCommand } = require('./commands/events') as typeof import('./commands/events');
+  const { buildDocsCommand } = require('./commands/docs') as typeof import('./commands/docs');
+  const { buildConfigCommand } = require('./commands/config') as typeof import('./commands/config');
+  const { buildMailCommand } = require('./commands/board/mail') as typeof import('./commands/board/mail');
+  const { buildRunCommand } = require('./commands/run') as typeof import('./commands/run');
+  const { buildVerifyCommand } = require('./commands/verify') as typeof import('./commands/verify');
+  const { buildProjectProfileCommand } = require('./commands/project-profile') as typeof import('./commands/project-profile');
+  const { buildPublicationCommand } = require('./commands/publication') as typeof import('./commands/publication');
+  const { buildAutopilotCommand, buildOwnerCommand } = require('./commands/autopilot') as typeof import('./commands/autopilot');
+  const { buildBoardCommand } = require('./commands/board') as typeof import('./commands/board');
+  const { buildAskCommand } = require('./commands/board/ask') as typeof import('./commands/board/ask');
+  const { buildPageCommand } = require('./commands/page') as typeof import('./commands/page');
+  const { recordLifecycleEvents } = require('../effects/board/board-snapshot/lifecycle-index') as typeof import('../effects/board/board-snapshot/lifecycle-index');
+  const { isOwnerNotifyConfigured } = require('../effects/board/attention-inbox/owner-inbox') as typeof import('../effects/board/attention-inbox/owner-inbox');
+  const { buildMergeOutcomeUnknownNotifyEvent } = require('../core/board/attention-inbox/owner-inbox') as typeof import('../core/board/attention-inbox/owner-inbox');
+  const { attentionHostPorts, boardHostPorts } = require('../effects/terminal/herdr-board-ports') as typeof import('../effects/terminal/herdr-board-ports');
+  const { buildFleetCommand } = require('./commands/fleet') as typeof import('./commands/fleet');
+  const { buildBotsCommand } = require('./commands/bots') as typeof import('./commands/bots');
+  const { buildOperatorCommand } = require('./commands/operator') as typeof import('./commands/operator');
+  const { buildWorktreesCommand } = require('./commands/worktrees') as typeof import('./commands/worktrees');
+  const { buildSeatsCommand } = require('./commands/seats') as typeof import('./commands/seats');
+  const { buildCatchUpCommand } = require('./commands/catch-up') as typeof import('./commands/catch-up');
+  const { buildQuotaCommand } = require('./commands/quota') as typeof import('./commands/quota');
+  const { buildCapacityCommand } = require('./commands/capacity') as typeof import('./commands/capacity');
+  const { buildRulesCommand } = require('./commands/rules') as typeof import('./commands/rules');
+  const { buildArchCommand } = require('./commands/arch') as typeof import('./commands/arch');
+  const { buildArchitectureDebtCommand } = require('./commands/architecture-debt') as typeof import('./commands/architecture-debt');
+  const { buildArchitectureFitnessCommand, buildArchitectureSnapshotDiffCommand } = require('./commands/architecture-fitness') as typeof import('./commands/architecture-fitness');
+  const { buildArchitectureProjectionCommand } = require('./commands/architecture-projection') as typeof import('./commands/architecture-projection');
+  const { buildArchitectureSliceCommand } = require('./commands/architecture-slice') as typeof import('./commands/architecture-slice');
+  const { buildModuleCommand } = require('./commands/module') as typeof import('./commands/module');
+  const { buildRefactorCommand } = require('./commands/refactor') as typeof import('./commands/refactor');
+  const { buildRetentionCommand } = require('./commands/retention') as typeof import('./commands/retention');
+  const { formatSecurityScan, recordReviewedFindings, runSecurityScan, SecurityReviewError } = require('./commands/security') as typeof import('./commands/security');
+  const { installAntigravityRuntime } = require('./commands/global-runtime') as typeof import('./commands/global-runtime');
+  const { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES } = require('./installer/global-context') as typeof import('./installer/global-context');
+  const { formatRetiredPluginSkillPreview, formatRetiredWazaHostSurfaceEntry, installStateStatus, previewRetiredPluginSkills, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, rollbackInstallSelection, withHostConfigTransaction } = require('./installer/install-profile') as typeof import('./installer/install-profile');
+  const { formatRetiredPiProviderPreview, planRetiredPiProvider } = require('./installer/pi-package') as typeof import('./installer/pi-package');
+  const { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES } = require('../effects/host-config/install-state') as typeof import('../effects/host-config/install-state');
+  const { antigravitySeatAgentUpdateItems, planAntigravitySeatAgentUpdate } = require('./installer/targets/antigravity') as typeof import('./installer/targets/antigravity');
+  const { runAdoptionPlan } = require('./commands/adoption-plan') as typeof import('./commands/adoption-plan');
+  const { buildCommandsCommand } = require('./commands/commands') as typeof import('./commands/commands');
+  const { assertAdapterTarget, assertTarget, assertLocation, assertAdoptionMode } = require('./commands/validators') as typeof import('./commands/validators');
+  const { runGlobalRuntimeBootstrap, runTransactionalRuntimeRefresh, runTransactionalSelectionProjection } = require('./runtime-transaction') as typeof import('./runtime-transaction');
+  const { runCandidateRuntimeReconciliation } = require('./candidate-runtime-reconciliation') as typeof import('./candidate-runtime-reconciliation');
   const program = new Command();
   program
     .name(CLI_NAME)
@@ -640,6 +674,21 @@ export function buildProgram(): Command {
   return program;
 }
 
+/**
+ * The mailbox MCP command can start without loading the full command catalog.
+ * The Supervisor uses the one registered board command, which owns PM composition.
+ */
+async function tryResidentFastPath(args: readonly string[]): Promise<boolean> {
+  if (recordedProfile(recordedSelection) === 'cloud') return false;
+  if (args.length === 2 && args[0] === 'mail' && args[1] === 'mcp') {
+    const { startMailboxMcpStdio } = await import('./commands/board/mailbox-mcp');
+    await startMailboxMcpStdio(process.env);
+    return true;
+  }
+
+  return false;
+}
+
 export async function runCli(argv: string[] = process.argv): Promise<void> {
   const bunVersion = process.versions.bun;
   if (!bunVersionIsSupported(bunVersion)) {
@@ -649,9 +698,10 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
   }
   const args = argv.slice(2);
   if (args.length === 1 && (args[0] === '--version' || args[0] === '-V')) {
-    console.log(CLI_VERSION);
+    console.log(PACKAGE_VERSION);
     return;
   }
+  if (await tryResidentFastPath(args)) return;
   await buildProgram().parseAsync(argv);
 }
 
@@ -660,9 +710,9 @@ if (import.meta.main) {
   try {
     await runCli(process.argv);
   } catch (err) {
-    const e = err as { exitCode?: number; message?: string };
+    const e = err as { exitCode?: number; message?: string; name?: string };
     // Commander already printed its own parse and help messages. Every other error prints here, also one with an exitCode.
-    if (!(err instanceof CommanderError) && e.message) console.error(e.message);
+    if (e.name !== 'CommanderError' && e.message) console.error(e.message);
     process.exit(typeof e.exitCode === 'number' ? e.exitCode : 1);
   }
 }

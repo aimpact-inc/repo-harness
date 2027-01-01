@@ -28,6 +28,7 @@ import { parseSkillSurfaceCatalog } from '../../src/core/skill-surface/catalog';
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
 import { agyProbeEnvOverlay } from '../../src/effects/board/seats-catalog';
 import { agyCatalogScript } from '../helpers/agy-cli-fixture';
+import { recordPluginSelection } from '../helpers/install-ownership';
 
 function snapshot(collectedAt: string): SetupSnapshotV2 {
   return projectSetupSnapshot({
@@ -131,6 +132,22 @@ setInterval(() => {}, 1000);
     const after = runs;
     await Bun.sleep(30);
     expect(runs).toBe(after);
+  });
+
+  test('on-demand mode runs no child until first read', async () => {
+    let runs = 0;
+    const run: SetupProcessRunner = async () => {
+      runs++;
+      return ok(snapshot(new Date().toISOString()));
+    };
+    const collector = startSetupCollector({ run_process: run, interval_ms: 60_000, on_demand: true });
+    try {
+      await Bun.sleep(30);
+      expect(runs).toBe(0);
+      expect(collector.read().status).toBe('unavailable');
+      await until(() => collector.read().status === 'ready');
+      expect(runs).toBe(1);
+    } finally { await collector.close(); }
   });
 
   test('probes agent runtimes after setup check in the same cycle and keeps the last good probe', async () => {
@@ -331,6 +348,49 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
     expect(projected.fleet.map(role => [role.name, role.description, role.model, role.effort])).toEqual(expectedRoles);
     expect(JSON.stringify(projected)).not.toContain('[configured]');
   });
+
+  test('the real setup child initializes only the recorded architecture selection', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-setup-architecture-child-')));
+    const home = join(root, 'home'), cwd = join(root, 'work');
+    const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, BUN_INSTALL: join(home, '.bun') };
+    try {
+      mkdirSync(home, { recursive: true }); mkdirSync(cwd, { recursive: true });
+      const git = (...args: string[]) => {
+        const result = Bun.spawnSync(['git', ...args], { cwd, env });
+        expect(result.exitCode).toBe(0);
+      };
+      git('init', '-q');
+      mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
+      writeFileSync(join(cwd, '.ai/harness/policy.json'), JSON.stringify({ context: { capability_source: 'archcontext' } }));
+      mkdirSync(join(cwd, '.archcontext/model/nodes'), { recursive: true });
+      writeFileSync(join(cwd, '.archcontext/manifest.yaml'), readFileSync(join(import.meta.dir, '../../.archcontext/manifest.yaml')));
+      const node = join(cwd, '.archcontext/model/nodes/capability.apps-web.web.yaml');
+      mkdirSync(join(cwd, 'apps/web'), { recursive: true });
+      writeFileSync(join(cwd, 'apps/web/app.ts'), 'export {};\n');
+      writeFileSync(join(cwd, 'apps/web/AGENTS.md'), '# Fixture\n');
+      writeFileSync(join(cwd, 'apps/web/CLAUDE.md'), '# Fixture\n');
+      writeFileSync(node, [
+        'schemaVersion: archcontext.node/v2', 'id: capability.apps-web.web', 'kind: capability', 'name: web', 'status: active',
+        'summary: Web application shell', 'responsibilities:', '  - Own the web shell', 'source:', '  include:', '    - apps/web/**',
+        'extensions:', '  contractFiles:', '    agents: apps/web/AGENTS.md', '    claude: apps/web/CLAUDE.md',
+        '  lspProfile: typescript-lsp', '  verification:', '    - bun test apps/web', '',
+      ].join('\n'));
+      git('add', '.'); git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'model');
+      const check = async () => {
+        const result = await collectSetupSnapshot({ cwd, env, signal: new AbortController().signal });
+        if (!result.ok) throw new Error(`setup child failed: ${result.reason}`);
+        return result.snapshot.checks.find(entry => entry.id === 'doctor.capability-registry');
+      };
+      const notSelected = await check();
+      expect(notSelected).toMatchObject({ status: 'fail' });
+      // The public snapshot lists failures/upcoming work, not successful checks;
+      // detail is intentionally redacted, so distinguish actual status, not wording.
+      recordPluginSelection(env, ['architecture'], ['architecture'], 'local');
+      expect(await check()).toBeUndefined(); // valid opted-in local authority loads
+      writeFileSync(node, 'schemaVersion: archcontext.node/v2\nid: capability.apps-web.web\nkind: capability\n');
+      expect(await check()).toMatchObject({ status: 'fail' }); // real invalid model still fails
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 120_000);
 
   test('the real child returns a public snapshot from an isolated HOME with fake credentials', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-setup-child-')));

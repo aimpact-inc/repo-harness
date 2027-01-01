@@ -601,3 +601,50 @@ test('board facts: a repository that the registry cycle removes during a long ga
     expect((await fetch(path)).status).toBe(200);
   } finally { await server.close(); rmSync(home, { recursive: true, force: true }); }
 });
+
+test('on-demand board observer avoids spawning the worker until leased and retires it when idle', async () => {
+  const f = fixture();
+  let identified = 0;
+  const ports: BoardObserverPorts = {
+    ...f.ports,
+    async identify(repository, signal) {
+      identified++;
+      return f.ports.identify(repository, signal);
+    },
+  };
+  const observer = startBoardObserver({ ports, clock: f.clock, on_demand: true, idle_retire_ms: 5_000 });
+  try {
+    await f.tick(0);
+    expect([identified, f.worker.spawned.length]).toEqual([0, 0]);
+    expect(observer.parents('repo-a')).toEqual({ state: 'pending' });
+    await until(() => f.worker.spawned.length === 1 && observer.parents('repo-a').state === 'ready');
+    expect(identified).toBe(1);
+    // Advance past the 10-minute lease and the 5-second idle retirement timer.
+    await f.tick(BOARD_LEASE_MS + 30_000);
+    await f.tick(5_000);
+    expect(f.worker.spawned[0]!.killed).toBe(true);
+  } finally { await observer.close(); }
+});
+
+
+test('an active repository lease with no open board keeps its worker; actual idle expiry still retires', async () => {
+  const f=fixture();
+  f.rows([]);
+  const observer=startBoardObserver({ports:f.ports,clock:f.clock,on_demand:true,idle_retire_ms:5_000});
+  try {
+    await f.tick(0);
+    expect(observer.parents('repo-a')).toEqual({state:'pending'});
+    const retains=()=>f.worker.spawned.flatMap(worker=>worker.requests).filter(request=>request.kind==='retain').length;
+    await until(()=>retains()===1);
+    expect(f.worker.spawned[0]!.requests.some(request=>request.kind==='board')).toBe(false);
+    await f.tick(5_000);
+    expect(f.worker.spawned[0]!.killed).toBe(false);
+    await f.tick(30_000);
+    await until(()=>retains()>=2);
+    expect(f.worker.spawned.length).toBe(1);
+    expect(f.worker.spawned[0]!.killed).toBe(false);
+    await f.tick(BOARD_LEASE_MS+30_000);
+    await f.tick(5_000);
+    expect(f.worker.spawned[0]!.killed).toBe(true);
+  } finally { await observer.close(); }
+});

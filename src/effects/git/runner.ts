@@ -12,6 +12,7 @@ import {
   type SpawnSyncOptionsWithStringEncoding,
   type SpawnSyncReturns,
 } from 'node:child_process';
+import { existsSync as gitRunnerExistsSync } from 'node:fs';
 import * as path from 'node:path';
 import {
   currentReadonlyObservation,
@@ -250,6 +251,34 @@ export function resolveGitTimeout(explicit: number | undefined): number {
   return explicit === undefined ? DEFAULT_GIT_TIMEOUT_MS : explicit;
 }
 
+const MACOS_GIT_SHIM = '/usr/bin/git';
+let cachedMacosRealGit: string | null | undefined;
+
+/**
+ * On macOS `/usr/bin/git` is an `xcrun` shim that forks `xcodebuild` on every
+ * invocation. When bare `git` resolves specifically to `/usr/bin/git`, resolve
+ * the underlying git binary once via `xcrun --find git` while leaving custom
+ * PATH shims and explicit `gitBin` / `REPO_HARNESS_GIT_BIN` untouched.
+ */
+function materializeGitExecutable(bin: string, env: NodeJS.ProcessEnv | undefined): string {
+  if (process.platform !== 'darwin' || bin !== 'git') return bin;
+  const pathValue = env?.PATH ?? process.env.PATH ?? '';
+  if (Bun.which('git', { PATH: pathValue }) !== MACOS_GIT_SHIM) return bin;
+  if (cachedMacosRealGit === undefined) {
+    try {
+      const found = execFileSyncRaw('/usr/bin/xcrun', ['--find', 'git'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 3_000,
+      }).trim();
+      cachedMacosRealGit = found !== '' && found !== MACOS_GIT_SHIM && gitRunnerExistsSync(found) ? found : null;
+    } catch {
+      cachedMacosRealGit = null;
+    }
+  }
+  return cachedMacosRealGit ?? bin;
+}
+
 type GitCallFields = { gitBin?: string; direct?: boolean };
 
 function bindGit<T extends GitCallFields & { timeout?: number; env?: NodeJS.ProcessEnv }>(
@@ -260,7 +289,7 @@ function bindGit<T extends GitCallFields & { timeout?: number; env?: NodeJS.Proc
   // Observation policy allows the caller's git name. Re-entering it from the
   // observation executor would loop, so that executor sets direct.
   const observing = direct !== true && currentReadonlyObservation() !== undefined;
-  const bin = observing ? (gitBin?.trim() || 'git') : resolveGitExecutable(gitBin, env);
+  const bin = observing ? (gitBin?.trim() || 'git') : materializeGitExecutable(resolveGitExecutable(gitBin, env), env);
   const childEnv = gitChildEnv(args, env);
   // The values to replace come from the env this child gets, once per call.
   const values = hasProviderToken(childEnv ?? process.env) ? providerTokenValues(childEnv ?? process.env) : [];
@@ -346,7 +375,7 @@ export function spawnGit(args: readonly string[], options: Omit<SpawnOptions, 'c
   const { gitBin, env, cwd, direct: _direct, ...rest } = options;
   const childEnv = gitChildEnv(args, env);
   refuseProviderToken('spawnGit', args, childEnv);
-  const entry = gitEntersDirectory(resolveGitExecutable(gitBin, env), args, cwd);
+  const entry = gitEntersDirectory(materializeGitExecutable(resolveGitExecutable(gitBin, env), env), args, cwd);
   return spawnRaw(entry.bin, entry.argv, { ...rest, cwd: entry.cwd, env: childEnv });
 }
 
@@ -388,7 +417,7 @@ export function gitExecFile(args: readonly string[], options: GitExecAsyncOption
     if (abortSignal?.aborted) { reject(new DOMException('git call aborted', 'AbortError')); return; }
     const childEnv = gitChildEnv(args, env);
     const values = hasProviderToken(childEnv ?? process.env) ? providerTokenValues(childEnv ?? process.env) : [];
-    const entry = gitEntersDirectory(resolveGitExecutable(gitBin, env), args, cwd);
+    const entry = gitEntersDirectory(materializeGitExecutable(resolveGitExecutable(gitBin, env), env), args, cwd);
     const child = spawnRaw(entry.bin, entry.argv, { cwd: entry.cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     watchGitChild(child, {
       timeoutMs: resolveGitTimeout(timeout),

@@ -90,6 +90,10 @@ export interface BoardObserverOptions {
     setTimeout(callback: () => void, ms: number): ReturnType<typeof setTimeout>;
     clearTimeout(timer: ReturnType<typeof setTimeout>): void;
   };
+  /** Observe seat streams and parent lists only for repositories leased by `seats()`, `parents()`, or `board()`. */
+  readonly on_demand?: boolean;
+  /** Retire the resident facts worker after this many idle ms when no board is active. */
+  readonly idle_retire_ms?: number;
 }
 
 function observerPorts(env: NodeJS.ProcessEnv): BoardObserverPorts {
@@ -121,7 +125,7 @@ function observerPorts(env: NodeJS.ProcessEnv): BoardObserverPorts {
 export function spawnBoardWorker(env: NodeJS.ProcessEnv): ChildProcess {
   const workerEnv: NodeJS.ProcessEnv = { ...executionChildEnvironment(env), GH_PROMPT_DISABLED: '1' };
   delete workerEnv.GH_REPO;
-  return spawnRegisteredProcessGroup('operator-board-observer', () => spawn(process.execPath, ['--no-env-file', `--config=${devNull}`, WORKER_ENTRY], {
+  return spawnRegisteredProcessGroup('operator-board-observer', () => spawn(process.execPath, ['--smol', '--no-env-file', `--config=${devNull}`, WORKER_ENTRY], {
     env: workerEnv, stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32', windowsHide: true,
   }));
 }
@@ -187,9 +191,12 @@ async function ownedReads<T extends readonly Promise<unknown>[]>(reads: T, abort
 export function startBoardObserver(options: BoardObserverOptions = {}) {
   const ports = options.ports ?? observerPorts({ ...process.env, ...options.env });
   const clock: NonNullable<BoardObserverOptions['clock']> = options.clock ?? { now: () => new Date(), setTimeout: (callback, ms) => setTimeout(callback, ms), clearTimeout: handle => clearTimeout(handle) };
+  const onDemand = options.on_demand === true;
+  const idleRetireMs = options.idle_retire_ms;
   // Owns the repository children: their streams, timers and reads. The two observation loops own the cycles.
   const lifecycle = new AbortController();
   const states = new Map<string, RepositoryState>();
+  const repoLeases = new Map<string, number>();
   let closeWork: Promise<void> | null = null;
 
   function timer(signal: AbortSignal, callback: () => void, ms: number): CancelTimer {
@@ -365,9 +372,17 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
         return { state: 'unavailable', reason: REGISTRY_FAILURE };
       }
       const byId = new Map(repositories.map(repository => [repository.id, repository]));
+      const now = clock.now().getTime();
+      if (onDemand) {
+        for (const [id, until] of repoLeases) if (until <= now || !byId.has(id)) repoLeases.delete(id);
+      }
       const retired: RepositoryState[] = [];
       for (const [id, state] of states) {
-        if (byId.get(id)?.path === state.repository.path) continue;
+        const samePath = byId.get(id)?.path === state.repository.path;
+        const expiredIdleSeat = onDemand
+          && !repoLeases.has(id)
+          && !(state.cache.state === 'ready' && state.cache.value.seats.length > 0);
+        if (samePath && !expiredIdleSeat) continue;
         // Only a repository that left the registry drops its documents; a new path keeps the same id and document.
         if (!byId.has(id)) dropped.add(id);
         states.delete(id); retired.push(state);
@@ -378,7 +393,10 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       // A close starts no child, so no child timer outlives the observer.
       if (lifecycle.signal.aborted) return { state: 'observed', value: repositories };
       // A child starts in this cycle, so a GET that follows the cycle already finds its state.
-      for (const repository of repositories) if (!states.has(repository.id)) start(repository);
+      for (const repository of repositories) {
+        if (onDemand && !repoLeases.has(repository.id)) continue;
+        if (!states.has(repository.id)) start(repository);
+      }
       return { state: 'observed', value: repositories };
     },
     keep: replaceObservation,
@@ -391,9 +409,24 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
   // read only the published documents; a cycle publishes each entry when its read settles.
   const leases = new Map<string, { readonly repository_id: string; readonly parent: number; until: number }>();
   let worker: Worker | null = null;
+  let idleRetireTimer: CancelTimer | null = null;
   let nextRequest = 0;
   /** The gap after the last settled facts cycle: 30 s, longer below a low GitHub budget. */
   let factsGapMs = FACTS_INTERVAL_MS;
+
+  const cancelIdleRetire = () => {
+    idleRetireTimer?.();
+    idleRetireTimer = null;
+  };
+  const scheduleIdleRetire = () => {
+    cancelIdleRetire();
+    if (idleRetireMs === undefined || worker === null || lifecycle.signal.aborted) return;
+    const target = worker;
+    idleRetireTimer = timer(lifecycle.signal, () => {
+      idleRetireTimer = null;
+      if (worker === target && target.waiting === null) void retire(target);
+    }, idleRetireMs);
+  };
 
   function startWorker(): Worker {
     const child = ports.spawnWorker();
@@ -428,6 +461,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
   /** One request under the deadline. Null: the worker did not start, crashed, wrote an invalid answer or the observer closed. */
   async function ask(request: BoardWorkerQuery, signal: AbortSignal): Promise<BoardWorkerAnswer | 'timeout' | null> {
     if (signal.aborted) return null;
+    cancelIdleRetire();
     let current: Worker;
     // A failed spawn becomes the unavailable answer of each document; the next request tries a new worker.
     try { current = worker ??= startWorker(); } catch { return null; }
@@ -502,17 +536,40 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       if (read.state !== 'observed') { factsGapMs = FACTS_INTERVAL_MS; return { state: 'unavailable', reason: REGISTRY_FAILURE }; }
       const repositories = read.value;
       // With no registered repository the worker does not start.
-      if (repositories.length === 0) { factsGapMs = FACTS_INTERVAL_MS; return { state: 'observed', value: NO_BOARD_DOCUMENTS }; }
+      if (repositories.length === 0) { factsGapMs = FACTS_INTERVAL_MS; scheduleIdleRetire(); return { state: 'observed', value: NO_BOARD_DOCUMENTS }; }
+      const now = clock.now().getTime();
+      if (onDemand) {
+        for (const [id, until] of repoLeases) if (until <= now) repoLeases.delete(id);
+        for (const [key, entry] of leases) if (entry.until <= now) leases.delete(key);
+      }
+      const activeRepositories = onDemand
+        ? repositories.filter(repository => {
+            if (repoLeases.has(repository.id)) return true;
+            if ([...leases.values()].some(entry => entry.repository_id === repository.id)) return true;
+            const seatCache = states.get(repository.id)?.cache;
+            return seatCache?.state === 'ready' && seatCache.value.seats.length > 0;
+          })
+        : repositories;
       // A dropped id stays out of the served set until this cycle publishes a new read for it.
       const registered = new Set(repositories.map(repository => repository.id).filter(id => !dropped.has(id)));
       // Each cycle starts from the previous documents, so a repository that this cycle has not reached keeps its older documents.
       const before = previous.state === 'observed' ? applyFactsRegistry(previous.value, registered) : NO_BOARD_DOCUMENTS;
       const parents = new Map(before.parents);
       const boards = new Map(before.boards);
+      if (onDemand) {
+        const activeIds = new Set(activeRepositories.map(repository => repository.id));
+        for (const id of [...parents.keys()]) if (!activeIds.has(id)) parents.delete(id);
+        for (const key of [...boards.keys()]) if (!activeIds.has(boardRepository(key))) boards.delete(key);
+        if (activeRepositories.length === 0) {
+          factsGapMs = FACTS_INTERVAL_MS;
+          scheduleIdleRetire();
+          return { state: 'observed', value: { parents, boards } };
+        }
+      }
       const published = (): ObservationCycleResult<BoardFactsDocuments, FactsFailure> => ({ state: 'observed', value: { parents: new Map(parents), boards: new Map(boards) } });
       try {
         const rate = await ask({ kind: 'rate_limit' }, signal);
-        for (const repository of repositories) {
+        for (const repository of activeRepositories) {
           const answer = await ask({ kind: 'parents', repo_root: repository.path }, signal);
           // A close ends the cycle here, and the documents that it published stay served.
           if (signal.aborted) return published();
@@ -523,7 +580,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
           publish({ parents: new Map(parents), boards: new Map(boards) });
         }
         const used = new Set<string>();
-        for (const { repository, parent } of observedBoards(repositories, parents, boards)) {
+        for (const { repository, parent } of observedBoards(activeRepositories, parents, boards)) {
           const key = boardKey(repository.id, parent);
           const answer = await ask({ kind: 'board', repo_root: repository.path, parent, key }, signal);
           if (signal.aborted) return published();
@@ -567,10 +624,24 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
     if (state.state !== 'observed' || read.state !== 'observed') return NO_BOARD_DOCUMENTS;
     return applyFactsRegistry(state.value, new Set(read.value.map(repository => repository.id).filter(id => !dropped.has(id))));
   };
+  /** A repository lease activates on-demand seats and parent observation for that repository. */
+  function leaseRepository(repositoryId: string): void {
+    if (!onDemand) return;
+    const hadLease = repoLeases.has(repositoryId);
+    repoLeases.set(repositoryId, clock.now().getTime() + BOARD_LEASE_MS);
+    const reg = registry.read();
+    if (reg.state !== 'observed') return;
+    const repo = reg.value.find(candidate => candidate.id === repositoryId);
+    if (repo === undefined) return;
+    cancelIdleRetire();
+    if (!states.has(repositoryId) && !lifecycle.signal.aborted) start(repo);
+    if (!hadLease) facts.wake();
+  }
   /** A new lease starts the next cycle at once unless a low GitHub budget set the gap. */
   function lease(repositoryId: string, parent: number) {
     const answer = registrationOf(repositoryId);
     if (answer === 'absent' || answer === 'registry_unavailable') return;
+    leaseRepository(repositoryId);
     const key = boardKey(repositoryId, parent), until = clock.now().getTime() + BOARD_LEASE_MS;
     const held = leases.get(key);
     if (held !== undefined) { held.until = until; return; }
@@ -580,8 +651,11 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
 
   return {
     seats(repositoryId: string): BoardSeatsCache {
-      return registrationOf(repositoryId) === 'registry_unavailable' ? { state: 'unavailable', reason: 'registry_unavailable' }
-        : states.get(repositoryId)?.cache ?? { state: 'unavailable', reason: 'repository_not_found' };
+      const registration = registrationOf(repositoryId);
+      if (registration === 'registry_unavailable') return { state: 'unavailable', reason: 'registry_unavailable' };
+      if (registration === 'absent') return { state: 'unavailable', reason: 'repository_not_found' };
+      leaseRepository(repositoryId);
+      return states.get(repositoryId)?.cache ?? { state: 'pending' };
     },
     board(repositoryId: string, parent: number): BoardDocumentCache {
       lease(repositoryId, parent);
@@ -591,6 +665,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       return documents().boards.get(boardKey(repositoryId, parent)) ?? { state: 'pending' };
     },
     parents(repositoryId: string): BoardParentsCache {
+      leaseRepository(repositoryId);
       const registration = registrationOf(repositoryId);
       if (registration === 'registry_unavailable') return { state: 'unavailable', reason: 'registry_unavailable' };
       if (registration === 'absent') return { state: 'unavailable', reason: 'repository_not_found' };
@@ -598,6 +673,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
     },
     close(): Promise<void> {
       if (closeWork !== null) return closeWork;
+      cancelIdleRetire();
       lifecycle.abort();
       const factsClosed = facts.close();
       // The worker answers the request in flight with null, so the facts cycle settles without its deadline.

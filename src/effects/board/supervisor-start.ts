@@ -101,7 +101,7 @@ function spawnSupervisor(env: NodeJS.ProcessEnv, cliArgv: readonly string[]): Ch
   const [command, ...args] = cliArgv;
   // Bun loads .env and bunfig.toml from the cwd, so the service must not start in a checkout.
   // An inherited stream would keep a caller's command substitution open until the service exits.
-  const child = spawn(command!, [...SUPERVISOR_BUN_FLAGS, ...args, 'board', 'supervisor'], {
+  const child = spawn(command!, ['--smol', ...SUPERVISOR_BUN_FLAGS, ...args, 'board', 'supervisor'], {
     cwd: home, env: detachedSupervisorEnvironment(env), detached: true, stdio: 'ignore',
   });
   child.unref();
