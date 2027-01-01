@@ -5,8 +5,6 @@ import { resolve } from 'path';
 import { SeatPaneNameError } from '../../core/board/seats-dispatch/seat-pane-name';
 import { SEAT_OVERRIDES_PROTOCOL, seatOverrideIds, type SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import {
-  COUNCIL_TOOLS,
-  DEFAULT_SEATS_CONFIG,
   LAUNCH_ROLE_SEAT_IDS,
   REVIEW_TOOLS,
   ROUTING_CLASSES,
@@ -16,10 +14,10 @@ import {
   agySeatTools,
   allowedSeatFleetRoles,
   getSeatConfig,
-  isCouncilSeat,
   isReviewSeat,
   isRoleSeatId,
   isSeatId,
+  isCurrentSeatId,
   isWorkerHarness,
   isWorkerSeat,
   seatConfigField,
@@ -178,8 +176,6 @@ function parseCsvOption(value: string, allowEmpty: boolean, code: SeatsConfigura
 function defaultToolsForSeat(id: SeatId, runtime: SeatRuntime): readonly SeatTool[] {
   if (runtime === 'agy') return agySeatTools(id);
   if (isReviewSeat(id)) return REVIEW_TOOLS;
-  if (isCouncilSeat(id)) return COUNCIL_TOOLS;
-  if (id === 'orchestrator') return DEFAULT_SEATS_CONFIG.orchestrator.tools;
   return WORKER_TOOLS;
 }
 
@@ -220,7 +216,7 @@ export async function setSeat(
   options: SeatSetOptions,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<SeatMutationOutput> {
-  if (!isSeatId(rawId)) {
+  if (!isCurrentSeatId(rawId)) {
     throw new SeatsConfigurationError('seat_not_found', 'Unknown seat. Use a role seat, or a worker seat that rh seats tiers prints.');
   }
   const hasChange = options.runtime !== undefined || options.model !== undefined || options.effort !== undefined

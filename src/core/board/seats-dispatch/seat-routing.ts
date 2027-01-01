@@ -2,7 +2,7 @@ import { weeklyQuotaPace, weeklyRemainingAtMost, weeklyRemainingPercent, type Qu
 import { catalogSeatAccount } from '../model-catalog';
 import { SHIPPED_MODEL_IDS } from '../recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { ROUTING_CLASSES, SEAT_RUNTIMES, getSeatConfig, isCouncilSeat, isReviewSeat, isRoleSeatId, isSeatId, seatConfigField, seatHostId, unavailablePiSeat, type CodexCreditMode, type OptionalSeatId, type RoleSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1, type WorkerSeatId } from '../seats-settings';
+import { ROUTING_CLASSES, SEAT_RUNTIMES, getSeatConfig, isCurrentSeatId, isReviewSeat, isRoleSeatId, isSeatId, seatConfigField, seatHostId, unavailablePiSeat, type CodexCreditMode, type OptionalSeatId, type RoleSeatId, type CurrentRoleSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1, type WorkerSeatId } from '../seats-settings';
 
 /** Role seats with no detected host when `config.seats` is absent (#4031). */
 export type UnavailableDefaultSeats = Readonly<Partial<Record<RoleSeatId, string>>>;
@@ -82,7 +82,6 @@ export const creditsCover = (id: SeatId | null, quota: SeatAccountQuotas): boole
 
 export const claudeReserved = (quota: SeatAccountQuotas): boolean => quota.claude.mode === 'saving' || quota.claude.state === 'exhausted';
 
-const CLAUDE_CONTROL_MODEL = { model: 'opus', effort: 'high' } as const;
 
 export function seatAccount(seat: Pick<SeatConfigV1, 'runtime' | 'model'>): QuotaAccount | null {
   return catalogSeatAccount(seat);
@@ -106,13 +105,13 @@ export function seatState(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuot
 /**
  * One model projection serves the launch argv and the human dispatch lines. Claude hyper routes workers as normal.
  */
-export function effectiveSeatConfig<Id extends Exclude<RoleSeatId, OptionalSeatId>>(id: Id, seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatConfigV1;
+export function effectiveSeatConfig<Id extends Exclude<CurrentRoleSeatId, OptionalSeatId>>(id: Id, seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatConfigV1;
 export function effectiveSeatConfig(id: SeatId, seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatConfigV1 | null;
 export function effectiveSeatConfig(id: SeatId, seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatConfigV1 | null {
+  if (!isCurrentSeatId(id)) return null;
   const configured = getSeatConfig(seats, id);
-  if (configured === null || isCouncilSeat(id) || overrides?.[id] !== undefined) return configured;
-  const seat = configured.runtime === 'claude' && quota.claude.mode === 'saving' ? { ...configured, advisor_model: null } : configured;
-  return id === 'orchestrator' && seat.runtime === 'claude' && claudeReserved(quota) ? { ...seat, ...CLAUDE_CONTROL_MODEL } : seat;
+  if (configured === null || overrides?.[id] !== undefined) return configured;
+  return configured.runtime === 'claude' && quota.claude.mode === 'saving' ? { ...configured, advisor_model: null } : configured;
 }
 
 /**

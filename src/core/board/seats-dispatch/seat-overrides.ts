@@ -3,10 +3,12 @@
 // in the single seat resolver without widening tool or fleet authority.
 import { isRecord } from '../../evidence/is-record';
 import { CLI_NAME } from '../../skill-surface/cli-name';
-import { hasRetiredOverrideNote, migrateStoredOverrides, requireCurrentRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
+import { hasRetiredOverrideNote, isHistoricalControlSeat, migrateStoredOverrides, requireCurrentRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
 import {
   AgySeatSettingsError,
   ROLE_SEAT_IDS,
+  CURRENT_ROLE_SEAT_IDS,
+  isCurrentRoleSeatId,
   SEAT_RUNTIMES,
   SeatsDecodeError,
   agyEffortValid,
@@ -20,6 +22,7 @@ import {
   seatModelShapeValid,
   seatsConfigInvalidMessage,
   type RoleSeatId,
+  type CurrentRoleSeatId,
   type SeatConfigV1,
   type SeatId,
   type SeatRuntime,
@@ -339,6 +342,7 @@ export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_inval
   migrateStoredOverrides(value, requireCurrentRoute);
   const overrides: { [seat in RoleSeatId]?: SeatRouteOverrideV1 } = {};
   for (const key of Object.keys(value)) {
+    if (isHistoricalControlSeat(key)) continue;
     if (!isSeatId(key)) invalid(code, 'seat_overrides');
     overrides[key] = decodeSeatOverrideEntry(key, value[key], code);
   }
@@ -350,6 +354,7 @@ export function decodeSeatOverridesResponse(value: unknown): SeatOverridesRespon
   const record = exactObject(value, ['protocol', 'kind', 'config_revision', 'overrides'], code);
   if (record.protocol !== SEAT_OVERRIDES_PROTOCOL || record.kind !== SEAT_OVERRIDES_KIND) invalid(code);
   if (typeof record.config_revision !== 'string' || !REVISION.test(record.config_revision)) invalid(code, 'config_revision');
+  if (isRecord(record.overrides) && Object.keys(record.overrides).some(id => !isCurrentRoleSeatId(id))) invalid(code, "overrides");
   return Object.freeze({
     protocol: SEAT_OVERRIDES_PROTOCOL,
     kind: SEAT_OVERRIDES_KIND,
@@ -366,7 +371,7 @@ export function decodeSeatOverrideSetRequest(fields: Readonly<Record<string, unk
   const code = 'seat_override_request_invalid';
   const record = exactObject(fields, SET_REQUEST_KEYS, code);
   if (typeof record.expected_revision !== 'string' || !REVISION.test(record.expected_revision)) invalid(code, 'expected_revision');
-  if (!isSeatId(record.seat)) invalid(code, 'seat');
+  if (!isSeatId(record.seat) || (isRoleSeatId(record.seat) && !isCurrentRoleSeatId(record.seat))) invalid(code, 'seat');
   if (!isSeatRuntime(record.runtime)) invalid(code, 'runtime');
   if (typeof record.owner_approved !== 'boolean') invalid(code, 'owner_approved');
   if (record.model !== null && typeof record.model !== 'string') invalid(code, 'model');
@@ -424,7 +429,7 @@ export function decodeSeatOverrideRevokeRequest(fields: Readonly<Record<string, 
   const code = 'seat_override_request_invalid';
   const record = exactObject(fields, REVOKE_REQUEST_KEYS, code);
   if (typeof record.expected_revision !== 'string' || !REVISION.test(record.expected_revision)) invalid(code, 'expected_revision');
-  if (!isSeatId(record.seat)) invalid(code, 'seat');
+  if (!isSeatId(record.seat) || (isRoleSeatId(record.seat) && !isCurrentRoleSeatId(record.seat))) invalid(code, 'seat');
   if (typeof record.owner_approved !== 'boolean') invalid(code, 'owner_approved');
   if (!record.owner_approved) {
     throw new SeatOverrideValidationError(
@@ -566,7 +571,7 @@ export function decodeEffectiveSeatsWithBase(
 ): EffectiveSeatsDocumentV1 {
   const pool_overrides = decodeSeatOverrides(config.seat_overrides, 'seat_overrides_invalid');
   const overrides: SeatOverridesV1 = Object.freeze(Object.fromEntries(
-    Object.entries(pool_overrides).filter(([, route]) => route !== undefined && route.active !== false),
+    Object.entries(pool_overrides).filter(([id, route]) => isCurrentRoleSeatId(id) && route !== undefined && route.active !== false),
   )) as SeatOverridesV1;
   const activeIds = seatOverrideIds(overrides);
   const resolvedBase: SeatsConfigV1 = overrideBase === undefined || activeIds.length === 0
@@ -587,6 +592,6 @@ export function decodeEffectiveSeats(config: Readonly<Record<string, unknown>>, 
   return decodeEffectiveSeatsWithBase(config, decodeSeatsConfig(config.seats, forEditing));
 }
 
-export function seatOverrideIds(overrides: SeatOverridesV1): readonly RoleSeatId[] {
-  return ROLE_SEAT_IDS.filter(id => overrides[id] !== undefined);
+export function seatOverrideIds(overrides: SeatOverridesV1): readonly CurrentRoleSeatId[] {
+  return CURRENT_ROLE_SEAT_IDS.filter(id => overrides[id] !== undefined);
 }

@@ -20,7 +20,7 @@ import {
   CODEX_CREDIT_MODES,
   MODEL_FAMILY_LABELS,
   PI_SUB_AGENT_DEFAULTS,
-  ROLE_SEAT_IDS,
+  CURRENT_ROLE_SEAT_IDS,
   ROUTING_CLASSES,
   SEAT_SCAFFOLD_SUB_AGENTS,
   SEAT_TOOLS,
@@ -31,6 +31,7 @@ import {
   isOptionalSeat,
   isReviewSeat,
   isRoleSeatId,
+  isCurrentRoleSeatId,
   isSeatScaffoldSubAgent,
   isWorkerSeat,
   piSubAgentModel,
@@ -38,11 +39,12 @@ import {
   seatRequiresEnabledHost,
   workerSeatIds,
   type LaunchSeatId,
-  type RoleSeatId,
+  type CurrentRoleSeatId,
   type SeatConfigV1,
+  type CurrentSeatId,
   type SeatId,
   type SeatRuntime,
-  type SeatsConfigV1,
+  type CurrentSeatsConfigV1,
   type SeatsSettingsV1,
   type WorkerSeatId,
 } from "@rh/core/board/seats-settings";
@@ -108,12 +110,6 @@ import {
   type SeatOverridesController,
   type SeatsSettingsForm,
 } from "./seats-api";
-
-// Historic roles remain in the exact saved settings payload, not the editable/launchable view.
-type CurrentSeatId = Exclude<SeatId,"orchestrator"|"council">;
-type CurrentRoleSeatId = Exclude<RoleSeatId,"orchestrator"|"council">;
-const currentSeat = (id:SeatId):id is CurrentSeatId => id!=="orchestrator"&&id!=="council";
-const CURRENT_ROLE_SEATS=ROLE_SEAT_IDS.filter((id):id is CurrentRoleSeatId=>currentSeat(id));
 
 const CLAUDE_FAMILIES = Object.keys(MODEL_FAMILY_LABELS);
 
@@ -327,7 +323,7 @@ function CommandLine(props: { readonly command: string }) {
 }
 
 function SeatOverrideDialog(props: {
-  readonly seat: RoleSeatId;
+  readonly seat: CurrentRoleSeatId;
   readonly base: SeatConfigV1;
   readonly current: SeatRouteOverrideV1 | undefined;
   readonly settings: SeatsSettingsV1;
@@ -552,11 +548,11 @@ function SeatCard(props: {
       <If when={configured()}>
         {(draft) => {
           const range = () =>
-            isRoleSeatId(props.seat)
+            isCurrentRoleSeatId(props.seat)
               ? props.settings.ranges.seats[props.seat]
               : props.settings.ranges.worker;
           /** The role seat whose route the form edits. The id of a worker seat states its route. */
-          const role = (): RoleSeatId | null => (isRoleSeatId(props.seat) ? props.seat : null);
+          const role = (): CurrentRoleSeatId | null => (isCurrentRoleSeatId(props.seat) ? props.seat : null);
           const runtime = () =>
             props.settings.ranges.runtimes.find((r) => r.id === draft().runtime)!;
           const agy = () => draft().runtime === "agy";
@@ -911,7 +907,7 @@ function RoutingEditor(props: {
     );
   });
   const onCredits = computed(() =>
-    allSeatIds(draft()).filter(currentSeat).filter((id) => {
+    allSeatIds(draft()).filter((id) => {
       const seat = getSeatConfig(draft(), id);
       return seat !== null && seatOnCredits(id, seat, accounts());
     }),
@@ -1128,7 +1124,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                   </Alert>
                 </Row>
               </If>
-              <Each of={CURRENT_ROLE_SEATS} key={(id) => id}>
+              <Each of={CURRENT_ROLE_SEAT_IDS} key={(id) => id}>
                 {(id) => {
                   const baseCfg = () => getSeatConfig(settings().config, id());
                   const overrideCfg = () => activeOverrides()[id()];
@@ -1194,7 +1190,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                   testID="seat-picker"
                   disabled={false}
                   value={selectedSeat()}
-                  options={seatIdsOf(seatsDraftOf(settings().config), draft()!).filter(currentSeat).map((id) => ({
+                  options={seatIdsOf(seatsDraftOf(settings().config), draft()!).map((id) => ({
                     value: id,
                     label: seatText(id, "short"),
                   }))}
@@ -1300,7 +1296,7 @@ export function SeatsSaveBar(props: { readonly form: SeatsSettingsForm }) {
       .filter((entry) => !entry.enabled)
       .map((entry) => ({
         runtime: entry.id,
-        seats: allSeatIds(d).filter(currentSeat).filter((id) => {
+        seats: allSeatIds(d).filter((id) => {
           const cfg = getSeatConfig(d, id);
           return cfg !== null && cfg.runtime === entry.id && seatRequiresEnabledHost(id, cfg);
         }),

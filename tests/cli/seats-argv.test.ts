@@ -15,7 +15,7 @@ import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
 import { WORKTREE_SECTION } from "../../src/cli/hook/session-context";
-import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, COUNCIL_SEAT_RETIRED_MESSAGE, isLaunchSeatId, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
+import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, CURRENT_ROLE_SEAT_IDS, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, COUNCIL_SEAT_RETIRED_MESSAGE, isLaunchSeatId, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, seatModelBlock, type SeatPoolProbe } from "../../src/core/board/seats-dispatch/seat-pool";
 import { applySeatsSettings, collectSeatPoolSnapshot, readSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-configuration";
 import { repoHarnessRepoIdFor } from "../../src/effects/repo-registry";
@@ -1962,12 +1962,12 @@ process.stdout.write(${JSON.stringify(list)});
     expect(()=>seatTabName("council" as never)).toThrow(expect.objectContaining({code:"pane_name_invalid"}));
   });
 
-  test("a Claude council keeps its configuration in saving and hyper modes", () => {
+  test("historical council never selects a model in saving and hyper modes", () => {
     const council = { ...DEFAULT_SEATS_CONFIG.reviewer, model: "fable", advisor_model: null, effort: "medium" };
     const seats = { ...DEFAULT_SEATS_CONFIG, council };
     const quota = seatAccountQuotas([], seats.routing);
     for (const mode of ["saving", "hyper"] as const) {
-      expect(effectiveSeatConfig("council", seats, { ...quota, claude: { ...quota.claude, mode } })).toEqual(council);
+      expect(effectiveSeatConfig("council", seats, { ...quota, claude: { ...quota.claude, mode } })).toBeNull();
     }
   });
 
@@ -2343,15 +2343,15 @@ if (cmd === 'tab.new') {
   });
 
   test("an invalid seats section fails closed", () => {
-    withHome({ orchestrator: {} }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, gatekeeper: {} }, (home) => {
       const result = argv(home, "worker-astra-medium", "--json");
       expect(result.status).toBe(1);
       expect(result.stdout).toBe("");
       expect(childJson(result, "stderr").error).toBe("config_invalid");
     });
     // The refusal names the seat field, not its value (#3244).
-    withHome({ ...DEFAULT_SEATS_CONFIG, orchestrator: { ...PI_ULTRA_ORCHESTRATOR, model: "Claude Opus" } }, (home) => {
-      expect(childJson(argv(home, "worker-astra-medium", "--json"), "stderr")).toMatchObject({ error: "config_invalid", message: "The seats section of the repo-harness configuration is not valid at seats.orchestrator.model." });
+    withHome({ ...DEFAULT_SEATS_CONFIG, gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, model: "Claude Opus" } }, (home) => {
+      expect(childJson(argv(home, "worker-astra-medium", "--json"), "stderr")).toMatchObject({ error: "config_invalid", message: "The seats section of the repo-harness configuration is not valid at seats.gatekeeper.model." });
     });
     withHome({ ...DEFAULT_SEATS_CONFIG, workers: { "worker-neon-high": { ...AGY_WORKER, model: "Claude Opus" } } }, (home) => {
       expect(childJson(argv(home, "worker-neon-high", "--json"), "stderr")).toMatchObject({ error: "seat_model_invalid", message: "seat_model_invalid: seats.workers.worker-neon-high.model" });
@@ -2405,7 +2405,8 @@ test("rh seats use selects a catalog or Settings-authorized gatekeeper route and
 describe("rh seats overrides (#3641)", () => {
   test("the google-ai-ultra migration replaces base and override models in one write", () => {
     const orchestrator = { ...PI_ULTRA_ORCHESTRATOR, model: "magpie/agy-cli/gemini-4-neon", fleet: [] };
-    withHome({ ...PI_ULTRA_SEATS, orchestrator }, home => {
+    const gatekeeper = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-neon" };
+    withHome({ ...PI_ULTRA_SEATS, orchestrator, gatekeeper }, home => {
       const path = join(home, ".repo-harness", "config.json");
       const override = {
         runtime: "pi", model: "magpie/agy-cli/gemini-4-carbon", effort: "medium",
@@ -2414,7 +2415,7 @@ describe("rh seats overrides (#3641)", () => {
       // The retired shape: the worker seats are top-level keys, and the section has no lists.
       const { workers: _workers, routing: _routing, ...roles } = PI_ULTRA_SEATS;
       const retiredWorker = { runtime: "pi" as const, advisor_model: null, effort: "medium", tools: WORKER_TOOLS, fleet: ["explorer"] };
-      const seats = { ...roles, orchestrator,
+      const seats = { ...roles, orchestrator, gatekeeper,
         worker: { ...retiredWorker, model: "antigravity-acp/gemini-4-neon" },
         'worker-deep': { ...retiredWorker, model: "magpie/agy-cli/gemini-4-hydrogen" },
         'worker-neon': { ...PI_ULTRA_WORKER_NEON, model: "gemini-app/gemini-neon" },
@@ -2427,13 +2428,14 @@ describe("rh seats overrides (#3641)", () => {
         { ...PI_ULTRA_WORKER_NEON, model: "google-ai-ultra/gemini-4-neon" },
       ];
       const [neonMedium, hydrogenMedium, neonHigh] = ultraWorkers.map(workerSeatId);
-      const migratedSeats = { ...roles, orchestrator: { ...orchestrator, model: "google-ai-ultra/gemini-4-neon" }, ...workerMap(...ultraWorkers),
+      const migratedSeats = { ...roles, orchestrator, gatekeeper: { ...gatekeeper, model: "google-ai-ultra/gemini-4-neon" }, ...workerMap(...ultraWorkers),
         routing: { ...DEFAULT_SEATS_CONFIG.routing, deep: routeList(hydrogenMedium!), normal: routeList(neonMedium!, neonHigh!), fast: routeList(neonMedium!), frontend: routeList(neonHigh!) },
         pi_sub_agent_models: { explorer: "google-ai-ultra/gemini-4-hydrogen" } };
-      const legacyConfig = (model: string) => JSON.stringify({ seats, seat_overrides: { orchestrator: { ...override, model } }, other: true }, null, 2);
+      const historicalOverride = { ...override, model: "magpie/agy-cli/claude-opus-5-5" };
+      const legacyConfig = (model: string) => JSON.stringify({ seats, seat_overrides: { orchestrator: historicalOverride, gatekeeper: { ...override, model } }, other: true }, null, 2);
       const unsupported = legacyConfig("magpie/agy-cli/claude-opus-5-5");
       writeFileSync(path, unsupported);
-      expect(() => noLiveTerminal({ HOME: home })).toThrow("No google-ai-ultra model maps to seat_overrides.orchestrator.model");
+      expect(() => noLiveTerminal({ HOME: home })).toThrow("No google-ai-ultra model maps to seat_overrides.gatekeeper.model");
       expect(readFileSync(path, "utf8")).toBe(unsupported);
       writeFileSync(path, legacyConfig(override.model));
       const refused = argv(home, neonMedium!, "--json");
@@ -2441,15 +2443,16 @@ describe("rh seats overrides (#3641)", () => {
       expect(noLiveTerminal({ HOME: home })).toBe(true);
       const migrated = readFileSync(path, "utf8");
       expect(JSON.parse(migrated)).toEqual({ seats: JSON.parse(JSON.stringify(migratedSeats)),
-        seat_overrides: { orchestrator: { ...override, model: override.model.replace("magpie/agy-cli/", "google-ai-ultra/") } }, other: true });
+        seat_overrides: { orchestrator: historicalOverride, gatekeeper: { ...override, model: override.model.replace("magpie/agy-cli/", "google-ai-ultra/") } }, other: true });
       const migratedRead = readSeatsConfiguration({ HOME: home });
-      expect(migratedRead.overrides.orchestrator?.model).toBe("google-ai-ultra/gemini-4-carbon");
+      expect(migratedRead.overrides.gatekeeper?.model).toBe("google-ai-ultra/gemini-4-carbon");
+      expect(migratedRead.overrides.orchestrator).toBeUndefined();
       expect(migratedRead.seats.workers[neonMedium!]?.model).toBe("google-ai-ultra/gemini-4-neon");
       expect(noLiveTerminal({ HOME: home })).toBe(false);
       expect(readFileSync(path, "utf8")).toBe(migrated);
-      writeFileSync(path, JSON.stringify({ seat_overrides: { orchestrator: override } }));
+      writeFileSync(path, JSON.stringify({ seat_overrides: { gatekeeper: override } }));
       const overrideOnly = argv(home, "worker-astra-medium", "--json");
-      expect(childJson(overrideOnly, "stderr")).toMatchObject({ error: "seats_config_migration_required", message: expect.stringContaining("seat_overrides.orchestrator.model") });
+      expect(childJson(overrideOnly, "stderr")).toMatchObject({ error: "seats_config_migration_required", message: expect.stringContaining("seat_overrides.gatekeeper.model") });
       const retiredAcp = JSON.stringify({ seats: { ...roles, worker: { ...retiredWorker, model: "antigravity-acp/gemini-4-argon" } } });
       writeFileSync(path, retiredAcp);
       expect(childJson(argv(home, "worker-astra-medium", "--json"), "stderr")).toMatchObject({ error: "seats_config_migration_required",
@@ -2681,9 +2684,11 @@ describe("rh seats tiers (#4469)", () => {
     expect(saved.routing).toEqual(original.routing);
     expect(Object.keys(saved.workers)).toEqual(Object.keys(original.workers));
     expect(saved.workers[id]).not.toHaveProperty("harness");
-    for (const args of [[id, "other"], ["orchestrator", "lean"]] as const) {
-      expect(childJson(f.run(["set", args[0], "--harness", args[1]]), "stderr").error).toBe("config_invalid");
+    const beforeRefusals = readFileSync(configPath, "utf8");
+    for (const [seat, harness, code] of [[id, "other", "config_invalid"], ["gatekeeper", "lean", "config_invalid"], ["orchestrator", "lean", "seat_not_found"], ["worker-unregistered", "lean", "seat_not_found"]] as const) {
+      expect(childJson(f.run(["set", seat, "--harness", harness]), "stderr").error).toBe(code);
     }
+    expect(readFileSync(configPath, "utf8")).toBe(beforeRefusals);
   }));
 
   test("a stale revision, a model outside the catalog, a seat twice in one list and a removed worker with a live terminal are refused without a write", withTiers((f, { configPath, file, write, hc }) => {
@@ -2760,7 +2765,8 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
       enabledRuntimes: ["antigravity", "claude", "codex", "pi"],
     });
     expect(allHosts.unavailable).toEqual({});
-    expect(allHosts.seats.orchestrator).toMatchObject({ runtime: "claude", model: "opus" });
+    expect(Object.keys(allHosts.resolved)).toEqual([...CURRENT_ROLE_SEAT_IDS]);
+    expect(allHosts.seats.gatekeeper).toMatchObject(nativeAstra);
     expect(allHosts.seats["gatekeeper-light"]).toMatchObject({ runtime: "pi", model: "magpie/group/deepseek-v4.1-flash" });
     expect(allHosts.seats.reviewer).toMatchObject({ runtime: "claude", model: "opus" });
     expect(allHosts.seats.workers).toEqual({});
@@ -2774,10 +2780,10 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
     ], { enabledRuntimes: [] });
     expect(piOnly.seats.gatekeeper).toMatchObject({ runtime: "pi", model: "magpie/codex/gpt-6.3-astra" });
     expect(piOnly.seats["gatekeeper-light"]).toMatchObject({ runtime: "pi", model: "magpie/group/deepseek-v4.1-flash" });
-    for (const id of ["orchestrator", "reviewer"] as const) {
-      expect(piOnly.unavailable[id], id).toContain("No detected host can serve");
-      expect(piOnly.unavailable[id], id).not.toContain("magpie");
-    }
+    expect(piOnly.unavailable.reviewer).toContain("No detected host can serve");
+    expect(piOnly.unavailable.reviewer).not.toContain("magpie");
+    expect(piOnly.unavailable.orchestrator).toBeUndefined();
+    expect(Object.hasOwn(piOnly.resolved, "orchestrator")).toBe(false);
 
     // A stored worker with a model outside the catalog decodes cleanly and is marked outside_recommendations in the seat pool (#4181).
     const claudeCodexProbes = [claudeOk, codexOk, emptySeatPoolProbe("agy", "not_installed"), emptySeatPoolProbe("pi", "not_installed")] as const;
@@ -2799,7 +2805,8 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
       emptySeatPoolProbe("agy", "not_installed"),
       piUltraOnly,
     ], { enabledRuntimes: [] });
-    expect(ultraOnly.unavailable.orchestrator).toContain(SEAT_POOL_REASONS.pi_ultra_fleet_unsupported);
+    expect(ultraOnly.unavailable.gatekeeper).toContain("No detected host can serve");
+    expect(Object.hasOwn(ultraOnly.resolved, "orchestrator")).toBe(false);
     expect(ultraOnly.seats["gatekeeper-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-helium", effort: "xhigh" });
     expect(ultraOnly.unavailable.reviewer).toContain("No detected host can serve");
 
@@ -2814,8 +2821,8 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
       emptySeatPoolProbe("agy", "not_installed"),
       emptySeatPoolProbe("pi", "not_installed"),
     ], { enabledRuntimes: [] });
-    for (const id of ROLE_SEAT_IDS) {
-      if (id === "council" || id === "gatekeeper-fallback") {
+    for (const id of CURRENT_ROLE_SEAT_IDS) {
+      if (id === "gatekeeper-fallback") {
         expect(none.resolved[id]).toEqual({ status: "optional_off", seat: null });
       } else {
         expect(none.resolved[id].status, id).toBe("unavailable");
