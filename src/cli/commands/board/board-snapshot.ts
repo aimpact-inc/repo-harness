@@ -6,7 +6,6 @@ import { readPrCiRuns } from '../../../effects/board/board-snapshot/collect-gith
 import { readRepositoryId } from '../../../effects/board/github-reads';
 import { readParent } from '../../../effects/board/collect-parent';
 import { readPullRequests } from '../../../effects/board/board-snapshot/collect-pull-requests';
-import type { DependencyMigrationResultV1 } from '../../../effects/board/board-snapshot/dependency-migration';
 import { lifecycleIndexPath, readLifecycleIndex, type CliFrictionEvent, type IndexedEvent, type LifecycleEvent } from '../../../effects/board/board-snapshot/lifecycle-index';
 import { linkedPullRequests } from '../../../core/board/board-snapshot/board';
 import { projectBoardRetro, type RetroEventV1, type RetroPullRequestInputV1 } from '../../../core/board/acceptance-gate/retro';
@@ -29,12 +28,6 @@ export function parentNumber(options: BoardOptions): number {
   const ref = parentRef(options);
   if (ref.repository !== null) throw new BoardCollectError('only board review accepts --parent <owner>/<repo>#<number>; pass the issue number of this repository');
   return ref.number;
-}
-
-export function migrationText(result: DependencyMigrationResultV1): string {
-  return [...result.labels.map(label => `label ${label.name}: ${label.result}`),
-    ...result.edges.map(edge => `#${edge.issue} blocked by #${edge.blocker}: ${edge.result} (line ${edge.line_number}: ${edge.line.trim()})`),
-    ...result.skipped.map(line => `#${line.issue} line ${line.line_number}: skipped (${line.line.trim()})`)].join('\n') + '\n';
 }
 
 export const friction = (command: CliFrictionEvent['command'], fields: Partial<Pick<CliFrictionEvent, 'issue' | 'pr'>> & { readonly error_code: string }): CliFrictionEvent =>

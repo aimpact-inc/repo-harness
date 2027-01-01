@@ -9,8 +9,6 @@ import { collectBoard } from '../../effects/board/collect';
 import { BoardCollectError } from '../../effects/board/collect-gh';
 import { readBoardDay } from '../../effects/board/day-read';
 import { readRepositoryId } from '../../effects/board/github-reads';
-import { renderDependencyMigrationPlan } from '../../core/board/board-snapshot/dependency-migration';
-import { DependencyMigrationError, runDependencyMigration } from '../../effects/board/board-snapshot/dependency-migration';
 import { BoardParentsError, collectBoardParents } from '../../effects/board/board-snapshot/parents';
 import { DEFAULT_CLUSTER_MAX_SIZE } from '../../core/board/seats-dispatch/cluster';
 import { collectBoardCluster } from '../../effects/board/board-snapshot/cluster';
@@ -19,7 +17,7 @@ import type { OwnerDigestNotify } from '../../effects/board/notify-context';
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
 import { registerBoardContext } from './board/bbs';
 import { registerBoardJudgment } from './board/judgment';
-import { type BoardOptions, parentNumber, migrationText, closeoutEvents, collectRetro, renderBoardText } from './board/board-snapshot';
+import { type BoardOptions, parentNumber, closeoutEvents, collectRetro, renderBoardText } from './board/board-snapshot';
 import { registerDispatch } from './board/seats-dispatch';
 import { registerReviewAndMerge, closeoutPullRequest } from './board/acceptance-gate';
 
@@ -29,11 +27,6 @@ interface ClusterOptions extends BoardOptions {
   readonly open?: boolean;
   readonly includeLoose?: boolean;
   readonly maxSize: string;
-}
-
-interface MigrateDependenciesOptions extends BoardOptions {
-  readonly apply?: boolean;
-  readonly plan?: string;
 }
 
 /** A collect or source failure is the whole result; the board has no partial form. */
@@ -157,22 +150,5 @@ export function buildBoardCommand(host: BoardReapHostPortsV1,
         initial, compose: supervisorComposition(supervisorHost),
       }, createPm, createPmBackground);
     })(command.optsWithGlobals<BoardOptions>()));
-  declareCommandEnvironment(board.command('migrate-dependencies'), 'both')
-    .description('One-shot operator migration: plan the blocked-by links for the Depends on / 依赖 lines of the open sub-issues of one parent and the tier labels, with no write; --apply applies the plan (takes --parent and --json)')
-    .option('--apply', 'Apply the plan: create the planned labels and blocked-by links (requires --plan)')
-    .option('--plan <digest>', 'The plan digest that the checked run without --apply printed')
-    .action((_options: MigrateDependenciesOptions, command: Command) => {
-      const options = command.optsWithGlobals<MigrateDependenciesOptions>();
-      try {
-        const outcome = runDependencyMigration({ repo_root: process.cwd(), parent: parentNumber(options) }, { write: options.apply === true, plan: options.plan });
-        if (options.json === true) process.stdout.write(`${JSON.stringify(outcome)}\n`);
-        else process.stdout.write(outcome.kind === 'repo-harness.dependency-migration-plan' ? renderDependencyMigrationPlan(outcome) : migrationText(outcome));
-      } catch (error) {
-        if (!(error instanceof DependencyMigrationError || error instanceof BoardCollectError)) throw error;
-        const done = error instanceof DependencyMigrationError ? { code: error.code, labels: error.labels, edges: error.edges } : {};
-        process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, ...done, message: error.message })}\n`);
-        process.exitCode = 1;
-      }
-    });
   return board;
 }
