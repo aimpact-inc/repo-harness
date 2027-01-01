@@ -60,3 +60,16 @@ test('same-origin new verified registry epoch discards late old responses, rejec
     f.reads[4]!.resolve(ok(A));await flush();expect(f.latest()).toEqual({scope:null,rows:new Map()});
   }finally{f.feed.dispose();}
 });
+
+
+test('an explicit card reread uses the same owner and cannot overlap a current project read',async()=>{
+  const f=fixture(),host=scope(A);
+  try{
+    f.feed.update(host,[{id:A,interval:3000},{id:A,interval:30000}]);
+    f.feed.reload(A);expect(f.reads).toHaveLength(1);
+    f.reads[0]!.resolve(ok(A));await flush();expect(f.timers.size).toBe(1);
+    f.feed.reload(A);f.feed.reload(A);expect(f.reads).toHaveLength(2);expect(f.timers.size).toBe(0);
+    f.reads[1]!.resolve(ok(A,[]));await flush();expect(f.timers.size).toBe(1);
+    expect(f.latest().rows.get(A)).toEqual({state:'ready',cards:[]});
+  }finally{f.feed.dispose();}
+});

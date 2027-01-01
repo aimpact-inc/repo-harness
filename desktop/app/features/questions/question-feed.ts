@@ -11,6 +11,12 @@ export type QuestionObservation =
   | { readonly state: "reading"; readonly cards: null; readonly startedAt: number }
   | { readonly state: "unavailable"; readonly cards: null }
   | { readonly state: "ready"; readonly cards: readonly QuestionCardV1[] };
+/** Consumers share one observation and may ask its owner to refresh after an explicit answer. */
+export interface QuestionFeedView {
+  readonly scope: () => QuestionFeedScope | null;
+  readonly rows: () => ReadonlyMap<string, QuestionObservation>;
+  readonly reload: (id: string) => void;
+}
 export interface QuestionFeedSnapshot {
   readonly scope: QuestionFeedScope | null;
   readonly rows: ReadonlyMap<string, QuestionObservation>;
@@ -25,6 +31,7 @@ interface Entry {
   interval: number;
   observation: QuestionObservation;
   cancelTimer: (() => void) | null;
+  reading: boolean;
 }
 const schedule = (run: () => void, interval: number) => {
   const timer = setTimeout(run, interval);
@@ -48,7 +55,8 @@ export function createQuestionFeed(ports: Ports) {
       if (current()) void read();
     }, entry.interval);
     const read = async () => {
-      if (!current()) return;
+      if (!current() || entry.reading) return;
+      entry.reading = true;
       let cards: readonly QuestionCardV1[] | null = null;
       try {
         const reply = await ports.read(scope.origin, id, entry.controller.signal);
@@ -56,6 +64,7 @@ export function createQuestionFeed(ports: Ports) {
         if (reply.ok && reply.data.repository_id === id && new Set(reply.data.questions.map(card => card.repository_id)).size <= 1) cards = reply.data.questions;
       } catch { /* unavailable, never interpreted as known empty */ }
       if (!current()) return;
+      entry.reading = false;
       entry.observation = cards === null ? { state: "unavailable", cards: null } : { state: "ready", cards };
       publish();
       if (current()) entry.cancelTimer = next();
@@ -90,11 +99,18 @@ export function createQuestionFeed(ports: Ports) {
       }
     }
     for (const [id, interval] of wanted) if (!entries.has(id)) {
-      const entry: Entry = { controller: new AbortController(), interval, observation:{ state:"reading",cards:null,startedAt:Date.now() }, cancelTimer:null };
+      const entry: Entry = { controller: new AbortController(), interval, observation:{ state:"reading",cards:null,startedAt:Date.now() }, cancelTimer:null, reading:false };
       entries.set(id, entry); changed = true;
       poll(scope, id, entry);
     }
     if (changed) publish();
   }
-  return { update, dispose: () => update(null, []) };
+  const reload = (id: string) => {
+    const entry=entries.get(id),scope=active;
+    if (!entry || !scope || entry.reading) return;
+    entry.cancelTimer?.();
+    entry.cancelTimer=null;
+    poll(scope,id,entry);
+  };
+  return { update, reload, dispose: () => update(null, []) };
 }

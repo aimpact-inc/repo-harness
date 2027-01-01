@@ -52,7 +52,7 @@ async function openShell(
       [`${ORIGIN}/api/v1/runtime/status`]: { body: TERMINALS },
       ...Object.fromEntries(Object.entries(replies).map(([path, body]) => [`${ORIGIN}/api/v1/${path}`, { body }])),
       // Longer than the poll of Home.
-      ...(slow ? { [`${ORIGIN}/api/v1/${slow}`]: { delay: 40_000, body: {} } } : {}),
+      ...(slow ? { [`${ORIGIN}/api/v1/${slow}`]: { delay: 40_000, body: slow === "dev-activity" ? activity() : {} } } : {}),
     },
     modules: {
       "repo-harness-native": {
@@ -177,16 +177,41 @@ describe("Sidebar", () => {
     expect(app.texts()).toContain("hc server restart");
   });
 
-  test("Home and current project share one question read on the actual app; a later poll is not a duplicate",async()=>{
+  test("Home and current project share one question read before the delayed Dev Activity reply; a later poll is not a duplicate",async()=>{
     const id="shared-question";
     const card=questionCard(createAskQuestion({question_id:id,repository_id:"77",thread_id:"fixture",issue:213,
       question:"Shared observed question",boundary:"ordinary",choices:[{id:"yes",label:"Yes"}],created_at:"2026-12-20T03:15:00Z"}));
     const board={...HOME_BOARD,owner_waits:[HOME_BOARD.owner_waits[0]!,{...HOME_BOARD.owner_waits[1]!,id:sha256Hex(id)}]};
-    const app=await openShell(board,{options:STILL_CLOCK,replies:{[`repositories/${SECOND}/questions`]:{protocol:1,kind:"operator_questions",repository_id:SECOND,questions:[card]}}});
-    await app.press("id:nav-item-home");await app.waitFor("text:Shared observed question");
+    const app=await openShell(board,{options:STILL_CLOCK,slow:"dev-activity",replies:{[`repositories/${SECOND}/questions`]:{protocol:1,kind:"operator_questions",repository_id:SECOND,questions:[card]}}});
     const reads=()=>app.requests().filter(request=>request.url.endsWith(`/repositories/${SECOND}/questions`)).length;
+    // Default Progress also renders answer cards; it must consume the same app-owned read.
+    await app.waitFor(`id:question-${id}`);expect(reads()).toBe(1);
+    await app.press("id:nav-item-home");await app.waitFor("text:Shared observed question");
     expect(reads()).toBe(1);
     await app.clock!.runFor(3_001);await app.waitUntil(()=>reads()===2);expect(reads()).toBe(2);
+  });
+
+  test("an old host registry response cannot replace a newer host observation",async()=>{
+    const replaced="http://127.0.0.1:43211";
+    const registry=(repositories:readonly object[])=>({protocol:1,kind:"operator_repositories",repositories,stale_registrations:0});
+    const app=await open("../test-entries/RegistryRefreshEntry.tsx",{
+      ...STILL_CLOCK,platform:"macos",width:800,height:600,
+      network:{
+        [`${ORIGIN}/api/v1/repositories`]:{delay:40_000,body:registry([REPOSITORIES[1]!])},
+        [`${ORIGIN}/api/v1/dev-activity`]:{body:homeActivity(Date.now())},
+        [`${replaced}/api/v1/repositories`]:{body:registry([REPOSITORIES[0]!])},
+        [`${replaced}/api/v1/dev-activity`]:{delay:40_000,body:homeActivity(Date.now())},
+      },
+    });
+    await app.press("id:registry-old");
+    await app.waitUntil(()=>app.requests().some(request=>request.url===`${ORIGIN}/api/v1/repositories`));
+    await app.press("id:registry-new");
+    await app.waitFor(`text:new:${SECOND}`);
+    expect(app.texts()).toContain("registry settled");
+    await app.clock!.runFor(40_001);
+    await app.waitFor("text:refresh settled");
+    expect(app.texts()).toContain(`new:${SECOND}`);
+    expect(app.texts()).not.toContain(`old:${FIRST}`);
   });
 
   test("a new wait is announced one time, and what waited at the first report of a repository is not", async () => {

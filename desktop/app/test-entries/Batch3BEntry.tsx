@@ -538,6 +538,7 @@ function Batch3BTestRoot() {
               selectedRepoId={REPO_ID}
               origin={null}
               refreshTick={0}
+              questions={{scope:()=>null,rows:()=>new Map(),reload:()=>{}}}
               onOpen={handleOpen}
               initialParents={{ state: "ok", list: SAMPLE_PARENTS }}
               initialSeats={

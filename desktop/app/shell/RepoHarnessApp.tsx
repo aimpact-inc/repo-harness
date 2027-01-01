@@ -9,7 +9,7 @@ import { StartupErrorView } from "../desktop/StartupErrorView";
 import { createOpenProjects } from "./ChatList";
 import { createThreadFacts } from "../features/conversation/thread-facts";
 import { createHomeFeed } from "../features/home/home-feed";
-import { createQuestionFeed, type QuestionFeedSnapshot } from "../features/questions/question-feed";
+import { createQuestionFeed, type QuestionFeedScope, type QuestionFeedSnapshot } from "../features/questions/question-feed";
 import { fetchQuestions } from "../features/questions/questions-api";
 import { BOARD_CACHE_POLL_MS } from "../features/board/board-api";
 import { hydrateOperatorLocale, localeFromSystemLanguage, t } from "../i18n";
@@ -63,10 +63,17 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
   const currentHost=(host:ReadyHost|null)=>host!==null&&readyHost()===host&&(props.skipNativeStart||OperatorHost.statusSeq()===host.seq);
   const origin = computed(() => readyHost()?.origin ?? null);
   const version = computed(() => status().version ?? null);
-  const questionScope=computed(()=>{
+  let lastQuestionRegistry:object|null=null;
+  let lastQuestionScope:QuestionFeedScope|null=null;
+  const questionScope=computed(():QuestionFeedScope|null=>{
     const host=readyHost(),observed=store.registryObservation();
-    return host&&currentHost(host)&&observed&&observed.origin===host.origin&&observed.hostEpoch===host
-      ? {origin:host.origin,registered:observed.repositories.map(row=>row.repository_id)}:null;
+    if(!host||!currentHost(host)||!observed||observed.origin!==host.origin||observed.hostEpoch!==host){
+      lastQuestionRegistry=null;lastQuestionScope=null;return null;
+    }
+    // Unrelated UI invalidations cannot manufacture a new verified registry epoch.
+    if(lastQuestionRegistry===observed)return lastQuestionScope;
+    lastQuestionRegistry=observed;
+    return lastQuestionScope={origin:host.origin,registered:observed.repositories.map(row=>row.repository_id)};
   });
   const questionSnapshot=signal<QuestionFeedSnapshot>({scope:null,rows:new Map()});
   const questions=computed(()=>{const current=questionSnapshot();return current.scope===questionScope()?current.rows:new Map();});
@@ -75,10 +82,11 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     const reply=await fetchQuestions(expected,id,abort);
     return currentHost(host)?reply:{ok:false};
   },publish:value=>questionSnapshot.set(value)});
+  const questionViews={scope:questionScope,rows:questions,reload:feed.reload};
   cleanup(()=>feed.dispose());
   const homeFeed = createHomeFeed({
     origin, hostEpoch:questionScope, questions,
-    refreshTick: store.refreshTick, registryRead:()=>!store.refreshing()&&store.refreshTick()>0,
+    refreshTick: store.refreshTick, registryRead:store.registryRead,
     repositories: () => questionScope()!==null?store.registryObservation()!.repositories:null,
     devActivity: store.devActivity,
     readBbsHome:async()=>{
@@ -95,10 +103,10 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     origin, repositoryId:selectedRepository, openProjects: projects.ids, refreshTick: store.refreshTick, questions,
   });
   effect(()=>{
-    const selected=selectedRepository();
+    const selected=selectedRepository(),conversation=store.conversationRepoId(),code=store.code()?.repositoryId??null;
     feed.update(questionScope(),[
       ...projects.ids().map(id=>({id,interval:BOARD_CACHE_POLL_MS})),
-      ...(selected===null?[]:[{id:selected,interval:BOARD_CACHE_POLL_MS}]),
+      ...[selected,conversation,code].flatMap(id=>id===null?[]:[{id,interval:BOARD_CACHE_POLL_MS}]),
       ...homeFeed.wantedQuestions().map(id=>({id,interval:30_000})),
     ]);
   });
@@ -254,6 +262,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                   origin={origin()}
                   home={home()}
                   threads={threads.selected()}
+                  questions={questionViews}
                   onChooseEditor={handleChooseEditor}
                   onRefresh={refreshData}
                 />
