@@ -41,12 +41,13 @@ export interface QuestionChoiceV1 {
 }
 
 export type AskQuestionState = 'open' | 'answered';
-export type AskQuestionAnswerSource = 'pane' | 'card';
+export type AskQuestionAnswerSource = 'pane' | 'card' | 'pm' | 'owner';
 
 export interface AskQuestionAnswerV1 {
   readonly source: AskQuestionAnswerSource;
   readonly value: string;
   readonly answered_at: string;
+  readonly choice_id?: string;
   /** A card answer remains available to the asking thread until its inbox claims it. */
   readonly inbox_claimed?: true;
 }
@@ -77,6 +78,8 @@ export interface AskQuestionV1 {
   readonly protocol: typeof ASK_QUESTION_PROTOCOL;
   readonly kind: typeof ASK_QUESTION_KIND;
   readonly question_id: string;
+  /** Logical inbox delivery; historic unmarked records retain their original native recipient. */
+  readonly delivery?: 'pm_inbox';
   readonly repository_id: string;
   readonly thread_id: string;
   readonly issue: number | null;
@@ -100,6 +103,7 @@ export interface QuestionCardV1 {
   readonly protocol: typeof QUESTION_CARD_PROTOCOL;
   readonly kind: typeof QUESTION_CARD_KIND;
   readonly component: typeof QUESTION_CARD_COMPONENT;
+  readonly delivery?: 'pm_inbox';
   readonly question_id: string;
   readonly repository_id: string;
   readonly issue: number | null;
@@ -113,6 +117,8 @@ export interface QuestionCardV1 {
 
 export interface CreateAskQuestionInputV1 {
   readonly question_id: string;
+  /** Logical inbox delivery; historic unmarked records retain their original native recipient. */
+  readonly delivery?: 'pm_inbox';
   readonly repository_id: string;
   readonly thread_id: string;
   readonly issue: number | null;
@@ -184,6 +190,7 @@ export function createAskQuestion(input: CreateAskQuestionInputV1): AskQuestionV
     protocol: ASK_QUESTION_PROTOCOL,
     kind: ASK_QUESTION_KIND,
     question_id: questionId,
+    ...(input.delivery && { delivery: input.delivery }),
     repository_id: repositoryId,
     thread_id: threadId,
     issue: input.issue,
@@ -209,11 +216,12 @@ export function createAskQuestion(input: CreateAskQuestionInputV1): AskQuestionV
 }
 
 export function questionCard(question: AskQuestionV1): QuestionCardV1 {
-  const selected = question.answer?.source === 'card' ? question.answer.value : null;
+  const selected = question.answer?.source === 'card' ? question.answer.value : question.answer?.choice_id ?? null;
   return Object.freeze({
     protocol: QUESTION_CARD_PROTOCOL,
     kind: QUESTION_CARD_KIND,
     component: QUESTION_CARD_COMPONENT,
+    ...(question.delivery&&{delivery:question.delivery}),
     question_id: question.question_id,
     repository_id: question.repository_id,
     issue: question.issue,
@@ -231,12 +239,51 @@ export interface AskQuestionAnswerResultV1 {
   readonly question: AskQuestionV1;
 }
 
+
+export type LogicalQuestionDecision = { readonly choice_id: string } | { readonly text: string };
+export type LogicalQuestionDelivery = 'pending' | 'queued' | 'acknowledged' | 'unknown';
+export interface LogicalQuestionAnswerReceipt {
+  readonly outcome: AskQuestionAnswerResultV1['outcome'];
+  readonly card: QuestionCardV1;
+  readonly delivery: LogicalQuestionDelivery;
+}
+
+/** The digest includes only immutable displayed question content, never its changing answer. */
+export function questionFingerprint(card: QuestionCardV1): string {
+  return sha256Hex(JSON.stringify([card.question_id,card.repository_id,card.issue,card.question,card.boundary,card.choices.map(choice=>[choice.id,choice.label])]));
+}
+
+export function answerLogicalQuestion(question: AskQuestionV1, source: 'owner'|'pm', decision: LogicalQuestionDecision, answered_at: string): AskQuestionAnswerResultV1 {
+  if (question.delivery !== 'pm_inbox' || (source === 'pm' && question.boundary !== 'ordinary'))
+    throw new AskQuestionError('ask_card_out_of_scope', 'Only the owner may answer a restricted logical question.');
+  if (question.state === 'answered') return {outcome:'already_answered',question};
+  const choice = 'choice_id' in decision ? question.choices.find(each=>each.id===decision.choice_id) : undefined;
+  if ('choice_id' in decision && !choice || source==='pm' && question.choices.length>0 && !choice)
+    throw new AskQuestionError('ask_card_choice_invalid','Choose an offered choice.');
+  const value = requireText(choice?.label ?? ('text' in decision ? decision.text : ''),'answer');
+  if(value.length>4000) throw new AskQuestionError('ask_question_invalid','Answer is too long.');
+  return {outcome:'answered',question:answeredQuestion(question,{source,value,answered_at:requireText(answered_at,'answered_at'),
+    ...(choice && {choice_id:choice.id})})};
+}
+
+export const questionAnswerMessagePrefix = (questionId: string) => `ask-answer:${sha256Hex(questionId)}:`;
+export const questionAnswerMessageId = (questionId: string, assignmentId: string) => `${questionAnswerMessagePrefix(questionId)}${sha256Hex(assignmentId).slice(0,32)}`;
+export function renderLogicalQuestionAnswer(question: AskQuestionV1): string {
+  const answer=question.answer;
+  if(question.delivery!=='pm_inbox'||!answer) throw new AskQuestionError('ask_question_invalid','No logical answer exists.');
+  const choice=answer.source==='card' ? question.choices.find(each=>each.id===answer.value) : undefined;
+  return [`Question answer: ${question.question_id}`,`Decision source: ${answer.source}`,`Boundary: ${question.boundary}`,
+    `Answer: ${choice?.label ?? answer.value}`,
+    ...(answer.choice_id||choice ? [`Choice ID: ${answer.choice_id ?? choice!.id}`] : []),
+    'This answers the recorded question; it grants no additional native harness permissions.'].join('\n');
+}
+
 function answeredQuestion(
   question: AskQuestionV1,
   answer: AskQuestionAnswerV1,
 ): AskQuestionV1 {
   const voidActionId = askQuestionVoidActionId(question.question_id);
-  const actions = question.layers.actions.some(action => action.action_id === voidActionId)
+  const actions = question.delivery === 'pm_inbox' || question.layers.actions.some(action => action.action_id === voidActionId)
     ? question.layers.actions
     : Object.freeze([
         ...question.layers.actions,
@@ -257,7 +304,7 @@ export function workerPaneMayAnswer(question: AskQuestionV1): boolean {
 
 export function pendingCardAnswer(question: AskQuestionV1): AskQuestionAnswerV1 | null {
   const answer = question.answer;
-  return answer?.source === 'card' && !answer.inbox_claimed ? answer : null;
+  return question.delivery !== 'pm_inbox' && answer?.source === 'card' && !answer.inbox_claimed ? answer : null;
 }
 
 /** The owner's line in the answering pane records the first answer. */
@@ -364,7 +411,7 @@ function mailboxActionResult(
 
 /** The answer settled, but its report can still be acted on. A running or unconfirmed close stays with its caller. */
 export function answeredReportNeedsClose(question: AskQuestionV1, state: MailboxMessageState): boolean {
-  if (question.state !== 'answered' || !canTransitionMailboxMessage(state, 'superseded')) return false;
+  if (question.delivery === 'pm_inbox' || question.state !== 'answered' || !canTransitionMailboxMessage(state, 'superseded')) return false;
   const close = question.layers.actions.find(action => action.kind === 'void_request');
   return close === undefined ? question.void_refusal !== null : close.state === 'pending';
 }
@@ -388,7 +435,7 @@ export function observeAskQuestionDelivery(
   }
   const nextWake = observeAskQuestionWake(layers.wake, wake);
   let recovery: AskQuestionLayersV1['message']['recovery'];
-  if (question.state === 'open' && message.state === 'superseded') {
+  if (question.delivery !== 'pm_inbox' && question.state === 'open' && message.state === 'superseded') {
     // Only a matched report and a check of its wake records can authorize a successor.
     if (nextWake.submission_unknown) recovery = 'pending_wake_confirmation';
     else if (wake.status !== 'unknown' || layers.message.recovery === 'replacement_ready') recovery = 'replacement_ready';
@@ -429,7 +476,7 @@ export function planAskQuestionRecovery(
       kind: action.kind,
       state: action.state,
     }));
-  if (question.state === 'answered' && question.void_refusal === null && !actions.some(action => action.kind === 'void_request')) {
+  if (question.delivery !== 'pm_inbox' && question.state === 'answered' && question.void_refusal === null && !actions.some(action => action.kind === 'void_request')) {
     actions.push({ action_id: askQuestionVoidActionId(question.question_id), kind: 'void_request', state: 'pending' });
   }
 
@@ -451,7 +498,7 @@ export function planAskQuestionRecovery(
   let { message, wake } = observed.layers;
 
   const send = findAction('send_question');
-  const replace = knownObserved && message.state === 'superseded' && message.recovery === 'replacement_ready';
+  const replace = question.delivery !== 'pm_inbox' && knownObserved && message.state === 'superseded' && message.recovery === 'replacement_ready';
   if (!answered && send !== undefined && !wake.submission_unknown && (message.state !== 'superseded' || replace)) {
     if (send.state !== 'outcome_unknown' && (knownAbsent || replace)) {
       if (replace) {
@@ -487,7 +534,8 @@ export function planAskQuestionRecovery(
   }
 
   if (
-    !answered
+    question.delivery !== 'pm_inbox'
+    && !answered
     && observation.message.status === 'observed'
     && observation.message.state === 'queued'
     && observation.wake.status === 'observed'
@@ -520,6 +568,8 @@ export function planAskQuestionRecovery(
 
 /** Plain-text mailbox body that points at the durable question and carries its card data. */
 export function renderAskQuestionMailBody(question: AskQuestionV1, card: QuestionCardV1 = questionCard(question)): string {
+  // The on-wire original question body is immutable; newer presentation metadata is not part of its receipt.
+  const {delivery:_delivery,...mailCard}=card;
   const choices = card.choices.length === 0
     ? '(no card choices; answer in the worker pane)'
     : card.choices.map(choice => `- ${choice.id}: ${choice.label}`).join('\n');
@@ -528,8 +578,10 @@ export function renderAskQuestionMailBody(question: AskQuestionV1, card: Questio
     `Open question: ${question.question}`,
     `Question ID: ${question.question_id}`,
     `Boundary: ${question.boundary}${issueLine}`,
+    ...(question.delivery === 'pm_inbox' && question.boundary !== 'ordinary'
+      ? ['Owner decision required. This is a question, not authorization; do not settle it in the PM or worker pane.'] : []),
     'Choices:',
     choices,
-    `Card: ${JSON.stringify(card)}`,
+    `Card: ${JSON.stringify(mailCard)}`,
   ].join('\n');
 }

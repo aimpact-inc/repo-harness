@@ -3,10 +3,9 @@
  * and its reports are as public as the repository, so the board refuses what
  * the chat would only mask, and each private link.
  */
-import { hasUnredactedSecret, isSecretFieldName, redactSecretAssignments, replaceSecrets } from '../security/secret-patterns';
-import { ADDITIONAL_CHAT_TOKEN as TOKEN, ENVIRONMENT_CHAT_WITHHELD, isChatText, maskChatText } from './environment-chat';
+import { ADDITIONAL_PUBLIC_TOKEN_PATTERN as TOKEN, holdsSecret, isSecretFieldName, redactSecretAssignments, replaceSecrets } from './secret-patterns';
+import { ENVIRONMENT_CHAT_WITHHELD, isChatText, maskChatText } from './chat-text';
 
-export const holdsSecret = (text: string): boolean => hasUnredactedSecret(text) || text.search(TOKEN) >= 0;
 /** The text without the credentials that a rule knows. */
 export const withoutSecrets = (text: string): string => replaceSecrets(text).replace(TOKEN, '[REDACTED]');
 

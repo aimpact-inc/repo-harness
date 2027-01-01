@@ -1,3 +1,4 @@
+import { publicEnvironmentChatText, localEnvironmentChatText } from '../../src/core/security/chat-text';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -21,8 +22,6 @@ import {
   environmentRepairPrefill,
   mergeEnvironmentDocKeys,
   placeEnvironmentDoc,
-  publicEnvironmentChatText,
-  localEnvironmentChatText,
   type EnvironmentChatToolV1,
 } from '../../src/core/operator/environment-chat';
 import { checkSeatTiers } from '../../src/cli/commands/doctor';

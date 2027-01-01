@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import { readBoardText } from '../../src/core/operator/whiteboard';
-import { isPrivateBoardText, publicPmText, withoutSecrets } from '../../src/core/operator/public-board-text';
+import { isPrivateBoardText, publicPmText, withoutSecrets } from '../../src/core/security/public-board-text';
 import { replaceSecrets } from '../../src/core/security/secret-patterns';
 import { noteFacts } from '../../src/core/operator/whiteboard-note';
 import { applyBoardEdits, BoardEditError, boardReport, changedEntries, finishBoard, lineDifferences, pinNote, replaceGoal } from '../../src/core/operator/whiteboard-edit';

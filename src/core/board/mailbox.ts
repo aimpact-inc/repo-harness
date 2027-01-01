@@ -1,9 +1,30 @@
+import { decodeReaders } from '../evidence/decode-readers';
+import { isRecord } from '../evidence/is-record';
+import { canonicalize } from '../evidence/canonical-json';
+import { sha256Hex } from '../evidence/sha256';
+
 export type MailboxSeatRole = 'worker' | 'orchestrator' | 'gatekeeper';
 
 export const ROLES: readonly MailboxSeatRole[] = ['worker', 'orchestrator', 'gatekeeper'];
 
 /** The only mailbox thread id of the orchestrator role. */
 export const ORCHESTRATOR_THREAD_ID = 'orchestrator';
+
+/** Opaque stable display identity for a logical mailbox Thread, independent of assignments or native executions. */
+export interface MailboxThreadRef {
+  readonly thread_id: string;
+  readonly issue: number | null;
+}
+export const MAILBOX_THREAD_REF_PATTERN = /^thread_[0-9a-f]{32}$/u;
+export function mailboxThreadId(repositoryRegistrationId:string, rawThreadId:string):string {
+  return `thread_${sha256Hex(JSON.stringify(['thread',repositoryRegistrationId,rawThreadId])).slice(0,32)}`;
+}
+export function mailboxThreadRef(repositoryRegistrationId:string, rawThreadId:string):MailboxThreadRef {
+  const issue= /^issue:([1-9]\d*)(?::|$)/u.exec(rawThreadId);
+  const number=issue?Number(issue[1]):null;
+  return {thread_id:mailboxThreadId(repositoryRegistrationId,rawThreadId),issue:number!==null&&Number.isSafeInteger(number)?number:null};
+}
+
 
 /**
  * The sender id and sender session of a Supervisor notice. Assignment ids are random UUIDs, so no seat has this id
@@ -65,6 +86,7 @@ export type MailboxOperation =
    * `recipient` is null for an unknown message, so its refusal equals the refusal of a foreign one.
    */
   | { readonly kind: 'process_own_message'; readonly recipient: MailboxAssignmentRef | null }
+  | { readonly kind: 'send_pm'; readonly repository_id: string; readonly purpose: 'report' | 'review_result' }
   | { readonly kind: 'send'; readonly recipient: MailboxAssignmentRef; readonly purpose: MailboxPurpose }
   /** An observation of the Supervisor program itself. The service offers it in process only; no socket request maps to it. */
   | { readonly kind: 'send_notice'; readonly repository_id: string; readonly recipient: MailboxAssignmentRef }
@@ -73,7 +95,7 @@ export type MailboxOperation =
   | { readonly kind: 'conversation_roster'; readonly repository_id: string }
   | { readonly kind: 'conversation_feedback' | 'conversation_reports'; readonly recipient: MailboxSeatBinding }
   | { readonly kind: 'read_projection' | 'read_execution_slots' | 'bbs_context' | 'bbs_match' | 'board_cosign'; readonly repository_id: string }
-  | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'grant_bbs_home' | 'grant_conversation' };
+  | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'manage_pm_inputs' | 'grant_bbs_home' | 'grant_conversation' };
 
 export type MailboxAuthorizationError = 'mail_caller_unbound' | 'mail_scope_denied';
 
@@ -105,6 +127,7 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
   switch (operation.kind) {
     case 'manage_assignments':
     case 'manage_delivery':
+    case 'manage_pm_inputs':
     case 'grant_bbs_home':
     case 'grant_conversation':
       return binding.kind === 'supervisor' ? null : 'mail_scope_denied';
@@ -149,6 +172,10 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
         && (operation.recipient.role === 'orchestrator' || operation.recipient.role === 'worker')
         && sameAssignment(operation.recipient, currentRecipientAssignment)
         ? null : 'mail_scope_denied';
+    case 'send_pm':
+      return binding.kind === 'seat' && binding.seat.repository_id === operation.repository_id
+        && ((binding.seat.role === 'worker' && operation.purpose === 'report')
+          || (binding.seat.role === 'gatekeeper' && operation.purpose === 'review_result')) ? null : 'mail_scope_denied';
     case 'send':
       return sameAssignment(operation.recipient, currentRecipientAssignment) && canSendMailboxMessage(binding, operation)
         ? null : 'mail_scope_denied';
@@ -233,4 +260,112 @@ export function canReleaseMailboxExecutionSlot(slot: MailboxExecutionSlot, confi
     && slot.wake_id === confirmedEnd.wake_id
     && slot.assignment_id === confirmedEnd.assignment_id
     && slot.session_id === confirmedEnd.session_id;
+}
+
+export const PM_CHAT_TEXT_MAX_CHARS = 8000;
+export const PM_CHAT_MAX_QUOTES = 12;
+/** What the owner can point at: an entry of the board, or `feature:<id>` of the feature tree. */
+export const PM_CHAT_QUOTE_ID = /^(?:[A-Za-z][A-Za-z0-9-]{0,63}|feature:[a-z0-9-]{1,64})$/u;
+export const PM_CHAT_CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/u;
+const failPm = (what: string): never => { throw new Error(`pm chat invalid: ${what}`); };
+const { obj: pmObj, array: pmArray, match: pmMatch } = decodeReaders(failPm);
+export interface PmChatMessage {
+  readonly text: string;
+  /** Ids of entries or features, or the goal. */
+  readonly quotes: readonly string[];
+}
+
+/** The explicit owner uses this one-time packaged guide prompt, not a synthetic migration turn. */
+export const LEGACY_PM_RECOVERY_PROMPT = 'Run the one-time legacy PM recovery for this project.';
+/** The closed message decoder. The text length is a separate rule with its own answer. */
+export function decodePmChatMessage(fields: Readonly<Record<string, unknown>>): PmChatMessage {
+  const { text, quotes } = pmObj(fields, ['text', 'quotes'], 'message');
+  if (typeof text !== 'string' || text.trim() === '' || PM_CHAT_CONTROL.test(text)) return failPm('text');
+  const ids = pmArray(quotes, 'quotes').map(id => pmMatch(id, PM_CHAT_QUOTE_ID, 'quote'));
+  if (ids.length > PM_CHAT_MAX_QUOTES || new Set(ids).size !== ids.length) failPm('quotes');
+  return { text, quotes: ids };
+}
+
+/** An internal observation, never an owner-authored message. No raw note text is persisted here. */
+export interface PmNoteInput {
+  readonly source: 'note';
+  readonly board_issue: number;
+  readonly note_id: string;
+  readonly note_sha256: string;
+}
+export function decodePmNoteInput(value: unknown): PmNoteInput | null {
+  if (!isRecord(value) || Object.keys(value).sort().join() !== 'board_issue,note_id,note_sha256,source'
+    || value.source !== 'note' || typeof value.board_issue !== 'number' || !Number.isSafeInteger(value.board_issue) || value.board_issue < 1
+    || typeof value.note_id !== 'string' || !/^N[1-9][0-9]{0,14}$/u.test(value.note_id)
+    || typeof value.note_sha256 !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(value.note_sha256)) return null;
+  return { source: 'note', board_issue: value.board_issue, note_id: value.note_id, note_sha256: value.note_sha256 };
+}
+/** UUIDv8 from a canonical source digest. */
+function pmSourceId(h: string): string {
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${((Number.parseInt(h[16]!, 16) & 3) | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** Identity independent of Brain/checkout changes. */
+export function pmNoteRequestId(repositoryId: string, note: PmNoteInput): string {
+  return pmSourceId(sha256Hex(canonicalize(['rh-pm-note-v1', repositoryId, note.board_issue, note.note_id, note.note_sha256])));
+}
+
+/** One observed work fact, not a merge authorization or the worker's text. */
+interface PmWorkBase {
+  readonly source: 'work';
+  readonly parent: number;
+  readonly issue: number;
+  readonly pr: number;
+  readonly head_sha: string;
+}
+export type PmWorkInput = PmWorkBase & (
+  | { readonly fact: 'checks_green' | 'checks_failed'; readonly evidence: { readonly completed_at: string; readonly contexts_sha256: string } }
+  | { readonly fact: 'review_failed'; readonly evidence: { readonly url: string; readonly recorded_at: string } }
+);
+export function decodePmWorkInput(value: unknown): PmWorkInput | null {
+  const number = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+  const instant = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(v) && Number.isFinite(Date.parse(v));
+  if (!isRecord(value) || Object.keys(value).sort().join() !== 'evidence,fact,head_sha,issue,parent,pr,source'
+    || value.source !== 'work' || !number(value.parent) || !number(value.issue) || !number(value.pr)
+    || typeof value.head_sha !== 'string' || !/^[0-9a-f]{40}$/u.test(value.head_sha) || !isRecord(value.evidence)) return null;
+  const base = { source: 'work' as const, parent: value.parent, issue: value.issue, pr: value.pr, head_sha: value.head_sha };
+  const evidence = value.evidence;
+  if ((value.fact === 'checks_green' || value.fact === 'checks_failed') && Object.keys(evidence).sort().join() === 'completed_at,contexts_sha256'
+    && instant(evidence.completed_at) && typeof evidence.contexts_sha256 === 'string' && /^sha256:[0-9a-f]{64}$/u.test(evidence.contexts_sha256))
+    return { ...base, fact: value.fact, evidence: { completed_at: evidence.completed_at, contexts_sha256: evidence.contexts_sha256 } };
+  if (value.fact === 'review_failed' && Object.keys(evidence).sort().join() === 'recorded_at,url' && instant(evidence.recorded_at)
+    && typeof evidence.url === 'string' && new RegExp(`^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:pull|issues)/${value.pr}#issuecomment-[1-9][0-9]{0,19}$`, 'u').test(evidence.url))
+    return { ...base, fact: 'review_failed', evidence: { url: evidence.url, recorded_at: evidence.recorded_at } };
+  return null;
+}
+export function pmWorkRequestId(repositoryId: string, work: PmWorkInput): string {
+  return pmSourceId(sha256Hex(canonicalize(['rh-pm-work-v2', repositoryId, work])));
+}
+export function pmWorkLabel(work: PmWorkInput): string {
+  return work.fact === 'review_failed' ? 'unresolved review FAIL observed' : work.fact === 'checks_failed'
+    ? 'required checks observed failed' : 'required checks observed green';
+}
+
+/** Exact prior dispatch audit receipt reference; not a second authorization store. */
+export interface PmDispatchClaimProof {
+  readonly claim_url:string;
+  readonly attempt_id:string;
+}
+
+/** Logical mail is an existing durable data source, not a copied user prompt. */
+export interface PmMailInput {
+  readonly source: 'mail';
+  readonly message_id: string;
+  readonly message_seq: number;
+  readonly binding_sha256: string;
+}
+export function decodePmMailInput(value: unknown): PmMailInput | null {
+  if (!isRecord(value) || Object.keys(value).sort().join() !== 'binding_sha256,message_id,message_seq,source'
+    || value.source !== 'mail' || typeof value.message_id !== 'string' || !isMailboxMessageId(value.message_id)
+    || typeof value.message_seq !== 'number' || !Number.isSafeInteger(value.message_seq) || value.message_seq < 1
+    || typeof value.binding_sha256 !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(value.binding_sha256)) return null;
+  return { source: 'mail', message_id: value.message_id, message_seq: value.message_seq, binding_sha256: value.binding_sha256 };
+}
+export function pmMailRequestId(repositoryId: string, mail: PmMailInput): string {
+  return pmSourceId(sha256Hex(canonicalize(['rh-pm-mail-v1', repositoryId, mail.message_id])));
 }

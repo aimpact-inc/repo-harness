@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import type { DirectionUnavailableReason } from '../../core/operator/direction';
 import { FEATURE_LABEL_PREFIX, featureText, findFeature, type FoundFeature } from '../../core/operator/feature-tree-view';
-import { publicPmText } from '../../core/operator/public-board-text';
+import { publicPmText } from '../../core/security/public-board-text';
 import {
   decodePmChatView,
   noteAnswered,
