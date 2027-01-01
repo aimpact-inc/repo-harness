@@ -39,6 +39,7 @@ export interface WorkspaceHostProps {
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
+  const directionPage = signal<"board" | "features">("board");
   const setupWorkspace = computed(() => workspace() === "environment" || workspace() === "tools");
   const setupLoader = createSnapshotLoader((sig) => fetchSetupSnapshot(props.origin!, sig));
 
@@ -215,6 +216,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
               <If when={workspace()==="whiteboard"}>
                 <View testID="whiteboard-page" class="flex-1 min-h-0 p-4">
                   <DirectionProjectView origin={pm.origin} repositoryId={pm.repositoryId} pm={pm}
+                    page={directionPage} onPage={next=>directionPage.set(next)}
                     refreshGeneration={props.store.refreshTick()} entry={loc().item}
                     onEntry={id=>{if(current())props.store.navigate({workspace:"whiteboard",module:null,item:id});}}
                     onPlan={next=>{if(current()){
