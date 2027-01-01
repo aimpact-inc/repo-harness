@@ -1,4 +1,5 @@
-import { computed, signal, Text, View } from "nsh";
+import { ARRANGEMENTS, CodeDock } from "../features/conversation/code-dock";
+import { computed, signal, Text, View, windowSize } from "nsh";
 import { TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import type { Workspace } from "../api/location";
@@ -88,11 +89,15 @@ function RepositorySwitch(props: { readonly store: OperatorStore; readonly home:
 }
 
 export function OperatorHeader(props: OperatorHeaderProps) {
+  const dock = CodeDock();
   const currentWorkspace = computed(() => props.store.location().workspace);
-  const collapsed = computed(() => props.rail.collapsed(currentWorkspace()));
+  const railScope = () => props.store.code() ? "code" as const : currentWorkspace();
+  const collapsed = computed(() => props.rail.collapsed(railScope()));
+  const compact = () => props.store.code() !== null && windowSize().width < 1080;
   // `TitleBar` pads its left end by the window controls' width; the toggle cluster then reaches the rail's edge, so the
   // breadcrumb starts where the page does.
-  const clusterWidth = () => Math.max(railWidth(collapsed()) - titleBar().left, TOGGLE_CLUSTER_WIDTH);
+  const clusterWidth = () => compact() ? TOGGLE_CLUSTER_WIDTH
+    : Math.max(railWidth(collapsed()) - titleBar().left, TOGGLE_CLUSTER_WIDTH);
 
   return (
     <TitleBar
@@ -106,7 +111,7 @@ export function OperatorHeader(props: OperatorHeaderProps) {
             variant="ghost"
             size="icon-sm"
             accessibilityLabel={t("rail.toggle")}
-            onPress={() => props.rail.toggle(currentWorkspace())}
+            onPress={() => props.rail.toggle(railScope())}
           >
             <Icon name="panel-left" class="text-muted-foreground" />
           </Button>
@@ -120,7 +125,21 @@ export function OperatorHeader(props: OperatorHeaderProps) {
         </Text>
       </View>
 
-      <View class="flex-row items-center gap-2 pr-4">
+      <View class="flex-row items-center gap-2 pl-2 pr-4">
+        <If when={props.store.code() ? dock?.() : null}>
+          {(controls) => <>
+            <Text class="text-xs text-muted-foreground">{t(controls().writable() ? "code.interactive" : "code.readOnly")}</Text>
+            <View testID="header-code-layout" class="flex-row items-center rounded-lg bg-muted p-1">
+              <Each of={ARRANGEMENTS} key={mode => mode}>
+                {(mode) => <Button testID={"code-" + mode()} size="sm"
+                  variant={controls().mode() === mode() ? "outline" : "ghost"}
+                  disabled={!controls().multiple} onPress={() => controls().preset(mode())}>
+                  {t(`code.${mode()}`)}
+                </Button>}
+              </Each>
+            </View>
+          </>}
+        </If>
         <View class="flex-row items-center rounded-lg bg-muted p-1">
           <Button testID="mode-bot" size="sm" variant={props.store.code() ? "ghost" : "outline"}
             onPress={() => props.store.setCode(null)}>Bot</Button>

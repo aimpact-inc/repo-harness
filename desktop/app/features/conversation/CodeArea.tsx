@@ -1,13 +1,12 @@
-import { computed, signal, Text, View } from "nsh";
-import { Button, DockArea, type DockAreaLayout, type DockNode } from "../../ui";
+import { cleanup, computed, signal, Text, View } from "nsh";
+import { Button, DockArea, type DockAreaLayout, type DockAreaRef, type DockNode } from "../../ui";
 import { WorkerTerminal } from "repo-harness-native";
 import type { ConversationThreadV1, OperatorConversationV1 } from "@rh/core/operator/conversation";
 import type { CodeSelection } from "../../api/client";
 import { t } from "../../i18n";
 import type { ConversationController } from "./conversation-state";
 import { HOST_NAME } from "./thread-list";
-
-type Arrangement = "tabs" | "columns" | "rows";
+import { arrange, CodeDock, createDockCommands } from "./code-dock";
 
 // Layout is local to the workspace. Retain only thread IDs, never a grant or terminal address.
 export type CodeLayouts = Map<string, { roster: string; layout: DockAreaLayout }>;
@@ -24,13 +23,6 @@ function views(page: OperatorConversationV1): ConversationThreadV1[] {
     thread.seat_ref !== null && !(thread.availability.state === "unavailable" && thread.availability.reason === "session_unbound"));
 }
 
-function arrange(ids: string[], mode: Arrangement): DockAreaLayout {
-  const tabs = (panels: string[]): DockNode => ({ type: "tabs", panels, activeIndex: 0 });
-  if (ids.length < 2 || mode === "tabs") return { center: tabs(ids) };
-  return { center: { type: "split", axis: mode === "rows" ? "vertical" : "horizontal",
-    children: [tabs([ids[0]!]), tabs(ids.slice(1))] } };
-}
-
 // DockArea announces the panes one at a time. Derive initial focus from the
 // complete tree so the order of the asynchronous attach replies cannot win.
 function firstPanel(node: DockNode): string | undefined {
@@ -42,12 +34,16 @@ function firstPanel(node: DockNode): string | undefined {
   return undefined;
 }
 
+function requested(threads: readonly ConversationThreadV1[], selection: CodeSelection) {
+  return threads.find(thread => selection.seatRef ? thread.seat_ref === selection.seatRef : thread.binding === selection.binding);
+}
+
 function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[] }) {
   const ids = props.threads.map(thread => thread.thread_id);
   const roster = JSON.stringify(ids);
   const project = props.selection.repositoryId;
   const saved = props.layouts.get(project);
-  const wanted = props.threads.find(thread => thread.binding === props.selection.binding)?.thread_id;
+  const wanted = requested(props.threads, props.selection)?.thread_id;
   if (wanted) ids.unshift(...ids.splice(ids.indexOf(wanted), 1));
   const initial = !wanted && saved?.roster === roster ? saved.layout : arrange(ids, "columns");
   const layout = signal(initial);
@@ -65,18 +61,24 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
       : thread.issue === null ? t("conversation.worker.noIssue") : "#" + thread.issue;
     return name + " · " + HOST_NAME[thread.host];
   };
+  const channel = CodeDock();
+  const zoomed = signal<string | null>(null);
+  let dock: DockAreaRef;
+  const controls = createDockCommands({
+    ids, project, layout, apply, zoomed, dock: () => dock, writable: () => props.writable,
+    visible: id => active().has(id) && (zoomed() === null || zoomed() === id),
+    panelForSeat: seat => props.threads.find(thread => thread.seat_ref === seat)?.thread_id,
+  });
+  channel?.set(controls);
+  cleanup(() => {
+    controls.dispose();
+    channel?.update(current => current === controls ? null : current);
+  });
   return (
-    <View testID="code-dock" class="flex-1 min-h-0 gap-2">
-      <View class="flex-row items-center gap-2">
-        <Text class="flex-1 text-xs text-muted-foreground">{t(props.writable ? "code.interactive" : "code.readOnly")}</Text>
-        <Each of={["tabs", "columns", "rows"] as const} key={item => item}>
-          {(item) => <Button testID={"code-" + item()} size="sm" variant="outline"
-            disabled={ids.length < 2} onPress={() => apply(arrange(ids, item()))}>
-            {t(`code.${item()}`)}
-          </Button>}
-        </Each>
-      </View>
+    <View testID="code-dock" class="flex-1 min-h-0">
       <DockArea
+        ref={ref => { dock = ref; }}
+        onZoomChange={event => zoomed.set(event.panel)}
         class="flex-1 min-h-0"
         layout={layout()}
         compact={false}
@@ -88,16 +90,21 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
           return next;
         })}
         handleAccessibilityLabel={t("code.resize")}
-        renderTab={tab => <Text class={tab.active ? "text-sm font-semibold text-foreground" : "text-sm text-muted-foreground"}>
-          {label(tab.panel)}
-        </Text>}
+        renderTab={tab => <View testID={"code-tab-" + tab.panel} class="h-full justify-center"
+          onContextMenu={event => controls.menu(tab.panel, event.pagePosition)}>
+          <Text class={tab.active ? "text-sm font-semibold text-foreground" : "text-sm text-muted-foreground"}>
+            {label(tab.panel)}
+          </Text>
+        </View>}
         renderPanel={panel => (
-          <If when={active().has(panel.id) ? find(panel.id) : null}>
+          <If when={controls.visible(panel.id) ? find(panel.id) : null}>
             {(thread) => <View testID={"code-panel-" + thread().thread_id} class="flex-1 min-h-0">
               <WorkerTerminal
                 repositoryId={props.selection.repositoryId}
                 threadId={thread().thread_id}
                 binding={thread().binding}
+                paneActions={controls.actions(panel.id)}
+                onPaneAction={event => void controls.invoke(panel.id, event.id)}
                 interactive={props.writable}
                 autofocus={panel.id === firstPanel(layout().center)}
                 connecting={t("code.checking")}
@@ -117,10 +124,10 @@ export function CodeArea(props: Props) {
     const page = props.chat.conversation();
     return page && page.repository_id === props.selection.repositoryId ? views(page) : [];
   });
-  const missing = () => !!props.selection.binding && !threads().some(t => t.binding === props.selection.binding);
+  const missing = () => !!(props.selection.binding || props.selection.seatRef) && !requested(threads(), props.selection);
   const available = () => threads().length > 0 && !missing();
   // Never reuse a panel instance across a binding change, even for the same issue.
-  const key = () => JSON.stringify([props.selection.repositoryId, props.writable, threads().map(t => t.binding)]);
+  const key = () => JSON.stringify([props.selection, props.writable, threads().map(t => t.binding)]);
   return (
     <View testID="code-area" class="flex-1 min-h-0">
       <If when={available()} else={

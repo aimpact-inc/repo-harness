@@ -1,5 +1,5 @@
 import { DockArea as BaseDockArea, type DockAreaProps } from "nsh/base";
-export type { DockAreaLayout, DockNode } from "nsh/base";
+export type { DockAreaLayout, DockAreaRef, DockNode } from "nsh/base";
 
 export function DockArea(props: DockAreaProps) {
   return (

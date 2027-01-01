@@ -1,3 +1,4 @@
+import { CodeDock } from "../features/conversation/code-dock";
 import { batch, computed, effect, signal, Text, View } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { OperatorStore } from "../api/client";
@@ -55,10 +56,21 @@ interface ProjectChatsProps {
 
 /** The live seats of one project. The list itself asks for no grant. */
 function ProjectChats(props: ProjectChatsProps) {
+  const dock = CodeDock();
+  const panel = (row: ChatRow) => {
+    const current = dock?.();
+    if (current?.project !== props.repositoryId || !row.seat_ref) return null;
+    const id = current.panelForSeat(row.seat_ref);
+    return id ? { current, id } : null;
+  };
   const rows = computed(() => chatRows(props.repositoryId, props.facts).filter(row=>row.seat_ref!==null));
   // Two seats can work on one issue; then only the terminal tells their chats apart.
   const terminal = (row: ChatRow) => (rows().some((other) => other !== row && other.name === row.name) ? row.address : null);
   const isOpen = (row: ChatRow) => {
+    if (props.store.code()) {
+      const found = panel(row);
+      return found?.current.visible(found.id) ?? false;
+    }
     if (props.store.conversationRepoId() !== props.repositoryId) return false;
     const thread = props.store.openThread();
     return row.seat_ref === null ? thread === null : thread?.seat_ref === row.seat_ref;
@@ -74,27 +86,38 @@ function ProjectChats(props: ProjectChatsProps) {
         <Each of={rows()} key={(row) => row.address}>
           {(row) => (
             <Tooltip content={`${row().name} · ${row().host}`} placement="right">
-              <SidebarMenuButton
-                testID={`rail-chat-${row().address}`}
-                size="sm"
-                isActive={isOpen(row())}
-                accessibilityLabel={[row().name, terminal(row()), row().host, t(`conversation.state.${row().state}`)].filter(Boolean).join(", ")}
-                onPress={() => {
-                  const { seat_ref } = row();
-                  props.store.openConversation(
-                    props.repositoryId,
-                    seat_ref === null ? undefined : { thread_id: null, seat_ref },
-                  );
-                }}
-              >
-                <Text class="flex-1 min-w-0 line-clamp-1 text-sm text-sidebar-foreground">{row().name}</Text>
-                <If when={terminal(row())}>
-                  {(address) => <Text class="shrink-0 font-mono text-xs text-muted-foreground">{address()}</Text>}
-                </If>
-                <Text class={`shrink-0 text-xs ${STATE_CLASS[row().state]}`}>
-                  {t(`conversation.state.${row().state}`)}
-                </Text>
-              </SidebarMenuButton>
+              <View onContextMenu={event => {
+                const found = panel(row());
+                if (found) found.current.menu(found.id, event.pagePosition);
+              }}>
+                <SidebarMenuButton
+                  testID={`rail-chat-${row().address}`}
+                  size="sm"
+                  isActive={isOpen(row())}
+                  accessibilityLabel={[row().name, terminal(row()), row().host, t(`conversation.state.${row().state}`)].filter(Boolean).join(", ")}
+                  onPress={() => {
+                    const { seat_ref } = row();
+                    if (props.store.code() && seat_ref) {
+                      const found = panel(row());
+                      if (found) found.current.show(found.id);
+                      else props.store.setCode({ repositoryId: props.repositoryId, seatRef: seat_ref, binding: null });
+                      return;
+                    }
+                    props.store.openConversation(
+                      props.repositoryId,
+                      seat_ref === null ? undefined : { thread_id: null, seat_ref },
+                    );
+                  }}
+                >
+                  <Text class="flex-1 min-w-0 line-clamp-1 text-sm text-sidebar-foreground">{row().name}</Text>
+                  <If when={terminal(row())}>
+                    {(address) => <Text class="shrink-0 font-mono text-xs text-muted-foreground">{address()}</Text>}
+                  </If>
+                  <Text class={`shrink-0 text-xs ${STATE_CLASS[row().state]}`}>
+                    {t(`conversation.state.${row().state}`)}
+                  </Text>
+                </SidebarMenuButton>
+              </View>
             </Tooltip>
           )}
         </Each>
@@ -124,7 +147,7 @@ export function ChatList(props: ChatListProps) {
   const name = (repo: OperatorRepositoryV1) => registeredLabel(props.store.repositories(), repo.repository_id);
 
   return (
-    <ScrollArea testID="rail-chats" class="flex-1 min-h-0 px-2" contentClass="pb-2">
+    <ScrollArea testID="rail-chats" class={props.store.code() ? "flex-1 min-h-0 px-2 pt-2" : "flex-1 min-h-0 px-2"} contentClass="pb-2">
       <Each of={props.store.repositories()} key={(repo) => repo.repository_id}>
         {(repo) => {
           const id = repo().repository_id;
@@ -135,10 +158,15 @@ export function ChatList(props: ChatListProps) {
               trigger={
                 <View class="min-w-0 flex-row items-center gap-2 pr-2">
                   <SidebarMenuButton testID={`rail-project-${id}-pm`} size="sm"
-                    isActive={props.store.location().workspace==="pm"&&props.store.selectedRepoId()===id}
+                    isActive={props.store.code() ? props.store.code()?.repositoryId === id : props.store.location().workspace==="pm"&&props.store.selectedRepoId()===id}
                     class="min-w-0 flex-1" accessibilityLabel={name(repo())}
                     onPress={()=>batch(()=>{
                       if(!props.store.repositories().some(row=>row.repository_id===id))return;
+                      if (props.store.code()) {
+                        props.store.setCode({ repositoryId: id, binding: null });
+                        props.projects.set(id, true);
+                        return;
+                      }
                       props.store.navigate(PM_LOCATION);
                       props.store.selectRepo(id);
                     })}>
