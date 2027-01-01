@@ -31,3 +31,7 @@ results were no longer consumed by merge readiness.
 Existing TestBudget policy entries have no effect and may be removed from
 adopted repository policies. Historical GitHub run accounting still distinguishes
 the retired workflow; it does not make those observations active checks.
+
+The completed [#2809](https://github.com/aimpact-inc/repo-harness/issues/2809)
+plan remains [in Git history](https://github.com/aimpact-inc/repo-harness/blob/af1e41a9f17dd35ed1e83f43ccf2ca1069c09543/docs/prds/20261116-0323-ledger-enforcement-test-budget.prd.md).
+Current ledger rules remain in [Lessons Retro](../reference-configs/agentic-development-flow.md#lessons-retro).
