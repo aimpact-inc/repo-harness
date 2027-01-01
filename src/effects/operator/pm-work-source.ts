@@ -7,7 +7,7 @@ import type { LeafGhAsync } from '../board/collect-gh';
 import { newestComments, type GithubGet } from './github-read';
 import { verifyPmContinuation } from './pm-continuation';
 import { readCurrentPmWorkFacts } from './pm-work-recheck';
-import { priorDispatchIssueCandidates } from './pm-tool-audit';
+import { readDispatchProofSnapshot } from './pm-tool-audit';
 
 export type PmCanonicalWorkRead =
   | { readonly state: 'observed'; readonly observations: readonly PmCanonicalWorkObservation[] }
@@ -20,11 +20,12 @@ export async function readPmCanonicalWork(options:{
   readonly env:NodeJS.ProcessEnv;
   readonly get:GithubGet;
   readonly gh:LeafGhAsync;
-  readonly verifyPrior:(proofs:readonly PmDispatchClaimProof[])=>boolean;
+  readonly verifyPrior:(proofs:readonly PmDispatchClaimProof[])=>Promise<boolean>;
 },signal:AbortSignal):Promise<PmCanonicalWorkRead> {
   const {project,workers,env,get,gh}=options;
-  const eligible=priorDispatchIssueCandidates(project.registration_id,project.github,env);
-  if(eligible===null)return {state:'unavailable',reason:'audit_unavailable'};
+  const dispatchProofs=readDispatchProofSnapshot(project.registration_id,env);
+  if(dispatchProofs===null)return {state:'unavailable',reason:'audit_unavailable'};
+  const eligible=dispatchProofs.issueCandidates(project.github);
   const groups=new Map<number,MailboxSeatBinding[]>();
   for(const worker of workers){
     if(worker.repository_id!==project.scope.repository_id||worker.role!=='worker')continue;
@@ -45,7 +46,7 @@ export async function readPmCanonicalWork(options:{
   }
   const observations:PmCanonicalWorkObservation[]=[];
   for(const [issue,bound] of groups){
-    if(signal.aborted||project.withCurrent(()=>true)!==true)break;
+    if(signal.aborted||await project.readObservationCurrent(()=>true)!==true)break;
     if(bound.length!==1||!bound[0])continue;
     try {
       const child=decodeRestIssue(await get([`repos/${project.github}/issues/${issue}`],signal),project.github,issue);
@@ -59,8 +60,8 @@ export async function readPmCanonicalWork(options:{
       if(!completion||completion.branch===null||claim.status!=='active'||claim.role!=='writer'||claim.branch!==completion.branch)continue;
       const identity={parent,issue,pr:completion.pr,head_sha:completion.head_sha};
       let proofs:readonly PmDispatchClaimProof[]|null=null;
-      const verified=await verifyPmContinuation({registrationId:project.registration_id,repositoryId:project.scope.repository_id,github:project.github,work:identity,env,get,
-        verifyPrior:async p=>{if(!options.verifyPrior(p))return false;proofs=p;return true;}},signal);
+      const verified=await verifyPmContinuation({registrationId:project.registration_id,repositoryId:project.scope.repository_id,github:project.github,work:identity,env,get,dispatchProofs,
+        verifyPrior:async p=>{if(!await options.verifyPrior(p))return false;proofs=p;return true;}},signal);
       if(!verified||!verified.claim_urls.includes(claim.url)||!proofs||signal.aborted)continue;
       const facts=await readCurrentPmWorkFacts(identity,project.github,gh,env);
       if(!facts.length)continue;
@@ -69,7 +70,7 @@ export async function readPmCanonicalWork(options:{
       const finalClaim=issueClaim(last,issue),finalCompletion=writerCompletion(last,issue);
       if(finalClaim.status!=='active'||finalClaim.role!=='writer'||finalClaim.url!==claim.url||finalClaim.branch!==completion.branch
         ||!finalCompletion||finalCompletion.pr!==completion.pr||finalCompletion.head_sha!==completion.head_sha||finalCompletion.branch!==completion.branch)continue;
-      if(signal.aborted||project.withCurrent(()=>true)!==true)break;
+      if(signal.aborted||await project.readObservationCurrent(()=>true)!==true)break;
       for(const work of facts)observations.push({worker:bound[0],work,proofs});
     }catch{/* Missing, foreign or changed source leaves no new observation. */}
   }

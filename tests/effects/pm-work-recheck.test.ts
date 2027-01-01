@@ -106,7 +106,7 @@ test('durable source cycle recovers an actual typed dispatch and logical binding
     writeFileSync(state,JSON.stringify({protocol:5,core:{version:'1.0.0'},plugins:[],selection:[],profile:'cloud',transaction_id:'fixture',applied_at:at,previous:null}));
     const repo='Ancienttwo/repo-harness',registration='fixture',rid='1186405141';
     const scope:PmInputScope={repository_id:rid,pm_id:'pm',repo_key:'clone',config_revision:'sha256:'+'a'.repeat(64)};
-    const project:VerifiedPmInputScope={registration_id:registration,checkout:root,github:repo,default_branch:'main',brains:[],scope,withCurrent:fn=>fn(scope)};
+    const project:VerifiedPmInputScope={registration_id:registration,checkout:root,github:repo,default_branch:'main',brains:[],scope,withCurrent:fn=>fn(scope),readObservationCurrent:async fn=>fn(scope)};
     const pulls=JSON.parse(readFileSync(join(import.meta.dir,'../fixtures/board/pull-requests-1474.graphql.json'),'utf8')).data.repository;
     const world={parentRepo:repo,claimEdited:false,moved:false,closed:false,changeClaimAfterFact:false,changedClaim:false,listUnavailable:false,listReads:0,historicalReads:0};
     let available='CI / Check';
@@ -160,7 +160,7 @@ test('durable source cycle recovers an actual typed dispatch and logical binding
       const number=route===`repos/${repo}/issues/${issue}`?issue:route===`repos/${repo}/issues/${parent}`?parent:null;
       return number===null?null:{number,title:'Fixture',state:world.closed?'closed':'open',html_url:`https://github.com/${repo}/issues/${number}`,repository_url:`https://api.github.com/repos/${repo}`,labels:[],milestone:null,body:'',comments:2,issue_dependencies_summary:{total_blocked_by:0},sub_issues_summary:{total:0},parent_issue_url:number===issue?`https://api.github.com/repos/${world.parentRepo}/issues/${parent}`:null};
     };
-    const scanRaw=()=>readPmCanonicalWork({project,env,get,gh,workers:store.listPmSourceWorkers(rid),verifyPrior:proofs=>store.verifiedPriorPmDispatchClaims(scope,proofs)},new AbortController().signal);
+    const scanRaw=()=>readPmCanonicalWork({project,env,get,gh,workers:store.listPmSourceWorkers(rid),verifyPrior:async proofs=>store.verifiedPriorPmDispatchClaims(scope,proofs)},new AbortController().signal);
     const scan=async()=>{
       const result=await scanRaw();expect(result.state).toBe('observed');
       if(result.state!=='observed')throw Error('work source unavailable');

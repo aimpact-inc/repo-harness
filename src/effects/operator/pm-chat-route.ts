@@ -3,6 +3,7 @@ import { decodePmStopTarget } from '../../core/board/pm-input-result';
 import { decodePmGoalInput, goalFingerprint } from '../../core/board/pm-goal-input';
 import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import type { JsonValue } from '../../core/evidence/types';
+import { isRecord } from '../../core/evidence/is-record';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
@@ -157,19 +158,28 @@ export async function readPmThread(input: OperatorRead, queue: PmSupervisorClien
   const statusRoute = OPERATOR_PM_INPUT_STATUS_ROUTE.exec(url.pathname);
   const id = statusRoute?.[1] ?? OPERATOR_PM_THREAD_READ_ROUTE.exec(url.pathname)?.[1];
   let expected: { id: string; digest: string } | null = null;
+  const exactPending = (value: unknown) => {
+    if (!isRecord(value)) throw new Error('invalid pending input');
+    const {request_id,...fields}=value;
+    const id=parseOperatorRequestId(request_id);
+    if(!id)throw new Error('invalid request ID');
+    const message=decodePmChatMessage(fields);
+    if([...message.text].length>PM_CHAT_TEXT_MAX_CHARS)throw new Error('input too long');
+    return {id,digest:sha256Prefixed(canonicalize(message as unknown as JsonValue))};
+  };
   const before = admission.fields.before_seq ?? null;
   try {
     if (!id) throw new Error('missing project');
-    if (statusRoute) {
-      const { request_id, ...fields } = admission.fields;
-      const requestId = parseOperatorRequestId(request_id);
-      if (!requestId) throw new Error('invalid request ID');
-      const message = decodePmChatMessage(fields);
-      if ([...message.text].length > PM_CHAT_TEXT_MAX_CHARS) throw new Error('input too long');
-      expected = { id: requestId, digest: sha256Prefixed(canonicalize(message as unknown as JsonValue)) };
-    } else if (Object.keys(admission.fields).some(field => field !== 'before_seq' && field !== 'include_approvals')
-      || (admission.fields.include_approvals !== undefined && admission.fields.include_approvals !== true)
-      || (before !== null && (typeof before !== 'number' || !Number.isSafeInteger(before) || before < 1))) throw new Error('invalid cursor');
+    if(statusRoute) expected=exactPending(admission.fields);
+    else {
+      if(Object.keys(admission.fields).some(field=>field!=='before_seq'&&field!=='include_approvals'&&field!=='pending')
+        ||(admission.fields.include_approvals!==undefined&&admission.fields.include_approvals!==true)
+        ||(before!==null&&(typeof before!=='number'||!Number.isSafeInteger(before)||before<1)))throw new Error('invalid cursor');
+      if(admission.fields.pending!==undefined){
+        if(admission.fields.include_approvals!==true)throw new Error('invalid pending view');
+        expected=exactPending(admission.fields.pending);
+      }
+    }
   } catch {
     sendRefusal(request, response, 400, errorBody('invalid_body', 'The PM Thread request is invalid.', 'Check the selected project, request and page cursor.'));
     return;
@@ -183,9 +193,11 @@ export async function readPmThread(input: OperatorRead, queue: PmSupervisorClien
   const abort = () => controller.abort();
   response.once('close', abort);
   try {
-    const view = expected === null
-      ? admission.fields.include_approvals === true ? await queue.threadWithApprovals(id,before as number|null,controller.signal) : await queue.thread(id, before as number | null, controller.signal)
-      : await queue.status(id, expected.id, expected.digest, controller.signal);
+    const view = statusRoute
+      ? await queue.status(id, expected!.id, expected!.digest, controller.signal)
+      : admission.fields.include_approvals === true
+        ? await queue.threadWithApprovals(id,before as number|null,controller.signal,expected??undefined)
+        : await queue.thread(id,before as number|null,controller.signal);
     if (!controller.signal.aborted) sendJson(response, 200, view as unknown as JsonValue);
   } catch {
     if (!response.destroyed) sendRefusal(request, response, 503, errorBody('pm_thread_unavailable', 'The durable PM Thread could not be read.', 'Check the project Supervisor and try again.'));

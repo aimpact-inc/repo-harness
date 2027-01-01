@@ -64,7 +64,7 @@ mount(() => (
           readTree={async (_origin, repositoryId) => (repositoryId === "github" ? { state: "unavailable", reason: "github_unavailable" } : { state: "ok", value: FEATURE_TREE })}
           chatPorts={(_origin, repositoryId) => {
             const ports = pms.get(repositoryId)!;
-            return {...ports, read: (before, signal) => pmAvailable ? ports.read(before, signal) : Promise.resolve(null)};
+            return {...ports, read: (before, signal, pending) => pmAvailable ? ports.read(before, signal, pending) : Promise.resolve(null)};
           }}
         />
       </View>

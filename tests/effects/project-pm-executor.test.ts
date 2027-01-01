@@ -566,7 +566,7 @@ test.skipIf(process.platform === 'win32')('unavailable work audit does not suppr
       activatePmInbox:async()=>f.store.activatePmInbox(f.scope),
       hasPmNote:(scope,note)=>f.store.hasPmNote(scope,note),
       acceptPmNote:async(_registration,scope,note)=>{noteAdmissions++;return f.store.acceptPmCanonicalNote(scope,note,at);},
-      pmSources:{workers:()=>f.store.listPmSourceWorkers(f.scope.repository_id),verifyPrior:()=>false,admit:()=>{workAdmissions++;return false;}}});
+      pmSources:{workers:async ()=>f.store.listPmSourceWorkers(f.scope.repository_id),verifyPrior:async ()=>false,admit:()=>{workAdmissions++;return false;}}});
     try{
       await producer.settled();
       expect(producer.read()).toEqual({state:'unavailable',reason:'pm_work_audit_unavailable'});
@@ -590,7 +590,7 @@ test.skipIf(process.platform === 'win32')('real legacy slot blocks both the proj
       acceptPmNote:async(registration:string,scope:typeof f.scope,note:PmNoteInput)=>{
         expect(registration).toBe(f.registration);admissions++;
         return f.store.acceptPmCanonicalNote(scope,note,at);},
-      pmSources:{workers:()=>{scans++;return [];},verifyPrior:()=>false,admit:()=>false}};
+      pmSources:{workers:async ()=>{scans++;return [];},verifyPrior:async ()=>false,admit:()=>false}};
     const cycle=async()=>{const producer=startPmNoteWake(options);try{await producer.settled();}finally{await producer.close();}};
     await cycle();
     expect(activationChecks).toBe(1);expect(admissions).toBe(0);expect(scans).toBe(0);
@@ -613,9 +613,9 @@ test.skipIf(process.platform === 'win32')('existing project source cycle wakes a
   let scans=0;
   const producer=startPmNoteWake({env:f.env,run_process:f.run,interval_ms:60_000,
     hasPmNote:(scope,note)=>f.store.hasPmNote(scope,note),acceptPmNote:async()=>null,
-    activatePmInbox:async()=>{if(scans===0){entered.resolve();await release.promise;}return true;},pmSources:{workers:project=>{
+    activatePmInbox:async()=>{if(scans===0){entered.resolve();await release.promise;}return true;},pmSources:{workers:async project=>{
       expect(project.registration_id).toBe(f.registration);scans++;return [];
-    },verifyPrior:()=>false,admit:()=>false}});
+    },verifyPrior:async ()=>false,admit:()=>false}});
   try{
     await entered.promise;
     producer.wake();producer.wake();producer.wake();

@@ -65,13 +65,17 @@ export function createPmSupervisorClient(options: {
     return view;
   }
 
-  async function threadWithApprovals(registration:string,beforeSeq:number|null,signal?:AbortSignal) {
-    const result=await request({op:'pm_thread_view',registration_id:registration,before_seq:beforeSeq,include_approvals:true},signal);
+  async function threadWithApprovals(registration:string,beforeSeq:number|null,signal?:AbortSignal,pending?:{id:string;digest:string}) {
+    const result=await request({op:'pm_thread_view',registration_id:registration,before_seq:beforeSeq,include_approvals:true,
+      ...(pending?{pending_status:{request_id:pending.id,expected_payload_sha256:pending.digest}}:{})},signal);
     const raw=result.ok?result.result:null;
-    if(!isRecord(raw)||Object.keys(raw).sort().join()!=='approvals,thread')throw new Error('pm_thread_unavailable');
+    if(!isRecord(raw)||Object.keys(raw).sort().join()!==(pending?'approvals,pending_receipt,thread':'approvals,thread'))throw new Error('pm_thread_unavailable');
     const thread=decodePmThreadView(raw.thread), approvals=decodePmApprovalList(raw.approvals);
     if(!thread||!approvals||approvals.some(item=>item.repository_id!==thread.repository_id||item.pm_id!==thread.pm_id))throw new Error('pm_thread_unavailable');
-    return {thread,approvals};
+    if(!pending)return {thread,approvals};
+    const receipt=raw.pending_receipt===null?null:decodePmInputReceipt(raw.pending_receipt);
+    if(raw.pending_receipt!==null&&(!receipt||receipt.request_id!==pending.id||receipt.repository_id!==thread.repository_id||receipt.pm_id!==thread.pm_id))throw new Error('pm_pending_unverified');
+    return {thread,approvals,pending_receipt:receipt};
   }
 
   /** Bind both the UUID and actual canonical payload in read-only lost-response reconciliation. */

@@ -10,7 +10,14 @@ test('a stable quiet PM display backs off, active work or changed display resets
   }
   expect(nextPmDisplayPoll(poll, 'quiet', true).delay).toBe(15_000);
   expect(nextPmDisplayPoll(poll, 'active', false).delay).toBe(5_000);
-  expect(nextPmDisplayPoll({mode:'active',delay:5_000}, 'active', false).delay).toBe(5_000);
+  const slow = nextPmDisplayPoll({mode:'active',delay:5_000}, 'active', false);
+  expect(slow.delay).toBe(10_000);
+  expect(nextPmDisplayPoll(slow,'active',false).delay).toBe(20_000);
+  expect(nextPmDisplayPoll({mode:'active',delay:20_000},'active',false).delay).toBe(20_000);
+  expect(nextPmDisplayPoll({mode:'active',delay:20_000},'active',true).delay).toBe(5_000);
+  expect(nextPmDisplayPoll(slow,'urgent',false).delay).toBe(5_000);
+  expect(nextPmDisplayPoll({mode:'urgent',delay:5_000},'urgent',false).delay).toBe(5_000);
+  expect(nextPmDisplayPoll({mode:'urgent',delay:5_000},'unavailable',false)).toEqual({mode:'urgent',delay:5_000});
 });
 
 test('unavailable display backs off without retaining a successful observation', () => {
