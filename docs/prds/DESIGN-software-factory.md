@@ -46,7 +46,7 @@
 ### Observable & Copy Contract
 
 - Happy/loading/empty states that can actually occur: work moves; first read not complete; no event today; repository registered but idle.
-- Invalid/unavailable state: the factory or the line is dark, says 「这段时间没有数据」, and names the interval. With no Supervisor, the page says so and shows `rh board supervisor`.
+- Invalid/unavailable state: the factory or the line is dark, says 「这段时间没有数据」, and names the interval, only when all its sources are missing. When one source is missing, the known facts stay and only that state says 「测试状态未知」 or the same for its source. With no Supervisor, the page says so and shows `rh board supervisor`.
 - Machine-readable output contract, if any: the read-only event route and command of the PRD.
 - Canonical copy source / sync sites: `desktop/app/i18n/`, in Chinese and English.
 - Fail-loud rule: a failed event read shows its reason. The page does not build events from other state.
@@ -67,11 +67,13 @@
 - `UX-software-factory-P3`: Given the Campus at 14:06, when the owner opens one factory, then the Line opens at 14:06.
 - `UX-software-factory-N1`: Given an item that waits, when the owner looks at every view and panel, then there is no answer, approve, merge or dispatch control, and no backstage word of the list above.
 - `UX-software-factory-N2`: Given a merged pull request, when the rocket starts, then no text says released or deployed.
-- `UX-software-factory-F1`: Given one repository whose reads fail, when the page updates, then only this factory is dark and says why, and no character there works or sleeps.
+- `UX-software-factory-N3`: Given a failed check and no new work, when the owner looks at the card, then it is red in Test, and no character builds it.
+- `UX-software-factory-F2`: Given a repository whose check reads fail only, when the page updates, then its workers and waits stay, and the check state says unknown.
+- `UX-software-factory-F1`: Given one repository for which all reads fail, when the page updates, then only this factory is dark and says why, and no character there works or sleeps.
 
 ## Reference Sources (what to learn / what to avoid)
 
-The approved mockup is [software-factory.html](../design/operator-console/mockups/software-factory.html). It has sample data and runs in a browser without a build. It shows intent. Where the mockup and the PRD disagree, the PRD wins. Known differences: the mockup says 出廠 without 已合併, it has no returned review, and its copy is Traditional Chinese. The PRD lists the five community references under Adjacent Patterns.
+The approved mockup is [software-factory.html](../design/operator-console/mockups/software-factory.html). It has sample data and runs in a browser without a build. It shows intent. Where the mockup and the PRD disagree, the PRD wins. Known differences: the mockup says 出廠 without 已合併, it has no returned review, it moves a failed item to Build at once, its characters start at the assignment, and its copy is Traditional Chinese. The PRD lists the five community references under Adjacent Patterns.
 
 ## Color
 
@@ -99,7 +101,8 @@ The approved mockup is [software-factory.html](../design/operator-console/mockup
 
 - Trigger -> effect pairs:
   - A stage changes: the crate travels the track, or the card moves to the next column with its character.
-  - A check fails: the bug appears, and the item goes back.
+  - A check fails or a review returns the work: the bug or a red mark appears, and the item stays.
+  - New work starts after that: the item goes back to Build with its character.
   - An item waits: a slow ring at the headquarters and a sign at the worker.
   - A merge: a rocket in the color of the repository starts.
 - Duration / easing: one second for a card. A track takes about two seconds at speed 1.
@@ -108,7 +111,7 @@ The approved mockup is [software-factory.html](../design/operator-console/mockup
 
 ## Anti-patterns
 
-- A character that works while its state is unknown.
+- A character that works while its state is unknown, or from an assignment alone.
 - A percent or a progress bar for a task.
 - One character for three parallel tasks of the same agent.
 - A fixed number of rooms, desks or floors.
