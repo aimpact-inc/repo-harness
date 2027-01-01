@@ -101,7 +101,7 @@ test('daily report proves a real two-parent GitHub merge and its mainline revert
   expect(readFileSync(join(f.root,'main-only.txt'),'utf8')).toBe('main\n');
 },2,'merge'));
 
-test.each(['missing head','wrong head','reversed parents','duplicate parents','zero second parent','octopus','first parent same PR'])('unverifiable normal merge remains a repair: %s', scenario => fixture(async f => {
+test.each(['missing head','wrong head','reversed parents','duplicate parents','zero second parent','octopus','first parent same PR'])('unverifiable normal merge remains advisory: %s', scenario => fixture(async f => {
   const api: GitHubAPI = async (path, method, body) => {
     if (path.endsWith('/pulls/7') && (scenario === 'missing head' || scenario === 'wrong head')) {
       const detail = await f.api(path, method, body) as Record<string, unknown>;
@@ -117,7 +117,9 @@ test.each(['missing head','wrong head','reversed parents','duplicate parents','z
   };
   const report = await reportCI('test/repo', 12, api);
   expect(report.merges).toEqual([]);
-  expect(report.repairs).toHaveLength(1);
+  expect(report.repairs).toEqual([]);
+  expect(report.rollback_advisories).toEqual([{pr:7,reason:expect.any(String)}]);
+  expect(report.errors).toEqual([]);
   expect(f.git('rev-parse','main')).toBe(f.after);
 },2,'merge'));
 
@@ -366,10 +368,11 @@ test.each([
     return f.api(path, method, body);
   };
   const first = await reportCI('test/repo', 12, api);
-  expect(first.merges).toEqual([]); expect(first.errors).toHaveLength(1);
-  expect(first.repairs).toEqual([{ key: 'ci-repair:merge-pr-7', issue_url: 'https://github.com/test/repo/issues/1', delivery: 'created' }]);
+  expect(first.merges).toEqual([]); expect(first.errors).toEqual([]);
+  expect(first.repairs).toEqual([]); expect(first.rollback_advisories).toEqual([{pr:7,reason:expect.any(String)}]);
   const second = await reportCI('test/repo', 12, api);
-  expect(second.repairs[0]?.delivery).toBe('reused'); expect(f.issues).toHaveLength(1);
+  expect(second.rollback_advisories).toEqual(first.rollback_advisories); expect(f.issues).toHaveLength(0);
+  expect(f.calls.every(call=>call.method==='GET')).toBe(true);
   expect(f.git('show-ref')).toBe(refs);
 }));
 
@@ -391,8 +394,8 @@ test('multi-commit rebase fails closed because reverting its last commit leaves 
   };
   const report = await reportCI('test/repo', 12, api);
   expect(count).toBe(2); expect(report.merges).toEqual([]);
-  expect(report.errors.join('\n')).toContain('Automatic rollback cannot revert only the last commit of multi-commit rebase PR #7');
-  expect(report.repairs[0]).toMatchObject({ key: 'ci-repair:merge-pr-7', delivery: 'created' });
+  expect(report.rollback_advisories).toEqual([{pr:7,reason:'Automatic rollback cannot revert only the last commit of multi-commit rebase PR #7'}]);
+  expect(report.repairs).toEqual([]); expect(report.errors).toEqual([]);
   expect(f.git('rev-parse', 'main')).toBe(after);
   f.git('checkout', '-qb', 'incomplete-rollback'); f.git('revert', '--no-edit', after);
   expect(readFileSync(join(f.root, 'first.txt'), 'utf8')).toBe('first.txt');
@@ -414,8 +417,8 @@ test.each([
     }
     return f.api(path, method, body);
   });
-  expect(report.merges).toEqual([]); expect(report.errors).toHaveLength(1);
-  expect(report.repairs[0]).toMatchObject({ key: 'ci-repair:merge-pr-7', delivery: 'created' });
+  expect(report.merges).toEqual([]); expect(report.errors).toEqual([]);
+  expect(report.repairs).toEqual([]); expect(report.rollback_advisories).toEqual([{pr:7,reason:expect.any(String)}]);
 }));
 
 test.each([
@@ -433,8 +436,8 @@ test.each([
     }
     return f.api(path, method, body);
   });
-  expect(report.merges).toEqual([]); expect(report.errors).toHaveLength(1);
-  expect(report.repairs[0]).toMatchObject({ key: 'ci-repair:merge-pr-7', delivery: 'created' });
+  expect(report.merges).toEqual([]); expect(report.errors).toEqual([]);
+  expect(report.repairs).toEqual([]); expect(report.rollback_advisories).toEqual([{pr:7,reason:expect.any(String)}]);
 }));
 
 test.each([
@@ -549,29 +552,26 @@ test.each([
   expect(report.repairs[0]).toMatchObject({ key: 'ci-repair:12:1:report-12', delivery: 'created' });
 }));
 
-test('merge boundary repair reuses one open PR issue across new main SHAs, run IDs and attempts', () => fixture(async f => {
-  f.issues.push(
-    { number: 1, state: 'open', body: '<!-- ci-repair:91:3:tags-pr-7 -->', html_url: 'https://github.com/test/repo/issues/1' },
-    { number: 2, state: 'open', body: '<!-- ci-repair:tags-pr-7 -->', html_url: 'https://github.com/test/repo/issues/2' },
-    { number: 3, state: 'open', pull_request: {}, body: '<!-- ci-repair:merge-pr-7 -->', html_url: 'https://github.com/test/repo/pull/3' },
-    { number: 4, state: 'closed', body: '<!-- ci-repair:merge-pr-7 -->', html_url: 'https://github.com/test/repo/issues/4' },
-  );
-  const api: GitHubAPI = (path, method, body) => path.includes('/git/commits/') ? Promise.reject(new CIReportError(404, 'HTTP 404')) : f.api(path, method, body);
-  const first = await reportCI('test/repo', 12, api);
-  expect(first.repairs[0]).toMatchObject({ key: 'ci-repair:merge-pr-7', delivery: 'created', issue_url: 'https://github.com/test/repo/issues/5' });
-  expect((await reportCI('test/repo', 12, api)).repairs[0]?.delivery).toBe('reused');
-  f.issues[4].state = 'closed';
-  expect((await reportCI('test/repo', 12, api)).repairs[0]?.delivery).toBe('created');
-  writeFileSync(join(f.root, 'later.txt'), 'later main\n'); f.git('add', '.'); f.git('commit', '-qm', 'later main');
-  f.setRun(13, 2);
-  const next = await reportCI('test/repo', 13, api);
-  expect(next.sha).not.toBe(first.sha);
-  expect(next.run_id).toBe(13); expect(next.run_attempt).toBe(2);
-  expect(next.repairs[0]).toEqual({ key: 'ci-repair:merge-pr-7', delivery: 'reused', issue_url: 'https://github.com/test/repo/issues/6' });
-  expect(f.issues).toHaveLength(6);
+test('successful selection-only main pushes retain historical unknown advisory without issue mutation', () => fixture(async f => {
+  f.issues.push({number:1,state:'open',body:'<!-- ci-repair:merge-pr-7 -->',html_url:'https://github.com/test/repo/issues/1'});
+  const api:GitHubAPI=async(path,method,body)=>{
+    if(path.includes('/actions/runs/')&&!path.includes('/jobs'))return {...await f.api(path,method,body) as object,event:'push'};
+    if(path.includes('/git/commits/'))throw new CIReportError(404,'HTTP 404');
+    return f.api(path,method,body);
+  };
+  const first=await reportCI('test/repo',12,api);
+  expect(first.conclusion).toBe('success');expect(first.repairs).toEqual([]);expect(first.errors).toEqual([]);
+  expect(first.merges).toEqual([]);expect(first.rollback_advisories).toEqual([{pr:7,reason:'HTTP 404'}]);
+  expect(renderReport(first)).toContain('PR #7: HTTP 404; no verified rollback command');
+  expect(renderReport(first)).not.toContain('git revert');
+  expect(f.calls.every(call=>call.method==='GET')).toBe(true);
+  f.setRun(13,2);
+  expect((await reportCI('test/repo',13,api)).rollback_advisories).toEqual(first.rollback_advisories);
+  expect(f.issues).toHaveLength(1);expect(f.comments).toEqual([]);expect(f.issues[0].state).toBe('open');
+  expect(f.calls.every(call=>call.method==='GET')).toBe(true);
 }));
 
-test('concurrent reports for one merged PR elect one open shared repair issue', async () => {
+test('concurrent current failed-check reports elect one open shared repair issue despite historical uncertainty', async () => {
   const now = new Date().toISOString();
   const after = 'b'.repeat(40);
   const issues: any[] = [];
@@ -583,8 +583,10 @@ test('concurrent reports for one merged PR elect one open shared repair issue', 
     const body = raw as any;
     if (/^\/repos\/test\/repo\/actions\/runs\/\d+$/.test(path)) {
       const id = Number(path.split('/').pop());
-      return { id, path: '.github/workflows/ci.yml', head_branch: 'main', head_sha: 'a'.repeat(40), event: 'schedule', status: 'completed', conclusion: 'success', run_attempt: 1, html_url: `https://github.com/test/repo/actions/runs/${id}`, created_at: now };
+      return { id, path: '.github/workflows/ci.yml', head_branch: 'main', head_sha: 'a'.repeat(40), event: 'schedule', status: 'completed', conclusion: 'failure', run_attempt: 1, html_url: `https://github.com/test/repo/actions/runs/${id}`, created_at: now };
     }
+    if (/\/attempts\/\d+\/jobs$/.test(new URL(path,'https://api.github.com').pathname))return {jobs:[{id:44,name:'Daily test',conclusion:'failure',check_run_url:'https://api.github.com/repos/test/repo/check-runs/55'}]};
+    if(path.endsWith('/check-runs/55'))return {id:55,html_url:'https://github.com/test/repo/runs/55'};
     // Deterministic barrier: both reports read the same empty issue snapshot
     // before either creation becomes visible, then creation runs for real.
     if (path.startsWith('/repos/test/repo/issues?state=all')) {
@@ -612,13 +614,14 @@ test('concurrent reports for one merged PR elect one open shared repair issue', 
     throw Error(`Unexpected API operation ${method} ${path}`);
   };
   const reports = await Promise.all([reportCI('test/repo', 12, api), reportCI('test/repo', 13, api)]);
+  expect(reports.every(report=>report.rollback_advisories.length===1&&report.errors.length===0&&report.merges.length===0)).toBe(true);
   const repairs = reports.map(report => report.repairs[0]!);
-  expect(repairs.map(repair => repair.key)).toEqual(['ci-repair:merge-pr-7', 'ci-repair:merge-pr-7']);
+  expect(repairs.map(repair => repair.key)).toEqual(['ci-repair:job:Daily test', 'ci-repair:job:Daily test']);
   expect([...repairs.map(repair => repair.delivery)].sort()).toEqual(['created', 'reused']);
   const winner = repairs.find(repair => repair.delivery === 'created')!;
   expect(repairs.find(repair => repair.delivery === 'reused')!.issue_url).toBe(winner.issue_url);
   expect(issues).toHaveLength(2);
-  expect(issues.every(issue => typeof issue.body === 'string' && issue.body.includes('<!-- ci-repair:merge-pr-7 -->'))).toBe(true);
+  expect(issues.every(issue => typeof issue.body === 'string' && issue.body.includes('<!-- ci-repair:job:Daily test -->'))).toBe(true);
   const open = issues.filter(issue => issue.state === 'open');
   expect(open).toHaveLength(1);
   expect(open[0]!.html_url).toBe(winner.issue_url);
@@ -626,7 +629,7 @@ test('concurrent reports for one merged PR elect one open shared repair issue', 
   // The losing report's run evidence lands on the winning issue, not only on its closed duplicate.
   expect(comments.map(comment => comment.issue)).toEqual([open[0]!.number]);
   const next = await reportCI('test/repo', 14, api);
-  expect(next.repairs[0]).toMatchObject({ key: 'ci-repair:merge-pr-7', delivery: 'reused', issue_url: winner.issue_url });
+  expect(next.repairs[0]).toMatchObject({ key: 'ci-repair:job:Daily test', delivery: 'reused', issue_url: winner.issue_url });
   expect(issues).toHaveLength(2);
   expect(issues.filter(issue => issue.state === 'open')).toHaveLength(1);
 });
@@ -655,13 +658,14 @@ test.each([
         GITHUB_EVENT_PATH: eventPath, GITHUB_STEP_SUMMARY: join(f.root, 'summary.md') }, stdout: 'pipe', stderr: 'pipe',
     });
     const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    expect({ exitCode, stdout, stderr }).toEqual({ exitCode: 1, stdout: '', stderr: '' });
+    expect({ exitCode, stdout, stderr }).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     const json = readFileSync(join(f.root, '.ci-report/report.json'), 'utf8');
     const report = JSON.parse(json);
-    expect(report.errors).toHaveLength(1);
-    expect(report.errors[0]).toContain(`GitHub GET /repos/test/repo/git/commits/${f.after}: HTTP 403`);
-    if (reason) expect(report.errors[0]).toContain(reason);
-    expect(report.merges).toEqual([]); expect(report.repairs[0].delivery).toBe('created');
+    expect(report.errors).toEqual([]);
+    expect(report.rollback_advisories).toEqual([{pr:7,reason:expect.any(String)}]);
+    expect(report.rollback_advisories[0].reason).toContain(`GitHub GET /repos/test/repo/git/commits/${f.after}: HTTP 403`);
+    if (reason) expect(report.rollback_advisories[0].reason).toContain(reason);
+    expect(report.merges).toEqual([]); expect(report.repairs).toEqual([]);
     const output = json + readFileSync(join(f.root, '.ci-report/report.md'), 'utf8') + readFileSync(join(f.root, 'summary.md'), 'utf8') + stdout + stderr;
     for (const secret of ['fixture-secret-token', 'ghp_othercredential', 'another-token', 'must-not-be-recorded', 'header-secret']) expect(output).not.toContain(secret);
     expect(f.git('rev-parse', 'main')).toBe(f.after);
