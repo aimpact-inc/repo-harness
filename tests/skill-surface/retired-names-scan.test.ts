@@ -63,13 +63,11 @@ const FILE_ALLOWLIST: Record<string, string> = {
   // R5: untouchable historical pre-cutover evidence.
   "evals/skill-routing/discovery-baseline.json":
     "frozen pre-cutover discovery baseline (plan Ruling R5)",
-  // Frozen SSD-01/SSD-07 routing evaluation baseline, corpus schema, subject freeze, and recorded reports.
+  // Frozen SSD-01/SSD-07 routing evaluation baseline, corpus schema, and recorded reports.
   "evals/skill-routing/routing-corpus.json":
     "frozen SSD-01 routing corpus referencing pre-retirement canonical routes",
   "evals/skill-routing/routing-corpus.schema.json":
     "frozen SSD-01 routing corpus schema matching discovery-baseline.json",
-  "evals/skill-routing/final-subject-freeze.json":
-    "frozen SSD-07 phase A subject freeze with pre-retirement SHA-256 hashes",
   "evals/skill-routing/routing-aggregate.json":
     "frozen SSD-07 recorded routing aggregate report",
   "evals/skill-routing/routing-report-full-claude.json":

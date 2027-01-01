@@ -60,11 +60,6 @@ interface AggregateReportView {
   readonly evidence_note: string;
 }
 
-interface FreezeReportView {
-  readonly package_tree_hashes: Record<string, string>;
-  readonly changed_files_since_base: readonly string[];
-}
-
 interface CorpusView {
   readonly cases: ReadonlyArray<{ readonly id: string; readonly expected_route: string }>;
 }
@@ -81,7 +76,6 @@ export interface SkillRoutingCliDeps<TReport extends RunReportView = RunReportVi
   readonly repoRoot: string;
   readonly corpusPath: string;
   readonly baselinePath: string;
-  readonly defaultFreezePath: string;
   readonly routingEvalHosts: readonly SkillSurfaceHost[];
   readonly cliError: (message: string, exitCode?: number) => Error;
   readonly loadJson: (path: string) => unknown;
@@ -97,7 +91,6 @@ export interface SkillRoutingCliDeps<TReport extends RunReportView = RunReportVi
     inputs: ReadonlyArray<{ readonly path: string; readonly report: TReport }>,
     canonicalRoutes: readonly string[],
   ) => AggregateReportView;
-  readonly buildSubjectFreeze: () => FreezeReportView;
 }
 
 function usage(): string {
@@ -133,11 +126,6 @@ function usage(): string {
     "advisory:true with advisory_reason: overall_pass is reported evidence,",
     "not a merge gate, because the provider invocation has no routing",
     "preamble and measures direct model answers rather than skill discovery.",
-    "freeze [--write] [--out <path>]: computes the SSD-07 subject-freeze",
-    "record (manifest/corpus sha256, per-package tree hashes, discovered-set",
-    "projections per profile/host, changed-files-since-base, head_sha:null-",
-    "with-note). Prints to stdout by default; --write persists to --out",
-    "(default evals/skill-routing/final-subject-freeze.json).",
   ].join("\n");
 }
 
@@ -301,29 +289,6 @@ function runAggregate<TReport extends RunReportView>(argv: string[], deps: Skill
   return 0;
 }
 
-function runFreeze<TReport extends RunReportView>(argv: string[], deps: SkillRoutingCliDeps<TReport>): number {
-  let write = false;
-  let outPath = deps.defaultFreezePath;
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--write") write = true;
-    else if (argv[i] === "--out") outPath = argv[++i];
-    else if (argv[i] === "--help" || argv[i] === "-h") {
-      console.log(usage());
-      return 0;
-    } else throw deps.cliError(`freeze: unknown argument ${argv[i]}`, 2);
-  }
-  const freeze = deps.buildSubjectFreeze();
-  const json = `${JSON.stringify(freeze, null, 2)}\n`;
-  if (write) {
-    writeFileSync(outPath, json, "utf-8");
-    console.log(`run-skill-routing-eval: freeze written to ${relative(deps.repoRoot, outPath)}`);
-  } else {
-    console.log(json);
-  }
-  console.log(`run-skill-routing-eval: freeze OK: ${Object.keys(freeze.package_tree_hashes).length} package tree hashes, ${freeze.changed_files_since_base.length} changed files since base`);
-  return 0;
-}
-
 interface Options {
   mode: "validate" | "hash" | "dry-run";
   write: boolean;
@@ -422,7 +387,6 @@ export function executeSkillRoutingCli<TReport extends RunReportView>(
   deps: SkillRoutingCliDeps<TReport>,
 ): number {
   if (argv[0] === "run") return runRun(argv.slice(1), deps);
-  if (argv[0] === "freeze") return runFreeze(argv.slice(1), deps);
   if (argv[0] === "aggregate") return runAggregate(argv.slice(1), deps);
   const opts = parseArgs(argv, deps);
   if (opts.mode === "validate") return runValidate(deps);
