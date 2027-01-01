@@ -29,7 +29,6 @@ import {
 } from '../../terminal/herdr-app';
 import { HerdrCoreError } from '../../terminal/herdr-core';
 import { runInternalHelper } from '../../runtime/helper-runner';
-import { recordBoardDispatch } from './autopilot-store';
 import { readQuotaReport } from '../quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
 import { type AgyProbe } from '../seats-catalog';
@@ -117,8 +116,6 @@ export interface DispatchPorts {
   readonly now?: () => Date;
   /** Optional post-placement Pi startup check overrides. */
   readonly piStartup?: PiSeatStartupOptions;
-  /** Optional dispatch telemetry hook invoked as soon as each unit confirms startup. */
-  readonly recordDispatch?: () => void;
 }
 
 export interface DispatchResultV1 {
@@ -398,11 +395,6 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       startedSeats.push(route.id);
       break;
     }
-    try {
-      ports.recordDispatch?.();
-    } catch {
-      // Dispatch telemetry never fails already-started worker seats.
-    }
   }
   return started;
 }
@@ -508,7 +500,6 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
       routeClass,
     }),
     piStartup: { env },
-    recordDispatch: input.dry_run ? undefined : () => recordBoardDispatch({ repo_root: input.repo_root }),
   });
   return { plan, started };
 }

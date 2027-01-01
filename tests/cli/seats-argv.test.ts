@@ -14,9 +14,7 @@ import { effectiveSeatLaunch } from "../../src/cli/commands/seats-launch";
 import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
-import { SEAT_RESET_REQUEST_TTL_MS, seatResetTranscriptBytes, seatResetAckPath, seatResetRequestPath, seatResetSessionStartedPath } from "../../src/core/board/seats-dispatch/seat-reset";
 import { WORKTREE_SECTION } from "../../src/cli/hook/session-context";
-import { SeatResetAckError, ackSeatReset, readSeatResetAck, recordSeatResetSessionStarted } from "../../src/effects/board/seats-dispatch/seat-reset-store";
 import { resolveCouncilMemberSeat } from "../../src/cli/commands/seats-runtime";
 import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, seatModelBlock, type SeatPoolProbe } from "../../src/core/board/seats-dispatch/seat-pool";
@@ -1216,29 +1214,6 @@ describe("rh seats argv", () => {
       }
       expect(LAUNCH_ROLE_SEAT_IDS).toEqual(["orchestrator", "council", "gatekeeper", "gatekeeper-light", "reviewer"]);
     }));
-  });
-
-  test.each(["claude", "codex", "pi"] as const)("a %s review seat states only the reply that its cosign collector accepts", runtime => {
-    const config = { runtime, model: runtime === "pi" ? "magpie/codex/gpt-6.3-astra" : null, advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
-    const options = { repositoryId: "1", ...(runtime === "pi" ? { piHookExtension: "/tmp/ext.ts" } : {}) };
-    const ordinary = buildSeatLaunch("gatekeeper", config, "seats", [], options);
-    const standalone = buildSeatLaunch("gatekeeper", config, "seats", [], { ...options, cosign: "standalone" });
-    const combined = buildSeatLaunch("gatekeeper", config, "seats", [], { ...options, cosign: "combined" });
-    for (const launch of [standalone, combined]) {
-      // Only the instruction text may differ: the tools, sandbox and limits stay those of an ordinary review.
-      const carrier = (text: string) => runtime === "codex" ? `developer_instructions=${JSON.stringify(text)}` : text;
-      expect(launch.argv).toEqual(ordinary.argv.map(arg => arg === carrier(ordinary.brief) ? carrier(launch.brief) : arg));
-      expect(launch.argv).toContain(carrier(launch.brief));
-      expect(launch.limits).toEqual(ordinary.limits);
-      expect(launch.brief).not.toContain("Report the verdict first");
-      expect(launch.brief).not.toContain("as your last line");
-      expect(launch.brief).toContain("Do not edit files, commit, push, or write to GitHub.");
-      expect(launch.brief.split("\n\n").slice(1)).toEqual(ordinary.brief.split("\n\n").slice(1));
-    }
-    expect(standalone.brief).toContain("Your final reply is only the COSIGN-JSON block");
-    expect(standalone.brief).not.toContain("RECEIPT-JSON");
-    expect(combined.brief).toMatch(/only two blocks: first the COSIGN-JSON block .* then the original RECEIPT-JSON block/u);
-    expect(ordinary.brief).not.toContain("COSIGN-JSON");
   });
 
   test("Pi review seats exclude edit and write tools and report the shell path as common_commands", () => {
@@ -2828,125 +2803,6 @@ if (cmd === 'tab.new') {
     withHome({ ...DEFAULT_SEATS_CONFIG, workers: { "worker-neon-high": { ...AGY_WORKER, model: "Claude Opus" } } }, (home) => {
       expect(childJson(argv(home, "worker-neon-high", "--json"), "stderr")).toMatchObject({ error: "seat_model_invalid", message: "seat_model_invalid: seats.workers.worker-neon-high.model" });
     });
-  });
-});
-
-describe("rh seats ack-reset", () => {
-  test("validates identity, open/unexpired/unacked request matching <request-id>, SessionStart record, symlink safety, mode 0600, and CLI --json/text output", () => {
-    const home = mkdtempSync(join(tmpdir(), "seats-ack-reset-"));
-    const repository = String(8_500_000_000 + process.pid);
-    const identity = { seat: "orchestrator", repository } as const;
-    const dir = join("/tmp/repo-harness-seats", repository, identity.seat);
-    const oldTranscript = join(home, "old.jsonl");
-    const { REPO_HARNESS_SEAT: _s, REPO_HARNESS_SEAT_REPOSITORY: _r, ...base } = process.env;
-    const seatEnv = { ...base, HOME: home, REPO_HARNESS_SEAT: identity.seat, REPO_HARNESS_SEAT_REPOSITORY: repository };
-    const runAck = (envPatch: Record<string, string | undefined>, ...args: string[]) => {
-      const env: Record<string, string | undefined> = { ...base, HOME: home, ...envPatch };
-      if (envPatch.REPO_HARNESS_SEAT === undefined) delete env.REPO_HARNESS_SEAT;
-      if (envPatch.REPO_HARNESS_SEAT_REPOSITORY === undefined) delete env.REPO_HARNESS_SEAT_REPOSITORY;
-      const result = spawnSync(process.execPath, [CLI, "seats", "ack-reset", ...args], { env, encoding: "utf8" });
-      return {
-        status: result.status,
-        stdout: result.stdout,
-        error: result.stderr === "" ? null : (childJson(result, "stderr") as { error: string }).error,
-      };
-    };
-
-    try {
-      const t0 = new Date(Date.now() - 60_000);
-      const requestId = t0.toISOString();
-
-      // Missing or non-reset seat identity fails closed.
-      expect(runAck({ REPO_HARNESS_SEAT: undefined, REPO_HARNESS_SEAT_REPOSITORY: repository }, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_identity_missing" });
-      expect(runAck({ REPO_HARNESS_SEAT: "worker-astra-medium", REPO_HARNESS_SEAT_REPOSITORY: repository }, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_identity_missing" });
-      expect(runAck({ REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "0" }, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_identity_missing" });
-
-      // Missing and invalid request.json fail closed.
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "request_missing" });
-      mkdirSync(dir, { recursive: true });
-      const requestPath = seatResetRequestPath(identity);
-      writeFileSync(requestPath, JSON.stringify({ requested_at: requestId, transcript_path: oldTranscript, action: "compact", host: "claude" }));
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "request_invalid" });
-      writeFileSync(requestPath, "null");
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "request_invalid" });
-
-      // Expired request fails closed.
-      const expiredAt = new Date(Date.now() - SEAT_RESET_REQUEST_TTL_MS - 5_000);
-      writeFileSync(requestPath, JSON.stringify({ requested_at: expiredAt.toISOString(), host: "claude", transcript_path: null, transcript_bytes: seatResetTranscriptBytes("claude"), action: "reset" }));
-      expect(runAck(seatEnv, expiredAt.toISOString())).toMatchObject({ status: 1, stdout: "", error: "request_expired" });
-
-      // Open request: wrong <request-id> and missing SessionStart reset record fail closed.
-      writeFileSync(requestPath, JSON.stringify({ requested_at: t0.toISOString(), host: "claude", transcript_path: null, transcript_bytes: seatResetTranscriptBytes("claude"), action: "reset" }));
-      expect(runAck(seatEnv, "2020-01-01T00:00:00.000Z")).toMatchObject({ status: 1, stdout: "", error: "request_unknown" });
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_session_unknown" });
-
-      // Stale SessionStart reset record older than request.requestedAt fails closed.
-      const startedPath = seatResetSessionStartedPath(identity, requestId);
-      writeFileSync(startedPath, JSON.stringify({
-        protocol: 1, request_id: requestId, seat: "orchestrator", repository, host: "claude", source: "clear",
-        session_id: "s-stale", transcript_path: null, started_at: new Date(t0.getTime() - 1).toISOString(),
-      }));
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_session_mismatch" });
-
-      // Valid SessionStart reset record with NO transcript file on disk succeeds and writes mode-0600 ack-<ts>.json.
-      expect(recordSeatResetSessionStarted(identity, { host: "claude", sessionId: "s-new", transcriptPath: null, source: "clear" }, t0)).toBe(true);
-      const ackResult = runAck(seatEnv, requestId, "--json");
-      expect(ackResult.status, ackResult.error ?? "").toBe(0);
-      const ackPath = seatResetAckPath(identity, requestId);
-      expect(JSON.parse(ackResult.stdout)).toMatchObject({
-        ok: true,
-        protocol: 1,
-        request_id: requestId,
-        requested_at: requestId,
-        seat: "orchestrator",
-        repository,
-        host: "claude",
-        session_id: "s-new",
-        transcript_path: null,
-        ack_path: ackPath,
-      });
-      if (process.platform !== "win32") {
-        expect(statSync(ackPath).mode & 0o777).toBe(0o600);
-      }
-      expect(readSeatResetAck(identity, requestId)).toMatchObject({
-        protocol: 1,
-        request_id: requestId,
-        requested_at: requestId,
-        seat: "orchestrator",
-        repository,
-        host: "claude",
-        session_id: "s-new",
-        transcript_path: null,
-      });
-
-      // Already-acked request fails closed (write-once).
-      const secondAck = runAck(seatEnv, requestId);
-      expect(secondAck).toMatchObject({ status: 1, stdout: "", error: "request_already_acked" });
-      expect(() => ackSeatReset(requestId, seatEnv)).toThrow(expect.objectContaining({ code: "request_already_acked" }));
-
-      // Symlinked ack target fails closed without modifying the symlink target.
-      if (process.platform !== "win32") {
-        const outside = join(home, "outside.json");
-        writeFileSync(outside, "untouched");
-        rmSync(ackPath);
-        symlinkSync(outside, ackPath);
-        expect(() => ackSeatReset(requestId, seatEnv)).toThrow(SeatResetAckError);
-        expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, error: "seat_ack_write_failed" });
-        expect(readFileSync(outside, "utf8")).toBe("untouched");
-        expect(readSeatResetAck(identity, requestId)).toBeNull();
-        rmSync(ackPath);
-      }
-
-      // Plain text output and the closed request check.
-      expect(runAck(seatEnv, requestId)).toEqual({ status: 0, stdout: `ACK-RESET orchestrator ${requestId} ${ackPath}\n`, error: null });
-      rmSync(ackPath);
-      const logPath = join(dir, "reset-log.jsonl");
-      writeFileSync(logPath, `${JSON.stringify({ requested_at: requestId, kind: "reset", detail: "cleared" })}\n`);
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, error: "request_closed" });
-    } finally {
-      rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
-      rmSync(home, { recursive: true, force: true });
-    }
   });
 });
 

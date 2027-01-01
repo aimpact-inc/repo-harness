@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { retireWazaHostSurfaces, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
+import { versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
 import { beforeAll, test, expect } from 'bun:test';
 import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { runInstall } from '../../src/cli/commands/install';
@@ -152,7 +152,7 @@ function profile(home: string, entries: readonly { path: string; committed: Path
 function ownedFile(path: string, content: string) { return {path,committed:{type:'file' as const,sha256:`sha256:${createHash('sha256').update(content).digest('hex')}`}}; }
 function ownedLink(path: string, target: string) { return {path,committed:{type:'symlink' as const,target}}; }
 test('removes profile-owned rules, restores a file that rh replaced, and retires profile but preserves user files',()=>fixture((home,env)=>{
- const path=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','owned');put(home,'.codex/rules/user.md','user');
+ const path=join(home,'.codex/agents/deep-reasoner.toml');put(home,'.codex/agents/deep-reasoner.toml','owned');put(home,'.codex/rules/user.md','user');
  profile(home,[ownedFile(path,'owned')]);
  const agent=join(home,'.claude/agents/explorer.md');put(home,'.claude/agents/explorer.md','mine');
  // P1: a replaced file that the user deleted loses its record at the uninstall read, and the uninstall writes nothing there.
@@ -223,7 +223,7 @@ test('a repository restore keeps the bytes and the order of user text, and leave
  expect(readFileSync(reused,'utf8')).toBe(`${rules}my notes\n`);
 }));
 test('modified profile-owned rule remains retryable with ownership retained',()=>fixture((home,env)=>{
- const path=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','user-edited');profile(home,[ownedFile(path,'owned')]);
+ const path=join(home,'.codex/agents/deep-reasoner.toml');put(home,'.codex/agents/deep-reasoner.toml','user-edited');profile(home,[ownedFile(path,'owned')]);
  expect(runUserUninstall({target:'both',env}).status).toBe('partial');expect(readFileSync(path,'utf8')).toBe('user-edited');expect(existsSync(join(home,'.repo-harness/install-state.json'))).toBe(true);
  expect(Object.keys(ledger(home).paths)).toEqual([pathRecordKey({HOME:home},path)]);
  const agent=join(home,'.claude/agents/explorer.md');put(home,'.claude/agents/explorer.md','old user file');
@@ -239,14 +239,14 @@ test('modified profile-owned rule remains retryable with ownership retained',()=
  expect(readFileSync(agent,'utf8')).toBe('fleet copy');expect(readFileSync(copy,'utf8')).toBe('old user file');
 }));
 test('owned symlink removal never follows the skill source',()=>fixture((home,env)=>{
- put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.codex/skills'),{recursive:true});const path=join(home,'.codex/skills/check');symlinkSync(join(home,'source'),path);
+ put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.codex/skills'),{recursive:true});const path=join(home,'.codex/skills/mermaid');symlinkSync(join(home,'source'),path);
  profile(home,[ownedLink(path,join(home,'source'))]);
  expect(runUserUninstall({target:'both',env}).status).toBe('complete');expect(existsSync(path)).toBe(false);expect(readFileSync(join(home,'source/SKILL.md'),'utf8')).toBe('keep');
 }));
 test('a codex uninstall keeps every claude record under a linked ~/.claude, and no uninstall removes a user-managed file',()=>fixture((home,env)=>{
  const dotfiles=join(home,'dotfiles/claude');mkdirSync(join(dotfiles,'skills'),{recursive:true});symlinkSync(dotfiles,join(home,'.claude'));
- put(home,'source/SKILL.md','keep');const link=join(home,'.claude/skills/check');symlinkSync(join(home,'source'),link);
- const rule=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','owned');
+ put(home,'source/SKILL.md','keep');const link=join(home,'.claude/skills/mermaid');symlinkSync(join(home,'source'),link);
+ const rule=join(home,'.codex/agents/deep-reasoner.toml');put(home,'.codex/agents/deep-reasoner.toml','owned');
  const kept=join(home,'.codex/agents/explorer.toml');put(home,'.codex/agents/explorer.toml','mine');
  profile(home,[ownedLink(link,join(home,'source')),ownedFile(rule,'owned'),{...ownedFile(kept,'mine'),kind:'user_managed'}]);
  const key=(path: string)=>pathRecordKey({HOME:home},path);
@@ -260,7 +260,7 @@ test('a recorded skill under a ~/.claude linked outside HOME is checked beneath 
  const outside=mkdtempSync(join(tmpdir(),'claude-dotfiles-'));
  try {
   mkdirSync(join(outside,'skills'),{recursive:true});symlinkSync(outside,join(home,'.claude'));
-  put(home,'source/SKILL.md','keep');const link=join(home,'.claude/skills/check');symlinkSync(join(home,'source'),link);
+  put(home,'source/SKILL.md','keep');const link=join(home,'.claude/skills/mermaid');symlinkSync(join(home,'source'),link);
   profile(home,[ownedLink(link,join(home,'source'))]);
   const result=runUserUninstall({target:'both',env});
   expect(result.status,result.lines.join('\n')).toBe('complete');expect([existsSync(link),ledger(home).paths]).toEqual([false,{}]);
@@ -301,7 +301,7 @@ function recordLockEntry(lockPath:string,env:NodeJS.ProcessEnv){
 test('the provider lock under an XDG_STATE_HOME outside HOME loses only the entry that rh recorded; the HOME lock stays',()=>fixture((home,env)=>{
  const state=mkdtempSync(join(tmpdir(),'user-uninstall-state-'));const lockPath=join(state,'skills/.skill-lock.json');
  try {
-  put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const path=join(home,'.agents/skills/think');symlinkSync(join(home,'source'),path);
+  put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const path=join(home,'.agents/skills/mermaid');symlinkSync(join(home,'source'),path);
   profile(home,[ownedLink(path,join(home,'source'))]);
   const before=`${JSON.stringify({version:3,skills:{'user-skill':{source:'user/repo'}}},null,2)}\n`;
   put(state,'skills/.skill-lock.json',before);put(home,'.agents/.skill-lock.json','{"skills":{"think":{}}}');
@@ -541,7 +541,7 @@ test('a revert whose result would not equal the known baseline writes nothing, e
  // A ledger whose baseline does not match the reverted bytes, as a wrong strategy result would give.
  const wrong={...recorded,files:{[path]:{...recorded.files[path],baseline:{state:'known',existed:true,sha256:`sha256:${'1'.repeat(64)}`}}}};
  writeFileSync(join(home,'.repo-harness/config/ledger.json'),JSON.stringify(wrong));
- put(home,'.codex/rules/anti-patterns.md','edited');seedPathRecords({HOME:home},{[pathRecordKey(env,join(home,'.codex/rules/anti-patterns.md'))]:{owner:'core',host:'codex',kind:'created',baseline:{state:'unknown'},committed:ownedFile('','owned').committed}});
+ put(home,'.codex/agents/deep-reasoner.toml','edited');seedPathRecords({HOME:home},{[pathRecordKey(env,join(home,'.codex/agents/deep-reasoner.toml'))]:{owner:'core',host:'codex',kind:'created',baseline:{state:'unknown'},committed:ownedFile('','owned').committed}});
  const result=runUserUninstall({target:'both',env});
  expect({exitCode:result.exitCode,status:result.status}).toEqual({exitCode:2,status:'failed'});
  expect(result.lines).toContain(`[failed] ${path}: host_config_restore_mismatch: the reverted file would not equal the file before rh; nothing written, the ledger record and its vault copy kept`);
@@ -1171,40 +1171,5 @@ test.skipIf(process.platform === 'win32')('unreadable ~/.gemini (chmod u-x) does
     } finally {
       chmodSync(geminiDir, 0o700);
     }
-  });
-});
-
-test('uninstall after rh update Waza retirement succeeds while leaving released user Waza skills and .skill-lock.json untouched', () => {
-  fixture((home, env) => {
-    const rule = join(home, '.codex', 'rules', 'anti-patterns.md');
-    const stagedThink = join(home, '.agents', 'skills', 'think');
-    const codexThink = join(home, '.codex', 'skills', 'think');
-    const lockPath = join(home, '.agents', '.skill-lock.json');
-    const src = join(home, 'waza-src', 'think');
-    put(home, 'waza-src/think/SKILL.md', '# think\n');
-    const gate = openHostConfigGate({ env });
-    gate.writePaths([
-      { path: rule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } },
-      { path: stagedThink, owner: 'core', entry: { type: 'directory', source: src } },
-      { path: codexThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
-    ]);
-    put(home, '.agents/.skill-lock.json', `${JSON.stringify({ version: 3, skills: { 'user-skill': { source: 'user/repo' } } }, null, 2)}\n`);
-    gate.delegate([{ path: lockPath, owner: 'core', selectors: ['skills.think'] }], () => {
-      const data = JSON.parse(readFileSync(lockPath, 'utf8'));
-      data.skills.think = { source: 'tw93/Waza' };
-      writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
-    });
-    const lockBefore = readFileSync(lockPath);
-
-    const tx = join(home, 'tx-waza-retire');
-    mkdirSync(tx, { recursive: true });
-    retireWazaHostSurfaces(env, tx, 'both');
-    expect(existsSync(rule)).toBe(false);
-
-    const uninstalled = runUserUninstall({ target: 'both', env });
-    expect(uninstalled.exitCode, uninstalled.lines.join('\n')).toBe(0);
-    expect(existsSync(join(stagedThink, 'SKILL.md'))).toBe(true);
-    expect(readlinkSync(codexThink)).toBe(stagedThink);
-    expect(readFileSync(lockPath)).toEqual(lockBefore);
   });
 });

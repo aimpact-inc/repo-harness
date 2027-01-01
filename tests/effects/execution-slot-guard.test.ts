@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { evaluateBoardAttention } from '../../src/core/board/attention';
-import { evaluateReapSeat, type BoardReapSeatInputV1 } from '../../src/core/board/attention-inbox/reap';
 import type { BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../src/core/board/board-contract';
 import { parentWorkerCounts } from '../../src/core/board/seats-dispatch/desk';
 import type { ExecutionSlotReader } from '../../src/core/board/seats-dispatch/execution-slots';
@@ -118,19 +117,6 @@ test('a process outside the Supervisor reads no lease only when no mailbox ran, 
     expect(read(invalid)).toEqual({ status: 'unavailable', reason: 'mailbox_client_failed' });
   }
 });
-
-test.each([['free', null], ['held', 'execution_slot_held'], ['unknown', 'execution_slot_unknown']] as const)(
-  'reap reads a %s slot of an idle seat whose worktree is gone', (execution_slot, reason) => {
-    const root = '/tmp/repo-wt-45-x';
-    const input: BoardReapSeatInputV1 = {
-      terminal: { ...idleWorker('t1'), execution_slot }, now_ms: NOW, caller_terminal: null,
-      worktrees: { status: 'observed', primary: '/repo', linked: [], slugs: [] },
-      foreground: { status: 'managed_worktree', root, slug: '45-x', root_state: 'missing' },
-      launch_cwd: { status: 'observed', in_worktree_root: true, in_primary_checkout: false, in_other_existing_checkout: false },
-      children: { status: 'observed', has_live_child: false },
-    };
-    expect(evaluateReapSeat(input)).toMatchObject({ selected: reason === null, reason });
-  });
 
 test('a lease behind an idle status is a running turn for the stall rules', () => {
   const { register, hold, readSlots } = mailbox();

@@ -1,16 +1,14 @@
 import type { Command } from 'commander';
 import { declareCommandEnvironment } from '../../installer/command-environment';
-import { AutopilotError } from '../../../core/board/autopilot';
 import { HerdrSpaceMissingError } from '../../../effects/terminal/herdr-app';
 import type { BoardReapHostPortsV1 } from '../../../core/board/board-contract';
 import { BoardSourceError } from '../../../core/board/source';
 import { BoardCollectError } from '../../../effects/board/collect-gh';
 import { readRepositoryId } from '../../../effects/board/github-reads';
 import { runReview, type ReviewResultV1 } from '../../../effects/board/acceptance-gate/review';
-import { readScopeCosign } from '../../../effects/review/cosign-scope';
 import { runBoardMerge, type BoardMergeResultV1 } from '../../../effects/board/acceptance-gate/merge';
-import { buildMergeOutcomeUnknownNotifyEvent } from '../../../core/board/attention-inbox/owner-inbox';
-import type { OwnerDigestNotify } from '../../../effects/board/attention-inbox/owner-inbox';
+import { buildMergeOutcomeUnknownNotifyEvent } from '../../../core/board/notify-policy';
+import type { OwnerDigestNotify } from '../../../effects/board/notify-context';
 import { seatLaunch, SeatProviderUnavailableError } from '../seats';
 import { runBoardCloseout, type BoardCloseoutInput } from '../../../effects/board/closeout';
 import { worktreeProcesses } from '../../../effects/git/worktree-processes';
@@ -83,7 +81,6 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
         if(options.expectedHead!==undefined&&(options.pr===undefined||!/^[0-9a-f]{40}$/u.test(options.expectedHead)))throw new BoardCollectError('--expected-head requires one --pr and a full head SHA');
         const parent = parentRef(command.optsWithGlobals<BoardOptions>());
         const result = await runReview({
-          readScopeCosign,
           repo_root: process.cwd(), parent: parent.number, ...(parent.repository === null ? {} : { parent_repository: parent.repository }),
           host, dry_run: options.dryRun === true,
           ...(options.pr === undefined ? {} : { pr: Number(options.pr) }), ...(options.expectedHead===undefined?{}:{expected_head_sha:options.expectedHead}), gatekeeper_light: options.gatekeeperLight === true,
@@ -95,7 +92,7 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
         } else process.stdout.write(display);
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), reviewEvents(result), process.env);
       } catch (error) {
-        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof SeatProviderUnavailableError || error instanceof AutopilotError || error instanceof HerdrSpaceMissingError)) throw error;
+        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof SeatProviderUnavailableError || error instanceof HerdrSpaceMissingError)) throw error;
         recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), [friction('board_review', { error_code: boardErrorCode(error) })], process.env);
         process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof SeatProviderUnavailableError || error instanceof HerdrSpaceMissingError ? error.code : error.name, message: error.message })}\n`);
         process.exitCode = 1;
@@ -132,7 +129,7 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
         }
         process.exitCode = result.exit_code;
       } catch (error) {
-        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AutopilotError)) throw error;
+        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
         process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
         process.exitCode = 1;
       }

@@ -165,7 +165,7 @@ function held(board: BoardV1, pr: BoardPullRequestV1): boolean {
 function isAcceptedForBoard(board: BoardV1, pr: BoardPullRequestV1): boolean {
   return pr.acceptance.status === 'accepted'
     && pr.review_fail === null
-    && (pr.acceptance.via !== 'tier_low' || isLowTierSkipAllowed(pr, board.autopilot));
+    && (pr.acceptance.via !== 'tier_low' || isLowTierSkipAllowed(pr));
 }
 
 /** Open, not held pull requests with a known acceptance. An unknown one is listed for each rule that needs it. */

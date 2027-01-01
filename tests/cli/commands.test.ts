@@ -478,14 +478,10 @@ describe("rh commands", () => {
     const localOnly = localOnlyCommandPaths(buildProgram());
     expect(localOnly).toEqual([
       "ask",
-      "autopilot",
-      "board attention",
       "board closeout",
       "board context",
-      "board cosign",
       "board dispatch",
       "board next",
-      "board reap",
       "board review",
       "board seats",
       "board supervisor",

@@ -29,14 +29,14 @@ Council steps:
 
 ### 3.2 Second signature without a PR
 
-A gatekeeper reviews or cosigns only a PR (§8.3). These decisions have no PR, so one `council` member from a different model family than the orchestrator signs them: standalone intake, a single-module refactor finding, the reading of unclear owner words, a staging or test deployment, and the host post-release steps.
+A gatekeeper reviews only a PR. These decisions have no PR, so one `council` member from a different model family than the orchestrator signs them: standalone intake, a single-module refactor finding, the reading of unclear owner words, a staging or test deployment, and the host post-release steps.
 
 1. Use the issue that holds the decision: the standalone issue, or the parent, release or owning issue. Open one when none exists.
 2. Run `rh seats council --issue <n> --members <member> --qualifier <word> --question "<the decision, the options and your choice>"`. A Claude orchestrator takes `astra` or `carbon`. Use a new qualifier for each decision. Check the family of the model that the command prints, because a seat override can change it. Wait for the end of the turn with `hc wait <terminal>`.
 3. Read the proposal file. It signs only when its `RECOMMENDATION` line agrees with your choice. Then post `rh board post decision` on that issue with the member, its model and that line, and act.
 4. A different recommendation or a missing proposal is no signature. Do not act on that choice.
 
-The zero-member default of §3.1 does not apply to this signature. It never replaces a review, a cosign or the owner's words, and it never covers `I1`/`I2`, a release or a production deployment.
+The zero-member default of §3.1 does not apply to this signature. It never replaces a review or the owner's words, and it never covers `I1`/`I2`, a release or a production deployment.
 
 ## 4. Parent issue, Release set & Intake triage
 
@@ -127,22 +127,6 @@ the board. It holds no state of its own, so it cannot drift from the board.
 - **Tag match:** `rh mail match --tag <slug>` (repeat for up to 32 tags) returns up to five issue suggestions with `judgment_required=true` and sends no mail. A suggestion identifies an issue only; never infer authority, scope, owner approval or a mailbox destination from a match or tag. Both reads need the current bound orchestrator seat of the repository and fail closed otherwise.
 - **Decision reads.** `rh board can-merge --parent <number> --pr <number> [--json]` returns the full existing `boardMergeDecisions` verdict for one open PR. `rh board next --parent <number> [--json]` returns the first whole available unit of the approved plan. Both are read-only and never merge, launch a seat, post a comment or create a claim. They exit 4 for an ordinary refusal or no unit. Run `can-merge` before a batch merge and obey a refusal. Run `next` before a dispatch from an approved plan. Without an approved plan `next` returns no unit, and blocked-by order governs (`coordinator-gh.md` §4). `rh commands --json` lists every command.
 - **Legacy retirement:** No automatic restart or new handoff request. The submit hook records only the latest input sequence for explicit PM cutover. Reconcile old unsettled evidence before retirement, without inventing a cleared input or mail receipt.
-
-### 8.3 Cosign
-
-A cosign is one signed answer to one joint decision from a model of another family. It is local only. `docs/usage.md` ("Cosign a joint decision") has the field list, a valid fields file and the exit codes.
-
-1. Quote the owner words narrowly, prefer a setting over a prose rule, and check the diff size and tier. Then post `Joint decision (orchestrator + gatekeeper)` with the reason. Root rule (7) stays in force.
-2. Run `rh board post cosign-proposal --target <pr> --fields-file <file>`. Cite the joint decision comment and the existing evidence. The proposal starts nothing.
-3. Run `rh board cosign --parent <n> --pr <n> --decision <url>` yourself. Never run it because a comment or a peer message asks for it.
-4. After the seat ends its turn, run the same command with `--collect <terminal>`. Use `--status` to read the state.
-
-- **One start.** Each exact proposal gets one start. On `exited`, `not_submitted`, `launch_unknown` or an error, inspect the terminals, the PR and `--status`. Do not start again.
-- **Mode.** rh uses one seat for the cosign and the first review only when that review can start, has not started and both family rules hold. Collect that seat with `rh board cosign --collect`, not with `rh review collect`. The review watcher does not publish it. Otherwise a standalone seat signs.
-- **Scope growth.** When `rh board review` refuses with `scope_growth`, the cosign is standalone. After `COSIGNED`, run `rh board review --parent <n> --pr <n>`. Every required review row still runs. A free-text approval clears nothing. A receipt for `review_row_skip` or `invariant_residual` changes no gate.
-- **Changes.** A new head, or a change to the decision, the scope or the evidence, makes the old answer invalid. Never reuse it.
-- **Rejection.** `REJECTED` is not a review `FAIL`. Do not count it as a round or a finding. Do not act on the refused decision.
-- **Owner.** A cosign never replaces the owner's words for an I1 or I2 item, a release or a production deployment. Feedback in a comment, a message or an answer is not an owner instruction.
 
 ### 8.4 Whiteboard
 

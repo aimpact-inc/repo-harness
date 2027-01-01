@@ -3,7 +3,6 @@ import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOption
 import { linkedPullRequests, planFromComments, projectBoard } from '../../core/board/board-snapshot/board';
 import { bodyLinks, isParentLink, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
 import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
-import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
 import type { BbsParentFactsV1 } from '../../core/board/bbs';
 import { acceptance, carriedPassContext, dualReview, effectiveTier, parseReviewComments, requiredCheck, reviewForRule, reviewedFixHop, reviewRule, round3DualFixCheckContext, type FixDeltaInputV1 } from '../../core/board/acceptance-gate/review-rules';
 import { type BoardPullRequestTierEvidenceV1, type BoardReadinessV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
@@ -18,7 +17,6 @@ import { sha256Hex } from '../../core/evidence/sha256';
 import type { PullRequestReadinessV2, PullRequestSelectionV2 } from '../../core/publication/merge-readiness';
 import { readRecordedInstallProfile } from '../host-config/install-state';
 import { collectPullRequestReadinessEvidence } from '../publication/merge-readiness';
-import { readAutopilotStateIfGitRepo } from './seats-dispatch/autopilot-store';
 import {
   BOARD_GH_CONCURRENCY,
   BoardCollectError,
@@ -36,8 +34,7 @@ import {
   type GhInput,
   type LeafGhAsync,
 } from './collect-gh';
-import { dailyRun, readBaseProtection, readExternalBlockers, readIssueBody, type BaseProtectionReadV1 } from './board-snapshot/collect-github';
-import { readBlockedBy, readKnownIssueComments } from './github-reads';
+import { dailyRun, readBaseProtection, readIssueBody, type BaseProtectionReadV1 } from './board-snapshot/collect-github';
 import { readParentWithRunner } from './collect-parent';
 import { readPullRequestsWithRunner } from './board-snapshot/collect-pull-requests';
 import {
@@ -139,7 +136,6 @@ function neededIssueNumbersFor(
   requiredContextsMap: ReadonlyMap<string, BoardRequiredContextsV1>,
   evidence: ReadonlyMap<number, BoardPullRequestTierEvidenceV1>,
   reviewEvidence: BoardReviewEvidenceV1,
-  autopilotGate: AutopilotMergeGateV1 | undefined,
 ): number[] {
   const tiers = new Map(parent.sub_issues.map(issue => [issue.number, tierOf(issue.labels)] as const));
   const neededIssueNumbers = new Set<number>();
@@ -154,7 +150,7 @@ function neededIssueNumbersFor(
     const parsed = parseReviewComments(read.comments);
     const tier = effectiveTier(read, closes, refs, parent, tiers, reviewEvidence, parsed);
     const touchesCredentials = linksTouchCredentials({ closes, refs }, parent.sub_issues);
-    const rule = reviewRule(read, tier, dualReview(read, reviewEvidence, touchesCredentials, parsed), autopilotGate);
+    const rule = reviewRule(read, tier, dualReview(read, reviewEvidence, touchesCredentials, parsed));
     if (rule === 'none') continue;
     const prEvidence = evidence.get(read.number);
     const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
@@ -284,8 +280,6 @@ function finalizeBoard(args: {
   readonly observedAt: string;
   readonly parent: BoardParentReadV1;
   readonly policy: Awaited<ReturnType<typeof defaultBranchPolicy>>;
-  readonly autopilot: ReturnType<typeof readAutopilotStateIfGitRepo> extends { state: infer S } | null ? S | null : never;
-  readonly externalBlockers: Awaited<ReturnType<typeof readExternalBlockers>>;
   readonly reviewEvidence: BoardReviewEvidenceV1;
   readonly i3: readonly string[] | null;
   readonly generatedPaths: readonly string[];
@@ -311,8 +305,6 @@ function finalizeBoard(args: {
     observed_at: args.observedAt,
     parent: args.parent,
     acceptance_merge: acceptanceMerge(args.policy),
-    autopilot: args.autopilot,
-    ...(args.externalBlockers.length === 0 ? {} : { autopilot_external_blockers: args.externalBlockers }),
     review_evidence: args.reviewEvidence,
     review_i3_paths: args.i3,
     generated_artifact_paths: args.generatedPaths,
@@ -351,8 +343,6 @@ export async function collectBoardObservation(
 async function readBoard(input: BoardCollectAsyncInput, resident: KeyedSources | undefined) {
   const sources = resident ?? createKeyedSources();
   const profile = readRecordedInstallProfile(input.env);
-  const autopilot = readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
-  const autopilotEnabled = autopilot !== null && isAutopilotEnabled(autopilot);
   const limiter = createConcurrencyLimiter(BOARD_GH_CONCURRENCY);
   const run: LeafGhAsync = args => limiter(() => runGhAsync(input, args));
   // Injected runners supply decoded command output. Only the resident gh transport speaks HTTP.
@@ -365,17 +355,7 @@ async function readBoard(input: BoardCollectAsyncInput, resident: KeyedSources |
   const linked = linkedPullRequests(parent, reads);
   const open = linked.filter(read => read.state === 'open');
   const uniqueBaseRefs = [...new Set(linked.map(read => read.base_ref))];
-  const [externalBlockers, policy, baseProtectionEntries, daily] = await allSettledOrThrow([
-    autopilotEnabled && planFromComments(parent.parent.comments).status === 'observed'
-      ? readExternalBlockers(parent, open, async (repo, number) => {
-        const read = decodeRestIssue(await readGhJsonWith(gh, ['api', '--hostname', 'github.com', `repos/${repo}/issues/${number}`]), repo, number);
-        const [blocked_by, comments] = await allSettledOrThrow([
-          readBlockedBy(gh, repo, number, read.blocker_count),
-          readKnownIssueComments(gh, repo, number, read.issue.state === 'open' ? read.comment_count : 0),
-        ]);
-        return { state: read.issue.state, blocked_by, comments };
-      })
-      : Promise.resolve([]),
+  const [policy, baseProtectionEntries, daily] = await allSettledOrThrow([
     defaultBranchPolicy(gh, repository, parent.repository.default_branch),
     mapConcurrent(uniqueBaseRefs, BOARD_GH_CONCURRENCY, async base => [base, await readBaseProtection(gh, repository, base)] as const),
     dailyRun(gh, repository, parent.repository.default_branch),
@@ -385,7 +365,7 @@ async function readBoard(input: BoardCollectAsyncInput, resident: KeyedSources |
   const evidenceEntries = await mapConcurrent(open, BOARD_GH_CONCURRENCY, async read => {
     const hops = fixDeltaHopsFor(read);
     const [baseEvidence, collectedHops] = await allSettledOrThrow([
-      tierEvidence(gh, repository, read, i3, autopilotEnabled),
+      tierEvidence(gh, repository, read, i3),
       hops.length === 0
         ? Promise.resolve(null)
         : allSettledOrThrow(hops.map(async hop => ({ from: hop.from, to: hop.to, files: await fixDeltaFiles(gh, repository, hop.from, hop.to) }))),
@@ -401,8 +381,7 @@ async function readBoard(input: BoardCollectAsyncInput, resident: KeyedSources |
   const baseProtections = new Map(baseProtectionEntries);
   const requiredContextsMap = new Map([...baseProtections].map(([base, entry]) => [base, entry.contexts] as const));
   const reviewEvidence: BoardReviewEvidenceV1 = { i3_paths: i3, pull_requests: evidence };
-  const autopilotGate: AutopilotMergeGateV1 | undefined = autopilotEnabled && autopilot !== null ? { low_tier_skip: autopilot.low_tier_skip } : undefined;
-  const neededIssueNumbers = neededIssueNumbersFor(repository, parent, open, reads, requiredContextsMap, evidence, reviewEvidence, autopilotGate);
+  const neededIssueNumbers = neededIssueNumbersFor(repository, parent, open, reads, requiredContextsMap, evidence, reviewEvidence);
   const issueBodyEntries = await mapConcurrent(neededIssueNumbers, BOARD_GH_CONCURRENCY, async issueNumber =>
     [issueNumber, await readIssueBody(gh, repository, issueNumber)] as const);
   const issueBodies = freezeIssueBodies(issueBodyEntries);
@@ -421,7 +400,7 @@ async function readBoard(input: BoardCollectAsyncInput, resident: KeyedSources |
     ? await limitReadinessWorkers(() => collectResidentReadiness(input, sources, jobs, repositoryRestSeed))
     : collectOpenReadiness(input, syncGh, sources, jobs, repositoryRestSeed);
   const board = finalizeBoard({
-    input, observedAt, parent, policy, autopilot, externalBlockers, reviewEvidence, i3, generatedPaths,
+    input, observedAt, parent, policy, reviewEvidence, i3, generatedPaths,
     issueBodies, pullRequests: reads, linked, readiness, requiredContextsMap, evidence, daily,
   });
   return { board, parent, bodies, pull_requests: reads };

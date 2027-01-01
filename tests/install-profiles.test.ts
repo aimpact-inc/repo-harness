@@ -18,7 +18,6 @@ import {
   commitInstallHostTransaction,
   effectiveSkillRoots,
   executableCandidatePaths,
-  formatRetiredWazaHostSurfaceEntry,
   ownerForInstallPath,
   installProfileHostMutationPaths,
   installProfileTransactionPaths,
@@ -28,13 +27,8 @@ import {
   planSkillSync,
   retirePluginSkills,
   prepareInstallSelectionSwitch,
-  previewWazaHostConfigRetirement,
   readInstallState,
-  recoverRetiredWazaRules,
   resolveRecordedSelection,
-  RETIRED_WAZA_RULE_FILES,
-  RETIRED_WAZA_SKILL_NAMES,
-  retireWazaHostSurfaces,
   rollbackInstallHostTransaction,
   rollbackInstallSelection,
   rollbackRuntimeHostConfig,
@@ -57,7 +51,6 @@ import { assertCommandRunsInEnvironment, RemoteOnlyCommandError } from '../src/c
 import { CANDIDATE_RECONCILE_STEP, type GlobalRuntimeOptions, type GlobalRuntimeResult } from '../src/cli/commands/global-runtime';
 import { CandidateRequestProtocolRetiredError, parseCandidateRequest } from '../src/cli/commands/candidate-reconciliation';
 import { installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
-import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, inspectHostCodegraphRetirement, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from '../src/cli/installer/codegraph-retirement';
 import { withHostConfigFileTransaction } from '../src/effects/host-config/transaction-files';
 import { bunGlobalPackageRoot } from '../src/cli/installer/skill-projection';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../src/effects/host-skill-roots';
@@ -524,13 +517,13 @@ describe('install selection', () => {
     for (const writer of ['rollback', 'apply'] as const) withHome((env) => {
       const { source } = writeManagedHostSurfaces(env, ['platform']);
       applyInstallSelection(['platform'], ['platform'], env, new Date('2026-01-01T00:00:00Z'));
-      // `install --plugins product` adds core Waza surfaces that discovery does not find: a staging copy and a rule.
+      // `install --plugins product` adds core surfaces that discovery does not find: a staging external skill copy and a seat agent file.
       const forward = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
       prepareInstallSelectionSwitch(['product'], env, forward.backup_root, 'local');
-      const rule = join(env.HOME!, '.agents', 'rules', 'english.md');
-      const staged = join(env.HOME!, '.agents', 'skills', 'think');
-      openHostConfigGate({ env }).writePaths([{ path: rule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# rule\n') } }], { transaction: forward.backup_root });
-      stageSkill(env, staged, 'core', '# think\n', forward.backup_root);
+      const seatAgent = join(env.HOME!, '.gemini', 'config', 'agents', 'rh-advisor-0123456789ab', 'agent.md');
+      const staged = join(env.HOME!, '.agents', 'skills', 'mermaid');
+      openHostConfigGate({ env }).writePaths([{ path: seatAgent, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# seat\n') } }], { transaction: forward.backup_root });
+      stageSkill(env, staged, 'core', '# mermaid\n', forward.backup_root);
       for (const [, skill] of PLUGIN_SKILLS.product!) {
         const productSource = join(source, FACADE_SOURCES.get(skill)!);
         writePath(join(productSource, 'SKILL.md'), '# managed\n');
@@ -552,7 +545,7 @@ describe('install selection', () => {
       const state = readInstallState(env)!;
       expect(state.selection, writer).toEqual(['platform']);
       const owned = records(env).map(({ path }) => path);
-      expect([owned.includes(pathRecordKey(env, rule)), owned.includes(pathRecordKey(env, staged))], writer).toEqual([true, true]);
+      expect([owned.includes(pathRecordKey(env, seatAgent)), owned.includes(pathRecordKey(env, staged))], writer).toEqual([true, true]);
       expect(records(env).filter(({ owner }) => owner === 'product'), writer).toEqual([]);
       for (const path of productSurfaces) expect(existsSync(path), `${writer}: ${path}`).toBe(false);
       const planned = new Set(runUserUninstall({ target: 'both', dryRun: true, env }).items.map(({ path }) => path));
@@ -1201,393 +1194,6 @@ describe('install selection', () => {
     expect(existsSync(join(env.HOME!, '.agents', '.skill-lock.json'))).toBe(false);
   }), 30_000);
 
-  test('retireWazaHostSurfaces and previewWazaHostConfigRetirement enforce the I2 5-state matrix, target scoping, rollback, and symlink fail-closed safety', () => {
-    // State 1 (absent rule files): never created, recorded missing entry is released, unrecorded absent is a no-op.
-    withHome((env) => {
-      const home = env.HOME!;
-      const tx = join(home, 'tx-absent');
-      mkdirSync(tx, { recursive: true });
-      expect(previewWazaHostConfigRetirement(env, 'both')).toEqual({ items: [], unplanned: [] });
-      expect(retireWazaHostSurfaces(env, tx, 'both')).toEqual([]);
-      for (const root of ['.claude', '.codex', '.agents']) {
-        expect(existsSync(join(home, root, 'rules'))).toBe(false);
-      }
-
-      const missingRule = join(home, '.claude', 'rules', 'anti-patterns.md');
-      openHostConfigGate({ env }).writePaths([{ path: missingRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } }]);
-      rmSync(missingRule);
-      expect(previewWazaHostConfigRetirement(env, 'claude').items).toEqual([
-        { path: pathRecordKey(env, missingRule), selector: 'waza-rule', action: 'record' },
-      ]);
-      expect(retireWazaHostSurfaces(env, tx, 'claude')).toEqual([
-        { path: pathRecordKey(env, missingRule), action: 'released' },
-      ]);
-      expect(existsSync(missingRule)).toBe(false);
-      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, missingRule)]).toBeUndefined();
-      // Second call is a clean no-op.
-      expect(retireWazaHostSurfaces(env, tx, 'both')).toEqual([]);
-    });
-
-    // State 2 (unchanged rh-recorded rule files): scoped to target (claude / codex / antigravity / both), ledger cleared, second call no-op.
-    withHome((env) => {
-      const home = env.HOME!;
-      const claudeRule = join(home, '.claude', 'rules', 'anti-patterns.md');
-      const codexRule = join(home, '.codex', 'rules', 'chinese.md');
-      const stagedRule = join(home, '.agents', 'rules', 'english.md');
-      openHostConfigGate({ env }).writePaths([
-        { path: claudeRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } },
-        { path: codexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# zh\n') } },
-        { path: stagedRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# en\n') } },
-      ]);
-      const tx = join(home, 'tx-scoped');
-      mkdirSync(tx, { recursive: true });
-
-      // --target antigravity deletes no rule files.
-      expect(previewWazaHostConfigRetirement(env, 'antigravity')).toEqual({ items: [], unplanned: [] });
-      expect(retireWazaHostSurfaces(env, tx, 'antigravity')).toEqual([]);
-      expect([existsSync(claudeRule), existsSync(codexRule), existsSync(stagedRule)]).toEqual([true, true, true]);
-
-      // --target claude deletes only ~/.claude/rules/*; codex and staged stay untouched.
-      expect(previewWazaHostConfigRetirement(env, 'claude').items).toEqual([
-        { path: pathRecordKey(env, claudeRule), selector: 'waza-rule', action: 'remove' },
-      ]);
-      expect(retireWazaHostSurfaces(env, tx, 'claude')).toEqual([
-        { path: pathRecordKey(env, claudeRule), action: 'removed' },
-      ]);
-      expect([existsSync(claudeRule), existsSync(codexRule), existsSync(stagedRule)]).toEqual([false, true, true]);
-
-      // --target codex deletes only ~/.codex/rules/*; staged stays untouched.
-      expect(retireWazaHostSurfaces(env, tx, 'codex')).toEqual([
-        { path: pathRecordKey(env, codexRule), action: 'removed' },
-      ]);
-      expect([existsSync(codexRule), existsSync(stagedRule)]).toEqual([false, true]);
-
-      // --target both cleans remaining ~/.agents/rules/*; second call is a no-op.
-      expect(retireWazaHostSurfaces(env, tx, 'both')).toEqual([
-        { path: pathRecordKey(env, stagedRule), action: 'removed' },
-      ]);
-      expect(existsSync(stagedRule)).toBe(false);
-      expect(Object.keys(readLedger(hostConfigPaths(env)).paths)).toEqual([]);
-      expect(retireWazaHostSurfaces(env, tx, 'both')).toEqual([]);
-    });
-
-    // State 3 (user-edited recorded rule files): bytes preserved untouched, dry-run previews host_config_user_value_kept, created claim released.
-    withHome((env) => {
-      const home = env.HOME!;
-      const rule = join(home, '.claude', 'rules', 'durable-context.md');
-      openHostConfigGate({ env }).writePaths([{ path: rule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# managed\n') } }]);
-      const userEdited = '# user custom durable-context rule\n';
-      writeFileSync(rule, userEdited);
-      const key = pathRecordKey(env, rule);
-
-      expect(previewWazaHostConfigRetirement(env, 'claude').items).toEqual([
-        { path: key, selector: 'waza-rule', action: 'host_config_user_value_kept' },
-      ]);
-      const tx = join(home, 'tx-edited');
-      mkdirSync(tx, { recursive: true });
-      const entries = retireWazaHostSurfaces(env, tx, 'claude');
-      expect(entries).toEqual([{ path: key, action: 'kept_edited' }]);
-      expect(formatRetiredWazaHostSurfaceEntry(entries[0]!)).toContain(`kept_edited ${key}`);
-      expect(readFileSync(rule, 'utf8')).toBe(userEdited);
-      expect(readLedger(hostConfigPaths(env)).paths[key]).toBeUndefined();
-    });
-
-    // State 4 (unrecorded rule files with matching bytes AND recreated same-bytes copy with new inode): untouched on disk.
-    withHome((env) => {
-      const home = env.HOME!;
-      const unrecorded = join(home, '.codex', 'rules', 'anti-patterns.md');
-      const recreated = join(home, '.claude', 'rules', 'english.md');
-      writePath(unrecorded, '# anti-patterns\n');
-      openHostConfigGate({ env }).writePaths([{ path: recreated, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# english\n') } }]);
-      // Recreate with identical bytes and a new inode.
-      rmSync(recreated);
-      writeFileSync(recreated, '# english\n');
-
-      expect(previewWazaHostConfigRetirement(env, 'both').items).toEqual([
-        { path: pathRecordKey(env, recreated), selector: 'waza-rule', action: 'host_config_user_value_kept' },
-      ]);
-      const tx = join(home, 'tx-unrecorded');
-      mkdirSync(tx, { recursive: true });
-      const entries = retireWazaHostSurfaces(env, tx, 'both');
-      expect(entries).toEqual([{ path: pathRecordKey(env, recreated), action: 'kept_edited', code: 'host_config_entry_replaced' }]);
-      expect(readFileSync(unrecorded, 'utf8')).toBe('# anti-patterns\n');
-      expect(readFileSync(recreated, 'utf8')).toBe('# english\n');
-    });
-
-    // State 5 (rollback when rh created rules/ dirs + symlink safety + corrupt ledger fail-closed).
-    withHome((env) => {
-      const home = env.HOME!;
-      const claudeRulesDir = join(home, '.claude', 'rules');
-      const claudeRule = join(claudeRulesDir, 'anti-patterns.md');
-      const codexRule = join(home, '.codex', 'rules', 'english.md');
-      mkdirSync(join(home, '.claude'), { recursive: true });
-      mkdirSync(join(home, '.codex'), { recursive: true });
-      openHostConfigGate({ env }).writePaths([
-        { path: claudeRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } },
-        { path: codexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# english\n') } },
-      ]);
-      expect(readLedger(hostConfigPaths(env)).directories).toContain(pathRecordKey(env, claudeRulesDir));
-
-      // Rollback restores deleted rule files and recreated rh-owned rules/ directories.
-      const beforeLedger = readFileSync(hostConfigPaths(env).ledger);
-      const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
-      const retired = retireWazaHostSurfaces(env, tx.backup_root, 'both');
-      expect(retired.map((e) => e.action)).toEqual(['removed', 'removed']);
-      expect(existsSync(claudeRule)).toBe(false);
-      expect(existsSync(claudeRulesDir)).toBe(false);
-      rollbackInstallHostTransaction(tx);
-      expect(readFileSync(claudeRule, 'utf8')).toBe('# anti\n');
-      expect(readFileSync(codexRule, 'utf8')).toBe('# english\n');
-      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeRule)]).toBeDefined();
-      expect(beforeLedger.length).toBeGreaterThan(0);
-
-      // Leaf symlink at recorded rule path fails closed before deleting any other rule.
-      const victim = join(home, 'victim.md');
-      writeFileSync(victim, 'victim-bytes\n');
-      rmSync(claudeRule);
-      symlinkSync(victim, claudeRule);
-      const txLink = join(home, 'tx-link');
-      mkdirSync(txLink, { recursive: true });
-      expect(() => retireWazaHostSurfaces(env, txLink, 'both')).toThrow(HostConfigError);
-      expect(readFileSync(victim, 'utf8')).toBe('victim-bytes\n');
-      expect(readFileSync(codexRule, 'utf8')).toBe('# english\n');
-      expect(previewWazaHostConfigRetirement(env, 'both').unplanned).toContainEqual(expect.objectContaining({ target: 'claude' }));
-
-      // Symlinked rules/ parent directory for a recorded rule fails closed before deleting any rule.
-      rmSync(claudeRulesDir, { recursive: true, force: true });
-      const victimDir = join(home, 'victim-rules');
-      writePath(join(victimDir, 'anti-patterns.md'), 'victim-dir-bytes\n');
-      symlinkSync(victimDir, claudeRulesDir, 'dir');
-      expect(() => retireWazaHostSurfaces(env, txLink, 'both')).toThrow(HostConfigError);
-      expect(readFileSync(join(victimDir, 'anti-patterns.md'), 'utf8')).toBe('victim-dir-bytes\n');
-      expect(readFileSync(codexRule, 'utf8')).toBe('# english\n');
-      rmSync(claudeRulesDir);
-
-      // Unrecorded symlink under ~/.agents/rules is untouched when no record exists for it.
-      const unrecordedLink = join(home, '.agents', 'rules', 'chinese.md');
-      mkdirSync(dirname(unrecordedLink), { recursive: true });
-      symlinkSync(victim, unrecordedLink);
-      const retiredCodexOnly = retireWazaHostSurfaces(env, txLink, 'codex');
-      expect(retiredCodexOnly).toEqual([{ path: pathRecordKey(env, codexRule), action: 'removed' }]);
-      expect(readlinkSync(unrecordedLink)).toBe(victim);
-      expect(readFileSync(victim, 'utf8')).toBe('victim-bytes\n');
-
-      // Corrupt ledger fails closed before any touch.
-      writeFileSync(hostConfigPaths(env).ledger, '{corrupt-json');
-      expect(() => retireWazaHostSurfaces(env, txLink, 'both')).toThrow(HostConfigError);
-      expect(previewWazaHostConfigRetirement(env, 'both').unplanned.length).toBeGreaterThan(0);
-    });
-  });
-
-  test('retireWazaHostSurfaces releases all 5 Waza skill roots and .skill-lock.json fragments without altering disk bytes, supports rollback, and recovers interrupted rule retirements', () => withHome((base) => {
-    const env = withPi(base);
-    const home = env.HOME!;
-    writeManagedHostSurfaces(env, ALL_WITH_PI);
-    installPiPackage(bunGlobalPackageRoot(env)!, true, env);
-    applyInstallSelection('all', ALL_WITH_PI, env, new Date('2026-01-01T00:00:00Z'));
-
-    // Seed staged Waza skill dirs + host symlinks across claude, codex, pi (owner: 'pi'), antigravity + .skill-lock.json with Waza & Mermaid.
-    const stagedRoots: string[] = [];
-    const hostLinks: { path: string; owner: 'core' | 'pi'; target: string }[] = [];
-    for (const name of RETIRED_WAZA_SKILL_NAMES) {
-      const staged = join(stagedSkillRoot(home), name);
-      stagedRoots.push(staged);
-      const fixtureSource = join(home, 'waza-fixture-src', name);
-      writePath(join(fixtureSource, 'SKILL.md'), `# ${name} skill\n`);
-      openHostConfigGate({ env }).writePaths([{ path: staged, owner: 'core', entry: { type: 'directory', source: fixtureSource } }]);
-      for (const [dir, owner] of [
-        [hostSkillRoot(home, 'claude', env), 'core' as const],
-        [hostSkillRoot(home, 'codex', env), 'core' as const],
-        [hostSkillRoot(home, 'pi', env), 'pi' as const],
-        [antigravitySkillRoot(home), 'core' as const],
-      ] as const) {
-        const dest = join(dir, name);
-        rmSync(dest, { recursive: true, force: true });
-        hostLinks.push({ path: dest, owner, target: staged });
-      }
-    }
-    openHostConfigGate({ env }).writePaths(hostLinks.map(({ path, owner, target }) => ({
-      path, owner, entry: { type: 'symlink' as const, target },
-    })));
-
-    const lockPath = providerSkillLock(home, env).path;
-    writePath(lockPath, `${JSON.stringify({ version: 3, skills: { 'user-custom': { source: 'user/repo' } } }, null, 2)}\n`);
-    openHostConfigGate({ env }).delegate([
-      { path: lockPath, owner: 'core', selectors: [...RETIRED_WAZA_SKILL_NAMES.map((n) => `skills.${n}`), 'skills.mermaid'] },
-    ], () => {
-      const data = JSON.parse(readFileSync(lockPath, 'utf8'));
-      for (const name of RETIRED_WAZA_SKILL_NAMES) data.skills[name] = { source: 'tw93/Waza' };
-      data.skills.mermaid = { source: 'BfdCampos/dotfiles' };
-      writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
-    });
-    const lockBytesBefore = readFileSync(lockPath);
-    const lockKey = pathRecordKey(env, lockPath);
-
-    // Dry-run previews record-only release for all Waza skills and .skill-lock.json fragments without changing disk or ledger.
-    const preview = previewWazaHostConfigRetirement(env, 'both');
-    expect(preview.unplanned).toEqual([]);
-    for (const staged of stagedRoots) {
-      expect(preview.items).toContainEqual({ path: pathRecordKey(env, staged), selector: 'waza-skill', action: 'record' });
-    }
-    for (const { path } of hostLinks) {
-      expect(preview.items).toContainEqual({ path: pathRecordKey(env, path), selector: 'waza-skill', action: 'record' });
-    }
-    for (const name of RETIRED_WAZA_SKILL_NAMES) {
-      expect(preview.items).toContainEqual({ path: lockKey, selector: `skills.${name}`, action: 'record' });
-    }
-    expect(preview.items.some((item) => item.selector === 'skills.mermaid')).toBe(false);
-
-    // Rollback restores all released Waza skill path claims and .skill-lock.json fragments without writing .skill-lock.json on disk.
-    const beforeLedgerBytes = readFileSync(hostConfigPaths(env).ledger);
-    const rollbackTx = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
-    const rolledEntries = retireWazaHostSurfaces(env, rollbackTx.backup_root, 'both');
-    expect(rolledEntries.length).toBeGreaterThan(0);
-    expect(readFileSync(lockPath)).toEqual(lockBytesBefore);
-    expect(readLedger(hostConfigPaths(env)).fragments.filter((f) => f.file === lockKey).map((f) => f.selector)).toEqual(['skills.mermaid']);
-    rollbackInstallHostTransaction(rollbackTx);
-    expect(readFileSync(lockPath)).toEqual(lockBytesBefore);
-    expect(readFileSync(hostConfigPaths(env).ledger)).toEqual(beforeLedgerBytes);
-
-    // Target-scoped release: --target claude releases only Claude Waza links; codex/pi/antigravity/staged/.skill-lock stay in ledger.
-    const commitTx = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
-    retireWazaHostSurfaces(env, commitTx.backup_root, 'claude');
-    expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, join(hostSkillRoot(home, 'claude', env), 'think'))]).toBeUndefined();
-    expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, join(hostSkillRoot(home, 'codex', env), 'think'))]).toBeDefined();
-    expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, join(hostSkillRoot(home, 'pi', env), 'think'))]).toBeDefined();
-    expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, join(stagedSkillRoot(home), 'think'))]).toBeDefined();
-
-    // Full release (--target both): releases all remaining Waza skill roots and Waza .skill-lock.json fragments; preserves all disk files/symlinks/lock bytes.
-    retireWazaHostSurfaces(env, commitTx.backup_root, 'both');
-    commitInstallHostTransaction(commitTx);
-
-    expect(readFileSync(lockPath)).toEqual(lockBytesBefore);
-    for (const staged of stagedRoots) {
-      expect(readFileSync(join(staged, 'SKILL.md'), 'utf8')).toBe(`# ${basename(staged)} skill\n`);
-      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, staged)]).toBeUndefined();
-    }
-    for (const { path, target } of hostLinks) {
-      expect(readlinkSync(path)).toBe(target);
-      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, path)]).toBeUndefined();
-    }
-    expect(readLedger(hostConfigPaths(env)).fragments.filter((f) => f.file === lockKey).map((f) => f.selector)).toEqual(['skills.mermaid']);
-    const status = installStateStatus(readInstallState(env)!, env);
-    expect(status.ownership_unsupported).toEqual([]);
-    expect(status.drift.surface_drift).toEqual([]);
-    expect(status.drift.status).toBe('consistent');
-
-    // Crash recovery helper cleans an interrupted Waza rule retirement journal cleanly.
-    const rule = join(home, '.codex', 'rules', 'anti-patterns.md');
-    openHostConfigGate({ env }).writePaths([{ path: rule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# recover\n') } }]);
-    const recoverTx = join(home, 'tx-recover');
-    mkdirSync(recoverTx, { recursive: true });
-    retireWazaHostSurfaces(env, recoverTx, 'codex');
-    recoverRetiredWazaRules(env);
-    expect(existsSync(rule)).toBe(false);
-    expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, rule)]).toBeUndefined();
-  }));
-
-  test('retireWazaHostSurfaces rolls back .skill-lock.json FileRecord drop cleanly when Waza were the only lock fragments', () => withHome((env) => {
-    const home = env.HOME!;
-    const lockPath = providerSkillLock(home, env).path;
-    writePath(lockPath, `${JSON.stringify({ version: 3, skills: { 'user-custom': { source: 'user/repo' } } }, null, 2)}\n`);
-    openHostConfigGate({ env }).delegate([
-      { path: lockPath, owner: 'core', selectors: ['skills.think'] },
-    ], () => {
-      const data = JSON.parse(readFileSync(lockPath, 'utf8'));
-      data.skills.think = { source: 'tw93/Waza' };
-      writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
-    });
-    const lockKey = pathRecordKey(env, lockPath);
-    const lockBytesBefore = readFileSync(lockPath);
-    const ledgerBytesBefore = readFileSync(hostConfigPaths(env).ledger);
-
-    const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
-    const entries = retireWazaHostSurfaces(env, tx.backup_root, 'both');
-    expect(entries).toEqual([{ path: lockKey, action: 'released', selectors: ['skills.think'] }]);
-    expect(readLedger(hostConfigPaths(env)).files[lockKey]).toBeUndefined();
-    expect(readLedger(hostConfigPaths(env)).fragments).toEqual([]);
-    expect(readFileSync(lockPath)).toEqual(lockBytesBefore);
-
-    rollbackInstallHostTransaction(tx);
-    expect(readFileSync(lockPath)).toEqual(lockBytesBefore);
-    expect(readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBytesBefore);
-    expect(readLedger(hostConfigPaths(env)).files[lockKey]).toBeDefined();
-    expect(readLedger(hostConfigPaths(env)).fragments.map((f) => f.selector)).toEqual(['skills.think']);
-  }));
-
-  test('the Waza retirement keeps a rule whose ledger record has no identity', () => withHome((env) => {
-    const rules = ['.claude', '.codex'].map((host) => join(env.HOME!, host, 'rules', 'anti-patterns.md'));
-    openHostConfigGate({ env }).writePaths(rules.map((path) => ({ path, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } })));
-    const paths = hostConfigPaths(env);
-    const ledger = readLedger(paths);
-    // The bridge release leaves a moved record without an identity when the file on disk can be a user's copy.
-    writeLedger(paths, { ...ledger, paths: Object.fromEntries(Object.entries(ledger.paths).map(([key, { identity: _identity, ...record }]) => [key, record])) });
-    expect(previewWazaHostConfigRetirement(env, 'both').items).toEqual(
-      rules.map((path) => ({ path: pathRecordKey(env, path), selector: 'waza-rule', action: 'host_config_user_value_kept' })),
-    );
-    const transaction = join(env.HOME!, 'tx-retire');
-    mkdirSync(transaction, { recursive: true });
-    expect(retireWazaHostSurfaces(env, transaction, 'both')).toEqual(
-      rules.map((path) => ({ path: pathRecordKey(env, path), action: 'kept_edited', code: 'host_config_identity_missing' })),
-    );
-    for (const path of rules) expect(readFileSync(path, 'utf8')).toBe('# anti\n');
-  }));
-
-  test('retireWazaHostSurfaces rollback restores pre-update ledger claims for edited and missing created Waza skills across all 5 roots and edited/missing created Waza rules without touching disk', () => withHome((base) => {
-    const env = withPi(base);
-    const home = env.HOME!;
-    const gate = openHostConfigGate({ env });
-    const editedRule = join(home, '.claude', 'rules', 'anti-patterns.md');
-    const missingRule = join(home, '.codex', 'rules', 'english.md');
-    const stagedThink = join(stagedSkillRoot(home), 'think');
-    const src = join(home, 'waza-src', 'think');
-    writePath(join(src, 'SKILL.md'), '# original think\n');
-    const claudeThink = join(hostSkillRoot(home, 'claude', env), 'think');
-    const codexThink = join(hostSkillRoot(home, 'codex', env), 'think');
-    const piThink = join(hostSkillRoot(home, 'pi', env), 'think');
-    const agyThink = join(antigravitySkillRoot(home), 'think');
-    gate.writePaths([
-      { path: editedRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# managed anti\n') } },
-      { path: missingRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# managed english\n') } },
-      { path: stagedThink, owner: 'core', entry: { type: 'directory', source: src } },
-      { path: claudeThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
-      { path: codexThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
-      { path: piThink, owner: 'pi', entry: { type: 'symlink', target: stagedThink } },
-      { path: agyThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
-    ]);
-
-    // Drift/remove every created entry before retirement: edited rule, missing rule, edited skills (staged/claude/pi), missing skills (codex/antigravity).
-    writeFileSync(editedRule, '# user edited anti\n');
-    rmSync(missingRule);
-    writeFileSync(join(stagedThink, 'SKILL.md'), '# user edited think\n');
-    const customTarget = join(home, 'custom-think');
-    writePath(join(customTarget, 'SKILL.md'), '# custom target\n');
-    rmSync(claudeThink);
-    symlinkSync(customTarget, claudeThink);
-    rmSync(piThink);
-    symlinkSync(customTarget, piThink);
-    rmSync(codexThink);
-    rmSync(agyThink);
-
-    const ledgerPath = hostConfigPaths(env).ledger;
-    const beforeLedgerBytes = readFileSync(ledgerPath);
-    const tx = beginInstallHostTransaction([ledgerPath], env);
-    const retired = retireWazaHostSurfaces(env, tx.backup_root, 'both');
-    expect(retired.length).toBe(7);
-    expect(Object.keys(readLedger(hostConfigPaths(env)).paths)).toEqual([]);
-
-    // Rollback restores all 7 snapshot claims byte-for-byte without altering edited files or recreating missing entries.
-    rollbackInstallHostTransaction(tx);
-    expect(readFileSync(ledgerPath)).toEqual(beforeLedgerBytes);
-    expect(readFileSync(editedRule, 'utf8')).toBe('# user edited anti\n');
-    expect(existsSync(missingRule)).toBe(false);
-    expect(readFileSync(join(stagedThink, 'SKILL.md'), 'utf8')).toBe('# user edited think\n');
-    expect(readlinkSync(claudeThink)).toBe(customTarget);
-    expect(readlinkSync(piThink)).toBe(customTarget);
-    expect(existsSync(codexThink)).toBe(false);
-    expect(existsSync(agyThink)).toBe(false);
-  }));
-
   test('a writer reaches the Pi skill root only when pi is selected', () => {
     const rows = [
       { name: 'pi absent: the old Herdr copy stays the only Pi entry', pi: false, entries: ['herdr'] },
@@ -1828,253 +1434,6 @@ describe('install selection', () => {
     });
   }, 60_000);
 
-  test('CodeGraph retirement gate passes marked hosts without intact records, preserves user-edited entries, and fails closed per host on missing markers, intact records, or uninspectable files', () => {
-    const seedCodexCodegraph = (env: NodeJS.ProcessEnv, path: string, table: string, prefix = 'model = "user"\n') => {
-      writePath(path, `${prefix}${table}`);
-      openHostConfigGate({ env }).adopt(path, {
-        backup: null,
-        externalChange: false,
-        fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', inserted: table }],
-      });
-    };
-    const seedAntigravityCodegraph = (env: NodeJS.ProcessEnv, path: string, userOriginal = '{"mcpServers":{"personal":{"command":"my-tool"}}}\n') => {
-      const edit = jsonFragment.apply(userOriginal, 'mcpServers.codegraph', { command: 'codegraph', args: ['serve', '--mcp'] });
-      const seeded = userOriginal.slice(0, edit.at) + edit.inserted + userOriginal.slice(edit.at + edit.removed.length);
-      const range = jsonFragment.locate(seeded, 'mcpServers.codegraph')!;
-      writePath(path, seeded);
-      openHostConfigGate({ env }).adopt(path, {
-        backup: null,
-        externalChange: false,
-        fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', inserted: seeded.slice(range.start, range.end) }],
-      });
-    };
-    const markHosts = (env: NodeJS.ProcessEnv, hosts: readonly ('codex' | 'claude' | 'antigravity')[]) => {
-      const tx = join(env.HOME!, 'tx-mark');
-      mkdirSync(tx, { recursive: true });
-      withHostConfigFileTransaction(tx, () => {
-        const gate = openHostConfigGate({ env });
-        for (const host of hosts) gate.recordCodegraphRetired(host, '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      });
-    };
-
-    // 1. Marked hosts with no CodeGraph records pass; unmarked recorded host fails closed with host name and working 0.40.2 recovery command, scoped per target.
-    withHome((env) => {
-      const home = env.HOME!;
-      const codexSkill = join(home, '.codex', 'skills', 'repo-harness-product');
-      const claudeSkill = join(home, '.claude', 'skills', 'repo-harness-product');
-      const agySkill = join(home, '.gemini', 'config', 'skills', 'repo-harness-product');
-      seedPathRecords(env, {
-        [pathRecordKey(env, agySkill)]: { owner: 'product', host: 'antigravity', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
-      });
-      // Antigravity-only without install-state.json names antigravity and uses `--target antigravity`.
-      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(
-        /CodeGraph host-config retirement is incomplete for host \(antigravity\).*fresh install in a clean host environment is required/,
-      );
-
-      // Adapter-only codex without install-state.json uses `rh install --no-cli && rh update --version 0.40.2`.
-      seedPathRecords(env, {
-        [pathRecordKey(env, agySkill)]: { owner: 'product', host: 'antigravity', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
-        [pathRecordKey(env, codexSkill)]: { owner: 'product', host: 'codex', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
-        [pathRecordKey(env, claudeSkill)]: { owner: 'product', host: 'claude', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
-      });
-      expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow(
-        /for host \(codex\).*fresh install in a clean host environment is required/,
-      );
-
-      // With install-state.json present, recovery uses `rh update --version 0.40.2`.
-      recordPluginSelection(env, ['product']);
-      markHosts(env, ['codex']);
-      const ledgerBefore = readFileSync(hostConfigPaths(env).ledger);
-      expect(() => assertCodegraphRetirementGate(env, 'codex')).not.toThrow();
-      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(
-        /for host \(claude\).*fresh install in a clean host environment is required/,
-      );
-      expect(() => assertCodegraphRetirementGate(env, 'both')).toThrow(
-        /for hosts \(claude, antigravity\).*fresh install in a clean host environment is required/,
-      );
-      expect(readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);
-
-      markHosts(env, ['claude', 'antigravity']);
-      expect(() => assertCodegraphRetirementGate(env, 'both')).not.toThrow();
-      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).not.toThrow();
-    });
-
-    // 2. Marked host with an intact recorded CodeGraph entry fails closed (regression when an older release re-adds it while marker stays); user-edited entry (including appended TOML key) passes.
-    withHome((env) => {
-      const home = env.HOME!;
-      recordPluginSelection(env, ['architecture']);
-      const codexConfig = join(home, '.codex', 'config.toml');
-      const claudeJson = join(home, '.claude.json');
-      const claudeSettings = join(home, '.claude', 'settings.json');
-      const antigravityMcp = antigravityMcpConfigPath(env);
-      const codexTable = '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp"]\n';
-      seedCodexCodegraph(env, codexConfig, codexTable);
-      writePath(claudeJson, '{"numStartups":1}\n');
-      writePath(claudeSettings, '{"permissions":{"allow":["Bash(ls)"]}}\n');
-      openHostConfigGate({ env }).apply([
-        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-        { path: claudeSettings, fragments: [{ owner: 'architecture', selector: 'permissions.allow[mcp__codegraph__*]', kind: 'add', strategy: jsonFragment, value: 'mcp__codegraph__*' }] },
-      ]);
-      seedAntigravityCodegraph(env, antigravityMcp);
-      markHosts(env, ['codex', 'claude', 'antigravity']);
-
-      const beforeCodex = readFileSync(codexConfig);
-      const beforeClaudeJson = readFileSync(claudeJson);
-      const beforeClaudeSettings = readFileSync(claudeSettings);
-      const beforeAntigravity = readFileSync(antigravityMcp);
-
-      expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow(/for host \(codex\).*intact rh-recorded CodeGraph entry.*fresh install in a clean host environment is required/);
-      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*intact rh-recorded CodeGraph entry.*fresh install in a clean host environment is required/);
-      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(/for host \(antigravity\).*intact rh-recorded CodeGraph entry.*fresh install in a clean host environment is required/);
-      expect([readFileSync(codexConfig), readFileSync(claudeJson), readFileSync(claudeSettings), readFileSync(antigravityMcp)])
-        .toEqual([beforeCodex, beforeClaudeJson, beforeClaudeSettings, beforeAntigravity]);
-
-      // User-edited entries pass: appending a key inside [mcp_servers.codegraph] changes the table span and must NOT false-positive as intact.
-      const editedCodex = `model = "user"\n${codexTable}env = { LOG_LEVEL = "debug" }\n`;
-      const editedClaudeJson = '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n';
-      const editedClaudeSettings = '{"permissions":{"allow":["Bash(ls)","mcp__codegraph__custom"]}}\n';
-      const editedAntigravity = '{"mcpServers":{"personal":{"command":"my-tool"},"codegraph":{"command":"/custom/codegraph"}}}\n';
-      writeFileSync(codexConfig, editedCodex);
-      writeFileSync(claudeJson, editedClaudeJson);
-      writeFileSync(claudeSettings, editedClaudeSettings);
-      writeFileSync(antigravityMcp, editedAntigravity);
-
-      expect(() => assertCodegraphRetirementGate(env, 'both')).not.toThrow();
-      expect(inspectHostCodegraphRetirement(env, hostConfigPaths(env), readLedger(hostConfigPaths(env)), 'both').issues).toEqual([]);
-      expect([readFileSync(codexConfig, 'utf8'), readFileSync(claudeJson, 'utf8'), readFileSync(claudeSettings, 'utf8'), readFileSync(antigravityMcp, 'utf8')])
-        .toEqual([editedCodex, editedClaudeJson, editedClaudeSettings, editedAntigravity]);
-    });
-
-    // 3. Marked host with uninspectable CodeGraph files (malformed TOML/JSON with fake secret, ambiguous spelling, dangling symlink, Antigravity symlink) fails closed without quoting secrets.
-    withHome((env) => {
-      const home = env.HOME!;
-      recordPluginSelection(env, ['architecture']);
-      const codexConfig = join(home, '.codex', 'config.toml');
-      const claudeJson = join(home, '.claude.json');
-      const antigravityMcp = antigravityMcpConfigPath(env);
-      seedCodexCodegraph(env, codexConfig, '[mcp_servers.codegraph]\ncommand = "codegraph"\n');
-      const targetClaude = join(home, 'dotfiles', 'claude.json');
-      writePath(targetClaude, '{"numStartups":1}\n');
-      if (process.platform !== 'win32') symlinkSync(targetClaude, claudeJson);
-      else writePath(claudeJson, '{"numStartups":1}\n');
-      openHostConfigGate({ env }).apply([
-        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-      ]);
-      seedAntigravityCodegraph(env, antigravityMcp);
-      markHosts(env, ['codex', 'claude', 'antigravity']);
-
-      writeFileSync(codexConfig, 'k = sk-FAKE-SECRET-12345\n');
-      try {
-        assertCodegraphRetirementGate(env, 'codex');
-        expect.unreachable('expected malformed codex config to fail closed');
-      } catch (error) {
-        expect(String(error)).toContain('for host (codex)');
-        expect(String(error)).toContain('fresh install in a clean host environment is required');
-        expect(String(error)).not.toContain('sk-FAKE');
-      }
-
-      if (process.platform !== 'win32') {
-        rmSync(targetClaude);
-        expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*dangling symlink.*fresh install in a clean host environment is required/);
-
-        const outsideMcp = join(home, 'outside-mcp.json');
-        writePath(outsideMcp, readFileSync(antigravityMcp, 'utf8'));
-        rmSync(antigravityMcp);
-        symlinkSync(outsideMcp, antigravityMcp);
-        expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(/for host \(antigravity\).*fresh install in a clean host environment is required/);
-      }
-    });
-
-    // 4. Symlinked ~/.claude.json -> ~/dotfiles/mcp_config.json stays classified as claude (never antigravity); absent/dangling recorded ~/.claude.json surfaces restore guidance.
-    withHome((env) => {
-      const home = env.HOME!;
-      recordPluginSelection(env, ['architecture']);
-      expect(runtimeCodegraphGateHosts('codex')).toEqual(['codex', 'claude']);
-      expect(runtimeCodegraphGateHosts('claude')).toEqual(['codex', 'claude']);
-      expect(runtimeCodegraphGateHosts('antigravity')).toEqual(['antigravity']);
-      expect(adapterCodegraphGateHosts('codex')).toEqual(['codex']);
-      expect(adapterCodegraphGateHosts('both')).toEqual(['codex', 'claude']);
-      const claudeJson = join(home, '.claude.json');
-      const aliasTarget = join(home, 'dotfiles', 'mcp_config.json');
-      writePath(aliasTarget, '{"numStartups":1}\n');
-      if (process.platform !== 'win32') symlinkSync(aliasTarget, claudeJson);
-      else writePath(claudeJson, '{"numStartups":1}\n');
-      openHostConfigGate({ env }).apply([
-        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-      ]);
-      // Antigravity has no records, so gating antigravity passes while claude fails naming claude.
-      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).not.toThrow();
-      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\)/);
-
-      // Unlinked ~/.claude.json alias directs rh config restore <recorded target> before rh update --version 0.40.2.
-      rmSync(claudeJson);
-      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/review the recorded configuration paths .*fresh install in a clean host environment is required/);
-
-      if (process.platform !== 'win32') {
-        // Dangling symlink pointing to deleted target directs repairing/removing the symlink and rh config restore before bridge update.
-        rmSync(aliasTarget);
-        symlinkSync(aliasTarget, claudeJson);
-        expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/dangling symlink.*review the recorded configuration paths .*fresh install in a clean host environment is required/);
-      }
-    });
-
-    withHome((env) => {
-      const home = env.HOME!;
-      // The cloud profile waives the missing marker of a host without a CodeGraph record.
-      openHostConfigGate({ env }).apply([{ path: join(home, '.claude', 'settings.json'),
-        fragments: [{ owner: 'core', selector: 'statusLine', kind: 'add', strategy: jsonFragment, value: { type: 'command', command: 'echo hi' } }] }]);
-      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*fresh install in a clean host environment is required/);
-      expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).not.toThrow();
-      // Even on cloud profile, a recorded CodeGraph fragment disables the missing-marker waiver and fails closed.
-      const claudeJson = join(home, '.claude.json');
-      writePath(claudeJson, '{"numStartups":1}\n');
-      openHostConfigGate({ env }).apply([
-        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-      ]);
-      expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).toThrow(/for host \(claude\).*missing retirement marker codegraph_retired\.claude.*fresh install in a clean host environment is required/);
-    });
-
-    // Cloud-profile install with a recorded Codex CodeGraph fragment and absent ~/.codex/config.toml fails closed before any write.
-    withHome((env) => {
-      const home = env.HOME!;
-      const codexConfig = join(home, '.codex', 'config.toml');
-      seedCodexCodegraph(env, codexConfig, '[mcp_servers.codegraph]\ncommand = "codegraph"\n');
-      rmSync(codexConfig);
-      const ledgerPath = hostConfigPaths(env).ledger;
-      const ledgerBefore = readFileSync(ledgerPath);
-      const result = spawnSync(process.execPath, [CLI, 'install', '--target', 'claude', '--profile', 'cloud', '--no-cli'], {
-        cwd: ROOT,
-        env,
-        encoding: 'utf8',
-      });
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toMatch(/for host \(codex\).*missing retirement marker codegraph_retired\.codex.*review the recorded configuration paths .*fresh install in a clean host environment is required/);
-      expect(readFileSync(ledgerPath)).toEqual(ledgerBefore);
-      expect(existsSync(installProfileStatePath(env))).toBe(false);
-      expect(existsSync(join(home, '.claude'))).toBe(false);
-    });
-
-    // 5. Partial adapter commit marks the committed fresh host and leaves an uncommitted host unmarked.
-    withHome((env) => {
-      const home = env.HOME!;
-      const codexHooks = join(home, '.codex', 'hooks.json');
-      writePath(codexHooks, '{}\n');
-      const tx = join(home, 'tx-partial-adapter');
-      mkdirSync(tx, { recursive: true });
-      withHostConfigFileTransaction(tx, () => {
-        openHostConfigGate({ env }).apply([{
-          path: codexHooks,
-          fragments: [{ owner: 'core', selector: 'hooks.Stop[default]', kind: 'add', strategy: jsonFragment, value: buildManagedHooks('codex', env).Stop![0] }],
-        }]);
-        recordFreshHostCodegraphMarkers(env, adapterCodegraphGateHosts('both'));
-      });
-      const ledger = readLedger(hostConfigPaths(env));
-      expect(ledger.codegraph_retired?.codex).toBeDefined();
-      expect(ledger.codegraph_retired?.claude).toBeUndefined();
-      expect(() => assertCodegraphRetirementGate(env, adapterCodegraphGateHosts('both'))).not.toThrow();
-    });
-  });
-
   test('a CodeGraph binary of the user is never an install path of rh', () => withHome((env) => {
     const launcher = join(env.BUN_INSTALL!, 'bin', 'codegraph');
     const pkgDir = join(env.BUN_INSTALL!, 'install', 'global', 'node_modules', '@colbymchenry', 'codegraph');
@@ -2153,13 +1512,13 @@ describe('install selection', () => {
       }
       return current;
     };
-    for (const path of ['seats council', 'board dispatch', 'board attention start', 'autopilot status', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
+    for (const path of ['seats council', 'board dispatch', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
       const command = resolveCommand(path);
       expect(() => assertCommandRunsInEnvironment('cloud', command), path).toThrow(RemoteOnlyCommandError);
       expect(() => assertCommandRunsInEnvironment('local', command), path).not.toThrow();
       expect(() => assertCommandRunsInEnvironment(null, command), path).not.toThrow();
     }
-    for (const path of ['board merge', 'board post', 'board read', 'review publish', 'worktrees start', 'install', 'doctor', 'security scan']) {
+    for (const path of ['board merge', 'board read', 'review publish', 'worktrees start', 'install', 'doctor', 'security scan']) {
       expect(() => assertCommandRunsInEnvironment('cloud', resolveCommand(path)), path).not.toThrow();
     }
     writePath(installStateFixturePath(env), `${JSON.stringify({ ...seededState(['architecture', 'product'], ['architecture', 'product']), profile: 'cloud' })}\n`);
@@ -2784,10 +2143,9 @@ describe('skill projection ownership', () => {
       }
       applyInstallSelection('all', ALL_PLUGINS, env);
       for (const path of paths) {
-        // Only a historical core record remains supported after Waza leaves the catalog.
-        if (acquisition === 'gate-created') expect(ownedPath(env, path)?.owner).toBe('core');
-        else expect(ownedPath(env, path)).toBeNull();
-        if (acquisition !== 'gate-created') expect(() => openHostConfigGate({ env }).writePaths([{ path, owner: 'core', entry: { type: 'symlink', target: source } }])).toThrow();
+        // Historical Waza records are no longer accepted after direct-upgrade floor 0.46.0.
+        expect(ownedPath(env, path)).toBeNull();
+        expect(() => openHostConfigGate({ env }).writePaths([{ path, owner: 'core', entry: { type: 'symlink', target: source } }])).toThrow();
         expect(readlinkSync(path)).toBe(source);
       }
       if (acquisition === 'another-owner') return;

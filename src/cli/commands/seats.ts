@@ -37,7 +37,6 @@ import { seatRouteLabel, shownModel, type SeatRouteV1 } from '../../core/board/s
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrSpaceMissingError, resolveRepositorySpace, seatLoginShell } from '../../effects/terminal/herdr-app';
 import { HerdrCoreError } from '../../effects/terminal/herdr-core';
-import { SeatResetAckError, ackSeatReset } from '../../effects/board/seats-dispatch/seat-reset-store';
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/seats-dispatch/planner-consult';
 import { runCouncilConsult } from '../../effects/board/seats-dispatch/planner-consult';
@@ -617,22 +616,5 @@ export function buildSeatsCommand(): Command {
       }
     });
   registerSeatsInputCommand(seats);
-  seats
-    .command('ack-reset')
-    .description('Acknowledge a completed seat reset from the new session segment')
-    .argument('<request-id>', 'Reset request id (requested_at from request.json)')
-    .option('--json', 'Print the ack record as JSON')
-    .action((requestId: string, options: { json?: boolean }) => {
-      try {
-        const { ack, path } = ackSeatReset(requestId, process.env);
-        process.stdout.write(options.json === true
-          ? `${JSON.stringify({ ok: true, ...ack, ack_path: path }, null, 2)}\n`
-          : `ACK-RESET ${ack.seat} ${ack.request_id} ${path}\n`);
-      } catch (error) {
-        if (!(error instanceof SeatResetAckError)) throw error;
-        process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);
-        process.exitCode = 1;
-      }
-    });
   return seats;
 }

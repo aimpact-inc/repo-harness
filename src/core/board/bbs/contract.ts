@@ -1,8 +1,8 @@
 import { decodeReaders } from '../../evidence/decode-readers';
 import { parseIsoTimestampMs } from '../../publication/merge-readiness-checks';
 import { QUESTION_BOUNDARIES, type AskQuestionV1, type QuestionBoundaryV1 } from '../attention-inbox/ask-question';
-import type { OwnerInboxCategory, OwnerInboxItemV1, OwnerInboxTargetKind } from '../attention-inbox/owner-inbox';
-import { AUTOPILOT_PARK_CATEGORIES } from '../autopilot';
+import type { OwnerInboxCategory, OwnerInboxItemV1, OwnerInboxTargetKind } from '../owner-waits';
+import { OWNER_PARK_CATEGORIES } from '../owner-park';
 import type { BoardV1 } from '../board-contract';
 
 /** The version of a stored journal and of the file that holds the journals. Raise it when a stored row changes. */
@@ -196,7 +196,7 @@ export function rowKey(row: BbsRowV1): string {
   }
 }
 
-const ownerCategories = [...AUTOPILOT_PARK_CATEGORIES, 'blocking_hold', 'release_set_go'] as const;
+const ownerCategories = [...OWNER_PARK_CATEGORIES, 'blocking_hold', 'release_set_go'] as const;
 const scope = ['kind', 'repository_id', 'parent'];
 
 export function readRow(value: unknown): BbsRowV1 {

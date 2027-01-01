@@ -1,14 +1,11 @@
-import type { AttentionSentV1 } from '../../core/board/attention-inbox/attention-delivery';
 import type { BbsCountsV1, BbsObservationV1, BbsParentFactsV1 } from '../../core/board/bbs';
 import type { BoardV1 } from '../../core/board/board-contract';
 import type { ExecutionSlotReader } from '../../core/board/seats-dispatch/execution-slots';
 import { readAskQuestionStore } from './attention-inbox/ask-question';
-import { AttentionWatchError, runAttentionWindow, type AttentionWindowInput } from './attention-inbox/attention-watch';
+import { AttentionWatchError, runSupervisorWindow, type SupervisorWindowInput } from './supervisor-loop';
 import type { BbsCache, BbsObserver } from './bbs-cache';
 import type { BoardObservationV1 } from './collect';
 import { createConcurrencyLimiter, type ConcurrencyLimiter } from './collect-gh';
-import type { createCapacityReadyNotices } from './seats-dispatch/capacity-ready';
-import type { SupervisorClock } from './supervisor-clock';
 
 export interface SupervisorWatch {
   readonly repositoryId: number;
@@ -20,17 +17,13 @@ export interface SupervisorWatch {
   readonly review: boolean;
 }
 
-export type SupervisorWindow = Omit<AttentionWindowInput,
-  'parent' | 'repo_root' | 'repository_id' | 'deliver' | 'sent' | 'previous' | 'schedule' | 'signal' | 'on_deadline'>;
-
-export type SupervisorCapacity = ReturnType<typeof createCapacityReadyNotices>;
+export type SupervisorWindow = Omit<SupervisorWindowInput,
+  'parent' | 'repo_root' | 'repository_id' | 'deliver' | 'previous' | 'schedule' | 'signal' | 'on_deadline'>;
 
 interface SupervisorRuntime {
   readonly env: NodeJS.ProcessEnv;
   readonly cache: BbsCache | null;
   readonly readBbsCounts: (repositoryId: string) => BbsCountsV1 | null;
-  readonly capacity?: SupervisorCapacity;
-  readonly clock?: Pick<SupervisorClock, 'serve' | 'close'>;
   readonly legacyPmAutomationAllowed?: (repositoryId: string) => boolean;
   readonly observePmWork?: (registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal) => Promise<void>;
 }
@@ -112,17 +105,6 @@ export function createBoardSupervisor(compose: (
   const shutdown = new AbortController();
   let closing: Promise<void> | undefined;
 
-  /** Each window of the repository asks after its board read, so a seat transition prompts a check without a timer. */
-  function checkCapacity(repositoryId: number, repoRoot: string) {
-    if (runtime?.legacyPmAutomationAllowed?.(String(repositoryId)) === false) return;
-    const failed = (reason: string) => {
-      if (!shutdown.signal.aborted) process.stderr.write(`${JSON.stringify({ ok: false, error: 'supervisor_capacity_notice_failed', repositoryId, reason })}\n`);
-    };
-    void runtime?.capacity?.check(repositoryId, repoRoot).then(result => {
-      if (result?.status === 'failed') failed(result.reason);
-    }, error => failed(error instanceof Error ? error.message : String(error)));
-  }
-
   function watch(scope: SupervisorWatch, client: AbortSignal, slots: ExecutionSlotReader): Promise<void> {
     const { repositoryId, repoRoot, parent, deliver } = scope;
     const signal = AbortSignal.any([shutdown.signal, client]);
@@ -134,7 +116,6 @@ export function createBoardSupervisor(compose: (
     if (repository.parents.has(parent)) throw new AttentionWatchError('Supervisor parent is already active');
     let observer: BbsObserver | undefined;
     let pending: Extract<SupervisorParentObservation, { status: 'observed' }> | undefined;
-    const delivering = () => deliver && !signal.aborted;
     const window = compose(scope, signal, slots, entry => {
       if (entry.status === 'observed') pending = entry;
       else observer?.markStale();
@@ -142,7 +123,6 @@ export function createBoardSupervisor(compose: (
     const state: ParentWatch = { latest: null, done: Promise.resolve().then(run) };
     repositories.set(repositoryId, repository);
     repository.parents.set(parent, state);
-    if (deliver) runtime?.clock?.serve(repositoryId, repoRoot);
     const collect = async () => {
       pending = undefined;
       const board = await window.collect();
@@ -185,10 +165,9 @@ export function createBoardSupervisor(compose: (
           }
         });
       }
-      if (delivering()) checkCapacity(repositoryId, repoRoot);
     };
     async function run() {
-      let sent: AttentionSentV1 | undefined;
+      let failures = 0;
       try {
         if (runtime?.cache) {
           try {
@@ -198,10 +177,10 @@ export function createBoardSupervisor(compose: (
           }
         }
         while (!signal.aborted) {
-          sent = await runAttentionWindow({
+          failures = await runSupervisorWindow({
             ...window, repo_root: repoRoot, repository_id: repositoryId, parent, deliver, collect, on_deadline: onDeadline,
-            previous: state.latest, sent, signal, schedule: repository.schedule,
-          });
+            previous: state.latest, signal, schedule: repository.schedule,
+          }, failures);
         }
       } catch (error) {
         if (!signal.aborted || error !== signal.reason) throw error;
@@ -216,7 +195,6 @@ export function createBoardSupervisor(compose: (
 
   async function stop() {
     shutdown.abort();
-    runtime?.clock?.close();
     await Promise.allSettled([...repositories.values()].flatMap(repo => [...repo.parents.values()].map(state => state.done)));
   }
 

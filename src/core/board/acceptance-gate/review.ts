@@ -9,7 +9,7 @@ import {
   claimedRows,
   resolvedFail,
 } from './review-acceptance-predicates';
-import { checkScopeGrowth, reviewGateSkip, type ReviewSkipReason, type VerifiedScopeCosign } from './review-gate';
+import { checkScopeGrowth, reviewGateSkip, type ReviewSkipReason } from './review-gate';
 import { reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from './review-input';
 import {
   acceptanceRowSeat,
@@ -76,8 +76,6 @@ export interface ReviewInputV1 {
   readonly board: BoardV1;
   /** The comments of each open pull request of the board. */
   readonly comments: ReadonlyMap<number, BoardCommentPageV1>;
-  /** Scope decisions verified against the live proposal and original host session for this read. */
-  readonly scope_cosigns?: ReadonlyMap<number, VerifiedScopeCosign>;
   /** `effectiveGatekeeper`: the seat that `seats argv gatekeeper` launches now, and its route line. */
   readonly gatekeeper: SeatRouteV1;
   /** Configured `reviewer` seat; defaults to `DEFAULT_SEATS_CONFIG.reviewer`. */
@@ -304,7 +302,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const gated = reviewGateSkip(board, pr);
     if (gated !== null) return skip(gated.reason, gated.detail);
     // Dual sign-off uses both seats only for an I1/I2, I3 or incomplete-evidence head; every other non-Low head takes one independent seat.
-    const rule = boardPullRequestReviewRule(pr, board.autopilot);
+    const rule = boardPullRequestReviewRule(pr);
     if (rule === 'none') return skip('accepted', 'a Low pull request takes no review seat');
     const tier = rule === 'dual' ? 'high' : 'medium';
     const page = input.comments.get(pr.number);
@@ -322,7 +320,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     if (round === 3 && (pr.review_fail !== null || hasBlockingRound3Fail(page, parsed, pr.head_sha))) {
       return skip('review_round_cap', `${pr.head_sha} already has a blocking round-3 FAIL; stop and record the unresolved findings. Do not redispatch the same objective`);
     }
-    const scopeSkip = checkScopeGrowth(board, pr, input.scope_cosigns?.get(pr.number));
+    const scopeSkip = checkScopeGrowth(board, pr);
     if (scopeSkip !== null) return skip(scopeSkip.reason, scopeSkip.detail);
     const reviewerSeat = input.reviewer ?? DEFAULT_SEATS_CONFIG.reviewer;
     const reviewer = reviewerSeat.model === null ? null : modelFamily(reviewerSeat.model);
