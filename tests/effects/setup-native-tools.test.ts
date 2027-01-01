@@ -54,8 +54,8 @@ enabled = false
 
 test('Pi standard configured descriptors expose only safe IDs and DNS metadata, never execute or read project configuration',()=>{
  const f=fixture();try{
-  const text=JSON.stringify({mcpServers:{zeta:{type:'stdio',command:fakePath,args:[fakeSecret],env:{TOKEN:fakeSecret}},alpha:{type:'streamable-http',url:`https://pi.example.com/private?token=${fakeSecret}`,headers:{Authorization:fakeSecret},disabled:true},beta:{url:`https://user:${fakeSecret}@private.example.com/path`}},auth:{token:fakeSecret}});
-  writeFileSync(f.pi,text);mkdirSync(join(f.home,'.pi','project'),{recursive:true});writeFileSync(join(f.home,'.pi','project','mcp.json'),JSON.stringify({mcpServers:{[fakeSecret]:{command:'never'}}}));
+  const text=JSON.stringify({mcpServers:{zeta:{type:'stdio',command:fakePath,args:[fakeSecret],env:{TOKEN:fakeSecret}},alpha:{type:'streamable-http',url:`https://pi.example.com/private?token=${fakeSecret}`,headers:{Authorization:fakeSecret},enabled:false},beta:{url:`https://user:${fakeSecret}@private.example.com/path`}},auth:{token:fakeSecret}});
+  writeFileSync(f.pi,text);mkdirSync(join(f.home,'project','.pi'),{recursive:true});writeFileSync(join(f.home,'project','.pi','mcp.json'),JSON.stringify({mcpServers:{[fakeSecret]:{command:'never'}}}));
   const observed=readSetupNativeTools({HOME:f.home});
   expect(observed.pi_mcp).toEqual([{id:'alpha',hostname:'pi.example.com'},{id:'beta',hostname:null},{id:'zeta',hostname:null}]);
   expect(decodeSetupNativeTools(observed)).toEqual(observed);
@@ -68,6 +68,12 @@ test('Pi standard configured descriptors expose only safe IDs and DNS metadata, 
     JSON.stringify({mcpServers:{a:{type:'sse',url:'https://example.com'}}}),
     JSON.stringify({mcpServers:{a:{type:'stdio',url:'https://example.com'}}}),
     JSON.stringify({mcpServers:{a:{command:'echo',url:'https://example.com'}}}),
+    JSON.stringify({mcpServers:{a:{command:'echo',args:42,enabled:'yes'}}}),
+    JSON.stringify({mcpServers:{a:{command:'echo',env:{TOKEN:42}}}}),
+    JSON.stringify({mcpServers:{a:{url:'https://example.com',headers:{Authorization:false}}}}),
+    JSON.stringify({mcpServers:{a:{command:'echo',timeout:0}}}),
+    JSON.stringify({mcpServers:{a:{command:'echo',description:false}}}),
+    JSON.stringify({mcpServers:{a:{command:'echo',cwd:42}}}),
     JSON.stringify({mcpServers:{'a-b':{command:'echo'},a_b:{command:'echo'}}}),
     JSON.stringify({mcpServers:{[fakeSecret]:{command:'echo'}}}),
   ]){writeFileSync(f.pi,invalid);expect(readSetupNativeTools({HOME:f.home}).pi_mcp).toBeNull();}

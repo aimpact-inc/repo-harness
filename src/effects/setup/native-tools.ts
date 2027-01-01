@@ -65,6 +65,18 @@ function remoteHostname(value: string): { readonly hostname: string | null } | n
   } catch { return null; }
 }
 
+/** Basic shape of the pinned Pi descriptor. This is metadata, not native OAuth/config validation. */
+function piDescriptorShape(server:Record<string,unknown>):boolean {
+  const stringRecord=(value:unknown)=>isRecord(value)&&Object.values(value).every(entry=>typeof entry==='string');
+  return (server.enabled===undefined||typeof server.enabled==='boolean')
+    &&(server.timeout===undefined||(typeof server.timeout==='number'&&server.timeout>0))
+    &&(server.description===undefined||typeof server.description==='string')
+    &&(server.cwd===undefined||typeof server.cwd==='string')
+    &&(server.args===undefined||(Array.isArray(server.args)&&server.args.every(arg=>typeof arg==='string')))
+    &&(server.env===undefined||stringRecord(server.env))
+    &&(server.headers===undefined||stringRecord(server.headers));
+}
+
 function mcpRows(servers:unknown,pi=false):SetupNativeTools['codex_mcp'] {
   if(!isRecord(servers)||Object.keys(servers).length>MAX_NATIVE_TOOLS)return null;
   const rows:NonNullable<SetupNativeTools['codex_mcp']>[number][]=[];
@@ -76,6 +88,7 @@ function mcpRows(servers:unknown,pi=false):SetupNativeTools['codex_mcp'] {
     const url=typeof server.url==='string'&&server.url.trim().length>0;
     if(command===url||(Object.hasOwn(server,'command')&&!command)||(Object.hasOwn(server,'url')&&!url))return null;
     if(pi){
+      if(!piDescriptorShape(server))return null;
       // Pi 1.9 normalizes hyphens to underscores in MCP namespaces; ambiguous IDs are not a reliable inventory.
       const namespace=id.replace(/-/g,'_');
       if(namespaces.has(namespace))return null;
