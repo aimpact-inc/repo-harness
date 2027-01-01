@@ -2,12 +2,12 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { AvailableInstallation, Runtime, RawEvent, Session, PromptRun } from '@botiverse/oar';
-import type { PiPmBrainInput, PiPmBrainResult } from './pi-pm-brain';
+import type { PmBrainInput, PmBrainResult } from './pm-brain';
 import { serveHostTools } from './host-tools';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
-import type { PmApprovalDecision, PmApprovalOffer, PmApprovalReceipt } from '../../core/board/pm-native-approval';
+import type { PmApprovalDecision, PmApprovalOffer } from '../../core/board/pm-native-approval';
 import type { PmApprovalLive } from '../board/pm-approval-relay';
 import { publicPmText } from '../../core/security/public-board-text';
 
@@ -25,11 +25,6 @@ export function loadOarProcessBundle(): Promise<OarProcessBundle> {
 }
 
 type RuntimePort = Pick<Runtime, 'id' | 'execution' | 'installation' | 'refusedSessionOptions' | 'manualCompaction' | 'sessionCapabilities' | 'withPlacement'>;
-export interface OarPmInput extends PiPmBrainInput {
-  readonly harness: string;
-  readonly approvals?: 'host';
-  readonly holdApproval?: (offer: PmApprovalOffer, live: PmApprovalLive, signal: AbortSignal) => Promise<PmApprovalReceipt | null>;
-}
 interface OarPmPorts {
   readonly registry: { get(id: string): RuntimePort | undefined };
   readonly capabilities: (runtime: RuntimePort, installation: AvailableInstallation) => ReturnType<OarProcessBundle['installedSessionCapabilities']>;
@@ -41,8 +36,8 @@ interface OarPmPorts {
 const defaultPorts = (sdk: OarProcessBundle): OarPmPorts => ({
   registry: sdk.defaultRuntimes, capabilities: sdk.installedSessionCapabilities, serve: serveHostTools, prompt: sdk.promptAndWait,
 });
-const prior = (reason: string): PiPmBrainResult => ({ outcome: 'not_submitted', cleanup: 'confirmed', reason, reply: '' });
-const unknown = (reason: string): PiPmBrainResult => ({ outcome: 'unknown', cleanup: 'unknown', reason, reply: '' });
+const prior = (reason: string): PmBrainResult => ({ outcome: 'not_submitted', cleanup: 'confirmed', reason, reply: '' });
+const unknown = (reason: string): PmBrainResult => ({ outcome: 'unknown', cleanup: 'unknown', reason, reply: '' });
 
 /** Pass only actual differences from the owning Supervisor environment; never invent login credentials. */
 function scopedOverlay(env: NodeJS.ProcessEnv): Record<string, string | null> {
@@ -51,7 +46,7 @@ function scopedOverlay(env: NodeJS.ProcessEnv): Record<string, string | null> {
 }
 
 /** The runtime registry is real; unsupported or unknown verified capabilities aren't invented. */
-export async function eligibleOarPmRuntime(input: OarPmInput, ports?: OarPmPorts) {
+export async function eligibleOarPmRuntime(input: PmBrainInput, ports?: OarPmPorts) {
   if (!ports) {
     try { ports = defaultPorts(await loadOarProcessBundle()); }
     catch { return { reason: 'oar_bundle_unavailable' } as const; }
@@ -120,7 +115,7 @@ function within<T>(work: Promise<T>, signal: AbortSignal): Promise<T | null> {
   });
 }
 
-export async function runOarPmBrain(input: OarPmInput, ports?: OarPmPorts): Promise<PiPmBrainResult> {
+export async function runOarPmBrain(input: PmBrainInput, ports?: OarPmPorts): Promise<PmBrainResult> {
   if (!parseOperatorRequestId(input.attempt_id)) return prior('oar_input_identity_invalid');
   if (input.signal.aborted) return prior('cancelled_before_launch');
   let sdk: OarProcessBundle;

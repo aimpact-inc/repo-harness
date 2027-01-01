@@ -28,14 +28,14 @@ import { resolveGitCommonDirectory } from '../../src/effects/git/common-director
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
 import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 import { createProjectPmExecutor } from '../../src/effects/operator/project-pm-executor';
-import type { PiPmBrainInput, PiPmBrainResult } from '../../src/effects/operator/pi-pm-brain';
+import type { PmBrainInput, PmBrainResult } from '../../src/effects/operator/pm-brain';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 
 const at = '2027-01-01T00:00:00.000Z';
 const repo = 'https://github.com/example/pm';
 const input = { edits: [{ old_text: 'The mailbox queues notices.', new_text: 'The mailbox keeps notices.' }], why: 'Owner requested change.', decided_by: 'owner', affects: 'nothing' };
-const nativeDone: PiPmBrainResult = { outcome: 'completed', cleanup: 'confirmed', reply: 'Done.', reason: 'native_settled' };
-const nativeUnavailable: PiPmBrainResult = { outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'pi_unavailable' };
+const nativeDone: PmBrainResult = { outcome: 'completed', cleanup: 'confirmed', reply: 'Done.', reason: 'native_settled' };
+const nativeUnavailable: PmBrainResult = { outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'pi_unavailable' };
 const fixtureFallback={from:{harness:'claude',model:'unsupported'},to:{harness:'pi',model:'fixture/first'},reason:'fixture_oar_unavailable'};
 const signal = () => new AbortController().signal;
 
@@ -148,8 +148,8 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       }
       return { ok: false, code: 'failed' };
     };
-    const executor = (run_brain: (input: PiPmBrainInput) => Promise<PiPmBrainResult>) => createProjectPmExecutor({
-      env, run_process: run, run_brain,
+    const executor = (run_brain: (input: PmBrainInput) => Promise<PmBrainResult>, other = async (_input: PmBrainInput):Promise<PmBrainResult> => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'fixture_oar_unavailable' })) => createProjectPmExecutor({
+      env, run_process: run, run_brain: input => input.harness === 'pi' ? run_brain(input) : other(input),
       recordPmNativeCompletion(accepted) {
         world.nativeFacts++;
         return world.nativeFactWritable&&store.recordPmNativeCompletion(accepted);
@@ -166,7 +166,6 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
         return mail?answerPmMailQuestion(store,env,mail,decision):null;
       },
       async readPmMail(accepted, requested) { return requested === registration && world.mailReadable ? store.readPmMailForClaim(scope, accepted.request_id, accepted.attempt_id!, accepted.payload_sha256) : null; },
-      run_oar: async () => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'fixture_oar_unavailable' }),
       async readPmHistory(accepted: PmInputRow, requested: string) {
         expect(requested).toBe(registration);
         expect(accepted.attempt_id).not.toBeNull();
@@ -176,7 +175,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     return { home, env, registration, row, store, databasePath, world, executor, config, pm, run, scope, close: () => { store.close(); rmSync(home, { recursive: true, force: true }); } };
   } catch (error) { store.close(); rmSync(home, { recursive: true, force: true }); throw error; }
 }
-const call = async (brain: PiPmBrainInput, name: string, args: Record<string, unknown> = {}) => {
+const call = async (brain: PmBrainInput, name: string, args: Record<string, unknown> = {}) => {
   const tool = brain.tools.find(each => each.name === name);
   expect(tool).not.toBeUndefined();
   return tool!.handler(args, { signal: signal() });
@@ -258,6 +257,21 @@ test.skipIf(process.platform === 'win32')('ordered eligible fallback only after 
     expect(unavailableFixture.world.nativeFacts).toBe(0);
     expect(unavailableFixture.store.readPmNativeCompletion(unavailableFixture.row)).toBeNull();
   } finally { unavailableFixture.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('unknown preferred OAR route never reaches the next Pi Brain',async()=>{
+  const f=await fixture();
+  try{
+    const tried:string[]=[];
+    const result=await f.executor(async brain=>{tried.push(brain.harness);return nativeDone;},async brain=>{
+      tried.push(brain.harness);expect(brain.harness).toBe('claude');expect(brain.model).toBe('unsupported');
+      expect(brain.before_submit?.()).toBe(true);
+      return {outcome:'unknown',cleanup:'unknown',reply:'',reason:'oar_turn_outcome_unknown'};
+    })(f.row,signal(),f.registration);
+    expect(result).toEqual({state:'unknown',cleanup:'unknown',reason:'oar_turn_outcome_unknown'});
+    expect(tried).toEqual(['claude']);expect(f.world.nativeFacts).toBe(0);
+    expect(f.store.readPmNativeCompletion(f.row)).toBeNull();
+  }finally{f.close();}
 });
 
 test.skipIf(process.platform === 'win32')('a successful configured preferred Brain records no fallback',async()=>{
