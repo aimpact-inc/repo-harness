@@ -12,11 +12,13 @@ function fixture(){
  mkdirSync(join(home,'.claude','plugins'),{recursive:true});
  mkdirSync(join(home,'.codex'));
  mkdirSync(join(home,'.pi','agent'),{recursive:true});
+ mkdirSync(join(home,'.gemini','config'),{recursive:true});
  const claude=join(home,'.claude','plugins','installed_plugins.json');
  const codex=join(home,'.codex','config.toml');
  const pi=join(home,'.pi','agent','mcp.json');
+ const agy=join(home,'.gemini','config','mcp_config.json');
  const registry=(plugins:Record<string,unknown>)=>writeFileSync(claude,JSON.stringify({version:2,plugins}));
- return {home,claude,codex,pi,registry,close:()=>rmSync(home,{recursive:true,force:true})};
+ return {home,claude,codex,pi,agy,registry,close:()=>rmSync(home,{recursive:true,force:true})};
 }
 
 test('strict standard global scope returns only safe installed plugin IDs/SemVer and configured MCP IDs/hostname',()=>{
@@ -41,7 +43,7 @@ enabled = false
   expect(observed).toEqual({
    claude_plugins:[{id:'alpha@official',version:null},{id:'beta@market',version:'1.2.3-beta.1'}],
    codex_mcp:[{id:'alpha',hostname:'docs.example.com'},{id:'beta',hostname:null},{id:'zeta',hostname:null}],
-   pi_mcp:null,
+   pi_mcp: null, antigravity_mcp: null,
   });
   expect(decodeSetupNativeTools(observed)).toEqual(observed);
   expect(JSON.stringify(observed)).not.toContain(fakeSecret);
@@ -81,25 +83,46 @@ test('Pi standard configured descriptors expose only safe IDs and DNS metadata, 
  }finally{f.close();}
 });
 
+test('Antigravity standard global MCP metadata observes serverUrl/url and stdio without credentials or project/plugin reads',()=>{
+ const f=fixture();try{
+  const text=JSON.stringify({mcpServers:{alpha:{serverUrl:`https://agy.example.com/private?key=${fakeSecret}`,headers:{Authorization:fakeSecret},disabled:true,timeoutSeconds:-1,oauth:{clientId:'fixture',clientSecret:fakeSecret}},beta:{url:`https://user:${fakeSecret}@private.example.com/path`,timeoutSeconds:0},gamma:{url:'https://alias.example.com/mcp'},zeta:{command:fakePath,args:[fakeSecret],env:{TOKEN:fakeSecret},cwd:fakePath}}});
+  writeFileSync(f.agy,text);mkdirSync(join(f.home,'project','.agents'),{recursive:true});writeFileSync(join(f.home,'project','.agents','mcp_config.json'),JSON.stringify({mcpServers:{[fakeSecret]:{command:'never'}}}));
+  mkdirSync(join(f.home,'.gemini','config','plugins','fixture'),{recursive:true});writeFileSync(join(f.home,'.gemini','config','plugins','fixture','mcp_config.json'),JSON.stringify({mcpServers:{[fakeSecret]:{command:'never'}}}));
+  const observed=readSetupNativeTools({HOME:f.home});
+  expect(observed.antigravity_mcp).toEqual([{id:'alpha',hostname:'agy.example.com'},{id:'beta',hostname:null},{id:'gamma',hostname:'alias.example.com'},{id:'zeta',hostname:null}]);
+  expect(decodeSetupNativeTools(observed)).toEqual(observed);
+  for(const forbidden of [fakeSecret,fakePath,'private.example.com','/private?','clientSecret','Authorization'])expect(JSON.stringify(observed)).not.toContain(forbidden);
+  expect(readFileSync(f.agy,'utf8')).toBe(text);
+  writeFileSync(f.agy,'{}');expect(readSetupNativeTools({HOME:f.home}).antigravity_mcp).toEqual([]);
+  writeFileSync(f.pi,'{}');
+  for(const invalid of ['{"mcpServers":{},"mcpServers":{}}', ...[
+   {command:'echo',serverUrl:'https://example.com'}, {serverUrl:'https://example.com',url:'https://example.com'}, {httpUrl:'https://example.com'}, {url:'https://example.com',sseUrl:'https://example.com'}, {serverUrl:42}, {command:'echo',disabled:'yes'}, {command:'echo',timeoutSeconds:1.5}, {command:'echo',args:42}, {command:'echo',env:{TOKEN:42}}, {url:'https://example.com',headers:{Authorization:false}}, {url:'https://example.com',oauth:false}, {command:'echo',cwd:42}, {command:'echo',enabledTools:[42]},
+  ].map(descriptor=>JSON.stringify({mcpServers:{a:descriptor}})),JSON.stringify({mcpServers:{[fakeSecret]:{command:'echo'}}})]){
+    writeFileSync(f.agy,invalid);const snapshot=readSetupNativeTools({HOME:f.home});expect(snapshot.antigravity_mcp).toBeNull();expect(snapshot.pi_mcp).toEqual([]);
+  }
+  writeFileSync(f.agy,Buffer.alloc(1024*1024+1,32));expect(readSetupNativeTools({HOME:f.home}).antigravity_mcp).toBeNull();
+ }finally{f.close();}
+});
+
 test('unsupported overrides and invalid/missing provider files remain independently unknown; valid empty differs',()=>{
  const f=fixture();try{
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
   f.registry({});writeFileSync(f.codex,'[mcp_servers]\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:[], pi_mcp: null});
-  expect(readSetupNativeTools({HOME:f.home,CLAUDE_CONFIG_DIR:''})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null});
-  expect(readSetupNativeTools({HOME:f.home,CODEX_HOME:'/fake'})).toEqual({claude_plugins:[],codex_mcp:null, pi_mcp: null});
-  expect(readSetupNativeTools({HOME:'relative'})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home,CLAUDE_CONFIG_DIR:''})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home,CODEX_HOME:'/fake'})).toEqual({claude_plugins:[],codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:'relative'})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
   writeFileSync(f.claude,'{"version":1,"plugins":{}}');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
   writeFileSync(f.claude,'{"version":2,"plugins":{},"plugins":{}}');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
   f.registry({'a@market':[{scope:'user',version:'1.2.3'},{scope:'user',version:'2.0.0'}]});
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
   f.registry({});
   writeFileSync(f.codex,'[mcp_servers.a]\ncommand = ["bad"]\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:null, pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
   writeFileSync(f.codex,'[mcp_servers.a]\nurl = "not-a-url"\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:null, pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
  }finally{f.close();}
 });
 
@@ -107,10 +130,10 @@ test('unsafe identifiers and oversized or malformed files do not become displaye
  const f=fixture();try{
   f.registry({[fakeSecret+'@market']:[{scope:'user',version:'1.0.0'}]});
   writeFileSync(f.codex,`[mcp_servers."${fakeSecret}"]\ncommand = "echo"\n`);
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
   writeFileSync(f.claude,Buffer.alloc(1024*1024+1,32));
   writeFileSync(f.codex,Buffer.from([0xff,0xfe]));
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
  }finally{f.close();}
 });
 
@@ -118,17 +141,19 @@ test.skipIf(process.platform==='win32')('symbolic links never extend metadata sc
  const f=fixture();try{
   const other=join(f.home,'private-config');
   writeFileSync(other,'{"version":2,"plugins":{}}');
-  symlinkSync(other,f.claude);symlinkSync(other,f.pi);writeFileSync(f.codex,'[mcp_servers]\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null});
+  symlinkSync(other,f.claude);symlinkSync(other,f.pi);symlinkSync(other,f.agy);writeFileSync(f.codex,'[mcp_servers]\n');
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
   const old=join(f.home,'.codex');rmSync(old,{recursive:true});
   const dir=join(f.home,'foreign');mkdirSync(dir);writeFileSync(join(dir,'config.toml'),'[mcp_servers]\n');
   symlinkSync(dir,old,'dir');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null});
+  const agyDir=join(f.home,'.gemini','config');rmSync(agyDir,{recursive:true});
+  writeFileSync(join(dir,'mcp_config.json'),JSON.stringify({mcpServers:{foreign:{command:'never'}}}));symlinkSync(dir,agyDir,'dir');
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
  }finally{f.close();}
 });
 
 test('decoder rejects any raw URL, path, secret, extra fields, invalid SemVer and duplicate or unsorted entries',()=>{
- const valid={claude_plugins:[{id:'a@market',version:'1.2.3'}],codex_mcp:[{id:'docs',hostname:'docs.example.com'}],pi_mcp:null};
+ const valid={claude_plugins:[{id:'a@market',version:'1.2.3'}],codex_mcp:[{id:'docs',hostname:'docs.example.com'}],pi_mcp: null, antigravity_mcp: null};
  expect(decodeSetupNativeTools(valid)).toEqual(valid);
  for(const invalid of [
   {...valid,privatePath:fakePath},
@@ -141,5 +166,8 @@ test('decoder rejects any raw URL, path, secret, extra fields, invalid SemVer an
   {...valid,codex_mcp:[{id:'zeta',hostname:null},{id:'alpha',hostname:null}]},
   {...valid,pi_mcp:[{id:'a-b',hostname:null},{id:'a_b',hostname:null}]},
   {...valid,pi_mcp:[{id:'docs',hostname:'https://pi.example.com'}]},
+  {...valid,antigravity_mcp:[{id:'docs',hostname:'https://agy.example.com'}]},
+  {...valid,antigravity_mcp:[{id:'docs',hostname:null,headers:{Authorization:fakeSecret}}]},
+  {...valid,antigravity_mcp:[{id:'docs',hostname:null},{id:'docs',hostname:null}]},
  ]) expect(decodeSetupNativeTools(invalid)).toBeNull();
 });

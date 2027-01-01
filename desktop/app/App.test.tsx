@@ -600,6 +600,8 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain("1.2.3");
     expect(app.texts()).toContain("docs.example.com");
     expect(app.texts()).toContain("pi-docs");
+    expect(app.texts()).toContain("agy-docs");
+    expect(app.texts()).toContain("agy.example.com");
     expect(app.texts()).toContain("pi.example.com");
     // Antigravity has no judged skill here, so it has no column.
     expect(app.texts()).not.toContain(translate("en", "setup.host.antigravity"));
