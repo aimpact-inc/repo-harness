@@ -4266,6 +4266,19 @@ test('board seats: the issue or pr label of a board item selects a seat with no 
   expect(supervisorObservationWindowMs(board)).toBe(15 * 60_000);
 });
 
+test('the retired one-shot dependency migration is absent from the CLI', () => {
+  const root = tmpWorkspace('board-migration-retired');
+  const cli = join(import.meta.dir, '../src/cli/index.ts');
+  const help = run(process.execPath, [cli, 'board', '--help'], root);
+  expect(help.status).toBe(0);
+  expect(help.stdout).not.toContain('migrate-dependencies');
+  const retired = run(process.execPath, [cli, 'board', 'migrate-dependencies', '--parent', '1', '--json'], root);
+  expect(retired.status).toBe(1);
+  expect(retired.stdout).toBe('');
+  expect(retired.stderr).toContain("too many arguments for 'board'");
+  expect(retired.stderr).toContain('migrate-dependencies');
+});
+
 test('the seat text redaction withholds whole and cut private key blocks and a line over the limit', () => {
   const W = SEAT_TEXT_LINE_WITHHELD;
   const [begin, body, end] = ['-----BEGIN PRIVATE KEY-----', 'MC4CAQAwBQYDK2VwBCIEIGv0a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u', '-----END PRIVATE KEY-----'];

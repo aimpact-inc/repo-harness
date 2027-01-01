@@ -18,7 +18,6 @@ responsibilities:
 source:
   include:
     - src/effects/architecture/**
-    - docs/verification/**
   exclude:
     - src/effects/architecture/archcontext-owners.ts
     - src/effects/architecture/architecture-read.ts

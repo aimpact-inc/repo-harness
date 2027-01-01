@@ -1,10 +1,8 @@
 # Operator Console Design Material
 
-Design material for the operator console redesign. The design brief is
-[`../../prds/DESIGN-operator-console-uiux.md`](../../prds/DESIGN-operator-console-uiux.md) and
-the PRD is the snapshot
-`docs/prds/20261026-2310-operator-console-uiux.prd.md` (removed; see git history at `abda102bc`)
-(rev 269). Where this file and the design brief disagree, the brief wins.
+Design material for the operator console redesign. The original design brief
+and PRD snapshots (`DESIGN-operator-console-uiux.md` and
+`20261026-2310-operator-console-uiux.prd.md`) were retired; see git history.
 
 | Material | Where |
 | --- | --- |
@@ -26,13 +24,11 @@ sidebar labels.
 | Work | Repositories (仓库) | `Repositories` | none |
 | Work | Worktrees (Worktree) | `Worktrees` | cleans green (reclaimable) worktrees after a server-side recheck |
 | Work | Worktree cleanup session | `WorktreeCleanup` | none by the agent; the user ticks items and the server deletes them |
-| Work | Docs (文档) | `Docs` | starts a docs session |
-| Work | Docs session | `DocsSession` | `docs/` files, branch, Draft PR |
+| Work | Docs (文档) | `Docs` | read-only view |
 | Setup | Agents | `Agents` | none (commands only) |
 | Setup | Skills | `Skills` | none |
 | Setup | Hooks | `Hooks` | none |
 | Setup | CLI | `CLI` | none (machine-wide inventory; uninstall is a copyable command) |
-| Setup | Bots | `Bots` | none (MCP, Slack and herdr status; access changes are commands) |
 | Observe | Architecture: modules (default), layers, sequence, topology (架构) | `ArchModules`, `ArchLayers`, `ArchSequence`, `ArchTopology` | none |
 | Observe | Tests (测试) | `Tests` | none |
 | Observe | System (系统) | `System` | none |
@@ -64,9 +60,8 @@ links to the page that owns the data.
 
 ## Architecture module map
 
-The sidebar "Architecture" entry opens the module map. It shows the 28
-capabilities in their groups, with the external systems in one group of their
-own. One line joins two groups, with an arrow at each group that the other one
+The sidebar "Architecture" entry opens the module map. It shows the capabilities
+in their groups, with the external systems in one group of their own. One line joins two groups, with an arrow at each group that the other one
 uses. Line width is the import count; a red dashed line is an undeclared
 dependency. A press on a module opens its focus: the module with its parts in
 the middle, what only uses it on the left, and what it uses on the right. Five layers

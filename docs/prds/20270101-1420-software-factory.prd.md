@@ -27,7 +27,7 @@ The owner approved the design on 2027-01-01 in a local session. This PRD does no
 
 ## Problem
 
-The former Pixel Office drew the retired process: one room for each parent issue, with an orchestrator, a gatekeeper, a batch and a door. [#4815](https://github.com/aimpact-inc/repo-harness/pull/4815) removed it, and decision D15 of the [operator console brief](DESIGN-operator-console-uiux.md) leaves the new design to a separate proposal. This is that proposal.
+The former Pixel Office drew the retired process: one room for each parent issue, with an orchestrator, a gatekeeper, a batch and a door. [#4815](https://github.com/aimpact-inc/repo-harness/pull/4815) removed it, and decision D15 of the operator console brief (`docs/prds/DESIGN-operator-console-uiux.md`, removed; see git history) leaves the new design to a separate proposal. This is that proposal.
 
 Its functions have other homes now:
 
