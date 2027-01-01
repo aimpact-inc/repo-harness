@@ -8,7 +8,7 @@ import { existsSync, lstatSync } from 'fs';
 import { createInterface } from 'readline/promises';
 import { assertOverridesCarried, formatHostConfigPreview, previewHostConfig, previewRuntimeBlocks, resolveOverrides } from './commands/install';
 import { planPiPackage } from './installer/pi-package';
-import { retireClaudeHookAdapters } from './installer/install-profile';
+import { assertNoResidualHistoricalOwnershipClaims, retireClaudeHookAdapters } from './installer/install-profile';
 import { prepareHostState, withHostStateLock } from './installer/host-state';
 import { adoptReleasedHooks } from './installer/released-hook-adoption';
 import { requireHome } from '../effects/repo-harness-home';
@@ -121,9 +121,11 @@ export function runTransactionalSelectionProjection(
 ): { result: GlobalRuntimeResult; state: InstallState | null } {
   const plugins = selected.run;
   const transactionEnv = runtimeHostTransactionEnv(options.env);
+  assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update');
   // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
   providerSkillLock(transactionEnv.HOME!, transactionEnv);
   return withHostStateLock(transactionEnv, (lock) => {
+    assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update');
     const profile = options.profile ?? readInstallState(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The preparation and the hook adoption commit on their own before the snapshot, so a rollback keeps them.
@@ -220,9 +222,11 @@ export function runTransactionalRuntimeRefresh(
   preflight?: (env: NodeJS.ProcessEnv, plugins: readonly PluginId[]) => void,
 ): GlobalRuntimeResult {
   const transactionEnv = runtimeHostTransactionEnv(options.env);
+  assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update');
   // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
   providerSkillLock(transactionEnv.HOME!, transactionEnv);
   return withHostStateLock(transactionEnv, (lock) => {
+    assertNoResidualHistoricalOwnershipClaims(transactionEnv, 'install/update');
     const profile = options.profile ?? readInstallState(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The preparation and the hook adoption commit on their own before the snapshot, so a rollback keeps them.

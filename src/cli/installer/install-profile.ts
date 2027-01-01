@@ -18,6 +18,7 @@ import { acquireRuntimeTransactionLock, assertRuntimeTransactionContext, globalR
 import { exclusiveDirectoryLockOwnerLiveness, readExclusiveDirectoryLockOwner } from '../../effects/locking/exclusive-directory-lock';
 import { currentProcessStartTime } from '../../effects/locking/process-start-time';
 import { randomUUID } from 'crypto';
+import { sha256Hex } from '../../core/evidence/sha256';
 import { windowsProtectedHelperConfigPath } from '../../effects/runtime/protected-helper-platform';
 import {
   cpSync,
@@ -1060,6 +1061,7 @@ export function prepareInstallSelectionSwitch(
   transaction: string,
   profile: InstallProfile,
 ): readonly string[] {
+  assertNoResidualHistoricalOwnershipClaims(env, 'install selection switch');
   // Cloud hook retirement uses only ownership already in the ledger.
   if (profile === 'local') adoptReleasedHooks(env);
   if (!readInstallState(env)) return [];
@@ -1401,17 +1403,15 @@ export function assertNoResidualHistoricalOwnershipClaims(env: NodeJS.ProcessEnv
     const target = claim.selector ? `${claim.path} (${claim.selector})` : claim.path;
     return `  - [${claim.kind}] owner=${claim.owner} target=${target} disk=${claim.diskState}`;
   });
-  const piRemovals = [...new Set(claims.flatMap((claim) => (claim.removeCommand ? [claim.removeCommand] : [])))];
-  const piHint = piRemovals.length > 0 ? ` If still installed, run: ${piRemovals.join('; ')}.` : '';
   throw new HostConfigError(
     'host_config_invalid_state',
     [
       `refusing ${action}: ${claims.length} residual historical ownership claim(s) remain in ${paths.ledger}; rh changed nothing and preserved the ledger and files.`,
       ...lines,
       'Manual recovery (one-time, review before changing anything):',
-      '  1. Back up the ledger and inspect each listed target above (edited/replaced targets hold local changes).',
-      `  2. Remove or move any Waza rule/skill, lock stanza (keep unrelated entries in .skill-lock.json), or Pi-ACP path you no longer want.${piHint}`,
-      `  3. Delete only those reviewed residual entries from ${paths.ledger} (matching keys in paths/files, or matching {file, owner, selector} entries in fragments), keep unrelated records intact, then re-run ${action}.`,
+      '  1. Back up the ledger and recovery material; inspect the listed targets without changing user files.',
+      '  2. Complete the pinned 0.46 host retirement, or use explicit owner-reviewed recovery of the exact unresolved claim. Do not remove Pi aliases or whole config records containing unrelated fragments.',
+      `  3. Re-run ${action} after the recorded ownership and pending retirement evidence have been reconciled.`,
     ].join('\n'),
   );
 }
@@ -1426,6 +1426,7 @@ export type ResidualHistoricalClaimKind =
   | 'waza-rule'
   | 'waza-skill'
   | 'waza-lock-fragment'
+  | 'waza-journal'
   | 'pi-acp-path'
   | 'pi-acp-file'
   | 'pi-acp-fragment';
@@ -1438,7 +1439,6 @@ export interface ResidualHistoricalOwnershipClaim {
   readonly path: string;
   readonly selector?: string;
   readonly diskState: ResidualHistoricalDiskState;
-  readonly removeCommand?: string;
 }
 
 function isHistoricalWazaRuleRecord(key: string, record: PathRecord): boolean {
@@ -1501,8 +1501,10 @@ function diskStateOfFileRecord(key: string, record: FileRecord): ResidualHistori
 
 function diskStateOfFragmentRecord(fragment: FragmentRecord): ResidualHistoricalDiskState {
   try {
-    if (!lstatSync(fragment.file, { throwIfNoEntry: false })) return 'missing';
-    const content = readFileSync(fragment.file, 'utf8');
+    const { observation, bytes } = observeFile(fragment.file);
+    if (!observation.existed) return 'missing';
+    if (observation.type !== 'file' || bytes === null) return 'unreadable';
+    const content = bytes.toString('utf8');
     const range = jsonFragment.locate(content, fragment.selector);
     if (range === null) return 'missing';
     return content.slice(range.start, range.end) === fragment.inserted ? 'matches' : 'edited';
@@ -1574,7 +1576,6 @@ export function residualHistoricalOwnershipClaims(
         path: fragment.file,
         selector: fragment.selector,
         diskState: diskStateOfFragmentRecord(fragment),
-        removeCommand: `pi remove ${pkgEntry}`,
       });
       continue;
     }
@@ -1586,6 +1587,19 @@ export function residualHistoricalOwnershipClaims(
         selector: fragment.selector,
         diskState: diskStateOfFragmentRecord(fragment),
       });
+    }
+  }
+  // A 0.46 interrupted retirement can leave a journal even after its ledger entry was removed.
+  // Only probe the exact former managed rule keys; never sweep a journal directory.
+  const journalRoot = join(hostConfigPaths(env).root, 'retired-path-writes');
+  if (existsSync(journalRoot)) for (const host of ['.claude', '.codex', '.agents']) {
+    for (const rule of RETIRED_WAZA_RULE_FILES) {
+      const key = recordKeyOrNull(env, join(requireHome(env), host, 'rules', rule));
+      if (key === null) continue;
+      const marker = join(journalRoot, sha256Hex(key));
+      if (lstatSync(marker, { throwIfNoEntry: false }) !== undefined) {
+        claims.push({ kind: 'waza-journal', owner: 'core', path: key, selector: marker, diskState: 'unproved' });
+      }
     }
   }
   return claims;

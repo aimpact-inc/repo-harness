@@ -34,7 +34,6 @@ import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { loadSkillSurfaceCatalog } from '../../src/core/skill-surface/bundled-catalog';
 import { facadesForSelection } from '../../src/core/skill-surface/catalog';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
-import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { hostConfigPaths } from '../../src/effects/host-config/store';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
@@ -907,12 +906,6 @@ test.skipIf(process.platform === 'win32')('runtime update adopts legacy package 
     openHostConfigGate({ env }).writePaths(staleLinks.map(({ path, target }) => ({
       path, owner: 'core', entry: { type: 'symlink', target },
     })));
-    const markerTx = join(home, 'tx-antigravity-marker');
-    mkdirSync(markerTx, { recursive: true });
-    withHostConfigFileTransaction(markerTx, () => {
-      openHostConfigGate({ env }).recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-    });
-    rmSync(markerTx, { recursive: true, force: true });
     const restoredIdentities = staleLinks.map(({ path, target }, index) => {
       renameSync(path, join(home, `parked-link-${index}`));
       symlinkSync(target, path);
@@ -1628,11 +1621,6 @@ describe('install command global runtime bootstrap', () => {
       recordInstallOwnership([], { HOME: home });
       // The staged Mermaid skill is rh's: an update refreshes Mermaid through the Skills CLI.
       seedPathRecords({ HOME: home }, { ...readPathRecords({ HOME: home }), [pathRecordKey({ HOME: home }, join(home, '.agents', 'skills', 'mermaid'))]: { owner: 'core', host: 'staged', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'directory', sha256: singleFileManagedTreeHash('# stale mermaid\n') } } });
-      const markerTx = join(tmp, 'tx-codex-marker');
-      mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        openHostConfigGate({ env: { HOME: home } }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      });
       writeFakeCodegraph(tmp, fakeBin, codegraphLog);
       writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; fi\nif [[ "\${3:-}" == archctx@* ]]; then mkdir -p "$HOME/.bun/bin"; ln -sf "$HOME/.bun/install/global/node_modules/archctx/bin/archctx.mjs" "$HOME/.bun/bin/archctx"; fi\nexit 0\n`);
       writeFakeSkillsCli(tmp, fakeBin);
@@ -2877,11 +2865,6 @@ exit 0
       const portal = join(home, '.claude', 'skills', 'repo-harness-herdr-portal');
       mkdirSync(dirname(portal), { recursive: true });
       openHostConfigGate({ env }).writePaths([{ path: portal, owner: 'peer-runtime', entry: { type: 'directory', source: join(ROOT, 'assets', 'skills', 'repo-harness-herdr-portal') } }]);
-      const markerTx = join(tmp, 'tx-claude-marker');
-      mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        openHostConfigGate({ env }).recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      });
       const danglingTarget = join(tmp, 'missing-portal');
       let kept: string[] = [];
       if (edit === 'dangling link') {
@@ -3456,13 +3439,6 @@ describe('Global Working Rules refresh during install and update', () => {
         PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
         REPO_HARNESS_BUN_EXECUTABLE: join(fakeBin, 'bun'),
       };
-      const markerTx = join(tmp, 'tx-rules-markers');
-      mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        const gate = openHostConfigGate({ env });
-        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-      });
       body({
         home,
         path: join(home, '.codex', 'AGENTS.md'),

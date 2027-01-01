@@ -42,7 +42,6 @@ import { installStateFixturePath, recordPluginSelection, seedGlobalPackageFixtur
 import type { PathCommitted } from '../../src/core/host-config/types';
 import { pathRecordHost, pathRecordKey } from '../../src/effects/host-config/path-records';
 import { hostConfigPaths } from '../../src/effects/host-config/store';
-import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 
 /** A protocol 5 state and one `created` path record per entry, as an install leaves them. */
 function seedRecordedInstall(env: NodeJS.ProcessEnv, plugins: readonly PluginId[], selection: 'all' | readonly PluginId[],
@@ -1796,11 +1795,6 @@ test('each skill-projection repair command keeps the recorded selection and pass
     fs.mkdirSync(path.dirname(router), { recursive: true });
     fs.symlinkSync(home, router);
     seedRecordedInstall(env, row.plugins, row.selection, [{ path: router, owner: 'core', committed: { type: 'symlink', target: path.join(home, '.bun/install/global/node_modules/repo-harness') } }]);
-    const markerTx = path.join(home, 'tx-repair-marker');
-    fs.mkdirSync(markerTx, { recursive: true });
-    withHostConfigFileTransaction(markerTx, () => {
-      openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-    });
     const label = JSON.stringify(row.selection);
     const result = checkSkillProjection('codex', env);
     const repairs = [...new Set([...result.detail.matchAll(/run: (rh install[^;\n]*)/g)].map(match => match[1]!.trim()))];
