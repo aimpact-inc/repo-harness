@@ -52,7 +52,9 @@ export function runHcConnectRpcAsync(input: HcConnectRpcInput): Promise<HcConnec
     });
     // A child that ends before it reads the request closes the pipe; the exit status reports why.
     child.stdin?.on('error', () => {});
-    child.stdin?.end(requestLine(input));
+    child.stdin?.write(requestLine(input));
+    // hc ends a `machine.exec` whose caller closes the input, so the input stays open until the reply line is complete.
+    child.stdout?.on('data', (chunk: string) => { if (chunk.includes('\n')) child.stdin?.end(); });
   });
 }
 
