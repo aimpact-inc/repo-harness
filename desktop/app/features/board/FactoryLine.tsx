@@ -4,6 +4,7 @@ import { dayLine, eventsUntil, LINE_STAGES, type LineCard, type LineStage } from
 import { ageWords, localTimeWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Icon, motion, Slider, Spinner, StatusIcon, Tabs, TabsList, TabsTrigger, type StatusTone } from "../../ui";
+import { PAGE_SIZE } from "./campus-layout";
 import { createDayFeeds, localDay, type DayRead } from "./day-api";
 import type { FactoryArtName } from "../../theme/factory-art";
 import { FLIGHT_MS, MergeRocket } from "./MergeRocket";
@@ -162,14 +163,18 @@ export function FactoryLine(props: {
   const selected = signal<string | null>(null);
   const full = signal(false);
   const current = computed(() => props.repositories.find((r) => r.id === selected())?.id ?? props.repositoryId);
+  const campusPage = signal(0);
+  const campusPages = computed(() => Math.max(1, Math.ceil(props.repositories.length / PAGE_SIZE)));
+  const visiblePage = () => Math.min(campusPage(), campusPages() - 1);
+  const visibleRepositories = computed(() => props.repositories.slice(visiblePage() * PAGE_SIZE, (visiblePage() + 1) * PAGE_SIZE));
   const reads = createDayFeeds({
     origin: () => props.origin, date,
-    ids: () => props.campus ? props.repositories.map((r) => r.id) : current() ? [current()!] : [],
+    ids: () => props.campus ? visibleRepositories().map((r) => r.id) : current() ? [current()!] : [],
   });
   const read = (): DayRead => reads().get(current() ?? "") ?? { state: "pending" };
   const day = computed(() => {
     const now = read();
-    return now.state === "ok" ? now.day : null;
+    return now.state === "ok" || now.state === "stale" ? now.day : null;
   });
   const timeline = computed(() => {
     if (!props.campus) return day();
@@ -256,6 +261,7 @@ export function FactoryLine(props: {
         </Button>
         <View class="flex-1" />
         <If when={!props.campus}>
+          <Text testID="line-preview" class="text-xs text-warning-text">{t("line.preview")}</Text>
           <Text testID="line-repo" class="text-sm font-medium text-foreground">{props.repositories.find((r) => r.id === current())?.label ?? ""}</Text>
         </If>
         <If when={props.campus}>
@@ -273,7 +279,7 @@ export function FactoryLine(props: {
       </View>
 
       <If when={props.campus}>
-        <FactoryCampus repositories={props.repositories} reads={reads()} at={play.at()} full={full()} enter={enter} words={eventWords} />
+        <FactoryCampus repositories={visibleRepositories()} totalRepositories={props.repositories.length} page={visiblePage()} pages={campusPages()} onPage={campusPage.set} reads={reads()} at={play.at()} full={full()} enter={enter} words={eventWords} />
       </If>
       <If
         when={timeline()}
@@ -309,6 +315,9 @@ export function FactoryLine(props: {
                 </TabsList>
               </Tabs>
               <View class="flex-1" />
+              <If when={read().state === "stale"}>
+                <Text testID="line-stale" class="text-xs text-muted-foreground">{t("line.stale")}</Text>
+              </If>
               <Text testID="line-read-at" class="text-xs text-muted-foreground">
                 {t("line.readAt", { time: localTimeWords(timeline()!.observed_at, Date.now()) })}
               </Text>

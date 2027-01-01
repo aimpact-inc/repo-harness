@@ -1,12 +1,12 @@
 import { effect, signal, type Accessor } from "nsh";
 import type { BoardDayV1 } from "@rh/core/board/day";
-import { BOARD_DAY_READ_FAILURES, decodeBoardDay, type BoardDayReadFailure } from "@rh/core/operator/board-day";
+import { BOARD_DAY_READ_FAILURES, decodeBoardDayView, type BoardDayReadFailure } from "@rh/core/operator/board-day";
 import { getConditionalJson } from "../../api/client";
 
 export type DayReason = BoardDayReadFailure | "unreachable";
 export type DayRead =
   | { readonly state: "pending" }
-  | { readonly state: "ok"; readonly day: BoardDayV1 }
+  | { readonly state: "ok" | "stale"; readonly day: BoardDayV1 }
   | { readonly state: "unavailable"; readonly reason: DayReason };
 
 const PENDING_POLL_MS = 3_000;
@@ -57,7 +57,7 @@ export function createDayFeeds(options: {
   return reads;
 }
 
-/** Preserve a good read across a transient failure. The observation time stays on the page. */
+/** Only retain a good read when server explicitly reports same-scope stale data. */
 function watchDay(origin: string, repositoryId: string, chosen: string | null, publish: (value: DayRead) => void) {
   const ended = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -75,15 +75,19 @@ function watchDay(origin: string, repositoryId: string, chosen: string | null, p
     let wait = READY_POLL_MS;
     if (answer.status === 200) {
       try {
-        const day = decodeBoardDay(answer.body);
+        const view = decodeBoardDayView(answer.body);
         shown = { date, etag: answer.etag };
-        publish({ state: "ok", day });
+        publish({ state: view.state === "ready" ? "ok" : "stale", day: view.day });
       } catch {
-        if (shown === null) publish({ state: "unavailable", reason: "day_invalid" });
+        shown = null;
+        publish({ state: "unavailable", reason: "day_invalid" });
       }
     } else if (answer.status === "refused" && answer.code === "day_pending") {
       wait = PENDING_POLL_MS;
-    } else if (answer.status !== 304 && shown === null) {
+      shown = null;
+      publish({ state: "pending" });
+    } else if (answer.status !== 304) {
+      shown = null;
       const code = answer.status === "refused" ? answer.code : "unreachable";
       publish({ state: "unavailable", reason: BOARD_DAY_READ_FAILURES.find((reason) => reason === code) ?? "unreachable" });
     }

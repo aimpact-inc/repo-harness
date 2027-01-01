@@ -21,13 +21,13 @@ function collectOption(value: string, previous: string[]): string[] {
 
 export function buildArchitectureSliceCommand(): Command {
   return declareCommandEnvironment(new Command('slice'), 'both')
-    .description('Export an audience- or module-scoped architecture slice as llms, llms-full, html, or json')
+    .description('Export an audience- or module-scoped architecture slice as llms, llms-full, or json')
     .option('--capability <id>', 'Include a capability node and its descendants (repeatable)', collectOption, [])
     .option('--domain <name>', 'Include all capabilities in a domain and their descendants (repeatable)', collectOption, [])
     .option('--exclude <id>', 'Hard-exclude a node and its descendants (repeatable)', collectOption, [])
     .option('--references <policy>', 'Boundary reference policy: omit, name-only, or include', 'name-only')
     .option('--hide <field>', 'Omit a field or section: source, notes, decisions, flows, section3, verification (repeatable)', collectOption, [])
-    .option('--format <format>', 'Output format: llms, llms-full, html, or json', 'llms')
+    .option('--format <format>', 'Output format: llms, llms-full, or json', 'llms')
     .option('--title <text>', 'Custom title for the slice header')
     .option('--audience <text>', 'Target audience label for the slice header')
     .option('--ref <rev>', 'Read the architecture model from a Git commit or ref (default: HEAD)')

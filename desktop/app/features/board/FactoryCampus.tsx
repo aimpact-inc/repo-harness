@@ -8,7 +8,7 @@ import { Button } from "../../ui";
 import type { BoardRepositoryOption } from "./board-api";
 import type { DayRead } from "./day-api";
 import { drawCampus, type CampusHit } from "./campus-draw";
-import { PAGE_SIZE, type Point } from "./campus-layout";
+import { type Point } from "./campus-layout";
 import { campusProjection, type CampusRepo } from "./campus-model";
 
 function readLabel(repo: CampusRepo) {
@@ -20,6 +20,7 @@ function readLabel(repo: CampusRepo) {
 function status(repo: CampusRepo) {
   const { read } = repo;
   if (read.state === "pending") return t("campus.loading");
+  if (read.state === "stale") return t("line.stale");
   if (read.state === "unavailable") return t(`line.reason.${read.reason}` as OperatorMessageKey);
   const gaps = read.day.missing.filter((g) => g.reason === "truncated");
   const label = gaps.map((g) =>
@@ -34,13 +35,16 @@ function status(repo: CampusRepo) {
 export function FactoryCampus(props: {
   readonly repositories: readonly BoardRepositoryOption[];
   readonly reads: ReadonlyMap<string, DayRead>;
+  readonly totalRepositories: number;
+  readonly page: number;
+  readonly pages: number;
+  readonly onPage: (page: number) => void;
   readonly at: number;
   readonly full: boolean;
   readonly enter: (id: string, pull?: number) => void;
   readonly words: (event: DayEventV1) => string;
 }) {
   const project = campusProjection();
-  const page = signal(0);
   const zoom = signal(1);
   const pan = signal<Point>({ x: 0, y: 0 });
   let touch: Point | null = null;
@@ -64,12 +68,6 @@ export function FactoryCampus(props: {
       project(r, colors.repositories[i % colors.repositories.length]!, props.reads.get(r.id) ?? { state: "pending" }, cursor()),
     ),
   );
-  const busy = computed(() => repos().filter((r) => r.active || r.recent.length || r.read.state !== "ok"));
-  const grouped = computed(() => (repos().length > PAGE_SIZE ? repos().length - busy().length : 0));
-  const pool = computed(() => (grouped() ? busy() : repos()));
-  const pages = computed(() => Math.max(1, Math.ceil(pool().length / PAGE_SIZE)));
-  const current = () => Math.min(page(), pages() - 1);
-  const visible = () => pool().slice(current() * PAGE_SIZE, (current() + 1) * PAGE_SIZE);
   const ranked = computed(() =>
     [...repos()].sort(
       (a, b) => Number(b.read.state !== "ok") - Number(a.read.state !== "ok") || b.blocked - a.blocked || b.active - a.active,
@@ -85,6 +83,7 @@ export function FactoryCampus(props: {
   const missing = () => repos().filter((r) => r.read.state !== "ok").length;
   return (
     <View testID="factory-campus" class={props.full ? "flex-1 gap-2" : "gap-2"}>
+      <Text testID="campus-preview" class="text-xs text-warning-text">{t("campus.preview", {count: props.repositories.length, total: props.totalRepositories})}</Text>
       <View class="flex-row flex-wrap items-center gap-3">
         <Text testID="campus-active" class="text-sm font-semibold text-foreground">
           {t("campus.active", { count: total("active") })}
@@ -95,9 +94,6 @@ export function FactoryCampus(props: {
           <Text testID="campus-missing" class="text-sm text-warning-text">
             {t("campus.noData", { count: missing() })}
           </Text>
-        </If>
-        <If when={grouped() > 0}>
-          <Text class="text-sm text-muted-foreground">{t("campus.idle", { count: grouped() })}</Text>
         </If>
       </View>
       <View
@@ -130,7 +126,7 @@ export function FactoryCampus(props: {
             }}
             draw={(cx, size) => {
               hits = drawCampus(cx, size.width, size.height, {
-                repos: visible(),
+                repos: repos(),
                 at: props.at,
                 still: reduceMotion(),
                 density: pixelRatio(),
@@ -146,9 +142,9 @@ export function FactoryCampus(props: {
               });
             }}
           />
-          <If when={!pool().length}>
+          <If when={!repos().length}>
             <Text class="absolute inset-x-0 top-24 text-center text-sm" style={{ color: colors.paper }}>
-              {repos().length ? t("campus.idle", { count: repos().length }) : t("campus.empty")}
+              {t("campus.empty")}
             </Text>
           </If>
           <View class="absolute bottom-2 left-2 flex-row items-center gap-1">
@@ -175,30 +171,30 @@ export function FactoryCampus(props: {
             <Button size="sm" variant="secondary" testID="campus-fit" onPress={fit}>
               {t("board.map.fit")}
             </Button>
-            <If when={pages() > 1}>
+            <If when={props.pages > 1}>
               <Button
                 size="icon-sm"
                 variant="secondary"
                 accessibilityLabel={t("campus.prev")}
-                disabled={!current()}
+                disabled={!props.page}
                 onPress={() => {
-                  page.set(current() - 1);
+                  props.onPage(props.page - 1);
                   fit();
                 }}
               >
                 ‹
               </Button>
               <Text class="text-xs" style={{ color: colors.paper }}>
-                {current() + 1} / {pages()}
+                {props.page + 1} / {props.pages}
               </Text>
               <Button
                 size="icon-sm"
                 variant="secondary"
                 testID="campus-next"
                 accessibilityLabel={t("campus.next")}
-                disabled={current() + 1 >= pages()}
+                disabled={props.page + 1 >= props.pages}
                 onPress={() => {
-                  page.set(current() + 1);
+                  props.onPage(props.page + 1);
                   fit();
                 }}
               >

@@ -28,7 +28,7 @@ const sendFactsCache = <F extends string, P extends string>(
 };
 
 export function createProgressRead(boardReads: BoardObserverReads, readDay: ReturnType<typeof createBoardDayCache>) {
-  return (read: OperatorRead): boolean => {
+  return async (read: OperatorRead): Promise<boolean> => {
     const { request, response, headOnly, url } = read;
     const { pathname } = url;
     const boardRoute = OPERATOR_BOARD_ROUTE.exec(pathname);
@@ -62,7 +62,14 @@ export function createProgressRead(boardReads: BoardObserverReads, readDay: Retu
         sendRefusal(request, response, refusal.status, errorBody('day_date_invalid', refusal.message, refusal.next_action), headOnly);
         return true;
       }
-      sendFactsCache(request, response, headOnly, readDay(dayRoute[1]!, date), BOARD_DAY_UNAVAILABLE, 'day_pending');
+      const cached = await readDay(dayRoute[1]!, date);
+      if (cached.state === 'ready' || cached.state === 'stale') {
+        if (request.headers['if-none-match'] === cached.etag) {
+          response.writeHead(304, { ...jsonHeaders(), ETag: cached.etag }); response.end();
+        } else sendJson(response, 200, cached.value, headOnly, { ETag: cached.etag });
+      } else if (cached.state === 'pending' || cached.state === 'unavailable') {
+        sendFactsCache(request, response, headOnly, cached, BOARD_DAY_UNAVAILABLE, 'day_pending');
+      }
       return true;
     }
 

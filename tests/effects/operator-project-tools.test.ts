@@ -75,6 +75,21 @@ test.skipIf(process.platform==='win32')('links in either project source are unkn
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
+test('Claude interpolated endpoints are declarations without resolved or inferred private hostnames', () => {
+  const root=mkdtempSync(join(tmpdir(),'rh-project-tools-template-'));
+  try {
+    const write=(mcpServers:unknown)=>writeFileSync(join(root,'.mcp.json'),JSON.stringify({mcpServers}));
+    write({literal:{url:'https://docs.example.com/mcp'}, env:{url:'${MCP_URL}'}, defaulted:{url:'${MCP_URL:-https://private-default.example.com/mcp}'}, path:{url:'https://literal.example.com/${TOKEN}'}, stdio:{command:'${COMMAND}',env:{TOKEN:'${TOKEN}'}}});
+    const rows=readProjectToolDeclarations(root).claude_mcp;
+    expect(rows).toEqual([{id:'defaulted',hostname:null},{id:'env',hostname:null},{id:'literal',hostname:'docs.example.com'},{id:'path',hostname:null},{id:'stdio',hostname:null}]);
+    const json=JSON.stringify(rows); for(const privateValue of ['MCP_URL','private-default','literal.example','TOKEN','COMMAND'])expect(json).not.toContain(privateValue);
+    for(const url of ['not-a-url','${}','${BROKEN','${X}/\u007f','https://example.com/${}']){
+      write({valid:{url:'https://docs.example.com/mcp'},bad:{url}});
+      expect(readProjectToolDeclarations(root).claude_mcp).toBeNull();
+    }
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
 test('closed public decoder refuses private fields, URLs, unsafe names and duplicate identities', () => {
   const valid = {protocol:1 as const,kind:'project_tool_declarations' as const,repository_id:'repo_fixture',claude_plugin_declarations:null,claude_skill_folders:['skill'],claude_mcp:[{id:'doc',hostname:'docs.example.com'}],agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null};
   expect(decodeProjectTools(valid)).toEqual(valid);

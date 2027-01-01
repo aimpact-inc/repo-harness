@@ -64,3 +64,14 @@ export function decodeBoardDay(value: unknown): BoardDayV1 {
     }),
   };
 }
+
+/** The operator view, distinct from the CLI day document. A stale value is a last successful same-scope read. */
+export interface BoardDayView {
+  readonly state: 'ready' | 'stale';
+  readonly day: BoardDayV1;
+}
+
+export function decodeBoardDayView(value: unknown): BoardDayView {
+  const v = d.obj(value, ['state', 'day'], 'view');
+  return { state: d.oneOf(v.state, ['ready', 'stale'], 'view state'), day: decodeBoardDay(v.day) };
+}

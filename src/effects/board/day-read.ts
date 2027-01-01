@@ -111,12 +111,13 @@ async function mergedNumbers(input: GhAsyncInput, repository: string, from: Date
 }
 
 /** One read of GitHub and of the lifecycle index for one day. It stores nothing and it does not poll. */
-export async function readBoardDay(input: GhAsyncInput & { readonly date?: string; readonly now: Date }): Promise<BoardDayV1> {
+export async function readBoardDay(input: GhAsyncInput & { readonly date?: string; readonly now: Date; readonly expected_repository?: string }): Promise<BoardDayV1> {
   const { from, to, finished } = dayWindow(input.date, input.now);
-  const local = record(await readGhJsonAsync(input, ['api', '--hostname', 'github.com', 'repos/{owner}/{repo}']), 'repository');
+  const local = record(await readGhJsonAsync(input, ['api', '--hostname', 'github.com', input.expected_repository === undefined ? 'repos/{owner}/{repo}' : `repos/${input.expected_repository}`]), 'repository');
   const repository = local.full_name;
   const repositoryId = d.count(local.id, 'repository');
   if (typeof repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) throw new BoardCollectError('the local GitHub repository is unknown');
+  if (input.expected_repository !== undefined && repository.toLowerCase() !== input.expected_repository) throw new BoardCollectError('the local GitHub repository changed');
   const search = `repo:${repository} is:pr updated:>=${from.toISOString()} created:<=${to.toISOString()}`;
   const merged = await mergedNumbers(input, repository, from, to);
   const launches: DayLaunchV1[] = [];

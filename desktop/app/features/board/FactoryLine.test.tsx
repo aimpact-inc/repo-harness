@@ -17,7 +17,7 @@ const MERGED = pull(2, { merged_at: at(11), closed_at: at(11) });
 const day = (until: string, pulls: readonly DayPullRequestV1[] = [FAILED, MERGED], launches: readonly DayLaunchV1[] = []): BoardDayV1 => projectBoardDay({
   repository: "o/r", from: at(0), to: until, observed_at: until, pulls, pulls_truncated: false, launches, merged: null, day_finished: false,
 });
-const ok = (value: BoardDayV1): StubResponse => ({ headers: { etag: `"${value.to}"` }, body: value });
+const ok = (value: BoardDayV1): StubResponse => ({ headers: { etag: `"${value.to}"` }, body: { state: "ready", day: value } });
 const refused = (code: string): StubResponse => ({ status: 503, body: { error: { code, message: "private detail", next_action: "private" } } });
 const openLine = async (reply: () => StubResponse, options: OpenOptions = {}) => {
   const asked = { count: 0 };
@@ -161,6 +161,23 @@ describe("the Line on Progress", () => {
     expect(app.texts("id:line-clock")).toEqual(chosen);
     await app.press("id:line-live");
     expect(app.texts("id:line-clock")).toEqual(["14:00"]);
+  });
+
+  test("same-scope stale is explicit and a pending new scope clears old cards", async () => {
+    let reply = ok(day(at(12)));
+    const { app } = await openLine(() => reply);
+    await app.press("id:board-view-line");
+    await app.waitFor("id:line-card-1");
+    reply = { body: { state: "stale", day: day(at(12)) }, headers: { etag: '"stale"' } };
+    await app.wait(31_000);
+    expect(app.shows("id:line-stale")).toBe(true);
+    expect(app.shows("id:line-card-1")).toBe(true);
+    reply = refused("day_pending");
+    await app.wait(31_000);
+    expect(app.shows("id:line-card-1")).toBe(false);
+    reply = ok(day(at(13)));
+    await app.waitFor("id:line-card-1");
+    expect(app.shows("id:line-stale")).toBe(false);
   });
 
   test("one followed card keeps only its own events in the log, and Escape shows all again", async () => {

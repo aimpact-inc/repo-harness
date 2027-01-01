@@ -5,7 +5,6 @@ import type { NativeContextExportV1 } from 'archctx-contracts';
 import {
   ARCHITECTURE_SLICE_SCHEMA,
   SliceError,
-  renderArchitectureSliceHtml,
   renderArchitectureSliceLlms,
   selectArchitectureSlice,
 } from '../../src/core/architecture/module-view';
@@ -455,80 +454,18 @@ describe('renderArchitectureSliceLlms', () => {
   });
 });
 
-describe('renderArchitectureSliceHtml', () => {
-  test('renders deterministic self-contained HTML with SVG lanes, redacted badges, and canonical archslice-meta', () => {
-    const context = makeFixtureContext();
-    const slice = selectArchitectureSlice(context, {
-      domains: ['billing'],
-      title: 'Partner Billing View',
-      audience: 'partner',
-    });
-
-    const html1 = renderArchitectureSliceHtml(slice);
-    const html2 = renderArchitectureSliceHtml(slice);
-    expect(html1).toBe(html2);
-    expect(html1.startsWith('<!doctype html>')).toBe(true);
-    expect(html1).toContain('<svg class="graph"');
-    expect(html1).toContain('data-lane="interface"');
-    expect(html1).toContain('data-lane="core"');
-    expect(html1).toContain('data-lane="external"');
-    expect(html1).toContain('REDACTED');
-    expect(html1).toContain('id="slice-search"');
-    expect(html1).toContain('id="flow-walkthrough"');
-
-    const match = /<script type="application\/json" id="archslice-meta">([\s\S]*?)<\/script>/.exec(html1);
-    expect(match).not.toBeNull();
-    const parsed = JSON.parse(match![1]!);
-    expect(parsed.schema_version).toBe(ARCHITECTURE_SLICE_SCHEMA);
-    expect(parsed.external_nodes).toEqual([
-      { id: 'capability.payments.ledger', kind: 'capability', name: 'Payments Ledger', redacted: true },
-    ]);
-  });
-
-  test('escapes HTML text and </script> inside archslice-meta to prevent XSS/script breakout', () => {
-    const payload = '<img src=x onerror="alert(1)"> </script><script>alert(2)</script>';
-    const context = makeFixtureContext({ alphaSummary: payload, alphaSection3: payload });
-    const slice = selectArchitectureSlice(context, {
-      domains: ['billing'],
-      title: 'Title <script>bad</script> & "quotes"',
-      audience: "partner's <team>",
-    });
-
-    const html = renderArchitectureSliceHtml(slice);
-    expect(html).not.toContain('<script>bad</script>');
-    expect(html).not.toContain('<script>alert(2)</script>');
-    expect(html).toContain('&lt;script&gt;bad&lt;/script&gt; &amp; &quot;quotes&quot;');
-    expect(html).toContain('partner&#39;s &lt;team&gt;');
-
-    const match = /<script type="application\/json" id="archslice-meta">([\s\S]*?)<\/script>/.exec(html);
-    expect(match).not.toBeNull();
-    expect(match![1]).toContain('<\\/script>');
-    const parsed = JSON.parse(match![1]!);
-    expect(parsed.nodes[0].summary).toBe(payload);
-  });
-
-  test('rejects HTML output containing a secret pattern (including tab-separated header before JSON serialization)', () => {
+describe('machine-readable slice rendering', () => {
+  test('rejects tab-separated credentials before either LLM renderer or JSON serialization', () => {
     const clean = selectArchitectureSlice(makeFixtureContext(), { domains: ['billing'] });
     const tabSecretSlice = {
       ...clean,
       nodes: clean.nodes.map((node, idx) => (idx === 0 ? { ...node, section3: 'Authorization:\tBearer abcdef1234567890' } : node)),
     };
-    try {
-      renderArchitectureSliceHtml(tabSecretSlice);
-      throw new Error('expected slice_secret_detected');
-    } catch (error) {
-      expect(error).toBeInstanceOf(SliceError);
-      expect((error as SliceError).code).toBe('slice_secret_detected');
+    for (const detail of ['compact', 'full'] as const) {
+      expect(() => renderArchitectureSliceLlms(tabSecretSlice, detail)).toThrow('slice_secret_detected');
     }
-
     const leakyContext = makeFixtureContext({ alphaSection3: 'Authorization:\tBearer abcdef1234567890' });
-    try {
-      selectArchitectureSlice(leakyContext, { domains: ['billing'] });
-      throw new Error('expected slice_secret_detected');
-    } catch (error) {
-      expect(error).toBeInstanceOf(SliceError);
-      expect((error as SliceError).code).toBe('slice_secret_detected');
-    }
+    expect(() => selectArchitectureSlice(leakyContext, { domains: ['billing'] })).toThrow('slice_secret_detected');
   });
 });
 
@@ -539,7 +476,7 @@ describe('exportArchitectureSlice (real Git repository fixture)', () => {
     return root;
   }
 
-  test('exports llms, html, and json from HEAD and writes atomically with --out', () => {
+  test('exports llms and JSON from HEAD and writes atomically with --out', () => {
     const root = validRepo();
     const head = fixtureGit(root, ['rev-parse', 'HEAD']);
 
@@ -550,25 +487,27 @@ describe('exportArchitectureSlice (real Git repository fixture)', () => {
     expect(llms.output).toContain(MODULE_ID);
     expect(llms.output).toContain(head);
 
-    const outRel = 'out/nested/slice.html';
-    const htmlWrite = exportArchitectureSlice(root, {
+    const outRel = 'out/nested/slice.json';
+    const jsonWrite = exportArchitectureSlice(root, {
       capabilities: [MODULE_ID],
-      format: 'html',
+      format: 'json',
       title: 'Test Module Slice',
       out: outRel,
     }, { policy });
-    expect(htmlWrite.ok).toBe(true);
-    if (!htmlWrite.ok) throw new Error(htmlWrite.error);
+    expect(jsonWrite.ok).toBe(true);
+    if (!jsonWrite.ok) throw new Error(jsonWrite.error);
     const outAbs = join(root, outRel);
-    expect(htmlWrite.path).toBe(outAbs);
-    expect(htmlWrite.output).toBe(`wrote ${htmlWrite.bytes} bytes to ${outAbs}\n`);
+    expect(jsonWrite.path).toBe(outAbs);
+    expect(jsonWrite.output).toBe(`wrote ${jsonWrite.bytes} bytes to ${outAbs}\n`);
     expect(existsSync(outAbs)).toBe(true);
     const written = readFileSync(outAbs, 'utf8');
-    expect(Buffer.byteLength(written, 'utf8')).toBe(htmlWrite.bytes);
-    expect(written).toContain('<!doctype html>');
-    expect(written).toContain('Test Module Slice');
+    expect(Buffer.byteLength(written, 'utf8')).toBe(jsonWrite.bytes);
+    const parsed = JSON.parse(written);
+    expect(parsed.schema_version).toBe(ARCHITECTURE_SLICE_SCHEMA);
+    expect(parsed.selection.title).toBe('Test Module Slice');
+    expect(parsed.snapshot.commit).toBe(head);
     // Atomic rename leaves no sibling temporary file behind.
-    expect(readdirSync(join(root, 'out/nested'))).toEqual(['slice.html']);
+    expect(readdirSync(join(root, 'out/nested'))).toEqual(['slice.json']);
 
     // --worktree reads uncommitted section3 edits without requiring a commit.
     fixtureWrite(root, 'docs/architecture/modules/test/module.md',
@@ -580,7 +519,7 @@ describe('exportArchitectureSlice (real Git repository fixture)', () => {
     expect(worktreeFull.output).toContain(`- Snapshot: worktree @ ${head}`);
   });
 
-  test('fails closed on invalid ref, conflicting --ref + --worktree, and secret in JSON', () => {
+  test('fails closed on invalid ref, conflicting --ref + --worktree, and secret in all supported machine formats', () => {
     const root = validRepo();
 
     const both = exportArchitectureSlice(root, { ref: 'HEAD', worktree: true }, { policy });
@@ -592,11 +531,11 @@ describe('exportArchitectureSlice (real Git repository fixture)', () => {
     const flagRef = exportArchitectureSlice(root, { ref: '--all' }, { policy });
     expect(flagRef).toEqual({ ok: false, exitCode: 2, error: 'slice_ref_invalid: --all' });
 
-    // Commit a tab-separated credential header into section3 and verify JSON & HTML exports both fail closed.
+    // Commit a tab-separated credential header into section3 and verify every supported machine format fails closed.
     fixtureWrite(root, 'docs/architecture/modules/test/module.md',
       '## 1. Generated summary\nCommitted summary.\n\n## 3. Decisions\nAuthorization:\tBearer abcdef1234567890\n');
     fixtureCommit(root);
-    for (const format of ['json', 'html'] as const) {
+    for (const format of ['json', 'llms', 'llms-full'] as const) {
       const secretExport = exportArchitectureSlice(root, { capabilities: [MODULE_ID], format }, { policy });
       expect(secretExport.ok).toBe(false);
       if (secretExport.ok) throw new Error('expected failure');
@@ -605,10 +544,20 @@ describe('exportArchitectureSlice (real Git repository fixture)', () => {
     }
   });
 
+  test('retired HTML format is refused before provider reads or output writes', () => {
+    const root = validRepo();
+    const out = 'out/retired.html';
+    const result = exportArchitectureSlice(root, { format: 'html', ref: '--invalid-ref', out }, { policy });
+    expect(result).toEqual({ ok: false, exitCode: 2, error: 'slice_option_invalid: invalid format: html' });
+    expect(existsSync(join(root, 'out'))).toBe(false);
+  });
+
   test('buildArchitectureSliceCommand declares both environment and registers expected options', () => {
     const cmd = buildArchitectureSliceCommand();
     expect(cmd.name()).toBe('slice');
     expect(commandEnvironment(cmd)).toBe('both');
+    expect(cmd.helpInformation()).toContain('llms, llms-full, or json');
+    expect(cmd.helpInformation()).not.toContain('html');
     const longFlags = cmd.options.map((opt) => opt.long);
     expect(longFlags).toEqual(expect.arrayContaining([
       '--capability',

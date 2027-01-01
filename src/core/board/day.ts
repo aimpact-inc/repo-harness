@@ -149,8 +149,8 @@ export function dayEvents(pulls: readonly DayPullRequestV1[], launches: readonly
  * Where each pull request stands at `at`. Live and replay use this one rule. A failed check or a returned review
  * marks the card in its place; only a new worker or a new commit moves it back to build.
  */
-export function dayCards(events: readonly DayEventV1[], at: string): DayCardV1[] {
-  const cards = new Map<number, DayCardV1 & { readonly head: string | null; readonly heads: readonly string[]; readonly checkFailed: string | null; readonly reviewReturned: string | null }>();
+export function dayCardsWithAgent(events: readonly DayEventV1[], at: string): (DayCardV1 & { readonly agentEvent: DayEventV1 | null })[] {
+  const cards = new Map<number, DayCardV1 & { readonly head: string | null; readonly heads: readonly string[]; readonly checkFailed: string | null; readonly reviewReturned: string | null; readonly agentEvent: DayEventV1 | null }>();
   for (const event of [...events].sort(byTime)) {
     if (time(event.at) > time(at)) break;
     const card = cards.get(event.pull_request);
@@ -162,17 +162,20 @@ export function dayCards(events: readonly DayEventV1[], at: string): DayCardV1[]
     const failed = same ? card?.checkFailed ?? null : null;
     const returned = same ? card?.reviewReturned ?? null : null;
     const put = (stage: DayStage, nextHead = head, checkFailed = failed, reviewReturned = returned): void => {
+      const namesAgent = (stage === 'build' && event.kind === 'work_started')
+        || (stage === 'review' && ['review_started', 'review_returned', 'review_passed'].includes(event.kind));
+      const agentEvent = namesAgent ? event : card?.stage === stage && nextHead === head ? card.agentEvent : null;
       cards.set(event.pull_request, {
         pull_request: event.pull_request, stage, blocked: reviewReturned !== null ? 'review_returned' : checkFailed !== null ? 'check_failed' : null, blocked_by: reviewReturned ?? checkFailed,
         head: nextHead, heads: nextHead === null || card?.heads.includes(nextHead) ? card?.heads ?? [] : [...card?.heads ?? [], nextHead],
-        checkFailed, reviewReturned, since: card?.stage === stage ? card.since : event.at,
+        checkFailed, reviewReturned, agentEvent, since: card?.stage === stage ? card.since : event.at,
       });
     };
     // Only a previously observed, replaced head is known to be old.
     // Results on a previously unnamed head are actual observations, not fabricated commits.
     switch (event.kind) {
       case 'opened': if (card === undefined) put('build'); break;
-      case 'work_started': put('build', head, null, null); break;
+      case 'work_started': if (!replaced) put('build', named, null, null); break;
       case 'commit_observed': if (!replaced && (!same || !card)) put('build', named, null, null); break;
       case 'check_started': if (!replaced) put(same && card?.stage === 'review' ? 'review' : 'test', named); break;
       case 'check_failed': if (!replaced) put(same ? card?.stage ?? 'test' : 'test', named, event.id, returned); break;
@@ -184,6 +187,10 @@ export function dayCards(events: readonly DayEventV1[], at: string): DayCardV1[]
     }
   }
   return [...cards.values()].map(({ head: _head, heads: _heads, checkFailed: _failed, reviewReturned: _returned, ...card }) => card).sort((a, b) => a.pull_request - b.pull_request);
+}
+
+export function dayCards(events: readonly DayEventV1[], at: string): DayCardV1[] {
+  return dayCardsWithAgent(events, at).map(({ agentEvent: _agent, ...card }) => card);
 }
 
 /**

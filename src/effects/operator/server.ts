@@ -595,7 +595,7 @@ export async function startOperatorServer(
     const read = { request, response, url, headOnly };
     if (handleHomeRead(read, home)
       || handleArchitectureRead(read, architecture)
-      || readProgress(read)
+      || await readProgress(read)
       || readDocs(read)
       || readDirection(read)
       || readFeatureTree(read)
@@ -684,11 +684,19 @@ export async function startOperatorServer(
     isClosed,
     readMap: options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const),
   };
-  const readProgress = createProgressRead(boardReads, createBoardDayCache({
+  const dayCache = createBoardDayCache({
     env: boardEnvironment,
-    repository: resolveRegisteredRepoPath,
-    changed: id => JSON.stringify(home.activity().items.flatMap(item => item.repository_id === id && item.pull_request !== null ? [item.pull_request] : [])),
-  }));
+    changed: id => {
+      const activity = home.activity();
+      const github = activity.repositories.find(repo => repo.repository_id === id)?.sources.find(source => source.kind === 'github');
+      if (github?.status !== 'ok') return null;
+      return JSON.stringify(activity.items.flatMap(item => {
+        const pr = item.repository_id === id ? item.pull_request : null;
+        return pr === null ? [] : [[pr.number, pr.state, pr.head_sha, pr.updated_at, pr.ci, pr.review, pr.merged_at, pr.closed_at]];
+      }));
+    },
+  });
+  const readProgress = createProgressRead(boardReads, dayCache);
   const readDocs = createDocsRead(
     readDocsCache,
     maxConcurrency, timeoutMs, isClosed,
@@ -725,6 +733,7 @@ export async function startOperatorServer(
       void featureTree?.close();
       void architectureMap?.close();
       void boardObserver?.close();
+      void dayCache.close();
       rejectListen(error);
     };
     const onListening = () => {
@@ -754,7 +763,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), featureTree?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, dayCache.close(), boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), featureTree?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

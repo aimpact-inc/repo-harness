@@ -169,6 +169,9 @@ export function readSetupNativeTools(env: NodeJS.ProcessEnv): SetupNativeTools {
   if (!home || !isAbsolute(home)) return unknownNativeTools();
   return {
     claude_plugins: env.CLAUDE_CONFIG_DIR !== undefined ? null : claudePlugins(readToolMetadata(home,['.claude','plugins','installed_plugins.json']), readToolMetadata(home,['.claude','settings.json'])),
+    // Claude's documented user scope is top-level mcpServers in ~/.claude.json.
+    // Ignore other members; never inspect a custom profile or invoke a native loader.
+    claude_mcp: env.CLAUDE_CONFIG_DIR !== undefined ? null : parseClaudeMcp(readToolMetadata(home,['.claude.json'])),
     codex_mcp: env.CODEX_HOME !== undefined ? null : codexMcp(readToolMetadata(home,['.codex','config.toml'])),
     antigravity_mcp: antigravityMcp(readToolMetadata(home,['.gemini','config','mcp_config.json'])),
     pi_mcp: env.PI_CODING_AGENT_DIR !== undefined ? null : piMcp(readToolMetadata(home,['.pi','agent','mcp.json'])),
@@ -248,7 +251,7 @@ function projectSkillFolders(root: DirectoryObservation, parts: readonly string[
   } catch { return null; }
 }
 
-function claudeProjectMcp(text: string | null): ProjectToolsV1['claude_mcp'] {
+function parseClaudeMcp(text: string | null): SetupNativeTools['claude_mcp'] {
   if (text === null) return null;
   try {
     const raw = parseJsonText(text, null);
@@ -314,7 +317,7 @@ export function readProjectToolDeclarations(root: string): ProjectToolDeclaratio
   const observedRoot = observeDirectory(root);
   if (observedRoot === null) return unknown;
   const claudeSkills = projectSkillFolders(observedRoot, ['.claude','skills']);
-  const claudeMcp = projectMetadata(observedRoot, ['.mcp.json'], claudeProjectMcp);
+  const claudeMcp = projectMetadata(observedRoot, ['.mcp.json'], parseClaudeMcp);
   const claudePlugins = projectMetadata(observedRoot, ['.claude','settings.json'], claudePluginDeclarations);
   const agentSkills = projectSkillFolders(observedRoot, ['.agents','skills']);
   const codexConfiguredMcp = projectMetadata(observedRoot, ['.codex','config.toml'], codexMcp);
