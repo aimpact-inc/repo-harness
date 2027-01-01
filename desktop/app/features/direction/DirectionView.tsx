@@ -100,6 +100,7 @@ function NodeBox(props: {
   const standing = () => entry()?.standing;
   const first = () => props.node.depth === 1;
   const marked = () => props.selected || props.node.open;
+  const mark = () => props.replaced || props.changedBelow || (props.changed && first());
   const head = () => {
     const own = entry();
     if (own === null) return props.small ? null : t("direction.goal");
@@ -124,6 +125,7 @@ function NodeBox(props: {
           <Text
             class={cn(
               "text-xs line-clamp-1",
+              mark() && "pr-4",
               props.now ? "text-success-text" : standing() === "assumed" ? "text-warning-text" : standing() === "open" ? "text-info-text" : "text-muted-foreground",
             )}
           >
@@ -155,7 +157,7 @@ function NodeBox(props: {
           </Each>
         </View>
       </If>
-      <If when={props.replaced || props.changedBelow || (props.changed && first())}>
+      <If when={mark()}>
         <View
           testID={`direction-mark-${props.node.id}`}
           class={cn("absolute right-3 top-2 size-2 rounded-full", props.replaced ? "bg-destructive" : "bg-info")}
@@ -306,11 +308,12 @@ function Changes(props: {
       class="w-96 gap-3 p-4"
       trigger={
         <Button testID="direction-changes-open" size="sm" variant="outline">
-          <Text class="text-sm font-medium text-foreground">{t("direction.changes.title")}</Text>
+          <Text class="text-sm font-medium text-foreground">{t("direction.changes.open")}</Text>
           <If when={count() > 0}><Badge variant="info">{String(count())}</Badge></If>
         </Button>
       }
     >
+      <Text class="text-base font-semibold text-strong">{t("direction.changes.title")}</Text>
       <If
         when={known()}
         else={
@@ -729,7 +732,9 @@ function Board(props: {
   };
   const content = () => (
     <>
-      <View class="flex-row flex-wrap items-center gap-x-3 gap-y-2">
+      {/* The buttons keep their place at the right while the row before them wraps. */}
+      <View class="flex-row items-start gap-3">
+        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-3 gap-y-2">
         <PageSwitch page={props.page} onPage={props.onPage} />
         <If when={!onBoard()}><FeatureTotals tree={props.tree} /></If>
         <If when={onBoard() ? drawn() : null}>
@@ -755,7 +760,8 @@ function Board(props: {
             />
           </View>
         </If>
-        <View class="ml-auto flex-row items-center gap-2">
+        </View>
+        <View class="shrink-0 flex-row items-center gap-2">
           <If when={onBoard() && board() !== null && entriesToCheck(board()!).length > 0 ? board() : null}>
             {(own) => <ToCheck entries={entriesToCheck(own())} onSelect={select} />}
           </If>
