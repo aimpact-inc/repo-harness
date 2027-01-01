@@ -282,8 +282,9 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('declares unique operator routes and the logical PM and environment chat methods', () => {
+  test('declares unique operator routes, project metadata read, logical PM and environment chat methods', () => {
     expect(new Set(OPERATOR_ROUTES.map(route => route.id)).size).toBe(OPERATOR_ROUTES.length);
+    expect(OPERATOR_ROUTES.filter(route => route.id === 'project_tool_declarations').map(route => [route.method, route.write])).toEqual([['GET', false]]);
     expect(OPERATOR_ROUTES.some(route => route.id === 'tests')).toBe(false);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('pm_')).map(route => [route.id, route.method, route.write])).toEqual([
       ['pm_thread_read', 'POST', false],

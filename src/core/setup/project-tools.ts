@@ -1,0 +1,36 @@
+import { isRecord } from '../evidence/is-record';
+import { containsSecret } from '../security/secret-patterns';
+import { MAX_NATIVE_TOOLS, safeMcpServerId, safeNativeToolHostname } from './native-tools';
+
+/** Static project declarations only. No assertion of native enablement or availability. */
+export interface ProjectToolsV1 {
+  readonly protocol: 1;
+  readonly kind: 'project_tool_declarations';
+  readonly repository_id: string;
+  readonly claude_skill_folders: readonly string[] | null;
+  readonly claude_mcp: readonly { readonly id: string; readonly hostname: string | null }[] | null;
+}
+export const PROJECT_TOOLS_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/tool-declarations$/u;
+export const projectToolsPath = (id: string) => `/api/v1/repositories/${encodeURIComponent(id)}/tool-declarations`;
+
+export function decodeProjectTools(value: unknown): ProjectToolsV1 {
+  const invalid = (): never => { throw new Error('project_tool_declarations_invalid'); };
+  if (!isRecord(value) || Object.keys(value).sort().join() !== 'claude_mcp,claude_skill_folders,kind,protocol,repository_id'
+    || value.protocol !== 1 || value.kind !== 'project_tool_declarations'
+    || typeof value.repository_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value.repository_id) || containsSecret(value.repository_id)) return invalid();
+  const rows = <T>(raw: unknown, decode: (row: unknown) => T | null, key: (row: T) => string): readonly T[] | null => {
+    if (raw === null) return null;
+    if (!Array.isArray(raw) || raw.length > MAX_NATIVE_TOOLS) return invalid();
+    const result: T[] = [];
+    for (const entry of raw) {
+      const row = decode(entry);
+      if (row === null || (result.length > 0 && key(result.at(-1)!) >= key(row))) return invalid();
+      result.push(row);
+    }
+    return result;
+  };
+  const skills = rows(value.claude_skill_folders, raw => safeMcpServerId(raw) ? raw : null, row => row);
+  const mcp = rows(value.claude_mcp, raw => isRecord(raw) && Object.keys(raw).sort().join() === 'hostname,id' && safeMcpServerId(raw.id)
+    && (raw.hostname === null || safeNativeToolHostname(raw.hostname)) ? { id: raw.id, hostname: raw.hostname } : null, row => row.id);
+  return { protocol: 1, kind: 'project_tool_declarations', repository_id: value.repository_id, claude_skill_folders: skills, claude_mcp: mcp };
+}

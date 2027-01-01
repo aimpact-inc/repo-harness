@@ -426,6 +426,8 @@ type Tab = "environment" | "board" | "tools";
 
 function Batch3BTestRoot() {
   const tab = signal<Tab>("environment");
+  const toolsProject = signal(REPO_ID);
+  const toolsReceipt = signal<"a" | "empty-b">("a");
   const setupReady = signal(false);
   const boardItem = signal<string | null>(null);
   const seatsUnavailable = signal(false);
@@ -521,8 +523,14 @@ function Batch3BTestRoot() {
           </If>
 
           <If when={tab() === "tools"}>
+            <View class="flex-row gap-2">
+              <Button testID="tools-select-b" variant="outline" size="sm" onPress={() => toolsProject.set("repo_b")}>Select B</Button>
+              <Button testID="tools-read-b" variant="outline" size="sm" onPress={() => toolsReceipt.set("empty-b")}>B response</Button>
+            </View>
             <ToolsPage snapshot={setupReady() ? SAMPLE_SETUP : null} loading={!setupReady()} failedReason={null}
-              refreshFailed={false} onOpenEnvironment={() => tab.set("environment")} />
+              refreshFailed={false} repository={{id:toolsProject(),label:"repo-harness"}}
+              projectDeclarations={toolsReceipt() === "a" ? {protocol:1,kind:"project_tool_declarations",repository_id:REPO_ID,claude_skill_folders:["project-only-skill"],claude_mcp:[{id:"project-mcp",hostname:"project.example.com"}]} : {protocol:1,kind:"project_tool_declarations",repository_id:"repo_b",claude_skill_folders:[],claude_mcp:[]}}
+              onOpenEnvironment={() => tab.set("environment")} />
           </If>
 
           <If when={tab() === "board"}>

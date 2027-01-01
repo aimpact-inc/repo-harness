@@ -1,5 +1,6 @@
 import { cleanup, computed, effect, signal, View } from "nsh";
-import type { OperatorStore } from "../api/client";
+import { getJson, type OperatorStore } from "../api/client";
+import { decodeProjectTools, projectToolsPath, type ProjectToolsV1 } from "@rh/core/setup/project-tools";
 import { createSnapshotLoader, PENDING_READ_MS } from "../api/observation";
 import { registeredLabel } from "../api/reads";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
@@ -13,6 +14,7 @@ import { PmWorkerReports } from "../features/direction/PmWorkerReports";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { ToolsPage } from "../features/tools/ToolsPage";
+import { selectedProjectTools } from "../features/tools/project-tools-api";
 import { HomePage } from "../features/home/HomePage";
 import type { ThreadFacts } from "../features/conversation/thread-facts";
 import type { HomeView } from "../features/home/home-view";
@@ -85,6 +87,22 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
     return id !== null && repositories.some((repo) => repo.repository_id === id)
       ? { id, label: registeredLabel(repositories, id) }
       : null;
+  });
+
+  const projectToolsLoader = createSnapshotLoader(async (sig) => {
+    const repo = selectedRepository();
+    const origin = props.origin;
+    if (!repo || !origin) throw new Error("project_tool_declarations_unavailable");
+    const answer = await getJson<ProjectToolsV1>(origin, projectToolsPath(repo.id), decodeProjectTools, sig);
+    if (!answer.ok || answer.data.repository_id !== repo.id) throw new Error("project_tool_declarations_unavailable");
+    return { origin, data: answer.data };
+  });
+  cleanup(projectToolsLoader.reset);
+  effect(() => {
+    const repo = selectedRepository();
+    props.store.refreshTick();
+    if (workspace() !== "tools" || !repo || !props.origin) { projectToolsLoader.reset(); return; }
+    void projectToolsLoader.load(`${props.origin}:${repo.id}`);
   });
 
   // The entry of the whiteboard that the architecture map shows, for the repository that has it.
@@ -162,6 +180,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           loading={setupPending()}
           failedReason={setupFailedReason()}
           refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
+          repository={selectedRepository()}
+          projectDeclarations={!projectToolsLoader.error() ? selectedProjectTools(projectToolsLoader.data(), props.origin, selectedRepository()?.id ?? null) : null}
+          projectLoading={projectToolsLoader.refreshing()}
           onOpenEnvironment={() => props.store.navigate({ workspace: "environment", module: null, item: null })}
         />
       </If>
