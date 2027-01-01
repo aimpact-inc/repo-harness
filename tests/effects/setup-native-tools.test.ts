@@ -41,7 +41,7 @@ enabled = false
   const before=[readFileSync(f.claude,'utf8'),readFileSync(f.codex,'utf8')];
   const observed=readSetupNativeTools({HOME:f.home});
   expect(observed).toEqual({
-   claude_plugins:[{id:'alpha@official',version:null,configured_enabled:null},{id:'beta@market',version:'1.2.3-beta.1',configured_enabled:null}],
+   codex_plugin_declarations:[], antigravity_plugins:null, claude_plugins:[{id:'alpha@official',version:null,configured_enabled:null},{id:'beta@market',version:'1.2.3-beta.1',configured_enabled:null}],
    claude_mcp: null, codex_mcp:[{id:'alpha',hostname:'docs.example.com'},{id:'beta',hostname:null},{id:'zeta',hostname:null}],
    pi_mcp: null, antigravity_mcp: null,
   });
@@ -179,23 +179,23 @@ test('Antigravity standard global MCP metadata observes serverUrl/url and stdio 
 
 test('unsupported overrides and invalid/missing provider files remain independently unknown; valid empty differs',()=>{
  const f=fixture();try{
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:null,antigravity_plugins:null,claude_plugins:null,claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
   f.registry({});writeFileSync(f.codex,'[mcp_servers]\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
-  expect(readSetupNativeTools({HOME:f.home,CLAUDE_CONFIG_DIR:''})).toEqual({claude_plugins:null,claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
-  expect(readSetupNativeTools({HOME:f.home,CODEX_HOME:'/fake'})).toEqual({claude_plugins:[],claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
-  expect(readSetupNativeTools({HOME:'relative'})).toEqual({claude_plugins:null,claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:[],antigravity_plugins:null,claude_plugins:[],claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home,CLAUDE_CONFIG_DIR:''})).toEqual({codex_plugin_declarations:[],antigravity_plugins:null,claude_plugins:null,claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home,CODEX_HOME:'/fake'})).toEqual({codex_plugin_declarations:null,antigravity_plugins:null,claude_plugins:[],claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:'relative'})).toEqual({codex_plugin_declarations:null,antigravity_plugins:null,claude_plugins:null,claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
   writeFileSync(f.claude,'{"version":1,"plugins":{}}');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:[],antigravity_plugins:null,claude_plugins:null,claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
   writeFileSync(f.claude,'{"version":2,"plugins":{},"plugins":{}}');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:[],antigravity_plugins:null,claude_plugins:null,claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
   f.registry({'a@market':[{scope:'user',version:'1.2.3'},{scope:'user',version:'2.0.0'}]});
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:[],antigravity_plugins:null,claude_plugins:null,claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
   f.registry({});
   writeFileSync(f.codex,'[mcp_servers.a]\ncommand = ["bad"]\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:[],antigravity_plugins:null,claude_plugins:[],claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
   writeFileSync(f.codex,'[mcp_servers.a]\nurl = "not-a-url"\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:[],antigravity_plugins:null,claude_plugins:[],claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
  }finally{f.close();}
 });
 
@@ -203,10 +203,10 @@ test('unsafe identifiers and oversized or malformed files do not become displaye
  const f=fixture();try{
   f.registry({[fakeSecret+'@market']:[{scope:'user',version:'1.0.0'}]});
   writeFileSync(f.codex,`[mcp_servers."${fakeSecret}"]\ncommand = "echo"\n`);
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:[],antigravity_plugins:null,claude_plugins:null,claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
   writeFileSync(f.claude,Buffer.alloc(1024*1024+1,32));
   writeFileSync(f.codex,Buffer.from([0xff,0xfe]));
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:null,antigravity_plugins:null,claude_plugins:null,claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
  }finally{f.close();}
 });
 
@@ -215,18 +215,18 @@ test.skipIf(process.platform==='win32')('symbolic links never extend metadata sc
   const other=join(f.home,'private-config');
   writeFileSync(other,'{"version":2,"plugins":{}}');
   symlinkSync(other,f.claude);symlinkSync(other,f.pi);symlinkSync(other,f.agy);writeFileSync(f.codex,'[mcp_servers]\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:[],antigravity_plugins:null,claude_plugins:null,claude_mcp: null, codex_mcp:[], pi_mcp: null, antigravity_mcp: null});
   const old=join(f.home,'.codex');rmSync(old,{recursive:true});
   const dir=join(f.home,'foreign');mkdirSync(dir);writeFileSync(join(dir,'config.toml'),'[mcp_servers]\n');
   symlinkSync(dir,old,'dir');
   const agyDir=join(f.home,'.gemini','config');rmSync(agyDir,{recursive:true});
   writeFileSync(join(dir,'mcp_config.json'),JSON.stringify({mcpServers:{foreign:{command:'never'}}}));symlinkSync(dir,agyDir,'dir');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({codex_plugin_declarations:null,antigravity_plugins:null,claude_plugins:null,claude_mcp: null, codex_mcp:null, pi_mcp: null, antigravity_mcp: null});
  }finally{f.close();}
 });
 
 test('decoder rejects any raw URL, path, secret, extra fields, invalid SemVer and duplicate or unsorted entries',()=>{
- const valid={claude_plugins:[{id:'a@market',version:'1.2.3',configured_enabled:null}],claude_mcp: null, codex_mcp:[{id:'docs',hostname:'docs.example.com'}],pi_mcp: null, antigravity_mcp: null};
+ const valid={codex_plugin_declarations:null,antigravity_plugins:null,claude_plugins:[{id:'a@market',version:'1.2.3',configured_enabled:null}],claude_mcp: null, codex_mcp:[{id:'docs',hostname:'docs.example.com'}],pi_mcp: null, antigravity_mcp: null};
  expect(decodeSetupNativeTools(valid)).toEqual(valid);
  for(const invalid of [
   {...valid,privatePath:fakePath},
@@ -249,4 +249,34 @@ test('decoder rejects any raw URL, path, secret, extra fields, invalid SemVer an
   {...valid,antigravity_mcp:[{id:'docs',hostname:null,headers:{Authorization:fakeSecret}}]},
   {...valid,antigravity_mcp:[{id:'docs',hostname:null},{id:'docs',hostname:null}]},
  ]) expect(decodeSetupNativeTools(invalid)).toBeNull();
+});
+
+test('Codex plugin declarations and Antigravity manifest observations are bounded source-local facts, not live activation',()=>{
+ const f=fixture();try{
+  writeFileSync(f.codex,`[plugins."alpha@market"]\nenabled=true\n[plugins."beta@market"]\nenabled=false\n[unrelated]\nsecret="${fakeSecret}"\n`);
+  const agyRoot=join(f.home,'.gemini','config','plugins');
+  mkdirSync(join(agyRoot,'sample','.antigravity-plugin'),{recursive:true});
+  writeFileSync(join(agyRoot,'sample','plugin.json'),JSON.stringify({name:'sample',version:'1.0.0'}));
+  writeFileSync(join(agyRoot,'sample','.antigravity-plugin','plugin.json'),JSON.stringify({name:'sample',version:'2.0.0',description:fakeSecret,components:[fakePath]}));
+  writeFileSync(join(agyRoot,'sample','mcp_config.json'),JSON.stringify({mcpServers:{[fakeSecret]:{command:fakePath}}}));
+  const observed=readSetupNativeTools({HOME:f.home});
+  expect(observed.codex_plugin_declarations).toEqual([{id:'alpha@market',enabled:true},{id:'beta@market',enabled:false}]);
+  expect(observed.antigravity_plugins).toEqual([{id:'sample',version:'2.0.0'}]);
+  expect(decodeSetupNativeTools(observed)).toEqual(observed);
+  expect(JSON.stringify(observed)).not.toContain(fakeSecret);expect(JSON.stringify(observed)).not.toContain(fakePath);
+  expect(readSetupNativeTools({HOME:f.home,CODEX_HOME:'custom'}).codex_plugin_declarations).toBeNull();
+  writeFileSync(f.codex,'[plugins."alpha@market"]\nenabled="yes"\n');
+  expect(readSetupNativeTools({HOME:f.home}).codex_plugin_declarations).toBeNull();
+  writeFileSync(f.codex,'[mcp_servers]\n');
+  expect(readSetupNativeTools({HOME:f.home}).codex_plugin_declarations).toEqual([]);
+  writeFileSync(join(agyRoot,'sample','.antigravity-plugin','plugin.json'),JSON.stringify({name:'other',version:'2.0.0'}));
+  expect(readSetupNativeTools({HOME:f.home}).antigravity_plugins).toBeNull();
+  rmSync(join(agyRoot,'sample'),{recursive:true});
+  expect(readSetupNativeTools({HOME:f.home}).antigravity_plugins).toEqual([]);
+  for(const invalid of [
+   {...observed,codex_plugin_declarations:[{id:'alpha@market',enabled:true,installed:true}]},
+   {...observed,antigravity_plugins:[{id:'sample',version:fakeSecret}]},
+   {...observed,antigravity_plugins:[{id:'sample',version:'1.0.0',connected:true}]},
+  ])expect(decodeSetupNativeTools(invalid)).toBeNull();
+ }finally{f.close();}
 });
