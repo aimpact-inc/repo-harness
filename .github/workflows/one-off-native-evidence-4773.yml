@@ -1,0 +1,98 @@
+name: Native evidence 4773 (one-off)
+on:
+  push:
+    branches: ['dot/evidence-4773-native-b20f2c47']
+permissions:
+  contents: read
+env:
+  NSH_VERSION: v0.12.0
+  BUN_VERSION: 1.5.0
+jobs:
+  screenshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b20f2c470ac01b6e2e5bee08e5c729ad05b854b2
+          persist-credentials: false
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = "b20f2c470ac01b6e2e5bee08e5c729ad05b854b2"
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev xvfb
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo and NSH Rust targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            desktop/target
+            desktop/ext/repo-harness-native/target
+          key: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-{3}', runner.os, runner.arch,
+            env.NSH_VERSION, hashFiles('desktop/ext/repo-harness-native/Cargo.lock',
+            'desktop/ext/repo-harness-native/Cargo.toml')) }}
+          restore-keys: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-', runner.os, runner.arch,
+            env.NSH_VERSION) }}
+      - name: Install NSH
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile
+        working-directory: desktop
+      - name: Render only synthetic Environment Chat fixture
+        working-directory: desktop
+        run: |
+          nsh --version
+          bun --version
+          git rev-parse HEAD
+          cat > "$RUNNER_TEMP/4773-steps.js" <<'STEPS'
+          await app.setColorScheme("light");
+          await app.setViewport(920, 860);
+          await app.press("id:probe-pending-confirmation");
+          await app.press("id:environment-chat-open");
+          await app.type("id:environment-chat-input", "Fix worker tiers");
+          await app.press("id:environment-chat-send");
+          const reply = "id:environment-chat-reply-22222222-2222-4222-8222-222222222222";
+          const confirm = "id:environment-chat-confirm-22222222-2222-4222-8222-222222222222";
+          const recheck = "id:environment-chat-recheck-22222222-2222-4222-8222-222222222222";
+          await app.waitFor(confirm);
+          await app.waitFor(reply);
+          const check = () => {
+           const texts = app.texts(reply).join(" ");
+           for (const label of ["Proposed table", "Tier", "Worker", "normal", "lean", "Please confirm."]) if (!texts.includes(label)) throw new Error("Missing rendered text: " + label);
+           if (texts.includes("**") || texts.includes("|")) throw new Error("Raw Markdown visible");
+           if (!app.texts().includes("posts:1") || app.shows(recheck)) throw new Error("Expected exactly one fixture input and no repair recheck");
+           console.log("Reply text:", texts, "layout:", app.layout(reply));
+          };
+          check();
+          const narrow = await app.screenshot("environment-chat-table-920x860-light.png");
+          if (narrow[0] !== 137 || narrow[1] !== 80 || narrow[2] !== 78 || narrow[3] !== 71) throw new Error("Expected a native PNG.");
+          await app.setColorScheme("dark");
+          await app.waitFor(confirm);
+          check();
+          const dark = await app.screenshot("environment-chat-table-920x860-dark.png");
+          if (dark[0] !== 137 || dark[1] !== 80 || dark[2] !== 78 || dark[3] !== 71) throw new Error("Expected a native PNG.");
+          STEPS
+          nsh test app/test-entries/EnvironmentChatEntry.tsx --target linux --headless < "$RUNNER_TEMP/4773-steps.js"
+          file environment-chat-table-920x860-light.png environment-chat-table-920x860-dark.png
+          sha256sum environment-chat-table-920x860-light.png environment-chat-table-920x860-dark.png > "$RUNNER_TEMP/4773-sha256.txt"
+          cat "$RUNNER_TEMP/4773-sha256.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-evidence-4773-b20f2c47
+          path: |
+            desktop/environment-chat-table-920x860-light.png
+            desktop/environment-chat-table-920x860-dark.png
+            ${{ runner.temp }}/4773-sha256.txt
+          if-no-files-found: error
+          retention-days: 7
