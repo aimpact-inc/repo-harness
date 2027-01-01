@@ -9,7 +9,7 @@ responsibilities:
   - Own the fleet persona assets and their installer.
   - Own the package workflow contract body and the repo opt-in marker.
   - "Own policy seeders, capability authority, and the projected standalone resolver helper file."
-  - "Own the list of managed values that each release rendered, and the check that rebuilds it from the release tags."
+  - Own the fixed exact 0.46.0 managed-value proof; do not replay historical release tags.
   - "Own isolated worktree start and cleanup, branch-only PR shipping, and the spec and operations helpers listed by the package contract."
 source:
   include:
@@ -18,7 +18,6 @@ source:
     - scripts/install-agent-fleet.sh
     - assets/workflow-contract.v1.json
     - assets/released-managed-values.v1.json
-    - scripts/check-released-managed-values.ts
     - .archcontext/model/nodes/**
     - scripts/capability-resolver.ts
     - scripts/contract-worktree.sh
@@ -73,7 +72,7 @@ extensions:
     claude: assets/CLAUDE.md
   lspProfile: typescript-lsp
   verification:
-    - bun run test:files tests/install-agent-fleet.test.ts --timeout 60000 --max-concurrency 1
+    - bun run test:files tests/install-agent-fleet.test.ts tests/released-managed-values.test.ts --timeout 60000 --max-concurrency 1
     - bun test tests/workflow-contract.test.ts tests/scaffold-parity.test.ts
     - bun scripts/capability-resolver.ts validate --format text
     - bun run check:helpers

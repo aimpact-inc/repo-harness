@@ -13,7 +13,6 @@ import { planLegacyLeftovers } from "../upgrade/legacy-inventory";
 import { runGit } from "../git/run-git";
 import { pruneUnknownPolicyKeys } from "../../core/workflow/policy-schema";
 import { withoutRepositorySelectingGitEnv } from "../git/runner";
-import { readGitIndexEntry } from "../fs-transaction";
 import { decode } from "../host-config/gate/host-paths";
 
 /** First release with both global blocks. */
@@ -85,30 +84,6 @@ function writeOperation(
     expectedAbsent: existing === undefined,
     expectedContentHash: existing === undefined ? undefined : fileHash(repoRoot, path),
   };
-}
-
-function removeOperation(repoRoot: string, path: string, reason: string): AdoptionOperation | undefined {
-  const target = safePath(repoRoot, path);
-  if (!existsSync(target)) return undefined;
-  const existing = lstatSync(target).isFile() ? readFileSync(target, "utf-8") : undefined;
-  return {
-    id: makeOperationId("remove", path),
-    kind: "remove",
-    path,
-    reason,
-    risk: "medium",
-    status: "planned",
-    expectedContentHash: existing === undefined ? undefined : fileHash(repoRoot, path),
-  };
-}
-
-/** Remove a retired rh file and its Git index entry. */
-function retireOperations(repoRoot: string, path: string, reason: string): AdoptionOperation[] {
-  const remove = removeOperation(repoRoot, path, reason);
-  return remove === undefined ? [] : [remove, {
-    id: makeOperationId("gitUntrack", path), kind: "gitUntrack", path,
-    reason: "Untrack removed known-generated workflow asset from the git index", risk: "medium", status: "planned",
-  }];
 }
 
 function jsonFile(repoRoot: string, path: string): JsonObject | undefined {
@@ -236,16 +211,7 @@ export function defaultPolicy(documentationLanguage: string, branchKeys: JsonObj
   };
 }
 
-/** Init changes tracked files only; `rh upgrade` removes an untracked retired copy as local cleanup. */
-function gitIndexHolds(repoRoot: string, path: string): boolean {
-  const indexed = readGitIndexEntry(repoRoot, path);
-  if (indexed.kind === "absent") return false;
-  if (indexed.kind !== "git_failed") return true;
-  if (!existsSync(join(repoRoot, ".git"))) return false;
-  throw new Error(`cannot read the Git index entry of ${path}: ${indexed.error.trim()}`);
-}
-
-function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): AdoptionWarning[] {
+function historicalReviewWarnings(repoRoot: string): AdoptionWarning[] {
   const plan = planLegacyLeftovers({ scope: "project", skipRootContext: true, cwd: repoRoot, home: repoRoot, packageRoot: join(ASSET_ROOT, ".."), installOwnership: () => () => null });
   const warnings: AdoptionWarning[] = [];
   for (const item of plan.items) {
@@ -254,12 +220,11 @@ function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): Ad
       if (item.reason === "Current bytes do not match the declared retired generated asset.") {
         warnings.push({ code: "known-generated-fingerprint-mismatch", message: `Preserving ${path}: current bytes do not match the declared retired generated asset`, risk: "medium" });
       }
+      else if (!item.advisory) warnings.push({ code: "historical-content-review", message: `Preserving ${path}: ownership is not established for the 0.46 cutover; PM review required`, risk: "medium" });
       continue;
     }
     if (item.action !== "remove") continue;
-    // Adoption's existing transaction format snapshots regular files only.
-    if (item.surface !== "file" || !gitIndexHolds(repoRoot, path)) continue;
-    operations.push(...retireOperations(repoRoot, path, "Remove known-generated retired workflow asset"));
+    warnings.push({ code: "historical-content-review", message: `Preserving ${path}: historical generation evidence does not authorize 0.46 cutover removal; PM review required`, risk: "medium" });
   }
   return warnings;
 }
@@ -311,7 +276,7 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
     ? [{ code: "unknown-policy-keys", message: `Removed policy keys that no reader uses: ${unknownKeys.join(", ")}`, risk: "medium" }]
     : [];
   if (opts.mode === "minimal") {
-    return { operations, warnings: [...gitignoreWarnings, ...addLegacyCleanup(opts.repoRoot, operations), ...unknownKeyWarnings] };
+    return { operations, warnings: [...gitignoreWarnings, ...historicalReviewWarnings(opts.repoRoot), ...unknownKeyWarnings] };
   }
 
   // Seeding an empty registry into an archcontext-authority repo would
@@ -320,11 +285,11 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
   if (capabilitySourceOf(policy) === "registry") {
     operations.push(writeOperation(opts.repoRoot, ".ai/context/capabilities.json", jsonContent(jsonFile(opts.repoRoot, ".ai/context/capabilities.json") ?? { version: 1, capabilities: [] }), "Install canonical empty capability registry when absent", { ifMissing: true }));
   }
-  const cleanupWarnings = addLegacyCleanup(opts.repoRoot, operations);
+  const reviewWarnings = historicalReviewWarnings(opts.repoRoot);
 
   const warnings: AdoptionWarning[] = [
     ...gitignoreWarnings,
-    ...cleanupWarnings,
+    ...reviewWarnings,
     ...unknownKeyWarnings,
     ...(opts.mode === "self-host"
       ? [{ code: "self-host-review", message: "Self-host adoption requires an explicit hook/runtime review and is intentionally not applied by the public command.", risk: "high" } as const]

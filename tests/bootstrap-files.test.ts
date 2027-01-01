@@ -73,9 +73,10 @@ describe("Bootstrap Script Contracts", () => {
     expect(evaluator).toContain("disposable clone/worktree");
     expect(evaluator).toContain("Workspace-write is disposable-only");
     const routing = read("docs/reference-configs/agentic-development-flow.md");
-    expect(routing).toContain("For a configured logical PM, evidence and risk determine whether to request independent review.");
-    expect(routing).toContain("Only a verified current continuation of previously owner-admitted work may use the exact-head native PM merge tool with its rationale.");
-    expect(routing).toContain("No independent PASS is fabricated; actual publication checks, holds, native permission and outstanding review findings still apply.");
+    expect(routing).toContain("For a configured logical PM in normal mode, evidence and risk determine whether to request independent review and what to propose to the owner.");
+    expect(routing).toContain("The owner explicitly decides whether to merge the exact head through native publication; neither a typed turn nor an observed continuation grants a PM merge tool.");
+    expect(routing).toContain("Native acceptance evidence, required checks, holds, permissions and outstanding review findings still apply. Never fabricate an independent PASS or infer worker reclamation from a merge.");
+    expect(routing).toContain("Night Shift is off by default and not yet implemented:");
     expect(routing).toContain("The security bar is I1 (no user key, token or credential leaks) and I2 (no deletion or overwrite of a user file without authorization).");
   });
 

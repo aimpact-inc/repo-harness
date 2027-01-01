@@ -270,7 +270,9 @@ test.skipIf(process.platform === 'win32')('Antigravity retires the old owned por
 });
 
 test.skipIf(process.platform === 'win32')('Default and targeted Antigravity updates retire owned seat agents without adapter opt-in', () => {
-  withTempHome('rh-antigravity-seat-agents', (home) => {
+  const targeted = ['update', '--target', 'antigravity', '--no-cli'];
+  const defaultUpdate = ['update', '--no-cli', '--no-hooks'];
+  const seatAgent = (home: string) => {
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: path.join(home, '.bun') };
     const agentsDir = path.join(home, '.gemini', 'config', 'agents');
     const agentName = 'rh-advisor-0123456789ab';
@@ -283,6 +285,11 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
     const recordedAgent = readLedger(hostConfigPaths(env)).paths[agentFile]!;
     expect(recordedAgent).toMatchObject({ host: 'antigravity', owner: 'core', kind: 'created', committed: { type: 'file' } });
 
+    return { env, agentsDir, agentDir, agentFile, agentContent, recordedAgent };
+  };
+
+  withTempHome('rh-antigravity-unmarked-seat-agents', (home) => {
+    const { env, agentsDir, agentDir, agentFile, agentContent, recordedAgent } = seatAgent(home);
     // supportedPathRecord accepts only core-owned file records at agents/<rh-<role>-<digest12>>/agent.md.
     const isSupported = supportedPathRecord(env);
     expect(isSupported(agentFile, recordedAgent)).toBe(true);
@@ -295,28 +302,43 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
     // Agent records alone must not trigger Antigravity opt-in or false antigravity-skills doctor failures.
     expect(hasRecordedAntigravityState(env)).toBe(false);
     expect(checkAntigravitySkills(env)).toMatchObject({ id: 'antigravity-skills', status: 'na' });
-    const targeted = ['update', '--target', 'antigravity', '--no-cli'];
-    const defaultUpdate = ['update', '--no-cli', '--no-hooks'];
+    // Unmarked recorded Antigravity host fails closed on both --dry-run and apply before writing anything.
+    for (const args of [[...targeted, '--dry-run', '--json'], targeted] as const) {
+      const gated = antigravityCli(home, args);
+      expect(gated.status, gated.stdout + gated.stderr).not.toBe(0);
+      expect(gated.stdout + gated.stderr).toContain('fresh install in a clean host environment is required');
+      expect(gated.stdout + gated.stderr).not.toContain('repo-harness@0.40.2');
+      expect(fs.readFileSync(agentFile, 'utf8')).toBe(agentContent);
+      expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toEqual(recordedAgent);
+    }
+
+  });
+
+  withTempHome('rh-antigravity-supported-seat-agents', (home) => {
+    // Get a current retirement marker from the real fresh install path.
+    // Uninstall adapters first so the legacy seat record alone is in scope.
+    const installed = antigravityCli(home, ['install', '--target', 'antigravity']);
+    expect(installed.status, installed.stdout + installed.stderr).toBe(0);
+    const marker = readLedger(hostConfigPaths({ HOME: home })).codegraph_retired?.antigravity;
+    expect(marker?.release).toBe(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version);
+    const uninstalled = antigravityCli(home, ['uninstall', '--target', 'antigravity']);
+    expect(uninstalled.status, uninstalled.stdout + uninstalled.stderr).toBe(0);
+    expect(readLedger(hostConfigPaths({ HOME: home })).codegraph_retired?.antigravity).toEqual(marker);
+
+    const configRoot = path.join(home, '.gemini', 'config');
+    // Uninstall may retain a now-unmanaged host config file. It must not be
+    // removed as part of seat-agent cleanup.
+    const configNamesBefore = fs.existsSync(configRoot) ? fs.readdirSync(configRoot).sort() : [];
+    const configFilesBefore = configNamesBefore.filter(name => fs.lstatSync(path.join(configRoot, name)).isFile())
+      .map(name => [name, fs.readFileSync(path.join(configRoot, name))] as const);
+    const { env, agentsDir, agentDir, agentFile, agentContent, recordedAgent } = seatAgent(home);
+    expect(hasRecordedAntigravityState(env)).toBe(false);
+    expect(checkAntigravitySkills(env)).toMatchObject({ id: 'antigravity-skills', status: 'na' });
     const removals = [
       { path: agentFile, selector: 'seat-agent', action: 'remove' },
       { path: agentDir, selector: 'seat-agent-directory', action: 'remove' },
       { path: agentsDir, selector: 'seat-agent-directory', action: 'remove' },
     ];
-    // Unmarked recorded Antigravity host fails closed on both --dry-run and apply before writing anything.
-    for (const args of [[...targeted, '--dry-run', '--json'], targeted] as const) {
-      const gated = antigravityCli(home, args);
-      expect(gated.status, gated.stdout + gated.stderr).not.toBe(0);
-      expect(gated.stdout + gated.stderr).toContain('bun add -g repo-harness@0.40.2 --no-cache && rh update --target antigravity');
-      expect(fs.readFileSync(agentFile, 'utf8')).toBe(agentContent);
-      expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toEqual(recordedAgent);
-    }
-
-    // Once codegraph_retired.antigravity is recorded, both dry-run and apply proceed cleanly.
-    const markerTx = path.join(home, 'tx-agy-marker');
-    fs.mkdirSync(markerTx, { recursive: true });
-    withHostConfigFileTransaction(markerTx, () => {
-      openHostConfigGate({ env }).recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-    });
     for (const [args, expected] of [
       [targeted, removals],
       [defaultUpdate, removals],
@@ -332,7 +354,8 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
     expect(applied.status, applied.stdout + applied.stderr).toBe(0);
     expect(fs.existsSync(agentsDir)).toBe(false);
     expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toBeUndefined();
-    expect(fs.readdirSync(path.dirname(agentsDir))).toEqual([]);
+    expect(fs.readdirSync(path.dirname(agentsDir)).sort()).toEqual(configNamesBefore);
+    for (const [name, bytes] of configFilesBefore) expect(fs.readFileSync(path.join(configRoot, name))).toEqual(bytes);
 
     // The default update has an outer runtime transaction. Keep the parent until that transaction commits.
     openHostConfigGate({ env }).writePaths([{ path: agentFile, owner: 'core', entry: { type: 'file', bytes: Buffer.from(agentContent), mode: 0o600 } }]);

@@ -206,9 +206,9 @@ reviewed-through: d47f585bea3e428479eb82c250e5e94e9207a7f1
 - Name: Stage refresh with ignored backups
 - Mistake pattern: stage-refresh-with-ignored-backups
 - Prevention rule: Stage the refresh without naming an ignored backup root in the add pathspec. Reset the transaction backup from the index after staging.
-- Enforced by: tests/cli/upgrade.test.ts
+- Enforced by: judgment
 - Missed by: unknown
-- Why: Git rejected the exclude pathspec for the ignored backup path in all eight eligible repositories. The original verification record does not show coverage of that layout.
+- Why: Git rejected the exclude pathspec for the ignored backup path in all eight eligible repositories. The original verification record does not show coverage of that layout. The registered refresh commit path and its exact regression were retired in #4821. tests/cli/adoption-plan.test.ts still checks that transaction backups are not staged after init and restore, but does not execute the retired refresh commit path.
 - Triggered by correction: #3213
 - Seen: 1×
 
@@ -486,9 +486,9 @@ reviewed-through: d47f585bea3e428479eb82c250e5e94e9207a7f1
 - Name: Skip hooks on refresh commits
 - Mistake pattern: skip-repo-hooks-on-refresh-commits
 - Prevention rule: Pass `--no-verify` on the machine-authored refresh commit in `rh upgrade --registered --apply --pr` inside its dependency-free linked worktree so inherited `pre-commit` and `commit-msg` hooks cannot fail on missing local packages.
-- Enforced by: tests/cli/upgrade.test.ts
+- Enforced by: judgment
 - Missed by: unknown
-- Why: `upgrade-registered.ts` committed refresh PRs without `--no-verify` in a dependency-free linked worktree, so inherited `simple-git-hooks` `commit-msg` hooks crashed with `MODULE_NOT_FOUND` on `Ancienttwo/finmodel` even though `generated-artifacts.ts` already used `--no-verify` (#3543). PR #2829 had five review rounds (round 4 tested `post-checkout` on `worktree add`), but neither its verification nor review records show a failing `pre-commit` or `commit-msg` hook check, so the missed layer is unknown.
+- Why: `upgrade-registered.ts` committed refresh PRs without `--no-verify` in a dependency-free linked worktree, so inherited `simple-git-hooks` `commit-msg` hooks crashed with `MODULE_NOT_FOUND` on `Ancienttwo/finmodel` even though `generated-artifacts.ts` already used `--no-verify` (#3543). PR #2829 had five review rounds (round 4 tested `post-checkout` on `worktree add`), but neither its verification nor review records show a failing `pre-commit` or `commit-msg` hook check, so the missed layer is unknown. The registered refresh commit command and its regression were retired in #4821; no current automatic registered-refresh commit path exercises this lesson.
 - Triggered by correction: 105985312, #3544
 - Seen: 1×
 

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { desktopInstallerCommand } from '../../src/cli/installer/desktop';
-import { RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup, removeBrainRootConfiguration, updateLeftoverSummary, updateRegisteredUpgradeSummary } from '../../src/cli/commands/global-runtime';
+import { RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup, removeBrainRootConfiguration } from '../../src/cli/commands/global-runtime';
 import { checkSkillProjection } from '../../src/cli/commands/doctor';
 import { installStateStatus, readInstallState, RETIRED_WAZA_SKILL_NAMES } from '../../src/cli/installer/install-profile';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
@@ -12,10 +12,6 @@ import { pathRecordKey } from '../../src/effects/host-config/path-records';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
 import { previewRuntimeBlocks } from '../../src/cli/commands/install';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
-import { formatUpgradeSummaryLine, type UpgradeResult } from '../../src/cli/commands/upgrade';
-import type { LeftoverItem } from '../../src/effects/upgrade/legacy-inventory';
-import type { LegacyWorktreeCandidate } from '../../src/effects/upgrade/legacy-worktree-cleanup';
-import { RELEASED_PROJECT } from '../helpers/upgrade-fixtures';
 import { adoptedRepo, commitAll, git, registeredReposFixture, worktreeSnapshot, writeRegistry, type RegisteredReposFixture } from '../helpers/registered-repos';
 import { renderManagedBlock } from '../../src/core/adoption/managed-block';
 import { runtimeStateIgnoreOperation } from '../../src/effects/adoption/gitignore-plan';
@@ -233,188 +229,6 @@ describe('retired brainRoot configuration key', () => {
       expect(readFileSync(path, 'utf8')).toBe('{invalid');
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
-});
-
-describe('update leftover summary', () => {
-  // The fake Bun stands in for the installed package entrypoint and runs a bash script.
-  function withFakeBun(script: (root: string) => string, body: () => void): void {
-    const root = mkdtempSync(join(tmpdir(), 'repo-harness-update-leftovers-'));
-    const previous = process.env.REPO_HARNESS_BUN_EXECUTABLE;
-    try {
-      const bun = join(root, 'bun');
-      writeFileSync(bun, `#!/bin/bash\n${script(root)}`);
-      chmodSync(bun, 0o755);
-      process.env.REPO_HARNESS_BUN_EXECUTABLE = bun;
-      body();
-    } finally {
-      if (previous === undefined) delete process.env.REPO_HARNESS_BUN_EXECUTABLE;
-      else process.env.REPO_HARNESS_BUN_EXECUTABLE = previous;
-      rmSync(root, { recursive: true, force: true });
-    }
-  }
-
-  // The fake package prints a fixed result for any upgrade call.
-  function withFakeUpgrade(stdout: string, stderr: string, body: () => void): void {
-    withFakeBun((root) => {
-      writeFileSync(join(root, 'stdout.json'), stdout);
-      return `cat "${join(root, 'stdout.json')}"\nprintf '%s' '${stderr}' >&2\nexit 1\n`;
-    }, body);
-  }
-
-  test('an updater forwards the summary line of a newer package whose upgrade --json shape changed', () => {
-    withFakeBun(() => [
-      'if [[ " $* " == *" --summary-line "* ]]; then echo \'3 leftovers (1 removable). Run: rh upgrade\'; exit 1; fi',
-      'echo \'{"leftovers":{"count":3}}\'',
-      'exit 1',
-      '',
-    ].join('\n'), () => {
-      expect(updateLeftoverSummary(tmpdir(), false)).toBe('3 leftovers (1 removable). Run: rh upgrade');
-    });
-  });
-
-  test('an updater reports a package that prints no summary line as a failed check', () => {
-    withFakeUpgrade('', 'error: unknown option --summary-line token=hunter2', () => {
-      expect(updateLeftoverSummary(tmpdir(), false))
-        .toBe('Leftover check failed: error: unknown option --summary-line token=[redacted]. Run: rh upgrade');
-    });
-  });
-
-  test('an updater forwards the summary line that the real package entrypoint prints', () => {
-    const root = mkdtempSync(join(tmpdir(), 'repo-harness-update-leftovers-real-'));
-    const keys = ['HOME', 'REPO_HARNESS_HOME', 'REPO_HARNESS_BUN_EXECUTABLE'] as const;
-    const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-    try {
-      mkdirSync(join(root, 'home'));
-      mkdirSync(join(root, 'cwd'));
-      process.env.HOME = join(root, 'home');
-      process.env.REPO_HARNESS_HOME = join(root, 'home', '.repo-harness');
-      delete process.env.REPO_HARNESS_BUN_EXECUTABLE;
-      const cwd = join(root, 'cwd');
-      expect(updateLeftoverSummary(cwd, false)).toBe('0 leftovers (0 removable). Run: rh upgrade');
-      expect(spawnSync('git', ['init', '-q'], { cwd }).status).toBe(0);
-      const ignore = join(cwd, '.gitignore');
-      const edited = '# BEGIN: repo-harness generated-runtime\npersonal/\n# END: repo-harness generated-runtime\n';
-      writeFileSync(ignore, edited);
-      expect(updateLeftoverSummary(cwd, false)).toBe('Managed .gitignore block refresh pending; run rh upgrade --scope project --apply');
-      expect(readFileSync(ignore, 'utf8')).toBe(edited);
-    } finally {
-      for (const key of keys) {
-        if (previous[key] === undefined) delete process.env[key];
-        else process.env[key] = previous[key];
-      }
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 60_000);
-
-  const checkResult = (overrides: Partial<UpgradeResult>): UpgradeResult => ({
-    items: [], apply: false, exitCode: 1, removedPaths: [], refreshedPaths: [], keptPaths: [], operatorKept: [], ...overrides,
-  });
-
-  test('summary line counts leftovers and keeps secret-like path segments out', () => {
-    const items = Array.from({ length: 400 }, (_, index): LeftoverItem => ({
-      location: 'global',
-      surface: 'skill',
-      path: `/fixture/token=abc/skill-${index}`,
-      retiredBy: 'fixture',
-      ownership: index === 0 ? 'owned-clean' : 'unowned',
-      proof: null,
-      action: index === 0 ? 'remove' : 'report',
-      reason: 'Fixture leftover for the update summary line.',
-    }));
-    expect(formatUpgradeSummaryLine(checkResult({ items }))).toBe('400 leftovers (1 removable). Run: rh upgrade');
-  });
-
-  test('summary line omits raw ignore notices and reports only pending refreshes', () => {
-    const ignoreNotice = 'private/path\ntoken=abc';
-    expect(formatUpgradeSummaryLine(checkResult({ ignoreNotice }))).toBe('Managed .gitignore block refresh pending; run rh upgrade --scope project --apply');
-    expect(formatUpgradeSummaryLine(checkResult({ apply: true, exitCode: 0, ignoreNotice }))).toBe('0 leftovers (0 removable). Run: rh upgrade');
-  });
-
-  test('summary line reports a failed check as a warning with redacted error text', () => {
-    expect(formatUpgradeSummaryLine(checkResult({ error: 'catalog failed token=hunter2' })))
-      .toBe('Leftover check failed: catalog failed token=[redacted]. Run: rh upgrade');
-  });
-
-  test('summary line reports a removable legacy sibling worktree as pending, not failed', () => {
-    const candidates: LegacyWorktreeCandidate[] = [
-      { path: '/fixture/repo-old', branch: 'feat/old', head: 'a'.repeat(40), verdict: 'remove', reason: 'merged into origin/main', rebuild: 'git worktree add -b feat/old /fixture/repo-old aaa' },
-      { path: '/fixture/repo-squash', branch: 'feat/squash', head: 'b'.repeat(40), verdict: 'keep', reason: 'merge proof needs the provider; checked only with --apply', rebuild: null },
-    ];
-    expect(formatUpgradeSummaryLine(checkResult({ legacyWorktrees: { candidates } }))).toBe(
-      '0 leftovers (0 removable). Run: rh upgrade; 1 legacy sibling worktree can be removed; run rh upgrade --scope project --apply',
-    );
-  });
-
-  test('summary line counts a deferred legacy sibling worktree as pending and names the provider proof', () => {
-    const candidate = (name: string, verdict: LegacyWorktreeCandidate['verdict']): LegacyWorktreeCandidate => ({ path: `/fixture/${name}`, branch: `feat/${name}`, head: 'c'.repeat(40), verdict, reason: 'fixture', rebuild: null });
-    const hint = (candidates: LegacyWorktreeCandidate[]) => formatUpgradeSummaryLine(checkResult({ legacyWorktrees: { candidates } }));
-    expect(hint([candidate('old', 'remove'), candidate('squash', 'deferred'), candidate('dirty', 'keep')])).toBe(
-      '0 leftovers (0 removable). Run: rh upgrade; 2 legacy sibling worktrees can be removed (1 needs provider proof); run rh upgrade --scope project --apply',
-    );
-    expect(hint([candidate('a', 'deferred'), candidate('b', 'deferred')])).toBe(
-      '0 leftovers (0 removable). Run: rh upgrade; 2 legacy sibling worktrees can be removed (2 need provider proof); run rh upgrade --scope project --apply',
-    );
-  });
-
-  test('registered summary counts pending ready repos and names skipped and failed repos', () => {
-    const repos = [
-      { path: '/fixture/a', status: 'ready', pending: true },
-      { path: '/fixture/b', status: 'ready', pending: false },
-      { path: '/fixture/c', status: 'skipped', reason: 'dirty_worktree' },
-      { path: '/fixture/d', status: 'failed', error: 'init plan failed' },
-    ];
-    withFakeUpgrade(`${JSON.stringify({ revision: `sha256:${'0'.repeat(64)}`, apply: false, exitCode: 1, repos })}\n`, '', () => {
-      expect(updateRegisteredUpgradeSummary(tmpdir(), false)).toBe(
-        `Registered repos: 1 of 4 have pending project upgrade work (/fixture/a); 1 skipped; 1 failed. Preview: rh upgrade --registered. Apply: rh upgrade --registered --apply --expected-revision sha256:${'0'.repeat(64)}`,
-      );
-    });
-  });
-
-  test('registered summary says when the count cannot be computed instead of printing a number', () => {
-    withFakeUpgrade('{"revision":null,"apply":false,"exitCode":2,"repos":[],"error":"registry authority is not valid JSON"}\n', '', () => {
-      expect(updateRegisteredUpgradeSummary(tmpdir(), false)).toBe(
-        'Registered repo upgrade check could not be computed: registry authority is not valid JSON. Preview: rh upgrade --registered',
-      );
-    });
-    withFakeUpgrade('not json\n', '', () => {
-      expect(updateRegisteredUpgradeSummary(tmpdir(), false)).toBe(
-        'Registered repo upgrade check could not be computed: upgrade --registered --json returned no repo list. Preview: rh upgrade --registered',
-      );
-    });
-  });
-});
-
-describe('update registered repo summary', () => {
-  test('runs the real preview and writes nothing in registered repos or the registry', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-update-registered-')));
-    const f = registeredReposFixture(root);
-    const keys = ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_NOSYSTEM', 'REPO_HARNESS_HOME', 'REPO_HARNESS_WORKTREE_ROOT', 'REPO_HARNESS_BUN_EXECUTABLE'] as const;
-    const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-    try {
-      const current = adoptedRepo(f, 'current');
-      const stale = adoptedRepo(f, 'stale');
-      writeFileSync(join(stale, 'CLAUDE.md'), RELEASED_PROJECT['CLAUDE.md']!);
-      commitAll(f, stale, 'keep released root rules');
-      writeRegistry(f, [current, stale, join(root, 'missing')]);
-      const registryBefore = readFileSync(f.registry, 'utf8');
-      const before = [current, stale].map((repo) => [worktreeSnapshot(repo), git(f, repo, 'status', '--porcelain'), git(f, repo, 'rev-parse', 'HEAD')]);
-      for (const key of keys) {
-        if (f.env[key] === undefined) delete process.env[key];
-        else process.env[key] = f.env[key];
-      }
-      expect(updateRegisteredUpgradeSummary(root, false)).toMatch(new RegExp(
-        `^Registered repos: 1 of 3 have pending project upgrade work \\(${stale}\\); 1 skipped\\. Preview: rh upgrade --registered\\. Apply: rh upgrade --registered --apply --expected-revision sha256:[0-9a-f]{64}$`,
-      ));
-      expect(readFileSync(f.registry, 'utf8')).toBe(registryBefore);
-      expect([current, stale].map((repo) => [worktreeSnapshot(repo), git(f, repo, 'status', '--porcelain'), git(f, repo, 'rev-parse', 'HEAD')])).toEqual(before);
-    } finally {
-      for (const key of keys) {
-        if (previous[key] === undefined) delete process.env[key];
-        else process.env[key] = previous[key];
-      }
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 120_000);
 });
 
 describe('runtime ignore rules step', () => {
@@ -753,7 +567,7 @@ describe('CodeGraph host-config retirement gate in rh install and rh update', ()
       for (const updateMode of [true, false]) {
         expect(() => runGlobalRuntimeSetup({
           cwd: root, env, plugins: ['architecture'], updateMode, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-        }), `updateMode=${updateMode}`).toThrow(/CodeGraph host-config retirement is incomplete.*bun add -g repo-harness@0\.40\.2 --no-cache && rh update --version 0\.40\.2/);
+        }), `updateMode=${updateMode}`).toThrow(/CodeGraph host-config retirement is incomplete.*fresh install in a clean host environment is required/);
       }
       for (const args of [
         ['update', '--no-cli', '--dry-run', '--json'],
@@ -762,7 +576,7 @@ describe('CodeGraph host-config retirement gate in rh install and rh update', ()
       ]) {
         const res = runCli(root, env, args);
         expect(res.status, args.join(' ')).not.toBe(0);
-        expect(res.stdout + res.stderr, args.join(' ')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
+        expect(res.stdout + res.stderr, args.join(' ')).toContain('fresh install in a clean host environment is required');
       }
       expect(snapshot()).toEqual(initial);
 
@@ -778,7 +592,7 @@ describe('CodeGraph host-config retirement gate in rh install and rh update', ()
       const markedIntact = snapshot();
       expect(() => runGlobalRuntimeSetup({
         cwd: root, env, plugins: ['architecture'], updateMode: true, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-      })).toThrow(/intact rh-recorded CodeGraph entry.*0\.40\.2/);
+      })).toThrow(/intact rh-recorded CodeGraph entry.*fresh install in a clean host environment is required/);
       expect(snapshot()).toEqual(markedIntact);
 
       // Once codex is user-edited and claude/antigravity entries are removed, rh update passes and preserves user edits and markers.

@@ -24,7 +24,6 @@ import { CLI_VERSION, formatStatus, runStatus } from './commands/status';
 import { formatDoctor, runDoctor, type DoctorPorts } from './commands/doctor';
 import { buildSetupCommand } from './commands/setup-check';
 import { buildReviewCommand } from './commands/review';
-import { buildUpgradeCommand } from './commands/upgrade-command';
 import { assertPluginCommandSelected, declareArchitectureSelection, pluginSelected, readRecordedSelection, recordedPlugins, recordedProfile } from './installer/architecture-selection';
 import { assertCommandRunsInEnvironment, declareCommandEnvironment, localOnlyCommandPaths } from './installer/command-environment';
 import { buildHerdrCommand } from './commands/herdr';
@@ -65,7 +64,7 @@ import { buildModuleCommand } from './commands/module';
 import { buildRefactorCommand } from './commands/refactor';
 import { buildRetentionCommand, type RetentionPorts } from './commands/retention';
 import { formatSecurityScan, recordReviewedFindings, runSecurityScan, SecurityReviewError } from './commands/security';
-import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
+import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
 import { formatRetiredPluginSkillPreview, formatRetiredWazaHostSurfaceEntry, installStateStatus, previewRetiredPluginSkills, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
 import { formatRetiredPiProviderPreview, planRetiredPiProvider } from './installer/pi-package';
@@ -438,8 +437,6 @@ export function buildProgram(): Command {
       if (result.exitCode === 0) {
         // Update never moves a host to Desktop by itself.
         if (!cloud && !isDesktopRuntime() && hasDesktopArchive()) result.lines.push(`[update] Desktop is available for this host. To install it: ${desktopInstallerCommand()}`);
-        result.lines.push(updateLeftoverSummary(process.cwd(), rawOpts.cli !== false));
-        result.lines.push(updateRegisteredUpgradeSummary(process.cwd(), rawOpts.cli !== false));
       }
       if (rawOpts.json === true) {
         console.log(JSON.stringify(result, null, 2));
@@ -500,7 +497,6 @@ export function buildProgram(): Command {
     mailboxClientRequest(process.env, seatMailboxKey() ?? '', request)));
   program.addCommand(buildReviewCommand(boardHost));
   program.addCommand(buildSetupCommand(CLI_PORTS.doctor));
-  program.addCommand(buildUpgradeCommand());
 
   const security = declareCommandEnvironment(program.command('security'), 'both')
     .description('Security checks for local hook and editor task configs');

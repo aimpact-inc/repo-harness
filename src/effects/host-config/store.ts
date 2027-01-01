@@ -17,7 +17,6 @@ import {
   type Sha256,
 } from '../../core/host-config/types';
 import { publishFileByRename, retryWindowsSharingRace } from '../atomic-append';
-import { INSTALL_STATE_FILE } from './install-state';
 import { isEntryIdentity, matchesRecordedEntryIdentity, observeEntryIdentity } from './whole-path';
 import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
 import { globalConfigurationPath } from '../configuration/global-configuration';
@@ -215,7 +214,7 @@ export function readLedger(paths: HostConfigPaths): HostConfigLedger {
   const { observation, bytes } = observeFile(paths.ledger);
   if (!observation.existed) return EMPTY_LEDGER;
   if (bytes === null) throw invalidState(`the ledger is not a regular file: ${paths.ledger}`);
-  return parseLedger(bytes, paths.ledger, hasInstallState(paths));
+  return parseLedger(bytes, paths.ledger);
 }
 
 function parseJson(bytes: Buffer, label: string): unknown {
@@ -248,16 +247,12 @@ function validTools(value: Record<string, unknown>): boolean {
   return new Set(keys).size === keys.length && keys.every((key) => !taken.has(key));
 }
 
-/** Refuses a ledger from before the direct-upgrade floor; without an install state, the printed upgrade first makes one. */
-function refuseOlderProtocol(value: unknown, label: string, hasInstallState: boolean): void {
+/** Refuses ledger protocols from before the direct-upgrade floor. */
+function refuseOlderProtocol(value: unknown, label: string): void {
   const protocol = isObject(value) ? value.protocol : undefined;
   if (typeof protocol === 'number' && protocol >= 1 && protocol < HOST_CONFIG_LEDGER_PROTOCOL) {
-    throw invalidState(upgradeFloorRefusal(`the ledger ${label} is protocol ${protocol}`, PACKAGE_VERSION, hasInstallState));
+    throw invalidState(upgradeFloorRefusal(`the ledger ${label} is protocol ${protocol}`, PACKAGE_VERSION));
   }
-}
-
-function hasInstallState(paths: HostConfigPaths): boolean {
-  return existsSync(join(paths.harness, INSTALL_STATE_FILE));
 }
 
 /** The floor check of one ledger without its records: a ledger that is not readable stays for the reader that needs it. */
@@ -266,13 +261,13 @@ export function assertLedgerFloor(paths: HostConfigPaths): void {
   if (bytes === null) return;
   let value: unknown;
   try { value = JSON.parse(bytes.toString('utf8')); } catch { return; }
-  refuseOlderProtocol(value, paths.ledger, hasInstallState(paths));
+  refuseOlderProtocol(value, paths.ledger);
 }
 
 /** The ledger in `bytes`, also a copy of it; `label` names the file in an error. */
-export function parseLedger(bytes: Buffer, label: string, installed = true): HostConfigLedger {
+export function parseLedger(bytes: Buffer, label: string): HostConfigLedger {
   const value = parseJson(bytes, label);
-  refuseOlderProtocol(value, label, installed);
+  refuseOlderProtocol(value, label);
   const valid = isObject(value) && value.protocol === HOST_CONFIG_LEDGER_PROTOCOL && validTextRecords(value) && validDirectoryIdentities(value)
     && validPathRecords(value) && validRetirement(value) && validTools(value) && validCodegraphRetired(value);
   if (!valid) throw invalidState(`the ledger has an invalid shape: ${label}`);

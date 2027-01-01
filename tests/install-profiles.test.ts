@@ -402,7 +402,7 @@ describe('install selection', () => {
     }, '/tmp/install-state.json')).toThrow('no valid selection');
   }));
 
-  test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: rh update changes nothing and names both upgrade commands (#4505)', (name) => withHome((env) => {
+  test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: rh update changes nothing and requires a fresh install without migration', (name) => withHome((env) => {
     PRE_FLOOR_HOSTS[name]!(env);
     writePath(join(env.HOME!, '.codex', 'agents', 'explorer.toml'), '# mine\n');
     const files = () => ['.repo-harness', '.codex', '.claude'].filter((root) => existsSync(join(env.HOME!, root))).flatMap((root) =>
@@ -415,19 +415,11 @@ describe('install selection', () => {
     expect(files()).toEqual(before);
   }), 60_000);
 
-  test('the refusal of a protocol 1 or 2 install state puts the 0.25.x steps before the bridge that refuses it (#4505)', () => {
-    const refusal = (protocol: number): string => {
-      let message = '';
-      withHome((env) => {
-        PRE_FLOOR_HOSTS[`a protocol ${protocol} install state`]!(env);
-        try { assertDirectUpgrade(env); } catch (error) { message = String(error); }
-      });
-      return message;
-    };
-    const protocol2 = `First run: bun add -g repo-harness@0.25.4 --no-cache && repo-harness update --version 0.25.4. Then run: ${FLOOR_COMMANDS.join('. Then run: ')}`;
-    expect(refusal(2)).toEndWith(protocol2);
-    expect(refusal(1)).toEndWith(`First run: bun add -g repo-harness@0.25.3 --no-cache, and its protocol 1 migration (repo-harness install --help in 0.25.3 names it). ${protocol2.replace('First', 'Then')}`);
-    for (const protocol of [3, 4]) expect(refusal(protocol)).toEndWith(`First run: ${FLOOR_COMMANDS.join('. Then run: ')}`);
+  test('every retired protocol refuses rather than invoking a historical bridge', () => {
+    for (const protocol of [1, 2, 3, 4]) withHome((env) => {
+      PRE_FLOOR_HOSTS[`a protocol ${protocol} install state`]!(env);
+      expect(() => assertDirectUpgrade(env)).toThrow('A fresh install in a clean host environment is required; no automatic migration is supported.');
+    });
   });
 
   test('a host whose interrupted change was restored through the bridge upgrades directly (#4505)', () => withHome((env) => {
@@ -463,15 +455,15 @@ describe('install selection', () => {
   }), 30_000);
 
   test('a runnable optional plugin needs an explicit selection on install and update', () => withHome((base) => {
-    // Use the real Pi plugin as an optional fixture. A 0.38.1 host without Pi
+    // Use the real Pi plugin as an optional fixture. A 0.46.0 host without Pi
     // recorded the other plugins under all. Pi is now available on this host.
     const env = withPi(base);
     const originalTier = PLUGIN_TIERS.pi;
     Object.defineProperty(PLUGIN_TIERS, 'pi', { value: 'optional' });
     try {
       const released = {
-        protocol: 5, core: { version: '0.38.1' },
-        plugins: ALL_PLUGINS.map(id => ({ id, version: '0.38.1' })),
+        protocol: 5, core: { version: '0.46.0' },
+        plugins: ALL_PLUGINS.map(id => ({ id, version: '0.46.0' })),
         selection: 'all', transaction_id: 'released', applied_at: '2026-11-29T00:00:00.000Z', previous: null,
       };
       const fresh = resolveRecordedSelection({ selection: 'all', plugins: [] }, 'both', env);
@@ -485,7 +477,7 @@ describe('install selection', () => {
       const explicit = resolveRecordedSelection({ selection: ['pi'], plugins: [] }, 'both', env);
       const plan = planInstallSelection(['pi'], explicit, current, env);
       expect(plan.install).toEqual(['pi']);
-      const installed = { ...released, plugins: [{ id: 'pi', version: '0.38.1' }], selection: ['pi'] };
+      const installed = { ...released, plugins: [{ id: 'pi', version: '0.46.0' }], selection: ['pi'] };
       writePath(installStateFixturePath(env), JSON.stringify(installed));
       const recorded = readInstallState(env)!;
       expect(resolveRecordedSelection(recorded, 'both', env)).toEqual(explicit);
@@ -1876,7 +1868,7 @@ describe('install selection', () => {
       });
       // Antigravity-only without install-state.json names antigravity and uses `--target antigravity`.
       expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(
-        /CodeGraph host-config retirement is incomplete for host \(antigravity\).*bun add -g repo-harness@0\.40\.2 --no-cache && rh update --target antigravity/,
+        /CodeGraph host-config retirement is incomplete for host \(antigravity\).*fresh install in a clean host environment is required/,
       );
 
       // Adapter-only codex without install-state.json uses `rh install --no-cli && rh update --version 0.40.2`.
@@ -1886,7 +1878,7 @@ describe('install selection', () => {
         [pathRecordKey(env, claudeSkill)]: { owner: 'product', host: 'claude', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
       });
       expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow(
-        /for host \(codex\).*bun add -g repo-harness@0\.40\.2 --no-cache && rh install --no-cli && rh update --version 0\.40\.2/,
+        /for host \(codex\).*fresh install in a clean host environment is required/,
       );
 
       // With install-state.json present, recovery uses `rh update --version 0.40.2`.
@@ -1895,10 +1887,10 @@ describe('install selection', () => {
       const ledgerBefore = readFileSync(hostConfigPaths(env).ledger);
       expect(() => assertCodegraphRetirementGate(env, 'codex')).not.toThrow();
       expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(
-        /for host \(claude\).*bun add -g repo-harness@0\.40\.2 --no-cache && rh update --version 0\.40\.2/,
+        /for host \(claude\).*fresh install in a clean host environment is required/,
       );
       expect(() => assertCodegraphRetirementGate(env, 'both')).toThrow(
-        /for hosts \(claude, antigravity\).*bun add -g repo-harness@0\.40\.2 --no-cache && rh update --version 0\.40\.2/,
+        /for hosts \(claude, antigravity\).*fresh install in a clean host environment is required/,
       );
       expect(readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);
 
@@ -1931,9 +1923,9 @@ describe('install selection', () => {
       const beforeClaudeSettings = readFileSync(claudeSettings);
       const beforeAntigravity = readFileSync(antigravityMcp);
 
-      expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow(/for host \(codex\).*intact rh-recorded CodeGraph entry.*0\.40\.2/);
-      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*intact rh-recorded CodeGraph entry.*0\.40\.2/);
-      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(/for host \(antigravity\).*intact rh-recorded CodeGraph entry.*0\.40\.2/);
+      expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow(/for host \(codex\).*intact rh-recorded CodeGraph entry.*fresh install in a clean host environment is required/);
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*intact rh-recorded CodeGraph entry.*fresh install in a clean host environment is required/);
+      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(/for host \(antigravity\).*intact rh-recorded CodeGraph entry.*fresh install in a clean host environment is required/);
       expect([readFileSync(codexConfig), readFileSync(claudeJson), readFileSync(claudeSettings), readFileSync(antigravityMcp)])
         .toEqual([beforeCodex, beforeClaudeJson, beforeClaudeSettings, beforeAntigravity]);
 
@@ -1977,19 +1969,19 @@ describe('install selection', () => {
         expect.unreachable('expected malformed codex config to fail closed');
       } catch (error) {
         expect(String(error)).toContain('for host (codex)');
-        expect(String(error)).toContain('0.40.2');
+        expect(String(error)).toContain('fresh install in a clean host environment is required');
         expect(String(error)).not.toContain('sk-FAKE');
       }
 
       if (process.platform !== 'win32') {
         rmSync(targetClaude);
-        expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*dangling symlink.*0\.40\.2/);
+        expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*dangling symlink.*fresh install in a clean host environment is required/);
 
         const outsideMcp = join(home, 'outside-mcp.json');
         writePath(outsideMcp, readFileSync(antigravityMcp, 'utf8'));
         rmSync(antigravityMcp);
         symlinkSync(outsideMcp, antigravityMcp);
-        expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(/for host \(antigravity\).*0\.40\.2/);
+        expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(/for host \(antigravity\).*fresh install in a clean host environment is required/);
       }
     });
 
@@ -2016,13 +2008,13 @@ describe('install selection', () => {
 
       // Unlinked ~/.claude.json alias directs rh config restore <recorded target> before rh update --version 0.40.2.
       rmSync(claudeJson);
-      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/rh config restore .*&& rh update --version 0\.40\.2/);
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/review the recorded configuration paths .*fresh install in a clean host environment is required/);
 
       if (process.platform !== 'win32') {
         // Dangling symlink pointing to deleted target directs repairing/removing the symlink and rh config restore before bridge update.
         rmSync(aliasTarget);
         symlinkSync(aliasTarget, claudeJson);
-        expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/repair or remove the dangling symlink.*rh config restore .*&& rh update --version 0\.40\.2/);
+        expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/dangling symlink.*review the recorded configuration paths .*fresh install in a clean host environment is required/);
       }
     });
 
@@ -2031,7 +2023,7 @@ describe('install selection', () => {
       // The cloud profile waives the missing marker of a host without a CodeGraph record.
       openHostConfigGate({ env }).apply([{ path: join(home, '.claude', 'settings.json'),
         fragments: [{ owner: 'core', selector: 'statusLine', kind: 'add', strategy: jsonFragment, value: { type: 'command', command: 'echo hi' } }] }]);
-      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*0\.40\.2/);
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*fresh install in a clean host environment is required/);
       expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).not.toThrow();
       // Even on cloud profile, a recorded CodeGraph fragment disables the missing-marker waiver and fails closed.
       const claudeJson = join(home, '.claude.json');
@@ -2039,7 +2031,7 @@ describe('install selection', () => {
       openHostConfigGate({ env }).apply([
         { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
       ]);
-      expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).toThrow(/for host \(claude\).*missing retirement marker codegraph_retired\.claude.*0\.40\.2/);
+      expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).toThrow(/for host \(claude\).*missing retirement marker codegraph_retired\.claude.*fresh install in a clean host environment is required/);
     });
 
     // Cloud-profile install with a recorded Codex CodeGraph fragment and absent ~/.codex/config.toml fails closed before any write.
@@ -2056,7 +2048,7 @@ describe('install selection', () => {
         encoding: 'utf8',
       });
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toMatch(/for host \(codex\).*missing retirement marker codegraph_retired\.codex.*rh config restore .*0\.40\.2/);
+      expect(result.stderr).toMatch(/for host \(codex\).*missing retirement marker codegraph_retired\.codex.*review the recorded configuration paths .*fresh install in a clean host environment is required/);
       expect(readFileSync(ledgerPath)).toEqual(ledgerBefore);
       expect(existsSync(installProfileStatePath(env))).toBe(false);
       expect(existsSync(join(home, '.claude'))).toBe(false);

@@ -19,7 +19,7 @@ import {
 } from "../src/cli/installer/global-context";
 import { REPORTING_PRESETS } from "../src/core/host-config/reporting-languages";
 import { AntigravityHooksPathError, openHostConfigGate } from "../src/effects/host-config/gate";
-import { legacySections } from "../scripts/check-released-managed-values";
+import { legacySections } from "./helpers/released-sections";
 import { releasedRulesBlock } from "./helpers/upgrade-fixtures";
 import { insertMarkedBlock, removeMarkedBlock } from "../src/core/host-config/marked-block";
 import { isReleasedGlobalRulesSection } from "../src/effects/upgrade/released-values";
@@ -191,35 +191,35 @@ describe("global working rules distribution", () => {
     expect(merged.content).toBe(duplicated);
   });
 
-  const releasedTemplate = readFileSync(join(ROOT, "tests/fixtures/global-rules/released-v0.41.0-template.md"), "utf-8").replace(/\r\n/g, "\n");
+  const releasedTemplate = readFileSync(join(ROOT, "tests/fixtures/global-rules/released-v0.46.0-template.md"), "utf-8").replace(/\r\n/g, "\n");
   const released = new Map(legacySections(releasedTemplate.match(/```md\n([\s\S]*?)\n```/)![1]!));
 
-  test("the tracked v0.41.0 template contains only release-ledger sections", () => {
+  test("the tracked v0.46.0 template contains only release-ledger sections", () => {
     expect(released.has(`# ${SHIPPED_GLOBAL_RULES_H1}`)).toBe(true);
     for (const [heading, text] of released) expect(isReleasedGlobalRulesSection(heading, text), heading).toBe(true);
   });
 
-  test.each([false, true])("syncs a v0.41.0 file with its original reporting language and copies only edits (edited=%s)", (edited) => {
+  test.each([false, true])("syncs a v0.46.0 file with its original reporting language and copies only edits (edited=%s)", (edited) => {
     withTempRepo("rh-released-global-rules", (fixture) => {
       const templatePath = join(fixture, TEMPLATE_PATH);
       mkdirSync(join(fixture, "docs/reference-configs"), { recursive: true });
-      writeFileSync(templatePath, releasedTemplate);
+      writeFileSync(templatePath, releasedTemplate.replace("Rule 0: You may spend", "Rule 0: You can spend"));
+      writeFileSync(join(fixture, "docs/reference-configs/harness-workflow.md"), readFileSync(join(ROOT, "docs/reference-configs/harness-workflow.md")));
       const language = { preset: "en", instruction: "Use English to report to user." } as const;
       const oldBlock = releasedRulesBlock(language);
-      const newBlock = renderGlobalRulesBlock(ROOT, language);
-      expect(oldBlock).toContain("## Peer Harness Collaboration");
-      expect(newBlock).not.toContain("## Peer Harness Collaboration");
+      const newBlock = renderGlobalRulesBlock(fixture, language);
+      expect(oldBlock).not.toBe(newBlock);
 
       const home = join(fixture, "home");
       const target = globalContextPath(home, "codex");
       mkdirSync(join(home, ".codex"), { recursive: true });
       const prefix = "# Personal rules\n\n";
       const suffix = "\n## Personal notes\n";
-      const sourceBlock = edited ? oldBlock.replace("## Peer Harness Collaboration", "## My peer collaboration rules") : oldBlock;
+      const sourceBlock = edited ? oldBlock.replace("## Code Ownership", "## My code ownership rules") : oldBlock;
       const original = prefix + sourceBlock + suffix;
       writeFileSync(target, original);
 
-      const plan = preflightGlobalContextRefresh(ROOT, home, ["codex"], undefined);
+      const plan = preflightGlobalContextRefresh(fixture, home, ["codex"], undefined);
       expect(plan.files[0]?.outcome).toBe("write");
       const applied = applyGlobalContextRefresh(plan, home);
       expect(applied.status).toBe("ok");
@@ -233,17 +233,18 @@ describe("global working rules distribution", () => {
         expect(applied.detail).toContain(copy);
       }
       const inode = lstatSync(target).ino;
-      expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ["codex"], undefined), home).detail).toBe(`unchanged:${target}`);
+      expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(fixture, home, ["codex"], undefined), home).detail).toBe(`unchanged:${target}`);
       expect(lstatSync(target).ino).toBe(inode);
     });
   });
 
   test("replaces a released legacy rules copy and keeps an edited one", () => {
-    const shipped = ["# Global Working Rules", ...MOVED_SECTIONS.map((title) => `## ${title}`)];
+    const ownedSections = ["Sufficiency and Stop Boundaries", "Progressive Due Diligence"];
+    const shipped = ["# Global Working Rules", ...ownedSections.map((title) => `## ${title}`)];
     const existing = `${shipped.map((heading) => released.get(heading)).join("\n\n")}\n`;
     const merged = mergeManagedBlock(existing, zhBlock(), ROOT);
     expect(formatGlobalContextWrite(AGENTS_PATH, existing, merged)).toBe(
-      `migrated-legacy:${AGENTS_PATH} (replaced: Global Working Rules, ${MOVED_SECTIONS.join(", ")}; kept user sections: none)`,
+      `migrated-legacy:${AGENTS_PATH} (replaced: Global Working Rules, ${ownedSections.join(", ")}; kept user sections: none)`,
     );
     expect(merged.content).toBe(zhBlock());
     expect(inspectGlobalContext(merged.content + "\n" + workflow, ROOT).state).toBe("managed-current");

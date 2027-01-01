@@ -57,7 +57,7 @@ use. `rh config diff <path>` prints rh's fragments of one file by hash;
 `--show-values` adds only text that the ledger proves rh wrote, and prints any other
 value as `<user value, N bytes, sha256:...>`. `rh config restore <path> [--owner
 <id>]` reverts one file, or one owner's fragments, with the same actions and exit
-codes as uninstall. `rh init` and `rh upgrade` record the repository files that they
+codes as uninstall. `rh init` records the repository files that they
 write in a repository ledger in `~/.repo-harness/config/repos/<key>/`, one per clone.
 They do not edit hooks in a repository's `.claude/settings.json` or
 `.codex/hooks.json`; `rh setup check` reports a file that still holds rh hook commands. `rh config restore
@@ -99,109 +99,11 @@ to refresh the external Mermaid skill during an update.
 Repo-local workflow refresh stays on `rh init`; `setup check
 --check-updates` remains the read-only advisory surface.
 
-`rh upgrade` checks retired files in the current Git repository and
-home. It writes nothing by default. `--json` lists each item with ownership and
-proof. `--scope project|global|all` limits the check. Check exits 1 when it finds
-leftovers. `setup check` and a successful `update` print one
-count and the upgrade command. Update does not run cleanup.
-
-`upgrade --apply` also refreshes old owned copies of still-shipped skills from
-this package. It keeps changed copies.
-Update continues to report counts only. This puts destructive changes and copy
-replacement under the same explicit, backed-up transaction.
-
-The check knows the files that releases from 0.38.0 onward wrote. It does not
-list a leftover of an older release. The third-party `codex@openai-codex` Claude plugin and user rule lines in
-`~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` are always report-only.
-
-Project items without ownership proof stay report-only. An operator records a
-decision with `rh upgrade decide --keep|--remove <paths...>`. The
-command accepts only current project report items. It writes the tracked file
-`.ai/harness/upgrade-decisions.json` (`version: 1`; `path`, `decision`,
-`contentHash` per entry) and deletes nothing. A decision applies only while the
-current content hash matches. A changed file is reported again as a stale
-decision. `keep` moves the item to `operatorKept`; it no longer counts as a
-leftover. `remove` is valid only for a regular file that is not a document with
-a retired-path reference. `upgrade --scope project --apply` then removes it
-through the run's project backup. An invalid decision file
-fails the project upgrade.
-
-`upgrade --apply` backs up eligible targets and checks ownership again before
-removal. It keeps current global typed adapters, sibling user hooks, changed
-files, and files without proof. Apply exits 1 on failure and restores its target
-snapshots. A completed run deletes its project copies. Global backup manifests
-list original paths; a global backup needs manual target replacement from each snapshot.
-Do not overlay directory contents. Restore symlinks verbatim.
-
-Global upgrade backups stay in `~/.repo-harness/transactions/install-*`.
-The upgrade transaction uses `beginInstallHostTransaction(..., { retainBackup: true })`.
-It keeps these backups after success or rollback. The tool never deletes these
-retained backups. The user must remove old backups when they are no longer needed.
-
-`rh upgrade --registered` runs the project refresh for every repo in
-the registry. It reads one registry snapshot and never scans directories. The
-default is a preview. It prints the registry revision and, for each repo, the
-`init` refresh operations, the project upgrade items and the operator-kept
-items. A repo that is not ready is skipped with one reason: `path_missing`,
-`path_unreadable`, `not_primary_checkout`, `not_adopted`,
-`default_branch_unknown` (no valid `worktree_strategy.base_branch`),
-`not_default_branch`, `dirty_worktree` or `git_probe_failed`. The managed
-worktree sweep has no preview; it runs only on apply. Apply with the revision
-from the preview:
-
-```sh
-rh upgrade --registered --apply --expected-revision sha256:REPLACE_WITH_PREVIEW_DIGEST
-```
-
-A changed registry refuses the whole apply with exit 2. Apply checks each repo
-again just before its first write. It then runs the `init` refresh transaction,
-`upgrade --scope project --apply` and the managed worktree sweep. A failed repo does not stop or roll back
-the other repos. The `init` refresh updates the repo's registry row, so preview
-again before the next apply. Without `--pr` the command never commits, pushes
-or opens a PR.
-
-`rh upgrade --registered --apply --pr --expected-revision <digest>` does not
-write the primary checkout. A repo that is ready, or skipped only as
-`dirty_worktree` or `not_default_branch`, is refreshed in the temporary
-worktree `<managed worktree root>/harness-refresh.<repo>` on the branch
-`repo-harness/refresh`. Git resolves the fetch URL and every push URL of
-`origin` (after `insteadOf`, `pushInsteadOf` and `remote.origin.pushurl`).
-All of them must name the same github.com repository, else the repo is skipped
-with `remote_target_mismatch`. Its detail names each URL only by its
-owner/name, or as "a non-github.com URL", so a token in a URL is not printed.
-Each `gh` call gets that repository as `--repo`, and
-the caller's `GH_REPO` and `GH_HOST` do not reach `gh`. Only an open PR whose
-head is that repository counts; more than one such PR skips the repo with
-`refresh_pr_ambiguous`. The command fetches `origin/<base_branch>` and
-makes the worktree from it. The base branch must be the one that the policy at
-`origin/<base_branch>` names. When the refresh changes tracked files, the
-command makes one commit `chore(harness): refresh repo-harness files for
-<version>`, pushes the branch and opens its PR with `gh`. When a PR of the
-branch is open, the push updates it, and the command sets only its title. When
-the remote branch already holds the same tree on the same base, it pushes
-nothing. When the base needs no refresh but a refresh PR is still open, the
-command reports that PR and does not close it. It then removes the worktree and
-the local branch while the branch still points at the commit that this run
-created; otherwise it leaves the branch and fails the repo. It never merges.
-The run creates the local `repo-harness/refresh` branch only when no such
-branch exists; an existing branch, of another run or of the operator, skips
-the repo with `refresh_branch_exists`. A worktree path that exists fails the
-repo. Both errors give the `git worktree remove` and `git branch -D`
-commands. When `git worktree add` fails after it registered the worktree on the
-branch, the run removes that worktree before it deletes the branch. A remote `repo-harness/refresh` with a commit that is not a refresh
-commit by the current git author skips the repo with `refresh_branch_foreign`;
-the push has a lease on the inspected commit. The other `--pr` skips are
-`no_origin_remote`, `fetch_failed`, `push_failed` and `pr_failed`. The managed
-worktree sweep and the legacy worktree cleanup do not run with `--pr`. The
-preview shows for each repo whether `--pr` can refresh it.
-
-`--json` prints one object with `revision`, `apply`, `exitCode` and `repos`,
-plus `pr` for a `--pr` apply. Each repo has `path` and `status` (`ready`,
-`applied`, `skipped` or `failed`), plus `reason`, `detail`, `pending`, `init`,
-`upgrade`, `sweep`, `prRefresh`, `refresh` or `error` when they apply. Preview
-exits 1 when a repo has pending work or failed. Apply exits 1 when a repo
-failed or was skipped as `fetch_failed`, `push_failed` or `pr_failed`. A successful `update` prints one read-only line with the
-number of registered repos that have pending project upgrade work.
+Install and update use the same current-runtime reconciliation. The project PM
+reviews historical project records and distils durable intent into the
+whiteboard, feature tree and ADRs before retiring obsolete data. Unknown or
+user-edited files stay. Global reconciliation does not bulk-write registered
+checkouts, sweep legacy worktrees, or open refresh PRs.
 
 The cross-review skill is **harness-owned**; its routing source lives in
 `assets/skills/repo-harness-cross-review/`. It routes to `rh board review` for
