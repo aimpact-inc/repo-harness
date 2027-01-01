@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { bbsContext, bbsHome, bbsMatch, createBbsJournal } from '../../src/core/board/bbs';
-import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
+import { historicalOrchestratorAddress, historicalOrchestratorLabels } from '../helpers/mailbox-service-fixture';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { createConversationReader, recordBoundWorkerStart } from '../../src/effects/board/mailbox-conversation';
@@ -2437,9 +2437,9 @@ console.log(JSON.stringify({ id: 100 }));
       for (const item of [{ issue: '11' }, { pr: '12' }, { issue: '11', pr: '12' }]) {
         const launch = { repositoryId: pane.repository_id, ...item };
         const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), {
-          ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1', ...launchMailboxAddress('orchestrator', launch),
+          ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1', ...historicalOrchestratorAddress(launch.repositoryId),
         });
-        const labeled = { ...terminal, labels: seatLabels('orchestrator', launch) };
+        const labeled = { ...terminal, labels: historicalOrchestratorLabels(launch) };
         writeHcConfig(fakes.hcConfig, { terminals: [labeled] });
         await bindHost(socketPath, orch);
         const { key } = await rpcOk<Grant>(socketPath, supervisor, grant);

@@ -539,9 +539,11 @@ acceptance reviews run in Herdr seats.
   is installed byte-for-byte.
 - Codex: `~/.codex/agents/<agent>.toml` — generated deterministically from the
   same packaged `.md`; there is no second authored copy for Codex.
-- The fleet holds sub-agent roles only. The orchestrator seat is not a fleet
-  role: `rh seats argv orchestrator` prints its launch argv from the
-  `seats` section of `~/.repo-harness/config.json`.
+- The fleet holds sub-agent roles only. The project PM is a configured logical
+  Bot, not a native Orchestrator or Council seat. Reconcile historical bindings
+  through the existing cutover path; there is no fresh launch for either role.
+  Only an already-bound historical pane can use `rh seats input-checked` to
+  settle its actual pending owner input before cutover, never to start a seat.
 
 ### `.md` -> `.toml` mapping
 

@@ -271,7 +271,6 @@ describe('seat launch mailbox binding', () => {
       return result.stderr;
     };
     refused(WORKER, '45');
-    refused('orchestrator');
     expect(existsSync(join(home, '.repo-harness', 'mailbox'))).toBe(false);
 
     mkdirSync(join(home, '.repo-harness', 'mailbox'), { recursive: true });

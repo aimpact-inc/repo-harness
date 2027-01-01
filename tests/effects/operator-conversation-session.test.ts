@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileS
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
+import { historicalOrchestratorAddress, historicalOrchestratorLabels } from '../helpers/mailbox-service-fixture';
 import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
 import * as reset from '../../src/core/board/seats-dispatch/seat-reset';
 import type { MailboxHost } from '../../src/core/board/mailbox-wake';
@@ -82,11 +83,11 @@ function fixture(host: MailboxHost, role: 'worker' | 'orchestrator' = 'worker', 
   }
   const runtime = host === 'antigravity' ? 'agy' : host;
   const worker = role === 'worker';
-  const seat = worker ? host === 'claude' ? 'worker-opus-high' : 'worker-astra-medium' : role;
+  const seat = host === 'claude' ? 'worker-opus-high' : 'worker-astra-medium';
   const launch = { repositoryId: '42', parent: '10', ...item };
   const terminal = {
     state: 'live', address: 't8', name: null, turn: 18, cwd, pid: 200,
-    labels: { ...seatLabels(seat, launch) },
+    labels:worker?{ ...seatLabels(seat, launch) }:historicalOrchestratorLabels(launch),
     status: { state: 'working', app: host === 'claude' ? 'claude-code' : host },
     foreground: { pid: 201, name: host === 'pi' ? 'node' : runtime, argv: [launchedProgram(runtime)], cwd },
   };
@@ -98,7 +99,7 @@ function fixture(host: MailboxHost, role: 'worker' | 'orchestrator' = 'worker', 
     repoRoot, repositoryId: '42', isCurrent: () => true,
     env: { HOME: home, PATH: bin },
     target: { host, native_session_id: native, hc_address: 't8',
-      seat: { ...launchMailboxAddress(seat, launch)!, assignment_id: 'assigned-9', session_id: 'session-12' } },
+      seat: { ...(worker?launchMailboxAddress(seat, launch)!:historicalOrchestratorAddress(launch.repositoryId)), assignment_id: 'assigned-9', session_id: 'session-12' } },
   };
   const calls = join(home, 'calls');
   const get = join(home, 'terminal');
