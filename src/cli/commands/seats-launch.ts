@@ -35,14 +35,13 @@ import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/bo
 import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/seats-dispatch/pi-fleet-roles';
 import { PiShellError, assertPiShell } from '../../effects/board/seats-dispatch/pi-shell';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
-import { CouncilConsultError } from '../../core/board/seats-dispatch/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/seats-dispatch/pi-seat-startup';
 import { SEAT_POOL_REASONS, piUltraSeatRestriction, seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/seats-dispatch/pi-seat-startup';
 import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
-import { SeatsCommandError, checkOwnerException, launchMailboxAddress, panePrefix, seatCliArgv, seatCosignMode, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
+import { SeatsCommandError, checkOwnerException, launchMailboxAddress, panePrefix, seatCliArgv, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, installedPiProviderExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
 import { confirmCodexRestrictedFolderStartup, type CodexSeatStartupOptions } from '../../effects/board/seats-dispatch/codex-seat-startup';
 
@@ -108,6 +107,8 @@ async function installedPiSubagentsExtension(env: NodeJS.ProcessEnv, cwd: string
   return undefined;
 }
 
+export const ORCHESTRATOR_SEAT_RETIRED_MESSAGE = 'The orchestrator seat is retired and cannot be launched. Use the project PM Bot instead; for existing projects with historical orchestrator state, run rh operator pm cutover.';
+
 /** The launch and the effective seat config that it starts. */
 export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, env: NodeJS.ProcessEnv, cwd: string,
   { planned, preflight, terminal = 'new', prepareFleet = true, checkAvailability = false, configuredOverride, providerUnavailable, platform = process.platform, startedAtMs }: {
@@ -120,6 +121,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   readonly effective: SeatConfigV1; readonly effectiveId: SeatId; readonly modeKnown: boolean;
 }> {
   const id = seatId(seat);
+  if (id === 'orchestrator') throw new SeatsCommandError('seat_retired', ORCHESTRATOR_SEAT_RETIRED_MESSAGE);
   const resolvedSeats = configuredSeats(env, preflight?.probes, preflight?.agyProbe);
   const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes, agy_probe: resolvedAgyProbe } = resolvedSeats;
   const configured = configuredOverride ?? getSeatConfig(seats, id);
@@ -231,7 +233,6 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
     codexReviewCwd, startedAtMs: effectiveStartedAtMs, routeClass: preflight?.routeClass, unsetMailboxKey: labelSet === undefined, mailboxCliArgv: seatCliArgv(),
-    cosign: seatCosignMode(id, labels),
   });
   const argv = [...launch.argv];
   if (terminal === 'existing' && effective.runtime !== 'agy' && effective.runtime !== 'codex') {
@@ -413,7 +414,7 @@ export function openSeatTab(
 /** The structured error line of the seat launch commands. */
 export function writeLaunchError(error: unknown): void {
   const code = error instanceof SeatsCommandError || error instanceof ClaudeAgentTypesError || error instanceof PiFleetRolesError || error instanceof PiShellError || error instanceof SeatPaneNameError
-    || error instanceof RepoHarnessRegistryStrictError || error instanceof SeatsConfigMigrationRequiredError || error instanceof CouncilConsultError
+    || error instanceof RepoHarnessRegistryStrictError || error instanceof SeatsConfigMigrationRequiredError
     || error instanceof SeatsConfigurationError || error instanceof AgySeatSettingsError
     || error instanceof AntigravityHooksPathError || error instanceof HerdrSpaceMissingError ? error.code : 'seat_launch_failed';
   process.stderr.write(`${JSON.stringify({ ok: false, error: code, message: (error as Error).message,

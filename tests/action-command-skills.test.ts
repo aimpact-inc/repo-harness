@@ -14,7 +14,6 @@ const TARGET_CANONICAL_PACKAGES = [
   "repo-harness-product",
   "repo-harness-check",
   "repo-harness-architecture",
-  "repo-harness-cross-review",
   "merge-gate",
 ];
 
@@ -23,8 +22,6 @@ const TARGET_FACADE_KIND_PACKAGES = [
   "repo-harness-check",
   "repo-harness-product",
   "repo-harness-feature-tree",
-  "repo-harness-issue-flow",
-  "repo-harness-autopilot",
   "repo-harness-cloud-bridge",
   "repo-harness-architecture",
   "repo-harness-archimap",
@@ -32,9 +29,6 @@ const TARGET_FACADE_KIND_PACKAGES = [
   // Post-cutover addition: the testing router, sourced from
   // assets/skills/repo-harness-test, projected to both hosts by core.
   "repo-harness-test",
-  // The explicit-invoke seat skills, projected to Claude only by the peer-runtime plugin.
-  "repo-harness-orchestrator",
-
 ];
 
 function readCommand(name: string): string {
@@ -181,36 +175,6 @@ describe("repo-harness action command skills", () => {
     expect(product).not.toContain("references/sprint.md");
   });
 
-  test("issue-flow routes integrator merges through publication merge and handles each exit code", () => {
-    const skill = readSkillPackage("repo-harness-issue-flow");
-    const coordinatorGh = readReference("repo-harness-issue-flow", "coordinator-gh.md");
-    const orchestrator = readReference("repo-harness-issue-flow", "orchestrator.md");
-    const board = readReference("repo-harness-issue-flow", "board.md");
-    const templates = readReference("repo-harness-issue-flow", "templates.md");
-
-    for (const text of [skill, coordinatorGh, orchestrator, board]) expect(text).toContain("rh publication merge");
-    expect(skill).toContain("rh seats argv orchestrator");
-    expect(skill).toContain("publication.acceptance_merge");
-    for (const code of ["acceptance_merge_off", "publication_policy_invalid", "merge_outcome_unknown", "provider_rejected"]) {
-      expect(coordinatorGh).toContain(code);
-    }
-    expect(coordinatorGh).toMatch(/\| 0 \|[\s\S]*\| 3 \|[\s\S]*\| 4 \|[\s\S]*\| 5 \|[\s\S]*\| 6 \|/);
-    expect(templates).toContain("Merge SHA:");
-    for (const text of [skill, coordinatorGh, orchestrator, board, templates]) expect(text).not.toContain("gh pr merge");
-  });
-
-  test("issue-flow child template carries an architecture slice of the capability document", () => {
-    const templates = readReference("repo-harness-issue-flow", "templates.md");
-
-    expect(templates).toContain("## Architecture slice");
-    expect(templates).toContain("flowchart LR");
-    expect(templates).toMatch(/classDef target [^\n]*/);
-    expect(templates).toMatch(/class p1_component_[a-z0-9_]+ target/);
-    expect(templates).toContain("entrypoint.action-commands.selection-projection");
-    expect(templates).toMatch(/`[a-z0-9/.-]+\.ts#[A-Za-z][A-Za-z0-9]*`/);
-    expect(templates).toMatch(/\/blob\/<sha>\/docs\/architecture\/modules\/<domain>\/<capability>\.md/);
-  });
-
   test("archimap node links resolve relative to the map directory", () => {
     const template = readFileSync(join(SKILLS_ROOT, "repo-harness-archimap", "assets", "template.html"), "utf-8");
     // measure.ts reports docs/architecture/modules/... from the repository root. The map links
@@ -251,121 +215,6 @@ describe("repo-harness action command skills", () => {
     expect(String(failure?.stderr)).toContain("--model is required");
   });
 
-  test("issue-flow board keeps a closed comment set with the plan kind", () => {
-    const board = readReference("repo-harness-issue-flow", "board.md");
-
-    expect(board).toContain("| `plan` | Parent issue | Coordinator |");
-    expect(board).toContain("Seat-only comment kinds");
-    for (const kind of ["plan", "decision", "scope change", "unblocked"]) {
-      expect(board).toContain("`" + kind + "`");
-    }
-    expect(board).toContain("only when the coordinator confirms it");
-    // `issue claim` is seat-only and the coordinator posts it for each
-    // dispatched worker. The no-coordinator self-claim rule is deleted, so
-    // the board must no longer offer `Coordinator: none`.
-    expect(board).toContain("A claim from anyone else is a request");
-    expect(board).toContain("`author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`");
-    expect(board).not.toContain("Coordinator: none");
-    expect(board).not.toContain("No coordinator on the parent");
-    expect(board).toContain("Status: released");
-    expect(board).toContain("Prior claim");
-    for (const status of ["unclaimed", "unclaimed · waits for #n", "writer <agent> · active", "writer <agent> · PR #p", "merged"]) {
-      expect(board).toContain(status);
-    }
-  });
-
-  test("issue-flow templates carry the plan, the claim fields and the parent status values", () => {
-    const templates = readReference("repo-harness-issue-flow", "templates.md");
-
-    for (const field of ["repo-harness plan", "Coordinator:", "Baseline: main@<sha>", "Supersedes:", "src/core/board/plan-block.ts"]) {
-      expect(templates).toContain(field);
-    }
-    // The plan template is the authoring source of the plan block, so its example must decode with the current protocol.
-    const planSection = templates.slice(templates.indexOf("\n### plan\n"), templates.indexOf("\n### handoff\n"));
-    expect(() => decodePlanBlock(planSection)).not.toThrow();
-    for (const field of ["Status:", "Role:", "Agent:", "Branch:", "Scope:", "Not in scope:", "Prior claim:"]) {
-      expect(templates).toContain(field);
-    }
-    // The logical PM and native worker share the existing claim protocol.
-    // A coordinator posts dispatched worker claims; unqualified claims are
-    // requests. A logical PM display marker alone grants no authority.
-    expect(templates).toContain("The coordinator posts each dispatched worker claim");
-    expect(templates).toContain("`author_association` is `OWNER`, `MEMBER`, or `COLLABORATOR`; anyone else's claim is a request");
-    expect(templates).toContain("current project registration and exact dispatch receipts still decide its authority");
-    expect(templates).toContain("Missing required fields");
-    expect(templates).toContain("release with `Status: released` and repost cleanly");
-    expect(templates).not.toContain("Coordinator: none");
-    for (const status of ["unclaimed", "unclaimed · waits for #n", "writer <agent> · active", "writer <agent> · PR #p", "merged", "待认领", "待认领 · 等待 #n 合并"]) {
-      expect(templates).toContain(status);
-    }
-  });
-
-  test("issue-flow links the review rules and preserves claim and publication authority", () => {
-    const orchestrator = readReference("repo-harness-issue-flow", "orchestrator.md");
-    const worker = readReference("repo-harness-issue-flow", "worker.md");
-    const acceptor = readReference("repo-harness-issue-flow", "acceptor.md");
-
-    expect(orchestrator).toContain("[route labeling test](coordinator-gh.md#21-route-labeling-test)");
-    // The worker reads the coordinator-posted claim and never posts its own.
-    expect(worker).toContain("The coordinator claims the writer role for you");
-    expect(worker).toContain("Do not post a claim of your own");
-    expect(worker).toContain("Without a claim that names you, do not start");
-    expect(worker).not.toContain("Coordinator: none");
-    expect(worker).toContain("Status: released");
-
-    expect(acceptor).toContain("rh review publish --pr <n> --receipt <path> --seat <gatekeeper|reviewer>");
-    expect(acceptor).toContain("repo-harness-review-publish-receipt");
-    expect(acceptor).toContain("review_publish_unknown");
-    expect(acceptor).toContain("model_relation");
-    const flat = (text: string) => text.replace(/\s+/g, " ");
-    expect(flat(acceptor)).toContain("fix_delta_files");
-    for (const file of ["AGENTS.md", "CLAUDE.md"]) {
-      const rootDoc = flat(readFileSync(join(ROOT, file), "utf8"));
-      expect(rootDoc).toContain("(assets/skills/repo-harness-issue-flow/references/acceptor.md#1-who-accepts)");
-      expect(rootDoc).toContain("(assets/skills/repo-harness-issue-flow/references/acceptor.md#22-rounds)");
-      expect(rootDoc).toContain("(assets/skills/repo-harness-issue-flow/references/acceptor.md#3-findings)");
-      expect(rootDoc).toContain("(assets/skills/repo-harness-issue-flow/references/orchestrator.md#94-auto-pilot-mode)");
-      expect(rootDoc).not.toContain("fix_delta_files");
-    }
-    const issueFlowSkill = flat(readSkillPackage("repo-harness-issue-flow"));
-    expect(issueFlowSkill).toContain("(references/acceptor.md#1-who-accepts)");
-    expect(issueFlowSkill).toContain("(references/acceptor.md#22-rounds)");
-    expect(issueFlowSkill).toContain("(references/acceptor.md#3-findings)");
-    expect(issueFlowSkill).toContain("(references/orchestrator.md#94-auto-pilot-mode)");
-    expect(issueFlowSkill).not.toContain("fix_delta_files");
-    const flowDoc = flat(readFileSync(join(ROOT, "docs/reference-configs/agentic-development-flow.md"), "utf8"));
-    expect(flowDoc).toContain("(../../assets/skills/repo-harness-issue-flow/references/acceptor.md#1-who-accepts)");
-    expect(flowDoc).toContain("(../../assets/skills/repo-harness-issue-flow/references/acceptor.md#22-rounds)");
-    expect(flowDoc).toContain("(../../assets/skills/repo-harness-issue-flow/references/acceptor.md#3-findings)");
-    expect(flowDoc).toContain("(../../assets/skills/repo-harness-issue-flow/references/orchestrator.md#94-auto-pilot-mode)");
-    expect(flowDoc).not.toContain("fix_delta_files");
-    expect(flat(orchestrator)).not.toContain("fix_delta_files");
-    expect(flat(orchestrator)).toContain("(acceptor.md#1-who-accepts)");
-    expect(flat(orchestrator)).toContain("(acceptor.md#22-rounds)");
-    expect(flat(acceptor)).toContain("A `FAIL` has at least one P0 or P1 finding. A P2 and a P3 do not block a merge: a `PASS` record carries them in the review record. Rule 3 decides what follows a `FAIL` in round 2. A merge always needs a `PASS` record.");
-  });
-
-  test("issue-flow links the coordinator and local orchestrator references", () => {
-    const skill = readSkillPackage("repo-harness-issue-flow");
-    const orchestrator = readReference("repo-harness-issue-flow", "orchestrator.md");
-
-    expect(skill).toContain("references/coordinator-gh.md");
-    expect(skill).toContain("references/orchestrator.md");
-    expect(orchestrator).not.toContain("acceptance_merge_off");
-  });
-
-  test("repo-harness-autopilot requires owner-local authority", () => {
-    const skill = readSkillPackage("repo-harness-autopilot");
-    const frontmatter = skill.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
-
-    expect(frontmatter).toContain("name: repo-harness-autopilot");
-    expect(frontmatter).toContain("disable-model-invocation: true");
-    expect(skill).toContain("Bot entrypoint. Explicit invoke only.");
-    expect(skill).toContain("Only the owner's explicit local instruction");
-    expect(skill).toContain("owner's own words typed in this session");
-    expect(skill).toContain("Never call `rh publication merge`");
-  });
-
   test("cloud-bridge keeps its trigger metadata and credential guidance", () => {
     const skill = readSkillPackage("repo-harness-cloud-bridge");
     const frontmatter = skill.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
@@ -378,20 +227,7 @@ describe("repo-harness action command skills", () => {
     expect(skill).toContain("Keychain");
   });
 
-  test("issue-flow keeps the event IDs and owner authorization limits", () => {
-    const flat = (text: string) => text.replace(/\s+/g, " ");
-    const orchestrator = flat(readReference("repo-harness-issue-flow", "orchestrator.md"));
-    const events = flat(readReference("repo-harness-issue-flow", "events.md"));
-
-    expect(events).toContain("issue.edited");
-    expect(events).toContain("issue.labeled");
-    expect(events).toContain("no `rh` command takes one");
-
-    expect(orchestrator).toContain("Never hold non-I1/I2/deployment standalone issues for the owner");
-    expect(orchestrator).toContain("a dual sign-off of the orchestrator and a council member from a different model family");
-  });
-
-  test("issue-flow and the reference configs keep the I1, I2 and publication guardrails", () => {
+  test("reference configs keep the I1, I2 and publication guardrails", () => {
     const flat = (text: string) => text.replace(/\s+/g, " ");
     const triage = flat(readFileSync(join(COMMAND_ROOT, "repo-harness-check/references/review-comment-triage.md"), "utf-8"));
     expect(triage).toContain("(`I1` credentials or secrets, `I2` irreversible deletion, or migrations)");
@@ -404,15 +240,6 @@ describe("repo-harness action command skills", () => {
     expect(extTooling).not.toContain("owner's GO to merge the rolling PR");
     expect(extTooling).toContain("The rolling PR (`archctx/projection`) merges on green CI");
 
-    const boardRef = flat(readReference("repo-harness-issue-flow", "board.md"));
-    expect(boardRef).toContain("Only a dual head (I1/I2/I3) needs two reviews");
-    expect(boardRef).not.toContain("A High head needs two reviews");
-    expect(boardRef).not.toContain("plan_unavailable");
-
-    const orchestrator = flat(readReference("repo-harness-issue-flow", "orchestrator.md"));
-    const acceptor = flat(readReference("repo-harness-issue-flow", "acceptor.md"));
-    expect(orchestrator).toContain("autopilot_park_required");
-    expect(acceptor).toContain("Dual High (2 parallel reviews)");
     const flow = flat(readFileSync(join(ROOT, "docs/reference-configs/agentic-development-flow.md"), "utf-8"));
     const globalRules = flat(readFileSync(join(ROOT, "docs/reference-configs/global-working-rules.md"), "utf-8"));
     const overview = flat(readFileSync(join(ROOT, "docs/reference-configs/harness-overview.md"), "utf-8"));

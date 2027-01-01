@@ -27,7 +27,7 @@ import { writeFakeHc } from '../helpers/fake-hc';
 import { routeList, workerSeats } from '../helpers/seat-config-fixture';
 import { workerSeatId } from '../../src/core/board/worker-seat-id';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
-import { beginInstallHostTransaction, installProfileHostMutationPaths, installProfileTransactionPaths, installStateStatus, readInstallState, RETIRED_WAZA_RULE_FILES, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
+import { beginInstallHostTransaction, installProfileHostMutationPaths, installProfileTransactionPaths, installStateStatus, readInstallState, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
 import { applyGlobalContextRefresh, GLOBAL_RULES_END, inspectGlobalContext, preflightGlobalContextRefresh, renderGlobalRulesBlock, renderHarnessWorkflowBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
 import { CandidateRequestProtocolRetiredError, STAGED_SKILLS_HANDOFF_ENV, assertReceiptSelection, encodeCandidateRequest, parseCandidateReceipt, parseCandidateRequest, type CandidateReconciliationRequest } from '../../src/cli/commands/candidate-reconciliation';
 import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
@@ -887,7 +887,7 @@ test.skipIf(process.platform === 'win32')('runtime update adopts legacy package 
     }));
     // The retired seat-handoff facade is not part of the current catalog.
     expect(legacy.some(({ path }) => path === join(roots.antigravity, 'repo-harness-seat-handoff'))).toBe(false);
-    expect(legacy).toHaveLength(22);
+    expect(legacy).toHaveLength(15);
     const routerLinks = Object.values(roots).map(root => ({ path: join(root, catalog.router), target: packageRoot, adopt: true }));
     const unrecorded = [...legacy, ...routerLinks];
     for (const { path, target } of unrecorded) {
@@ -1511,7 +1511,7 @@ describe('install command global runtime bootstrap', () => {
       expect(readFileSync(bunxLog, 'utf-8')).toContain(
         'skills@1.9.0 add BfdCampos/dotfiles -g -a codex -s mermaid -y',
       );
-      expect(existsSync(join(home, '.codex', 'skills', 'repo-harness-cross-review', 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(home, '.codex', 'skills', 'repo-harness-cross-review', 'SKILL.md'))).toBe(false);
       expect(existsSync(join(home, '.claude', 'skills', 'repo-harness-cross-review', 'SKILL.md'))).toBe(false);
       expect(readFileSync(bunxLog, 'utf-8')).not.toContain('feature-dev');
       // rh stores no vault configuration: the seats migration writes the file, and it carries no brainRoot.
@@ -1603,7 +1603,7 @@ describe('install command global runtime bootstrap', () => {
     }
   }, 30000);
 
-  test('update mode reconciles mandatory dependencies, retires target-scoped Waza rules, and refreshes explicitly selected Mermaid', () => {
+  test('update mode reconciles mandatory dependencies and refreshes explicitly selected Mermaid without Waza or CodeGraph', () => {
     registerArchitecturePlugin();
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-managed-update-'));
     const source = join(tmp, 'source');
@@ -1621,24 +1621,13 @@ describe('install command global runtime bootstrap', () => {
       writeFakeHc(fakeBin);
       setupFakeSource(source);
       setupManagedRuntimeReadback(tmp, home, fakeBin);
-      for (const skill of ['think', 'hunt', 'check', 'health', 'mermaid']) {
+      for (const skill of ['mermaid']) {
         mkdirSync(join(home, '.agents', 'skills', skill), { recursive: true });
         writeFileSync(join(home, '.agents', 'skills', skill, 'SKILL.md'), `# stale ${skill}\n`);
       }
-      mkdirSync(join(home, '.agents', 'rules'), { recursive: true });
-      mkdirSync(join(home, '.codex', 'rules'), { recursive: true });
-      for (const rule of RETIRED_WAZA_RULE_FILES) {
-        writeFileSync(join(home, '.agents', 'rules', rule), '# stale rule\n');
-        writeFileSync(join(home, '.codex', 'rules', rule), '# stale rule\n');
-      }
-      const stagingRules = RETIRED_WAZA_RULE_FILES.map((rule) => join(home, '.agents', 'rules', rule));
       recordInstallOwnership([], { HOME: home });
-      recordInstallOwnership([...stagingRules, ...RETIRED_WAZA_RULE_FILES.map(rule => join(home, '.codex/rules', rule))], { HOME: home });
-      // The staged skills are rh's: an update refreshes Mermaid through the Skills CLI and preserves staged Waza skills.
-      seedPathRecords({ HOME: home }, { ...readPathRecords({ HOME: home }), ...Object.fromEntries(['think', 'hunt', 'check', 'health', 'mermaid'].map((skill) => [
-        pathRecordKey({ HOME: home }, join(home, '.agents', 'skills', skill)),
-        { owner: 'core', host: 'staged', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'directory', sha256: singleFileManagedTreeHash(`# stale ${skill}\n`) } },
-      ] as const)) });
+      // The staged Mermaid skill is rh's: an update refreshes Mermaid through the Skills CLI.
+      seedPathRecords({ HOME: home }, { ...readPathRecords({ HOME: home }), [pathRecordKey({ HOME: home }, join(home, '.agents', 'skills', 'mermaid'))]: { owner: 'core', host: 'staged', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'directory', sha256: singleFileManagedTreeHash('# stale mermaid\n') } } });
       const markerTx = join(tmp, 'tx-codex-marker');
       mkdirSync(markerTx, { recursive: true });
       withHostConfigFileTransaction(markerTx, () => {
@@ -1748,10 +1737,6 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add BfdCampos/dotfiles -g -a codex -s mermaid -y');
       expect(readFileSync(bunLog, 'utf-8')).not.toContain('@colbymchenry/codegraph');
       expect(result.steps.find((step) => step.step === 'ensure CodeGraph CLI')).toBeUndefined();
-      // Target is codex: Codex Waza rules are retired while staged ~/.agents/rules stay outside codex scope.
-      expect(existsSync(join(home, '.codex', 'rules', 'chinese.md'))).toBe(false);
-      expect(readFileSync(join(home, '.agents', 'rules', 'chinese.md'), 'utf-8')).toBe('# stale rule\n');
-      expect(readFileSync(join(home, '.agents', 'skills', 'think', 'SKILL.md'), 'utf-8')).toBe('# stale think\n');
 
       rmSync(bunLog);
       const withoutArchitecture = update({ plugins: FULL_PLUGINS.filter(id => id !== 'architecture') });
@@ -2237,8 +2222,8 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
         status: 'skipped', detail: expect.stringContaining(`rh has no record of it, so rh does not replace it: ${portal}`),
       });
       expect(readFileSync(join(portal, 'SKILL.md'), 'utf8')).toBe('user portal\n');
-      expect(result.steps.find((step) => step.step === 'cross-review skill repo-harness-cross-review')?.status).toBe('ok');
-      expect(existsSync(join(home, '.claude', 'skills', 'repo-harness-cross-review', 'SKILL.md'))).toBe(true);
+      expect(result.steps.find((step) => step.step === 'cross-review skill repo-harness-cross-review')).toBeUndefined();
+      expect(existsSync(join(home, '.claude', 'skills', 'repo-harness-cross-review', 'SKILL.md'))).toBe(false);
       expect(existsSync(join(home, '.claude', 'skills', 'merge-gate', 'SKILL.md'))).toBe(false);
       expect(existsSync(join(home, '.agents', 'skills', 'think'))).toBe(false);
     } finally {
@@ -2856,12 +2841,12 @@ exit 0
     }
   }, 60_000);
 
-  test.each(['moved SKILL.md', 'dangling link'])('a complete update commits sibling skills when the gate keeps the edited sole cross-review skill (%s)', edit => {
+  test.each(['moved SKILL.md', 'dangling link'])('a complete update commits sibling skills when the gate keeps the edited sole peer-runtime skill (%s)', edit => {
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-update-refused-skill-'));
     const home = join(tmp, 'home');
     const repo = join(tmp, 'repo');
     const fakeBin = join(tmp, 'bin');
-    const plugins = ['cross-review', 'peer-runtime'] as const;
+    const plugins = ['peer-runtime'] as const;
     try {
       mkdirSync(home, { recursive: true });
       mkdirSync(repo, { recursive: true });
@@ -2888,23 +2873,23 @@ exit 0
         REPO_HARNESS_BUN_EXECUTABLE: join(fakeBin, 'bun'),
         REPO_HARNESS_CLAUDE_EXECUTABLE: join(fakeBin, 'claude'),
       };
-      // rh wrote the only cross-review copy; the user then moved its SKILL.md out or replaced it with a dangling link.
-      const crossReview = join(home, '.claude', 'skills', 'repo-harness-cross-review');
-      mkdirSync(dirname(crossReview), { recursive: true });
-      openHostConfigGate({ env }).writePaths([{ path: crossReview, owner: 'cross-review', entry: { type: 'directory', source: join(ROOT, 'assets', 'skills', 'repo-harness-cross-review') } }]);
+      // rh wrote the only peer-runtime skill copy; the user then moved its SKILL.md out or replaced it with a dangling link.
+      const portal = join(home, '.claude', 'skills', 'repo-harness-herdr-portal');
+      mkdirSync(dirname(portal), { recursive: true });
+      openHostConfigGate({ env }).writePaths([{ path: portal, owner: 'peer-runtime', entry: { type: 'directory', source: join(ROOT, 'assets', 'skills', 'repo-harness-herdr-portal') } }]);
       const markerTx = join(tmp, 'tx-claude-marker');
       mkdirSync(markerTx, { recursive: true });
       withHostConfigFileTransaction(markerTx, () => {
         openHostConfigGate({ env }).recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
       });
-      const danglingTarget = join(tmp, 'missing-cross-review');
+      const danglingTarget = join(tmp, 'missing-portal');
       let kept: string[] = [];
       if (edit === 'dangling link') {
-        rmSync(crossReview, { recursive: true });
-        symlinkSync(danglingTarget, crossReview);
+        rmSync(portal, { recursive: true });
+        symlinkSync(danglingTarget, portal);
       } else {
-        renameSync(join(crossReview, 'SKILL.md'), join(tmp, 'SKILL.md'));
-        kept = readdirSync(crossReview).sort();
+        renameSync(join(portal, 'SKILL.md'), join(tmp, 'SKILL.md'));
+        kept = readdirSync(portal).sort();
       }
 
       const res = spawnSync(process.execPath, [CLI, 'update', '--target', 'claude', '--no-external-skills', '--json'], { cwd: repo, encoding: 'utf-8', env });
@@ -2912,15 +2897,15 @@ exit 0
       expect(res.status, `${res.stderr}\n${res.stdout}`).toBe(0);
       expect((JSON.parse(res.stdout).steps as { step: string }[]).find(step => step.step === 'reconcile installed candidate runtime')).toMatchObject({
         status: 'ok', detail: expect.stringContaining('scope=complete'),
-        stderr: expect.stringContaining(`it changed since rh wrote it, so rh does not replace it: ${crossReview}`),
+        stderr: expect.stringContaining(`it changed since rh wrote it, so rh does not replace it: ${portal}`),
       });
-      if (edit === 'dangling link') expect(readlinkSync(crossReview)).toBe(danglingTarget);
-      else expect(readdirSync(crossReview).sort()).toEqual(kept);
-      expect(existsSync(join(home, '.claude', 'skills', 'repo-harness-herdr-portal', 'SKILL.md'))).toBe(true);
+      if (edit === 'dangling link') expect(readlinkSync(portal)).toBe(danglingTarget);
+      else expect(readdirSync(portal).sort()).toEqual(kept);
+      expect(existsSync(join(home, '.claude', 'skills', 'repo-harness-check', 'SKILL.md'))).toBe(true);
       const installed = readInstallState(env);
       expect(installed?.transaction_id).not.toBe('before-refusal');
-      // Status still reports the refused copy until the user moves it out.
-      expect(installStateStatus(installed!, env).drift).toMatchObject({ missing_owners: ['cross-review'], surface_drift: [] });
+      // Command plugins have no skill owner probe row, so the refused copy does not raise missing_owners.
+      expect(installStateStatus(installed!, env).drift).toMatchObject({ missing_owners: [], surface_drift: [] });
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -3016,13 +3001,13 @@ exit 0
       ].join('\n') + '\n');
 
       const run = (cli: string, args: string[]) => spawnSync(process.execPath, ['--no-env-file', cli, ...args], { cwd: tmp, env, encoding: 'utf8' });
-      const install = run(CLI, ['install', '--target', 'antigravity']);
+      const parent = releasedParent ? join(released, 'src', 'cli', 'index.ts') : CLI;
+      const install = run(parent, ['install', '--target', 'antigravity']);
       expect(install.status, install.stdout + install.stderr).toBe(0);
       const link = join(home, '.gemini', 'config', 'skills', 'mermaid');
       const staged = join(home, '.agents', 'skills', 'mermaid');
       expect(lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
 
-      const parent = releasedParent ? join(released, 'src', 'cli', 'index.ts') : CLI;
       const update = run(parent, [
         'update', '--json',
         ...(optOut ? ['--no-external-skills'] : []),

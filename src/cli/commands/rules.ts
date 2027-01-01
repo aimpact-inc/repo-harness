@@ -20,9 +20,9 @@ import {
   type RulesRiskV1,
 } from '../../core/ci/rule-candidates';
 import {
-  AUTOPILOT_OWNER_PARK_PATHS,
+  OWNER_PARK_PATHS,
   matchedOwnerParkPaths,
-} from '../../core/board/autopilot';
+} from '../../core/board/owner-park';
 import {
   pathHazardHits,
   pathHighHits,
@@ -487,13 +487,13 @@ export function runRulesRisk(input: {
   return classifyRulesRisk(uniquePaths, {
     invariant_hits: [
       ...pathInvariantHits(uniquePaths, i3Paths),
-      ...matchedOwnerParkPaths(uniquePaths, AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain)
+      ...matchedOwnerParkPaths(uniquePaths, OWNER_PARK_PATHS.high_security_uncertain)
         .map((path) => ({ signal: 'owner_park_security', path })),
     ],
     hazard_hits: pathHazardHits(uniquePaths, []),
     high_hits: [
       ...pathHighHits(uniquePaths),
-      ...matchedOwnerParkPaths(uniquePaths, AUTOPILOT_OWNER_PARK_PATHS.deployment_request)
+      ...matchedOwnerParkPaths(uniquePaths, OWNER_PARK_PATHS.deployment_request)
         .map((path) => ({ signal: 'deployment_request', path })),
     ],
   });

@@ -1,4 +1,4 @@
-import { projectOwnerInbox } from '../../core/board/attention-inbox/owner-inbox';
+import { projectOwnerInbox } from '../../core/board/owner-waits';
 import { BbsError, projectBbsTags, type BbsParentFactsV1 } from '../../core/board/bbs';
 import type { BoardV1 } from '../../core/board/board-contract';
 import type { BoardCommentPageV1, BoardParentReadV1, BoardPullRequestReadV1 } from '../../core/board/source';

@@ -1,5 +1,4 @@
 import { parseJsonText } from '../../core/evidence/file-syntax';
-import { HostConfigError, type CodegraphRetirementHost } from '../../core/host-config/types';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { retryWindowsSharingRace } from '../../effects/atomic-append';
 import { requireHome } from '../../effects/repo-harness-home';
@@ -46,36 +45,4 @@ export function readRawConfigurationReceipt(root: string): unknown {
   const path = configurationReceiptPath(root);
   assertConfigurationPath(path, root);
   return existsSync(path) ? parseJsonText(readFileSync(path, 'utf8'), path) : null;
-}
-
-export interface CodegraphRecoveryHints {
-  /** Recorded configuration files absent on disk. */
-  readonly absentRestorePaths?: readonly string[];
-  /** Recorded configuration paths with dangling symlinks. */
-  readonly danglingLinkPaths?: readonly string[];
-}
-
-/** Preserve the unsupported configuration. Do not run a historical bridge or alter user files. */
-export function formatCodegraphRecoveryAction(
-  hints: CodegraphRecoveryHints = {},
-): string {
-  const paths = [...new Set([...(hints.absentRestorePaths ?? []), ...(hints.danglingLinkPaths ?? [])])];
-  const dangling = hints.danglingLinkPaths?.length ? 'dangling symlink recorded; ' : '';
-  const review = paths.length ? `review the recorded configuration paths (${paths.join(', ')}); ` : '';
-  return dangling + review + 'preserve existing host and project data; a fresh install in a clean host environment is required';
-}
-
-/** Fail-closed error when a host fails the per-host CodeGraph retirement gate. */
-export function codegraphRetirementGateError(
-  hosts: readonly CodegraphRetirementHost[],
-  detail: string,
-  storePath: string,
-  hints: CodegraphRecoveryHints = {},
-): HostConfigError {
-  const hostList = hosts.length ? ` (${hosts.join(', ')})` : '';
-  const action = formatCodegraphRecoveryAction(hints);
-  return new HostConfigError(
-    'host_config_invalid_state',
-    `CodeGraph host-config retirement is incomplete for host${hosts.length === 1 ? '' : 's'}${hostList}: ${detail} (${storePath}); ${action}. No automatic migration is supported`,
-  );
 }

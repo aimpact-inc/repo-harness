@@ -1,8 +1,7 @@
 import { parseClosingReferences } from '../publication/closing-references';
 import type { AcceptanceMergeSwitch } from '../publication/acceptance-merge-policy';
 import type { PullRequestReadinessV2, RequiredCheckBucketV1 } from '../publication/merge-readiness';
-import type { AutopilotMergeGateV1, AutopilotStateV1 } from './autopilot';
-import type { BoardExternalBlockerV1, BoardMergeHoldParkV1, BoardMergeHoldV1 } from './merge-hold';
+import type { BoardExternalBlockerV1, BoardMergeHoldV1 } from './merge-hold';
 import type { PlanBlockV3 } from './plan-block';
 import type { BoardForeignSubIssueV1 } from './source';
 import type { ExecutionSlotState } from './seats-dispatch/execution-slots';
@@ -204,8 +203,6 @@ export interface BoardPullRequestV1 {
   /** The shared model family of those claims when the board can establish it. */
   readonly writer_family: BoardWriterFamily | null;
   readonly merge_hold: BoardMergeHoldV1;
-  /** Evidence for the enabled auto-pilot merge gate, derived from this PR read. */
-  readonly autopilot_merge?: { readonly required_park: BoardMergeHoldParkV1 | null };
 }
 
 export type BoardTerminalV1 = {
@@ -387,9 +384,6 @@ export interface BoardV1 {
   readonly seat_liveness: BoardSeatLivenessV1;
   readonly daily_run: BoardDailyRunV1;
   readonly tooling: BoardToolingV1;
-  /** Present only while local auto-pilot is enabled; omitted when off so the board document stays unchanged. */
-  readonly autopilot?: AutopilotMergeGateV1;
-  readonly autopilot_external_blockers?: readonly BoardExternalBlockerV1[];
   readonly decisions?: readonly DecisionCommentV1[];
   /** `review.i3_paths` on the default branch; null when unreadable or invalid. */
   readonly review_i3_paths?: readonly string[] | null;
@@ -430,9 +424,6 @@ export interface BoardInputV1 {
   readonly seat_liveness: BoardSeatLivenessV1;
   readonly daily_run: BoardDailyRunInputV1;
   readonly tooling: BoardToolingV1;
-  /** Local auto-pilot state when observed for this repository; null or omitted means off. */
-  readonly autopilot?: AutopilotStateV1 | null;
-  readonly autopilot_external_blockers?: readonly BoardExternalBlockerV1[];
   /** Complete thread reads when the short window cannot establish a visible merge hold. */
   readonly hold_comments?: ReadonlyMap<number, BoardCommentPageV1>;
   readonly review_i3_paths?: readonly string[] | null;

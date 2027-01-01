@@ -4,41 +4,13 @@ import { pathHighHits, pathHighTierHits } from './hazards';
 import { planRefusal, prHasCommentHold, requiredCheckDetail } from './merge';
 import { boardPullRequestReviewRule } from './review-rules';
 import { protectedPathMatches } from '../../publication/required-check-coverage';
-import type { CosignReceiptV1, CosignSubjectV1 } from '../../review/cosign';
-import { commentId } from '../protocol-comments';
 
 export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_failed' | 'ci_unavailable' | 'accepted' | 'acceptance_unknown' | 'scope_growth' | 'evidence_unavailable' | 'started' | 'launch_circuit_broken' | 'review_seat_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
 
-type ScopeViolation = { readonly path: string; readonly signals: readonly string[] };
-
-/** The effects reader verifies the live subject and standalone receipt before it supplies these fields. */
-export type VerifiedScopeCosign = {
-  readonly request: { readonly subject: CosignSubjectV1 };
-  readonly answer: { readonly verdict: CosignReceiptV1['answer']['verdict'] };
-};
-
-function scopeCosignCovers(
-  board: BoardV1,
-  pr: BoardPullRequestV1,
-  cosign: VerifiedScopeCosign | undefined,
-  violations: readonly ScopeViolation[],
-): boolean {
-  if (cosign?.answer.verdict !== 'COSIGNED') return false;
-  const { subject } = cosign.request;
-  if (subject.kind !== 'scope_growth' || subject.pr !== pr.number || subject.head_sha !== pr.head_sha) return false;
-
-  // The board names the repository. The attested proposal binds that name in its canonical PR URL.
-  const id = commentId(subject.decision.url);
-  const canonical = `https://github.com/${board.repository}/pull/${pr.number}#issuecomment-${id}`;
-  return id !== null && subject.decision.url.toLowerCase() === canonical.toLowerCase()
-    && violations.every(({ path }) => subject.scope.includes(path));
-}
-
-/** A scope cosign can cover unlisted high-risk paths only after the board supplies the required evidence. */
+/** Rejects unlisted high-risk paths unless every linked issue body names them or all required evidence is observed. */
 export function checkScopeGrowth(
   board: BoardV1,
   pr: BoardPullRequestV1,
-  cosign?: VerifiedScopeCosign,
 ): { readonly reason: ReviewSkipReason; readonly detail: string } | null {
   if (pr.files === null) {
     return { reason: 'evidence_unavailable', detail: 'PR file list is incomplete, so high-risk path boundaries cannot be verified' };
@@ -78,21 +50,21 @@ export function checkScopeGrowth(
     hitSignalsByPath.set(hit.path, set);
   }
   const namedGlobs = [...namedPaths].filter(entry => entry.includes('*') && entry.includes('/'));
-  const violations: ScopeViolation[] = [];
+  const violations: { readonly path: string; readonly signals: readonly string[] }[] = [];
   for (const [hitPath, signals] of hitSignalsByPath) {
     if (!namedPaths.has(hitPath) && !namedGlobs.some(glob => protectedPathMatches(glob, hitPath))) {
       violations.push({ path: hitPath, signals: [...signals] });
     }
   }
 
-  if (violations.length === 0 || scopeCosignCovers(board, pr, cosign, violations)) return null;
+  if (violations.length === 0) return null;
 
   const summary = violations
     .map(v => `unlisted high-risk path ${v.path} (${v.signals.join(', ')})`)
     .join('; ');
   return {
     reason: 'scope_growth',
-    detail: `PR scope exceeds linked issue boundaries without a verified scope growth cosign: ${summary}`,
+    detail: `PR scope exceeds linked issue boundaries: ${summary}`,
   };
 }
 
@@ -102,7 +74,7 @@ export function reviewGateSkip(board: BoardV1, pr: BoardPullRequestV1): { readon
   const refused = planRefusal(board, pr);
   if (refused !== null) return refused;
   if (prHasCommentHold(board, pr)) return { reason: 'merge_hold', detail: 'the pull request or a linked issue has a merge hold' };
-  const rule = boardPullRequestReviewRule(pr, board.autopilot);
+  const rule = boardPullRequestReviewRule(pr);
   if (pr.acceptance.status === 'accepted'
     && pr.review_fail === null
     && (pr.acceptance.via !== 'tier_low' || rule === 'none')) {

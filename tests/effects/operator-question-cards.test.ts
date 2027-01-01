@@ -26,6 +26,7 @@ import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/c
 import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
 import { git, registeredReposFixture, writeRegistry } from '../helpers/registered-repos';
 import { tmpWorkspace, writeShellExecutableFixture } from '../helpers/repo-fixture';
+import { seedHistoricalAssignment } from '../helpers/mailbox-service-fixture';
 
 const GITHUB_ID = '42';
 const ORIGIN = 'https://github.com/example/repo.git';
@@ -269,7 +270,7 @@ describe('operator question cards', () => {
   test('the asking worker receives the choice alongside open questions while closing the request', async () => {
     const { env, repoPath, server, id, stored } = await harness();
     const worker = await workerInbox(env, repoPath);
-    worker.register('orchestrator', GITHUB_ID, 'orchestrator');
+    seedHistoricalAssignment(mailboxServicePaths(env).databasePath,{repository_id:GITHUB_ID,thread_id:'orchestrator',role:'orchestrator'});
     const key = worker.register('issue:9');
     const question_id = worker.ask(key);
     const open = worker.ask(key);

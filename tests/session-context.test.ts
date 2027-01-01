@@ -6,13 +6,12 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rea
 import { tmpdir } from "os";
 import { delimiter, dirname, join } from "path";
 import { budgetSessionContext, SESSION_CONTEXT_TOKEN_BUDGET } from "../src/cli/hook/session-context-budget";
-import { ORCHESTRATOR_CARD, ORCHESTRATOR_MERGE_RULE } from "../src/core/board/orchestrator-card";
 import { agySeatBrief, buildSeatLaunch } from "../src/core/board/seats-dispatch/seat-launch";
 import { SEAT_MAILBOX_KEY_ENV, seatSessionPath } from "../src/core/board/seats-dispatch/seat-reset";
 import { launchMailboxAddress } from "../src/cli/commands/seats-labels";
 import * as mailbox from "../src/effects/board/mailbox-client";
 import * as seatKey from "../src/effects/seat-mailbox-key";
-import { MailboxDaemon } from "./helpers/mailbox-service-fixture";
+import { MailboxDaemon, seedHistoricalAssignment } from "./helpers/mailbox-service-fixture";
 import { fixtureTaskId } from "./helpers/sprint-fixture";
 import { getHandlerForRoute } from '../src/cli/hook/handler-registry';
 import { ROUTES, getRoute } from '../src/cli/hook/route-registry';
@@ -349,20 +348,11 @@ describe("orchestrator card", () => {
     }).sessionContexts!;
   }
 
-  /** Use the launcher's registration and env prefix with the hook in place of the model. */
+  /** Use the historical SQLite assignment and Codex hook env in place of the retired orchestrator launch. */
   function codexHook(f: Fixture, daemon: MailboxDaemon) {
-    const registered = mailbox.mailboxClientRequest(daemon.env, daemon.supervisorKey(), {
-      op: "register_assignment", ...address, hc_address: "t1",
-    });
-    if (!registered.ok) throw new Error(registered.error);
-    const { key } = registered.result as { key: string };
-    const { argv } = buildSeatLaunch("orchestrator", { ...agyConfig, runtime: "codex" }, "seats", [], {
-      repositoryId: repository, unsetMailboxKey: false,
-    });
-    const codex = argv.indexOf("codex");
-    expect(codex).toBeGreaterThan(0);
-    return (session_id: string, source: string, transcript_path: string | null = null) => spawnSync(argv[0]!, [
-      ...argv.slice(1, codex), process.execPath, HOOK_ENTRY, "SessionStart", "--route", "default",
+    const { key } = seedHistoricalAssignment(daemon.paths.databasePath, { ...address, hc_address: "t1" });
+    return (session_id: string, source: string, transcript_path: string | null = null) => spawnSync(process.execPath, [
+      HOOK_ENTRY, "SessionStart", "--route", "default",
     ], {
       cwd: f.root, encoding: "utf8", input: JSON.stringify({ session_id, source, cwd: f.root, transcript_path,
         hook_event_name: "SessionStart", permission_mode: "default", model: "unverified-launch-model" }),
@@ -386,22 +376,17 @@ describe("orchestrator card", () => {
     }
   }
 
-  const RAW_MERGE = /gh api|gh pr merge|merge_method|does not gate/u;
+  const RETIRED_BRIEF_NOTICE = "[SeatBrief] The orchestrator seat is retired. Use the project PM Bot (or run rh operator pm cutover for existing projects).";
 
-  test("the card is 3072 to 3500 bytes, and every orchestrator brief states its merge rule with no raw merge", () => {
-    expect(bytes(ORCHESTRATOR_CARD)).toBeGreaterThanOrEqual(3_072);
-    expect(bytes(ORCHESTRATOR_CARD)).toBeLessThanOrEqual(3_500);
-    expect(ORCHESTRATOR_CARD).not.toMatch(/#\d|\d{4}-\d{2}/u);
-    const briefs = (["claude", "codex", "pi", "agy"] as const).map(runtime => buildSeatLaunch(
-      "orchestrator", { ...agyConfig, runtime, model: "opus" }, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } },
-    ).brief);
-    for (const text of [ORCHESTRATOR_CARD, ...briefs]) {
-      expect(text.split(ORCHESTRATOR_MERGE_RULE)).toHaveLength(2);
-      expect(text).not.toMatch(RAW_MERGE);
+  test("orchestrator brief generation fails closed across all runtimes", () => {
+    for (const runtime of ["claude", "codex", "pi", "agy"] as const) {
+      expect(() => buildSeatLaunch(
+        "orchestrator", { ...agyConfig, runtime, model: "opus" }, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } },
+      )).toThrow("The orchestrator seat is retired");
     }
   });
 
-  test("a labelled orchestrator reads the same card after the worktree convention on every host", async () => {
+  test("no orchestrator card is injected, and Codex still records the bound session on startup", async () => {
     const f = fixture("session-card");
     const daemon = new MailboxDaemon(f.home);
     try {
@@ -422,8 +407,9 @@ describe("orchestrator card", () => {
         const envelope = JSON.parse(result.stdout);
         const context: string = agy ? envelope.injectSteps[0].systemMessage.systemMessage
           : host === "pi" ? envelope.additional_context : envelope.hookSpecificOutput.additionalContext;
-        const rest = agy ? `\n${agySeatBrief("orchestrator", agyConfig, undefined, true)}` : "";
-        expect(context, host).toBe(`${WORKTREE}\n${ORCHESTRATOR_CARD}${rest}`);
+        const rest = agy ? `\n${RETIRED_BRIEF_NOTICE}` : "";
+        expect(context, host).toBe(`${WORKTREE}${rest}`);
+        expect(context, host).not.toContain("[OrchestratorCard]");
       }
       const record = JSON.parse(readFileSync(sessionPath, "utf8"));
       expect(record).toEqual({ host: "codex", source: "startup", session_id: id, transcript_path: rollout,
@@ -434,7 +420,7 @@ describe("orchestrator card", () => {
       const nested = runCodex("child", "startup", join(f.home, "child.jsonl"));
       expect(nested.status, nested.stderr).toBe(0);
       expect(sessionStartContextOf(nested).split("\n")).toEqual([WORKTREE]);
-      expect(sessionStartContextOf(runCodex(id, "resume"))).toContain(ORCHESTRATOR_CARD);
+      expect(sessionStartContextOf(runCodex(id, "resume"))).not.toContain("[OrchestratorCard]");
       expect(JSON.parse(readFileSync(sessionPath, "utf8"))).toEqual(record);
     } finally {
       await daemon.stop();
@@ -443,18 +429,12 @@ describe("orchestrator card", () => {
     }
   }, 30_000);
 
-  test("Antigravity keeps its host limits beside the card and fits the budget with the largest notice", () => {
+  test("Antigravity reports the retired orchestrator notice and fits the budget with the largest notice", () => {
     const f = fixture("session-orchestrator-agy");
     try {
       const context = budgetSessionContext([...sections(f, "antigravity", label), noticeSection(800)]);
       expect(Math.ceil(bytes(context) / 4)).toBeLessThanOrEqual(SESSION_CONTEXT_TOKEN_BUDGET);
-      for (const kept of [
-        "You do not dispatch sub-agents", "Load the `herdr` skill", "resolve an explicit `--pane <id>`",
-        "triage queue in your own scratch files under /tmp", "Do not schedule recurring jobs.",
-        "Never read auth or credential files.", "Never edit repository files.",
-      ]) expect(context).toContain(kept);
-      expect(context).not.toMatch(RAW_MERGE);
-      expect(context).not.toContain("Do not call a blocking question tool");
+      expect(context).toContain(RETIRED_BRIEF_NOTICE);
       expect(context).not.toContain("You are the orchestrator seat.");
     } finally { f.cleanup(); }
   });
@@ -474,7 +454,6 @@ describe("orchestrator card", () => {
           if (host !== "antigravity") expect(found).toHaveLength(1);
         }
       }
-      const full = agySeatBrief("orchestrator", agyConfig);
       for (const [seat, payload] of [
         [{ ...label, REPO_HARNESS_SEAT_REPOSITORY: undefined }, {}],
         [label, { parent_conversation_id: "parent" }],
@@ -482,7 +461,7 @@ describe("orchestrator card", () => {
       ] as const) {
         const found = sections(f, "antigravity", seat, payload);
         expect(found.map(({ id }) => id)).toEqual(["worktree", "agy-seat-brief"]);
-        expect(found[1]!.content).toBe(full);
+        expect(found[1]!.content).toBe(RETIRED_BRIEF_NOTICE);
       }
     } finally { f.cleanup(); }
   });
@@ -508,7 +487,7 @@ describe("orchestrator card", () => {
         codexSections(f, {}, { ok: true, result: { assignment } }, { ...payload, transcript_path });
       }
       expect(existsSync(sessionPath)).toBe(false);
-      expect(ids({}, { ok: true, result: { assignment } })).toContain("orchestrator-card");
+      expect(ids({}, { ok: true, result: { assignment } })).toEqual(expected);
       const saved = readFileSync(sessionPath, "utf8");
       for (const fields of [{ role: "worker" }, { session_id: "parent" }]) {
         codexSections(f, label, { ok: true, result: { assignment: { ...assignment, ...fields } } },
@@ -539,7 +518,7 @@ describe("orchestrator card", () => {
         }
         const result = runCodex("card", "startup", join(f.home, "card.jsonl"));
         expect(result.status).toBe(0);
-        expect(sessionStartContextOf(result)).toContain(ORCHESTRATOR_CARD);
+        expect(sessionStartContextOf(result)).not.toContain("[OrchestratorCard]");
         expect(result.stdout + result.stderr).not.toContain(f.home);
         expect(result.stdout + result.stderr).not.toContain(directory);
         expect(readFileSync(target, "utf8")).toBe("untouched");
@@ -554,7 +533,7 @@ describe("orchestrator card", () => {
     }
   }, 30_000);
 
-  test("an oversized mandatory section keeps every notice, and only a host with the full launch brief reduces the card to a pointer", () => {
+  test("an oversized mandatory section keeps every notice and omits any orchestrator card", () => {
     const f = fixture("session-orchestrator-oversized");
     try {
       for (const host of HOSTS) {
@@ -565,8 +544,8 @@ describe("orchestrator card", () => {
         const found = [oversized, ...session, noticeSection(100)];
         const context = budgetSessionContext(found);
         for (const { mandatory, content } of found) if (mandatory) expect(context, host).toContain(content);
-        expect(context.includes(ORCHESTRATOR_CARD), host).toBe(host === "antigravity");
-        expect(context.includes("[ContextRef:orchestrator-card] repo-harness-issue-flow references/orchestrator.md"), host).toBe(host !== "antigravity");
+        expect(context, host).not.toContain("[OrchestratorCard]");
+        expect(context, host).not.toContain("[ContextRef:orchestrator-card]");
       }
     } finally { f.cleanup(); }
   });

@@ -767,31 +767,26 @@ describe("bundled host runtimes", () => {
       const fakeBin = join(tmp, "bin");
       mkdirSync(fakeBin, { recursive: true });
       env.REPO_HARNESS_CLAUDE_EXECUTABLE = writeReadyOfficialCodexPluginCli(fakeBin, home);
-      const reference = join(source, "assets/skills/repo-harness-cross-review/reference.md");
+      const portal = "repo-harness-herdr-portal";
+      const reference = join(source, "assets/skills", portal, "reference.md");
       writeFileSync(reference, "old reference");
       expect(syncCrossReviewSkills(source, "both", env).every(step => step.status === "ok")).toBe(true);
 
-      if (change === "skill") writeFileSync(join(source, "assets/skills/repo-harness-cross-review/SKILL.md"), "---\nname: repo-harness-cross-review\n---\nUpdated instructions\n");
+      if (change === "skill") writeFileSync(join(source, "assets/skills", portal, "SKILL.md"), "---\nname: repo-harness-herdr-portal\n---\nUpdated instructions\n");
       rmSync(reference);
-      writeFileSync(join(source, "assets/skills/repo-harness-cross-review/new-reference.md"), "new reference");
+      writeFileSync(join(source, "assets/skills", portal, "new-reference.md"), "new reference");
       expect(syncCrossReviewSkills(source, "both", env).every(step => step.status === "ok")).toBe(true);
-      for (const host of [".claude", ".codex"]) {
-        const dest = join(home, host, "skills/repo-harness-cross-review");
-        expect(existsSync(join(dest, "reference.md"))).toBe(false);
-        expect(readFileSync(join(dest, "new-reference.md"), "utf8")).toBe("new reference");
-        writeFileSync(join(dest, "new-reference.md"), "user edit");
-      }
-      const portal = "repo-harness-herdr-portal";
+      const dest = join(home, ".claude/skills", portal);
+      expect(existsSync(join(dest, "reference.md"))).toBe(false);
+      expect(readFileSync(join(dest, "new-reference.md"), "utf8")).toBe("new reference");
+      writeFileSync(join(dest, "new-reference.md"), "user edit");
       writeFileSync(join(source, "assets/skills", portal, "SKILL.md"), "Updated portal\n");
       const blocked = syncCrossReviewSkills(source, "both", env);
-      expect(blocked.filter(step => step.status === "failed")).toEqual([".claude", ".codex"].map(host => ({
-        step: "cross-review skill repo-harness-cross-review", status: "failed",
-        detail: expect.stringContaining(`it changed since rh wrote it, so rh does not replace it: ${join(home, host, "skills/repo-harness-cross-review")}`),
-      })));
-      expect(readFileSync(join(home, ".claude/skills", portal, "SKILL.md"), "utf8")).toBe("Updated portal\n");
-      for (const host of [".claude", ".codex"]) {
-        expect(readFileSync(join(home, host, "skills/repo-harness-cross-review/new-reference.md"), "utf8")).toBe("user edit");
-      }
+      expect(blocked.filter(step => step.status === "failed")).toEqual([{
+        step: `cross-review skill ${portal}`, status: "failed",
+        detail: expect.stringContaining(`it changed since rh wrote it, so rh does not replace it: ${dest}`),
+      }]);
+      expect(readFileSync(join(dest, "new-reference.md"), "utf8")).toBe("user edit");
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   });
 
@@ -812,8 +807,9 @@ describe("bundled host runtimes", () => {
       expect(steps.every((s) => s.status === "ok")).toBe(true);
       expect(existsSync(join(home,'plugin-invoked'))).toBe(false);
       expect(existsSync(join(home,'.claude/plugins/cache/openai-codex/codex/1.0.6/.claude-plugin/plugin.json'))).toBe(true);
-      expect(existsSync(join(home, ".claude", "skills", "repo-harness-cross-review", "SKILL.md"))).toBe(true);
-      expect(existsSync(join(home, ".codex", "skills", "repo-harness-cross-review", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(home, ".claude", "skills", "repo-harness-herdr-portal", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(home, ".claude", "skills", "repo-harness-cross-review", "SKILL.md"))).toBe(false);
+      expect(existsSync(join(home, ".codex", "skills", "repo-harness-cross-review", "SKILL.md"))).toBe(false);
       expect(existsSync(join(home, ".codex", "skills", "claude-plan", "SKILL.md"))).toBe(false);
       expect(existsSync(join(home, ".claude", "skills", "claude-plan", "SKILL.md"))).toBe(false);
       expect(existsSync(join(home, ".claude", "skills", "merge-gate", "SKILL.md"))).toBe(false);
@@ -837,7 +833,7 @@ describe("bundled host runtimes", () => {
     }
   });
 
-  test("respects target=claude (repo-harness-cross-review only) and target=codex (repo-harness-cross-review only)", () => {
+  test("respects target=claude (repo-harness-herdr-portal only) and target=codex (no retired cross-review skill)", () => {
     const tmp = join(tmpdir(), `cross-review-target-${Date.now()}`);
     const source = join(tmp, "source");
     const claudeHome = join(tmp, "home-claude");
@@ -849,7 +845,8 @@ describe("bundled host runtimes", () => {
       makeSource(source);
 
       syncCrossReviewSkills(source, "claude", { ...process.env, HOME: claudeHome });
-      expect(existsSync(join(claudeHome, ".claude", "skills", "repo-harness-cross-review", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(claudeHome, ".claude", "skills", "repo-harness-herdr-portal", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(claudeHome, ".claude", "skills", "repo-harness-cross-review", "SKILL.md"))).toBe(false);
       expect(existsSync(join(claudeHome, ".claude", "skills", "merge-gate", "SKILL.md"))).toBe(false);
       expect(existsSync(join(claudeHome, ".codex", "skills", "repo-harness-cross-review", "SKILL.md"))).toBe(false);
       expect(existsSync(join(claudeHome, ".codex", "skills", "claude-plan", "SKILL.md"))).toBe(false);
@@ -858,8 +855,9 @@ describe("bundled host runtimes", () => {
       mkdirSync(fakeBin, { recursive: true });
       const claude = writeReadyOfficialCodexPluginCli(fakeBin, codexHome);
       syncCrossReviewSkills(source, "codex", { ...process.env, HOME: codexHome, REPO_HARNESS_CLAUDE_EXECUTABLE: claude });
-      expect(existsSync(join(codexHome, ".codex", "skills", "repo-harness-cross-review", "SKILL.md"))).toBe(true);
+      expect(existsSync(join(codexHome, ".codex", "skills", "repo-harness-cross-review", "SKILL.md"))).toBe(false);
       expect(existsSync(join(codexHome, ".codex", "skills", "claude-plan", "SKILL.md"))).toBe(false);
+      expect(existsSync(join(codexHome, ".claude", "skills", "repo-harness-herdr-portal", "SKILL.md"))).toBe(false);
       expect(existsSync(join(codexHome, ".claude", "skills", "repo-harness-cross-review", "SKILL.md"))).toBe(false);
       expect(existsSync(join(codexHome, ".codex", "skills", "merge-gate", "SKILL.md"))).toBe(false);
     } finally {

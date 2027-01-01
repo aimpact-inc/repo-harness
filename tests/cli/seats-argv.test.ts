@@ -10,14 +10,11 @@ import { GITHUB_WRITE_COMMANDS } from "../../src/core/board/seats-dispatch/seat-
 import { agySeatLimits, buildSeatLaunch } from "../../src/core/board/seats-dispatch/seat-launch";
 import { seatPaneName, seatTabName } from "../../src/core/board/seats-dispatch/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-migration";
-import { effectiveSeatLaunch } from "../../src/cli/commands/seats-launch";
+import { effectiveSeatLaunch, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, seatTabLaunch } from "../../src/cli/commands/seats-launch";
 import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
-import { SEAT_RESET_REQUEST_TTL_MS, seatResetTranscriptBytes, seatResetAckPath, seatResetRequestPath, seatResetSessionStartedPath } from "../../src/core/board/seats-dispatch/seat-reset";
 import { WORKTREE_SECTION } from "../../src/cli/hook/session-context";
-import { SeatResetAckError, ackSeatReset, readSeatResetAck, recordSeatResetSessionStarted } from "../../src/effects/board/seats-dispatch/seat-reset-store";
-import { resolveCouncilMemberSeat } from "../../src/cli/commands/seats-runtime";
 import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, seatModelBlock, type SeatPoolProbe } from "../../src/core/board/seats-dispatch/seat-pool";
 import { applySeatsSettings, collectSeatPoolSnapshot, readSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-configuration";
@@ -123,7 +120,7 @@ function childJson(child: Pick<ReturnType<typeof run>, "status" | "signal" | "st
     throw new Error(`the child gave no complete JSON on ${stream} (${(error as Error).message}): ${facts()}`);
   }
 }
-const launch = (home: string, seat: string) => childJson(argv(home, seat, "--json"));
+const launch = (home: string, ...args: string[]) => childJson(argv(home, ...args, "--json"));
 /** The values of `flag`, up to the next flag; empty when `flag` is absent. */
 function values(args: string[], flag: string): string[] {
   const start = args.indexOf(flag);
@@ -201,20 +198,8 @@ const PI_ASTRA_WORKER = { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", ad
 const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...PI_ULTRA_ORCHESTRATOR, fleet: [] },
   ...workerMap({ ...PI_ULTRA_WORKER_NEON, fleet: [] }, { ...PI_ULTRA_WORKER_NEON_DEEP, fleet: [] }, PI_WORKER_LIGHT) };
 const CLAUDE_READONLY = { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] } as const;
-/** A stored council seat whose runtime is `pi` selects the Pi route of each member that has one (#3644). */
 const PI_COUNCIL = { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
 const AGY_COUNCIL = { ...PI_COUNCIL, runtime: "agy", model: "gemini-4-carbon-high" } as const;
-
-test.each([
-  ["unset", null, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
-  ["agy", AGY_COUNCIL, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
-  ["Claude", { ...PI_COUNCIL, runtime: "claude", model: "fable", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
-  ["Codex", { ...PI_COUNCIL, runtime: "codex", model: "gpt-6.3-astra", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
-  ["Pi (matching Carbon)", { ...PI_COUNCIL, effort: "medium" }, { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "medium" }],
-  ["Pi (other model)", { ...PI_COUNCIL, model: "magpie/codex/gpt-6.3-astra", effort: "low" }, { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "high" }],
-] as const)("carbon resolves its catalog route with council runtime %s", (_runtime, council, route) => {
-  expect(resolveCouncilMemberSeat("carbon", { ...DEFAULT_SEATS_CONFIG, council }, {})).toMatchObject(route);
-});
 
 type AgyFixture = {
   home: string; cwd: string; agy: string; agyLog: string; hooks: string; tab: string; env: NodeJS.ProcessEnv;
@@ -282,28 +267,30 @@ console.log(JSON.stringify({ tab: 'tb1', terminal: 't9', args }));
   }));
 }
 
-function agyTabArgs(cwd: string, task = "Private first turn"): string[] {
-  return ["launch", "orchestrator", "--cwd", cwd, "--task", task, "--json"];
+function agyTabArgs(cwd: string, task = "Private first turn", seat = "worker-neon-high"): string[] {
+  return ["launch", seat, "--cwd", cwd, "--task", task, "--json"];
 }
 
 describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
-  test("renders the exact labeled and unlabeled orchestrator argv and sends the first task once through Herdr", withAgySeat(f => {
+  test("renders the exact labeled and unlabeled agy worker argv and sends the first task once through Herdr", withAgySeat(f => {
+    f.configure(workerMap(AGY_WORKER));
     const task = "Private first turn";
-    const labels = ["--repository-id", "1186405141"];
+    const labels = ["--repository-id", "1186405141", "--issue", "42"];
     startLaunchedMailboxService(f.home);
-    const raw = f.run(["argv", "orchestrator", ...labels, "--json"]);
+    const raw = f.run(["argv", "worker-neon-high", ...labels, "--json"]);
     expect(raw.status, raw.stderr).toBe(0);
     const labeled = childJson(raw);
     expect(labeled.argv).not.toContain("--add-dir");
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
-    const settings = { trustedWorkspaces: [f.cwd], permissions: { deny: ["write_file(*)"] } };
+    const settings = { trustedWorkspaces: [f.cwd], permissions: { deny: ["mcp(*)"] } };
     const executable = [f.agy, "--model", "gemini-4-neon-high",
       "--settings", JSON.stringify(settings)];
-    const seatEnv = ["REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_TOOLS=gh,mcp,net,read,shell,tasks"];
-    expect(agent(labeled)).toEqual([...UNSET_SEAT_WRAPPED, ...seatEnv, "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
-      "REPO_HARNESS_SEAT_MODEL=gemini-4-neon-high", AGY_NO_AUTO_UPDATE, ...executable]);
+    const seatEnv = ["REPO_HARNESS_SEAT=worker-neon-high", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_HARNESS=guided"];
+    expect(agent(labeled).filter(arg => !arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="))).toEqual([
+      ...UNSET_SEAT_WRAPPED, ...seatEnv, "REPO_HARNESS_SEAT_REPOSITORY=1186405141", AGY_NO_AUTO_UPDATE, ...executable,
+    ]);
     expect(labeled.brief).toContain("Never read auth or credential files.");
-    const unlabeled = f.run(["argv", "orchestrator", "--json"]);
+    const unlabeled = f.run(["argv", "worker-neon-high", "--json"]);
     expect(unlabeled.status, unlabeled.stderr).toBe(0);
     const unlabeledArgv = childJson(unlabeled).argv as string[];
     expect(bare(unlabeledArgv)).toEqual([...seatEnv, AGY_NO_AUTO_UPDATE, ...executable]);
@@ -311,14 +298,17 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     const opened = f.run([...agyTabArgs(f.cwd, task), ...labels]);
     expect(opened.status, opened.stderr).toBe(0);
     const sent = JSON.parse(readFileSync(f.tab, "utf8"));
+    const startedAtArgs = (sent.argv as string[]).filter(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="));
+    expect(startedAtArgs).toHaveLength(1);
     const printed = [...labeled.argv, "-i", task];
-    expect({ ...sent, argv: sent.argv }).toEqual({ name: labeled.tab, space: "sp1", folder: f.cwd,
-      focus: false, argv: printed });
+    expect({ ...sent, argv: (sent.argv as string[]).filter(arg => !arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")) }).toEqual({
+      name: labeled.tab, space: "sp1", folder: f.cwd, focus: false, argv: printed,
+    });
     expect(opened.stdout).not.toContain(task);
     expect(childJson(opened).placement).toEqual({ tab: "tb1", terminal: "t9" });
   }));
 
-  test.each(["orchestrator", "worker-neon-high"] as const)("a native agy %s launch and its catalog probe force AGY_CLI_DISABLE_AUTO_UPDATE=true over a shell that exports false", seat => withAgySeat(f => {
+  test.each(["worker-neon-high"] as const)("a native agy %s launch and its catalog probe force AGY_CLI_DISABLE_AUTO_UPDATE=true over a shell that exports false", seat => withAgySeat(f => {
     f.configure(workerMap(AGY_WORKER));
     const inherited = { AGY_CLI_DISABLE_AUTO_UPDATE: "false" };
     const raw = f.run(["argv", seat, "--json"], inherited);
@@ -354,47 +344,57 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(f.agyInvocations()).toHaveLength(calls.length);
   }));
 
-  test("renders the native orchestrator argv and read-only edit scope", withAgySeat(f => {
-    f.configure();
-    const raw = f.run(["argv", "orchestrator", "--repository-id", "1186405141", "--json"]);
+  test("renders the native council argv and read-only edit scope", withAgySeat(f => {
+    f.configure({ council: AGY_COUNCIL });
+    const raw = f.run(["argv", "council", "--repository-id", "1186405141", "--issue", "42", "--json"]);
     expect(raw.status, raw.stderr).toBe(0);
     const launch = childJson(raw);
-    expect(launch).toMatchObject({ seat: "orchestrator", runtime: "agy" });
+    expect(launch).toMatchObject({ seat: "council", runtime: "agy" });
     const argv = agent(launch);
     expect(argv).toEqual(expect.arrayContaining([
-      "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_TOOLS=gh,mcp,net,read,shell,tasks",
+      "REPO_HARNESS_SEAT=council", "REPO_HARNESS_SEAT_TOOLS=net,read,shell",
     ]));
     expect(argv).not.toContain("--add-dir");
     expect(argv).not.toContain("--agent");
-    expect(launch.brief).toContain("Never edit repository files.");
-    expect(launch.brief).toContain("triage queue in your own scratch files under /tmp");
+    expect(launch.brief).toContain("You are a council seat.");
     const { permissions } = JSON.parse(argv[argv.indexOf("--settings") + 1]);
-    expect(permissions).toEqual({ deny: ["write_file(*)"] });
+    expect(permissions).toEqual({ deny: ["write_file(*)", "mcp(*)"] });
   }));
 
   test.each(["missing", "unsupported", "signed out", "unknown", "model absent", "effort mismatch", "outside opt-in", "guard absent", "stale routes", "host disabled"])("agy refuses %s before any agent projection or tab", (branch) => withAgySeat(f => {
+    f.configure(workerMap(AGY_WORKER));
     let cwd = f.cwd;
+    let seat = "worker-neon-high";
     let error: string;
     switch (branch) {
       case "missing": rmSync(f.agy); error = "seat_runtime_missing"; break;
       case "unsupported": f.catalog([], "1.4.9"); error = "seat_runtime_unsupported"; break;
-      case "signed out":
-        f.configure({ orchestrator: { ...AGY_ORCHESTRATOR, model: "private-free-id" } });
+      case "signed out": {
+        const freeWorker = { ...AGY_WORKER, model: "private-free-id" };
+        seat = workerSeatId(freeWorker);
+        f.configure(workerMap(freeWorker));
         f.catalog("signed_out");
         error = "seat_runtime_signed_out";
         break;
+      }
       case "unknown": f.catalog("malformed"); error = "seat_runtime_unknown"; break;
-      case "model absent": f.configure({ orchestrator: { ...AGY_ORCHESTRATOR, model: "private-free-id" } }); error = "seat_model_unavailable"; break;
-      case "effort mismatch": f.configure({ orchestrator: { ...AGY_ORCHESTRATOR, effort: "medium" } }); error = "seat_effort_invalid"; break;
+      case "model absent": {
+        const freeWorker = { ...AGY_WORKER, model: "private-free-id" };
+        seat = workerSeatId(freeWorker);
+        f.configure(workerMap(freeWorker));
+        error = "seat_model_unavailable";
+        break;
+      }
+      case "effort mismatch": f.configure(workerMap({ ...AGY_WORKER, effort: "medium" })); error = "seat_effort_invalid"; break;
       case "outside opt-in": cwd = f.home; error = "seat_checkout_not_opted_in"; break;
       case "guard absent": rmSync(f.hooks); error = "antigravity_guard_unready"; break;
       case "stale routes":
         writeFileSync(f.hooks, JSON.stringify({ "repo-harness": { enabled: true, PreToolUse: [] } }));
         error = "antigravity_guard_unready";
         break;
-      case "host disabled": f.configure({}, false); error = "seat_runtime_not_enabled"; break;
+      case "host disabled": f.configure(workerMap(AGY_WORKER), false); error = "seat_runtime_not_enabled"; break;
     }
-    const result = f.run(agyTabArgs(cwd));
+    const result = f.run(agyTabArgs(cwd, "Private first turn", seat));
     expect([result.status, result.stdout, childJson(result, "stderr").error]).toEqual([1, "", error]);
     expect(result.stderr).not.toContain("private");
     expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
@@ -403,20 +403,23 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
   })());
 
   test("native agy refuses 1.5.7 and accepts 1.5.8 with a listed model", withAgySeat(f => {
+    f.configure(workerMap(AGY_WORKER));
     const model = [{ id: "gemini-4-neon", efforts: ["high"] }];
     f.catalog(model, "1.5.7");
-    const rejected = f.run(["argv", "orchestrator", "--json"]);
+    const rejected = f.run(["argv", "worker-neon-high", "--json"]);
     expect(rejected.status, rejected.stdout).toBe(1);
     expect(childJson(rejected, "stderr")).toMatchObject({ error: "seat_runtime_unsupported", message: expect.stringContaining("1.5.8") });
     f.catalog(model, "1.5.8");
-    const accepted = f.run(["argv", "orchestrator", "--json"]);
+    const accepted = f.run(["argv", "worker-neon-high", "--json"]);
     expect(accepted.status, accepted.stderr).toBe(0);
     expect(childJson(accepted).argv).toContain(f.agy);
   }));
 
   test("a listed free model launches despite a stale cache, and only the local argv carries it", withAgySeat(f => {
     const model = "private-free-id";
-    f.configure({ orchestrator: { ...AGY_ORCHESTRATOR, model } });
+    const freeWorker = { ...AGY_WORKER, model };
+    const freeSeat = workerSeatId(freeWorker);
+    f.configure(workerMap(freeWorker));
     f.catalog("signed_out");
     const negative = f.run(["pool", "--json"]);
     expect(negative.status, negative.stderr).toBe(0);
@@ -424,10 +427,10 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     const stale = JSON.stringify({ ...childJson(negative), collected_at: "2026-01-01T00:00:00.000Z" });
     writeFileSync(cache, stale);
     f.catalog([model]);
-    const result = f.run(agyTabArgs(f.cwd));
+    const result = f.run(agyTabArgs(f.cwd, "Private first turn", freeSeat));
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).not.toContain(model);
-    expect(childJson(result).model).toBe("seats.orchestrator.model");
+    expect(childJson(result).model).toBe(`seats.workers.${freeSeat}.model`);
     const args = JSON.parse(readFileSync(f.tab, "utf8")).argv;
     expect(args[args.indexOf("--model") + 1]).toBe(model);
     expect(args).not.toContain("--add-dir");
@@ -436,19 +439,21 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
   }));
 
   test("a native agy Carbon seat preserves its configured model and shares one cached /usage read across argv and launch", withAgySeat(f => {
-    f.configure({ orchestrator: { ...AGY_ORCHESTRATOR, model: "gemini-4-carbon-xhigh", effort: "xhigh" } });
+    const carbonWorker = { ...AGY_WORKER, model: "gemini-4-carbon-xhigh", effort: "xhigh" as const };
+    const carbonSeat = workerSeatId(carbonWorker);
+    f.configure(workerMap(carbonWorker));
     const neonOnly = [{ id: "gemini-4-neon", efforts: ["high"] }];
     const carbon = [{ id: "gemini-4-carbon", efforts: ["xhigh"] }];
     f.catalog(neonOnly);
-    const missing = f.run(["argv", "orchestrator", "--json"]);
+    const missing = f.run(["argv", carbonSeat, "--json"]);
     expect([missing.status, childJson(missing, "stderr").error]).toEqual([1, "seat_model_unavailable"]);
     f.catalog(carbon);
-    const unchanged = f.run(["argv", "orchestrator", "--json"]);
+    const unchanged = f.run(["argv", carbonSeat, "--json"]);
     expect(unchanged.status, unchanged.stderr).toBe(0);
     const configured = childJson(unchanged).argv;
     expect(configured[configured.indexOf("--model") + 1]).toBe("gemini-4-carbon-xhigh");
     expect(configured[configured.indexOf("--effort") + 1]).toBe("xhigh");
-    const launched = f.run(agyTabArgs(f.cwd));
+    const launched = f.run(agyTabArgs(f.cwd, "Private first turn", carbonSeat));
     expect(launched.status, launched.stderr).toBe(0);
     const calls = f.agyInvocations();
     expect(calls.filter(argv => argv[0] === "-p" && argv[1] === "/usage")).toHaveLength(1);
@@ -500,9 +505,9 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
 
   test("agy refuses an explicit effort outside the listed model's menu before writing a profile or opening a pane", withAgySeat(f => {
     const model = "gemini-helium";
-    f.configure({ orchestrator: { ...AGY_ORCHESTRATOR, model, effort: "max" } });
+    f.configure(workerMap({ ...AGY_WORKER, model, effort: "max" }));
     f.catalog([{ id: model, efforts: ["low", "medium", "high", "xhigh"] }]);
-    const refused = f.run(agyTabArgs(f.cwd));
+    const refused = f.run(agyTabArgs(f.cwd, "Private first turn", workerSeatId({ ...AGY_WORKER, model, effort: "max" })));
     expect([refused.status, childJson(refused, "stderr").error]).toEqual([1, "seat_effort_invalid"]);
     expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
@@ -651,108 +656,8 @@ try {
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
   })());
 
-  test("native agy council carries the read-only seat environment and passes the private task once", withAgySeat(f => {
-    f.configure({ council: AGY_COUNCIL });
-    const dry = f.run(["council", "--issue", "3377", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(dry.status, dry.stderr).toBe(0);
-    expect(childJson(dry).members[0]).toMatchObject({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" });
-    expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
-    expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
-
-    const res = f.run(["council", "--issue", "3377", "--members", "carbon", "--repository-id", "1186405141", "--question", "Secret focus?", "--json"]);
-    expect(res.status, res.stderr).toBe(0);
-    const out = childJson(res);
-    expect(out.members[0]).toMatchObject({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" });
-    const tabArg = JSON.parse(readFileSync(f.tab, "utf8").trim());
-    expect(tabArg.task).toBeUndefined();
-    expect(tabArg.argv.at(-2)).toBe("-i");
-    expect(tabArg.argv.at(-1)).toContain("Secret focus?");
-    expect(tabArg.argv).toEqual(expect.arrayContaining([
-      "REPO_HARNESS_SEAT=council", "REPO_HARNESS_SEAT_TOOLS=net,read,shell",
-    ]));
-    expect(tabArg.argv).not.toContain("--add-dir");
-    expect(tabArg.argv).not.toContain("--agent");
-    expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
-    const parsedSettings = JSON.parse(tabArg.argv[tabArg.argv.indexOf("--settings") + 1]);
-    expect(parsedSettings.permissions).toEqual({ deny: ["write_file(*)", "mcp(*)"] });
-
-    // Herdr failure redacts the private task in stderr.
-    const failed = f.run(["council", "--issue", "3377", "--members", "carbon", "--qualifier", "b", "--repository-id", "1186405141", "--question", "Secret focus?"], { AGY_HERDR_FAIL: "1" });
-    expect([failed.status, childJson(failed, "stderr").error]).toEqual([1, "seat_tab_unknown"]);
-    expect(failed.stderr).not.toContain("Secret focus?");
-    rmSync(dirname(out.members[0].out_path), { recursive: true, force: true });
-  }));
-
-  test("seats council prefers Pi Astra, keeps Carbon native and honors saved and per-call runtime choices", withAgySeat(f => {
-    mkdirSync(join(f.home, ".pi", "agent", "extensions"), { recursive: true });
-    writeFileSync(join(f.home, ".pi", "agent", "extensions", "magpie.ts"), "");
-    writeFileSync(join(f.home, "bin", "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-
-    const defaultDry = f.run(["council", "--issue", "3644", "--members", "fable,carbon,astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(defaultDry.status, defaultDry.stderr).toBe(0);
-    expect(childJson(defaultDry).members).toEqual([
-      expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
-      expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
-      expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" }),
-    ]);
-
-    // An explicit Pi runtime also selects Astra's Pi route.
-    f.configure({ council: PI_COUNCIL });
-    const piDry = f.run(["council", "--issue", "3644", "--members", "fable,carbon,astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(piDry.status, piDry.stderr).toBe(0);
-    expect(childJson(piDry).members).toEqual([
-      expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
-      expect.objectContaining({ member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon" }),
-      expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" }),
-    ]);
-
-    f.configure({ council: AGY_COUNCIL });
-    const agyDry = f.run(["council", "--issue", "3587", "--members", "fable,carbon,astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(agyDry.status, agyDry.stderr).toBe(0);
-    expect(childJson(agyDry).members).toEqual([
-      expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
-      expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
-      expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.3-astra" }),
-    ]);
-    const saved = readFileSync(join(f.home, ".repo-harness", "config.json"));
-    const pinned = f.run(["council", "--issue", "3587", "--members", "carbon,astra", "--repository-id", "1186405141", "--astra-runtime", "pi", "--dry-run"]);
-    expect(pinned.status, pinned.stderr).toBe(0);
-    expect(childJson(pinned).members).toEqual([
-      expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
-      expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" }),
-    ]);
-    expect(readFileSync(join(f.home, ".repo-harness", "config.json"))).toEqual(saved);
-
-    // With no stored seats section, Antigravity seats and council Carbon resolve from defaults to native agy without --agent.
-    f.catalog([
-      { id: "gemini-4-neon", efforts: ["high", "xhigh"] },
-      { id: "gemini-4-carbon", efforts: ["high"] },
-      { id: "gemini-helium", efforts: ["xhigh"] },
-    ]);
-    writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { review: [] } },
-    }));
-    const absentSeatsCouncil = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(absentSeatsCouncil.status, absentSeatsCouncil.stderr).toBe(0);
-    expect(childJson(absentSeatsCouncil).members[0]).toMatchObject({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" });
-
-    // With Antigravity disabled in Hosts, default Carbon fails closed even on --dry-run, while explicit Pi council stays allowed.
-    writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["claude", "codex", "pi"], uses: { review: [] } },
-    }));
-    const disabledDry = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect([disabledDry.status, childJson(disabledDry, "stderr").error]).toEqual([1, "seat_provider_unavailable"]);
-    expect(childJson(disabledDry, "stderr").message).toContain("Antigravity is disabled in Hosts");
-    writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["claude", "codex", "pi"], uses: { review: [] } },
-      seats: { ...DEFAULT_SEATS_CONFIG, council: PI_COUNCIL },
-    }));
-    const explicitPiDry = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(explicitPiDry.status, explicitPiDry.stderr).toBe(0);
-    expect(childJson(explicitPiDry).members[0]).toMatchObject({ member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon" });
-  }));
-
   test("an uncertain tab request stays uncertain and keeps the first task private", withAgySeat(f => {
+    f.configure(workerMap(AGY_WORKER));
     const task = "Private first turn";
     const result = f.run(agyTabArgs(f.cwd, task), { AGY_HERDR_FAIL: "1" });
     expect([result.status, childJson(result, "stderr").error]).toEqual([1, "seat_tab_unknown"]);
@@ -769,7 +674,8 @@ try {
     const identity = observeEntryIdentity(file);
     const ledger = join(f.home, ".repo-harness", "config", "ledger.json");
     const before = readFileSync(ledger);
-    const args = f.run(["argv", "orchestrator", "--json"]);
+    f.configure(workerMap(AGY_WORKER));
+    const args = f.run(["argv", "worker-neon-high", "--json"]);
     expect(args.status, args.stderr).toBe(0);
     expect(childJson(args).argv).not.toContain("--agent");
     expect(readdirSync(agentsDir)).toEqual(["rh-advisor-0123456789ab"]);
@@ -834,11 +740,8 @@ try {
     expect(childJson(opus).runtime).toBe("claude");
 
     const orch = f.run(["argv", "orchestrator", "--json"]);
-    expect(orch.status, orch.stderr).toBe(0);
-    const launch = childJson(orch);
-    expect(launch.runtime).toBe("agy");
-    const modelFlag = launch.argv.indexOf("--model");
-    expect(launch.argv.slice(modelFlag, modelFlag + 2)).toEqual(["--model", AGY_ORCHESTRATOR.model]);
+    expect(orch.status).toBe(1);
+    expect(childJson(orch, "stderr").error).toBe("seat_retired");
 
     for (const workerSeat of ["worker-neon-high", "worker-helium-xhigh"] as const) {
       const refused = f.run(["argv", workerSeat, "--json"]);
@@ -858,32 +761,14 @@ try {
     const writes = GITHUB_WRITE_COMMANDS.map(command => `Bash(${command} *)`);
     for (const [seat, config, expected] of [
       ["council", CLAUDE_READONLY, writes],
-      ["orchestrator", { ...DEFAULT_SEATS_CONFIG.orchestrator, fleet: [] }, []],
       ["worker-opus-high", { ...FIXED_SEATS.workers["worker-opus-high"]!, fleet: [] }, []],
     ] as const) {
       expect(denied([...buildSeatLaunch(seat, config, "seats", []).argv]), seat).toEqual([...expected]);
     }
   });
 
-  test("the orchestrator requires the herdr skill and explicit pane placement across Claude, Pi, and agy while review seats keep --no-skills", () => {
-    const agyInput = { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" };
+  test("review seats keep --no-skills and do not request the herdr skill", () => {
     const herdrRequirement = "Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation.";
-
-    for (const config of [
-      { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.orchestrator.tools, fleet: ["explorer"] },
-      { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.orchestrator.tools, fleet: ["explorer"] },
-      AGY_ORCHESTRATOR,
-    ] as const) {
-      const result = buildSeatLaunch("orchestrator", config, "seats", [], config.runtime === "agy" ? { agy: agyInput } : {});
-      expect(result.brief, config.runtime).toContain(herdrRequirement);
-      expect(result.brief, config.runtime).toContain("`rh seats launch <seat>` or `rh board dispatch`");
-      expect(result.brief, config.runtime).toContain("resolve an explicit `--pane <id>` with `herdr-app ls` and never rely on `pane.focus` with an untargeted `pane.split`");
-      expect(result.brief, config.runtime).not.toContain("with `rh seats argv <seat>`");
-      if (config.runtime === "claude") expect(tools([...result.argv])).toContain("Skill");
-      if (config.runtime === "pi") expect(result.argv).not.toContain("--no-skills");
-    }
-
-
     const claudeReviewer = buildSeatLaunch("reviewer", { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] }, "seats", []);
     expect(tools([...claudeReviewer.argv])).not.toContain("Skill");
     expect(claudeReviewer.brief).not.toContain(herdrRequirement);
@@ -898,7 +783,6 @@ try {
   test("every native agy seat launches the default agent with hook inputs and permission rules", () => {
     const cwd = "/tmp/repo";
     for (const [seat, config, toolDenials] of [
-      ["orchestrator", AGY_ORCHESTRATOR, ["write_file(*)"]],
       ...workerSeatIds(FIXED_SEATS).map(seat => [seat, AGY_WORKER, ["mcp(*)"]] as const),
       ["council", AGY_COUNCIL, ["write_file(*)", "mcp(*)"]],
       ["gatekeeper", AGY_FALLBACK, ["write_file(*)", "mcp(*)"]],
@@ -932,8 +816,8 @@ try {
       { subject: "fleet", level: "instructions_only" },
     ]);
 
-    f.configure();
-    const plain = f.run(["argv", "orchestrator"]);
+    f.configure(workerMap(AGY_WORKER));
+    const plain = f.run(["argv", "worker-neon-high"]);
     expect(plain.status, plain.stderr).toBe(0);
     const parsedArgv = childJson(plain) as string[];
     expect(parsedArgv).not.toContain("--dangerously-skip-permissions");
@@ -942,8 +826,9 @@ try {
     expect(parsedArgv).toContain("--settings");
     const limitLines = plain.stderr.trim().split("\n").filter(line => line.startsWith("limit "));
     expect(limitLines).toEqual([
-      "limit edit: common_commands",
+      "limit tasks: instructions_only (written into the launch instructions only)",
       "limit schedule: instructions_only (written into the launch instructions only)",
+      "limit mcp: common_commands",
       "limit fleet: instructions_only (written into the launch instructions only)",
     ]);
   }));
@@ -962,14 +847,14 @@ describe("rh seats argv", () => {
   });
 
   test("claude and agy seat launches clear ANTHROPIC_BASE_URL and inherited AGY_LLM_GATEWAY_* vars (#3970)", () => {
-    withHome(DEFAULT_SEATS_CONFIG, home => {
+    withHome(FIXED_SEATS, home => {
       const result = run({
         HOME: home,
         ANTHROPIC_BASE_URL: "http://127.0.0.1:3425",
         AGY_LLM_GATEWAY_URL: "https://gateway.example",
         AGY_LLM_GATEWAY_API_KEY: "synthetic-key",
         AGY_LLM_GATEWAY_CUSTOM: "synthetic-extra",
-      }, ["orchestrator", "--json"]);
+      }, ["worker-opus-high", "--json"]);
       expect(result.status, result.stderr).toBe(0);
       const args: string[] = childJson(result).argv;
       const claudeIndex = args.indexOf("claude");
@@ -1007,7 +892,7 @@ describe("rh seats argv", () => {
       rmSync(join(home, ".pi", "settings.json"));
       // A Claude seat does not probe: the same refusing settings leave it unchanged.
       writeFileSync(settings, JSON.stringify({ shellPath: stubShell(home, "bad-shell", BAD_PROBE_OUTPUT) }));
-      expect(argv(home, "orchestrator", "--json").status).toBe(0);
+      expect(argv(home, "reviewer", "--pr", "42", "--json").status).toBe(0);
     });
   });
 
@@ -1216,29 +1101,6 @@ describe("rh seats argv", () => {
       }
       expect(LAUNCH_ROLE_SEAT_IDS).toEqual(["orchestrator", "council", "gatekeeper", "gatekeeper-light", "reviewer"]);
     }));
-  });
-
-  test.each(["claude", "codex", "pi"] as const)("a %s review seat states only the reply that its cosign collector accepts", runtime => {
-    const config = { runtime, model: runtime === "pi" ? "magpie/codex/gpt-6.3-astra" : null, advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
-    const options = { repositoryId: "1", ...(runtime === "pi" ? { piHookExtension: "/tmp/ext.ts" } : {}) };
-    const ordinary = buildSeatLaunch("gatekeeper", config, "seats", [], options);
-    const standalone = buildSeatLaunch("gatekeeper", config, "seats", [], { ...options, cosign: "standalone" });
-    const combined = buildSeatLaunch("gatekeeper", config, "seats", [], { ...options, cosign: "combined" });
-    for (const launch of [standalone, combined]) {
-      // Only the instruction text may differ: the tools, sandbox and limits stay those of an ordinary review.
-      const carrier = (text: string) => runtime === "codex" ? `developer_instructions=${JSON.stringify(text)}` : text;
-      expect(launch.argv).toEqual(ordinary.argv.map(arg => arg === carrier(ordinary.brief) ? carrier(launch.brief) : arg));
-      expect(launch.argv).toContain(carrier(launch.brief));
-      expect(launch.limits).toEqual(ordinary.limits);
-      expect(launch.brief).not.toContain("Report the verdict first");
-      expect(launch.brief).not.toContain("as your last line");
-      expect(launch.brief).toContain("Do not edit files, commit, push, or write to GitHub.");
-      expect(launch.brief.split("\n\n").slice(1)).toEqual(ordinary.brief.split("\n\n").slice(1));
-    }
-    expect(standalone.brief).toContain("Your final reply is only the COSIGN-JSON block");
-    expect(standalone.brief).not.toContain("RECEIPT-JSON");
-    expect(combined.brief).toMatch(/only two blocks: first the COSIGN-JSON block .* then the original RECEIPT-JSON block/u);
-    expect(ordinary.brief).not.toContain("COSIGN-JSON");
   });
 
   test("Pi review seats exclude edit and write tools and report the shell path as common_commands", () => {
@@ -1451,28 +1313,21 @@ describe("rh seats argv", () => {
     }
   });
 
-  test("direct google-ai-ultra worker and orchestrator launches use the saved model and thinking with unknown quota", () => {
-    const orchestrator = { ...PI_ULTRA_SEATS.orchestrator, model: "google-ai-ultra/gemini-4-carbon", effort: "medium" };
-    withHome({ ...PI_ULTRA_SEATS, orchestrator }, home => {
+  test("direct google-ai-ultra worker launch uses the saved model and thinking with unknown quota", () => {
+    withHome(PI_ULTRA_SEATS, home => {
       const log = join(home, "agy-calls");
       writeFileSync(join(home, ".quota-bin", "agy"), `#!${process.execPath}
 require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
 `, { mode: 0o755 });
-      for (const [seat, model, thinking] of [["orchestrator", "gemini-4-carbon", "medium"], ["worker-pi-neon-high", "gemini-4-neon", "high"]]) {
-        const result = argv(home, seat!, "--json");
-        expect(result.status, result.stderr).toBe(0);
-        const args = bare(childJson(result).argv);
-        expect(args.slice(args.indexOf("--provider"), args.indexOf("--provider") + 6))
-          .toEqual(["--provider", "google-ai-ultra", "--model", model, "--thinking", thinking]);
-        if (seat === "orchestrator") {
-          expect(args).not.toContain("--no-extensions");
-        } else {
-          expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
-            "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
-            "--no-prompt-templates", "--no-mcp",
-          ]);
-        }
-      }
+      const result = argv(home, "worker-pi-neon-high", "--json");
+      expect(result.status, result.stderr).toBe(0);
+      const args = bare(childJson(result).argv);
+      expect(args.slice(args.indexOf("--provider"), args.indexOf("--provider") + 6))
+        .toEqual(["--provider", "google-ai-ultra", "--model", "gemini-4-neon", "--thinking", "high"]);
+      expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
+        "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
+        "--no-prompt-templates", "--no-mcp",
+      ]);
       expect(existsSync(log)).toBe(false);
     });
   });
@@ -1508,69 +1363,55 @@ process.stdout.write(${JSON.stringify(list)});
     });
   });
 
-  test("a Pi orchestrator gets its own read-only role on the default or overridden model", () => {
-    const orchestrator = { ...PI_ULTRA_ORCHESTRATOR, model: PI_WORKER_LIGHT.model };
-    const seats = { ...PI_ULTRA_SEATS, orchestrator };
+  test("a Pi seat gets its own read-only role on the default or overridden model", () => {
+    const worker = { ...PI_WORKER_LIGHT, fleet: ["explorer"] };
+    const id = workerSeatId(worker);
+    const seats = { ...PI_ULTRA_SEATS, ...workerMap(worker) };
     withHome(seats, home => {
-      const neon = launch(home, "orchestrator");
+      const launched = launch(home, id);
       const roleDirectory = (value: { argv: string[] }) => {
-        const [assignment] = bare(value.argv) as string[];
+        const assignment = (bare(value.argv) as string[]).find(arg => arg.startsWith("PI_SUBAGENT_EXTRA_AGENT_DIRS="));
         return assignment!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
       };
-      const directory = roleDirectory(neon);
+      const directory = roleDirectory(launched);
       expect(directory.startsWith(join(realpathSync(home), ".repo-harness", "seats", "pi-fleet"))).toBe(true);
-      expect((bare(neon.argv) as string[]).slice(1, 6)).toEqual(["pi", "--provider", "zai", "--model", "glm-5.3-flash"]);
+      expect((bare(launched.argv) as string[]).slice(2, 7)).toEqual(["pi", "--provider", "zai", "--model", "glm-5.3-flash"]);
       expect(readdirSync(directory)).toEqual(["rh-explorer.md"]);
       const explorer = readFileSync(join(directory, "rh-explorer.md"), "utf8");
       expect(explorer).toContain("name: rh-explorer\n");
       expect(explorer).toContain(`model: ${JSON.stringify(PI_SUB_AGENT_DEFAULTS.explorer.model)}\nthinking: high\ntools: read, grep, find, ls, bash\n`);
       // Every role name in the brief is the generated rh- name.
-      expect(neon.brief).toContain("`rh-explorer`");
-      expect(neon.brief).not.toMatch(/`explorer`/u);
-      expect(neon.limits).toContainEqual({ subject: "fleet", level: "instructions_only" });
+      expect(launched.brief).toContain("`rh-explorer`");
+      expect(launched.brief).not.toMatch(/`explorer`/u);
+      expect(launched.limits).toContainEqual({ subject: "fleet", level: "instructions_only" });
 
       const override = "magpie/group/deepseek-v4.1-flash";
       writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({ seats: { ...seats, pi_sub_agent_models: { explorer: override } } }));
-      const overridden = roleDirectory(launch(home, "orchestrator"));
+      const overridden = roleDirectory(launch(home, id));
       expect(overridden).not.toBe(directory);
       expect(readFileSync(join(overridden, "rh-explorer.md"), "utf8")).toContain(`model: ${JSON.stringify(override)}\n`);
     });
   });
 
-  test("Pi reset seats inject REPO_HARNESS_SEAT* with repositoryId while Pi workers export seat/repository without reset-only or edit-scope env", () => {
-    const piOrchestrator = buildSeatLaunch("orchestrator", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net", "tasks", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
-    expect(bare([...piOrchestrator.argv]).slice(0, 5)).toEqual([
-
-      "REPO_HARNESS_SEAT=orchestrator",
-      "REPO_HARNESS_SEAT_REPOSITORY=12345",
-      "REPO_HARNESS_SEAT_MODEL=google-ai-ultra/gemini-4-neon",
-      "REPO_HARNESS_SEAT_EFFORT=xhigh",
-      "pi",
-    ]);
-    expect(values([...piOrchestrator.argv], "--exclude-tools")).toEqual([]);
-    expect(piOrchestrator.argv).not.toContain("--no-extensions");
-    expect(piOrchestrator.brief).not.toContain("Do not call a blocking question tool");
-
-    const unlabeled = buildSeatLaunch("orchestrator", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", [], { piRoleDirectory: "/tmp/pi-fleet" });
-    expect(bare([...unlabeled.argv]).slice(0, 2)).toEqual(["PI_SUBAGENT_EXTRA_AGENT_DIRS=/tmp/pi-fleet", "pi"]);
+  test("Pi workers export seat/repository without reset-only or edit-scope env", () => {
     const piWorker = buildSeatLaunch("worker-pi-neon-xhigh", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     const workerBare = bare([...piWorker.argv]);
     expect(workerBare.slice(0, 3)).toEqual(["REPO_HARNESS_SEAT=worker-pi-neon-xhigh", "REPO_HARNESS_SEAT_REPOSITORY=12345", "pi"]);
     expect(values([...piWorker.argv], "--exclude-tools")).toEqual([]);
     expect(workerBare.some(arg => typeof arg === "string" && /^REPO_HARNESS_SEAT_(?:EDIT_SCOPE|TOOLS|MODEL|EFFORT|STARTED_AT)=/u.test(arg))).toBe(false);
 
-    const codexOrchestrator = buildSeatLaunch("orchestrator", { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "high", tools: ["read", "shell", "net", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
-    expect(bare([...codexOrchestrator.argv]).slice(0, 1)).toEqual(["codex"]);
-    expect(codexOrchestrator.brief).not.toContain("Do not call a blocking question tool");
+    const unlabeled = buildSeatLaunch("worker-pi-neon-xhigh", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: ["explorer"] }, "seats", [], { piRoleDirectory: "/tmp/pi-fleet" });
+    expect(bare([...unlabeled.argv]).slice(0, 3)).toEqual(["REPO_HARNESS_SEAT=worker-pi-neon-xhigh", "PI_SUBAGENT_EXTRA_AGENT_DIRS=/tmp/pi-fleet", "pi"]);
   });
 
   test.skipIf(process.platform === "win32")("Pi role overrides stay private under umask 022", () => {
-    const orchestrator = { ...PI_ULTRA_ORCHESTRATOR, model: PI_WORKER_LIGHT.model };
+    const worker = { ...PI_WORKER_LIGHT, fleet: ["explorer"] };
+    const id = workerSeatId(worker);
     const override = "synthetic/example-private-model";
-    withHome({ ...PI_ULTRA_SEATS, orchestrator, pi_sub_agent_models: { explorer: override } }, home => {
+    withHome({ ...PI_ULTRA_SEATS, ...workerMap(worker), pi_sub_agent_models: { explorer: override } }, home => {
       const previousUmask = process.umask(0o022);
       try {
-        const directory = String(bare(launch(home, "orchestrator").argv)[0]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
+        const directory = (bare(launch(home, id).argv) as string[]).find(arg => arg.startsWith("PI_SUBAGENT_EXTRA_AGENT_DIRS="))!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
         const explorer = join(directory, "rh-explorer.md");
         expect(readFileSync(explorer, "utf8")).toContain(`model: ${JSON.stringify(override)}\n`);
         expect(statSync(directory).mode & 0o777).toBe(0o700);
@@ -1578,7 +1419,7 @@ process.stdout.write(${JSON.stringify(list)});
 
         chmodSync(directory, 0o755);
         chmodSync(explorer, 0o644);
-        expect(bare(launch(home, "orchestrator").argv)[0]).toBe(`PI_SUBAGENT_EXTRA_AGENT_DIRS=${directory}`);
+        expect(bare(launch(home, id).argv)).toContain(`PI_SUBAGENT_EXTRA_AGENT_DIRS=${directory}`);
         expect(statSync(directory).mode & 0o777).toBe(0o700);
         expect(statSync(explorer).mode & 0o777).toBe(0o600);
       } finally {
@@ -1595,8 +1436,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(args).not.toContain('CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1');
     });
     const seats = { ...FIXED_SEATS,
-      workers: { ...FIXED_SEATS.workers, 'worker-opus-high': { ...FIXED_SEATS.workers['worker-opus-high']!, advisor_model: 'fable' } },
-      orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, advisor_model: 'fable' } };
+      workers: { ...FIXED_SEATS.workers, 'worker-opus-high': { ...FIXED_SEATS.workers['worker-opus-high']!, advisor_model: 'fable' } } };
     withHome(seats, home => {
       const args = launch(home, 'worker-opus-high').argv;
       expect(args.slice(args.indexOf('--advisor'), args.indexOf('--advisor') + 2)).toEqual(['--advisor', 'fable']);
@@ -1605,22 +1445,17 @@ process.stdout.write(${JSON.stringify(list)});
         writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
           seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
         } }));
-        const orchestrator = launch(home, 'orchestrator').argv;
-        expect(orchestrator.includes('--advisor')).toBe(used === 80);
-        // #3091: saving mode also disables the advisor tool of a persistent Claude Code advisorModel setting.
-        expect(orchestrator.includes('CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1')).toBe(used === 81);
         const quota = seatAccountQuotas([classifyQuotaReading(readClaudeQuota({ HOME: home }), Date.now())], seats.routing);
         expect(effectiveSeatConfig('worker-opus-high', seats, quota)?.advisor_model).toBe(used === 80 ? 'fable' : null);
       }
     });
   });
 
-  test("quota preserves Codex models and Pi, changes Claude control-seat effort, and stops exhaustion", () => {
+  test("quota preserves Codex models and Pi, and stops exhaustion or reserved Claude workers", () => {
     const codexWorker = { ...FIXED_SEATS.workers['worker-astra-medium']!, model: 'gpt-6.3-astra', effort: 'high' };
     const claudeWorker = { ...FIXED_SEATS.workers['worker-opus-high']!, model: 'sonnet', effort: 'medium' };
     const [codexId, claudeId] = [workerSeatId(codexWorker), workerSeatId(claudeWorker)];
     const seats = { ...DEFAULT_SEATS_CONFIG,
-      orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, model: 'fable' },
       ...workerMap(codexWorker, claudeWorker, PI_WORKER_LIGHT),
       gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.3-astra', effort: 'high' },
     };
@@ -1637,23 +1472,10 @@ process.stdout.write(${JSON.stringify(list)});
       const claudeUsed = (used: number) => writeFileSync(join(home, ".repo-harness", "quota", "claude.json"), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
         seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
       } }));
-      // The orchestrator keeps its config entry until Claude is reserved; the reserve gives opus high.
-      claudeUsed(80);
-      const configured = bare(launch(home, "orchestrator").argv);
-      const claudeStart = configured.indexOf("claude");
-      expect(configured.slice(claudeStart, claudeStart + 5)).toEqual(["claude", "--model", "fable", "--effort", "high"]);
       for (const used of [81, 98]) {
         claudeUsed(used);
-        for (const id of ['orchestrator', claudeId]) {
-          const result = argv(home, id, '--json');
-          if (used === 98 || id === claudeId) {
-            expect([result.status, result.stdout, childJson(result, "stderr").error]).toEqual([1, '', used === 98 ? 'seat_quota_exhausted' : 'seat_quota_reserved']);
-          } else {
-            const value = childJson(result);
-            const start = value.argv.indexOf('claude');
-            expect(value.argv.slice(start, start + 5)).toEqual(['claude', '--model', 'opus', '--effort', 'high']);
-          }
-        }
+        const result = argv(home, claudeId, '--json');
+        expect([result.status, result.stdout, childJson(result, "stderr").error]).toEqual([1, '', used === 98 ? 'seat_quota_exhausted' : 'seat_quota_reserved']);
       }
       writeFileSync(join(home, 'codex-used'), '98');
       writeFileSync(join(home, 'codex-credits'), 'false');
@@ -1719,17 +1541,17 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("an explicit Pi seat keeps its limits and a Claude seat its fleet", () => {
-    withHome(undefined, (home) => {
-      withHome(PI_ULTRA_SEATS, piHome => {
-        const pi = launch(piHome, "orchestrator");
+    withHome(undefined, () => {
+      withHome({ ...PI_ULTRA_SEATS, reviewer: { ...PI_ULTRA_ORCHESTRATOR, tools: ["net", "read", "shell"], fleet: [] } }, piHome => {
+        const pi = launch(piHome, "reviewer", "--pr", "42");
         expect(pi.source).toBe("seats");
-        expect(bare(pi.argv).slice(0, 5)).toEqual(["pi", "--provider", "google-ai-ultra", "--model", "gemini-4-neon"]);
+        expect(bare(pi.argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=reviewer", "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-neon"]);
         expect(pi.argv.at(-1)).toBe(pi.brief);
       });
-      withHome({ ...DEFAULT_SEATS_CONFIG, orchestrator: { ...CLAUDE_READONLY, tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] } }, claudeHome => {
-        const claude = launch(claudeHome, "orchestrator");
+      withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap({ ...CLAUDE_READONLY, tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] }) }, claudeHome => {
+        const claude = launch(claudeHome, "worker-opus-high");
         expect(tools(claude.argv)).toEqual(["ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "WebFetch", "WebSearch", "Read", "Glob", "Grep",
-          "Bash", "Monitor", "TaskStop", "Agent", "Skill"]);
+          "Bash", "Monitor", "TaskStop", "Agent"]);
         expect(denied(claude.argv)).toEqual(expect.arrayContaining(["Agent(fast-worker)", "Agent(general-purpose)", "Agent(fork)",
           "Agent(nested-auditor)", "Agent(demo:helper)", "Agent(demo:review:security)", "Bash(gh pr create *)"]));
         expect(denied(claude.argv)).not.toContain("Agent(explorer)");
@@ -1758,14 +1580,14 @@ process.stdout.write(${JSON.stringify(list)});
     });
   });
 
-  test("an empty orchestrator fleet refuses every agent type, and a Pi seat says it has no sub-agents", () => {
-    const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, fleet: [] }, ...workerMap({ runtime: "pi", model: null, advisor_model: null, effort: null, tools: ["edit", "read", "shell"], fleet: [] }) };
+  test("an empty Claude fleet refuses every agent type, and a Pi seat says it has no sub-agents", () => {
+    const seats = { ...DEFAULT_SEATS_CONFIG, reviewer: { ...CLAUDE_READONLY, fleet: [] }, ...workerMap({ runtime: "pi", model: null, advisor_model: null, effort: null, tools: ["edit", "read", "shell"], fleet: [] }) };
     withHome(seats, (home) => {
-      const orchestrator = launch(home, "orchestrator");
-      expect(orchestrator.source).toBe("seats");
-      expect(orchestrator.brief).toContain("You do not dispatch sub-agents (the Agent tool) for execution.");
-      expect(tools(orchestrator.argv)).not.toContain("Agent");
-      expect(denied(orchestrator.argv).some((rule: string) => rule.startsWith("Agent("))).toBe(false);
+      const reviewer = launch(home, "reviewer", "--pr", "42");
+      expect(reviewer.source).toBe("seats");
+      expect(reviewer.brief).toContain("You have no sub-agents.");
+      expect(tools(reviewer.argv)).not.toContain("Agent");
+      expect(denied(reviewer.argv).some((rule: string) => rule.startsWith("Agent("))).toBe(false);
       const worker = launch(home, "worker-pi-default-default");
       expect(bare(worker.argv)).toEqual([
         "REPO_HARNESS_SEAT=worker-pi-default-default",
@@ -1779,34 +1601,14 @@ process.stdout.write(${JSON.stringify(list)});
     });
   });
 
-  test("the orchestrator seat names its triage queue and allows exactly its groups' tools, with explorer Agent", () => {
-    withHome(DEFAULT_SEATS_CONFIG, (home) => {
-      const orchestrator = launch(home, "orchestrator").argv;
-      expect(bare(orchestrator).slice(0, 2)).toEqual([
-        "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
-        "claude",
-      ]);
-      expect(tools(orchestrator)).toEqual(["ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "WebFetch", "WebSearch", "Read", "Glob", "Grep",
-        "Bash", "Monitor", "TaskStop", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "Agent", "Skill"]);
-      expect(denied(orchestrator)).not.toContain("Agent(explorer)");
-      expect(denied(orchestrator)).toContain("Agent(deep-reasoner)");
-      expect(orchestrator).not.toContain("--strict-mcp-config");
-      const orchestratorMcp = JSON.parse(orchestrator[orchestrator.indexOf("--mcp-config") + 1]!) as { mcpServers: Record<string, { command: string; args: string[] }> };
-      expect(Object.keys(orchestratorMcp.mcpServers)).toEqual(["repo-harness-mailbox"]);
-      expect(orchestratorMcp.mcpServers["repo-harness-mailbox"]!.command).toBe(process.execPath);
-      expect(orchestratorMcp.mcpServers["repo-harness-mailbox"]!.args.slice(1)).toEqual(["mail", "mcp"]);
-      expect(orchestratorMcp.mcpServers["repo-harness-mailbox"]!.args[0]).toEndWith("/src/cli/index.ts");
-    });
-  });
-
-  test("the schedule group adds the Cron tools on Claude workers while the orchestrator keeps schedule off", () => {
+  test("the schedule group adds the Cron tools on Claude workers while reviewer keeps schedule off", () => {
     const worker = { ...FIXED_SEATS.workers["worker-opus-high"]!, tools: ["edit", "mcp", "net", "read", "schedule", "shell"] } as const;
-    withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(worker) }, home => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, reviewer: CLAUDE_READONLY, ...workerMap(worker) }, home => {
       expect(tools(launch(home, "worker-opus-high").argv)).toEqual(expect.arrayContaining(["CronCreate", "CronList", "CronDelete"]));
-      const off = tools(launch(home, "orchestrator").argv);
+      const off = tools(launch(home, "reviewer", "--pr", "42").argv);
       for (const tool of ["CronCreate", "CronList", "CronDelete"]) expect(off).not.toContain(tool);
-      expect(launch(home, "orchestrator").limits).toContainEqual({ subject: "schedule", level: "instructions_only" });
-      expect(launch(home, "orchestrator").brief).toContain("Do not schedule recurring jobs.");
+      expect(launch(home, "reviewer", "--pr", "42").limits).toContainEqual({ subject: "schedule", level: "instructions_only" });
+      expect(launch(home, "reviewer", "--pr", "42").brief).toContain("Do not schedule recurring jobs.");
       // Shell off, MCP on: the MCP path alone keeps the limit instructions_only.
       const mcpOnly = { ...worker, tools: ["mcp", "read"] } as const;
       withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(mcpOnly) }, home2 => expect(launch(home2, "worker-opus-high").limits).toContainEqual({ subject: "schedule", level: "instructions_only" }));
@@ -1826,34 +1628,6 @@ process.stdout.write(${JSON.stringify(list)});
         expect(withSchedule).toEqual(withoutSchedule);
       });
     }
-  });
-
-  test("the orchestrator brief names its fleet and its review path; a fleet keeps the Agent tool and refuses every other agent type", () => {
-    const seatReview = "You do not review a PR that you dispatched; route that review to another seat.";
-    const gatekeeperReview = "You do not review a PR yourself. An independent `gatekeeper` sub-agent may review a PR that you dispatched; route every other review of that PR to another seat.";
-    const seatsOnly = (roles: string) => `You may call these read-only sub-agents: ${roles}. Call no other agent type. Writers and the Codex review run only in Herdr seats: dispatch them to seats through Herdr.`;
-    for (const [fleet, dispatch] of [
-      [[], "You do not dispatch sub-agents (the Agent tool) for execution. Dispatch work only to seats through Herdr."],
-      [["explorer"], seatsOnly("`explorer`")],
-    ] as const) {
-      withHome({ ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, fleet } }, (home) => {
-        const orchestrator = launch(home, "orchestrator");
-        expect(orchestrator.brief).toContain("The appointed writer owns its assigned branch and PR; do not take over another writer’s branch without an explicit handoff. On the owner's explicit word for one release you run the command list of `bash scripts/release-owner-steps.sh plan <version>` from the release worktree; the owner confirms the npm login. Without that word you do not tag or publish. You do not delete, or change credentials or permissions yourself.");
-        expect(orchestrator.brief).not.toContain("You do not push, tag, release, delete, or change credentials or permissions.");
-        expect(orchestrator.brief).toContain(seatReview);
-        expect(orchestrator.brief).toContain(dispatch);
-        expect(orchestrator.brief).not.toContain(gatekeeperReview);
-        if (fleet.length === 0) return;
-        expect(orchestrator.brief).not.toContain("Dispatch work only to seats through Herdr.");
-        expect(tools(orchestrator.argv)).toContain("Agent");
-        expect(denied(orchestrator.argv)).toEqual(expect.arrayContaining(["Agent(fast-worker)", "Agent(deep-worker)", "Agent(general-purpose)", "Agent(fork)"]));
-        expect(denied(orchestrator.argv).filter((rule: string) => fleet.some(role => rule === `Agent(${role})`))).toEqual([]);
-        expect(orchestrator.limits).toContainEqual({ subject: "fleet", level: "named_types_only" });
-      });
-    }
-    const legacy = buildSeatLaunch("orchestrator", { ...DEFAULT_SEATS_CONFIG.orchestrator, fleet: ["gatekeeper"] }, "seats", []);
-    expect(legacy.brief).toContain(seatReview);
-    expect(legacy.brief).not.toContain(gatekeeperReview);
   });
 
   test("the Codex argv holds only flags that Codex applies; the fleet goes into the launch instructions only", () => {
@@ -1897,7 +1671,7 @@ process.stdout.write(${JSON.stringify(list)});
     const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.3-astra", tools: ["edit", "read", "shell"] } as const;
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
-      orchestrator: { runtime: "codex", model: null, effort: null, tools: ["mcp", "read", "shell"], fleet: [] },
+      reviewer: { runtime: "codex", model: null, advisor_model: null, effort: null, tools: ["read", "shell"], fleet: [] },
       ...workerMap(codexWorker),
     };
     withHome(seats, (home) => {
@@ -1907,8 +1681,8 @@ process.stdout.write(${JSON.stringify(list)});
       ));
       expect(worker.limits).toContainEqual({ subject: "net", level: "common_commands" });
       expect(worker.brief).toContain("The host refuses only common commands for these limits. Keep them yourself. Do not use the network.");
-      const readOnly = launch(home, "orchestrator");
-      expect(bare(readOnly.argv).slice(0, 5)).toEqual(["codex", "-s", EXPECTED_CODEX_RO_SANDBOX, "-c", 'web_search="disabled"']);
+      const readOnly = launch(home, "reviewer", "--pr", "42");
+      expect(bare(readOnly.argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=reviewer", "codex", "-s", EXPECTED_CODEX_RO_SANDBOX, "-c", 'web_search="disabled"']);
       expect(readOnly.limits).toContainEqual({ subject: "net", level: "common_commands" });
       expect(readOnly.limits).toContainEqual({ subject: "edit", level: "common_commands" });
       expect(readOnly.limits).toContainEqual({ subject: "fleet", level: "instructions_only" });
@@ -1935,12 +1709,12 @@ process.stdout.write(${JSON.stringify(list)});
     });
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
-      orchestrator: { runtime: "codex", model: null, effort: null, tools: ["net", "read"], fleet: [] },
+      reviewer: { runtime: "codex", model: null, advisor_model: null, effort: null, tools: ["net", "read"], fleet: [] },
       ...workerMap(claudeWorker),
     };
     withHome(seats, (home) => {
-      const readOnly = launch(home, "orchestrator").argv;
-      expect(bare(readOnly).slice(0, 3)).toEqual(["codex", "-s", EXPECTED_CODEX_RO_SANDBOX]);
+      const readOnly = launch(home, "reviewer", "--pr", "42").argv;
+      expect(bare(readOnly).slice(0, 4)).toEqual(["REPO_HARNESS_SEAT=reviewer", "codex", "-s", EXPECTED_CODEX_RO_SANDBOX]);
       expect(readOnly.join(" ")).not.toContain("network_access");
       expect(readOnly).not.toContain('web_search="disabled"');
       expect(tools(launch(home, workerSeatId(claudeWorker)).argv)).toEqual(expect.arrayContaining(["Edit", "WebFetch"]));
@@ -1954,7 +1728,7 @@ process.stdout.write(${JSON.stringify(list)});
   test("on Claude, an mcp seat keeps its servers and adds the mailbox server; a seat without mcp gets only the mailbox server behind strict config", () => {
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
-      orchestrator: { runtime: "claude", model: null, effort: null, tools: ["read"], fleet: [] },
+      reviewer: { runtime: "claude", model: null, advisor_model: null, effort: null, tools: ["read"], fleet: [] },
       ...workerMap({ runtime: "claude", model: null, advisor_model: null, effort: null, tools: ["mcp", "read"], fleet: [] }),
     };
     withHome(seats, (home) => {
@@ -1967,7 +1741,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(workerMcp.mcpServers["repo-harness-mailbox"]!.args.slice(1)).toEqual(["mail", "mcp"]);
       expect(worker.limits).toContainEqual({ subject: "edit", level: "common_commands" });
       expect(worker.brief).toContain("Keep them yourself. Do not edit files.");
-      const strict = launch(home, "orchestrator");
+      const strict = launch(home, "reviewer", "--pr", "42");
       expect(tools(strict.argv)).toEqual(["Read", "Glob", "Grep"]);
       expect(strict.argv).toContain("--strict-mcp-config");
       const strictMcp = JSON.parse(strict.argv[strict.argv.indexOf("--mcp-config") + 1]!) as { mcpServers: Record<string, { command: string; args: string[] }> };
@@ -1981,27 +1755,27 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("the agent types come from CLAUDE_CONFIG_DIR when it is set", () => {
-    withHome(DEFAULT_SEATS_CONFIG, (home) => {
+    withHome(FIXED_SEATS, (home) => {
       const root = join(home, "alternate");
       mkdirSync(join(root, "agents"), { recursive: true });
       writeFileSync(join(root, "agents", "other.md"), "---\nname: alternate-auditor\ndescription: Demo\n---\nBody\n");
-      const orchestrator = childJson(run({ HOME: home, CLAUDE_CONFIG_DIR: root }, ["orchestrator", "--json"]));
-      expect(denied(orchestrator.argv)).toContain("Agent(alternate-auditor)");
-      expect(denied(orchestrator.argv)).not.toContain("Agent(nested-auditor)");
+      const worker = childJson(run({ HOME: home, CLAUDE_CONFIG_DIR: root }, ["worker-opus-high", "--json"]));
+      expect(denied(worker.argv)).toContain("Agent(alternate-auditor)");
+      expect(denied(worker.argv)).not.toContain("Agent(nested-auditor)");
     });
   });
 
   test("an agent file with list and nested frontmatter fields is read by its name", () => {
-    withHome(DEFAULT_SEATS_CONFIG, (home) => {
+    withHome(FIXED_SEATS, (home) => {
       writeFileSync(join(home, ".claude", "agents", "api.md"),
         "---\nname: api-developer\ndescription: Builds APIs: REST and RPC\nskills:\n  - api-design\n  - testing\nhooks:\n  PreToolUse:\n    - matcher: Bash\n---\nBody\n");
-      expect(denied(launch(home, "orchestrator").argv)).toContain("Agent(api-developer)");
+      expect(denied(launch(home, "worker-opus-high").argv)).toContain("Agent(api-developer)");
     });
   });
 
   test("an empty CLAUDE_CONFIG_DIR fails closed", () => {
-    withHome(DEFAULT_SEATS_CONFIG, (home) => {
-      const result = run({ HOME: home, CLAUDE_CONFIG_DIR: "" }, ["orchestrator", "--json"]);
+    withHome(FIXED_SEATS, (home) => {
+      const result = run({ HOME: home, CLAUDE_CONFIG_DIR: "" }, ["worker-opus-high", "--json"]);
       expect(result.status).toBe(1);
       expect(result.stdout).toBe("");
       expect(childJson(result, "stderr").error).toBe("claude_agent_types_unreadable");
@@ -2009,9 +1783,9 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("an agent name that does not parse fails closed", () => {
-    withHome(DEFAULT_SEATS_CONFIG, (home) => {
+    withHome(FIXED_SEATS, (home) => {
       writeFileSync(join(home, "plugin", "agents", "bad.md"), "---\nname: [oops\ndescription: Demo\n---\nBody\n");
-      const result = argv(home, "orchestrator", "--json");
+      const result = argv(home, "worker-opus-high", "--json");
       expect(result.status).toBe(1);
       expect(result.stdout).toBe("");
       expect(childJson(result, "stderr").error).toBe("claude_agent_types_unreadable");
@@ -2019,10 +1793,10 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("an enabled plugin without a manifest uses its entry name even when marked orphaned", () => {
-    withHome(DEFAULT_SEATS_CONFIG, (home) => {
+    withHome(FIXED_SEATS, (home) => {
       rmSync(join(home, "plugin", ".claude-plugin"), { recursive: true });
       writeFileSync(join(home, "plugin", ".orphaned_at"), "1793467681012");
-      const result = argv(home, "orchestrator", "--json");
+      const result = argv(home, "worker-opus-high", "--json");
       expect(result.status).toBe(0);
       expect(denied(childJson(result).argv)).toEqual(expect.arrayContaining(["Agent(demo:helper)", "Agent(demo:review:security)"]));
     });
@@ -2030,11 +1804,11 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("a scoped npm plugin without a manifest fails closed with the missing name cause and repair", () => {
     const key = "@scope/pkg@npm";
-    withHome(DEFAULT_SEATS_CONFIG, (home) => {
+    withHome(FIXED_SEATS, (home) => {
       rmSync(join(home, "plugin", ".claude-plugin"), { recursive: true });
       writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { [key]: true } }));
       writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { [key]: [{ installPath: join(home, "plugin") }] } }));
-      const result = argv(home, "orchestrator", "--json");
+      const result = argv(home, "worker-opus-high", "--json");
       expect(result.status).toBe(1);
       expect(result.stdout).toBe("");
       const error = childJson(result, "stderr");
@@ -2044,10 +1818,10 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("a present plugin manifest without a name fails closed with a repair", () => {
-    withHome(DEFAULT_SEATS_CONFIG, (home) => {
+    withHome(FIXED_SEATS, (home) => {
       const manifestPath = join(home, "plugin", ".claude-plugin", "plugin.json");
       writeFileSync(manifestPath, "{}");
-      const result = argv(home, "orchestrator", "--json");
+      const result = argv(home, "worker-opus-high", "--json");
       expect(result.status).toBe(1);
       expect(result.stdout).toBe("");
       expect(childJson(result, "stderr")).toEqual({ ok: false, error: "claude_agent_types_unreadable", message: `${manifestPath} has no plugin name. Reinstall or disable demo@market.` });
@@ -2055,9 +1829,9 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("a present plugin manifest name takes precedence over its entry name", () => {
-    withHome(DEFAULT_SEATS_CONFIG, (home) => {
+    withHome(FIXED_SEATS, (home) => {
       writeFileSync(join(home, "plugin", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "manifest-name" }));
-      const rules = denied(launch(home, "orchestrator").argv);
+      const rules = denied(launch(home, "worker-opus-high").argv);
       expect(rules).toContain("Agent(manifest-name:helper)");
       expect(rules).not.toContain("Agent(demo:helper)");
     });
@@ -2069,8 +1843,8 @@ process.stdout.write(${JSON.stringify(list)});
       withRepository(home, "rh", (repo) => {
         const worker = childJson(run(registryEnv(home), ["worker-astra-medium", "--repository-id", "1186405141", "--issue", "1473", "--pr", "1521", "--parent", "1000", "--json"], repo));
         expect(worker.labels).toEqual(["repo-harness.seat=worker-astra-medium", "repo-harness.repository=1186405141", "repo-harness.issue=1473", "repo-harness.pr=1521", "repo-harness.parent=1000", "repo-harness.notify=on"]);
-        const unbound = childJson(run(registryEnv(home), ["orchestrator", "--repository-id", "1186405141", "--json"], repo));
-        expect(unbound.labels).toEqual(["repo-harness.seat=orchestrator", "repo-harness.repository=1186405141"]);
+        const review = childJson(run(registryEnv(home), ["reviewer", "--repository-id", "1186405141", "--pr", "1521", "--json"], repo));
+        expect(review.labels).toEqual(["repo-harness.seat=reviewer", "repo-harness.repository=1186405141", "repo-harness.pr=1521", "repo-harness.notify=on"]);
       });
       const missing = argv(home, "worker-astra-medium", "--issue", "1473");
       expect(missing.status).toBe(1);
@@ -2152,10 +1926,9 @@ process.stdout.write(${JSON.stringify(list)});
     withHome(seats, (home) => {
       withRepository(home, "rh", (repo, worktree) => {
         const named = (cwd: string, ...args: string[]) => childJson(run(registryEnv(home), [...args, "--repository-id", "1186405141", "--json"], cwd));
-        const orchestrator = named(repo, "orchestrator");
-        expect([orchestrator.name, orchestrator.tab]).toEqual(["rh-orch", "orch"]);
-        expect(agent(orchestrator).slice(0, UNSET_SEAT_WRAPPED.length + 8)).toEqual([...UNSET_SEAT_WRAPPED, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
-          "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
+        const reviewer = named(repo, "reviewer", "--pr", "1521");
+        expect([reviewer.name, reviewer.tab]).toEqual(["rh-rv-1521", "PR#1521"]);
+        expect(agent(reviewer)).toContain("REPO_HARNESS_SEAT=reviewer");
         // A linked worktree resolves to its primary checkout; the Codex worker has no session name flag.
         const worker = named(worktree, workerId, "--parent", "1000", "--issue", "1508", "--pr", "1521", "--qualifier", "device");
         expect([worker.name, worker.tab]).toEqual(["rh-w-1508-device", "#1508"]);
@@ -2175,13 +1948,10 @@ process.stdout.write(${JSON.stringify(list)});
         expect(seatPaneName({ prefix: "rh", seat: "reviewer", pr: "1536", qualifier: "codex" })).toBe("rh-rv-1536-codex");
         expect(() => seatPaneName({ prefix: "a", seat: "reviewer", pr: "1536" })).toThrow(expect.objectContaining({ code: "pane_name_invalid" }));
         // Without --repository-id the argv has no pane name, while the base tab name still resolves (P2-unlabeled-tab-names).
-        expect(launch(home, "orchestrator").argv).not.toContain("-n");
         expect([
-          childJson(run(registryEnv(home), ["orchestrator", "--json"], repo)),
           childJson(run(registryEnv(home), [workerId, "--json"], repo)),
           childJson(run(registryEnv(home), ["gatekeeper", "--pr", "2478", "--json"], repo)),
         ].map(entry => [entry.name, entry.tab])).toEqual([
-          [null, "orch"],
           [null, "other"],
           [null, "PR#2478"],
         ]);
@@ -2252,161 +2022,6 @@ process.stdout.write(${JSON.stringify(list)});
     });
     expect(seatPaneName({ prefix: "rh", seat: "council", issue: "42", qualifier: "fable" })).toBe("rh-cn-42-fable");
     expect(() => seatPaneName({ prefix: "rh", seat: "council", issue: "0" })).toThrow(expect.objectContaining({ code: "pane_name_invalid" }));
-  });
-
-  test("seats council previews without writes and launches member panes via Herdr with auto herdr.space resolution", () => {
-    withHome({ ...DEFAULT_SEATS_CONFIG, council: PI_COUNCIL }, home => withRepository(home, "rh", (repo, worktree) => {
-      const bin = join(home, ".quota-bin");
-      const scratch = realpathSync(mkdirSync(join(home, "scratch"), { recursive: true })!);
-      const ghLog = join(home, "gh.log"), tabLog = join(home, "tab.log");
-      const gh = join(bin, "gh");
-      mkdirSync(join(home, ".pi", "agent", "extensions"), { recursive: true });
-      writeFileSync(join(home, ".pi", "agent", "extensions", "magpie.ts"), "");
-      writeFileSync(join(bin, "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      writeFileSync(join(bin, "agy"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
-      const stateFile = join(home, "herdr-state.json");
-      writeFileSync(stateFile, JSON.stringify({ spaces: [{ id: "sp-auto", name: "council-test", folder: worktree, machine: null, active: true, tabs: [] }], seq: 1 }));
-      writeFileSync(join(bin, "hc"), `#!${process.execPath}
-const fs = require('node:fs');
-const sub = process.argv[2];
-if (sub === 'connect') {
-  const req = JSON.parse(fs.readFileSync(0, 'utf8').trim());
-  console.log(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { hidden_finished: 0, machines: [], terminals: [] } }));
-  process.exit(0);
-}
-if (sub === 'run') {
-  const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
-  const args = process.argv.slice(3);
-  const sep = args.indexOf('--');
-  const flags = sep === -1 ? args : args.slice(0, sep);
-  const argv = sep === -1 ? [] : args.slice(sep + 1);
-  const labels = {};
-  let cwd = null;
-  for (let i = 0; i < flags.length; i += 1) {
-    if (flags[i] === '--cwd') cwd = flags[++i];
-    else if (flags[i] === '--label') {
-      const pair = flags[++i];
-      const eq = pair.indexOf('=');
-      labels[pair.slice(0, eq)] = pair.slice(eq + 1);
-    }
-  }
-  const id = state.seq++;
-  const pane = 'p' + id;
-  const terminal = 't' + (10 + id);
-  fs.appendFileSync(${JSON.stringify(tabLog)}, JSON.stringify(['hc.run', { cwd, space: labels['herdr.space'], tab: labels['herdr.tab'], keep: flags.includes('--keep'), noParent: flags.includes('--no-parent'), argv }]) + '\\n');
-  const space = state.spaces.find(s => s.id === labels['herdr.space']);
-  const tab = space?.tabs.find(t => t.id === labels['herdr.tab']);
-  if (tab) tab.terminals.push({ terminal, pane, status: null, app: null, name: null });
-  fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
-  console.log(JSON.stringify({ address: terminal, state: 'live', cwd }));
-  process.exit(0);
-}
-console.log(JSON.stringify({ address: 't5', state: 'live', turn: 0, labels: { 'herdr.space': 'sp-auto' } }));
-`, { mode: 0o755 });
-      writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${ghLog}"\n`
-        + `test -z "$GH_REPO" || exit 1\n`
-        + `case "$*" in\n`
-        + `  'api --hostname github.com repos/{owner}/{repo}') printf '{"id":19}' ;;\n`
-        + `  'issue view 42 --json title,body') printf '{"title":"Issue","body":"Premise"}' ;;\n`
-        + `  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
-      writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
-const fs = require('node:fs');
-const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
-if (process.argv[2] === 'ls') {
-  console.log(JSON.stringify({ spaces: state.spaces }));
-  process.exit(0);
-}
-const cmd = process.argv[3];
-const args = JSON.parse(process.argv[4]);
-fs.appendFileSync(${JSON.stringify(tabLog)}, JSON.stringify([cmd, args]) + '\\n');
-const id = state.seq++;
-const pane = 'p' + id;
-const terminal = 't' + (10 + id);
-if (cmd === 'tab.new') {
-  const space = state.spaces.find(s => s.id === args.space);
-  const tabId = 'tb' + id;
-  if (space) space.tabs.push({ id: tabId, name: args.name ?? null, active: true, terminals: [{ terminal, pane, status: null, app: null, name: null }] });
-  fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
-  console.log(JSON.stringify({ tab: tabId, pane, terminal }));
-}
-`, { mode: 0o755 });
-      const { CLAUDE_CONFIG_DIR: _claude, PI_CODING_AGENT_DIR: _pi, HC_TERMINAL_ID: _terminal, HERDR_ENV: _herdr, ...base } = process.env;
-      const env = { ...base, ...registryEnv(home), TMPDIR: scratch, GH_REPO: "another/repo", REPO_HARNESS_GH_BIN: gh, HC_TERMINAL_ID: "t5",
-        PATH: [bin, dirname(process.execPath), "/bin", "/usr/bin"].join(delimiter) };
-      const council = (...args: string[]) => spawnSync(process.execPath, [CLI, "seats", "council", "--issue", "42", "--members", "fable,carbon", ...args], { env, cwd: worktree, encoding: "utf8" });
-
-      git(repo, "remote", "add", "origin", "https://github.com/example/council-test.git");
-      const dry = council("--dry-run", "--json");
-      expect(dry.status, dry.stderr).toBe(0);
-      const preview = childJson(dry);
-      const councilDir = preview.out_dir;
-      expect(dirname(councilDir)).toBe(join(scratch, "rh-council", basename(repo)));
-      const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8" }).stdout.trim();
-      expect(preview).toEqual({
-        protocol: 2, kind: "repo-harness.seats.council", dry_run: true, seat: "council", issue: 42, parent: null,
-        head_sha: head, round: 1, out_dir: councilDir, round_one_inputs: [],
-        members: [
-          { member: "fable", runtime: "claude", model: "fable", pane_name: "rh-cn-42-fable", tab: "council", out_path: join(councilDir, "issue-42-fable.md") },
-          { member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", pane_name: "rh-cn-42-carbon", tab: "council", out_path: join(councilDir, "issue-42-carbon.md") },
-        ],
-      });
-      expect(existsSync(join(scratch, "rh-council"))).toBe(false);
-      expect(existsSync(join(home, ".repo-harness", "seats", "pi-fleet"))).toBe(false);
-      expect(existsSync(tabLog)).toBe(false);
-
-      const outDir = join(scratch, "out");
-      const applied = council("--repository-id", "20", "--parent", "7", "--qualifier", "api", "--out-dir", outDir);
-      expect(applied.status, applied.stderr).toBe(0);
-      expect(applied.stdout).toContain(`rh-cn-42-fableapi → ${join(outDir, "issue-42-fable-api.md")}`);
-      expect(applied.stdout).toContain(`rh-cn-42-carbonapi → ${join(outDir, "issue-42-carbon-api.md")}`);
-      const ops = readFileSync(tabLog, "utf8").trimEnd().split("\n").map(line => JSON.parse(line) as [string, Record<string, unknown>]);
-      expect(ops).toHaveLength(2);
-      const [cmd0, tab0] = ops[0]!;
-      const [cmd1, split1] = ops[1]!;
-      expect([cmd0, tab0]).toEqual(["tab.new", expect.objectContaining({ name: "council", space: "sp-auto", folder: worktree })]);
-      expect([cmd1, split1]).toEqual(["hc.run", expect.objectContaining({ cwd: worktree, space: "sp-auto", tab: "tb1", keep: true, noParent: true })]);
-      expect((tab0.argv as string[]).some((arg: string) => arg.includes("seats label council --repository-id 20 --issue 42 --parent 7"))).toBe(true);
-      expect(values(split1.argv as string[], "--exclude-tools")).toEqual(["edit,write"]);
-      expect((split1.argv as string[]).join(" ")).not.toContain("cd --");
-      expect(tab0.task).toContain(join(outDir, "issue-42-fable-api.md"));
-      expect((split1.argv as string[]).at(-2)).toBe("--");
-      expect((split1.argv as string[]).at(-1)).toContain(join(outDir, "issue-42-carbon-api.md"));
-      const roundOne = ["fable", "carbon"].map(member => ({ member, path: join(outDir, `issue-42-${member}-api.md`) }));
-      for (const peer of roundOne) writeFileSync(peer.path, peer.member);
-      const critique = council("--repository-id", "20", "--parent", "7", "--qualifier", "critique", "--out-dir", outDir, "--dry-run");
-      expect(critique.status, critique.stderr).toBe(0);
-      expect(childJson(critique)).toMatchObject({ head_sha: head, round: 2, round_one_inputs: roundOne });
-      expect(readFileSync(tabLog, "utf8").trimEnd().split("\n")).toHaveLength(2);
-      expect(readFileSync(ghLog, "utf8").trim().split("\n")).toEqual([
-        "api --hostname github.com repos/{owner}/{repo}",
-        "issue view 42 --json title,body",
-        "issue view 42 --json title,body",
-      ]);
-      for (const checkout of [repo, worktree]) {
-        const status = spawnSync("git", ["status", "--porcelain"], { cwd: checkout, env, encoding: "utf8" });
-        expect([status.status, status.stdout]).toEqual([0, ""]);
-      }
-    }));
-  });
-
-  test("seats council refuses missing launch inputs and invalid members", () => {
-    withHome(undefined, home => withRepository(home, "rh", (repo) => {
-      const { CLAUDE_CONFIG_DIR: _claude, PI_CODING_AGENT_DIR: _pi, HC_TERMINAL_ID: _terminal, ...base } = process.env;
-      const env = { ...base, ...registryEnv(home), PATH: [join(home, ".quota-bin"), dirname(process.execPath), "/bin", "/usr/bin"].join(delimiter) };
-      const councilError = (...args: string[]) => {
-        const result = spawnSync(process.execPath, [CLI, "seats", "council", ...args], { env, cwd: repo, encoding: "utf8" });
-        expect(result.status, result.stderr).toBe(1);
-        return childJson(result, "stderr").error;
-      };
-      expect(councilError("--issue", "42", "--members", "neon", "--dry-run")).toBe("council_member_invalid");
-      expect(councilError("--issue", "42", "--members", "fable,fable", "--dry-run")).toBe("council_member_invalid");
-      expect(councilError("--issue", "42", "--members", "astra", "--astra-runtime", "agy", "--dry-run")).toBe("seat_runtime_unsupported");
-      expect(councilError("--issue", "42", "--members", "carbon", "--astra-runtime", "pi", "--dry-run")).toBe("seat_runtime_unsupported");
-      expect(councilError("--issue", "42", "--members", "fable", "--dry-run")).toBe("repository_id_required");
-      const labels = ["--issue", "42", "--members", "fable", "--repository-id", "19"];
-      expect(councilError(...labels, "--parent", "0", "--dry-run")).toBe("label_value_invalid");
-      expect(councilError("--issue", "42", "--members", "fable,carbon", "--repository-id", "19", "--out", "/tmp/a.md", "--dry-run")).toBe("council_launch_invalid");
-    }));
   });
 
   test("a Claude council keeps its configuration in saving and hyper modes", () => {
@@ -2581,7 +2196,7 @@ if (cmd === 'tab.new') {
     });
   });
 
-  test("seats launch and council enforce Option A tab naming (#<issue>, PR#<pr>, council) and 3-pane hc.run tab packing with worktree cwd (#3494)", () => {
+  test("seats launch enforces Option A tab naming (#<issue>, PR#<pr>) and 3-pane hc.run tab packing with worktree cwd (#3494)", () => {
     const seatsConfig = {
       ...defaultSeatsConfig("magpie"),
       ...workerMap(PI_ASTRA_WORKER),
@@ -2738,11 +2353,10 @@ if (cmd === 'tab.new') {
         const fb4 = childJson(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 4"]));
         expect([fb1.tab, fb2.tab, fb3.tab, fb4.tab]).toEqual(["PR#2485", "PR#2485", "PR#2485", "PR#2485 2"]);
 
-        // 4. Council packs 3 panes into 'council', then a subsequent council launch opens 'council 2'.
-        // Even with DELAY_ADOPTION=1 (simulating async Herdr.app adoption during a single council run), a 2-pane council tab only admits 1 more pane before overflowing to 'council 2'.
-        runSeats(["council", "--issue", "42", "--members", "fable,carbon,astra", "--repository-id", "1", "--out-dir", join(scratch, "c1")]);
-        runSeats(["council", "--issue", "43", "--members", "fable", "--repository-id", "1", "--out-dir", join(scratch, "c2")]);
-        runSeats(["council", "--issue", "44", "--members", "fable,carbon,astra", "--repository-id", "1", "--out-dir", join(scratch, "c3")], { DELAY_ADOPTION: "1" });
+        // A retired council command must not launch a pane.
+        const retiredCouncil = spawnSync(process.execPath, [CLI, "seats", "council", "--issue", "42", "--members", "fable", "--repository-id", "1"], { cwd: repo, env, encoding: "utf8" });
+        expect(retiredCouncil.status).not.toBe(0);
+        expect(retiredCouncil.stderr).toContain("unknown command");
 
         const ops = readOps();
         const reviewerLaunch = (ops[3]![1].argv as string[]).at(-1);
@@ -2759,14 +2373,6 @@ if (cmd === 'tab.new') {
           ["hc.run", "sp1", "tb5", worktree, true, true],
           ["hc.run", "sp1", "tb5", worktree, true, true],
           ["tab.new", "PR#2485 2"],
-          ["tab.new", "council"],
-          ["hc.run", "sp1", "tb9", repo, true, true],
-          ["hc.run", "sp1", "tb9", repo, true, true],
-          ["tab.new", "council 2"],
-          // Under DELAY_ADOPTION=1, 'council 2' (tb12) starts with 1 pane -> fable & carbon join tb12 (2nd & 3rd panes), astra overflows to 'council 3'.
-          ["hc.run", "sp1", "tb12", repo, true, true],
-          ["hc.run", "sp1", "tb12", repo, true, true],
-          ["tab.new", "council 3"],
         ]);
       });
     });
@@ -2781,7 +2387,7 @@ if (cmd === 'tab.new') {
         expect(childJson(result, "stderr").error).toBe("pane_name_invalid");
       });
       withRepository(home, undefined, (repo) => {
-        const result = run(registryEnv(home), ["orchestrator", "--repository-id", "1", "--json"], repo);
+        const result = run(registryEnv(home), ["worker-astra-medium", "--repository-id", "1", "--issue", "1508", "--json"], repo);
         expect(result.status).toBe(1);
         expect(childJson(result, "stderr").error).toBe("pane_name_invalid");
         expect(childJson(result, "stderr").message).toContain("seats prefix");
@@ -2793,7 +2399,7 @@ if (cmd === 'tab.new') {
         expect(childJson(set)).toEqual(expect.objectContaining({ ok: true, registered: true, changed: true, panePrefix: "rhx" }));
         const registry = JSON.parse(readFileSync(join(home, ".repo-harness", "registered-repos.json"), "utf8"));
         expect([registry.authorizationRevision, registry.repos[0].accessMode, registry.repos[0].panePrefix]).toEqual([0, "read_only", "rhx"]);
-        expect(childJson(run(registryEnv(home), ["orchestrator", "--repository-id", "1", "--json"], repo)).name).toContain("rhx");
+        expect(childJson(run(registryEnv(home), ["worker-astra-medium", "--repository-id", "1", "--issue", "1508", "--json"], repo)).name).toContain("rhx");
       });
     });
   });
@@ -2816,7 +2422,7 @@ if (cmd === 'tab.new') {
 
   test("an invalid seats section fails closed", () => {
     withHome({ orchestrator: {} }, (home) => {
-      const result = argv(home, "orchestrator", "--json");
+      const result = argv(home, "worker-astra-medium", "--json");
       expect(result.status).toBe(1);
       expect(result.stdout).toBe("");
       expect(childJson(result, "stderr").error).toBe("config_invalid");
@@ -2828,125 +2434,6 @@ if (cmd === 'tab.new') {
     withHome({ ...DEFAULT_SEATS_CONFIG, workers: { "worker-neon-high": { ...AGY_WORKER, model: "Claude Opus" } } }, (home) => {
       expect(childJson(argv(home, "worker-neon-high", "--json"), "stderr")).toMatchObject({ error: "seat_model_invalid", message: "seat_model_invalid: seats.workers.worker-neon-high.model" });
     });
-  });
-});
-
-describe("rh seats ack-reset", () => {
-  test("validates identity, open/unexpired/unacked request matching <request-id>, SessionStart record, symlink safety, mode 0600, and CLI --json/text output", () => {
-    const home = mkdtempSync(join(tmpdir(), "seats-ack-reset-"));
-    const repository = String(8_500_000_000 + process.pid);
-    const identity = { seat: "orchestrator", repository } as const;
-    const dir = join("/tmp/repo-harness-seats", repository, identity.seat);
-    const oldTranscript = join(home, "old.jsonl");
-    const { REPO_HARNESS_SEAT: _s, REPO_HARNESS_SEAT_REPOSITORY: _r, ...base } = process.env;
-    const seatEnv = { ...base, HOME: home, REPO_HARNESS_SEAT: identity.seat, REPO_HARNESS_SEAT_REPOSITORY: repository };
-    const runAck = (envPatch: Record<string, string | undefined>, ...args: string[]) => {
-      const env: Record<string, string | undefined> = { ...base, HOME: home, ...envPatch };
-      if (envPatch.REPO_HARNESS_SEAT === undefined) delete env.REPO_HARNESS_SEAT;
-      if (envPatch.REPO_HARNESS_SEAT_REPOSITORY === undefined) delete env.REPO_HARNESS_SEAT_REPOSITORY;
-      const result = spawnSync(process.execPath, [CLI, "seats", "ack-reset", ...args], { env, encoding: "utf8" });
-      return {
-        status: result.status,
-        stdout: result.stdout,
-        error: result.stderr === "" ? null : (childJson(result, "stderr") as { error: string }).error,
-      };
-    };
-
-    try {
-      const t0 = new Date(Date.now() - 60_000);
-      const requestId = t0.toISOString();
-
-      // Missing or non-reset seat identity fails closed.
-      expect(runAck({ REPO_HARNESS_SEAT: undefined, REPO_HARNESS_SEAT_REPOSITORY: repository }, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_identity_missing" });
-      expect(runAck({ REPO_HARNESS_SEAT: "worker-astra-medium", REPO_HARNESS_SEAT_REPOSITORY: repository }, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_identity_missing" });
-      expect(runAck({ REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "0" }, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_identity_missing" });
-
-      // Missing and invalid request.json fail closed.
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "request_missing" });
-      mkdirSync(dir, { recursive: true });
-      const requestPath = seatResetRequestPath(identity);
-      writeFileSync(requestPath, JSON.stringify({ requested_at: requestId, transcript_path: oldTranscript, action: "compact", host: "claude" }));
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "request_invalid" });
-      writeFileSync(requestPath, "null");
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "request_invalid" });
-
-      // Expired request fails closed.
-      const expiredAt = new Date(Date.now() - SEAT_RESET_REQUEST_TTL_MS - 5_000);
-      writeFileSync(requestPath, JSON.stringify({ requested_at: expiredAt.toISOString(), host: "claude", transcript_path: null, transcript_bytes: seatResetTranscriptBytes("claude"), action: "reset" }));
-      expect(runAck(seatEnv, expiredAt.toISOString())).toMatchObject({ status: 1, stdout: "", error: "request_expired" });
-
-      // Open request: wrong <request-id> and missing SessionStart reset record fail closed.
-      writeFileSync(requestPath, JSON.stringify({ requested_at: t0.toISOString(), host: "claude", transcript_path: null, transcript_bytes: seatResetTranscriptBytes("claude"), action: "reset" }));
-      expect(runAck(seatEnv, "2020-01-01T00:00:00.000Z")).toMatchObject({ status: 1, stdout: "", error: "request_unknown" });
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_session_unknown" });
-
-      // Stale SessionStart reset record older than request.requestedAt fails closed.
-      const startedPath = seatResetSessionStartedPath(identity, requestId);
-      writeFileSync(startedPath, JSON.stringify({
-        protocol: 1, request_id: requestId, seat: "orchestrator", repository, host: "claude", source: "clear",
-        session_id: "s-stale", transcript_path: null, started_at: new Date(t0.getTime() - 1).toISOString(),
-      }));
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_session_mismatch" });
-
-      // Valid SessionStart reset record with NO transcript file on disk succeeds and writes mode-0600 ack-<ts>.json.
-      expect(recordSeatResetSessionStarted(identity, { host: "claude", sessionId: "s-new", transcriptPath: null, source: "clear" }, t0)).toBe(true);
-      const ackResult = runAck(seatEnv, requestId, "--json");
-      expect(ackResult.status, ackResult.error ?? "").toBe(0);
-      const ackPath = seatResetAckPath(identity, requestId);
-      expect(JSON.parse(ackResult.stdout)).toMatchObject({
-        ok: true,
-        protocol: 1,
-        request_id: requestId,
-        requested_at: requestId,
-        seat: "orchestrator",
-        repository,
-        host: "claude",
-        session_id: "s-new",
-        transcript_path: null,
-        ack_path: ackPath,
-      });
-      if (process.platform !== "win32") {
-        expect(statSync(ackPath).mode & 0o777).toBe(0o600);
-      }
-      expect(readSeatResetAck(identity, requestId)).toMatchObject({
-        protocol: 1,
-        request_id: requestId,
-        requested_at: requestId,
-        seat: "orchestrator",
-        repository,
-        host: "claude",
-        session_id: "s-new",
-        transcript_path: null,
-      });
-
-      // Already-acked request fails closed (write-once).
-      const secondAck = runAck(seatEnv, requestId);
-      expect(secondAck).toMatchObject({ status: 1, stdout: "", error: "request_already_acked" });
-      expect(() => ackSeatReset(requestId, seatEnv)).toThrow(expect.objectContaining({ code: "request_already_acked" }));
-
-      // Symlinked ack target fails closed without modifying the symlink target.
-      if (process.platform !== "win32") {
-        const outside = join(home, "outside.json");
-        writeFileSync(outside, "untouched");
-        rmSync(ackPath);
-        symlinkSync(outside, ackPath);
-        expect(() => ackSeatReset(requestId, seatEnv)).toThrow(SeatResetAckError);
-        expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, error: "seat_ack_write_failed" });
-        expect(readFileSync(outside, "utf8")).toBe("untouched");
-        expect(readSeatResetAck(identity, requestId)).toBeNull();
-        rmSync(ackPath);
-      }
-
-      // Plain text output and the closed request check.
-      expect(runAck(seatEnv, requestId)).toEqual({ status: 0, stdout: `ACK-RESET orchestrator ${requestId} ${ackPath}\n`, error: null });
-      rmSync(ackPath);
-      const logPath = join(dir, "reset-log.jsonl");
-      writeFileSync(logPath, `${JSON.stringify({ requested_at: requestId, kind: "reset", detail: "cleared" })}\n`);
-      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, error: "request_closed" });
-    } finally {
-      rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
-      rmSync(home, { recursive: true, force: true });
-    }
   });
 });
 
@@ -3027,24 +2514,23 @@ describe("rh seats overrides (#3641)", () => {
       expect(() => noLiveTerminal({ HOME: home })).toThrow("No google-ai-ultra model maps to seat_overrides.orchestrator.model");
       expect(readFileSync(path, "utf8")).toBe(unsupported);
       writeFileSync(path, legacyConfig(override.model));
-      const refused = argv(home, "orchestrator", "--json");
+      const refused = argv(home, neonMedium!, "--json");
       expect([refused.status, childJson(refused, "stderr").next_action]).toEqual([1, "rh update"]);
       expect(noLiveTerminal({ HOME: home })).toBe(true);
       const migrated = readFileSync(path, "utf8");
       expect(JSON.parse(migrated)).toEqual({ seats: JSON.parse(JSON.stringify(migratedSeats)),
         seat_overrides: { orchestrator: { ...override, model: override.model.replace("magpie/agy-cli/", "google-ai-ultra/") } }, other: true });
-      const launched = launch(home, "orchestrator");
-      expect(bare(launched.argv).slice(0, 7)).toEqual([
-        "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-carbon", "--thinking", "medium",
-      ]);
+      const migratedRead = readSeatsConfiguration({ HOME: home });
+      expect(migratedRead.overrides.orchestrator?.model).toBe("google-ai-ultra/gemini-4-carbon");
+      expect(migratedRead.seats.workers[neonMedium!]?.model).toBe("google-ai-ultra/gemini-4-neon");
       expect(noLiveTerminal({ HOME: home })).toBe(false);
       expect(readFileSync(path, "utf8")).toBe(migrated);
       writeFileSync(path, JSON.stringify({ seat_overrides: { orchestrator: override } }));
-      const overrideOnly = argv(home, "orchestrator", "--json");
+      const overrideOnly = argv(home, "worker-astra-medium", "--json");
       expect(childJson(overrideOnly, "stderr")).toMatchObject({ error: "seats_config_migration_required", message: expect.stringContaining("seat_overrides.orchestrator.model") });
       const retiredAcp = JSON.stringify({ seats: { ...roles, worker: { ...retiredWorker, model: "antigravity-acp/gemini-4-argon" } } });
       writeFileSync(path, retiredAcp);
-      expect(childJson(argv(home, "orchestrator", "--json"), "stderr")).toMatchObject({ error: "seats_config_migration_required",
+      expect(childJson(argv(home, "worker-astra-medium", "--json"), "stderr")).toMatchObject({ error: "seats_config_migration_required",
         message: "The stored route at seats.worker.model needs a one-shot migration: antigravity-acp/gemini-4-argon uses the retired antigravity-acp Pi provider; Pi reaches Gemini only through google-ai-ultra. Run rh update." });
       expect(() => noLiveTerminal({ HOME: home })).toThrow("No google-ai-ultra model maps to seats.worker.model (antigravity-acp/gemini-4-argon)");
       expect(readFileSync(path, "utf8")).toBe(retiredAcp);
@@ -3120,7 +2606,7 @@ describe("rh seats overrides (#3641)", () => {
     });
   });
 
-  test("seats council uses the resolved council override and active override line, falling back to member catalog routing when absent (#3641)", () => {
+  test("seats argv council honors the resolved council owner override (#3641)", () => {
     const councilBase = {
       runtime: "claude" as const,
       model: "fable",
@@ -3134,11 +2620,6 @@ describe("rh seats overrides (#3641)", () => {
     withHome(seatsWithCouncil, home => withRepository(home, "rh", (_repo, worktree) => {
       const configPath = join(home, ".repo-harness", "config.json");
       const env = { ...process.env, ...registryEnv(home) };
-      const runCouncil = (...args: string[]) => spawnSync(
-        process.execPath,
-        [CLI, "seats", "council", "--issue", "42", "--members", "fable", "--dry-run", "--repository-id", "19", ...args],
-        { env, cwd: worktree, encoding: "utf8" },
-      );
 
       writeFileSync(configPath, JSON.stringify({
         seats: seatsWithCouncil,
@@ -3152,28 +2633,6 @@ describe("rh seats overrides (#3641)", () => {
         },
       }));
 
-      // Council dry-run honors all three authorized override fields and surfaces the active override line.
-      const overridden = runCouncil();
-      expect(overridden.status, overridden.stderr).toBe(0);
-      expect(childJson(overridden).members).toEqual([
-        expect.objectContaining({
-          member: "fable",
-          runtime: "codex",
-          model: "gpt-6.3-astra",
-          ownerOverride: {
-            seat: "council",
-            runtime: "codex",
-            model: "gpt-6.3-astra",
-            effort: "low",
-            authorized_at: authorizedAt,
-          },
-        }),
-      ]);
-      expect(overridden.stderr).toContain(`owner override: codex gpt-6.3-astra low (authorized ${authorizedAt})`);
-      const conflict = runCouncil("--members", "astra", "--astra-runtime", "pi");
-      expect(conflict.status).toBe(1);
-      expect(childJson(conflict, "stderr").error).toBe("seat_runtime_unsupported");
-
       // Launch argv carries runtime, model, and effort from the override.
       const argvRun = spawnSync(
         process.execPath,
@@ -3184,15 +2643,6 @@ describe("rh seats overrides (#3641)", () => {
       const args = childJson(argvRun).argv as string[];
       expect(args.join(" ")).toContain("codex -m gpt-6.3-astra -c");
       expect(args.join(" ")).toContain('model_reasoning_effort="low"');
-
-      // Without an active override, council uses member catalog routing and prints no override metadata.
-      writeFileSync(configPath, JSON.stringify({ seats: seatsWithCouncil }));
-      const restored = runCouncil();
-      expect(restored.status, restored.stderr).toBe(0);
-      const restoredMember = childJson(restored).members[0];
-      expect(restoredMember).toMatchObject({ member: "fable", runtime: "claude", model: "fable" });
-      expect(restoredMember.ownerOverride).toBeUndefined();
-      expect(restored.stderr).toBe("");
     }));
   });
 });
@@ -3218,35 +2668,15 @@ describe("advisor seat migration, cross-host edit scope, pointer handoff, and br
           { ...kept, seat_overrides: { gatekeeper: { ...override, instruction: "Keep this route" } } },
         ]) {
           writeFileSync(path, JSON.stringify(stored));
-          const refused = argv(home, "orchestrator", "--json");
+          const refused = argv(home, "gatekeeper", "--pr", "1", "--json");
           expect([refused.status, refused.stdout, childJson(refused, "stderr")]).toEqual([1, "", expect.objectContaining({ error: "seats_config_migration_required", next_action: "rh update" })]);
           expect(migrateSeatsConfiguration({ HOME: home })).toBe(true);
           expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(JSON.parse(JSON.stringify(kept)));
           expect(migrateSeatsConfiguration({ HOME: home })).toBe(false);
-          expect(launch(home, "orchestrator").source).toBe("seats");
+          expect(launch(home, "gatekeeper", "--pr", "1").source).toBe("seats");
         }
       }
     });
-  });
-
-  test("Claude, Pi, Codex, and Antigravity launches do not set REPO_HARNESS_SEAT_EDIT_SCOPE of the orchestrator", () => {
-    const { orchestrator } = DEFAULT_SEATS_CONFIG;
-    for (const [label, config, options] of [
-      ["claude", orchestrator, {}],
-      ["pi", { ...orchestrator, runtime: "pi" as const, model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" }, {}],
-      ["codex", { ...orchestrator, runtime: "codex" as const, model: "gpt-6.3-astra", fleet: [] }, {}],
-      ["agy", AGY_ORCHESTRATOR, { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } }],
-    ] as const) {
-      expect(buildSeatLaunch("orchestrator", config, "seats", [], options).argv, `${label} unlabeled`).not.toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
-      expect(buildSeatLaunch("orchestrator", config, "seats", [], { ...options, repositoryId: "99" }).argv, `${label} labeled`).not.toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
-    }
-  });
-
-  test("the orchestrator brief encodes board-SSOT", () => {
-    const orchBrief = buildSeatLaunch("orchestrator", DEFAULT_SEATS_CONFIG.orchestrator, "seats", []).brief;
-    expect(orchBrief).toContain("`rh board read --parent <n> --json`");
-    expect(orchBrief).toContain("pointer-only");
-    expect(orchBrief).toContain("take a standalone issue only after a council member from a different model family agrees (`rh seats council --issue <n> --members <member>`)");
   });
 });
 
@@ -3408,15 +2838,8 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
       expect(pool.seats.find(row => row.seat === seat)!.pool.filter(entry => entry.account === "chatgpt")
         .map(entry => [entry.runtime, entry.model])).toEqual([["codex", nativeAstra.model], ["pi", piAstra.model]]);
     }
-    expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: both })).toMatchObject(piAstra);
-    expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: both, astraRuntime: "codex" })).toMatchObject(nativeAstra);
-    expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: [codexOk, piUltraOnly] })).toMatchObject(nativeAstra);
-    expect(() => resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: [codexOk, piUltraOnly], astraRuntime: "pi" }))
-      .toThrow(expect.objectContaining({ code: "seat_provider_unavailable" }));
-    expect(resolveCouncilMemberSeat("astra", { ...DEFAULT_SEATS_CONFIG, council: { ...PI_COUNCIL, ...nativeAstra } }, {}, { probes: both }))
-      .toMatchObject(nativeAstra);
 
-    // Council preference does not affect the review routes.
+    // Review routes stay independent of council configuration.
     const allHosts = resolveDefaultSeats([claudeOk, codexOk, agyOk, piMagpieOnly], {
       enabledRuntimes: ["antigravity", "claude", "codex", "pi"],
     });
@@ -3485,7 +2908,7 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
     }
   });
 
-  test("seats argv, launch, and council resolve absent seats from detected hosts, fail closed with no hosts, and keep saved seats (#4031)", () => {
+  test("seats argv and launch resolve absent seats from detected hosts, fail closed with no hosts, and keep saved seats (#4031)", () => {
     const home = mkdtempSync(join(tmpdir(), "seats-detected-hosts-"));
     const bin = join(home, "bin");
     try {
@@ -3518,8 +2941,7 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
         // 1) No detected hosts and no saved seats -> argv and launch fail closed without inventing a host.
         for (const args of [
           ["argv", "gatekeeper", "--pr", "4031", "--json"],
-          ["argv", "orchestrator", "--json"],
-          ["launch", "orchestrator", "--cwd", cwd, "--task", "Check host detection", "--json"],
+          ["launch", "gatekeeper", "--pr", "4031", "--cwd", cwd, "--task", "Check host detection", "--json"],
         ]) {
           const res = runIsolated(args);
           expect([args.join(" "), res.status, childJson(res, "stderr").error]).toEqual([args.join(" "), 1, "seat_provider_unavailable"]);
@@ -3609,18 +3031,11 @@ console.log(JSON.stringify({ terminals: [] }));
           "--no-extensions", "-e", hookExtension,
           "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
         ]));
-        const piOrchestrator = runIsolated(["argv", "orchestrator", "--json"]);
-        expect([piOrchestrator.status, childJson(piOrchestrator, "stderr").error]).toEqual([1, "seat_provider_unavailable"]);
-        expect(childJson(piOrchestrator, "stderr").message).toContain(SEAT_POOL_REASONS.pi_ultra_fleet_unsupported);
 
         // Restore Pi+Magpie-only state for the remaining assertions.
         rmSync(join(home, ".repo-harness", "config.json"), { force: true });
         writeFileSync(magpieExtension, "");
         writeFakePi({ zaiReady: false });
-
-        const missingClaude = runIsolated(["argv", "orchestrator", "--json"]);
-        expect([missingClaude.status, childJson(missingClaude, "stderr").error]).toEqual([1, "seat_provider_unavailable"]);
-        expect(childJson(missingClaude, "stderr").message).not.toContain("magpie");
 
         const piLaunch = runIsolated(["launch", "gatekeeper", "--pr", "4031", "--cwd", cwd, "--task", "Run on Pi Magpie", "--json"]);
         expect(piLaunch.status, piLaunch.stderr).toBe(0);
@@ -3628,13 +3043,6 @@ console.log(JSON.stringify({ terminals: [] }));
         expect(piLaunchOut).toMatchObject({ ok: true, launch: { seat: "gatekeeper", runtime: "pi", source: "defaults" } });
         expect(piLaunchOut.launch.argv).toContain("magpie");
         expect(piLaunchOut.launch.argv).toContain("codex/gpt-6.3-astra");
-
-        const astraDry = runIsolated(["council", "--issue", "4031", "--members", "astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
-        expect(astraDry.status, astraDry.stderr).toBe(0);
-        expect(childJson(astraDry).members[0]).toMatchObject({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" });
-
-        const fableDry = runIsolated(["council", "--issue", "4031", "--members", "fable", "--repository-id", "1186405141", "--dry-run", "--json"]);
-        expect([fableDry.status, childJson(fableDry, "stderr").error]).toEqual([1, "seat_provider_unavailable"]);
 
         // 3) Explicit saved config.seats stays unchanged even when its configured host is absent.
         mkdirSync(join(home, ".repo-harness"), { recursive: true });
@@ -3747,10 +3155,10 @@ process.exit(0);
     try {
       const env = registryEnv(home);
       for (const platform of ["darwin", "linux", "win32"]) {
-        for (const [seat, expected] of [["orchestrator", "read-only"], ["worker-astra-medium", "workspace-write"]] as const) {
+        for (const [seat, expected] of [["reviewer", "read-only"], ["worker-astra-medium", "workspace-write"]] as const) {
           const config = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime: "codex" as const,
             tools: expected === "read-only" ? ["read" as const, "shell" as const] : WORKER_TOOLS, fleet: [] };
-          const { launch } = await effectiveSeatLaunch(seat, {}, env, home, {
+          const { launch } = await effectiveSeatLaunch(seat, seat === "reviewer" ? { pr: "1" } : {}, env, home, {
             configuredOverride: config, platform, prepareFleet: false, providerUnavailable: reason => new Error(reason),
           });
           expect(launch.argv[0]).toBe("env");
@@ -3805,7 +3213,6 @@ describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
 
     // Non-worker seats NEVER emit REPO_HARNESS_SEAT_STARTED_AT even when startedAtMs is supplied.
     for (const [seat, config, extra] of [
-      ["orchestrator", DEFAULT_SEATS_CONFIG.orchestrator, {}],
       ["reviewer", CLAUDE_READONLY, {}],
       ["gatekeeper", { ...piWorker, tools: ["net", "read", "shell"] as const }, {}],
       ["council", AGY_COUNCIL, agyOpts],
@@ -3890,6 +3297,37 @@ describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
       expect(liveDispatch.launch.argv.some(arg => /^REPO_HARNESS_SEAT_STARTED_AT=[1-9][0-9]*$/u.test(arg))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("retired orchestrator seat launch refusal", () => {
+  test("refuses rh seats argv, rh seats launch, effectiveSeatLaunch, and seatTabLaunch for orchestrator", async () => {
+    const home = mkdtempSync(join(tmpdir(), "rh-retired-orch-"));
+    try {
+      const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, ".repo-harness") };
+      const providerUnavailable = (message: string) => new Error(message);
+
+      for (const args of [
+        ["argv", "orchestrator", "--json"],
+        ["launch", "orchestrator", "--cwd", home, "--task", "Retired launch", "--json"],
+      ]) {
+        const result = spawnSync(process.execPath, [CLI, "seats", ...args], { env, encoding: "utf8" });
+        expect(result.status, args.join(" ")).toBe(1);
+        expect(result.stdout, args.join(" ")).toBe("");
+        expect(childJson(result, "stderr")).toEqual({
+          ok: false,
+          error: "seat_retired",
+          message: ORCHESTRATOR_SEAT_RETIRED_MESSAGE,
+        });
+      }
+
+      await expect(effectiveSeatLaunch("orchestrator", {}, env, home, { providerUnavailable }))
+        .rejects.toMatchObject({ code: "seat_retired", message: ORCHESTRATOR_SEAT_RETIRED_MESSAGE });
+      await expect(seatTabLaunch("orchestrator", {}, { cwd: home, task: "Retired launch", focus: false }, providerUnavailable, env))
+        .rejects.toMatchObject({ code: "seat_retired", message: ORCHESTRATOR_SEAT_RETIRED_MESSAGE });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

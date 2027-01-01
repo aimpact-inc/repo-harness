@@ -13,9 +13,6 @@ import {
   openHostConfigGate,
 } from '../../effects/host-config/gate';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
-import { hostConfigPaths, readLedger } from '../../effects/host-config/store';
-import { formatCodegraphRecoveryAction } from '../installer/configuration-ownership';
-import { inspectHostCodegraphRetirement } from '../installer/codegraph-retirement';
 import { requireHome } from '../../effects/repo-harness-home';
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
 import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
@@ -92,8 +89,6 @@ export interface DoctorCheck {
 
 /** Plugin checks that the composition root (src/cli/index.ts) passes in. */
 export interface DoctorPorts {
-  /** The board attention watcher check of the repository at `cwd` (read-only: `hc ls` and `hc get` of the watcher terminals, then `gh api` for the repository id only when a watcher terminal exists). */
-  readonly attentionWatchCheck: (cwd: string) => DoctorCheckResult;
   /** The collapsed local-only command list derived from the registered CLI tree. */
   readonly localOnlyCommands: () => readonly string[];
 }
@@ -768,46 +763,6 @@ export function checkMagpie(port = MAGPIE_PORT, env: NodeJS.ProcessEnv = process
   return { ...result, status: 'warn', detail: `${detail}. See ${guide}.` };
 }
 
-/**
- * Report installed hosts failing the per-host CodeGraph retirement gate
- * (missing marker or still holding an intact/uninspectable rh-recorded
- * CodeGraph entry). Skipped on the cloud profile (returns null).
- */
-export function checkCodegraphRetirement(
-  env: NodeJS.ProcessEnv = process.env,
-  target: DoctorTarget = 'both',
-): DoctorCheckResult | null {
-  const id = 'codegraph-retirement';
-  const describe = 'CodeGraph host-config retirement markers';
-  try {
-    const installed = readRecordedInstallState(env);
-    if (installed?.profile === 'cloud') return null;
-    const paths = hostConfigPaths(env);
-    const ledger = readLedger(paths);
-    const { hosts, issues, recoveryHints } = inspectHostCodegraphRetirement(env, paths, ledger, target);
-    if (hosts.length === 0) {
-      return installed === null
-        ? { id, describe, status: 'na', detail: 'no install state; run: rh install' }
-        : { id, describe, status: 'na', detail: 'no installed hosts in scope' };
-    }
-    if (issues.length > 0) {
-      const missing = issues.filter((issue) => issue.reason === 'missing_marker').map((issue) => issue.host);
-      const other = issues.filter((issue) => issue.reason !== 'missing_marker').map((issue) => issue.detail);
-      const parts = [
-        ...(missing.length > 0 ? [`missing retirement marker for: ${missing.join(', ')}`] : []),
-        ...other,
-      ];
-      const remedy = formatCodegraphRecoveryAction(recoveryHints);
-      return { id, describe, status: 'warn', detail: `${parts.join('; ')}; ${remedy}` };
-    }
-    const retired = ledger.codegraph_retired!;
-    const recorded = hosts.map((host) => `${host} (${retired[host]!.release})`).join(', ');
-    return { id, describe, status: 'ok', detail: `recorded for ${recorded}` };
-  } catch (error) {
-    return { id, describe, status: 'fail', detail: error instanceof Error ? error.message : String(error) };
-  }
-}
-
 /** The recorded install profile, and on the cloud profile the commands that fail closed there. */
 function checkInstallProfile(env: NodeJS.ProcessEnv, localOnlyCommands: () => readonly string[]): DoctorCheckResult & { profile: InstallProfile | null } {
   const id = 'install-profile';
@@ -853,19 +808,13 @@ export function runDoctor(
   }
   const skills = observed?.targets.find(entry => entry.id === 'antigravity')?.skillProjection;
   checks.push(checkCodexTrustState(), checkAntigravityHooks(process.env, cloud), checkAntigravityGlobalRules(), skills ?? checkAntigravitySkills());
-  if (!cloud) {
-    const codegraphRetirement = checkCodegraphRetirement(process.env, target);
-    if (codegraphRetirement) checks.push(codegraphRetirement);
-  }
   checks.push(...checkArchitectureProjectionSelection(process.env));
   const repo = observed?.repo ?? readRepoStatus(cwd);
   checks.push(checkTypedHookRoutes(repo), checkCapabilityRegistry(repo));
   if (cloud) {
     checks.push(remoteOnlyCheck('herdr-notify-relay', 'Herdr notify relay'));
-    checks.push(remoteOnlyCheck('board-attention-watcher', 'board attention watcher'));
   } else {
     checks.push(notifyRelayDoctorCheck());
-    checks.push(ports.attentionWatchCheck(cwd));
   }
   for (const plugin of REGISTERED_CHECKS) {
     const r = plugin.run();

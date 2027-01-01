@@ -1,16 +1,22 @@
 import { isGitOid } from '../evidence/git-oid';
 import { isRecord } from '../evidence/is-record';
 import {
-  AUTOPILOT_OWNER_PARK_PATHS,
-  isAutopilotParkCategory,
+  OWNER_PARK_PATHS,
+  isOwnerParkCategory,
   matchedOwnerParkPaths,
-  type AutopilotParkCategory,
-  type AutopilotParkedItemV1,
-} from './autopilot';
+  type OwnerParkCategory,
+} from './owner-park';
 import { GITHUB_REPOSITORY, formatIssueRef, parseIssueRef, type IssueRefV1 } from './github-repository';
 import { BoardSourceError, field, newestProtocolComment, protocolComments, type BoardCommentPageV1, type BoardIssueDependencyV1 } from './source';
 
-export { AUTOPILOT_OWNER_PARK_PATHS };
+export { OWNER_PARK_PATHS };
+
+export interface ParkedItemV1 {
+  readonly kind: 'issue' | 'pull_request';
+  readonly number: number;
+  readonly category: OwnerParkCategory;
+  readonly reason: string;
+}
 
 export const MERGE_HOLD_HEADER = 'repo-harness merge hold';
 export const MERGE_HOLD_RELEASED_HEADER = 'repo-harness merge hold released';
@@ -20,7 +26,7 @@ export interface MergeHoldCommentFieldsV1 {
   /** The issues that the hold narrows to; null holds every item of the thread. Only a parent hold carries the line. */
   readonly issues: readonly IssueRefV1[] | null;
   /** Optional typed non-blocking park category; absent or null renders a regular blocking hold. */
-  readonly park?: AutopilotParkCategory | null;
+  readonly park?: OwnerParkCategory | null;
   /** Optional default action executed after `after` elapses; allowed only when `park === 'owner_question'`. */
   readonly default_action?: string | null;
   /** Optional relative timeout duration (`<n>m`, `<n>h`, `<n>d`) paired with `default_action`; allowed only when `park === 'owner_question'`. */
@@ -63,7 +69,7 @@ export function parseHoldDurationMs(raw: unknown): number | null {
 }
 
 function validateHoldDefaultPair(
-  park: AutopilotParkCategory | null | undefined,
+  park: OwnerParkCategory | null | undefined,
   defaultAction: unknown,
   after: unknown,
 ): { readonly default_action: OwnerQuestionDefaultActionV1; readonly after: string } | null {
@@ -88,7 +94,7 @@ function validateHoldDefaultPair(
 /** The fields of one `merge hold released` comment. `rh board post release` renders them. */
 export interface MergeHoldReleaseCommentFieldsV1 {
   /** Optional park category cleared by this release; must be paired with `subject`. */
-  readonly category?: AutopilotParkCategory | null;
+  readonly category?: OwnerParkCategory | null;
   /** Optional full PR head SHA bound to this park release; must be paired with `category`. */
   readonly subject?: string | null;
   /** The release decision, and who made it. */
@@ -96,7 +102,7 @@ export interface MergeHoldReleaseCommentFieldsV1 {
 }
 
 export interface ParsedMergeHoldReleaseV1 {
-  readonly category: AutopilotParkCategory | null;
+  readonly category: OwnerParkCategory | null;
   readonly subject: string | null;
   readonly reason: string;
 }
@@ -254,19 +260,19 @@ export function parseMergeHoldRelease(body: string): ParsedMergeHoldReleaseV1 | 
   const category = uniqueField(fields, 'Category');
   const subject = uniqueField(fields, 'Subject');
   if (!category.present && !subject.present) return Object.freeze({ category: null, subject: null, reason: reason.value });
-  const normalizedSubject = category.present && subject.present && isAutopilotParkCategory(category.value) ? normalizeFullSha(subject.value) : null;
-  return normalizedSubject === null ? null : Object.freeze({ category: category.value as AutopilotParkCategory, subject: normalizedSubject, reason: reason.value });
+  const normalizedSubject = category.present && subject.present && isOwnerParkCategory(category.value) ? normalizeFullSha(subject.value) : null;
+  return normalizedSubject === null ? null : Object.freeze({ category: category.value as OwnerParkCategory, subject: normalizedSubject, reason: reason.value });
 }
 
 export interface BoardMergeHoldParkV1 {
-  readonly category: AutopilotParkCategory;
+  readonly category: OwnerParkCategory;
   readonly reason: string;
   readonly default_action?: string | null;
   readonly after?: string | null;
 }
 
 export function isMergePark(value: unknown): value is BoardMergeHoldParkV1 {
-  if (!isRecord(value) || !isAutopilotParkCategory(value.category) || typeof value.reason !== 'string' || value.reason.trim() === '') {
+  if (!isRecord(value) || !isOwnerParkCategory(value.category) || typeof value.reason !== 'string' || value.reason.trim() === '') {
     return false;
   }
   const hasDefault = value.default_action !== undefined && value.default_action !== null;
@@ -297,7 +303,7 @@ function parseParkFields(body: string): BoardMergeHoldParkV1 | undefined {
   const category = field(body, 'Category');
   const nonBlocking = field(body, 'Non-blocking');
   const reason = field(body, 'Reason');
-  if (!isAutopilotParkCategory(category) || nonBlocking !== 'true' || reason === null || reason === '') return undefined;
+  if (!isOwnerParkCategory(category) || nonBlocking !== 'true' || reason === null || reason === '') return undefined;
   if (category === 'owner_question') {
     const lines = body.replace(/\r\n/gu, '\n').split('\n').slice(1);
     const defaultField = uniqueField(lines, 'Default');
@@ -322,8 +328,8 @@ const hasBoundReleaseField = (body: string): boolean => body.replace(/\r\n/gu, '
 const newestPlainReleaseTime = (page: BoardCommentPageV1): string | undefined =>
   newestProtocolComment(page, MERGE_HOLD_RELEASED_HEADER, comment => !hasBoundReleaseField(comment.body))?.created_at;
 
-function boundParkReleaseTimes(page: BoardCommentPageV1, headSha: string | null): ReadonlyMap<AutopilotParkCategory, number> {
-  const times = new Map<AutopilotParkCategory, number>();
+function boundParkReleaseTimes(page: BoardCommentPageV1, headSha: string | null): ReadonlyMap<OwnerParkCategory, number> {
+  const times = new Map<OwnerParkCategory, number>();
   if (page.truncated || headSha === null) return times;
   for (const record of protocolComments(page, MERGE_HOLD_RELEASED_HEADER)) {
     const parsed = parseMergeHoldRelease(record.body);
@@ -358,7 +364,7 @@ export function readMergeHold(
   const released = newestPlainReleaseTime(page);
   const boundary = page.comments.map(comment => comment.created_at).sort()[0];
   if (page.truncated && (released === undefined || boundary === undefined || released <= boundary)) return { status: 'unknown', reason: 'comments_truncated' };
-  const boundTimes = scoped ? new Map<AutopilotParkCategory, number>() : boundParkReleaseTimes(page, normalizeFullSha(headSha ?? null));
+  const boundTimes = scoped ? new Map<OwnerParkCategory, number>() : boundParkReleaseTimes(page, normalizeFullSha(headSha ?? null));
   const holds = activeMergeHolds(page, released)
     .flatMap((record) => {
       const lines = record.body.replace(/\r\n/gu, '\n').split('\n').slice(1);
@@ -429,22 +435,17 @@ export function reachableOpenBlockers(
   return blockers;
 }
 /** All distinct owner-park categories required by a PR's changed/renamed paths and credential label. */
-export function autopilotParkRequirements(paths: readonly string[] | null, touchesCredentials: boolean): readonly BoardMergeHoldParkV1[] {
+export function ownerParkRequirements(paths: readonly string[] | null, touchesCredentials: boolean): readonly BoardMergeHoldParkV1[] {
   const parks: BoardMergeHoldParkV1[] = [];
   if (touchesCredentials) parks.push({ category: 'high_security_uncertain', reason: 'Decide the I1 scope for this credential item.' });
   else if (paths === null) parks.push({ category: 'high_security_uncertain', reason: 'Confirm the changed paths and their owner boundary.' });
   else {
-    const security = matchedOwnerParkPaths(paths, AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain);
+    const security = matchedOwnerParkPaths(paths, OWNER_PARK_PATHS.high_security_uncertain);
     if (security.length > 0) parks.push({ category: 'high_security_uncertain', reason: `Decide the I1/I2 scope for ${security.join(', ')}.` });
   }
-  const deployment = paths === null ? [] : matchedOwnerParkPaths(paths, AUTOPILOT_OWNER_PARK_PATHS.deployment_request);
+  const deployment = paths === null ? [] : matchedOwnerParkPaths(paths, OWNER_PARK_PATHS.deployment_request);
   if (deployment.length > 0) parks.push({ category: 'deployment_request', reason: `Decide production publication for ${deployment.join(', ')}.` });
   return parks;
-}
-
-/** Auto-pilot parking reads both sides of renames and applies only `AUTOPILOT_OWNER_PARK_PATHS`, `touches:credentials`, and incomplete paths. */
-export function autopilotParkRequirement(paths: readonly string[] | null, touchesCredentials: boolean): BoardMergeHoldParkV1 | null {
-  return autopilotParkRequirements(paths, touchesCredentials)[0] ?? null;
 }
 
 export const commentSecond = (createdAt: string): number | null => {
@@ -452,32 +453,8 @@ export const commentSecond = (createdAt: string): number | null => {
   return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
 };
 
-/**
- * True only when the thread is complete (`truncated === false`), a prior valid write-access park hold matching `category` exists,
- * and a strictly newer (`releaseTime > parkTime`, never same-second) write-access release matches `Category:` and normalized full `Subject: <headSha>`.
- */
-export function isAutopilotParkReleased(page: BoardCommentPageV1, category: AutopilotParkCategory, headSha: string): boolean {
-  const normalizedHeadSha = page.truncated || !isAutopilotParkCategory(category) ? null : normalizeFullSha(headSha);
-  if (normalizedHeadSha === null) return false;
-  let latestParkSec: number | null = null;
-  for (const record of protocolComments(page, MERGE_HOLD_HEADER)) {
-    const lines = record.body.replace(/\r\n/gu, '\n').split('\n').slice(1);
-    if (uniqueField(lines, 'Issues').present
-      || parseParkFields(record.body)?.category !== category) continue;
-    const parkSec = commentSecond(record.created_at);
-    if (parkSec === null) return false;
-    if (latestParkSec === null || parkSec > latestParkSec) latestParkSec = parkSec;
-  }
-  if (latestParkSec === null) return false;
-  return protocolComments(page, MERGE_HOLD_RELEASED_HEADER).some((record) => {
-    const releaseSec = commentSecond(record.created_at);
-    if (releaseSec === null || releaseSec <= latestParkSec) return false;
-    const parsed = parseMergeHoldRelease(record.body);
-    return parsed !== null && parsed.category === category && parsed.subject === normalizedHeadSha;
-  });
-}
 /** The newest active park on this thread, using the same release and write-access rules as merge. */
-export function readParkedItem(kind: AutopilotParkedItemV1['kind'], number: number, comments: BoardCommentPageV1): AutopilotParkedItemV1 | null {
+export function readParkedItem(kind: ParkedItemV1['kind'], number: number, comments: BoardCommentPageV1): ParkedItemV1 | null {
   const hold = readMergeHold(comments, false);
   if (hold.status !== 'held') return null;
   const park = hold.holds.filter(record => record.park !== undefined).at(-1)?.park;

@@ -29,7 +29,6 @@ import {
 } from '../../terminal/herdr-app';
 import { HerdrCoreError } from '../../terminal/herdr-core';
 import { runInternalHelper } from '../../runtime/helper-runner';
-import { recordBoardDispatch } from './autopilot-store';
 import { readQuotaReport } from '../quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
 import { type AgyProbe } from '../seats-catalog';
@@ -117,8 +116,6 @@ export interface DispatchPorts {
   readonly now?: () => Date;
   /** Optional post-placement Pi startup check overrides. */
   readonly piStartup?: PiSeatStartupOptions;
-  /** Optional dispatch telemetry hook invoked as soon as each unit confirms startup. */
-  readonly recordDispatch?: () => void;
 }
 
 export interface DispatchResultV1 {
@@ -169,7 +166,7 @@ function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly Dis
 
 /**
  * The worker's authority, verbatim (#2923). A worker whose packet is silent applies its global push rule and waits for a push go.
- * `templates.md` § Dispatch packet quotes this text, and `tests/board-dispatch.test.ts` keeps the two equal.
+ * The emitted packet carries this authority; tests verify the actual worker launch.
  */
 export const WORKER_AUTHORITY = 'implement, push the PR branch as soon as checks pass, open the PR, run your own fix rounds. No merge, no deletion outside the issue, no credentials.';
 
@@ -226,7 +223,7 @@ function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: read
   const inputPath = dispatchInputRelativePath(lead.issue);
   const modeLine = dispatchExecutionModeLine(lead.route_class);
   const report = seatReportCommand('report', repositoryId);
-  const authority = `Work as the writer of repo-harness-issue-flow and report to the project PM with \`${report}\` when done or blocked. Choose one message ID before sending and retain it for reconciliation. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message. Authority: ${WORKER_AUTHORITY}`;
+  const authority = `Work as the writer assigned by the project PM. Read the applicable Feature Tree behavior and ADRs when present. Verify changed behavior and report to the project PM with \`${report}\` when done or blocked. Choose one message ID before sending and retain it for reconciliation. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message. Authority: ${WORKER_AUTHORITY}`;
   if (unit.length === 1) {
     return `Task: issue #${lead.issue} (${lead.title}). Worktree: ${worktree}. Claim: ${claimUrls[0]}. Read ${inputPath} first (online fallback: gh issue view ${lead.issue} --comments). ${authority}\n${modeLine}`;
   }
@@ -398,11 +395,6 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       startedSeats.push(route.id);
       break;
     }
-    try {
-      ports.recordDispatch?.();
-    } catch {
-      // Dispatch telemetry never fails already-started worker seats.
-    }
   }
   return started;
 }
@@ -508,7 +500,6 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
       routeClass,
     }),
     piStartup: { env },
-    recordDispatch: input.dry_run ? undefined : () => recordBoardDispatch({ repo_root: input.repo_root }),
   });
   return { plan, started };
 }

@@ -1125,13 +1125,13 @@ describe('core-only provider ownership boundary', () => {
       try {
         const source = join(tmp, 'source');
         seedSkillSurfaceRuntime(source);
-        const provider = join(source, 'assets/skills/repo-harness-cross-review');
+        const provider = join(source, 'assets/skills/repo-harness-herdr-portal');
         mkdirSync(provider, { recursive: true });
-        cpSync(join(ROOT, 'assets/skills/repo-harness-cross-review'), provider, { recursive: true });
-        const roots = ['.codex', '.claude'].map(host => join(tmp, 'home', host, 'skills'));
+        cpSync(join(ROOT, 'assets/skills/repo-harness-herdr-portal'), provider, { recursive: true });
+        const roots = [join(tmp, 'home', '.claude', 'skills')];
         for (const root of roots) {
           mkdirSync(root, { recursive: true });
-          const dest = join(root, 'repo-harness-cross-review');
+          const dest = join(root, 'repo-harness-herdr-portal');
           if (link) symlinkSync(provider, dest); else cpSync(provider, dest, { recursive: true });
         }
         const result = spawnSync('bash', [join(ROOT, 'scripts/sync-codex-installed-copies.sh')], {
@@ -1141,7 +1141,7 @@ describe('core-only provider ownership boundary', () => {
         expect(result.status, result.stderr).toBe(0);
         for (const root of roots) {
           expect(readlinkSync(join(root, 'repo-harness'))).toBe(source);
-          const dest = join(root, 'repo-harness-cross-review');
+          const dest = join(root, 'repo-harness-herdr-portal');
           expect(lstatSync(dest).isSymbolicLink()).toBe(link);
           if (link) expect(readlinkSync(dest)).toBe(provider);
           expect(readFileSync(join(dest, 'SKILL.md'), 'utf8')).toBe(readFileSync(join(provider, 'SKILL.md'), 'utf8'));

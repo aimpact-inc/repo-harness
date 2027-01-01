@@ -36,7 +36,6 @@ export type BoardMergeRefusalV1 =
   | 'item_off_board'
   | 'held'
   | 'hold_unknown'
-  | 'autopilot_park_required'
   | 'plan_hold'
   | 'not_in_merge_order'
   | 'merge_order'
@@ -87,16 +86,9 @@ function refusal(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: Boa
   const items = linked;
   const holdRefusal = commentHoldRefusal(board, pr, items);
   if (holdRefusal !== null) return holdRefusal;
-  if (board.autopilot !== undefined) {
-    if (pr.autopilot_merge === undefined) {
-      return { reason: 'autopilot_park_required', detail: `Park #${pr.number} [high_security_uncertain]. Auto-pilot park evidence was not observed.` };
-    }
-    const park = pr.autopilot_merge.required_park;
-    if (park !== null) return { reason: 'autopilot_park_required', detail: `Park #${pr.number} [${park.category}]. ${park.reason}` };
-  }
   const orderRefusal = mergeOrderRefusal(board, pr, items, onBoard, { planRefusal, blockerKey, reachableOpenBlockers });
   if (orderRefusal !== null) return orderRefusal;
-  const lowSkipAllowed = isLowTierSkipAllowed(pr, board.autopilot);
+  const lowSkipAllowed = isLowTierSkipAllowed(pr);
   if (pr.acceptance.status !== 'accepted' || (pr.acceptance.via === 'tier_low' && !lowSkipAllowed)) {
     return { reason: 'not_accepted', detail: `#${pr.number} has no PASS acceptance record for ${pr.head_sha.slice(0, 9)} (${pr.acceptance.status === 'accepted' ? pr.acceptance.via : pr.acceptance.status})` };
   }

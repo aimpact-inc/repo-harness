@@ -8,7 +8,7 @@ import { readRecordedInstallState } from '../../effects/host-config/install-stat
 import { assertLedgerFloor, hostConfigPaths, readLedger, repositoryLedgers } from '../../effects/host-config/store';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionLock } from '../../effects/locking/runtime-transaction-lock';
 import { configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt } from './configuration-ownership';
-import { recoverRetiredAgentFleet, recoverRetiredWazaRules } from './install-profile';
+import { recoverRetiredAgentFleet } from './install-profile';
 
 /** The ownership stores that releases before the host-config ledger wrote; an update to the bridge release moves and removes them. */
 function retiredOwnershipRecords(env: NodeJS.ProcessEnv): string | null {
@@ -55,5 +55,4 @@ export function withHostStateLock<T>(env: NodeJS.ProcessEnv, run: (lock: Runtime
 export function prepareHostState(env: NodeJS.ProcessEnv, parentTransaction?: string): void {
   assertDirectUpgrade(env);
   recoverRetiredAgentFleet(env, parentTransaction);
-  recoverRetiredWazaRules(env, parentTransaction);
 }

@@ -14,13 +14,9 @@ import { errorMessage } from '../../core/evidence/error-message';
 import type { ModelRelation } from '../../core/review/acceptance-receipt';
 import { modelFamily } from '../../core/review/model-family';
 import { parseSessionLog, type SessionLog, type SessionLogHost, type SessionLogTurn } from '../../core/review/session-log';
-import type { CosignReceiptV1 } from '../../core/review/cosign';
-import { hasCosignRequest } from '../../core/review/cosign-packet';
 import type { ReviewPublishReceipt, ReviewRecordSeat } from '../../core/review/review-publish';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRecordedInstallProfile } from '../host-config/install-state';
-import { replayCosign, type CosignReplayInput } from './cosign-collect';
-import { readCosignLaunch } from './cosign-store';
 import {
   parseReceipt, publishReceipt, readPrHeadSha, ReviewPublishError, type ReviewPublishInput, type ReviewPublishResult,
 } from './review-publish';
@@ -87,15 +83,6 @@ export interface SeatReceipt {
   readonly reviewer_model: ReviewerModelEvidence;
 }
 
-/** The caller rebuilds these values from live state. A stored or supplied cosign receipt is not an input. */
-export type CombinedCosignInput = Omit<CosignReplayInput, 'env'>;
-
-/** Two independent results of one session. A `REJECTED` cosign changes no review verdict. */
-export interface CombinedReviewCollectResult {
-  readonly cosign: CosignReceiptV1;
-  readonly review: ReviewCollectResult;
-}
-
 interface CollectPacket extends ReviewPacketBinding {
   readonly writer_family: string | null;
 }
@@ -131,7 +118,6 @@ function closeReviewSeat(address: string, seat: string, pr: number, head: string
 }
 
 const invalid = (message: string) => new ReviewPublishError('review_receipt_invalid', message, 2);
-const cosignFirst = (message: string) => new ReviewPublishError('review_publish_conflict', message + '; nothing was posted', 2);
 
 interface AssistantSegment {
   readonly text: string;
@@ -338,14 +324,10 @@ function watcherSeatTerminal(address: string, pr: number, repositoryId: number):
  */
 export function readSeatReceipt(input: ReviewCollectInput, agy: AgyReviewSource, watcherRepositoryId?: number): SeatReceipt {
   const terminal = watcherRepositoryId === undefined ? hcGet(input.seat) : watcherSeatTerminal(input.seat, input.prNumber, watcherRepositoryId);
-  if (terminal.labels[RH_LABEL.cosign] === undefined && hasCosignRequest(terminal.argv?.at(-1) ?? '')) {
-    throw cosignFirst(`terminal ${input.seat} also decides a cosign; run its explicit cosign collection, which records the cosign before the review publishes`);
-  }
   return readTerminalReceipt(input, terminal, agy, watcherRepositoryId);
 }
 
 function readTerminalReceipt(input: ReviewCollectInput, terminal: HcTerminal, agy: AgyReviewSource, watcherRepositoryId?: number): SeatReceipt {
-  if (terminal.labels[RH_LABEL.cosign] !== undefined) throw invalid('terminal ' + input.seat + ' holds a standalone cosign, not a review');
   const cwd = terminal.cwd;
   if (cwd == null) throw invalid('terminal ' + input.seat + ' reports no working directory');
   const seat = terminal.labels[RH_LABEL.seat];
@@ -460,42 +442,4 @@ function publishManually(input: ReviewCollectInput, read: SeatReceipt, host: Boa
 
 export function collectReview(input: ReviewCollectInput, agy: AgyReviewSource, host: BoardHostPortsV1): ReviewCollectResult {
   return publishManually(input, readSeatReceipt(input, agy), host);
-}
-
-/** Replay the recorded cosign from the store and the native session. Return it with the launch that it signed. */
-function recordedCombinedCosign(replay: CosignReplayInput) {
-  let refusal: string;
-  try {
-    const result = replayCosign(replay);
-    const reservation = readCosignLaunch(replay.env, replay.proposal.subject);
-    if (result.status === 'completed' && reservation?.request.review.mode === 'combined') return { cosign: result.receipt, reservation };
-    refusal = result.status === 'completed' ? 'the recorded cosign is standalone' : 'the cosign is ' + result.status;
-  } catch (error) {
-    refusal = errorMessage(error);
-  }
-  throw cosignFirst('the combined cosign is not verified: ' + refusal);
-}
-
-/**
- * Publish the review of a session that also decided a cosign, after that cosign is recorded.
- * Only this function reads such a terminal, and only a fresh replay admits it. The ordinary collector still
- * checks the seat, the packet, the live head and the review receipt.
- */
-export function collectCombinedReview(
-  input: ReviewCollectInput, cosignInput: CombinedCosignInput, agy: AgyReviewSource, host: BoardHostPortsV1,
-): CombinedReviewCollectResult {
-  const { cosign, reservation } = recordedCombinedCosign({ ...cosignInput, env: input.env ?? process.env });
-  const terminal = hcGet(input.seat);
-  const { labels, cwd } = terminal;
-  if (terminal.argv?.at(-1) !== reservation.launch
-    || labels[RH_LABEL.repository] !== reservation.request.subject.repository_id || labels[RH_LABEL.parent] !== String(reservation.parent)
-    || cwd == null || realpathSync(cwd) !== realpathSync(cosignInput.worktree)) {
-    throw invalid('terminal ' + input.seat + ' is not the recorded combined launch');
-  }
-  const read = readTerminalReceipt(input, terminal, agy);
-  const { harness, actual_model } = read.receipt.reviewer;
-  if (harness !== cosign.signer.harness || actual_model !== cosign.signer.actual_model) {
-    throw invalid('the review receipt does not name the observed cosign signer');
-  }
-  return { cosign, review: publishManually(input, read, host) };
 }

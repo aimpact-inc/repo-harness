@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { bbsContext, bbsHome, bbsMatch, createBbsJournal } from '../../src/core/board/bbs';
 import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
@@ -31,6 +31,7 @@ import {
 } from '../../src/effects/board/mailbox-service';
 import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore, type PmInputScope, type PmInputRow } from '../../src/effects/board/mailbox-store';
 import { gitExecFileSync } from '../../src/effects/git/runner';
+import { seedHistoricalAssignment } from '../helpers/mailbox-service-fixture';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
 
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
@@ -266,6 +267,9 @@ async function register(
   supervisorKey: string,
   input: { repository_id: string; thread_id: string; role: 'worker' | 'orchestrator' | 'gatekeeper'; session_id: string },
 ): Promise<Registered> {
+  if (input.role === 'orchestrator') {
+    return seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), input);
+  }
   return rpcOk<Registered>(socketPath, supervisorKey, {
     op: 'register_assignment',
     repository_id: input.repository_id,
@@ -985,6 +989,10 @@ describe('mailbox Supervisor daemon', () => {
       op: 'register_assignment', repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator', session_id: 'session',
     });
     expect(badOrchestratorRegister).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+    const retiredOrchestratorRegister = await rpc(paths.socketPath, supervisor, {
+      op: 'register_assignment', repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'session',
+    });
+    expect(retiredOrchestratorRegister).toMatchObject({ ok: false, error: 'mail_pm_route_conflict' });
     const badWorkerRegister = await rpc(paths.socketPath, supervisor, {
       op: 'register_assignment', repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'worker', session_id: 'session',
     });
@@ -2141,205 +2149,6 @@ async function connectedRpc(socketPath: string, key: string) {
   };
 }
 
-describe('mailbox board cosign', () => {
-  const registration = { op: 'register_assignment', ...bbsSeat, host: 'codex', hc_address: 't1' };
-  const subject = {
-    parent: 10, parent_repository: 'example/plans', pr: 42, decision_url: 'https://github.com/example/repo/pull/42#issuecomment-123',
-    head_sha: 'a'.repeat(40), subject_sha256: 'sha256:' + 'b'.repeat(64),
-  };
-  const wire = { op: 'board_cosign', ...subject, action: 'status' };
-  const answer = {
-    pr: 42, status: 'COSIGNED', mode: 'standalone', seat: 'gatekeeper', terminal: null, request_id: randomUUID(),
-    subject_sha256: subject.subject_sha256, review: null,
-  };
-  const result = { kind: 'answer', answer, exit: 0 };
-  const scope = { kind: 'scope', subject_sha256: subject.subject_sha256 };
-  const unbound = { ok: false, error: 'mail_caller_unbound' };
-  const denied = { ok: false, error: 'mail_scope_denied' };
-
-  test('binds all four actions to the authenticated launch and forwards only the public contract', async () => {
-    const daemon = makeDaemon();
-    const { socketPath } = daemon.paths;
-    const calls: unknown[] = [];
-    let reply: unknown;
-    await withService(daemon, { async cosign(request, caller, assertCurrent, signal) {
-      assertCurrent();
-      calls.push([request, caller, signal.aborted]);
-      return reply;
-    } }, async () => {
-      const { key, assignment } = await rpcOk<Registered>(socketPath, daemon.supervisorKey(), {
-        ...registration, session_id: undefined, host: undefined,
-      });
-      await rpcOk(socketPath, key, { op: 'bind_session', host: 'pi', session_id: 'session', hc_address: 't1' });
-      const caller = { repository_id: '100', assignment_id: assignment.assignment_id, session_id: 'session', host: 'pi', hc_address: 't1' };
-      for (const [action, response] of [
-        [{ action: 'start' }, { ...result, answer: { ...answer, status: 'submitted', terminal: 't9' } }],
-        [{ action: 'status' }, result],
-        [{ action: 'status' }, { ...result, exit: 4, answer: {
-          ...answer, status: 'missing', mode: null, seat: null, request_id: null, subject_sha256: null,
-        } }],
-        [{ action: 'collect', terminal: 't9' }, { ...result, exit: 5, answer: {
-          ...answer, mode: 'combined', terminal: 't9', review: 'review_publish_unknown',
-        } }],
-        [{ action: 'scope' }, scope],
-        [{ action: 'scope' }, { kind: 'refused', code: 'cosign_unverified' }],
-      ] as const) {
-        reply = response;
-        expect(await rpc(socketPath, key, { ...wire, ...action })).toEqual({ id: 1, ok: true, result: response });
-        expect(calls.shift()).toEqual([{ ...subject, ...action }, caller, false]);
-      }
-    });
-  });
-
-  test('denies non-seat grants, other roles, placeholders and incomplete or unsupported targets before dispatch', async () => {
-    const daemon = makeDaemon();
-    const { socketPath } = daemon.paths;
-    let calls = 0;
-    await withService(daemon, { bbs: bbsFixture().bbs, async cosign() { calls++; return result; } }, async () => {
-      const supervisor = daemon.supervisorKey();
-      const desktop = await rpcOk<{ key: string }>(socketPath, supervisor, { op: 'grant_bbs_home' });
-      expect(await rpc(socketPath, undefined, wire)).toEqual(unbound);
-      for (const key of [supervisor, desktop.key]) expect(await rpc(socketPath, key, wire)).toMatchObject(denied);
-      for (const role of ['worker', 'gatekeeper']) {
-        const { key } = await rpcOk<Registered>(socketPath, supervisor, { ...registration, role, thread_id: 'pr:42' });
-        expect(await rpc(socketPath, key, wire)).toMatchObject(denied);
-      }
-      for (const change of [
-        { session_id: undefined }, { session_id: '../session' }, { native_session_id: 'different' },
-        { host: 'antigravity' }, { host: undefined }, { hc_address: undefined }, { hc_address: 'remote/t2' },
-      ]) {
-        const { key } = await rpcOk<Registered>(socketPath, supervisor, { ...registration, ...change });
-        expect(await rpc(socketPath, key, wire)).toMatchObject(unbound);
-      }
-      expect(calls).toBe(0);
-    });
-    await withService(daemon, {}, async () => {
-      const { key } = await rpcOk<Registered>(socketPath, daemon.supervisorKey(), registration);
-      expect(await rpc(socketPath, key, wire)).toMatchObject(denied);
-    });
-  });
-
-  test('rejects caller overrides, non-local targets and invalid subjects without invoking the host', async () => {
-    const daemon = makeDaemon();
-    const { socketPath } = daemon.paths;
-    let calls = 0;
-    await withService(daemon, { async cosign() { calls++; return result; } }, async () => {
-      const { key } = await rpcOk<Registered>(socketPath, daemon.supervisorKey(), registration);
-      for (const change of [
-        { id: 'echo' }, { repository_id: '101' }, { caller: bbsSeat }, { repo_root: '/private' }, { env: {} },
-        { session_id: 'second' }, { host: 'pi' }, { hc_address: 't2' }, { action: 'merge' }, { terminal: 't1' },
-        { action: 'collect' }, { action: 'collect', terminal: 'remote/t2' }, { parent: 0 }, { pr: '42' },
-        { parent_repository: undefined }, { parent_repository: 'plans' }, { parent_repository: 'example/..' },
-        { decision_url: subject.decision_url.replace('42', '43') }, { decision_url: subject.decision_url.replace('repo', '..') },
-        { decision_url: subject.decision_url.replace('/pull/', '/issues/') }, { decision_url: subject.decision_url + '1'.repeat(18) },
-        { head_sha: '0'.repeat(40) }, { head_sha: 'a'.repeat(8) }, { subject_sha256: 'b'.repeat(64) },
-      ]) expect(await rpc(socketPath, key, { ...wire, ...change })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
-      const connection = await openConnection(socketPath);
-      try {
-        connection.socket.write(JSON.stringify({ op: 'authenticate', key }) + '\n' + ' '.repeat(1024) + JSON.stringify(wire) + '\n');
-        expect(await readResponse(connection.lines)).toEqual({ ok: true });
-        expect(await readResponse(connection.lines)).toEqual({ ok: false, error: 'mail_request_invalid' });
-      } finally { connection.close(); }
-      expect(calls).toBe(0);
-    });
-  });
-
-  test.each(['dispatch', 'session', 'host', 'address', 'relaunch'])('revokes a pending call and its socket on a change of %s', async change => {
-    const daemon = makeDaemon();
-    const { socketPath } = daemon.paths;
-    const entered = Promise.withResolvers<() => void>();
-    const resume = Promise.withResolvers<void>();
-    let calls = 0;
-    await withService(daemon, { async cosign(_request, _caller, assertCurrent) {
-      calls++;
-      entered.resolve(assertCurrent);
-      await resume.promise;
-      return result;
-    } }, async service => {
-      const supervisor = daemon.supervisorKey();
-      const { key, assignment } = await rpcOk<Registered>(socketPath, supervisor, registration);
-      const connection = await connectedRpc(socketPath, key);
-      try {
-        const pending = connection.request(wire);
-        const check = await entered.promise;
-        check();
-        if (change === 'dispatch') await rpcOk(socketPath, supervisor, registration);
-        else if (change === 'relaunch') {
-          const reservation = service.reserveOrchestratorRelaunch(assignment.assignment_id);
-          expect(reservation.status).toBe('reserved');
-          if (reservation.status === 'reserved') reservation.unconfirmed();
-        } else {
-          await rpcOk(socketPath, key, {
-            op: 'bind_session', source: 'clear', session_id: change === 'session' ? 'second' : registration.session_id,
-            host: change === 'host' ? 'pi' : registration.host, hc_address: change === 'address' ? 't2' : registration.hc_address,
-          });
-        }
-        expect(check).toThrow();
-        resume.resolve();
-        expect(await pending).toEqual({ id: 1, ...unbound });
-        expect(await connection.request(wire)).toMatchObject(unbound);
-        expect(calls).toBe(1);
-      } finally { resume.resolve(); connection.close(); }
-    });
-  });
-
-  test.each(['disconnect', 'shutdown'])('aborts on %s without waiting for the port', async event => {
-    const daemon = makeDaemon();
-    const { socketPath } = daemon.paths;
-    const entered = Promise.withResolvers<{ check: () => void; signal: AbortSignal }>();
-    const resume = Promise.withResolvers<void>();
-    await withService(daemon, { async cosign(_request, _caller, check, signal) {
-      entered.resolve({ check, signal });
-      await resume.promise;
-      return result;
-    } }, async service => {
-      const { key } = await rpcOk<Registered>(socketPath, daemon.supervisorKey(), registration);
-      const connection = await connectedRpc(socketPath, key);
-      const pending = connection.request(wire).catch(() => null);
-      const { signal, check } = await entered.promise;
-      try {
-        const aborted = once(signal, 'abort');
-        if (event === 'disconnect') connection.close();
-        else await service.close();
-        await aborted;
-        expect(check).toThrow();
-      } finally { resume.resolve(); connection.close(); }
-      expect(await pending).toBeNull();
-    });
-  });
-
-  test('withholds private fields, foreign subjects and unrecognized codes even when the port throws', async () => {
-    const daemon = makeDaemon();
-    const { socketPath } = daemon.paths;
-    let reply: unknown;
-    await withService(daemon, { async cosign() {
-      if (reply instanceof Error) throw reply;
-      return reply;
-    } }, async () => {
-      const { key, assignment } = await rpcOk<Registered>(socketPath, daemon.supervisorKey(), { ...registration, session_id: randomUUID() });
-      const failed = { id: 1, ok: false, error: 'mail_service_error' };
-      for (reply of [
-        Object.assign(new Error('/private'), { code: 'bbs_not_ready' }), { kind: 'refused', code: 'private_error' },
-        { kind: 'refused', code: 'head_drift', message: '/private' },
-        scope, { ...result, exit: 100 }, { ...result, exit: 4 }, { ...result, exit: '0' }, { ...result, path: '/private' },
-        ...[{ pr: 43 }, { status: 'private' }, { request_id: assignment.session_id }, { request_id: '/private' },
-          { request_id: assignment.assignment_id },
-          { subject_sha256: 'sha256:' + 'c'.repeat(64) }, { seat: 'worker' }, { review: 'private' }, { reason: '/private' },
-        ].map(change => ({ ...result, answer: { ...answer, ...change } })),
-      ]) expect(await rpc(socketPath, key, wire)).toEqual(failed);
-      const combined = { ...answer, terminal: 't9', mode: 'combined', review: 'review_receipt_invalid' };
-      const collect = { ...wire, action: 'collect', terminal: 't9' };
-      reply = { ...result, answer: combined };
-      expect(await rpc(socketPath, key, collect)).toEqual(failed);
-      reply = { ...result, answer: combined, exit: 2 };
-      expect(await rpc(socketPath, key, collect)).toEqual({ id: 1, ok: true, result: reply });
-      for (reply of [result, { ...scope, receipt: {} }, { ...scope, subject_sha256: 'sha256:' + 'c'.repeat(64) }]) {
-        expect(await rpc(socketPath, key, { ...wire, action: 'scope' })).toEqual(failed);
-      }
-    });
-  });
-});
-
 describe('local Operator conversation grants', () => {
   const operator = 'repo_0123456789abcdef';
   const grant = { op: 'grant_conversation', operator_repository_id: operator };
@@ -2406,7 +2215,7 @@ console.log(JSON.stringify({ id: 100 }));
     env.GH_REPO = 'example/foreign';
     await withService(daemon, { openBbsCache }, async service => {
       const supervisor = daemon.supervisorKey();
-      const orch = await rpcOk<Registered>(socketPath, supervisor, pane);
+      const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1' });
       await bindHost(socketPath, orch);
       const { key, repository_id } = await rpcOk<Grant>(socketPath, supervisor, open);
       expect(repository_id).toBe('100');
@@ -2446,7 +2255,7 @@ console.log(JSON.stringify({ id: 100 }));
     const { daemon, fakes, bbs, fixture, mapping, socketPath, terminal } = setup();
     await withService(daemon, { bbs }, async () => {
       const supervisor = daemon.supervisorKey();
-      const orch = await rpcOk<Registered>(socketPath, supervisor, pane);
+      const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1' });
       const worker = { op: 'register_assignment', repository_id: '100', role: 'worker', thread_id: 'issue:45', hc_address: 't2' };
       const launch = await rpcOk<Registered>(socketPath, supervisor, worker);
       const bound = await rpcOk<Pick<Registered, 'assignment'>>(socketPath, launch.key,
@@ -2520,7 +2329,9 @@ console.log(JSON.stringify({ id: 100 }));
     await withService(daemon, { bbs }, async service => {
       const supervisor = daemon.supervisorKey();
       const { hc_address, ...unplaced } = pane;
-      const orch = await rpcOk<Registered>(socketPath, supervisor, { ...unplaced, native_session_id: undefined, session_id: undefined, hc_address });
+      const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), {
+        repository_id: unplaced.repository_id, thread_id: unplaced.thread_id, role: unplaced.role, host: 'pi', hc_address,
+      });
       const seat = (role: Registered['assignment']['role'], thread_id: string, repository_id = '100') =>
         register(socketPath, supervisor, { repository_id, role, thread_id, session_id: `${thread_id}-session` });
       const worker = await seat('worker', 'issue:45');
@@ -2566,7 +2377,7 @@ console.log(JSON.stringify({ id: 100 }));
     const { daemon, bbs, socketPath } = setup();
     await withService(daemon, { bbs, wake: { mailDebounceMs: 20 } }, async service => {
       const supervisor = daemon.supervisorKey();
-      const orch = await rpcOk<Registered>(socketPath, supervisor, pane);
+      const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1' });
       await bindHost(socketPath, orch);
       const other = await register(socketPath, supervisor, { ...bbsSeat, repository_id: '101' });
       const { key, repository_id } = await rpcOk<Grant>(socketPath, supervisor, grant);
@@ -2625,7 +2436,9 @@ console.log(JSON.stringify({ id: 100 }));
       const supervisor = daemon.supervisorKey();
       for (const item of [{ issue: '11' }, { pr: '12' }, { issue: '11', pr: '12' }]) {
         const launch = { repositoryId: pane.repository_id, ...item };
-        const orch = await rpcOk<Registered>(socketPath, supervisor, { ...pane, ...launchMailboxAddress('orchestrator', launch) });
+        const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), {
+          ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1', ...launchMailboxAddress('orchestrator', launch),
+        });
         const labeled = { ...terminal, labels: seatLabels('orchestrator', launch) };
         writeHcConfig(fakes.hcConfig, { terminals: [labeled] });
         await bindHost(socketPath, orch);
@@ -2676,7 +2489,7 @@ console.log(JSON.stringify({ id: 100 }));
     let onRevoke!: (id: string) => void;
     await withService(daemon, { openBbsCache(input) { onRevoke = input.onRevoke; return bbs; } }, async service => {
       const supervisor = daemon.supervisorKey();
-      const orch = await rpcOk<Registered>(socketPath, supervisor, pane);
+      const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1' });
       const verify = bbs.verifyCheckouts;
       const changes: Array<() => void | false> = [
         () => { fixture.scope = { ...original, authorizationRevision: 2 }; },
@@ -2802,8 +2615,8 @@ console.log(JSON.stringify({ id: 100 }));
     const { daemon, fakes, bbs, socketPath, terminal } = setup();
     await withService(daemon, { bbs }, async service => {
       const supervisor = daemon.supervisorKey();
-      for (const loss of ['clear', 'redispatch', 'revoke']) {
-        const orch = await rpcOk<Registered>(socketPath, supervisor, pane);
+      for (const loss of ['clear', 'revoke']) {
+        const orch = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1' });
         const { key } = await rpcOk<Grant>(socketPath, supervisor, grant);
         const getGate = join(daemon.home, loss);
         writeHcConfig(fakes.hcConfig, { terminals: [terminal], getGate });
@@ -2811,7 +2624,6 @@ console.log(JSON.stringify({ id: 100 }));
         try {
           await waitForValue(() => existsSync(getGate + '.started'));
           if (loss === 'clear') await rpcOk(socketPath, orch.key, { op: 'bind_session', source: 'clear', session_id: 'new' });
-          else if (loss === 'redispatch') await rpcOk(socketPath, supervisor, pane);
           else await rpcOk(socketPath, key, revoke);
         } finally { writeFileSync(getGate, ''); }
         expect(await pending).toMatchObject(unbound);
@@ -3134,7 +2946,7 @@ describe('mailbox Supervisor in-process ports', () => {
         .toMatchObject({ ok: false, error: 'mail_request_invalid' });
       for (const repository_id of ['100', '101']) {
         const pane = `pane-${repository_id}`;
-        await rpcOk(socketPath, supervisor, { op: 'register_assignment', ...bbsSeat, repository_id, hc_address: pane });
+        seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, repository_id, hc_address: pane });
         expect(service.sendBoardNotice(repository_id, pane, 'pending', { role: 'orchestrator' })).toEqual({ status: 'sent' });
       }
       const seat = await register(socketPath, supervisor, { ...bbsSeat, role: 'worker', thread_id: 'issue:4' });
@@ -3169,8 +2981,8 @@ describe('mailbox Supervisor in-process ports', () => {
       await initialCheck.promise;
       const supervisor = daemon.supervisorKey();
       expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: null });
-      const seat = await rpcOk<Registered>(socketPath, supervisor, {
-        op: 'register_assignment', ...bbsSeat, host: 'pi', hc_address: 'test-pane', native_session_id: 'private',
+      const seat = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), {
+        ...bbsSeat, host: 'pi', hc_address: 'test-pane', native_session_id: 'private',
       });
       const binding = {
         repository_id: '100', assignment_id: seat.assignment.assignment_id, session_id: 'first', host: 'pi', hc_address: 'test-pane',
@@ -3360,7 +3172,7 @@ describe('mailbox Supervisor in-process ports', () => {
     let old!: Registered;
     await withService(daemon, options, async service => {
       const supervisor = daemon.supervisorKey();
-      old = await rpcOk<Registered>(socketPath, supervisor, pane);
+      old = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, hc_address: 'pane' });
       worker = await register(socketPath, supervisor, { ...bbsSeat, role: 'worker', thread_id: 'issue:4' });
       const reserve = () => service.reserveOrchestratorRelaunch(old.assignment.assignment_id);
       const connected = await connectedRpc(socketPath, worker.key);
@@ -3390,7 +3202,7 @@ describe('mailbox Supervisor in-process ports', () => {
     });
     await withService(daemon, options, async service => {
       expect(await rpc(socketPath, worker.key, report('after'))).toMatchObject(relaunching);
-      const next = await rpcOk<Registered>(socketPath, daemon.supervisorKey(), { ...pane, session_id: 'second' });
+      const next = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, hc_address: 'pane', session_id: 'second' });
       expect(service.reserveOrchestratorRelaunch(old.assignment.assignment_id)).toEqual({ status: 'refused', reason: 'mail_assignment_not_current' });
       expect(await rpcOk<MessageRecord>(socketPath, worker.key, report('after')))
         .toMatchObject({ state: 'queued', recipient: { assignment_id: next.assignment.assignment_id } });
@@ -3410,7 +3222,7 @@ describe('mailbox Supervisor in-process ports', () => {
       await rpcOk(socketPath, supervisor, { ...seat, thread_id: 'issue:45:tests' });
       await rpcOk(socketPath, supervisor, { ...seat, thread_id: 'issue:46', hc_address: null });
       await rpcOk(socketPath, supervisor, { ...seat, thread_id: 'issue:47', repository_id: 'other' });
-      await rpcOk(socketPath, supervisor, { ...seat, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' });
+      seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { repository_id: 'repo', hc_address: 'shared', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' });
       expect(service.readWorkerThreads('repo')).toEqual({
         status: 'observed',
         threads: [
@@ -3440,7 +3252,7 @@ describe('mailbox Supervisor in-process ports', () => {
       expect((await rpcOk<MessageList>(socketPath, assigned.key, { op: 'list_messages' })).messages).toEqual([]);
       expect(notice(worker)).toEqual({ status: 'sent' });
       await rpcOk(socketPath, supervisor, { ...seat, ...worker, hc_address: 'new-pane' });
-      const current = await rpcOk<Registered>(socketPath, supervisor, { ...seat, ...orchestrator, thread_id: ORCHESTRATOR_THREAD_ID });
+      const current = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { repository_id: 'repo', hc_address: 'pane', ...orchestrator, thread_id: ORCHESTRATOR_THREAD_ID });
       expect(notice(worker)).toMatchObject({ status: 'failed', reason: 'mail_scope_denied' });
       expect(notice({ ...orchestrator, thread_id: worker.thread_id })).toMatchObject({ status: 'failed', reason: 'mail_request_invalid' });
       expect(notice(orchestrator)).toEqual({ status: 'sent' });

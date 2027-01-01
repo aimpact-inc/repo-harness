@@ -37,10 +37,7 @@ import { seatRouteLabel, shownModel, type SeatRouteV1 } from '../../core/board/s
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrSpaceMissingError, resolveRepositorySpace, seatLoginShell } from '../../effects/terminal/herdr-app';
 import { HerdrCoreError } from '../../effects/terminal/herdr-core';
-import { SeatResetAckError, ackSeatReset } from '../../effects/board/seats-dispatch/seat-reset-store';
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
-import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/seats-dispatch/planner-consult';
-import { runCouncilConsult } from '../../effects/board/seats-dispatch/planner-consult';
 import { formatSeatPool, usableWorkerModels } from '../../core/board/seats-dispatch/seat-pool';
 import { SeatTiersInvalidError, decodeSeatTiers, seatTiers, withSeatTiers, type SeatTierRoute, type SeatTiersV1 } from '../../core/board/seats-dispatch/seat-tiers';
 import { applySeatsSettings, readSeatPoolCache, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-dispatch/seats-configuration';
@@ -48,7 +45,7 @@ import { storeTierModels } from '../../effects/board/seats-dispatch/seats-pool-s
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect-gh';
 import { withSeatLine } from '../../core/board/seats-dispatch/seat-line';
-import { configuredSeats, resolveCouncilMemberSeat } from './seats-runtime';
+import { configuredSeats } from './seats-runtime';
 import { registerSeatsInputCommand } from './seats-input';
 import { effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 
@@ -507,77 +504,6 @@ export function buildSeatsCommand(): Command {
         process.exitCode = 1;
       }
     });
-  seats.command('council')
-    .description(`Open 1 to 3 read-only council panes (${COUNCIL_MEMBERS.join(', ')}) for one issue and write proposals outside Git worktrees`)
-    .requiredOption('--issue <number>', 'Issue number to consult on')
-    .requiredOption('--members <csv>', `Comma-separated council members from: ${COUNCIL_MEMBERS.join(', ')}`)
-    .option('--astra-runtime <runtime>', 'Pin Astra to pi or codex for this consultation only. Unconfigured Astra prefers Pi/Magpie, then native Codex')
-    .option('--parent <number>', 'Parent issue number')
-    .option('--qualifier <word>', 'Round-1 pane and file suffix. Use critique to cross-examine the same members and question at the same HEAD')
-    .option('--out-dir <path>', 'Dedicated proposal directory. For critique, reuse the Round-1 out_dir (required for a custom directory or suffix)')
-    .option('--out <path>', 'Single-member proposal file path')
-    .option('--question <text>', 'Question for the council to focus on')
-    .option('--repository-id <id>', 'GitHub numeric repository ID, defaults to the current checkout’s repository')
-    .option('--dry-run', 'Preview outputs and validated critique inputs as JSON without creating directories or opening tabs')
-    .option('--json', 'Print the consultation as JSON')
-    .action(async (options: { issue: string; members: string; astraRuntime?: string; parent?: string; qualifier?: string; outDir?: string; out?: string; question?: string; repositoryId?: string; dryRun?: boolean; json?: boolean }) => {
-      const env = process.env;
-      try {
-        const members = parseCouncilMembers(options.members);
-        const { astraRuntime } = options;
-        if (astraRuntime !== undefined && (astraRuntime !== 'pi' && astraRuntime !== 'codex' || !members.includes('astra'))) {
-          throw new SeatsCommandError('seat_runtime_unsupported', '--astra-runtime requires pi or codex and astra in --members.');
-        }
-        const dryRun = options.dryRun === true;
-        const { seats: decodedSeats, overrides, enabled_runtimes, probes, agy_probe } = configuredSeats(env);
-        const hasCouncilOverride = overrides.council !== undefined;
-        if (hasCouncilOverride && astraRuntime !== undefined) {
-          throw new SeatsCommandError('seat_runtime_unsupported', '--astra-runtime cannot replace an active council owner override.');
-        }
-        const pendingCouncilByTab = new Map<string, Set<string>>();
-        const result = await runCouncilConsult({
-          cwd: process.cwd(),
-          issue: consultIssueNumber(options.issue, '--issue'),
-          members,
-          parent: options.parent === undefined ? undefined : consultIssueNumber(options.parent, '--parent'),
-          qualifier: options.qualifier,
-          repositoryId: options.repositoryId,
-          outDir: options.outDir,
-          out: options.out,
-          question: options.question,
-          dry_run: dryRun,
-        }, {
-          launch: async (member, labels, cwd, isDryRun) => {
-            const { launch, effective } = await effectiveSeatLaunch('council', labels, env, cwd, {
-              ...(hasCouncilOverride ? {} : {
-                configuredOverride: resolveCouncilMemberSeat(member, decodedSeats, env, { probes, enabledRuntimes: enabled_runtimes, astraRuntime }),
-              }),
-              ...(probes === undefined ? {} : { preflight: { probes, agyProbe: agy_probe } }),
-              prepareFleet: !isDryRun,
-              providerUnavailable,
-            });
-            const model = hasCouncilOverride ? shownModel('seats.council.model', effective.model) : effective.model;
-            return { launch, model, shell: effective.tools.includes('shell') };
-          },
-          openTab: ({ task, ...rest }, opts) => {
-            openSeatTab(task === undefined ? rest : { ...rest, task }, env, null, opts?.privateTask === true, pendingCouncilByTab);
-          },
-        });
-        const activeOverride = result.members.find(row => row.ownerOverride !== undefined)?.ownerOverride;
-        if (options.json === true || result.dry_run) {
-          process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-          if (options.json !== true && activeOverride !== undefined) {
-            process.stderr.write(`${formatOwnerOverrideLine(activeOverride)}\n`);
-          }
-        } else {
-          const lines = result.members.map(row => `${result.seat}(${row.member}) ${row.runtime}/${row.model ?? 'default'} ${row.pane_name} → ${row.out_path}`);
-          if (activeOverride !== undefined) lines.push(formatOwnerOverrideLine(activeOverride));
-          process.stdout.write(`${lines.join('\n')}\n`);
-        }
-      } catch (error) {
-        writeLaunchError(error);
-      }
-    });
   seats
     .command('label')
     .description('Set the seat labels on the calling hc terminal; the seat argv runs it before the agent starts')
@@ -617,22 +543,5 @@ export function buildSeatsCommand(): Command {
       }
     });
   registerSeatsInputCommand(seats);
-  seats
-    .command('ack-reset')
-    .description('Acknowledge a completed seat reset from the new session segment')
-    .argument('<request-id>', 'Reset request id (requested_at from request.json)')
-    .option('--json', 'Print the ack record as JSON')
-    .action((requestId: string, options: { json?: boolean }) => {
-      try {
-        const { ack, path } = ackSeatReset(requestId, process.env);
-        process.stdout.write(options.json === true
-          ? `${JSON.stringify({ ok: true, ...ack, ack_path: path }, null, 2)}\n`
-          : `ACK-RESET ${ack.seat} ${ack.request_id} ${path}\n`);
-      } catch (error) {
-        if (!(error instanceof SeatResetAckError)) throw error;
-        process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);
-        process.exitCode = 1;
-      }
-    });
   return seats;
 }

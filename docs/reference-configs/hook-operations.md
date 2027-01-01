@@ -38,7 +38,7 @@ This table is the one route inventory. It lists the 6 entries of `ROUTES` in `sr
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
 | `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Record the orchestrator session id and monotone input sequence without the prompt text, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
-| `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Request a seat handoff reset when a reset seat reaches the transcript size bound (or emit a soft-watermark context/worker meter advisory). |
+| `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Emit a non-blocking WorkerMeter advisory for live worker seats when elapsed time or transcript size reaches the soft threshold. |
 | `PostToolBatch.mail-hint` | after tool batch | Claude | `mail-hint` | Prepend the new mailbox message metadata delta after a tool batch with a separate hint cursor, skipping unbound sessions and subagents; never exits 2 or blocks the loop. |
 <!-- hook-routes:table:end -->
 
@@ -121,54 +121,15 @@ id that the host supplies.
 `UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). The runtime handles file edits and shell commands.
 The host handles questions, delegation and scheduling. Stop never starts a worker.
 
-### Orchestrator judgment card
+### SessionStart context
 
-`SessionStart.default` adds one `[OrchestratorCard]` section for an orchestrator
-seat. Every host gets the same text. The proof of the seat depends on the host.
-
-- Claude, Pi and Antigravity use the seat label. The label is
-  `REPO_HARNESS_SEAT=orchestrator` together with a positive integer in
-  `REPO_HARNESS_SEAT_REPOSITORY`. An Antigravity child conversation inherits the
-  label and gets no card.
-- Codex clears the launch labels, so it uses the result of the `bind_session`
-  request that SessionStart already sends to the mailbox service. The returned
-  assignment must name the orchestrator role, the orchestrator thread, a valid
-  repository id and the current session id. An absent, failed or stale binding
-  gives no card. This includes a nested startup that gets the session id of its
-  parent. Codex never falls back to the labels. A label that is present and does
-  not match the assignment also stops the card.
-
-Every other session gets no card. This covers a session without its proof and
-the worker, council, gatekeeper and reviewer seats.
-
-The worktree convention comes first and the card comes second. On Antigravity the
-seat brief follows and omits the text that the card states. The architecture
-notice comes last.
-
-The card is short and counts toward the one SessionStart budget. The mandatory
-sections count first, so the card never removes a mandatory notice.
-
-- On Claude, Codex and Pi the card is optional. If it does not fit, the session
-  gets `[ContextRef:orchestrator-card] repo-harness-issue-flow references/orchestrator.md`.
-  The launch arguments of these hosts already hold the full seat brief.
-- On Antigravity the card is mandatory and stays verbatim, because the launch
-  arguments hold no seat brief.
-
-The card names rules and commands. It computes no verdict and grants no
-authority. `rh board can-merge` answers for one PR and `rh board next` names the
-next unit of the approved plan. Section 8.2 of `references/orchestrator.md` in
-the `repo-harness-issue-flow` skill describes both reads.
-
-`ORCHESTRATOR_CARD` in `src/core/board/orchestrator-card.ts` is the only source of
-the card text. `ORCHESTRATOR_MERGE_RULE` in the same file is the merge rule that
-the card and every orchestrator launch brief show. Change the text there and do
-not copy it into a document.
+`SessionStart.default` emits the worktree convention first, the Antigravity
+seat brief when launched with `REPO_HARNESS_SEAT` and `REPO_HARNESS_SEAT_TOOLS`,
+and any architecture notice last. The legacy `[OrchestratorCard]` injection is
+retired.
 
 The legacy submit hook records the latest input sequence without a restart
 prompt for explicit PM cutover. This evidence is not owner authorization.
-
-The hook tests check the hook output. They do not prove that a live host shows the
-card to its model.
 
 ### Codex orchestrator session record
 
@@ -184,17 +145,8 @@ null. The hook creates missing directories with mode 0700. It refuses a linked
 path, a relative transcript path and a path with control characters. A failure
 prints one fixed line without a path.
 
-`rh board cosign` uses the record to find the current orchestrator session. The
-record alone proves nothing. The command also checks the mailbox assignment, the
-live terminal, the session ID of the calling shell and the Codex session log. It
-refuses when they disagree.
-
-The record opens no reset request. Codex still has no automatic restart. A session
-that started before this hook was installed has no record, so the cosign is
-refused. rh does not restart that session.
-
-Claude and Pi use their existing session record. An Antigravity orchestrator
-cannot start a cosign because its log does not confirm the session ID.
+The record opens no reset request. Codex still has no automatic restart.
+Claude and Pi use their existing session record.
 
 ### Worker question answers
 

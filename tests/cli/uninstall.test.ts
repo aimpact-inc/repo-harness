@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { retireWazaHostSurfaces, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
+import { versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
 import { beforeAll, test, expect } from 'bun:test';
 import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { runInstall } from '../../src/cli/commands/install';
@@ -20,7 +20,7 @@ import { requestUserInputFragment } from '../../src/cli/installer/targets/codex'
 import { applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentRetirement } from '../../src/cli/installer/targets/antigravity';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
 import { antigravityMcpConfigHostPath, antigravityMcpConfigPath, openHostConfigGate, rollbackHostConfigTransaction } from '../../src/effects/host-config/gate';
-import { hostConfigPathsAt } from '../../src/effects/host-config/store';
+import { hostConfigPathsAt, readLedger, writeLedger } from '../../src/effects/host-config/store';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { openRepositoryGate, repositoryConfigPaths } from '../../src/effects/host-config/repository';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
@@ -152,7 +152,7 @@ function profile(home: string, entries: readonly { path: string; committed: Path
 function ownedFile(path: string, content: string) { return {path,committed:{type:'file' as const,sha256:`sha256:${createHash('sha256').update(content).digest('hex')}`}}; }
 function ownedLink(path: string, target: string) { return {path,committed:{type:'symlink' as const,target}}; }
 test('removes profile-owned rules, restores a file that rh replaced, and retires profile but preserves user files',()=>fixture((home,env)=>{
- const path=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','owned');put(home,'.codex/rules/user.md','user');
+ const path=join(home,'.codex/agents/deep-reasoner.toml');put(home,'.codex/agents/deep-reasoner.toml','owned');put(home,'.codex/rules/user.md','user');
  profile(home,[ownedFile(path,'owned')]);
  const agent=join(home,'.claude/agents/explorer.md');put(home,'.claude/agents/explorer.md','mine');
  // P1: a replaced file that the user deleted loses its record at the uninstall read, and the uninstall writes nothing there.
@@ -223,7 +223,7 @@ test('a repository restore keeps the bytes and the order of user text, and leave
  expect(readFileSync(reused,'utf8')).toBe(`${rules}my notes\n`);
 }));
 test('modified profile-owned rule remains retryable with ownership retained',()=>fixture((home,env)=>{
- const path=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','user-edited');profile(home,[ownedFile(path,'owned')]);
+ const path=join(home,'.codex/agents/deep-reasoner.toml');put(home,'.codex/agents/deep-reasoner.toml','user-edited');profile(home,[ownedFile(path,'owned')]);
  expect(runUserUninstall({target:'both',env}).status).toBe('partial');expect(readFileSync(path,'utf8')).toBe('user-edited');expect(existsSync(join(home,'.repo-harness/install-state.json'))).toBe(true);
  expect(Object.keys(ledger(home).paths)).toEqual([pathRecordKey({HOME:home},path)]);
  const agent=join(home,'.claude/agents/explorer.md');put(home,'.claude/agents/explorer.md','old user file');
@@ -239,14 +239,14 @@ test('modified profile-owned rule remains retryable with ownership retained',()=
  expect(readFileSync(agent,'utf8')).toBe('fleet copy');expect(readFileSync(copy,'utf8')).toBe('old user file');
 }));
 test('owned symlink removal never follows the skill source',()=>fixture((home,env)=>{
- put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.codex/skills'),{recursive:true});const path=join(home,'.codex/skills/check');symlinkSync(join(home,'source'),path);
+ put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.codex/skills'),{recursive:true});const path=join(home,'.codex/skills/mermaid');symlinkSync(join(home,'source'),path);
  profile(home,[ownedLink(path,join(home,'source'))]);
  expect(runUserUninstall({target:'both',env}).status).toBe('complete');expect(existsSync(path)).toBe(false);expect(readFileSync(join(home,'source/SKILL.md'),'utf8')).toBe('keep');
 }));
 test('a codex uninstall keeps every claude record under a linked ~/.claude, and no uninstall removes a user-managed file',()=>fixture((home,env)=>{
  const dotfiles=join(home,'dotfiles/claude');mkdirSync(join(dotfiles,'skills'),{recursive:true});symlinkSync(dotfiles,join(home,'.claude'));
- put(home,'source/SKILL.md','keep');const link=join(home,'.claude/skills/check');symlinkSync(join(home,'source'),link);
- const rule=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','owned');
+ put(home,'source/SKILL.md','keep');const link=join(home,'.claude/skills/mermaid');symlinkSync(join(home,'source'),link);
+ const rule=join(home,'.codex/agents/deep-reasoner.toml');put(home,'.codex/agents/deep-reasoner.toml','owned');
  const kept=join(home,'.codex/agents/explorer.toml');put(home,'.codex/agents/explorer.toml','mine');
  profile(home,[ownedLink(link,join(home,'source')),ownedFile(rule,'owned'),{...ownedFile(kept,'mine'),kind:'user_managed'}]);
  const key=(path: string)=>pathRecordKey({HOME:home},path);
@@ -260,7 +260,7 @@ test('a recorded skill under a ~/.claude linked outside HOME is checked beneath 
  const outside=mkdtempSync(join(tmpdir(),'claude-dotfiles-'));
  try {
   mkdirSync(join(outside,'skills'),{recursive:true});symlinkSync(outside,join(home,'.claude'));
-  put(home,'source/SKILL.md','keep');const link=join(home,'.claude/skills/check');symlinkSync(join(home,'source'),link);
+  put(home,'source/SKILL.md','keep');const link=join(home,'.claude/skills/mermaid');symlinkSync(join(home,'source'),link);
   profile(home,[ownedLink(link,join(home,'source'))]);
   const result=runUserUninstall({target:'both',env});
   expect(result.status,result.lines.join('\n')).toBe('complete');expect([existsSync(link),ledger(home).paths]).toEqual([false,{}]);
@@ -275,33 +275,33 @@ test('an uninstall keeps a personal file and a foreign skill that a path record 
 }));
 const lockSkills=(lockPath:string)=>JSON.parse(readFileSync(lockPath,'utf8')).skills;
 test.each(['gone','edited'] as const)('ownership probes P1 and P2: a lock stanza that the Skills CLI wrote through the gate and that is %s now is never taken out by uninstall',(shape)=>fixture((home,env)=>{
- put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const staged=join(home,'.agents/skills/think');symlinkSync(join(home,'source'),staged);
+ put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const staged=join(home,'.agents/skills/mermaid');symlinkSync(join(home,'source'),staged);
  profile(home,[ownedLink(staged,join(home,'source'))]);
  const lockPath=join(home,'.agents/.skill-lock.json');put(home,'.agents/.skill-lock.json',`${JSON.stringify({version:3,skills:{'user-skill':{source:'user/repo'}}},null,2)}\n`);
  recordLockEntry(lockPath,env);
  const skills=lockSkills(lockPath);
- const now=shape==='gone'?{'user-skill':skills['user-skill']}:{...skills,think:{source:'tw93/Waza',pinned:true}};
+ const now=shape==='gone'?{'user-skill':skills['user-skill']}:{...skills,mermaid:{source:'user/mermaid',pinned:true}};
  writeFileSync(lockPath,`${JSON.stringify({version:3,skills:now},null,2)}\n`);
  const first=runUserUninstall({target:'both',env});
  expect([lockSkills(lockPath),openHostConfigGate({env}).recorded(lockPath).length]).toEqual([now,shape==='gone'?0:1]);
  if(shape==='edited'){expect(first.exitCode).not.toBe(0);return;}
  // P1: the stanza that the user registers again after the record went stays through a later uninstall.
  expect(first.exitCode).toBe(0);
- const again={...now,think:{source:'tw93/Waza'}};
+ const again={...now,mermaid:{source:'user/mermaid'}};
  writeFileSync(lockPath,`${JSON.stringify({version:3,skills:again},null,2)}\n`);
  expect(runUserUninstall({target:'both',env}).exitCode).toBe(0);
  expect(lockSkills(lockPath)).toEqual(again);
 }));
-/** The Skills CLI as the runtime runs it: a delegated writer that adds `think` to the lock. */
+/** The Skills CLI as the runtime runs it: a delegated writer that adds `mermaid` to the lock. */
 function recordLockEntry(lockPath:string,env:NodeJS.ProcessEnv){
- openHostConfigGate({env}).delegate([{path:lockPath,owner:'core',selectors:['skills.think']}],()=>{
-  const data=JSON.parse(readFileSync(lockPath,'utf8'));writeFileSync(lockPath,`${JSON.stringify({...data,skills:{...data.skills,think:{source:'tw93/Waza'}}},null,2)}\n`);
+ openHostConfigGate({env}).delegate([{path:lockPath,owner:'core',selectors:['skills.mermaid']}],()=>{
+  const data=JSON.parse(readFileSync(lockPath,'utf8'));writeFileSync(lockPath,`${JSON.stringify({...data,skills:{...data.skills,mermaid:{source:'user/mermaid'}}},null,2)}\n`);
  });
 }
 test('the provider lock under an XDG_STATE_HOME outside HOME loses only the entry that rh recorded; the HOME lock stays',()=>fixture((home,env)=>{
  const state=mkdtempSync(join(tmpdir(),'user-uninstall-state-'));const lockPath=join(state,'skills/.skill-lock.json');
  try {
-  put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const path=join(home,'.agents/skills/think');symlinkSync(join(home,'source'),path);
+  put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const path=join(home,'.agents/skills/mermaid');symlinkSync(join(home,'source'),path);
   profile(home,[ownedLink(path,join(home,'source'))]);
   const before=`${JSON.stringify({version:3,skills:{'user-skill':{source:'user/repo'}}},null,2)}\n`;
   put(state,'skills/.skill-lock.json',before);put(home,'.agents/.skill-lock.json','{"skills":{"think":{}}}');
@@ -314,7 +314,7 @@ test('the provider lock under an XDG_STATE_HOME outside HOME loses only the entr
 }));
 test.skipIf(process.platform==='win32'||process.getuid?.()===0)('a failed provider lock write retires the lock record first and keeps its entry',()=>fixture((home,env)=>{
  const lockDir=join(home,'.local/state/skills');const lockPath=join(lockDir,'.skill-lock.json');const xdg={...env,XDG_STATE_HOME:join(home,'.local/state')};
- put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const path=join(home,'.agents/skills/think');symlinkSync(join(home,'source'),path);
+ put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const path=join(home,'.agents/skills/mermaid');symlinkSync(join(home,'source'),path);
  profile(home,[ownedLink(path,join(home,'source'))]);
  put(home,'.local/state/skills/.skill-lock.json',JSON.stringify({skills:{'user-skill':{}}}));recordLockEntry(lockPath,xdg);chmodSync(lockDir,0o500);
  const repo=join(realpathSync(home),'repo'),file=join(repo,'AGENTS.md');mkdirSync(repo);spawnSync('git',['init','-q'],{cwd:repo,env});
@@ -327,7 +327,7 @@ test.skipIf(process.platform==='win32'||process.getuid?.()===0)('a failed provid
  // The claim went before the failed write (#3227): the entry stays with no claim, and a retry keeps it.
  expect(recorded).toEqual([]);
  expect(runUserUninstall({target:'both',env:xdg}).status).toBe('complete');
- expect(Object.keys(JSON.parse(readFileSync(lockPath,'utf8')).skills).sort()).toEqual(['think','user-skill']);
+ expect(Object.keys(JSON.parse(readFileSync(lockPath,'utf8')).skills).sort()).toEqual(['mermaid','user-skill']);
 }));
 const RULES_BLOCK=renderGlobalRulesBlock(join(import.meta.dir,'../..'),{preset:'en',instruction:'Use English to report to user.'}).trimEnd();
 const WORKFLOW_BLOCK=renderHarnessWorkflowBlock(join(import.meta.dir,'../..')).trimEnd();
@@ -541,7 +541,7 @@ test('a revert whose result would not equal the known baseline writes nothing, e
  // A ledger whose baseline does not match the reverted bytes, as a wrong strategy result would give.
  const wrong={...recorded,files:{[path]:{...recorded.files[path],baseline:{state:'known',existed:true,sha256:`sha256:${'1'.repeat(64)}`}}}};
  writeFileSync(join(home,'.repo-harness/config/ledger.json'),JSON.stringify(wrong));
- put(home,'.codex/rules/anti-patterns.md','edited');seedPathRecords({HOME:home},{[pathRecordKey(env,join(home,'.codex/rules/anti-patterns.md'))]:{owner:'core',host:'codex',kind:'created',baseline:{state:'unknown'},committed:ownedFile('','owned').committed}});
+ put(home,'.codex/agents/deep-reasoner.toml','edited');seedPathRecords({HOME:home},{[pathRecordKey(env,join(home,'.codex/agents/deep-reasoner.toml'))]:{owner:'core',host:'codex',kind:'created',baseline:{state:'unknown'},committed:ownedFile('','owned').committed}});
  const result=runUserUninstall({target:'both',env});
  expect({exitCode:result.exitCode,status:result.status}).toEqual({exitCode:2,status:'failed'});
  expect(result.lines).toContain(`[failed] ${path}: host_config_restore_mismatch: the reverted file would not equal the file before rh; nothing written, the ledger record and its vault copy kept`);
@@ -1155,6 +1155,106 @@ test.skipIf(process.platform === 'win32')('replacing agent.md inode or agentDir 
   });
 });
 
+test('uninstall refuses fail-closed on residual Waza claims without wiping the ledger or touching user files', () => fixture((home, env) => {
+  const rule = join(home, '.codex/rules/anti-patterns.md');
+  const source = join(home, 'source');
+  const skill = join(home, '.agents/skills/think');
+  const lockPath = join(home, '.agents/.skill-lock.json');
+  put(home, 'source/SKILL.md', '# keep\n');
+  put(home, '.codex/rules/anti-patterns.md', 'edited by user\n');
+  mkdirSync(dirname(skill), { recursive: true });
+  symlinkSync(source, skill);
+  put(home, '.agents/.skill-lock.json', `${JSON.stringify({ version: 3, skills: { think: { source: 'tw93/Waza', edited: true }, 'user-skill': { source: 'user/repo' } } }, null, 2)}\n`);
+  profile(home, [
+    ownedFile(rule, 'original rule\n'),
+    ownedLink(skill, source),
+  ]);
+  const paths = hostConfigPathsAt(realpathSync(join(home, '.repo-harness')));
+  const current = readLedger(paths);
+  writeLedger(paths, {
+    ...current,
+    fragments: [
+      ...current.fragments,
+      { file: lockPath, owner: 'core', selector: 'skills.think', kind: 'add', inserted: '"think":{"source":"tw93/Waza"}' },
+    ],
+  });
+  const ledgerBefore = readFileSync(paths.ledger);
+  const statePath = installStateFixturePath(env);
+  const stateBefore = readFileSync(statePath);
+  const lockBefore = readFileSync(lockPath, 'utf8');
+
+  for (const dryRun of [true, false]) {
+    const result = runUserUninstall({ target: 'both', dryRun, env });
+    expect(result.exitCode).toBe(1);
+    expect(result.status).toBe('partial');
+    const output = result.lines.join('\n');
+    expect(output).toMatch(/\[waza-rule\].*anti-patterns\.md disk=edited/);
+    expect(output).toMatch(/\[waza-skill\].*skills\/think disk=matches/);
+    expect(output).toMatch(/\[waza-lock-fragment\].*skills\.think\) disk=edited/);
+    expect(output).toContain('Manual recovery');
+    expect(readFileSync(paths.ledger)).toEqual(ledgerBefore);
+    expect(readFileSync(statePath)).toEqual(stateBefore);
+    expect(readFileSync(rule, 'utf8')).toBe('edited by user\n');
+    expect(readlinkSync(skill)).toBe(source);
+    expect(readFileSync(lockPath, 'utf8')).toBe(lockBefore);
+  }
+}));
+
+test('uninstall refuses fail-closed on residual Pi-ACP claims without wiping the ledger or touching Pi settings', () => fixture((home, env) => {
+  const pkg = 'npm:pi-antigravity-acp-provider@0.1.23';
+  const settings = join(home, '.pi/agent/settings.json');
+  const pkgPath = join(home, '.pi/agent/extensions/pi-antigravity-acp-provider');
+  const pkgFile = join(home, '.pi/agent/pi-antigravity-acp-provider.json');
+  put(home, '.pi/agent/settings.json', `${JSON.stringify({ packages: [pkg] }, null, 2)}\n`);
+  put(home, '.pi/agent/extensions/pi-antigravity-acp-provider/index.js', 'export default {};\n');
+  put(home, '.pi/agent/pi-antigravity-acp-provider.json', '{"edited":true}\n');
+  profile(home, []);
+  const paths = hostConfigPathsAt(realpathSync(join(home, '.repo-harness')));
+  const current = readLedger(paths);
+  writeLedger(paths, {
+    ...current,
+    paths: {
+      ...current.paths,
+      [pathRecordKey(env, pkgPath)]: {
+        owner: 'pi', host: 'pi', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: hashManagedTree(pkgPath) },
+        identity: observeEntryIdentity(pkgPath)!,
+      },
+    },
+    files: {
+      ...current.files,
+      [pkgFile]: {
+        kind: 'created', baseline: { state: 'known', existed: false },
+        committed: { type: 'file', sha256: `sha256:${createHash('sha256').update('{"edited":false}\n').digest('hex')}` },
+        backup: null, external_change: false,
+      },
+    },
+    fragments: [
+      ...current.fragments,
+      { file: settings, owner: 'pi', selector: `packages[${pkg}]`, kind: 'add', inserted: JSON.stringify(pkg) },
+    ],
+  });
+  const ledgerBefore = readFileSync(paths.ledger);
+  const statePath = installStateFixturePath(env);
+  const stateBefore = readFileSync(statePath);
+  const settingsBefore = readFileSync(settings, 'utf8');
+
+  for (const dryRun of [true, false]) {
+    const result = runUserUninstall({ target: 'both', dryRun, env });
+    expect(result.exitCode).toBe(1);
+    expect(result.status).toBe('partial');
+    const output = result.lines.join('\n');
+    expect(output).toMatch(/\[pi-acp-path\].*pi-antigravity-acp-provider disk=matches/);
+    expect(output).toMatch(/\[pi-acp-file\].*pi-antigravity-acp-provider\.json disk=edited/);
+    expect(output).toMatch(/\[pi-acp-fragment\].*packages\[npm:pi-antigravity-acp-provider@0\.1\.23\]\) disk=matches/);
+    expect(output).toContain('pi remove npm:pi-antigravity-acp-provider@0.1.23');
+    expect(readFileSync(paths.ledger)).toEqual(ledgerBefore);
+    expect(readFileSync(statePath)).toEqual(stateBefore);
+    expect(readFileSync(settings, 'utf8')).toBe(settingsBefore);
+    expect(readFileSync(pkgFile, 'utf8')).toBe('{"edited":true}\n');
+  }
+}));
+
 test.skipIf(process.platform === 'win32')('unreadable ~/.gemini (chmod u-x) does not block Codex-only uninstall preview or apply', () => {
   fixture((home, env) => {
     const geminiDir = join(home, '.gemini');
@@ -1171,40 +1271,5 @@ test.skipIf(process.platform === 'win32')('unreadable ~/.gemini (chmod u-x) does
     } finally {
       chmodSync(geminiDir, 0o700);
     }
-  });
-});
-
-test('uninstall after rh update Waza retirement succeeds while leaving released user Waza skills and .skill-lock.json untouched', () => {
-  fixture((home, env) => {
-    const rule = join(home, '.codex', 'rules', 'anti-patterns.md');
-    const stagedThink = join(home, '.agents', 'skills', 'think');
-    const codexThink = join(home, '.codex', 'skills', 'think');
-    const lockPath = join(home, '.agents', '.skill-lock.json');
-    const src = join(home, 'waza-src', 'think');
-    put(home, 'waza-src/think/SKILL.md', '# think\n');
-    const gate = openHostConfigGate({ env });
-    gate.writePaths([
-      { path: rule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } },
-      { path: stagedThink, owner: 'core', entry: { type: 'directory', source: src } },
-      { path: codexThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
-    ]);
-    put(home, '.agents/.skill-lock.json', `${JSON.stringify({ version: 3, skills: { 'user-skill': { source: 'user/repo' } } }, null, 2)}\n`);
-    gate.delegate([{ path: lockPath, owner: 'core', selectors: ['skills.think'] }], () => {
-      const data = JSON.parse(readFileSync(lockPath, 'utf8'));
-      data.skills.think = { source: 'tw93/Waza' };
-      writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
-    });
-    const lockBefore = readFileSync(lockPath);
-
-    const tx = join(home, 'tx-waza-retire');
-    mkdirSync(tx, { recursive: true });
-    retireWazaHostSurfaces(env, tx, 'both');
-    expect(existsSync(rule)).toBe(false);
-
-    const uninstalled = runUserUninstall({ target: 'both', env });
-    expect(uninstalled.exitCode, uninstalled.lines.join('\n')).toBe(0);
-    expect(existsSync(join(stagedThink, 'SKILL.md'))).toBe(true);
-    expect(readlinkSync(codexThink)).toBe(stagedThink);
-    expect(readFileSync(lockPath)).toEqual(lockBefore);
   });
 });

@@ -126,9 +126,8 @@ permissions. See
 ## Lean load and exclusions
 
 Use [Control Bot integration boundary](control-bot-boundary.md) for lean
-load/exclude rules. Exclude `repo-harness-cross-review`,
-`repo-harness-herdr-portal`, and `review admit` / `review revoke` by
-default. Only Worker-Herdr loads the `herdr` skill.
+load/exclude rules. Exclude `repo-harness-herdr-portal`, and
+`review admit` / `review revoke` by default. Only Worker-Herdr loads the `herdr` skill.
 Bots drive Herdr via Shell on the coding machine → local Herdr socket.
 Management bots do not sit inside TUI panes watching each other.
 
@@ -162,7 +161,7 @@ define cleanup ownership.
 
 ## Task artifacts
 
-Follow [Issue flow](../assets/skills/repo-harness-issue-flow/SKILL.md): the GitHub issue and PR hold task identity,
+The GitHub issue and PR hold task identity,
 claim, dependencies and status; PR and CI hold proof; `docs/prds/` holds product
 intent; `tasks/lessons.md` holds lessons. Do not create plan, sprint, contract,
 notes, review, todo or workstream artifacts.

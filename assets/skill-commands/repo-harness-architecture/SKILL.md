@@ -14,9 +14,7 @@ responsibility change. Use `references/worker.md` for ChangeSet, projection
 and verification commands.
 A task loop runs three steps: `rh arch prepare` before the first edit,
 `rh arch checkpoint --changed-path` after a boundary change, and
-`rh arch complete --head-sha` before the PR. Their gate postures, their
-report fields and their failure rule are in `repo-harness-issue-flow`,
-`references/worker.md` §3.1.
+`rh arch complete --head-sha` before the PR.
 
 Generated regions belong to archctx. Preserve human prose. Keep diagrams in
 Mermaid Markdown. Do not install tools, create approval records, or add capability

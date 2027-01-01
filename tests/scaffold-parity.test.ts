@@ -1,54 +1,13 @@
 import { describe, test, expect } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join, relative } from "path";
+import { join } from "path";
 import { spawnSync } from "child_process";
 import { planAdoption } from "../src/effects/adoption/plan";
 import { applyAdoptionPlan } from "../src/effects/fs-transaction";
-import { ROUTING_CLASSES } from "../src/core/board/seats-settings";
-import { dispatchInputRelativePath } from "../src/core/board/seats-dispatch/dispatch-input";
 
 const ROOT = join(import.meta.dir, "..");
 const SCAFFOLD_PARITY_TIMEOUT_MS = 15000;
-
-function collectFiles(root: string, current = root): string[] {
-  const entries = readdirSync(current).sort();
-  const files: string[] = [];
-
-  for (const entry of entries) {
-    const fullPath = join(current, entry);
-    const relPath = `./${relative(root, fullPath)}`.replaceAll("\\", "/");
-    if (statSync(fullPath).isDirectory()) {
-      files.push(...collectFiles(root, fullPath));
-      continue;
-    }
-    files.push(relPath);
-  }
-
-  return files;
-}
-
-describe("issue-flow skill parity", () => {
-  const skillRoot = join(ROOT, "assets/skills/repo-harness-issue-flow");
-
-  test("documents each worker list and omits retired routes", () => {
-    const orchestrator = readFileSync(join(skillRoot, "references/orchestrator.md"), "utf-8");
-    for (const route of ROUTING_CLASSES) expect(orchestrator).toContain(`\`${route}\``);
-    for (const file of collectFiles(skillRoot).filter((path) => path.endsWith(".md"))) {
-      const text = readFileSync(join(skillRoot, file), "utf-8");
-      expect(text).not.toMatch(/terra|important_(deep|fast)|simple_(deep|fast)/);
-    }
-  });
-
-  test("keeps the worker cold-start input aligned with dispatch", () => {
-    const worker = readFileSync(join(skillRoot, "references/worker.md"), "utf-8");
-    const [, startup] = worker.split(/^## [12]\. /m);
-    const leadIssue = 4185;
-    const inputPath = dispatchInputRelativePath(leadIssue).replace(`${leadIssue}.md`, "<lead-issue>.md");
-    expect(startup).toContain(inputPath);
-    expect(Buffer.byteLength(worker, "utf-8")).toBeLessThan(16_384);
-  });
-});
 
 describe("scaffold assets", () => {
   test("rh init writes the managed ignore block and keeps the scaffold package", () => {

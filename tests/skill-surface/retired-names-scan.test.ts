@@ -60,19 +60,20 @@ const FILE_ALLOWLIST: Record<string, string> = {
   // every retired package and its replacement (plan-required content).
   "assets/skill-commands/manifest.json":
     "retiredPackages[] migration-diagnostics array (plan-required)",
-  // R5: untouchable historical pre-cutover evidence.
-  "evals/skill-routing/discovery-baseline.json":
-    "frozen pre-cutover discovery baseline (plan Ruling R5)",
-  // Frozen SSD-01 routing evaluation corpus and schema.
-  "evals/skill-routing/routing-corpus.json":
-    "frozen SSD-01 routing corpus referencing pre-retirement canonical routes",
-  "evals/skill-routing/routing-corpus.schema.json":
-    "frozen SSD-01 routing corpus schema matching discovery-baseline.json",
   // This module doc's own migration-metadata paragraph, documenting the
   // retiredPackages[] mapping for human readers (same justification as the
   // manifest entry above).
   "docs/architecture/modules/public-surface/action-commands.md":
     "documents the retiredPackages[] mapping as migration metadata",
+  // Historical upgrade cleanup entry removing retired cross-review references from existing installs.
+  "assets/workflow-contract.v1.json":
+    "retired-skill-references migration path for existing host installs",
+  // Runtime task-list identifier constant.
+  "src/core/board/seats-dispatch/seat-launch.ts":
+    "ORCHESTRATOR_TASK_LIST_ID runtime identifier",
+  // Historical decision record for #2869 disposition-table retirement.
+  "docs/architecture/modules/runtime-harness/architecture.md":
+    "historical decision-log entry",
 };
 
 // R1: "Do NOT touch scripts/acceptance-receipt.ts,
@@ -98,7 +99,9 @@ const R1_PROVENANCE_ENUM_FILES = [
 // Kept as an empty record rather than deleted: the tightened stale-allowlist
 // test below still iterates its keys, and a future genuine out-of-scope
 // residual is recorded the same way.
-const OUT_OF_SCOPE_RESIDUALS: Record<string, string> = {};
+const OUT_OF_SCOPE_RESIDUALS: Record<string, string> = {
+  "docs/architecture/archimap.html": "architecture map projection outside this slice",
+};
 
 function allFiles(root: string): string[] {
   const stats = statSync(root);
@@ -111,8 +114,6 @@ function allFiles(root: string): string[] {
   }
   return out;
 }
-
-const RETIREMENT_DIAGNOSTICS: Record<string, string[]> = {};
 
 // #1227 removed the six duplicated flow documents. Their names must not
 // return as live references in the reference-config mirrors or in the Skills
@@ -179,8 +180,6 @@ describe("retired Skill package names: live-reference scan", () => {
       }
 
       for (const name of RETIRED_NAMES) {
-        // Only explicit upgrade refusal and legacy drain path detection; no runnable alias/reader.
-        if (RETIREMENT_DIAGNOSTICS[name]?.includes(rel)) continue;
         if (hasLiveHit(content, name)) {
           violations.push(`${rel}: ${name}`);
         }
