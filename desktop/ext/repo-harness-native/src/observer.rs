@@ -1,5 +1,7 @@
 use herdr_client::{Client, Fault, Input, InteractiveStream, ObserverStream, Output, Viewer};
 use nsh_base::{Terminal, TerminalApi};
+use nsh_core::desktop::MenuRole;
+use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 use nsh_herdr_terminal::Surface;
 use serde_json::{Value, json};
@@ -215,14 +217,32 @@ async fn serve(
     }
 }
 
+/// A layout operation supplied by the owner of the dock.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PaneAction {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub disabled: bool,
+}
+
+#[derive(Clone, PartialEq, Event)]
+pub enum WorkerTerminalEvent {
+    /// User chose a layout action. This never sends input to the terminal.
+    #[args(id)]
+    PaneAction(SharedString),
+}
+
 #[derive(Clone, PartialEq, Props)]
 pub struct WorkerTerminalProps {
+    /// Extra actions after the standard selection commands in Code mode.
+    #[prop(default)]
+    pub pane_actions: Prop<Vec<PaneAction>>,
     /// The native service must also grant input for this repository.
     #[prop(default = false)]
     pub interactive: Prop<bool>,
-    /// Give the initial keyboard focus to the requested panel only.
-    #[prop(default = false)]
-    pub autofocus: Prop<bool>,
+    /// Takes the keyboard once live, and again on each new number; 0 leaves it.
+    #[prop(default = 0)]
+    pub focus_request: Prop<u32>,
     /// Registration in the displayed conversation.
     pub repository_id: Prop<SharedString>,
     /// Public thread reference.
@@ -239,7 +259,10 @@ pub struct WorkerTerminalProps {
 
 /// One terminal, bound for its entire lifetime to a single verified thread.
 #[component]
-pub fn WorkerTerminal(props: WorkerTerminalProps) -> impl IntoElement {
+pub fn WorkerTerminal(
+    props: WorkerTerminalProps,
+    cx: Scope<WorkerTerminalEvent>,
+) -> impl IntoElement {
     let interactive = props.interactive.get_untracked();
     let selection = Selection {
         interactive,
@@ -288,9 +311,6 @@ pub fn WorkerTerminal(props: WorkerTerminalProps) -> impl IntoElement {
                 for frame in update.frames {
                     if renderer.render(&api, frame) > 0 && !ready.get_untracked() {
                         ready.set(true);
-                        if interactive && props.autofocus.get_untracked() {
-                            api.focus();
-                        }
                         state.set(props.watching.get_untracked());
                     }
                 }
@@ -302,26 +322,58 @@ pub fn WorkerTerminal(props: WorkerTerminalProps) -> impl IntoElement {
         }
         state.set(props.ended.get_untracked());
     });
+    effect(move || {
+        let wanted = props.focus_request.get() != 0;
+        if interactive
+            && wanted
+            && ready.get()
+            && let Some(api) = screen.api::<TerminalApi>()
+        {
+            api.focus();
+        }
+    });
     view()
         .flex_1()
         .child(when(
             move || !interactive || !ready.get(),
             move || text(move || state.get()).app_class("text-muted-foreground text-xs"),
         ))
-        .child(surface.view(
-            &screen,
-            move || props.watching.get(),
-            || None,
-            move |key| {
-                if (ready.get_untracked() || matches!(key, Input::Automatic(_)))
-                    && keys.try_send(key).is_err()
-                {
-                    ready.set(false);
-                    overflow.send_replace(true);
-                }
-            },
-            move |c, r| {
-                layout.send_replace(Some((c, r)));
-            },
-        ))
+        .child(
+            surface
+                .view(
+                    &screen,
+                    move || props.watching.get(),
+                    || None,
+                    move |key| {
+                        if (ready.get_untracked() || matches!(key, Input::Automatic(_)))
+                            && keys.try_send(key).is_err()
+                        {
+                            ready.set(false);
+                            overflow.send_replace(true);
+                        }
+                    },
+                    move |c, r| {
+                        layout.send_replace(Some((c, r)));
+                    },
+                )
+                .context_menu(move || {
+                    let actions = props.pane_actions.get();
+                    if actions.is_empty() {
+                        return None;
+                    }
+                    let mut items = vec![
+                        MenuItem::role(MenuRole::Copy),
+                        MenuItem::role(MenuRole::SelectAll),
+                        MenuItem::separator(),
+                    ];
+                    items.extend(actions.into_iter().map(|action| {
+                        MenuItem::new(action.label.to_string())
+                            .disabled(action.disabled)
+                            .on_select(move || {
+                                cx.emit(WorkerTerminalEvent::PaneAction(action.id.clone()))
+                            })
+                    }));
+                    Some(items)
+                }),
+        )
 }

@@ -1,3 +1,4 @@
+import { seedHistoricalAssignment } from '../helpers/mailbox-service-fixture';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -94,6 +95,8 @@ function supervisorKey(env: NodeJS.ProcessEnv): string {
 }
 
 function register(env: NodeJS.ProcessEnv, role: 'worker' | 'orchestrator' | 'gatekeeper', sessionId: string, repository = 'repo-1', thread = 'issue:4352') {
+  // Native old-role records already existed before this release; fresh Worker/Reviewer admission remains real RPC.
+  if(role==='orchestrator'){if(thread!=='orchestrator')throw new Error('invalid historical fixture thread');return seedHistoricalAssignment(mailboxServicePaths(env).databasePath,{repository_id:repository,thread_id:thread,role,session_id:sessionId});}
   const response = mailboxClientRequest(env, supervisorKey(env), {
     op: 'register_assignment', repository_id: repository, thread_id: thread, role, session_id: sessionId,
   });

@@ -24,7 +24,8 @@ for hex literals and `rgb()` colors; a non-class display literal that matches an
 standalone `// check-ui-allow-arbitrary: <reason>` comment on the immediately preceding line (one literal only, never a
 block or file). It also fails a screen that imports `app/legacy-ui` (the earlier `Rh*` components, now deleted) or
 reaches it through the app modules the screen imports. The walk stops at the kit, and a helper module that no screen
-imports is not checked for legacy taint.
+imports is not checked for legacy taint. Last, it fails a screen that writes a `Text` without a text color, builds its
+own segmented control (use `Tabs` or `SegmentedControl`) or writes its own page title (use `PageHeader`).
 
 ## Tokens
 
@@ -68,6 +69,8 @@ The app re-exports shared controls from `index.ts` alongside its own components.
 | Select | `Select` | `nsh/base` `Select` | takes `items` (see Deviations) |
 | Checkbox, Switch, Radio Group | `Checkbox`, `Switch`, `RadioGroup`, `RadioGroupItem` | `nsh/base` | `RadioGroup` `axis` (`horizontal`: a wrapping row whose arrow keys run Left and Right); `RadioGroupItem` takes `label` / `description` and trailing children |
 | Tabs | `Tabs`, `TabsList`, `TabsTrigger`, `TabsContent` | `nsh/base` `Tabs` | `TabsList` variants `default` (segmented), `line`, `chips` (a panel's tab strip, kit extension) |
+| (none) | `SegmentedControl` | `nsh/base` `Button` | kit extension: one choice of a few in the look and height of `TabsList`, for a choice that swaps no panel; a segment is a label, an `icon` or a pane `layout` |
+| (none) | `DockArea`, `DockTabLabel` | `nsh/base` `DockArea` | kit extension: flat panes with `hairline` rules, each with a header for the terminal it shows (none with `single`); the app draws the tabs in its own strip; `DockTabLabel` `focused` draws the accent line of the pane with the keyboard |
 | Toggle, Toggle Group | `Toggle`, `ToggleGroup` | `nsh/base` `Toggle` | |
 | Dropdown Menu, Context Menu | `DropdownMenu`, `DropdownMenuItem`, `…CheckboxItem`, `…Label`, `…Separator`, `…Shortcut`, `…Sub`; `ContextMenu*` | `nsh/base` `Menu`, `ContextMenu` | `ContextMenu` opens on right click, Ctrl-click, Shift+F10 and a held finger |
 | Popover, Hover Card, Tooltip | `Popover`, `HoverCard`, `Tooltip` | `nsh/base` | `Tooltip` is inverted (`bg-foreground text-background`) |
@@ -134,6 +137,7 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
   Ink's dark `accent` equals its `secondary` fill and is within a few steps of the outline's `input/30`, so a selected
   button there would look unselected. A selected `link` keeps `accent`: its `link` text on `input` is below `4.5:1`.
   `theme.test.tsx` holds the fills and their text contrast.
+- **`Separator` and `ItemSeparator` are `hairline`.** `border` is the step for outlines and is too strong between rows.
 - **`Card` is `rounded-lg`** (`12` pt), Paper & Ink's card radius; shadcn/ui's `rounded-xl` would be `18` pt here.
 - **Text children follow their signals.** NSH Design renders text in a reactive binding.
   `theme.test.tsx` covers live text changes in `Badge` and `Button`.

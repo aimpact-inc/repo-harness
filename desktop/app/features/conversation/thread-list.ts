@@ -116,6 +116,8 @@ export interface ChatRow {
   readonly address: string;
   readonly name: string;
   readonly host: string;
+  /** Null: an agent without a mark of its own. */
+  readonly family: WorkerFamily | null;
   readonly state: ThreadGroupId | "stuck";
 }
 
@@ -134,6 +136,7 @@ export function chatRows(
       address: seat.address,
       name: lead ? t("conversation.orchestrator") : threadName(seat.issue, titles),
       host: family === null ? seat.agent ?? seat.seat : HOST_NAME[family],
+      family,
       group,
       state: group === "running" && isStuck(seat) ? "stuck" : group,
     }];

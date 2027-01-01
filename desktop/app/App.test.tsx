@@ -488,9 +488,11 @@ describe("Batch 3B pure helpers", () => {
       ) as unknown as SeatsSettingsV1["ranges"]["seats"],
       worker: { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
     };
-    const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "orchestrator", "codex", ranges);
-    expect(next.orchestrator.runtime).toBe("codex");
-    expect(next.orchestrator.tools).toContain("shell");
+    const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "reviewer", "codex", ranges);
+    expect(next.reviewer.runtime).toBe("codex");
+    expect(next.reviewer.tools).toContain("shell");
+    expect(next.orchestrator).toEqual(DEFAULT_SEATS_CONFIG.orchestrator);
+    expect(next.council).toEqual(DEFAULT_SEATS_CONFIG.council);
   });
 
   test("a worker seat changes its tools, its priority in each tier and its place in the section", () => {
@@ -580,6 +582,9 @@ describe("Batch 3B workspaces headless UI", () => {
 
     await app.press("id:environment-open-seats");
     expect(app.shows("id:seats-section")).toBe(true);
+    expect(app.texts()).not.toContain("orchestrator");
+    expect(app.texts()).not.toContain("council");
+    expect(app.texts()).not.toContain("rh seats argv orchestrator");
     await app.press("id:environment-open-quota");
     expect(app.shows("id:quota-refresh-btn")).toBe(true);
     expect(app.texts().some((text) => text.startsWith("Today's share: 12% of 17% left"))).toBe(true);
@@ -743,7 +748,9 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.shows("id:seats-save-blocked")).toBe(true);
     expect(app.texts()).toContain(translate("en", "seats.override.change"));
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
-    expect(app.texts()).toContain(translate("en", "seats.tools.rule.gh"));
+    expect(app.shows(`id:seat-picker >> role:button[${translate("en","seats.orchestrator.short")}]`)).toBe(false);
+    expect(app.shows(`id:seat-picker >> role:button[${translate("en","seats.council.short")}]`)).toBe(false);
+    expect(app.shows(`id:seat-picker >> role:button[${translate("en","seats.gatekeeper.short")}]`)).toBe(true);
     // The id of a worker seat states its route, so its editor has no runtime, model or effort choice.
     expect(app.texts()).toContain(translate("en", "seats.field.effort"));
     expect(app.texts()).not.toContain(translate("en", "seats.field.harness"));
