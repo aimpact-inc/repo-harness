@@ -5,7 +5,7 @@ import type { SeatRuntime } from '../board/seats-settings';
 type KnownWindow = 300 | 10_080 | typeof GOOGLE_AI_ULTRA_ALLOWANCE_WINDOW_MINUTES;
 const windows: readonly KnownWindow[] = [300, 10_080, GOOGLE_AI_ULTRA_ALLOWANCE_WINDOW_MINUTES];
 export interface PmCapacityContext {
-  readonly resources: { readonly status: 'fresh' | 'unknown'; readonly observed_at: string | null; readonly machines: readonly { readonly alias: string; readonly online: boolean; readonly runtimes: readonly SeatRuntime[] | null; readonly free_slots: number | null }[] };
+  readonly resources: { readonly status: 'fresh' | 'unknown'; readonly observed_at: string | null; readonly machines: readonly { readonly alias: string; readonly online: boolean; readonly runtimes: readonly SeatRuntime[] | null; readonly free_slots: null }[] };
   readonly local_quota: readonly { readonly account: QuotaAccount; readonly source: QuotaAccountReport['source']; readonly observed_at: string | null; readonly state: QuotaState; readonly windows: readonly { readonly window_minutes: KnownWindow; readonly used_percent: number | null; readonly resets_at: string | null; readonly state: QuotaWindowState }[] }[];
 }
 const expectedSource: Readonly<Record<QuotaAccount, readonly QuotaAccountReport['source'][]>> = {
@@ -17,7 +17,8 @@ function resources(read: CapacityReadResultV1 | null, now: number): PmCapacityCo
   try {
     const current = classifyCapacitySnapshot(read.snapshot, read.repository, read.issue, now);
     if (current.status !== 'fresh') return unknown();
-    return { status: 'fresh', observed_at: current.observed_at, machines: current.snapshot.machines.map(m => ({ alias: m.alias, online: m.online, runtimes: m.runtimes.length === 0 ? null : [...m.runtimes], free_slots: m.online ? m.free_slots : null })) };
+    // v1 cannot prove whether a numeric slot estimate used a real managed-machine cap or the former per-parent default.
+    return { status: 'fresh', observed_at: current.observed_at, machines: current.snapshot.machines.map(m => ({ alias: m.alias, online: m.online, runtimes: m.runtimes.length === 0 ? null : [...m.runtimes], free_slots: null })) };
   } catch { return unknown(); }
 }
 const isPercent = (v: number | null): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
@@ -51,5 +52,5 @@ export function projectPmCapacityContext(capacity: CapacityReadResultV1 | null, 
   return { resources: resources(capacity, nowMs), local_quota: localQuota };
 }
 export function formatPmCapacityContext(context: PmCapacityContext): string {
-  return 'Owner-global read-only resource observations (not execution authority). Null or omitted means unmeasured/unavailable, not free or absent. Local cached quota is distinct from the shared capacity publisher; do not assume the same account. A physical machine being online does not establish a runtime, slot or permission.\n' + JSON.stringify(context);
+  return 'Owner-global read-only resource observations (not execution authority). Null or omitted means unmeasured/unavailable, not free or absent. Local cached quota is distinct from the shared capacity publisher; do not assume the same account. A physical machine being online does not establish a runtime, slot or permission. The shared v1 slot estimate has no managed-cap provenance; it is unknown to the PM.\n' + JSON.stringify(context);
 }

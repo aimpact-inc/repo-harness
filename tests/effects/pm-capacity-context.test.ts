@@ -24,6 +24,7 @@ test('actual capacity source only projects aggregate, not foreign workers; fresh
   const snapshot = buildCapacitySnapshot({
     observed_at: at, quota: { protocol: QUOTA_PROTOCOL, read_at: at, accounts: [] }, probes: [], seats: DEFAULT_SEATS_CONFIG,
     config: decodeCapacityConfig({ machine_alias: 'local', allowed_machine_aliases: ['remote'], allowed_spaces: ['foreign-project'] }),
+    worker_slot_limit:8, // A previously published v1 numeric estimate has no cap provenance.
     herdr: { local_inventory_complete: true, machines: [{ name: 'remote', online: true }, { name: 'unapproved', online: true }],
       workers: [{ machine: 'remote', space_id: 'foreign-project', space_name: 'foreign-project', issue: '999999', status: 'working', status_ms: now }] },
   });
@@ -33,8 +34,10 @@ test('actual capacity source only projects aggregate, not foreign workers; fresh
   } });
   expect(calls).toHaveLength(1);
   expect(calls[0]).not.toContain('PATCH');
+  expect(snapshot.machines[0]?.free_slots).toBe(8);
   const p = projectPmCapacityContext(read, accountRows, now);
   expect(p.resources.status).toBe('fresh');
+  expect(p.resources.machines.find(x=>x.alias==='local')?.free_slots).toBeNull();
   expect(p.resources.machines.find(x => x.alias === 'remote')).toEqual({ alias: 'remote', online: true, runtimes: null, free_slots: null });
   const out = formatPmCapacityContext(p);
   for (const secret of ['foreign-project', '999999', 'fixture/private', 'PRIVATE-SENTINEL', 'unapproved']) expect(out).not.toContain(secret);
