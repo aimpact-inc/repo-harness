@@ -654,6 +654,11 @@ describe("Batch 3B workspaces headless UI", () => {
     const app = await open("./test-entries/Batch3BEntry.tsx", { width: 1280, height: 860 });
     await app.press("id:environment-open-tools");
     expect(app.texts()).toContain("project-only-skill");
+    // The global Setup observation is independent of the project declaration receipt.
+    await app.press("id:toggle-setup-state");
+    await app.waitFor("id:native-tools-metadata");
+    expect(app.texts()).toContain("fixture@market");
+    expect(app.texts()).toContain(translate("en","setup.nativeTools.pluginUserOn"));
     await app.press("id:tools-select-b"); // A response is still retained in the fixture.
     expect(app.texts()).not.toContain("project-only-skill");
     expect(app.texts()).not.toContain("project-mcp");
@@ -670,6 +675,8 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:tools-read-b");
     expect(app.texts()).toContain(translate("en", "setup.nativeTools.empty"));
     expect(app.texts()).not.toContain("project-only-skill");
+    expect(app.texts()).toContain("fixture@market");
+    expect(app.texts()).toContain(translate("en","setup.nativeTools.pluginUserOn"));
   });
 
   test("Tools navigation keeps the live Environment controller and its unsent draft", async () => {
