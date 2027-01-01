@@ -59,9 +59,9 @@ advice, not a gate. Any host can fill a seat.
 orchestrator, worker and review seats. `agents/fleet/` holds the sub-agent
 roles that a seat may call; the installer projects each role to Claude and
 Codex. For issue-flow, [Review by risk](agentic-development-flow.md#review-by-risk)
-and the acceptor SOP (§1 and §2.2) select the Low skip, one cross-family
+and the acceptor SOP (§1 and §2.2) select the Low skip, one independent
 review or two parallel reviews. High alone does not require two reviews.
-Each review records `model_relation` in its receipt.
+Each review records `model_relation` in its receipt as evidence, not a merge condition.
 
 ## Tools
 

@@ -73,7 +73,8 @@ describe("Bootstrap Script Contracts", () => {
     expect(evaluator).toContain("disposable clone/worktree");
     expect(evaluator).toContain("Workspace-write is disposable-only");
     const routing = read("docs/reference-configs/agentic-development-flow.md");
-    expect(routing).toContain("Use independent gatekeeper/cross-model review for large changes, I1/I2 paths or model uncertainty");
+    expect(routing).toContain("Use independent review for large changes, I1/I2 paths or model uncertainty");
+    expect(routing).toContain("A model family is not a per-PR merge condition");
   });
 
   test("repo root should include routing docs and one typed hook implementation", () => {
