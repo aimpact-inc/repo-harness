@@ -9,9 +9,8 @@ summary: Holds the JUnit report parser, the test result types, the test capabili
 responsibilities:
   - Parse a JUnit report into one test file result and decode the test capability projection with exact fields.
   - Own the CI repair and daily-missing issue key prefixes and the issue body marker.
-  - Own the rule registry and the TestBudget evaluation, exception parser and result document (ADR-0004).
+  - Own the current CI rule registry and typed result documents.
   - Keep rule ids, parameter names and repair hints in the registry; the base policy owns parameter values.
-  - Render the TestBudget human summary from the result document and preserve measured counts when an exception allows a pass.
   - Own the rules status document: the strict decoder of the maintenance-triage JSON, the theme governance and actions, and the candidate id digest.
   - Own the StateBoundaries rule constants, the tier authority port type, the result document and its human summary.
 source:

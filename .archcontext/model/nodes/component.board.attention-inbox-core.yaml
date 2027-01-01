@@ -7,8 +7,7 @@ parent: capability.organization.board
 layer: core
 summary: Deterministic attention and notification decisions.
 responsibilities:
-  - Plan attention notices, owner decisions and watcher actions from observed state.
-  - Check public proposal fields and parse the rendered cosign comment again before posting.
+  - Model owner questions, their answer and delivery recovery from observed state. Retain current attention delivery primitives until their callers are retired.
 source:
   include:
     - src/core/board/attention-inbox/**

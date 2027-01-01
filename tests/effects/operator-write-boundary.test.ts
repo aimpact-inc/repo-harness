@@ -32,6 +32,8 @@ import {
   OPERATOR_CONVERSATION_OBSERVE_PATH,
   OPERATOR_CONVERSATION_FEEDBACK_ROUTE,
   OPERATOR_CONVERSATION_FOCUS_ROUTE,
+  OPERATOR_CONVERSATION_SHELL_END_ROUTE,
+  OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE,
   OPERATOR_CONVERSATION_READ_PATH,
 } from '../../src/effects/operator/conversation-route';
 import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE } from '../../src/effects/operator/agents-settings-route';
@@ -62,7 +64,7 @@ describe('operator structural write boundary', () => {
   });
   test('declares only the admitted write routes and rejects every mutation verb even when mislabeled read-only', () => {
     const admittedWrites = [
-      'conversation_feedback', 'conversation_focus',
+      'conversation_feedback', 'conversation_focus', 'conversation_shell_open', 'conversation_shell_end',
       'environment_chat_messages', 'environment_chat_abort',
       'pm_configuration_apply', 'pm_chat_messages', 'pm_chat_abort', 'pm_unknown_dispose', 'pm_approval_decide', 'whiteboard_goal',
       'question_answers', 'settings_report_language_write',
@@ -71,8 +73,8 @@ describe('operator structural write boundary', () => {
       'architecture_repairs',
       'architecture_docs_runs',
     ];
-    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_observe', 'conversation_close', ...admittedWrites.slice(0, 4), 'environment_chat_history',
-      'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_unknown_preview','pm_unknown_status','pm_configuration_read', ...admittedWrites.slice(4)];
+    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_observe', 'conversation_close', ...admittedWrites.slice(0, 6), 'environment_chat_history',
+      'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_unknown_preview','pm_unknown_status','pm_configuration_read', ...admittedWrites.slice(6)];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
     expect(admittedWrites).toHaveLength(22);
@@ -113,6 +115,8 @@ describe('operator structural write boundary', () => {
       'conversation_close',
       'conversation_feedback',
       'conversation_focus',
+      'conversation_shell_open',
+      'conversation_shell_end',
       'setup',
       'project_tool_declarations',
       'environment_chat_messages',
@@ -191,6 +195,8 @@ describe('operator structural write boundary', () => {
       { id: 'conversation_close', method: 'POST', pattern: OPERATOR_CONVERSATION_CLOSE_PATH, write: false },
       { id: 'conversation_feedback', method: 'POST', pattern: OPERATOR_CONVERSATION_FEEDBACK_ROUTE.source, write: true },
       { id: 'conversation_focus', method: 'POST', pattern: OPERATOR_CONVERSATION_FOCUS_ROUTE.source, write: true },
+      { id: 'conversation_shell_open', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE.source, write: true },
+      { id: 'conversation_shell_end', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_END_ROUTE.source, write: true },
     ]);
     expect(patterns.get('setup')).toBe(OPERATOR_SETUP_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'setup')).toEqual({ id: 'setup', method: 'GET', pattern: '/api/v1/setup', write: false });

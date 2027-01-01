@@ -1,22 +1,42 @@
-import { Scroll, Text, View } from "nsh";
-import { WorkerTile } from "../components/WorkerTile";
+import { effect, Scroll, Text, View, type ScrollRef, type ViewRef } from "nsh";
+import { PaneMark } from "../components/PaneMark";
 import type { DockCommands } from "../features/conversation/code-dock";
-import { HOST_NAME } from "../features/conversation/thread-list";
 import { SidebarMenuButton } from "../ui";
 
 /** The open terminals of the shown repository, in the title bar. The one that has the keyboard is selected. */
 export function CodeTabs(props: { readonly controls: DockCommands }) {
   const ink = (id: string) => (props.controls.focused() === id ? "text-foreground" : "text-muted-foreground");
+  let strip: ScrollRef | undefined;
+  let row: ViewRef | undefined;
+  const refs = new Map<string, ViewRef>();
+  /** Scrolls the selected tab into view, by no more than it needs. */
+  const reveal = async () => {
+    const id = props.controls.focused();
+    const [view, content, tab] = await Promise.all([strip?.measure(), row?.measure(), id === null ? null : refs.get(id)?.measure()]);
+    if (!view || !content || !tab || id !== props.controls.focused()) return;
+    const start = tab.pagePosition.x - content.pagePosition.x;
+    const end = start + tab.bounds.size.width - view.bounds.size.width;
+    const now = view.pagePosition.x - content.pagePosition.x;
+    if (start < now || end > now) strip?.scrollTo({ x: start < now ? start : end, animated: true });
+  };
+  // A new tab has its place only after the next layout.
+  effect(() => {
+    props.controls.focused();
+    props.controls.tabs();
+    const timer = setTimeout(() => void reveal(), 0);
+    return () => clearTimeout(timer);
+  });
   return (
-    <Scroll testID="code-tab-strip" horizontal class="min-w-0 shrink grow-0">
-      <View class="flex-row items-center gap-1">
+    <Scroll ref={(ref) => { strip = ref; }} testID="code-tab-strip" horizontal class="min-w-0 shrink grow-0" onLayout={() => void reveal()}>
+      <View ref={(ref) => { row = ref; }} class="flex-row items-center gap-1">
         <Each of={props.controls.tabs()} key={(tab) => tab.id}>
           {(tab) => (
-            <View onContextMenu={(event) => props.controls.menu(tab().id, event.pagePosition)}>
+            <View ref={(ref) => { const id = tab().id; refs.set(id, ref); return () => refs.delete(id); }}
+              onContextMenu={(event) => props.controls.menu(tab().id, event.pagePosition)}>
               <SidebarMenuButton testID={"code-tab-" + tab().id} size="sm" class="w-auto max-w-48"
                 isActive={props.controls.focused() === tab().id} accessibilityLabel={tab().label}
                 onPress={() => props.controls.show(tab().id)}>
-                <If when={tab().host}>{(host) => <WorkerTile size="xs" family={host()} label={HOST_NAME[host()]} />}</If>
+                <PaneMark host={tab().host} />
                 <Text class={`min-w-0 shrink line-clamp-1 text-sm font-medium ${ink(tab().id)}`}>{tab().name}</Text>
               </SidebarMenuButton>
             </View>

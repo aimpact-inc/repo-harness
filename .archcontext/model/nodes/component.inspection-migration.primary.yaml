@@ -7,7 +7,7 @@ parent: capability.workflow-engine.inspection-migration
 layer: "scripts"
 summary: "Reports repository mode, drift signals and required decisions without writes, and holds the shell scaffold library."
 responsibilities:
-  - "Inspect a repository read-only against the package contract inventory."
+  - "Inspect a repository read-only against the package contract inventory; report and preserve unknown or edited ownership, and leave host state untouched in dry-run."
   - "Create contract directories and install scaffold files through the shell scaffold library."
 source:
   include:

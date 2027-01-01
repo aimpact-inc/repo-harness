@@ -28,6 +28,39 @@ export function arrange(ids: string[], mode: Arrangement, front: string | null =
     children: [tabs([ids[0]!]), tabs(ids.slice(1))] } };
 }
 
+/**
+ * The same arrangement for a changed set of terminals. `known` is the set that `layout` was made for, so a terminal that
+ * the user closed stays closed. A new one opens as a tab beside `beside`. Null: nothing of the arrangement is left.
+ */
+export function adopt(layout: DockAreaLayout, known: string[], ids: string[], beside: string | null, front: string | null): DockAreaLayout | null {
+  const prune = (node: DockNode): DockNode | null => {
+    if (node.type === "tabs") {
+      const panels = node.panels.filter(id => ids.includes(id));
+      const active = node.panels[node.activeIndex ?? 0] ?? "";
+      return panels.length === 0 ? null : { ...node, panels, activeIndex: Math.max(0, panels.indexOf(active)) };
+    }
+    const kept = node.children.flatMap((child, at) => {
+      const next = prune(child);
+      return next === null ? [] : [{ next, size: node.sizes?.[at] ?? null }];
+    });
+    if (kept.length === 0) return null;
+    // The sizes of a split with one pane less no longer fill it.
+    const sizes = kept.length === node.children.length ? node.sizes : undefined;
+    return { type: "split", axis: node.axis, children: kept.map(child => child.next), ...(sizes ? { sizes } : {}) };
+  };
+  const center = prune(layout.center);
+  if (center === null) return null;
+  const fresh = ids.filter(id => !known.includes(id));
+  const all = groups(center);
+  const home = all.find(group => beside !== null && group.includes(beside)) ?? all[0]!;
+  const place = (node: DockNode): DockNode => {
+    if (node.type === "split") return { ...node, children: node.children.map(place) };
+    const panels = node.panels === home ? [...node.panels, ...fresh] : node.panels;
+    return { ...node, panels, activeIndex: front !== null && panels.includes(front) ? panels.indexOf(front) : node.activeIndex ?? 0 };
+  };
+  return { ...layout, center: place(center) };
+}
+
 /** The tab that one step from `before` to `after` chose, when nothing else moved. */
 export function chosenTab(before: DockNode, after: DockNode): string | null {
   if (before.type === "tabs" && after.type === "tabs") {
@@ -50,6 +83,7 @@ export interface CodeTab {
   readonly name: string;
   /** The name with the agent, for a screen reader. */
   readonly label: string;
+  /** Null: a shell, which has no agent. */
   readonly host: ConversationHost | null;
 }
 
@@ -64,6 +98,8 @@ export function createDockCommands(options: {
   focus: (id: string) => void;
   panelForSeat: (seat: string) => string | undefined;
   tab: (id: string) => CodeTab;
+  /** Ends the shell of a pane; null for an agent, which ends by itself. */
+  end: (id: string) => (() => void) | null;
   layout: () => DockAreaLayout;
   apply: (layout: DockAreaLayout) => void;
   zoomed: () => string | null;
@@ -96,12 +132,15 @@ export function createDockCommands(options: {
       { id: "bottom", label: t("code.splitDown"), disabled: ids.length < 2 },
       { id: "zoom", label: t(zoomed() === null ? "code.zoom" : "code.restore"), disabled: singleGroup },
       { id: "tabs", label: t("code.mergeTabs"), disabled: singleGroup },
-      { id: "close", label: t("code.closePane"), disabled: current.length < 2 },
+      options.end(id)
+        ? { id: "end", label: t("code.endShell"), disabled: false }
+        : { id: "close", label: t("code.closePane"), disabled: current.length < 2 },
     ];
   };
   const invoke = async (id: string, command: string) => {
     if (!live || !ids.includes(id) || !actions(id).some(a => a.id === command && !a.disabled)) return;
     if (command === "show") return show(id);
+    if (command === "end") return options.end(id)?.();
     if (command === "tabs") {
       restore();
       const panels = open();
@@ -153,4 +192,10 @@ export function createDockCommands(options: {
 }
 
 export type DockCommands = ReturnType<typeof createDockCommands>;
+/** The shell that the user opened last. The dock that first has it shows it and gives it the keyboard. */
+export interface OpenedShell {
+  readonly repositoryId: string;
+  readonly threadId: string;
+}
+export const CodeShell = context<Signal<OpenedShell | null> | null>(null);
 export const CodeDock = context<Signal<DockCommands | null> | null>(null);

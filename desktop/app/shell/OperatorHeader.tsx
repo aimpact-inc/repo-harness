@@ -13,6 +13,7 @@ import { railWidth, type RailCollapseController } from "./NavRail";
 import { NewProjectDialog } from "./NewProjectDialog";
 import { CodeTabs } from "./CodeTabs";
 import { createOpenRepository, OpenRepositoryDialog } from "./OpenRepository";
+import { NewTerminal } from "./NewTerminal";
 import { currentRepository, openRepository } from "./repository";
 import { RepositoryList } from "./RepositoryList";
 
@@ -124,7 +125,10 @@ export function OperatorHeader(props: OperatorHeaderProps) {
         </Tooltip>
       </View>
       <View class={`flex-1 flex-row items-center gap-1 min-w-0 ${collapsed() ? "pl-0" : "pl-6"}`}>
-        <If when={!props.store.code()} else={<If when={dock?.()}>{(controls) => <CodeTabs controls={controls()} />}</If>}>
+        <If when={!props.store.code()} else={<>
+          <If when={dock?.()}>{(controls) => <CodeTabs controls={controls()} />}</If>
+          <NewTerminal store={props.store} />
+        </>}>
           <RepositorySwitch store={props.store} host={props.host} home={props.home} />
           <Icon name="chevron-right" class="size-3.5 shrink-0 text-muted-foreground" />
           <Text testID="header-workspace-title" class="shrink-0 text-sm font-medium text-foreground">

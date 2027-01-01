@@ -59,11 +59,12 @@ const thread = (digit: string, changes: Partial<ConversationThreadV1> = {}): Con
 
 const page = (repository_id: string, changes: Partial<OperatorConversationV1> = {}): OperatorConversationV1 =>
   decodeOperatorConversation({
-    protocol: 2,
+    protocol: 3,
     kind: "operator_conversation",
     repository_id,
     orchestrator: thread("a", { messages: [text("m1", "Plan the next wave.")] }),
     workers: [],
+    shells: [],
     ...changes,
   });
 
@@ -74,7 +75,7 @@ const refuse = (status: number, code: string, message = "Refused for a test."): 
 });
 
 async function openConsole(
-  routes: Partial<Record<"read" | "feedback" | "focus" | "close" | "answer", (body: Record<string, string>) => FixtureReply>>,
+  routes: Partial<Record<"read" | "feedback" | "focus" | "close" | "answer" | "shell-open" | "shell-end", (body: Record<string, string>) => FixtureReply>>,
   height = 900,
   documents: () => Readonly<Record<string, object>> = () => ({}),
 ) {
@@ -1064,6 +1065,77 @@ test("Code marks the one terminal that was chosen, from the chat list, a tab and
   await app.chooseMenuItem(en("code.closePane"));
   await app.waitUntil(() => !app.shows(`id:code-tab-${threadId("6")}`));
   await app.waitUntil(() => chosen().length === 1 && chosen()[0] !== "t2");
+});
+
+test("New terminal opens a shell beside the chosen terminal, keeps the panes, and only a shell can be ended", async () => {
+  const shell = (digit: string) => ({ thread_id: threadId(digit), binding: binding(digit) });
+  let shells: ReturnType<typeof shell>[] = [];
+  let workers = ["5", "6", "7"].map((digit, at) => thread(digit, { issue: 501 + at, seat_ref: conversationSeatRef(FIRST, `t${at + 1}`) }));
+  const agents = workers;
+  let refused = false;
+  const { app, bodies } = await openConsole({
+    read: () => ok(page(FIRST, { orchestrator: null, workers, shells })),
+    "shell-open": () => {
+      if (refused) return refuse(503, "unavailable");
+      const next = shell(["c", "d", "e"][bodies("shell-open").length - 1]!);
+      shells = [...shells, next];
+      return ok({ status: "opened", thread_id: next.thread_id });
+    },
+    "shell-end": (body) => {
+      shells = shells.filter((row) => row.binding !== body.binding);
+      return ok({ status: "ended" });
+    },
+  });
+  const selected = (digit: string) => app.accessibility(`id:code-tab-${threadId(digit)}`)?.selected === true;
+  // A project without an agent: the button is there, and it opens the first terminal.
+  workers = [];
+  await app.press("id:mode-code");
+  await app.waitFor(`text:${en("code.empty")}`);
+  await app.press("id:code-new-terminal");
+  await app.waitFor(`id:code-panel-${threadId("c")}`);
+  await app.waitUntil(() => selected("c"));
+  expect(app.shows(`id:code-tab-${threadId("c")} >> text:${en("code.shell", { number: 1 })}`)).toBe(true);
+  expect(bodies("shell-open")[0]).toMatchObject({ repository_id: FIRST });
+  // It is no task.
+  expect(app.shows(`id:rail-tasks >> text:${en("code.shell", { number: 1 })}`)).toBe(false);
+
+  // The owner's own arrangement stays when a terminal opens or goes.
+  workers = agents;
+  await app.waitFor(`id:code-tab-${threadId("7")}`);
+  await app.press("id:code-rows");
+  await app.press(`id:code-tab-${threadId("6")}`);
+  await app.waitUntil(() => selected("6"));
+  const upper = app.layout(`id:code-pane-${threadId("5")}`);
+  await app.press("id:code-new-terminal");
+  await app.waitFor(`id:code-panel-${threadId("d")}`);
+  await app.waitUntil(() => selected("d"));
+  expect(app.layout(`id:code-pane-${threadId("5")}`)).toEqual(upper);
+  expect(app.accessibility("id:code-rows")?.selected).toBe(true);
+
+  await app.rightClick(`id:code-tab-${threadId("6")}`);
+  await expect(app.chooseMenuItem(en("code.endShell"))).rejects.toThrow();
+  await app.rightClick(`id:code-tab-${threadId("d")}`);
+  await app.chooseMenuItem(en("code.endShell"));
+  await app.waitUntil(() => !app.shows(`id:code-tab-${threadId("d")}`));
+  expect(bodies("shell-end")).toMatchObject([{ repository_id: FIRST, binding: binding("d") }]);
+  expect(app.shows(`id:code-tab-${threadId("c")}`)).toBe(true);
+  expect(app.accessibility("id:code-rows")?.selected).toBe(true);
+
+  refused = true;
+  const said: string[] = [];
+  app.onDialog((dialog) => { said.push(dialog.title ?? ""); return "OK"; });
+  await app.press("id:code-new-terminal");
+  await app.waitUntil(() => said.length > 0);
+  expect(said).toEqual([en("code.newTerminal.failed")]);
+});
+
+test("a read-only project has no New terminal", async () => {
+  const { app, refreshRegistry } = await openConsole({ read: (body) => ok(page(body.repository_id!)) });
+  await app.press("id:mode-code");
+  await app.waitFor("id:code-new-terminal");
+  await refreshRegistry(REPOSITORIES.map((row) => ({ ...row, access_mode: "read_only" })) as never);
+  await app.waitUntil(() => !app.shows("id:code-new-terminal"));
+  expect(app.shows("id:code-new-terminal")).toBe(false);
 });
 
 test("a worker jump preserves the open conversation and its unsent message", async () => {
