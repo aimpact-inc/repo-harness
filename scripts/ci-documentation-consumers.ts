@@ -40,9 +40,9 @@ export function documentationReads(source: SourceFile, repoRoot: string, file: s
     if (call.arguments.some(rooted)) consumer = true;
   }
   // named-checkout-document-reference: fixture/generated reads can assert a named
-  // tracked docs/ guide's contract. Fixture tasks/plans ledgers do not establish
-  // that guide relationship. Include these conservatively when the test also
-  // resolves checkout code, without promoting arbitrary fixture docs to consumers.
+  // tracked docs/ or references/ guide's contract. Fixture tasks/plans ledgers
+  // do not establish that guide relationship. Include these conservatively when
+  // the test also resolves checkout code, without promoting arbitrary fixture docs to consumers.
   const resolvesCheckout = declarations.some(decl => values(decl.initializer).some(value =>
     isAbsolute(value) && !relative(repoRoot, value).startsWith('../') && !value.includes('*') && exists(value)));
   if (resolvesCheckout) {
@@ -56,7 +56,7 @@ export function documentationReads(source: SourceFile, repoRoot: string, file: s
     for (const call of calls) {
       if (!readers.has(op(call.expression)) || !call.arguments[0]) continue;
       walk(call.arguments[0], node => {
-        if (isStringLiteralLikeNode(node) && node.text.startsWith('docs/') && trackedDocuments.has(node.text) && !authoredGuides.has(node.text)) documents.add(node.text);
+        if (isStringLiteralLikeNode(node) && (node.text.startsWith('docs/') || node.text.startsWith('references/')) && trackedDocuments.has(node.text) && !authoredGuides.has(node.text)) documents.add(node.text);
       });
     }
   }

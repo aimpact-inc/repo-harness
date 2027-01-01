@@ -1,4 +1,4 @@
-// V3 console views (docs/prds/DESIGN-operator-console-uiux.md). Data copy comes from the view models.
+// V3 console views. Data copy comes from the view models.
 export const en = {
   'console.home.scope': 'All repositories',
   'console.home.updated': 'Updated {time}',

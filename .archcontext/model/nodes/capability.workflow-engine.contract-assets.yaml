@@ -46,7 +46,6 @@ source:
     - docs/researches/**
     - .ai/harness/**
     - docs/design/**
-    - references/plugins-core.md
   entrypoints:
     - id: entrypoint.contract-assets.run-command
       path: src/cli/commands/run.ts

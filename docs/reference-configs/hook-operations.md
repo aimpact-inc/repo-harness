@@ -34,9 +34,9 @@ This table is the one route inventory. It lists the 6 entries of `ROUTES` in `sr
 
 | Route | Matcher | Host | Typed handler | Responsibility |
 | --- | --- | --- | --- | --- |
-| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the worktree convention, optional orchestrator judgment card, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state. |
+| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the worktree convention, optional Antigravity seat brief, and architecture-debt under one budget; bind seat mailbox and record reset-seat session state. |
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
-| `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Record the orchestrator session id and monotone input sequence without the prompt text, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
+| `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Record legacy session input sequence without the prompt text for PM cutover, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
 | `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Emit a non-blocking WorkerMeter advisory for live worker seats when elapsed time or transcript size reaches the soft threshold. |
 | `PostToolBatch.mail-hint` | after tool batch | Claude | `mail-hint` | Prepend the new mailbox message metadata delta after a tool batch with a separate hint cursor, skipping unbound sessions and subagents; never exits 2 or blocks the loop. |
@@ -88,8 +88,7 @@ a host file descriptor.
   Codex gets both on stderr.
 
 No shell operator library exists. Product changes to handler behavior belong
-in `src/cli/hook/` and its tests. Run packaged helpers with
-`rh run <helper>`. `summarize-failures` reads `FAILURE_LOG_FILE`.
+in `src/cli/hook/` and its tests. Run packaged helpers with `rh run <helper>`.
 
 Init and upgrade preserve an old `.ai/hooks/lib/workflow-state.sh`, including
 edits. No command reads, reports or removes it. Change its callers to
@@ -99,13 +98,12 @@ manual removal. Review local changes first.
 No hook answers `/delegate` or `/parallel`. `.ai/harness/delegation/` holds
 only the native-role evidence.
 
-`SessionStart` emits the `[RepoHarness]` worktree convention, the orchestrator card on orchestrator
-seats, the Antigravity seat brief when present, and an optional
-`architecture-debt` notice section at priority 2 (mandatory when present,
-bounded to 800 bytes). Each section names its source. The only local
-state that SessionStart reads is a pending seat reset request. It reads no
-handoff or resume file, and writes no run identity. One budget of
-1,500 estimated tokens applies to the whole payload.
+`SessionStart` emits the `[RepoHarness]` worktree convention, the Antigravity
+seat brief when present, and an optional `architecture-debt` notice section
+at priority 2 (mandatory when present, bounded to 800 bytes). Each section
+names its source. The only local state that SessionStart reads is a pending
+seat reset request. It reads no handoff or resume file, and writes no run
+identity. One budget of 1,500 estimated tokens applies to the whole payload.
 Mandatory sections stay. An optional section that does not fit becomes
 `[ContextRef:<id>] <source>`.
 
@@ -131,22 +129,11 @@ retired.
 The legacy submit hook records the latest input sequence without a restart
 prompt for explicit PM cutover. This evidence is not owner authorization.
 
-### Codex orchestrator session record
+### Legacy session record (historical PM cutover)
 
-On Codex, `SessionStart.default` also saves one local record for a bound
-orchestrator. It reuses the `bind_session` answer that proves the judgment card.
-It sends no second request and reads no further key. A session without that proof
-gets no record.
-
-The record is `/tmp/repo-harness-seats/<repository-id>/orchestrator/session.json`.
-It holds the session ID, the transcript path, the startup source, the startup time
-and the host. It holds no prompt or transcript text, and the model and effort stay
-null. The hook creates missing directories with mode 0700. It refuses a linked
-path, a relative transcript path and a path with control characters. A failure
-prints one fixed line without a path.
-
-The record opens no reset request. Codex still has no automatic restart.
-Claude and Pi use their existing session record.
+On Codex, `SessionStart.default` retains read-only/historical session tracking
+for existing pre-cutover orchestrator bindings only. Fresh orchestrator seat
+launches are retired. The legacy `[OrchestratorCard]` injection is retired.
 
 ### Worker question answers
 
