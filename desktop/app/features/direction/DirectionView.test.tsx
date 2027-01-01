@@ -340,31 +340,130 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-unquote-M1");
     await app.waitUntil(() => !app.shows("id:pm-quote-M1"));
     await app.press("id:pm-send");
-    await app.waitFor("id:pm-changed-P8");
+    await app.waitUntil(() => app.texts().join("\n").includes("now says that the PM asks first"));
     expect(app.shows("id:pm-quote-P8")).toBe(false);
-    expect(app.texts().join("\n")).toContain("Before: Decided · Owner · PM discretion:");
-    // The closed branch says that something in it changed, and the answer leads to the new text.
+    expect(app.texts().join("\n")).toContain("Verified effects");
     await app.waitFor("id:direction-mark-P2");
-    await app.press("id:pm-changed-P8");
+    // The closed branch keeps its mark; reopen the current graph rather than old turn change cards.
+    await app.press("id:direction-canvas-node-P2");
     await app.waitFor("label:P8, PM asks first, Decided · Owner");
+    await app.press("id:direction-canvas-node-P8");
     expect(app.shows("id:direction-mark-P2")).toBe(false);
     await app.waitFor("id:pm-quote-P8");
   });
 
-  test("keeps the message and names the reason when the service refuses it, and stops the PM", async () => {
+  test("keeps a refused message, admits more input while the PM runs, and preserves unknown outcomes after owner stop", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:pm-input");
     await app.type("id:pm-input", "refuse");
     await app.press("id:pm-send");
     await app.waitFor("id:pm-failure");
-    expect(app.texts().join("\n")).toContain("Claude Code is not enabled.");
+    expect(app.texts().join("\n")).toContain("The message has a recognized credential.");
+    await app.clear("id:pm-input");
     await app.type("id:pm-input", "wait");
     await app.press("id:pm-send");
+    await app.waitFor("id:pm-turn-1");
+    expect(app.texts("id:pm-turn-1").join("\n")).toContain("wait");
     await app.waitFor("id:pm-stop");
-    expect(app.texts().join("\n")).toContain("Reading the whiteboard");
+    await app.type("id:pm-input", "second request");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-turn-2");
+    expect(app.texts().join("\n")).toContain("Queued");
+    await app.type("id:pm-input", "lost response");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-turn-3");
+    await app.waitUntil(() => !app.shows("id:pm-admission-unknown"));
+    await app.waitFor("id:pm-older");
+    expect(app.texts("id:pm-first-unresolved").join("\n")).toContain("Request #1");
+    await app.press("id:pm-older");
+    await app.waitFor("id:pm-turn-1");
+    expect(app.texts("id:pm-first-unresolved").join("\n")).toContain("Request #1");
+    await app.press("id:pm-latest");
+    await app.waitFor("id:pm-turn-3");
     await app.press("id:pm-stop");
-    await app.waitUntil(() => !app.shows("id:pm-stop"));
-    expect(app.texts().join("\n")).toContain("Stopped.");
+    await app.waitUntil(() => app.texts("id:pm-first-unresolved").join("\n").includes("Outcome unknown"));
+    expect(app.texts("id:pm-first-unresolved").join("\n")).toContain("Owner stop recorded");
+    expect(app.shows("id:pm-stop")).toBe(false);
+    expect(app.texts().join("\n")).toContain("Queued");
+  });
+
+  test("shows current logical mailbox route and old records without claiming process cleanup", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-mailbox-route");
+    expect(app.texts("id:pm-mailbox-route").join("\n")).toContain("Logical PM mailbox active.");
+    await app.press("id:fixture-legacy-mail");
+    await app.waitUntil(()=>app.texts("id:pm-mailbox-route").join("\n").includes("Old PM mailbox needs reconciliation before activation."));
+    const old=app.texts("id:pm-mailbox-route").join("\n");
+    expect(old).toContain("1 active assignments, 2 unread, 3 acknowledged but unprocessed; 4 execution slots, 5 unresolved wakes, 6 unresolved relaunches.");
+    expect(old).toContain("These records do not prove that any process stopped.");
+    await app.press("id:fixture-new-mail");
+    await app.waitUntil(()=>app.texts("id:pm-mailbox-route").join("\n").includes("Logical PM mailbox not activated yet."));
+    expect(app.texts("id:pm-mailbox-route").join("\n")).not.toContain("Old records:");
+  });
+
+  test("shows retained verified evidence without an invented reply after conversation retirement", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input", "retired fixture");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-retired-conversation");
+    const texts = app.texts("id:pm-turn-1").join("\n");
+    expect(texts).toContain("Conversation text retired; verified evidence retained.");
+    expect(texts).toContain("Canonical evidence");
+    expect(texts).not.toContain("retired fixture");
+  });
+
+  test("retries an uncertain admission with the same UUID and original message", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input", "retry id");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-admission-unknown");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-turn-1");
+    await app.waitUntil(() => !app.shows("id:pm-admission-unknown"));
+    expect(app.shows("id:pm-turn-2")).toBe(false);
+  });
+
+  test("a visible receipt with a matching UUID but different payload does not clear the pending message", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input", "collision");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-turn-1");
+    await app.waitFor("id:pm-admission-unknown");
+    expect(app.texts().join("\n")).toContain("different payload");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-failure");
+    expect(app.texts().join("\n")).toContain("The request identity belongs to a different input.");
+    expect(app.shows("id:pm-admission-unknown")).toBe(true);
+    expect(app.shows("id:pm-turn-2")).toBe(false);
+  });
+
+  test("native approval remains pending until an explicit owner choice",async()=>{
+    const app=await open("./Direction.fixture.tsx",OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input","permission");await app.press("id:pm-send");
+    await app.waitFor("id:pm-native-decision-allow_once");
+    expect(app.texts().join("\n")).toContain("Read sample.txt");
+    expect(app.texts().join("\n")).not.toContain("Owner decision answered.");
+    await app.press("id:pm-native-decision-reject");
+    await app.waitUntil(()=>app.texts().join("\n").includes("Owner decision answered."));
+    expect(app.shows("id:pm-native-decision-allow_once")).toBe(false);
+  });
+
+  test("shows partial evidence without claiming completion", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input", "unknown");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-pending-evidence");
+    const shown = app.texts().join("\n");
+    expect(shown).toContain("Outcome unknown");
+    expect(shown).toContain("Attempt cleanup confirmed");
+    expect(shown).toContain("Partial evidence only");
+    expect(shown).toContain("Partial answer.");
+    expect(app.shows("id:pm-brain-fallback")).toBe(true);
   });
 
   test("changes the goal in place, and hides the conversation until a box is pressed", async () => {
@@ -376,6 +475,10 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-goal-save");
     await app.waitUntil(() => !app.shows("id:pm-goal-editor"));
     await app.waitUntil(() => app.texts().join("\n").includes("One look gives the direction."));
+    await app.waitFor("id:pm-goal-follow-up");
+    expect(app.texts().join("\n")).toContain("Goal saved. PM follow-up not confirmed.");
+    expect(app.shows("id:pm-goal-save")).toBe(false);
+    expect(app.shows("id:pm-turn-1")).toBe(false);
     await app.press("id:pm-toggle");
     await app.waitUntil(() => !app.shows("id:pm-chat"));
     await app.press("id:pm-toggle");
@@ -394,17 +497,32 @@ describe("Desktop direction board", () => {
     expect(Math.round(width() - before)).toBe(120);
   });
 
+  test("distinguishes accepted goal follow-up from completion", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.press("id:fixture-goal-accepted");
+    await app.waitFor("id:direction-canvas-node-G");
+    await app.press("id:direction-canvas-node-G");
+    await app.press("id:pm-goal-edit");
+    await app.type("id:pm-goal-input", "A confirmed goal edit.");
+    await app.press("id:pm-goal-save");
+    await app.waitFor("id:pm-goal-follow-up");
+    expect(app.texts().join("\n")).toContain("Goal saved. PM follow-up accepted.");
+    expect(app.shows("id:pm-goal-editor")).toBe(false);
+    expect(app.shows("id:pm-turn-1")).toBe(false);
+  });
+
   test("shows the work that the PM started and merged, with its instruction", async () => {
     const app = await openBoard("M1", "P2");
     await app.waitFor("id:pm-input");
     await app.type("id:pm-input", "dispatch");
     await app.press("id:pm-send");
-    await app.waitFor("id:pm-action-dispatched-7");
+    await app.waitUntil(() => app.texts().join("\n").includes("An agent works on the pinned notes."));
     const shown = app.texts().join("\n");
-    expect(shown).toContain("Started an agent on issue #7");
-    expect(shown).toContain("Goal: Keep a thought for later");
-    expect(shown).toContain("Merged pull request #12");
-    expect(shown).toContain("without a review");
+    expect(shown).toContain("Verified effects");
+    expect(shown).toContain("https://github.com/owner/repo/issues/7");
+    expect(shown).toContain("https://github.com/owner/repo/pull/12");
+    expect(app.shows("id:pm-brain-fallback")).toBe(true);
+    expect(shown).toContain("Preferred Brain claude/haiku unavailable; used pi/fixture/model.");
   });
 
   test("shows a note that the PM pinned, and a press points at it", async () => {
@@ -415,8 +533,8 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-send");
     await app.waitFor("id:direction-note-N1");
     expect(app.texts().join("\n")).toContain("Note · P2 · #12 merged");
-    await app.waitFor("id:pm-changed-N1");
-    await app.press("id:pm-changed-N1");
+    await app.waitUntil(() => app.texts().join("\n").includes("Pinned."));
+    await app.press("id:direction-note-N1");
     await app.waitFor("id:pm-quote-N1");
     expect(app.texts().join("\n")).toContain("Pinned to P2 One writer");
     expect(app.texts().join("\n")).toContain("Into the graph when: #12 merged");
@@ -425,6 +543,36 @@ describe("Desktop direction board", () => {
     await app.press("id:direction-note-N1");
     await app.waitFor("id:pm-quote-N1");
     expect(app.shows("id:pm-quote-P2")).toBe(false);
+  });
+
+  test("keeps the selected feature page across project-scoped PM remounts", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:direction-canvas");
+    await app.press("id:direction-page-features");
+    await app.waitFor("id:features-canvas-node-see-direction");
+    await app.press("id:fixture-github");
+    await app.waitFor("id:features-unavailable");
+    expect(app.shows("id:direction-unavailable")).toBe(false);
+    await app.press("id:fixture-board");
+    await app.waitFor("id:features-canvas-node-see-direction");
+    expect(app.shows("id:direction-canvas")).toBe(false);
+    await app.press("id:direction-page-board");
+    await app.waitFor("id:direction-canvas");
+    await app.press("id:fixture-github");
+    await app.waitFor("id:direction-unavailable");
+    expect(app.shows("id:features-view")).toBe(false);
+  });
+
+  test("a missing whiteboard does not hide the logical PM input", async () => {
+    const app=await open("./Direction.fixture.tsx",OPEN);
+    await app.press("id:fixture-missing");
+    await app.waitFor("id:direction-missing");
+    await app.waitFor("id:pm-input");
+    expect(app.shows("id:pm-goal-edit")).toBe(false);
+    await app.type("id:pm-input","A project may need a whiteboard");
+    await app.waitUntil(()=>app.shows("id:pm-send") && !(app.accessibility("id:pm-send")?.disabled ?? false));
+    await app.press("id:pm-send");
+    await app.waitUntil(()=>app.value("id:pm-input")==="");
   });
 
   test("says why there is no board, and offers no edit", async () => {

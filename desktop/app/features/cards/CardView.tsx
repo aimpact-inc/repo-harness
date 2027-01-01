@@ -72,7 +72,7 @@ function DecisionCard(props: {
       </If>
       <If when={!card.answerable_by_card}>
         <Text class="text-sm text-muted-foreground">
-          {t(card.boundary === "ordinary" ? "questions.answerInPane" : "questions.answerInOrchestratorPane", {
+          {t(card.delivery==="pm_inbox" ? "questions.ownerDecision" : card.boundary === "ordinary" ? "questions.answerInPane" : "questions.answerInOrchestratorPane", {
             id: card.question_id,
           })}
         </Text>
