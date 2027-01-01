@@ -129,7 +129,7 @@ async function start(script: Script, noteInterval?: number) {
     const server = await startOperatorServer({
       port: 0, env, read_dev_activity: () => activity(id, world.fault), pm_chat: { open_session, run_process: github.run, read_github: () => world.github, note_interval_ms: noteInterval },
       read_feature_tree: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_feature_tree', repository_id: id, collected_at: at, needs: [{ id: 'direction', name: 'See where it goes', journey: [], features: [
-        { id: 'pm-chat', name: 'Talk with the PM', story: null, scenarios: [], excludes: ['releases'], cancelled: null, state: 'doing', features: [] }] }] } }),
+        { id: 'pm-chat', name: 'Talk with the PM', story: null, scenarios: [], excludes: ['releases'], cancelled: null, state: 'doing', released: false, package: null, features: [] }] }] } }),
       read_direction: () => ({ state: 'ready', snapshot: { protocol: 1, kind: 'operator_direction', repository_id: id, collected_at: at, issue: { number: 41, title: 'Direction', url: URL_41, updated_at: '2026-12-30T00:00:00Z', body: BOARD_TEXT } } }),
     });
     cleanups.push(() => server.close());

@@ -8,6 +8,7 @@ import {
   FEATURE_LABEL_PREFIX,
   FEATURE_TREE_KIND,
   withStates,
+  matchesReleasePackage,
   type FeatureTreeUnavailableReason,
   type FeatureTreeV1,
   type FeatureWork,
@@ -24,98 +25,233 @@ export const FEATURE_TREE_INTERVAL_MS = 10 * 60_000;
 const COMPARE_PAGES = 50;
 const PAGE = 100;
 
+const PAGE_INFO = 'totalCount pageInfo { hasNextPage endCursor }';
+const PULL_FIELDS = 'id repository { nameWithOwner } baseRefName mergeCommit { oid }';
+const CLOSED_FIELDS = `id by: closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { ${PAGE_INFO} nodes { ${PULL_FIELDS} } }`;
+
 export const TREE_QUERY = `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     file: object(expression: "HEAD:${FEATURE_TREE_PATH}") { ... on Blob { text isTruncated } }
     branch: defaultBranchRef { name target { oid } }
-    release: latestRelease { tagName files: releaseAssets(first: 100) { nodes { name } } }
+    release: latestRelease { id tagName files: releaseAssets(first: 100) { ${PAGE_INFO} nodes { id name } } }
   }
 }`;
 
-// The oldest merged work decides if a feature is in a release, so the first page of merged work is enough.
 export const WORK_QUERY = `query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     labels(first: 50, after: $after, query: "${FEATURE_LABEL_PREFIX}") {
-      pageInfo { hasNextPage endCursor }
+      ${PAGE_INFO}
       nodes {
-        name
+        id name
         open: issues(states: OPEN) { totalCount }
         planned: issues(states: OPEN, labels: ["status:deferred"]) { totalCount }
         done: issues(states: CLOSED, first: 20, orderBy: { field: CREATED_AT, direction: ASC }) {
-          nodes { by: closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { baseRefName mergeCommit { oid } } } }
+          ${PAGE_INFO} nodes { ${CLOSED_FIELDS} }
         }
         pulls: pullRequests(states: OPEN) { totalCount }
-        merged: pullRequests(states: MERGED, first: 20, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { baseRefName mergeCommit { oid } } }
+        merged: pullRequests(states: MERGED, first: 20, orderBy: { field: CREATED_AT, direction: ASC }) { ${PAGE_INFO} nodes { ${PULL_FIELDS} } }
       }
     }
   }
 }`;
 
-interface Nodes<T> { readonly nodes: readonly T[] }
-interface Pull { readonly baseRefName: string; readonly mergeCommit: { readonly oid: string } | null }
+const nodeQuery = (type: string, connection: string): string => `query($id: ID!, $after: String!) {
+  node(id: $id) { id __typename ... on ${type} { page: ${connection} } }
+}`;
+const MERGED_PAGE = nodeQuery('Label', `pullRequests(states: MERGED, first: 20, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) { ${PAGE_INFO} nodes { ${PULL_FIELDS} } }`);
+const DONE_PAGE = nodeQuery('Label', `issues(states: CLOSED, first: 20, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) { ${PAGE_INFO} nodes { ${CLOSED_FIELDS} } }`);
+const CLOSING_PAGE = nodeQuery('Issue', `closedByPullRequestsReferences(first: 5, after: $after, includeClosedPrs: true) { ${PAGE_INFO} nodes { ${PULL_FIELDS} } }`);
+const ASSET_PAGE = nodeQuery('Release', `releaseAssets(first: 100, after: $after) { ${PAGE_INFO} nodes { id name } }`);
+
+interface Identified { readonly id: string }
+interface Page<T extends Identified> {
+  readonly nodes: readonly T[];
+  readonly totalCount: number;
+  readonly pageInfo: { readonly hasNextPage: boolean; readonly endCursor: string | null };
+}
+interface Pull extends Identified {
+  readonly baseRefName: string;
+  readonly repository: { readonly nameWithOwner: string };
+  readonly mergeCommit: { readonly oid: string } | null;
+}
+interface ClosedIssue extends Identified { readonly by: Page<Pull> | null }
+interface Asset extends Identified { readonly name: string }
 interface TreeAnswer {
   readonly file: { readonly text?: string | null; readonly isTruncated?: boolean } | null;
   readonly branch: { readonly name: string; readonly target: { readonly oid: string } } | null;
-  readonly release: { readonly tagName: string; readonly files: Nodes<{ readonly name: string }> } | null;
+  readonly release: (Identified & { readonly tagName: string; readonly files: Page<Asset> }) | null;
 }
-interface WorkAnswer {
-  readonly labels: Nodes<{
-    readonly name: string;
-    readonly open: { readonly totalCount: number };
-    /** The open issues that nobody works on yet. */
-    readonly planned: { readonly totalCount: number };
-    readonly done: Nodes<{ readonly by: Nodes<Pull> | null }>;
-    readonly pulls: { readonly totalCount: number };
-    readonly merged: Nodes<Pull>;
-  }> & { readonly pageInfo: { readonly hasNextPage: boolean; readonly endCursor: string | null } };
+interface Label extends Identified {
+  readonly name: string;
+  readonly open: { readonly totalCount: number };
+  readonly planned: { readonly totalCount: number };
+  readonly done: Page<ClosedIssue>;
+  readonly pulls: { readonly totalCount: number };
+  readonly merged: Page<Pull>;
 }
+interface WorkAnswer { readonly labels: Page<Label> }
 
+const COUNT = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;
+const OID = /^[a-f0-9]{40}$/u;
+const MAX_EXTRA_PAGES = 50;
+const MAX_ANCESTRY_CHECKS = 50;
+const MAX_READ_MS = 30_000;
+const CONSISTENCY_QUERY = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { branch: defaultBranchRef { name target { oid } } release: latestRelease { id tagName } } }`;
+const invalid = (what: string): never => { throw new Error(what); };
+
+/** Never interpret an incomplete connection as no work. Shared by outer and nested connections. */
+async function allPages<T extends Identified>(first: Page<T>, next: (cursor: string) => Promise<Page<T>>): Promise<T[]> {
+  if (!COUNT(first.totalCount)) return invalid('invalid connection count');
+  const total = first.totalCount;
+  const rows: T[] = [];
+  const ids = new Set<string>();
+  const cursors = new Set<string>();
+  let page = first;
+  for (;;) {
+    if (page.totalCount !== total || !Array.isArray(page.nodes) || typeof page.pageInfo?.hasNextPage !== 'boolean') return invalid('connection changed');
+    for (const row of page.nodes) {
+      if (typeof row.id !== 'string' || !row.id || ids.has(row.id)) return invalid('invalid connection identity');
+      ids.add(row.id);
+      rows.push(row);
+    }
+    if (rows.length > total) return invalid('connection overflow');
+    if (!page.pageInfo.hasNextPage) {
+      if (rows.length !== total) return invalid('connection incomplete');
+      return rows;
+    }
+    const cursor = page.pageInfo.endCursor;
+    if (typeof cursor !== 'string' || !cursor || cursors.has(cursor) || page.nodes.length === 0 || rows.length === total) return invalid('connection did not progress');
+    cursors.add(cursor);
+    page = await next(cursor);
+  }
+}
 /** A failed call, an answer that is not JSON and an answer of another shape all throw, and the caller names one reason. */
 export async function readFeatureTree({ id, github, env, run, signal, now }: RepositoryReadInput): Promise<FeatureTreeCache> {
   const unavailable = (reason: FeatureTreeUnavailableReason): FeatureTreeCache => ({ state: 'unavailable', reason });
   if (github === null || !GITHUB_REPOSITORY.test(github)) return unavailable('github_unknown');
   const [owner, name] = github.split('/') as [string, string];
+  const deadline = Date.now() + MAX_READ_MS;
   const gh = async (argv: readonly string[]): Promise<unknown> => {
-    const result = await run('gh', ['api', ...argv], { cwd: repoHarnessHome(env), env, timeout_ms: GH_TIMEOUT_MS, signal });
+    const left = deadline - Date.now();
+    if (left <= 0 || signal.aborted) return invalid('read deadline exceeded');
+    const result = await run('gh', ['api', ...argv], { cwd: repoHarnessHome(env), env, timeout_ms: Math.min(GH_TIMEOUT_MS, left), signal });
     if (!result.ok) throw new Error('gh failed');
     return JSON.parse(result.stdout);
   };
-  const ask = async <T>(query: string, after: string | null = null): Promise<T> => {
-    const answer = await gh(['graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, ...(after === null ? [] : ['-f', `after=${after}`])]) as
-      { readonly data: { readonly repository: T | null } };
-    if (answer.data.repository === null) throw new Error('no repository');
-    return answer.data.repository;
+  const query = async <T>(text: string, vars: Record<string, string>): Promise<T> => {
+    const result = await gh(['graphql', '-f', `query=${text}`, ...Object.entries(vars).flatMap(([key, value]) => ['-f', `${key}=${value}`])]) as
+      { readonly data: T; readonly errors?: readonly unknown[] };
+    if (!result.data || (result.errors && result.errors.length > 0)) return invalid('incomplete GraphQL result');
+    return result.data;
+  };
+  const ask = async <T>(text: string, after: string | null = null): Promise<T> => {
+    const { repository } = await query<{ repository: T | null }>(text, { owner, name, ...(after === null ? {} : { after }) });
+    if (!repository) return invalid('no repository');
+    return repository;
+  };
+  let extraPages = 0;
+  const usePage = () => {
+    if (++extraPages > MAX_EXTRA_PAGES) invalid('connection page budget exhausted');
+  };
+  const follow = async <T extends Identified>(text: string, type: string, nodeId: string, after: string): Promise<Page<T>> => {
+    usePage();
+    const { node } = await query<{ node: (Identified & { __typename: string; page: Page<T> }) | null }>(text, { id: nodeId, after });
+    if (!node || node.id !== nodeId || node.__typename !== type || !node.page) return invalid('different connection owner');
+    return node.page;
   };
 
-  const readWork = async (branch: string): Promise<ReadonlyMap<string, FeatureWork>> => {
+  const readWork = async (branch: string, known: ReadonlySet<string>): Promise<ReadonlyMap<string, FeatureWork>> => {
     const work = new Map<string, FeatureWork>();
-    let after: string | null = null;
-    do {
-      const { labels }: WorkAnswer = await ask<WorkAnswer>(WORK_QUERY, after);
-      for (const label of labels.nodes) {
-        if (!label.name.startsWith(FEATURE_LABEL_PREFIX)) continue;
-        const pulls = [...label.merged.nodes, ...label.done.nodes.flatMap(issue => issue.by?.nodes ?? [])];
-        work.set(label.name.slice(FEATURE_LABEL_PREFIX.length), {
-          open: label.pulls.totalCount > 0 || label.open.totalCount > label.planned.totalCount,
-          // Work on another branch reaches the default branch with its own pull request.
-          merged: pulls.flatMap(pull => (pull.baseRefName === branch && pull.mergeCommit !== null ? [pull.mergeCommit.oid] : [])),
-        });
+    const { labels } = await ask<WorkAnswer>(WORK_QUERY);
+    const all = await allPages(labels, async after => { usePage(); return (await ask<WorkAnswer>(WORK_QUERY, after)).labels; });
+    for (const label of all) {
+      if (!label.name.startsWith(FEATURE_LABEL_PREFIX)) continue;
+      const feature = label.name.slice(FEATURE_LABEL_PREFIX.length);
+      if (!known.has(feature)) continue;
+      if (work.has(feature) || ![label.open.totalCount, label.planned.totalCount, label.pulls.totalCount].every(COUNT) || label.planned.totalCount > label.open.totalCount) return invalid('invalid issue counts');
+      const open = label.pulls.totalCount > 0 || label.open.totalCount > label.planned.totalCount;
+      const commits = new Set<string>();
+      try {
+        const merged = await allPages(label.merged, after => follow<Pull>(MERGED_PAGE, 'Label', label.id, after));
+        const done = await allPages(label.done, after => follow<ClosedIssue>(DONE_PAGE, 'Label', label.id, after));
+        const pulls = [...merged];
+        for (const issue of done) {
+          if (issue.by === null) return invalid('closing references unavailable');
+          pulls.push(...await allPages(issue.by, after => follow<Pull>(CLOSING_PAGE, 'Issue', issue.id, after)));
+        }
+        for (const pull of pulls) {
+          if (pull.repository.nameWithOwner.toLowerCase() !== github.toLowerCase() || pull.baseRefName !== branch || pull.mergeCommit === null) continue;
+          if (!OID.test(pull.mergeCommit.oid)) return invalid('invalid merge identity');
+          commits.add(pull.mergeCommit.oid);
+        }
+        work.set(feature, { open, merged: [...commits], complete: true });
+      } catch {
+        if (signal.aborted) return invalid('read cancelled');
+        // Other complete features still have their own facts.
+        work.set(feature, { open, merged: [], complete: false });
       }
-      after = labels.pageInfo.hasNextPage ? labels.pageInfo.endCursor : null;
-    } while (after !== null);
+    }
     return work;
   };
 
-  const readRelease = async ({ tagName, files }: NonNullable<TreeAnswer['release']>, head: string): Promise<ReleaseFacts> => {
+  interface Comparison { readonly status: string; readonly ahead: number; readonly behind: number; readonly total: number; readonly base: string; readonly mergeBase: string; readonly commits: readonly string[] }
+  const compare = async (base: string, head: string, perPage: number, page: number): Promise<Comparison> => gh([
+    `repos/${github}/compare/${encodeURIComponent(base)}...${head}?per_page=${perPage}&page=${page}`,
+    '--jq', '{status: .status, ahead: .ahead_by, behind: .behind_by, total: .total_commits, base: .base_commit.sha, mergeBase: .merge_base_commit.sha, commits: [.commits[].sha]}',
+  ]) as Promise<Comparison>;
+  const forward = (c: Comparison): boolean =>
+    OID.test(c.base) && c.base === c.mergeBase && c.behind === 0 && COUNT(c.ahead) && c.total === c.ahead &&
+      (c.status === 'ahead' && c.ahead > 0 || c.status === 'identical' && c.ahead === 0);
+
+  const readRelease = async ({ id: releaseId, tagName, files }: NonNullable<TreeAnswer['release']>, head: string, work: ReadonlyMap<string, FeatureWork>, active: ReadonlyMap<string, string | null>): Promise<ReleaseFacts & { releaseCommit: string }> => {
+    if (!OID.test(head)) return invalid('invalid default branch identity');
+    const assets = await allPages(files, after => follow<Asset>(ASSET_PAGE, 'Release', releaseId, after));
+    if (assets.some(asset => typeof asset.name !== 'string' || !asset.name)) return invalid('invalid release asset');
+    const first = await compare(tagName, head, PAGE, 1);
+    if (!forward(first)) return invalid('release is not an ancestor of the default branch');
     const missing = new Set<string>();
+    let last: string | null = null;
     for (let page = 1; page <= COMPARE_PAGES; page += 1) {
-      const { total, commits } = await gh([`repos/${github}/compare/${encodeURIComponent(tagName)}...${head}?per_page=${PAGE}&page=${page}`, '--jq', '{total: .total_commits, commits: [.commits[].sha]}']) as
-        { readonly total: number; readonly commits: readonly string[] };
-      for (const commit of commits) missing.add(commit);
-      if (missing.size >= total) return { files: files.nodes.map(file => file.name), missing };
-      if (commits.length === 0) break;
+      const current = page === 1 ? first : await compare(first.base, head, PAGE, page);
+      if (!forward(current) || current.base !== first.base || current.total !== first.total || current.status !== first.status || !Array.isArray(current.commits)) return invalid('comparison changed');
+      for (const commit of current.commits) {
+        if (!OID.test(commit) || missing.has(commit)) return invalid('invalid comparison identity');
+        missing.add(commit); last = commit;
+      }
+      if (missing.size > first.total) return invalid('comparison overflow');
+      if (missing.size === first.total) {
+        if (last !== null ? last !== head : first.base !== head) return invalid('comparison did not reach head');
+        break;
+      }
+      if (!current.commits.length) return invalid('comparison incomplete');
     }
-    throw new Error('the comparison with the release is not complete');
+    if (missing.size !== first.total) return invalid('comparison incomplete');
+    // A labelled PR can predate a rewritten branch. Absence from the compare tail
+    // is not positive release ancestry. Prove it, within a bounded read budget.
+    const included = new Set<string>();
+    let checks = 0;
+    const attempted = new Set<string>();
+    const names = assets.map(asset => asset.name);
+    for (const [feature, pack] of active) {
+      if (!matchesReleasePackage(pack, names)) continue;
+      const candidates = (work.get(feature)?.merged ?? []).filter(merge => !missing.has(merge));
+      if (candidates.some(merge => included.has(merge))) continue;
+      for (const merge of candidates) {
+        if (checks >= MAX_ANCESTRY_CHECKS || Date.now() >= deadline - 1000) break;
+        if (attempted.has(merge)) continue;
+        attempted.add(merge);
+        if (merge === first.base) { included.add(merge); break; }
+        checks += 1;
+        try {
+          const proof = await compare(merge, first.base, 1, 1);
+          if (forward(proof) && proof.base === merge) { included.add(merge); break; }
+        } catch {
+          if (signal.aborted) return invalid('read cancelled');
+          // No positive ancestry receipt: this baseline remains unknown.
+        }
+      }
+    }
+    return { files: assets.map(asset => asset.name), missing, included, releaseCommit: first.base };
   };
 
   try {
@@ -126,10 +262,25 @@ export async function readFeatureTree({ id, github, env, run, signal, now }: Rep
       if (typeof file.text !== 'string' || file.isTruncated !== false) return unavailable('tree_invalid');
       tree = parseFeatureTree(file.text);
     } catch { return unavailable('tree_invalid'); }
-    const [work, facts] = await Promise.all([
-      readWork(branch.name),
-      release === null ? null : readRelease(release, branch.target.oid),
-    ]);
+    const active = new Map<string, string | null>();
+    const collectIds = (features: FeatureTree['needs'][number]['features'], parent: string | null): void => {
+      for (const feature of features) {
+        if (feature.cancelled !== null) continue;
+        const pack = feature.package ?? parent;
+        if (feature.features.length === 0) active.set(feature.id, pack);
+        else collectIds(feature.features, pack);
+      }
+    };
+    for (const need of tree.needs) collectIds(need.features, need.package);
+    const work = await readWork(branch.name, new Set(active.keys()));
+    const facts = release === null ? null : await readRelease(release, branch.target.oid, work, active);
+    const last = await ask<Pick<TreeAnswer, 'branch' | 'release'>>(CONSISTENCY_QUERY);
+    if (last.branch?.name !== branch.name || last.branch.target.oid !== branch.target.oid ||
+      last.release?.id !== release?.id || last.release?.tagName !== release?.tagName) return unavailable('github_unavailable');
+    if (release !== null && facts !== null) {
+      const tag = await compare(release.tagName, branch.target.oid, 1, 1);
+      if (!forward(tag) || tag.base !== facts.releaseCommit) return unavailable('github_unavailable');
+    }
     return { state: 'ready', snapshot: { protocol: 1, kind: FEATURE_TREE_KIND, repository_id: id, collected_at: now.toISOString(), needs: withStates(tree, work, facts) } };
   } catch {
     return unavailable('github_unavailable');

@@ -27,6 +27,7 @@ const STATE_TEXT: Readonly<Record<FeatureState, string>> = {
   waiting: "text-info-text",
   doing: "text-warning-text",
   planned: "text-muted-foreground",
+  unknown: "text-muted-foreground",
   cancelled: "text-muted-foreground",
 };
 const stateName = (state: FeatureState) => t(`features.state.${state}` as OperatorMessageKey);
@@ -37,7 +38,7 @@ interface StatePart {
 }
 /** The state of a lowest feature, or how many features below a box are in each state. A cancelled one is not part of the product. */
 export function stateParts(node: TreeNode): readonly StatePart[] {
-  if ("state" in node && node.state !== null) return [{ state: node.state, text: stateName(node.state) }];
+  if ("state" in node && node.state !== null) return [{ state: node.state, text: node.released === true && node.state !== "shipped" ? t("features.released-iteration", { state: stateName(node.state) }) : stateName(node.state) }];
   const sums = sumStates(node.features);
   return FEATURE_STATES.filter((state) => state !== "cancelled" && sums[state] > 0).map((state) => ({ state, text: `${stateName(state)} ${sums[state]}` }));
 }
@@ -320,7 +321,7 @@ export function FeatureQuote(props: { readonly id: string; readonly tree: Featur
             <If when={feature()?.cancelled}>
               {(why) => (
                 <Text class="text-sm text-foreground">
-                  {[why().reason, ...(why().look_again === null ? [] : [t("features.again", { text: why().look_again! })])].join(" ")}
+                  {[why().reason, ...(why().removed_by === null ? [] : [t("features.removed-by", { pr: String(why().removed_by) })]), ...(why().look_again === null ? [] : [t("features.again", { text: why().look_again! })])].join(" ")}
                 </Text>
               )}
             </If>
