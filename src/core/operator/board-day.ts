@@ -47,10 +47,11 @@ export function decodeBoardDay(value: unknown): BoardDayV1 {
       };
     }),
     cards: d.array(v.cards, 'cards').map((entry) => {
-      const card = d.obj(entry, ['pull_request', 'stage', 'since', 'blocked'], 'card');
+      const card = d.obj(entry, ['pull_request', 'stage', 'since', 'blocked', 'blocked_by'], 'card');
       return {
         pull_request: d.count(card.pull_request, 'number'), stage: d.oneOf(card.stage, STAGES, 'stage'), since: instant(card.since),
         blocked: d.nullable(card.blocked, x => d.oneOf(x, ['check_failed', 'review_returned'], 'blocked')),
+        blocked_by: d.nullable(card.blocked_by, text),
       };
     }),
     coverage: coverage(v.coverage),

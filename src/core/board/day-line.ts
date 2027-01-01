@@ -38,7 +38,7 @@ export function dayLine(day: BoardDayV1, count: number): readonly LineCard[] {
     const pr = pulls.get(card.pull_request);
     if (pr === undefined || card.stage === 'closed') return [];
     const own = events.filter(event => event.pull_request === card.pull_request);
-    const latest = (kinds: readonly DayEventV1['kind'][], since = '') => own.filter(event => kinds.includes(event.kind) && event.detail !== null && event.at >= since).at(-1)?.detail ?? null;
-    return [{ ...card, stage: card.stage, title: pr.title, issues: pr.issues, checks: card.blocked === 'check_failed' ? latest(['check_failed']) : null, agent: latest(AGENT_EVENTS[card.stage], card.since) }];
+    const latest = (kinds: readonly DayEventV1['kind'][]) => own.filter(event => kinds.includes(event.kind) && event.detail !== null && Date.parse(event.at) >= Date.parse(card.since)).at(-1)?.detail ?? null;
+    return [{ ...card, stage: card.stage, title: pr.title, issues: pr.issues, checks: card.blocked === 'check_failed' ? own.find(event => event.id === card.blocked_by)?.detail ?? null : null, agent: latest(AGENT_EVENTS[card.stage]) }];
   }).sort((a, b) => Number(b.blocked !== null) - Number(a.blocked !== null) || Date.parse(b.since) - Date.parse(a.since) || b.pull_request - a.pull_request);
 }

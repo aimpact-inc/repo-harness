@@ -36,6 +36,15 @@ describe('the Line of one day', () => {
     expect(line(value, at(13))).toMatchObject([{ stage: 'review', blocked: 'check_failed', checks: 'Required / CI', agent: 'claude' }]);
   });
 
+  test('a late failure of a replaced commit does not change the reason on the card', () => {
+    const failed = (id: string, name: string, hour: number) => ({ id, name, started_at: at(10), completed_at: at(hour), result: 'failed' as const });
+    const value = day([pull(1, { commits: [
+      { oid: A, authored_at: at(9), observed_at: at(9), checks: [failed('1', 'Desktop / Linux', 13)] },
+      { oid: 'b'.repeat(40), authored_at: at(9), observed_at: at(9, 30), checks: [failed('2', 'Required / CI', 12)] },
+    ] })]);
+    expect(line(value, at(14))).toMatchObject([{ blocked: 'check_failed', checks: 'Required / CI' }]);
+  });
+
   test('a closed pull request leaves the line, and a blocked card comes first', () => {
     const value = day([pull(1, { closed_at: at(12) }), pull(2, { created_at: at(13) }),
       pull(3, { reviews: [{ id: 'r', state: 'changes_requested', submitted_at: at(10), head_sha: null }] })]);

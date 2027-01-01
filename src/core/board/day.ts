@@ -74,6 +74,8 @@ export interface DayCardV1 {
   readonly since: string;
   /** Why the work cannot go on. It does not move the card. */
   readonly blocked: 'check_failed' | 'review_returned' | null;
+  /** The id of the event that blocks the card; null when nothing does. */
+  readonly blocked_by: string | null;
 }
 
 const time = (at: string): number => Date.parse(at);
@@ -149,9 +151,9 @@ export function dayCards(events: readonly DayEventV1[], at: string): DayCardV1[]
     if (time(event.at) > time(at)) break;
     const card = cards.get(event.pull_request);
     if (card?.stage === 'merged' || card?.stage === 'closed') continue;
-    const put = (stage: DayStage, blocked: DayCardV1['blocked'] = null, head = card?.head ?? null): void => {
+    const put = (stage: DayStage, blocked: DayCardV1['blocked'] = null, head = card?.head ?? null, by = event.id): void => {
       cards.set(event.pull_request, {
-        pull_request: event.pull_request, stage, blocked, head, heads: head === null || card?.heads.includes(head) ? card?.heads ?? [] : [...card?.heads ?? [], head], since: card?.stage === stage ? card.since : event.at,
+        pull_request: event.pull_request, stage, blocked, blocked_by: blocked === null ? null : by, head, heads: head === null || card?.heads.includes(head) ? card?.heads ?? [] : [...card?.heads ?? [], head], since: card?.stage === stage ? card.since : event.at,
       });
     };
     // A result for a commit that later work replaced says nothing about the present work.
@@ -168,9 +170,9 @@ export function dayCards(events: readonly DayEventV1[], at: string): DayCardV1[]
       case 'check_started': if (!replaced) put('test', null, event.head_sha); break;
       case 'check_failed': if (current) put(card?.stage ?? 'test', 'check_failed'); break;
       case 'check_passed': if (current && card?.stage === 'test') put('test'); break;
-      case 'review_started': if (current) put('review', failedCheck); break;
+      case 'review_started': if (current) put('review', failedCheck, head, card?.blocked_by ?? event.id); break;
       case 'review_returned': if (current) put('review', 'review_returned'); break;
-      case 'review_passed': if (current) put('review', failedCheck); break;
+      case 'review_passed': if (current) put('review', failedCheck, head, card?.blocked_by ?? event.id); break;
       case 'merged': case 'closed': put(event.kind); break;
     }
   }
