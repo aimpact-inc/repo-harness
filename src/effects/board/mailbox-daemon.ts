@@ -48,6 +48,7 @@ export interface SupervisorBoardOptions {
 export type SupervisorPmFactory = (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly readPmHistory: StartedMailboxService['readPmHistory'];
+  readonly recordPmNativeCompletion: StartedMailboxService['recordPmNativeCompletion'];
   readonly readExecutionSlots: StartedMailboxService['readExecutionSlots'];
   readonly holdPmApproval: StartedMailboxService['holdPmApproval'];
   readonly readPmMail: StartedMailboxService['readPmMail'];
@@ -106,7 +107,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   async function initialize() {
     if (!service.bbsCache && options.bbs === undefined) process.stderr.write('supervisor_bbs_unavailable\n');
     await refresh();
-    if (createPm) processing = startPmProcessing(service, local, await createPm({ env: local, readExecutionSlots:service.readExecutionSlots, readPmHistory: service.readPmHistory, readPmMail: service.readPmMail, answerPmQuestion:service.answerPmQuestion,noticePmWorker:service.noticePmWorker,verifyPmDispatchClaims:service.verifyPmDispatchClaims, holdPmApproval: service.holdPmApproval, activatePmInbox: service.activatePmInbox }));
+    if (createPm) processing = startPmProcessing(service, local, await createPm({ env: local, readExecutionSlots:service.readExecutionSlots, readPmHistory: service.readPmHistory, recordPmNativeCompletion: service.recordPmNativeCompletion, readPmMail: service.readPmMail, answerPmQuestion:service.answerPmQuestion,noticePmWorker:service.noticePmWorker,verifyPmDispatchClaims:service.verifyPmDispatchClaims, holdPmApproval: service.holdPmApproval, activatePmInbox: service.activatePmInbox }));
     if (createPm && createPmBackground) pmBackground = await createPmBackground({ env: local, hasPmNote: service.hasPmNote,acceptPmNote: service.acceptPmNote, activatePmInbox: service.activatePmInbox,pmSources:service.pmSources });
     if (!board) return;
     const cache = service.bbsCache;
