@@ -148,12 +148,12 @@ export function OperatorHeader(props: OperatorHeaderProps) {
           value={props.store.code() ? "code" : "bot"}
           options={[
             { value: "bot", label: "Bot", testID: "mode-bot" },
-            { value: "code", label: "Code", testID: "mode-code", off: !currentRepository(props.store) || !props.origin },
+            { value: "code", label: "Code", testID: "mode-code", off: !currentRepository(props.store) || props.host() === null },
           ]}
           onPick={(mode) => {
             if (mode === "bot") return props.store.setCode(null);
             const repositoryId = currentRepository(props.store);
-            if (repositoryId && !props.store.code()) props.store.setCode({ repositoryId, binding: null });
+            if (repositoryId && props.host() !== null && !props.store.code()) props.store.setCode({ repositoryId, binding: null });
           }}
         />
         <Tooltip content={t("status.refresh")} placement="bottom">
@@ -163,7 +163,7 @@ export function OperatorHeader(props: OperatorHeaderProps) {
             size="icon-sm"
             accessibilityLabel={t("status.refresh")}
             loading={props.store.refreshing()}
-            disabled={props.origin === null}
+            disabled={props.host() === null}
             onPress={props.onRefresh}
           >
             <If when={!props.store.refreshing()}>
