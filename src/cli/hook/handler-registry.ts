@@ -16,7 +16,7 @@ import { isSeatSessionSource, SEAT_ENV, SEAT_REPOSITORY_ENV, seatLaunchModel, se
 import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
 import { SEAT_HARNESS_ENV } from '../../core/board/seats-dispatch/seat-launch-runtimes';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerHarness, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
-import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset-store';
+import { recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset-store';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../effects/board/mailbox-client';
 import { seatMailboxKey } from '../../effects/seat-mailbox-key';
@@ -77,9 +77,6 @@ function seatSessionDiagnostic(context: HookHandlerContext, binding: MailboxClie
       if (host === 'codex' && (!isAbsolute(transcriptPath) || /\p{Cc}/u.test(transcriptPath))) return 'repo-harness: seat session not recorded\n';
       const launch = host === 'codex' ? { model: null, effort: null } : seatLaunchModel(context.env);
       recordSeatSession(identity, { sessionId: context.identity.sessionId, transcriptPath, source, host, ...launch }, context.now);
-    }
-    if (host !== 'codex') {
-      recordSeatResetSessionStarted(identity, { sessionId: context.identity.sessionId, transcriptPath: transcriptPath === '' ? null : transcriptPath, source, host }, context.now);
     }
     return mailboxDiagnostic;
   } catch (error) {
