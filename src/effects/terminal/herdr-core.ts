@@ -821,11 +821,12 @@ export async function hcMachinesAsync(options: HerdrCoreOptions = {}): Promise<H
 }
 
 /** A Windows machine needs 3 to 5 s, and its first answer after a pause was seen at 10 s. */
-const MACHINE_LOAD_TIMEOUT_S = 20;
+const MACHINE_LOAD_TIMEOUT_S = 15;
 
 /**
  * The load of one machine that this core has added. It runs only the two fixed scripts, which read and change nothing,
- * without a terminal. A machine with no usable `sh` gets the PowerShell one.
+ * without a terminal. A machine with no usable `sh` gets the PowerShell one. A script that gives no answer in time runs
+ * once more: the first PowerShell after a long pause can do that, and the next one answers in 3 s.
  */
 export async function hcMachineLoadAsync(name: string, options: HerdrCoreOptions = {}): Promise<MachineLoad> {
   if (!HC_MACHINE_NAME.test(name)) throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, `invalid Herdr machine ${JSON.stringify(name)}`);
@@ -836,11 +837,15 @@ export async function hcMachineLoadAsync(name: string, options: HerdrCoreOptions
     if (result.timed_out === true) throw new HerdrCoreError('hc', 'timeout');
     return Buffer.from(result.stdout, 'base64').toString('utf8');
   };
-  const posix = await exec(POSIX_LOAD_ARGV).then(decodePosixLoad, (error: unknown) => {
+  const twice = (argv: readonly string[]): Promise<string> => exec(argv).catch((error: unknown) => {
+    if (error instanceof HerdrCoreError && error.reason === 'timeout') return exec(argv);
+    throw error;
+  });
+  const posix = await twice(POSIX_LOAD_ARGV).then(decodePosixLoad, (error: unknown) => {
     if (error instanceof HerdrCoreError && error.kind === 'spawn_failed') return null;
     throw error;
   });
-  const load = posix ?? decodeWindowsLoad(await exec(WINDOWS_LOAD_ARGV));
+  const load = posix ?? decodeWindowsLoad(await twice(WINDOWS_LOAD_ARGV));
   if (load === null) throw invalidResponse(`machine ${name} gave a load in another form`);
   return load;
 }

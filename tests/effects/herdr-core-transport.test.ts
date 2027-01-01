@@ -2173,7 +2173,7 @@ process.stdin.on('data', chunk => {
   if (!text.includes('\\n')) return;
   const { id, params } = JSON.parse(text);
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([params.on, params.argv[0]]) + '\\n');
-  const out = value => ({ result: { stdout: Buffer.from(value).toString('base64'), stderr: '', code: 0, timed_out: params.on === 'slow', truncated: false, ms: 1 } });
+  const out = value => ({ result: { stdout: Buffer.from(value).toString('base64'), stderr: '', code: 0, timed_out: params.on === 'slow' || (params.on === 'cold' && fs.readFileSync(${JSON.stringify(log)}, 'utf8').split('cold').length === 2), truncated: false, ms: 1 } });
   const reply = params.on === 'gone' ? { error: { code: -32000, message: 'no line', data: { kind: 'unavailable' } } }
     : params.argv[0] === 'powershell' ? out('system windows,8,71,1000,400,5000,2000\\r\\n')
     : params.on === 'win' ? { error: { code: -32000, message: 'cannot start sh', data: { kind: 'spawn_failed' } } }
@@ -2187,11 +2187,13 @@ process.stdin.on('end', () => process.exit(answered ? 0 : 7));
   expect(await hcMachineLoadAsync('box', { env })).toEqual({ cores: 4, cpu_percent: null, memory: null, disk: null });
   expect((await hcMachineLoadAsync('win', { env })).cpu_percent).toBe(71);
   expect((await hcMachineLoadAsync('git-win', { env })).cpu_percent).toBe(71);
+  // The first script after a pause can give no answer in time.
+  expect((await hcMachineLoadAsync('cold', { env })).cores).toBe(4);
   expect((await asyncFailure(() => hcMachineLoadAsync('gone', { env }))).kind).toBe('unavailable');
   expect((await asyncFailure(() => hcMachineLoadAsync('slow', { env }))).reason).toBe('timeout');
   expect((await asyncFailure(() => hcMachineLoadAsync('box; rm', { env }))).reason).toBe('invalid_address');
   expect(readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[])).toEqual([
-    ['box', 'sh'], ['win', 'sh'], ['win', 'powershell'], ['git-win', 'sh'], ['git-win', 'powershell'], ['gone', 'sh'], ['slow', 'sh'],
+    ['box', 'sh'], ['win', 'sh'], ['win', 'powershell'], ['git-win', 'sh'], ['git-win', 'powershell'], ['cold', 'sh'], ['cold', 'sh'], ['gone', 'sh'], ['slow', 'sh'], ['slow', 'sh'],
   ]);
 
   // The page shows the last reading at once; a machine that gives none keeps the one before it.
