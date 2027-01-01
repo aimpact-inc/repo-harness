@@ -417,8 +417,12 @@ const SAMPLE_MACHINES: MachinesReport = {
   herdr: {
     state: "ready",
     machines: [
-      { name: "mini", host: "mac-mini", state: "connected", version: "0.1.23", since: null, seats: 1 },
-      { name: "box", host: "build-box", state: "needs_login", version: "0.1.23", since: new Date(Date.now() - 180_000).toISOString(), seats: 0 },
+      { name: "mini", host: "mac-mini", state: "connected", version: "0.1.23", since: null, seats: 1,
+        load: {
+          cores: 10, cpu_percent: 12, memory: { used_bytes: 9 * 1024 ** 3, total_bytes: 32 * 1024 ** 3 },
+          disk: { used_bytes: 940e9, total_bytes: 1_000e9 }, read_at: "2026-12-04T11:40:00.000Z",
+        } },
+      { name: "box", host: "build-box", state: "needs_login", version: "0.1.23", since: new Date(Date.now() - 180_000).toISOString(), seats: 0, load: null },
     ],
   },
 };
