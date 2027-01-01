@@ -523,6 +523,11 @@
       "note": "Retired prompt-facade skill with no replacement."
     },
     {
+      "name": "repo-harness-seat-handoff",
+      "replacement": null,
+      "note": "Retired with the old orchestrator seat handoff. The project PM composes fresh context; no separate handoff facade is installed."
+    },
+    {
       "name": "repo-harness-ship",
       "replacement": null,
       "note": "Retired prompt-facade skill with no replacement. Use git and gh directly."

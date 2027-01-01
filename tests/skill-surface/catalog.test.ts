@@ -360,15 +360,18 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
     }
   });
 
-  test("retiredPackages records all 30 retired names with a live or null replacement", () => {
+  test("retiredPackages records all 31 retired names with a live or null replacement", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
     const catalog = resolution.catalog;
-    expect(catalog.retiredPackages.length).toBe(30);
+    expect(catalog.retiredPackages.length).toBe(31);
     const liveNames = new Set(catalog.packages.map((p) => p.name));
     for (const entry of catalog.retiredPackages) {
       expect(entry.note.length).toBeGreaterThan(0);
       if (entry.replacement !== null) expect(liveNames.has(entry.replacement)).toBe(true);
     }
+    // The orchestrator handoff facade is retired, not a live or discoverable compatibility path.
+    expect(liveNames.has("repo-harness-seat-handoff")).toBe(false);
+    expect(catalog.retiredPackages.find((e) => e.name === "repo-harness-seat-handoff")?.replacement).toBeNull();
     expect(catalog.retiredPackages.find((e) => e.name === "repo-harness-autoplan")?.replacement).toBeNull();
     expect(catalog.retiredPackages.find((e) => e.name === "codex-review")?.replacement).toBeNull();
     // The exclusive CLI/schema/host/session is now retired without an alias.
