@@ -1301,14 +1301,17 @@ describe("Batch 3C headless native views", () => {
     const row = (id: string) => `id:arch-open-module-${id}`;
     const runtime = "capability.runtime-harness.global-runtime-reconciliation";
     const herdr = "capability.runtime-harness.herdr-notify-relay";
-    // The Operator does not check the summary, so an unknown value is no mark.
+    // Unknown model status has no badge.
     expect(app.texts(row(runtime))).toEqual(["Global Runtime Reconciliation13"]);
     expect(app.accessibility(row(runtime))?.name).toBe("Global Runtime Reconciliation, Components: 13");
     expect(app.accessibility(row(herdr))?.name).toBe(
-      "Herdr Notify Relay and Events, deprecated, Components: 4, Model: invalid, Generated summary: stale, §3: pending",
+      "Herdr Notify Relay and Events, deprecated, Components: 4, Model: invalid",
     );
-    for (const text of ["deprecated", "Model: invalid", "Generated summary: stale", "§3: pending"]) {
+    for (const text of ["deprecated", "Model: invalid"]) {
       expect(app.shows(text)).toBe(true);
+    }
+    for (const text of ["Generated summary: stale", "§3: pending"]) {
+      expect(app.shows(text)).toBe(false);
     }
 
     type Node = ReturnType<typeof app.layoutTree>[number];
