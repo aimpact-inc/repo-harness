@@ -55,7 +55,6 @@ export type AcceptanceReceipt = {
   goal_sha256: string;
   verification_file: string;
   verification_evidence_sha256: string;
-  benchmark_evidence_sha256: string;
   subject_sha256: string;
   subject_scope: 'normalized-final-content';
   target_ref: string;
@@ -225,35 +224,8 @@ export function acceptancePolicySource(): 'generic-review' {
   return 'generic-review';
 }
 
-/** The contract owns benchmark applicability. Missing or ambiguous declarations refuse. */
-export function acceptanceBenchmarkRequirement(contractContent: string): 'required' | 'not_applicable' {
-  const blocks = [...contractContent.matchAll(/^\x60\x60\x60yaml[ \t]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60[ \t]*$/gm)];
-  const declarations: unknown[] = [];
-  for (const block of blocks) {
-    const text = block[1]!;
-    // Admit the existing canonical key spelling and reject duplicate data before YAML can overwrite it.
-    if (/^\s*["'](?:evidence_requirements|benchmark)["']\s*:|^\s*(?:evidence_requirements|benchmark)\s+:/m.test(text)
-      || /^\s*(?:---|\.\.\.)\s*$/m.test(text)) fail('contract evidence requirements use an unsupported key or document form');
-    for (const line of text.split(/\r?\n/)) {
-      if (/^\s*evidence_requirements:/.test(line) && !/^\s*evidence_requirements:[ \t]*(?:#[^\n]*)?$/.test(line)) fail('contract evidence requirements must use a canonical block mapping');
-      if (/^\s*benchmark:/.test(line) && !/^\s*benchmark:[ \t]*(["']?)(required|not_applicable)\1[ \t]*(?:#[^\n]*)?$/.test(line)) fail('contract benchmark requirement must use a canonical scalar');
-    }
-    const keys = [...text.matchAll(/^\s*(evidence_requirements|benchmark):/gm)].map(match => match[1]);
-    if (keys.filter(key => key === 'evidence_requirements').length > 1 || keys.filter(key => key === 'benchmark').length > 1) fail('contract evidence requirements are ambiguous');
-    let parsed: unknown;
-    try { parsed = Bun.YAML.parse(text); }
-    catch (error) { fail('contract evidence requirements are invalid: ' + (error as Error).message); }
-    if (isRecord(parsed) && Object.hasOwn(parsed, 'evidence_requirements')) declarations.push(parsed.evidence_requirements);
-  }
-  if (declarations.length !== 1 || !isRecord(declarations[0])) fail('contract evidence requirements are missing or ambiguous');
-  const requirement = declarations[0].benchmark;
-  if (requirement !== 'required' && requirement !== 'not_applicable') fail('contract benchmark requirement must be required or not_applicable');
-  return requirement;
-}
-
 export interface AcceptanceEvidence {
   readonly fingerprint: string;
-  readonly benchmark: string;
 }
 
 

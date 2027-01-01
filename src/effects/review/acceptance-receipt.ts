@@ -5,7 +5,7 @@ import { readReviewAdmissionSource, type ReviewAdmissionSource } from '../admiss
 import { gitSpawnSync } from '../git/runner';
 import { currentReadonlyObservation, rejectObservation, observationReadFileSync as readFileSync } from '../readonly-observation';
 import { existsSync, lstatSync, realpathSync, unlinkSync, writeFileSync } from 'fs';
-import { join, relative, resolve } from 'path';
+import { join, resolve } from 'path';
 import {
   PACKAGE_ROOT,
   readRegular,
@@ -150,11 +150,6 @@ type Options = {
   now?: () => Date;
 };
 
-type ProfileBenchmarkValidator = {
-  validateHarnessBenchmarkReport(reportPath: string, requireAuthoritative?: boolean): { authoritative: boolean };
-  reportByteBindingPath(reportPath: string): string;
-};
-
 function currentSubject(root: string, targetRef?: string, targetRevision?: string): ReviewSubject {
   const module = requireFromHelper(join(PACKAGE_ROOT, 'src/effects/review/diff-fingerprint.ts')) as typeof import('./diff-fingerprint');
   const reviewBase = module.resolvePolicyReviewBase(root);
@@ -191,7 +186,7 @@ export function inspectAcceptanceEvidence(args: {
   const allowed = admission.allowed_paths;
   if (subject.status !== 'ok') fail('current normalized review subject is unavailable');
   for (const path of subject.paths) if (!reviewAdmissionAllowsPath(allowed, path)) fail('admission Allowed Paths refuse reviewed path: ' + path);
-  if (currentReadonlyObservation()) rejectObservation('Bounded acceptance assessment and benchmark adapters are not available');
+  if (currentReadonlyObservation()) rejectObservation('Bounded acceptance assessment adapters are not available');
   const records = requireFromHelper(join(PACKAGE_ROOT, 'src/core/review/check-records.ts')) as typeof import('../../core/review/check-records');
   const core = requireFromHelper(join(PACKAGE_ROOT, 'src/core/review/change-assessment.ts')) as typeof import('../../core/review/change-assessment');
   const effects = requireFromHelper(join(PACKAGE_ROOT, 'src/effects/review/change-assessment.ts')) as typeof import('./change-assessment');
@@ -214,18 +209,9 @@ export function inspectAcceptanceEvidence(args: {
     packet = core.validateReviewSelectionPacketAgainstAssessment(evidence.selection_packet, recomputed.assessment);
   } catch (error) { fail('verification evidence change assessment is invalid: ' + (error as Error).message); }
   if (packet.status !== 'ready') fail('verification evidence change assessment packet is blocked');
-  let benchmark = 'not-applicable';
-  if (admission.benchmark === 'required') {
-    const validator = requireFromHelper(join(PACKAGE_ROOT, 'scripts/run-harness-profile-benchmark.ts')) as ProfileBenchmarkValidator;
-    const reportPath = readRegular(root, 'evals/harness/reports/profile-comparison.json', 'required benchmark report').path;
-    const validated = validator.validateHarnessBenchmarkReport(join(root, reportPath), true);
-    const binding = readRegular(root, relative(root, validator.reportByteBindingPath(join(root, reportPath))), 'benchmark byte binding');
-    benchmark = sha256Prefixed(binding.content);
-    if (!validated.authoritative) fail('required benchmark report is not authoritative');
-  }
   const results = report.results.map(result => ({ ...result, execution: result.execution === 'reused' ? 'executed' : result.execution }));
   const target = { campaign_sha256: report.target.campaign_sha256, admission_sha256: report.target.admission_sha256, grant_sha256: report.target.grant_sha256, plan_hash: report.target.plan_hash, snapshot_hash: report.target.snapshot_hash, tree_hash: report.target.tree_hash };
-  return { fingerprint: sha256Prefixed(stableJson({ execution: { ...report, target, results }, change_assessment: assessmentBasis, benchmark })), benchmark };
+  return { fingerprint: sha256Prefixed(stableJson({ execution: { ...report, target, results }, change_assessment: assessmentBasis })) };
 }
 
 function normalizedVerificationEvidence(verification: { path: string; content: string }, subject: ReviewSubject, root: string,
@@ -258,6 +244,7 @@ export function validateAcceptanceReceiptAgainstPolicy(
     if (receipt.protocol !== 4 || receipt.kind !== 'repo-harness-acceptance-receipt') {
       return no('receipt_protocol_kind', 'AcceptanceReceipt kind/protocol is invalid');
     }
+    if (Object.hasOwn(receipt, 'benchmark_evidence_sha256')) return no('receipt_protocol_kind', 'Retired benchmark receipt requires new owner admission and acceptance');
     try {
       validateRequiredCheckFailureEvidenceList(receipt.failures);
     } catch (error) {
@@ -277,7 +264,6 @@ export function validateAcceptanceReceiptAgainstPolicy(
     if (input.admission.goal.revision !== receipt.goal_sha256) return no('goal_fingerprint', 'AcceptanceReceipt goal is stale');
     if (unsafeRepoRelativePath(receipt.verification_file)) return no('verification_file_shape', 'AcceptanceReceipt verification_file is unsafe');
     if (!SHA256_PREFIXED_PATTERN.test(receipt.verification_evidence_sha256)) return no('verification_evidence_shape', 'AcceptanceReceipt verification_evidence_sha256 is invalid');
-    if (receipt.benchmark_evidence_sha256.trim() === '') return no('benchmark_evidence_present', 'AcceptanceReceipt benchmark_evidence_sha256 is required');
     if (!SHA256_PREFIXED_PATTERN.test(receipt.subject_sha256)) return no('subject_sha256_shape', 'AcceptanceReceipt subject_sha256 is invalid');
     if (receipt.subject_scope !== 'normalized-final-content') return no('subject_scope', 'AcceptanceReceipt subject scope is invalid');
     if (receipt.target_ref.trim() === '') return no('target_ref_present', 'AcceptanceReceipt target_ref is required');
@@ -425,7 +411,6 @@ function buildReceipt(
     goal_sha256: context.goal.revision,
     verification_file: context.verification.path,
     verification_evidence_sha256: context.evidence.fingerprint,
-    benchmark_evidence_sha256: context.evidence.benchmark,
     subject_sha256: context.subject.review_subject_sha256,
     subject_scope: context.subject.scope,
     target_ref: context.subject.target_ref,
@@ -680,7 +665,7 @@ function inspectAcceptanceBinding(args: AcceptanceBindingInput, current: ReturnT
   const diff = requireFromHelper(join(PACKAGE_ROOT, 'src/effects/review/diff-fingerprint.ts')) as typeof import('./diff-fingerprint');
   const base = diff.resolvePolicyReviewBase(root);
   if (!base.ok || base.targetRef !== receipt.target_ref) fail('AcceptanceReceipt target ref is stale against workflow policy');
-  if (args.evidence.fingerprint !== receipt.verification_evidence_sha256 || args.evidence.benchmark !== receipt.benchmark_evidence_sha256) fail('AcceptanceReceipt verification evidence is stale');
+  if (args.evidence.fingerprint !== receipt.verification_evidence_sha256) fail('AcceptanceReceipt verification evidence is stale');
   const verification = verificationReportFile(root, receipt.verification_file);
   const report = parseJsonText(verification.content, verification.path) as { target: { plan_hash: string; snapshot_hash: string } };
   const context = bindReviewAdmission(active.admission, {
@@ -813,9 +798,6 @@ export async function runAcceptanceReceiptCli(argv: string[], opts: Options = {}
     'campaign-id': option(argv, '--campaign-id', false), 'grant-sha256': option(argv, '--grant-sha256', false),
     'policy-sha256': option(argv, '--policy-sha256', false), actor: option(argv, '--actor', false),
   });
-  if (command === 'evidence-requirement') {
-    process.stdout.write(currentAdmission(root, authority).admission.benchmark); return 0;
-  }
   if (command === 'inspect-current') {
     const execution = requireFromHelper(join(PACKAGE_ROOT, 'src/effects/evidence/verification-execution.ts')) as typeof import('../evidence/verification-execution');
     const report = execution.evaluateAdmittedVerification({ repoRoot: root, authority });
