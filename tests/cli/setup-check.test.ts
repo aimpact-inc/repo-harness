@@ -15,15 +15,14 @@ import type { StatusReport } from '../../src/cli/commands/status';
 import { codexTarget } from '../../src/cli/installer/targets/codex';
 import { planAdoption } from '../../src/effects/adoption/plan';
 import { applyAdoptionPlan } from '../../src/effects/fs-transaction';
-import { RELEASED_PROJECT, writeTree } from '../helpers/upgrade-fixtures';
 import { renderGlobalRulesBlock, renderHarnessWorkflowBlock } from '../../src/cli/installer/global-context';
-import { legacySections } from '../../scripts/check-released-managed-values';
+import { legacySections } from '../helpers/released-sections';
 import { CLI_PORTS } from '../../src/cli/index';
 import { initGitRepo } from '../helpers/repo-fixture';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 
 const ROOT = join(import.meta.dir, '..', '..');
-const releasedTemplate = readFileSync(join(ROOT, 'tests/fixtures/global-rules/released-v0.41.0-template.md'), 'utf8').replace(/\r\n/g, '\n');
+const releasedTemplate = readFileSync(join(ROOT, 'tests/fixtures/global-rules/released-v0.46.0-template.md'), 'utf8').replace(/\r\n/g, '\n');
 const RELEASED_SECTIONS = new Map(legacySections(releasedTemplate.match(/```md\n([\s\S]*?)\n```/)![1]!));
 const CLI = join(ROOT, 'src/cli/index.ts');
 
@@ -223,41 +222,6 @@ describe('setup check command', () => {
     });
   });
 
-  test('prints one leftover summary without listing or changing retired bytes', () => {
-    withTempHome((home, repo) => {
-      const target = '.ai/harness/runs/.gitkeep';
-      initGitRepo(repo);
-      writeTree(repo, { [target]: RELEASED_PROJECT[target]! });
-      const report = runInitHook(CLI_PORTS.doctor, { cwd: repo, env: { ...process.env, HOME: home },
-        statusReport: baseStatusReport(), doctorReport: baseDoctorReport(), toolingReport: baseToolingReport() });
-      expect(formatInitHook(report)).toContain('1 leftovers (1 removable). Run: rh upgrade');
-      expect(formatInitHook(report)).not.toContain(target);
-      expect(readFileSync(join(repo, target), 'utf8')).toBe(RELEASED_PROJECT[target]!);
-    });
-  });
-  test('leaves operator-kept project items out of the leftover count and warns on an invalid decision file', () => {
-    withTempHome((home, repo) => {
-      const packet = '.ai/harness/handoff/resume.md';
-      const decisionsFile = join(repo, '.ai/harness/upgrade-decisions.json');
-      writeTree(repo, { [packet]: '# Resume\n' });
-      const run = (homeDir = home) => runInitHook(CLI_PORTS.doctor, { cwd: repo, env: { ...process.env, HOME: homeDir },
-        statusReport: baseStatusReport(), doctorReport: baseDoctorReport(), toolingReport: baseToolingReport() });
-      expect(run().leftovers).toEqual({ total: 0, removable: 0 }); // Outside a git repository cwd is no project.
-      initGitRepo(repo);
-      expect(run().leftovers).toEqual({ total: 1, removable: 0 });
-
-      const contentHash = `sha256:${new Bun.CryptoHasher('sha256').update(readFileSync(join(repo, packet))).digest('hex')}`;
-      writeFileSync(decisionsFile, JSON.stringify({ version: 1, decisions: [{ path: packet, decision: 'keep', contentHash }] }));
-      const kept = run();
-      expect(kept.leftovers).toEqual({ total: 0, removable: 0 });
-      expect(kept.checks.some((check) => check.id === 'legacy.upgrade-decisions')).toBe(false);
-
-      writeFileSync(decisionsFile, '{ not json');
-      const invalid = run();
-      expect(invalid.checks.find((check) => check.id === 'legacy.upgrade-decisions')?.status).toBe('warn');
-      expect(invalid.leftovers).toEqual({ total: 1, removable: 0 });
-    });
-  });
   test('flags a project host config only when it holds a repo-harness command', () => {
     withTempHome((home, repo) => {
       initGitRepo(repo);

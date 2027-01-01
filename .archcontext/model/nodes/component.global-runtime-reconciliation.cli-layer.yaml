@@ -19,7 +19,6 @@ source:
     - src/cli/commands/validators.ts
     - src/cli/commands/doctor.ts
     - src/cli/commands/setup-check.ts
-    - src/cli/commands/upgrade.ts
     - src/cli/commands/architecture-projection.ts
     - src/cli/commands/architecture-configuration.ts
   exclude:
@@ -28,7 +27,6 @@ source:
     - src/cli/commands/doctor.ts
     - src/cli/commands/global-runtime.ts
     - src/cli/commands/setup-check.ts
-    - src/cli/commands/upgrade.ts
     - src/cli/commands/validators.ts
     - src/cli/index.ts
     - src/cli/tty-prompt.ts

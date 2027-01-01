@@ -39,7 +39,6 @@ export { BUN_BOOTSTRAP_STEP, MIN_BUN_VERSION, bunVersionIsSupported } from './gl
 export { findInstalledPackageRoot, readPackageManifest, reconcileManagedArchctx, recordValue, verifyInstalledManagedRuntime } from './global-runtime/managed-runtime';
 export type { PackageManifest } from './global-runtime/managed-runtime';
 export { CANDIDATE_RECONCILE_STEP, reconciledByCandidate } from './global-runtime/candidate-handoff';
-export { updateLeftoverSummary, updateRegisteredUpgradeSummary } from './global-runtime/upgrade-summary';
 export { RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_PLUGIN_SKILLS_STEP, RETIRED_WAZA_HOST_SURFACES_STEP } from './global-runtime/retired-surfaces';
 export { GLOBAL_RULES_REFRESH_STEP, RUNTIME_IGNORE_RULES_STEP, configureProtectedHelperPlatform } from './global-runtime/host-setup';
 export { VERIFY_SEATS_CONFIG_STEP, removeBrainRootConfiguration } from './global-runtime/configuration';

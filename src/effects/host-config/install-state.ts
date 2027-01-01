@@ -90,8 +90,8 @@ export function enabledPlugins(state: Pick<RecordedInstallState, 'plugins'>): re
   return state.plugins.map(plugin => plugin.id);
 }
 
-function retiredInstallState(path: string, evidence: string, protocol?: number): InstallStateError {
-  return new InstallStateError('install_state_protocol_retired', path, upgradeFloorRefusal(evidence, PACKAGE_VERSION, true, protocol));
+function retiredInstallState(path: string, evidence: string): InstallStateError {
+  return new InstallStateError('install_state_protocol_retired', path, upgradeFloorRefusal(evidence, PACKAGE_VERSION));
 }
 
 function invalidInstallState(path: string, detail: string): InstallStateError {
@@ -135,7 +135,7 @@ function parseSelection(raw: unknown, ids: readonly PluginId[], path: string, la
 function parseSnapshot(raw: unknown, path: string, label: string): RecordedInstallSnapshot {
   if (!isRecord(raw)) throw invalidInstallState(path, `${label} is not an object`);
   if (typeof raw.protocol === 'number' && raw.protocol >= 1 && raw.protocol < INSTALL_STATE_PROTOCOL) {
-    throw retiredInstallState(path, `install state ${path} is protocol ${raw.protocol}`, raw.protocol);
+    throw retiredInstallState(path, `install state ${path} is protocol ${raw.protocol}`);
   }
   if (raw.protocol !== INSTALL_STATE_PROTOCOL) throw invalidInstallState(path, `${label} has unsupported protocol ${String(raw.protocol)}`);
   if (!isRecord(raw.core) || Object.keys(raw.core).join(',') !== 'version' || typeof raw.core.version !== 'string' || !RELEASE_VERSION.test(raw.core.version)) {

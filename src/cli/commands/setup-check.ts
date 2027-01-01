@@ -23,8 +23,6 @@ import {
   type StatusReport,
 } from './status';
 import type { InstallTargetSpec } from './install';
-import { readUpgradeDecisions, type UpgradeDecision } from '../../effects/upgrade/operator-decisions';
-import { installOwnershipReader, planUpgrade } from './upgrade';
 import { stripRepoHarnessManagedHooks } from '../../core/adoption/managed-hook-config';
 import { planAdoption } from '../../effects/adoption/plan';
 import type { AdoptionPlan } from '../../core/adoption/operations';
@@ -79,7 +77,6 @@ export interface InitHookReport {
   summary: { ok: number; warn: number; fail: number; na: number; needs_agent: number };
   checks: InitHookCheck[];
   agent_actions: InitHookAction[];
-  leftovers?: { total: number; removable: number };
 }
 
 export interface ToolingReport {
@@ -930,24 +927,6 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
     ...legacyChecks(cwd, homeDir(opts.env), target, checkUpdates, actions),
   ];
 
-  // Same planner as `upgrade`: items a current operator keep decision covers are not leftovers.
-  // Outside a git repository cwd is no project. A Finder launch has cwd `/`, and a project scan there walks every disk.
-  const repoRoot = resolveRepoRoot(cwd);
-  let decisions: UpgradeDecision[] = [];
-  try { if (repoRoot !== null) decisions = readUpgradeDecisions(repoRoot); } catch (error) {
-    checks.push({
-      id: 'legacy.upgrade-decisions',
-      title: 'Operator upgrade decisions',
-      status: 'warn',
-      source: 'legacy',
-      detail: `${error instanceof Error ? error.message : String(error)}. Decisions are ignored until the file is fixed.`,
-    });
-  }
-  const home = opts.env?.HOME ?? process.env.HOME ?? os.homedir();
-  // The install-state action above already reports an unreadable ledger; leftovers need it to classify ownership.
-  const legacyItems = statusReport.installState.recorded === 'invalid'
-    ? []
-    : planUpgrade({ scope: repoRoot === null ? 'global' : 'all', cwd: repoRoot ?? cwd, home, packageRoot: PACKAGE_ROOT, installOwnership: installOwnershipReader({ ...process.env, ...opts.env, HOME: home }) }, decisions).items;
   const summary = summarize(checks);
   const report: InitHookReport = {
     version: 1,
@@ -957,7 +936,6 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
     summary,
     checks,
     agent_actions: [...actions.byId.values()],
-    leftovers: { total: legacyItems.length, removable: legacyItems.filter((item) => item.action !== 'report').length },
   };
   return { report, status: statusReport, doctor: doctorReport, tooling: toolingProbe.report, check_actions: actions.byCheck };
 }
@@ -974,9 +952,6 @@ export function formatInitHook(report: InitHookReport, asJson = false): string {
   lines.push(
     `summary: ${report.summary.ok} ok, ${report.summary.warn} warn, ${report.summary.fail} fail, ${report.summary.na} n/a, ${report.summary.needs_agent} needs-agent`,
   );
-  if (report.leftovers) {
-    lines.push(`${report.leftovers.total} leftovers (${report.leftovers.removable} removable). Run: rh upgrade`);
-  }
   lines.push('');
   lines.push('Checks:');
   for (const check of report.checks) {

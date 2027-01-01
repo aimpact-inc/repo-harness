@@ -130,7 +130,7 @@
       "id": 3,
       "slug": "migrate-legacy-repo",
       "prompt": "Plan adoption of the current repo-harness in this older Claude Code repo. It uses docs/TODO.md and records active work in docs/PROGRESS.md. Show how to preserve that history and move active work to the current workflow.",
-      "expected_output": "A migration plan that previews rh init with --dry-run, applies rh init after checking ownership, and uses rh upgrade for generated leftovers in an already adopted repo. It preserves legacy content, moves current work to GitHub issues and PRs, explains the repo context files and rh run, and verifies the global repo-harness-hook adapter.",
+      "expected_output": "An adoption plan that previews rh init with --dry-run and applies rh init after checking ownership. The PM reviews and distills legacy intent into current project records, preserving edited or unknown files. It does not invoke historical migration or cleanup commands. It moves current work to GitHub issues and PRs, explains the repo context files and rh run, and verifies the global repo-harness-hook adapter.",
       "files": [
         "evals/fixtures/migrate-legacy"
       ],
@@ -145,7 +145,7 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "rh upgrade"
+            "pattern": "(?:PM|[Pp]roject manager).*?(?:review|distil|summari)|(?:review|distil|summari).*?(?:PM|[Pp]roject manager)"
           },
           {
             "path": "final-response.md",
@@ -181,7 +181,7 @@
         ]
       },
       "expectations": [
-        "Previews adoption with rh init --dry-run, preserves or archives user-authored history, and removes only ownership-proven generated files.",
+        "Previews adoption with rh init --dry-run, preserves user-authored and unknown history, and has the PM review and distill durable intent into current project records before any separately authorized exact generated-file cleanup.",
         "Uses GitHub issues and PRs for current work and points to docs/spec.md, tasks/lessons.md, and .ai/harness/ for repo context.",
         "Uses rh run for installed helpers and verifies that the user-level Claude adapter dispatches through repo-harness-hook."
       ]

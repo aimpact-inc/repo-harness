@@ -340,7 +340,7 @@ unique. Each plugin version equals the core version. `selection` is required:
 `local`: releases before the cloud profile wrote none. The key does not change
 the protocol, because parents and candidates from 0.35.2 on hand off the same
 protocol 5 file and ignore the key. Any other shape fails
-with `install_state_invalid`. An older protocol, or a version before 0.38.0,
+with `install_state_invalid`. An older protocol, or a version before 0.46.0,
 fails with `install_state_protocol_retired` (see "Oldest direct upgrade").
 
 Host path ownership lives in the host-config ledger
@@ -372,14 +372,9 @@ The ledger never records a shared config file as a whole file. Each recorded
 host (`codex`, `claude`, `antigravity`) passes install and update only when its
 ledger carries `codegraph_retired.<host>` and holds no intact `rh`-recorded
 architecture MCP or permission entry; an unmarked host or a host with an intact
-or unmigrated record fails closed before any write and directs the user to
-install `0.40.2` (`bun add -g repo-harness@0.40.2 --no-cache`) and run
-`rh update --version 0.40.2` (or `rh install --no-cli` then
-`rh update --version 0.40.2` for adapter-only Codex/Claude installs without
-install-state, or `rh update --target antigravity` for Antigravity-only
-installs) first. When a recorded root config file (such as `~/.claude.json`) is
-absent or a dangling symlink, repair or remove any dangling symlink and run
-`rh config restore <path>` on `0.40.2` before `rh update --version 0.40.2`.
+or unmigrated record fails closed before any write. Preserve the existing host
+and project data and review the recorded configuration paths before a fresh
+install in a clean host environment. No historical bridge runs.
 
 Install and benchmark transactions must bind `BUN_INSTALL` to the selected
 host home. `HOME` alone does not isolate the Bun global install when the
@@ -392,7 +387,7 @@ global package.
 |---|---|---|
 | `install_state_missing` | `update` found no install state. | `rh install` |
 | `install_state_home_missing` | Neither `HOME` nor `USERPROFILE` is an absolute path, so a command that needs the install selection cannot read it. `--version` and `--help` still run. | Set `HOME` (or `USERPROFILE` on Windows) to an absolute path. |
-| `install_state_protocol_retired` | A release before 0.38.0 wrote the state. | The bridge release (see "Oldest direct upgrade"). |
+| `install_state_protocol_retired` | A release before 0.46.0 wrote the state. | A fresh install in a clean host environment. |
 | `install_state_invalid` | Malformed state, unknown plugin id, wrong version, or invalid `selection` or `profile`. | `rh install --state` |
 | `install_plugin_unknown` | `--plugins` names an unknown id. | Use an id from the table above. |
 | `install_plugin_unavailable` | An explicit plugin is unavailable (no host program, or no host for its skills in the target), or `context.capability_source: archcontext` without `architecture`. | Install the host program, choose a target with its host, or drop the plugin. |
@@ -403,53 +398,20 @@ global package.
 
 ## Oldest Direct Upgrade
 
-0.38.0 is the oldest installation that this package upgrades directly. An
-installation is older when one of these is true:
+0.46.0 is the oldest installation supported by the current install/update
+chain. An installation is unsupported when its recorded version is older, its
+install state or ledger uses protocol 1 to 4, or a retired ownership receipt
+contains an active or interrupted configuration change.
 
-- The install state is protocol 1 to 4, or its version is before 0.38.0.
-- A host-config or repository ledger is protocol 1 to 4.
-- `~/.repo-harness/agent-fleet-user-managed.json` exists.
-- `~/.repo-harness/configuration-restore.json` has an active or interrupted change.
+The current commands stop before writing and require a fresh install in a clean
+host environment. Preserve existing data and configuration; there is no
+automatic migration and no bridge release. A versionless adapter-only protocol 5
+ledger cannot establish the version of its writer; recorded ownership and
+retirement checks still apply.
 
-`install`, `update`, `upgrade`, `uninstall`, `config restore` and `config gc`
-then stop before any write and print both commands:
-
-```bash
-bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2
-bun add -g repo-harness@<version> --no-cache && rh update
-```
-
-On a host with no install state, for example one that has only an old repository
-ledger, the first command has one more step, because `rh update` of 0.40.2 needs a
-recorded installation:
-
-```bash
-bun add -g repo-harness@0.40.2 --no-cache && rh install --no-cli && rh update --version 0.40.2
-```
-
-0.40.2 is the bridge because it reads the older records and also retires the
-CodeGraph host configuration, which hosts from 0.38.0 to 0.40.1 need too. It
-does not read a protocol 1 or 2 state, so the message puts these steps first:
-
-- Protocol 2 (0.11.1 to 0.25.3): `bun add -g repo-harness@0.25.4 --no-cache && repo-harness update --version 0.25.4`.
-- Protocol 1: `bun add -g repo-harness@0.25.3 --no-cache`, then its protocol 1
-  migration (`repo-harness install --help` in 0.25.3 names it), then the
-  protocol 2 step.
-
-For an interrupted configuration change, 0.40.2 names each fragment to restore.
-Restore it, remove its entry from the `pending` block, and run the command again.
-
-An adapter-only host has no install state, and its ledger records no version. An
-adapter-only installation of 0.37.x has the same protocol 5 ledger as 0.38.0, so
-the check cannot refuse it, and this release treats it as current.
-
-A repository records no version, so `rh upgrade` cannot refuse an old
-repository. A leftover that only a release before 0.38.0 wrote stays in place, and
-`rh upgrade` does not list it. A file that 0.38.0 or later wrote with the same bytes
-is still a known leftover. To clean older repositories, preview and apply `rh upgrade
---registered` with 0.44.1 before you update to a later release. That command skips a
-repository that has changed or untracked files or is not on its default branch, and
-names the reason. Clean that repository first, then run the command again.
+Do not scan historical release recipes to infer ownership in a project. The PM
+reviews historical project data and distils important intent before any exact
+generated-file retirement. User-edited and unverified data stays.
 
 A source `git revert` does not restore a user's ledger.
 

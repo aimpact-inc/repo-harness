@@ -357,7 +357,7 @@ describe('retention command', () => {
       [DEFAULT_ARCHIVE_ROOT, 'delete'],
       ['.ai/harness/runs/hook-events.jsonl', 'rotate'],
       ['~/.repo-harness/packages', 'rotate'],
-      ['~/.repo-harness/upgrade-cleanup.log.jsonl', 'rotate'],
+      ['~/.repo-harness/upgrade-cleanup.log.jsonl', 'keep'],
       ['.ai/harness/runs/task-agents', 'keep'],
       ['.ai/harness/runs/task-workspaces', 'keep'],
       ['{common}/repo-harness/task-inbox/v2', 'keep'],

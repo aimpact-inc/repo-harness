@@ -11,8 +11,6 @@ import { isRepoHarnessSourceCheckout } from "../../src/effects/source-checkout";
 import { applyAdoptionPlan } from "../../src/effects/fs-transaction";
 import type { AdoptionOperation, AdoptionPlan } from "../../src/core/adoption/operations";
 import { planRepoAdoption, renderApplyReport, runAdoptionApply, runAdoptionPlan } from "../../src/cli/commands/adoption-plan";
-import { runUserUninstall } from "../../src/cli/installer/uninstall";
-import { runUpgrade } from "../../src/cli/commands/upgrade";
 import { readLedger, vaultPath } from "../../src/effects/host-config/store";
 import { repositoryConfigPaths, resolveHostConfigRepository } from "../../src/effects/host-config/repository";
 import { runConfigRestore } from "../../src/cli/commands/config";
@@ -203,7 +201,7 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test.each(["init", "upgrade"] as const)("%s replaces only a balanced ignore block and restore copies later edits", (command) => {
+  test("init replaces only a balanced ignore block and restore copies later edits", () => {
     const repo = realpathSync(tempRepo());
     const env = { ...process.env, HOME: tempDir() };
     try {
@@ -217,10 +215,7 @@ describe("canonical adoption plan", () => {
       writeFileSync(join(repo, "CLAUDE.md"), "User guide\n");
       const run = (apply: boolean) => {
         const options = { repo, mode: "standard" as const, env };
-        if (command === "init") return (apply ? runAdoptionApply(options) : runAdoptionPlan(options)).output;
-        const result = runUpgrade({ cwd: repo, env, scope: "project", apply });
-        expect(result.error).toBeUndefined();
-        return result.ignoreNotice ?? "";
+        return (apply ? runAdoptionApply(options) : runAdoptionPlan(options)).output;
       };
       expect(run(false)).toContain("would replace edited repo-harness generated-runtime");
       expect(readFileSync(path, "utf8")).toBe(original);
@@ -242,8 +237,7 @@ describe("canonical adoption plan", () => {
       expect(readFileSync(join(repo, "CLAUDE.md"), "utf8")).toBe("User guide\n");
       const edited = expected.replace("node_modules/", "mine-again/");
       writeFileSync(path, edited);
-      const restore = (dryRun: boolean) => command === "init" ? runConfigRestore(env, path, { repo, dryRun })
-        : runUserUninstall({ target: "both", env, withRepositories: true, dryRun });
+      const restore = (dryRun: boolean) => runConfigRestore(env, path, { repo, dryRun });
       expect(restore(true).lines.join("\n")).toContain("would remove edited repo-harness generated-runtime");
       expect(readFileSync(path, "utf8")).toBe(edited);
       expect(readLedger(paths).recovery).toHaveLength(1);
@@ -338,7 +332,7 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test("untracked files do not change the init plan, and only a tracked retired placeholder is retired", () => {
+  test("old tracked and untracked placeholders never authorize retirement during init", () => {
     const repo = tempRepo();
     const home = tempDir();
     const linked = join(home, "clean-worktree");
@@ -365,13 +359,13 @@ describe("canonical adoption plan", () => {
       for (const path of placeholders) expect(leftovers.find((item) => item.path === join(repo, path))?.action).toBe("remove");
 
       git("add", "-f", "--", ...placeholders);
-      const retirements = placeholders.flatMap((path) => [["remove", path], ["gitUntrack", path]]);
-      expect(planned(repo).slice(1)).toEqual(retirements);
+      expect(planned(repo)).toEqual([["writeFile", ".ai/context/capabilities.json"]]);
+      expect(planAdoption({ repoRoot: repo, mode: "standard", env }).warnings.some(warning => warning.code === "historical-content-review")).toBe(true);
       // rh run from a Git hook inherits GIT_DIR; the plan still reads the index of its own repository.
       const other = tempRepo();
       const inherited = process.env.GIT_DIR;
       process.env.GIT_DIR = join(other, ".git");
-      try { expect(planned(repo).slice(1)).toEqual(retirements); }
+      try { expect(planned(repo)).toEqual([["writeFile", ".ai/context/capabilities.json"]]); }
       finally {
         if (inherited === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = inherited;
         cleanup(other);
@@ -382,12 +376,11 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test("init and upgrade cover a dropped ignore rule in the exclude file first, and stop when they cannot", () => {
+  test("init covers a dropped ignore rule in the exclude file first, and stop when they cannot", () => {
     const end = "\n# END: repo-harness generated-runtime";
     const released = RELEASED_PROJECT[".gitignore"]!.replace(end, `\n\n# Retired runtime state that still exists; rh upgrade lists these files\ntasks/current.md${end}`);
     const init = (repo: string, env: NodeJS.ProcessEnv) => runAdoptionApply({ repo, mode: "standard", explicitRepo: true, env }).report.errors?.[0]?.message;
-    const upgrade = (repo: string, env: NodeJS.ProcessEnv) => runUpgrade({ cwd: repo, home: env.HOME!, env, scope: "project", apply: true }).error;
-    for (const refresh of [init, upgrade]) {
+    for (const refresh of [init]) {
       for (const refused of [false, true]) {
         const repo = tempRepo();
         const home = tempDir();
@@ -473,7 +466,7 @@ describe("canonical adoption plan", () => {
     } finally { cleanup(repo); }
   });
 
-  test("init retires unchanged files of an older release and leaves host hook files; rh config restore --repo takes back what init wrote", () => {
+  test("init preserves unchanged files of an older release and leaves host hook files; rh config restore --repo takes back what init wrote", () => {
     const repo = tempRepo();
     const home = tempDir();
     try {
@@ -486,7 +479,7 @@ describe("canonical adoption plan", () => {
       const init = runAdoptionApply({ repo, mode: "standard", explicitRepo: true, env }).report;
       expect(init.ok, JSON.stringify(init.errors)).toBe(true);
       expect(renderApplyReport(init)).toContain(`[init] warning(medium): Preserving ${modified}: `);
-      expect(existsSync(join(repo, retired))).toBe(false);
+      expect(readFileSync(join(repo, retired), "utf8")).toBe(RELEASED_PROJECT[retired]!);
       for (const [path, bytes] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(bytes);
       expect(readdirSync(join(home, ".repo-harness/config/repos"))).toHaveLength(1);
 
@@ -505,9 +498,9 @@ describe("canonical adoption plan", () => {
         expect(runConfigRestore(env, undefined, { repo: other })).toMatchObject({ exitCode: 2, json: { error: `rh records no repository file for ${realpathSync(other)}` } });
       } finally { cleanup(other); }
 
-      // The same restore takes back every file that init created (#2903); a retired file holds proved rh bytes and has no undo.
+      // Restore takes back only what init wrote; older files are unchanged.
       expect(existsSync(join(repo, ".ai/harness/policy.json"))).toBe(false);
-      expect(existsSync(join(repo, retired))).toBe(false);
+      expect(readFileSync(join(repo, retired), "utf8")).toBe(RELEASED_PROJECT[retired]!);
       for (const [path, bytes] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(bytes);
       expect(stagedBackupPaths(repo)).toEqual([]);
     } finally {
@@ -547,7 +540,7 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test("cleanup removes released copies and keeps every file that the repository changed", () => {
+  test("init keeps historical generated copies and every modified file", () => {
     const repo = tempRepo();
     const write = (path: string, content: string) => {
       mkdirSync(dirname(join(repo, path)), { recursive: true });
@@ -598,8 +591,12 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
 
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
       const removed = () => plan.operations.filter((operation) => operation.kind === "remove").map((operation) => operation.path).sort();
-      expect(removed()).toEqual([".ai/context/context-map.json", ".ai/harness/runs/.gitkeep", "docs/reference-configs/design-options.md"]);
+      expect(removed()).toEqual([]);
+      expect(plan.warnings.some(warning => warning.code === "historical-content-review")).toBe(true);
       expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
+      expect(readFileSync(join(repo, ".ai/context/context-map.json"), "utf8")).toBe(generatedMap);
+      expect(readFileSync(join(repo, ".ai/harness/runs/.gitkeep"), "utf8")).toBe("");
+      expect(readFileSync(join(repo, "docs/reference-configs/design-options.md"), "utf8")).toBe(stub("design-options").replaceAll("\n", "\r\n"));
       for (const [path, content] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(content);
       expect(existsSync(join(repo, ".ai/context/capability-source-map.json"))).toBe(true);
       expect(existsSync(join(repo, "deploy/env/.gitkeep"))).toBe(true);
@@ -728,7 +725,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
     }
   });
 
-  test.each([false, true])("init, upgrade and reinit never generate or remove a former marker (existing=%s)", (existing) => {
+  test.each([false, true])("init and reinit never generate or remove a former marker (existing=%s)", (existing) => {
     const repo = realpathSync(tempRepo());
     const home = tempDir();
     const env = cleanGitEnv(home);
@@ -744,8 +741,6 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
       const policy = join(repo, ".ai/harness/policy.json");
       const content = readFileSync(policy, "utf8");
       expect(existsSync(marker)).toBe(existing);
-      const upgrade = runUpgrade({ cwd: repo, home, env, scope: "project", apply: true });
-      expect(upgrade.exitCode, upgrade.error).toBe(0);
       expect(runAdoptionApply(options).report.ok).toBe(true);
       expect(readFileSync(policy, "utf8")).toBe(content);
       expect(existsSync(marker)).toBe(existing);
@@ -1003,6 +998,14 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
     }
   });
 
+  function authorizedRetirementFixture(repo: string): AdoptionPlan {
+    const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
+    const expectedContentHash = `sha256:${createHash("sha256").update(readFileSync(join(repo, RETIRED_FILE))).digest("hex")}`;
+    return { ...plan, operations: [...plan.operations,
+      { id: "fixture-remove", kind: "remove", path: RETIRED_FILE, reason: "Authorized fixture", risk: "medium", status: "planned", expectedContentHash },
+      { id: "fixture-untrack", kind: "gitUntrack", path: RETIRED_FILE, reason: "Authorized fixture index", risk: "medium", status: "planned" }] };
+  }
+
   test("a successful run keeps a retired file and its index entry when the index holds a staged user edit", () => {
     const repo = tempRepo();
     try {
@@ -1014,7 +1017,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
       const git = (...args: string[]) => spawnSync("git", args, { cwd: repo, encoding: "utf-8" }).stdout;
       const stagedEntry = git("ls-files", "--stage", "--", RETIRED_FILE);
 
-      const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER);
+      const apply = applyAdoptionPlan(authorizedRetirementFixture(repo), LEDGER);
       expect(apply.ok).toBe(true);
       expect(apply.results.filter((result) => result.path === RETIRED_FILE).map((result) => [result.kind, result.status, Boolean(result.kept)]))
         .toEqual([["remove", "skipped", true], ["gitUntrack", "skipped", true]]);
@@ -1038,7 +1041,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
       const stagedEntry = git("ls-files", "--stage", "--", RETIRED_FILE);
       const stagedBytes = git("show", `:${RETIRED_FILE}`);
 
-      const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
+      const plan = authorizedRetirementFixture(repo);
       // The last write fails: its parent is a file that the run wrote just before it.
       const failing = { ...plan, operations: [...plan.operations, writeOperation("blocker", "file in the way\n"), writeOperation("blocker/nested.txt", "never written\n")] };
       const apply = applyAdoptionPlan(failing, LEDGER);
@@ -1064,7 +1067,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
 
     function expectRefusedBeforeMutation(repo: string, git: (...args: string[]) => ReturnType<typeof spawnSync>, message: string): void {
       const indexBefore = git("ls-files", "--stage", "--", RETIRED_FILE).stdout;
-      const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER);
+      const apply = applyAdoptionPlan(authorizedRetirementFixture(repo), LEDGER);
       expect(apply.ok).toBe(false);
       expect(apply.results.find((result) => result.kind === "gitUntrack" && result.path === RETIRED_FILE)?.error).toContain(message);
       expect(existsSync(join(repo, RETIRED_FILE))).toBe(true);
@@ -1400,7 +1403,7 @@ describe("documentation language policy datum", () => {
     }
   }, 60_000);
 
-  test("only upgrade can retire released root rules, even when HEAD holds each copy", () => {
+  test("init preserves older root rules even when HEAD holds each copy", () => {
     const repo = tempRepo();
     try {
       const names = ["CLAUDE.md", "AGENTS.md", "GEMINI.md"];

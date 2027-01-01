@@ -30,8 +30,6 @@ export interface LeftoverItem {
   readonly reason?: string;
   /** A notice only: the preview exit code and the pending state leave it out. */
   readonly advisory?: true;
-  /** Set only by upgrade operator decisions; the inventory itself never writes it. */
-  readonly operatorDecision?: { readonly decision: 'keep' | 'remove'; readonly status: 'applied' | 'stale' | 'rejected' };
 }
 
 export interface LegacyInventoryOptions {
@@ -42,7 +40,7 @@ export interface LegacyInventoryOptions {
   readonly packageRoot: string;
   /**
    * The ledger's path records as a lookup by path, read at the CLI boundary.
-   * It is a function because an upgrade run refreshes records between its plans.
+   * Inventory reads current ownership records before classifying paths.
    */
   readonly installOwnership: () => OwnedPathLookup;
 }
@@ -247,7 +245,7 @@ function classifyGeneratedShape(root: string, path: string, contractPath: string
   if (!generated) throw new Error(`no generated shape for ${contractPath}`);
   const bytes = readFileSync(path);
   const text = bytes.toString('utf8');
-  if (!Buffer.from(text).equals(bytes) || !generated(text, root)) return { ownership: 'unowned', proof: null, reason: 'No reader uses this file, and it holds content that rh did not generate. Move the content, then record upgrade decide --remove or --keep.' };
+  if (!Buffer.from(text).equals(bytes) || !generated(text, root)) return { ownership: 'unowned', proof: null, reason: 'No reader uses this file, and it holds content that rh did not generate. Preserve for PM review; historic generation is not a current deletion authority.' };
   const entry = stat(path);
   const clean = entry?.isFile() && entry.nlink === 1 && restorableTrackedFile(root, contractPath, bytes, Number(entry.mode));
   return clean
@@ -494,7 +492,7 @@ function scanRetiredCliCalls(root: string, add: AddItem): void {
     const lines = readFileSync(path, 'utf8').split('\n').flatMap((line, index) => namesRetiredCli(line) ? [index + 1] : []);
     if (lines.length === 0) continue;
     add({ location: 'project', surface: 'file', path, retiredBy: 'retired-cli-command', ownership: 'unowned', proof: null, action: 'report', advisory: true,
-      reason: `Line ${lines.join(', ')} names ${RETIRED_CLI_NAME}; change each line that calls it to ${CLI_NAME}. Upgrade does not edit this file.` });
+      reason: `Line ${lines.join(', ')} names ${RETIRED_CLI_NAME}; change each line that calls it to ${CLI_NAME}. The inventory does not edit this file.` });
   }
 }
 
@@ -592,7 +590,7 @@ export function retiredRuntimeRuleFiles(repoRoot: string, rule: string): string[
 /** Fail closed: an unreadable directory counts as user content. */
 function directoryHasOtherEntries(directory: string, ownName: string): boolean {
   try {
-    // The upgrade holds a per-target lock beside the file while it re-plans.
+    // The transaction may hold a per-target lock beside the file.
     const ownLock = `${ownName}.repo-harness.lock`;
     return readdirSync(directory).some((name) => name !== ownName && name !== ownLock);
   } catch {
@@ -711,7 +709,7 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
         const path = resolve(root, file);
         add({ location: 'project', surface: stat(path)?.isSymbolicLink() ? 'symlink' : 'file', path, retiredBy: 'retired-runtime-ignore-rule',
           ownership: 'unowned', proof: null, action: 'report',
-          reason: `Retired runtime state. The runtime-state block of .git/info/exclude ignores ${rule}; record upgrade decide --remove or --keep.` });
+          reason: `Retired runtime state. The runtime-state block of .git/info/exclude ignores ${rule}; preserve for PM review.` });
       }
     }
   }
@@ -731,9 +729,4 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
   const visible = preserved.filter((item) => !directories.some((directory) => directory.location === item.location
     && item.path.startsWith(`${directory.path}${sep}`)));
   return { items: visible.sort((left, right) => `${left.location}:${left.surface}:${left.path}`.localeCompare(`${right.location}:${right.surface}:${right.path}`)) };
-}
-
-export function formatLegacyLeftoverSummary(plan: { readonly items: readonly LeftoverItem[] } | readonly LeftoverItem[]): string {
-  const items = Array.isArray(plan) ? plan as readonly LeftoverItem[] : (plan as { readonly items: readonly LeftoverItem[] }).items;
-  return `${items.length} leftovers (${items.filter((item) => item.action !== 'report').length} removable). Run: rh upgrade`;
 }

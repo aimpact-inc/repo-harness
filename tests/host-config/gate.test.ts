@@ -96,7 +96,7 @@ test('an install-owned whole path refuses every gate operation and stays in the 
       () => f.gate().recorded(f.a),
       () => openHostConfigGate({ env: { HOME: f.home }, preview: true }).recorded(f.a),
       () => f.gate().apply([f.change(f.b, 'off')]),
-    ]) expect(operation).toThrow(`is protocol ${protocol}, so this installation is older than 0.38.0`);
+    ]) expect(operation).toThrow(`is protocol ${protocol}, so this installation is older than 0.46.0`);
     expect(readFileSync(join(f.root, 'ledger.json'), 'utf8')).toBe(old);
   }
 });

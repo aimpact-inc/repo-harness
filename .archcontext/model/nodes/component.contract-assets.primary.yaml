@@ -7,13 +7,12 @@ parent: capability.workflow-engine.contract-assets
 layer: scripts
 summary: "Holds the package workflow contract and the capability context files, and loads the contract fail closed."
 responsibilities:
-  - "Keep assets/workflow-contract.v1.json as the only inventory of helpers, legacy paths and upgrade actions."
+  - "Keep assets/workflow-contract.v1.json as the only inventory of helpers and read-only historical review candidates."
   - Keep .ai/harness/policy.json as the one tracked harness file and the opt-in marker.
   - Load the contract from the package or an explicit source checkout and reject unsafe helper entries.
   - Check the agent context files.
-  - "Rebuild assets/released-managed-values.v1.json from the release tags and fail on drift."
+  - "Retain assets/released-managed-values.v1.json as the fixed 0.46.0 ownership proof, not a history replay."
 source:
   include:
     - scripts/workflow-contract.ts
     - scripts/check-context-*
-    - scripts/check-released-managed-values.ts

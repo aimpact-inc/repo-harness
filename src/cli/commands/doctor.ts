@@ -544,7 +544,7 @@ export function checkSkillProjection(target: DoctorTarget = 'both', env: NodeJS.
     const contract = parseJsonText(fs.readFileSync(contractPath, 'utf8'), contractPath) as Record<string, unknown>;
     for (const field of ['installedCopyExcludes', 'installedCopyIncludes']) {
       if (sourceRoot !== PACKAGE_ROOT && contract[field] === undefined) {
-        return { id, describe, status: 'warn', detail: `global package contract at ${contractPath} lacks ${field}; run: rh update; then run: rh upgrade` };
+        return { id, describe, status: 'warn', detail: `global package contract at ${contractPath} lacks ${field}; run: rh update` };
       }
     }
     if (!Array.isArray(contract.installedCopyExcludes) || !contract.installedCopyExcludes.every((value: unknown) => typeof value === 'string')) {
@@ -791,14 +791,13 @@ export function checkCodegraphRetirement(
         : { id, describe, status: 'na', detail: 'no installed hosts in scope' };
     }
     if (issues.length > 0) {
-      const failingHosts = [...new Set(issues.map((issue) => issue.host))];
       const missing = issues.filter((issue) => issue.reason === 'missing_marker').map((issue) => issue.host);
       const other = issues.filter((issue) => issue.reason !== 'missing_marker').map((issue) => issue.detail);
       const parts = [
         ...(missing.length > 0 ? [`missing retirement marker for: ${missing.join(', ')}`] : []),
         ...other,
       ];
-      const remedy = formatCodegraphRecoveryAction(failingHosts, installed !== null, recoveryHints);
+      const remedy = formatCodegraphRecoveryAction(recoveryHints);
       return { id, describe, status: 'warn', detail: `${parts.join('; ')}; ${remedy}` };
     }
     const retired = ledger.codegraph_retired!;

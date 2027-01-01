@@ -979,7 +979,7 @@ describe("install-agent-fleet", () => {
     }
   }, 30_000);
 
-  test("unrecorded 0.39.2 renders back up changed roles in the vault, restore original bytes on revert, and leave unchanged targets unrecorded", () => {
+  test("unrecorded 0.46.0 renders back up changed roles in the vault, restore original bytes on revert, and leave unchanged targets unrecorded", () => {
     const { root, home } = setupFakeHome("install-agent-fleet-unrecorded-released");
     try {
       const claudeDir = join(home, ".claude/agents");
@@ -991,39 +991,45 @@ describe("install-agent-fleet", () => {
         expect(res.status, res.stderr.toString()).toBe(0);
         return Buffer.from(res.stdout);
       };
-      const original0392 = new Map<string, Buffer<ArrayBuffer>>();
+      const original046 = new Map<string, Buffer<ArrayBuffer>>();
       for (const agent of AGENTS) {
         const claudeTarget = join(claudeDir, `${agent}.md`);
         const codexTarget = join(codexDir, `${agent}.toml`);
-        const claudeBytes = gitBlob(`v0.39.2:agents/fleet/${agent}.md`);
-        const codexBytes = gitBlob(`v0.39.2:.codex/agents/${agent}.toml`);
-        original0392.set(claudeTarget, claudeBytes);
-        original0392.set(codexTarget, codexBytes);
+        const claudeBytes = gitBlob(`v0.46.0:agents/fleet/${agent}.md`);
+        const codexBytes = gitBlob(`v0.46.0:.codex/agents/${agent}.toml`);
+        original046.set(claudeTarget, claudeBytes);
+        original046.set(codexTarget, codexBytes);
         writeFileSync(claudeTarget, claudeBytes);
         writeFileSync(codexTarget, codexBytes);
       }
       expect(readPathRecords({ HOME: home })).toEqual({});
+      const next = join(root, "next");
+      cpSync(FLEET_SOURCE_DIR, next, { recursive: true });
+      const nextExplorer = join(next, "explorer.md");
+      writeFileSync(nextExplorer, readFileSync(nextExplorer, "utf8").trimEnd() + "\nUpdated role instruction.\n");
 
-      const res = runInstaller(home, FLEET_SOURCE_DIR);
+      const res = runInstaller(home, next);
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
       expect(res.stdout).toContain("[fleet] claude/explorer.md: installed");
-      for (const agent of AGENTS) expect(res.stdout).toContain(`[fleet] codex/${agent}.toml: installed`);
+      expect(res.stdout).toContain("[fleet] codex/explorer.toml: installed");
+      for (const agent of AGENTS.filter(agent => agent !== "explorer")) expect(res.stdout).toContain(`[fleet] codex/${agent}.toml: up-to-date`);
       expect(res.stdout).toContain("[fleet] claude/deep-reasoner.md: up-to-date");
       expect(res.stdout).toContain("[fleet] claude/harness-evaluator.md: up-to-date");
 
-      const changedTargets = [join(claudeDir, "explorer.md"), ...AGENTS.map(agent => join(codexDir, `${agent}.toml`))];
+      const changedTargets = [join(claudeDir, "explorer.md"), join(codexDir, "explorer.toml")];
       const records = readPathRecords({ HOME: home });
       expect(Object.keys(records)).toHaveLength(changedTargets.length);
       const vault = hostConfigPaths({ HOME: home }).vault;
       for (const agent of AGENTS) {
         const claudeTarget = join(claudeDir, `${agent}.md`);
         const codexTarget = join(codexDir, `${agent}.toml`);
-        expect(readFileSync(claudeTarget, "utf-8")).toBe(readFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), "utf-8"));
-        expect(readFileSync(codexTarget, "utf-8")).toBe(readFileSync(join(GOLDEN_CODEX_DIR, `${agent}.toml`), "utf-8"));
+        expect(readFileSync(claudeTarget, "utf-8")).toBe(readFileSync(join(next, `${agent}.md`), "utf-8"));
+        const expectedCodex = readFileSync(join(GOLDEN_CODEX_DIR, `${agent}.toml`), "utf-8");
+        expect(readFileSync(codexTarget, "utf-8")).toBe(agent === "explorer" ? expectedCodex.replace(/'''\n$/, "\nUpdated role instruction.'''\n") : expectedCodex);
         for (const target of [claudeTarget, codexTarget]) {
           const key = pathRecordKey({ HOME: home }, target);
           if (changedTargets.includes(target)) {
-            const expectedHash = sha256Prefixed(original0392.get(target)!);
+            const expectedHash = sha256Prefixed(original046.get(target)!);
             const record = records[key];
             expect(record).toMatchObject({
               owner: "core",
@@ -1033,14 +1039,14 @@ describe("install-agent-fleet", () => {
             });
             expect(record?.identity).toBeDefined();
             expect(pathRecordIsCurrent(key, record!)).toBe(true);
-            expect(readFileSync(join(vault, expectedHash.slice("sha256:".length)))).toEqual(original0392.get(target)!);
+            expect(readFileSync(join(vault, expectedHash.slice("sha256:".length)))).toEqual(original046.get(target)!);
           } else {
             expect(records[key]).toBeUndefined();
           }
         }
       }
 
-      const rerun = runInstaller(home, FLEET_SOURCE_DIR);
+      const rerun = runInstaller(home, next);
       expect(rerun.status, `${rerun.stdout}\n${rerun.stderr}`).toBe(0);
       for (const agent of AGENTS) {
         expect(rerun.stdout).toContain(`[fleet] claude/${agent}.md: up-to-date`);
@@ -1052,18 +1058,18 @@ describe("install-agent-fleet", () => {
       expect(reverted.map((entry) => entry.action)).toEqual(changedTargets.map(() => "restored"));
       for (const target of changedTargets) {
         const restoredBytes = readFileSync(target);
-        expect(restoredBytes).toEqual(original0392.get(target)!);
-        expect(sha256Prefixed(restoredBytes)).toBe(sha256Prefixed(original0392.get(target)!));
+        expect(restoredBytes).toEqual(original046.get(target)!);
+        expect(sha256Prefixed(restoredBytes)).toBe(sha256Prefixed(original046.get(target)!));
       }
       expect(readPathRecords({ HOME: home })).toEqual({});
 
-      // Plain --force on the same unrecorded 0.39.2 inputs takes the vault-backed path with the normal backup message.
-      const forced = runInstaller(home, FLEET_SOURCE_DIR, ["--force"]);
+      // Plain --force on the same unrecorded 0.46.0 inputs takes the vault-backed path with the normal backup message.
+      const forced = runInstaller(home, next, ["--force"]);
       expect(forced.status, `${forced.stdout}\n${forced.stderr}`).toBe(0);
       expect(forced.stdout).toContain("[fleet] claude/explorer.md: replaced (backup:");
-      for (const agent of AGENTS) expect(forced.stdout).toContain(`[fleet] codex/${agent}.toml: replaced (backup:`);
+      expect(forced.stdout).toContain("[fleet] codex/explorer.toml: replaced (backup:");
       for (const target of changedTargets) {
-        const expectedHash = sha256Prefixed(original0392.get(target)!);
+        const expectedHash = sha256Prefixed(original046.get(target)!);
         expect(readPathRecords({ HOME: home })[pathRecordKey({ HOME: home }, target)]).toMatchObject({
           owner: "core",
           kind: "replaced",
@@ -1084,25 +1090,29 @@ describe("install-agent-fleet", () => {
       mkdirSync(claudeDir, { recursive: true });
       mkdirSync(codexDir, { recursive: true });
       mkdirSync(dotfilesDir, { recursive: true });
-      const releasedExplorerMd = spawnSync("git", ["cat-file", "blob", "v0.39.2:agents/fleet/explorer.md"], { cwd: ROOT }).stdout;
-      const releasedExplorerToml = spawnSync("git", ["cat-file", "blob", "v0.39.2:.codex/agents/explorer.toml"], { cwd: ROOT }).stdout;
+      const releasedExplorerMd = spawnSync("git", ["cat-file", "blob", "v0.46.0:agents/fleet/explorer.md"], { cwd: ROOT }).stdout;
+      const releasedExplorerToml = spawnSync("git", ["cat-file", "blob", "v0.46.0:.codex/agents/explorer.toml"], { cwd: ROOT }).stdout;
 
       // Seed deep-reasoner up-to-date so failure detail lists only non-up-to-date files.
       const upToDateClaude = join(claudeDir, "deep-reasoner.md");
       writeFileSync(upToDateClaude, readFileSync(join(FLEET_SOURCE_DIR, "deep-reasoner.md")));
 
-      // Near-match: 0.39.2 render plus one extra newline must not match a released render.
+      // Near-match: 0.46.0 render plus one extra newline must not match a released render.
       const claudeExplorer = join(claudeDir, "explorer.md");
       const editedExplorer = Buffer.concat([releasedExplorerMd, Buffer.from("\n")]);
       writeFileSync(claudeExplorer, editedExplorer);
 
-      // Unrecorded symlink pointing at exact 0.39.2 bytes must not be adopted through the link.
+      // Unrecorded symlink pointing at exact 0.46.0 bytes must not be adopted through the link.
       const linkedSource = join(dotfilesDir, "explorer.toml");
       const codexExplorer = join(codexDir, "explorer.toml");
       writeFileSync(linkedSource, releasedExplorerToml);
       symlinkSync(linkedSource, codexExplorer);
 
-      const res = runInstaller(home, FLEET_SOURCE_DIR);
+      const next = join(root, "next");
+      cpSync(FLEET_SOURCE_DIR, next, { recursive: true });
+      const nextExplorer = join(next, "explorer.md");
+      writeFileSync(nextExplorer, readFileSync(nextExplorer, "utf8").trimEnd() + "\nUpdated role instruction.\n");
+      const res = runInstaller(home, next);
       expect(res.status).toBe(1);
       expect(res.stdout).toContain("[fleet] claude/explorer.md: drift");
       expect(res.stdout).toContain("[fleet] codex/explorer.toml: drift");

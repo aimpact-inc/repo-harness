@@ -2,9 +2,7 @@
  * The languages that an agent can report in. The Global Working Rules block,
  * the `--report-language` flag, the operator route and the desktop menu read
  * this table. `english` is the word in the rendered instruction: changing it
- * invalidates every block that recorded the language, so only add rows.
- * `scripts/check-released-managed-values.ts` parses the rows of a release, one
- * row on one line.
+ * changes the rendered instruction. Keep the recorded language stable.
  */
 export const REPORTING_LANGUAGES = [
   { id: 'en', name: 'English', english: 'English' },

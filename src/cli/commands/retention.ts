@@ -6,7 +6,6 @@ import { gitExecFileSync } from '../../effects/git/runner';
 import { TASK_SESSIONS_PATH } from '../../effects/terminal/task-session-record';
 import { SEGMENTED_LOG_ARCHIVE_BYTES, SEGMENTED_LOG_ARCHIVE_SEGMENTS, SEGMENTED_LOG_SEGMENT_BYTES } from '../../effects/segmented-log';
 import { HOOK_EVENT_TELEMETRY_PATH } from '../hook/event-telemetry';
-import { UPGRADE_AUDIT_MAX_RECORDS } from './upgrade';
 
 interface RetentionCommandOptions {
   repo?: string;
@@ -48,7 +47,7 @@ export function retentionRoots(config: RetentionConfig, ports: RetentionPorts): 
     ...[HOOK_EVENT_TELEMETRY_PATH, ...ports.rotatingLogs]
       .map((path): RetentionRoot => ({ path, rule: 'rotate', detail: rotation })),
     { path: '~/.repo-harness/packages', rule: 'rotate', detail: 'install keeps only the release tarball it installed' },
-    { path: '~/.repo-harness/upgrade-cleanup.log.jsonl', rule: 'rotate', detail: `upgrade keeps the newest ${UPGRADE_AUDIT_MAX_RECORDS} records` },
+    { path: '~/.repo-harness/upgrade-cleanup.log.jsonl', rule: 'keep', detail: 'Historical cleanup audit; no active writer.' },
     { path: TASK_SESSIONS_PATH, rule: 'keep', detail: 'kept: a closed.json tombstone blocks a session restart' },
     { path: '.ai/harness/runs/task-workspaces', rule: 'keep', detail: 'kept: a closed.json tombstone blocks a workspace restart' },
     { path: '{common}/repo-harness/task-inbox/v2', rule: 'keep', detail: 'Historical task inbox; no active authority reader.' },

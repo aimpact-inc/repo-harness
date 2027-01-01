@@ -174,16 +174,11 @@ read
 [`hook-operations.md`](reference-configs/hook-operations.md) first.
 
 
-## Update, upgrade and remove
+## Update and remove
 
 ```bash
 rh update          # reconcile CLI, mandatory deps, and profile tooling
 rh setup check     # read-only repair guidance, no writes
-rh upgrade         # check retired leftovers; no writes
-rh upgrade --apply # back up and remove only proven owned leftovers
-rh upgrade decide --keep <path> # record an operator decision for a report-only project item
-rh upgrade --registered # preview project refresh for every registered repo; no writes
-rh upgrade --registered --apply --pr --expected-revision <digest> # one refresh PR per registered repo; never merges
 rh uninstall --dry-run # preview owned user configuration cleanup
 rh uninstall           # remove owned configuration; preserve user changes/history
 rh uninstall --with-repositories # also take back the files that rh wrote in each repository
@@ -202,64 +197,11 @@ unbalanced markers leave the file unchanged. For a cloud session, run
 `rh install --target claude --profile cloud --report-language follow`
 in the setup script. A reader without rh needs project instructions.
 
-`update` and `setup check` print one leftover count. `update` does not apply
-cleanup. Run `upgrade --json` for ownership and proof per item. Use
-`--scope project|global|all` to select the scan (default: `all`). Project scope
-requires a Git repository. Check exits 1 when any leftover remains.
-
-### Retire repository rules
-
-Run `rh update --report-language follow` first. Update lists registered
-repositories with pending work and leaves their files alone. Preview with
-`rh upgrade` or `rh upgrade --registered`. Apply only after review.
-
-- Before removing rules, upgrade requires complete `global-working-rules`
-  and `harness-workflow` blocks on each recorded host. A missing block or
-  unbalanced markers stop the repository with `global_rules_missing` before
-  init or cleanup writes. A nonblank `~/.codex/AGENTS.override.md` takes
-  precedence over `AGENTS.md` and also stops migration. Upgrade preserves
-  both files. Resolve the override or repair the markers, then update and
-  preview again.
-- Upgrade removes a released root file only when its bytes match a full
-  copy from 0.38.0 or later. In a mixed file, it removes the released title,
-  introduction and exact level-two sections. It keeps edited sections and
-  project text. Git HEAD and the index must match the working file.
-  Untracked files, links and uncommitted edits stay.
-- Upgrade saves the original file in the repository vault. To recover a
-  migrated file, review local changes, then use
-  `git restore --source=<commit-before-upgrade> -- <file>`. This step has no
-  `rh config restore` operation.
-- For a refresh PR that removes root rules, upgrade raises
-  `policy.json#minimum_harness_version` to 0.45.0, the first release with
-  the workflow block. It keeps a higher minimum. Hooks from 0.44.0 onward
-  read this key. Older hooks read only the former marker. A cloud session has
-  no hook to give this warning.
-
-`upgrade --apply` also refreshes old owned copies of still-shipped skills.
-It keeps changed copies and legacy workflow-state libraries.
-
-For `rh upgrade`, the third-party Claude plugin and personal rules outside the markers in
-`~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` are always report-only.
-See [external tooling](reference-configs/external-tooling.md) for the plugin ID.
-
-Project cleanup supports regular files. Project
-directories and symlinks remain report-only. Global cleanup supports verified
-owned directories and links.
-
-Cleanup keeps changed and unowned files. It also keeps current global typed
-hook adapters and user hook entries. It backs up each target before removal.
-Apply exits 0 when all eligible operations succeed, even if report items remain.
-A second apply with no eligible items changes no bytes. The command prints the
-backup paths and records nonempty runs in
-`~/.repo-harness/upgrade-cleanup.log.jsonl`.
-
-A failed project cleanup rolls back its writes. A completed run deletes
-its temporary project copies. Root rule backups stay in the vault. For global rollback, replace each target with its numbered snapshot at the
-original path in the backup manifest. Do not overlay directory contents.
-Restore symlinks verbatim. There is no `install --restore-transaction` command.
-Keep the backup until you verify the cleanup. `rh upgrade` knows the files of
-releases from 0.38.0 onward. See
-[install profiles](reference-configs/install-profiles.md) for an older installation.
+Install and update reconcile the current host, not every registered project.
+The PM reviews old project records and transfers important intent into their
+canonical whiteboard, feature tree and ADR records before obsolete data is
+retired. Preserve user edits and unknown ownership. Project refresh remains
+an explicit operation in the selected checkout.
 
 ## Long-running product loops
 
