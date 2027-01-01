@@ -348,6 +348,9 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
    * a new read, so a returned repository is pending, as the deleted maps were on main.
    */
   const dropped = new Set<string>();
+  // Confirmed registration notifications bridge the gap until a fresh registry read.
+  // They do not authorize a repository path or any cached document.
+  const pendingRegistrations = new Set<string>();
   /**
    * The registry cycle of the observer: each registered repository gains one child,
    * and a child leaves when its repository leaves the registry or changes its path.
@@ -360,6 +363,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
   const registry = startObservationLoop<readonly Repository[], typeof REGISTRY_FAILURE>({
     cycle: async ({ publish, publishFailure }) => {
       let repositories: readonly Repository[];
+      pendingRegistrations.clear();
       try { repositories = ports.repositories(); }
       catch {
         const retired = [...states.values()];
@@ -401,6 +405,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
     },
     keep: replaceObservation,
     failure: REGISTRY_FAILURE,
+    trailing_wake: true,
     interval_ms: FACTS_INTERVAL_MS,
     clock,
   });
@@ -515,6 +520,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
    * a low GitHub budget holds the next facts cycle back.
    */
   function registrationOf(repositoryId: string): 'registered' | 'absent' | 'registry_unavailable' | 'unknown' {
+    if (pendingRegistrations.has(repositoryId)) return 'unknown';
     const state = registry.read();
     if (state.state === 'pending') return 'unknown';
     if (state.state === 'unavailable') return 'registry_unavailable';
@@ -655,6 +661,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       if (registration === 'registry_unavailable') return { state: 'unavailable', reason: 'registry_unavailable' };
       if (registration === 'absent') return { state: 'unavailable', reason: 'repository_not_found' };
       leaseRepository(repositoryId);
+      if (registration === 'unknown') return { state: 'pending' };
       return states.get(repositoryId)?.cache ?? { state: 'pending' };
     },
     board(repositoryId: string, parent: number): BoardDocumentCache {
@@ -662,6 +669,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       const registration = registrationOf(repositoryId);
       if (registration === 'registry_unavailable') return { state: 'unavailable', reason: 'registry_unavailable' };
       if (registration === 'absent') return { state: 'unavailable', reason: 'repository_not_found' };
+      if (registration === 'unknown') return { state: 'pending' };
       return documents().boards.get(boardKey(repositoryId, parent)) ?? { state: 'pending' };
     },
     parents(repositoryId: string): BoardParentsCache {
@@ -669,7 +677,14 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       const registration = registrationOf(repositoryId);
       if (registration === 'registry_unavailable') return { state: 'unavailable', reason: 'registry_unavailable' };
       if (registration === 'absent') return { state: 'unavailable', reason: 'repository_not_found' };
+      if (registration === 'unknown') return { state: 'pending' };
       return documents().parents.get(repositoryId) ?? { state: 'pending' };
+    },
+    /** The registry gained a repository: read it now, not at the next 30 s cycle. */
+    registered(repositoryId: string): void {
+      if (lifecycle.signal.aborted) return;
+      if (registrationOf(repositoryId) !== 'registered') pendingRegistrations.add(repositoryId);
+      registry.wake();
     },
     close(): Promise<void> {
       if (closeWork !== null) return closeWork;

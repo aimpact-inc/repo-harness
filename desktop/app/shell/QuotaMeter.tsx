@@ -1,10 +1,11 @@
 import { Text, View } from "nsh";
-import { weeklyRemainingAtMost, weeklyRemainingPercent, type QuotaAccount, type QuotaState } from "@rh/core/board/seats-dispatch/quota";
+import type { QuotaAccount, QuotaState } from "@rh/core/board/seats-dispatch/quota";
 import { AgentMark, type AgentMarkName } from "../components/AgentMark";
 import type { QuotaController } from "../features/board/quota-api";
 import { HOST_NAME } from "../features/conversation/thread-list";
 import { t } from "../i18n";
 import { Button, Tooltip } from "../ui";
+import { quotaMeterReading } from "./quota-meter-reading";
 
 const METERS: readonly { readonly account: QuotaAccount; readonly mark: AgentMarkName; readonly name: string }[] = [
   { account: "claude", mark: "claude", name: HOST_NAME.claude },
@@ -25,12 +26,7 @@ export function QuotaMeter(props: {
 }) {
   const read = (id: QuotaAccount) => {
     const view = props.quota.view();
-    const account = view.kind === "ready" ? view.report.accounts.find((row) => row.account === id) : undefined;
-    const left = weeklyRemainingAtMost(account);
-    if (!account || left === null) return null;
-    const stale = weeklyRemainingPercent(account) === null;
-    // Round an upper bound upward: rounding down can understate its limit.
-    return { left: Math.max(0, stale ? Math.ceil(left) : Math.round(left)), stale, observedAt: account.observed_at, state: account.state };
+    return view.kind === "ready" ? quotaMeterReading(view.report, id) : null;
   };
   return (
     <View testID="rail-quota" class={`items-center ${props.vertical ? "flex-col" : "ml-auto flex-row"}`}>

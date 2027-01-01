@@ -1,5 +1,5 @@
 import { ARRANGEMENTS, CodeDock } from "../features/conversation/code-dock";
-import { computed, signal, Text, View } from "nsh";
+import { computed, signal, Text, View, type Accessor } from "nsh";
 import { TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import type { Workspace } from "../api/location";
@@ -12,6 +12,7 @@ import { Badge, Button, Icon, Popover, SegmentedControl, Tooltip } from "../ui";
 import { railWidth, type RailCollapseController } from "./NavRail";
 import { NewProjectDialog } from "./NewProjectDialog";
 import { CodeTabs } from "./CodeTabs";
+import { createOpenRepository, OpenRepositoryDialog } from "./OpenRepository";
 import { NewTerminal } from "./NewTerminal";
 import { currentRepository, openRepository } from "./repository";
 import { RepositoryList } from "./RepositoryList";
@@ -32,7 +33,7 @@ const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
 export interface OperatorHeaderProps {
   readonly store: OperatorStore;
   readonly rail: RailCollapseController;
-  readonly origin: string | null;
+  readonly host: Accessor<{ readonly origin: string } | null>;
   readonly home: HomeView;
   readonly onRefresh: () => void;
 }
@@ -41,9 +42,10 @@ export interface OperatorHeaderProps {
 const TOGGLE_CLUSTER_WIDTH = 44;
 
 /** The console's one repository switch. The sidebar's chats and each page of one repository follow it. */
-function RepositorySwitch(props: { readonly store: OperatorStore; readonly home: HomeView }) {
+function RepositorySwitch(props: { readonly store: OperatorStore; readonly host: Accessor<{ readonly origin: string } | null>; readonly home: HomeView }) {
   const open = signal(false);
   const newProject = signal(false);
+  const openFolder = createOpenRepository(props.store, props.host);
   const current = computed(() => currentRepository(props.store));
   const label = () => {
     const id = current();
@@ -79,6 +81,10 @@ function RepositorySwitch(props: { readonly store: OperatorStore; readonly home:
             open.set(false);
             openRepository(props.store, id);
           }}
+          onOpenFolder={() => {
+            open.set(false);
+            void openFolder.pick();
+          }}
           onNewProject={() => {
             open.set(false);
             newProject.set(true);
@@ -86,6 +92,7 @@ function RepositorySwitch(props: { readonly store: OperatorStore; readonly home:
         />
       </Popover>
       <NewProjectDialog open={newProject()} onOpenChange={(next) => newProject.set(next)} />
+      <OpenRepositoryDialog flow={openFolder} />
     </>
   );
 }
@@ -122,7 +129,7 @@ export function OperatorHeader(props: OperatorHeaderProps) {
           <If when={dock?.()}>{(controls) => <CodeTabs controls={controls()} />}</If>
           <NewTerminal store={props.store} />
         </>}>
-          <RepositorySwitch store={props.store} home={props.home} />
+          <RepositorySwitch store={props.store} host={props.host} home={props.home} />
           <Icon name="chevron-right" class="size-3.5 shrink-0 text-muted-foreground" />
           <Text testID="header-workspace-title" class="shrink-0 text-sm font-medium text-foreground">
             {t(WORKSPACE_TITLE_KEY[currentWorkspace()])}
@@ -145,12 +152,12 @@ export function OperatorHeader(props: OperatorHeaderProps) {
           value={props.store.code() ? "code" : "bot"}
           options={[
             { value: "bot", label: "Bot", testID: "mode-bot" },
-            { value: "code", label: "Code", testID: "mode-code", off: !currentRepository(props.store) || !props.origin },
+            { value: "code", label: "Code", testID: "mode-code", off: !currentRepository(props.store) || props.host() === null },
           ]}
           onPick={(mode) => {
             if (mode === "bot") return props.store.setCode(null);
             const repositoryId = currentRepository(props.store);
-            if (repositoryId && !props.store.code()) props.store.setCode({ repositoryId, binding: null });
+            if (repositoryId && props.host() !== null && !props.store.code()) props.store.setCode({ repositoryId, binding: null });
           }}
         />
         <Tooltip content={t("status.refresh")} placement="bottom">
@@ -160,7 +167,7 @@ export function OperatorHeader(props: OperatorHeaderProps) {
             size="icon-sm"
             accessibilityLabel={t("status.refresh")}
             loading={props.store.refreshing()}
-            disabled={props.origin === null}
+            disabled={props.host() === null}
             onPress={props.onRefresh}
           >
             <If when={!props.store.refreshing()}>

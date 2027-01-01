@@ -31,8 +31,8 @@ export interface WorkspaceHostProps {
   readonly origin: string | null;
   readonly home: HomeView;
   readonly threads: ThreadFacts;
-  readonly questions: QuestionFeedView;
   readonly quota: QuotaController;
+  readonly questions: QuestionFeedView;
   readonly onChooseEditor: () => void;
   readonly onRefresh: () => void;
 }

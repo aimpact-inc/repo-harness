@@ -94,6 +94,8 @@ export interface ArchitectureConstraintEvidence {
 export interface ArchitectureMapCollectorHandle {
   /** Cache read only; never starts work. It records that a page shows this map, which the change check needs. */
   readonly read: (repositoryId: string) => ArchitectureMapRepositoryCache;
+  /** A repository registered since the last cycle, so a read is pending and not refused until the next one. */
+  readonly registered: (repositoryId: string) => void;
   /**
    * Asks for a child of one repository, or for a full cycle. Requests that arrive while a
    * cycle runs share the next one, which then starts at once. A full cycle that is still
@@ -359,13 +361,16 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
     first_cycle_after: firstCycleAfter,
   });
   return Object.freeze({
+    registered: (repositoryId: string): void => {
+      if (knownRegisteredIds !== null) knownRegisteredIds = new Set([...knownRegisteredIds, repositoryId]);
+    },
     read: (repositoryId: string): ArchitectureMapRepositoryCache => {
       watch.use(repositoryId);
       lease(repositoryId);
       if (onDemand && knownRegisteredIds !== null && !knownRegisteredIds.has(repositoryId)) {
         return { state: 'unavailable', reason: 'repository_not_found' };
       }
-      const read = readRepository(loop.read(), repositoryId, 'architecture_map_pending');
+      const read = readRepository(loop.read(), repositoryId, 'architecture_map_pending', knownRegisteredIds?.has(repositoryId));
       if (!('value' in read)) return { state: 'unavailable', reason: read.reason };
       return read.value.state === 'ready' ? { state: 'ready', map: currentCoverage(read.value.map, repositoryId) } : read.value;
     },
