@@ -2,6 +2,27 @@
 
 All notable changes to this skill are documented here.
 
+## [0.47.0] - 2027-01-02
+
+### Added
+
+- Show recorded user-scope Claude plugins and configured global Codex MCP names in Tools, distinguishing unknown data from an empty source without claiming native availability.
+- The Environment page of the Desktop app has a `Machines` area. It shows the CPU, free memory, free disk and running seats of this machine, and the connection state and running seats of each machine that Herdr has added. Work still goes only to this machine.
+- The repository switch of the Desktop app has `Open repository…`. It picks a folder on this computer, adds it to the repository list and opens it. For a folder without repo-harness, `Set up and open` runs the setup in the app. `New project` now has a label too.
+
+### Changed
+
+- Replace the resident PM conversation path with one project-scoped Supervisor Bot and durable Main Thread, with exact input and cleanup receipts, verified source observations, and fresh configured Brain execution.
+- The Environment page of the Desktop app keeps its areas in one list at the left. All runtimes stand in one list, with a badge only on one that needs work. `Save` stays in view and shows only when there is something to save, also for a runtime that is turned on from Seats. The reporting language of each runtime moved to Runtimes, and the stale registrations moved to Status.
+- The `Machines` area of the Desktop app shows the CPU, free memory and free disk of each connected machine that Herdr has added. It reads when the area opens and on `Refresh`, shows the last load with its time until the new one is there, and needs no tool on the other machine.
+
+### Fixed
+
+- Read capability ownership from the current ArchContext model rather than retaining stale worktree answers.
+- Remove the exact former empty brain manifest only when Git HEAD, index and worktree agree in bytes and file mode. Preserve untracked, customized or staged-only edits to generated-shape retirements through the existing upgrade inventory.
+- The Desktop app icon is as large as the other icons in the macOS Dock.
+- The names of the projects in the Desktop sidebar are readable in the dark theme.
+
 ## [0.46.0] - 2027-01-01
 
 ### Breaking
