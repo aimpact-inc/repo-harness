@@ -111,5 +111,8 @@ _ops/
 !.codex/agents/
 !.codex/agents/*.toml
 
+# Summary that scripts/run-skill-evals.ts writes
+/evals/benchmark.md
+
 # CI affected-test selection artifact (scripts/select-ci-coverage.ts)
 /.ci-affected-tests.json
