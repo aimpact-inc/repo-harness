@@ -731,11 +731,27 @@ describe('single affected verification and daily fallback', () => {
     expect(statics['continue-on-error']).toBeUndefined();
     const checks = statics.steps.slice(statics.steps.findIndex((step: any) => step.id === 'install') + 1);
     const afterInstall = "!cancelled() && steps.install.outcome == 'success'";
+    const publishedCheck = checks.find((step: any) => step.id === 'archctx-release');
+    const publishedArtifact = checks.find((step: any) => step.with?.name === 'archctx-published-clean-room-${{ github.run_attempt }}');
+    const publishedCommand = [
+      "before=\"$(git show \"$BASE_SHA:package.json\" | bun -e 'const m=JSON.parse(await Bun.stdin.text()); console.log(JSON.stringify([m.dependencies?.archctx,m.dependencies?.[\"archctx-contracts\"]]));')\"",
+      "current=\"$(bun -e 'const m=await Bun.file(\"package.json\").json(); console.log(JSON.stringify([m.dependencies?.archctx,m.dependencies?.[\"archctx-contracts\"]]));')\"",
+      "if [[ \"$before\" != \"$current\" ]]; then",
+      "  bun run check:archctx-integration --out \"${RUNNER_TEMP}/archctx-published-clean-room.json\"",
+      "  echo \"verified=true\" >> \"$GITHUB_OUTPUT\"",
+      "fi",
+      "",
+    ].join('\n');
+    expect(publishedCheck.env).toEqual({ BASE_SHA: '${{ github.event.pull_request.base.sha }}' });
+    expect(publishedArtifact.uses).toBe('actions/upload-artifact@v4');
+    expect(publishedArtifact.with).toEqual({ name: 'archctx-published-clean-room-${{ github.run_attempt }}', path: '${{ runner.temp }}/archctx-published-clean-room.json', 'if-no-files-found': 'error' });
     expect(checks.map((step: any) => [step.name, step.if, step.run])).toEqual([
       ['Typecheck', "needs.selection.outputs.mode != 'documentation'", 'bun run check:type'],
       ['State boundaries', `\${{ ${afterInstall} && needs.selection.outputs.mode != 'documentation' }}`, 'bun run check:state-boundaries'],
       ['Release versions', `\${{ ${afterInstall} && needs.selection.outputs.mode != 'documentation' }}`, 'bun scripts/check-skill-version.ts --project .'],
       ['PR architecture constraint and freshness', `\${{ ${afterInstall} && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}`, 'bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"'],
+      ['Published ArchContext integration evidence', `\${{ ${afterInstall} && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}`, publishedCommand],
+      [undefined, "steps.archctx-release.outputs.verified == 'true'", undefined],
       // LedgerEnforcement runs on each PR, a documentation-only PR included.
       ['LedgerEnforcement', `\${{ ${afterInstall} && github.event_name == 'pull_request' }}`, 'bash scripts/check-ci.sh ledger --base "$BASE_SHA"'],
     ]);

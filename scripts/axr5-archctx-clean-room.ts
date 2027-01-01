@@ -1,21 +1,19 @@
 #!/usr/bin/env bun
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { PROJECTION_REQUEST_SCHEMA_VERSION, type ProjectionRequestV1 } from 'archctx-contracts';
 import { cleanRoomEnvironment, finishCleanRoom, readSingletonHostStatus, singletonHostStateScoped, stopArchctxDaemon, type ArchctxStateDirInvocation } from './lib/axr5-clean-room-runtime';
-import { npmPackEntry } from './lib/npm-json';
 import { ARCHCTX_REQUIRED_VERSION, summarizeArchitectureRender } from '../src/core/architecture/projection';
 import { archctxCapabilities, architectureProjectionRequest, readArchitectureProjectionSnapshot, resolveCompatibleNodeRuntime, runArchctxIndexSeed, runArchitectureProjection } from '../src/effects/architecture/archctx-provider';
 import { applyArchitectureProjection } from '../src/effects/architecture/projection-apply';
 
 const VERSION = ARCHCTX_REQUIRED_VERSION;
+if(process.argv.includes('--arch-context-root')||process.argv.includes('--revision'))throw Error('Use the exact published packages in bun.lock; source archive/revision mode is retired.');
 const repoRoot = resolve(import.meta.dir, '..');
-const archContextRoot = resolve(flag('--arch-context-root') ?? join(repoRoot, '..', 'arch-context'));
-const requestedRevision = flag('--revision');
-const outputPath = resolve(repoRoot, flag('--out') ?? 'docs/verification/axr5-archctx-clean-room-readback.json');
+const outputPath = resolve(repoRoot, flag('--out') ?? 'artifacts/axr5-archctx-clean-room-readback.json');
 const stagedOutputPath = `${outputPath}.tmp-${process.pid}`;
 const keep = process.argv.includes('--keep-temp');
 mkdirSync(dirname(outputPath), { recursive: true });
@@ -26,26 +24,13 @@ let readbackBody: string | undefined;
 let cleanRoomDaemon: ArchctxStateDirInvocation | undefined;
 
 try {
-  const revision = git(archContextRoot, ['rev-parse', '--verify', `${requestedRevision ?? 'HEAD'}^{commit}`]);
-  const checkout = join(workspace, 'arch-context');
   const artifacts = join(workspace, 'artifacts');
   const consumer = join(workspace, 'consumer');
   const fixtureRepo = join(workspace, 'fixture-repo');
-  mkdirSync(checkout, { recursive: true });
   mkdirSync(artifacts, { recursive: true });
-  extractRevision(checkout, revision);
-  prepareReleaseVersion(checkout);
-  linkBuildDependencies(checkout);
-  const contracts = packContracts(checkout, artifacts);
-  const archctxEvidencePath = join(checkout, 'axr5-archctx-pack.json');
-  const release = JSON.parse(run('bun', [
-    'scripts/fg6-npm-release-dry-run.ts', 'run',
-    '--artifact-dir', artifacts,
-    '--out', archctxEvidencePath,
-    '--json',
-  ], checkout).stdout) as Record<string, any>;
-  if (release.ok !== true || release.package?.version !== VERSION) throw new Error(`archctx pack failed: ${JSON.stringify(release.failures ?? release)}`);
-  const archctxTarball = join(artifacts, String(release.artifact.tarball));
+  const contracts = await publishedPackage('archctx-contracts', artifacts);
+  const archctx = await publishedPackage('archctx', artifacts);
+  const archctxTarball = archctx.tarball;
   const jiebaPlatform = installedPlatformPackage('@node-rs', 'jieba');
   const koffiPlatform = installedPlatformPackage('@koromix', 'koffi');
 
@@ -67,6 +52,10 @@ try {
   mkdirSync(join(hostHome, '.repo-harness'), { recursive: true });
   writeFileSync(join(hostHome, '.repo-harness/config.json'), JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'manual' } }));
   run('npm', ['install', '--offline', '--ignore-scripts', '--omit=dev', '--omit=optional'], consumer, offlineEnv);
+  for(const name of ['archctx','archctx-contracts']){
+    const installed=JSON.parse(readFileSync(join(consumer,'node_modules',name,'package.json'),'utf8'));
+    if(installed.name!==name||installed.version!==VERSION)throw Error('clean-room installed package identity mismatch');
+  }
   const installedNodeSchemaPath = join(consumer, 'node_modules', 'archctx-contracts', 'schemas', 'repo', 'architecture-node.schema.json');
   const installedNodeSchemaBody = readFileSync(installedNodeSchemaPath);
   const installedNodeSchema = JSON.parse(installedNodeSchemaBody.toString('utf8')) as any;
@@ -246,12 +235,12 @@ try {
   if (!Object.values(singletonHost).every(Boolean)) throw new Error(`clean-room singleton host proof failed: ${JSON.stringify(singletonHost)}`);
 
   const readback = {
-    schemaVersion: 'repo-harness.axr5-clean-room/v1',
+    schemaVersion: 'repo-harness.axr5-clean-room/v2',
     status: 'verified',
-    source: { repository: 'Ancienttwo/arch-context', revision, archiveMode: 'git-archive', dirtySourceUsed: false },
+    source: { registry: 'https://registry.npmjs.org', version: VERSION, verifiedFrom: 'bun.lock' },
     packages: {
-      contracts: { name: 'archctx-contracts', version: VERSION, file: basename(contracts.tarball) },
-      archctx: { name: 'archctx', version: VERSION, file: basename(archctxTarball) },
+      contracts: { name: 'archctx-contracts', version: VERSION, file: basename(contracts.tarball), integrity:contracts.integrity },
+      archctx: { name: 'archctx', version: VERSION, file: basename(archctxTarball), integrity:archctx.integrity },
     },
     consumer: {
       registry: 'disabled-loopback',
@@ -298,96 +287,33 @@ if (readbackBody !== undefined) {
   process.stdout.write(readbackBody);
 }
 
-function extractRevision(target: string, revision: string): void {
-  const archive = spawnSync('git', ['archive', '--format=tar', revision], { cwd: archContextRoot, encoding: null, maxBuffer: 100 * 1024 * 1024 });
-  if (archive.status !== 0 || !archive.stdout) throw new Error(`git archive failed: ${String(archive.stderr)}`);
-  const extract = spawnSync('tar', ['-xf', '-', '-C', target], { input: archive.stdout, encoding: null, maxBuffer: 100 * 1024 * 1024 });
-  if (extract.status !== 0) throw new Error(`tar extract failed: ${String(extract.stderr)}`);
-}
-
-function linkBuildDependencies(checkout: string): void {
-  const sourceModules = join(archContextRoot, 'node_modules');
-  const targetModules = join(checkout, 'node_modules');
-  linkInstalledPackages(sourceModules, targetModules);
-  // 0.5.2 added koffi to the published runtime manifest. The source checkout used as the
-  // archive authority may not have refreshed its untracked node_modules after that release;
-  // bind the exact dependency installed by this consumer instead of letting the build borrow
-  // an undeclared global package.
-  const koffiTarget = join(targetModules, 'koffi');
-  if (!existsSync(koffiTarget)) symlinkSync(join(repoRoot, 'node_modules', 'koffi'), koffiTarget, 'dir');
-  const sinclairScope = join(targetModules, '@sinclair');
-  if (!existsSync(join(sinclairScope, 'typebox'))) {
-    mkdirSync(sinclairScope, { recursive: true });
-    symlinkSync(installedPackagePath('@sinclair', 'typebox'), join(sinclairScope, 'typebox'), 'dir');
-  }
-  const targetScope = join(targetModules, '@archcontext');
-  mkdirSync(targetScope, { recursive: true });
-  const workspaces = (JSON.parse(readFileSync(join(checkout, 'package.json'), 'utf8')) as { workspaces?: unknown }).workspaces;
-  if (!Array.isArray(workspaces) || workspaces.length === 0) throw new Error('checkout package.json declares no workspaces');
-  const checkoutRealPath = realpathSync(checkout);
-  for (const workspaceDir of workspaces) {
-    if (typeof workspaceDir !== 'string') throw new Error(`workspace entry is not a string: ${String(workspaceDir)}`);
-    const packageDir = realpathSync(join(checkout, workspaceDir));
-    if (!packageDir.startsWith(`${checkoutRealPath}/`)) throw new Error(`workspace package escapes checkout: ${workspaceDir}`);
-    const packageName = (JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as { name?: unknown }).name;
-    if (typeof packageName !== 'string' || !packageName.startsWith('@archcontext/')) throw new Error(`unexpected workspace package name: ${String(packageName)}`);
-    symlinkSync(packageDir, join(targetScope, packageName.slice('@archcontext/'.length)), 'dir');
-    const workspaceModules = join(archContextRoot, workspaceDir, 'node_modules');
-    if (existsSync(workspaceModules)) linkInstalledPackages(workspaceModules, join(packageDir, 'node_modules'));
-  }
-}
-
-/** Skips `@archcontext`: its links lead to the source checkout, not to the archived revision. */
-function linkInstalledPackages(source: string, target: string): void {
-  mkdirSync(target, { recursive: true });
-  for (const name of readdirSync(source)) {
-    if (name === '@archcontext') continue;
-    symlinkSync(join(source, name), join(target, name), 'dir');
-  }
-}
-
-function packContracts(checkout: string, artifacts: string): { tarball: string; integrity: string } {
-  const stage = join(workspace, 'contracts-stage');
-  mkdirSync(stage, { recursive: true });
-  cpSync(join(checkout, 'packages', 'contracts', 'src'), join(stage, 'src'), { recursive: true });
-  cpSync(join(checkout, 'packages', 'contracts', 'fixtures'), join(stage, 'fixtures'), { recursive: true });
-  cpSync(join(checkout, 'schemas'), join(stage, 'schemas'), { recursive: true });
-  const sourceManifest = JSON.parse(readFileSync(join(checkout, 'packages', 'contracts', 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
-  writeFileSync(join(stage, 'package.json'), `${JSON.stringify({
-    name: 'archctx-contracts', version: VERSION, private: false, type: 'module', license: 'Apache-2.0',
-    files: ['src', 'fixtures', 'schemas'],
-    exports: { '.': './src/index.ts', './schemas/*': './schemas/*' },
-    ...(sourceManifest.dependencies ? { dependencies: sourceManifest.dependencies } : {}),
-  }, null, 2)}\n`);
-  const packed = npmPackEntry(JSON.parse(run('npm', ['pack', '--json', '--pack-destination', artifacts], stage).stdout), 'archctx-contracts');
-  return { tarball: join(artifacts, packed.filename), integrity: packed.integrity };
-}
-
-function setPackageVersion(path: string, version: string): void {
-  const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-  writeFileSync(path, `${JSON.stringify({ ...manifest, version }, null, 2)}\n`);
-}
-
-function prepareReleaseVersion(checkout: string): void {
-  setPackageVersion(join(checkout, 'package.json'), VERSION);
-  for (const packageName of readdirSync(join(checkout, 'packages'))) {
-    const manifestPath = join(checkout, 'packages', packageName, 'package.json');
-    if (existsSync(manifestPath)) setPackageVersion(manifestPath, VERSION);
-  }
-  const productVersionPath = join(checkout, 'packages', 'contracts', 'src', 'product-version.ts');
-  const source = readFileSync(productVersionPath, 'utf8');
-  const pattern = /(export const ARCHCONTEXT_PRODUCT_VERSION = )"[^"]+"( as const)?;/;
-  if (!pattern.test(source)) {
-    throw new Error('product version declaration is missing');
-  }
-  const updated = source.replace(pattern, (_match, prefix: string, suffix?: string) => `${prefix}"${VERSION}"${suffix ?? ''};`);
-  writeFileSync(productVersionPath, updated);
+/** Only the exact public tarballs named by RH's current lock are eligible. Never rewrite an upstream version. */
+async function publishedPackage(name:'archctx'|'archctx-contracts',artifacts:string):Promise<{tarball:string;integrity:string}>{
+  const lock=Bun.JSONC.parse(readFileSync(join(repoRoot,'bun.lock'),'utf8')) as {packages?:Record<string,unknown[]>};
+  const entry=lock.packages?.[name];
+  const integrity=entry?.at(-1);
+  if(entry?.[0]!==`${name}@${VERSION}`||typeof integrity!=='string'||!/^sha512-[A-Za-z0-9+/=]+$/u.test(integrity))
+    throw Error(`locked published package is missing: ${name}@${VERSION}`);
+  const filename=`${name}-${VERSION}.tgz`;
+  const response=await fetch(`https://registry.npmjs.org/${name}/-/${filename}`,{redirect:'error',signal:AbortSignal.timeout(60000)});
+  if(!response.ok||!response.body)throw Error(`public package download failed: ${name} HTTP ${response.status}`);
+  const reader=response.body.getReader(),chunks:Uint8Array[]=[];
+  let bytes=0;
+  try{
+    for(;;){const result=await reader.read();if(result.done)break;bytes+=result.value.length;
+      if(bytes>64*1024*1024){await reader.cancel();throw Error('published package exceeds clean-room size limit');}
+      chunks.push(result.value);
+    }
+  }finally{reader.releaseLock();}
+  const archive=Buffer.concat(chunks);
+  const actual='sha512-'+createHash('sha512').update(archive).digest('base64');
+  if(actual!==integrity)throw Error(`published tarball integrity mismatch: ${name}`);
+  const tarball=join(artifacts,filename);writeFileSync(tarball,archive);
+  return {tarball,integrity:actual};
 }
 
 function installedPackagePath(scope: string, name: string): string {
   const roots = [
-    join(archContextRoot, 'node_modules', scope),
-    join(archContextRoot, 'node_modules', '.bun', 'node_modules', scope),
     join(repoRoot, 'node_modules', scope),
     join(repoRoot, 'node_modules', '.bun', 'node_modules', scope),
   ];
@@ -408,8 +334,6 @@ function foreignLibcSuffix(): string {
 function installedPlatformPackage(scope: string, baseName: string): { name: string; path: string } {
   const expectedPrefix = `${baseName}-${process.platform}-${process.arch}`;
   const roots = [
-    join(archContextRoot, 'node_modules', scope),
-    join(archContextRoot, 'node_modules', '.bun', 'node_modules', scope),
     join(repoRoot, 'node_modules', scope),
     join(repoRoot, 'node_modules', '.bun', 'node_modules', scope),
   ];
@@ -426,5 +350,4 @@ function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEn
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} failed: ${(result.stderr || result.stdout).trim().slice(0, 2000)}`);
   return { stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }
-function git(cwd: string, args: string[]): string { return run('git', args, cwd).stdout.trim(); }
 function flag(name: string): string | undefined { const index = process.argv.indexOf(name); return index >= 0 ? process.argv[index + 1] : undefined; }

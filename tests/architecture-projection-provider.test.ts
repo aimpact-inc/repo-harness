@@ -2022,32 +2022,15 @@ describe('package-local ArchContext projection provider', () => {
     }
   });
 
-  test('tracks the packed node/v2 integration proof without a stale node/v1 dependency', () => {
-    const manifest = JSON.parse(readFileSync(join(import.meta.dir, '..', 'package.json'), 'utf8')) as any;
-    const readback = JSON.parse(readFileSync(join(import.meta.dir, '..', 'docs', 'verification', 'axr5-archctx-clean-room-readback.json'), 'utf8')) as any;
+  test('the installed contract and package-local provider share the pinned version; historical receipts are not current acceptance', () => {
+    const manifest=JSON.parse(readFileSync(join(import.meta.dir,'..','package.json'),'utf8'));
     expect(manifest.devDependencies?.['archctx-contracts']).toBeUndefined();
+    expect(manifest.dependencies?.['archctx-contracts']).toBe(ARCHCTX_REQUIRED_VERSION);
     expect(manifest.scripts?.['check:archctx-integration']).toBe('bun scripts/axr5-archctx-clean-room.ts');
-    expect(readback.status).toBe('verified');
-    expect(readback.packages.contracts.version).toBe(ARCHCTX_REQUIRED_VERSION);
-    expect(Object.keys(readback.packages.contracts).sort()).toEqual(['file', 'name', 'version']);
-    expect(Object.keys(readback.packages.archctx).sort()).toEqual(['file', 'name', 'version']);
-    expect(readback.consumer.authoritativeNodeSchema).toBe('archcontext.node/v2');
-    expect(readback.consumer.authoritativeNodeSchemaDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
-    expect(readback.consumer.projection.codeFacts.codeFactsStatus).toBe('ready');
-    expect(readback.consumer.singletonHost).toEqual({
-      capabilityAdvertised: true,
-      stateScoped: true,
-      singleDaemonReused: true,
-      cleanShutdown: true,
-    });
-    expect(readback.consumer.fixedPoint).toMatchObject({
-      applyStatus: 'applied',
-      checkStatus: 'noop',
-      checkRenderEquivalent: true,
-      secondApplyStatus: 'noop',
-      secondApplyFiles: 0,
-    });
-    expect(readback.source.dirtySourceUsed).toBe(false);
+    const installed=JSON.parse(readFileSync(join(import.meta.dir,'..','node_modules','archctx-contracts','package.json'),'utf8'));
+    expect(installed.version).toBe(ARCHCTX_REQUIRED_VERSION);
+    const actualSchema=JSON.parse(readFileSync(join(import.meta.dir,'..','node_modules','archctx-contracts','schemas','repo','architecture-node.schema.json'),'utf8'));
+    expect(actualSchema.properties.schemaVersion.const).toBe('archcontext.node/v2');
   });
 
   test('rejects corrupt JSON and results outside the published contract', () => {
