@@ -41,7 +41,7 @@ enabled = false
   const before=[readFileSync(f.claude,'utf8'),readFileSync(f.codex,'utf8')];
   const observed=readSetupNativeTools({HOME:f.home});
   expect(observed).toEqual({
-   claude_plugins:[{id:'alpha@official',version:null},{id:'beta@market',version:'1.2.3-beta.1'}],
+   claude_plugins:[{id:'alpha@official',version:null,configured_enabled:null},{id:'beta@market',version:'1.2.3-beta.1',configured_enabled:null}],
    codex_mcp:[{id:'alpha',hostname:'docs.example.com'},{id:'beta',hostname:null},{id:'zeta',hostname:null}],
    pi_mcp: null, antigravity_mcp: null,
   });
@@ -51,6 +51,44 @@ enabled = false
   expect(JSON.stringify(observed)).not.toContain('private.example.com');
   expect(JSON.stringify(observed)).not.toContain('/hidden/mcp');
   expect([readFileSync(f.claude,'utf8'),readFileSync(f.codex,'utf8')]).toEqual(before);
+ }finally{f.close();}
+});
+
+test('Claude installed user plugins join only explicit exact ID user settings; invalid settings remain unknown',()=>{
+ const f=fixture();try{
+  const settings=join(f.home,'.claude','settings.json');
+  f.registry({
+   'same@alpha':[{scope:'user',version:'1.2.3',installPath:fakePath}],
+   'same@beta':[{scope:'user',version:'2.3.4'}],
+   'same@gamma':[{scope:'user',version:'3.4.5'}],
+   'project@market':[{scope:'project',version:'4.5.6',projectPath:fakePath}],
+  });
+  const text=JSON.stringify({enabledPlugins:{'same@alpha':false,'same@beta':true,'project@market':true,'not-installed@market':true},env:{TOKEN:fakeSecret}});
+  writeFileSync(settings,text);
+  for(const project of ['A','B']){
+    const folder=join(f.home,project,'.claude');mkdirSync(folder,{recursive:true});
+    writeFileSync(join(folder,'settings.json'),JSON.stringify({enabledPlugins:{'same@alpha':project==='A','same@beta':project==='B'}}));
+  }
+  const observed=readSetupNativeTools({HOME:f.home});
+  expect(observed.claude_plugins).toEqual([
+   {id:'same@alpha',version:'1.2.3',configured_enabled:false},
+   {id:'same@beta',version:'2.3.4',configured_enabled:true},
+   {id:'same@gamma',version:'3.4.5',configured_enabled:null},
+  ]);
+  expect(decodeSetupNativeTools(observed)).toEqual(observed);
+  expect(JSON.stringify(observed)).not.toContain(fakeSecret);
+  expect(JSON.stringify(observed)).not.toContain(fakePath);
+  expect(readFileSync(settings,'utf8')).toBe(text);
+  const unknown=observed.claude_plugins!.map(row=>({...row,configured_enabled:null}));
+  for(const invalid of ['{}','{"enabledPlugins":{},"enabledPlugins":{}}','{"enabledPlugins":{"same@alpha":"yes"}}',Buffer.alloc(1024*1024+1,32)]){
+    writeFileSync(settings,invalid);expect(readSetupNativeTools({HOME:f.home}).claude_plugins).toEqual(unknown);
+  }
+  rmSync(settings);expect(readSetupNativeTools({HOME:f.home}).claude_plugins).toEqual(unknown);
+  if(process.platform!=='win32'){
+    const foreign=join(f.home,'foreign-settings.json');writeFileSync(foreign,text);symlinkSync(foreign,settings);
+    expect(readSetupNativeTools({HOME:f.home}).claude_plugins).toEqual(unknown);
+  }
+  expect(readSetupNativeTools({HOME:f.home,CLAUDE_CONFIG_DIR:join(f.home,'A','.claude')}).claude_plugins).toBeNull();
  }finally{f.close();}
 });
 
@@ -153,13 +191,15 @@ test.skipIf(process.platform==='win32')('symbolic links never extend metadata sc
 });
 
 test('decoder rejects any raw URL, path, secret, extra fields, invalid SemVer and duplicate or unsorted entries',()=>{
- const valid={claude_plugins:[{id:'a@market',version:'1.2.3'}],codex_mcp:[{id:'docs',hostname:'docs.example.com'}],pi_mcp: null, antigravity_mcp: null};
+ const valid={claude_plugins:[{id:'a@market',version:'1.2.3',configured_enabled:null}],codex_mcp:[{id:'docs',hostname:'docs.example.com'}],pi_mcp: null, antigravity_mcp: null};
  expect(decodeSetupNativeTools(valid)).toEqual(valid);
  for(const invalid of [
   {...valid,privatePath:fakePath},
-  {...valid,claude_plugins:[{id:'a@market',version:'1.2.3-01'}]},
-  {...valid,claude_plugins:[{id:'a@market',version:fakeSecret}]},
-  {...valid,claude_plugins:[{id:'a@market',version:'1.2.3',installPath:fakePath}]},
+  {...valid,claude_plugins:[{id:'a@market',version:'1.2.3'}]},
+  {...valid,claude_plugins:[{id:'a@market',version:'1.2.3',configured_enabled:'yes'}]},
+  {...valid,claude_plugins:[{id:'a@market',version:'1.2.3-01',configured_enabled:null}]},
+  {...valid,claude_plugins:[{id:'a@market',version:fakeSecret,configured_enabled:null}]},
+  {...valid,claude_plugins:[{id:'a@market',version:'1.2.3',configured_enabled:null,installPath:fakePath}]},
   {...valid,codex_mcp:[{id:'docs',hostname:'https://docs.example.com/mcp'}]},
   {...valid,codex_mcp:[{id:fakeSecret,hostname:null}]},
   {...valid,codex_mcp:[{id:'docs',hostname:null},{id:'docs',hostname:null}]},

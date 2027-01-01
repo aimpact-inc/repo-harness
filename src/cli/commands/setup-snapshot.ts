@@ -60,7 +60,8 @@ export function readHostSkillRoots(env: NodeJS.ProcessEnv, antigravityOptedIn: b
     try {
       // This reader observes only standard global roots, not an overridden runtime profile.
       if ((host === 'claude' && env.CLAUDE_CONFIG_DIR !== undefined)
-        || (host === 'codex' && env.CODEX_HOME !== undefined)) return { host, entries: null };
+        || (host === 'codex' && env.CODEX_HOME !== undefined)
+        || (host === 'pi' && env.PI_CODING_AGENT_DIR !== undefined)) return { host, entries: null };
       const root = host === 'antigravity' ? antigravitySkillRoot(home) : hostSkillRoot(home, host, env);
       if (host === 'antigravity') {
         if (!antigravityOptedIn) return { host, entries: null };

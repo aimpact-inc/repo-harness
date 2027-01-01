@@ -145,7 +145,7 @@ const SAMPLE_SETUP: SetupSnapshotV2 = {
       other_skills: [],
     },
   ],
-  native_tools: { claude_plugins: [{ id: "fixture@market", version: "1.2.3" }], codex_mcp: [{ id: "docs", hostname: "docs.example.com" }], pi_mcp: [{ id: "pi-docs", hostname: "pi.example.com" }], antigravity_mcp: [{ id: "agy-docs", hostname: "agy.example.com" }] },
+  native_tools: { claude_plugins: [{ id: "fixture-off@market", version: null, configured_enabled: false }, { id: "fixture-unknown@market", version: null, configured_enabled: null }, { id: "fixture@market", version: "1.2.3", configured_enabled: true }], codex_mcp: [{ id: "docs", hostname: "docs.example.com" }], pi_mcp: [{ id: "pi-docs", hostname: "pi.example.com" }], antigravity_mcp: [{ id: "agy-docs", hostname: "agy.example.com" }] },
   install_selection: "all",
   hooks: [
     {
@@ -529,7 +529,7 @@ function Batch3BTestRoot() {
             </View>
             <ToolsPage snapshot={setupReady() ? SAMPLE_SETUP : null} loading={!setupReady()} failedReason={null}
               refreshFailed={false} repository={{id:toolsProject(),label:"repo-harness"}}
-              projectDeclarations={toolsReceipt() === "a" ? {protocol:1,kind:"project_tool_declarations",repository_id:REPO_ID,claude_plugin_declarations:[{id:"project-off@fixture-market",enabled:false},{id:"project-on@fixture-market",enabled:true}],claude_skill_folders:["project-only-skill"],claude_mcp:[{id:"project-mcp",hostname:"project.example.com"}],agent_skill_folders:["codex-project-skill"],codex_mcp:[{id:"codex-project-mcp",hostname:"codex.example.com"}],pi_skill_folders:["pi-project-skill"],pi_mcp:[{id:"pi-project-mcp",kind:"definition",hostname:"pi-project.example.com"},{id:"pi-project-override",kind:"override",hostname:null}],antigravity_mcp:[{id:"agy-project-mcp",hostname:"agy-project.example.com"}]} : {protocol:1,kind:"project_tool_declarations",repository_id:"repo_b",claude_plugin_declarations:[],claude_skill_folders:[],claude_mcp:[],agent_skill_folders:[],codex_mcp:[],pi_skill_folders:[],pi_mcp:[],antigravity_mcp:[]}}
+              projectDeclarations={toolsReceipt() === "a" ? {protocol:1,kind:"project_tool_declarations",repository_id:REPO_ID,claude_plugin_declarations:[{id:"fixture@market",enabled:false},{id:"project-off@fixture-market",enabled:false},{id:"project-on@fixture-market",enabled:true}],claude_skill_folders:["project-only-skill"],claude_mcp:[{id:"project-mcp",hostname:"project.example.com"}],agent_skill_folders:["codex-project-skill"],codex_mcp:[{id:"codex-project-mcp",hostname:"codex.example.com"}],pi_skill_folders:["pi-project-skill"],pi_mcp:[{id:"pi-project-mcp",kind:"definition",hostname:"pi-project.example.com"},{id:"pi-project-override",kind:"override",hostname:null}],antigravity_mcp:[{id:"agy-project-mcp",hostname:"agy-project.example.com"}]} : {protocol:1,kind:"project_tool_declarations",repository_id:"repo_b",claude_plugin_declarations:[],claude_skill_folders:[],claude_mcp:[],agent_skill_folders:[],codex_mcp:[],pi_skill_folders:[],pi_mcp:[],antigravity_mcp:[]}}
               onOpenEnvironment={() => tab.set("environment")} />
           </If>
 
