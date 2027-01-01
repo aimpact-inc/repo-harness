@@ -2,7 +2,7 @@ import { CodeDock, type DockCommands } from "../features/conversation/code-dock"
 import { cleanup, computed, effect, signal, untracked, View } from "nsh";
 import { Application } from "nsh/desktop";
 import { OperatorHost, type HostStatus } from "repo-harness-native";
-import { createOperatorStore } from "../api/client";
+import { createOperatorStore, fetchBbsHome } from "../api/client";
 import { announceWaits } from "../desktop/attention";
 import { attachDeepLinkHandler } from "../desktop/deep-link";
 import { installApplicationMenu } from "../desktop/menu";
@@ -11,6 +11,9 @@ import { createOpenProjects } from "./ChatList";
 import { createThreadFacts } from "../features/conversation/thread-facts";
 import { createQuotaController } from "../features/board/quota-api";
 import { createHomeFeed } from "../features/home/home-feed";
+import { createQuestionFeed, type QuestionFeedScope, type QuestionFeedSnapshot } from "../features/questions/question-feed";
+import { fetchQuestions } from "../features/questions/questions-api";
+import { BOARD_CACHE_POLL_MS } from "../features/board/board-api";
 import { hydrateOperatorLocale, localeFromSystemLanguage, t } from "../i18n";
 import { hydrateThemePreference } from "../theme/theme";
 import { Card, CardContent, CardDescription, CardTitle, setUiStrings, Spinner } from "../ui";
@@ -46,13 +49,55 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
   );
   const status = () =>
     props.statusOverride !== undefined ? props.statusOverride : hostStatus();
-  const origin = computed(() => status().origin ?? null);
-  const home = createHomeFeed({
-    origin,
-    refreshTick: store.refreshTick,
-    repositories: () => (store.repositoriesError() === null ? store.repositories() : null),
-    devActivity: store.devActivity,
+  // A reused port is not a host epoch. The native status sequence distinguishes restarts;
+  // test fixtures use the actual ready/stopped observation instead of a native process.
+  type ReadyHost = { readonly origin:string; readonly seq:number|null };
+  let lastReadyHost:ReadyHost|null=null;
+  const readyHost = computed(():ReadyHost|null => {
+    const current=status();
+    if(current.phase!=="ready"||!current.origin){lastReadyHost=null;return null;}
+    const seq=props.skipNativeStart?null:OperatorHost.statusSeq();
+    if(!props.skipNativeStart){
+      const native=OperatorHost.status();
+      if(native.phase!=="ready"||native.origin!==current.origin||OperatorHost.statusSeq()!==seq){lastReadyHost=null;return null;}
+    }
+    if(lastReadyHost?.origin===current.origin&&lastReadyHost.seq===seq)return lastReadyHost;
+    return lastReadyHost={origin:current.origin,seq};
   });
+  const currentHost=(host:ReadyHost|null)=>host!==null&&readyHost()===host&&(props.skipNativeStart||OperatorHost.statusSeq()===host.seq);
+  const origin = computed(() => readyHost()?.origin ?? null);
+  let lastQuestionRegistry:object|null=null;
+  let lastQuestionScope:QuestionFeedScope|null=null;
+  const questionScope=computed(():QuestionFeedScope|null=>{
+    const host=readyHost(),observed=store.registryObservation();
+    if(!host||!currentHost(host)||!observed||observed.origin!==host.origin||observed.hostEpoch!==host){
+      lastQuestionRegistry=null;lastQuestionScope=null;return null;
+    }
+    // Unrelated UI invalidations cannot manufacture a new verified registry epoch.
+    if(lastQuestionRegistry===observed)return lastQuestionScope;
+    lastQuestionRegistry=observed;
+    return lastQuestionScope={origin:host.origin,registered:observed.repositories.map(row=>row.repository_id)};
+  });
+  const questionSnapshot=signal<QuestionFeedSnapshot>({scope:null,rows:new Map()});
+  const questions=computed(()=>{const current=questionSnapshot();return current.scope===questionScope()?current.rows:new Map();});
+  const feed=createQuestionFeed({async read(expected,id,abort){
+    const host=readyHost();if(!currentHost(host)||host?.origin!==expected)return {ok:false};
+    const reply=await fetchQuestions(expected,id,abort);
+    return currentHost(host)?reply:{ok:false};
+  },publish:value=>questionSnapshot.set(value)});
+  const questionViews={scope:questionScope,rows:questions,reload:feed.reload};
+  cleanup(()=>feed.dispose());
+  const homeFeed = createHomeFeed({
+    origin, hostEpoch:questionScope, questions,
+    refreshTick: store.refreshTick, registryRead:store.registryRead,
+    repositories: () => questionScope()!==null?store.registryObservation()!.repositories:null,
+    devActivity: store.devActivity,
+    readBbsHome:async()=>{
+      const host=readyHost();if(!currentHost(host))return {state:"refused",code:"server_unavailable"};
+      const reply=await fetchBbsHome();return currentHost(host)?reply:{state:"refused",code:"server_unavailable"};
+    },
+  });
+  const home=homeFeed.view;
   // One reader for the sidebar and Environment: the service refuses a second read at the same time.
   const quota = createQuotaController(origin, origin);
   // A refresh keeps the read that runs. The console refreshes right after it starts, and a new read would be refused then.
@@ -67,11 +112,17 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
   });
 
   const projects = createOpenProjects(store);
+  const selectedRepository=computed(()=>currentRepository(store));
   const threads = createThreadFacts({
-    origin,
-    repositoryId: computed(() => currentRepository(store)),
-    openProjects: projects.ids,
-    refreshTick: store.refreshTick,
+    origin, repositoryId:selectedRepository, openProjects: projects.ids, refreshTick: store.refreshTick, questions,
+  });
+  effect(()=>{
+    const selected=selectedRepository(),conversation=store.conversationRepoId(),code=store.code()?.repositoryId??null;
+    feed.update(questionScope(),[
+      ...projects.ids().map(id=>({id,interval:BOARD_CACHE_POLL_MS})),
+      ...[selected,conversation,code].flatMap(id=>id===null?[]:[{id,interval:BOARD_CACHE_POLL_MS}]),
+      ...homeFeed.wantedQuestions().map(id=>({id,interval:30_000})),
+    ]);
   });
 
   announceWaits(home, () => store.navigate({ workspace: "home", module: null, item: null }));
@@ -88,17 +139,15 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     });
   });
 
-  let activeOrigin: string | null = null;
+  let activeHost: object | null = null;
 
   const deepLinks = attachDeepLinkHandler((fragment) => {
     store.navigateFragment(fragment);
   });
 
   const refreshData = () => {
-    const currentOrigin = origin();
-    if (currentOrigin) {
-      void store.refresh(currentOrigin);
-    }
+    const currentHost = readyHost();
+    if (currentHost) void store.refresh(currentHost.origin,currentHost);
   };
 
   const handleChooseEditor = () => {
@@ -116,18 +165,14 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
 
   effect(() => {
     const current = status();
-    if (current.phase === "ready" && current.origin) {
-      if (!props.skipNativeStart && activeOrigin !== current.origin) {
-        activeOrigin = current.origin;
-        void store.refresh(current.origin);
-      }
-      deepLinks.markReady();
-    } else if (current.phase === "error") {
-      activeOrigin = null;
-      deepLinks.markError();
-    } else if (current.phase === "stopped") {
-      activeOrigin = null;
+    const host=readyHost();
+    if (activeHost !== host) {
+      activeHost=host;
+      store.invalidateRegistry();
+      if(host&&!props.skipNativeStart)void store.refresh(host.origin,host);
     }
+    if(host)deepLinks.markReady();
+    else if(current.phase === "error")deepLinks.markError();
   });
 
   let disposed = false;
@@ -185,6 +230,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
 
   cleanup(() => {
     disposed = true;
+    store.invalidateRegistry();
     deepLinks.stop();
     unlistenQuit();
     if (!props.skipNativeStart) {
@@ -220,7 +266,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                 <OperatorHeader
                   store={store}
                   rail={rail}
-                  origin={origin()}
+                  host={() => { const host = readyHost(); return currentHost(host) ? host : null; }}
                   home={home()}
                   onRefresh={refreshData}
                 />
@@ -232,6 +278,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                     home={home()}
                     threads={threads.selected()}
                     quota={quota}
+                    questions={questionViews}
                     onChooseEditor={handleChooseEditor}
                     onRefresh={refreshData}
                   />

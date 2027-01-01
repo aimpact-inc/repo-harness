@@ -1,5 +1,5 @@
 import { ARRANGEMENTS, CodeDock } from "../features/conversation/code-dock";
-import { computed, signal, Text, View } from "nsh";
+import { computed, signal, Text, View, type Accessor } from "nsh";
 import { TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import type { Workspace } from "../api/location";
@@ -12,6 +12,7 @@ import { Badge, Button, Icon, Popover, SegmentedControl, Tooltip } from "../ui";
 import { railWidth, type RailCollapseController } from "./NavRail";
 import { NewProjectDialog } from "./NewProjectDialog";
 import { CodeTabs } from "./CodeTabs";
+import { createOpenRepository, OpenRepositoryDialog } from "./OpenRepository";
 import { currentRepository, openRepository } from "./repository";
 import { RepositoryList } from "./RepositoryList";
 
@@ -31,7 +32,7 @@ const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
 export interface OperatorHeaderProps {
   readonly store: OperatorStore;
   readonly rail: RailCollapseController;
-  readonly origin: string | null;
+  readonly host: Accessor<{ readonly origin: string } | null>;
   readonly home: HomeView;
   readonly onRefresh: () => void;
 }
@@ -40,9 +41,10 @@ export interface OperatorHeaderProps {
 const TOGGLE_CLUSTER_WIDTH = 44;
 
 /** The console's one repository switch. The sidebar's chats and each page of one repository follow it. */
-function RepositorySwitch(props: { readonly store: OperatorStore; readonly home: HomeView }) {
+function RepositorySwitch(props: { readonly store: OperatorStore; readonly host: Accessor<{ readonly origin: string } | null>; readonly home: HomeView }) {
   const open = signal(false);
   const newProject = signal(false);
+  const openFolder = createOpenRepository(props.store, props.host);
   const current = computed(() => currentRepository(props.store));
   const label = () => {
     const id = current();
@@ -78,6 +80,10 @@ function RepositorySwitch(props: { readonly store: OperatorStore; readonly home:
             open.set(false);
             openRepository(props.store, id);
           }}
+          onOpenFolder={() => {
+            open.set(false);
+            void openFolder.pick();
+          }}
           onNewProject={() => {
             open.set(false);
             newProject.set(true);
@@ -85,6 +91,7 @@ function RepositorySwitch(props: { readonly store: OperatorStore; readonly home:
         />
       </Popover>
       <NewProjectDialog open={newProject()} onOpenChange={(next) => newProject.set(next)} />
+      <OpenRepositoryDialog flow={openFolder} />
     </>
   );
 }
@@ -118,7 +125,7 @@ export function OperatorHeader(props: OperatorHeaderProps) {
       </View>
       <View class={`flex-1 flex-row items-center gap-1 min-w-0 ${collapsed() ? "pl-0" : "pl-6"}`}>
         <If when={!props.store.code()} else={<If when={dock?.()}>{(controls) => <CodeTabs controls={controls()} />}</If>}>
-          <RepositorySwitch store={props.store} home={props.home} />
+          <RepositorySwitch store={props.store} host={props.host} home={props.home} />
           <Icon name="chevron-right" class="size-3.5 shrink-0 text-muted-foreground" />
           <Text testID="header-workspace-title" class="shrink-0 text-sm font-medium text-foreground">
             {t(WORKSPACE_TITLE_KEY[currentWorkspace()])}

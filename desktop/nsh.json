@@ -4,7 +4,11 @@
   "version": "0.46.0",
   "build": 1,
   "entry": "app/App.tsx",
-  "icon": "assets/logos/repo-harness-carrot-mark.svg",
+  "icon": {
+    "macos": "assets/logos/repo-harness-carrot-mark-macos.svg",
+    "windows": "assets/logos/repo-harness-carrot-mark.svg",
+    "linux": "assets/logos/repo-harness-carrot-mark.svg"
+  },
   "schemes": ["repo-harness"],
   "singleInstance": true,
   "locales": ["zh-CN"],

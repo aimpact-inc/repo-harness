@@ -46,6 +46,8 @@ export interface DirectionCollectorOptions {
 export interface RepositoryCollectorHandle<C> {
   /** Cache read only; never starts work. */
   readonly read: (repositoryId: string) => C;
+  /** A repository registered since the last cycle, so a read is pending and not refused until the next one. */
+  readonly registered: (repositoryId: string) => void;
   readonly settled: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
@@ -158,6 +160,9 @@ export function startRepositoryCollector<S, R extends string>(
     first_cycle_after: firstCycleAfter,
   });
   return Object.freeze({
+    registered: (repositoryId: string): void => {
+      if (knownRegisteredIds !== null) knownRegisteredIds = new Set([...knownRegisteredIds, repositoryId]);
+    },
     read: (repositoryId: string): Cache => {
       if (onDemand) {
         leases.set(repositoryId, performance.now() + leaseMs);
@@ -167,7 +172,7 @@ export function startRepositoryCollector<S, R extends string>(
         }
         if (!answers.has(repositoryId)) loop.wake();
       }
-      const read = readRepository(loop.read(), repositoryId, 'direction_pending');
+      const read = readRepository(loop.read(), repositoryId, 'direction_pending', knownRegisteredIds?.has(repositoryId));
       return 'value' in read ? read.value : { state: 'unavailable', reason: read.reason };
     },
     settled: () => (demandResolved ? loop.settled() : Promise.resolve()),
