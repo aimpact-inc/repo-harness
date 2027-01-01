@@ -2,6 +2,40 @@
 
 All notable changes to this skill are documented here.
 
+## [0.47.0] - 2027-01-01
+
+### Breaking
+
+- Replace legacy project PM/Orchestrator control and audit lifetimes with a persistent project PM. Existing accounts need explicit offline activation of the new SQLite audit authority; no dual-writer compatibility or automatic replay. (#4917)
+
+### Added
+
+- Find prior Environment conversations read-only, and explicitly recover or discard a bounded unsent draft in its exact local profile/thread scope. Do not automatically submit restored text or treat viewing history as native execution. (#4846, #4915)
+- Show recorded user-scope Claude plugins and configured global Codex MCP names in Tools, distinguishing unknown data from an empty source without claiming native availability.
+- Preview Software Factory Line and Campus from observed repository activity, with current, stale and unknown evidence kept distinct. Full-day real-world coverage remains unverified. (#4838, #4920)
+- Open Feature Tree details without quoting a node into the PM chat. Keep the plain product view and professional specification in one contract, link across journeys, and show evidence without implying acceptance. (#4834, #4839, #4840)
+- Add a pinned NSH Setup v0.1.2 Windows installer preview to existing Desktop packaging after ZIP staging; leave the official release ZIP contract unchanged until actual Windows installation, upgrade and uninstall are verified.
+- Open the persistent PM directly from the project name in the sidebar; keep the Worker list separate. (#4863)
+
+### Changed
+
+- Replace the resident PM conversation path with one project-scoped Supervisor Bot and durable Main Thread, with exact input and cleanup receipts, verified source observations, and fresh configured Brain execution.
+- Tools separates machine and project observations; shows testified staged links, configured MCP sources and observed/declared Claude, Codex and Antigravity plugin metadata. Live account connectors and final plugin-child inventory are not yet verified. (#4835, #4842, #4857, #4918)
+- Use risk-based independent review without requiring a different model family on every PR. Preserve actual authorization, unresolved findings and Required CI. (#4837)
+- Pin the official ArchContext and contracts packages at 0.24.0; verify their exact published integrity and clean-room fixed point instead of requiring a stale historical acceptance file. The native Rust pilot is macOS ARM64; other supported platforms use the verified WASM fallback. No added heap cap or claimed field memory reduction.
+
+### Fixed
+
+- Read capability ownership from the current ArchContext model rather than retaining stale worktree answers.
+- Remove the exact former empty brain manifest only when Git HEAD, index and worktree agree in bytes and file mode. Preserve untracked, customized or staged-only edits to generated-shape retirements through the existing upgrade inventory.
+- Preserve exact unknown PM attempts and only allow authenticated Owner reconciliation after confirmed cleanup; do not mark effects successful or acknowledge unprocessed mail. (#4916)
+- Batch exact background evidence and shorten registry lock scope; memoize only bounded wake hints and back off unchanged active poll intervals. (#4914)
+- Stop issuing obsolete historical rollback advisory repairs for successful selection-only CI; do not suppress genuine failures. (#4889)
+
+### Removed
+
+- Retire the old Orchestrator PM controls, Pixel Office shell, static HTML outputs, stale generated references and obsolete evals where actual consumers or verification duties are gone. Preserve live facts and unresolved evidence.
+
 ## [0.46.0] - 2027-01-01
 
 ### Breaking
