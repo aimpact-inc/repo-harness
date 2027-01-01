@@ -15,3 +15,5 @@ export * from "nsh-design";
 export * from "./markdown";
 export * from "./sidebar-group-trigger";
 export * from "./dock-area";
+export * from "./segmented-control";
+export { ItemSeparator, Separator } from "./separator";

@@ -51,7 +51,6 @@ import {
 import type { SetupSnapshotV3 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import type { SemanticTone } from "../../theme/tokens";
-import { SegmentedButtons } from "../../components/SegmentedButtons";
 import {
   Alert,
   AlertDescription,
@@ -73,6 +72,7 @@ import {
   ItemHeader,
   ItemMedia,
   ItemTitle,
+  SegmentedControl,
   Separator,
   Spinner,
   Switch,
@@ -407,7 +407,7 @@ function SeatOverrideDialog(props: {
       <View class="gap-3">
         <View class="gap-1">
           <Text class="text-xs text-muted-foreground">{t("seats.field.runtime")}</Text>
-          <SegmentedButtons
+          <SegmentedControl
             disabled={submitting()}
             value={runtime()}
             options={props.settings.ranges.runtimes.map((entry) => ({
@@ -424,7 +424,7 @@ function SeatOverrideDialog(props: {
         <View class="gap-1">
           <Text class="text-xs text-muted-foreground">{t("seats.field.model")}</Text>
           <If when={modelChoices().length > 0}>
-            <SegmentedButtons
+            <SegmentedControl
               disabled={submitting()}
               value={model()}
               options={modelChoices()}
@@ -453,7 +453,7 @@ function SeatOverrideDialog(props: {
 
         <View class="gap-1">
           <Text class="text-xs text-muted-foreground">{t("seats.field.effort")}</Text>
-          <SegmentedButtons
+          <SegmentedControl
             disabled={submitting()}
             value={effort()}
             options={effortChoices()}
@@ -635,7 +635,7 @@ function SeatCard(props: {
                       <Row class="px-4 py-3 gap-2">
                         <Text class="text-xs text-muted-foreground">{t("seats.field.runtime")}</Text>
                         <View class="flex-row flex-wrap items-center gap-2">
-                          <SegmentedButtons
+                          <SegmentedControl
                             disabled={props.locked}
                             value={draft().runtime as SeatRuntime}
                             options={props.settings.ranges.runtimes
@@ -672,7 +672,7 @@ function SeatCard(props: {
                       <Row class="px-4 py-3 gap-2">
                         <Text class="text-xs text-muted-foreground">{t("seats.field.model")}</Text>
                         <View class="flex-row flex-wrap items-center gap-2">
-                          <SegmentedButtons
+                          <SegmentedControl
                             disabled={props.locked}
                             value={draft().model}
                             options={modelOptions()}
@@ -724,7 +724,7 @@ function SeatCard(props: {
                   <Text class="text-xs text-muted-foreground">
                     {t("seats.field.advisor")}
                   </Text>
-                  <SegmentedButtons
+                  <SegmentedControl
                     disabled={props.locked}
                     value={draft().advisor_model}
                     options={[
@@ -742,7 +742,7 @@ function SeatCard(props: {
                 {(seat) => (
                   <Row class="px-4 py-3 gap-2">
                     <Text class="text-xs text-muted-foreground">{t("seats.field.effort")}</Text>
-                    <SegmentedButtons
+                    <SegmentedControl
                       disabled={props.locked}
                       value={draft().effort}
                       options={effortOptions()}
@@ -758,7 +758,7 @@ function SeatCard(props: {
                 {(seat) => (
                   <Row class="px-4 py-3 gap-2">
                     <Text class="text-xs text-muted-foreground">{t("seats.field.harness")}</Text>
-                    <SegmentedButtons
+                    <SegmentedControl
                       disabled={props.locked}
                       value={draft().harness ?? null}
                       options={[
@@ -1016,7 +1016,7 @@ function RoutingEditor(props: {
 
       <Row class="px-4 py-3 gap-2">
         <Text class="text-xs text-muted-foreground">{t("seats.routing.explorer")}</Text>
-        <SegmentedButtons
+        <SegmentedControl
           disabled={props.locked}
           value={draft().routing.low_quota_explorer.model ?? ""}
           options={[
@@ -1059,7 +1059,7 @@ function RoutingEditor(props: {
 
       <Row class="px-4 py-3 gap-2">
         <Text class="text-xs text-muted-foreground">{t("seats.credits.mode")}</Text>
-        <SegmentedButtons
+        <SegmentedControl
           disabled={props.locked}
           value={draft().routing.codex_credit_mode}
           options={CODEX_CREDIT_MODES.map((m) => ({
@@ -1208,7 +1208,7 @@ export function SeatsSection(props: SeatsSectionProps) {
 
             <If when={draft()}>
               <View class="gap-4">
-                <SegmentedButtons
+                <SegmentedControl
                   testID="seat-picker"
                   disabled={false}
                   value={selectedSeat()}

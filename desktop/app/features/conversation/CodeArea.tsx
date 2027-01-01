@@ -1,16 +1,24 @@
-import { computed, signal, Text, View } from "nsh";
-import { Button, DockArea, type DockAreaLayout, type DockNode } from "../../ui";
+import { batch, cleanup, computed, signal, Text, View } from "nsh";
+import { Button, DockArea, DockTabLabel, DropdownMenu, DropdownMenuItem, Icon, Tooltip, type DockAreaLayout, type DockAreaRef, type DockNode } from "../../ui";
 import { WorkerTerminal } from "repo-harness-native";
 import type { ConversationThreadV1, OperatorConversationV1 } from "@rh/core/operator/conversation";
 import type { CodeSelection } from "../../api/client";
 import { t } from "../../i18n";
 import type { ConversationController } from "./conversation-state";
+import { WorkerTile } from "../../components/WorkerTile";
 import { HOST_NAME } from "./thread-list";
+import { arrange, chosenTab, CodeDock, createDockCommands, frontOf, groups, type DockCommands } from "./code-dock";
 
-type Arrangement = "tabs" | "columns" | "rows";
-
-// Layout is local to the workspace. Retain only thread IDs, never a grant or terminal address.
-export type CodeLayouts = Map<string, { roster: string; layout: DockAreaLayout }>;
+// Layout is local to the workspace. Retain only thread IDs and the selection that the store
+// already holds, never a grant or terminal address.
+export type CodeLayouts = Map<string, {
+  roster: string;
+  layout: DockAreaLayout;
+  /** The terminal that had the keyboard. */
+  front: string | null;
+  /** The jump this layout already answered. */
+  selection: CodeSelection;
+}>;
 
 interface Props {
   readonly layouts: CodeLayouts;
@@ -24,22 +32,38 @@ function views(page: OperatorConversationV1): ConversationThreadV1[] {
     thread.seat_ref !== null && !(thread.availability.state === "unavailable" && thread.availability.reason === "session_unbound"));
 }
 
-function arrange(ids: string[], mode: Arrangement): DockAreaLayout {
-  const tabs = (panels: string[]): DockNode => ({ type: "tabs", panels, activeIndex: 0 });
-  if (ids.length < 2 || mode === "tabs") return { center: tabs(ids) };
-  return { center: { type: "split", axis: mode === "rows" ? "vertical" : "horizontal",
-    children: [tabs([ids[0]!]), tabs(ids.slice(1))] } };
+function requested(threads: readonly ConversationThreadV1[], selection: CodeSelection) {
+  return threads.find(thread => selection.seatRef ? thread.seat_ref === selection.seatRef : thread.binding === selection.binding);
 }
 
-// DockArea announces the panes one at a time. Derive initial focus from the
-// complete tree so the order of the asynchronous attach replies cannot win.
-function firstPanel(node: DockNode): string | undefined {
-  if (node.type === "tabs") return node.panels[node.activeIndex ?? 0];
-  for (const child of node.children) {
-    const panel = firstPanel(child);
-    if (panel) return panel;
-  }
-  return undefined;
+/** What a pane can do, at the end of its tab bar: the actions of its context menu, the zoom also as a button. */
+function PaneTools(props: { readonly id: string; readonly controls: DockCommands; readonly zoomed: boolean }) {
+  const actions = () => props.controls.actions(props.id);
+  const zoom = () => actions().find(action => action.id === "zoom" && !action.disabled);
+  return (
+    <If when={props.controls.multiple}>
+      <View class="ml-auto flex-row items-center gap-0.5 px-1">
+        <If when={zoom()}>
+          {action => <Tooltip content={action().label} placement="bottom">
+            <Button testID={"code-zoom-" + props.id} variant="ghost" size="icon-xs" accessibilityLabel={action().label}
+              onPress={() => void props.controls.invoke(props.id, "zoom")}>
+              <Icon name={props.zoomed ? "minimize-2" : "maximize-2"} class="text-muted-foreground" />
+            </Button>
+          </Tooltip>}
+        </If>
+        <DropdownMenu align="end" trigger={
+          <Button testID={"code-actions-" + props.id} variant="ghost" size="icon-xs" hasPopup accessibilityLabel={t("code.actions")}>
+            <Icon name="ellipsis" class="text-muted-foreground" />
+          </Button>
+        }>
+          <Each of={actions()} key={action => action.id}>
+            {action => <DropdownMenuItem disabled={action().disabled}
+              onSelect={() => void props.controls.invoke(props.id, action().id)}>{action().label}</DropdownMenuItem>}
+          </Each>
+        </DropdownMenu>
+      </View>
+    </If>
+  );
 }
 
 function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[] }) {
@@ -47,40 +71,80 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
   const roster = JSON.stringify(ids);
   const project = props.selection.repositoryId;
   const saved = props.layouts.get(project);
-  const wanted = props.threads.find(thread => thread.binding === props.selection.binding)?.thread_id;
+  // A new roster or binding builds the panes again. Only a new jump moves the keyboard then.
+  const selection = props.selection;
+  const wanted = saved?.selection === selection ? undefined : requested(props.threads, selection)?.thread_id;
+  const front = wanted ?? (saved?.front && ids.includes(saved.front) ? saved.front : null);
   if (wanted) ids.unshift(...ids.splice(ids.indexOf(wanted), 1));
-  const initial = !wanted && saved?.roster === roster ? saved.layout : arrange(ids, "columns");
+  const initial = !wanted && saved?.roster === roster ? saved.layout : arrange(ids, "columns", front);
   const layout = signal(initial);
-  const apply = (next: DockAreaLayout) => {
-    props.layouts.set(project, { roster, layout: next });
-    layout.set(next);
-  };
+  const touched = signal<string | null>(front);
+  const save = () => props.layouts.set(project, { roster, selection, layout: layout(), front: touched() });
+  const apply = (next: DockAreaLayout) => { layout.set(next); save(); };
+  const touch = (id: string | null) => { touched.set(id); save(); };
   const active = signal<ReadonlySet<string>>(new Set());
   const find = (id: string) => props.threads.find(thread => thread.thread_id === id);
-  const label = (id: string) => {
+  const name = (id: string) => {
     const thread = find(id);
     if (!thread) return t("code.gone");
-    const name = id === props.chat.conversation()?.orchestrator?.thread_id
+    return id === props.chat.conversation()?.orchestrator?.thread_id
       ? t("code.orchestrator")
       : thread.issue === null ? t("conversation.worker.noIssue") : "#" + thread.issue;
-    return name + " · " + HOST_NAME[thread.host];
   };
+  const label = (id: string) => {
+    const thread = find(id);
+    return thread ? name(id) + " · " + HOST_NAME[thread.host] : name(id);
+  };
+  const channel = CodeDock();
+  const zoomed = signal<string | null>(null);
+  // DockArea does not report a closed pane as inactive.
+  const open = (id: string) => groups(layout().center).some(group => group.includes(id));
+  const shown = (id: string) => open(id) && active().has(id) && (zoomed() === null || zoomed() === id);
+  const focused = () => {
+    const last = touched();
+    return last !== null && shown(last) ? last : ids.find(shown) ?? null;
+  };
+  // Panes show and hide one event at a time. A pane that was asked for and is not up yet keeps the
+  // keyboard to itself, so that no other pane takes it in between.
+  const keyboard = () => touched() ?? focused();
+  // Each request is a new number, so a press on the pane that had the keyboard last brings it back.
+  const request = signal(1);
+  const focus = (id: string) => batch(() => { touch(id); request.update(n => n + 1); });
+  let dock: DockAreaRef;
+  const controls = createDockCommands({
+    ids, project, layout, apply, zoomed, dock: () => dock, writable: () => props.writable,
+    visible: shown, focused, focus,
+    tab: id => ({ id, name: name(id), label: label(id), host: find(id)?.host ?? null }),
+    panelForSeat: seat => props.threads.find(thread => thread.seat_ref === seat)?.thread_id,
+  });
+  channel?.set(controls);
+  cleanup(() => {
+    controls.dispose();
+    channel?.update(current => current === controls ? null : current);
+  });
   return (
-    <View testID="code-dock" class="flex-1 min-h-0 gap-2">
-      <View class="flex-row items-center gap-2">
-        <Text class="flex-1 text-xs text-muted-foreground">{t(props.writable ? "code.interactive" : "code.readOnly")}</Text>
-        <Each of={["tabs", "columns", "rows"] as const} key={item => item}>
-          {(item) => <Button testID={"code-" + item()} size="sm" variant="outline"
-            disabled={ids.length < 2} onPress={() => apply(arrange(ids, item()))}>
-            {t(`code.${item()}`)}
-          </Button>}
-        </Each>
-      </View>
+    <View testID="code-dock" class="flex-1 min-h-0">
       <DockArea
+        ref={ref => { dock = ref; }}
+        onZoomChange={event => zoomed.set(event.panel)}
         class="flex-1 min-h-0"
         layout={layout()}
         compact={false}
-        onLayoutChange={event => apply(event.layout)}
+        single={controls.mode() === "tabs"}
+        onLayoutChange={event => {
+          const chosen = chosenTab(layout().center, event.layout.center);
+          const before = ids.filter(open);
+          const last = touched();
+          apply(event.layout);
+          // A tab dropped over the pane with the keyboard takes its place.
+          const over = last === null ? null : frontOf(event.layout.center, last);
+          if (chosen) focus(chosen);
+          else if (over !== null && over !== last) focus(over);
+          else if (before.some(id => !open(id))) batch(() => {
+            if (last !== null && !open(last)) touch(null);
+            request.update(n => n + 1);
+          });
+        }}
         onPanelActiveChange={event => active.update(previous => {
           const next = new Set(previous);
           if (event.active) next.add(event.panel);
@@ -88,18 +152,29 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
           return next;
         })}
         handleAccessibilityLabel={t("code.resize")}
-        renderTab={tab => <Text class={tab.active ? "text-sm font-semibold text-foreground" : "text-sm text-muted-foreground"}>
-          {label(tab.panel)}
-        </Text>}
+        renderTab={tab => (
+          <DockTabLabel testID={"code-pane-" + tab.panel} label={name(tab.panel)} active={tab.active}
+            focused={tab.active && focused() === tab.panel}
+            onReselect={() => focus(tab.panel)}
+            onContextMenu={event => controls.menu(tab.panel, event.pagePosition)}>
+            <If when={find(tab.panel)}>
+              {thread => <WorkerTile size="xs" family={thread().host} label={HOST_NAME[thread().host]} />}
+            </If>
+          </DockTabLabel>
+        )}
+        renderToolbar={tab => <PaneTools id={tab.panel} controls={controls} zoomed={tab.zoomed} />}
         renderPanel={panel => (
-          <If when={active().has(panel.id) ? find(panel.id) : null}>
-            {(thread) => <View testID={"code-panel-" + thread().thread_id} class="flex-1 min-h-0">
+          <If when={controls.visible(panel.id) ? find(panel.id) : null}>
+            {(thread) => <View testID={"code-panel-" + thread().thread_id} class="flex-1 min-h-0 p-2"
+              onFocusIn={() => touch(panel.id)}>
               <WorkerTerminal
                 repositoryId={props.selection.repositoryId}
                 threadId={thread().thread_id}
                 binding={thread().binding}
+                paneActions={controls.actions(panel.id)}
+                onPaneAction={event => void controls.invoke(panel.id, event.id)}
                 interactive={props.writable}
-                autofocus={panel.id === firstPanel(layout().center)}
+                focusRequest={keyboard() === panel.id ? request() : 0}
                 connecting={t("code.checking")}
                 watching={label(panel.id)}
                 ended={t("code.ended")}
@@ -117,10 +192,10 @@ export function CodeArea(props: Props) {
     const page = props.chat.conversation();
     return page && page.repository_id === props.selection.repositoryId ? views(page) : [];
   });
-  const missing = () => !!props.selection.binding && !threads().some(t => t.binding === props.selection.binding);
+  const missing = () => !!(props.selection.binding || props.selection.seatRef) && !requested(threads(), props.selection);
   const available = () => threads().length > 0 && !missing();
   // Never reuse a panel instance across a binding change, even for the same issue.
-  const key = () => JSON.stringify([props.selection.repositoryId, props.writable, threads().map(t => t.binding)]);
+  const key = () => JSON.stringify([props.selection, props.writable, threads().map(t => t.binding)]);
   return (
     <View testID="code-area" class="flex-1 min-h-0">
       <If when={available()} else={

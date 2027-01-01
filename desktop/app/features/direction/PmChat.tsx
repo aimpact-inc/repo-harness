@@ -535,7 +535,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
               <If when={props.onSelect !== undefined && canSelectQuote(id()) ? props.board : null} else={
                 <Card testID={`pm-quote-${id()}`} size="xs" class="gap-1 border-primary">
                   <View class="flex-row items-center gap-2">
-                    <Text class="min-w-0 flex-1 text-sm font-medium">{id() === GOAL ? t("direction.goal") : id()}</Text>
+                    <Text class="min-w-0 flex-1 text-sm font-medium text-foreground">{id() === GOAL ? t("direction.goal") : id()}</Text>
                     <Button testID={`pm-unquote-${id()}`} size="icon-sm" variant="ghost" accessibilityLabel={t("pm.quote.remove", {id:id()})}
                       disabled={chat.busy() || chat.pending() !== null} onPress={() => chat.unquote(id())}><Icon name="x" /></Button>
                   </View>

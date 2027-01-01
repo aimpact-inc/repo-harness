@@ -3,8 +3,8 @@ import { TOOL_TABS, type ToolTab } from "../../api/location";
 import type { ProjectToolsV1 } from "@rh/core/setup/project-tools";
 import type { SetupSnapshotV3 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY } from "../../theme/fonts";
-import { Badge, Button, Card } from "../../ui";
+import { PageHeader } from "../../components/PageHeader";
+import { Badge, Card, SegmentedControl, Tabs, TabsList, TabsTrigger } from "../../ui";
 import { readySetup, SetupFreshness, SetupNotice } from "../setup/SetupSections";
 import { NativeMcp, NativePlugins, SkillsSection } from "../setup/SkillsSection";
 
@@ -27,7 +27,7 @@ function ProjectMcpDeclarations(props: {
     <Text class="text-sm text-strong">{t(props.title)}</Text>
     <If when={props.rows !== null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
       <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
-        <Each of={props.rows ?? []} key={entry => entry.id}>{(entry) => <View class="flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().kind === 'override' ? t("tools.project.piOverride") : entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></View>}</Each>
+        <Each of={props.rows ?? []} key={entry => entry.id}>{(entry) => <View class="flex-row justify-between gap-2"><Text class="text-sm text-foreground">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().kind === 'override' ? t("tools.project.piOverride") : entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></View>}</Each>
       </If>
     </If>
   </View>;
@@ -38,7 +38,7 @@ function ProjectPluginDeclarations(props: { readonly title:OperatorMessageKey; r
     <Text class="text-sm text-strong">{t(props.title)}</Text>
     <If when={props.rows !== null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
       <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
-        <Each of={props.rows ?? []} key={entry => entry.id}>{(entry) => <View class="flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{t(entry().enabled ? "tools.project.pluginOn" : "tools.project.pluginOff")}</Text></View>}</Each>
+        <Each of={props.rows ?? []} key={entry => entry.id}>{(entry) => <View class="flex-row justify-between gap-2"><Text class="text-sm text-foreground">{entry().id}</Text><Text class="text-xs text-muted-foreground">{t(entry().enabled ? "tools.project.pluginOn" : "tools.project.pluginOff")}</Text></View>}</Each>
       </If>
     </If>
   </View>;
@@ -60,19 +60,24 @@ export function ToolsPage(props:{
   return (
     <View testID="tools-page" class="flex-1 min-h-0">
       <View class="px-8 pt-6 pb-4 gap-2">
-        <Text role="header" class="text-2xl font-semibold text-strong" style={{fontFamily:FONT_DISPLAY}}>{t("nav.tools")}</Text>
-        <Text class="text-xs text-muted-foreground">{t("tools.scope")}</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <Each of={TOOL_TABS} key={tab => tab}>{(tab) => (
-            <Button testID={`tools-tab-${tab()}`} size="sm" variant="outline" selected={props.tab === tab()} onPress={() => props.onTab(tab())}>
-              {t(`tools.tab.${tab()}`)}
-            </Button>
-          )}</Each>
-        </View>
-        <View class="flex-row flex-wrap gap-2">
-          <Button testID="tools-scope-machine" size="sm" variant="outline" selected={scope() === "machine"} onPress={() => scope.set("machine")}>{t("tools.scope.machine")}</Button>
-          <Button testID="tools-scope-project" size="sm" variant="outline" selected={scope() === "project"} onPress={() => scope.set("project")}>{t("tools.scope.project")}</Button>
-        </View>
+        <PageHeader title={t("nav.tools")} subtitle={t("tools.scope")}>
+          <View class="flex-row flex-wrap items-center justify-between gap-3">
+            <Tabs value={props.tab} onValueChange={(next) => props.onTab(next as ToolTab)}>
+              <TabsList accessibilityLabel={t("nav.tools")}>
+                {TOOL_TABS.map((tab) => (
+                  <TabsTrigger value={tab} testID={`tools-tab-${tab}`}>{t(`tools.tab.${tab}`)}</TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+            <SegmentedControl
+              options={(["machine", "project"] as const).map((value) => ({
+                value, label: t(`tools.scope.${value}`), testID: `tools-scope-${value}`,
+              }))}
+              value={scope()}
+              onPick={(next) => scope.set(next)}
+            />
+          </View>
+        </PageHeader>
         <If when={scope() === "machine"}><SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} /></If>
       </View>
       <Scroll class="flex-1 min-h-0" contentClass="px-8 pt-2 pb-12 gap-4">

@@ -26,6 +26,55 @@ export const REPOSITORY_STATE: Partial<Record<HomeRepositoryState, { readonly ke
   stale: { key: "console.repo.stale", class: "text-muted-foreground" },
 };
 
+interface RepositoryRow {
+  readonly id: string;
+  readonly name: string;
+  readonly waits: boolean;
+  readonly state: { readonly text: string; readonly class: string } | null;
+}
+
+/** The registered repositories with their state in words, in the registry order. */
+export function repositoryRows(
+  repositories: readonly OperatorRepositoryV1[],
+  reported: readonly HomeRepository[],
+): readonly RepositoryRow[] {
+  const states = new Map(reported.map((repo) => [repo.id, repo]));
+  return repositories.map((repo) => {
+    const report = states.get(repo.repository_id);
+    const words = report && REPOSITORY_STATE[report.state];
+    return {
+      id: repo.repository_id,
+      name: registeredLabel(repositories, repo.repository_id),
+      waits: report?.state === "waits",
+      state: words ? { text: t(words.key, { count: report.count ?? 0 }), class: words.class } : null,
+    };
+  });
+}
+
+export function RepositoryOption(props: {
+  readonly row: RepositoryRow;
+  readonly shown: boolean;
+  readonly testID: string;
+  readonly onOpen: (id: string) => void;
+}) {
+  return (
+    <Tooltip content={props.row.name} placement="right">
+      <SidebarMenuButton
+        testID={props.testID}
+        size="sm"
+        isActive={props.shown}
+        accessibilityLabel={[props.row.name, props.row.state?.text].filter(Boolean).join(", ")}
+        onPress={() => props.onOpen(props.row.id)}
+      >
+        <Text class="flex-1 min-w-0 line-clamp-1 text-sm text-sidebar-foreground">{props.row.name}</Text>
+        <If when={props.row.state}>
+          {(state) => <Text class={`shrink-0 text-xs ${state().class}`}>{state().text}</Text>}
+        </If>
+      </SidebarMenuButton>
+    </Tooltip>
+  );
+}
+
 export interface RepositoryListProps {
   readonly repositories: readonly OperatorRepositoryV1[];
   /** The repositories that the Home read reported. */
@@ -42,17 +91,7 @@ export interface RepositoryListProps {
 export function RepositoryList(props: RepositoryListProps) {
   const query = signal("");
   const rows = computed(() => {
-    const states = new Map(props.reported.map((repo) => [repo.id, repo]));
-    const all = props.repositories.map((repo) => {
-      const report = states.get(repo.repository_id);
-      const words = report && REPOSITORY_STATE[report.state];
-      return {
-        id: repo.repository_id,
-        name: registeredLabel(props.repositories, repo.repository_id),
-        waits: report?.state === "waits",
-        state: words ? { text: t(words.key, { count: report.count ?? 0 }), class: words.class } : null,
-      };
-    });
+    const all = repositoryRows(props.repositories, props.reported);
     return [...all.filter((row) => row.waits), ...all.filter((row) => !row.waits)];
   });
   const searchable = () => props.repositories.length >= SEARCH_FROM;
@@ -86,20 +125,8 @@ export function RepositoryList(props: RepositoryListProps) {
         <SidebarMenu>
           <Each of={matches()} key={(row) => row.id}>
             {(row) => (
-              <Tooltip content={row().name} placement="right">
-                <SidebarMenuButton
-                  testID={`repository-option-${row().id}`}
-                  size="sm"
-                  isActive={props.shown === row().id}
-                  accessibilityLabel={[row().name, row().state?.text].filter(Boolean).join(", ")}
-                  onPress={() => props.onOpen(row().id)}
-                >
-                  <Text class="flex-1 min-w-0 line-clamp-1 text-sm text-sidebar-foreground">{row().name}</Text>
-                  <If when={row().state}>
-                    {(state) => <Text class={`shrink-0 text-xs ${state().class}`}>{state().text}</Text>}
-                  </If>
-                </SidebarMenuButton>
-              </Tooltip>
+              <RepositoryOption row={row()} shown={props.shown === row().id} testID={`repository-option-${row().id}`}
+                onOpen={props.onOpen} />
             )}
           </Each>
         </SidebarMenu>

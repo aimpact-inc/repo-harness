@@ -3,6 +3,8 @@
 // - screens (app/shell, app/features, app/desktop, app/components) compose the kit only: no `nsh/base` control
 //   (window chrome `TitleBar` excepted), no import of app/legacy-ui, no raw hex or rgb() color literal, and no value
 //   import that reaches app/legacy-ui (see `legacyTaint`);
+// - a screen's `Text` names its color, a page title comes from `PageHeader`, and a choice of a few is the kit's
+//   `SegmentedControl` or `Tabs`, never a hand-built track of buttons;
 // - every non-kit .ts/.tsx source file under app/ (excluding app/ui and *.d.ts; screens, app/App.tsx, app/theme,
 //   shared modules, fixtures, app/test-entries and *.test.* included) writes no arbitrary `-[…]` / `[prop:value]`
 //   class token in any string or template literal.
@@ -24,6 +26,7 @@ const SCREEN_DIRS = ["app/shell", "app/features", "app/desktop", "app/components
 // The kit is a clean boundary: it composes `nsh/base` by design, and no legacy taint passes through it.
 const KIT_DIR = "app/ui/";
 // The earlier `Rh*` components, deleted when the last screen moved to the kit. An import of it fails the check.
+const PAGE_HEADER = "app/components/PageHeader.tsx";
 const LEGACY_UI = /(?:^|\/)legacy-ui(?:\/|$)/;
 
 // One class token: an arbitrary value (`w-[42px]`, `font-['Fira_Code']`, `data-[open]:p-1`) or a standalone arbitrary
@@ -79,6 +82,58 @@ function lineNumber(lineStarts, pos) {
   return lo + 1;
 }
 
+// NSH text takes no color from its parent view, so a `Text` without one draws black on the dark surfaces.
+const TEXT_COLOR = /(?:^|[\s:])text-(?!(?:xs|sm|base|lg|xl|\dxl|left|center|right|start|end|wrap|nowrap|balance|pretty|ellipsis|clip)(?:\s|$))[a-z]/;
+
+function isTextElement(node) {
+  return (node.kind === SyntaxKind.JsxOpeningElement || node.kind === SyntaxKind.JsxSelfClosingElement) && node.tagName.text === "Text";
+}
+
+/** A `Text` in a `Text` is a span, which does take the color of the outer one. */
+function insideText(node) {
+  let parent = node.kind === SyntaxKind.JsxOpeningElement ? node.parent?.parent : node.parent;
+  for (; parent; parent = parent.parent) {
+    if (parent.kind === SyntaxKind.JsxElement && parent.openingElement.tagName.text === "Text") return true;
+  }
+  return false;
+}
+
+/** The class names a color, or takes a part from a variable, a table or a call, which this check does not follow. */
+function setsTextColor(node) {
+  return node.attributes.properties.some((attribute) => {
+    if (attribute.kind === SyntaxKind.JsxSpreadAttribute) return true;
+    if (attribute.name.text === "style") {
+      const style = attribute.initializer?.expression;
+      return style?.kind !== SyntaxKind.ObjectLiteralExpression || style.properties.some((entry) => entry.name?.text === "color");
+    }
+    if (attribute.name.text !== "class" || !attribute.initializer) return false;
+    let set = false;
+    const visit = (part) => {
+      if (part.kind === SyntaxKind.StringLiteral || part.kind === SyntaxKind.NoSubstitutionTemplateLiteral) set ||= TEXT_COLOR.test(part.text);
+      else if (part.kind === SyntaxKind.TemplateExpression) set = true;
+      else if (part.kind === SyntaxKind.ConditionalExpression) { visit(part.whenTrue); visit(part.whenFalse); }
+      else if (part.kind === SyntaxKind.JsxExpression || part.kind === SyntaxKind.ParenthesizedExpression) { if (part.expression) visit(part.expression); }
+      else set = true;
+    };
+    visit(attribute.initializer);
+    return set;
+  });
+}
+
+/** A heading in the page title size; a large figure in a tile is no heading. */
+function isPageTitle(node) {
+  const value = (name) => node.attributes.properties.find((attribute) => attribute.name?.text === name)?.initializer?.text;
+  return value("role") === "header" && PAGE_TITLE_CLASS.test(value("class") ?? "");
+}
+
+const PAGE_TITLE_CLASS = /(?:^|\s)text-(?:xl|2xl)(?:\s|$)/;
+
+/** The classes of a track of buttons: a row with a quiet fill, round corners and a small inset. */
+function isSegmentTrack(text) {
+  const classes = new Set(text.split(/\s+/));
+  return classes.has("flex-row") && classes.has("bg-muted") && /(?:^|\s)rounded/.test(text) && (classes.has("p-1") || classes.has("p-0.5"));
+}
+
 /**
  * What the rules read from one source file's syntax tree: its imports, every string/template literal text (for color
  * rules), and whether any arbitrary-class literal appears without a narrow preceding-line allow comment.
@@ -118,8 +173,12 @@ function sourceFacts(sourceFile, text) {
     arbitraryHitsByLine.set(line, (arbitraryHitsByLine.get(line) ?? 0) + 1);
   };
 
+  let uncoloredText = false;
+  let pageTitle = false;
   const visit = (node) => {
     recordAllowComments(node);
+    if (isTextElement(node) && !insideText(node) && !setsTextColor(node)) uncoloredText = true;
+    if (isTextElement(node) && isPageTitle(node)) pageTitle = true;
     switch (node.kind) {
       case SyntaxKind.ImportDeclaration: {
         const clause = node.importClause;
@@ -168,7 +227,7 @@ function sourceFacts(sourceFile, text) {
   const unallowedArbitrary = [...arbitraryHitsByLine.entries()].some(
     ([line, count]) => !(count === 1 && allowedNextLines.has(line)),
   );
-  return { imports, strings, unallowedArbitrary };
+  return { imports, strings, unallowedArbitrary, uncoloredText, pageTitle };
 }
 
 /**
@@ -227,6 +286,8 @@ const RULES = [
     name: "writes a hex or rgb() color literal",
     test: ({ strings }) => strings.some((text) => HEX_LITERAL.test(text) || hasRgbColor(text)),
   },
+  { name: "writes a Text without a text color", test: ({ uncoloredText }) => uncoloredText },
+  { name: "builds its own segmented control (use SegmentedControl or Tabs)", test: ({ strings }) => strings.some(isSegmentTrack) },
 ];
 
 function fileViolations(facts) {
@@ -316,6 +377,7 @@ export async function layeringFailures(sources = readModules()) {
     const broken = [];
     if (isScreen(file)) {
       broken.push(...fileViolations(own));
+      if (file !== PAGE_HEADER && own.pageTitle) broken.push("writes its own page title (use PageHeader)");
       if (taint.has(file)) broken.push(`imports legacy code: ${[file, ...taint.get(file)].join(" → ")}`);
     } else if (isArbitraryScanFile(file) && own.unallowedArbitrary) {
       broken.push(ARBITRARY_RULE.name);
