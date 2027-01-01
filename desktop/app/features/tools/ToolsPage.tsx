@@ -32,6 +32,17 @@ function ProjectMcpDeclarations(props: {
   </View>;
 }
 
+function ProjectPluginDeclarations(props: { readonly rows: ProjectToolsV1['claude_plugin_declarations'] }) {
+  return <View class="gap-1" testID="project-plugin-declarations">
+    <Text class="text-sm text-strong">{t("tools.project.claudePlugins")}</Text>
+    <If when={props.rows !== null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
+      <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
+        <Each of={props.rows ?? []} key={entry => entry.id}>{(entry) => <View class="flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{t(entry().enabled ? "tools.project.pluginOn" : "tools.project.pluginOff")}</Text></View>}</Each>
+      </If>
+    </If>
+  </View>;
+}
+
 export function ToolsPage(props:{
   readonly snapshot:SetupSnapshotV2|null;
   readonly loading:boolean;
@@ -63,6 +74,7 @@ export function ToolsPage(props:{
               <Text class="text-xs text-muted-foreground">{t("tools.project.reading")}</Text>
             </If>
             <If when={!props.projectLoading || project()}>
+              <ProjectPluginDeclarations rows={project()?.claude_plugin_declarations ?? null} />
               <ProjectSkillDeclarations title="tools.project.skills" rows={project()?.claude_skill_folders ?? null} />
               <ProjectSkillDeclarations title="tools.project.agentSkills" rows={project()?.agent_skill_folders ?? null} />
               <ProjectSkillDeclarations title="tools.project.piSkills" rows={project()?.pi_skill_folders ?? null} />
