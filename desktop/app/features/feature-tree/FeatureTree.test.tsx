@@ -76,7 +76,7 @@ describe("the feature tree on the Direction page", () => {
   const OPEN = { platform: "macos", width: 1400, height: 860, colorScheme: "light" } as const;
   const tree = async () => {
     const app = await open("../direction/Direction.fixture.tsx", OPEN);
-    await app.waitFor("id:direction-canvas-node-P2");
+    await app.waitFor("id:direction-canvas-node-M1");
     await app.press("id:direction-page-features");
     await app.waitFor("id:features-canvas-node-see-direction");
     return app;

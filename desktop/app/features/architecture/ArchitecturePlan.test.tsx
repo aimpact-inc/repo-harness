@@ -56,6 +56,8 @@ describe("Architecture page", () => {
     const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 1100 });
     const text = () => app.texts().join("\n");
     await app.press("id:switch-whiteboard");
+    await app.waitFor("id:direction-canvas-node-M2");
+    await app.press("id:direction-canvas-node-M2");
     await app.waitFor("id:direction-canvas-node-P13");
     await app.press("id:direction-canvas-node-P13");
     await app.press("id:direction-show-plan");

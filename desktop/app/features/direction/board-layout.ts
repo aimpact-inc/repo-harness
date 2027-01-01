@@ -1,4 +1,4 @@
-// Places a whiteboard: the goal in the middle, and each module with its entries to the left or to the right of it.
+// Places a whiteboard: the goal in the middle, and what hangs on it to the left or to the right. One branch is open at a time.
 import type { Point } from "nsh";
 import { GOAL, type BoardEntry, type DirectionBoard } from "@rh/core/operator/whiteboard";
 
@@ -13,22 +13,20 @@ export interface Rect extends Point {
 
 export interface PlacedBoard {
   readonly sides: Sides;
-  /** The boxes of the goal and of every entry. */
+  /** The boxes of the goal and of every entry in view. */
   readonly boxes: ReadonlyMap<string, Rect>;
   /** From a parent to its entry. An open entry has none, because nobody has settled where it leads. */
   readonly edges: readonly { readonly from: string; readonly to: string; readonly points: readonly Point[] }[];
 }
 
 export interface BoardMeasure {
-  /** `depth` 0 is the goal and an entry below it, 1 a module, 2 and more what hangs on a module. */
+  /** `depth` 0 is the goal, 1 what hangs on it, 2 and more what hangs on that. */
   readonly box: (id: string, depth: number) => { readonly width: number; readonly height: number };
 }
 
-const COLUMN_GAP = 32;
-const ROW_GAP = 8;
-const MODULE_GAP = 20;
-/** Of an entry under an open one, in the column below the goal. One indent stays clear of the lines beside the goal. */
-const INDENT = 12;
+const COLUMN_GAP = 40;
+const ROW_GAP = 10;
+const MODULE_GAP = 28;
 
 type Children = ReadonlyMap<string | null, readonly BoardEntry[]>;
 
@@ -60,73 +58,60 @@ export function boardSides(board: DirectionBoard, kept: Sides): Sides {
   return sides;
 }
 
-export function layoutBoard(board: DirectionBoard, kept: Sides, measure: BoardMeasure): PlacedBoard {
+/** The entries from the one on the goal down to `id`. Empty for the goal and for an entry that does not hang on it. */
+export function pathTo(board: DirectionBoard, id: string): readonly string[] {
+  const parents = new Map(board.entries.map((entry) => [entry.id, entry.parent]));
+  const path: string[] = [];
+  let at: string | null = id;
+  for (; at !== null && at !== GOAL; at = parents.get(at) ?? null) path.unshift(at);
+  return at === GOAL ? path : [];
+}
+
+/** The open boxes after a look at `id`: down to it when something hangs on it, else down to its parent. */
+export const openedAt = (board: DirectionBoard, id: string): readonly string[] =>
+  pathTo(board, id).filter((each) => board.entries.some((entry) => entry.parent === each));
+
+/** The entries that do not hang on the goal, each after the one that it hangs on, with its depth below the first. */
+export function looseEntries(board: DirectionBoard): readonly { readonly entry: BoardEntry; readonly depth: number }[] {
+  const children = childrenOf(board);
+  const walk = (entry: BoardEntry, depth: number): { entry: BoardEntry; depth: number }[] =>
+    [{ entry, depth }, ...(children.get(entry.id) ?? []).flatMap((each) => walk(each, depth + 1))];
+  return (children.get(null) ?? []).flatMap((entry) => walk(entry, 0));
+}
+
+/** With a path this long the goal is a small box and the other side leaves, so that the open branch keeps its size. */
+export const DEEP = 2;
+
+/** `path` is the open branch from the goal down. Only its boxes show what hangs on them. */
+export function layoutBoard(board: DirectionBoard, kept: Sides, path: readonly string[], measure: BoardMeasure): PlacedBoard {
   const children = childrenOf(board);
   const sides = boardSides(board, kept);
   const boxes = new Map<string, Rect>();
   const edges: { from: string; to: string; points: Point[] }[] = [];
-
   const goal = measure.box(GOAL, 0);
   boxes.set(GOAL, { ...goal, x: -goal.width / 2, y: -goal.height / 2 });
 
-  // The widest box of each depth sets its column, so the boxes of a column start at one line.
-  const widths: number[] = [];
-  const widen = (id: string, depth: number) => {
-    widths[depth] = Math.max(widths[depth] ?? 0, measure.box(id, depth).width);
-    for (const entry of children.get(id) ?? []) widen(entry.id, depth + 1);
+  /** Stands `own` in one column beside `parent`, with the middle of the column at the middle of the parent. */
+  const column = (own: readonly BoardEntry[], parent: string, depth: number, side: Side) => {
+    const from = boxes.get(parent)!;
+    const gap = depth === 1 ? MODULE_GAP : ROW_GAP;
+    const sizes = own.map(({ id }) => measure.box(id, depth));
+    let y = from.y + from.height / 2 - sizes.reduce((sum, { height }) => sum + height + gap, -gap) / 2;
+    own.forEach((entry, index) => {
+      const { width, height } = sizes[index]!;
+      const box = { width, height, x: side === "right" ? from.x + from.width + COLUMN_GAP : from.x - COLUMN_GAP - width, y };
+      boxes.set(entry.id, box);
+      if (entry.standing !== "open") edges.push({ from: parent, to: entry.id, points: elbow(from, box, side) });
+      y += height + gap;
+    });
+    const open = own.find(({ id }) => path[depth - 1] === id);
+    if (open) column(children.get(open.id) ?? [], open.id, depth + 1, side);
   };
-  for (const { id } of children.get(GOAL) ?? []) widen(id, 1);
-
-  const heightOf = (id: string, depth: number): number => {
-    const below = children.get(id) ?? [];
-    const stack = below.reduce((sum, entry) => sum + heightOf(entry.id, depth + 1), Math.max(0, below.length - 1) * ROW_GAP);
-    return Math.max(measure.box(id, depth).height, stack);
-  };
-  const place = (entry: BoardEntry, depth: number, side: Side, near: number, top: number) => {
-    const { width, height } = measure.box(entry.id, depth);
-    const room = heightOf(entry.id, depth);
-    const box = { width, height, x: side === "right" ? near : near - width, y: top + (room - height) / 2 };
-    boxes.set(entry.id, box);
-    if (entry.standing !== "open") edges.push({ from: entry.parent!, to: entry.id, points: elbow(boxes.get(entry.parent!)!, box, side) });
-    const below = children.get(entry.id) ?? [];
-    const next = near + (side === "right" ? 1 : -1) * (widths[depth]! + COLUMN_GAP);
-    const stack = below.reduce((sum, each) => sum + heightOf(each.id, depth + 1), Math.max(0, below.length - 1) * ROW_GAP);
-    let y = top + (room - stack) / 2;
-    for (const each of below) {
-      place(each, depth + 1, side, next, y);
-      y += heightOf(each.id, depth + 1) + ROW_GAP;
-    }
-  };
+  const first = children.get(GOAL) ?? [];
+  const only = path.length >= DEEP ? sides[path[0]!] : undefined;
   for (const side of ["left", "right"] as const) {
-    const modules = (children.get(GOAL) ?? []).filter(({ id }) => sides[id] === side);
-    const total = modules.reduce((sum, { id }) => sum + heightOf(id, 1), Math.max(0, modules.length - 1) * MODULE_GAP);
-    let y = -total / 2;
-    for (const entry of modules) {
-      place(entry, 1, side, (side === "right" ? 1 : -1) * (goal.width / 2 + COLUMN_GAP), y);
-      y += heightOf(entry.id, 1) + MODULE_GAP;
-    }
+    if (only === undefined || side === only) column(first.filter(({ id }) => sides[id] === side), GOAL, 1, side);
   }
-
-  // The open entries without a parent, and what hangs on them, stand in one column below the goal.
-  // A deeper chain would reach the modules beside the goal, so the column then begins below them.
-  const deep = (children.get(null) ?? []).some(({ id }) => (children.get(id) ?? []).some((each) => children.has(each.id)));
-  const above = deep ? [...boxes.values()] : [boxes.get(GOAL)!];
-  let y = Math.max(...above.map((box) => box.y + box.height)) + MODULE_GAP;
-  const stand = (entry: BoardEntry, indent: number) => {
-    const size = measure.box(entry.id, 0);
-    const box = { ...size, x: indent - size.width / 2, y };
-    boxes.set(entry.id, box);
-    y += box.height + ROW_GAP;
-    if (entry.parent !== null && entry.standing !== "open") {
-      // Down from the parent, then into the entry. The indent keeps the line free of the boxes between them.
-      const from = boxes.get(entry.parent)!;
-      const x = from.x + INDENT / 2;
-      const middle = box.y + box.height / 2;
-      edges.push({ from: entry.parent, to: entry.id, points: [{ x, y: from.y + from.height }, { x, y: middle }, { x: box.x, y: middle }] });
-    }
-    for (const each of children.get(entry.id) ?? []) stand(each, indent + INDENT);
-  };
-  for (const entry of children.get(null) ?? []) stand(entry, 0);
   return { sides, boxes, edges };
 }
 

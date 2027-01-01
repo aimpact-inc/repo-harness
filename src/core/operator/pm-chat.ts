@@ -237,7 +237,11 @@ export function quoteOf(board: DirectionBoard, id: string): PmChatQuote | null {
 }
 
 const standing = (entry: BoardEntry) => (entry.standing === 'decided' ? `decided by the ${entry.decidedBy === 'owner' ? 'owner' : 'PM'}` : entry.standing);
-const entryLine = (entry: BoardEntry) => `${entry.id} (${standing(entry)}) ${entry.title}: ${entry.sentence} Source: ${entry.source}`;
+const placeText = ({ places }: BoardEntry) => (places === undefined ? '' : [
+  ...(places.lands === null ? [] : [` Lands in architecture module ${places.lands}.`]),
+  ...(places.meets.length === 0 ? [] : [` Meets architecture modules ${places.meets.join(', ')}.`]),
+].join(''));
+const entryLine = (entry: BoardEntry) => `${entry.id} (${standing(entry)}) ${entry.title}: ${entry.sentence}${placeText(entry)} Source: ${entry.source}`;
 
 const NOTE_ATTEMPTS = 3;
 
@@ -248,8 +252,12 @@ export function noteAnswered(turns: readonly Pick<PmChatTurnV1, 'source' | 'quot
   return tried.some(turn => turn.state !== 'failed') || tried.length >= NOTE_ATTEMPTS;
 }
 
-/** A quoted module covers everything that hangs on it. */
-function quoted(board: DirectionBoard, id: string): string[] {
+/** What an agent gets when someone points at `id`. A module covers everything that hangs on it. Empty when the board has no such id. */
+export function boardContext(board: DirectionBoard, id: string): string {
+  return contextLines(board, id).join('\n');
+}
+
+function contextLines(board: DirectionBoard, id: string): string[] {
   if (id === GOAL) return [`The goal: ${board.goal.sentence}`];
   const note = board.notes.find(each => each.id === id);
   if (note) return [`The note ${note.id}${note.on === null ? '' : ` on ${note.on}`}: ${note.text}${note.when === null ? '' : ` It moves into the chart when: ${note.when}`}`];
@@ -308,7 +316,7 @@ export function pmChatPrompt(input: PmPromptInput): string {
   if (input.board_changes.length > 0) parts.push(`# What changed on the whiteboard since the last turn (data)\n\n${input.board_changes.join('\n')}`);
   if (input.work !== null) parts.push(`# The work now (data)\n\nRead at ${input.now}.${input.last_turn === null ? '' : ` The last turn was at ${input.last_turn}.`}\n\n${input.work}`);
   if (input.history) parts.push(`# Earlier turns of this conversation (data)\n\n${input.history}`);
-  const pointed = [...(board === null ? [] : input.quotes.map(id => quoted(board, id).join('\n')).filter(text => text !== '')), ...input.features];
+  const pointed = [...(board === null ? [] : input.quotes.map(id => boardContext(board, id)).filter(text => text !== '')), ...input.features];
   if (pointed.length > 0) parts.push(`# ${input.source === 'note' ? 'The note' : 'What the owner points at'} (data)\n\n${pointed.join('\n\n')}`);
   parts.push(input.source === 'goal'
     ? `# The owner changed the goal on the page\n\nThe new goal is on the board:\n\n${input.text}\n\nCompare every entry with it. Tell the owner in a few sentences which entries no longer fit or are missing, and what you propose. Change nothing in this turn.`

@@ -196,6 +196,7 @@ test('a message carries the board, the quoted module with its entries, and after
   const [first] = h.prompts;
   expect(first).toStartWith(`# The whiteboard now (data)\n\n${BOARD_TEXT}`);
   expect(first).toContain('M2 (decided by the owner) Communication: A busy agent reads its mail after the current tools. Source: https://example.com/m2\n  - P13 (decided by the owner) Delivery route');
+  expect(first).toContain('The mailbox queues notices. Lands in architecture module capability.core.operator. Meets architecture modules capability.core.board. Source: https://example.com/p13');
   expect(first).toContain('The goal: Let one person steer many agents with little attention.');
   expect(first).toEndWith('# The owner says\n\nWhat is this?');
   expect(first).not.toContain('Earlier turns');

@@ -1,6 +1,6 @@
 import { describe, expect, open, test } from "nsh/test";
 import { boardChanges, hasChanges } from "./board-changes";
-import { boardSides, layoutBoard } from "./board-layout";
+import { boardSides, layoutBoard, looseEntries, openedAt } from "./board-layout";
 import { readBoardText } from "@rh/core/operator/whiteboard";
 import { BOARD_TEXT } from "./direction-board.fixture";
 
@@ -67,66 +67,44 @@ describe("direction board text", () => {
     expect(boardSides(boardOf("B<G"), kept)).toEqual({ B: "right" });
   });
 
-  test("opens the modules to both sides of the goal, in text order and without an overlap", () => {
+  test("opens one branch at a time beside the goal, in text order and without an overlap", () => {
     for (const board of [readBoardText(BOARD_TEXT), boardOf("A<G", "A1<A", "A2<A", "X<A1", "Y<A1", "B<G", "C<G", "C1<C")]) {
-      const { sides, boxes, edges } = layoutBoard(board, {}, measure);
-      const goal = boxes.get("G")!;
-      expect(boxes.size).toBe(board.entries.length + 1);
-      expect(goal.x + goal.width / 2).toBe(0);
-      const all = [...boxes];
-      all.forEach(([id, a], index) => {
-        for (const [other, b] of all.slice(index + 1)) {
-          const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
-          expect(apart ? "" : `${id} covers ${other}`).toBe("");
+      for (const target of ["G", ...board.entries.map((entry) => entry.id)]) {
+        const path = openedAt(board, target);
+        const { sides, boxes, edges } = layoutBoard(board, {}, path, measure);
+        const all = [...boxes];
+        all.forEach(([id, a], index) => {
+          for (const [other, b] of all.slice(index + 1)) {
+            const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+            expect(apart ? "" : `${id} covers ${other}`).toBe("");
+          }
+        });
+        // With two open boxes the side without the open branch leaves.
+        const shown = board.entries.filter(({ id, parent }) =>
+          parent === "G" ? path.length < 2 || sides[id] === sides[path[0]!] : parent !== null && path.includes(parent));
+        expect([...boxes.keys()].sort()).toEqual(["G", ...shown.map(({ id }) => id)].sort());
+        for (const entry of shown) {
+          const [own, parent] = [boxes.get(entry.id)!, boxes.get(entry.parent!)!];
+          if (sides[entry.parent === "G" ? entry.id : path[0]!] === "right") expect(own.x).toBeGreaterThan(parent.x + parent.width);
+          else expect(own.x + own.width).toBeLessThan(parent.x);
+          for (const later of shown.slice(shown.indexOf(entry) + 1)) {
+            if (later.parent === entry.parent && boxes.get(later.id)!.x === own.x) expect(boxes.get(later.id)!.y).toBeGreaterThan(own.y);
+          }
         }
-      });
-      for (const entry of board.entries) {
-        const own = boxes.get(entry.id)!;
-        if (entry.parent === null) {
-          expect(own.y).toBeGreaterThan(goal.y + goal.height);
-          continue;
-        }
-        let top = entry;
-        while (top.parent !== "G") top = board.entries.find((each) => each.id === top.parent)!;
-        const parent = boxes.get(entry.parent)!;
-        if (sides[top.id] === "right") expect(own.x).toBeGreaterThan(parent.x + parent.width);
-        else expect(own.x + own.width).toBeLessThan(parent.x);
-        for (const later of board.entries.slice(board.entries.indexOf(entry) + 1)) {
-          if (later.parent === entry.parent && sides[later.id] === sides[entry.id]) expect(boxes.get(later.id)!.y).toBeGreaterThan(own.y);
-        }
+        // An open entry has no edge, because nobody has settled where it leads.
+        expect(edges.map((edge) => edge.to).sort()).toEqual(shown.filter((entry) => entry.standing !== "open").map((entry) => entry.id).sort());
       }
-      // An open entry has no edge, because nobody has settled where it leads.
-      expect(edges.map((edge) => edge.to).sort()).toEqual(board.entries.filter((entry) => entry.standing !== "open").map((entry) => entry.id).sort());
     }
   });
 
-  test("draws the entries under an open entry without a parent below the goal, with their lines", () => {
+  test("keeps the entries without a place apart, each after the one that it hangs on", () => {
     const board = readBoardText([
-      "**Goal** Steer.", "## Open & Disputed v1", "- P1 [Open] · [P1](https://example.com/1): Which one?",
+      "**Goal** Steer.", "## Open & Disputed v1", "- P1 [Open] · [P1](https://example.com/1): Which one?", "- P5 [Open] · [P5](https://example.com/5): When?",
       "## Overall v1", "- **A** [Decided · Owner] G · [A](https://example.com/a): Text.",
-      ...["P2", "P3"].map((id) => `- **${id}** [Assumed] P1 · [${id}](https://example.com/${id}): Text.`),
+      ...["P2<P1", "P3<P2", "P4<P1"].map((pair) => pair.split("<")).map(([id, parent]) => `- **${id}** [Assumed] ${parent} · [${id}](https://example.com/${id}): Text.`),
     ].join("\n"));
-    const { boxes, edges } = layoutBoard(board, {}, measure);
-    expect(edges.filter((edge) => edge.from === "P1").map((edge) => edge.to)).toEqual(["P2", "P3"]);
-    // The line to the last entry goes past the one between them.
-    const last = edges.find((edge) => edge.to === "P3")!.points;
-    expect(last[0]!.x).toBeLessThan(boxes.get("P2")!.x);
-    expect(last.at(-1)!.x).toBe(boxes.get("P3")!.x);
-    // One indent stays between the goal and the lines beside it.
-    const box = boxes.get("P3")!;
-    expect(box.x + box.width).toBeLessThan(boxes.get("A")!.x - 16);
-  });
-
-  test("begins a deep chain of loose entries below the modules", () => {
-    const modules = Array.from({ length: 16 }, (_, index) => `- **M${index + 1}** [Decided · Owner] G · [M](https://example.com/m): Text.`);
-    const board = readBoardText([
-      "**Goal** Steer.", "## Open & Disputed v1", "- P1 [Open] · [P1](https://example.com/1): Which one?", "## Overall v1", ...modules,
-      ...["P2", "P3", "P4"].map((id, index) => `- **${id}** [Assumed] P${index + 1} · [${id}](https://example.com/${id}): Text.`),
-    ].join("\n"));
-    const { boxes } = layoutBoard(board, {}, measure);
-    const bottom = Math.max(...[...boxes].filter(([id]) => id.startsWith("M")).map(([, box]) => box.y + box.height));
-    expect(boxes.size).toBe(21);
-    expect(boxes.get("P1")!.y).toBeGreaterThan(bottom);
+    expect(looseEntries(board).map(({ entry, depth }) => [entry.id, depth])).toEqual([["P1", 0], ["P2", 1], ["P3", 2], ["P4", 1], ["P5", 0]]);
+    expect([...layoutBoard(board, {}, [], measure).boxes.keys()]).toEqual(["G", "A"]);
   });
 
   test("compares two texts by what a reader judges, with the changed owner decisions first", () => {
@@ -182,19 +160,37 @@ describe("direction board text", () => {
 });
 
 describe("Desktop direction board", () => {
-  test("shows modules, titles and standings first, and an entry's sentence and source on selection", async () => {
+  const openBoard = async (...path: readonly string[]) => {
     const app = await open("./Direction.fixture.tsx", OPEN);
-    await app.waitFor("id:direction-canvas-node-P2");
-    const first = app.texts().join("\n");
-    for (const text of ["Contract", "Communication", "One writer", "Decided · Owner", "Decided · PM", "Assumed", "Open"]) {
-      expect(first).toContain(text);
+    await app.waitFor("id:direction-canvas-node-M1");
+    for (const id of path) {
+      await app.waitFor(`id:direction-canvas-node-${id}`);
+      await app.press(`id:direction-canvas-node-${id}`);
     }
-    expect(first).toContain("Let one person steer many agents with little attention.");
-    expect(first).not.toContain("Only the PM writes.");
-    await app.press("label:P2, One writer, Decided · Owner");
-    await app.waitFor("id:direction-entry");
+    return app;
+  };
+
+  test("shows only what hangs on the goal first, and one level more with each press", async () => {
+    const app = await openBoard();
+    const first = app.texts().join("\n");
+    for (const text of ["Contract", "Communication", "Let one person steer many agents with little attention."]) expect(first).toContain(text);
+    expect(first).not.toContain("One writer");
+    await app.press("id:direction-canvas-node-M1");
+    await app.waitFor("label:P2, One writer, Decided · Owner");
+    expect(app.shows("id:direction-canvas-node-M2")).toBe(true);
+    expect(app.texts().join("\n")).not.toContain("Only the PM writes.");
+    await app.press("id:direction-canvas-node-P2");
+    await app.waitFor("id:direction-canvas-node-P8");
     expect(app.texts().join("\n")).toContain("Only the PM writes. Workers read and ask the PM.");
     expect(app.shows("id:direction-source")).toBe(true);
+    expect(app.shows("id:direction-copy-context")).toBe(true);
+    // The other side made room. A second press closes the box, and the goal leads back to the first view.
+    expect(app.shows("id:direction-canvas-node-M2")).toBe(false);
+    await app.press("id:direction-canvas-node-P2");
+    await app.waitUntil(() => !app.shows("id:direction-canvas-node-P8"));
+    expect(app.shows("id:direction-canvas-node-M2")).toBe(true);
+    await app.press("id:direction-canvas-node-G");
+    await app.waitUntil(() => !app.shows("id:direction-canvas-node-P2"));
     // What the graph cannot show has its own view, and a press there goes back to the graph.
     await app.press("id:direction-shown-rest");
     await app.waitFor("id:direction-earlier");
@@ -207,32 +203,48 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:direction-canvas")).toBe(false);
   });
 
+  test("pins an entry without a place beside the graph, and a press points at it", async () => {
+    const app = await openBoard("M1");
+    await app.waitFor("id:direction-pin-P9");
+    expect(app.shows("id:direction-canvas-node-P9")).toBe(false);
+    expect(app.texts().join("\n")).toContain("P9 · Open");
+    await app.press("id:direction-pin-P9");
+    await app.waitFor("id:pm-quote-P9");
+    // The open branch stays.
+    expect(app.shows("id:direction-canvas-node-P2")).toBe(true);
+  });
+
   test("shows what changed since the last look until the reader has seen it", async () => {
-    const app = await open("./Direction.fixture.tsx", OPEN);
-    await app.waitFor("id:direction-canvas-node-P2");
-    await app.waitFor("id:pm-chat");
+    const app = await openBoard("M1", "P2");
     // The first look has nothing to compare.
-    expect(app.shows("id:direction-changes")).toBe(false);
-    expect(app.texts().join("\n")).toContain("Order of work: The view first, then the plugin.");
+    expect(app.shows("id:direction-changes-open")).toBe(false);
+    expect(app.shows("id:direction-order")).toBe(true);
     await app.press("id:fixture-changed");
-    await app.waitFor("id:direction-changes");
+    await app.waitFor("id:direction-changes-open");
+    expect(app.shows("id:direction-seen")).toBe(false);
+    await app.press("id:direction-changes-open");
+    await app.waitFor("id:direction-seen");
     const changed = app.texts().join("\n");
     expect(changed).toContain("Before: The view first, then the plugin.");
     expect(changed).toContain("Before: Decided · Owner · PM discretion: The PM may change the board without asking, then reports.");
-    expect(changed).toContain("Decided · PM · changed");
     for (const id of ["P8", "P6", "P4"]) expect(app.shows(`id:direction-change-${id}`)).toBe(true);
+    // A press on a change closes the list and opens the branch of the entry, which the graph marks.
+    await app.press("text:P8 PM asks first");
+    await app.waitFor("id:direction-canvas-node-P8");
+    await app.waitUntil(() => !app.shows("id:direction-seen"));
+    expect(app.texts().join("\n")).toContain("Decided · PM · changed");
     // The last look stays the first text until the reader says "seen".
     await app.press("id:fixture-board");
-    await app.waitFor("id:direction-canvas-node-P4");
-    expect(app.shows("id:direction-changes")).toBe(false);
+    await app.waitUntil(() => !app.shows("id:direction-changes-open"));
     await app.press("id:fixture-changed");
-    await app.waitFor("id:direction-seen");
-    await app.press("id:direction-seen");
-    await app.waitUntil(() => !app.shows("id:direction-changes"));
-    await app.press("id:fixture-board");
-    await app.waitFor("id:direction-seen");
-    await app.press("id:direction-seen");
-    await app.waitUntil(() => !app.shows("id:direction-changes"));
+    for (const next of ["id:fixture-board", null]) {
+      await app.waitFor("id:direction-changes-open");
+      await app.press("id:direction-changes-open");
+      await app.waitFor("id:direction-seen");
+      await app.press("id:direction-seen");
+      await app.waitUntil(() => !app.shows("id:direction-changes-open"));
+      if (next !== null) await app.press(next);
+    }
   });
 
   test("keeps the text readable when the graph cannot be drawn, and reports a graph that differs", async () => {
@@ -250,7 +262,7 @@ describe("Desktop direction board", () => {
   });
 
   test("points at the pressed boxes, sends them with the message, and marks what the PM changed", async () => {
-    const app = await open("./Direction.fixture.tsx", OPEN);
+    const app = await openBoard("M1");
     await app.waitFor("id:direction-canvas-node-P2");
     // An empty message follows the last press. A begun message collects.
     await app.press("id:direction-canvas-node-P2");
@@ -263,15 +275,24 @@ describe("Desktop direction board", () => {
     await app.waitFor("id:pm-quote-M1");
     expect(app.shows("id:pm-quote-P8")).toBe(true);
     expect(app.texts().join("\n")).toContain("Includes the 3 entries below it.");
+    // On the way down a begun message keeps the narrowest box only.
+    await app.press("id:direction-canvas-node-P2");
+    await app.waitFor("id:pm-quote-P2");
+    expect(app.shows("id:pm-quote-M1")).toBe(false);
+    await app.press("id:pm-unquote-P2");
+    await app.press("id:direction-canvas-node-M1");
+    await app.waitFor("id:pm-quote-M1");
     await app.press("id:pm-unquote-M1");
     await app.waitUntil(() => !app.shows("id:pm-quote-M1"));
     await app.press("id:pm-send");
     await app.waitFor("id:pm-changed-P8");
     expect(app.shows("id:pm-quote-P8")).toBe(false);
     expect(app.texts().join("\n")).toContain("Before: Decided · Owner · PM discretion:");
-    // The graph has the new text at once.
-    await app.waitFor("label:P8, PM asks first, Decided · Owner");
+    // The closed branch says that something in it changed, and the answer leads to the new text.
+    await app.waitFor("id:direction-mark-P2");
     await app.press("id:pm-changed-P8");
+    await app.waitFor("label:P8, PM asks first, Decided · Owner");
+    expect(app.shows("id:direction-mark-P2")).toBe(false);
     await app.waitFor("id:pm-quote-P8");
   });
 
@@ -300,16 +321,26 @@ describe("Desktop direction board", () => {
     await app.press("id:pm-goal-save");
     await app.waitUntil(() => !app.shows("id:pm-goal-editor"));
     await app.waitUntil(() => app.texts().join("\n").includes("One look gives the direction."));
-    await app.press("id:pm-fold");
+    await app.press("id:pm-toggle");
     await app.waitUntil(() => !app.shows("id:pm-chat"));
-    await app.press("id:direction-canvas-node-P2");
-    await app.waitFor("id:pm-quote-P2");
+    await app.press("id:pm-toggle");
+    await app.waitFor("id:pm-chat");
+    await app.press("id:pm-toggle");
+    await app.waitUntil(() => !app.shows("id:pm-chat"));
+    await app.press("id:direction-canvas-node-M1");
+    await app.waitFor("id:pm-quote-M1");
+  });
+
+  test("a drag on the line beside the conversation changes its width", async () => {
+    const app = await openBoard();
+    const width = () => app.layout("id:pm-chat")!.width;
+    const before = width();
+    await app.drag("id:direction-resize-0", { x: -120, y: 0 });
+    expect(Math.round(width() - before)).toBe(120);
   });
 
   test("shows the work that the PM started and merged, with its instruction", async () => {
-    const app = await open("./Direction.fixture.tsx", OPEN);
-    await app.waitFor("id:direction-canvas-node-P2");
-    await app.press("id:direction-canvas-node-P2");
+    const app = await openBoard("M1", "P2");
     await app.waitFor("id:pm-input");
     await app.type("id:pm-input", "dispatch");
     await app.press("id:pm-send");
@@ -322,10 +353,8 @@ describe("Desktop direction board", () => {
   });
 
   test("shows a note that the PM pinned, and a press points at it", async () => {
-    const app = await open("./Direction.fixture.tsx", OPEN);
-    await app.waitFor("id:direction-canvas-node-P2");
-    expect(app.shows("id:direction-notes")).toBe(false);
-    await app.press("id:direction-canvas-node-P2");
+    const app = await openBoard("M1", "P2");
+    expect(app.shows("id:direction-note-N1")).toBe(false);
     await app.waitFor("id:pm-quote-P2");
     await app.type("id:pm-input", "Pin: Ask two users first. when #12 merged");
     await app.press("id:pm-send");
@@ -358,7 +387,7 @@ describe("Desktop direction board", () => {
     }
     await app.press("id:fixture-zh");
     await app.press("id:fixture-board");
-    await app.waitFor("id:direction-canvas-node-P14");
-    expect(app.texts().join("\n")).toContain("假设");
+    await app.waitFor("id:direction-pin-P9");
+    expect(app.texts().join("\n")).toContain("未定");
   });
 });
