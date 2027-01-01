@@ -1,4 +1,4 @@
-import type { AGENTS } from "./factory-agents";
+import { AGENTS } from "./factory-agents";
 
 export type Station = (typeof AGENTS)[number]["art"] | "other" | "test" | "dock";
 export type Point = { x: number; y: number };
@@ -9,7 +9,7 @@ export const PAGE_SIZE = 12;
 export function campusLayout(count: number, loads: ReadonlyMap<Station, number>) {
   const blocks = Math.ceil(count / 4);
   const radius = (name: Station) => Math.max(27, 5 + Math.ceil(Math.sqrt(loads.get(name) ?? 0)) * 14);
-  const names: Station[] = ["codex", "claude", "pi", "cat"];
+  const names: Station[] = AGENTS.map((agent) => agent.art);
   if (loads.has("other")) names.push("other");
   const largest = Math.max(...names.map(radius));
   const span = Math.max(122, 4 * largest);

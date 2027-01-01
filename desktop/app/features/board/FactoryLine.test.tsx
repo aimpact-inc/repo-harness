@@ -33,6 +33,7 @@ describe("the Line on Progress", () => {
     for (const count of [1, 3, 4, 5, 8, 12]) {
       const layout = campusLayout(count, new Map([["claude", 8], ["other", 8]]));
       expect(layout.factories.length).toBe(count);
+      for (const name of ["pi", "dsh", "grok"] as const) expect(layout.stations.has(name)).toBe(true);
       const sites = [layout.home, ...layout.factories, ...layout.stations.values()];
       for (const [index, site] of sites.entries()) {
         for (const peer of sites.slice(index+1)) {
@@ -141,6 +142,23 @@ describe("the Line on Progress", () => {
     await app.waitFor("id:line-card-3");
     expect(app.shows("id:line-art-3-claude")).toBe(true);
     expect(app.shows("id:line-art-4-claudeReview")).toBe(true);
+  });
+
+  test("Pi, DSH and Grok have distinct pictures and a model alone does not identify DSH", async () => {
+    const worker = { kind: "worker", issues: [], at: at(9), seat: "A", model: null } as const;
+    const { app } = await openLine(() => ok(day(at(12), [pull(1), pull(2), pull(3), pull(4)], [
+      { ...worker, receipt: "pi", pull_request: 1, runtime: "pi" },
+      { ...worker, receipt: "dsh", pull_request: 2, runtime: "dsh" },
+      { ...worker, receipt: "grok", pull_request: 3, runtime: "grok" },
+      { ...worker, receipt: "model", pull_request: 4, kind: "review", runtime: null, model: "deepseek-v4.1-flash" },
+    ])));
+    await app.press("id:board-view-line");
+    await app.waitFor("id:line-card-1");
+    expect(app.shows("id:line-art-1-pi")).toBe(true);
+    expect(app.shows("id:line-art-2-dsh")).toBe(true);
+    expect(app.shows("id:line-art-3-grok")).toBe(true);
+    expect(app.shows("id:line-art-4-dsh")).toBe(false);
+    expect(app.texts("id:line-card-4").join(" ")).toContain("deepseek-v4.1-flash");
   });
 
   test("a new read moves the latest time forward and leaves a chosen time alone", async () => {

@@ -1,8 +1,10 @@
 export const AGENTS = [
-  { match: /^claude/iu, name: "Claude", art: "claude" },
   { match: /^(codex|gpt)/iu, name: "Codex", art: "codex" },
+  { match: /^claude/iu, name: "Claude", art: "claude" },
   { match: /^pi\b/iu, name: "Pi", art: "pi" },
   { match: /^(agy|gemini)/iu, name: "agy", art: "cat" },
+  { match: /^(?:dsh|deepseek-harness)\b/iu, name: "DSH", art: "dsh" },
+  { match: /^(?:xai\/)?grok\b/iu, name: "Grok", art: "grok" },
 ] as const;
 
 /** The agent that a record names. A name without a picture stays a name; anything else is unknown. */
