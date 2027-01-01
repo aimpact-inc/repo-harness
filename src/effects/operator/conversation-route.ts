@@ -14,6 +14,8 @@ export const OPERATOR_CONVERSATION_OBSERVE_PATH = '/api/v1/conversation/observe'
 export const OPERATOR_CONVERSATION_CLOSE_PATH = '/api/v1/conversation/close';
 export const OPERATOR_CONVERSATION_FEEDBACK_ROUTE = /^\/api\/v1\/conversation\/feedback$/u;
 export const OPERATOR_CONVERSATION_FOCUS_ROUTE = /^\/api\/v1\/conversation\/focus$/u;
+export const OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE = /^\/api\/v1\/conversation\/shell-open$/u;
+export const OPERATOR_CONVERSATION_SHELL_END_ROUTE = /^\/api\/v1\/conversation\/shell-end$/u;
 
 const invalid = () => new OperatorWriteRefusal(400, 'invalid_body',
   'The request does not match the conversation route.', 'Check the selected conversation and request fields.');
@@ -55,9 +57,35 @@ export function createOperatorConversationRoute(options: {
     };
   }
 
+  const shellOpen: OperatorWriteRoute = {
+    id: 'conversation_shell_open', path: OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE,
+    decode(fields) {
+      const repositoryId = operatorId(d.obj(fields, ['repository_id'], 'shell').repository_id);
+      const submit = service.prepareShellOpen(repositoryId);
+      return {
+        operation: 'conversation_shell_open', target: `conversation:${repositoryId}`, input: {},
+        execute: async () => ({ status: 200, body: { status: 'opened', ...await submit() } }),
+      };
+    },
+  };
+  const shellEnd: OperatorWriteRoute = {
+    id: 'conversation_shell_end', path: OPERATOR_CONVERSATION_SHELL_END_ROUTE,
+    decode(fields) {
+      const args = d.obj(fields, ['repository_id', 'binding'], 'shell');
+      const repositoryId = operatorId(args.repository_id);
+      const binding = d.match(args.binding, /^binding_[a-f0-9]{64}$/u, 'binding');
+      const submit = service.prepareShellEnd(repositoryId, binding);
+      return {
+        operation: 'conversation_shell_end', target: `conversation:${repositoryId}`, input: { binding },
+        execute: async () => { await submit(); return { status: 200, body: { status: 'ended' } }; },
+      };
+    },
+  };
+
   const writeRoutes = [
     action('conversation_feedback', OPERATOR_CONVERSATION_FEEDBACK_ROUTE),
     action('conversation_focus', OPERATOR_CONVERSATION_FOCUS_ROUTE),
+    shellOpen, shellEnd,
   ];
 
   /** The server matched the inventory, Host and method. The native bridge sends neither browser header. */

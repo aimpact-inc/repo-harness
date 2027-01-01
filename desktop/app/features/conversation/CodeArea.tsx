@@ -1,13 +1,15 @@
 import { batch, cleanup, computed, signal, Text, View } from "nsh";
 import { Button, DockArea, DockTabLabel, DropdownMenu, DropdownMenuItem, Icon, Tooltip, type DockAreaLayout, type DockAreaRef, type DockNode } from "../../ui";
 import { WorkerTerminal } from "repo-harness-native";
-import type { ConversationThreadV1, OperatorConversationV1 } from "@rh/core/operator/conversation";
+import type { ConversationHost, OperatorConversationV1 } from "@rh/core/operator/conversation";
 import type { CodeSelection } from "../../api/client";
 import { t } from "../../i18n";
 import type { ConversationController } from "./conversation-state";
-import { WorkerTile } from "../../components/WorkerTile";
+import { PaneMark } from "../../components/PaneMark";
+import { showCodeFailure } from "./code-failure";
+import { endShell } from "./conversation-api";
 import { HOST_NAME } from "./thread-list";
-import { arrange, chosenTab, CodeDock, createDockCommands, frontOf, groups, type DockCommands } from "./code-dock";
+import { adopt, arrange, chosenTab, CodeDock, CodeShell, createDockCommands, frontOf, groups, type DockCommands, type OpenedShell } from "./code-dock";
 
 // Layout is local to the workspace. Retain only thread IDs and the selection that the store
 // already holds, never a grant or terminal address.
@@ -18,7 +20,18 @@ export type CodeLayouts = Map<string, {
   front: string | null;
   /** The jump this layout already answered. */
   selection: CodeSelection;
+  /** The new shell this layout already showed. */
+  opened: OpenedShell | null;
 }>;
+
+/** A terminal that Code can show: an agent, or a shell without one. */
+interface Pane {
+  readonly thread_id: string;
+  readonly binding: string;
+  readonly seat_ref: string | null;
+  readonly issue: number | null;
+  readonly host: ConversationHost | null;
+}
 
 interface Props {
   readonly layouts: CodeLayouts;
@@ -27,12 +40,13 @@ interface Props {
   readonly writable: boolean;
 }
 
-function views(page: OperatorConversationV1): ConversationThreadV1[] {
-  return [...page.workers, ...(page.orchestrator ? [page.orchestrator] : [])].filter(thread =>
+function views(page: OperatorConversationV1): Pane[] {
+  const agents = [...page.workers, ...(page.orchestrator ? [page.orchestrator] : [])].filter(thread =>
     thread.seat_ref !== null && !(thread.availability.state === "unavailable" && thread.availability.reason === "session_unbound"));
+  return [...agents, ...page.shells.map(shell => ({ ...shell, seat_ref: null, issue: null, host: null }))];
 }
 
-function requested(threads: readonly ConversationThreadV1[], selection: CodeSelection) {
+function requested(threads: readonly Pane[], selection: CodeSelection) {
   return threads.find(thread => selection.seatRef ? thread.seat_ref === selection.seatRef : thread.binding === selection.binding);
 }
 
@@ -66,7 +80,7 @@ function PaneTools(props: { readonly id: string; readonly controls: DockCommands
   );
 }
 
-function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[] }) {
+function Dock(props: Props & { readonly threads: readonly Pane[] }) {
   const ids = props.threads.map(thread => thread.thread_id);
   const roster = JSON.stringify(ids);
   const project = props.selection.repositoryId;
@@ -74,12 +88,15 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
   // A new roster or binding builds the panes again. Only a new jump moves the keyboard then.
   const selection = props.selection;
   const wanted = saved?.selection === selection ? undefined : requested(props.threads, selection)?.thread_id;
-  const front = wanted ?? (saved?.front && ids.includes(saved.front) ? saved.front : null);
+  const shell = CodeShell()?.() ?? null;
+  const opened = shell !== null && saved?.opened !== shell && shell.repositoryId === project && ids.includes(shell.threadId) ? shell.threadId : null;
+  const front = wanted ?? opened ?? (saved?.front && ids.includes(saved.front) ? saved.front : null);
   if (wanted) ids.unshift(...ids.splice(ids.indexOf(wanted), 1));
-  const initial = !wanted && saved?.roster === roster ? saved.layout : arrange(ids, "columns", front);
+  const kept = wanted || !saved ? null : adopt(saved.layout, JSON.parse(saved.roster) as string[], ids, saved.front, front);
+  const initial = kept ?? arrange(ids, "columns", front);
   const layout = signal(initial);
   const touched = signal<string | null>(front);
-  const save = () => props.layouts.set(project, { roster, selection, layout: layout(), front: touched() });
+  const save = () => props.layouts.set(project, { roster, selection, layout: layout(), front: touched(), opened: opened ? shell : saved?.opened ?? null });
   const apply = (next: DockAreaLayout) => { layout.set(next); save(); };
   const touch = (id: string | null) => { touched.set(id); save(); };
   const active = signal<ReadonlySet<string>>(new Set());
@@ -87,13 +104,14 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
   const name = (id: string) => {
     const thread = find(id);
     if (!thread) return t("code.gone");
+    if (thread.host === null) return t("code.shell", { number: props.threads.filter(pane => pane.host === null).indexOf(thread) + 1 });
     return id === props.chat.conversation()?.orchestrator?.thread_id
       ? t("code.orchestrator")
       : thread.issue === null ? t("conversation.worker.noIssue") : "#" + thread.issue;
   };
   const label = (id: string) => {
     const thread = find(id);
-    return thread ? name(id) + " · " + HOST_NAME[thread.host] : name(id);
+    return thread?.host ? name(id) + " · " + HOST_NAME[thread.host] : name(id);
   };
   const channel = CodeDock();
   const zoomed = signal<string | null>(null);
@@ -115,6 +133,14 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
     ids, project, layout, apply, zoomed, dock: () => dock, writable: () => props.writable,
     visible: shown, focused, focus,
     tab: id => ({ id, name: name(id), label: label(id), host: find(id)?.host ?? null }),
+    end: id => {
+      const pane = find(id);
+      return pane?.host === null && props.writable
+        ? () => void endShell({ repository_id: project, binding: pane.binding }).then(result => {
+            if (result.state !== "done") showCodeFailure("code.endShell.failed", result.state === "refused" ? result.refusal : null);
+          })
+        : null;
+    },
     panelForSeat: seat => props.threads.find(thread => thread.seat_ref === seat)?.thread_id,
   });
   channel?.set(controls);
@@ -158,7 +184,7 @@ function Dock(props: Props & { readonly threads: readonly ConversationThreadV1[]
             onReselect={() => focus(tab.panel)}
             onContextMenu={event => controls.menu(tab.panel, event.pagePosition)}>
             <If when={find(tab.panel)}>
-              {thread => <WorkerTile size="xs" family={thread().host} label={HOST_NAME[thread().host]} />}
+              {thread => <PaneMark host={thread().host} />}
             </If>
           </DockTabLabel>
         )}

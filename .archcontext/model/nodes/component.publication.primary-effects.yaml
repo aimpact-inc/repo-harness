@@ -5,10 +5,10 @@ name: PR Readiness and Integration Evidence (effects)
 status: active
 parent: capability.organization.publication
 layer: effects
-summary: Collects live PR readiness and reads the stored TestBudget result from GitHub Actions.
+summary: Collects live provider PR readiness and actual test execution evidence.
 responsibilities:
-  - Collect provider facts and the newest completed Test budget attempt for the current PR head and base.
-  - Read exactly one typed result annotation, compute the live bound inputs from the base policy and PR body, and preserve unavailable results.
+  - Collect provider facts and current PR head/base-bound check and review readiness.
+  - Reobserve exact provider identity and retain unavailable or incomplete execution evidence.
 source:
   include:
     - src/effects/publication/merge-readiness.ts

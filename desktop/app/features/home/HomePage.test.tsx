@@ -188,7 +188,7 @@ describe("Home on live reads", () => {
       if (path === "/api/v1/home/bbs") return ok(HOME_BOARD);
       calls.push(`${path.split("/").at(-1)}:${(JSON.parse(body) as { binding?: string }).binding ?? ""}`);
       if (path.endsWith("/read")) {
-        return ok({ protocol: 2, kind: "operator_conversation", repository_id: FIRST, orchestrator, workers: [] });
+        return ok({ protocol: 3, kind: "operator_conversation", repository_id: FIRST, orchestrator, workers: [], shells: [] });
       }
       return path.endsWith("/focus") ? ok({ status: "focused" }) : ok({ status: "closed" });
     });

@@ -22,6 +22,8 @@ export const RH_LABEL = {
   ownerException: 'repo-harness.owner-exception',
   /** A resident repo-harness program that is not a seat (#1509). */
   service: 'repo-harness.service',
+  /** The registry id of the checkout that a Code shell belongs to. Two checkouts can have one GitHub repository. */
+  checkout: 'repo-harness.checkout',
 } as const;
 
 /** The keys that Herdr.app writes on a terminal that it shows in a pane: its space, its tab, and the `space / tab` text. hc projects `where` as a top-level field only in `ls`. */
@@ -38,10 +40,13 @@ export const RH_NOTIFY_RELAY = { name: 'rh-notify-relay', labels: { [RH_LABEL.ro
 /** The terminals of the attention watcher (#1509) carry this pair, with the repository and parent labels of their board. */
 export const RH_ATTENTION_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'attention' };
 
+/** The shells that a person opens in Code for one registered checkout. No seat, board or mailbox read selects them. */
+export const codeShellLabels = (checkout: string): HcLabels => ({ [RH_LABEL.service]: 'shell', [RH_LABEL.checkout]: checkout });
+
 const RH_PREFIX = 'repo-harness.';
 const RH_KEYS: ReadonlySet<string> = new Set(Object.values(RH_LABEL));
 const RH_ROLES: ReadonlySet<string> = new Set(Object.values(RH_ROLE));
-const RH_SERVICES: ReadonlySet<string> = new Set(['attention']);
+const RH_SERVICES: ReadonlySet<string> = new Set(['attention', 'shell']);
 const LABEL_KEY = /^[a-z][a-z0-9._-]{0,63}$/;
 const LABEL_VALUE = /^[\x21-\x7e][\x20-\x7e]{0,255}$/;
 

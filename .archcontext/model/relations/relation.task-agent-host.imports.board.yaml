@@ -3,4 +3,4 @@ id: relation.task-agent-host.imports.board
 kind: depends-on
 source: capability.runtime-harness.task-agent-host
 target: capability.organization.board
-intent: "Read board blocked-turn classification and autopilot park categories for notification delivery"
+intent: "Read board blocked-turn classification and owner park categories for notification delivery"
