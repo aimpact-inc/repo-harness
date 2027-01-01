@@ -203,6 +203,8 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   answerPmQuestion(row: PmInputRow, registrationId: string, decision: LogicalQuestionDecision, signal: AbortSignal): Promise<LogicalQuestionAnswerReceipt|null>;
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
   claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
+  /** Owning executor only; a diagnostic, never a settlement or replay grant. */
+  recordPmNativeCompletion(row: Readonly<PmInputRow>): boolean;
   pmStopRequested(row: PmInputRow): boolean;
   settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement): boolean;
   readPmHistory(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<PmThreadView | null>;
@@ -1866,6 +1868,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       return verified.withCurrent(scope => expected && (scope.repository_id !== expected.repository_id || scope.repo_key !== expected.repo_key)
         ? null : openStore.claimPmInput(scope, randomUUID()));
     },
+    recordPmNativeCompletion(row) { return !closed && openStore.recordPmNativeCompletion(row); },
     pmStopRequested(row) { return !closed && openStore.pmStopRequested(row); },
     settlePmInput(scope, requestId, attemptId, result) {
       const settled = !closed && openStore.settlePmInput(scope, requestId, attemptId, result);

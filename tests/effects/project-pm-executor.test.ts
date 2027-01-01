@@ -37,13 +37,14 @@ const nativeUnavailable: PiPmBrainResult = { outcome: 'not_submitted', cleanup: 
 const fixtureFallback={from:{harness:'claude',model:'unsupported'},to:{harness:'pi',model:'fixture/first'},reason:'fixture_oar_unavailable'};
 const signal = () => new AbortController().signal;
 
-async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false,preferredPi=false,recoveryMode=false,typedQuotes:readonly string[] = []) {
+async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false,preferredPi=false,recoveryMode=false,typedQuotes:readonly string[] = [], durable=false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
   delete env.REPO_HARNESS_HOME;
   const path = join(home, 'project'), foreign = join(home, 'foreign');
-  const store = new MailboxStore(':memory:');
+  const databasePath=durable?join(home,'mailbox.sqlite'):':memory:';
+  const store = new MailboxStore(databasePath);
   try {
     for (const folder of [path, foreign]) {
       mkdirSync(folder);
@@ -101,7 +102,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:'Change the board now.', quotes: typedQuotes }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, capacityBody: null as string | null, capacityReads: 0, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
+    const world = { nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, capacityBody: null as string | null, capacityReads: 0, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
     const issue = () => ({ number: 41, title: 'Direction', url: `${repo}/issues/41`, updated_at: at, body: world.body });
     const run: DevActivityProcessRunner = async (command, argv, options) => {
       world.visited.push(options.cwd ?? '');
@@ -146,6 +147,10 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     };
     const executor = (run_brain: (input: PiPmBrainInput) => Promise<PiPmBrainResult>) => createProjectPmExecutor({
       env, run_process: run, run_brain,
+      recordPmNativeCompletion(accepted) {
+        world.nativeFacts++;
+        return world.nativeFactWritable&&store.recordPmNativeCompletion(accepted);
+      },
       recheck_work: async () => world.workFact,
       ...(continuationMode&&{
         verifyPmDispatchClaims:async(accepted,requested,proofs)=>requested===registration&&store.verifiedPmDispatchClaims(scope,accepted,proofs),
@@ -165,7 +170,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
         return store.readPmRunningThread(scope, accepted.request_id, accepted.attempt_id!, accepted.payload_sha256);
       },
     });
-    return { home, env, registration, row, store, world, executor, config, pm, run, scope, close: () => { store.close(); rmSync(home, { recursive: true, force: true }); } };
+    return { home, env, registration, row, store, databasePath, world, executor, config, pm, run, scope, close: () => { store.close(); rmSync(home, { recursive: true, force: true }); } };
   } catch (error) { store.close(); rmSync(home, { recursive: true, force: true }); throw error; }
 }
 const call = async (brain: PiPmBrainInput, name: string, args: Record<string, unknown> = {}) => {
@@ -218,7 +223,9 @@ test.skipIf(process.platform === 'win32')('confirmed cleanup and verified effect
     const ref = `${repo}/issues/41#issuecomment-1`;
     expect(result).toEqual({ state: 'completed', reply:'Done.', cleanup: 'confirmed',
       effects: { kind: 'resolved', references: [ref] }, distillation: {kind:'pending', reason:'record_missing_or_mismatch', references:[ref]}, brain_fallback:fixtureFallback });
+    expect(f.store.readPmNativeCompletion(f.row)).not.toBeNull();
     expect(f.store.settlePmInput(f.row, f.row.request_id, f.row.attempt_id!, result)).toBe(true);
+    expect(f.store.readPmNativeCompletion(f.row)).toBeNull();
     expect(f.store.readPmInput(f.row, f.row.request_id)?.settlement).toEqual(result);
     const next=randomUUID();
     expect(f.store.acceptPmInput(f.row,next,canonicalize({text:'next',quotes:[]}),new Date().toISOString())).not.toBeNull();
@@ -245,6 +252,8 @@ test.skipIf(process.platform === 'win32')('ordered eligible fallback only after 
     const unavailable = await unavailableFixture.executor(async () => nativeUnavailable)(unavailableFixture.row, signal(), unavailableFixture.registration);
     expect(unavailable).toMatchObject({ state: 'deferred', reason: 'brain_unavailable', cleanup: 'confirmed' });
     expect(unavailable.state === 'deferred' && Date.parse(unavailable.retry_at) > Date.now()).toBe(true);
+    expect(unavailableFixture.world.nativeFacts).toBe(0);
+    expect(unavailableFixture.store.readPmNativeCompletion(unavailableFixture.row)).toBeNull();
   } finally { unavailableFixture.close(); }
 });
 
@@ -270,6 +279,8 @@ test.skipIf(process.platform === 'win32')('unknown possible submission never fal
     });
     expect(await exec(f.row, signal(), f.registration)).toEqual({ state: 'unknown', reason: 'native_permission_pending', cleanup: 'confirmed' });
     expect(calls).toBe(1);
+    expect(f.world.nativeFacts).toBe(0);
+    expect(f.store.readPmNativeCompletion(f.row)).toBeNull();
   } finally { f.close(); }
   const revokedFixture = await fixture();
   try {
@@ -415,10 +426,71 @@ test.skipIf(process.platform === 'win32')('submitted unknown effect and Stop aft
         return nativeDone;
       })(f.row, stop.signal, f.registration);
       expect(result).toMatchObject({ state: 'unknown', cleanup: 'confirmed', reason: unknownWrite ? 'project_effect_unknown' : 'project_scope_changed_after_submission' });
+      expect(f.world.nativeFacts).toBe(1);
+      expect(f.store.readPmNativeCompletion(f.row)).toMatchObject({request_id:f.row.request_id,attempt_id:f.row.attempt_id,payload_sha256:f.row.payload_sha256});
       expect(f.store.settlePmInput(f.scope, f.row.request_id, f.row.attempt_id!, result)).toBe(true);
       expect(f.store.claimPmInput(f.scope, randomUUID())).toBeNull();
     } finally { f.close(); }
   }
+});
+
+test.skipIf(process.platform === 'win32')('native completion fact survives the missing settlement on reopen without replay or cross-project blocking',async()=>{
+  const f=await fixture(false,false,false,false,undefined,false,false,false,[],true);
+  let reopened:MailboxStore|undefined;
+  try{
+    expect(f.store.readPmNativeCompletion(f.row)).toBeNull();
+    const outcome=await f.executor(async brain=>{
+      expect(brain.before_submit?.()).toBe(true);
+      expect(f.store.readPmNativeCompletion(f.row)).toBeNull();
+      return nativeDone;
+    })(f.row,signal(),f.registration);
+    expect(outcome.state).toBe('completed');
+    expect(f.world.nativeFacts).toBe(1);
+    const fact=f.store.readPmNativeCompletion(f.row);
+    expect(fact).toMatchObject({seq:f.row.seq,repository_id:f.row.repository_id,pm_id:f.row.pm_id,
+      repo_key:f.row.repo_key,request_id:f.row.request_id,attempt_id:f.row.attempt_id,config_revision:f.row.config_revision,payload_sha256:f.row.payload_sha256});
+    // Native result was observed, but the settlement was never written. Reopen
+    // the actual persistent store and use the existing Supervisor recovery.
+    f.store.close();
+    reopened=new MailboxStore(f.databasePath);
+    reopened.recoverPmInputs();
+    expect(reopened.readPmNativeCompletion(f.row)).toEqual(fact);
+    expect(reopened.readPmInput(f.scope,f.row.request_id)).toMatchObject({state:'unknown',settlement:{state:'unknown',reason:'supervisor_restart',cleanup:'unknown'}});
+    expect(reopened.claimPmInput(f.scope,randomUUID())).toBeNull();
+    expect(reopened.recordPmNativeCompletion(f.row)).toBe(false);
+    const other={repository_id:'202',pm_id:'other-pm',repo_key:'foreign-clone',config_revision:'sha256:'+'b'.repeat(64)};
+    const id=randomUUID();expect(reopened.acceptPmInput(other,id,canonicalize({text:'Other project',quotes:[]}),at)).not.toBeNull();
+    expect(reopened.claimPmInput(other,randomUUID())?.request_id).toBe(id);
+  }finally{
+    if(reopened){reopened.close();rmSync(f.home,{recursive:true,force:true});}else f.close();
+  }
+});
+
+test.skipIf(process.platform === 'win32')('native completion diagnostic refuses unsubmitted or unconfirmed cleanup and cannot gate settlement',async()=>{
+  for(const neverSubmitted of [true,false]){
+    const f=await fixture();
+    try{
+      const result=await f.executor(async brain=>{
+        if(!neverSubmitted)expect(brain.before_submit?.()).toBe(true);
+        return neverSubmitted?nativeDone:{...nativeDone,cleanup:'unknown'};
+      })(f.row,signal(),f.registration);
+      expect(result.state).toBe('unknown');expect(f.world.nativeFacts).toBe(0);
+      expect(f.store.readPmNativeCompletion(f.row)).toBeNull();
+    }finally{f.close();}
+  }
+  const unavailable=await fixture();
+  try{
+    unavailable.world.nativeFactWritable=false;
+    const result=await unavailable.executor(async brain=>{
+      expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+      return nativeDone;
+    })(unavailable.row,signal(),unavailable.registration);
+    expect(unavailable.world.nativeFacts).toBe(1);
+    expect(unavailable.store.readPmNativeCompletion(unavailable.row)).toBeNull();
+    expect(result.state).toBe('completed');
+    expect(unavailable.store.settlePmInput(unavailable.scope,unavailable.row.request_id,unavailable.row.attempt_id!,result)).toBe(true);
+  }finally{unavailable.close();}
 });
 
 test.skipIf(process.platform === 'win32')('actual executor handles note provenance without owner decision or worker dispatch, rechecks source before model', async () => {

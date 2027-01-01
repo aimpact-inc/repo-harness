@@ -46,6 +46,8 @@ export interface ProjectPmExecutorOptions {
   readonly env: NodeJS.ProcessEnv;
   /** The owning Supervisor's exact-running-attempt projection of its only input store. */
   readonly readPmHistory: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<PmThreadView | null>;
+  /** Immutable diagnostic only. Unavailable storage must not alter existing settlement logic. */
+  readonly recordPmNativeCompletion: StartedMailboxService['recordPmNativeCompletion'];
   readonly activatePmInbox?: (registrationId: string, signal: AbortSignal) => Promise<boolean>;
   readonly holdPmApproval?: StartedMailboxService['holdPmApproval'];
   readonly verifyPmDispatchClaims?: (row:PmInputRow,registrationId:string,proofs:readonly PmDispatchClaimProof[],signal:AbortSignal)=>Promise<boolean>;
@@ -447,6 +449,11 @@ ${body}`, quotes: [] };
         }
         if (result.outcome !== 'completed' || result.cleanup !== 'confirmed') return blocked(result.reason, result.cleanup);
         if (!submitted) return blocked('native_submission_unverified');
+        // Only the native result and its owned cleanup are proved here. An
+        // interrupted audit or distillation can still park this exact input.
+        try {
+          if (!options.recordPmNativeCompletion(row)) process.stderr.write('supervisor_pm_native_completion_unavailable\n');
+        } catch { process.stderr.write('supervisor_pm_native_completion_unavailable\n'); }
         const observed = effectAudited ? readPmToolEffects(registrationId, attempt, env) : { kind: 'none' as const };
         const brain_fallback=isPreferred(choice)?undefined:{from:identity(preferred),to:identity(choice),reason:fallbackReason};
         if (effectUnknown || observed.kind === 'unknown') return decodePmInputSettlement({

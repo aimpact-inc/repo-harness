@@ -397,6 +397,19 @@ CREATE TABLE IF NOT EXISTS pm_inputs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pm_inputs_one_running
   ON pm_inputs(repository_id) WHERE state = 'running';
+-- Native completion with confirmed owned cleanup is a factual milestone only.
+-- Neither project effects nor canonical distillation are established by it.
+CREATE TABLE IF NOT EXISTS pm_native_completions (
+  seq INTEGER PRIMARY KEY REFERENCES pm_inputs(seq),
+  repository_id TEXT NOT NULL,
+  pm_id TEXT NOT NULL,
+  repo_key TEXT NOT NULL,
+  config_revision TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  attempt_id TEXT NOT NULL,
+  payload_sha256 TEXT NOT NULL,
+  observed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pm_native_approvals (
   relay_id TEXT PRIMARY KEY,
   repository_id TEXT NOT NULL,
@@ -625,6 +638,14 @@ export interface PmInputRow extends PmInputScope {
   readonly settled_at: string | null;
   readonly stop_requested_at: string | null;
 }
+/** Exact immutable observation; no authority to settle or retry a PM input. */
+export type PmNativeCompletionIdentity = Pick<PmInputRow,
+  'seq' | 'repository_id' | 'pm_id' | 'repo_key' | 'config_revision' | 'request_id' | 'attempt_id' | 'payload_sha256'>;
+export interface PmNativeCompletionFact extends Omit<PmNativeCompletionIdentity, 'attempt_id'> {
+  readonly attempt_id: string;
+  readonly observed_at: string;
+}
+
 const samePmIdentity = (a: PmInputScope, b: PmInputScope): boolean =>
   a.repository_id === b.repository_id && a.pm_id === b.pm_id && a.repo_key === b.repo_key;
 const samePmScope = (a: PmInputScope, b: PmInputScope): boolean =>
@@ -1163,6 +1184,39 @@ export class MailboxStore {
     })();
   }
 
+  /** Factual native completion + owned cleanup. Only the exact live claim
+   * can append it. Never changes input state, effects, or the queue. */
+  recordPmNativeCompletion(claim: Readonly<PmInputRow>, now = new Date().toISOString()): boolean {
+    const attemptId = claim.attempt_id;
+    if (claim.state !== 'running' || attemptId === null || claim.payload === null
+      || sha256Prefixed(claim.payload) !== claim.payload_sha256 || !Number.isFinite(Date.parse(now))) return false;
+    return this.db.transaction(() => {
+      const row = this.pmInput(claim.repository_id, claim.request_id);
+      if (!row || row.state !== 'running' || !samePmScope(row, claim) || row.seq !== claim.seq
+        || row.attempt_id !== attemptId || row.payload_sha256 !== claim.payload_sha256 || row.payload !== claim.payload) return false;
+      this.db.query<null, [number, string, string, string, string, string, string, string, string]>(
+        `INSERT INTO pm_native_completions(seq,repository_id,pm_id,repo_key,config_revision,request_id,attempt_id,payload_sha256,observed_at)
+         VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(seq) DO NOTHING`,
+      ).run(row.seq,row.repository_id,row.pm_id,row.repo_key,row.config_revision,row.request_id,attemptId,row.payload_sha256,now);
+      return this.readPmNativeCompletion(claim) !== null;
+    })();
+  }
+
+  /** Exact stored diagnostic, even after recovery parks the original attempt.
+   * A missing observation is not a proof of non-submission or failed cleanup. */
+  readPmNativeCompletion(claim: PmNativeCompletionIdentity): PmNativeCompletionFact | null {
+    if (claim.attempt_id === null) return null;
+    const fact = this.db.query<PmNativeCompletionFact,[number,string,string,string,string,string,string,string]>(
+      `SELECT c.* FROM pm_native_completions c JOIN pm_inputs p
+        ON p.seq=c.seq AND p.repository_id=c.repository_id AND p.pm_id=c.pm_id AND p.repo_key=c.repo_key
+        AND p.config_revision=c.config_revision AND p.request_id=c.request_id AND p.attempt_id=c.attempt_id
+        AND p.payload_sha256=c.payload_sha256
+        WHERE p.state!='completed' AND c.seq=? AND c.repository_id=? AND c.pm_id=? AND c.repo_key=? AND c.config_revision=?
+          AND c.request_id=? AND c.attempt_id=? AND c.payload_sha256=?`,
+    ).get(claim.seq,claim.repository_id,claim.pm_id,claim.repo_key,claim.config_revision,claim.request_id,claim.attempt_id,claim.payload_sha256);
+    return fact && Number.isFinite(Date.parse(fact.observed_at)) ? fact : null;
+  }
+
   /** Atomically records an exact attempt's receipt and preserves the accepted input for retention. */
   settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement, now = new Date().toISOString()): boolean {
     const settlement = decodePmInputSettlement(result);
@@ -1217,9 +1271,24 @@ export class MailboxStore {
         this.db.query<null,[string,string]>('UPDATE pm_inboxes SET legacy_recovery_pending=0 WHERE repository_id=? AND repo_key=? AND legacy_recovery_pending=1')
           .run(scope.repository_id,scope.repo_key);
       }
-      this.db.query<null, [string, string, string, number]>(
+      const update = this.db.query<null, [string, string, string, number]>(
         "UPDATE pm_inputs SET state=?,settlement_json=?,settled_at=? WHERE seq=?",
       ).run(effective.state, serialized, now, row.seq);
+      // The decoded completed settlement already proves native cleanup. Keep
+      // the transitional milestone only where the attempt is still uncertain.
+      // Scope the retirement to the exact same bound input and attempt.
+      if(update.changes===1 && effective.state==='completed' && effective.cleanup==='confirmed'){
+        try {
+          this.db.query<null,[number,string,string,string,string,string,string,string]>(
+            `DELETE FROM pm_native_completions WHERE seq=? AND repository_id=? AND pm_id=? AND repo_key=?
+              AND config_revision=? AND request_id=? AND attempt_id=? AND payload_sha256=?`,
+          ).run(row.seq,row.repository_id,row.pm_id,row.repo_key,row.config_revision,row.request_id,attemptId,row.payload_sha256);
+        } catch {
+          // Diagnostic retirement must not gate an otherwise valid settlement.
+          // A database-level transaction/commit failure still fails as before.
+          process.stderr.write('supervisor_pm_native_completion_retirement_unavailable\n');
+        }
+      }
       return true;
     })();
   }
