@@ -28,7 +28,7 @@ import { readAskQuestionStore, settleLogicalQuestion } from './attention-inbox/a
 import { holdsSecret } from '../../core/security/secret-patterns';
 import { observedPmWork } from '../../core/board/pm-work-observation';
 import type { BoardV1 } from '../../core/board/board-contract';
-import { verifiedPmInputScope, type VerifiedPmInputScope } from './pm-input-scope';
+import { createPmDisplayScopeReader, verifiedPmInputScope, type VerifiedPmInputScope } from './pm-input-scope';
 import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
 import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
 import { MAX_TAGS, operatorId } from '../../core/board/bbs/contract';
@@ -1207,6 +1207,7 @@ async function desktopRequest(
 function executeRequest(
   store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>, signal: AbortSignal,
   readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign: MailboxCosignPort | undefined, env: NodeJS.ProcessEnv, approvals: ReturnType<typeof createPmApprovalRelay>, legacyPmRestartQuiescent: ((id:string)=>boolean)|undefined,readLegacyPmHistoryEvidence:MailboxServiceOptions['readLegacyPmHistoryEvidence'],
+  readPmDisplayScope: ReturnType<typeof createPmDisplayScopeReader>,
 ): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
   if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal, readTargets);
@@ -1287,7 +1288,9 @@ function executeRequest(
       }
       return (async () => {
         let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
-        try { verified = await verifiedPmInputScope(registrationId, env, signal); }
+        try { verified = request.include_approvals === true
+          ? await readPmDisplayScope(registrationId, signal)
+          : await verifiedPmInputScope(registrationId, env, signal); }
         catch { throw new MailboxServiceError('pm_project_unverified'); }
         if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
         const view = verified.withCurrent(scope => {
@@ -1484,6 +1487,7 @@ function attachConnection(
   readTargets: ConversationReader,
   env: NodeJS.ProcessEnv,
   approvals: ReturnType<typeof createPmApprovalRelay>,
+  readPmDisplayScope: ReturnType<typeof createPmDisplayScopeReader>,
 ): void {
   sockets.add(socket);
   socket.setEncoding('utf8');
@@ -1561,7 +1565,7 @@ function attachConnection(
           continue;
         }
         if (parsed.op === 'board_cosign' && Buffer.byteLength(line) > 1024) throw new MailboxServiceError('mail_request_invalid');
-        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env, approvals,legacyPmRestartQuiescent,readLegacyPmHistoryEvidence);
+        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env, approvals,legacyPmRestartQuiescent,readLegacyPmHistoryEvidence,readPmDisplayScope);
         if (result instanceof Promise) {
           void result.then(
             value => {
@@ -1690,6 +1694,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       }
     };
     const readTargets = createConversationReader(activeStore, env);
+    const readPmDisplayScope = createPmDisplayScopeReader(env);
     const activeServer = createServer((socket) => {
       attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, (op, result) => {
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
@@ -1702,7 +1707,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         if ((op === 'pm_input_accept' || op === 'pm_goal_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop' || op==='pm_cutover_attest') && isRecord(result) && typeof result.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.repository_id); } catch { /* Committed receipt is still successful. */ }
         }
-      }, options, readExecutionSlots, closing.signal, readTargets, env, approvalRelay!);
+      }, options, readExecutionSlots, closing.signal, readTargets, env, approvalRelay!, readPmDisplayScope);
     });
     server = activeServer;
     await new Promise<void>((resolve, reject) => {

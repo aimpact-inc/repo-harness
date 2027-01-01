@@ -372,7 +372,13 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
     <View testID="pm-chat" role="region" accessibilityLabel={t("pm.title")} class="min-h-0 flex-1 gap-3">
       <View class="flex-row items-center justify-between">
         <Text role="header" class="text-base font-semibold text-strong">{t("pm.title")}</Text>
-        <If when={props.onFold !== undefined}><PmChatToggle onPress={() => props.onFold?.()} /></If>
+        <View class="flex-row items-center gap-2">
+          <If when={chat.observedAt()}>
+            {time => <Text class="text-xs text-muted-foreground">{t("pm.observedAt", {time: new Date(time()).toLocaleTimeString()})}</Text>}
+          </If>
+          <Button testID="pm-refresh" size="sm" variant="ghost" onPress={chat.refresh}>{t("pm.refresh")}</Button>
+          <If when={props.onFold !== undefined}><PmChatToggle onPress={() => props.onFold?.()} /></If>
+        </View>
       </View>
       <If when={chat.unread() ? null : (chat.view()?.mailbox_route ?? null)}>
         {(route) => (
@@ -405,9 +411,6 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
             </If>
           </View>
         )}
-      </If>
-      <If when={chat.approvalsUnread() && chat.approvals().some(item=>item.state==="pending"||item.state==="deciding")}>
-        <Text class="text-xs text-warning-text">{t("pm.approval.unread")}</Text>
       </If>
       <Each of={approvalCards()} key={item=>item.relay_id}>
         {item=><NativeApproval receipt={item()} chat={chat} />}

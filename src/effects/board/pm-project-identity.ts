@@ -23,9 +23,12 @@ export interface VerifiedPmProject extends PmLocalProject {
   withCurrent<T>(action: (stillCurrent: () => boolean) => T): T | null;
 }
 
+/** A display reader may join only a provider observation that is still in flight. */
+export type PmProviderRead = (local: PmLocalProject, authorizationRevision: number, read: () => Promise<unknown>) => Promise<unknown>;
+
 /** Exact named GitHub identity, even before the owner has configured its PM. */
 export async function verifiedPmProject(registrationId: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
-  beforeProvider?: (project: PmLocalProject) => boolean): Promise<VerifiedPmProject | null> {
+  beforeProvider?: (project: PmLocalProject) => boolean, displayRead?: PmProviderRead): Promise<VerifiedPmProject | null> {
   const clean = withoutRepositorySelectingGitEnv(env);
   delete clean.GH_REPO;
   const registry = readRepoHarnessRegistryStrictSnapshot({ env });
@@ -39,10 +42,11 @@ export async function verifiedPmProject(registrationId: string, env: NodeJS.Proc
   const local: PmLocalProject = { registration_id: entry.id, checkout: entry.path, github: origin,
     repo_key: repoKey, config_home: configHome };
   if (beforeProvider !== undefined && !beforeProvider(local)) return null;
-  const found = decodeRestRepository(await readGhJsonAsync(
+  const readProvider = () => readGhJsonAsync(
     { repo_root: entry.path, env: { ...clean, GH_HOST: 'github.com' } },
     ['api', '--hostname', 'github.com', `repos/${origin}`],
-  ));
+  );
+  const found = decodeRestRepository(await (displayRead ? displayRead(local, registry.authorizationRevision, readProvider) : readProvider()));
   if (found.database_id < 1 || !Number.isSafeInteger(found.database_id) || found.name_with_owner.toLowerCase() !== origin) return null;
   signal.throwIfAborted();
   return {

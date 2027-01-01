@@ -4,7 +4,7 @@ import { Database } from 'bun:sqlite';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
 import type { PmInputReceipt } from '../../src/core/board/pm-input-result';
 import { readAskQuestionStore, answerAskQuestionFromCard, answerAskQuestionInPane } from '../../src/effects/board/attention-inbox/ask-question';
-import { renderAskQuestionMailBody } from '../../src/core/board/attention-inbox/ask-question';
+import { questionAnswerMessageId, renderAskQuestionMailBody, renderLogicalQuestionAnswer } from '../../src/core/board/attention-inbox/ask-question';
 import { sha256Hex, sha256Prefixed } from '../../src/core/evidence/sha256';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -4030,6 +4030,21 @@ describe('persistent project PM input queue', () => {
       expect(await service.readPmMail(row!,registration_id,new AbortController().signal)).toMatchObject({message_id:exact.message_id,state:'queued'});
       expect(service.settlePmInput(row!,row!.request_id,row!.attempt_id!,completed)).toBe(true);
       expect(await rpcOk(socket,next.key,exact)).toEqual({exists:true,state:'processed'});
+      // The owner answer is a separate durable Worker delivery. Project unread
+      // counts include it until the actual current recipient acknowledges it.
+      const answerId = questionAnswerMessageId(first.question_id,next.assignment.assignment_id);
+      const readAnswer = {op:'read',message_id:answerId};
+      let delivery = await rpc(socket,next.key,readAnswer);
+      const deliveryDeadline=Date.now()+5_000;
+      while(!delivery.ok&&delivery.error==='mail_message_not_found'&&Date.now()<deliveryDeadline){
+        await Bun.sleep(30);
+        delivery=await rpc(socket,next.key,readAnswer);
+      }
+      expect(delivery.ok).toBe(true);
+      expect(delivery.result).toMatchObject({message_id:answerId,recipient:{repository_id:'101',thread_id:'issue:1',assignment_id:next.assignment.assignment_id},purpose:'report',state:'queued',body:renderLogicalQuestionAnswer(answered.question)});
+      expect(service.readBbsCounts('101')?.unread).toBe(1);
+      expect(await rpcOk(socket,next.key,{op:'acknowledge',message_id:answerId})).toMatchObject({state:'acknowledged'});
+      expect(service.readBbsCounts('101')?.unread).toBe(0);
       // Restricted questions reach the PM as escalation only, not a seat or card authorization.
       const restrictedResult = await ask(next.key,'Release approval?','release');
       expect(restrictedResult.code).toBe(0);
@@ -4044,6 +4059,8 @@ describe('persistent project PM input queue', () => {
           thread_id:'issue:1',mailbox:unavailable})).toThrow();
       }
       expect(readAskQuestionStore(daemon.env).store.questions[1]?.state).toBe('open');
+      expect(await rpcOk(socket,next.key,{...exact,message_id:restricted.layers.message.message_id,question_id:restricted.question_id,
+        body_sha256:sha256Hex(renderAskQuestionMailBody(restricted))})).toEqual({exists:true,state:'queued'});
       expect(service.readBbsCounts('101')?.unread).toBe(1);
     });
   }, 30_000);

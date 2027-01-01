@@ -15,10 +15,7 @@ import { postDecodedWrite, type OperatorWriteAnswer, type OperatorWriteFailure }
 
 import { admissionUncertain, type PendingAdmission } from "./pm-chat-admission";
 
-const POLL_MS = 5000;
-const RETRY_MS = 10_000;
-/** The PM can also answer in another window, so a quiet conversation is read now and then. */
-const QUIET_MS = 15_000;
+import { nextPmDisplayPoll, type PmDisplayPoll } from "./pm-chat-poll";
 
 /** The calls of the chat; tests give their own. */
 export interface PmChatPorts {
@@ -78,6 +75,9 @@ export interface PmChat {
   readonly view: Accessor<PmThreadView | null>;
   readonly approvals: Accessor<readonly PmApprovalReceipt[]>;
   readonly approvalsUnread: Accessor<boolean>;
+  /** Time the most recent fresh display observation arrived; null when unavailable. */
+  readonly observedAt: Accessor<number | null>;
+  readonly refresh: () => void;
   readonly pendingApproval: Accessor<Readonly<Record<string,{readonly target:PmApprovalTarget;readonly operationId:string}>>>;
   readonly decideApproval: (receipt:PmApprovalReceipt,decision:PmApprovalDecision)=>Promise<boolean>;
   readonly before: Accessor<number | null>;
@@ -127,6 +127,9 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const unread = signal(false);
   const approvals = signal<readonly PmApprovalReceipt[]>([]);
   const approvalsUnread = signal(true);
+  const observedAt = signal<number | null>(null);
+  let poll: PmDisplayPoll | null = null;
+  let hasObservation = false;
   const pendingApproval=signal<Readonly<Record<string,{readonly target:PmApprovalTarget;readonly operationId:string}>>>({});
   const clearApproval=(relayId:string)=>{const next={...untracked(()=>pendingApproval())};delete next[relayId];pendingApproval.set(next);};
   const draft = signal(kept?.draft ?? "");
@@ -161,14 +164,17 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
     const requests=joined?.approvals??null;
     if (own.signal.aborted || ended) return;
     const last = untracked(() => view());
+    const changed = JSON.stringify(next) !== JSON.stringify(last)
+      || JSON.stringify(requests) !== JSON.stringify(untracked(() => approvals()));
     batch(() => {
       unread.set(next === null);
       approvalsUnread.set(requests===null);
       if(requests!==null){
         approvals.set(requests);
         for(const receipt of requests)if(receipt.state!=='pending')clearApproval(receipt.relay_id);
-      }
-      if (next !== null && JSON.stringify(next) !== JSON.stringify(last)) view.set(next);
+      } else approvals.set([]);
+      if (next === null || JSON.stringify(next) !== JSON.stringify(last)) view.set(next);
+      observedAt.set(next === null ? null : Date.now());
       const stop = failedStop;
       if (stop !== null && next !== null) {
         const receipts = [...next.entries.map(row => row.receipt), ...(next.first_unresolved === null ? [] : [next.first_unresolved])];
@@ -180,9 +186,10 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       }
     });
     keep();
-    if (next !== null && last !== null) {
-      const known = new Set(reportsOf(last));
-      if (reportsOf(next).some((report) => !known.has(report))) onBoardChanged();
+    if (next !== null) {
+      const known = last === null ? null : new Set(reportsOf(last));
+      if (hasObservation && (known === null || reportsOf(next).some(report => !known.has(report)))) onBoardChanged();
+      hasObservation = true;
     }
     const confirmed = await verification;
     if (own.signal.aborted || ended) return;
@@ -191,7 +198,11 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       batch(acknowledge);
       keep();
     }
-    timer = setTimeout(() => void read(), next === null ? RETRY_MS : next.first_unresolved !== null || next.blocked_by_other_identity || untracked(() => pending()) !== null ? POLL_MS : QUIET_MS);
+    const active = next !== null && (next.first_unresolved?.state === "running" || next.first_unresolved?.state === "queued"
+      || requests?.some(approval => approval.state === "pending" || approval.state === "deciding")
+      || untracked(() => pending()) !== null);
+    poll = nextPmDisplayPoll(poll, next === null ? "unavailable" : active ? "active" : "quiet", next !== null && changed);
+    timer = setTimeout(() => void read(), poll.delay);
   };
 
   /** One write at a time. What the reader wrote goes only after the service took it. */
@@ -220,7 +231,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   };
 
   return {
-    view, approvals, approvalsUnread, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
+    view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
     setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
     quote: (id) => set(() => {
       if (untracked(() => pending() || busy())) return;
@@ -314,6 +325,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
     },
     start: () => {
       ended = false;
+      poll = null;
       void read();
       return () => {
         ended = true;

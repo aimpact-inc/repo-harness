@@ -440,6 +440,29 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:pm-turn-2")).toBe(false);
   });
 
+  test("failed combined PM read hides old conversation and approval; refresh rereads the same project", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input", "permission");
+    await app.press("id:pm-send");
+    await app.waitFor("id:pm-native-decision-allow_once");
+    expect(app.texts().join("\n")).toContain("Checked ");
+    await app.type("id:pm-input", "unsent draft");
+    await app.press("id:fixture-pm-offline");
+    await app.press("id:pm-refresh");
+    await app.waitFor("id:pm-unread");
+    expect(app.shows("id:pm-turn-1")).toBe(false);
+    expect(app.shows("id:pm-native-decision-allow_once")).toBe(false);
+    expect(app.texts().join("\n")).not.toContain("Read sample.txt");
+    expect(app.value("id:pm-input")).toBe("unsent draft");
+    await app.press("id:fixture-pm-online");
+    await app.press("id:pm-refresh");
+    await app.waitFor("id:pm-native-decision-allow_once");
+    expect(app.shows("id:pm-unread")).toBe(false);
+    expect(app.shows("id:pm-turn-1")).toBe(true);
+    expect(app.value("id:pm-input")).toBe("unsent draft");
+  });
+
   test("native approval remains pending until an explicit owner choice",async()=>{
     const app=await open("./Direction.fixture.tsx",OPEN);
     await app.waitFor("id:pm-input");
