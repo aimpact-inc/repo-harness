@@ -2,7 +2,7 @@ import { cleanup, computed, effect, signal } from "nsh";
 import type { OperatorPageEntryV1 } from "@rh/core/operator/pages-read";
 import { BOARD_CACHE_POLL_MS, fetchBoard, fetchBoardSeats } from "../board/board-api";
 import { fetchPages } from "../pages/pages-api";
-import { fetchQuestions } from "../questions/questions-api";
+import type { QuestionObservation } from "../questions/question-feed";
 import type { ThreadSeat } from "./thread-list";
 
 /** Titles and pages change rarely, and each is a larger answer. */
@@ -31,6 +31,7 @@ export interface ThreadFactsSources {
   /** The projects that are open in the sidebar. */
   readonly openProjects: () => readonly string[];
   readonly refreshTick: () => number;
+  readonly questions: () => ReadonlyMap<string, QuestionObservation>;
 }
 
 export interface ThreadFactsReads {
@@ -38,7 +39,7 @@ export interface ThreadFactsReads {
   readonly of: (repositoryId: string) => ChatFacts;
 }
 
-const UNREAD: ChatFacts = { waits: new Set(), seats: null, seatsRead: "reading", titles: new Map() };
+const UNREAD: ChatFacts = { waits: null, seats: null, seatsRead: "reading", titles: new Map() };
 
 export const newestVersion = (page: OperatorPageEntryV1) =>
   page.versions.reduce((last, version) => (version.version > last.version ? version : last));
@@ -59,7 +60,10 @@ export function createThreadFacts(source: ThreadFactsSources): ThreadFactsReads 
     [...chats()].flatMap(([id, { seats }]) =>
       [...new Set((seats ?? []).flatMap((seat) => (seat.parent === null ? [] : [`${id}:${seat.parent}`])))]).sort().join());
 
-  const of = (id: string) => chats().get(id) ?? UNREAD;
+  const of = (id: string):ChatFacts => {
+    const cards=source.questions().get(id)?.cards;
+    return { ...(chats().get(id) ?? UNREAD), waits: cards===undefined||cards===null?null:new Set(cards.flatMap(card=>card.status==="open"&&card.issue!==null?[card.issue]:[])) };
+  };
   const keep = (id: string, part: Partial<ChatFacts>) =>
     chats.update((all) => new Map(all).set(id, { ...(all.get(id) ?? UNREAD), ...part }));
 
@@ -93,12 +97,9 @@ export function createThreadFacts(source: ThreadFactsSources): ThreadFactsReads 
   });
 
   effect(() => poll(BOARD_CACHE_POLL_MS, list(wanted()), async (origin, id, abort) => {
-    const [cards, terminals] = await Promise.all([fetchQuestions(origin, id, abort), fetchBoardSeats(origin, id, abort)]);
+    const terminals = await fetchBoardSeats(origin, id, abort);
     if (abort.aborted) return;
     keep(id, {
-      waits: cards.ok
-        ? new Set(cards.data.questions.flatMap((card) => (card.status === "open" && card.issue !== null ? [card.issue] : [])))
-        : null,
       seats: terminals.state === "ok"
         ? terminals.seats.seats.flatMap((seat) => (seat.seat_status === "observed" ? [seat] : []))
         : null,
