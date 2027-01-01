@@ -225,7 +225,7 @@ sequenceDiagram
 | --- | --- |
 | **Session continuity** | The branch names the issue. The issue and PR carry scope and the next step, so any agent continues without the original chat. |
 | **Cloud and local profiles** | One CLI with a recorded profile. Local-only commands fail closed in the cloud with `remote_only`. |
-| **Seats** | Orchestrator, worker, review and council seats in Herdr panes, with native permissions. |
+| **Seats** | Worker and review seats in Herdr panes, with native permissions. |
 | **Issue board** | `rh board` reads a parent issue, dispatches ready units, starts reviews, merges eligible PRs and closes out seats and worktrees. |
 | **Acceptance review** | A read-only review seat checks the PR head; receipts publish as acceptance records. |
 | **Architecture context** | ArchContext projection, module review prompts, slices, fitness rules and measured refactor findings. |

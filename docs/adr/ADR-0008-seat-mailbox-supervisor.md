@@ -64,10 +64,10 @@ writer. It owns routing, assignments, session bindings, delivery and recovery.
 Seats, the CLI, MCP tools and the Desktop App use the service. The Supervisor
 alone opens the database file.
 
-Run one scheduling loop per repository inside the daemon. Each parent keeps
-its own attention engine state and durable no-retry records. The daemon owns
-the cross-repository BBS cache and shared host resources. Stopping a repository
-loop leaves resources in use by other loops available.
+Run one scheduling loop per repository inside the daemon. The legacy
+per-parent attention engine state is retired (see Retired Options); the daemon
+still owns the cross-repository BBS cache and shared host resources. Stopping a
+repository loop leaves resources in use by other loops available.
 
 | Layer | Authority |
 | --- | --- |
@@ -98,10 +98,10 @@ and a dry run start no service. A launch stops when a participating seat cannot
 bind. After the socket is replaced on Linux, a running seat has no connection;
 relaunch it.
 
-The daemon runs the existing attention watcher and review composition as one
-unit for each parent of each repository. It keeps the review lock and each
-part's conditions. Stopping one repository loop leaves host resources shared
-with other loops in place.
+Historically, the daemon ran the legacy attention watcher alongside review
+composition for each parent of each repository. The legacy attention watcher
+and engine are retired (see Retired Options); the Supervisor keeps repository
+scheduling and leaves host resources shared with other loops in place.
 
 ### Identity and caller rights
 
@@ -157,19 +157,20 @@ key returns `mail_caller_unbound`. A change of the binding revokes its key.
 
 The launcher proves its right to manage assignments with a Supervisor key. The
 daemon makes this key at each start and keeps it in a file with mode 0600 in
-the private runtime directory. The labelled attention client uses the same key
-for watcher registration. The key is not a separate credential and keeps its
-Supervisor rights. Both keys prevent a wrong or stale binding. They do not stop
-a hostile process of the same user, which can read that user's files.
+the private runtime directory. Historically, the labelled attention client used
+the same key for watcher registration (retired; see Retired Options). The key is
+not a separate credential and keeps its Supervisor rights. Both keys prevent a
+wrong or stale binding. They do not stop a hostile process of the same user,
+which can read that user's files.
 
 | Caller | Allowed |
 | --- | --- |
 | Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. Void or inspect messages it sent. No execution-slot read. |
-| Orchestrator | Read and acknowledge its assignment's messages. Mark its own received message on its current assignment `processed` after acknowledging and handling it. Coordinate current assignments in its repository. Read the execution slots of its own repository. Request `board_cosign` for its own repository. Void or inspect messages it sent. |
-| Gatekeeper | Read and acknowledge its review or cosign assignment's messages. Submit its result to the orchestrator in its repository. Void or inspect messages it sent. |
+| Orchestrator | Read and acknowledge its assignment's messages. Mark its own received message on its current assignment `processed` after acknowledging and handling it. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. (Historically also requested `board_cosign`; retired.) |
+| Gatekeeper | Read and acknowledge its review assignment's messages. Submit its result to the orchestrator in its repository. Void or inspect messages it sent. |
 | Desktop | Hold two separate grants. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. The conversation grant is local, temporary and for one registered repository. It can list the live orchestrator and worker bindings of that repository and submit ordinary feedback to the displayed current orchestrator. Neither grant has the rights of the other. |
 | Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue orchestrator and worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
-| Attention client | A local trusted labelled non-seat client uses the existing Supervisor key only for validated registered-repository and parent watcher registration. It is not a seat and has no seat binding. |
+| Attention client (retired) | Historically used the Supervisor key only for validated registered-repository and parent watcher registration. It had no seat binding and was removed with the legacy attention engine. |
 
 `rh mail processed <message-id> [--json]` records confirmed handling of one
 message. Only the current bound orchestrator of the message's recipient
@@ -198,7 +199,9 @@ Board notices for orchestrator and worker assignments use the in-process
 advisor uses its existing advisor control path after a fresh seat read confirms
 the advisor at that address.
 
-### Cosign requests
+### Cosign requests (retired — historical)
+
+> **Retired:** The `board_cosign` RPC and `rh board cosign` workflow have been removed (see Retired Options). This section is retained only as historical context for the prior design.
 
 A seat sandbox can hide the records that a cosign must verify. The local
 Supervisor therefore runs the cosign for the seat. The public CLI does not
@@ -501,9 +504,15 @@ orchestrator of the repository.
   message store.
 - The pure Board contract defines identity, caller rights, state transitions
   and lease release. The service supplies trusted bindings, persists state and
-  reconciles host observations. The Supervisor composes the existing attention
-  and review scheduling per parent. It does not replace owner authority,
-  program control to a verified advisor or review receipts. The labelled
-  attention client outside seats uses the existing Supervisor key only for
-  watcher registration. Wake adapters and question cards are downstream work.
+  reconciles host observations. The Supervisor coordinates per-repository loops;
+  the legacy attention engine and labelled attention client are retired. It does
+  not replace owner authority, program control to a verified advisor or review
+  receipts. Wake adapters and question cards are downstream work.
 - Rollback uses `git revert` of this decision and its pure contract together.
+
+## Retired Options
+
+- **Cosign (`board_cosign`, `rh board cosign`):** Removed the orchestrator/gatekeeper cosign RPC, standalone signer thread, and associated CLI/effects/review modules.
+- **Legacy attention engine and watcher:** Removed per-parent attention engine state, watcher loop, triage-apply stack, and the labelled attention client from the Supervisor and CLI.
+- **Auto-pilot (`rh autopilot`, `autopilot.json`):** Removed local per-repository auto-pilot control state and triage writer-target scaling.
+- **`ack-reset` protocol:** Removed the dead seat reset acknowledgment protocol.

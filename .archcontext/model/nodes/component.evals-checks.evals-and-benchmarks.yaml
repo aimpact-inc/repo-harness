@@ -16,4 +16,3 @@ source:
     - scripts/run-harness-profile-benchmark.ts
     - scripts/validate-harness-profile-benchmark.ts
     - scripts/harness-trace-grade.sh
-    - scripts/seat-mailbox-a0*

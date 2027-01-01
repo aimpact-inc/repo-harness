@@ -8,14 +8,11 @@ layer: "scripts"
 summary: "Parses the manifest into a closed catalog and computes the facade, external skill and host placement projections for a plugin selection."
 responsibilities:
   - Parse and validate manifest.json without file or process access.
-  - Compute the Claude, Codex and Pi selection and host projections that installers, doctor and the routing eval consume; leave filesystem roots and writes to their owners.
+  - Compute the Claude, Codex and Pi selection and host projections that installers and doctor consume; leave filesystem roots and writes to their owners.
   - Check the skill version pins.
 source:
   include:
     - scripts/skill-surface-select.ts
-    - scripts/run-skill-routing-eval.ts
-    - scripts/skill-routing-eval-process.ts
-    - scripts/skill-routing-eval-cli.ts
     - scripts/check-skill-version.ts
     - assets/skill-version.json
     - .claude/.skill-version

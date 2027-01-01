@@ -9,8 +9,9 @@ import { antigravityAgentsDirHostPath, antigravitySkillsDirHostPath, canAdoptHos
 import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seats-dispatch/seat-launch';
 import { adoptReleasedHooks } from './released-hook-adoption';
-import { antigravityDirMatches, pathRecordIsCurrent, pathRecordKey, pathRecordsDigest, readPathRecords, readPathRecordSet, registerSupportedPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
-import { fragmentHasOwnershipProof, HostConfigError, type FragmentRecord, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind } from '../../core/host-config/types';
+import { antigravityDirMatches, pathRecordIsCurrent, pathRecordKey, pathRecordProof, pathRecordsDigest, readPathRecords, readPathRecordSet, registerSupportedPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
+import { jsonFragment } from '../../core/host-config/json-fragment';
+import { fragmentHasOwnershipProof, HostConfigError, type FileRecord, type FragmentRecord, type HostConfigLedger, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind } from '../../core/host-config/types';
 import type { TargetId } from './types';
 import { globalContextBackupEligible, globalContextPath } from './global-context';
 import { acquireRuntimeTransactionLock, assertRuntimeTransactionContext, globalRuntimeScope, runtimeTransactionLockRelativePath, runtimeTransactionRoot, withRuntimeTransactionContext, type RuntimeTransactionContext, type RuntimeTransactionLock, type RuntimeTransactionScope } from '../../effects/locking/runtime-transaction-lock';
@@ -1392,6 +1393,204 @@ function snapshot(state: InstallState): InstallStateSnapshot {
  * `refused` skill path holds a user copy that the gate kept: it counts as
  * present here, and status reports the missing skill until the user moves it.
  */
+export function assertNoResidualHistoricalOwnershipClaims(env: NodeJS.ProcessEnv, action: string): void {
+  const paths = hostConfigPaths(env);
+  const claims = residualHistoricalOwnershipClaims(env, readLedger(paths));
+  if (claims.length === 0) return;
+  const lines = claims.map((claim) => {
+    const target = claim.selector ? `${claim.path} (${claim.selector})` : claim.path;
+    return `  - [${claim.kind}] owner=${claim.owner} target=${target} disk=${claim.diskState}`;
+  });
+  const piRemovals = [...new Set(claims.flatMap((claim) => (claim.removeCommand ? [claim.removeCommand] : [])))];
+  const piHint = piRemovals.length > 0 ? ` If still installed, run: ${piRemovals.join('; ')}.` : '';
+  throw new HostConfigError(
+    'host_config_invalid_state',
+    [
+      `refusing ${action}: ${claims.length} residual historical ownership claim(s) remain in ${paths.ledger}; rh changed nothing and preserved the ledger and files.`,
+      ...lines,
+      'Manual recovery (one-time, review before changing anything):',
+      '  1. Back up the ledger and inspect each listed target above (edited/replaced targets hold local changes).',
+      `  2. Remove or move any Waza rule/skill, lock stanza (keep unrelated entries in .skill-lock.json), or Pi-ACP path you no longer want.${piHint}`,
+      `  3. Delete only those reviewed residual entries from ${paths.ledger} (matching keys in paths/files, or matching {file, owner, selector} entries in fragments), keep unrelated records intact, then re-run ${action}.`,
+    ].join('\n'),
+  );
+}
+
+const RETIRED_WAZA_RULE_FILES: ReadonlySet<string> = new Set(['anti-patterns.md', 'chinese.md', 'durable-context.md', 'english.md']);
+const RETIRED_WAZA_SKILL_NAMES: ReadonlySet<string> = new Set(['think', 'hunt', 'check', 'health']);
+const RETIRED_WAZA_LOCK_SELECTORS: ReadonlySet<string> = new Set([...RETIRED_WAZA_SKILL_NAMES].map((name) => `skills.${name}`));
+const RETIRED_ANTIGRAVITY_ACP_PACKAGE = /(?:^npm:|\/|^)pi-antigravity-acp-provider(?:\.git)?(?:[@#].*)?\/?$/u;
+const RETIRED_ANTIGRAVITY_ACP_PATH = /(?:^|[\\/])pi-antigravity-acp-provider(?:\.[A-Za-z0-9_-]+)?(?:[@#][^\\/]*)?(?:[\\/]|$)/u;
+
+export type ResidualHistoricalClaimKind =
+  | 'waza-rule'
+  | 'waza-skill'
+  | 'waza-lock-fragment'
+  | 'pi-acp-path'
+  | 'pi-acp-file'
+  | 'pi-acp-fragment';
+
+export type ResidualHistoricalDiskState = 'missing' | 'matches' | 'edited' | 'replaced' | 'unproved' | 'unreadable';
+
+export interface ResidualHistoricalOwnershipClaim {
+  readonly kind: ResidualHistoricalClaimKind;
+  readonly owner: string;
+  readonly path: string;
+  readonly selector?: string;
+  readonly diskState: ResidualHistoricalDiskState;
+  readonly removeCommand?: string;
+}
+
+function isHistoricalWazaRuleRecord(key: string, record: PathRecord): boolean {
+  return record.owner === 'core'
+    && record.committed.type === 'file'
+    && record.kind !== 'user_managed'
+    && (record.host === 'claude' || record.host === 'codex' || record.host === 'staged')
+    && basename(dirname(key)) === 'rules'
+    && RETIRED_WAZA_RULE_FILES.has(basename(key));
+}
+
+function isHistoricalWazaSkillRecord(key: string, record: PathRecord): boolean {
+  return record.kind === 'created'
+    && (record.committed.type === 'symlink' || record.committed.type === 'directory')
+    && (record.host === 'claude' || record.host === 'codex' || record.host === 'pi'
+      || record.host === 'antigravity' || record.host === 'staged')
+    && record.owner === (record.host === 'pi' ? 'pi' : 'core')
+    && RETIRED_WAZA_SKILL_NAMES.has(basename(key));
+}
+
+function wazaSkillHostKeys(env: NodeJS.ProcessEnv): ReadonlyMap<string, PathRecordHost> {
+  const home = requireHome(env);
+  const keys = new Map<string, PathRecordHost>();
+  const add = (host: PathRecordHost, roots: readonly string[]) => {
+    for (const root of new Set(roots)) {
+      for (const name of RETIRED_WAZA_SKILL_NAMES) {
+        const key = recordKeyOrNull(env, join(root, name));
+        if (key !== null) keys.set(key, host);
+      }
+    }
+  };
+  add('claude', [hostSkillRoot(home, 'claude', env), join(home, '.claude', 'skills')]);
+  add('codex', [hostSkillRoot(home, 'codex', env), join(home, '.codex', 'skills')]);
+  add('pi', [hostSkillRoot(home, 'pi', env)]);
+  add('staged', [stagedSkillRoot(home)]);
+  return keys;
+}
+
+function diskStateOfPathRecord(key: string, record: PathRecord): ResidualHistoricalDiskState {
+  try {
+    if (!lstatSync(key, { throwIfNoEntry: false })) return 'missing';
+    const proof = pathRecordProof(key, record, 'refresh');
+    return proof === 'current' ? 'matches' : proof === 'changed' ? 'edited' : proof;
+  } catch {
+    return 'unreadable';
+  }
+}
+
+function diskStateOfFileRecord(key: string, record: FileRecord): ResidualHistoricalDiskState {
+  try {
+    const { observation } = observeFile(key);
+    if (!observation.existed) return 'missing';
+    return observation.type === 'file' && record.committed.type === 'file' && observation.sha256 === record.committed.sha256
+      ? 'matches'
+      : 'edited';
+  } catch {
+    return 'unreadable';
+  }
+}
+
+function diskStateOfFragmentRecord(fragment: FragmentRecord): ResidualHistoricalDiskState {
+  try {
+    if (!lstatSync(fragment.file, { throwIfNoEntry: false })) return 'missing';
+    const content = readFileSync(fragment.file, 'utf8');
+    const range = jsonFragment.locate(content, fragment.selector);
+    if (range === null) return 'missing';
+    return content.slice(range.start, range.end) === fragment.inserted ? 'matches' : 'edited';
+  } catch {
+    return 'unreadable';
+  }
+}
+
+/**
+ * Identify residual v0.46.0 Waza rule/skill/lock claims and retired Pi-ACP
+ * (`pi-antigravity-acp-provider`) claims still recorded in the ledger without
+ * auto-migrating or deleting anything on disk.
+ */
+export function residualHistoricalOwnershipClaims(
+  env: NodeJS.ProcessEnv = process.env,
+  ledger: HostConfigLedger = readLedger(hostConfigPaths(env)),
+): readonly ResidualHistoricalOwnershipClaim[] {
+  const claims: ResidualHistoricalOwnershipClaim[] = [];
+  const skillKeys = wazaSkillHostKeys(env);
+  let antigravitySkillsDir: string | null = null;
+  for (const [key, record] of Object.entries(ledger.paths).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const matchesPiAcp = RETIRED_ANTIGRAVITY_ACP_PATH.test(key)
+      || (record.committed.type === 'symlink' && RETIRED_ANTIGRAVITY_ACP_PATH.test(record.committed.target));
+    if (matchesPiAcp) {
+      claims.push({ kind: 'pi-acp-path', owner: record.owner, path: key, diskState: diskStateOfPathRecord(key, record) });
+      continue;
+    }
+    if (isHistoricalWazaRuleRecord(key, record)) {
+      claims.push({ kind: 'waza-rule', owner: record.owner, path: key, diskState: diskStateOfPathRecord(key, record) });
+      continue;
+    }
+    if (isHistoricalWazaSkillRecord(key, record)) {
+      const inSkillRoot = record.host === 'antigravity'
+        ? antigravityDirMatches(antigravitySkillsDir ??= antigravitySkillsDirHostPath(env), dirname(key))
+        : (skillKeys.get(key) === record.host || basename(dirname(key)) === 'skills');
+      if (inSkillRoot) {
+        claims.push({ kind: 'waza-skill', owner: record.owner, path: key, diskState: diskStateOfPathRecord(key, record) });
+      }
+    }
+  }
+  for (const [key, record] of Object.entries(ledger.files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (RETIRED_ANTIGRAVITY_ACP_PATH.test(key)) {
+      claims.push({ kind: 'pi-acp-file', owner: 'pi', path: key, diskState: diskStateOfFileRecord(key, record) });
+    }
+  }
+  let lockKey: string | null | undefined;
+  for (const fragment of ledger.fragments) {
+    if (fragment.owner === 'core' && RETIRED_WAZA_LOCK_SELECTORS.has(fragment.selector)) {
+      if (lockKey === undefined) {
+        try { lockKey = resolveHostPath(hostConfigPaths(env), providerSkillLock(requireHome(env), env).path); }
+        catch { lockKey = null; }
+      }
+      if (fragment.file === lockKey || basename(fragment.file) === '.skill-lock.json') {
+        claims.push({
+          kind: 'waza-lock-fragment',
+          owner: fragment.owner,
+          path: fragment.file,
+          selector: fragment.selector,
+          diskState: diskStateOfFragmentRecord(fragment),
+        });
+        continue;
+      }
+    }
+    const pkgEntry = fragment.owner === 'pi' ? /^packages\[(.+)\]$/u.exec(fragment.selector)?.[1] : undefined;
+    if (pkgEntry !== undefined && RETIRED_ANTIGRAVITY_ACP_PACKAGE.test(pkgEntry)) {
+      claims.push({
+        kind: 'pi-acp-fragment',
+        owner: fragment.owner,
+        path: fragment.file,
+        selector: fragment.selector,
+        diskState: diskStateOfFragmentRecord(fragment),
+        removeCommand: `pi remove ${pkgEntry}`,
+      });
+      continue;
+    }
+    if (RETIRED_ANTIGRAVITY_ACP_PATH.test(fragment.file)) {
+      claims.push({
+        kind: 'pi-acp-fragment',
+        owner: fragment.owner,
+        path: fragment.file,
+        selector: fragment.selector,
+        diskState: diskStateOfFragmentRecord(fragment),
+      });
+    }
+  }
+  return claims;
+}
+
 export function applyInstallSelection(
   selection: PluginSelection,
   plugins: readonly PluginId[],
@@ -1408,6 +1607,7 @@ export function applyInstallSelection(
   if (selection !== 'all' && selection.join(',') !== plugins.join(',')) {
     throw new Error(`explicit selection ${selection.join(',')} does not equal the recorded plugins ${plugins.join(',')}`);
   }
+  assertNoResidualHistoricalOwnershipClaims(env, 'install selection update');
   const kept = options.kept ?? [];
   const ran = plugins.filter(id => !kept.includes(id));
   const current = readInstallState(env);
@@ -1452,6 +1652,7 @@ export function rollbackInstallSelection(
 ): InstallState {
   const current = readInstallState(env);
   if (!current?.previous) throw new Error('no previous install transaction to roll back');
+  assertNoResidualHistoricalOwnershipClaims(env, 'install rollback');
   const plugins = enabledPlugins(current.previous);
   const prior = readPathRecords(env);
   const committed = committedRecords(env, prior, plugins);
