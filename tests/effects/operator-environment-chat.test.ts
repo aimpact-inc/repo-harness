@@ -198,22 +198,28 @@ describe('environment chat contract', () => {
     expect(publicEnvironmentChatText('notify --token "$TOKEN" --token <token> --token-file a', home)).toBe('notify --token "$TOKEN" --token <token> --token-file a');
   });
 
-  test('the view decoder refuses an absolute path, a secret and two running turns', () => {
+  test('the local view preserves ordinary references; strict tool text and credential boundaries stay separate', () => {
     const turn = (fields: Record<string, unknown> = {}) => ({
       turn_id: randomUUID(), source: 'typed', action_id: null, prompt: 'p', state: 'completed', reply: 'r', tools: [], recheck: null, ...fields,
     });
     const view = (turns: unknown[], active: string | null = null) => ({ protocol: 1, kind: 'repo-harness.environment-chat', session_id: randomUUID(), runtime: 'claude', active_turn: active, pending_seat_tiers_turn: null, turns });
     expect(decodeEnvironmentChatView(view([turn({ reply: 'see ~/.repo-harness/config.json' })])).turns).toHaveLength(1);
-    const local='GET /pm-chat and https://github.com/aimpact-inc/repo-harness/pull/4770 · src/core/a.ts';
-    expect(localEnvironmentChatText(local,null)).toBe(local);
-    expect(decodeEnvironmentChatView(view([turn({ reply:local })])).turns[0]?.reply).toBe(local);
-    expect(publicEnvironmentChatText(local,null)).not.toContain('/pm-chat');
-    const unsafe='GET /etc/passwd https://github.com/user/repo?token=private-value https://user:password@github.com/user/repo';
-    const shown=localEnvironmentChatText(unsafe,null);
-    for(const token of ['/etc/passwd','private-value','password@'])expect(shown).not.toContain(token);
+    const local='GET /api/v1/environment/chat/example and https://docs.example.com/guide?view=diff#overview · /Users/someone/repo/a.ts · C:\\Users\\someone\\repo · 123e4567-e89b-12d3-a456-426614174000';
+    expect(localEnvironmentChatText(local)).toBe(local);
+    expect(decodeEnvironmentChatView(view([turn({ prompt:local, reply:local })])).turns[0]).toMatchObject({prompt:local, reply:local});
+    const strict=publicEnvironmentChatText(local,'/Users/someone');
+    for(const hidden of ['/api/v1/environment/chat/example','docs.example.com','/Users/someone','C:\\Users'])expect(strict).not.toContain(hidden);
+    expect(strict).toContain('~/repo/a.ts');
+    const unsafe='GET /etc/passwd https://github.com/user/repo?token=private-value https://user:password@github.com/user/repo https://example.com/callback#access_token=fragment-private';
+    const shown=localEnvironmentChatText(unsafe);
+    expect(shown).toContain('/etc/passwd');
+    for(const token of ['private-value','password@','fragment-private'])expect(shown).not.toContain(token);
     expect(()=>decodeEnvironmentChatView(view([turn({reply:unsafe})]))).toThrow('environment_chat_invalid');
+    const extraToken=`glpat-${'a'.repeat(30)}`;
+    expect(localEnvironmentChatText(`https://example.com/${extraToken}`)).toBe('https://example.com/[REDACTED]');
+    expect(()=>decodeEnvironmentChatView(view([turn({reply:extraToken})]))).toThrow('environment_chat_invalid');
+    expect(localEnvironmentChatText('curl -H "X-Auth-Token: Bearer synthetic-value" "$URL" --token hunter2')).not.toMatch(/synthetic-value|hunter2/u);
 
-    expect(() => decodeEnvironmentChatView(view([turn({ reply: 'see /etc/passwd' })]))).toThrow('environment_chat_invalid');
     expect(() => decodeEnvironmentChatView(view([turn({ prompt: `token ghp_${'b'.repeat(36)}` })]))).toThrow('environment_chat_invalid');
     expect(() => decodeEnvironmentChatView(view([turn({ tools: [{ name: 'write_config_file', category: 'write', state: 'ok', file: '/Users/x/.claude/settings.json', refusal: null }] })]))).toThrow('environment_chat_invalid');
     const old = turn({source:'repair_prefill',action_id:REPAIR.id,recheck:{action_id:REPAIR.id,state:'passed'}});
@@ -747,7 +753,7 @@ describe('environment chat routes', () => {
   test('a typed message opens a restricted session, answers 202 and folds the turn into a redacted view', async () => {
     const h = await startChat(async ({ say, tool }) => {
       await tool('Bash', JSON.stringify({ command: 'cat /etc/shadow', secret: 'raw-argument-value' }), () => 'terminal output line');
-      say(`Wrote ~/.claude/settings.json. GET /pm-chat and https://github.com/aimpact-inc/repo-harness/pull/4770 · Token ghp_${'d'.repeat(36)}`);
+      say(`Wrote ~/.claude/settings.json. GET /api/v1/environment/chat/example and https://docs.example.com/guide?view=diff · /tmp/ordinary.txt · 123e4567-e89b-12d3-a456-426614174000 · Token ghp_${'d'.repeat(36)}`);
     });
     const response = await send(h, MESSAGES, { runtime: 'claude', text: `Please fix ${h.home}/.claude/settings.json`, source: 'typed' });
     expect(response.status).toBe(202);
@@ -755,15 +761,14 @@ describe('environment chat routes', () => {
     const current = await until(() => view(h, accepted.session_id), value => value.active_turn === null);
     expect(current.turns).toHaveLength(1);
     const [turn] = current.turns;
-    expect(turn!.state).toBe('completed');
-    expect(turn!.prompt).toBe('Please fix ~/.claude/settings.json');
+    expect(turn!).toMatchObject({state:'completed',launch:'confirmed',cleanup:'confirmed'});
+    expect(turn!.prompt).toBe(`Please fix ${h.home}/.claude/settings.json`);
     expect(turn!.reply).toContain('~/.claude/settings.json');
-    expect(turn!.reply).toContain('GET /pm-chat');
-    expect(turn!.reply).toContain('https://github.com/aimpact-inc/repo-harness/pull/4770');
+    for(const reference of ['GET /api/v1/environment/chat/example','https://docs.example.com/guide?view=diff','/tmp/ordinary.txt','123e4567-e89b-12d3-a456-426614174000'])expect(turn!.reply).toContain(reference);
     expect(turn!.reply).not.toContain('d'.repeat(36));
     expect(turn!.tools).toEqual([{ name: 'Bash', category: 'other', state: 'ok', file: null, refusal: null }]);
     const raw = JSON.stringify(current);
-    for (const hidden of ['raw-argument-value', '/etc/shadow', 'terminal output line', h.home]) expect(raw).not.toContain(hidden);
+    for (const hidden of ['raw-argument-value', '/etc/shadow', 'terminal output line']) expect(raw).not.toContain(hidden);
 
     const [options] = h.opened;
     expect(options!.launchArgs).toEqual(environmentChatClaudeLaunchArgs());
@@ -846,8 +851,10 @@ describe('environment chat routes', () => {
     const first=chat.view(firstAccepted.session_id)!;
     expect(first.turns[0]!.cleanup).toBe('confirmed');
     expect(processExists(pids[0]!)).toBe(false);
-    const second=await start(first.session_id, 'two');
-    expect(second.turns[1]!.cleanup).toBe('confirmed');
+    const references=`two ${h.home}/ordinary.txt 123e4567-e89b-12d3-a456-426614174000 https://example.com/guide?view=diff`;
+    const second=await start(first.session_id, `${references} https://example.com/callback#access_token=synthetic-private`);
+    const projected=`${references} [ENDPOINT REDACTED]`;
+    expect(second.turns[1]!).toMatchObject({launch:'confirmed',cleanup:'confirmed',prompt:projected,reply:projected});
     expect(h.launches()).toHaveLength(2);
     expect(pids[1]).not.toBe(pids[0]);
     expect(processExists(pids[1]!)).toBe(false);
@@ -856,8 +863,10 @@ describe('environment chat routes', () => {
     chat = h.host();
     const third = await start(first.session_id, 'three');
     expect(third.turns.map(turn => [turn.reply, turn.state])).toEqual([
-      ['one', 'completed'], ['two', 'completed'], ['three', 'completed'],
+      ['one', 'completed'], [projected, 'completed'], ['three', 'completed'],
     ]);
+    expect(third.turns[1]!.prompt).toBe(projected);
+    expect(JSON.stringify(third)).not.toContain('synthetic-private');
     expect(h.launches()[1]?.args).toContain(`--resume=${nativeId}`);
     expect(h.launches()[2]?.args).toContain(`--resume=${nativeId}`);
     expect(h.launches()[2]?.args).toContain('--model=haiku');

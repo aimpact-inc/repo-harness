@@ -155,15 +155,11 @@ export const ENVIRONMENT_CHAT_WITHHELD = '[withheld]';
 const PUBLIC_TEXT_MAX_CHARS = 20_000;
 // A `/` starts an absolute path unless a word character, `.`, `-`, `/` or `~` precedes it. `~/x` stays a home path.
 const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./~-])\/[^\s"'`)\]>}]+|(?<![\p{L}\p{N}\p{M}_])[A-Za-z]:[\\/][^\s"'`)\]>}]*/gu;
-/** Only the authenticated local conversation view may retain these known protocol links. */
-function environmentViewReference(match:RegExpMatchArray):boolean {
-  const value=match[0];
-  // A fixed Operator route is not a local filesystem path. No query or arbitrary suffix.
-  if(/^\/(?:pm-chat(?:\/(?:messages|abort))?|api\/v1\/repositories\/repo_[a-f0-9]{16}\/pm-chat(?:\/(?:messages|abort))?)$/u.test(value))return true;
-  // The path matcher starts after the scheme colon. Retain only ordinary GitHub references, not credentials, query or arbitrary URL paths.
-  const before=match.input?.slice(Math.max(0,match.index!-6),match.index!);
-  return before==='https:'&&/^\/\/github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}(?:\/(?:issues|pull)\/[1-9][0-9]*|\/commit\/[a-f0-9]{7,40})?(?:#issuecomment-[1-9][0-9]*)?$/u.test(value);
-}
+/**
+ * Tokens that the shared rules do not know. They run after the shared rules, so they never cut a text that one of those
+ * hides whole. A letter after a backslash is an escape of JSON text and no part of a word.
+ */
+export const ADDITIONAL_CHAT_TOKEN = /(?<!(?<!\\)[A-Za-z0-9])(?:gh[ousr]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36,}|AIza[A-Za-z0-9_-]{35,}|ya29\.[A-Za-z0-9_-]{20,}|[sr]k_live_[A-Za-z0-9]{16,}|ASIA(?=[A-Z]*[0-9])[0-9A-Z]{16}(?![A-Za-z0-9]))/gu;
 const PRIVATE_PATH = '[private path]';
 // `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
 const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\?")?\$[a-z_{(]|[<[])(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
@@ -353,28 +349,26 @@ function escapeRegExp(value: string): string {
  * still holds a secret, or is too long, is withheld whole.
  */
 export function publicEnvironmentChatText(text: string, home: string | null): string {
-  return environmentText(text,home,'environment');
-}
-
-/** Authorized local owner conversation text, not a configuration/tool or externally visible summary. */
-export function localEnvironmentChatText(text:string,home:string|null):string {
-  return environmentText(text,home,'environment_view');
-}
-
-function environmentText(text:string,home:string|null,surface:'environment'|'environment_view'):string {
+  // Configuration and tool output must not reveal local paths to an agent.
   let out = text;
   if (home !== null && home.length > 1 && home.startsWith('/')) {
     const root = home.endsWith('/') ? home.slice(0, -1) : home;
     out = out.replace(new RegExp(`${escapeRegExp(root)}(?=/|$|[\\s"'\`)\\]>}])`, 'gu'), '~');
   }
-  return maskChatText(out,surface);
+  return maskChatText(out,'configuration');
 }
 
-export function maskChatText(text: string, surface: 'environment' | 'environment_view' | 'pm'): string {
+/** Local conversation view: retain ordinary references, but never raw credential tokens. */
+export function localEnvironmentChatText(text: string): string {
+  const shown = maskChatText(text, 'conversation').replace(ADDITIONAL_CHAT_TOKEN, '[REDACTED]');
+  return isLocalEnvironmentChatText(shown) ? shown : ENVIRONMENT_CHAT_WITHHELD;
+}
+
+export function maskChatText(text: string, surface: 'configuration' | 'conversation'): string {
   let out = text.replace(/\r\n?/gu, '\n').replace(new RegExp(CONTROL.source, 'gu'), '');
   const first = { text: out, origin: Array.from({ length: out.length }, (_, at) => at) };
   const steps = (redaction: Redaction, all: readonly ((text: string) => readonly RedactionSpan[])[]) => all.reduce((state, spans) => redact(state, spans(state.text)), redaction);
-  const shared = surface === 'pm' ? SECRET_STEPS : [(value: string) => matchSpans(value, ABSOLUTE_PATH, match=>surface==='environment_view'&&environmentViewReference(match)?match[0]:PRIVATE_PATH), ...SECRET_STEPS];
+  const shared = surface === 'conversation' ? SECRET_STEPS : [(value: string) => matchSpans(value, ABSOLUTE_PATH, () => PRIVATE_PATH), ...SECRET_STEPS];
   const flags = redact(first, matchSpans(out, SECRET_FLAG, match => `${match[1]}[REDACTED]`));
   // A header mask never makes a text readable that the shared rules withhold.
   if (hasUnredactedSecret(steps(flags, shared).text)) return ENVIRONMENT_CHAT_WITHHELD;
@@ -385,10 +379,9 @@ export function maskChatText(text: string, surface: 'environment' | 'environment
   return hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS ? ENVIRONMENT_CHAT_WITHHELD : out;
 }
 
-/** True when the text passes the view decoder: no absolute path, no control character and no unredacted secret. */
-export function isPublicEnvironmentChatText(value: unknown): value is string {
-  if (!isChatText(value)) return false;
-  return !Array.from(value.matchAll(ABSOLUTE_PATH)).some(match=>!environmentViewReference(match));
+/** The loopback chat view may show local references. The tool projection remains separate. */
+function isLocalEnvironmentChatText(value: unknown): value is string {
+  return isChatText(value) && value.search(ADDITIONAL_CHAT_TOKEN) < 0;
 }
 
 export function isChatText(value: unknown): value is string {
@@ -755,7 +748,7 @@ function decodeTurn(value: unknown): EnvironmentChatTurnV1 {
   if (!isEnvironmentChatSessionId(turn.turn_id)) throw new Error('environment_chat_invalid');
   const source = oneOf(turn.source, ENVIRONMENT_CHAT_SOURCES);
   if (source === 'repair_prefill' ? typeof turn.action_id !== 'string' || !ACTION_ID.test(turn.action_id) : turn.action_id !== null) throw new Error('environment_chat_invalid');
-  if (!isPublicEnvironmentChatText(turn.prompt) || !isPublicEnvironmentChatText(turn.reply)) throw new Error('environment_chat_invalid');
+  if (!isLocalEnvironmentChatText(turn.prompt) || !isLocalEnvironmentChatText(turn.reply)) throw new Error('environment_chat_invalid');
   if (!Array.isArray(turn.tools)) throw new Error('environment_chat_invalid');
   let recheck: EnvironmentChatRecheckV1 | null = null;
   if (turn.recheck !== null) {

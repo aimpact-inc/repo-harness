@@ -132,20 +132,20 @@ export interface EnvironmentChatStart {
 export interface EnvironmentChatHost {
   readonly start: (input: EnvironmentChatStart) => Promise<{ readonly session_id: string; readonly turn_id: string }>;
   readonly abort: (sessionId: string) => { readonly session_id: string; readonly turn_id: string };
-  /** The public view; null when no session has this id. */
+  /** The local session view; null when no session has this id. */
   readonly view: (sessionId: string) => EnvironmentChatViewV1 | null;
   /** Resolves when every turn and recheck in flight has settled (tests). */
   readonly settled: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
 
-function projectTurn(view: NonNullable<ReturnType<ClaudeSession['view']>>, home: string): { readonly reply: string; readonly tools: readonly EnvironmentChatToolV1[] } {
+function projectTurn(view: NonNullable<ReturnType<ClaudeSession['view']>>): { readonly reply: string; readonly tools: readonly EnvironmentChatToolV1[] } {
   // The served rh tools already report through the ledger.
   const tools = view.tools.flatMap(use => {
     const tool = environmentChatToolName(use.name);
     return tool.category === 'other' ? [{ name: tool.name, category: 'other' as const, state: use.state, file: null, refusal: null }] : [];
   });
-  return { reply: localEnvironmentChatText(view.text.join(''), home), tools };
+  return { reply: localEnvironmentChatText(view.text.join('')), tools };
 }
 
 function publicTurn(turn: TurnEntry): EnvironmentChatTurnV1 {
@@ -191,7 +191,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
       turns: entry.turns.map((turn) => {
         const view = turn === entry.active && turn.state==='running' ? entry.native?.view() : null;
         if (!view) return publicTurn(turn === pendingTurn ? { ...turn, recheck: null } : turn);
-        const live = projectTurn(view, home);
+        const live = projectTurn(view);
         return publicTurn({ ...turn, reply: live.reply, tools: [...turn.tools, ...live.tools] });
       }),
     });
@@ -284,7 +284,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
       signal: turn.controller.signal,
     }).catch(() => null);
     if (run !== null) {
-      const folded = projectTurn(run, home);
+      const folded = projectTurn(run);
       turn.reply = folded.reply;
       turn.tools.push(...folded.tools);
     }
@@ -382,7 +382,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
         persistSession(entry,null);
       }
       const turn:TurnEntry={turn_id:randomUUID(),source:input.source,action_id:input.action_id,
-        prompt:localEnvironmentChatText(input.text,home),state:'running',launch:'pending',cleanup:'pending',reply:'',tools:[],recheck:null,controller:new AbortController(),toolCalls:new Set(),acceptingTools:false};
+        prompt:localEnvironmentChatText(input.text),state:'running',launch:'pending',cleanup:'pending',reply:'',tools:[],recheck:null,controller:new AbortController(),toolCalls:new Set(),acceptingTools:false};
       entry.turns.push(turn);entry.active=turn;
       try {persistTurns(entry);} catch(error){entry.active=null;entry.turns.pop();throw error;}
       sessions.set(entry.session_id,entry);
