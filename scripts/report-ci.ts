@@ -31,6 +31,7 @@ export interface CIReport {
   run_id: number; run_attempt: number; sha: string; conclusion: string; run_url: string;
   repairs: { key: string; issue_url: string | null; delivery: 'created' | 'reused' | 'pending'; error?: string }[];
   merges: { pr: number; before: string; after: string; rollback: string }[];
+  rollback_advisories: { pr: number; reason: string }[];
   unresolved_repairs: { issue_number: number; url: string; title: string }[] | null;
   errors: string[];
 }
@@ -272,7 +273,7 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
   }
   const headSha = run.head_sha;
   const report: CIReport = { run_id: runId, run_attempt: run.run_attempt, sha: run.head_sha,
-    conclusion: run.conclusion, run_url: run.html_url, repairs: [], merges: [], unresolved_repairs: null, errors: [] };
+    conclusion: run.conclusion, run_url: run.html_url, repairs: [], merges: [], rollback_advisories: [], unresolved_repairs: null, errors: [] };
   // A read that the provider could not serve proves no defect: the run records it for an external owner and opens no repair issue for it.
   const providerUnavailable = (label: string, error: unknown): boolean => {
     if (!providerOutage(error)) return false;
@@ -367,15 +368,11 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
     } catch (error) { report.errors.push(`Architecture summary invalid: ${message(error)}`); }
   }
 
-  // A provider 5xx on any merge read makes the merge section unavailable for this run: a partial read proves neither a boundary
-  // nor a defect. Defects wait until every read is done. Each merge is in the window of several runs, so a run without a 5xx reports it.
-  const defects: { pr: number; error: unknown }[] = [];
-  const dispatchDefects = async (): Promise<void> => {
-    for (const { pr, error } of defects.splice(0)) {
-      report.errors.push(`Rollback boundary pending for PR #${pr}: ${message(error)}`);
-      await repair(`merge-pr-${pr}`, 'Recover the exact GitHub merge commit, its verified rollback boundary and the parent PR associations in the fixed main snapshot. A verified two-parent merge uses mainline parent 1; never revert only the last commit of a multi-commit rebase PR. Never repeat the completed merge.', true);
-    }
-  };
+  // Historical rollback evidence is useful but does not diagnose a current
+  // failed check. Keep uncertainty explicit without dispatching repair work or
+  // inventing a revert command. Provider outages remain separately reported.
+  const advisories: CIReport['rollback_advisories'] = [];
+  const publishAdvisories = (): void => { report.rollback_advisories.push(...advisories.splice(0)); };
   try {
     const createdAt = Date.parse(run.created_at);
     if (!Number.isFinite(createdAt)) throw new Error('Daily reporting interval unavailable');
@@ -384,7 +381,7 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
     const prs = await githubPages(api, `${root}/pulls?state=closed&sort=updated&direction=desc`);
     const pending = (prNumber: number, error: unknown): void => {
       if (providerOutage(error)) throw error;
-      defects.push({ pr: prNumber, error });
+      advisories.push({ pr: prNumber, reason: safeText(message(error)) });
     };
     for (const pr of prs) {
       if (pr.merged_at === null) continue;
@@ -427,11 +424,11 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
         report.merges.push({ pr: pr.number, before, after, rollback: `git revert --no-edit ${merge ? '-m 1 ' : ''}${after}` });
       } catch (error) { pending(pr.number, error); }
     }
-    await dispatchDefects();
+    publishAdvisories();
   } catch (error) {
     if (providerOutage(error)) report.errors.push(`Merge reporting unavailable (attention_owner: external): ${message(error)}`);
     else {
-      await dispatchDefects();
+      publishAdvisories();
       report.errors.push(`Merge reporting incomplete: ${message(error)}`); await repair(`report-${run.id}`, 'Recover provider merge boundary report.');
     }
   }
@@ -481,6 +478,7 @@ export async function watchDailyCI(repo: string, now: Date, api: GitHubAPI, sche
 export function renderReport(report: CIReport): string {
   return `# Main CI daily report\n\nSHA: \`${report.sha}\`\nRun: ${report.run_url}\nResult: ${report.conclusion}\n\n`
     + report.merges.map(merge => `- PR #${merge.pr}: \`${merge.before}\` → \`${merge.after}\`; rollback: \`${merge.rollback}\``).join('\n')
+    + `\n\nRollback observations unavailable (advisory):\n${report.rollback_advisories.map(item => `- PR #${item.pr}: ${safeText(item.reason)}; no verified rollback command`).join('\n') || 'none'}`
     + `\n\nRepair tasks:\n${report.repairs.map(repair => `- ${repair.key}: ${repair.delivery}${repair.issue_url ? ` (${repair.issue_url})` : ''}${repair.error ? `: ${safeText(repair.error)}` : ''}`).join('\n')}`
     + `\n\nUnresolved repair backlog: ${report.unresolved_repairs === null ? 'unknown' : report.unresolved_repairs.map(issue => `#${issue.issue_number} ${issue.url}`).join(', ') || 'none'}\n`
     + `\n\nPending H02/H03/H04 approvals are not observed by CI; their operation owner retains user approval.\n`
