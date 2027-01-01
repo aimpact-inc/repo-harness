@@ -155,6 +155,15 @@ export const ENVIRONMENT_CHAT_WITHHELD = '[withheld]';
 const PUBLIC_TEXT_MAX_CHARS = 20_000;
 // A `/` starts an absolute path unless a word character, `.`, `-`, `/` or `~` precedes it. `~/x` stays a home path.
 const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./~-])\/[^\s"'`)\]>}]+|(?<![\p{L}\p{N}\p{M}_])[A-Za-z]:[\\/][^\s"'`)\]>}]*/gu;
+/** Only the authenticated local conversation view may retain these known protocol links. */
+function environmentViewReference(match:RegExpMatchArray):boolean {
+  const value=match[0];
+  // A fixed Operator route is not a local filesystem path. No query or arbitrary suffix.
+  if(/^\/(?:pm-chat(?:\/(?:messages|abort))?|api\/v1\/repositories\/repo_[a-f0-9]{16}\/pm-chat(?:\/(?:messages|abort))?)$/u.test(value))return true;
+  // The path matcher starts after the scheme colon. Retain only ordinary GitHub references, not credentials, query or arbitrary URL paths.
+  const before=match.input?.slice(Math.max(0,match.index!-6),match.index!);
+  return before==='https:'&&/^\/\/github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}(?:\/(?:issues|pull)\/[1-9][0-9]*|\/commit\/[a-f0-9]{7,40})?(?:#issuecomment-[1-9][0-9]*)?$/u.test(value);
+}
 const PRIVATE_PATH = '[private path]';
 // `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
 const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\?")?\$[a-z_{(]|[<[])(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
@@ -344,19 +353,28 @@ function escapeRegExp(value: string): string {
  * still holds a secret, or is too long, is withheld whole.
  */
 export function publicEnvironmentChatText(text: string, home: string | null): string {
+  return environmentText(text,home,'environment');
+}
+
+/** Authorized local owner conversation text, not a configuration/tool or externally visible summary. */
+export function localEnvironmentChatText(text:string,home:string|null):string {
+  return environmentText(text,home,'environment_view');
+}
+
+function environmentText(text:string,home:string|null,surface:'environment'|'environment_view'):string {
   let out = text;
   if (home !== null && home.length > 1 && home.startsWith('/')) {
     const root = home.endsWith('/') ? home.slice(0, -1) : home;
     out = out.replace(new RegExp(`${escapeRegExp(root)}(?=/|$|[\\s"'\`)\\]>}])`, 'gu'), '~');
   }
-  return maskChatText(out, 'environment');
+  return maskChatText(out,surface);
 }
 
-export function maskChatText(text: string, surface: 'environment' | 'pm'): string {
+export function maskChatText(text: string, surface: 'environment' | 'environment_view' | 'pm'): string {
   let out = text.replace(/\r\n?/gu, '\n').replace(new RegExp(CONTROL.source, 'gu'), '');
   const first = { text: out, origin: Array.from({ length: out.length }, (_, at) => at) };
   const steps = (redaction: Redaction, all: readonly ((text: string) => readonly RedactionSpan[])[]) => all.reduce((state, spans) => redact(state, spans(state.text)), redaction);
-  const shared = surface === 'pm' ? SECRET_STEPS : [(value: string) => matchSpans(value, ABSOLUTE_PATH, () => PRIVATE_PATH), ...SECRET_STEPS];
+  const shared = surface === 'pm' ? SECRET_STEPS : [(value: string) => matchSpans(value, ABSOLUTE_PATH, match=>surface==='environment_view'&&environmentViewReference(match)?match[0]:PRIVATE_PATH), ...SECRET_STEPS];
   const flags = redact(first, matchSpans(out, SECRET_FLAG, match => `${match[1]}[REDACTED]`));
   // A header mask never makes a text readable that the shared rules withhold.
   if (hasUnredactedSecret(steps(flags, shared).text)) return ENVIRONMENT_CHAT_WITHHELD;
@@ -370,10 +388,7 @@ export function maskChatText(text: string, surface: 'environment' | 'pm'): strin
 /** True when the text passes the view decoder: no absolute path, no control character and no unredacted secret. */
 export function isPublicEnvironmentChatText(value: unknown): value is string {
   if (!isChatText(value)) return false;
-  ABSOLUTE_PATH.lastIndex = 0;
-  const hasPath = ABSOLUTE_PATH.test(value);
-  ABSOLUTE_PATH.lastIndex = 0;
-  return !hasPath;
+  return !Array.from(value.matchAll(ABSOLUTE_PATH)).some(match=>!environmentViewReference(match));
 }
 
 export function isChatText(value: unknown): value is string {

@@ -21,6 +21,7 @@ import {
   mergeEnvironmentDocKeys,
   placeEnvironmentDoc,
   publicEnvironmentChatText,
+  localEnvironmentChatText,
   type EnvironmentChatToolV1,
 } from '../../src/core/operator/environment-chat';
 import { checkSeatTiers } from '../../src/cli/commands/doctor';
@@ -202,6 +203,15 @@ describe('environment chat contract', () => {
     });
     const view = (turns: unknown[], active: string | null = null) => ({ protocol: 1, kind: 'repo-harness.environment-chat', session_id: randomUUID(), runtime: 'claude', active_turn: active, pending_seat_tiers_turn: null, turns });
     expect(decodeEnvironmentChatView(view([turn({ reply: 'see ~/.repo-harness/config.json' })])).turns).toHaveLength(1);
+    const local='GET /pm-chat and https://github.com/aimpact-inc/repo-harness/pull/4770 · src/core/a.ts';
+    expect(localEnvironmentChatText(local,null)).toBe(local);
+    expect(decodeEnvironmentChatView(view([turn({ reply:local })])).turns[0]?.reply).toBe(local);
+    expect(publicEnvironmentChatText(local,null)).not.toContain('/pm-chat');
+    const unsafe='GET /etc/passwd https://github.com/user/repo?token=private-value https://user:password@github.com/user/repo';
+    const shown=localEnvironmentChatText(unsafe,null);
+    for(const token of ['/etc/passwd','private-value','password@'])expect(shown).not.toContain(token);
+    expect(()=>decodeEnvironmentChatView(view([turn({reply:unsafe})]))).toThrow('environment_chat_invalid');
+
     expect(() => decodeEnvironmentChatView(view([turn({ reply: 'see /etc/passwd' })]))).toThrow('environment_chat_invalid');
     expect(() => decodeEnvironmentChatView(view([turn({ prompt: `token ghp_${'b'.repeat(36)}` })]))).toThrow('environment_chat_invalid');
     expect(() => decodeEnvironmentChatView(view([turn({ tools: [{ name: 'write_config_file', category: 'write', state: 'ok', file: '/Users/x/.claude/settings.json', refusal: null }] })]))).toThrow('environment_chat_invalid');
@@ -719,7 +729,7 @@ describe('environment chat routes', () => {
   test('a typed message opens a restricted session, answers 202 and folds the turn into a redacted view', async () => {
     const h = await startChat(async ({ say, tool }) => {
       await tool('Bash', JSON.stringify({ command: 'cat /etc/shadow', secret: 'raw-argument-value' }), () => 'terminal output line');
-      say(`Wrote ~/.claude/settings.json. Token ghp_${'d'.repeat(36)}`);
+      say(`Wrote ~/.claude/settings.json. GET /pm-chat and https://github.com/aimpact-inc/repo-harness/pull/4770 · Token ghp_${'d'.repeat(36)}`);
     });
     const response = await send(h, MESSAGES, { runtime: 'claude', text: `Please fix ${h.home}/.claude/settings.json`, source: 'typed' });
     expect(response.status).toBe(202);
@@ -730,6 +740,8 @@ describe('environment chat routes', () => {
     expect(turn!.state).toBe('completed');
     expect(turn!.prompt).toBe('Please fix ~/.claude/settings.json');
     expect(turn!.reply).toContain('~/.claude/settings.json');
+    expect(turn!.reply).toContain('GET /pm-chat');
+    expect(turn!.reply).toContain('https://github.com/aimpact-inc/repo-harness/pull/4770');
     expect(turn!.reply).not.toContain('d'.repeat(36));
     expect(turn!.tools).toEqual([{ name: 'Bash', category: 'other', state: 'ok', file: null, refusal: null }]);
     const raw = JSON.stringify(current);

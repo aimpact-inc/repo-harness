@@ -16,7 +16,7 @@ import {
   isEnvironmentChatRuntimeId,
   isEnvironmentChatSessionId,
   isEnvironmentSeatTiersPreview,
-  publicEnvironmentChatText,
+  localEnvironmentChatText,
   type EnvironmentChatRuntimeId,
   type EnvironmentChatSource,
   type EnvironmentChatToolV1,
@@ -142,7 +142,7 @@ function projectTurn(view: NonNullable<ReturnType<ClaudeSession['view']>>, home:
     const tool = environmentChatToolName(use.name);
     return tool.category === 'other' ? [{ name: tool.name, category: 'other' as const, state: use.state, file: null, refusal: null }] : [];
   });
-  return { reply: publicEnvironmentChatText(view.text.join(''), home), tools };
+  return { reply: localEnvironmentChatText(view.text.join(''), home), tools };
 }
 
 function publicTurn(turn: TurnEntry): EnvironmentChatTurnV1 {
@@ -384,7 +384,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
       const native = entry.native!;
       const turn: TurnEntry = {
         turn_id: randomUUID(), source: input.source, action_id: input.action_id,
-        prompt: publicEnvironmentChatText(input.text, home), state: 'running', reply: '', tools: [], recheck: null,
+        prompt: localEnvironmentChatText(input.text, home), state: 'running', reply: '', tools: [], recheck: null,
         controller: new AbortController(),
       };
       entry.turns.push(turn);
