@@ -28,8 +28,6 @@ import {
   allSeatIds,
   decodeSeatsSettingsRequest,
   getSeatConfig,
-  isClaudeOrNeonSeat,
-  isCouncilSeat,
   isOptionalSeat,
   isReviewSeat,
   isRoleSeatId,
@@ -92,7 +90,6 @@ import {
   agyEffortMenu,
   agyToolLocked,
   byPriority,
-  councilStarter,
   seatChanges,
   seatIdsOf,
   seatsDraftOf,
@@ -112,7 +109,11 @@ import {
   type SeatsSettingsForm,
 } from "./seats-api";
 
-export const ORCHESTRATOR_ARGV = "rh seats argv orchestrator --repository-id <repository-id>";
+// Historic roles remain in the exact saved settings payload, not the editable/launchable view.
+type CurrentSeatId = Exclude<SeatId,"orchestrator"|"council">;
+type CurrentRoleSeatId = Exclude<RoleSeatId,"orchestrator"|"council">;
+const currentSeat = (id:SeatId):id is CurrentSeatId => id!=="orchestrator"&&id!=="council";
+const CURRENT_ROLE_SEATS=ROLE_SEAT_IDS.filter((id):id is CurrentRoleSeatId=>currentSeat(id));
 
 const CLAUDE_FAMILIES = Object.keys(MODEL_FAMILY_LABELS);
 
@@ -229,11 +230,7 @@ const seatText = (seat: SeatId, field: "title" | "short" | "duty" | "count"): st
 const routeText = (route: SeatRouteOverrideV1 | SeatConfigV1): string =>
   `${route.runtime} · ${route.model ?? t("seats.model.hostDefault")} · ${route.effort ?? t("seats.effort.default")}`;
 
-function launchOf(seat: SeatId, runtime: SeatRuntime): string {
-  if (seat === "orchestrator") {
-    return `herdr-app do tab.new --name "$(${ORCHESTRATOR_ARGV} --json | jq -r .tab)" --space "$(rh seats space --cwd <repo> | jq -r .id)" --folder <repo> --argv "$(${ORCHESTRATOR_ARGV})"`;
-  }
-  if (isCouncilSeat(seat)) return "rh seats council --issue <n> --members fable,carbon";
+function launchOf(seat: CurrentSeatId, runtime: SeatRuntime): string {
   const reviewCommand = "rh board review --parent <n> --pr <n>";
   if (seat === "gatekeeper-light") return `${reviewCommand} --gatekeeper-light`;
   if (runtime === "agy" && isReviewSeat(seat) && seat !== "gatekeeper-fallback") {
@@ -506,7 +503,7 @@ function SeatOverrideDialog(props: {
 }
 
 function SeatCard(props: {
-  readonly seat: SeatId;
+  readonly seat: CurrentSeatId;
   readonly form: SeatsSettingsForm;
   readonly agents: AgentsSettingsForm;
   readonly settings: SeatsSettingsV1;
@@ -525,7 +522,6 @@ function SeatCard(props: {
     const s = props.seat;
     if (isWorkerSeat(s)) return getSeatConfig(props.settings.config, s);
     if (!isOptionalSeat(s)) return null;
-    if (s === "council") return councilStarter(props.settings.ranges);
     return GATEKEEPER_FALLBACK_STARTER;
   });
 
@@ -568,10 +564,9 @@ function SeatCard(props: {
             range().models.filter((e) => e.runtime === draft().runtime);
           const selected = () => suggested().find((e) => e.model === draft().model);
           const review = () => isReviewSeat(props.seat);
-          const council = () => isCouncilSeat(props.seat);
 
           const modelOptions = () => [
-            ...(agy() || council()
+            ...(agy()
               ? []
               : [{ value: null as string | null, label: t("seats.model.hostDefault") }]),
             ...suggested().map((e) => ({ value: e.model as string | null, label: e.model })),
@@ -656,17 +651,6 @@ function SeatCard(props: {
                             )}
                           </Each>
                         </View>
-                        <If
-                          when={
-                            runtime().enabled &&
-                            props.seat === "orchestrator" &&
-                            !isClaudeOrNeonSeat(draft())
-                          }
-                        >
-                          <Text class="text-xs text-muted-foreground">
-                            {t("seats.runtime.orchestratorMode")}
-                          </Text>
-                        </If>
                       </Row>
 
                       <Row class="px-4 py-3 gap-2">
@@ -688,7 +672,6 @@ function SeatCard(props: {
                               )
                             }
                           />
-                          <If when={!council()}>
                             <Input
                               size="sm"
                               value={customModel()}
@@ -712,7 +695,6 @@ function SeatCard(props: {
                                 );
                               }}
                             />
-                          </If>
                         </View>
                       </Row>
                   </View>
@@ -776,7 +758,7 @@ function SeatCard(props: {
               </Row>
               <Each
                 of={SEAT_TOOLS.filter(
-                  (tool) => !(review() || council()) || range().tools.includes(tool),
+                  (tool) => !review() || range().tools.includes(tool),
                 )}
                 key={(tool) => tool}
               >
@@ -929,7 +911,7 @@ function RoutingEditor(props: {
     );
   });
   const onCredits = computed(() =>
-    allSeatIds(draft()).filter((id) => {
+    allSeatIds(draft()).filter(currentSeat).filter((id) => {
       const seat = getSeatConfig(draft(), id);
       return seat !== null && seatOnCredits(id, seat, accounts());
     }),
@@ -1089,8 +1071,8 @@ export interface SeatsSectionProps {
 }
 
 export function SeatsSection(props: SeatsSectionProps) {
-  const selectedSeat = signal<SeatId>("orchestrator");
-  const overrideTarget = signal<RoleSeatId | null>(null);
+  const selectedSeat = signal<CurrentSeatId>("gatekeeper");
+  const overrideTarget = signal<CurrentRoleSeatId | null>(null);
 
   const view = props.form.view;
   const draft = props.form.draft;
@@ -1146,7 +1128,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                   </Alert>
                 </Row>
               </If>
-              <Each of={ROLE_SEAT_IDS} key={(id) => id}>
+              <Each of={CURRENT_ROLE_SEATS} key={(id) => id}>
                 {(id) => {
                   const baseCfg = () => getSeatConfig(settings().config, id());
                   const overrideCfg = () => activeOverrides()[id()];
@@ -1212,7 +1194,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                   testID="seat-picker"
                   disabled={false}
                   value={selectedSeat()}
-                  options={seatIdsOf(seatsDraftOf(settings().config), draft()!).map((id) => ({
+                  options={seatIdsOf(seatsDraftOf(settings().config), draft()!).filter(currentSeat).map((id) => ({
                     value: id,
                     label: seatText(id, "short"),
                   }))}
@@ -1318,7 +1300,7 @@ export function SeatsSaveBar(props: { readonly form: SeatsSettingsForm }) {
       .filter((entry) => !entry.enabled)
       .map((entry) => ({
         runtime: entry.id,
-        seats: allSeatIds(d).filter((id) => {
+        seats: allSeatIds(d).filter(currentSeat).filter((id) => {
           const cfg = getSeatConfig(d, id);
           return cfg !== null && cfg.runtime === entry.id && seatRequiresEnabledHost(id, cfg);
         }),
