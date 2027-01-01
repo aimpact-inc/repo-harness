@@ -307,7 +307,10 @@ A switch at the start of the control row of the whiteboard page changes between 
 
 ## Terminal workspace
 
-Bot and Code use the title bar's existing small buttons. Mode changes keep the
+In Code, the title bar holds the access state and three layout choices beside
+the mode switch. The project and process list starts at the top of the rail.
+Right-click a tab, terminal or process to operate on its pane. Closing a pane
+detaches its viewer. The process stays in the list. Mode changes keep the
 project selected and switch content immediately. DockArea owns tab dragging,
 the drop indicator and split-handle movement. No extra resize animation runs
 while a PTY is drawing. A detached or expired terminal clears immediately.

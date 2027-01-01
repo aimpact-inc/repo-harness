@@ -15,8 +15,8 @@ sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
 ureq = { version = "3", default-features = false }
 
-herdr-client = { git = "https://github.com/aimpact-inc/herdr-rs", rev = "e6d317b91a045dcb7e25d985a702f90970208c56" }
-nsh-herdr-terminal = { git = "https://github.com/aimpact-inc/herdr-rs", rev = "e6d317b91a045dcb7e25d985a702f90970208c56" }
+herdr-client = { git = "https://github.com/aimpact-inc/herdr-rs", rev = "662c292bb373be0a9649408570bae211467c0097" }
+nsh-herdr-terminal = { git = "https://github.com/aimpact-inc/herdr-rs", rev = "662c292bb373be0a9649408570bae211467c0097" }
 tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
