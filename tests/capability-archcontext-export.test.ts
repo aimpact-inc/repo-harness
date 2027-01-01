@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -55,7 +55,12 @@ describe('capability-resolver archcontext-nodes-v2 export', () => {
       const roundTrip = readArchcontextCapabilityAuthority(cwd);
       expect(roundTrip.status, JSON.stringify(roundTrip.diagnostics)).toBe('valid');
       if (roundTrip.status !== 'valid') throw new Error('round trip failed');
-      expect(roundTrip.registry.capabilities).toEqual([...registry.capabilities].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+      // The native model preserves every capability fact except a legacy
+      // physical module-document projection, which is no longer authority.
+      expect(roundTrip.registry.capabilities).toEqual([...registry.capabilities]
+        .map(cap => ({ ...cap, architecture_module: null }))
+        .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+      expect(roundTrip.registry.capabilities.every(cap => cap.architecture_module === null)).toBe(true);
       const paths = ['apps/web/src/routes/account/page.tsx', 'apps/web/other.ts', 'AGENTS.md', 'README.md'];
       const resolved = resolveArchcontextCapabilityPaths(cwd, roundTrip.owners, paths);
       expect(resolved.status).toBe('valid');
@@ -72,9 +77,6 @@ describe('capability-resolver archcontext-nodes-v2 export', () => {
   });
 
   test('CLI exports every self-host capability node as v2 without v1 compatibility output', () => {
-    // The export rejects an orphan module document; this named read also makes a
-    // docs-only diff under docs/architecture/modules select this test.
-    expect(readdirSync(join(ROOT, 'docs/architecture/modules'), { recursive: true }).some(file => String(file).endsWith('.md'))).toBe(true);
     const result = spawnSync('bun', ['scripts/capability-resolver.ts', 'export', '--format', 'archcontext-nodes-v2', '--repo', '.'], { cwd: ROOT, encoding: 'utf8', env: pluginSelectionEnv() });
     expect(result.status, result.stderr).toBe(0);
     const nodes = JSON.parse(result.stdout) as ArchContextNodeV2[];

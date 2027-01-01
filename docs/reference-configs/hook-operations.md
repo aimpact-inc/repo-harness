@@ -20,10 +20,7 @@ The runtime checks that a route is installed for the host before a handler
 runs. Handlers do not check the host.
 Codex runs a hook of `~/.codex/hooks.json` only after the user trusts it: start
 `codex`, enter `/hooks`, and review the hooks. All managed entries use a 30-second deadline.
-Stop has no deferred work: it requests a seat handoff reset when a reset seat
-reaches the transcript size bound (or emits a soft-watermark context/worker
-meter advisory). Stop does not run the
-architecture notice or projection and does not record architecture drift.
+Stop has no deferred work. It emits a non-blocking WorkerMeter advisory for live worker seats when elapsed time or transcript size reaches the soft threshold. It never starts or restarts an orchestrator, runs architecture notice or projection, or records architecture drift.
 
 Measure `Stop.default` using
 `.ai/harness/runs/hook-events.jsonl` `elapsed_ms`. The terminal's Working

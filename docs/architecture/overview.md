@@ -72,7 +72,6 @@ in the owning capability page and
   `bun scripts/capability-resolver.ts match` (under `registry`) route through
   the policy-selected resolver. A provider failure is not permission to fall
   back to registry matching.
-- Semantic diagrams live as Mermaid fenced blocks in the relevant capability
-  page. Agents do not generate standalone HTML; the human map belongs to
-  `repo-harness-archimap`. The external `mermaid` skill reviews layout and
-  renderability only.
+- The Desktop Architecture workspace reads the canonical ArchContext model.
+  Do not regenerate standalone HTML or static architecture pages. The external
+  `mermaid` skill remains available for separately requested diagrams.

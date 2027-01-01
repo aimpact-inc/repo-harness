@@ -165,12 +165,18 @@ describe('rh arch', () => {
     expect(sync.status, `${sync.stdout}\n${sync.stderr}`).toBe(0);
     expect(JSON.parse(sync.stdout).data).toMatchObject({ schemaVersion: 'archcontext.sync/v3' });
     expect(fixtureGit(root, ['status', '--porcelain'])).toBe('');
-    expect(run('sync', '--changed', '--check').status).toBe(2);
+    // A value flag cannot consume the next flag as its path. The pinned CLI
+    // reports a typed invalid input, not a freshness verdict.
+    const missingChanged = run('sync', '--changed', '--check', '--json');
+    expect(missingChanged.status).toBe(1);
+    expect(JSON.parse(missingChanged.stdout)).toMatchObject({ ok: false, error: { code: 'AC_SCHEMA_INVALID', message: 'sync requires a value for --changed' } });
+    expect(fixtureGit(root, ['status', '--porcelain'])).toBe('');
     expect(readFileSync(userFile, 'utf8')).toBe('keep user notes\n');
 
     const disabledApply = run('projection', 'apply', '--json');
     expect(disabledApply.status).not.toBe(0);
     expect(`${disabledApply.stderr}\n${disabledApply.stdout}`).toContain('arch_command_unknown: projection apply');
+    expect(fixtureGit(root, ['status', '--porcelain'])).toBe('');
     expect(readFileSync(userFile, 'utf8')).toBe('keep user notes\n');
 
     const check = run('sync', '--check', '--json');

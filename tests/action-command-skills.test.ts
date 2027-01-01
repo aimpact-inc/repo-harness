@@ -209,14 +209,18 @@ describe("repo-harness action command skills", () => {
     const archEv = flat(readFileSync(join(COMMAND_ROOT, "repo-harness-check/references/architecture-evidence.md"), "utf-8"));
     const extTooling = flat(readFileSync(join(ROOT, "docs/reference-configs/external-tooling.md"), "utf-8"));
     expect(archEv).not.toContain("waits for the owner's GO");
-    expect(archEv).toContain("merges on green CI");
-    expect(extTooling).not.toContain("owner's GO to merge the rolling PR");
-    expect(extTooling).toContain("The rolling PR (`archctx/projection`) merges on green CI");
+    expect(archEv).toContain("owner-approved retirement");
+    expect(archEv).toContain("approved `retirementDigest`");
+    expect(extTooling).toContain("The RH rolling human-document writer is retired.");
+    expect(extTooling).toContain("--approved --expected-retirement-digest");
+    expect(extTooling).not.toContain("The rolling PR (`archctx/projection`) merges on green CI");
 
     const flow = flat(readFileSync(join(ROOT, "docs/reference-configs/agentic-development-flow.md"), "utf-8"));
     const globalRules = flat(readFileSync(join(ROOT, "docs/reference-configs/global-working-rules.md"), "utf-8"));
     const overview = flat(readFileSync(join(ROOT, "docs/reference-configs/harness-overview.md"), "utf-8"));
     expect(flow).toContain("merge_outcome_unknown");
+    expect(flow).toContain("Main publication requires explicit current-task authority, applicable acceptance and exact-head required checks");
+    expect(flow).toContain("evidence and risk determine whether to request independent review");
     expect(globalRules).not.toContain("Security stays with the owner: credentials, tokens and secrets; permissions");
     expect(globalRules).toContain("list narrowed 2026-11-16");
     expect(overview).not.toContain("sandbox grants and confirmation bypass");

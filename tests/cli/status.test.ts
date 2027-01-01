@@ -233,7 +233,7 @@ describe('status command (Phase 1C)', () => {
     });
   }, 30_000);
 
-  test('reports model authority, projection provider, code facts, and apply independently', () => {
+  test('reports model authority, provider and code facts independently without retired apply mode', () => {
     registerArchitecturePlugin();
     withTempHome('repo-harness-status', () => {
       const repo = fs.realpathSync(
@@ -294,7 +294,8 @@ describe('status command (Phase 1C)', () => {
         expect(text).toContain('model authority: archcontext (ready)');
         expect(text).toContain('provider: disabled (disabled)');
         expect(text).toContain('code facts: not-evaluated');
-        expect(text).toContain('apply: disabled');
+        expect(text).not.toContain('apply:');
+        expect(report.architectureProjection).not.toHaveProperty('apply');
       } finally {
         fs.rmSync(repo, { recursive: true, force: true });
       }
