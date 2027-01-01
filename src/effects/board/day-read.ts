@@ -119,8 +119,23 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
   if (typeof repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) throw new BoardCollectError('the local GitHub repository is unknown');
   const search = `repo:${repository} is:pr updated:>=${from.toISOString()} created:<=${to.toISOString()}`;
   const merged = await mergedNumbers(input, repository, from, to);
-  const launches: DayLaunchV1[] = (readLifecycleIndex(repositoryId, input.env ?? process.env) ?? []).flatMap(event => event.kind === 'seat.lifecycle' && event.phase === 'launch'
-    ? [{ at: event.at, issues: event.issues, pull_request: event.pr, seat: event.seat, model: event.model }] : []);
+  const launches: DayLaunchV1[] = [];
+  const events = readLifecycleIndex(repositoryId, input.env ?? process.env) ?? [];
+  const receipts = new Map<string,DayLaunchV1 | null>();
+  for (const event of events) {
+    if (event.kind !== 'seat.lifecycle') continue;
+    if (event.phase === 'started' && event.start_receipt) {
+      const receipt = event.start_receipt.id;
+      const fact: DayLaunchV1 = {kind:'worker',receipt:'worker-start:' + receipt,runtime:event.start_receipt.runtime,at:event.at,issues:event.issues,pull_request:event.pr,seat:event.seat,model:null};
+      if (receipts.has(receipt)) {
+        const prior = receipts.get(receipt);
+        if (prior === null || JSON.stringify(prior) !== JSON.stringify(fact)) receipts.set(receipt,null);
+      } else receipts.set(receipt,fact);
+    } else if (event.phase === 'launch' && event.pr !== null && ['gatekeeper','gatekeeper-light','reviewer'].includes(event.seat)) {
+      launches.push({kind:'review',receipt:'launch:' + event.at + ':' + event.seat,runtime:null,at:event.at,issues:event.issues,pull_request:event.pr,seat:event.seat,model:event.model});
+    }
+  }
+  for (const fact of receipts.values()) if (fact !== null) launches.push(fact);
   const pulls = new Map<number, DayPullRequestV1>();
   let after: string | null = null;
   for (let page = 1; ; page += 1) {

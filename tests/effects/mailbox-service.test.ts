@@ -18,7 +18,8 @@ import { bbsContext, bbsHome, bbsMatch, createBbsJournal } from '../../src/core/
 import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { openBbsCache } from '../../src/effects/board/bbs-cache';
-import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
+import { createConversationReader, recordBoundWorkerStart } from '../../src/effects/board/mailbox-conversation';
+import { readLifecycleIndex } from '../../src/effects/board/board-snapshot/lifecycle-index';
 import { verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
 import { readLegacyPmHistoryEvidence } from '../../src/effects/operator/legacy-pm-history';
 import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
@@ -2697,6 +2698,72 @@ console.log(JSON.stringify({ id: 100 }));
         expect(await rpc(socketPath, fresh.key, roster)).toMatchObject(unbound);
       }
       expect(service.readBbsCounts('100')?.unread).toBe(0);
+    });
+  });
+
+  test('worker receipt uses the same bounded foreground bind, remains unique and refuses stale or foreign scope', async () => {
+    const { daemon, fakes, terminal } = setup();
+    const store = new MailboxStore(':memory:');
+    try {
+      const newAssignment = (issue: number, repository='100', hc_address='t2') => {
+        const assignment_id=randomUUID(), session_id='launch:'+randomUUID();
+        store.registerAssignment({assignment_id,repository_id:repository,thread_id:'issue:'+issue,role:'worker',session_id,
+          host:null,native_session_id:null,hc_address,created_at:new Date().toISOString()},'synthetic-'+assignment_id);
+        return store.findActiveTarget(assignment_id,session_id)!;
+      };
+      const native = (old: ReturnType<typeof newAssignment>) => {
+        const session_id='native-'+randomUUID();
+        store.bindSession(old.seat.assignment_id,session_id,{host:'codex'});
+        return store.findActiveTarget(old.seat.assignment_id,session_id)!;
+      };
+      const live={address:'t2',name:'fr-w-45',state:'live',...foreground(terminal.cwd,'codex',20),
+        labels:{...workerTerminalLabels('100'),'repo-harness.issue':'45','repo-harness.pr':'71'}};
+      const reader=createConversationReader(store,daemon.env);
+      const old=newAssignment(45);
+      writeHcConfig(fakes.hcConfig,{terminals:[live]});
+      const bound=native(old);
+      const beforeReads=countHc(fakes.hcLog,'get');
+      const actual=await reader.bound(bound);
+      expect(actual).toMatchObject({runtime:'codex',issue:45,pr:71});
+      expect(countHc(fakes.hcLog,'get')-beforeReads).toBe(1);
+      expect(readLifecycleIndex(100,daemon.env)).toBeNull();
+      expect(recordBoundWorkerStart(store,old,bound,actual,daemon.env)).toBe('recorded');
+      expect(recordBoundWorkerStart(store,old,bound,actual,daemon.env)).toBe('existing');
+      expect(countHc(fakes.hcLog,'get')-beforeReads).toBe(1);
+      const receipts=readLifecycleIndex(100,daemon.env)!;
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0]).toMatchObject({phase:'started',issues:[45],pr:71,model:null,terminal:null,transcript_path:null,start_receipt:{runtime:'codex'}});
+      expect(JSON.stringify(receipts)).not.toContain(bound.seat.session_id);
+      expect(JSON.stringify(receipts)).not.toContain(old.seat.assignment_id);
+      expect(JSON.stringify(receipts)).not.toContain(terminal.cwd);
+
+      // Resumed or cleared native binding isn't another first launch.
+      expect(recordBoundWorkerStart(store,bound,bound,await reader.bound(bound),daemon.env)).toBe('unknown');
+      const later=newAssignment(45);
+      expect(recordBoundWorkerStart(store,old,bound,actual,daemon.env)).toBe('unknown');
+      const rejected=native(later);
+      writeHcConfig(fakes.hcConfig,{terminals:[{...live,labels:{...live.labels,'repo-harness.repository':'999'}}]});
+      expect(recordBoundWorkerStart(store,later,rejected,await reader.bound(rejected),daemon.env)).toBe('unknown');
+      writeHcConfig(fakes.hcConfig,{terminals:[{...live,foreground:{...live.foreground,argv:['/bin/sh']}}]});
+      expect(await reader.bound(rejected)).toBeNull();
+      expect(readLifecycleIndex(100,daemon.env)).toHaveLength(1);
+      expect(readLifecycleIndex(999,daemon.env)).toBeNull();
+    } finally { store.close(); }
+  });
+
+  test('authenticated native first startup bind writes one worker receipt, a resume or placement does not', async () => {
+    const {daemon,fakes,terminal,socketPath}=setup();
+    await withService(daemon,{},async ()=>{
+      const key=daemon.supervisorKey();
+      const old=await rpcOk<Registered>(socketPath,key,{op:'register_assignment',repository_id:'100',role:'worker',thread_id:'issue:45',hc_address:'t2'});
+      expect(readLifecycleIndex(100,daemon.env)).toBeNull();
+      writeHcConfig(fakes.hcConfig,{terminals:[{address:'t2',name:'w',state:'live',...foreground(terminal.cwd,'codex',20),
+        labels:{...workerTerminalLabels('100'),'repo-harness.issue':'45'}}]});
+      await rpcOk(socketPath,old.key,{op:'bind_session',host:'codex',session_id:'native-first',source:'startup',hc_address:'t2'});
+      expect(readLifecycleIndex(100,daemon.env)).toHaveLength(1);
+      await rpcOk(socketPath,old.key,{op:'bind_session',host:'codex',session_id:'native-first',source:'resume',hc_address:'t2'});
+      await rpcOk(socketPath,old.key,{op:'bind_session',host:'codex',session_id:'native-second',source:'clear',hc_address:'t2'});
+      expect(readLifecycleIndex(100,daemon.env)).toHaveLength(1);
     });
   });
 

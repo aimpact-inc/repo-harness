@@ -73,7 +73,7 @@ import {
 import { repoHarnessHome } from '../repo-harness-home';
 import { isHcAddress } from '../terminal/herdr-labels';
 import { MailboxBbsAccess, type MailboxBbsPort } from './mailbox-bbs-access';
-import { createConversationReader, type ConversationReader } from './mailbox-conversation';
+import { createConversationReader, recordBoundWorkerStart, type ConversationReader } from './mailbox-conversation';
 import { mailboxCosignReply, readMailboxCosignRequest, type MailboxCosignPort } from './mailbox-cosign';
 import { mailboxServicePaths, type MailboxServicePaths } from './mailbox-paths';
 import {
@@ -440,7 +440,7 @@ function registerAssignment(store: MailboxStore, access: MailboxBbsAccess, bindi
 }
 
 async function bindSession(
-  store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding, request: Record<string, unknown>, readTargets: ConversationReader,
+  store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding, request: Record<string, unknown>, readTargets: ConversationReader, env: NodeJS.ProcessEnv,
 ) {
   const sessionId = stringField(request, 'session_id');
   const source = typeof request.source === 'string' ? request.source : '';
@@ -465,7 +465,13 @@ async function bindSession(
     ? store.updateBindingTarget(current.assignment_id, target)
     : store.bindSession(current.assignment_id, sessionId, target);
   const rebound = store.findActiveTarget(assignment.assignment_id, assignment.session_id);
-  if (rebound) await readTargets.bound(rebound);
+  if (rebound) {
+    const observation = await readTargets.bound(rebound);
+    if (!sameSession && (source === 'startup' || source === 'resume') && current.session_id.startsWith('launch:')) {
+      try { recordBoundWorkerStart(store,bound,rebound,observation,env); }
+      catch { /* Binding remains authoritative; unavailable telemetry is not a start. */ }
+    }
+  }
   if (current.role !== 'gatekeeper') access.revokeConversations(current.repository_id);
   return { assignment };
 }
@@ -1409,7 +1415,7 @@ function executeRequest(
     case 'register_assignment':
       return registerAssignment(store, access, binding, request);
     case 'bind_session':
-      return bindSession(store, access, binding, request, readTargets);
+      return bindSession(store, access, binding, request, readTargets, env);
     case 'caller_assignment':
       return callerAssignment(store, binding);
     case 'send_pm':

@@ -58,6 +58,9 @@ export interface DayPullRequestV1 {
 
 /** A seat that `rh` started, from the lifecycle index of this machine. */
 export interface DayLaunchV1 {
+  readonly kind: 'worker' | 'review';
+  readonly receipt: string;
+  readonly runtime: string | null;
   readonly at: string;
   readonly issues: readonly number[];
   readonly pull_request: number | null;
@@ -108,18 +111,19 @@ function reviewEvents(pr: DayPullRequestV1): DayEventV1[] {
 }
 
 /**
- * The launches that belong to exactly one pull request: a review seat names it, and a worker names an issue that only
- * this pull request closes. A launch that fits two pull requests proves neither.
+ * A start belongs to the explicitly named pull request. An issue-only receipt
+ * proves local work began, but a day-filtered list cannot establish its PR.
+ * Keep it out of PR coverage until actual linkage is observed.
  */
 function launchEvents(pulls: readonly DayPullRequestV1[], launches: readonly DayLaunchV1[]): DayEventV1[] {
   return launches.flatMap((launch) => {
-    const matches = launch.pull_request !== null
-      ? pulls.filter(pr => pr.number === launch.pull_request)
-      : pulls.filter(pr => pr.issues.some(issue => launch.issues.includes(issue)));
+    if (launch.pull_request === null) return [];
+    const matches = pulls.filter(pr => pr.number === launch.pull_request
+      && (launch.kind === 'review' || launch.issues.length === 0 || pr.issues.some(issue => launch.issues.includes(issue))));
     const pr = matches.length === 1 ? matches[0]! : null;
     const end = pr?.merged_at ?? pr?.closed_at ?? null;
     if (pr === null || (end !== null && time(launch.at) > time(end))) return [];
-    return [makeEvent(pr.number, launch.pull_request === null ? 'work_started' : 'review_started', launch.at, `launch:${launch.at}:${launch.seat}`, { detail: launch.model })];
+    return [makeEvent(pr.number, launch.kind === 'worker' ? 'work_started' : 'review_started', launch.at, launch.receipt, { detail: launch.model ?? launch.runtime })];
   });
 }
 
@@ -245,7 +249,7 @@ export function projectBoardDay(input: {
     coverage: coverage(),
     missing: [
       { source: 'owner_waits', pull_request: null, reason: 'not_read' }, 
-      ...(input.launches.some(launch => time(launch.at) >= from && time(launch.at) <= to) ? [] : [{ source: 'writers', pull_request: null, reason: 'no_record' } as const]),
+      ...(input.launches.some(launch => launch.kind === 'worker' && time(launch.at) >= from && time(launch.at) <= to) ? [] : [{ source: 'writers', pull_request: null, reason: 'no_record' } as const]),
       ...(input.pulls_truncated ? [{ source: 'pull_requests', pull_request: null, reason: 'truncated' } as const] : []),
       ...pulls.flatMap(pr => pr.truncated.map(source => ({ source, pull_request: pr.number, reason: 'truncated' } as const))),
     ],

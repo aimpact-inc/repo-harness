@@ -104,6 +104,20 @@ with_architecture_home() {
   )
 }
 
+# ArchContext verifies an explicitly declared generated module against real build
+# provenance. This receipt belongs to the build, not to the Git-visible model.
+prepare_oar_generated_build() {
+  local capture digest observation receipt=dist/oar-process.js.archctx-build.json
+  rm -f "$receipt" || return
+  # Initialize in the parent shell; command substitution must not create a second index.
+  ensure_architecture_home || return
+  capture="$(with_architecture_home bun src/cli/index.ts arch constraints generated-build --json)" || return
+  digest="$(bun -e 'const r = JSON.parse(process.argv[1]); const d = r.data; if (r.schemaVersion !== "archcontext.envelope/v1" || r.ok !== true || r.requestId !== "constraints.generated-build" || !d || Object.keys(d).length !== 1 || !/^sha256:[a-f0-9]{64}$/.test(d.sourceDigest)) throw new Error("invalid generated build source receipt"); console.log(d.sourceDigest);' "$capture")" || return
+  bun run build:oar-process-bundle || return
+  observation="$(with_architecture_home bun src/cli/index.ts arch constraints generated-build --output dist/oar-process.js --source-digest "$digest" --json)" || return
+  bun -e 'import { mkdtempSync, writeFileSync, renameSync, rmSync } from "node:fs"; const [json, digest, receipt] = process.argv.slice(1); const r = JSON.parse(json); const d = r.data; if (r.schemaVersion !== "archcontext.envelope/v1" || r.ok !== true || r.requestId !== "constraints.generated-build" || !d || Object.keys(d).length !== 5 || d.schemaVersion !== "archcontext.generated-module-build/v1" || d.output !== "dist/oar-process.js" || d.producer !== "scripts/build-oar-process-bundle.ts" || d.sourceDigest !== digest || !/^sha256:[a-f0-9]{64}$/.test(d.outputDigest)) throw new Error("invalid OAR generated module receipt"); const dir = mkdtempSync("dist/.archctx-receipt-"); try { const staged = dir + "/receipt.json"; writeFileSync(staged, JSON.stringify(d) + "\n"); renameSync(staged, receipt); } finally { rmSync(dir, { recursive: true, force: true }); }' "$observation" "$digest" "$receipt" || return
+}
+
 # Runs the read-only architecture check and writes its JSON result to $1.
 run_architecture_check() {
   with_architecture_home bun src/cli/index.ts arch projection render-check --json > "$1"
@@ -252,8 +266,14 @@ if [[ "$lane" == architecture-advisory ]]; then
   echo "[ci] plugin-internals constraint"
   constraint_json="$(mktemp /tmp/rh-arch-constraints-XXXXXX)"
   constraint_status=0
-  with_architecture_home bun src/cli/index.ts arch constraints check --json > "$constraint_json" || true
-  constraint_failures="$(bun -e 'const { decodeConstraintEvaluation } = await import("./src/core/architecture/projection.ts"); const id = "constraint.surface.plugin-internals"; const envelope = JSON.parse(await Bun.file(process.argv[1]).text()); if (envelope.ok !== true) throw new Error(`archctx constraints check failed: ${JSON.stringify(envelope.error ?? null)}`); const r = decodeConstraintEvaluation(envelope.data); const failures = []; if (!r.constraintIds.includes(id)) failures.push(`${id} was not evaluated`); if (r.coverage !== "complete") failures.push(`coverage is ${r.coverage}`); if (r.reasonCodes.length > 0) failures.push(`reason codes: ${r.reasonCodes.join(", ")}`); for (const u of r.unresolvedImports) failures.push(`unresolved import ${u.specifier} from ${u.from}`); for (const v of r.violations) if (v.constraintId === id) failures.push(`${v.fromPath} imports ${v.toPath} (${v.fromNode} -> ${v.toNode})`); console.log(failures.map(f => f.replace(/\s+/g, " ")).join("\n"));' "$constraint_json")" || constraint_status=$?
+  constraint_failures=""
+  if prepare_oar_generated_build; then
+    with_architecture_home bun src/cli/index.ts arch constraints check --json > "$constraint_json" || true
+    constraint_failures="$(bun -e 'const { decodeConstraintEvaluation } = await import("./src/core/architecture/projection.ts"); const id = "constraint.surface.plugin-internals"; const envelope = JSON.parse(await Bun.file(process.argv[1]).text()); if (envelope.ok !== true) throw new Error(`archctx constraints check failed: ${JSON.stringify(envelope.error ?? null)}`); const r = decodeConstraintEvaluation(envelope.data); const failures = []; if (!r.constraintIds.includes(id)) failures.push(`${id} was not evaluated`); if (r.coverage !== "complete") failures.push(`coverage is ${r.coverage}`); if (r.reasonCodes.length > 0) failures.push(`reason codes: ${r.reasonCodes.join(", ")}`); for (const u of r.unresolvedImports) failures.push(`unresolved import ${u.specifier} from ${u.from}`); for (const v of r.violations) if (v.constraintId === id) failures.push(`${v.fromPath} imports ${v.toPath} (${v.fromNode} -> ${v.toNode})`); console.log(failures.map(f => f.replace(/\s+/g, " ")).join("\n"));' "$constraint_json")" || constraint_status=$?
+  else
+    constraint_status=1
+    echo "[ci] OAR generated build evidence unavailable" >&2
+  fi
   if [[ "$constraint_status" -ne 0 ]]; then
     echo "::error title=Plugin internals constraint::archctx constraints check --json gave no valid report. Read the job log."
   elif [[ -n "$constraint_failures" ]]; then

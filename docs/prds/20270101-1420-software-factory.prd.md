@@ -72,9 +72,9 @@ Its functions have other homes now:
 
 ### Measured results
 
-Read on 2027-01-01 from this repository. A separate search by merge time, by any author, gives the number of merges. A start is a worker launch in the lifecycle index of this machine, for an issue that the pull request closes.
+Read on 2027-01-01 from this repository. A separate search by merge time, by any author, gives the number of merges. The historical sample used a worker placement/launch as a proxy from this machine’s lifecycle index. It does not prove actual worker startup and must not be backfilled as verified start coverage.
 
-| Day | Merged | With a recorded worker start | Share |
+| Day | Merged | With a recorded placement proxy | Share |
 | --- | ---: | ---: | ---: |
 | 2026-12-26 | 13 | 5 | 38% |
 | 2026-12-27 | 19 | 5 | 26% |
@@ -83,7 +83,7 @@ Read on 2027-01-01 from this repository. A separate search by merge time, by any
 | 2026-12-30 | 26 | 0 | 0% |
 | 2026-12-31 | 41 | 0 | 0% |
 
-- **The 90% rule fails.** The cause is the work start. No worker launch with an issue is in the index after 2026-12-27.
+- **The 90% rule fails even under the old proxy.** There was no worker launch with an issue in the index after 2026-12-27. Actual startup coverage remains unverified until the factual receipts are observed on a complete day.
 - **The GitHub part is sufficient.** In a sample of 78 merged pull requests from 2026-12-29 to 2026-12-31, all have a commit, a check result and a merge. A commit is not a start, so this does not satisfy the rule.
 - GitHub keeps this history with times. One search page of 20 pull requests costs about 4 of the 5,000 points for one hour. A recorder is not necessary for this part.
 - In the same sample, 30 pull requests had a failed `Required / CI`. Each failure was on an older commit, so a read of the newest commit does not show it after the merge.
@@ -243,7 +243,7 @@ Read on 2027-01-01 from this repository. A separate search by merge time, by any
 | Kind | Source |
 | --- | --- |
 | `opened` | The pull request |
-| `work_started` | A worker launch in the lifecycle index. The launch names an issue that exactly one pull request closes |
+| `work_started` | A local `seat.lifecycle` started receipt from the first authenticated native worker binding and the same bounded foreground verification. An exact PR is matched only when consistent with the known issue. Issue-only starts remain local evidence and do not count towards PR coverage until actual PR linkage is observed. Placement, launch intent, old launch records, commits and missing evidence do not establish a start. |
 | `commit_observed` | A commit that GitHub received |
 | `check_started`, `check_failed`, `check_passed` | All checks of one exact commit, as one round |
 | `review_started` | A review seat launch that names the pull request |
@@ -251,9 +251,10 @@ Read on 2027-01-01 from this repository. A separate search by merge time, by any
 | `merged`, `closed` | The pull request |
 
 - Identity: the key has the pull request, the kind and `source_ref`, the id of the source record: commit, check runs, review, comment or launch. An owner wait will use its own id, so two waits of one issue stay two events.
-- Coverage: `measured` with the numbers, or `unmeasurable` with the reason `day_not_finished`, `truncated` or `no_merges`. A missing fact of a cut source makes the day unmeasurable.
+- Coverage: local receipt coverage only, not global worker completeness. Other machines cannot contribute until a shared, authorized and sanitized factual receipt is available. `measured` with the numbers, or `unmeasurable` with the reason `day_not_finished`, `truncated` or `no_merges`. A missing fact of a cut source makes the day unmeasurable.
 - Limits: commits that a force push removed are not in the answer. A failed check that the repository does not require also turns the card red, and the event names it. `truncated` shows when one pull request has more than 15 commits, 40 checks on a commit or 50 comments.
 - Live: the page reads today when it opens. It reads again only when the present Dev Activity snapshot shows a change, and not more than once in two minutes.
+- Worker start receipts reuse the existing local lifecycle index; no new recorder, second store or polling. One assignment produces at most one confirmed receipt. Unknown app/foreground, stale binding and ambiguous append remain unknown. Only observed worker runtime is known, not its model or unverified claim/bundle members. Shared cross-machine claim/receipt verification remains a separate future scope.
 - Later sources, each with its own times: owner waits from the BBS cache, and the agent and the PM input from the PM runtime of [#4760](https://github.com/aimpact-inc/repo-harness/issues/4760). Until then the page says that they are unknown.
 - States: Empty (no event today), Loading (a read can take half a minute; show the last day that was read, with its time), Ready, Error.
 
