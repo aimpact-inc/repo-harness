@@ -1,12 +1,13 @@
-import { computed, effect, signal, Text, View } from "nsh";
+import { batch, computed, effect, signal, Text, View } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { OperatorStore } from "../api/client";
+import { PM_LOCATION } from "../api/location";
 import { registeredLabel } from "../api/reads";
 import type { ChatFacts } from "../features/conversation/thread-facts";
 import { chatRows, type ChatRow } from "../features/conversation/thread-list";
 import type { HomeRepository, HomeRepositoryState } from "../features/home/home-view";
 import { t } from "../i18n";
-import { Collapsible, ScrollArea, SidebarGroupTrigger, SidebarMenu, SidebarMenuButton, Tooltip } from "../ui";
+import { Button, Collapsible, Icon, ScrollArea, SidebarMenu, SidebarMenuButton, Tooltip } from "../ui";
 import { currentRepository } from "./repository";
 import { REPOSITORY_STATE } from "./RepositoryList";
 
@@ -54,7 +55,7 @@ interface ProjectChatsProps {
 
 /** The live seats of one project. The list itself asks for no grant. */
 function ProjectChats(props: ProjectChatsProps) {
-  const rows = computed(() => chatRows(props.repositoryId, props.facts));
+  const rows = computed(() => chatRows(props.repositoryId, props.facts).filter(row=>row.seat_ref!==null));
   // Two seats can work on one issue; then only the terminal tells their chats apart.
   const terminal = (row: ChatRow) => (rows().some((other) => other !== row && other.name === row.name) ? row.address : null);
   const isOpen = (row: ChatRow) => {
@@ -133,14 +134,21 @@ export function ChatList(props: ChatListProps) {
               open={props.projects.isOpen(id)}
               trigger={
                 <View class="min-w-0 flex-row items-center gap-2 pr-2">
-                  <SidebarGroupTrigger
-                    testID={`rail-project-${id}-toggle`}
-                    open={props.projects.isOpen(id)}
-                    accessibilityLabel={[name(repo()), state(id)?.text].filter(Boolean).join(", ")}
-                    onOpenChange={(open) => props.projects.set(id, open)}
-                  >
-                    {name(repo())}
-                  </SidebarGroupTrigger>
+                  <SidebarMenuButton testID={`rail-project-${id}-pm`} size="sm"
+                    isActive={props.store.location().workspace==="pm"&&props.store.selectedRepoId()===id}
+                    class="min-w-0 flex-1" accessibilityLabel={name(repo())}
+                    onPress={()=>batch(()=>{
+                      if(!props.store.repositories().some(row=>row.repository_id===id))return;
+                      props.store.navigate(PM_LOCATION);
+                      props.store.selectRepo(id);
+                    })}>
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium">{name(repo())}</Text>
+                  </SidebarMenuButton>
+                  <Button testID={`rail-project-${id}-toggle`} variant="ghost" size="icon-sm"
+                    accessibilityLabel={t("rail.project.workers",{project:name(repo())})}
+                    onPress={()=>props.projects.set(id,!props.projects.isOpen(id))}>
+                    <Icon name={props.projects.isOpen(id)?"chevron-down":"chevron-right"} class="text-muted-foreground"/>
+                  </Button>
                   <If when={state(id)}>
                     {(found) => <Text class={`shrink-0 text-xs ${found().class}`}>{found().text}</Text>}
                   </If>

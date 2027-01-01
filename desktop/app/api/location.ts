@@ -15,10 +15,10 @@ export const WORKSPACES = [
 export type SidebarWorkspace = (typeof WORKSPACES)[number]["id"];
 
 /** Pages opens from a conversation. Tools is a first-class workspace. */
-export type Workspace = SidebarWorkspace | "pages";
+export type Workspace = SidebarWorkspace | "pages" | "pm";
 
-export function sidebarWorkspace(workspace: Workspace): SidebarWorkspace {
-  return workspace === "pages" ? "chat" : workspace;
+export function sidebarWorkspace(workspace: Workspace): SidebarWorkspace | null {
+  return workspace === "pm" ? null : workspace === "pages" ? "chat" : workspace;
 }
 
 export interface WorkspaceLocation {
@@ -125,6 +125,7 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
   }
   if (name === "tools") return rest.length === 0 && (parameter === undefined || isToolTab(parameter))
     ? toolsLocation(parameter ?? "skills") : DEFAULT_LOCATION;
+  if (name === "pm") return parameter === undefined ? PM_LOCATION : DEFAULT_LOCATION;
   if (name === "pages") {
     if (parameter === undefined) return { workspace: "pages", module: null, item: null };
     if (rest.length > 0) return DEFAULT_LOCATION;
@@ -168,6 +169,7 @@ export function workspaceFragment({ workspace, module, item }: WorkspaceLocation
 }
 
 /** The conversation of the selected repository. The address names none, so a link cannot choose one. */
+export const PM_LOCATION: WorkspaceLocation = { workspace: "pm", module: null, item: null };
 export const CONVERSATION_LOCATION: WorkspaceLocation = { workspace: "chat", module: null, item: null };
 
 export function workspaceHash(location: WorkspaceLocation): string {

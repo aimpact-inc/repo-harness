@@ -2,7 +2,7 @@ import type { OperatorStore } from "../api/client";
 import { boardRepository, boardRepositoryLocation, type Workspace } from "../api/location";
 
 /** The pages that show the selected repository. They stay open when the owner opens another one. */
-const REPOSITORY_PAGES: ReadonlySet<Workspace> = new Set(["chat", "pages", "docs", "whiteboard", "architecture", "tools"]);
+const REPOSITORY_PAGES: ReadonlySet<Workspace> = new Set(["chat", "pm", "pages", "docs", "whiteboard", "architecture", "tools"]);
 
 /** The repository that the open page shows, or null on a page for all repositories. */
 export function shownRepository(store: OperatorStore): string | null {
