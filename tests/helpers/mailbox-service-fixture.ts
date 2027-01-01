@@ -1,9 +1,12 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { temporaryPath } from '../../scripts/lib/test-home-isolation.mjs';
+import type { MailboxAssignment } from '../../src/core/board/mailbox';
 import { SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
+import { MailboxStore, type RegisterAssignmentInput } from '../../src/effects/board/mailbox-store';
 import { exclusiveDirectoryLockOwnerLiveness, readExclusiveDirectoryLockOwner, type ExclusiveDirectoryLockOwner } from '../../src/effects/locking/exclusive-directory-lock';
 
 const DAEMON_SCRIPT = realpathSync(join(import.meta.dir, '../../src/effects/board/mailbox-daemon.ts'));
@@ -14,6 +17,34 @@ const READY_TIMEOUT_MS = 10_000;
 const LAUNCH_TIMEOUT_MS = 20_000;
 const STOP_TIMEOUT_MS = 5_000;
 const KILL_TIMEOUT_MS = 2_000;
+
+/** Seed an assignment directly in SQLite for historical-orchestrator fixtures without calling RPC register_assignment. */
+export function seedHistoricalAssignment(
+  databasePath: string,
+  input: Omit<RegisterAssignmentInput, 'assignment_id' | 'session_id' | 'host' | 'native_session_id' | 'hc_address' | 'created_at'>
+    & Partial<Pick<RegisterAssignmentInput, 'assignment_id' | 'session_id' | 'host' | 'native_session_id' | 'hc_address' | 'created_at'>>,
+): { readonly assignment: Omit<MailboxAssignment, 'session_id'> & { readonly session_id: string }; readonly key: string } {
+  const key = randomBytes(32).toString('base64url');
+  const digest = createHash('sha256').update(key, 'utf8').digest('hex');
+  const sessionId = input.session_id ?? `launch:${randomUUID()}`;
+  const store = new MailboxStore(databasePath);
+  try {
+    const assignment = store.registerAssignment({
+      repository_id: input.repository_id,
+      thread_id: input.thread_id,
+      role: input.role,
+      assignment_id: input.assignment_id ?? randomUUID(),
+      session_id: sessionId,
+      host: input.host ?? null,
+      native_session_id: input.native_session_id ?? (input.session_id !== undefined && !sessionId.startsWith('launch:') ? sessionId : null),
+      hc_address: input.hc_address ?? null,
+      created_at: input.created_at ?? new Date().toISOString(),
+    }, digest);
+    return { assignment: { ...assignment, session_id: sessionId }, key };
+  } finally {
+    store.close();
+  }
+}
 
 /** The one state directory of a disposable home. The test preload exports its own REPO_HARNESS_HOME, so name this one. */
 export function mailboxFixtureEnv(home: string): NodeJS.ProcessEnv {

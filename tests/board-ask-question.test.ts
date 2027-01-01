@@ -26,6 +26,7 @@ import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 import { buildAskCommand } from '../src/cli/commands/board/ask';
 import { runMailboxInbox } from '../src/cli/hook/mailbox-inbox';
 import { buildProgram } from '../src/cli/index';
+import { seedHistoricalAssignment } from './helpers/mailbox-service-fixture';
 import {
   answerAskQuestionFromCard,
   answerAskQuestionInPane,
@@ -920,8 +921,7 @@ describe('production mailbox port', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = readFileSync(paths.supervisorKeyPath, 'utf8').trim();
-    const orchestrator = await rpcOk(paths.socketPath, supervisor, {
-      op: 'register_assignment',
+    const orchestrator = seedHistoricalAssignment(paths.databasePath, {
       repository_id: 'repo',
       thread_id: ORCHESTRATOR_THREAD_ID,
       role: 'orchestrator',
@@ -995,8 +995,8 @@ describe('production mailbox port', () => {
     const { env } = daemon;
     const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
     const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
-    const orchestrator = await rpcOk(socketPath, supervisor, {
-      op: 'register_assignment', repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID,
+    const orchestrator = seedHistoricalAssignment(mailboxServicePaths(env).databasePath, {
+      repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID,
       session_id: 'pi-session', host: 'pi',
     });
     const worker = await rpcOk(socketPath, supervisor, {
@@ -1054,8 +1054,8 @@ describe('production mailbox port', () => {
     const { env } = daemon;
     const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
     const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
-    const recipient = { repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID };
-    const orchestrator = await rpcOk(socketPath, supervisor, { op: 'register_assignment', ...recipient, host: 'codex' });
+    const recipient = { repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID } as const;
+    const orchestrator = seedHistoricalAssignment(mailboxServicePaths(env).databasePath, { ...recipient, host: 'codex' });
     const worker = await rpcOk(socketPath, supervisor, {
       op: 'register_assignment', repository_id: 'repo', role: 'worker', thread_id: 'issue:9', session_id: 'worker',
     });
@@ -1101,8 +1101,8 @@ describe('production mailbox port', () => {
     const { env } = daemon;
     const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
     const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
-    const register = (session_id: string) => rpcOk(socketPath, readFileSync(supervisorKeyPath, 'utf8').trim(), {
-      op: 'register_assignment', repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID,
+    const register = (session_id: string) => seedHistoricalAssignment(mailboxServicePaths(env).databasePath, {
+      repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID,
       session_id, host: 'pi',
     });
     const original = await register('original');
@@ -1151,8 +1151,10 @@ describe('production mailbox port', () => {
     const { env } = daemon;
     const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
     const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
-    const register = (role: string, session_id: string, thread_id = role === 'worker' ? 'issue:9' : ORCHESTRATOR_THREAD_ID) =>
-      rpcOk(socketPath, supervisor, { op: 'register_assignment', repository_id: 'repo', thread_id, role, session_id });
+    const register = async (role: 'worker' | 'orchestrator', session_id: string, thread_id = role === 'worker' ? 'issue:9' : ORCHESTRATOR_THREAD_ID) =>
+      role === 'orchestrator'
+        ? seedHistoricalAssignment(mailboxServicePaths(env).databasePath, { repository_id: 'repo', thread_id, role, session_id })
+        : rpcOk(socketPath, supervisor, { op: 'register_assignment', repository_id: 'repo', thread_id, role, session_id });
     const bind = (seat: Record<string, unknown>) => {
       takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: String(seat.key) });
       return mailboxClientAskQuestionPort(env);
@@ -1204,8 +1206,8 @@ describe('production mailbox port', () => {
     const env = daemon.env;
     const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
     const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
-    const register = (session_id: string) => rpcOk(socketPath, supervisor, {
-      op: 'register_assignment', repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID, session_id,
+    const register = (session_id: string) => seedHistoricalAssignment(mailboxServicePaths(env).databasePath, {
+      repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID, session_id,
     });
     const original = await register('original');
     const worker = await rpcOk(socketPath, supervisor, {
@@ -1266,9 +1268,11 @@ describe('production mailbox port', () => {
       await daemon.stop();
       await daemon.start(60_000);
     };
-    const recipient = { repository_id: 'repo-1', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID };
+    const recipient = { repository_id: 'repo-1', role: 'orchestrator' as const, thread_id: ORCHESTRATOR_THREAD_ID };
     const register = async (seat: Readonly<Record<string, unknown>>) =>
-      String((await rpcOk(socketPath, supervisor(), { op: 'register_assignment', ...seat })).key);
+      seat.role === 'orchestrator'
+        ? seedHistoricalAssignment(mailboxServicePaths(env).databasePath, seat as { repository_id: string; role: 'orchestrator'; thread_id: string; session_id: string }).key
+        : String((await rpcOk(socketPath, supervisor(), { op: 'register_assignment', ...seat })).key);
     const orchestrator = await register({ ...recipient, session_id: 'o' });
     const worker = { repository_id: 'repo-1', role: 'worker', thread_id: 'issue:1' };
     const original = await register({ ...worker, session_id: 'a' });
@@ -1329,8 +1333,7 @@ describe('production mailbox port', () => {
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = readFileSync(paths.supervisorKeyPath, 'utf8').trim();
-    await rpcOk(paths.socketPath, supervisor, {
-      op: 'register_assignment',
+    seedHistoricalAssignment(paths.databasePath, {
       repository_id: 'repo',
       thread_id: ORCHESTRATOR_THREAD_ID,
       role: 'orchestrator',

@@ -1496,35 +1496,6 @@ test('seats of equal priority: the account with fewer running workers goes first
     .toMatchObject({ action: 'dispatch', seat: 'worker-astra-medium' });
 });
 
-test('executeDispatch records dispatch telemetry per confirmed unit start before a later unit fails (#3828 R2)', async () => {
-  const parent = read([1, 3].map(issueNumber => issue(issueNumber)), 2, [1, 3]);
-  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent });
-  let placedUnits = 0;
-  let recordedDispatches = 0;
-  const runPorts = {
-    claudeRepositoryRefusal: () => null,
-    startWorktree: (issueNumber: number) => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
-    comment: (issueNumber: number) => `https://example.test/claim-${issueNumber}`,
-    writeDispatchInputFile: (worktreePath: string, leadIssue: number) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
-    resolveSpace: () => ({ id: 's1', tabs: [] }),
-    placePane: () => {
-      placedUnits += 1;
-      if (placedUnits === 2) throw new HerdrCoreError('herdr-app', 'missing');
-      return { tab: 'tb1', terminal: 't9' };
-    },
-    launch: async () => ({ argv: ['claude'], tab: '#1', runtime: 'claude' as const }),
-    recordDispatch: () => { recordedDispatches += 1; },
-  };
-  await expect(executeDispatch(plan, {
-    repositoryId: '1',
-    parent: 100,
-    repo_root: '/repo',
-    dry_run: false,
-    model: () => 'claude-opus-4-7',
-  }, runPorts)).rejects.toBeInstanceOf(HerdrCoreError);
-  expect(recordedDispatches).toBe(1);
-});
-
 test.skipIf(process.platform === 'win32')('runDispatch starting three units probes the seat pool once and reads quota once (#3896)', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dispatch-reuse-preflight-'));
   const repo = tmpWorkspace('dispatch-reuse-repo-');

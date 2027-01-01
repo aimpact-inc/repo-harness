@@ -25,6 +25,7 @@ import { SEAT_MAILBOX_KEY_ENV, seatResetDirectory, seatResetRequestPath } from '
 import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset-store';
 import { formatMailboxInboxDelta, type MailboxMessageView } from '../src/cli/hook/mailbox-format';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
+import { seedHistoricalAssignment } from './helpers/mailbox-service-fixture';
 import { startMailboxService } from '../src/effects/board/mailbox-service';
 import type { MailboxDeliverySnapshot } from '../src/effects/board/mailbox-store';
 
@@ -1250,8 +1251,8 @@ describe('Pi mailbox wake', () => {
       return response.result as T;
     };
     const repositoryId = '1186405141';
-    const orch = await rpcOk<{ key: string }>(supervisorKey, {
-      op: 'register_assignment', repository_id: repositoryId, thread_id: 'orchestrator', role: 'orchestrator', host: 'claude',
+    const orch = seedHistoricalAssignment(service.paths.databasePath, {
+      repository_id: repositoryId, thread_id: 'orchestrator', role: 'orchestrator', host: 'claude',
     });
     const worker = await rpcOk<{ key: string }>(supervisorKey, {
       op: 'register_assignment', repository_id: repositoryId, thread_id: 'issue:4615', role: 'worker', host: 'pi',
