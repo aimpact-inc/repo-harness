@@ -2,7 +2,7 @@ import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -1498,29 +1498,28 @@ ${catalog}`, { mode: 0o755 });
     expect((await seats(harness)).config.workers).toEqual(only(worker));
   });
 
-  test('saves Codex on orchestrator and worker and applies each seat’s sandbox mode', async () => {
+  test('saves Codex on reviewer and worker, applies each sandbox mode, and refuses retired Orchestrator launch', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });
     const { revision, ...section } = (await seats(harness)).config;
     const route = { runtime: 'codex', model: 'custom-codex-model', effort: 'high' } as const;
+    const reviewRoute={runtime:'codex',model:'gpt-6.3-astra',effort:'high'} as const;
     const response = await post(harness, { expected_revision: revision, seats: {
-      ...section, orchestrator: { ...section.orchestrator, ...route }, workers: only(newWorkerSeat(route)),
+      ...section, reviewer: { ...section.reviewer, ...reviewRoute }, workers: only(newWorkerSeat(route)),
     } }, 'seats');
     expect(response.status).toBe(200);
-    for (const id of ['orchestrator', workerSeatId(route)] as const) {
-      const output = execFileSync(process.execPath, [resolve(import.meta.dir, '../../src/cli/index.ts'), 'seats', 'argv', id, '--json'], {
-        // The child has a clean environment. Without TMPDIR macOS selects /tmp, which is a symlink.
-        env: { HOME: harness.home, REPO_HARNESS_HOME: harness.harnessHome, TMPDIR: realpathSync(tmpdir()), PATH: '' }, encoding: 'utf8',
-      });
-      const launch = JSON.parse(output);
-      const mode = id === 'orchestrator' ? 'read-only' : 'workspace-write';
+    expect((await seats(harness)).config.orchestrator).toEqual(section.orchestrator);
+    const env={ HOME: harness.home, REPO_HARNESS_HOME: harness.harnessHome, TMPDIR: realpathSync(tmpdir()), PATH: '' };
+    const cli=resolve(import.meta.dir,'../../src/cli/index.ts');
+    for (const [id,model,mode,flags] of [['reviewer',reviewRoute.model,'read-only',['--pr','42']],[workerSeatId(route),route.model,'workspace-write',[]]] as const) {
+      const output=execFileSync(process.execPath,[cli,'seats','argv',id,...flags,'--json'],{env,encoding:'utf8'});
+      const launch=JSON.parse(output);
       expect(launch.runtime).toBe('codex');
-      expect(launch.argv).toEqual(expect.arrayContaining([
-        'codex', '-m', route.model, 'model_reasoning_effort="high"',
-        mode,
-      ]));
+      expect(launch.argv).toEqual(expect.arrayContaining(['codex','-m',model,'model_reasoning_effort="high"',mode]));
       expect(launch.argv).not.toContain('danger-full-access');
-      expect(launch.argv.filter((arg: string) => arg.startsWith('REPO_HARNESS_SEAT_EDIT_SCOPE='))).toEqual([]);
+      expect(launch.argv.filter((arg:string)=>arg.startsWith('REPO_HARNESS_SEAT_EDIT_SCOPE='))).toEqual([]);
     }
+    const retired=spawnSync(process.execPath,[cli,'seats','argv','orchestrator','--json'],{env,encoding:'utf8'});
+    expect([retired.status,retired.stdout,JSON.parse(retired.stderr).error]).toEqual([1,'','seat_retired']);
   });
 
   test('settings GET and the browser decoder serve the cached pool, with a stale mark and no free model id in the pool', async () => {

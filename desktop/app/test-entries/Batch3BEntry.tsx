@@ -236,6 +236,7 @@ const SAMPLE_OVERRIDES: SeatOverridesResponseV1 = {
   kind: "operator_seat_overrides",
   config_revision: "absent",
   overrides: {
+    reviewer: {runtime:"claude",model:"opus",effort:"high",authorized_at:"2026-12-04T09:00:00.000Z"},
     orchestrator: {
       runtime: "claude",
       model: "opus",
