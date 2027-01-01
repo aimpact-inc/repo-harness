@@ -23,9 +23,7 @@ through `ownerForInstallPath`.
 | `platform` | `windows-python-first`. |
 | `product` | `repo-harness-product` and `repo-harness-feature-tree`. |
 
-Every hook route is core. `src/cli/hook/route-registry.ts` is the authority:
-Claude and Antigravity get seven routes, Pi gets six and Codex gets five. Cross-review skills sync when the
-selection includes `cross-review` or `peer-runtime`.
+Every hook route is core. `src/cli/hook/route-registry.ts` is the authority. See the single current [hook route inventory](hook-operations.md#hook-authority-map) and packaged skill manifest for each facade owner.
 
 A plugin is unavailable on this host in three cases:
 

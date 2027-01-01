@@ -24,7 +24,7 @@ const SCANNED = [
   /^assets\/skills\/.+\.md$/,
   /^assets\/skill-commands\/.+\.md$/,
   /^docs\/reference-configs\/.+\.md$/,
-  /^docs\/(?:usage|bot-onboarding|control-bot-boundary|kanban-runtime-status)\.md$/,
+  /^docs\/(?:usage|control-bot-boundary|kanban-runtime-status)\.md$/,
   /^docs\/architecture\/overview\.md$/,
   /^docs\/design\/.+\.md$/,
   /^\.claude\/.+\.md$/,

@@ -1924,8 +1924,8 @@ function checkpoint(step: string) {
       const originalConfig = `${JSON.stringify({
         seats: {
           ...DEFAULT_SEATS_CONFIG,
-          orchestrator: {
-            ...DEFAULT_SEATS_CONFIG.orchestrator,
+          gatekeeper: {
+            ...DEFAULT_SEATS_CONFIG.gatekeeper,
             runtime: 'pi',
             model: 'magpie/auto/claude-opus-5-5',
           },
@@ -1961,8 +1961,8 @@ function checkpoint(step: string) {
       expect(result.status).toBe(1);
       const stderr = String(result.stderr);
       expect(stderr).toContain('seats_config_invalid');
-      expect(stderr).toContain('seats.orchestrator.model');
-      expect(stderr).toContain('rh seats set orchestrator --runtime <runtime> --model <model>');
+      expect(stderr).toContain('seats.gatekeeper.model');
+      expect(stderr).toContain('rh seats set gatekeeper --runtime <runtime> --model <model>');
       expect(readFileSync(configPath, 'utf-8')).toBe(originalConfig);
       expect(JSON.parse(readFileSync(hookPath, 'utf-8')).hooks.Stop[0].hooks[0].timeout).toBe(150);
     } finally {
@@ -1991,7 +1991,7 @@ function checkpoint(step: string) {
       const configPath = join(home, '.repo-harness', 'config.json');
       const originalConfig = `${JSON.stringify({
         seat_overrides: {
-          orchestrator: {
+          gatekeeper: {
             runtime: 'pi',
             model: 'magpie/auto/claude-opus-5-5',
             effort: 'high',
