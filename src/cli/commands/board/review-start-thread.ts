@@ -4,7 +4,6 @@
 
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { runDelegatedReview, type DelegatedReviewBoard, type ReviewInput, type ReviewObserver, type ReviewResultV1 } from '../../../effects/board/acceptance-gate/review';
-import { readScopeCosign } from '../../../effects/review/cosign-scope';
 import { boardHostPorts } from '../../../effects/terminal/herdr-board-ports';
 import { liveReviewLaunch } from './attention-inbox';
 
@@ -23,7 +22,6 @@ if (!isMainThread && parentPort) {
   const { delegated, ...input } = workerData as ReviewStartThreadData;
   try {
     const result = await runDelegatedReview({
-      readScopeCosign,
       ...input, dry_run: false, host: boardHostPorts(), launch: liveReviewLaunch(process.env),
       observe: event => post({ kind: 'event', event }),
     }, delegated);

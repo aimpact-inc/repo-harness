@@ -1,4 +1,3 @@
-import type { CosignProposalTargetV1 } from '../../../core/board/acceptance-gate/cosign-proposal';
 import { AutopilotError, type AutopilotParkedItemV1 } from '../../../core/board/autopilot';
 import { readParkedItem } from '../../../core/board/merge-hold';
 import { isRecord } from '../../../core/evidence/is-record';
@@ -6,10 +5,8 @@ import {
   checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, type BoardPostFieldsV1,
 } from '../../../core/board/attention-inbox/post';
 import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
-import { BoardSourceError, decodeRestRepository, type BoardCommentPageV1 } from '../../../core/board/source';
-import { decodeRestPullRequest } from '../../../core/board/source-pull-request';
+import { BoardSourceError, type BoardCommentPageV1 } from '../../../core/board/source';
 import { BoardCollectError, readGhJson, runGhText, type GhInput } from '../collect-gh';
-import { commentWriter } from '../collaborator-permission';
 import { readIssueComments } from '../github-reads';
 
 /** The writes and reads of one post. Each is a process boundary, so the command and its tests take them in. */
@@ -20,8 +17,6 @@ export interface BoardPostPorts {
   readonly is_pull_request: (target: number) => boolean;
   /** Posts an issue or pull request comment and returns its URL. */
   readonly comment: (target: number, body: string, repository?: string) => string;
-  /** Required for proposals. Reads the selected repository, PR head and evidence thread together. */
-  readonly cosign_target?: (target: number) => CosignProposalTargetV1;
 }
 
 export interface BoardPostInput {
@@ -75,24 +70,11 @@ function isPullRequest(repo_root: string, target: number): boolean {
   }
 }
 
-/** Read the head after the evidence so a changed head or incomplete thread cannot pass the preflight. */
-export function readCosignTarget(input: GhInput, pr: number): CosignProposalTargetV1 {
-  const get = (path: string) => readGhJson(input, ['api', '--hostname', 'github.com', path]);
-  const { database_id, name_with_owner: repository } = decodeRestRepository(get('repos/{owner}/{repo}'));
-  const page = readIssueComments(input, repository, pr);
-  const pull = decodeRestPullRequest(get(`repos/${repository}/pulls/${pr}`), repository, pr);
-  if (pull.repository_id !== database_id || pull.state !== 'open' || pull.is_draft || page.comments.length !== pull.comment_count) {
-    throw new BoardCollectError('board post cosign-proposal requires an open, ready pull request with a complete thread');
-  }
-  return { repository, repository_id: String(database_id), pr, head_sha: pull.head_sha, page, writer: commentWriter(input, repository) };
-}
-
 /** The ports of a real run: `gh api` reads the thread, `gh issue comment` posts to an issue or a pull request alike. */
 export function gitHubPostPorts(repo_root: string): BoardPostPorts {
   return {
     comments: target => readIssueComments({ repo_root }, '{owner}/{repo}', target),
     is_pull_request: target => isPullRequest(repo_root, target),
-    cosign_target: target => readCosignTarget({ repo_root }, target),
     comment: (target, body, repository) => runGhText({ repo_root }, [
       'issue', 'comment', String(target), ...(repository === undefined ? [] : ['--repo', repository]), '--body-file', '-',
     ], body),
@@ -105,21 +87,14 @@ export function gitHubPostPorts(repo_root: string): BoardPostPorts {
  * parser does not read back identically each throw before the post, so no write happens. `--dry-run` returns the checked text instead.
  */
 export function runBoardPost(input: BoardPostInput, ports: BoardPostPorts, env: NodeJS.ProcessEnv = process.env): BoardPostResultV1 {
-  let target: CosignProposalTargetV1 | undefined;
-  if (input.kind === 'cosign-proposal') {
-    target = ports.cosign_target?.(input.target);
-    if (target?.pr !== input.target) throw new BoardCollectError('board post cosign-proposal requires the target pull request');
-  }
-  const post: BoardPostFieldsV1 = decodePostFields(input.kind, input.fields, target);
+  const post: BoardPostFieldsV1 = decodePostFields(input.kind, input.fields);
   if (post.kind === 'disposition' && !ports.is_pull_request(input.target)) {
     throw new BoardCollectError(`board post ${post.kind}: #${input.target} is not a pull request; an acceptance disposition goes on a pull request`);
   }
   if (post.kind === 'plan') checkPlanSupersedes(post.fields, ports.comments(input.target));
-  // A proposal ends at the closing JSON brace. A seat footer would invalidate it and disclose local metadata.
-  const rendered = renderPostBody(post);
-  const body = post.kind === 'cosign-proposal' ? rendered : withSeatLine(rendered, env);
+  const body = withSeatLine(renderPostBody(post), env);
   checkPostBody(post, body);
   if (input.dry_run) return { kind: post.kind, body, url: null };
-  const url = target ? ports.comment(input.target, body, target.repository) : ports.comment(input.target, body);
+  const url = ports.comment(input.target, body);
   return { kind: post.kind, body, url };
 }

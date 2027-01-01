@@ -92,7 +92,7 @@ function agentArgs(): string[] {
   return ['/bin/sh', '-c', `if [ -n "$${SEAT_MAILBOX_KEY_ENV}" ]; then printf '%s' "$${SEAT_MAILBOX_KEY_ENV}" > "$KEY_OUT"; else : > "$KEY_OUT"; fi; printf 'agent-ran\\n'`];
 }
 
-function launchWrapper(seat: LaunchSeatId, input: { repositoryId: string; issue?: string; pr?: string; qualifier?: string; cosignRequestId?: string }, env: NodeJS.ProcessEnv, agent: readonly string[]) {
+function launchWrapper(seat: LaunchSeatId, input: { repositoryId: string; issue?: string; pr?: string; qualifier?: string }, env: NodeJS.ProcessEnv, agent: readonly string[]) {
   const wrapper = selfLabelingArgv(seat, input, agent, env);
   return spawnSync(wrapper[0]!, wrapper.slice(1), { env, encoding: 'utf8', cwd: env.PWD ?? ROOT });
 }
@@ -446,44 +446,13 @@ setInterval(() => {}, 1000);
     }
   });
 
-  test('a standalone cosign binds its own thread beside the review of the same seat and PR', async () => {
-    const daemon = makeDaemon();
-    await daemon.start();
-    const home = daemon.home;
-    const { bin, log } = installFakeHc(home);
-    const env = mailboxFixtureEnv(home);
-    const cosigns = ['0a7b1f60-52c4-4d0e-9a51-6f2f5f0f9c01', '0a7b1f60-52c4-4d0e-9a51-6f2f5f0f9c02'];
-    const pids: string[] = [];
-    const launch = (name: string, cosignRequestId?: string, extra: NodeJS.ProcessEnv = {}) => {
-      const keyOut = join(home, `key-${name}.out`);
-      const result = launchWrapper('gatekeeper', { repositoryId: '123', pr: '45', cosignRequestId }, wrapperEnv(home, bin, keyOut, extra), agentArgs());
-      expect(result.status, result.stderr).toBe(0);
-      pids.push(String(result.pid));
-      return readFileSync(keyOut, 'utf8');
-    };
-    // The review pane inherits a cosign id; the wrapper must keep it out of the review binding.
-    const keys = [launch('review', undefined, { REPO_HARNESS_COSIGN_REQUEST: cosigns[0] }), launch('cosign-1', cosigns[0]), launch('cosign-2', cosigns[1])];
-    expect(keys.map(key => mailboxClientRequest(env, key, { op: 'caller_assignment' }))).toEqual(
-      ['pr:45:gatekeeper', `cosign:45:gatekeeper:${cosigns[0]}`, `cosign:45:gatekeeper:${cosigns[1]}`]
-        .map(thread_id => ({ ok: true, result: { repository_id: '123', thread_id, role: 'gatekeeper' } })),
-    );
-    const labeled = readFileSync(log, 'utf8').trim().split('\n');
-    expect(labeled.map(line => /repo-harness\.cosign=(\S+)/u.exec(line)?.[1])).toEqual([undefined, ...cosigns]);
-    expect(labeled.join('\n')).not.toContain('repo-harness.parent=');
-    // The close of a review seat compares this pid with the foreground process of the terminal.
-    expect(labeled.map(line => /repo-harness\.agent-pid=(\S+)/u.exec(line)?.[1])).toEqual(pids);
-  });
-
-  test('a wake matches only the exact cosign or review pane', () => {
-    const id = '0a7b1f60-52c4-4d0e-9a51-6f2f5f0f9c01';
+  test('a wake matches only the exact review pane', () => {
     const launches = [
       ['gatekeeper', { repositoryId: '123', pr: '45' }],
-      ['gatekeeper', { repositoryId: '123', pr: '45', cosignRequestId: id }],
-      ['gatekeeper', { repositoryId: '123', pr: '45', cosignRequestId: id.replace(/1$/u, '2') }],
-      ['gatekeeper', { repositoryId: '123', pr: '46', cosignRequestId: id }],
-      ['gatekeeper', { repositoryId: '124', pr: '45', cosignRequestId: id }],
-      ['gatekeeper-light', { repositoryId: '123', pr: '45', cosignRequestId: id }],
-      ['reviewer', { repositoryId: '123', pr: '45', cosignRequestId: id }],
+      ['gatekeeper', { repositoryId: '123', pr: '46' }],
+      ['gatekeeper', { repositoryId: '124', pr: '45' }],
+      ['gatekeeper-light', { repositoryId: '123', pr: '45' }],
+      ['reviewer', { repositoryId: '123', pr: '45' }],
     ] as const;
     const matches = launches.map(([seat, input]) => {
       const binding = { ...launchMailboxAddress(seat, input)!, assignment_id: 'a', session_id: 's' };
@@ -491,24 +460,6 @@ setInterval(() => {}, 1000);
         { address: 't1', state: 'live', turn: 0, labels: seatLabels(paneSeat, pane)! } as unknown as HcTerminal).matched);
     });
     expect(matches).toEqual(launches.map((_, row) => launches.map((__, column) => row === column)));
-  });
-
-  test('a standalone cosign refuses a malformed id, another seat, a missing identity and a parent', () => {
-    const cosignRequestId = '0a7b1f60-52c4-4d0e-9a51-6f2f5f0f9c01';
-    const complete = { repositoryId: '123', pr: '45', cosignRequestId };
-    for (const [seat, input] of [
-      ['gatekeeper', { ...complete, cosignRequestId: cosignRequestId.toUpperCase() }],
-      ['gatekeeper', { ...complete, cosignRequestId: "x'; true" }],
-      [WORKER, complete],
-      ['orchestrator', complete],
-      ['gatekeeper', { ...complete, pr: undefined }],
-      ['gatekeeper', { ...complete, repositoryId: undefined }],
-      ['gatekeeper', { ...complete, parent: '9' }],
-    ] as const) {
-      const refusal = expect.objectContaining({ code: 'label_value_invalid' });
-      expect(() => seatLabels(seat, input)).toThrow(refusal);
-      expect(() => selfLabelingArgv(seat, input, [], {})).toThrow(refusal);
-    }
   });
 
   test('two workers of one issue with different qualifiers keep separate bindings, and relaunch with one qualifier replaces only that binding', async () => {
