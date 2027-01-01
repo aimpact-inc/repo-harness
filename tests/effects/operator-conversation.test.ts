@@ -1054,6 +1054,12 @@ test('a shell opens in the checkout of a writable project without an agent, runs
   expect((await renew({ pid: 71 })).status).toBe(409);
   expect((await renew({ labels: codeShellLabels(other) })).status).toBe(409);
 
+  // Two opens between two reads of the page: the second one is over the limit.
+  for (let at = 0; at < 30; at += 1) state.shells.set(`t${200 + at}`, { labels: codeShellLabels(repo), cwd: '/' });
+  expect((await open()).status).toBe(200);
+  expect((await open()).data.error.code).toBe('conversation_shell_limit');
+  for (const extra of [...state.shells.keys()].filter(key => key !== 't80' && key !== address)) state.shells.delete(extra);
+
   const end = { ...selected, binding: shells[0]!.binding };
   expect((await post('shell-end', { ...end, binding: 'binding_' + '1'.repeat(64), request_id: randomUUID() })).status).toBe(409);
   expect((await post('shell-end', { ...end, request_id: randomUUID() })).data).toEqual({ status: 'ended' });

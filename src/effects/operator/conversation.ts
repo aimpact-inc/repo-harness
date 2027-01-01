@@ -315,16 +315,19 @@ export function createOperatorConversation(options: {
 
   const shellRegistration = (view: View) => canonicalize([view.registration.generation, view.nonce]);
 
-  /** The live shells of this checkout. A failed read keeps the last list: each view of a shell proves its terminal again. */
+  /** Every live shell of this checkout in hc, in the order of opening: hc counts its addresses up. */
+  const liveShells = async (view: View): Promise<string[]> =>
+    (await ports.listShells(codeShellLabels(view.id), herdr(view))).filter(row => row.state === 'live').map(row => row.address)
+      .sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+
+  /** The shells of the page. A failed read keeps the last list: each view of a shell proves its terminal again. */
   async function readShells(view: View): Promise<ReadonlyMap<string, string>> {
     let addresses: string[];
     try {
-      addresses = (await ports.listShells(codeShellLabels(view.id), herdr(view))).filter(row => row.state === 'live').map(row => row.address);
+      addresses = await liveShells(view);
     } catch {
       return view.shells ?? new Map();
     }
-    // hc counts its addresses up, so the order is the order of opening.
-    addresses.sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
     return new Map(addresses.slice(0, CONVERSATION_MAX_SHELLS)
       .map(address => [conversationShell(view.id, shellRegistration(view), address).binding, address]));
   }
@@ -512,7 +515,8 @@ export function createOperatorConversation(options: {
     const view = writableView(id);
     return () => track((async () => {
       check(view);
-      if ((view.shells?.size ?? 0) >= CONVERSATION_MAX_SHELLS) {
+      // The page can be older than the last shell, and the write lock runs one request at a time. Ask hc.
+      if ((await liveShells(view)).length >= CONVERSATION_MAX_SHELLS) {
         throw new OperatorWriteRefusal(409, 'conversation_shell_limit', `A project can have ${CONVERSATION_MAX_SHELLS} shells.`, 'End a shell, then try again.');
       }
       const { address } = await ports.openShell({ labels: codeShellLabels(id), cwd: view.registration.root }, submitted(view));

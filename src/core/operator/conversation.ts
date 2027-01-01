@@ -420,9 +420,12 @@ function planOf(part: SessionLogPart, messageId: string, literals: readonly stri
   return { message_id: messageId, steps, omitted_steps: rows.length - steps.length };
 }
 
-/** The bytes that one thread can use: half of the page for the orchestrator, the other half for all workers. */
+/** One shell on the page: a fixed 32-digit thread, a 64-digit binding and their keys. */
+const SHELL_BYTES = 160;
+
+/** The bytes that one thread can use, after the page and its shells: half for the orchestrator, the other half for all workers. */
 export function conversationThreadBytes(role: 'orchestrator' | 'worker', workers: number): number {
-  const half = (CONVERSATION_MAX_BYTES - 1024) / 2;
+  const half = (CONVERSATION_MAX_BYTES - 1024 - CONVERSATION_MAX_SHELLS * SHELL_BYTES) / 2;
   return Math.floor(role === 'orchestrator' ? half : half / Math.max(1, workers));
 }
 
