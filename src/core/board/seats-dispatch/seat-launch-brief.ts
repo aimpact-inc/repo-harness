@@ -1,4 +1,4 @@
-import { isCouncilSeat, isReviewSeat, isWorkerSeat, workerHarness, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
+import { isReviewSeat, isWorkerSeat, workerHarness, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
 import type { SeatLimitV1 } from './seat-launch';
 
 type SeatGroup = Exclude<SeatTool, 'read'>;
@@ -32,17 +32,6 @@ export function seatReportCommand(purpose: SeatReportPurpose, repositoryId?: str
 }
 
 function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName, repositoryId?: string): string[] {
-  if (seat === 'orchestrator') {
-    throw new Error('The orchestrator seat is retired and has no launch brief. Use the project PM Bot (or run rh operator pm cutover for existing projects).');
-  }
-  if (isCouncilSeat(seat)) {
-    return [
-      'You are a council seat. Read the issue and the relevant code. Research the architecture, weigh trade-offs, and give your independent judgment. Produce an implementation skeleton with the affected files and interfaces, a delete list, a forbidden-additions list, and checks that prove the result. For any borrowed pattern from another system or field, state what carries over and where the analogy breaks, and name at least one external check beyond the writer and reviewer that proves the result.',
-      'Open the proposal with `RECOMMENDATION: <one sentence> — confidence: HIGH|MEDIUM|LOW`. Write the proposal only to the caller-provided scratch file outside every Git repository and worktree, such as `/tmp/rh-council/...`. Do not choose an output path yourself. Do not edit source, commit, push, write to GitHub, or message a worker.',
-      fleet.length === 0 ? 'Gather evidence yourself. Do not call sub-agents.'
-        : `Use the configured read-only sub-agents ${roleList(fleet, name)} in parallel to gather codebase context in distinct scopes. Keep judgment and synthesis for yourself. Call no other agent type.`,
-    ];
-  }
   if (isReviewSeat(seat)) {
     // The coordinator publishes the round with `rh review collect` from the receipt the seat prints (#2838).
     const pointerRule = config.tools.includes('shell')
@@ -95,18 +84,16 @@ const KEEP_YOURSELF = {
 
 /**
  * `fleet` is the list that the brief names.
- * The council brief already defines its file write rule.
  */
 export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], limits: readonly SeatLimitV1[], name: RoleName = role => role, repositoryId?: string): string {
   const kept = (Object.keys(KEEP_YOURSELF) as (keyof typeof KEEP_YOURSELF)[]).flatMap((level) => {
-    const groups = limits.flatMap(limit => (limit.level === level && limit.subject !== 'fleet' && limit.subject !== 'hook'
-      && !(isCouncilSeat(seat) && limit.subject === 'edit') ? [GROUP_TEXT[limit.subject]] : []));
+    const groups = limits.flatMap(limit => (limit.level === level && limit.subject !== 'fleet' && limit.subject !== 'hook' ? [GROUP_TEXT[limit.subject]] : []));
     return groups.length === 0 ? [] : [`${KEEP_YOURSELF[level]} ${groups.join(' ')}`];
   });
   return [
     ...roleParagraphs(seat, config, fleet, name, repositoryId),
     ...(isWorkerSeat(seat) ? [workerHarness(config) === 'guided' ? GUIDED_STEPS : LEAN_STEPS] : []),
-    ...(isWorkerSeat(seat) || isCouncilSeat(seat)
+    ...(isWorkerSeat(seat)
       ? ['Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.'] : []),
     ...kept,
   ].join('\n\n');

@@ -1296,7 +1296,7 @@ test('attention rules use worker seats and delivery windows also count review se
   }
 });
 
-test('worker and council briefs batch read-only probes across runtimes', () => {
+test('worker briefs batch read-only probes across runtimes', () => {
   const native = DEFAULT_SEATS_CONFIG;
   const magpieWorker = { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: 'high' } as const;
   const workers = { ...FIXED_SEATS.workers, ...workerSeats(magpieWorker) };
@@ -1306,7 +1306,6 @@ test('worker and council briefs batch read-only probes across runtimes', () => {
     buildSeatLaunch('worker-astra-medium', workers['worker-astra-medium']!, 'defaults', []).brief,
     agySeatBrief('worker-neon-high', workers['worker-neon-high']!),
     buildSeatLaunch('worker-deepseek-flash-high', workers['worker-deepseek-flash-high']!, 'defaults', []).brief,
-    buildSeatLaunch('council', { ...native.reviewer, model: 'fable' }, 'seats', []).brief,
   ]) expect(brief).toContain(instructions);
 });
 
