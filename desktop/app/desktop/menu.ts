@@ -2,6 +2,7 @@ import { effect } from "nsh";
 import { Application, isAvailable, Menu, type MenuItem } from "nsh/desktop";
 import { operatorLocale, t, toggleOperatorLocale } from "../i18n";
 import { cycleThemePreference, themePreference } from "../theme/theme";
+import { setZoom, stepZoom, zoom, ZOOM_STEPS } from "../theme/zoom";
 
 export interface AppMenuActions {
   readonly onChooseEditor: () => void;
@@ -14,6 +15,7 @@ export function installApplicationMenu(actions: AppMenuActions): void {
   effect(() => {
     const locale = operatorLocale();
     const theme = themePreference();
+    const size = zoom();
 
     const appMenu: MenuItem = {
       label: "Repo Harness",
@@ -71,6 +73,10 @@ export function installApplicationMenu(actions: AppMenuActions): void {
           shortcut: "mod+r",
           onSelect: actions.onReload,
         },
+        { type: "separator" },
+        { label: t("menu.zoomIn"), shortcut: "mod+plus", disabled: size === ZOOM_STEPS.at(-1), onSelect: () => stepZoom(1) },
+        { label: t("menu.zoomOut"), shortcut: "mod+minus", disabled: size === ZOOM_STEPS[0], onSelect: () => stepZoom(-1) },
+        { label: `${t("menu.zoomReset")} (${Math.round(size * 100)}%)`, shortcut: "mod+0", disabled: size === 1, onSelect: () => setZoom(1) },
         { type: "separator" },
         { role: "toggleFullScreen" },
       ],

@@ -32,7 +32,7 @@ source:
             - id: sink.hook-adapters.stop-active
               path: src/cli/hook/hook-input.ts
               symbol: payloadValue
-        - name: seatReset
+        - name: workerMeter
           sinks:
             - id: sink.hook-adapters.transcript-path
               path: src/cli/hook/hook-input.ts

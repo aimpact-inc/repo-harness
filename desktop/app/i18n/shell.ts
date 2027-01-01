@@ -64,6 +64,9 @@ export const en = {
   'menu.edit': 'Edit',
   'menu.view': 'View',
   'menu.reload': 'Refresh',
+  'menu.zoomIn': 'Larger text',
+  'menu.zoomOut': 'Smaller text',
+  'menu.zoomReset': 'Normal text size',
   'menu.window': 'Window',
 
   'desktop.startingTitle': 'Starting Repo Harness',
@@ -147,6 +150,9 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'menu.edit': '编辑',
   'menu.view': '视图',
   'menu.reload': '刷新',
+  'menu.zoomIn': '放大文字',
+  'menu.zoomOut': '缩小文字',
+  'menu.zoomReset': '恢复文字大小',
   'menu.window': '窗口',
 
   'desktop.startingTitle': '正在启动 Repo Harness',

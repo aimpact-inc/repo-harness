@@ -17,7 +17,6 @@ import {
   writeSync,
 } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
-import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { decodePmGoalInput, goalSourceMatchesProject } from '../../core/board/pm-goal-input';
@@ -159,7 +158,7 @@ function serviceErrorCode(error: unknown): MailboxServiceErrorCode {
   return 'mail_service_error';
 }
 
-export type BoardNoticeResult = ReturnType<AttentionHostPortsV1['send']>;
+export type BoardNoticeResult = { readonly status: 'sent' } | { readonly status: 'failed'; readonly reason: string; readonly detail: string };
 
 export interface BoardNoticeIntent {
   readonly role: 'worker' | 'orchestrator';
