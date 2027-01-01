@@ -1,5 +1,5 @@
 import { decodePmApprovalTarget } from '../../core/board/pm-native-approval';
-import { decodePmStopTarget } from '../../core/board/pm-input-result';
+import { decodePmStopTarget, decodePmUnknownDispositionTarget } from '../../core/board/pm-input-result';
 import { decodePmGoalInput, goalFingerprint } from '../../core/board/pm-goal-input';
 import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import type { JsonValue } from '../../core/evidence/types';
@@ -10,6 +10,7 @@ import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import {
   decodeGoalChange,
   OPERATOR_PM_CHAT_ABORT_ROUTE,
+  OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE, OPERATOR_PM_UNKNOWN_STATUS_ROUTE, OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE,
   OPERATOR_PM_CHAT_MESSAGES_ROUTE,
   OPERATOR_PM_THREAD_READ_ROUTE,
   OPERATOR_PM_INPUT_STATUS_ROUTE,
@@ -80,6 +81,14 @@ export function pmChatWriteRoutes(input: PmChatRouteInput): readonly OperatorWri
         operation: 'pm_input_stop', target: `pm_stop:${id}`, input: target as unknown as JsonValue,
         execute: async () => { throw queueUnavailable(); },
       };
+    },
+  }, {
+    id:'pm_unknown_dispose',path:OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE,
+    decode(fields,params){
+      const target=decodePmUnknownDispositionTarget(fields),id=params[0]!;
+      if(!target)throw new Error('invalid PM unknown disposition');
+      return input.queue?.unknownOperation(id,target)??{operation:'pm_unknown_dispose',target:`pm_unknown:${id}`,input:target as unknown as JsonValue,
+        execute:async()=>{throw queueUnavailable();}};
     },
   }, {
     id:'pm_approval_decide',path:OPERATOR_PM_APPROVAL_DECIDE_ROUTE,
@@ -208,7 +217,7 @@ export async function readPmThread(input: OperatorRead, queue: PmSupervisorClien
 export function admitPmApprovalChannel(input: OperatorRead): boolean {
   const {request,response}=input;
   if(request.headers.origin!==undefined||request.headers['sec-fetch-site']!==undefined){
-    sendRefusal(request,response,403,errorBody('origin_not_allowed','Only the native desktop channel can handle PM approvals.','Use the desktop app.'));return false;
+    sendRefusal(request,response,403,errorBody('origin_not_allowed','Only the native desktop channel can handle PM Owner decisions.','Use the desktop app.'));return false;
   }
   return true;
 }
@@ -223,5 +232,27 @@ export async function readPmApprovals(input:OperatorRead,queue:PmSupervisorClien
   const controller=new AbortController(), abort=()=>controller.abort();response.once('close',abort);
   try{const receipts=await queue.approvals(id,controller.signal);if(!controller.signal.aborted)sendJson(response,200,receipts as unknown as JsonValue);}
   catch{if(!response.destroyed)sendRefusal(request,response,503,errorBody('pm_approval_unavailable','PM approvals could not be read.','Check the Supervisor and try again.'));}
+  finally{response.off('close',abort);}
+}
+
+/** Native-only read of exact parked input; status never executes or retries. */
+export async function readPmUnknownDisposition(input:OperatorRead,queue:PmSupervisorClient|undefined,token:string):Promise<void>{
+  const {request,response,url}=input;
+  if(!admitPmApprovalChannel(input)||rejectQuery(input,'PM disposition takes no query parameters.','Remove them.'))return;
+  const admission=await admitOperatorBody({request,token});
+  if(!admission.ok){const {status,body,close}=admission.reply;sendRefusal(request,response,status,body as unknown as OperatorErrorResponseV1,false,close?{Connection:'close'}:{});return;}
+  const status=OPERATOR_PM_UNKNOWN_STATUS_ROUTE.exec(url.pathname),id=status?.[1]??OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE.exec(url.pathname)?.[1];
+  const target=status?decodePmUnknownDispositionTarget(admission.fields.target):null;
+  const stop=status?null:decodePmStopTarget(admission.fields.target);
+  const operationId=status?parseOperatorRequestId(admission.fields.operation_id):null;
+  if(!id||Object.keys(admission.fields).sort().join()!==(status?'operation_id,target':'target')
+    ||(status?(!target||!operationId):(!stop||stop.expected_attempt_id===null))){
+    sendRefusal(request,response,400,errorBody('invalid_body','The exact PM disposition request is invalid.','Read the current PM Thread.'));return;
+  }
+  if(!queue){sendRefusal(request,response,503,errorBody('pm_thread_unavailable','The durable PM Thread is not available.','Check the Supervisor.'));return;}
+  const controller=new AbortController(),abort=()=>controller.abort();response.once('close',abort);
+  try{const value=status?await queue.unknownStatus(id,target!,operationId!,controller.signal):await queue.unknownPreview(id,stop!,controller.signal);
+    if(!controller.signal.aborted)sendJson(response,200,value as unknown as JsonValue);}
+  catch{if(!response.destroyed)sendRefusal(request,response,503,errorBody('pm_thread_unavailable','PM disposition could not be read.','Check the current project Supervisor.'));}
   finally{response.off('close',abort);}
 }

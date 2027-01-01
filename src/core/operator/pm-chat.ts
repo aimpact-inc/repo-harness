@@ -28,6 +28,9 @@ export const OPERATOR_PM_INPUT_STATUS_ROUTE = new RegExp(String.raw`${REPOSITORY
 export const OPERATOR_PM_APPROVALS_READ_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/approvals$`, 'u');
 export const OPERATOR_PM_APPROVAL_DECIDE_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/approval$`, 'u');
 export const OPERATOR_PM_CHAT_MESSAGES_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/messages$`, 'u');
+export const OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/disposition-preview$`, 'u');
+export const OPERATOR_PM_UNKNOWN_STATUS_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/disposition-status$`, 'u');
+export const OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/disposition$`, 'u');
 export const OPERATOR_PM_CHAT_ABORT_ROUTE = new RegExp(String.raw`${REPOSITORY}\/pm-chat\/abort$`, 'u');
 export const OPERATOR_WHITEBOARD_GOAL_ROUTE = new RegExp(String.raw`${REPOSITORY}\/direction\/goal$`, 'u');
 

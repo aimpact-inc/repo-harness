@@ -5,6 +5,8 @@ import { Database } from 'bun:sqlite';
 import { decodePmGoalInput } from '../../core/board/pm-goal-input';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { cancelledPmInput, decodePmInputSettlement, decodePmReceiptSettlement, matchesPmStopTarget, unknownPmInput, legacyPmPending, decodePmCutoverReceipt, type PmCutoverPreview, type PmCutoverReceipt, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView, type PmMailboxRouteStatus, type PmRegisteredWorkerDirectory } from '../../core/board/pm-input-result';
+import { decodePmUnknownDispositionTarget, decodePmUnknownDispositionReceipt, PM_UNKNOWN_DISPOSITION, type PmUnknownDispositionTarget, type PmUnknownDispositionReceipt, type PmUnknownDispositionPreview } from '../../core/board/pm-input-result';
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { isRecord } from '../../core/evidence/is-record';
 import { publicPmText } from '../../core/security/public-board-text';
@@ -410,6 +412,17 @@ CREATE TABLE IF NOT EXISTS pm_native_completions (
   payload_sha256 TEXT NOT NULL,
   observed_at TEXT NOT NULL
 );
+-- One immutable owner disposition, not a replacement settlement.
+CREATE TABLE IF NOT EXISTS pm_unknown_dispositions (
+  seq INTEGER PRIMARY KEY REFERENCES pm_inputs(seq),
+  operation_id TEXT NOT NULL UNIQUE,
+  github TEXT NOT NULL,
+  expected_sha256 TEXT NOT NULL,
+  original_payload_sha256 TEXT NOT NULL,
+  original_settlement_sha256 TEXT NOT NULL,
+  decision_sha256 TEXT NOT NULL,
+  receipt_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pm_native_approvals (
   relay_id TEXT PRIMARY KEY,
   repository_id TEXT NOT NULL,
@@ -798,9 +811,131 @@ export class MailboxStore {
   }
 
   private firstUnsettledPmInput(repositoryId: string): PmInputRow | null {
-    return this.db.query<PmInputRow, [string]>(
-      "SELECT * FROM pm_inputs WHERE repository_id=? AND state NOT IN ('completed','cancelled') ORDER BY seq LIMIT 1",
-    ).get(repositoryId);
+    let after=0;
+    for(;;){
+      const row=this.db.query<PmInputRow,[string,number]>(
+        "SELECT * FROM pm_inputs WHERE repository_id=? AND seq>? AND state NOT IN ('completed','cancelled') ORDER BY seq LIMIT 1",
+      ).get(repositoryId,after);
+      if(!row||row.state!=='unknown'||!this.pmUnknownDisposition(row))return row;
+      after=row.seq;
+    }
+  }
+
+  /** Exact local claim/evidence only. UI/native owner authorization is separate. */
+  private unknownDispositionCandidate(row:PmInputRow,github:string):PmUnknownDispositionPreview {
+    try{
+      if(row.state!=='unknown'||!row.attempt_id||row.payload===null||row.settlement_json===null||row.settled_at===null
+        ||sha256Prefixed(row.payload)!==row.payload_sha256||!/^[-\w.]+\/[-\w.]+$/u.test(github))return {state:'unavailable',reason:'not_exact_head'};
+      const raw:unknown=JSON.parse(row.payload);
+      if(!isRecord(raw))return {state:'unavailable',reason:'source_unverified'};
+      const note=decodePmNoteInput(raw),work=decodePmWorkInput(raw),goal=decodePmGoalInput(raw),mail=decodePmMailInput(raw);
+      const validSource=note?pmNoteRequestId(row.repository_id,note)===row.request_id&&canonicalize(note)===row.payload
+        :work?pmWorkRequestId(row.repository_id,work)===row.request_id&&canonicalize(work)===row.payload
+          &&(work.fact!=='review_failed'||this.dispositionEvidenceMatches(github,[work.evidence.url]))
+        :goal?canonicalize(goal)===row.payload&&this.dispositionEvidenceMatches(github,[goal.report])
+        :mail?canonicalize(mail)===row.payload&&pmMailRequestId(row.repository_id,mail)===row.request_id
+        :(()=>{const input=decodePmChatMessage(raw);return canonicalize(input)===row.payload&&input.text!==LEGACY_PM_RECOVERY_PROMPT;})();
+      if(!validSource)return {state:'unavailable',reason:'source_unverified'};
+      // A linked ordinary report may be abandoned without processing it.
+      // Its exact original body/binding remains; a question needs its own answer receipt.
+      const link=this.db.query<{n:number},[string,string]>("SELECT count(*) AS n FROM messages WHERE recipient_kind='pm_inbox' AND recipient_repository_id=? AND pm_input_request_id=?")
+        .get(row.repository_id,row.request_id);
+      if(mail){
+        const linked=this.linkedPmMail(row);
+        if(link?.n!==1||!linked||linked.body===null||linked.state!=='queued'||linked.question_id!==null
+          ||!['report','review_result'].includes(linked.purpose)||this.pmInbox(row.repository_id)?.repo_key!==row.repo_key
+          ||this.hasLegacyPmRecipient(row.repository_id))return {state:'unavailable',reason:'source_unverified'};
+      }else if(link?.n!==0)return {state:'unavailable',reason:'source_unverified'};
+      const settlement=decodePmInputSettlement(JSON.parse(row.settlement_json));
+      if(settlement?.state!=='unknown'||canonicalize(settlement)!==row.settlement_json)return {state:'unavailable',reason:'not_exact_head'};
+      const fact=this.readPmNativeCompletion(row);
+      const cleanup_source=fact?'native_completion':settlement.cleanup==='confirmed'?'settlement_confirmed':null;
+      if(!cleanup_source)return {state:'unavailable',reason:'cleanup_unverified'};
+      const approvals=this.db.query<{relay_id:string;state:PmApprovalReceipt['state'];pm_id:string;repo_key:string;config_revision:string},[string,string,string]>(
+        'SELECT relay_id,state,pm_id,repo_key,config_revision FROM pm_native_approvals WHERE repository_id=? AND input_request_id=? AND attempt_id=? ORDER BY relay_id',
+      ).all(row.repository_id,row.request_id,row.attempt_id);
+      if(approvals.some(item=>!['answered','expired'].includes(item.state)||item.pm_id!==row.pm_id||item.repo_key!==row.repo_key||item.config_revision!==row.config_revision))
+        return {state:'unavailable',reason:'approval_unresolved'};
+      return {state:'ready',cleanup_source,expected_sha256:sha256Prefixed(canonicalize({
+        github:github.toLowerCase(),repository_id:row.repository_id,pm_id:row.pm_id,repo_key:row.repo_key,config_revision:row.config_revision,
+        seq:row.seq,request_id:row.request_id,attempt_id:row.attempt_id,payload_sha256:row.payload_sha256,
+        settlement_sha256:sha256Prefixed(row.settlement_json),settled_at:row.settled_at,cleanup_source,
+        native_completion_observed_at:fact?.observed_at??null,approvals,
+      }))};
+    }catch{return {state:'unavailable',reason:'source_unverified'};}
+  }
+
+  private dispositionEvidenceMatches(github:string,evidence:readonly string[]):boolean {
+    const prefix=`https://github.com/${github.toLowerCase()}/`;
+    return evidence.every(ref=>ref.toLowerCase().startsWith(prefix)&&/^(?:(?:issues|pull)\/[1-9][0-9]{0,19}(?:#issuecomment-[1-9][0-9]{0,19})?|commit\/[0-9a-f]{40})$/u.test(ref.slice(prefix.length)));
+  }
+
+  private pmUnknownDisposition(row:PmInputRow):PmUnknownDispositionReceipt|null {
+    try{
+      if(row.state!=='unknown'||!row.settlement_json||!row.attempt_id)return null;
+      const saved=this.db.query<{operation_id:string;github:string;expected_sha256:string;original_payload_sha256:string;original_settlement_sha256:string;decision_sha256:string;receipt_json:string},[number]>(
+        'SELECT operation_id,github,expected_sha256,original_payload_sha256,original_settlement_sha256,decision_sha256,receipt_json FROM pm_unknown_dispositions WHERE seq=?',
+      ).get(row.seq);
+      if(!saved||saved.original_payload_sha256!==row.payload_sha256||saved.original_settlement_sha256!==sha256Prefixed(row.settlement_json))return null;
+      const receipt=decodePmUnknownDispositionReceipt(JSON.parse(saved.receipt_json));
+      const candidate=this.unknownDispositionCandidate(row,saved.github);
+      if(!receipt||canonicalize(receipt)!==saved.receipt_json||receipt.operation_id!==saved.operation_id
+        ||candidate.state!=='ready'||candidate.expected_sha256!==saved.expected_sha256||candidate.cleanup_source!==receipt.cleanup_source
+        ||!this.dispositionEvidenceMatches(saved.github,receipt.evidence)||Date.parse(receipt.recorded_at)<Date.parse(row.settled_at!))return null;
+      const target:PmUnknownDispositionTarget={kind:receipt.kind,effects_reconciled:true,evidence:receipt.evidence,recommendation:receipt.recommendation,
+        target_request_id:row.request_id,expected_seq:row.seq,expected_config_revision:row.config_revision,expected_attempt_id:row.attempt_id,expected_sha256:saved.expected_sha256};
+      return sha256Prefixed(canonicalize(target))===saved.decision_sha256?receipt:null;
+    }catch{return null;}
+  }
+
+  previewPmUnknownDisposition(scope:PmInputScope,github:string,target:PmStopTarget):PmUnknownDispositionPreview {
+    const row=this.firstUnsettledPmInput(scope.repository_id);
+    if(!row||!samePmScope(row,scope)||row.request_id!==target.target_request_id||row.seq!==target.expected_seq
+      ||row.config_revision!==target.expected_config_revision||row.attempt_id!==target.expected_attempt_id)return {state:'unavailable',reason:'not_exact_head'};
+    return this.unknownDispositionCandidate(row,github);
+  }
+
+  /** Native owner port must independently verify current scope and explicit action. */
+  disposePmUnknown(scope:PmInputScope,github:string,operationId:string,value:PmUnknownDispositionTarget,now=new Date().toISOString()):PmUnknownDispositionReceipt|null {
+    const target=decodePmUnknownDispositionTarget(value);
+    if(!target||!parseOperatorRequestId(operationId)||!Number.isFinite(Date.parse(now))||!this.dispositionEvidenceMatches(github,target.evidence))return null;
+    return this.db.transaction(()=>{
+      const row=this.pmInput(scope.repository_id,target.target_request_id);
+      if(!row||!samePmScope(row,scope)||row.seq!==target.expected_seq||row.config_revision!==target.expected_config_revision
+        ||row.attempt_id!==target.expected_attempt_id||row.state!=='unknown'||!row.settlement_json||!row.settled_at||Date.parse(now)<Date.parse(row.settled_at))return null;
+      const decision_sha256=sha256Prefixed(canonicalize(target));
+      const previous=this.db.query<{seq:number;decision_sha256:string;github:string},[string]>('SELECT seq,decision_sha256,github FROM pm_unknown_dispositions WHERE operation_id=?').get(operationId);
+      if(previous)return previous.seq===row.seq&&previous.decision_sha256===decision_sha256&&previous.github===github.toLowerCase()?this.pmUnknownDisposition(row):null;
+      if(this.firstUnsettledPmInput(scope.repository_id)?.seq!==row.seq)return null;
+      const candidate=this.unknownDispositionCandidate(row,github);
+      if(candidate.state!=='ready'||candidate.expected_sha256!==target.expected_sha256)return null;
+      const receipt:PmUnknownDispositionReceipt={kind:PM_UNKNOWN_DISPOSITION,effects_reconciled:true,evidence:target.evidence,recommendation:target.recommendation,
+        operation_id:operationId,recorded_at:now,cleanup_source:candidate.cleanup_source};
+      const write=this.db.query<null,[number,string,string,string,string,string,string,string]>(
+        'INSERT INTO pm_unknown_dispositions(seq,operation_id,github,expected_sha256,original_payload_sha256,original_settlement_sha256,decision_sha256,receipt_json) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING',
+      ).run(row.seq,operationId,github.toLowerCase(),target.expected_sha256,row.payload_sha256,sha256Prefixed(row.settlement_json),decision_sha256,canonicalize(receipt));
+      if(write.changes!==1)return null;
+      const recorded=this.pmUnknownDisposition(row);
+      if(!recorded)throw new Error('pm_unknown_disposition_readback_failed');
+      return recorded;
+    })();
+  }
+
+  readPmUnknownDisposition(scope:PmInputScope,requestId:string,operationId:string):PmUnknownDispositionReceipt|null {
+    const row=this.pmInput(scope.repository_id,requestId);
+    if(!row||!samePmScope(row,scope))return null;
+    const receipt=this.pmUnknownDisposition(row);
+    return receipt?.operation_id===operationId?receipt:null;
+  }
+
+  /** Read-only reconciliation binds the entire decision, including the preview digest. */
+  readExactPmUnknownDisposition(scope:PmInputScope,github:string,operationId:string,target:PmUnknownDispositionTarget):PmInputReceipt|null {
+    const row=this.pmInput(scope.repository_id,target.target_request_id);
+    if(!row||!samePmScope(row,scope)||row.seq!==target.expected_seq||row.config_revision!==target.expected_config_revision||row.attempt_id!==target.expected_attempt_id)return null;
+    const saved=this.db.query<{decision_sha256:string;github:string},[number,string]>('SELECT decision_sha256,github FROM pm_unknown_dispositions WHERE seq=? AND operation_id=?').get(row.seq,operationId);
+    if(!saved||saved.github!==github.toLowerCase()||saved.decision_sha256!==sha256Prefixed(canonicalize(target)))return null;
+    const receipt=this.pmReceipt(row,scope);
+    return receipt.disposition?.operation_id===operationId?receipt:null;
   }
 
   /** Explicit verified Supervisor cutover only. Never binds a native session or discards old unread mail. */
@@ -979,20 +1114,23 @@ export class MailboxStore {
 
   /** A local scan of each repo's first unsettled input, not a second queue. */
   pendingPmInputHeads(now: string = new Date().toISOString()): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[] {
-    return this.db.query<Pick<PmInputScope, 'repository_id' | 'repo_key'>, [string]>(
-      "SELECT p.repository_id,p.repo_key FROM pm_inputs p WHERE (p.state='queued' OR (p.state='deferred' AND json_extract(p.settlement_json,'$.retry_at')<=?)) AND NOT EXISTS (SELECT 1 FROM pm_inputs earlier WHERE earlier.repository_id=p.repository_id AND earlier.seq<p.seq AND earlier.state NOT IN ('completed','cancelled')) ORDER BY p.seq",
-    ).all(now).concat(this.db.query<Pick<PmInputScope, 'repository_id' | 'repo_key'>, []>(`SELECT i.repository_id,i.repo_key FROM pm_inboxes i
+    const candidates=this.db.query<Pick<PmInputRow,'seq'|'repository_id'|'repo_key'>,[string]>(`SELECT p.seq,p.repository_id,p.repo_key FROM pm_inputs p
+      JOIN (SELECT repository_id,MIN(seq) AS seq FROM pm_inputs WHERE state='queued' OR (state='deferred' AND json_extract(settlement_json,'$.retry_at')<=?)
+        GROUP BY repository_id) eligible ON eligible.seq=p.seq ORDER BY p.seq`).all(now);
+    const inputHeads=candidates.filter(row=>this.firstUnsettledPmInput(row.repository_id)?.seq===row.seq).map(({repository_id,repo_key})=>({repository_id,repo_key}));
+    const mailHeads=this.db.query<Pick<PmInputScope,'repository_id'|'repo_key'>,[]>(`SELECT i.repository_id,i.repo_key FROM pm_inboxes i
       WHERE EXISTS (SELECT 1 FROM messages m WHERE m.recipient_kind='pm_inbox' AND m.recipient_repository_id=i.repository_id
         AND m.state='queued' AND m.pm_input_request_id IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM pm_inputs p WHERE p.repository_id=i.repository_id AND p.state NOT IN ('completed','cancelled'))
       AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.repository_id=i.repository_id AND a.role='orchestrator' AND a.status='active')
-      ORDER BY i.repository_id`).all());
+      ORDER BY i.repository_id`).all().filter(row=>this.firstUnsettledPmInput(row.repository_id)===null);
+    return inputHeads.concat(mailHeads);
   }
 
   private pmReceipt(row: PmInputRow, scope: PmInputScope): PmInputReceipt {
     const { seq, repository_id, pm_id, request_id, state, attempt_id, config_revision } = row;
     let blocked_reason: PmInputBlockedReason = null;
-    if (state === 'unknown') blocked_reason = 'outcome_unknown';
+    const disposition=state==='unknown'?this.pmUnknownDisposition(row):null;
+    if (state === 'unknown' && !disposition) blocked_reason = 'outcome_unknown';
     else if (state === 'deferred') blocked_reason = config_revision !== scope.config_revision ? 'configuration_changed' : 'retry_scheduled';
     else if (state === 'queued') {
       if (config_revision !== scope.config_revision) blocked_reason = 'configuration_changed';
@@ -1013,7 +1151,7 @@ export class MailboxStore {
     if (state === 'completed' || state === 'unknown' || state === 'deferred' || state === 'cancelled') {
       if (settlement?.state !== state || row.settled_at === null) throw new Error('pm_input_settlement_invalid');
     } else if (settlement !== null || row.settlement_json !== null || row.settled_at !== null) throw new Error('pm_input_settlement_invalid');
-    return { seq, repository_id, pm_id, request_id, state, attempt_id, config_revision, blocked_reason, settlement, settled_at: row.settled_at, stop_requested_at: row.stop_requested_at };
+    return { seq, repository_id, pm_id, request_id, state, attempt_id, config_revision, blocked_reason, settlement, settled_at: row.settled_at, ...(disposition?{disposition}:{}), stop_requested_at: row.stop_requested_at };
   }
 
   /** An exact owner stop makes intent durable first. Only verified unsubmitted work can retire immediately. */

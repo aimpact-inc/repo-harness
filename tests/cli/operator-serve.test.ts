@@ -290,10 +290,13 @@ describe('operator serve command and HTTP boundary', () => {
       ['pm_thread_read', 'POST', false],
       ['pm_input_status', 'POST', false],
       ['pm_approvals_read', 'POST', false],
+      ['pm_unknown_preview', 'POST', false],
+      ['pm_unknown_status','POST',false],
       ['pm_configuration_read', 'POST', false],
       ['pm_configuration_apply', 'POST', true],
       ['pm_chat_messages', 'POST', true],
       ['pm_chat_abort', 'POST', true],
+      ['pm_unknown_dispose','POST',true],
       ['pm_approval_decide', 'POST', true],
     ]);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
