@@ -28,7 +28,7 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
   const view = (before: number | null): PmThreadView => {
     const available = rows.filter(({ receipt }) => before === null || receipt.seq < before);
     const entries = available.slice(-2);
-    return { repository_id: "1", pm_id: "pm", thread_id: "main", mailbox_route:mailboxRoute, entries, first_unresolved: first()?.receipt ?? null,
+    return { repository_id: "1", pm_id: "pm", thread_id: "main", mailbox_route:mailboxRoute, registered_workers:null, entries, first_unresolved: first()?.receipt ?? null,
       blocked_by_other_identity: false, next_before_seq: available.length > entries.length ? entries[0]!.receipt.seq : null };
   };
   const accepted = (requestId: string) => ({ state: "ok" as const, value: { protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_ACCEPTED_KIND, turn_id: requestId } });

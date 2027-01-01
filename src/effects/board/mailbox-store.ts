@@ -3,12 +3,13 @@ import { decodePmApprovalOffer, decodePmApprovalReceipt, matchesPmApprovalTarget
 import { Database } from 'bun:sqlite';
 import { decodePmGoalInput } from '../../core/board/pm-goal-input';
 import { canonicalize } from '../../core/evidence/canonical-json';
-import { cancelledPmInput, decodePmInputSettlement, decodePmReceiptSettlement, matchesPmStopTarget, unknownPmInput, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView, type PmMailboxRouteStatus } from '../../core/board/pm-input-result';
+import { cancelledPmInput, decodePmInputSettlement, decodePmReceiptSettlement, matchesPmStopTarget, unknownPmInput, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView, type PmMailboxRouteStatus, type PmRegisteredWorkerDirectory } from '../../core/board/pm-input-result';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { isRecord } from '../../core/evidence/is-record';
 import { publicPmText } from '../../core/security/public-board-text';
 import type { BbsCountsV1 } from '../../core/board/bbs';
 import {
+  mailboxThreadRef,
   decodePmChatMessage,
   decodePmMailInput,
   pmMailRequestId,
@@ -937,7 +938,7 @@ export class MailboxStore {
   }
 
   /** Recent bounded history and first unresolved separately; a full page cannot conceal blocked work. */
-  readPmThread(scope: PmInputScope, beforeSeq: number | null): PmThreadView {
+  readPmThread(scope: PmInputScope, beforeSeq: number | null, registrationId?:string): PmThreadView {
     const rows = this.db.query<PmInputRow, [string, string, string, number | null, number]>(
       'SELECT * FROM pm_inputs WHERE repository_id=?1 AND pm_id=?2 AND repo_key=?3 AND (?4 IS NULL OR seq<?4) ORDER BY seq DESC LIMIT ?5',
     ).all(scope.repository_id, scope.pm_id, scope.repo_key, beforeSeq, 101);
@@ -982,8 +983,10 @@ export class MailboxStore {
     }).reverse();
     const first = this.firstUnsettledPmInput(scope.repository_id);
     const own = first !== null && samePmIdentity(first, scope);
+    const mailbox_route=this.readPmMailboxRoute(scope);
     return {
-      repository_id: scope.repository_id, pm_id: scope.pm_id, thread_id: 'main', mailbox_route: this.readPmMailboxRoute(scope),
+      repository_id: scope.repository_id, pm_id: scope.pm_id, thread_id: 'main', mailbox_route,
+      registered_workers: registrationId!==undefined&&mailbox_route.state==='logical_active'?this.readRegisteredWorkers(scope.repository_id,registrationId):null,
       entries, first_unresolved: own ? this.pmReceipt(first, scope) : null,
       blocked_by_other_identity: first !== null && !own,
       next_before_seq: rows.length > 100 ? page[page.length - 1]!.seq : null,
@@ -1271,6 +1274,16 @@ export class MailboxStore {
       admitted=this.acceptPmInput(scope,pmWorkRequestId(scope.repository_id,work),canonicalize(work),new Date().toISOString())!==null||admitted;
     }
     return admitted;
+  }
+
+  /** Scope verified by the PM route. Only registered logical bindings, never a process/history proof. */
+  private readRegisteredWorkers(repositoryId:string,registrationId:string):PmRegisteredWorkerDirectory {
+    const rows=this.db.query<{thread_id:string},[string]>(
+      "SELECT thread_id FROM assignments WHERE repository_id=? AND role='worker' AND status='active' ORDER BY thread_id LIMIT 101"
+    ).all(repositoryId);
+    return {threads:rows.slice(0,100).map(row=>{
+      return mailboxThreadRef(registrationId,row.thread_id);
+    }),truncated:rows.length>100};
   }
 
   /** Durable current logical worker bindings, not evidence of a running native process. */

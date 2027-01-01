@@ -1242,7 +1242,7 @@ function executeRequest(
         try { verified = await verifiedPmInputScope(registrationId, env, signal); }
         catch { throw new MailboxServiceError('pm_project_unverified'); }
         if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
-        const view = verified.withCurrent(scope => store.readPmThread(scope, before as number | null));
+        const view = verified.withCurrent(scope => store.readPmThread(scope, before as number | null, verified.registration_id));
         if (view === null) throw new MailboxServiceError('pm_project_unverified');
         return view;
       })();

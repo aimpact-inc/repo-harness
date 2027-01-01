@@ -1,6 +1,6 @@
 import { isRecord } from '../evidence/is-record';
 import { parseOperatorRequestId } from '../evidence/idempotency';
-import { PM_CHAT_MAX_QUOTES, PM_CHAT_QUOTE_ID } from './mailbox';
+import { MAILBOX_THREAD_REF_PATTERN, PM_CHAT_MAX_QUOTES, PM_CHAT_QUOTE_ID } from './mailbox';
 import { decodePmBrainIdentity,type PmConfiguredBrain } from './pm-configuration';
 import { isPrivateBoardText, isPublicPmText, publicPmText } from '../security/public-board-text';
 
@@ -186,11 +186,17 @@ export function decodePmMailboxRouteStatus(value: unknown): PmMailboxRouteStatus
   return { state:value.state as PmMailboxRouteStatus['state'], legacy_active:value.legacy_active,
     legacy_queued:value.legacy_queued, legacy_acknowledged:value.legacy_acknowledged };
 }
+/** Only existing mailbox registrations, not native execution or archived history. */
+export interface PmRegisteredWorkerDirectory {
+  readonly threads: readonly { readonly thread_id:string; readonly issue:number|null }[];
+  readonly truncated: boolean;
+}
 export interface PmThreadView {
   readonly repository_id: string;
   readonly pm_id: string;
   readonly thread_id: 'main';
   readonly mailbox_route: PmMailboxRouteStatus;
+  readonly registered_workers: PmRegisteredWorkerDirectory | null;
   readonly entries: readonly PmThreadEntry[];
   readonly first_unresolved: PmInputReceipt | null;
   readonly blocked_by_other_identity: boolean;
@@ -231,12 +237,26 @@ export function decodePmInputReceipt(value: unknown): PmInputReceipt | null {
 
 /** Strict bounded transport projection for native-only readers, not another history store. */
 export function decodePmThreadView(value: unknown): PmThreadView | null {
-  if (!isRecord(value) || !keys(value, 'blocked_by_other_identity,entries,first_unresolved,mailbox_route,next_before_seq,pm_id,repository_id,thread_id')
+  if (!isRecord(value) || !keys(value, 'blocked_by_other_identity,entries,first_unresolved,mailbox_route,next_before_seq,pm_id,registered_workers,repository_id,thread_id')
     || !repositoryId(value.repository_id) || !pmId(value.pm_id) || value.thread_id !== 'main'
     || typeof value.blocked_by_other_identity !== 'boolean' || (value.next_before_seq !== null && !positive(value.next_before_seq))
     || !Array.isArray(value.entries) || value.entries.length > 100) return null;
   const mailbox_route = decodePmMailboxRouteStatus(value.mailbox_route);
   if (mailbox_route === null) return null;
+  let registered_workers: PmRegisteredWorkerDirectory|null = null;
+  if (value.registered_workers !== null) {
+    const directory=value.registered_workers;
+    if(mailbox_route.state!=='logical_active'||!isRecord(directory)||!keys(directory,'threads,truncated')
+      ||typeof directory.truncated!=='boolean'||!Array.isArray(directory.threads)||directory.threads.length>100
+      ||(directory.truncated&&directory.threads.length!==100))return null;
+    const threads: {thread_id:string;issue:number|null}[]=[];
+    for(const worker of directory.threads){
+      if(!isRecord(worker)||!keys(worker,'issue,thread_id')||typeof worker.thread_id!=='string'||!MAILBOX_THREAD_REF_PATTERN.test(worker.thread_id)
+        ||(worker.issue!==null&&!positive(worker.issue))||threads.some(row=>row.thread_id===worker.thread_id))return null;
+      threads.push({thread_id:worker.thread_id,issue:worker.issue});
+    }
+    registered_workers={threads,truncated:directory.truncated};
+  }
   const same = (receipt: PmInputReceipt) => receipt.repository_id === value.repository_id && receipt.pm_id === value.pm_id;
   const entries: PmThreadEntry[] = [];
   let prior = 0;
@@ -256,7 +276,7 @@ export function decodePmThreadView(value: unknown): PmThreadView | null {
   if (value.first_unresolved !== null && (!first || !same(first) || first.state === 'completed' || first.state === 'cancelled')) return null;
   if (value.blocked_by_other_identity && first !== null) return null;
   if (value.next_before_seq !== null && value.next_before_seq !== entries[0]?.receipt.seq) return null;
-  return { repository_id: value.repository_id, pm_id: value.pm_id, thread_id: 'main', mailbox_route, entries,
+  return { repository_id: value.repository_id, pm_id: value.pm_id, thread_id: 'main', mailbox_route, registered_workers, entries,
     first_unresolved: first, blocked_by_other_identity: value.blocked_by_other_identity, next_before_seq: value.next_before_seq as number | null };
 }
 

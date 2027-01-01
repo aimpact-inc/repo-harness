@@ -28,7 +28,7 @@ test('the queue-backed actual PM route binds exact request ID/payload, reads los
           return { ok: false, error: 'mailbox_client_timeout' }; // actual store committed; transport lost the receipt
         }
         if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string, request.expected_payload_sha256 as string | undefined) };
-        if (request.op === 'pm_thread_view') return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null) };
+        if (request.op === 'pm_thread_view') return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null, request.registration_id as string) };
         return { ok: false, error: 'mail_request_invalid' };
       },
     });
@@ -76,7 +76,7 @@ test('the actual operator native read route requires token and never audits/star
     async request(request) {
       requests.push(String(request.op));
       if (request.registration_id !== 'repo_abc') return { ok: false, error: 'mail_request_invalid' };
-      if (request.op === 'pm_thread_view') return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null) };
+      if (request.op === 'pm_thread_view') return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null, request.registration_id as string) };
       if (request.op === 'pm_input_stop') { const target = decodePmStopTarget({ target_request_id: request.target_request_id, expected_seq: request.expected_seq, expected_config_revision: request.expected_config_revision, expected_attempt_id: request.expected_attempt_id })!; return { ok: true, result: store.requestPmStop(scope, target) }; }
       if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string, request.expected_payload_sha256 as string) };
       return { ok: false, error: 'mail_request_invalid' };
@@ -94,7 +94,7 @@ test('the actual operator native read route requires token and never audits/star
       session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:'2027-01-01T00:00:00Z'},randomUUID());
     const response = await post({ [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ thread_id: 'main', mailbox_route:{state:'legacy_reconciliation_pending',legacy_active:1,legacy_queued:0,legacy_acknowledged:0}, entries: [{ receipt: { request_id: id }, prompt: 'owner request' }] });
+    expect(await response.json()).toMatchObject({ thread_id: 'main', registered_workers:null, mailbox_route:{state:'legacy_reconciliation_pending',legacy_active:1,legacy_queued:0,legacy_acknowledged:0}, entries: [{ receipt: { request_id: id }, prompt: 'owner request' }] });
     expect(requests).toEqual(['pm_thread_view']);
     const statusUrl = server.url + '/api/v1/repositories/repo_abc/pm-chat/status';
     const status = (text: string, token = true) => fetch(statusUrl, { method: 'POST',
@@ -152,7 +152,7 @@ test('the CLI uses the actual registered checkout and same audit/queue contract'
         }
         if (request.op === 'pm_input_stop') { const target = decodePmStopTarget({ target_request_id: request.target_request_id, expected_seq: request.expected_seq, expected_config_revision: request.expected_config_revision, expected_attempt_id: request.expected_attempt_id })!; return { ok: true, result: store.requestPmStop(scope, target) }; }
         if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string) };
-        if (request.op === 'pm_thread_view') return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null) };
+        if (request.op === 'pm_thread_view') return { ok: true, result: store.readPmThread(scope, request.before_seq as number | null, request.registration_id as string) };
         return { ok: false, error: 'mail_request_invalid' };
       },
     });

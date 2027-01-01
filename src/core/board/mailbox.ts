@@ -10,6 +10,22 @@ export const ROLES: readonly MailboxSeatRole[] = ['worker', 'orchestrator', 'gat
 /** The only mailbox thread id of the orchestrator role. */
 export const ORCHESTRATOR_THREAD_ID = 'orchestrator';
 
+/** Opaque stable display identity for a logical mailbox Thread, independent of assignments or native executions. */
+export interface MailboxThreadRef {
+  readonly thread_id: string;
+  readonly issue: number | null;
+}
+export const MAILBOX_THREAD_REF_PATTERN = /^thread_[0-9a-f]{32}$/u;
+export function mailboxThreadId(repositoryRegistrationId:string, rawThreadId:string):string {
+  return `thread_${sha256Hex(JSON.stringify(['thread',repositoryRegistrationId,rawThreadId])).slice(0,32)}`;
+}
+export function mailboxThreadRef(repositoryRegistrationId:string, rawThreadId:string):MailboxThreadRef {
+  const issue= /^issue:([1-9]\d*)(?::|$)/u.exec(rawThreadId);
+  const number=issue?Number(issue[1]):null;
+  return {thread_id:mailboxThreadId(repositoryRegistrationId,rawThreadId),issue:number!==null&&Number.isSafeInteger(number)?number:null};
+}
+
+
 /**
  * The sender id and sender session of a Supervisor notice. Assignment ids are random UUIDs, so no seat has this id
  * and a notice never reads as mail from a seat or from the owner.

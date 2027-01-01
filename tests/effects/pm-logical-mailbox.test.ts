@@ -9,6 +9,7 @@ import { authorizeMailboxOperation, decodePmMailInput, type MailboxSeatRole } fr
 import { decodePmThreadView, type PmInputSettlement } from '../../src/core/board/pm-input-result';
 import { buildAskCommand } from '../../src/cli/commands/board/ask';
 import { sha256Hex } from '../../src/core/evidence/sha256';
+import { mailboxThreadRef } from '../../src/core/board/mailbox';
 import { renderAskQuestionMailBody, questionCard, questionFingerprint, questionAnswerMessageId } from '../../src/core/board/attention-inbox/ask-question';
 import { sendPmMessage, inspectPmQuestion, queuePmWorkerNotice, queuePmWorkerNoticeForClaim, answerPmMailQuestion, answerOwnerLogicalQuestion, queueLogicalQuestionAnswer, MailboxServiceError } from '../../src/effects/board/mailbox-service';
 import { answerAskQuestionFromCard, answerAskQuestionInPane, readAskQuestionStore, openAskQuestion, recoverAskQuestions, type AskQuestionMailboxPortV1 } from '../../src/effects/board/attention-inbox/ask-question';
@@ -173,6 +174,38 @@ test('logical route status counts exact old PM records without altering them or 
     expect(decodePmThreadView(store.readPmThread({...fresh,repo_key:'mismatch'},null))?.mailbox_route).toEqual({...normal,state:'identity_mismatch'});
     expect(store.activatePmInbox({...fresh,repo_key:'mismatch'})).toBe(false);
   } finally {store.close();}
+});
+
+test('registered worker directory is bounded project metadata and stable across binding replacement',()=>{
+  const home=mkdtempSync(join(tmpdir(),'rh-worker-directory-')),path=join(home,'mail.sqlite');
+  const registration='repo_0123456789abcdef';
+  let store=new MailboxStore(path);
+  try{
+    const read=(s=scope)=>decodePmThreadView(store.readPmThread(s,null,registration))!.registered_workers;
+    expect(read()).toBeNull();
+    const a=assignment(store,'worker','issue:42'),b=assignment(store,'worker','issue:42:other'),c=assignment(store,'worker','pr:7');
+    assignment(store,'gatekeeper','pr:7');assignment(store,'worker','issue:42','202');
+    expect(store.activatePmInbox(scope)).toBe(true);
+    const want=[mailboxThreadRef(registration,'issue:42'),mailboxThreadRef(registration,'issue:42:other'),mailboxThreadRef(registration,'pr:7')];
+    const first=read()!;
+    expect(first).toEqual({threads:want,truncated:false});
+    expect(first.threads[0]?.thread_id).not.toBe(first.threads[1]?.thread_id);
+    const serialized=JSON.stringify(first);
+    for(const privateValue of [a.assignment_id,a.session_id,b.assignment_id,c.assignment_id,'issue:42:other','pr:7'])expect(serialized).not.toContain(privateValue);
+    expect(read({...scope,repo_key:'changed'})).toBeNull();
+    expect(read({...scope,repository_id:'202'})).toBeNull();
+    assignment(store,'worker','issue:42');
+    expect(read()).toEqual(first);
+    store.close();store=new MailboxStore(path);
+    expect(read()).toEqual(first);
+    for(let i=1;i<=101;i++)assignment(store,'worker','issue:'+String(1000+i));
+    const bounded=read()!;
+    expect(bounded.threads).toHaveLength(100);
+    expect(bounded.truncated).toBe(true);
+    expect(decodePmThreadView({...store.readPmThread(scope,null,registration),registered_workers:{...bounded,truncated:false,threads:[bounded.threads[0],bounded.threads[0]]}})).toBeNull();
+    expect(decodePmThreadView({...store.readPmThread(scope,null,registration),registered_workers:{threads:[{thread_id:'t9876',issue:42}],truncated:false}})).toBeNull();
+    expect(decodePmThreadView({...store.readPmThread(scope,null,registration),registered_workers:{threads:[{...bounded.threads[0],live:true}],truncated:false}})).toBeNull();
+  }finally{store.close();rmSync(home,{recursive:true,force:true});}
 });
 
 test('owner cutover never shadows active legacy PM; only current same-project worker/gatekeeper can send', () => {
