@@ -327,6 +327,14 @@ describe("Desktop direction board", () => {
     await app.waitFor("id:pm-quote-M1");
   });
 
+  test("a drag on the line beside the conversation changes its width", async () => {
+    const app = await openBoard();
+    const width = () => app.layout("id:pm-chat")!.width;
+    const before = width();
+    await app.drag("id:direction-resize-0", { x: -120, y: 0 });
+    expect(Math.round(width() - before)).toBe(120);
+  });
+
   test("shows the work that the PM started and merged, with its instruction", async () => {
     const app = await openBoard("M1", "P2");
     await app.waitFor("id:pm-input");
