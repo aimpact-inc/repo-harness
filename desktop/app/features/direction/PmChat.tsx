@@ -190,7 +190,7 @@ function Quoted(props: Omit<PmChatPanelProps, "tree"> & { readonly id: string; r
     <Card testID={`pm-quote-${props.id}`} size="xs" class="gap-1.5 border-primary">
       <View class="flex-row items-center gap-2">
         <Button size="sm" variant="ghost" class="min-w-0 flex-1 justify-start px-0" onPress={() => props.onSelect(props.id)}>
-          {name()}
+          <Text class="min-w-0 shrink text-sm font-medium text-foreground line-clamp-1">{name()}</Text>
         </Button>
         <Button
           testID={`pm-unquote-${props.id}`}

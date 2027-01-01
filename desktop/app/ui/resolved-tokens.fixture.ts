@@ -43,6 +43,9 @@ export const LIGHT_TOKENS: TokenMap = {
   "rh-accent": "#e8742cff",
   "brand-text": "#a54b15ff",
   "rh-accent-tint": "#fdf0e4ff",
+  memo: "#fff0a0ff",
+  "memo-fold": "#e5cb58ff",
+  "memo-foreground": "#2b2410ff",
   link: "#244c9eff",
 };
 
@@ -84,5 +87,8 @@ export const DARK_TOKENS: TokenMap = {
   "rh-accent": "#f08a3cff",
   "brand-text": "#f08a3cff",
   "rh-accent-tint": "#f08a3c26",
+  memo: "#ebd673ff",
+  "memo-fold": "#b99f38ff",
+  "memo-foreground": "#2b2410ff",
   link: "#9cc3f0ff",
 };

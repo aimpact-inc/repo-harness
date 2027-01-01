@@ -78,6 +78,7 @@ const BODY_PAIRS: readonly Pair[] = [
   ["muted-foreground", "popover"],
   ["muted-foreground", "sidebar"],
   ["brand-text", "rh-accent-tint", "sidebar"],
+  ["memo-foreground", "memo"],
   ["link", "background"],
   ["link", "card"],
   // An `outline` badge's label on a selected `Item` (History's milestone chips).

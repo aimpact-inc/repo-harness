@@ -66,6 +66,9 @@ const SNAPSHOT_TOKENS = [
   "rh-accent",
   "brand-text",
   "rh-accent-tint",
+  "memo",
+  "memo-fold",
+  "memo-foreground",
   "link",
 ] as const;
 

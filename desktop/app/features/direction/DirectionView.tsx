@@ -20,7 +20,6 @@ import {
   EmptyMedia,
   EmptyTitle,
   Icon,
-  Item,
   Markdown,
   Popover,
   ResizablePanel,
@@ -40,6 +39,7 @@ import { layoutBoard, looseEntries, openedAt, pathTo, type PlacedBoard, type Sid
 import { DOT_LINE, dotSize, hasHead, measureBoard } from "./board-measure";
 import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from "./board-sides";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
+import { MemoPaper } from "./MemoPaper";
 import { PmChatPanel } from "./PmChat";
 import { createPmChat, pmChatPorts, pmChatText, type PmChatPorts } from "./pm-chat-api";
 
@@ -420,21 +420,21 @@ function Pin(props: {
   readonly onPress: () => void;
 }) {
   return (
-    <View class="relative pt-1.5">
-      <Item
+    <View class="relative">
+      <MemoPaper marked={props.quoted} />
+      {/* No `Item`: its washes for hover and selection would lie over the paper. */}
+      <View
         testID={props.testID}
-        variant="outline"
-        size="sm"
-        class={cn("flex-col items-start gap-0.5 rounded-none bg-warning-tint pt-3 shadow-sm", props.quoted ? "border-primary" : "border-warning")}
-        selected={props.quoted}
+        role="button"
+        accessible
+        focusable
+        class="min-h-20 gap-0.5 px-4 pb-5 pt-5 focus-visible:ring-2 focus-visible:ring-ring"
+        accessibilityState={{ selected: props.quoted }}
         accessibilityLabel={`${props.head}: ${props.text}`}
         onPress={props.onPress}
       >
-        <Text class="text-xs text-warning-text line-clamp-1">{props.head}</Text>
-        <Text class="text-sm font-medium text-strong line-clamp-3">{props.text}</Text>
-      </Item>
-      <View class="absolute inset-x-0 top-0 items-center">
-        <View class="size-3 rounded-full bg-destructive" />
+        <Text class="text-xs text-memo-foreground line-clamp-1">{props.head}</Text>
+        <Text class="text-sm font-medium text-memo-foreground line-clamp-3">{props.text}</Text>
       </View>
     </View>
   );
@@ -448,7 +448,7 @@ function Pins(props: {
   readonly onSelect: (id: string) => void;
 }) {
   return (
-    <Scroll testID="direction-pins" class="w-60 shrink-0" contentClass="gap-2.5 p-3">
+    <Scroll testID="direction-pins" class="w-60 shrink-0" contentClass="gap-2 p-3">
       <Each of={looseEntries(props.board)} key={({ entry }) => entry.id}>
         {(own) => (
           <View style={{ marginLeft: Math.min(own().depth, 4) * 12 }}>
