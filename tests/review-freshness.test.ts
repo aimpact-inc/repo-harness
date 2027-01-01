@@ -123,7 +123,7 @@ describe('review subject', () => {
     }
   }, 30_000);
 
-  test('excludes regenerated authoritative harness reports from review freshness', () => {
+  test('treats retired harness benchmark reports as ordinary reviewed files', () => {
     const repo = tmpRepo('repo-harness-review-freshness-report');
     try {
       mkdirSync(join(repo, 'evals', 'harness', 'reports'), { recursive: true });
@@ -137,12 +137,8 @@ describe('review subject', () => {
       writeFileSync(join(repo, 'evals', 'harness', 'reports', 'profile-comparison.sha256.json'), '{"binding":2}\n');
       const after = buildReviewSubject(repo, { targetRef: 'HEAD' });
 
-      expect(after.review_subject_sha256).toBe(before.review_subject_sha256);
-      expect(after.excluded_paths).toEqual([
-        'evals/harness/reports/profile-comparison.json',
-        'evals/harness/reports/profile-comparison.md',
-        'evals/harness/reports/profile-comparison.sha256.json',
-      ]);
+      expect(after.review_subject_sha256).not.toBe(before.review_subject_sha256);
+      expect(after.excluded_paths).toEqual([]);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
