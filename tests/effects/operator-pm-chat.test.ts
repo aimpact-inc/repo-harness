@@ -106,7 +106,7 @@ async function start(script: Script) {
   const readDocs = () => ({state:'unavailable',reason:'docs_pending'} as const);
   const readFeatures = () => ({state:'ready' as const,snapshot:{protocol:1 as const,kind:'operator_feature_tree' as const,
     repository_id:world.featureRepo ?? id,collected_at:at,needs:[{id:'direction',name:'See where it goes',journey:[],features:[{
-      id:'pm-chat',name:'Talk with the PM',story:null,scenarios:[],excludes:['releases'],cancelled:null,state:'doing' as const,features:[],
+      id:'pm-chat',name:'Talk with the PM',story:null,scenarios:[],excludes:['releases'],cancelled:null,state:'doing' as const,released:false,package:null,features:[],
     }]}]}});
   const readWork = createPmWorkRead({env,read_github:()=>world.github,read_activity:()=>activity(id,world.fault),run_process:github.run});
   let last: string|null = null;

@@ -16,7 +16,7 @@ function bounds(placed: ReturnType<typeof place>) {
 describe("the layout of the feature tree", () => {
   test("the fixture is a tree that the page takes", () => {
     expect(decodeFeatureTree(structuredCopy(FEATURE_TREE)).needs.length).toBe(3);
-    expect(sumStates(needs.flatMap((need) => need.features))).toEqual({ shipped: 4, waiting: 2, doing: 2, planned: 1, cancelled: 1 });
+    expect(sumStates(needs.flatMap((need) => need.features))).toEqual({ shipped: 4, waiting: 2, doing: 2, planned: 1, unknown: 0, cancelled: 1 });
   });
 
   test("begins with the goal and the needs on both sides", () => {

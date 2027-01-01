@@ -28,6 +28,12 @@ This ADR separates those three state classes at `main@41f46bf2e`, locks the one-
 | **Local Persistent Non-Collaboration Authorities** (Host; **never** disposable scratch) | Host settings, cryptographic/immutable verification gates, admission grants, and unpushed git work | `~/.repo-harness/config.json` (`#seats`) via `globalConfigurationPath` (`src/effects/configuration/global-configuration.ts:19-23`), `readSeatsConfiguration`, and `applySeatsSettings` (`src/effects/board/seats-configuration.ts:129-137,426-448`); `~/.repo-harness/gates/<repo>/acceptance-receipts/` (`AcceptanceReceipt`) keyed by `gatesDirectoryName` (`src/effects/git/repository-identity.ts:70-72`), persisted write-once and verified by digest (`src/effects/review/acceptance-receipt-store.ts:32-34,42-100,291-308`; `src/core/review/acceptance-receipt.ts:49-98`); `~/.repo-harness/` review admission grants under `.repo-harness/gates/<worktree>/review-admissions/<campaign>` (`src/effects/admission/admission-store.ts:36-54,88-180`); I2-protected linked worktrees (`/tmp/<repo>-wt-<slug>`, `src/core/worktree-location.mjs:2`; `src/effects/git/managed-worktree.ts:7-25`) holding dirty files, unpushed commits, owner markers, or unallowlisted ignored local data (`src/effects/board/closeout.ts:130-144,158-180`; `src/effects/state/coordination-worktree-topology.ts:109-146,238-250,357-414,679-737`) |
 | **Local Ephemeral Task Scratch & Telemetry** (Host; disposable, zero collaboration authority) | Uncommitted single-seat drafts, handoff buffers, and sanitized append-only telemetry | `os.tmpdir()/rh-council/<repo-slug>/issue-<n>-<member>.md` (optional `-<qualifier>`) via `defaultCouncilPlanPath` (`src/core/board/planner-consult.ts:46-51`) and `runCouncilConsult` (`src/effects/board/planner-consult.ts:112-127,154-177`); explicit `--manifest` triage JSON files passed to `rh board triage-apply --manifest <path>` (`src/cli/commands/board.ts:391-414`; `src/effects/board/triage-apply.ts:49-61`; `src/core/board/triage-apply.ts:183-308`), staged by `advisor` at `/tmp/rh-triage/<repo>-<parent>.json` (`assets/skills/repo-harness-issue-flow/references/advisor.md:63-68`); `/tmp/repo-harness-seats/<repository-id>/<seat>/` reset state (`handoff.md`, `request.json`, `session.json`, `reset-log.jsonl`, `claim-*`) (`src/core/board/seat-reset.ts:59,78-96`; `src/effects/board/seat-reset-store.ts:82-181`; `src/effects/board/seat-reset.ts:186-229`); sanitized telemetry at `~/.repo-harness/lifecycle/<repository-id>.jsonl` (`src/effects/board/lifecycle-index.ts:88-110`) and `~/.repo-harness/board/attention-*.jsonl` (`src/effects/board/attention-watch.ts:31-33,46-74`) |
 
+Pending local work, mailbox custody and acknowledgments, and unresolved local
+execution or write receipts are persistent local operational authorities until
+settled. A reconstructible BBS read projection is not a second collaboration
+authority. Neither it nor these receipts belongs to disposable scratch merely
+because it is local.
+
 ### 2. Core invariants
 
 1. **Local scratch admission test.** Deleting disposable local scratch loses only uncommitted drafts or local telemetry logs; GitHub collaboration state stays intact. Persistent local authorities (`config.json#seats`, `acceptance-receipts/`, admission grants) and linked worktrees with unpushed commits or unallowlisted ignored local data fail this test and never enter disposable scratch. The board itself (`src/core/board/board.ts:60-63`) is a read-only projection over GitHub and `hc` and never writes back.
@@ -38,7 +44,52 @@ This ADR separates those three state classes at `main@41f46bf2e`, locks the one-
    - `rh publication merge` and `rh board merge` send `mergePullRequest` once (`sendMergeOnce`, `src/effects/publication/merge-executor.ts:619-625`), verify bounded GitHub read-back and squash tree proofs (`proveMerge`, `:547-568`; `proveSquashContent`, `:530-544`), and exit `5` (`merge_outcome_unknown`, `:647-651`) when confirmation fails (`src/effects/board/merge.ts:29-41`).
 3. **Decision A2: keep existing scratch paths.** Keep `os.tmpdir()/rh-council/<repo-slug>/...`, explicit `--manifest` paths, `/tmp/repo-harness-seats/<repository-id>/<seat>/`, and `~/.repo-harness/{lifecycle,board}/`. Do not migrate them into `/tmp/rh-local/`, do not build a unified TTL garbage collector, and do not extend `rh board closeout` (`src/effects/board/closeout.ts:292-300`) to delete council, triage, or seat-reset directories. Those directories key by repository slug, caller-chosen manifest path across a parent batch, or long-lived repository seat (`src/core/board/planner-consult.ts:46-51`; `src/cli/commands/board.ts:393`; `src/core/board/seat-reset.ts:5,59,78`). By contrast, `runBoardCloseout` authorizes cleanup solely from one merged PR and its linked worktree and panes (`src/effects/board/closeout.ts:81-102,158-204`). Deleting council, triage, or seat-reset directories during PR closeout lacks PR-derived ownership proof under I2.
 
-### 3. Recorded deferrals and blocks
+### 3. Independent developer execution domains
+
+The owner clarified on 2027-01-01 (Whiteboard P42) that several developers
+may work on the same GitHub project with wholly separate local RH/Herdr
+execution domains. Each uses and manages only their own machines, subscriptions,
+PM execution, worker sessions, local BBS, mailbox and runtime state. Different
+domains may observe the same project facts; they never synchronize or read one
+another's local BBS, sessions, prompts, machine inventory, quota, credentials,
+worktrees, grants or operational receipts. Sharing a repository does not create
+a shared resource pool, authorize a machine connection or permit remote control.
+
+- One shared project Whiteboard issue and one tracked feature tree describe
+  current product direction and outcomes; do not create separate authoritative
+  copies per developer. Local PMs read the same current canonical product facts,
+  coordinate only their own execution, and communicate across developers only
+  through GitHub Issues, PRs and comments. Unproposed ideas, drafts and private
+  conversation remain local. Only an actually authorized project owner or
+  maintainer decides material changes of product direction. A local PM identity
+  is not the shared product owner or whiteboard writer authority. Propose shared
+  changes through the existing GitHub and PM governance; re-read the exact
+  current source, reconcile concurrent changes, and verify accepted write or PR
+  readback. A comment alone cannot authorize local effects.
+- Shared task coordination uses GitHub repository ID, issue/parent/claim,
+  branch, exact PR head, CI and acceptance evidence. Preserve verified GitHub
+  actor/contributor and provider provenance where available; missing or disputed
+  attribution is unknown, not evidence that a remote worker is local or that a
+  particular human approved it. Respect other active claims and holds. Record a
+  handoff or changed scope at the shared source before acting; reconcile a
+  competing, partial or unknown outcome, never start a second writer on that
+  assumption.
+- The numeric GitHub repository ID is a shared correlation key, not a developer,
+  machine or execution identity. Local access remains attached to the actual
+  registered checkout, authorization and local Supervisor; claims and receipt
+  admission require that exact local execution binding. A same-name machine,
+  branch, session, PM or local registration from another domain grants nothing.
+  Do not expose local paths, keys or private state in shared protocol comments.
+  ADR-0008 owns mailbox lifecycle and ADR-0009 owns configuration scopes.
+
+This boundary does not introduce a cross-developer scheduler, shared runtime
+identity or new approval tier. A shared claim is evidence of coordination, not
+an atomic cross-domain runtime lock. Where the existing local binding cannot
+establish actual ownership, retain the shared fact and leave the local action
+unavailable. The earlier one-way explicit commit and local I2 protections above
+remain in force.
+
+### 4. Recorded deferrals and blocks
 
 - **Local Investigation Run (`board.jsonl` micro-swarm) — deferred.** Defer until `rh board retro` (`src/cli/commands/board.ts:264-300,488-494`; `src/core/board/retro.ts:149-208`) or issue logs record `>= 3` multi-round (`>= 3` hops) cross-seat investigations that `advisor` + `explorer` (`ALLOWED_SEAT_FLEET_ROLES.advisor` at `src/core/board/seats-settings.ts:162`; `SEAT_ACCESS.advisor` at `src/effects/board/seats-configuration.ts:77`) and two-round `rh seats council --qualifier` (`src/cli/commands/seats.ts:620-626`; `src/core/board/planner-consult.ts:46-50`; `src/effects/board/planner-consult.ts:112-125,138`) cannot cover.
 - **In-place Pi worker model switching — blocked.** Blocked until `writerFamily` (`src/core/board/review-rules.ts:415-429`; `src/core/board/board.ts:495`) aggregates all contributing author model families on the head branch instead of reading only `newestProtocolComment` per linked issue (`src/core/board/review-rules.ts:424`) and returning a single `BoardWriterFamily | null` (`:428`). `planReview` (`src/core/board/review.ts:170,190-192,211,220`) uses that single family to select Medium reviewers and check family independence. In-place model switching would drop earlier contributing author families on the branch, unlike `AcceptanceReceipt.author_actual_models` and `modelRelation` (`src/core/review/acceptance-receipt.ts:78,102-109`).

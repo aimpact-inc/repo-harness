@@ -173,19 +173,18 @@ describe("run-skill-evals helpers", () => {
     }
   });
 
-  test("copies the eval 27/28 fixture inputs after the PRD moved to docs/prds", () => {
+  test("copies the active issue-flow eval fixture from docs/prds", () => {
     const manifest = JSON.parse(readFileSync(join(ROOT, "evals", "evals.json"), "utf-8")) as { evals: EvalEntry[] };
     const destination = tempPath("benchmark-eval-fixtures");
     try {
-      for (const id of [27, 28]) {
-        const entry = manifest.evals.find(candidate => candidate.id === id);
-        expect(entry).toBeDefined();
-        copyEvalFixtures(entry!, ROOT, destination);
-        for (const path of entry!.graders.files_exist ?? []) {
-          // The graded response is agent output, not a copied fixture input.
-          if (path === "final-response.md") continue;
-          expect(existsSync(join(destination, path)), `eval ${id} input ${path}`).toBe(true);
-        }
+      const entry = manifest.evals.find(candidate => candidate.id === 27);
+      expect(entry).toBeDefined();
+      copyEvalFixtures(entry!, ROOT, destination);
+      expect(existsSync(join(destination, "docs/prds/20260101-0000-sample-feature.prd.md"))).toBe(true);
+      for (const path of entry!.graders.files_exist ?? []) {
+        // The graded response is agent output, not a copied fixture input.
+        if (path === "final-response.md") continue;
+        expect(existsSync(join(destination, path)), `eval 27 input ${path}`).toBe(true);
       }
     } finally {
       rmSync(destination, { recursive: true, force: true });
