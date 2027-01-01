@@ -5,7 +5,6 @@ import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
 import {
   SLICE_FORMATS,
   SliceError,
-  renderArchitectureSliceHtml,
   renderArchitectureSliceLlms,
   selectArchitectureSlice,
   type SliceFormat,
@@ -133,9 +132,6 @@ export function exportArchitectureSlice(
         break;
       case 'llms-full':
         rendered = renderArchitectureSliceLlms(slice, 'full');
-        break;
-      case 'html':
-        rendered = renderArchitectureSliceHtml(slice);
         break;
       case 'json': {
         rendered = `${JSON.stringify(slice, null, 2)}\n`;
