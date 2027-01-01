@@ -1,6 +1,6 @@
 # verification/acceptance-review 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:077d3d5b9feafcfe9b70ef3592d33d365d91c5837c44dda4e9f538c7724bb1c4" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:27e183dd546e9b5f6de5da27eb23e85645c437485704c097e405ab35f095127a" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.acceptance-review`(kind `capability`)
 > **Matched Prefixes**:`src/core/review/**`、`src/effects/review/**`、`src/cli/commands/review.ts`、`scripts/acceptance-receipt.ts`、`scripts/change-assessment.ts`、`src/effects/admission/admission-store.ts`、`src/effects/admission/admission-source.ts`、`src/effects/admission/issue-goal.ts`、`src/effects/admission/control-admission.ts`、`src/effects/github/issues.ts`、`src/effects/github/policy.ts`
@@ -90,7 +90,7 @@ flowchart LR
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.acceptance-review.primary` | Acceptance Review | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.acceptance-review.primary` | Acceptance Review | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.acceptance-review.primary-cli` | Acceptance Review (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.acceptance-review.primary-core` | Acceptance Review (core) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.acceptance-review.primary-scripts` | Acceptance Review (scripts) | `2–5` 個文件 / `200–500` 行 | 未宣告 |

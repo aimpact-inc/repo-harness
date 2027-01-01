@@ -1,6 +1,6 @@
 # organization/publication 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:df1ba8803f3f74a36cb9493753ea0621e24b7bb203925caf9fe40aadd492410a" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:25825c73b03c814bef91749268b92da86cbbfb7ebba2591efc6259ec4ade1d35" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.publication`(kind `capability`)
 > **Matched Prefixes**:`src/core/publication/**`、`src/effects/publication/**`、`src/cli/commands/publication.ts`、`scripts/release-owner-steps.sh`
@@ -87,7 +87,7 @@ flowchart LR
 
 ### 1.6 架構決策 (ADR)
 
-- [Test budget result contract](../../../adr/ADR-0004-test-budget-result-contract.md) (`ADR-0004-test-budget-result-contract`)
+- [Behavior evidence, not test size telemetry](../../../adr/ADR-0004-test-budget-result-contract.md) (`ADR-0004-test-budget-result-contract`)
 - [GitHub is the sole collaboration authority; local task state commits one-way at explicit checkpoints](../../../adr/ADR-0007-cloud-local-authority-boundary.md) (`ADR-0007-cloud-local-authority-boundary`)
 
 ## 2. P2:端到端數據流

@@ -9,7 +9,7 @@ summary: Spawns supervised children, holds canonical directory locks under the G
 responsibilities:
   - Resolve the account-level repo-harness home from an explicit HOME or USERPROFILE, and refuse a process that sets neither.
   - Spawn the supervisor and the process-group launcher, kill TERM then KILL, and reconcile the receipt with the exit status.
-  - Keep the expensive-run lock while a process group is not confirmed dead.
+  - Keep the expensive-run lock while a process group is not confirmed dead; on platforms without exact group-absence proof, retain the lock rather than infer release from a dead PID.
   - Create lock directories one ancestor at a time and reject symlinks and identity changes.
   - Keep one worktree lifecycle record per directory incarnation in the common Git directory, and read process cwd for sweep and console occupancy checks.
   - Run the shared observation loop: one cycle in flight, the next cycle after the previous one settles, close that aborts the running read, and the published states pending, observed with its observation time, and unavailable with its reason. Each collector passes its own keep rule, so a failed cycle has one defined result per consumer (#2216).

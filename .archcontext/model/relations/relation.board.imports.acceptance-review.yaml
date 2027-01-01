@@ -4,5 +4,5 @@
   "kind": "depends-on",
   "source": "capability.organization.board",
   "target": "capability.verification.acceptance-review",
-  "intent": "Resolve model families for review selection. Use the cosign contract and replay verified decision evidence during review planning."
+  "intent": "Resolve model family metadata and use actual receipt and subject evidence for review planning."
 }

@@ -5,11 +5,10 @@ name: Acceptance Review (core)
 status: active
 parent: capability.verification.acceptance-review
 layer: core
-summary: Pure acceptance review and cosign contracts.
+summary: Pure acceptance review contracts.
 responsibilities:
   - Define the review receipt, model family and session log contracts.
-  - Bind each answer to its request and subject. Check session independence from the initiator and the model family rules for standalone and combined launches.
-  - Keep the cosign answer separate from the review receipt in the launch and response formats.
+  - Bind each answer to its request and subject. Represent model family metadata and verify the exact review receipt subject and admission.
 source:
   include:
     - src/core/review/**

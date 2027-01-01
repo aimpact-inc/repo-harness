@@ -1,6 +1,6 @@
 # runtime-harness/evidence-ledger 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:70bd714d5a8d15330d5c256485e0c0171979608861a07338084b9ebe86a095a9" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:39d1fe6e490bed1802894d309b46b0b2ba42c3cd83fcaf14f0df3de6078bc228" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.evidence-ledger`(kind `capability`)
 > **Matched Prefixes**:`src/core/evidence/**`、`src/effects/evidence/**`
@@ -90,7 +90,7 @@ flowchart LR
 
 ### 1.6 架構決策 (ADR)
 
-- [Test budget result contract](../../../adr/ADR-0004-test-budget-result-contract.md) (`ADR-0004-test-budget-result-contract`)
+- [Behavior evidence, not test size telemetry](../../../adr/ADR-0004-test-budget-result-contract.md) (`ADR-0004-test-budget-result-contract`)
 
 ## 2. P2:端到端數據流
 
