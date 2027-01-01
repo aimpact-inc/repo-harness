@@ -43,12 +43,16 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 | `title` | display | `18` | `600`, `-0.01em` | Drawer, dialog, panel and empty-state titles |
 | page title | display | `20` | `600` | Page heading under the breadcrumb, always `PageHeader` |
 | `heading` | display | `15` | `600` | Card names, group titles, buttons |
-| `body` | sans | `14` | `400` / `500` | Row titles, controls, table cells, nav items |
-| `small` | sans | `13` | `400` | Segmented tabs, row detail, collapsible rows |
+| `body` (`text-body`) | sans | `14` | `400` | The messages of a conversation |
+| `small` (`text-sm`) | sans | `13` | `400` / `500` | Row titles, controls, table cells, nav items, segmented tabs, row detail |
 | `caption` | sans | `12` | `400` | Metadata, times, group names (sentence case) |
 | `code` | mono | `12.5` | `400` | Commands, branches, SHAs, paths |
 | `eyebrow` | mono | `11` | `500`, `+0.12em`, uppercase | English or protocol words only, brand text color |
 | `badge` | mono | `11.5` | `500`, `+0.02em` | Status and event tags |
+
+`nsh.json` (`tailwind.fontSize`) sets `text-sm` and `text-body`, so the kit and every screen take them from one place.
+
+The user changes the text size with `mod+plus`, `mod+minus` and `mod+0`, or in the `View` menu: `80`, `90`, `100`, `110` or `125` percent (`app/theme/zoom.ts`). It scales the text and the terminals, not the spacing and the icons, and the device keeps the choice. At `100` percent the text follows the text size of the system. The footer wraps when the quota has no room beside the two buttons.
 
 ## 3. Spacing, Layout & Density
 

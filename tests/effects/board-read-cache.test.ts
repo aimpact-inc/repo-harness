@@ -18,7 +18,6 @@ import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
 import { supervisorObservationCollector, type SupervisorParentObservation } from '../../src/effects/board/supervisor';
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { registerRepoHarnessRepo } from '../../src/effects/repo-registry';
-import { attentionHostPorts } from '../../src/effects/terminal/herdr-board-ports';
 import type { PullRequestReadinessV2 } from '../../src/core/publication/merge-readiness';
 import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture, profileEnv } from '../helpers/board-rest-fixture';
 import { compileNativeTestExecutable } from '../helpers/native-executable';
@@ -113,7 +112,7 @@ test('Supervisor composition publishes scoped questions and service counts, then
       boundary: 'ordinary', question: 'private choice', choices: [], created_at,
     }));
     writeFileSync(path, JSON.stringify({ protocol: ASK_QUESTION_STORE_PROTOCOL, kind: ASK_QUESTION_STORE_KIND, questions }));
-    const inner = supervisorComposition({ ...host, liveChildParents: unavailable }, attentionHostPorts({ env }));
+    const inner = supervisorComposition({ ...host, liveChildParents: unavailable });
     // Read the actual published cache directly; no legacy restart reader is needed.
     let service!: StartedMailboxService;
     let cache!: BbsCache;

@@ -5,16 +5,15 @@ import type { OperatorWriteFailure } from "../../api/write-result";
 import { refusalText } from "../../api/refusal-text";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Alert, AlertDescription, AlertTitle, Card, CardHeader, CardTitle, Input, Button } from "../../ui";
-import { pollBoardCache } from "../board/board-api";
+import type { QuestionFeedView, QuestionFeedScope } from "./question-feed";
 import { CardView } from "../cards/CardView";
-import { answerQuestion, answerLogicalQuestion, fetchQuestions } from "./questions-api";
+import { answerQuestion, answerLogicalQuestion } from "./questions-api";
 
 export interface QuestionsSectionProps {
-  readonly origin: string | null;
   readonly repositoryId: string | null;
   /** Only the questions of this issue, without the note on a failed read. */
   readonly issue?: number;
-  readonly refreshTick: number;
+  readonly questions: QuestionFeedView;
 }
 
 /** A card whose answer the service returned in this view. */
@@ -49,37 +48,22 @@ function failureText(failure: OperatorWriteFailure): string {
  * the terminal pane that can answer it. No open question renders nothing.
  */
 export function QuestionsSection(props: QuestionsSectionProps) {
-  const open = signal<readonly DecisionPromptCardV1[]>([]);
-  const readFailed = signal(false);
   const settled = signal<Readonly<Record<string, SettledCard>>>({});
   const failures = signal<Readonly<Record<string, QuestionFailure>>>({});
-  const reread = signal(0);
   let shownRepositoryId: string | null = null;
+  let shownScope: QuestionFeedScope | null = null;
 
   effect(() => {
-    const origin = props.origin;
-    const repositoryId = props.repositoryId;
-    const _tick = props.refreshTick;
-    const _reread = reread();
-    if (repositoryId !== shownRepositoryId) {
-      shownRepositoryId = repositoryId;
-      batch(() => {
-        open.set([]);
-        readFailed.set(false);
-        settled.set({});
-        failures.set({});
-      });
+    const repositoryId=props.repositoryId,scope=props.questions.scope();
+    if (repositoryId !== shownRepositoryId || scope !== shownScope) {
+      shownRepositoryId=repositoryId;
+      shownScope=scope;
+      batch(()=>{settled.set({});failures.set({});});
     }
-    if (origin === null || repositoryId === null) return;
-    return pollBoardCache((signal) => {
-      void fetchQuestions(origin, repositoryId, signal).then((answer) => {
-        if (signal.aborted) return;
-        const { issue } = props;
-        if (answer.ok) open.set(answer.data.questions.filter((card) => issue === undefined || card.issue === issue));
-        readFailed.set(!answer.ok && issue === undefined);
-      });
-    });
   });
+  const observation=()=>props.repositoryId===null?undefined:props.questions.rows().get(props.repositoryId);
+  const readFailed=()=>observation()?.state==="unavailable"&&props.issue===undefined;
+  const open=()=> (observation()?.cards ?? []).filter(card=>props.issue===undefined||card.issue===props.issue);
 
   // A read that started before an answer still lists its question as open, so the settled card wins.
   const cards = computed<readonly DecisionPromptCardV1[]>(() => {
@@ -94,12 +78,12 @@ export function QuestionsSection(props: QuestionsSectionProps) {
 
   const submit = async (card:DecisionPromptCardV1, decision:LogicalQuestionDecision) => {
     const questionId=card.question_id;
-    const repositoryId = props.repositoryId;
-    if (repositoryId === null) return;
+    const repositoryId = props.repositoryId, scope=props.questions.scope();
+    if (repositoryId === null || scope===null || !scope.registered.includes(repositoryId)) return;
     const answer=card.delivery==='pm_inbox'?await answerLogicalQuestion(repositoryId,questionId,questionFingerprint(card),decision)
       :'choice_id' in decision?await answerQuestion(repositoryId,questionId,decision.choice_id):null;
     if(answer===null)return;
-    if (repositoryId !== shownRepositoryId) return;
+    if (repositoryId !== shownRepositoryId || repositoryId !== props.repositoryId || scope!==shownScope || scope!==props.questions.scope()) return;
     if (answer.state === "ok") {
       const { card, outcome, delivery } = answer.value;
       settled.update((current) => ({ ...current, [questionId]: { card, already: outcome === "already_answered", delivery } }));
@@ -110,7 +94,7 @@ export function QuestionsSection(props: QuestionsSectionProps) {
         ...current,
         [questionId]: { attempt: (current[questionId]?.attempt ?? 0) + 1, text: failureText(answer) },
       }));
-      reread.update((count) => count + 1);
+      props.questions.reload(repositoryId);
     });
   };
 

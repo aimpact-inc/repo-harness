@@ -52,7 +52,7 @@ async function openShell(
       [`${ORIGIN}/api/v1/runtime/status`]: { body: TERMINALS },
       ...Object.fromEntries(Object.entries(replies).map(([path, body]) => [`${ORIGIN}/api/v1/${path}`, { body }])),
       // Longer than the poll of Home.
-      ...(slow ? { [`${ORIGIN}/api/v1/${slow}`]: { delay: 40_000, body: {} } } : {}),
+      ...(slow ? { [`${ORIGIN}/api/v1/${slow}`]: { delay: 40_000, body: slow === "dev-activity" ? activity() : {} } } : {}),
     },
     modules: {
       "repo-harness-native": {
@@ -94,6 +94,25 @@ const breadcrumb = (app: App) => app.texts().slice(0, 2);
 const says = (app: App, id: string, text: string) => app.shows(`id:${id} >> text:${text}`);
 
 describe("Sidebar", () => {
+  test("the zoom shortcuts change the text size between its limits, and back to normal", async () => {
+    const app = await openShell(HOME_BOARD);
+    const height = () => app.layout(`id:header-repository >> text:${app.texts()[0]!}`)!.height;
+    const normal = height();
+    await app.keyboard.press("mod+minus");
+    await app.waitUntil(() => height() < normal);
+    await app.keyboard.press("mod+0");
+    await app.waitUntil(() => height() === normal);
+    await app.keyboard.press("mod+plus");
+    await app.waitUntil(() => height() > normal);
+    const larger = height();
+    await app.keyboard.press("mod+shift+plus");
+    await app.waitUntil(() => height() > larger);
+    for (let press = 0; press < 4; press += 1) await app.keyboard.press("mod+plus");
+    await app.waitUntil(() => Math.abs(height() / normal - 1.25) < 0.05);
+    await app.keyboard.press("mod+0");
+    await app.waitUntil(() => height() === normal);
+  });
+
   test("lists each repository with one short state, the waiting one first, and counts the waits on the conversation and the Dock", async () => {
     const dock: string[] = [];
     const app = await openShell(HOME_BOARD, { dock });
@@ -176,6 +195,43 @@ describe("Sidebar", () => {
     expect(app.texts()).toContain("hc server restart");
   });
 
+  test("Home and current project share one question read before the delayed Dev Activity reply; a later poll is not a duplicate",async()=>{
+    const id="shared-question";
+    const card=questionCard(createAskQuestion({question_id:id,repository_id:"77",thread_id:"fixture",issue:213,
+      question:"Shared observed question",boundary:"ordinary",choices:[{id:"yes",label:"Yes"}],created_at:"2026-12-20T03:15:00Z"}));
+    const board={...HOME_BOARD,owner_waits:[HOME_BOARD.owner_waits[0]!,{...HOME_BOARD.owner_waits[1]!,id:sha256Hex(id)}]};
+    const app=await openShell(board,{options:STILL_CLOCK,slow:"dev-activity",replies:{[`repositories/${SECOND}/questions`]:{protocol:1,kind:"operator_questions",repository_id:SECOND,questions:[card]}}});
+    const reads=()=>app.requests().filter(request=>request.url.endsWith(`/repositories/${SECOND}/questions`)).length;
+    // Default Progress also renders answer cards; it must consume the same app-owned read.
+    await app.waitFor(`id:question-${id}`);expect(reads()).toBe(1);
+    await app.press("id:nav-item-home");await app.waitFor("text:Shared observed question");
+    expect(reads()).toBe(1);
+    await app.clock!.runFor(3_001);await app.waitUntil(()=>reads()===2);expect(reads()).toBe(2);
+  });
+
+  test("an old host registry response cannot replace a newer host observation",async()=>{
+    const replaced="http://127.0.0.1:43211";
+    const registry=(repositories:readonly object[])=>({protocol:1,kind:"operator_repositories",repositories,stale_registrations:0});
+    const app=await open("../test-entries/RegistryRefreshEntry.tsx",{
+      ...STILL_CLOCK,platform:"macos",width:800,height:600,
+      network:{
+        [`${ORIGIN}/api/v1/repositories`]:{delay:40_000,body:registry([REPOSITORIES[1]!])},
+        [`${ORIGIN}/api/v1/dev-activity`]:{body:homeActivity(Date.now())},
+        [`${replaced}/api/v1/repositories`]:{body:registry([REPOSITORIES[0]!])},
+        [`${replaced}/api/v1/dev-activity`]:{delay:40_000,body:homeActivity(Date.now())},
+      },
+    });
+    await app.press("id:registry-old");
+    await app.waitUntil(()=>app.requests().some(request=>request.url===`${ORIGIN}/api/v1/repositories`));
+    await app.press("id:registry-new");
+    await app.waitFor(`text:new:${SECOND}`);
+    expect(app.texts()).toContain("registry settled");
+    await app.clock!.runFor(40_001);
+    await app.waitFor("text:refresh settled");
+    expect(app.texts()).toContain(`new:${SECOND}`);
+    expect(app.texts()).not.toContain(`old:${FIRST}`);
+  });
+
   test("the footer shows what is left of the week at each maker, and a press opens the quota area", async () => {
     const weekly = (used: number, state: string) => ({
       window: "weekly", window_minutes: 10080, used_percent: used, resets_at: "2026-12-24T00:00:00.000Z",
@@ -225,6 +281,21 @@ describe("Sidebar", () => {
     await app.waitFor(`label:${bound} · ${zh("rail.quota.observedAt", { time: observedAt })}`);
     expect(says(app, "rail-quota-claude", "–")).toBe(true);
     expect(says(app, "rail-quota-codex", "–")).toBe(true);
+  });
+
+  test("the widest quota numbers stay inside the sidebar at each text size", async () => {
+    const weekly = { window: "weekly", window_minutes: 10080, used_percent: 0, resets_at: "2026-12-24T00:00:00.000Z", elapsed_percent: null, pace: null, state: "unknown", reason: "reading older than 30 min" };
+    const app = await openShell(HOME_BOARD, { replies: { quota: {
+      protocol: "repo-harness.quota.v1", read_at: "2026-12-20T03:15:00.000Z",
+      accounts: [["claude", "claude_capture_file"], ["chatgpt", "codex_app_server"], ["agy_gemini", "agy_usage"]].map(([account, source]) =>
+        ({ account, source, observed_at: "2026-12-20T02:15:00.000Z", state: "unknown", reason: "reading older than 30 min", windows: [weekly] })),
+    } } });
+    const edge = () => { const box = app.layout("id:rail-quota-antigravity")!; return box.x + box.width; };
+    await app.waitFor("id:rail-quota-antigravity >> text:≤100%");
+    expect(edge()).toBeLessThanOrEqual(256);
+    for (let press = 0; press < 3; press += 1) await app.keyboard.press("mod+plus");
+    await app.waitUntil(() => app.layout("id:rail-quota-antigravity")!.width > 60);
+    expect(edge()).toBeLessThanOrEqual(256);
   });
 
   test("a new wait is announced one time, and what waited at the first report of a repository is not", async () => {

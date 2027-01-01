@@ -1,6 +1,5 @@
 import type { BlockRecovery } from '../block-recovery';
 import {
-  type CodegraphRetirementHost,
   type FileBaseline,
   type FileFormat,
   type FileRecord,
@@ -275,13 +274,7 @@ export interface HostConfigGate {
    * a revert never removes or restores the whole file.
    */
   releaseFragments(path: string, owner: string, selectors: readonly string[]): void;
-  /**
-   * Record durable per-host proof in the ledger that the one-shot CodeGraph
-   * host-config retirement ran for `host` in `release`. Requires an active
-   * host-config file transaction so rollback leaves no marker. Returns `true`
-   * when written and `false` when the host already carries a marker.
-   */
-  recordCodegraphRetired(host: CodegraphRetirementHost, release: string, options?: { readonly at?: string }): boolean;
+
 }
 
 /** One write of a revert and the ledger change that it makes. */

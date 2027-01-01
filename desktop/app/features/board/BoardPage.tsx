@@ -49,6 +49,7 @@ import {
   type StatusTone,
 } from "../../ui";
 import { QuestionsSection } from "../questions/QuestionsSection";
+import type { QuestionFeedView } from "../questions/question-feed";
 import {
   BOARD_STAGES,
   boardListRepository,
@@ -135,6 +136,7 @@ export interface BoardPageProps {
   readonly selectedRepoId: string | null;
   readonly origin: string | null;
   readonly refreshTick: number;
+  readonly questions: QuestionFeedView;
   readonly onOpen: (next: WorkspaceLocation) => void;
   readonly initialParents?: BoardParentsRead;
   readonly initialSeats?: BoardSeatsRead;
@@ -271,7 +273,7 @@ export function BoardPage(props: BoardPageProps) {
     <Scroll testID="board-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <PageHeader title={t("nav.board")} />
 
-      <QuestionsSection origin={props.origin} repositoryId={activeRepoId()} refreshTick={props.refreshTick} />
+      <QuestionsSection repositoryId={activeRepoId()} questions={props.questions} />
 
       <If when={place() === null}>
         <Tabs value={view()} onValueChange={(next) => view.set(next === "campus" || next === "line" ? next : "list")}>
