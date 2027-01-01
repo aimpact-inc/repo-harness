@@ -135,6 +135,23 @@ describe('seat quota routing', () => {
     expect(decodeAgyUsage(`Gemini Models\t${row}\n`, new Date(NOW).toISOString())).toBeNull();
   });
 
+  test('agy disables the five-hour limit of a pool without weekly quota, and the other pool keeps its reading', () => {
+    const observedAt = new Date(NOW).toISOString();
+    const reset = new Date(NOW + 48 * HOUR).toISOString();
+    const readings = decodeAgyUsage([
+      `Gemini Models\tWeekly Limit Remaining\t6%\t${reset}`,
+      `Gemini Models\tFive Hour Limit Remaining\t94%\t${new Date(NOW + 2 * HOUR).toISOString()}`,
+      `Claude and GPT models\tWeekly Limit Remaining\t0%\t${reset}`,
+      'Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t',
+    ].join('\n'), observedAt);
+    expect(readings).not.toBeNull();
+    expect(buildQuotaReport(Object.values(readings!), NOW).accounts).toMatchObject([
+      { account: 'agy_gemini', windows: [{ window: 'weekly', used_percent: 94 }, { window: '5h', used_percent: 6 }] },
+      { account: 'agy_other', state: 'exhausted', windows: [{ window: 'weekly', used_percent: 100 }, { window: '5h', state: 'absent' }] },
+    ]);
+    expect(decodeAgyUsage('Gemini Models\tWeekly Limit Remaining\tdisabled\t', observedAt)).toBeNull();
+  });
+
   test('an exhausted agy five-hour window keeps its reset when its weekly row is missing', () => {
     const observedAt = new Date(NOW).toISOString();
     const resetsAt = new Date(NOW + 2 * HOUR).toISOString();

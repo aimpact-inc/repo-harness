@@ -29,6 +29,6 @@ export function EnvironmentWorkspace(props: EnvironmentPageProps & { readonly ac
     <EnvironmentPage snapshot={props.snapshot} loading={props.loading} failedReason={props.failedReason}
       refreshFailed={props.refreshFailed} repository={props.repository} staleRegistrations={props.staleRegistrations}
       origin={props.origin} refreshTick={props.refreshTick} onOpenTools={props.onOpenTools}
-      agentsForm={agents} seatsForm={seats} seatOverrides={overrides} chat={chat} />
+      agentsForm={agents} seatsForm={seats} seatOverrides={overrides} quota={props.quota} place={props.place} chat={chat} />
   </If>;
 }

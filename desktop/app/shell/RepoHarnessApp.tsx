@@ -1,5 +1,5 @@
 import { CodeDock, type DockCommands } from "../features/conversation/code-dock";
-import { cleanup, computed, effect, signal, View } from "nsh";
+import { cleanup, computed, effect, signal, untracked, View } from "nsh";
 import { Application } from "nsh/desktop";
 import { OperatorHost, type HostStatus } from "repo-harness-native";
 import { createOperatorStore } from "../api/client";
@@ -9,6 +9,7 @@ import { installApplicationMenu } from "../desktop/menu";
 import { StartupErrorView } from "../desktop/StartupErrorView";
 import { createOpenProjects } from "./ChatList";
 import { createThreadFacts } from "../features/conversation/thread-facts";
+import { createQuotaController } from "../features/board/quota-api";
 import { createHomeFeed } from "../features/home/home-feed";
 import { hydrateOperatorLocale, localeFromSystemLanguage, t } from "../i18n";
 import { hydrateThemePreference } from "../theme/theme";
@@ -17,7 +18,6 @@ import { showNativeActionFailure } from "./native-action-failure";
 import { createRailCollapseController, NavRail } from "./NavRail";
 import { OperatorHeader } from "./OperatorHeader";
 import { currentRepository } from "./repository";
-import { createTerminalWatch } from "./terminal-watch";
 import { WorkspaceHost } from "./WorkspaceHost";
 import { BrandMark } from "../components/BrandMark";
 
@@ -29,6 +29,8 @@ setUiStrings(() => ({
 }));
 
 const DEV_ACTIVITY_POLL_MS = 60_000;
+const QUOTA_POLL_MS = 5 * 60_000;
+const QUOTA_RETRY_MS = 30_000;
 
 export interface AppControllerProps {
   readonly statusOverride?: HostStatus;
@@ -45,14 +47,24 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
   const status = () =>
     props.statusOverride !== undefined ? props.statusOverride : hostStatus();
   const origin = computed(() => status().origin ?? null);
-  const version = computed(() => status().version ?? null);
   const home = createHomeFeed({
     origin,
     refreshTick: store.refreshTick,
     repositories: () => (store.repositoriesError() === null ? store.repositories() : null),
     devActivity: store.devActivity,
   });
-  const terminalsLost = createTerminalWatch({ origin, refreshTick: store.refreshTick });
+  // One reader for the sidebar and Environment: the service refuses a second read at the same time.
+  const quota = createQuotaController(origin, origin);
+  // A refresh keeps the read that runs. The console refreshes right after it starts, and a new read would be refused then.
+  effect(() => {
+    store.refreshTick();
+    untracked(quota.refresh);
+  });
+  effect(() => {
+    if (origin() === null) return;
+    const timer = setTimeout(quota.refresh, quota.view().kind === "ready" ? QUOTA_POLL_MS : QUOTA_RETRY_MS);
+    return () => clearTimeout(timer);
+  });
 
   const projects = createOpenProjects(store);
   const threads = createThreadFacts({
@@ -213,12 +225,13 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                   onRefresh={refreshData}
                 />
                 <View class="flex-1 flex-row min-h-0">
-                  <NavRail store={store} rail={rail} home={home()} projects={projects} chats={threads.of} terminalsLost={terminalsLost()} version={version()} />
+                  <NavRail store={store} rail={rail} home={home()} projects={projects} chats={threads.of} quota={quota} />
                   <WorkspaceHost
                     store={store}
                     origin={origin()}
                     home={home()}
                     threads={threads.selected()}
+                    quota={quota}
                     onChooseEditor={handleChooseEditor}
                     onRefresh={refreshData}
                   />
