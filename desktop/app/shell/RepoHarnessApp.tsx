@@ -1,3 +1,4 @@
+import { CodeDock, type DockCommands } from "../features/conversation/code-dock";
 import { cleanup, computed, effect, signal, View } from "nsh";
 import { Application } from "nsh/desktop";
 import { OperatorHost, type HostStatus } from "repo-harness-native";
@@ -39,6 +40,7 @@ export interface AppControllerProps {
 
 export function RepoHarnessApp(props: AppControllerProps = {}) {
   const store = createOperatorStore();
+  const dock = signal<DockCommands | null>(null);
   const rail = createRailCollapseController();
   const hostStatus = signal<HostStatus>(
     props.statusOverride ?? OperatorHost.status(),
@@ -247,27 +249,29 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
               </View>
             }
           >
-            <View testID="console-shell" class="flex-1 flex-col bg-background">
-              <OperatorHeader
-                store={store}
-                rail={rail}
-                origin={origin()}
-                home={home()}
-                onRefresh={refreshData}
-              />
-              <View class="flex-1 flex-row min-h-0">
-                <NavRail store={store} rail={rail} home={home()} projects={projects} chats={threads.of} terminalsLost={terminalsLost()} version={version()} />
-                <WorkspaceHost
+            <CodeDock.Provider value={dock}>
+              <View testID="console-shell" class="flex-1 flex-col bg-background">
+                <OperatorHeader
                   store={store}
+                  rail={rail}
                   origin={origin()}
                   home={home()}
-                  threads={threads.selected()}
-                  questions={questionViews}
-                  onChooseEditor={handleChooseEditor}
                   onRefresh={refreshData}
                 />
+                <View class="flex-1 flex-row min-h-0">
+                  <NavRail store={store} rail={rail} home={home()} projects={projects} chats={threads.of} terminalsLost={terminalsLost()} version={version()} />
+                  <WorkspaceHost
+                    store={store}
+                    origin={origin()}
+                    home={home()}
+                    threads={threads.selected()}
+                    questions={questionViews}
+                    onChooseEditor={handleChooseEditor}
+                    onRefresh={refreshData}
+                  />
+                </View>
               </View>
-            </View>
+            </CodeDock.Provider>
           </If>
         }
       >

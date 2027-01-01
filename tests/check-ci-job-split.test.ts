@@ -569,6 +569,19 @@ describe('single affected verification and daily fallback', () => {
     const coverage = await analyzeAffectedTests([...evidence.keys(), deletedSource, changed], sources, [], previous);
     expect(coverage.retired.sort()).toEqual([...evidence.keys()].sort());
     expect(coverage.uncovered).toEqual([deletedSource, changed]);
+  });
+
+  test('deleted TLA+ specifications are retired; deleted scripts under specs/tla/ still fail closed', async () => {
+    const specs = ['specs/tla/ShipCloseoutClaim.tla', 'specs/tla/ShipCloseoutClaim.cfg'];
+    const deletedSource = 'specs/tla/helper.ts';
+    const previous = new Map<string, string>([
+      ['specs/tla/ShipCloseoutClaim.tla', '---- MODULE ShipCloseoutClaim ----\n====\n'],
+      ['specs/tla/ShipCloseoutClaim.cfg', 'SPECIFICATION Spec\n'],
+      [deletedSource, 'export {}\n'],
+    ]);
+    const coverage = await analyzeAffectedTests([...specs, deletedSource], new Map(), [], previous);
+    expect(coverage.retired.sort()).toEqual([...specs].sort());
+    expect(coverage.uncovered).toEqual([deletedSource]);
   }, 30_000);
 
   test('dependency manifests select every test without hiding another unknown path', async () => {

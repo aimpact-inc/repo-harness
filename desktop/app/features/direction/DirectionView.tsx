@@ -795,7 +795,7 @@ function Board(props: {
             <Alert testID="direction-broken" variant="warning">
               <AlertTitle>{t("direction.broken.title")}</AlertTitle>
               <AlertDescription>
-                <Text class="font-mono text-xs">{why()}</Text>
+                <Text class="font-mono text-xs text-foreground">{why()}</Text>
               </AlertDescription>
             </Alert>
           )}

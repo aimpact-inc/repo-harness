@@ -16,7 +16,7 @@ import { joinBoardParents, type BoardParentV1 } from "@rh/core/board/board-snaps
 import { primaryPullRequest } from "@rh/core/board/pull-requests";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY } from "../../theme/fonts";
+import { PageHeader } from "../../components/PageHeader";
 import { CommandLine } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
 import {
@@ -127,17 +127,6 @@ function SeatsUnavailableBanner(props: { readonly reason: BoardParentsReason }) 
       <AlertDescription>{t(`board.reason.${props.reason}` as OperatorMessageKey)}</AlertDescription>
       <CommandLine command={SKILL_UPDATE_COMMAND} />
     </Alert>
-  );
-}
-
-function BoardHeader() {
-  return (
-    <View class="gap-4">
-      <Text class="text-xl font-semibold text-foreground" style={{ fontFamily: FONT_DISPLAY }}>
-        {t("nav.board")}
-      </Text>
-      <ItemSeparator />
-    </View>
   );
 }
 
@@ -282,7 +271,7 @@ export function BoardPage(props: BoardPageProps) {
   const now = () => Date.now();
   return (
     <Scroll testID="board-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <BoardHeader />
+      <PageHeader title={t("nav.board")} />
 
       <QuestionsSection repositoryId={activeRepoId()} questions={props.questions} />
 

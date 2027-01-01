@@ -88,7 +88,7 @@ function OpenConversation(props: ConversationPageProps) {
 /** The conversation of one registered repository. Without a user's request it offers one and asks for no grant. */
 export function ConversationPage(props: ConversationPageProps) {
   return (
-    <View testID="conversation-page" class={props.code ? "min-h-0 flex-1 bg-background p-3" : "min-h-0 flex-1 bg-background px-8 pt-6 pb-4"}>
+    <View testID="conversation-page" class={props.code ? "min-h-0 flex-1 bg-background" : "min-h-0 flex-1 bg-background px-8 pt-6 pb-4"}>
       <If when={props.openedRepositoryId !== null}>
         <OpenConversation {...props} />
       </If>

@@ -10,7 +10,12 @@ export interface HostMatrixCell {
   readonly label: string;
 }
 
-const COLUMN = "w-20 shrink-0 items-center";
+const COLUMN = "w-24 shrink-0 items-start";
+
+const PROBLEM_INK: Readonly<Partial<Record<StatusTone, string>>> = {
+  warning: "text-warning-text",
+  destructive: "text-danger-text",
+};
 
 /** The host names over the columns of the `HostMatrixRow`s below, with the title of that group when there are several. */
 export function HostMatrixHead(props: { readonly title?: string; readonly mono?: boolean; readonly hosts: readonly SetupHost[] }) {
@@ -40,17 +45,13 @@ export function HostMatrixHead(props: { readonly title?: string; readonly mono?:
   );
 }
 
-/**
- * One item with its state on each host. A cell is a mark alone, so the columns stay in line; `problems` says in words
- * what the marks cannot.
- */
+/** One item with its state on each host. A state that needs work says so in words beside its mark; the others are a mark alone. */
 export function HostMatrixRow(props: {
   readonly testID?: string;
   readonly name: string;
   /** Words beside the name, such as a model. */
   readonly tag?: string;
   readonly detail?: string;
-  readonly problems?: readonly string[];
   readonly hosts: readonly SetupHost[];
   readonly cell: (host: SetupHost) => HostMatrixCell;
 }) {
@@ -68,9 +69,6 @@ export function HostMatrixRow(props: {
           <If when={props.detail}>
             {(detail) => <Text class="text-xs text-muted-foreground line-clamp-1">{detail()}</Text>}
           </If>
-          <Each of={props.problems ?? []} key={(problem) => problem}>
-            {(problem) => <Text class="text-xs text-warning-text">{problem()}</Text>}
-          </Each>
         </View>
         <Each of={props.hosts} key={(host) => host}>
           {(host) => {
@@ -81,9 +79,12 @@ export function HostMatrixRow(props: {
                   <View
                     role="image"
                     accessibilityLabel={`${t(`setup.host.${host()}`)}: ${cell().label}`}
-                    class="size-6 items-center justify-center"
+                    class="h-6 max-w-full flex-row items-center gap-1.5"
                   >
                     <StatusMark tone={cell().tone} />
+                    <If when={PROBLEM_INK[cell().tone]}>
+                      {(ink) => <Text class={`min-w-0 shrink text-xs line-clamp-1 ${ink()}`}>{cell().label}</Text>}
+                    </If>
                   </View>
                 </Tooltip>
               </View>
