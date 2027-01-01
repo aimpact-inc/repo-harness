@@ -2,7 +2,7 @@
 
 This file holds review data. It is not a fleet role.
 
-The gatekeeper and any code review read this file before review. Find the row for the PR's producer. Run its named checks in addition to the review that the diff's tier selects.
+Reviewers read this file before review. Find the row for the PR's producer. Run its named checks in addition to the review that the diff's tier selects.
 
 A row adds checks. It never raises or lowers the review tier. A finding from a named check is a normal finding under the current tier. A clean named check does not make a PASS. A row never blocks a merge by itself.
 

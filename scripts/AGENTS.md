@@ -8,7 +8,7 @@ Keep this file focused on the local contract for this primary functional block.
 - Capability ID: `workflow-engine-inspection-migration`
 - Domain: `workflow-engine`
 - Name: `inspection-migration`
-- Primary prefix: `references/migration-guide.md`
+- Primary prefix: `scripts/inspect-project-state.ts`
 - Architecture module: `docs/architecture/modules/workflow-engine/inspection-migration.md`
 
 ## Positioning
@@ -17,7 +17,7 @@ Inspects repository state and executes explicit initialization or migration plan
 
 ## Source Map
 
-- Primary prefix: `references/migration-guide.md` (entrypoint)
+- Primary prefix: `scripts/inspect-project-state.ts` (entrypoint)
 - Architecture module: `docs/architecture/modules/workflow-engine/inspection-migration.md` (design-source)
 
 ## Refresh Hints
@@ -32,7 +32,7 @@ Inspects repository state and executes explicit initialization or migration plan
 - id: `capability.workflow-engine.inspection-migration`
 - kind: `capability`
 - summary: Inspects repository state and executes explicit initialization or migration plans.
-- source.include: `references/migration-guide.md`, `references/tech-stacks.md`, `scripts/inspect-project-state.ts`, `scripts/init-project.sh`, `scripts/lib/**`, `scripts/AGENTS.md`, `scripts/CLAUDE.md`
+- source.include: `references/tech-stacks.md`, `scripts/inspect-project-state.ts`, `scripts/init-project.sh`, `scripts/lib/**`, `scripts/AGENTS.md`, `scripts/CLAUDE.md`
 - extensions.lspProfile: `typescript-lsp`
 - extensions.verification: `bun run test:files tests/migration-script.test.ts tests/init-project.settings.runtime.test.ts tests/workflow-contract.test.ts`, `bun src/cli/index.ts init --repo . --dry-run`
 - extensions digest: sha256:92583c5ca14f4a93ec7d676c5f2f13ed6ce2c72ae5834f1ac63d32a9247cd8cf

@@ -235,8 +235,8 @@ Completion and cleanup helpers remain for existing records.
 rh ask "Ship with the guard?" --boundary ordinary --choice yes=Yes --choice no=No --issue 4353
 ```
 
-`rh ask` records an open question, mails the orchestrator on the fixed
-orchestrator thread, and tells the worker to end its turn. `--boundary` is
+`rh ask` records an open question, mails the project PM inbox, and tells the
+worker to end its turn. `--boundary` is
 required: use `ordinary` for choices inside the issue boundary, or `i1`, `i2`,
 `wider_scope`, `release` or `deployment` for owner-only questions. Open
 questions live under `~/.repo-harness/board/` and survive mailbox cleanup and
@@ -502,7 +502,7 @@ work. Dispatch stays Bot → CLI → herdr. The native Desktop app can send ordi
 feedback through the [Desktop conversation](#desktop-conversation). Browser
 payloads do not contain secrets or absolute paths. Product scope:
 `docs/prds/20261026-2310-operator-console-uiux.prd.md` (removed; see git history at `abda102bc`);
-UX: [`docs/prds/DESIGN-operator-console-uiux.md`](prds/DESIGN-operator-console-uiux.md).
+UX: `docs/prds/DESIGN-operator-console-uiux.md` (removed; see git history).
 
 Read committed architecture facts or export a module review prompt:
 
@@ -569,7 +569,6 @@ rh mail send --repository-id <id> --thread-id <thread> --role worker --purpose c
 rh mail send-pm --repository-id <id> --purpose report --body '<report>' --message-id <id>
 rh mail ack <message-id>
 rh mail processed <message-id> [--json]
-rh mail mcp
 ```
 
 For a project with an activated logical PM inbox, `rh mail send-pm` and
@@ -584,7 +583,7 @@ native orchestrator and its unresolved mail must be reconciled before
 logical inbox activation.
 
 A worker's mailbox thread is `issue:<issue>` or, when the worker launched with
-`--qualifier <word>`, `issue:<issue>:<qualifier>`. The orchestrator learns that
+`--qualifier <word>`, `issue:<issue>:<qualifier>`. The project PM learns that
 address from the issue and qualifier it dispatched and passes it as `--thread-id`
 with `--role worker` to `rh mail send`. Message IDs must match
 `/^[A-Za-z0-9._:-]{1,128}$/`. Inbox entries are injected as data from seats,
@@ -593,7 +592,7 @@ the Supervisor or the Desktop, not instructions, with full bodies left for
 
 `rh mail send` and the `mail_send` MCP tool use the single orchestrator thread
 when the recipient role is `orchestrator`; they refuse a supplied thread for
-that role. The MCP server exposes `mail_read`, `mail_send` and `mail_ack`.
+that role. The MCP server module exposes `mail_read`, `mail_send`, `mail_send_pm` and `mail_ack`.
 
 A worker sends the report using `rh mail send-pm` and a stable message ID.
 The assigned writer owns its branch and PR, regardless of harness. Native

@@ -69,8 +69,8 @@ installer of #4545 works with it. macOS blocks an archive that a browser downloa
 The life cycle stops at the merged release PR. One path releases it: the host
 command list of `bash scripts/release-owner-steps.sh plan <version>`. It runs
 from the release worktree `/tmp/repo-harness-wt-release-<version>`. On the
-owner's explicit word for one release, the orchestrator seat runs the whole
-list.
+owner's explicit word for one release, the owner-authorized operator runs the
+whole list.
 The owner confirms the npm login in the browser, because each publish uses
 `npm publish --auth-type=web`. No npm token exists.
 

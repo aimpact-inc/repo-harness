@@ -3,7 +3,7 @@ import type { WorkerFamily } from "../features/home/home-view";
 
 const LETTER: Readonly<Record<WorkerFamily, string>> = { claude: "C", codex: "Cx", pi: "Pi", agy: "ag" };
 
-// Family colour marks identity, never state, so no family takes the red of an error (docs/prds/DESIGN-operator-console-uiux.md §11).
+// Family colour marks identity, never state, so no family takes the red of an error.
 const TINT: Readonly<Record<WorkerFamily, string>> = {
   claude: "bg-warning-tint",
   codex: "bg-info-tint",
