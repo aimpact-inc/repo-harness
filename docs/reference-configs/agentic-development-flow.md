@@ -34,6 +34,7 @@ Night Shift is off by default and not yet implemented: a future bounded autonomo
 ## Implementation and verification
 
 - Prefer the platform, standard library and installed dependencies. Keep `src/core/` pure; one authoritative source per fact, deterministic projections, errors instead of invented fallback. Use the project test runner; routine fixes need no new feature-tree entry, ADR or mandatory artifact.
+- An Architecture drift card drafts a request in the same project PM conversation; it does not launch an agent. Recheck its finding ID and observed packet digest with `read_architecture_drift`. A missing, changed or unevaluated finding is not repair authority. Review the canonical model and applicable ADRs, then use ordinary issue, worktree, verification and review paths. Before upgrading from the retired direct repair host, finish or reconcile any still-running repair; an unknown effect is not a verified result.
 - For a user-visible change, use the feature-tree skill. For a change to a responsibility, decision or architecture boundary, use `repo-harness-architecture` and the relevant ADR and owning code. For testing or review, load `repo-harness-test` or `repo-harness-check` only when needed.
 - Fix small problems in scope; identify a large unrelated repair in an issue before working on it. Preserve active checks, permission boundaries and rollback. Replace old paths only with proof the current path works and actual old consumers are retired.
 
