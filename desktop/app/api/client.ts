@@ -208,6 +208,8 @@ export interface OperatorStore {
   readonly repositories: Accessor<readonly OperatorRepositoryV1[]>;
   readonly staleRegistrations: Accessor<number>;
   readonly repositoriesError: Accessor<string | null>;
+  /** Last verified registry reply of one exact host epoch; null while refreshing or unreadable. */
+  readonly registryObservation: Accessor<{readonly origin:string;readonly hostEpoch:object|undefined;readonly repositories:readonly OperatorRepositoryV1[]}|null>;
   readonly devActivity: Accessor<DevActivitySnapshotV2 | null>;
   readonly devActivityError: Accessor<string | null>;
   readonly refreshing: Accessor<boolean>;
@@ -222,7 +224,8 @@ export interface OperatorStore {
   /** For a user action only. Without a registered repository it shows the page and opens nothing. */
   readonly openConversation: (repoId: string | null, thread?: ThreadPick) => void;
   readonly closeConversation: () => void;
-  readonly refresh: (origin: string) => Promise<void>;
+  readonly refresh: (origin: string, hostEpoch?:object) => Promise<void>;
+  readonly invalidateRegistry: () => void;
   /** Reads Dev Activity in the background. A failed or malformed read keeps the last good snapshot. */
   readonly readDevActivity: (origin: string, signalAbort: AbortSignal) => Promise<void>;
 }
@@ -243,6 +246,9 @@ export function createOperatorStore(): OperatorStore {
   const repositories = signal<readonly OperatorRepositoryV1[]>([]);
   const staleRegistrations = signal<number>(0);
   const repositoriesError = signal<string | null>(null);
+  const registryObservation = signal<{readonly origin:string;readonly hostEpoch:object|undefined;readonly repositories:readonly OperatorRepositoryV1[]}|null>(null);
+  let refreshGeneration = 0;
+  let activeRefresh:AbortController|null=null;
   const devActivity = signal<DevActivitySnapshotV2 | null>(null);
   const devActivityError = signal<string | null>(null);
   const refreshing = signal<boolean>(false);
@@ -307,27 +313,35 @@ export function createOperatorStore(): OperatorStore {
     });
   };
 
-  const refresh = async (origin: string) => {
-    refreshing.set(true);
+  const invalidateRegistry = () => {
+    ++refreshGeneration;activeRefresh?.abort();activeRefresh=null;
+    batch(()=>{registryObservation.set(null);refreshing.set(false);});
+  };
+  const refresh = async (origin: string, hostEpoch?:object) => {
+    const generation=++refreshGeneration;
+    activeRefresh?.abort();const controller=new AbortController();activeRefresh=controller;
+    batch(()=>{refreshing.set(true);registryObservation.set(null);});
     try {
       const [reposResult, activityResult] = await Promise.all([
         getJson<OperatorRepositoriesV1>(
           origin,
           "/api/v1/repositories",
-          decodeOperatorRepositories,
+          decodeOperatorRepositories, controller.signal,
         ),
         getJson<DevActivitySnapshotV2>(
           origin,
           "/api/v1/dev-activity",
-          decodeDevActivitySnapshot,
+          decodeDevActivitySnapshot, controller.signal,
         ),
       ]);
 
+      if(generation!==refreshGeneration||controller.signal.aborted)return;
       batch(() => {
         if (reposResult.ok) {
           const active = code();
           if (active && !reposResult.data.repositories.some(r => r.repository_id === active.repositoryId)) code.set(null);
           repositories.set(reposResult.data.repositories);
+          registryObservation.set({origin,hostEpoch,repositories:reposResult.data.repositories});
           staleRegistrations.set(reposResult.data.stale_registrations);
           repositoriesError.set(null);
           const currentSelected = selectedRepoId();
@@ -359,7 +373,7 @@ export function createOperatorStore(): OperatorStore {
         refreshTick.update((n) => n + 1);
       });
     } finally {
-      refreshing.set(false);
+      if(generation===refreshGeneration){activeRefresh=null;refreshing.set(false);}
     }
   };
 
@@ -374,6 +388,7 @@ export function createOperatorStore(): OperatorStore {
     repositories,
     staleRegistrations,
     repositoriesError,
+    registryObservation,
     devActivity,
     devActivityError,
     refreshing,
@@ -386,6 +401,7 @@ export function createOperatorStore(): OperatorStore {
     openConversation,
     closeConversation,
     refresh,
+    invalidateRegistry,
     readDevActivity,
   };
 }

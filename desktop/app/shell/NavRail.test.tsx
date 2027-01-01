@@ -177,6 +177,18 @@ describe("Sidebar", () => {
     expect(app.texts()).toContain("hc server restart");
   });
 
+  test("Home and current project share one question read on the actual app; a later poll is not a duplicate",async()=>{
+    const id="shared-question";
+    const card=questionCard(createAskQuestion({question_id:id,repository_id:"77",thread_id:"fixture",issue:213,
+      question:"Shared observed question",boundary:"ordinary",choices:[{id:"yes",label:"Yes"}],created_at:"2026-12-20T03:15:00Z"}));
+    const board={...HOME_BOARD,owner_waits:[HOME_BOARD.owner_waits[0]!,{...HOME_BOARD.owner_waits[1]!,id:sha256Hex(id)}]};
+    const app=await openShell(board,{options:STILL_CLOCK,replies:{[`repositories/${SECOND}/questions`]:{protocol:1,kind:"operator_questions",repository_id:SECOND,questions:[card]}}});
+    await app.press("id:nav-item-home");await app.waitFor("text:Shared observed question");
+    const reads=()=>app.requests().filter(request=>request.url.endsWith(`/repositories/${SECOND}/questions`)).length;
+    expect(reads()).toBe(1);
+    await app.clock!.runFor(3_001);await app.waitUntil(()=>reads()===2);expect(reads()).toBe(2);
+  });
+
   test("a new wait is announced one time, and what waited at the first report of a repository is not", async () => {
     const [first, second] = HOME_BOARD.repositories as [BbsHomeV1["repositories"][number], BbsHomeV1["repositories"][number]];
     const [deploy, question] = HOME_BOARD.owner_waits as [BbsHomeV1["owner_waits"][number], BbsHomeV1["owner_waits"][number]];
