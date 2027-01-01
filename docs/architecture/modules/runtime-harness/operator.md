@@ -1,6 +1,6 @@
 # runtime-harness/operator 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:2645d606225296c021d422abbf8c0df0ee207c9a9745ac6add51a4b64bc3eade" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:7d4447a3997303f25c9c8cdc4058208e81f7f2de4fc062de44ec09d6e1807018" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.operator`(kind `capability`)
 > **Matched Prefixes**:`desktop/**`、`docs/kanban-runtime-status.md`、`docs/design/operator-console/design-system/**`、`src/effects/operator/**`、`src/effects/setup/**`、`src/effects/dev-activity/**`
@@ -26,7 +26,6 @@ flowchart LR
   p1_component_operator_board_observer_af875547["Board Observer"]:::component
   p1_component_operator_cli_layer_6969b5f0["Operator Board (cli)"]:::component
   p1_component_operator_console_collectors_1f8d9a20["Console Collectors"]:::component
-  p1_component_operator_core_layer_995d28e9["Operator Board (core)"]:::component
   p1_component_operator_herdr_runtime_transport_98c44267["Herdr Runtime Transport"]:::component
   p1_component_operator_primary_d8da79ba["Operator HTTP Reader"]:::component
   p1_component_operator_primary_cli_7531f69e["Operator HTTP Reader (cli)"]:::component
@@ -49,8 +48,8 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:a779066ceb42c5d10bd6bb1100e5076ce1d4a4143ef74eca0b7fb3e72149f67d`).
-- Semantic nodes: `16`; declared relations: `12`.
+- Proof: `proven` (`sha256:57fb5c464221c678435dcbd473f385f38928e9cc4afa1e5764234b3810eb845d`).
+- Semantic nodes: `15`; declared relations: `12`.
 
 ### 1.2 模組職責表
 
@@ -74,7 +73,7 @@ flowchart LR
 
 - 規模量級:`200–500` 個文件 / `50k–100k` 行
 - 匹配前綴:`desktop/**`、`docs/kanban-runtime-status.md`、`docs/design/operator-console/design-system/**`、`src/effects/operator/**`、`src/effects/setup/**`、`src/effects/dev-activity/**`
-- 排除前綴:`desktop/cli.ts`、`desktop/scripts/package.mjs`、`desktop/scripts/smoke-cli.mjs`
+- 排除前綴:`desktop/cli.ts`、`desktop/scripts/install-host.mjs`、`desktop/scripts/licenses.mjs`、`desktop/scripts/macos-minimum.mjs`、`desktop/scripts/package.mjs`、`desktop/scripts/smoke-cli.mjs`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
 ### 1.4 依賴邊界
@@ -133,8 +132,6 @@ flowchart LR
   - `reads` → `component.execution-primitives.repository-registry` — Read the strict repository registry snapshot and the account home for Bot access, docs and tests.
   - `calls` → `component.operator.view-projections` — Build cache values with the strict Bot access, docs and tests decoders and the JUnit and projection parsers. Redact public architecture map values.
   - `depends-on` → `capability.workflow-engine.workflow-state` — Reuse inspectWorktree and the sweep merge predicates for the read-only worktree inventory.
-- `component.operator.core-layer`:
-  - 無。
 - `component.operator.herdr-runtime-transport`:
   - `calls` → `component.execution-primitives.hc-client` — Read core status and take the initial snapshot from a typed hc events stream.
 - `component.operator.primary`:
@@ -160,18 +157,17 @@ flowchart LR
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.operator.activity-feeds` | Setup and Activity Feeds | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.operator.activity-feeds` | Setup and Activity Feeds | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.operator.activity-feeds-cli` | Setup and Activity Feeds (cli) | `2–5` 個文件 / `100–200` 行 | 未宣告 |
-| `component.operator.activity-feeds-effects` | Setup and Activity Feeds (effects) | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
+| `component.operator.activity-feeds-effects` | Setup and Activity Feeds (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.operator.agents-configuration` | Agents Configuration | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.operator.architecture-thread-root` | Operator Architecture Read Thread Root | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 | `component.operator.assets-layer` | Operator Board (assets) | `0` 個文件 / `0` 行 | 未宣告 |
 | `component.operator.board-observer` | Board Observer | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.operator.cli-layer` | Operator Board (cli) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.operator.console-collectors` | Console Collectors | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.operator.core-layer` | Operator Board (core) | `0` 個文件 / `0` 行 | 未宣告 |
 | `component.operator.herdr-runtime-transport` | Herdr Runtime Transport | `1–2` 個文件 / `20–50` 行 | 未宣告 |
-| `component.operator.primary` | Operator HTTP Reader | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.operator.http-server`、`entrypoint.operator.home-reads`、`entrypoint.operator.architecture-reads`、`entrypoint.operator.architecture-read`、`entrypoint.operator.diagram-readback`、`entrypoint.operator.worktree-cleanup`、`entrypoint.operator.write-run` |
+| `component.operator.primary` | Operator HTTP Reader | `50–100` 個文件 / `10k–20k` 行 | `entrypoint.operator.http-server`、`entrypoint.operator.home-reads`、`entrypoint.operator.architecture-reads`、`entrypoint.operator.architecture-read`、`entrypoint.operator.diagram-readback`、`entrypoint.operator.worktree-cleanup`、`entrypoint.operator.write-run` |
 | `component.operator.primary-cli` | Operator HTTP Reader (cli) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.operator.view-projections` | Operator View Projections | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 
@@ -183,7 +179,7 @@ flowchart LR
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:a779066ceb42c5d10bd6bb1100e5076ce1d4a4143ef74eca0b7fb3e72149f67d`); selectors `6/6`.
+> **Proof**: `proven` (`sha256:57fb5c464221c678435dcbd473f385f38928e9cc4afa1e5764234b3810eb845d`); selectors `6/6`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%

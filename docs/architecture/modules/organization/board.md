@@ -1,6 +1,6 @@
 # organization/board 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ebf476808097f7a178b549edd51d3cea69ce8b4b73ecedf3cf88cf785888b60d" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:52dbbe34d58d957caa8d4ada7f7c04736c8d8c44653689ac9a66b4dca8556b06" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.board`(kind `capability`)
 > **Matched Prefixes**:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/board/**`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-input.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
@@ -128,7 +128,7 @@ flowchart LR
 | `component.board.attention-inbox-effects` | Attention and Inbox (effects) | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.board-snapshot-core` | Board Snapshot (core) | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.board.board-snapshot-effects` | Board Snapshot (effects) | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
-| `component.board.cli` | Board (cli) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.board.cli` | Board (cli) | `20–50` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.board.core` | Shared Board Contracts | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.effects` | Shared Board Operations | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.seats-dispatch-core` | Seat Dispatch (core) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |

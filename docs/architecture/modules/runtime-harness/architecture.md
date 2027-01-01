@@ -1,6 +1,6 @@
 # runtime-harness/architecture 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-architecture" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a016a82643b2279b89c26d211f043d51dba51499b6b23f892213f15a0745ebeb" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-architecture" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:f961e1822be0aef1dcb869316633ec2683ae2229d9bbe136b6f7ad7ebdac185f" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.architecture`(kind `capability`)
 > **Matched Prefixes**:`src/effects/architecture/**`、`src/core/architecture/projection.ts`、`src/core/architecture/module-view.ts`、`src/core/review/module-review-prompt.ts`、`src/cli/commands/module.ts`、`src/cli/hook/agent-notice.ts`、`scripts/axr5-archctx-clean-room.ts`、`scripts/project-test-capabilities.ts`、`scripts/sync-helper-sources.ts`、`assets/skills/repo-harness-archimap/**`、`assets/skill-commands/repo-harness-architecture/**`、`docs/verification/**`
@@ -133,7 +133,7 @@ flowchart LR
 | `component.architecture.module-cli` | Module Command | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.architecture.module-view` | Module View Contract | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.architecture.notice` | Architecture Notice | `1–2` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.architecture.owners` | ArchContext Path Owners | `2–5` 個文件 / `200–500` 行 | 未宣告 |
+| `component.architecture.owners` | ArchContext Path Owners | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.architecture.providers` | Architecture Providers | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 | `component.architecture.skills` | Architecture Skills | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.architecture.test-projection-check` | Test Capability Projection Check | `1–2` 個文件 / `100–200` 行 | 未宣告 |

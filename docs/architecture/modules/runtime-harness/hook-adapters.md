@@ -1,5 +1,5 @@
 # runtime-harness/hook-adapters 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:385c6543fee08aa6461127bf76b14006b1af5dcbf7c764fdb87fa3135b783cd5" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:3feff306f6f56810d32e123718a4ac76e541a4039488b05fdb9fb617aa11bb91" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.hook-adapters`(kind `capability`)
 > **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/effects/skill-catalog.ts`、`src/cli/hook-entry.ts`、`src/effects/segmented-log.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
@@ -18,7 +18,6 @@ flowchart LR
   p1_component_action_commands_skill_surface_catalog_a72c29bc["Skill Surface Catalog"]:::component
   p1_component_execution_primitives_host_roots_5aec22e3["Host Root Resolution"]:::component
   p1_component_hook_adapters_contracts_b709bf5d["Hook Contracts"]:::component
-  p1_component_hook_adapters_edit_guards_019fd22c["Edit Guard Handlers"]:::component
   p1_component_hook_adapters_hook_root_4ed4a0fc["Hook Composition Root"]:::component
   p1_component_hook_adapters_host_config_adc84962["Host Config Write Gate"]:::component
   p1_component_hook_adapters_host_config_effects_d6b76f0a["Host Config Write Gate (effects)"]:::component
@@ -29,8 +28,6 @@ flowchart LR
   p1_component_hook_adapters_session_lifecycle_e389d412["Session Lifecycle Handlers"]:::component
   p1_component_hook_adapters_session_lifecycle_effects_b7b67dd9["Session Lifecycle Handlers (effects)"]:::component
   p1_component_action_commands_skill_surface_catalog_a72c29bc -->|"Resolve the destination roots for the shell skill sync projection"| p1_component_execution_primitives_host_roots_5aec22e3
-  p1_component_hook_adapters_edit_guards_019fd22c -->|"Read hook input and use the typed permission and denial results"| p1_component_hook_adapters_contracts_b709bf5d
-  p1_component_hook_adapters_hook_root_4ed4a0fc -->|"Register the install ledger reader used by the edit and Bash guards"| p1_component_hook_adapters_edit_guards_019fd22c
   p1_component_hook_adapters_hook_root_4ed4a0fc -->|"Run the hook route runtime for one host event"| p1_component_hook_adapters_primary_1659ffb9
   p1_component_hook_adapters_host_installer_cd378e80 -->|"Read the ordered hook routes to build managed host adapter entries"| p1_component_hook_adapters_contracts_b709bf5d
   p1_component_hook_adapters_host_installer_cd378e80 -->|"Request a host file change through the write gate"| p1_component_hook_adapters_host_config_adc84962
@@ -38,8 +35,7 @@ flowchart LR
   p1_component_hook_adapters_host_installer_cd378e80 -->|"Read skill names and plugin owners from the skill surface catalog"| p1_component_action_commands_skill_surface_catalog_a72c29bc
   p1_capability_runtime_harness_hook_adapters_75a11743 -->|"Dispatch a host hook route to its typed handler"| p1_component_hook_adapters_primary_1659ffb9
   p1_component_hook_adapters_primary_1659ffb9 -->|"Select a route and use the shared input#44; result and context contracts"| p1_component_hook_adapters_contracts_b709bf5d
-  p1_component_hook_adapters_primary_1659ffb9 -->|"Bind PreToolUse.edit and the Claude or Pi PreToolUse.bash route to the typed path guards"| p1_component_hook_adapters_edit_guards_019fd22c
-  p1_component_hook_adapters_primary_1659ffb9 -->|"Bind SessionStart and Stop and subagent and inbox routes to their typed handlers"| p1_component_hook_adapters_session_lifecycle_e389d412
+  p1_component_hook_adapters_primary_1659ffb9 -->|"Bind SessionStart#44; Stop#44; subagent and inbox routes to their typed handlers"| p1_component_hook_adapters_session_lifecycle_e389d412
   p1_component_hook_adapters_session_lifecycle_e389d412 -->|"Use shared hook input#44; context sections and result types"| p1_component_hook_adapters_contracts_b709bf5d
   p1_component_hook_adapters_session_lifecycle_e389d412 -->|"Persist the protected-path manifest through the guarded hook state file writer"| p1_component_hook_adapters_session_lifecycle_effects_b7b67dd9
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
@@ -48,8 +44,8 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:32a62555095485f110125f281bcbb35f3c56f1b4aa9cfef5eda4d392af9fa1a0`).
-- Semantic nodes: `14`; declared relations: `14`.
+- Proof: `proven` (`sha256:570f3f4dea7b985d9cf90e92acf8e51d454c4a3c96256722dac03448fb7124cd`).
+- Semantic nodes: `13`; declared relations: `11`.
 
 ### 1.2 模組職責表
 
@@ -86,14 +82,12 @@ flowchart LR
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.antigravity-target` | `src/cli/installer/targets/antigravity.ts#hasRecordedAntigravityState` | `sink.hook-adapters.antigravity-target` → `src/cli/installer/targets/antigravity.ts#antigravityRecords` |
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.target-registry` | `src/cli/installer/targets/registry.ts#getTarget` | `sink.hook-adapters.target-registry` → `src/cli/installer/targets/registry.ts#findDefaultTarget` |
 | `component.hook-adapters.host-installer` | `entrypoint.hook-adapters.uninstall` | `src/cli/installer/uninstall.ts#runUserUninstall` | `sink.hook-adapters.uninstall` → `src/cli/installer/uninstall.ts#runUserUninstallLocked` |
-| `component.hook-adapters.primary` | `entrypoint.hook-adapters.handler-bindings` | `src/cli/hook/handler-registry.ts#handlers` | `sink.hook-adapters.mutation-guard` → `src/cli/hook/mutation-guard.ts#runMutationGuard`、`sink.hook-adapters.stop-handler` → `src/cli/hook/stop-handler.ts#runStopHandler` |
+| `component.hook-adapters.primary` | `entrypoint.hook-adapters.handler-bindings` | `src/cli/hook/handler-registry.ts#handlers` | `sink.hook-adapters.stop-handler` → `src/cli/hook/stop-handler.ts#runStopHandler` |
 | `component.hook-adapters.primary` | `entrypoint.hook-adapters.runtime` | `src/cli/hook/runtime.ts#runHook` | `sink.hook-adapters.runtime-prepare` → `src/cli/hook/runtime.ts#prepareHook` |
 | `component.hook-adapters.primary` | `entrypoint.hook-adapters.runtime` | `src/cli/hook/runtime.ts#prepareHook` | `sink.hook-adapters.runtime-handler` → `src/cli/hook/handler-registry.ts#getHandlerForRoute` |
 | `component.hook-adapters.primary` | `entrypoint.hook-adapters.event-telemetry` | `src/cli/hook/event-telemetry.ts#createHookEventTelemetry` | `sink.hook-adapters.telemetry-log` → `src/effects/segmented-log.ts#appendSegmentedLog` |
-| `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.stop` | `src/cli/hook/stop-handler.ts#runStopHandler` | `sink.hook-adapters.claude-notices` → `src/cli/hook/stop-handler.ts#claudeNotices` |
-| `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.stop` | `src/cli/hook/stop-handler.ts#claudeNotices` | `sink.hook-adapters.protected-path-notice` → `src/cli/hook/protected-path-notice.ts#collectProtectedPathNotice` |
-| `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.protected-path-notice` | `src/cli/hook/protected-path-notice.ts#collectProtectedPathNotice` | `sink.hook-adapters.protected-path-write-state` → `src/cli/hook/protected-path-notice.ts#writeState`、`sink.hook-adapters.protected-path-diagnostic` → `src/cli/hook/hook-protocol.ts#boundedHookDiagnostic` |
-| `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.protected-path-notice` | `src/cli/hook/protected-path-notice.ts#writeState` | `sink.hook-adapters.hook-state-file` → `src/effects/hook-state-file.ts#writeHookStateFile` |
+| `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.stop` | `src/cli/hook/stop-handler.ts#runStopHandler` | `sink.hook-adapters.stop-active` → `src/cli/hook/hook-input.ts#payloadValue` |
+| `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.stop` | `src/cli/hook/stop-handler.ts#seatReset` | `sink.hook-adapters.transcript-path` → `src/cli/hook/hook-input.ts#payloadString` |
 | `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.return-channel` | `src/cli/hook/return-channel.ts#runReturnChannel` | `sink.hook-adapters.return-channel-standing-orders` → `src/cli/hook/standing-orders-context.ts#appendStandingOrders` |
 | `component.hook-adapters.session-lifecycle` | `entrypoint.hook-adapters.subagent-context` | `src/cli/hook/subagent-context.ts#runSubagentContext` | `sink.hook-adapters.subagent-standing-orders` → `src/cli/hook/standing-orders-context.ts#appendStandingOrders` |
 
@@ -137,12 +131,8 @@ flowchart LR
 
 - `component.hook-adapters.contracts`:
   - 無。
-- `component.hook-adapters.edit-guards`:
-  - `depends-on` → `component.hook-adapters.contracts` — Read hook input and use the typed permission and denial results
-  - `calls` → `capability.workflow-engine.workflow-state` — Resolve failure log and canonical repository paths
 - `component.hook-adapters.hook-root`:
   - `calls` → `component.contract-assets.architecture-contracts` — Register the architecture providers after the contract version check
-  - `calls` → `component.hook-adapters.edit-guards` — Register the install ledger reader used by the edit and Bash guards
   - `calls` → `component.hook-adapters.primary` — Run the hook route runtime for one host event
   - `calls` → `component.architecture.providers` — Register the archctx ownership, display and runtime providers
 - `component.hook-adapters.host-config`:
@@ -166,8 +156,7 @@ flowchart LR
   - `calls` → `capability.workflow-engine.execution-primitives` — Run the process supervisor and group launcher entries, and write host output through the shared blocking writer
   - `calls` → `capability.workflow-engine.workflow-state` — Resolve capability ownership for SessionStart architecture notices
   - `depends-on` → `component.hook-adapters.contracts` — Select a route and use the shared input, result and context contracts
-  - `calls` → `component.hook-adapters.edit-guards` — Bind PreToolUse.edit and the Claude or Pi PreToolUse.bash route to the typed path guards
-  - `calls` → `component.hook-adapters.session-lifecycle` — Bind SessionStart and Stop and subagent and inbox routes to their typed handlers
+  - `calls` → `component.hook-adapters.session-lifecycle` — Bind SessionStart, Stop, subagent and inbox routes to their typed handlers
 - `component.hook-adapters.primary-effects`:
   - 無。
 - `component.hook-adapters.session-lifecycle`:
@@ -183,7 +172,6 @@ flowchart LR
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
 | `component.hook-adapters.contracts` | Hook Contracts | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.hook-adapters.edit-guards` | Edit Guard Handlers | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.hook-adapters.hook-root` | Hook Composition Root | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.hook-adapters.host-config` | Host Config Write Gate | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.hook-adapters.host-config-effects` | Host Config Write Gate (effects) | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
@@ -191,7 +179,7 @@ flowchart LR
 | `component.hook-adapters.host-installer-effects` | Host Adapter Installer (effects) | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.hook-adapters.primary` | Hook Route Runtime | `2–5` 個文件 / `500–1000` 行 | `entrypoint.hook-adapters.handler-bindings`、`entrypoint.hook-adapters.runtime`、`entrypoint.hook-adapters.event-telemetry` |
 | `component.hook-adapters.primary-effects` | Hook Route Runtime (effects) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
-| `component.hook-adapters.session-lifecycle` | Session Lifecycle Handlers | `5–10` 個文件 / `1000–2000` 行 | `entrypoint.hook-adapters.stop`、`entrypoint.hook-adapters.protected-path-notice`、`entrypoint.hook-adapters.return-channel`、`entrypoint.hook-adapters.subagent-context` |
+| `component.hook-adapters.session-lifecycle` | Session Lifecycle Handlers | `5–10` 個文件 / `1000–2000` 行 | `entrypoint.hook-adapters.stop`、`entrypoint.hook-adapters.return-channel`、`entrypoint.hook-adapters.subagent-context` |
 | `component.hook-adapters.session-lifecycle-effects` | Session Lifecycle Handlers (effects) | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 
 ### 1.6 架構決策 (ADR)
@@ -200,7 +188,7 @@ flowchart LR
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:32a62555095485f110125f281bcbb35f3c56f1b4aa9cfef5eda4d392af9fa1a0`); selectors `9/9`.
+> **Proof**: `proven` (`sha256:570f3f4dea7b985d9cf90e92acf8e51d454c4a3c96256722dac03448fb7124cd`); selectors `8/8`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
@@ -224,11 +212,11 @@ sequenceDiagram
   autonumber
   participant p2_capability_4262990f as Hook Adapters
   participant p2_route_runtime_281dbb1e as Hook Route Runtime
-  participant p2_edit_guards_5119ddfa as Edit Guard Handlers
+  participant p2_session_lifecycle_f33a8ef2 as Session Lifecycle Handlers
   p2_capability_4262990f->>p2_route_runtime_281dbb1e: Validate host#44; repository opt-in#44; and route in prepareHook
   p2_capability_4262990f->>p2_route_runtime_281dbb1e: Resolve the typed handler for the route
   alt The typed handler returns a structured result
-  p2_route_runtime_281dbb1e->>p2_edit_guards_5119ddfa: Run the bound handler such as the PreToolUse.edit mutation guard
+  p2_route_runtime_281dbb1e->>p2_session_lifecycle_f33a8ef2: Run the bound Stop handler
     Note over p2_route_runtime_281dbb1e: Shape the host output and append one telemetry record
   else An unknown route or unbound handler fails closed
   p2_capability_4262990f->>p2_route_runtime_281dbb1e: Return the route failure from prepareHook
@@ -259,14 +247,13 @@ sequenceDiagram
   autonumber
   participant p2_route_runtime_281dbb1e as Hook Route Runtime
   participant p2_session_lifecycle_f33a8ef2 as Session Lifecycle Handlers
-  participant p2_session_lifecycle_effects_854c2f8f as Session Lifecycle Handlers (effects)
   participant p2_contracts_9fc6c109 as Hook Contracts
   p2_route_runtime_281dbb1e->>p2_session_lifecycle_f33a8ef2: Run the stop handler with the payload identity
-  alt Protected path notices and seat reset advisories are evaluated
-  p2_session_lifecycle_f33a8ef2->>p2_session_lifecycle_effects_854c2f8f: Persist the updated _ops/ and _ref/ manifest and report changes
+  alt Evaluate the seat reset request
+  p2_session_lifecycle_f33a8ef2->>p2_contracts_9fc6c109: Read the transcript path from the Stop payload
     Note over p2_session_lifecycle_f33a8ef2: Return notices and exit 0
-  else A notice error does not block the turn
-  p2_session_lifecycle_f33a8ef2->>p2_contracts_9fc6c109: Format the failing notice with boundedHookDiagnostic and keep Stop non-blocking
+  else Skip a repeated Stop
+  p2_session_lifecycle_f33a8ef2->>p2_contracts_9fc6c109: Read the active Stop flag before evaluating notices
     Note over p2_session_lifecycle_f33a8ef2: Exit 0 without blocking the turn
   end
 ```
