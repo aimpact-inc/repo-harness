@@ -2,6 +2,7 @@ import { describe, expect, open, test, type App, type OpenOptions } from "nsh/te
 import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
 import { sha256Hex } from "@rh/core/evidence/sha256";
 import { translate } from "../../i18n";
+import { localTimeWords } from "../../api/reads";
 import { HOME_BOARD } from "../../test-entries/home-board.fixture";
 
 const FIRST = "repo_0123456789abcdef";
@@ -22,6 +23,13 @@ const openHome = (post: Post, options: OpenOptions = {}): Promise<App> => open("
 const said = (app: App) => app.texts().join("\n");
 
 describe("Home on live reads", () => {
+  test("a local schedule switches from date plus clock to clock only at New Year", () => {
+    const next = new Date(2027, 0, 1, 8, 30).getTime();
+    expect(localTimeWords(next, new Date(2026, 11, 31, 23, 59).getTime())).toBe("2027-01-01 08:30");
+    expect(localTimeWords(next, new Date(2027, 0, 1, 0, 1).getTime())).toBe("08:30");
+    expect(localTimeWords(next, new Date(2027, 0, 2, 0, 1).getTime())).toBe("01-01 08:30");
+  });
+
   test("names each wait with one action, opens only registered repositories and draws no approve button", async () => {
     const app = await openHome(() => ok(HOME_BOARD), {
       width: 920, height: 1400, fontScale: 1.15, colorScheme: "dark", reducedMotion: true,
@@ -34,7 +42,9 @@ describe("Home on live reads", () => {
     expect(text).toContain("repo-harness · Ship the console");
     expect(text).toContain("在总控窗口里说 PR #125 要不要部署");
     expect(text).toContain("#213 有个问题");
-    expect(text).toContain("01-01 ");
+    // The same-day clock omits the date. The fixed fixture crosses New Year.
+    const nextCheck = localTimeWords(HOME_BOARD.next_check_at!, Date.now());
+    expect(app.shows(`id:home-next-check >> text:${nextCheck}`)).toBe(true);
     expect(text).toContain("repo-harness-page · Fix the page header");
     for (const word of ["BBS", "UTC", "2027-01-01T", "执行位", "议题", "#board/"]) expect(text).not.toContain(word);
     for (const id of [DEPLOY, QUESTION]) expect(app.count(`id:home-wait-${id} >> role:button`)).toBe(1);
@@ -240,7 +250,7 @@ describe("Home on live reads", () => {
     await app.waitFor(`id:home-repo-${SECOND}`);
     expect(app.shows(`id:home-wait-${DEPLOY}`)).toBe(false);
     expect(app.shows("id:home-next-check")).toBe(false);
-    for (const hidden of ["#125", "#123", "01-01 "]) expect(said(app)).not.toContain(hidden);
+    for (const hidden of ["#125", "#123"]) expect(said(app)).not.toContain(hidden);
     expect(app.shows(`id:home-wait-open-${QUESTION}`)).toBe(true);
     await app.press("id:registry-error");
     await app.waitFor(`text:${translate("en", "home.problem.registry")}`);

@@ -103,6 +103,20 @@ function OtherSkills(props: { readonly root: SetupHostSkillRoot }) {
   );
 }
 
+function ConfiguredMcp(props:{readonly title:OperatorMessageKey;readonly rows:SetupNativeTools['codex_mcp']}) {
+  return <View class="gap-1">
+    <Text class="text-sm font-medium text-strong">{t(props.title)}</Text>
+    <If when={props.rows !== null}>
+      <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
+        <Each of={props.rows ?? []} key={entry=>entry.id}>
+          {(entry)=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></Row>}
+        </Each>
+      </If>
+    </If>
+    <If when={props.rows===null}><Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text></If>
+  </View>;
+}
+
 /** A standard global file observation, not a runtime probe or project effective inventory. */
 function NativeTools(props: { readonly tools: SetupNativeTools }) {
   return (
@@ -117,15 +131,8 @@ function NativeTools(props: { readonly tools: SetupNativeTools }) {
         </If>
       </If>
       <If when={props.tools.claude_plugins === null}><Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text></If>
-      <Text class="text-sm font-medium text-strong">{t("setup.nativeTools.codex")}</Text>
-      <If when={props.tools.codex_mcp !== null}>
-        <If when={(props.tools.codex_mcp?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
-          <Each of={props.tools.codex_mcp ?? []} key={entry => entry.id}>
-            {(entry) => <Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></Row>}
-          </Each>
-        </If>
-      </If>
-      <If when={props.tools.codex_mcp === null}><Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text></If>
+      <ConfiguredMcp title="setup.nativeTools.codex" rows={props.tools.codex_mcp} />
+      <ConfiguredMcp title="setup.nativeTools.pi" rows={props.tools.pi_mcp} />
     </Card>
   );
 }
