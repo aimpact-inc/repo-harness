@@ -799,22 +799,26 @@ describe('environment chat routes', () => {
       await start({ session_id: first.session_id, text: 'after abort' });
       const resumed = await until(() => view(h, first.session_id), value => value.active_turn === null);
       expect(resumed.turns.at(-1)?.state).toBe('completed');
-      expect(h.opened[1]?.resume).toBeDefined();
+      expect(h.opened[2]?.resume).toBeDefined();
+      expect(resumed.turns.every(turn=>turn.cleanup==='confirmed')).toBe(true);
     } finally {
       gate.resolve();
     }
   });
 
-  test('applies the restricted launch, serves only rh tools, and resumes one native session after restart', async () => {
-    const h = directChat(({ input, say }) => say(input));
-    let chat = h.host();
+  test('applies the restricted launch, reclaims each real process, and resumes the same native reference after explicit input', async () => {
+    const pids:number[]=[];
+    const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+    const h = directChat(async ({ input, say,pid }) => {pids.push(pid);if(input==='one'){entered.resolve();await release.promise;}say(input);});
+    let chat = h.host();cleanups.push(()=>release.resolve());
     const start = async (session_id: string | null, text: string) => {
       const opens = session_id === null;
       const accepted = await chat.start({ session_id, text, runtime: opens ? 'claude' : null, model: opens ? 'haiku' : null, source: 'typed', action_id: null });
       await chat.settled();
       return chat.view(accepted.session_id)!;
     };
-    const first = await start(null, 'one');
+    const firstAccepted=await chat.start({session_id:null,text:'one',runtime:'claude',model:'haiku',source:'typed',action_id:null});
+    await entered.promise;
     const [launch] = h.launches();
     const args = launch!.args;
     expect(args.slice(args.indexOf('--tools'), args.indexOf('--tools') + 2)).toEqual(['--tools', '']);
@@ -832,13 +836,21 @@ describe('environment chat routes', () => {
       slash(join(h.home, 'CLAUDE.md')), slash(join(h.home, 'CLAUDE.local.md')),
     ] });
     const client = await connectServed(h.opened[0]!.mcpServer!);
-    expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual([
+    try {expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual([
       'apply_seat_tiers', 'apply_security_review', 'preview_seat_tiers', 'preview_security_review', 'read_config_file', 'read_seat_tiers', 'read_security_findings', 'run_repair_action', 'setup_check', 'update_config_keys', 'write_config_file',
     ]);
     expect(await client.callTool({ name: 'Bash', arguments: {} })).toMatchObject({ isError: true });
     expect(JSON.parse(await callServed(h.opened[0]!.mcpServer, 'setup_check', {}))).toMatchObject({ checks: [] });
-    await start(first.session_id, 'two');
-    expect(h.launches()).toHaveLength(1);
+    }finally{await client.close();release.resolve();}
+    await chat.settled();
+    const first=chat.view(firstAccepted.session_id)!;
+    expect(first.turns[0]!.cleanup).toBe('confirmed');
+    expect(processExists(pids[0]!)).toBe(false);
+    const second=await start(first.session_id, 'two');
+    expect(second.turns[1]!.cleanup).toBe('confirmed');
+    expect(h.launches()).toHaveLength(2);
+    expect(pids[1]).not.toBe(pids[0]);
+    expect(processExists(pids[1]!)).toBe(false);
     const nativeId = args.find(arg => arg.startsWith('--session-id='))!.split('=')[1];
     await chat.close();
     chat = h.host();
@@ -847,7 +859,71 @@ describe('environment chat routes', () => {
       ['one', 'completed'], ['two', 'completed'], ['three', 'completed'],
     ]);
     expect(h.launches()[1]?.args).toContain(`--resume=${nativeId}`);
-    expect(h.launches()[1]?.args).toContain('--model=haiku');
+    expect(h.launches()[2]?.args).toContain(`--resume=${nativeId}`);
+    expect(h.launches()[2]?.args).toContain('--model=haiku');
+    expect(third.turns.map(turn=>turn.cleanup)).toEqual(['confirmed','confirmed','confirmed']);
+    expect(processExists(pids[2]!)).toBe(false);
+  });
+
+  test('durable admission precedes native open; an interrupted or refused open keeps the exact historical turn unknown without replay',async()=>{
+    const home=temporary('rh-env-cleanup-open-');
+    const env={...process.env,HOME:home,REPO_HARNESS_HOME:home};
+    const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+    let opens=0;
+    const host=()=>createEnvironmentChatHost({env,
+      runtime:{open:async()=>{opens++;entered.resolve();await release.promise;throw new Error('synthetic unknown open');}},
+      tools:{check:async()=>({ok:true,snapshot:snapshot([])}),run_rh:async()=>({ok:false,stderr:''}),shared_settings_refusal:async()=>null,code_roots:()=>[]},
+    });
+    const chat=host();cleanups.push(chat.close,()=>release.resolve());
+    const accepted=await chat.start({session_id:null,runtime:'claude',model:null,text:'Prepare an owner proposal',source:'typed',action_id:null});
+    await entered.promise;
+    const directory=join(home,'operator','environment-chat',accepted.session_id);
+    expect(JSON.parse(readFileSync(join(directory,'session.json'),'utf8')).native_session_id).toBeNull();
+    const image=readFileSync(join(directory,'turns.json'),'utf8');
+    expect(JSON.parse(image)).toMatchObject([{turn_id:accepted.turn_id,state:'running',launch:'pending',cleanup:'pending'}]);
+    expect(chat.view(accepted.session_id)?.active_turn).toBe(accepted.turn_id);
+    release.resolve();await chat.settled();
+    const failed=chat.view(accepted.session_id)!;
+    expect(failed.turns[0]).toMatchObject({state:'failed',launch:'unknown',cleanup:'unknown'});
+    const input={session_id:accepted.session_id,runtime:null,model:null,text:'Continue',source:'typed',action_id:null} as const;
+    await expect(chat.start(input)).rejects.toThrow('cleanup_unverified');
+    expect(opens).toBe(1);await chat.close();
+    // Reopen a synthetic persisted image captured before native identity; this
+    // is not a real crash or process claim. No process or tool starts on read.
+    writeFileSync(join(directory,'turns.json'),image);
+    const reopened=host();cleanups.push(reopened.close);
+    expect(reopened.view(accepted.session_id)?.turns[0]).toMatchObject({state:'failed',launch:'unknown',cleanup:'unknown'});
+    expect(readFileSync(join(directory,'turns.json'),'utf8')).toBe(image);
+    await expect(reopened.start(input)).rejects.toThrow('cleanup_unverified');
+    expect(opens).toBe(1);
+  });
+
+  test('a completed model response with unconfirmed disposal stays visible and never resumes over the prior process',async()=>{
+    const home=temporary('rh-env-cleanup-unknown-');
+    const env={...process.env,HOME:home,REPO_HARNESS_HOME:home};
+    const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+    let opens=0,disposes=0;
+    const host=()=>createEnvironmentChatHost({env,
+      runtime:{open:async()=>{opens++;return {id:randomUUID(),closed:false,cleanupConfirmed:false,view:()=>null,
+        prompt:async()=>({state:'completed' as const,text:['Awaiting your decision'],tools:[],model:null}),
+        dispose:async()=>{disposes++;entered.resolve();await release.promise;}};}},
+      tools:{check:async()=>({ok:true,snapshot:snapshot([])}),run_rh:async()=>({ok:false,stderr:''}),shared_settings_refusal:async()=>null,code_roots:()=>[]},
+    });
+    const chat=host();cleanups.push(chat.close,()=>release.resolve());
+    const accepted=await chat.start({session_id:null,runtime:'claude',model:null,text:'Prepare proposal',source:'typed',action_id:null});
+    await entered.promise;
+    const pending=chat.view(accepted.session_id)!;
+    expect(pending.active_turn).toBe(accepted.turn_id);
+    expect(pending.turns[0]).toMatchObject({state:'completed',launch:'confirmed',cleanup:'pending',reply:'Awaiting your decision'});
+    const input={session_id:accepted.session_id,runtime:null,model:null,text:'Continue',source:'typed',action_id:null} as const;
+    await expect(chat.start(input)).rejects.toThrow('turn_active');
+    release.resolve();await chat.settled();
+    expect(chat.view(accepted.session_id)?.turns[0]).toMatchObject({state:'completed',launch:'confirmed',cleanup:'unknown'});
+    await expect(chat.start(input)).rejects.toThrow('cleanup_unverified');
+    await chat.close();const reopened=host();cleanups.push(reopened.close);
+    expect(reopened.view(accepted.session_id)?.turns[0]).toMatchObject({state:'completed',launch:'confirmed',cleanup:'unknown'});
+    await expect(reopened.start(input)).rejects.toThrow('cleanup_unverified');
+    expect(opens).toBe(1);expect(disposes).toBe(1);
   });
 
   test.each([['abort', 'aborted'], ['timeout', 'failed']] as const)('%s ends the turn and terminates the process tree', async (operation, state) => {

@@ -116,6 +116,8 @@ function chatView(state: "running" | "aborted" | "pending"): EnvironmentChatView
         action_id: state === "pending" ? "doctor.seat-tiers" : REPAIR_CHECK_ID,
         prompt: state === "pending" ? "Issue: Worker tiers" : "Issue: Claude hooks drift",
         state: state === "pending" ? "completed" : state,
+        cleanup: state==="running"?"pending":"confirmed",
+        launch:"confirmed",
         reply: state === "pending" ? "**Proposed table**\n\n| Tier | Worker |\n| --- | --- |\n| normal | lean |\n\nPlease confirm." : state === "running" ? "" : "I tried the hooks block.",
         tools: state === "pending" ? [{ name: "preview_seat_tiers", category: "read", state: "ok", file: null, refusal: null }] : [
           { name: "setup_check", category: "check", state: "ok", file: null, refusal: null },

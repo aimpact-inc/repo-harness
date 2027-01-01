@@ -47,6 +47,8 @@ interface ClaudeTurnResult extends ClaudeTurnView {
 export interface ClaudeSession {
   readonly id: string;
   readonly closed: boolean;
+  /** Exact process-group/tree confirmation when available, not merely a closed stream. */
+  readonly cleanupConfirmed?: boolean;
   readonly view: () => ClaudeTurnView | null;
   readonly prompt: (text: string, options: {
     readonly inputId: string;
@@ -247,6 +249,7 @@ function startProcess(
   const lines = createInterface({ input: child.stdout });
   const exited = Promise.withResolvers<void>();
   let childExited = false;
+  let cleanupConfirmed = false;
   let active: ClaudeTurn | null = null;
   let pending: { readonly id: string; readonly resolve: (value: Record<string, unknown> | null) => void } | null = null;
   let stopping: Promise<void> | null = null;
@@ -255,12 +258,15 @@ function startProcess(
   const dispose = (): Promise<void> => stopping ??= (async () => {
     pending?.resolve(null);
     try {
+      let reclaimed=child.pid===undefined;
       if (child.pid !== undefined && (!WINDOWS || !childExited)) {
         // Windows can only reach the tree while its root still exists.
         const result = await terminateProcessGroup(child.pid, TERMINATION_GRACE_MS, { initialSignal: WINDOWS ? 'SIGKILL' : 'SIGTERM' });
+        reclaimed=result.confirmed;
         if (!result.confirmed && (!WINDOWS || !childExited)) throw new Error('Claude process cleanup failed');
       }
       await exited.promise;
+      cleanupConfirmed=reclaimed;
     } finally {
       lines.close();
       child.stdin.destroy();
@@ -318,6 +324,7 @@ function startProcess(
   const session: ClaudeSession = {
     id,
     get closed() { return stopping !== null; },
+    get cleanupConfirmed(){return cleanupConfirmed;},
     view: () => active?.view() ?? null,
     async prompt(text, { inputId, signal, timeoutMs }) {
       if (stopping !== null || active !== null) throw new Error('Claude session unavailable');
