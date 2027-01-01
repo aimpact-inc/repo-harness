@@ -21,7 +21,7 @@ import { ENVIRONMENT_CHAT_WITHHELD } from '../../core/security/chat-text';
 import { publicPmText } from '../../core/security/public-board-text';
 import type { MailboxPmMessageRecord, PmInputRow } from '../board/mailbox-store';
 import { verifiedPmInputScope } from '../board/pm-input-scope';
-import { readCapacitySnapshot } from '../board/seats-dispatch/capacity';
+import { readCapacityConfiguration, readCapacitySnapshot } from '../board/seats-dispatch/capacity';
 import { projectPmCapacityContext, formatPmCapacityContext } from '../../core/operator/pm-capacity-context';
 import { readPmCachedQuota } from './pm-capacity-context';
 import { recheckPmWorkFact } from './pm-work-recheck';
@@ -259,10 +259,14 @@ ${body}`, quotes: [] };
         read_features: id => id === registrationId && current() ? feature : { state: 'unavailable', reason: 'direction_pending' },
         read_work: async (id, contextSignal) => {
           const capacitySignal = AbortSignal.any([contextSignal, AbortSignal.timeout(5_000)]);
+          let config:ReturnType<typeof readCapacityConfiguration>|null=null;
+          if(current() && id===registrationId)try{config=readCapacityConfiguration(env);}catch{/* Unreadable configuration is unknown. */}
+          const target=config?.repository!==null && config?.repository!==undefined && config.issue!==null
+            ? {repository:config.repository,issue:config.issue}:null;
           const [work, capacity] = await Promise.all([
             readWork(id, contextSignal),
-            current() && id === registrationId
-              ? readCapacitySnapshot({ env, gh_runner: async args => {
+            current() && id === registrationId && target!==null
+              ? readCapacitySnapshot({ env, ...target, gh_runner: async args => {
                 if (!current() || capacitySignal.aborted) return { status: null, stdout: '', stderr: '' };
                 const reply = await run('gh', args, { cwd: project.checkout, env: ghChildEnv(env), timeout_ms: 5_000, signal: capacitySignal });
                 return { status: reply.ok && current() ? 0 : null, stdout: reply.ok && current() ? reply.stdout : '', stderr: '' };
@@ -270,7 +274,7 @@ ${body}`, quotes: [] };
           ]);
           if (!current() || contextSignal.aborted) return work;
           const now = Date.now();
-          const resources = projectPmCapacityContext(capacity, readPmCachedQuota(env, now), now);
+          const resources = projectPmCapacityContext(capacity, readPmCachedQuota(env, now), now, config);
           return formatPmCapacityContext(resources) + '\n\n' + work;
         } }, registrationId, { source: queuedGoal !== null ? 'goal' : queuedNote !== null ? 'note' : queuedWork !== null ? 'work' : queuedMail !== null ? 'mail' : 'typed', ...message }, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)])).catch(() => null);
       if (context === null || !current()) return deferred('project_sources_unverified');

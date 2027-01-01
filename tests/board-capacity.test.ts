@@ -286,6 +286,21 @@ describe('capacity snapshot (#3976)', () => {
     expect(() => decodeCapacityConfig({ repository: 'not-a-repo' })).toThrow(CapacityError);
   });
 
+  test('owner machine purpose tags are configured aliases only and do not alter observations',()=>{
+    const config=decodeCapacityConfig({machine_alias:'local',allowed_machine_aliases:['mini','offline'],machine_tags:{mini:['test','ci','test'],offline:['worker'],local:['dev']}});
+    expect(config.machine_tags).toEqual({local:['dev'],mini:['ci','test'],offline:['worker']});
+    expect(decodeCapacityConfig(undefined).machine_tags).toEqual({});
+    for(const machine_tags of [{foreign:['test']},{mini:['sk-ant-123']},{mini:['/private/path']},{mini:['CI runner']},{mini:'ci'},[]])
+      expect(()=>decodeCapacityConfig({allowed_machine_aliases:['mini'],machine_tags})).toThrow(CapacityError);
+    const at='2026-12-05T10:00:00.000Z';
+    const input={observed_at:at,quota:sampleQuotaReport(at),probes:sampleProbes(),seats:DEFAULT_SEATS_CONFIG,herdr:{local_inventory_complete:true,machines:[{name:'mini',online:true}],workers:[]}};
+    const observed=buildCapacitySnapshot({...input,config});
+    const without=buildCapacitySnapshot({...input,config:decodeCapacityConfig({machine_alias:'local',allowed_machine_aliases:['mini','offline']})});
+    expect(observed).toEqual(without);
+    expect(observed.machines.map(m=>m.alias)).toEqual(['local','mini']);
+    expect(observed.machines.every(m=>m.free_slots===null)).toBe(true);
+  });
+
   test('publishes no worker space value when allowed_spaces is unset', async () => {
     const { env } = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 1 } });
     const gh = fakePrivateGitHub();

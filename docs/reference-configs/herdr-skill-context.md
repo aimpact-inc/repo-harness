@@ -91,6 +91,16 @@ check its manual before choosing an operation.
   unreadable and unmeasured facts unknown. Connection loss or missing output
   cannot prove non-execution; reconcile the task and its actual receipt before
   retrying. Removing a machine connection does not stop its remote programs.
+- Use the existing owner-global RH configuration for purpose labels, for
+  example `"capacity": {"machine_alias":"local","allowed_machine_aliases":["test-box"],"machine_tags":{"local":["worker"],"test-box":["ci","test"]}}`.
+  A tag uses the existing safe alias slug grammar; its key must be the local
+  alias or an explicitly allowed machine alias. Tags are owner declarations,
+  not an observed connection, runtime, capacity or permission. The PM sees
+  them separately from the existing capacity observation, including a tagged
+  machine absent from the observation (availability remains unknown).
+  Preserve the rest of the owner's capacity configuration and do not change
+  connections, credentials or execution rights merely because a label says
+  `worker`, `ci` or `test`.
 
 The configuration above owns terminal selection. The following manual comes
 from the installed hc binary (`hc --skill`).

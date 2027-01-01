@@ -1,4 +1,4 @@
-import { classifyCapacitySnapshot, type CapacityReadResultV1 } from '../board/seats-dispatch/capacity';
+import { classifyCapacitySnapshot, type CapacityConfigV1, type CapacityReadResultV1 } from '../board/seats-dispatch/capacity';
 import { GOOGLE_AI_ULTRA_ALLOWANCE_WINDOW_MINUTES, parseCalendarInstant, QUOTA_STALE_MS, type QuotaAccount, type QuotaAccountReport, type QuotaState, type QuotaWindowState } from '../board/seats-dispatch/quota';
 import type { SeatRuntime } from '../board/seats-settings';
 
@@ -6,6 +6,8 @@ type KnownWindow = 300 | 10_080 | typeof GOOGLE_AI_ULTRA_ALLOWANCE_WINDOW_MINUTE
 const windows: readonly KnownWindow[] = [300, 10_080, GOOGLE_AI_ULTRA_ALLOWANCE_WINDOW_MINUTES];
 export interface PmCapacityContext {
   readonly resources: { readonly status: 'fresh' | 'unknown'; readonly observed_at: string | null; readonly machines: readonly { readonly alias: string; readonly online: boolean; readonly runtimes: readonly SeatRuntime[] | null; readonly free_slots: null }[] };
+  /** Local owner declaration, kept separate from connection and measured availability. */
+  readonly declared_machine_tags: readonly {readonly alias:string;readonly tags:readonly string[]}[] | null;
   readonly local_quota: readonly { readonly account: QuotaAccount; readonly source: QuotaAccountReport['source']; readonly observed_at: string | null; readonly state: QuotaState; readonly windows: readonly { readonly window_minutes: KnownWindow; readonly used_percent: number | null; readonly resets_at: string | null; readonly state: QuotaWindowState }[] }[];
 }
 const expectedSource: Readonly<Record<QuotaAccount, readonly QuotaAccountReport['source'][]>> = {
@@ -43,14 +45,14 @@ function quota(account: QuotaAccountReport, now: number): PmCapacityContext['loc
   return { account: account.account, source: account.source, observed_at: verifiedObserved, state, windows: projected };
 }
 /** Owner-global aggregate resources only; no shared worker rows, raw reasons, account credentials or launch authority. */
-export function projectPmCapacityContext(capacity: CapacityReadResultV1 | null, cachedAccounts: readonly QuotaAccountReport[], nowMs: number): PmCapacityContext {
-  if (!Number.isFinite(nowMs)) return { resources: unknown(), local_quota: [] };
+export function projectPmCapacityContext(capacity: CapacityReadResultV1 | null, cachedAccounts: readonly QuotaAccountReport[], nowMs: number, config:CapacityConfigV1|null=null): PmCapacityContext {
+  if (!Number.isFinite(nowMs)) return { resources: unknown(), declared_machine_tags:null, local_quota: [] };
   const localQuota = (Object.keys(expectedSource) as QuotaAccount[]).flatMap(id => {
     const entries = cachedAccounts.filter(row => row.account === id);
     return entries.length === 1 && expectedSource[id].includes(entries[0]!.source) ? [quota(entries[0]!, nowMs)] : [];
   });
-  return { resources: resources(capacity, nowMs), local_quota: localQuota };
+  return { resources: resources(capacity, nowMs), declared_machine_tags:config===null?null:Object.entries(config.machine_tags).map(([alias,tags])=>({alias,tags:[...tags]})), local_quota: localQuota };
 }
 export function formatPmCapacityContext(context: PmCapacityContext): string {
-  return 'Owner-global read-only resource observations (not execution authority). Null or omitted means unmeasured/unavailable, not free or absent. Local cached quota is distinct from the shared capacity publisher; do not assume the same account. A physical machine being online does not establish a runtime, slot or permission. The shared v1 slot estimate has no managed-cap provenance; it is unknown to the PM.\n' + JSON.stringify(context);
+  return 'Owner-global read-only resource observations (not execution authority). Null or omitted means unmeasured/unavailable, not free or absent. Local cached quota is distinct from the shared capacity publisher; do not assume the same account. A physical machine being online does not establish a runtime, slot or permission. The shared v1 slot estimate has no managed-cap provenance; it is unknown to the PM. Owner-declared machine tags are purpose labels, not permissions, verified capabilities or connectivity; an unobserved alias has unknown availability.\n' + JSON.stringify(context);
 }

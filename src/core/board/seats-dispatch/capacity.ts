@@ -97,6 +97,8 @@ export interface CapacityConfigV1 {
   readonly issue: number | null;
   readonly machine_alias: string;
   readonly allowed_machine_aliases: readonly string[];
+  /** Owner-declared purpose labels, not observed capability or permission. */
+  readonly machine_tags: Readonly<Record<string,readonly string[]>>;
   readonly allowed_spaces: readonly string[] | null;
 }
 
@@ -255,7 +257,7 @@ export function sanitizeCapacitySpace(
   return null;
 }
 
-const CONFIG_KEYS = new Set(['repository', 'issue', 'machine_alias', 'allowed_machine_aliases', 'allowed_spaces']);
+const CONFIG_KEYS = new Set(['repository', 'issue', 'machine_alias', 'allowed_machine_aliases', 'machine_tags', 'allowed_spaces']);
 
 function decodeSlugList(value: unknown, field: string, validator: (item: unknown) => item is string): readonly string[] {
   if (!Array.isArray(value)) {
@@ -283,6 +285,7 @@ export function decodeCapacityConfig(raw: unknown): CapacityConfigV1 {
       issue: null,
       machine_alias: 'local',
       allowed_machine_aliases: Object.freeze([]),
+      machine_tags: Object.freeze({}),
       allowed_spaces: null,
     });
   }
@@ -324,12 +327,20 @@ export function decodeCapacityConfig(raw: unknown): CapacityConfigV1 {
   const allowedSpaces = raw.allowed_spaces === undefined || raw.allowed_spaces === null
     ? null
     : decodeSlugList(raw.allowed_spaces, 'allowed_spaces', isSafeCapacitySpace);
+  const tags = raw.machine_tags === undefined ? {} : raw.machine_tags;
+  if (!isRecord(tags)) throw new CapacityError('capacity_config_invalid', 'capacity.machine_tags must map configured machine aliases to tag slugs.');
+  const aliases = new Set([machineAlias,...allowedMachineAliases]);
+  const machineTags = Object.freeze(Object.fromEntries(Object.entries(tags).sort(([a],[b])=>a.localeCompare(b)).map(([alias,values])=>{
+    if (!aliases.has(alias)) throw new CapacityError('capacity_config_invalid', 'capacity.machine_tags contains an alias outside the configured machine scope.');
+    return [alias,decodeSlugList(values,'machine_tags',isSafeCapacityAlias)];
+  })));
 
   return Object.freeze({
     repository,
     issue,
     machine_alias: machineAlias,
     allowed_machine_aliases: allowedMachineAliases,
+    machine_tags: machineTags,
     allowed_spaces: allowedSpaces,
   });
 }

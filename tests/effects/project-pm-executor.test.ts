@@ -216,7 +216,7 @@ test.skipIf(process.platform === 'win32')('actual PM composes one shared capacit
   const f = await fixture();
   try {
     const now = Date.now(), observed = new Date(now).toISOString();
-    const config = { machine_alias: 'local', allowed_machine_aliases: ['remote'], allowed_spaces: ['foreign-project'], repository: 'fixture/private', issue: 4242 };
+    const config = { machine_alias: 'local', allowed_machine_aliases: ['remote'], allowed_spaces: ['foreign-project'], machine_tags:{remote:['ci','test']}, repository: 'fixture/private', issue: 4242 };
     writeFileSync(join(repoHarnessHome(f.env), 'config.json'), JSON.stringify({ capacity: config }));
     f.world.capacityBody = encodeCapacitySnapshotBody(buildCapacitySnapshot({
       observed_at: observed, quota: { protocol: QUOTA_PROTOCOL, read_at: observed, accounts: [] }, probes: [], seats: DEFAULT_SEATS_CONFIG,
@@ -227,6 +227,7 @@ test.skipIf(process.platform === 'win32')('actual PM composes one shared capacit
       expect(brain.before_submit?.()).toBe(true);
       expect(brain.context).toContain('Owner-global read-only resource observations');
       expect(brain.context).toContain('"alias":"remote","online":true,"runtimes":null,"free_slots":null');
+      expect(brain.context).toContain('"declared_machine_tags":[{"alias":"remote","tags":["ci","test"]}]');
       expect(brain.context).not.toContain('foreign-project');
       expect(brain.context).not.toContain('999999');
       expect(brain.context).not.toContain('fixture/private');
