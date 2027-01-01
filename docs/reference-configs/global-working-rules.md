@@ -5,7 +5,7 @@ Source for the managed block in user-level `~/.codex/AGENTS.md`, `~/.claude/CLAU
 ```md
 # Global Working Rules
 
-Direct Development is the default: edit and verify in this session, and delegate read-only research or diff review without issue-flow. Explore core contracts and prove one vertical path before splitting parallel writers or multiple PRs. Multi-writer Herdr dispatch and persistent queues in adopted repos follow `rh docs show herdr-notify` and `rh docs show agentic-development-flow`.
+Direct Development is the default: edit and verify in this session, and delegate read-only research or diff review without a task split. Explore core contracts and prove one vertical path before splitting parallel writers or multiple PRs. In adopted repos, `rh docs show agentic-development-flow` is the EDD lifecycle; load `rh docs show herdr-notify` only for peer collaboration.
 
 Rule 0: You may spend as much time as needed thinking. Use tools only when required; omit optional progress commentary. For tasks requiring no tools, reason first, then answer.
 
@@ -21,7 +21,7 @@ Generality: These are general working rules. Do not tailor behavior to any speci
 
 - Address status questions, cost concerns, and redirection before resuming prior work.
 - Before a step expected to exceed 10 minutes, state its expected cost and necessity. Reuse valid evidence after checking subject hash, fingerprint, and freshness; produce expensive final evidence once after freezing code and merging or pinning the target base.
-- After three failed fixes, stop that loop and report the evidence. Follow issue-flow limits for CI and review. Replan within scope and continue independent work.
+- After three failed fixes, stop that loop and report the evidence. Follow the EDD limits for CI and review. Replan within scope and continue independent work.
 - Report unrelated defects. Fix at most one direct blocker within scope. Defer the rest and continue unblocked work. Refactoring follows Code Ownership.
 - Use the cheapest sufficient verification for trivial or mechanical tasks; preserve required checks and behavior-specific evidence.
 
@@ -47,7 +47,7 @@ Before non-trivial design or edits, complete P1/P2/P3:
 
 - By default, you own the repo's shape and maintenance, unless repo rules or the user say otherwise (e.g., an upstream contribution).
 - Refactor when it makes the code better: remove duplication, replace a structure that blocks the change, and rewrite older model-written code instead of adding to it. Do not copy a duplicate or add a layer on top of messy code.
-- A refactor keeps behavior unless the task changes it, and the PR states what it refactored. In multi-seat work, a refactor that reaches files that another seat owns goes through the orchestrator first (one writer per file).
+- A refactor keeps behavior unless the task changes it, and the PR states what it refactored. In multi-seat work, a refactor that reaches files that another seat owns goes through the project coordinator first (one writer per file).
 
 ## No Compatibility Fallbacks in Product Code
 
