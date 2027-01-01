@@ -125,7 +125,7 @@ An external PR never uses the internal flow. A worker produces the ready-for-GO 
 A hazard is a change that runs or exposes code, secrets, data or network access on a machine or in CI. One hit on any item sets an internal PR to High under [Review by risk](#review-by-risk). An external PR stops and escalates under its protocol; that behavior does not change.
 
 <!-- review-hazards:list:begin -->
-The board rule R3 reads only the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row.
+Path-visible hazard evidence uses the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row.
 
 | Hazard | Paths that R3 reads |
 | --- | --- |
@@ -148,7 +148,7 @@ Risk follows the actual diff, not the author, model family, line count or whethe
 
 #### High list
 <!-- review-high-list:list:begin -->
-The board rule R5 reads only the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row to the whole diff; a path outside the patterns can still be High.
+Path-visible High evidence uses the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row to the whole diff; a path outside the patterns can still be High.
 
 | High signal | Paths that R5 reads |
 | --- | --- |

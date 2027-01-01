@@ -94,7 +94,7 @@ function quoted(values: readonly string[]): string {
 
 function hazardTable(list: ReviewHazardsV1): string {
   return [
-    "The board rule R3 reads only the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row.",
+    "Path-visible hazard evidence uses the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row.",
     "",
     "| Hazard | Paths that R3 reads |",
     "| --- | --- |",
@@ -106,7 +106,7 @@ function hazardTable(list: ReviewHazardsV1): string {
 
 function highListTable(list: ReviewHighListV1): string {
   return [
-    "The board rule R5 reads only the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row to the whole diff; a path outside the patterns can still be High.",
+    "Path-visible High evidence uses the rows with `path_visible: true`: a changed path that matches one of their patterns is a hit. Reviewers apply every row to the whole diff; a path outside the patterns can still be High.",
     "",
     "| High signal | Paths that R5 reads |",
     "| --- | --- |",

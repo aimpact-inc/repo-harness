@@ -527,6 +527,11 @@ describe("Batch 3B pure helpers", () => {
 
   test("itemStage derives the stage accurately", () => {
     const minBoard = {
+      repository: "example/repo",
+      parent: { number: 1 },
+      plan: { status: "absent", truncated: false },
+      merge_hold: { status: "none" },
+      items: [],
       pull_requests: [
         {
           number: 99,
@@ -535,6 +540,7 @@ describe("Batch 3B pure helpers", () => {
           closes: [10],
           refs: [],
           merge_readiness: { ready: true },
+          merge_hold: { status: "none" },
         },
       ],
     } as unknown as BoardV1;
@@ -542,6 +548,7 @@ describe("Batch 3B pure helpers", () => {
       number: 10,
       state: "open" as const,
       pull_requests: [99],
+      merge_hold: { status: "none" },
     } as unknown as BoardV1["items"][number];
     expect(itemStage(minBoard, item)).toBe("ready");
 

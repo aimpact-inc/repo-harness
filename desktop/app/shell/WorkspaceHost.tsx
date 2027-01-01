@@ -161,6 +161,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             origin={props.origin}
             refreshTick={props.store.refreshTick()}
             questions={props.questions}
+            home={props.home}
             onOpen={props.store.navigate}
           />
         </If>
