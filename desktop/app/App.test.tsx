@@ -492,8 +492,8 @@ describe("Batch 3B pure helpers", () => {
     const next = setSeatRuntime(currentSeatsConfig(DEFAULT_SEATS_CONFIG), "reviewer", "codex", ranges);
     expect(next.reviewer.runtime).toBe("codex");
     expect(next.reviewer.tools).toContain("shell");
-    expect(next).not.toHaveProperty("orchestrator");
-    expect(next).not.toHaveProperty("council");
+    expect(Object.hasOwn(next, "orchestrator")).toBe(false);
+    expect(Object.hasOwn(next, "council")).toBe(false);
   });
 
   test("a worker seat changes its tools, its priority in each tier and its place in the section", () => {

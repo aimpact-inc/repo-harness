@@ -216,9 +216,10 @@ function parseReceipt(text: string): AcceptanceReceipt {
   if (!isRecord(value) || value.protocol !== 4 || value.kind !== 'repo-harness-acceptance-receipt') {
     fail('AcceptanceReceipt kind/protocol is invalid');
   }
+  if (Object.hasOwn(value, 'benchmark_evidence_sha256')) fail('Retired benchmark receipt requires new owner admission and acceptance');
   const requiredStrings = [
     'repository_root', 'campaign_sha256', 'admission_sha256', 'grant_sha256', 'goal_sha256',
-    'verification_file', 'verification_evidence_sha256', 'benchmark_evidence_sha256',
+    'verification_file', 'verification_evidence_sha256',
     'subject_sha256', 'subject_scope', 'target_ref', 'target_revision', 'disposition',
     'expected_reviewer', 'reviewer', 'source', 'summary', 'issued_at',
   ];

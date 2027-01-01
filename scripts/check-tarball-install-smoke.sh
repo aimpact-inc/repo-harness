@@ -96,7 +96,6 @@ const scripts = new Set([
   "scripts/check-managed-runtime.ts",
   "scripts/lib/architecture-plugin.sh",
   "scripts/lib/project-init-lib.sh",
-  "scripts/run-harness-profile-benchmark.ts",
   "scripts/skill-surface-select.ts",
   "scripts/sync-codex-installed-copies.sh",
 ]);

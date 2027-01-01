@@ -15,7 +15,7 @@ import type { ReviewAdmissionSource } from '../../src/effects/admission/admissio
 export function seedReviewAdmissionFixture(root: string, home: string, options: {
   repositoryId?: string; issueId?: string; issueNumber?: number; executionMode?: ReviewAdmissionInput['execution_mode'];
   plan?: ReviewAdmissionInput['verification_plan']; oracles?: ReviewAdmissionInput['oracles'];
-  benchmark?: ReviewAdmissionInput['benchmark']; allowedPaths?: string[]; campaignId?: string;
+  allowedPaths?: string[]; campaignId?: string;
   reviewer?: 'Codex' | 'Claude'; userWaiver?: 'allowed' | 'forbidden'; actor?: string;
 } = {}) {
   root = realpathSync(root); home = realpathSync(home);
@@ -31,7 +31,7 @@ export function seedReviewAdmissionFixture(root: string, home: string, options: 
   const goal = observeReviewIssueGoal({ policy, repository_id: repo.id, issue_id: issue.id, runner });
   const admission = createReviewAdmission({ issue_number: issue.number, execution_mode: options.executionMode ?? 'contract', repository_id: repo.id, issue_id: issue.id, campaign_id: options.campaignId ?? 'review',
     actor_id: options.actor ?? 'U_owner', goal, policy: { reviewer: options.reviewer ?? 'Codex', user_waiver: options.userWaiver ?? 'forbidden', policy_sha256: hash('fixture-approved-policy') },
-    allowed_paths: options.allowedPaths ?? ['*'], benchmark: options.benchmark ?? 'not_required',
+    allowed_paths: options.allowedPaths ?? ['*'],
     oracles: options.oracles ?? [{ id: 'deterministic', kind: 'deterministic_test', paths: ['*'] }],
     verification_plan: options.plan ?? { protocol: 1, checks: [{ id: 'behavior', kind: 'command', command: 'true', cwd: '.', phase: 'verification',
       cost: 'normal', evidence_policy: 'current_exact', necessity: 'Check behavior.', inputs: { env: [] } }] } });
