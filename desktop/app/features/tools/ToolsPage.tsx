@@ -33,9 +33,9 @@ function ProjectMcpDeclarations(props: {
   </View>;
 }
 
-function ProjectPluginDeclarations(props: { readonly rows: ProjectToolsV1['claude_plugin_declarations'] }) {
-  return <View class="gap-1" testID="project-plugin-declarations">
-    <Text class="text-sm text-strong">{t("tools.project.claudePlugins")}</Text>
+function ProjectPluginDeclarations(props: { readonly title:OperatorMessageKey; readonly id:string; readonly rows: ProjectToolsV1['claude_plugin_declarations'] }) {
+  return <View class="gap-1" testID={props.id}>
+    <Text class="text-sm text-strong">{t(props.title)}</Text>
     <If when={props.rows !== null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
       <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
         <Each of={props.rows ?? []} key={entry => entry.id}>{(entry) => <View class="flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{t(entry().enabled ? "tools.project.pluginOn" : "tools.project.pluginOff")}</Text></View>}</Each>
@@ -109,7 +109,7 @@ export function ToolsPage(props:{
                   <ProjectMcpDeclarations title="tools.project.piMcp" rows={project()?.pi_mcp ?? null} />
                   <ProjectMcpDeclarations title="tools.project.agyMcp" rows={project()?.antigravity_mcp ?? null} />
                 </If>
-                <If when={props.tab === "connectors"}><ProjectPluginDeclarations rows={project()?.claude_plugin_declarations ?? null} /></If>
+                <If when={props.tab === "connectors"}><><ProjectPluginDeclarations id="project-plugin-declarations" title="tools.project.claudePlugins" rows={project()?.claude_plugin_declarations ?? null} /><ProjectPluginDeclarations id="project-codex-plugin-declarations" title="tools.project.codexPlugins" rows={project()?.codex_plugin_declarations ?? null} /></></If>
               </If>
             </Card>}
           </If>

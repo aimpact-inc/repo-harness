@@ -14,6 +14,7 @@ import type { FeatureTreeCache } from '../../src/effects/operator/feature-tree-c
 import { type PmChatSource, type PmChatTurnV1 } from '../../src/core/operator/pm-chat';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 import { directPmTools } from '../helpers/direct-pm-tools';
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { readPmToolEffects } from '../../src/effects/operator/pm-tool-audit';
 import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
@@ -91,6 +92,7 @@ async function start() {
     return reply({ number: Number(number) });
   };
   const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: home };
+  activateFreshAuditFixture(env);
   const issue = { number: 41, title: 'Direction', url: `${REPO}/issues/41`, updated_at: '2026-12-30T00:00:00Z', body: BOARD_TEXT };
   const snapshot: DirectionSnapshotV1 = { protocol: 1, kind: 'operator_direction', repository_id: id, collected_at: at, issue };
   const turns: PmChatTurnV1[] = [];
