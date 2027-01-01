@@ -58,12 +58,24 @@ async function readHerdr(env: NodeJS.ProcessEnv): Promise<HcMachines | 'missing'
   }
 }
 
-async function readReport(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, last: ReadonlyMap<string, MachineReading>): Promise<MachinesReport> {
+/** The host that a name stands for, and its last reading. The owner can give the name to another machine. */
+interface KnownMachine { readonly host: string; readonly load: MachineReading | null }
+
+/** `known` follows the machine list: a name that is gone or has another host loses its reading. */
+async function readReport(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, known: Map<string, KnownMachine>): Promise<MachinesReport> {
   const [percent, memory, disk, read] = await Promise.all([cpuPercent(), memoryUse(platform), diskUse(), readHerdr(env)]);
+  if (typeof read !== 'string') {
+    const before = new Map(known);
+    known.clear();
+    for (const { name, host } of read.machines) {
+      const old = before.get(name);
+      known.set(name, old?.host === host ? old : { host, load: null });
+    }
+  }
   const herdr: HerdrMachines = typeof read === 'string' ? { state: read } : {
     state: 'ready',
     machines: read.machines.map(({ since_ms, ...machine }) => ({
-      ...machine, since: since_ms === null ? null : new Date(since_ms).toISOString(), load: last.get(machine.name) ?? null,
+      ...machine, since: since_ms === null ? null : new Date(since_ms).toISOString(), load: known.get(machine.name)?.load ?? null,
     })),
   };
   const processors = cpus();
@@ -93,26 +105,29 @@ export interface MachinesReader {
  * readers of the same thing at the same time share one reading.
  */
 export function createMachinesReader(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): MachinesReader {
-  const last = new Map<string, MachineReading>();
+  const known = new Map<string, KnownMachine>();
   const running = new Map<string, Promise<MachineLoadAnswer>>();
   let report: Promise<MachinesReport> | null = null;
-  const readLoad = async (name: string): Promise<MachineLoadAnswer> => {
+  const readLoad = async (name: string, host: string | undefined): Promise<MachineLoadAnswer> => {
     let reading: MachineReading | null = null;
     try {
       reading = { ...await hcMachineLoadAsync(name, { env }), read_at: new Date().toISOString() };
-      last.set(name, reading);
+      // A late answer of the machine that had this name before is not the load of the present one.
+      if (host !== undefined && known.get(name)?.host === host) known.set(name, { host, load: reading });
     } catch (error) {
       if (!(error instanceof HerdrCoreError)) throw error;
     }
     return { protocol: MACHINE_LOAD_PROTOCOL, name, reading };
   };
   return {
-    report: () => report ??= readReport(env, platform, last).finally(() => { report = null; }),
+    report: () => report ??= readReport(env, platform, known).finally(() => { report = null; }),
     load: name => {
-      const shared = running.get(name);
+      const host = known.get(name)?.host;
+      const key = JSON.stringify([name, host]);
+      const shared = running.get(key);
       if (shared !== undefined) return shared;
-      const read = readLoad(name).finally(() => { running.delete(name); });
-      running.set(name, read);
+      const read = readLoad(name, host).finally(() => { running.delete(key); });
+      running.set(key, read);
       return read;
     },
   };

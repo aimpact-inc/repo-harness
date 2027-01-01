@@ -2203,3 +2203,56 @@ process.stdin.on('end', () => process.exit(answered ? 0 : 7));
   expect(one.reading).toMatchObject({ cores: 4 });
   expect((await reader.load('gone')).reading).toBeNull();
 });
+
+posixTest('machines reader: a name that Herdr gives to another host, or drops, does not keep the load of the old machine', async () => {
+  const root = tmpWorkspace('hc-rebind'); roots.push(root);
+  const bin = join(root, 'bin'), list = join(root, 'list.json'), load = join(root, 'load.json');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'hc'), `#!${process.execPath}
+const fs = require('fs');
+const read = path => JSON.parse(fs.readFileSync(path, 'utf8'));
+process.stdin.once('data', chunk => {
+  const { id, method } = JSON.parse(String(chunk));
+  const reply = result => { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...result }) + '\\n'); process.exit(0); };
+  if (method === 'terminal.list') return reply({ result: { terminals: [], machines: read(${JSON.stringify(list)}).map(host => ({ name: 'mini', host, state: 'connected', version: '0.1.23' })) } });
+  const { cores, ms } = read(${JSON.stringify(load)});
+  setTimeout(() => reply(cores === null ? { error: { code: -32000, message: 'no line', data: { kind: 'unavailable' } } }
+    : { result: { stdout: Buffer.from('system linux\\ncores ' + cores + '\\n').toString('base64'), stderr: '', code: 0, timed_out: false } }), ms);
+});
+`);
+  chmodSync(join(bin, 'hc'), 0o755);
+  const set = (hosts: readonly string[], cores: number | null, ms = 0) => {
+    writeFileSync(list, JSON.stringify(hosts)); writeFileSync(load, JSON.stringify({ cores, ms }));
+  };
+  const reader = createMachinesReader({ PATH: `${bin}:/bin:/usr/bin` });
+  const shown = async () => {
+    const { herdr } = await reader.report();
+    return herdr.state === 'ready' ? herdr.machines.map(machine => [machine.host, machine.load?.cores ?? null]) : herdr.state;
+  };
+  set(['a'], 16);
+  expect(await shown()).toEqual([['a', null]]);
+  await reader.load('mini');
+  expect(await shown()).toEqual([['a', 16]]);
+
+  // The name goes to host b, and b gives no load.
+  set(['b'], null);
+  expect(await shown()).toEqual([['b', null]]);
+  expect((await reader.load('mini')).reading).toBeNull();
+  expect(await shown()).toEqual([['b', null]]);
+
+  // A late answer of host b comes after the name went to host c: c does not join that read or get its load.
+  set(['b'], 8, 1_500);
+  const late = reader.load('mini');
+  await Bun.sleep(500);
+  set(['c'], 4);
+  expect(await shown()).toEqual([['c', null]]);
+  expect((await reader.load('mini')).reading?.cores).toBe(4);
+  expect((await late).reading?.cores).toBe(8);
+  expect(await shown()).toEqual([['c', 4]]);
+
+  // The machine goes away and comes back.
+  set([], 4);
+  expect(await shown()).toEqual([]);
+  set(['c'], 4);
+  expect(await shown()).toEqual([['c', null]]);
+});
