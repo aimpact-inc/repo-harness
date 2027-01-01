@@ -1,3 +1,9 @@
+import { previewLegacyPmCutover, attestLegacyPmCutover } from './pm-cutover';
+import type { PmDispatchClaimProof } from '../../core/board/mailbox';
+import { changeNotice, workerNoticeMessageId, workerNoticeMessagePrefix, type PmWorkerNotice, type PmWorkerNoticeReceipt } from '../../core/board/pm-worker-notice';
+import { decodePmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt } from '../../core/board/pm-native-approval';
+import { createPmApprovalRelay, type PmApprovalLive } from './pm-approval-relay';
+import { decodePmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmThreadView } from '../../core/board/pm-input-result';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -12,6 +18,18 @@ import {
 } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
+import { canonicalize } from '../../core/evidence/canonical-json';
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
+import { decodePmGoalInput, goalSourceMatchesProject } from '../../core/board/pm-goal-input';
+import { decodePmChatMessage, decodePmNoteInput, pmWorkRequestId, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
+import { askQuestionMessageId, askQuestionSendActionId, isQuestionIdentifier, questionCard, questionFingerprint, questionAnswerMessageId, questionAnswerMessagePrefix, renderAskQuestionMailBody, renderLogicalQuestionAnswer,
+  AskQuestionError, type AskQuestionV1, type LogicalQuestionAnswerReceipt, type LogicalQuestionDecision } from '../../core/board/attention-inbox/ask-question';
+import { readAskQuestionStore, settleLogicalQuestion } from './attention-inbox/ask-question';
+import { holdsSecret } from '../../core/security/secret-patterns';
+import { observedPmWork } from '../../core/board/pm-work-observation';
+import type { BoardV1 } from '../../core/board/board-contract';
+import { verifiedPmInputScope, type VerifiedPmInputScope } from './pm-input-scope';
+import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
 import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
 import { MAX_TAGS, operatorId } from '../../core/board/bbs/contract';
 import { isMatchTag } from '../../core/board/bbs/tags';
@@ -65,10 +83,13 @@ import {
   type MailboxAssignmentTarget,
   type MailboxDeliverySnapshot,
   type MailboxMessageRecord,
+  type MailboxPmMessageRecord,
   type MailboxReadMessageRecord,
   type MailboxRelaunchReservation,
   type MailboxWakeRecord,
   type MailboxWorkerThread,
+  type PmInputRow,
+  type PmInputScope,
 } from './mailbox-store';
 import {
   MAILBOX_WAKE_MESSAGE,
@@ -91,9 +112,19 @@ const BBS_ERRORS = ['bbs_cursor_invalid', 'bbs_cursor_expired', 'bbs_not_ready']
 export type MailboxServiceErrorCode =
   | MailboxAuthorizationError
   | typeof BBS_ERRORS[number]
+  | 'pm_project_unverified'
+  | 'pm_input_conflict'
+  | 'pm_input_private'
+  | 'pm_input_disposition_refused'
+  | 'pm_cutover_refused'
+  | 'pm_approval_refused'
+  | 'pm_question_refused'
   | 'mail_request_invalid'
   | 'mail_message_id_invalid'
   | 'mail_thread_id_invalid'
+  | 'mail_pm_route_unavailable'
+  | 'mail_pm_question_unverified'
+  | 'mail_pm_route_conflict'
   | 'mail_message_conflict'
   | 'mail_message_not_found'
   /** Nothing was stored. Send the same message ID again after the recipient's successor registers. */
@@ -150,6 +181,31 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readonly paths: MailboxServicePaths;
   /** The producer handle lives only in the Supervisor process while the service owns the lock. */
   readonly bbsCache: T | null;
+  /** Supervisor-internal observations only; no public socket accepts a source envelope. */
+  hasPmNote(scope: PmInputScope, note: PmNoteInput): boolean;
+  /** Fresh existing Board evidence can wake the single canonical source cycle, never enqueue work itself. */
+  newPmWorkClaims(registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal): Promise<readonly string[]>;
+  acceptPmNote(registrationId: string, expected: PmInputScope, note: PmNoteInput, signal: AbortSignal): Promise<PmInputReceipt | null>;
+  /** Explicit cutover action is in-process only; no CLI/RPC may manufacture a logical PM route. */
+  activatePmInbox(registrationId: string, signal: AbortSignal): Promise<boolean>;
+  /** Logical routing is durable. An unreadable store must not start the retired native automation. */
+  legacyPmAutomationAllowed(repositoryId: string): boolean;
+  holdPmApproval(row: PmInputRow, registrationId: string, offer: PmApprovalOffer, live: PmApprovalLive, signal: AbortSignal): Promise<PmApprovalReceipt | null>;
+  readPmMail(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<MailboxPmMessageRecord | null>;
+  verifyPmDispatchClaims(row:PmInputRow,registrationId:string,proofs:readonly PmDispatchClaimProof[],signal:AbortSignal):Promise<boolean>;
+  /** Current logical project-cycle facts; no native device or process control. */
+  readonly pmSources: {
+    workers(project:VerifiedPmInputScope):readonly MailboxSeatBinding[];
+    verifyPrior(project:VerifiedPmInputScope,proofs:readonly PmDispatchClaimProof[]):boolean;
+    admit(project:VerifiedPmInputScope,observations:readonly PmCanonicalWorkObservation[]):boolean;
+  };
+  noticePmWorker(row:PmInputRow,registrationId:string,target:PmWorkerNotice,signal:AbortSignal):Promise<PmWorkerNoticeReceipt>;
+  answerPmQuestion(row: PmInputRow, registrationId: string, decision: LogicalQuestionDecision, signal: AbortSignal): Promise<LogicalQuestionAnswerReceipt|null>;
+  pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
+  claimPmInput(registrationId: string, signal: AbortSignal, expected?: Pick<PmInputScope, 'repository_id' | 'repo_key'>): Promise<PmInputRow | null>;
+  pmStopRequested(row: PmInputRow): boolean;
+  settlePmInput(scope: PmInputScope, requestId: string, attemptId: string, result: PmInputSettlement): boolean;
+  readPmHistory(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<PmThreadView | null>;
   verifyBbsContext(repositoryId: string, signal: AbortSignal): Promise<boolean>;
   readBbsCounts(repositoryId: string): BbsCountsV1 | null;
   /**
@@ -188,7 +244,7 @@ const WAKE_MODES: readonly MailboxWakeMode[] = ['native', 'herdr_fallback', 'una
 const WAKE_REASONS: readonly MailboxWakeReason[] = ['native_wake_open', 'wake_mode_unavailable', 'turn_end_unobservable'];
 const WAKE_SUBMISSION_OUTCOMES = ['submitted', 'failed', 'unknown'] as const;
 const WAKE_CHECK_OPS: ReadonlySet<string> = new Set([
-  'register_assignment', 'bind_session', 'send', 'conversation_feedback', 'acknowledge', 'supersede_message', 'process_message',
+  'register_assignment', 'bind_session', 'send', 'send_pm', 'pm_question_answer', 'conversation_feedback', 'acknowledge', 'supersede_message', 'process_message',
   'record_wake', 'transition_wake', 'acquire_slot', 'release_slot', 'report_wake_submission', 'report_wake_turn_end',
 ]);
 
@@ -360,6 +416,7 @@ function registerAssignment(store: MailboxStore, access: MailboxBbsAccess, bindi
   const threadId = threadIdField(request, 'thread_id');
   const role = enumField(request, 'role', ROLES);
   assertRoleThread(threadId, role);
+  if (role === 'orchestrator' && store.pmInbox(repositoryId) !== null) throw new MailboxServiceError('mail_pm_route_conflict');
   const sessionId = request.session_id === undefined ? `launch:${randomUUID()}` : stringField(request, 'session_id');
   const host = optionalEnumField(request, 'host', HOSTS);
   const hcAddress = optionalStringField(request, 'hc_address');
@@ -415,6 +472,7 @@ async function bindSession(
 
 function queueExplicitMessage(store: MailboxStore, input: InsertMessageInput): MailboxMessageRecord {
   const stored = store.findMessage(input.message_id);
+  if (store.messageRecipientKind(input.message_id) === 'pm_inbox') throw new MailboxServiceError('mail_message_conflict');
   if (!stored) return admitMessage(store, input);
   const { recipient, purpose } = input;
   // Feedback identifies one displayed session. A seat send addresses a logical thread across redispatch.
@@ -431,6 +489,113 @@ function queueExplicitMessage(store: MailboxStore, input: InsertMessageInput): M
 function admitMessage(store: MailboxStore, input: InsertMessageInput): MailboxMessageRecord {
   if (store.isRelaunchReserved(input.recipient.assignment_id)) throw new MailboxServiceError('mail_recipient_relaunching');
   return store.insertMessage(input);
+}
+
+/** One canonical decision can be redelivered only if the old native recipient never acknowledged it. */
+export function queueLogicalQuestionAnswer(store:MailboxStore,question:AskQuestionV1): {delivery:LogicalQuestionAnswerReceipt['delivery'],inserted:boolean} {
+  if(question.delivery!=='pm_inbox'||!question.answer)return {delivery:'pending',inserted:false};
+  const body=renderLogicalQuestionAnswer(question);
+  if(holdsSecret(body))return {delivery:'unknown',inserted:false};
+  const prior=store.listWorkerDeliveryMessages(question.repository_id,question.thread_id,questionAnswerMessagePrefix(question.question_id));
+  if(prior.some(message=>message.sender_assignment_id!==MAILBOX_SUPERVISOR_SENDER || message.purpose!=='report' || message.body!==body
+    ||message.message_id!==questionAnswerMessageId(question.question_id,message.recipient.assignment_id)))return {delivery:'unknown',inserted:false};
+  if(prior.some(message=>message.state==='acknowledged'||message.state==='processed'))return {delivery:'acknowledged',inserted:false};
+  const recipient=store.findActiveAssignment(question.repository_id,question.thread_id,'worker');
+  if(!recipient||store.isRelaunchReserved(recipient.assignment_id))return {delivery:'pending',inserted:false};
+  const messageId=questionAnswerMessageId(question.question_id,recipient.assignment_id);
+  const existing=prior.find(message=>message.message_id===messageId);
+  if(existing)return {delivery:existing.state==='queued'?'queued':'unknown',inserted:false};
+  // A non-answer row with the same stable ID is conflict, not idempotency.
+  if(store.messageRecipientKind(messageId)!==null)return {delivery:'unknown',inserted:false};
+  try {
+    queueExplicitMessage(store,{message_id:messageId,sender_assignment_id:MAILBOX_SUPERVISOR_SENDER,sender_session_id:MAILBOX_SUPERVISOR_SENDER,
+      recipient,purpose:'report',body,created_at:new Date().toISOString()});
+    const stored=store.findMessage(messageId);
+    return stored?.state==='queued'&&stored.body===body&&stored.recipient.assignment_id===recipient.assignment_id
+      ?{delivery:'queued',inserted:true}:{delivery:'unknown',inserted:false};
+  }catch{return {delivery:'unknown',inserted:false};}
+}
+function decisionField(value:unknown): LogicalQuestionDecision|null {
+  if(!isRecord(value)||Object.keys(value).length!==1)return null;
+  if(typeof value.choice_id==='string'&&value.choice_id.length>0&&value.choice_id.length<=128)return {choice_id:value.choice_id};
+  if(typeof value.text==='string'&&value.text.trim().length>0&&value.text.length<=4000&&!holdsSecret(value.text))return {text:value.text};
+  return null;
+}
+function settleQuestionDecision(store:MailboxStore,env:NodeJS.ProcessEnv,question:AskQuestionV1,source:'owner'|'pm',decision:LogicalQuestionDecision): LogicalQuestionAnswerReceipt|null {
+  if(question.delivery!=='pm_inbox'||(source==='pm'&&question.boundary!=='ordinary'))return null;
+  let result:ReturnType<typeof settleLogicalQuestion>;
+  try {result=settleLogicalQuestion({env,repository_id:question.repository_id,question_id:question.question_id,
+    expected_sha256:questionFingerprint(questionCard(question)),source,decision});}
+  catch(error){if(error instanceof AskQuestionError&&['ask_card_choice_invalid','ask_card_out_of_scope','ask_question_invalid'].includes(error.code))return null;throw error;}
+  if(!result)return null;
+  const {delivery}=queueLogicalQuestionAnswer(store,result.question);
+  return {outcome:result.outcome,card:questionCard(result.question),delivery};
+}
+export function answerOwnerLogicalQuestion(store:MailboxStore,env:NodeJS.ProcessEnv,repositoryId:string,questionId:string,expected:string,decision:LogicalQuestionDecision):LogicalQuestionAnswerReceipt|null {
+  const question=readAskQuestionStore(env).store.questions.find(each=>each.question_id===questionId&&each.repository_id===repositoryId);
+  if(!question||questionFingerprint(questionCard(question))!==expected)return null;
+  const mail=store.findPmMessage(question.layers.message.message_id);
+  if(!mail||mail.recipient.repository_id!==repositoryId||mail.sender_thread_id!==question.thread_id||mail.sender_role!=='worker'
+    ||mail.purpose!=='report'||mail.question_id!==question.question_id||mail.body!==renderAskQuestionMailBody({...question,state:'open',answer:null}))return null;
+  return settleQuestionDecision(store,env,question,'owner',decision);
+}
+export function answerPmMailQuestion(store:MailboxStore,env:NodeJS.ProcessEnv,mail:MailboxPmMessageRecord,decision:LogicalQuestionDecision): LogicalQuestionAnswerReceipt|null {
+  if(mail.state!=='queued'||mail.purpose!=='report'||mail.sender_role!=='worker'||mail.question_id===null)return null;
+  const stored=store.findPmMessage(mail.message_id);
+  if(stored===null||canonicalize(stored)!==canonicalize(mail))return null;
+  const question=readAskQuestionStore(env).store.questions.find(each=>each.delivery==='pm_inbox'&&each.repository_id===mail.recipient.repository_id
+    &&each.thread_id===mail.sender_thread_id&&each.question_id===mail.question_id&&each.layers.message.message_id===mail.message_id
+    &&renderAskQuestionMailBody({...each,state:'open',answer:null})===mail.body);
+  if(!question||question.boundary!=='ordinary')return null;
+  return settleQuestionDecision(store,env,question,'pm',decision);
+}
+/** The project/attempt is verified by the caller. The canonical report and exact bundle claims are read by the PM tool;
+ * this single SQLite authority resolves the current logical worker and returns only its durable delivery receipt. */
+export function queuePmWorkerNotice(store:MailboxStore,repositoryId:string,github:string,target:PmWorkerNotice):PmWorkerNoticeReceipt {
+  const pending=(reason:string):PmWorkerNoticeReceipt=>({status:'pending',reason});
+  const positive=(value:number)=>Number.isSafeInteger(value)&&value>0;
+  if(![target.target_issue,target.changed_issue,target.lead_issue].every(positive)||!Array.isArray(target.claim_urls)||target.claim_urls.length<1
+    ||target.claim_urls.length>40)return pending('Invalid worker source.');
+  const prefix=`https://github.com/${github}/issues/`;
+  const report=`${prefix}${target.changed_issue}#issuecomment-`;
+  if(!target.report_url.startsWith(report)||!/^\d+$/u.test(target.report_url.slice(report.length)))return pending('Report does not belong to the current project.');
+  const members=target.claim_urls.map(url=>{
+    if(!url.startsWith(prefix))return null;
+    const match=/^([1-9]\d*)#issuecomment-[1-9]\d*$/u.exec(url.slice(prefix.length));
+    return match?Number(match[1]):null;
+  });
+  if(members.some(member=>member===null||!positive(member))||new Set(members).size!==members.length
+    ||members[0]!==target.lead_issue||!members.includes(target.target_issue))return pending('Bundle claim evidence does not match the target.');
+  const thread=`issue:${target.lead_issue}`;
+  const body=changeNotice(target.target_issue,target.changed_issue,target.report_url);
+  const prior=store.listWorkerDeliveryMessages(repositoryId,thread,workerNoticeMessagePrefix(target.report_url,target.target_issue));
+  if(prior.some(message=>message.sender_assignment_id!==MAILBOX_SUPERVISOR_SENDER||message.purpose!=='report'||message.body!==body
+    ||message.message_id!==workerNoticeMessageId(target.report_url,target.target_issue,message.recipient.assignment_id)))
+    return {status:'unknown',reason:'An existing notice receipt conflicts with this report.'};
+  const ack=prior.find(message=>message.state==='acknowledged'||message.state==='processed');
+  if(ack)return {status:'acknowledged',message_id:ack.message_id,report_url:target.report_url};
+  const recipient=store.findActiveAssignment(repositoryId,thread,'worker');
+  if(!recipient||store.isRelaunchReserved(recipient.assignment_id))return pending('No current exact worker assignment.');
+  const message_id=workerNoticeMessageId(target.report_url,target.target_issue,recipient.assignment_id);
+  const existing=prior.find(message=>message.message_id===message_id);
+  if(existing)return existing.state==='queued'?{status:'queued',message_id,report_url:target.report_url}:{status:'unknown',reason:'The exact worker notice state is unresolved.'};
+  if(store.messageRecipientKind(message_id)!==null)return {status:'unknown',reason:'Notice identity conflicts with a different message.'};
+  try {
+    queueExplicitMessage(store,{message_id,sender_assignment_id:MAILBOX_SUPERVISOR_SENDER,sender_session_id:MAILBOX_SUPERVISOR_SENDER,
+      recipient,purpose:'report',body,created_at:new Date().toISOString()});
+    const stored=store.findMessage(message_id);
+    return stored?.state==='queued'&&stored.body===body&&stored.recipient.assignment_id===recipient.assignment_id
+      &&stored.recipient_session_id===recipient.session_id
+      ?{status:'queued',message_id,report_url:target.report_url}:{status:'unknown',reason:'Worker mailbox insertion could not be verified.'};
+  }catch{return {status:'unknown',reason:'Worker mailbox insertion could not be verified.'};}
+}
+
+/** Exact running attempt proof; cancellation and a changed PM identity never authorize delivery. */
+export function queuePmWorkerNoticeForClaim(store:MailboxStore,scope:PmInputScope,row:PmInputRow,github:string,target:PmWorkerNotice):PmWorkerNoticeReceipt {
+  if(row.attempt_id===null||scope.repository_id!==row.repository_id||scope.pm_id!==row.pm_id||scope.repo_key!==row.repo_key
+    ||scope.config_revision!==row.config_revision||store.pmStopRequested(row)
+    ||!store.readPmRunningThread(scope,row.request_id,row.attempt_id,row.payload_sha256))return {status:'pending',reason:'Current PM project or running attempt is not verified.'};
+  return queuePmWorkerNotice(store,scope.repository_id,github,target);
 }
 
 function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
@@ -456,6 +621,40 @@ function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request
     body,
     created_at: new Date().toISOString(),
   });
+}
+
+/** Same-project current seat may send to a stable logical PM inbox, never to a native address. */
+export function sendPmMessage(store:MailboxStore,binding:MailboxCallerBinding,request:Record<string,unknown>,env:NodeJS.ProcessEnv=process.env):MailboxPmMessageRecord {
+  assertExactFields(request,'repository_id','message_id','purpose','body','question_id');
+  const repositoryId = stringField(request, 'repository_id');
+  const messageId = messageIdField(request);
+  const purpose = enumField(request, 'purpose', ['report','review_result'] as const);
+  const body = stringField(request, 'body');
+  authorize(store, binding, { kind: 'send_pm', repository_id: repositoryId, purpose });
+  if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
+  if (holdsSecret(body)) throw new MailboxServiceError('pm_input_private');
+  if (store.pmInbox(repositoryId) === null) throw new MailboxServiceError('mail_pm_route_unavailable');
+  const questionId=request.question_id===undefined?null:request.question_id;
+  if(questionId!==null){
+    if(!isQuestionIdentifier(questionId)||purpose!=='report'||binding.seat.role!=='worker'||askQuestionMessageId(questionId)!==messageId)
+      throw new MailboxServiceError('mail_request_invalid');
+    // A lost reply to an existing exact admission is resolved by the immutable message, even if the question has since been answered.
+    const prior=store.findPmMessage(messageId);
+    if(prior===null){
+      let question:AskQuestionV1|undefined;
+      try{question=readAskQuestionStore(env).store.questions.find(each=>each.question_id===questionId);}
+      catch{throw new MailboxServiceError('mail_pm_question_unverified');}
+      const sends=question?.layers.actions.filter(action=>action.kind==='send_question')??[];
+      if(!question||question.delivery!=='pm_inbox'||question.repository_id!==repositoryId||question.thread_id!==binding.seat.thread_id
+        ||question.state!=='open'||question.layers.message.message_id!==messageId
+        ||sends.length!==1||sends[0]?.action_id!==askQuestionSendActionId(questionId)||sends[0]?.state!=='running'
+        ||renderAskQuestionMailBody(question)!==body)throw new MailboxServiceError('mail_pm_question_unverified');
+    }
+  }
+  const message=store.insertPmMessage({message_id:messageId,sender:binding.seat,repository_id:repositoryId,purpose,body,question_id:questionId,
+    created_at:new Date().toISOString()});
+  if (message === null) throw new MailboxServiceError('mail_message_conflict');
+  return message;
 }
 
 function refusedNotice(reason: string, detail: string): BoardNoticeResult {
@@ -569,8 +768,36 @@ function inspectMessage(store: MailboxStore, binding: MailboxCallerBinding, requ
   const messageId = stringField(request, 'message_id');
   const message = store.findMessage(messageId);
   // A sender must learn that its message never landed, so an unknown id is an answer and not a refusal.
-  if (message === null) return { exists: false, state: null };
+  if (message === null) {
+    if (store.messageRecipientKind(messageId) !== null) throw new MailboxServiceError('mail_scope_denied');
+    return { exists: false, state: null };
+  }
   authorize(store, binding, { kind: 'inspect_message', sender: messageSenderRef(store, message) });
+  return { exists: true, state: message.state };
+}
+
+/** Exact logical question receipt; redispatch can observe its own thread, never the original sender's authority or body. */
+export function inspectPmQuestion(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  assertExactFields(request,'repository_id','thread_id','message_id','body_sha256','question_id');
+  const repositoryId = stringField(request, 'repository_id');
+  const threadId = stringField(request, 'thread_id');
+  const messageId = messageIdField(request);
+  const bodyDigest = stringField(request, 'body_sha256');
+  const questionId=request.question_id;
+  if (!isQuestionIdentifier(questionId)||askQuestionMessageId(questionId)!==messageId||!/^[a-f0-9]{64}$/u.test(bodyDigest))
+    throw new MailboxServiceError('mail_request_invalid');
+  authorize(store, binding, { kind: 'send_pm', repository_id: repositoryId, purpose: 'report' });
+  if (binding.kind !== 'seat' || binding.seat.role !== 'worker' || binding.seat.thread_id !== threadId)
+    throw new MailboxServiceError('mail_scope_denied');
+  const message = store.findPmMessage(messageId);
+  if (message === null) {
+    if (store.messageRecipientKind(messageId) !== null) throw new MailboxServiceError('mail_message_conflict');
+    return { exists: false, state: null };
+  }
+  if (message.recipient.repository_id !== repositoryId || message.sender_role !== 'worker'
+    || message.sender_thread_id !== threadId || message.purpose !== 'report')
+    throw new MailboxServiceError('mail_scope_denied');
+  if(message.question_id!==questionId||message.body===null||digestKey(message.body)!==bodyDigest)throw new MailboxServiceError('mail_message_conflict');
   return { exists: true, state: message.state };
 }
 
@@ -979,13 +1206,173 @@ async function desktopRequest(
 
 function executeRequest(
   store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>, signal: AbortSignal,
-  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign?: MailboxCosignPort,
+  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign: MailboxCosignPort | undefined, env: NodeJS.ProcessEnv, approvals: ReturnType<typeof createPmApprovalRelay>, legacyPmRestartQuiescent: ((id:string)=>boolean)|undefined,readLegacyPmHistoryEvidence:MailboxServiceOptions['readLegacyPmHistoryEvidence'],
 ): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
   if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal, readTargets);
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
+    case 'pm_question_answer': {
+      authorize(store,binding,{kind:'manage_pm_inputs'});
+      assertExactFields(request,'registration_id','question_id','expected_sha256','decision');
+      const registrationId=stringField(request,'registration_id'),questionId=stringField(request,'question_id');
+      const expected=stringField(request,'expected_sha256'), decision=decisionField(request.decision);
+      if(!decision||!/^[a-f0-9]{64}$/u.test(expected))throw new MailboxServiceError('mail_request_invalid');
+      return (async()=>{
+        const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+        if(!verified||signal.aborted)throw new MailboxServiceError('pm_project_unverified');
+        const output=verified.withCurrent(scope=>answerOwnerLogicalQuestion(store,env,scope.repository_id,questionId,expected,decision));
+        if(!output)throw new MailboxServiceError('pm_question_refused');
+        return output;
+      })();
+    }
+    case 'pm_approval_read':
+    case 'pm_approval_decide': {
+      authorize(store,binding,{kind:'manage_pm_inputs'});
+      assertExactFields(request,'registration_id',...(op==='pm_approval_read'?['relay_id']:['relay_id','attempt_id','native_seq','action_sha256','decision']));
+      const registrationId=stringField(request,'registration_id');
+      const target=op==='pm_approval_decide'?decodePmApprovalTarget({relay_id:request.relay_id,attempt_id:request.attempt_id,native_seq:request.native_seq,
+        action_sha256:request.action_sha256,decision:request.decision}):null;
+      const relayId=request.relay_id===undefined?null:parseOperatorRequestId(request.relay_id);
+      if (op==='pm_approval_decide'&&!target || request.relay_id!==undefined&&!relayId) throw new MailboxServiceError('mail_request_invalid');
+      return (async()=>{
+        const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+        if(!verified||signal.aborted)throw new MailboxServiceError('pm_project_unverified');
+        if(target!==null){
+          // Once CAS is admitted, socket disconnect does not replay or cancel the live native answer.
+          const decision=verified.withCurrent(scope=>approvals.decide(scope,target));
+          if(decision===null)throw new MailboxServiceError('pm_project_unverified');
+          const receipt=await decision;
+          if(!receipt)throw new MailboxServiceError('pm_approval_refused');
+          return receipt;
+        }
+        const result=verified.withCurrent(scope=>({value:relayId===null?store.listPmApprovals(scope):store.readPmApproval(scope,relayId)}));
+        if(!result)throw new MailboxServiceError('pm_project_unverified');
+        return result.value;
+      })();
+    }
+    case 'pm_cutover_preview':
+    case 'pm_cutover_status':
+    case 'pm_cutover_attest': {
+      authorize(store,binding,{kind:'manage_pm_inputs'});
+      assertExactFields(request,'registration_id',...(op==='pm_cutover_preview'?[]:['request_id','preview_sha256',...(op==='pm_cutover_attest'?['attest_exited_and_cleared']:[])]));
+      const registrationId=stringField(request,'registration_id');
+      const requestId=parseOperatorRequestId(request.request_id),digest=request.preview_sha256;
+      if(op!=='pm_cutover_preview'&&(!requestId||typeof digest!=='string'||!/^sha256:[0-9a-f]{64}$/u.test(digest)
+        ||op==='pm_cutover_attest'&&request.attest_exited_and_cleared!==true))throw new MailboxServiceError('mail_request_invalid');
+      return (async()=>{
+        const project=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+        if(!project||signal.aborted)throw new MailboxServiceError('pm_project_unverified');
+        const context={store,project,env,quiescent:()=>legacyPmRestartQuiescent?.(project.scope.repository_id)===true,historyEvidence:()=>readLegacyPmHistoryEvidence?.(project,env)??null};
+        if(op==='pm_cutover_preview'){
+          const preview=previewLegacyPmCutover(context);
+          if(!preview)throw new MailboxServiceError('pm_project_unverified');
+          return preview;
+        }
+        if(op==='pm_cutover_status')return project.withCurrent(scope=>store.readPmCutover(scope,requestId!,digest as string));
+        const receipt=attestLegacyPmCutover(context,requestId!,digest as string);
+        if(!receipt)throw new MailboxServiceError('pm_cutover_refused');
+        return receipt;
+      })();
+    }
+    case 'pm_thread_view': {
+      authorize(store, binding, { kind: 'manage_pm_inputs' });
+      assertExactFields(request, 'registration_id', 'before_seq', 'include_approvals');
+      const registrationId = stringField(request, 'registration_id');
+      const before = request.before_seq ?? null;
+      if (request.include_approvals !== undefined && request.include_approvals !== true
+        || before !== null && (typeof before !== 'number' || !Number.isSafeInteger(before) || before < 1)) {
+        throw new MailboxServiceError('mail_request_invalid');
+      }
+      return (async () => {
+        let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
+        try { verified = await verifiedPmInputScope(registrationId, env, signal); }
+        catch { throw new MailboxServiceError('pm_project_unverified'); }
+        if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
+        const view = verified.withCurrent(scope => {
+          const thread = store.readPmThread(scope, before as number | null, verified.registration_id);
+          return request.include_approvals === true ? {thread, approvals:store.listPmApprovals(scope)} : thread;
+        });
+        if (view === null) throw new MailboxServiceError('pm_project_unverified');
+        return view;
+      })();
+    }
+    case 'pm_input_stop': {
+      authorize(store, binding, { kind: 'manage_pm_inputs' });
+      assertExactFields(request, 'registration_id', 'target_request_id', 'expected_seq', 'expected_config_revision', 'expected_attempt_id');
+      const registrationId = stringField(request, 'registration_id');
+      const target = decodePmStopTarget({ target_request_id: request.target_request_id, expected_seq: request.expected_seq,
+        expected_config_revision: request.expected_config_revision, expected_attempt_id: request.expected_attempt_id });
+      if (!target) throw new MailboxServiceError('mail_request_invalid');
+      return (async () => {
+        let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
+        try { verified = await verifiedPmInputScope(registrationId, env, signal); }
+        catch { throw new MailboxServiceError('pm_project_unverified'); }
+        if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
+        const result = verified.withCurrent(scope => ({ receipt: store.requestPmStop(scope, target) }));
+        if (!result) throw new MailboxServiceError('pm_project_unverified');
+        if (!result.receipt) throw new MailboxServiceError('pm_input_disposition_refused');
+        return result.receipt;
+      })();
+    }
+    case 'pm_input_accept':
+    case 'pm_goal_accept':
+    case 'pm_input_status':
+    case 'pm_input_cancel_stale': {
+      authorize(store, binding, { kind: 'manage_pm_inputs' });
+      assertExactFields(request, 'registration_id', 'request_id', ...(op === 'pm_input_accept' ? ['text', 'quotes'] : op === 'pm_goal_accept' ? ['source','board_issue','report','goal_sha256'] : op === 'pm_input_cancel_stale' ? ['expected_seq', 'expected_config_revision'] : ['expected_payload_sha256']));
+      const registrationId = stringField(request, 'registration_id');
+      const requestId = parseOperatorRequestId(request.request_id);
+      if (!requestId) throw new MailboxServiceError('mail_request_invalid');
+      const expectedPayload = op === 'pm_input_status' ? request.expected_payload_sha256 : undefined;
+      if (expectedPayload !== undefined && (typeof expectedPayload !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(expectedPayload))) {
+        throw new MailboxServiceError('mail_request_invalid');
+      }
+      let cancellation: { seq: number; revision: string } | null = null;
+      if (op === 'pm_input_cancel_stale') {
+        if (typeof request.expected_seq !== 'number' || !Number.isSafeInteger(request.expected_seq) || request.expected_seq < 1
+          || typeof request.expected_config_revision !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(request.expected_config_revision)) throw new MailboxServiceError('mail_request_invalid');
+        cancellation = { seq: request.expected_seq, revision: request.expected_config_revision };
+      }
+      let payload: string | undefined;
+      const goal = op === 'pm_goal_accept' ? decodePmGoalInput({ source: request.source, board_issue: request.board_issue,
+        report: request.report, goal_sha256: request.goal_sha256 }) : null;
+      if (op === 'pm_goal_accept') {
+        if (goal === null) throw new MailboxServiceError('mail_request_invalid');
+        payload = canonicalize(goal);
+      }
+      if (op === 'pm_input_accept') {
+        let message: ReturnType<typeof decodePmChatMessage>;
+        try { message = decodePmChatMessage({ text: request.text, quotes: request.quotes }); }
+        catch { throw new MailboxServiceError('mail_request_invalid'); }
+        if ([...message.text].length > PM_CHAT_TEXT_MAX_CHARS) throw new MailboxServiceError('mail_request_invalid');
+        // The durable RH-owned input is not a filter on native conversation or tools.
+        // Never persist known credentials or silently replace the accepted input.
+        if (holdsSecret(message.text)) throw new MailboxServiceError('pm_input_private');
+        payload = canonicalize(message);
+      }
+      return (async () => {
+        let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
+        try { verified = await verifiedPmInputScope(registrationId, env, signal); }
+        catch { throw new MailboxServiceError('pm_project_unverified'); }
+        if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
+        if (goal !== null && !goalSourceMatchesProject(goal, verified.github)) throw new MailboxServiceError('pm_project_unverified');
+        // The owner route already established the canonical board write; the
+        // executor independently rereads the exact source report and goal hash
+        // before any assessment. This is not a typed owner instruction.
+        // Distinguish an authorized status lookup with no receipt from failed admission.
+        const current = verified.withCurrent(scope => ({
+          receipt: cancellation ? store.cancelUnclaimedPmInput(scope, requestId, cancellation.seq, cancellation.revision)
+            : payload === undefined ? store.readPmInput(scope, requestId, expectedPayload)
+            : store.acceptPmInput(scope, requestId, payload, new Date().toISOString()),
+        }));
+        if (!current) throw new MailboxServiceError('pm_project_unverified');
+        if (cancellation && !current.receipt) throw new MailboxServiceError('pm_input_disposition_refused');
+        if (payload !== undefined && !current.receipt) throw new MailboxServiceError('pm_input_conflict');
+        return current.receipt;
+      })();
+    }
     case 'board_cosign':
       return boardCosign(store, binding, request, signal, cosign);
     case 'grant_bbs_home':
@@ -1022,6 +1409,8 @@ function executeRequest(
       return bindSession(store, access, binding, request, readTargets);
     case 'caller_assignment':
       return callerAssignment(store, binding);
+    case 'send_pm':
+      return sendPmMessage(store,binding,request,env);
     case 'send':
       return sendMessage(store, binding, request);
     case 'read':
@@ -1034,6 +1423,8 @@ function executeRequest(
       return acknowledgeMessage(store, binding, request);
     case 'supersede_message':
       return supersedeMessage(store, binding, request);
+    case 'inspect_pm_question':
+      return inspectPmQuestion(store, binding, request);
     case 'inspect_message':
       return inspectMessage(store, binding, request);
     case 'process_message':
@@ -1086,11 +1477,13 @@ function attachConnection(
   access: MailboxBbsAccess,
   supervisorDigest: string,
   sockets: Set<Socket>,
-  notify: (op: string) => void,
-  { watchAttention, cosign }: Pick<MailboxServiceOptions, 'watchAttention' | 'cosign'>,
+  notify: (op: string, result: unknown) => void,
+  { watchAttention, cosign,legacyPmRestartQuiescent,readLegacyPmHistoryEvidence }: Pick<MailboxServiceOptions, 'watchAttention' | 'cosign' | 'legacyPmRestartQuiescent' | 'readLegacyPmHistoryEvidence'>,
   readExecutionSlots: ExecutionSlotReader,
   serviceClosing: AbortSignal,
   readTargets: ConversationReader,
+  env: NodeJS.ProcessEnv,
+  approvals: ReturnType<typeof createPmApprovalRelay>,
 ): void {
   sockets.add(socket);
   socket.setEncoding('utf8');
@@ -1168,18 +1561,18 @@ function attachConnection(
           continue;
         }
         if (parsed.op === 'board_cosign' && Buffer.byteLength(line) > 1024) throw new MailboxServiceError('mail_request_invalid');
-        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign);
+        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env, approvals,legacyPmRestartQuiescent,readLegacyPmHistoryEvidence);
         if (result instanceof Promise) {
           void result.then(
             value => {
-              notify(typeof parsed.op === 'string' ? parsed.op : '');
+              notify(typeof parsed.op === 'string' ? parsed.op : '', value);
               write({ id, ok: true, result: value });
             },
             (error: unknown) => write({ id, ok: false, error: serviceErrorCode(error) }),
           );
           continue;
         }
-        notify(typeof parsed.op === 'string' ? parsed.op : '');
+        notify(typeof parsed.op === 'string' ? parsed.op : '', result);
         write({ id, ok: true, result });
       } catch (error) {
         write({ id, ok: false, error: serviceErrorCode(error) });
@@ -1192,6 +1585,13 @@ export type SupersedeMailboxMessage = (messageId: string) => MailboxMessageRecor
 
 export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort> {
   readonly bbs?: MailboxBbsPort;
+  /** Advisory wake only after a durable PM request mutation has succeeded. */
+  readonly onPmInputChanged?: (repositoryId: string) => void;
+  readonly onPmSourceChanged?: () => void;
+  /** Local restart runner includes its pre-reservation observation; absent is unknown. */
+  readonly legacyPmRestartQuiescent?: (repositoryId:string)=>boolean;
+  /** Existing Operator legacy-history reader, supplied only by the composition root. */
+  readonly readLegacyPmHistoryEvidence?: (project:VerifiedPmInputScope,env:NodeJS.ProcessEnv)=>{state:'absent'|'present';digest:string}|null;
   /** Only the local Supervisor supplies this port. Disconnect and service close abort the call without waiting for it. */
   readonly cosign?: MailboxCosignPort;
   /** The explicit read port skips cache creation. Otherwise the daemon supplies its cache factory. */
@@ -1226,6 +1626,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
 
   let lock: ExclusiveDirectoryLockHandle | null = null;
   let store: MailboxStore | null = null;
+  let approvalRelay: ReturnType<typeof createPmApprovalRelay> | null = null;
   let server: Server | null = null;
   let dispatcher: MailboxWakeDispatcher | null = null;
   const sockets = new Set<Socket>();
@@ -1234,6 +1635,13 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
   let closed = false;
   const closing = new AbortController();
   let readExecutionSlots: ExecutionSlotReader;
+  let nextPmRetention = 0;
+  const retirePmConversation = (active: MailboxStore) => {
+    if (Date.now() < nextPmRetention) return;
+    nextPmRetention = Date.now() + 24 * 60 * 60 * 1000;
+    try { active.retirePmConversation(); }
+    catch { process.stderr.write('supervisor_pm_conversation_retention_unavailable\n'); }
+  };
 
   try {
     try {
@@ -1252,6 +1660,9 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
 
     store = new MailboxStore(paths.databasePath);
     chmodSync(paths.databasePath, 0o600);
+    store.recoverPmInputs();
+    retirePmConversation(store);
+    approvalRelay = createPmApprovalRelay(store);
 
     if (!options.bbs && options.openBbsCache) {
       try {
@@ -1280,9 +1691,18 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     };
     const readTargets = createConversationReader(activeStore, env);
     const activeServer = createServer((socket) => {
-      attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, op => {
+      attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, (op, result) => {
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
-      }, options, readExecutionSlots, closing.signal, readTargets);
+        if ((op==='register_assignment'||op==='bind_session')&&isRecord(result)&&isRecord(result.assignment)&&result.assignment.role==='worker')
+          try{options.onPmSourceChanged?.();}catch{/* Durable assignment already committed. */}
+        if (op==='pm_cutover_attest')try{options.onPmSourceChanged?.();}catch{/* durable */}
+        if (op === 'send_pm' && isRecord(result) && isRecord(result.recipient) && typeof result.recipient.repository_id === 'string') {
+          try { options.onPmInputChanged?.(result.recipient.repository_id); } catch { /* Logical mail is already durable. */ }
+        }
+        if ((op === 'pm_input_accept' || op === 'pm_goal_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop' || op==='pm_cutover_attest') && isRecord(result) && typeof result.repository_id === 'string') {
+          try { options.onPmInputChanged?.(result.repository_id); } catch { /* Committed receipt is still successful. */ }
+        }
+      }, options, readExecutionSlots, closing.signal, readTargets, env, approvalRelay!);
     });
     server = activeServer;
     await new Promise<void>((resolve, reject) => {
@@ -1297,30 +1717,156 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     dispatcher = startMailboxWakeDispatcher(activeStore, {
       ...(options.wake ?? {}),
       env: options.wake?.env ?? env,
-      observeDelivery: delivery => options.reconcileDelivery?.(delivery, messageId => {
-        const message = supersedeMessage(activeStore, { kind: 'supervisor' }, { message_id: messageId });
-        dispatcher?.notify();
-        return message;
-      }),
+      observeDelivery: delivery => {
+        options.reconcileDelivery?.(delivery, messageId => {
+          const message = supersedeMessage(activeStore, { kind: 'supervisor' }, { message_id: messageId });
+          dispatcher?.notify();
+          return message;
+        });
+        for(const question of readAskQuestionStore(env).store.questions){
+          if(question.delivery!=='pm_inbox'||!question.answer)continue;
+          const mail=activeStore.findPmMessage(question.layers.message.message_id);
+          if(!mail||mail.recipient.repository_id!==question.repository_id||mail.sender_thread_id!==question.thread_id
+            ||mail.sender_role!=='worker'||mail.purpose!=='report'||mail.question_id!==question.question_id||mail.body!==renderAskQuestionMailBody({...question,state:'open',answer:null}))continue;
+          if(queueLogicalQuestionAnswer(activeStore,question).inserted)dispatcher?.notify();
+        }
+      },
     });
   } catch (error) {
     if (server !== null) {
       await new Promise<void>(resolve => server!.close(() => resolve()));
     }
     dispatcher?.close();
+    approvalRelay?.close();
     store?.close();
     lock?.release();
     throw error;
   }
 
   const openStore = store;
+  const liveApprovals = approvalRelay!;
   return {
     paths,
     get bbsCache() { return closed ? null : bbsCache; },
+    hasPmNote(scope, note) { return closed || openStore.hasPmNote(scope, note); },
+    async newPmWorkClaims(registrationId,repositoryId,repoRoot,board,signal) {
+      if(closed||signal.aborted)return [];
+      const project=await verifiedPmInputScope(registrationId,env,signal);
+      if(closed||signal.aborted||!project||project.scope.repository_id!==repositoryId||project.checkout!==repoRoot)return [];
+      return project.withCurrent(scope=>openStore.readPmMailboxRoute(scope).state==='logical_active'?
+        [...new Set(observedPmWork(repositoryId,project.github,board,openStore.listPmWorkerBindings(repositoryId)).flatMap(({worker,work})=>{
+          const current=openStore.findActiveTarget(worker.seat.assignment_id,worker.seat.session_id);
+          const claim=board.items.find(item=>item.number===work.issue)?.claim;
+          return !openStore.hasPmWork(scope,work)&&!!current&&sameMailboxSeatBinding(current.seat,worker.seat)
+            &&current.hc_address===worker.hc_address&&current.native_session_id===worker.native_session_id
+            &&claim?.status==='active'&&claim.role==='writer'?[claim.url]:[];
+        }))]:[])??[];
+    },
+    pmSources:{
+      workers:project=>closed?[]:project.withCurrent(scope=>openStore.readPmMailboxRoute(scope).state==='logical_active'?openStore.listPmSourceWorkers(scope.repository_id):[])??[],
+      verifyPrior:(project,proofs)=>!closed&&project.withCurrent(scope=>openStore.readPmMailboxRoute(scope).state==='logical_active'&&openStore.verifiedPriorPmDispatchClaims(scope,proofs))===true,
+      admit:(project,observations)=>{
+        const changed=!closed&&project.withCurrent(scope=>openStore.acceptPmCanonicalWork(scope,observations))===true;
+        if(changed)try{options.onPmInputChanged?.(project.scope.repository_id);}catch{/* Durable observation already committed. */}
+        return changed;
+      },
+    },
+    async acceptPmNote(registrationId, expected, note, signal) {
+      if (closed || signal.aborted || decodePmNoteInput(note) === null) return null;
+      const verified = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !verified) return null;
+      const receipt = verified.withCurrent(scope => scope.repository_id !== expected.repository_id || scope.pm_id !== expected.pm_id
+        || scope.repo_key !== expected.repo_key || scope.config_revision !== expected.config_revision ? null
+        : openStore.acceptPmCanonicalNote(scope,note,new Date().toISOString()));
+      if (receipt) try { options.onPmInputChanged?.(receipt.repository_id); } catch { /* durable receipt already committed */ }
+      return receipt;
+    },
+    async activatePmInbox(registrationId, signal) {
+      if (closed || signal.aborted) return false;
+      const verified = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !verified) return false;
+      return verified.withCurrent(scope => {
+        if(openStore.readPmMailboxRoute(scope).state==='logical_active')return true;
+        const history=options.readLegacyPmHistoryEvidence?.(verified,env)??null;
+        if(history===null)return false;
+        return openStore.activatePmInbox(scope,new Date().toISOString(),history.state==='present');
+      }) === true;
+    },
+    async holdPmApproval(row,registrationId,offer,live,signal) {
+      if(closed||signal.aborted||row.attempt_id===null)return null;
+      const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+      if(closed||signal.aborted||!verified||!verified.brains.some(brain=>brain.harness===offer.harness&&brain.model===offer.model&&brain.approvals==='host'))return null;
+      return verified.withCurrent(scope=>scope.repository_id!==row.repository_id||scope.pm_id!==row.pm_id||scope.repo_key!==row.repo_key||scope.config_revision!==row.config_revision
+        ?null:liveApprovals.hold(row,offer,live,AbortSignal.any([signal,closing.signal])));
+    },
+    async verifyPmDispatchClaims(row,registrationId,proofs,signal) {
+      if(closed||signal.aborted||row.attempt_id===null)return false;
+      const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+      if(closed||signal.aborted||!verified)return false;
+      return verified.withCurrent(scope=>openStore.verifiedPmDispatchClaims(scope,row,proofs))===true;
+    },
+    async noticePmWorker(row,registrationId,target,signal) {
+      const pending={status:'pending' as const,reason:'Current PM project or running attempt is not verified.'};
+      if(closed||signal.aborted||row.attempt_id===null)return pending;
+      const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+      if(closed||signal.aborted||!verified)return pending;
+      const result=verified.withCurrent(scope=>queuePmWorkerNoticeForClaim(openStore,scope,row,verified.github,target))??pending;
+      if(result.status==='queued')dispatcher?.notify();
+      return result;
+    },
+    async answerPmQuestion(row,registrationId,decision,signal) {
+      if(closed||signal.aborted||row.attempt_id===null||!decisionField(decision))return null;
+      const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+      if(closed||signal.aborted||!verified)return null;
+      const result=verified.withCurrent(scope=>{
+        if(scope.repository_id!==row.repository_id||scope.pm_id!==row.pm_id||scope.repo_key!==row.repo_key||scope.config_revision!==row.config_revision)return null;
+        const mail=openStore.readPmMailForClaim(scope,row.request_id,row.attempt_id!,row.payload_sha256);
+        return mail?answerPmMailQuestion(openStore,env,mail,decision):null;
+      });
+      if(result)dispatcher?.notify();
+      return result;
+    },
+    async readPmMail(row, registrationId, signal) {
+      if (closed || signal.aborted || row.attempt_id === null) return null;
+      const verified = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !verified) return null;
+      return verified.withCurrent(scope => scope.repository_id !== row.repository_id || scope.pm_id !== row.pm_id
+        || scope.repo_key !== row.repo_key || scope.config_revision !== row.config_revision ? null
+        : openStore.readPmMailForClaim(scope, row.request_id, row.attempt_id!, row.payload_sha256));
+    },
+    pendingPmInputHeads() { if (closed) return []; retirePmConversation(openStore); return openStore.pendingPmInputHeads(); },
+    async claimPmInput(registrationId, signal, expected) {
+      if (closed) return null;
+      const verified = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !verified) return null;
+      return verified.withCurrent(scope => expected && (scope.repository_id !== expected.repository_id || scope.repo_key !== expected.repo_key)
+        ? null : openStore.claimPmInput(scope, randomUUID()));
+    },
+    pmStopRequested(row) { return !closed && openStore.pmStopRequested(row); },
+    settlePmInput(scope, requestId, attemptId, result) {
+      const settled = !closed && openStore.settlePmInput(scope, requestId, attemptId, result);
+      if (settled && result.state === 'completed') {
+        dispatcher?.notify();
+        if(result.effects.kind==='resolved')try{options.onPmSourceChanged?.();}catch{/* Durable completion already committed. */}
+      }
+      return settled;
+    },
+    async readPmHistory(row, registrationId, signal) {
+      if (closed || signal.aborted || row.attempt_id === null) return null;
+      const verified = await verifiedPmInputScope(registrationId, env, signal);
+      if (closed || signal.aborted || !verified) return null;
+      return verified.withCurrent(scope => scope.repository_id !== row.repository_id || scope.pm_id !== row.pm_id
+        || scope.repo_key !== row.repo_key || scope.config_revision !== row.config_revision ? null
+        : openStore.readPmRunningThread(scope, row.request_id, row.attempt_id!, row.payload_sha256));
+    },
     async verifyBbsContext(repositoryId, signal) {
       if (closed || !bbsCache) return false;
       const scope = await access.verifiedScope(signal, [repositoryId]);
       return !closed && !signal.aborted && scope.repositories.has(repositoryId);
+    },
+    legacyPmAutomationAllowed(repositoryId) {
+      if (closed) return false;
+      try { return openStore.legacyPmAutomationAllowed(repositoryId); } catch { return false; }
     },
     readBbsCounts(repositoryId) {
       if (closed) return null;
@@ -1333,6 +1879,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     sendBoardNotice(repositoryId, terminal, text, intent) {
       if (closed) return refusedNotice('mail_service_closed', 'the mailbox service is closed');
       try {
+        if (intent.role === 'orchestrator' && openStore.pmInbox(repositoryId) !== null) return refusedNotice('mail_pm_route_conflict', 'the project uses the logical PM inbox');
         const result = queueBoardNotice(openStore, repositoryId, terminal, text, intent);
         if (result.status === 'sent') dispatcher?.notify();
         return result;
@@ -1380,6 +1927,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       access.close();
       // A socket close event can follow the resolved close, so the watches end here.
       closing.abort();
+      liveApprovals.close();
       dispatcher?.close();
       for (const socket of sockets) socket.destroy();
       if (server !== null) {

@@ -1,5 +1,11 @@
+import type { PmInputSettlement } from '../../src/core/board/pm-input-result';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { canonicalize } from '../../src/core/evidence/canonical-json';
+import type { PmInputReceipt } from '../../src/core/board/pm-input-result';
+import { readAskQuestionStore, answerAskQuestionFromCard, answerAskQuestionInPane } from '../../src/effects/board/attention-inbox/ask-question';
+import { renderAskQuestionMailBody } from '../../src/core/board/attention-inbox/ask-question';
+import { sha256Hex, sha256Prefixed } from '../../src/core/evidence/sha256';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -13,15 +19,21 @@ import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-l
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
+import { verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
+import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { mailboxClientRequest, mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
 import {
   MailboxServiceError, startMailboxService, type MailboxBbsPort, type MailboxBbsScope,
   type MailboxServiceOptions, type StartedMailboxService,
 } from '../../src/effects/board/mailbox-service';
-import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore } from '../../src/effects/board/mailbox-store';
+import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore, type PmInputScope, type PmInputRow } from '../../src/effects/board/mailbox-store';
 import { gitExecFileSync } from '../../src/effects/git/runner';
-import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix } from '../../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
+
+import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
+import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
+import { repoHarnessHome } from '../../src/effects/repo-harness-home';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const DAEMON_SCRIPT = join(ROOT, 'src/effects/board/mailbox-daemon.ts');
@@ -3519,5 +3531,539 @@ describe('mailbox store schema version', () => {
     } finally {
       database.close();
     }
+  });
+});
+
+describe('persistent project PM input queue', () => {
+  test('main Thread view is bounded, scoped and keeps the oldest unknown visible', () => {
+    const store = new MailboxStore(':memory:');
+    try {
+      const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
+      const v2 = { ...scope, config_revision: 'sha256:' + 'b'.repeat(64) };
+      const now = '2027-01-01T00:00:00Z';
+      const first = randomUUID(), payload = canonicalize({ text: 'first', quotes: [] });
+      const a = store.acceptPmInput(scope, first, payload, now)!;
+      expect(store.readPmInput(scope, first, sha256Prefixed(payload))?.request_id).toBe(first);
+      expect(store.readPmInput(scope, first, sha256Prefixed(canonicalize({ text: 'other', quotes: [] })))).toBeNull();
+      expect(store.claimPmInput(scope, randomUUID())?.request_id).toBe(first);
+      store.recoverPmInputs();
+      for (let i = 0; i < 101; i++) store.acceptPmInput(v2, randomUUID(), canonicalize({ text: `later ${i}`, quotes: [] }), now);
+      const foreign = { ...scope, repository_id: '202' };
+      store.acceptPmInput(foreign, first, canonicalize({ text: 'foreign', quotes: [] }), now);
+      const view = store.readPmThread(v2, null);
+      expect(view).toMatchObject({ repository_id: '101', pm_id: 'pm', thread_id: 'main', blocked_by_other_identity: false,
+        first_unresolved: { request_id: first, state: 'unknown', blocked_reason: 'outcome_unknown' } });
+      expect(view.entries).toHaveLength(100);
+      expect(view.entries[0]!.receipt.seq).toBeLessThan(view.entries.at(-1)!.receipt.seq);
+      expect(view.entries.some(x => x.receipt.request_id === first)).toBe(false);
+      expect(view.next_before_seq).not.toBeNull();
+      const older = store.readPmThread(v2, view.next_before_seq);
+      expect(older.entries.map(x => x.receipt.request_id)).toContain(first);
+      expect(older.entries.find(x => x.receipt.request_id === first)).toMatchObject({
+        receipt: { seq: a.seq, config_revision: scope.config_revision }, prompt: 'first', quotes: [],
+      });
+      expect(older.next_before_seq).toBeNull();
+      for (const current of [{ ...v2, pm_id: 'other' }, { ...v2, repo_key: 'other' }]) {
+        const hidden = store.readPmThread(current, null);
+        expect(hidden.entries).toEqual([]);
+        expect(hidden.first_unresolved).toBeNull();
+        expect(hidden.blocked_by_other_identity).toBe(true);
+        expect(store.readPmInput(current, first, sha256Prefixed(payload))).toBeNull();
+      }
+      const synthetic = randomUUID();
+      store.acceptPmInput(v2, synthetic, canonicalize({ text: 'API_KEY=synthetic-test-value', quotes: [] }), now);
+      const shown = store.readPmThread(v2, null);
+      expect(JSON.stringify(shown)).not.toContain('synthetic-test-value');
+      expect(JSON.stringify(shown)).not.toContain('payload_sha256');
+    } finally { store.close(); }
+  });
+
+  const completed: PmInputSettlement = { state: 'completed', reply: 'Done', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } };
+  test('definitely not submitted with confirmed cleanup can defer and later claim without replaying an unknown effect', () => {
+    const store = new MailboxStore(':memory:');
+    try {
+      const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
+      const now = '2027-01-01T00:00:00.000Z', due = '2027-01-01T00:01:00.000Z';
+      const first = randomUUID(), next = randomUUID(), attempt = randomUUID();
+      store.acceptPmInput(scope, first, 'first', now);
+      store.acceptPmInput(scope, next, 'next', now);
+      expect(store.claimPmInput(scope, attempt, now)?.request_id).toBe(first);
+      const deferred = { state: 'deferred', reason: 'brains_unavailable_before_submit', cleanup: 'confirmed', retry_at: due } as const;
+      expect(store.settlePmInput(scope, first, attempt, deferred)).toBe(true);
+      expect(store.settlePmInput(scope, first, attempt, deferred)).toBe(true);
+      expect(store.readPmInput(scope, first)).toMatchObject({ state: 'deferred', blocked_reason: 'retry_scheduled', settlement: deferred });
+      expect(store.readPmInput(scope, next)?.blocked_reason).toBe('earlier_deferred');
+      expect(store.pendingPmInputHeads(now)).toEqual([]);
+      expect(store.claimPmInput(scope, randomUUID(), now)).toBeNull();
+      store.recoverPmInputs(); // a confirmed deferred receipt must not become unknown on restart
+      expect(store.readPmInput(scope, first)?.state).toBe('deferred');
+      expect(store.pendingPmInputHeads(due)).toEqual([{ repository_id: scope.repository_id, repo_key: scope.repo_key }]);
+      const retry = randomUUID();
+      expect(store.claimPmInput(scope, retry, due)).toMatchObject({ request_id: first, attempt_id: retry, state: 'running' });
+      expect(store.settlePmInput(scope, first, attempt, deferred)).toBe(false);
+      expect(store.settlePmInput(scope, first, retry, { state: 'unknown', reason: 'native_outcome_unknown', cleanup: 'unknown' })).toBe(true);
+      expect(store.pendingPmInputHeads(due)).toEqual([]);
+      expect(store.readPmInput(scope, next)?.blocked_reason).toBe('earlier_outcome_unknown');
+    } finally { store.close(); }
+  });
+
+  test('running PM history is bound to the exact claim and excludes the current input', () => {
+    const store = new MailboxStore(':memory:');
+    try {
+      const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
+      const prior = randomUUID(), current = randomUUID(), attempt = randomUUID();
+      const at = '2027-01-01T00:00:00Z';
+      const first = canonicalize({ text: 'earlier', quotes: [] });
+      const next = canonicalize({ text: 'current', quotes: [] });
+      store.acceptPmInput(scope, prior, first, at);
+      const priorAttempt = randomUUID();
+      expect(store.claimPmInput(scope, priorAttempt)?.request_id).toBe(prior);
+      expect(store.settlePmInput(scope, prior, priorAttempt, { state: 'completed', reply: 'previous answer', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } })).toBe(true);
+      store.acceptPmInput(scope, current, next, at);
+      expect(store.claimPmInput(scope, attempt)?.request_id).toBe(current);
+      const history = store.readPmRunningThread(scope, current, attempt, sha256Prefixed(next));
+      expect(history?.entries).toMatchObject([{ receipt: { request_id: prior, state: 'completed' }, prompt: 'earlier' }]);
+      expect(history?.first_unresolved?.request_id).toBe(current);
+      expect(store.readPmRunningThread(scope, current, randomUUID(), sha256Prefixed(next))).toBeNull();
+      expect(store.readPmRunningThread(scope, current, attempt, sha256Prefixed(first))).toBeNull();
+      expect(store.readPmRunningThread({ ...scope, config_revision: 'other' }, current, attempt, sha256Prefixed(next))).toBeNull();
+      store.recoverPmInputs();
+      expect(store.readPmRunningThread(scope, current, attempt, sha256Prefixed(next))).toBeNull();
+    } finally { store.close(); }
+  });
+
+  test('store settles the matching attempt atomically, retains input and evidence, and isolates projects', () => {
+    const daemon = makeDaemon();
+    const dbPath = join(daemon.home, 'pm-input.sqlite');
+    const store = new MailboxStore(dbPath);
+    const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'root', config_revision: 'revision' };
+    const other = { ...scope, repository_id: '202' };
+    const now = '2027-01-01T00:00:00Z';
+    const id = randomUUID(), next = randomUUID();
+    const first = store.acceptPmInput(scope, id, 'first', now);
+    expect(first?.state).toBe('queued');
+    expect(store.acceptPmInput(scope, id, 'first', now)).toEqual(first);
+    expect(store.acceptPmInput(scope, id, 'conflict', now)).toBeNull();
+    expect(store.readPmInput({ ...scope, repo_key: 'foreign' }, id)).toBeNull();
+    expect(store.acceptPmInput(other, id, 'other', now)?.repository_id).toBe('202');
+    expect(store.acceptPmInput(scope, next, 'second', now)?.state).toBe('queued');
+    const attempt = randomUUID();
+    expect(store.claimPmInput({ ...scope, config_revision: 'new' }, attempt)).toBeNull();
+    expect(store.claimPmInput(scope, attempt)?.payload).toBe('first');
+    expect(store.claimPmInput(scope, randomUUID())).toBeNull();
+    expect(store.claimPmInput(other, randomUUID())?.payload).toBe('other');
+    expect(store.settlePmInput(scope, id, randomUUID(), completed)).toBe(false);
+    expect(store.settlePmInput(scope, id, attempt, completed)).toBe(true);
+    expect(store.acceptPmInput(scope, id, 'first', now)?.state).toBe('completed');
+    const settled = store.readPmInput(scope, id);
+    expect(settled?.settlement).toEqual(completed);
+    expect(settled?.settled_at).toBeString();
+    expect(store.settlePmInput(scope, id, attempt, completed)).toBe(true);
+    expect(store.readPmInput(scope, id)).toEqual(settled);
+    expect(store.settlePmInput(scope, id, attempt, { ...completed, reply: 'different' })).toBe(false);
+    expect(store.claimPmInput(scope, randomUUID())?.request_id).toBe(next);
+    store.recoverPmInputs();
+    expect(store.readPmInput(scope, next)?.state).toBe('unknown');
+    expect(store.claimPmInput(scope, randomUUID())).toBeNull();
+    store.close();
+    const reopened = new MailboxStore(dbPath);
+    expect(reopened.readPmInput(scope, next)?.state).toBe('unknown');
+    expect(reopened.readPmInput(scope, next)?.settlement).toEqual({ state: 'unknown', reason: 'supervisor_restart', cleanup: 'unknown' });
+    expect(reopened.readPmInput(scope, id)).toEqual(settled);
+    expect(reopened.claimPmInput(scope, randomUUID())).toBeNull();
+    reopened.close();
+    const observed = new Database(dbPath, { readonly: true });
+    try {
+      const receipt = observed.query<{ payload: string | null; payload_sha256: string }, [string, string]>('SELECT payload,payload_sha256 FROM pm_inputs WHERE repository_id=? AND request_id=?').get(scope.repository_id, id);
+      expect(receipt?.payload).toBe('first');
+      expect(receipt?.payload_sha256).toMatch(/^sha256:[0-9a-f]{64}$/);
+      expect(observed.query<{ payload: string | null }, [string, string]>('SELECT payload FROM pm_inputs WHERE repository_id=? AND request_id=?').get(scope.repository_id, next)?.payload).toBe('second');
+    } finally { observed.close(); }
+  });
+
+  test('released v1 store without pm_inputs gains the receipt table; incompatible draft cannot lose input', () => {
+    const daemon = makeDaemon();
+    const dbPath = join(daemon.home, 'receipt-schema.sqlite');
+    new MailboxStore(dbPath).close();
+    const released = new Database(dbPath);
+    released.exec('DROP TABLE pm_inputs');
+    released.close();
+    const reopened = new MailboxStore(dbPath);
+    const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'root', config_revision: 'revision' };
+    expect(reopened.acceptPmInput(scope, randomUUID(), 'owner input', '2027-01-01T00:00:00Z')?.settlement).toBeNull();
+    reopened.close();
+    const draft = new Database(dbPath);
+    // A prior unreleased draft lacks these fields. Its data must be left intact.
+    draft.exec('DROP TABLE pm_inputs; CREATE TABLE pm_inputs (repository_id TEXT, state TEXT, payload TEXT);');
+    draft.exec("INSERT INTO pm_inputs VALUES ('101','queued','draft owner input')");
+    draft.close();
+    expect(() => new MailboxStore(dbPath)).toThrow('pm_input_settlement_schema_unsupported');
+    const preserved = new Database(dbPath, { readonly: true });
+    expect(preserved.query<{ payload: string }, []>('SELECT payload FROM pm_inputs').get()?.payload).toBe('draft owner input');
+    preserved.close();
+  });
+
+  test('verified distillation retains safe references and sanitized reply; malformed receipts cannot advance', () => {
+    const store = new MailboxStore(':memory:');
+    const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'root', config_revision: 'revision' };
+    const at = '2027-01-01T00:00:00Z';
+    const id = randomUUID(), next = randomUUID(), attempt = randomUUID();
+    store.acceptPmInput(scope, id, 'original owner input', at);
+    store.acceptPmInput(scope, next, 'later input', at);
+    store.claimPmInput(scope, attempt);
+    const missing = { state: 'completed', reply: 'done' } as PmInputSettlement;
+    expect(store.settlePmInput(scope, id, attempt, missing)).toBe(false);
+    expect(store.settlePmInput(scope, id, attempt, { ...completed, effects: { kind: 'resolved', references: [] } })).toBe(false);
+    expect(store.settlePmInput(scope, id, attempt, { ...completed, distillation: { kind: 'verified', references: [] } })).toBe(false);
+    expect(store.settlePmInput(scope, id, attempt, { ...completed, distillation: { kind: 'verified', references: ['/home/example/private'] } })).toBe(false);
+    expect(store.readPmInput(scope, id)?.state).toBe('running');
+    expect(store.claimPmInput(scope, randomUUID())).toBeNull();
+    const receipt: PmInputSettlement = { ...completed, reply: 'API_KEY=synthetic-test-value',
+      effects: { kind: 'resolved', references: ['https://github.com/example/pm/issues/41#issuecomment-123'] }, distillation: {
+      kind: 'verified', references: ['https://github.com/example/pm/issues/41#issuecomment-123', 'docs/adr/0001.md'],
+    } };
+    expect(store.settlePmInput(scope, id, attempt, receipt)).toBe(true);
+    expect(store.readPmInput(scope, id)?.settlement).toMatchObject({ state: 'completed', effects: receipt.effects, distillation: receipt.distillation });
+    expect(JSON.stringify(store.readPmInput(scope, id))).not.toContain('synthetic-test-value');
+    expect(store.claimPmInput(scope, randomUUID())?.request_id).toBe(next);
+    store.close();
+  });
+
+  test('stale unclaimed input needs exact owner disposition; an unknown attempt cannot be cancelled', () => {
+    const store = new MailboxStore(':memory:');
+    const v1: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'root', config_revision: 'sha256:'+'a'.repeat(64) };
+    const v2 = { ...v1, config_revision: 'sha256:'+'b'.repeat(64) };
+    const at = '2027-01-01T00:00:00Z';
+    const a = randomUUID(), b = randomUUID();
+    const first = store.acceptPmInput(v1, a, 'A', at)!;
+    expect(store.acceptPmInput(v2, b, 'B', at)?.blocked_reason).toBe('earlier_configuration_changed');
+    expect(store.readPmInput(v2, a)?.blocked_reason).toBe('configuration_changed');
+    expect(store.claimPmInput(v2, randomUUID())).toBeNull();
+    expect(store.cancelUnclaimedPmInput(v2, a, first.seq + 1, v1.config_revision)).toBeNull();
+    expect(store.cancelUnclaimedPmInput(v1, a, first.seq, v1.config_revision)).toBeNull();
+    expect(store.cancelUnclaimedPmInput({ ...v2, pm_id: 'another' }, a, first.seq, v1.config_revision)).toBeNull();
+    const cancelled = store.cancelUnclaimedPmInput(v2, a, first.seq, v1.config_revision);
+    expect(cancelled?.state).toBe('cancelled');
+    expect(store.cancelUnclaimedPmInput(v2, a, first.seq, v1.config_revision)).toEqual(cancelled);
+    expect(store.acceptPmInput(v2, a, 'A', at)).toEqual(cancelled);
+    const attempt = randomUUID();
+    expect(store.claimPmInput(v2, attempt)?.request_id).toBe(b);
+    expect(store.claimPmInput(v2, randomUUID())).toBeNull();
+    store.recoverPmInputs();
+    expect(store.readPmInput(v2, b)?.blocked_reason).toBe('outcome_unknown');
+    expect(store.cancelUnclaimedPmInput(v2, b, first.seq + 1, v2.config_revision)).toBeNull();
+    const c = randomUUID();
+    expect(store.acceptPmInput(v2, c, 'C', at)?.blocked_reason).toBe('earlier_outcome_unknown');
+    expect(store.claimPmInput(v2, randomUUID())).toBeNull();
+    expect(store.readPmInput({ ...v2, repo_key: 'other' }, b)).toBeNull();
+    store.close();
+  });
+
+  function pmProject(daemon: MailboxDaemon) {
+    const { env } = daemon;
+    const path = join(daemon.home, 'project');
+    mkdirSync(path);
+    gitExecFileSync(['init', '-q', path], { env });
+    gitExecFileSync(['-C', path, 'remote', 'add', 'origin', 'https://github.com/example/pm.git'], { env });
+    mkdirSync(join(path, '.ai', 'harness'), { recursive: true });
+    writeFileSync(join(path, '.ai', 'harness', 'policy.json'), JSON.stringify({ version: 1 }));
+    expect(registerRepoHarnessRepo(path, 'manual', { env }).registered).toBe(true);
+    expect(setRepoHarnessAccessMode(path, 'read_write', { env }).registered).toBe(true);
+    const registration_id = repoHarnessRepoIdFor(path);
+    const repoKey = hostConfigRepositoryKey(resolveGitCommonDirectory(path, undefined, undefined, env));
+    const dir = join(repoHarnessHome(env), 'repos', repoKey);
+    mkdirSync(dir, { recursive: true });
+    const config = { pm: { repository_database_id: 101, repository: 'example/pm', pm_id: 'pm', bot_id: null, brains: [{ harness: 'pi', model: 'test-model' }] } };
+    writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
+    env.REPO_HARNESS_GH_BIN = join(daemon.home, 'gh');
+    writeFileSync(env.REPO_HARNESS_GH_BIN, `#!${process.execPath}\nif(process.argv.slice(2).join(' ')!=='api --hostname github.com repos/example/pm'|| process.env.GH_REPO)process.exit(1); console.log(JSON.stringify({id:101,full_name:'example/pm',default_branch:'main'}));\n`, { mode: 0o755 });
+    env.GH_REPO = 'example/foreign';
+    return { registration_id, dir, config, path };
+  }
+
+  test.skipIf(process.platform === 'win32')('admission checks registered origin and numeric identity, including changed local config', async () => {
+    const daemon = makeDaemon();
+    const { registration_id, dir, config, path } = pmProject(daemon);
+    const signal = new AbortController().signal;
+    const accepted = await verifiedPmInputScope(registration_id, daemon.env, signal);
+    expect(accepted?.scope).toMatchObject({ repository_id: '101', pm_id: 'pm' });
+    expect(accepted?.withCurrent(scope => scope.repository_id)).toBe('101');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ pm: { ...config.pm, repository_database_id: 102 } }));
+    expect(accepted?.withCurrent(() => 'old')).toBeNull();
+    expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
+    writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
+    const verifiedOrigin = await verifiedPmInputScope(registration_id, daemon.env, signal);
+    expect(verifiedOrigin?.scope.repository_id).toBe('101');
+    gitExecFileSync(['-C', path, 'remote', 'set-url', 'origin', 'https://github.com/example/replacement.git'], { env: daemon.env });
+    let admitted = false;
+    expect(verifiedOrigin?.withCurrent(() => { admitted = true; return 'accepted'; })).toBeNull();
+    expect(admitted).toBe(false);
+    expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
+    gitExecFileSync(['-C', path, 'remote', 'set-url', 'origin', 'https://github.com/example/pm.git'], { env: daemon.env });
+    setRepoHarnessAccessMode(path, 'read_only', { env: daemon.env });
+    expect(await verifiedPmInputScope(registration_id, daemon.env, signal)).toBeNull();
+  });
+
+  test.skipIf(process.platform === 'win32')('Supervisor PM driver wakes on startup and after accepted socket inputs, with no fabricated default', async () => {
+    const daemon = makeDaemon();
+    const { registration_id } = pmProject(daemon);
+    const { bbs } = bbsFixture();
+    const first = { op: 'pm_input_accept', registration_id, request_id: randomUUID(), text: 'first', quotes: [] };
+    const second = { ...first, request_id: randomUUID(), text: 'second' };
+    const status = (r: typeof first) => ({ op: 'pm_input_status', registration_id, request_id: r.request_id });
+    const socket = daemon.paths.socketPath;
+    const mask = process.umask();
+    const noDriver = await startSupervisor(daemon.env, { bbs });
+    try {
+      expect(await rpcOk<PmInputReceipt>(socket, daemon.supervisorKey(), first)).toMatchObject({ state: 'queued', attempt_id: null });
+      expect(await rpcOk(socket, daemon.supervisorKey(), status(first))).toMatchObject({ state: 'queued', attempt_id: null });
+    } finally { await noDriver.close(); process.umask(mask); }
+    const ran: string[] = [];
+    const supervisor = await startSupervisor(daemon.env, { bbs }, undefined, () => async row => {
+      ran.push(row.request_id);
+      return completed;
+    });
+    try {
+      const key = daemon.supervisorKey();
+      async function completed(request: typeof first) {
+        for (let i = 0; i < 100; i++) {
+          const receipt = await rpcOk<PmInputReceipt>(socket, key, status(request));
+          if (receipt.state === 'completed') return receipt;
+          await Bun.sleep(30);
+        }
+        throw new Error('Supervisor PM processing fixture deadline');
+      }
+      expect((await completed(first)).settlement).toEqual({ state: 'completed', reply: 'Done', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
+      expect(ran).toEqual([first.request_id]);
+      // The normal RPC helper disconnects after receipt. The Supervisor owns work, not that socket.
+      expect(await rpcOk<PmInputReceipt>(socket, key, second)).toMatchObject({ state: 'queued' });
+      const done = await completed(second);
+      expect(await rpcOk(socket, key, second)).toEqual(done);
+      expect(ran).toEqual([first.request_id, second.request_id]);
+    } finally { await supervisor.close(); process.umask(mask); }
+  }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('goal observation has one exact owner receipt and cannot enter as typed or foreign source', async () => {
+    const daemon = makeDaemon();
+    const { registration_id } = pmProject(daemon);
+    await withService(daemon, {}, async () => {
+      const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
+      const source = { source: 'goal', board_issue: 41, report: 'https://github.com/example/pm/issues/41#issuecomment-99', goal_sha256: sha256Prefixed('Canonical goal') };
+      const request = { op: 'pm_goal_accept', registration_id, request_id: randomUUID(), ...source };
+      const worker = await register(socket, key, { repository_id: '101', thread_id: 'issue:1', role: 'worker', session_id: 's1' });
+      expect(await rpc(socket, worker.key, request)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(socket, key, { ...request, report: 'https://github.com/example/foreign/issues/41#issuecomment-99' })).toMatchObject({ ok: false, error: 'pm_project_unverified' });
+      expect(await rpc(socket, key, { ...request, op: 'pm_input_accept', text: 'fake owner instruction', quotes: [] })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+      const receipt = await rpcOk<PmInputReceipt>(socket, key, request);
+      expect(await rpcOk(socket, key, request)).toEqual(receipt);
+      expect(await rpcOk(socket, key, { op: 'pm_input_status', registration_id, request_id: request.request_id,
+        expected_payload_sha256: sha256Prefixed(canonicalize(source)) })).toEqual(receipt);
+      expect(await rpcOk(socket, key, { op: 'pm_thread_view', registration_id })).toMatchObject({
+        entries: [{ source: 'goal', prompt: 'The canonical goal changed (whiteboard #41).', receipt: { request_id: request.request_id } }],
+      });
+      expect(await rpc(socket, key, { ...request, goal_sha256: sha256Prefixed('different') })).toMatchObject({ ok: false, error: 'pm_input_conflict' });
+    });
+  });
+
+  test.skipIf(process.platform === 'win32')('authenticated main Thread and digest-bound status reject other identity and worker access', async () => {
+    const daemon = makeDaemon();
+    const { registration_id, dir, config } = pmProject(daemon);
+    await withService(daemon, {}, async () => {
+      const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
+      const request = { op: 'pm_input_accept', registration_id, request_id: randomUUID(), text: 'owner request', quotes: [] };
+      const receipt = await rpcOk<PmInputReceipt>(socket, key, request);
+      const status = { op: 'pm_input_status', registration_id, request_id: request.request_id };
+      expect(await rpcOk(socket, key, { ...status, expected_payload_sha256: sha256Prefixed(canonicalize({ text: request.text, quotes: [] })) })).toEqual(receipt);
+      expect(await rpcOk(socket, key, { ...status, expected_payload_sha256: sha256Prefixed('wrong') })).toBeNull();
+      expect(await rpc(socket, key, { ...status, expected_payload_sha256: 'bad' })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+      const view = { op: 'pm_thread_view', registration_id };
+      expect(await rpcOk(socket, key, view)).toMatchObject({ entries: [{ receipt: { request_id: request.request_id }, prompt: 'owner request' }] });
+      expect(await rpcOk(socket,key,{...view,include_approvals:true})).toMatchObject({thread:{entries:[{receipt:{request_id:request.request_id}}]},approvals:[]});
+      expect(await rpc(socket,key,{...view,include_approvals:false})).toMatchObject({ok:false,error:'mail_request_invalid'});
+      expect(await rpc(socket, key, { ...view, before_seq: 0 })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+      const worker = await register(socket, key, { repository_id: '101', thread_id: 'issue:1', role: 'worker', session_id: 's1' });
+      expect(await rpc(socket, worker.key, view)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      const next = { ...request, request_id: randomUUID(), text: 'cancel this queued input' };
+      const nextReceipt = await rpcOk<PmInputReceipt>(socket, key, next);
+      const stop = { op: 'pm_input_stop', registration_id, target_request_id: next.request_id,
+        expected_seq: nextReceipt.seq, expected_config_revision: nextReceipt.config_revision, expected_attempt_id: null };
+      expect(await rpc(socket, worker.key, stop)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(socket, key, { ...stop, expected_attempt_id: randomUUID() })).toMatchObject({ ok: false, error: 'pm_input_disposition_refused' });
+      const cancelled = await rpcOk<PmInputReceipt>(socket, key, stop);
+      expect(cancelled).toMatchObject({ state: 'cancelled', settlement: { state: 'cancelled', cleanup: 'confirmed' } });
+      expect(await rpcOk(socket, key, stop)).toEqual(cancelled);
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ pm: { ...config.pm, pm_id: 'different-pm' } }));
+      expect(await rpcOk(socket, key, view)).toMatchObject({ entries: [], blocked_by_other_identity: true });
+      expect(await rpcOk(socket, key, status)).toBeNull();
+    });
+  }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('native PM approval RPC is owner-only and exact live callback is invoked once', async () => {
+    const daemon=makeDaemon();
+    const {registration_id,dir,config}=pmProject(daemon);
+    writeFileSync(join(dir,'config.json'),JSON.stringify({pm:{...config.pm,brains:[{harness:'codex',model:'fixture-model',approvals:'host'}]}}));
+    await withService(daemon,{},async service=>{
+      const key=daemon.supervisorKey(),socket=daemon.paths.socketPath;
+      const worker=await register(socket,key,{repository_id:'101',thread_id:'issue:1',role:'worker',session_id:'worker'});
+      const request_id=randomUUID();
+      await rpcOk(socket,key,{op:'pm_input_accept',registration_id,request_id,text:'owner request',quotes:[]});
+      const signal=new AbortController(),row=await service.claimPmInput(registration_id,signal.signal);
+      expect(row).not.toBeNull();let answers=0;
+      const offer={harness:'codex',model:'fixture-model',native_session_sha256:sha256Prefixed('fixture session'),native_request_sha256:sha256Prefixed('fixture request'),
+        native_seq:3,action_sha256:sha256Prefixed('Read sample.txt'),title:'Fixture approval',details:'Read sample.txt',decisions:['allow_once','reject'] as const};
+      const held=service.holdPmApproval(row!,registration_id,offer,{pending:()=>true,answer:async()=>{answers++;return 4;}},signal.signal);
+      const read={op:'pm_approval_read',registration_id};
+      try{
+        let pending:import('../../src/core/board/pm-native-approval').PmApprovalReceipt|undefined;
+        for(let i=0;i<100&&!pending;i++){pending=(await rpcOk<import('../../src/core/board/pm-native-approval').PmApprovalReceipt[]>(socket,key,read))[0];if(!pending)await Bun.sleep(10);}
+        expect(pending?.state).toBe('pending');expect(answers).toBe(0);
+        const decision={op:'pm_approval_decide',registration_id,relay_id:pending!.relay_id,attempt_id:pending!.attempt_id,native_seq:pending!.native_seq,action_sha256:pending!.action_sha256,decision:'reject'};
+        expect(await rpc(socket,worker.key,read)).toMatchObject({ok:false,error:'mail_scope_denied'});
+        expect(await rpc(socket,worker.key,decision)).toMatchObject({ok:false,error:'mail_scope_denied'});
+        expect(await rpc(socket,key,{...decision,native_seq:99})).toMatchObject({ok:false,error:'pm_approval_refused'});
+        const answered=await rpcOk<import('../../src/core/board/pm-native-approval').PmApprovalReceipt>(socket,key,decision);
+        expect(answered).toMatchObject({state:'answered',decision:'reject',answer_seq:4});
+        expect(await rpcOk(socket,key,decision)).toEqual(answered);expect(answers).toBe(1);expect(await held).toEqual(answered);
+        expect(service.settlePmInput(row!,row!.request_id,row!.attempt_id!,completed)).toBe(true);
+      }finally{signal.abort();await held;}
+    });
+  },30_000);
+
+  test.skipIf(process.platform === 'win32')('logical PM send is current-seat authorized and unread until exact completed settlement', async () => {
+    const daemon = makeDaemon();
+    const { registration_id, dir, config } = pmProject(daemon);
+    await withService(daemon, {}, async service => {
+      const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
+      const worker = await register(socket, key, { repository_id: '101', thread_id: 'issue:1', role: 'worker', session_id: 'worker' });
+      const gatekeeper = await register(socket, key, { repository_id: '101', thread_id: 'issue:2', role: 'gatekeeper', session_id: 'gatekeeper' });
+      const send = { op: 'send_pm', repository_id: '101', message_id: 'mail-1', purpose: 'report', body: 'worker report' };
+      expect(await rpc(socket, worker.key, send)).toMatchObject({ok:false,error:'mail_pm_route_unavailable'});
+      expect(await service.activatePmInbox(registration_id, new AbortController().signal)).toBe(true);
+      expect(await rpc(socket,key,send)).toMatchObject({ok:false,error:'mail_scope_denied'});
+      expect(await rpc(socket,worker.key,{...send,repository_id:'202'})).toMatchObject({ok:false,error:'mail_scope_denied'});
+      expect(await rpc(socket,gatekeeper.key,send)).toMatchObject({ok:false,error:'mail_scope_denied'});
+      const accepted = await rpcOk(socket,worker.key,send);
+      expect(accepted).toMatchObject({ recipient:{kind:'pm_inbox',repository_id:'101'},state:'queued',pm_input_request_id:null });
+      expect(await rpcOk(socket,worker.key,send)).toEqual(accepted);
+      expect(await rpc(socket,worker.key,{...send,body:'changed'})).toMatchObject({ok:false,error:'mail_message_conflict'});
+      expect(await rpc(socket,worker.key,{op:'read',message_id:send.message_id})).toMatchObject({ok:false});
+      const displaced = await register(socket,key,{repository_id:'101',thread_id:'issue:1',role:'worker',session_id:'replacement'});
+      expect(await rpc(socket,worker.key,{...send,message_id:'stale'})).toMatchObject({ok:false});
+      expect(await rpc(socket,displaced.key,send)).toMatchObject({ok:false,error:'mail_message_conflict'});
+      // Model/PM identity changes before claim do not invalidate the logical recipient.
+      writeFileSync(join(dir,'config.json'),JSON.stringify({pm:{...config.pm,pm_id:'replacement-pm'}}));
+      const row = await service.claimPmInput(registration_id,new AbortController().signal);
+      expect(row?.pm_id).toBe('replacement-pm');
+      expect(service.readBbsCounts('101')?.unread).toBe(1);
+      expect(await service.readPmMail(row!,registration_id,new AbortController().signal)).toMatchObject({message_id:send.message_id,state:'queued',body:'worker report'});
+      expect(service.settlePmInput(row!,row!.request_id,randomUUID(),completed)).toBe(false);
+      expect(service.settlePmInput(row!,row!.request_id,row!.attempt_id!,completed)).toBe(true);
+      expect(service.readBbsCounts('101')?.unread).toBe(0);
+      expect(await service.readPmMail(row!,registration_id,new AbortController().signal)).toBeNull();
+    });
+  }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('rh ask uses durable logical PM delivery, exact recovery and separate owner decision', async () => {
+    const daemon = makeDaemon();
+    const { registration_id } = pmProject(daemon);
+    await withService(daemon, {}, async service => {
+      const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
+      const registerWorker = (repository_id: string, thread_id: string, session_id: string) =>
+        register(socket,key,{repository_id,thread_id,role:'worker',session_id});
+      const worker = await registerWorker('101','issue:1','first');
+      const workerEnv = (workerKey: string) => ({...daemon.env,REPO_HARNESS_SEAT_MAILBOX_KEY:workerKey,REPO_HARNESS_SEAT_REPOSITORY:'101'});
+      const ask = (workerKey: string, question: string, boundary = 'ordinary') =>
+        runSecondDaemon(workerEnv(workerKey),[join(ROOT,'src/cli/index.ts'),'ask',question,'--boundary',boundary,'--choice','yes=Yes','--json']);
+      // No native fallback on a pre-activation ask; exact stored question is recoverable.
+      expect((await ask(worker.key,'First?')).code).toBe(1);
+      const first = readAskQuestionStore(daemon.env).store.questions[0]!;
+      expect(first).toMatchObject({delivery:'pm_inbox',state:'open',layers:{actions:[{state:'pending'}]}});
+      expect(service.readBbsCounts('101')?.unread).toBe(0);
+      expect(await service.activatePmInbox(registration_id,new AbortController().signal)).toBe(true);
+      // Recover with real client (child avoids blocking the test server's event loop).
+      const recoverScript = `import {takeSeatMailboxKey} from ${JSON.stringify(join(ROOT,'src/effects/seat-mailbox-key.ts'))};
+        import {mailboxClientAskQuestionPort,recoverAskQuestions} from ${JSON.stringify(join(ROOT,'src/effects/board/attention-inbox/ask-question.ts'))};
+        takeSeatMailboxKey(process.env); const results=recoverAskQuestions({mailbox:mailboxClientAskQuestionPort(),question_ids:[process.argv[1]]}); console.log(JSON.stringify(results));`;
+      const recover = (workerKey: string, qid: string) => runSecondDaemon(workerEnv(workerKey),['-e',recoverScript,qid]);
+      const recovered = await recover(worker.key, first.question_id);
+      expect(recovered.code).toBe(0);
+      expect(JSON.parse(recovered.output)[0]).toMatchObject({applied:['send_question'],question:{layers:{actions:[{state:'completed'}]}}});
+      const exact = {op:'inspect_pm_question',repository_id:'101',thread_id:'issue:1',message_id:first.layers.message.message_id,question_id:first.question_id,
+        body_sha256:sha256Hex(renderAskQuestionMailBody(first))};
+      expect(await rpcOk(socket,worker.key,exact)).toEqual({exists:true,state:'queued'});
+      expect(await rpc(socket,worker.key,{...exact,body_sha256:'0'.repeat(64)})).toMatchObject({ok:false,error:'mail_message_conflict'});
+      expect(await rpc(socket,worker.key,{op:'inspect_message',message_id:exact.message_id})).toMatchObject({ok:false,error:'mail_scope_denied'});
+      const other = await registerWorker('101','issue:2','other');
+      expect(await rpc(socket,other.key,exact)).toMatchObject({ok:false,error:'mail_scope_denied'});
+      const foreign = await registerWorker('202','issue:1','foreign');
+      expect(await rpc(socket,foreign.key,exact)).toMatchObject({ok:false,error:'mail_scope_denied'});
+      const next = await registerWorker('101','issue:1','replacement');
+      expect(await rpc(socket,worker.key,exact)).toMatchObject({ok:false});
+      expect(await rpcOk(socket,next.key,exact)).toEqual({exists:true,state:'queued'});
+      expect(await rpcOk(socket,next.key,{...exact,message_id:'ask:absent',question_id:'absent'})).toEqual({exists:false,state:null});
+      expect(service.readBbsCounts('101')?.unread).toBe(1);
+      const answered = answerAskQuestionFromCard({env:daemon.env,question_id:first.question_id,choice_id:'yes',mailbox:null});
+      expect(answered).toMatchObject({outcome:'answered',voided:false,question:{layers:{actions:[{state:'completed'}]}}});
+      expect(service.readBbsCounts('101')?.unread).toBe(1);
+      const row = await service.claimPmInput(registration_id,new AbortController().signal);
+      expect(await service.readPmMail(row!,registration_id,new AbortController().signal)).toMatchObject({message_id:exact.message_id,state:'queued'});
+      expect(service.settlePmInput(row!,row!.request_id,row!.attempt_id!,completed)).toBe(true);
+      expect(await rpcOk(socket,next.key,exact)).toEqual({exists:true,state:'processed'});
+      // Restricted questions reach the PM as escalation only, not a seat or card authorization.
+      const restrictedResult = await ask(next.key,'Release approval?','release');
+      expect(restrictedResult.code).toBe(0);
+      const restricted = readAskQuestionStore(daemon.env).store.questions[1]!;
+      expect(restricted).toMatchObject({delivery:'pm_inbox',boundary:'release',state:'open'});
+      expect(JSON.parse(restrictedResult.output).card.answerable_by_card).toBe(false);
+      expect(() => answerAskQuestionFromCard({env:daemon.env,question_id:restricted.question_id,choice_id:'yes',mailbox:null})).toThrow();
+      const unavailable = {send() { throw new Error('must not send'); },voidRequest() { throw new Error('must not void'); },
+        acknowledgeRequest() { throw new Error('must not acknowledge'); }, inspect() { throw new Error('must not inspect'); }, callerThread() { throw new Error('must not bind'); }};
+      for (const seat_role of ['worker','orchestrator'] as const) {
+        expect(() => answerAskQuestionInPane({env:daemon.env,question_id:restricted.question_id,answer:'yes',seat_role,
+          thread_id:'issue:1',mailbox:unavailable})).toThrow();
+      }
+      expect(readAskQuestionStore(daemon.env).store.questions[1]?.state).toBe('open');
+      expect(service.readBbsCounts('101')?.unread).toBe(1);
+    });
+  }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('supervisor socket keeps accepted inputs durable across restart and refuses unverified identity', async () => {
+    const daemon = makeDaemon();
+    const { registration_id, dir, config } = pmProject(daemon);
+    const first = { op: 'pm_input_accept', registration_id, request_id: randomUUID(), text: 'first', quotes: [] };
+    const second = { ...first, request_id: randomUUID(), text: 'second' };
+    const status = (r: typeof first) => ({ op: 'pm_input_status', registration_id, request_id: r.request_id });
+    let earlier: PmInputRow | null = null;
+    await withService(daemon, {}, async service => {
+      const key = daemon.supervisorKey();
+      const socket = daemon.paths.socketPath;
+      const a = await rpcOk<PmInputReceipt>(socket, key, first);
+      expect(a.state).toBe('queued');
+      expect(await rpcOk(socket, key, first)).toEqual(a);
+      expect(await rpc(socket, key, { ...first, text: 'conflict' })).toMatchObject({ ok: false, error: 'pm_input_conflict' });
+      const privateInput = { ...first, request_id: randomUUID(), text: 'API_KEY=synthetic-test-value' };
+      expect(await rpc(socket, key, privateInput)).toMatchObject({ ok: false, error: 'pm_input_private' });
+      expect(await rpcOk(socket, key, status(privateInput))).toBeNull();
+      expect(await rpc(socket, key, { ...first, registration_id: 'unregistered' })).toMatchObject({ ok: false, error: 'pm_project_unverified' });
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ pm: { ...config.pm, repository_database_id: 102 } }));
+      expect(await rpc(socket, key, status(first))).toMatchObject({ ok: false, error: 'pm_project_unverified' });
+      writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
+      earlier = await service.claimPmInput(registration_id, new AbortController().signal);
+      expect(earlier?.request_id).toBe(first.request_id);
+      const b = await rpcOk<PmInputReceipt>(socket, key, second);
+      expect(b.state).toBe('queued');
+      expect(b.seq).toBeGreaterThan(a.seq);
+      expect(await service.claimPmInput(registration_id, new AbortController().signal)).toBeNull();
+      expect(service.settlePmInput(earlier!, first.request_id, randomUUID(), completed)).toBe(false);
+    });
+    await withService(daemon, {}, async service => {
+      const key = daemon.supervisorKey();
+      const socket = daemon.paths.socketPath;
+      expect(await rpcOk(socket, key, status(first))).toMatchObject({ state: 'unknown', attempt_id: earlier!.attempt_id });
+      expect(await rpcOk(socket, key, status(second))).toMatchObject({ state: 'queued' });
+      expect(await service.claimPmInput(registration_id, new AbortController().signal)).toBeNull();
+      expect(service.settlePmInput(earlier!, first.request_id, earlier!.attempt_id!, completed)).toBe(false);
+      expect(await rpcOk(socket, key, first)).toMatchObject({ state: 'unknown' });
+    });
   });
 });

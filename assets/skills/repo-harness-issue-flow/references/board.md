@@ -15,7 +15,7 @@ A claim role is held on one GitHub object via an active `issue claim` comment (a
 | Integrator | Main publication | Orchestrator | Merge via `rh publication merge` only (`coordinator-gh.md` §9) | Merge or handoff |
 
 Topology invariants:
-- **One pusher per PR.** Only the head owner pushes; another agent asks on the board or takes head-owner via `handoff` first. Exception: for native `codex` sandbox workers in linked contract worktrees, the orchestrator commits/pushes (`pi` `magpie/codex/*` workers push directly).
+- **One pusher per PR.** Only the head owner pushes; another agent asks on the board or takes head-owner via `handoff` first. Native permission refusal is an explicit blocker, not an implicit transfer of branch ownership.
 - **Acceptor ≠ writer.** The acceptor never wrote the subject SHA. Ordinary Low PRs skip review by default; Medium and High off I1/I2/I3 take one cross-family review. Only a dual head (I1/I2/I3) needs two reviews, with at least one from a different model family (`acceptor.md` §1, §2.2); the second may use a fresh same-family context (`model_relation: same-family`).
 - **Sub-tree separation.** A child that becomes a parent has its claimant act as coordinator, not writer, of its grandchildren.
 - **One merge path and integrator.** Only the integrator merges, via `rh publication merge` when `publication.acceptance_merge` is `on` on the PR base (else owner merges).

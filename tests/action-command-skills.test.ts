@@ -34,7 +34,7 @@ const TARGET_FACADE_KIND_PACKAGES = [
   "repo-harness-test",
   // The explicit-invoke seat skills, projected to Claude only by the peer-runtime plugin.
   "repo-harness-orchestrator",
-  "repo-harness-seat-handoff",
+
 ];
 
 function readCommand(name: string): string {

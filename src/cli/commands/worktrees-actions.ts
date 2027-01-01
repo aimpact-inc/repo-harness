@@ -1,3 +1,4 @@
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { decodeWorktreeCleanupRequest, decodeWorktreeCleanupResult, worktreeDigestRow, WORKTREE_CLEANUP_MAX_IDS, type WorktreeCleanupRequest } from '../../core/operator/worktree-cleanup';
@@ -7,7 +8,7 @@ import { worktreeId } from '../../effects/git/worktree-record';
 import { executionChildEnvironment } from '../../effects/git/execution-child-environment';
 import { runWorktreeCleanup, selectionDigest, worktreeCleanupOperation, WORKTREE_CLEANUP_CLI_DEADLINE_MS } from '../../effects/operator/worktree-cleanup';
 import { collectWorktreesOnce, emptyWorktreeSizeCache } from '../../effects/operator/worktree-collector';
-import { parseOperatorRequestId, runOperatorWrite, type OperatorWriteErrorBodyV1 } from '../../effects/operator/write-run';
+import { runOperatorWrite, type OperatorWriteErrorBodyV1 } from '../../effects/operator/write-run';
 import { registeredWorktreePaths } from '../../effects/operator/worktree-collector-worker';
 import { readRepoHarnessRegistryStrictSnapshot, type RepoHarnessRegisteredRepo } from '../../effects/repo-registry';
 import { runSetupProcess } from '../../effects/setup/collector';

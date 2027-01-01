@@ -254,3 +254,24 @@ export function readOwner(binding: OrchestratorInputBinding): OwnerInputRead {
     },
   };
 }
+
+/** Durable owner-input evidence only. No terminal probe or exit proof is inferred. */
+export function readLegacyOwnerCutover(binding:OrchestratorInputBinding):{state:'absent'}|{state:'cleared';record:InputRecord}|null {
+  const identity=seatResetIdentity({[SEAT_ENV]:'orchestrator',[SEAT_REPOSITORY_ENV]:binding.repository_id});
+  if(!identity)return null;
+  try{
+    if(lstatSync(invalidPath(identity),{throwIfNoEntry:false})!==undefined)return null;
+    const record=readInputRecord(identity);
+    if(!record)return {state:'absent'};
+    if(record.session_id!==binding.session_id||binding.hc_address===null||record.check?.hc_address!==binding.hc_address
+      ||record.check.pending_owner_input!=='none'||record.check.open_interaction!=='none')return null;
+    return {state:'cleared',record};
+  }catch{return null;}
+}
+
+/** Keep the existing owner-input writer lock through the cutover transaction. */
+export function withLegacyOwnerInputSnapshot<T>(repositoryId:string,read:()=>T):T {
+  const identity=seatResetIdentity({[SEAT_ENV]:'orchestrator',[SEAT_REPOSITORY_ENV]:repositoryId});
+  if(!identity)throw new Error('legacy_owner_input_scope_invalid');
+  return withInputLock(identity,read);
+}

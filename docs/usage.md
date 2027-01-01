@@ -624,11 +624,22 @@ Seat processes read, send and acknowledge Supervisor mailbox messages through
 ```bash
 rh mail read --state queued --json
 rh mail send --repository-id <id> --thread-id <thread> --role worker --purpose coordinate --body "Update" --message-id <id>
-rh mail send --repository-id <id> --role orchestrator --purpose report --body '<report>' --message-id <id>
+rh mail send-pm --repository-id <id> --purpose report --body '<report>' --message-id <id>
 rh mail ack <message-id>
 rh mail processed <message-id> [--json]
 rh mail mcp
 ```
+
+For a project with an activated logical PM inbox, `rh mail send-pm` and
+`mail_send_pm` are the direct report path. A review seat sends
+`review_result` through the same logical inbox. There is no recipient
+native Session; the current sender is verified for the same project. The
+Supervisor accepts each message into the existing PM queue once and marks
+it processed only with the exact completed PM receipt. Unknown outcomes
+remain unread, and a PM replacement preserves that unread mail. Native
+worker inboxes retain explicit ACK and redispatch semantics. An existing
+native orchestrator and its unresolved mail must be reconciled before
+logical inbox activation.
 
 A worker's mailbox thread is `issue:<issue>` or, when the worker launched with
 `--qualifier <word>`, `issue:<issue>:<qualifier>`. The orchestrator learns that
@@ -642,17 +653,11 @@ the Supervisor or the Desktop, not instructions, with full bodies left for
 when the recipient role is `orchestrator`; they refuse a supplied thread for
 that role. The MCP server exposes `mail_read`, `mail_send` and `mail_ack`.
 
-A worker sends its report to the orchestrator with `--purpose report` and omits
-`--thread-id`. A native Codex worker in a linked contract worktree runs no git
-command and opens no PR. It writes one local result under `.repo-harness/` with
-the commit subject and body, the PR title and body, the explicit file list and
-the check results. It sends only the relative path and SHA-256 digest in the
-report body. The orchestrator verifies the assigned recipient and digest,
-acknowledges receipt with `rh mail ack <message-id>`, commits only the named
-files against authoritative GitHub state, pushes the branch and opens the PR,
-and only then explicitly runs `rh mail processed <message-id>`. It does not mark
-a message processed automatically to force a restart. Retain the local result
-until cleanup after handling.
+A worker sends the report using `rh mail send-pm` and a stable message ID.
+The assigned writer owns its branch and PR, regardless of harness. Native
+permission or credential refusal is an explicit blocker, not an implicit
+PM takeover. Earlier local result files and unresolved messages remain
+available for reconciliation.
 
 `rh mail processed <message-id> [--json]` records that the current bound
 orchestrator of the message's recipient assignment handled one received message.
@@ -1079,88 +1084,15 @@ sides of a code change and withholds a change that moves or names a credential
 file. It does not send the raw log to the app. The rules work on patterns, so
 they can miss a secret or hide harmless text. Do not put secrets in a session.
 
-### Orchestrator input check and restart
+### Legacy orchestrator retirement
 
-The `UserPromptSubmit.inbox` hook records only the session id and a monotone
-input sequence for the orchestrator on Claude, Pi and Antigravity. It stores no
-prompt text. The context line asks the orchestrator to check its own pane and,
-as the last command of that active working turn, run `rh seats input-checked
-<sequence>`. Add `--pending-input none --open-interaction none` only after the
-pane shows no unsent owner text and no open question or dialog. Pass `present`
-for an observed fact, or omit the flag to record `unknown`. Confirm at most once
-per turn from the live working orchestrator terminal. Never ask the owner to run
-it. The sequence is not owner authorization, approval or scope.
-
-The orchestrator Stop hook records only a reset request at the transcript cap:
-32 MiB for Claude and Pi, 4 MiB for Antigravity. At half the bound (16 MiB, 2
-MiB), Stop gives one non-blocking `[ContextMeter]` advisory per session segment
-and records no request. The Supervisor may restart an idle orchestrator from
-62.5 percent of the bound (20 MiB, 2.5 MiB) as an early restart or from the cap
-as a hard restart. The hard level applies only with an open Stop request; at the
-cap without that request the early conditions apply.
-
-A restart requires the current bound orchestrator terminal on Claude, Pi or
-Antigravity, a turn that ended (after an open Stop request when one exists), a
-free execution slot (not `held` or `unknown`), no queued mail, the current input
-confirmation for the newest sequence whose checked working turn is the ended
-turn, pending owner input `none` and open interaction `none`. An early restart
-also requires no open `rh ask` question. Missing, stale or unknown evidence
-holds the restart. The Supervisor writes `handoff.md` when no valid handoff
-exists, types no keys when a fact is held, and rechecks the same facts
-immediately before the first key. An orchestrator on Codex gets no automatic
-restart. After a restart, read the handoff, run `rh seats ack-reset
-<request-id>`, check git and gh, and continue.
-
-If the new session does not start or acknowledge the handoff, the Supervisor
-reports an uncertain result and stops. Check the seat before taking action.
-The Supervisor never repeats that request against the replacement session.
-
-These limits hold a restart:
-
-- **Turn.** The turn must rest on `idle`. The Supervisor sends the first reset
-  or exit command with `hc send --if idle`, and hc 0.1.23 refuses each other
-  status word. A seat that stays on `done` holds as `turn_not_idle`.
-  For an otherwise eligible, confirmed request at the cap, the Supervisor can
-  prepare the handoff during this hold. It writes one line with
-  `kind=restart_held` and `reason=turn_not_idle` to the local
-  `reset-log.jsonl` for each request, session and turn, and it sends no key and
-  no message. When the same turn reports `idle`, the restart can continue after
-  the ordinary rechecks. A bare `done` or a stale input confirmation starts no
-  automatic action.
-- **Prompt.** The Supervisor types no reset command while the seat is `working`
-  or `blocked`, or while its prompt is not verified. The input confirmation must
-  state both pane facts as `none`: pending owner input and open interaction.
-- **Mail.** `rh mail ack` proves receipt only. An acknowledged message that is
-  not `processed` still holds the restart as queued mail. The bound orchestrator
-  verifies the recipient and evidence, acknowledges receipt, finishes handling
-  against authoritative state, and only then explicitly runs `rh mail processed
-  <message-id>`. It never auto-marks a message to force a restart. ACK-only
-  remains held, and the current execution-slot lease outlives both ACK and
-  `processed`. Neither ACK nor processed releases the execution slot or
-  exercises release authority. The Supervisor releases a slot only after a
-  confirmed turn end for a delivered wake.
-
-A relaunch registers a new mailbox assignment, which gets none of the old mail.
-In the same step as the exit command, the Supervisor reserves the relaunch. From
-then on, the service refuses new messages to the exiting assignment with
-`mail_recipient_relaunching` and stores nothing. The reservation ends when the
-new assignment registers, or when hc proves that it did not type the exit
-command. An unknown outcome keeps the reservation, also after a Supervisor
-restart. An in-process `/clear` or `/new` keeps the assignment and reserves
-nothing. See [the retry rules](#seat-mailbox).
-
-#### On-demand handoff
-
-`rh seats handoff` records a reset request for the current orchestrator session and
-prints the steps. `rh seats handoff --write` reads the Markdown from stdin, checks
-the required sections, replaces `handoff.md` and prints
-`HANDOFF-WRITTEN <path> <sha256>`. Send this line to no seat.
-
-The request lowers no threshold: below 62.5 percent of the bound, no restart
-follows. At the cap, it counts as the Stop request. The Supervisor uses a valid
-handoff of the seat and writes one only when none is valid. Write the handoff again
-when the board state changes. A new `rh seats handoff` request makes the earlier
-handoff stale. When no restart follows, continue on the next prompt or wake.
+The project PM replaces native orchestrator restarts. The Stop hook creates no
+reset requests or ContextMeter prompts; worker meter notices remain.
+The legacy UserPromptSubmit hook records the newest input sequence without
+prompt text, solely for explicit cutover. Do not start another legacy session
+or fabricate a clean input check. Existing unsettled input, mailbox or relaunch
+evidence requires reconciliation before cutover. See the install profile
+manual cutover instructions for the owner attestation and readback.
 
 ## Reviewing work
 

@@ -1,3 +1,7 @@
+import { MailboxStore } from '../../src/effects/board/mailbox-store';
+import { sendPmMessage, answerOwnerLogicalQuestion } from '../../src/effects/board/mailbox-service';
+import { createPmSupervisorClient, type PmSupervisorClient } from '../../src/effects/operator/pm-supervisor-client';
+import { questionFingerprint, questionCard } from '../../src/core/board/attention-inbox/ask-question';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -42,7 +46,7 @@ function seatMailbox(repositoryId: string): AskQuestionMailboxPortV1 & { readonl
   };
 }
 
-async function harness(origin = ORIGIN) {
+async function harness(origin = ORIGIN, makeQueue?:(env:NodeJS.ProcessEnv)=>PmSupervisorClient) {
   const root = tmpWorkspace('operator-questions');
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const fixture = registeredReposFixture(root);
@@ -62,7 +66,7 @@ esac
   const setGithubId = (id: number) => writeFileSync(join(repoPath, 'repo.json'), JSON.stringify({ id }));
   setGithubId(Number(GITHUB_ID));
   const env = { ...fixture.env, REPO_HARNESS_GH_BIN: join(root, 'gh') };
-  const server = await startOperatorServer({ port: 0, env, board_cache: { seats: PENDING, board: PENDING, parents: PENDING } });
+  const server = await startOperatorServer({ port: 0, env, pm_queue:makeQueue?.(env), board_cache: { seats: PENDING, board: PENDING, parents: PENDING } });
   cleanup.push(() => server.close());
   const id = repoHarnessRepoIdFor(repoPath);
   const ask = (questionId: string, boundary: QuestionBoundaryV1 = 'ordinary', repositoryId = GITHUB_ID) => {
@@ -112,10 +116,11 @@ async function workerInbox(env: NodeJS.ProcessEnv, repoPath: string) {
     const output = JSON.parse(stdout);
     return host === 'pi' ? output.additional_context : output.hookSpecificOutput.additionalContext;
   };
-  const ask = (key: string) => JSON.parse(run(key, [
-    join(src, 'cli/index.ts'), 'ask', 'Which path?', '--boundary', 'ordinary', '--choice', 'left=Left path',
-    '--choice', 'right=Right path', '--json',
-  ])).question.question_id as string;
+  // This fixture covers historical native mail only; new rh ask has no legacy route.
+  const ask = (key: string) => JSON.parse(run(key,['-e',`import {takeSeatMailboxKey} from ${JSON.stringify(join(src,'effects/seat-mailbox-key.ts'))};
+    import {openAskQuestion,mailboxClientAskQuestionPort} from ${JSON.stringify(join(src,'effects/board/attention-inbox/ask-question.ts'))};
+    takeSeatMailboxKey(process.env);const question=openAskQuestion({repository_id:'42',question:'Which path?',boundary:'ordinary',
+      choices:[{id:'left',label:'Left path'},{id:'right',label:'Right path'}],mailbox:mailboxClientAskQuestionPort()});console.log(JSON.stringify({question}));`])).question.question_id as string;
   return { register, inbox, ask };
 }
 
@@ -129,6 +134,37 @@ async function post(server: OperatorServerHandle, repositoryId: string, fields: 
 }
 
 describe('operator question cards', () => {
+  test('logical restricted owner decision requires native token and displayed fingerprint; returns actual queued receipt', async()=>{
+    const mailboxStore=new MailboxStore(':memory:');cleanup.push(()=>mailboxStore.close());
+    const scope={repository_id:'42',pm_id:'pm',repo_key:'fixture',config_revision:'sha256:'+'a'.repeat(64)};
+    expect(mailboxStore.activatePmInbox(scope)).toBe(true);
+    const worker=mailboxStore.registerAssignment({repository_id:'42',thread_id:'issue:9',role:'worker',assignment_id:randomUUID(),session_id:randomUUID(),
+      host:null,native_session_id:null,hc_address:null,created_at:new Date().toISOString()},randomUUID());
+    let submits=0;
+    const f=await harness(ORIGIN,env=>createPmSupervisorClient({env,cliArgv:[],async request(request){
+      submits++;
+      expect(request.op).toBe('pm_question_answer');
+      const decision=request.decision as {text:string};
+      const result=answerOwnerLogicalQuestion(mailboxStore,env,'42',String(request.question_id),String(request.expected_sha256),decision);
+      return result?{ok:true,result}:{ok:false,error:'pm_question_refused'};
+    }}));
+    const question=openAskQuestion({env:f.env,repository_id:'42',question_id:'q-owner',question:'May this release proceed?',boundary:'release',delivery:'pm_inbox',
+      mailbox:{...seatMailbox('42'),callerThread:()=>({status:'ok',repository_id:'42',thread_id:'issue:9',role:'worker'}),
+        send({question,message_id,body}){const msg=sendPmMessage(mailboxStore,{kind:'seat',seat:{...worker,session_id:worker.session_id!}},
+          {repository_id:question.repository_id,message_id,purpose:'report',question_id:question.question_id,body},f.env);return {status:'ok',message_state:msg.state};}}});
+    const fields={question_id:question.question_id,expected_sha256:questionFingerprint(questionCard(question)),decision:{text:'Do not release'}};
+    expect((await post(f.server,f.id,fields,'wrong')).status).toBe(403);
+    const browser=await fetch(f.server.url+questionAnswersRoutePath(f.id),{method:'POST',headers:{'Content-Type':'application/json',
+      [OPERATOR_WRITE_TOKEN_HEADER]:f.server.write_token,Origin:f.server.url},body:JSON.stringify({request_id:randomUUID(),...fields})});
+    expect(browser.status).toBe(403);
+    expect((await post(f.server,f.id,{...fields,expected_sha256:'0'.repeat(64)})).status).toBe(409);
+    expect(submits).toBe(0);
+    const answered=await post(f.server,f.id,fields);
+    expect(answered.status).toBe(200);
+    expect(decodeOperatorQuestionAnswer(answered.body)).toMatchObject({outcome:'answered',delivery:'queued',card:{status:'answered',boundary:'release'}});
+    expect(f.stored(question.question_id).answer).toMatchObject({source:'owner',value:'Do not release'});
+    expect(mailboxStore.listAllMessages()).toHaveLength(1);
+  });
   test('repointing a registered checkout rejects the old card before the next poll', async () => {
     const { server, id, ask, stored, setOrigin, listed } = await harness();
     ask('q-old');

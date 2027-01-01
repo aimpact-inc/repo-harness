@@ -49,6 +49,12 @@ const TOOLS = [
     },
   },
   {
+    name: 'mail_send_pm',
+    description: 'Send a report to the activated logical PM inbox. No native seat or session.',
+    inputSchema: { type: 'object', properties: { repository_id: { type: 'string' }, purpose: { type: 'string', enum: ['report','review_result'] },
+      body: { type: 'string' }, message_id: { type: 'string' } }, required: ['repository_id','purpose','body'], additionalProperties: false },
+  },
+  {
     name: 'mail_ack',
     description: 'Acknowledge receipt of one mailbox message.',
     inputSchema: {
@@ -83,6 +89,12 @@ function callTool(env: NodeJS.ProcessEnv, name: string, rawArgs: Record<string, 
     const messageId = stringArg(rawArgs, 'message_id');
     if (messageId === null) return toolResult({ ok: false, error: 'mail_request_invalid' });
     return toolResult(callService(env, { op: 'acknowledge', message_id: messageId }));
+  }
+  if (name === 'mail_send_pm') {
+    const repositoryId = stringArg(rawArgs, 'repository_id'), purpose = stringArg(rawArgs, 'purpose'), body = stringArg(rawArgs, 'body');
+    if (repositoryId === null || body === null || (purpose !== 'report' && purpose !== 'review_result')) return toolResult({ ok: false, error: 'mail_request_invalid' });
+    return toolResult(callService(env, { op: 'send_pm', repository_id: repositoryId, purpose, body,
+      message_id: stringArg(rawArgs, 'message_id') ?? randomUUID() }));
   }
   if (name === 'mail_send') {
     const repositoryId = stringArg(rawArgs, 'repository_id');

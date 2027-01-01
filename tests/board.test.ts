@@ -6052,10 +6052,8 @@ test('Supervisor schedules active parents independently and refuses a board from
   const env = { REPO_HARNESS_HOME: hc.root };
   const calls: string[] = [];
   const wakes = new Map<string, (item: HcStreamItem) => void>();
-  const checks: number[] = [];
   const capacityChecks: string[] = [];
   const clock: string[] = [];
-  const stopping = Promise.withResolvers<void>();
   const supervisor = createBoardSupervisor(({ repositoryId, parent, review }) => {
     const key = `${repositoryId}/${parent}`;
     const log_path = attentionLogPath(repositoryId, parent, env);
@@ -6068,11 +6066,13 @@ test('Supervisor schedules active parents independently and refuses a board from
           autopilot: parent === 2 ? undefined : base.autopilot, execution: { status: 'observed', terminals: [] } as const,
         };
       },
+      review_enabled: () => repositoryId !== 30,
       review: review ? async (_observe, locked) => {
         locked.lock.assertOwned();
         calls.push(`review ${key} ${locked.board.parent.number}`);
       } : undefined,
       run_engine: async () => {
+        if (repositoryId === 30) return { acts: [], notices: [], suppressed_finding_keys: new Set<string>() };
         calls.push(`engine ${key}`);
         return { acts: [], notices: [], suppressed_finding_keys: new Set<string>() };
       },
@@ -6084,15 +6084,7 @@ test('Supervisor schedules active parents independently and refuses a board from
       },
     };
   }, {
-    env, cache: null, readBbsCounts: () => null,
-    restart: {
-      async check(id) {
-        checks.push(id);
-        await stopping.promise;
-        return { status: 'held', reason: 'supervisor_stopping' };
-      },
-      async close() { stopping.resolve(); },
-    },
+    env, cache: null, readBbsCounts: () => null, legacyPmAutomationAllowed: id => id !== '30',
     capacity: { async check(id, repoRoot) { capacityChecks.push(`${id} ${repoRoot}`); return null; } },
     clock: { serve: (id, repoRoot) => { clock.push(`${id} ${repoRoot}`); }, close: () => { clock.push('close'); } },
   });
@@ -6105,30 +6097,25 @@ test('Supervisor schedules active parents independently and refuses a board from
     const a = watch(10, 1, true, true, first);
     const b = watch(10, 2, true, true);
     const c = watch(20, 1, false, false);
+    const pm = watch(30, 1, true, true);
     await expect(watch(10, 3, true, true)).rejects.toThrow('parent mismatch');
     expect(calls.filter(call => call.startsWith('review'))).toEqual(['review 10/1 1', 'review 10/2 2']);
     expect(calls.filter(call => call.startsWith('engine'))).toEqual(['engine 10/1']);
     expect(() => watch(10, 1, false, false)).toThrow('already active');
     expect(supervisor.latest(10, 1)?.repository).toBe('example/r10');
     expect(supervisor.latest(20, 1)?.repository).toBe('example/r20');
+    expect(supervisor.latest(30, 1)?.repository).toBe('example/r30');
     expect(supervisor.latest(10, 3)).toBeNull();
     first.abort();
     await a;
     expect(supervisor.latest(10, 1)).toBeNull();
     expect(supervisor.latest(10, 2)?.parent.number).toBe(2);
-    expect([...wakes.keys()].sort()).toEqual(['10/2', '20/1']);
-    expect(checks.length).toBeGreaterThan(0);
-    expect(new Set(checks)).toEqual(new Set([10]));
+    expect([...wakes.keys()].sort()).toEqual(['10/2', '20/1', '30/1']);
     expect(new Set(capacityChecks)).toEqual(new Set(['10 /repo-10']));
-    expect(new Set(clock)).toEqual(new Set(['10 /repo-10']));
-    const before = checks.length;
-    supervisor.checkRestarts();
-    expect(checks.slice(before)).toEqual([10]);
+    expect(new Set(clock)).toEqual(new Set(['10 /repo-10', '30 /repo-30']));
     await supervisor.close();
-    await Promise.all([b, c]);
+    await Promise.all([b, c, pm]);
     expect(clock.filter(entry => entry === 'close')).toHaveLength(1);
-    supervisor.checkRestarts();
-    expect(checks).toHaveLength(before + 1);
     expect(wakes.size).toBe(0);
   } finally { await supervisor.close(); }
 });

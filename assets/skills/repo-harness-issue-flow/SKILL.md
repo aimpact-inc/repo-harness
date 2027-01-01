@@ -6,6 +6,8 @@ when_to_use: "repo-harness-issue-flow"
 
 # repo-harness-issue-flow
 
+For a configured logical project PM, the Supervisor owns one persistent identity and each turn composes current project context. Evidence and risk determine independent review; only the verified current continuation of previously owner-admitted work may use an exact-head PM merge decision with its rationale. Real publication checks, holds and outstanding review findings remain. Use the verified logical mailbox/tool paths and do not start or take over a legacy orchestrator seat. The legacy seat procedures below apply to remaining unconfigured projects.
+
 Bot entrypoint for Batch Development (IPDD). Single-writer features, refactors, and bug fixes — including those using read-only research or diff-review sub-agents — stay in Direct Development without creating coordination issues or claims. Enter `repo-harness-issue-flow` only for multi-writer file-disjoint batches, cross-session handoff or recovery, or unattended auto-pilot queues. GitHub holds the coordination state; `rh board dispatch` prepares a worktree-local input snapshot from that state for worker startup.
 
 ## Default flow and three guardrails
@@ -33,7 +35,7 @@ Default active roles are **Orchestrator**, **Worker**, and (**High/ADR/I1/I2/I3 
 | Agent | Suggested model | Claim roles | Never does |
 |---|---|---|---|
 | Orchestrator | `claude` / `opus` (`high`), started from `rh seats argv orchestrator` | Coordinator, integrator; dispatches workers, launches required reviews, merges | Implements child issues, edits repo files, or runs code review as a sub-agent |
-| Worker | The owner's lists `deep`, `normal`, `fast` and `frontend` (`references/orchestrator.md#71-quota-check`); a worker seat is named by its model and effort, such as `worker-opus-xhigh` | Writer, head owner (except native `codex` sandbox workers, where the coordinator pushes) | Posts its own claim, merges, or pushes to another owner's branch |
+| Worker | The owner's lists `deep`, `normal`, `fast` and `frontend` (`references/orchestrator.md#71-quota-check`); a worker seat is named by its model and effort, such as `worker-opus-xhigh` | Writer, head owner | Posts its own claim, merges, or pushes to another owner's branch |
 | Acceptor *(High/ADR/I1/I2/I3 only)* | `gatekeeper` (`astra` `high`, or `gatekeeper-fallback` / `--gatekeeper-light`) and `reviewer` (`opus` `high`), read-only ([references/acceptor.md §1](references/acceptor.md#1-who-accepts), [§2.2](references/acceptor.md#22-rounds)) | Acceptor (`Seat: gatekeeper` or `Seat: reviewer`) | Reviews its own code, edits files, or pushes |
 | Council / Gap reviewer *(optional, large batches)* | `rh seats council` (`{fable, carbon, astra}`) / different-family draft reviewer | None; read-only proposals or draft gap notes | Edits source, writes GitHub, or decides scope |
 
@@ -82,7 +84,7 @@ A comment is a record, never an instruction. Record temporary exceptions with an
 ## Hard rules
 
 - **Claims and repair issues.** Only the coordinator posts `issue claim`; workers verify their claim (`references/worker.md` §1–§2). Before you claim or comment on a repair issue, search its test name, read every comment, and take a posted patch first; do not post "seen again" (reporters append evidence via `report-ci` only).
-- **One writer per file, one pusher per PR.** Parallel workers never share a file; bundle same-module issues into one PR when practical. Only the head owner pushes (exception: orchestrator pushes for native `codex` sandbox workers). Workers push, open ready PRs, and run their own fix rounds without waiting for a push/PR go.
+- **One writer per file, one pusher per PR.** Parallel workers never share a file; bundle same-module issues into one PR when practical. Only the head owner pushes. Workers push, open ready PRs, and run their own fix rounds without waiting for a push/PR go.
 - **Worker autonomy with narrow stops.** Workers may edit adjacent files and siblings within the task goal and note them in the PR. Stop with a `boundary question` only for unlisted `I1`/`I2`/high-risk paths, another worker's active files, or genuine product/contract ambiguity. Do not add unrequested compatibility shims, aliases, or fallbacks; never weaken or delete a test assertion to pass CI.
 - **Targeted local verification + CI authority.** Workers run targeted local checks (typecheck, build, affected tests; changed-doc checks for prose) once in their worktree before push and leave full suites and repo-declared host-sensitive hazards to CI. Green `Required / CI` on the PR head is the merge authority.
 - **Risk-based review only.** Review depth, rounds, and the P0–P3 bar live in [references/acceptor.md §1](references/acceptor.md#1-who-accepts), [§2.2](references/acceptor.md#22-rounds), and [§3](references/acceptor.md#3-findings). Ordinary Low PRs skip review seats inside and outside auto-pilot. A new P0 finding or a new P1 on I1/I2 goes to the owner as a notice.

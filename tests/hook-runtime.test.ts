@@ -222,14 +222,15 @@ describe('host envelopes on the real hook entry (#678)', () => {
       expect(lean).toContain('You are a worker seat.');
       expect(lean).toContain('Read the owning code and trace one real input before editing;');
       expect(lean).not.toContain('Do not call `send_message`; run `rh mail send` via `run_command`.');
-      expect(lean).toContain('--role orchestrator --purpose report');
+      expect(lean).toContain('--purpose report');
+      expect(lean).toContain('rh mail send-pm');
       expect(lean).not.toContain(guided);
       expect(Buffer.byteLength(lean, 'utf8')).toBeLessThan(Buffer.byteLength(workerBrief, 'utf8'));
       expect(workerBrief).not.toContain('Do not call the native `send_message` tool; run `rh mail send` through `run_command`.');
-      expect(workerBrief).toContain('Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id "$REPO_HARNESS_SEAT_REPOSITORY" --role orchestrator --purpose report --body \'<message>\'`.');
+      expect(workerBrief).toContain('Report completion or a blocker to the project PM with shell `rh mail send-pm --repository-id "$REPO_HARNESS_SEAT_REPOSITORY" --purpose report --body \'<message>\' --message-id \'<stable-id>\'`.');
       expect(workerBrief).toContain('Before push or handoff, run the required local checks once in your own worktree:');
       const noShellBrief = run({ REPO_HARNESS_SEAT: 'worker-neon-high', REPO_HARNESS_SEAT_TOOLS: 'edit,read' });
-      expect(noShellBrief).toContain('Report the checks that need a shell to the orchestrator.');
+      expect(noShellBrief).toContain('Report the checks that need a shell to the project PM.');
       expect(noShellBrief).not.toContain('with shell `rh mail send`');
       for (const env of [{}, { REPO_HARNESS_SEAT_TOOLS: tools.join(',') }, { REPO_HARNESS_SEAT: 'orchestrator' }]) {
         const context = run(env);

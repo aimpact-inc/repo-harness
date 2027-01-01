@@ -855,7 +855,7 @@ test('the packet carries the worker Authority line, and templates.md quotes the 
   const run = ports({ placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
   await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(tasks).toHaveLength(1);
-  expect(tasks[0]).toContain('report to the orchestrator with `rh mail send --repository-id \'9\' --role orchestrator --purpose report --body \'<message>\'` when done or blocked.');
+  expect(tasks[0]).toContain('report to the project PM with `rh mail send-pm --repository-id \'9\' --purpose report --body \'<message>\' --message-id \'<stable-id>\'` when done or blocked.');
   expect(tasks[0]).not.toContain('hc send');
   expect(tasks[0]).not.toContain('--thread-id');
   expect(tasks[0]).toContain(`Authority: ${WORKER_AUTHORITY}`);
@@ -971,7 +971,7 @@ test('executeDispatch passes -i <task> in argv and omits task when launching an 
   expect(tabs[0]!.task).toBeUndefined();
   expect((tabs[0]!.argv as string[]).slice(0, 4)).toEqual(['agy', '--model', 'gemini-4-neon-high', '-i']);
   expect((tabs[0]!.argv as string[])[4]).toContain('Task: issue #1 ');
-  expect((tabs[0]!.argv as string[])[4]).toContain('report to the orchestrator with `rh mail send --repository-id \'9\' --role orchestrator --purpose report --body \'<message>\'` when done or blocked.');
+  expect((tabs[0]!.argv as string[])[4]).toContain('report to the project PM with `rh mail send-pm --repository-id \'9\' --purpose report --body \'<message>\' --message-id \'<stable-id>\'` when done or blocked.');
 });
 
 test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktree cwd, overflows to <base> 2 at 3 panes, and preserves fail-closed semantics', async () => {

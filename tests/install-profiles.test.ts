@@ -95,7 +95,7 @@ const WAZA_SKILLS = ['think', 'hunt', 'check', 'health', 'mermaid'];
 const PLUGIN_SKILLS: Readonly<Partial<Record<PluginId, readonly (readonly ['codex' | 'claude', string])[]>>> = {
   architecture: [['codex', 'repo-harness-architecture'], ['codex', 'repo-harness-archimap']],
   'cross-review': [['codex', 'repo-harness-cross-review']],
-  'peer-runtime': [['claude', 'repo-harness-herdr-portal'], ['claude', 'repo-harness-orchestrator'], ['claude', 'repo-harness-seat-handoff']],
+  'peer-runtime': [['claude', 'repo-harness-herdr-portal'], ['claude', 'repo-harness-orchestrator']],
   platform: [['codex', 'windows-python-first']],
   product: [['codex', 'repo-harness-product'], ['codex', 'repo-harness-feature-tree']],
 };

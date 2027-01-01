@@ -8,6 +8,7 @@
 import { decodeReaders } from '../evidence/decode-readers';
 import { isRecord } from '../evidence/is-record';
 import { sha256Hex } from '../evidence/sha256';
+import { mailboxThreadRef, MAILBOX_THREAD_REF_PATTERN, type MailboxThreadRef } from '../board/mailbox';
 import { SESSION_LOG_HOSTS, type SessionLogHost, type SessionLogMessage, type SessionLogPart } from '../review/session-log';
 import {
   cut, isPublicConversationText, maskPrivateLiterals, privateLiterals, publicConversationField, withholdWrappedLines,
@@ -84,14 +85,8 @@ export interface ConversationSpokenMessageV1 {
   readonly parts: readonly ConversationPartV1[];
 }
 
-/** The public name of one mailbox thread. */
-export interface ConversationThreadRefV1 {
-  readonly thread_id: string;
-  readonly issue: number | null;
-}
-
 /** A worker reported to the orchestrator. The mailbox record names the thread; the text of the report does not cross. */
-export interface ConversationReportV1 extends ConversationThreadRefV1 {
+export interface ConversationReportV1 extends MailboxThreadRef {
   /** Opaque and stable for one mailbox message. */
   readonly id: string;
   readonly role: 'report';
@@ -130,7 +125,7 @@ export interface ConversationProjectionV1 {
   readonly plan: ConversationPlanV1 | null;
 }
 
-export interface ConversationThreadV1 extends ConversationProjectionV1, ConversationThreadRefV1 {
+export interface ConversationThreadV1 extends ConversationProjectionV1, MailboxThreadRef {
   readonly binding: string;
   /** `conversationSeatRef` of the terminal that runs the thread. Null: no terminal is bound. */
   readonly seat_ref: string | null;
@@ -165,23 +160,12 @@ const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.string
 // ---------------------------------------------------------------------------
 // Identity
 
-/** Opaque and stable for one mailbox thread. */
-export function conversationThreadId(repositoryId: string, mailboxThreadId: string): string {
-  return `thread_${sha256Hex(JSON.stringify(['thread', repositoryId, mailboxThreadId])).slice(0, 32)}`;
-}
-
-/** `issue:<n>` and `issue:<n>:<qualifier>` name an issue. The thread of a pull request names none. */
-export function conversationThreadRef(repositoryId: string, mailboxThreadId: string): ConversationThreadRefV1 {
-  const issue = /^issue:([1-9]\d*)(?::|$)/u.exec(mailboxThreadId);
-  return { thread_id: conversationThreadId(repositoryId, mailboxThreadId), issue: issue ? Number(issue[1]) : null };
-}
-
 /** `thread_id` is the mailbox thread of the sender. */
 export function conversationReport(
   repositoryId: string, record: { readonly message_id: string; readonly thread_id: string; readonly at: number },
 ): ConversationReportRecord {
   const id = `report_${sha256Hex(JSON.stringify(['report', repositoryId, record.message_id])).slice(0, 32)}`;
-  return { at: record.at, report: { id, role: 'report', ...conversationThreadRef(repositoryId, record.thread_id) } };
+  return { at: record.at, report: { id, role: 'report', ...mailboxThreadRef(repositoryId, record.thread_id) } };
 }
 
 /**
@@ -589,7 +573,7 @@ const publicText = (value: unknown, max: number): string =>
 const toolName = (value: unknown) => publicText(d.match(value, TOOL_NAME, 'tool'), 64);
 const fileName = (value: unknown) => d.nullable(value, name => publicText(d.match(name, FILE_NAME, 'file'), 128));
 
-const threadId = (value: unknown) => d.match(value, /^thread_[0-9a-f]{32}$/u, 'thread id');
+const threadId = (value: unknown) => d.match(value, MAILBOX_THREAD_REF_PATTERN, 'thread id');
 const checkIssue = (value: unknown): void => {
   if (value !== null && d.count(value, 'issue') === 0) invalid();
 };
