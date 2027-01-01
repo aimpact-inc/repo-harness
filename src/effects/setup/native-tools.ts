@@ -77,7 +77,24 @@ function piDescriptorShape(server:Record<string,unknown>):boolean {
     &&(server.headers===undefined||stringRecord(server.headers));
 }
 
-function mcpRows(servers:unknown,pi=false):SetupNativeTools['codex_mcp'] {
+/** Documented standard AGY metadata shape, not validation by the native parser. */
+function agyDescriptorShape(server:Record<string,unknown>):boolean {
+  const stringRecord=(value:unknown)=>isRecord(value)&&Object.values(value).every(entry=>typeof entry==='string');
+  const stringArray=(value:unknown)=>Array.isArray(value)&&value.every(entry=>typeof entry==='string');
+  return (server.disabled===undefined||typeof server.disabled==='boolean')
+    &&(server.timeoutSeconds===undefined||(typeof server.timeoutSeconds==='number'&&Number.isInteger(server.timeoutSeconds)))
+    &&(server.cwd===undefined||typeof server.cwd==='string')
+    &&(server.args===undefined||stringArray(server.args))
+    &&(server.env===undefined||stringRecord(server.env))
+    &&(server.headers===undefined||stringRecord(server.headers))
+    &&(server.oauth===undefined||isRecord(server.oauth))
+    &&(server.authProviderType===undefined||typeof server.authProviderType==='string')
+    &&(server.enabledTools===undefined||stringArray(server.enabledTools))
+    &&(server.disabledTools===undefined||stringArray(server.disabledTools))
+    &&(server.tools===undefined||isRecord(server.tools));
+}
+
+function mcpRows(servers:unknown,mode:'codex'|'pi'|'antigravity'='codex'):SetupNativeTools['codex_mcp'] {
   if(!isRecord(servers)||Object.keys(servers).length>MAX_NATIVE_TOOLS)return null;
   const rows:NonNullable<SetupNativeTools['codex_mcp']>[number][]=[];
   const namespaces=new Set<string>();
@@ -85,9 +102,13 @@ function mcpRows(servers:unknown,pi=false):SetupNativeTools['codex_mcp'] {
     const server=servers[id];
     if(!safeMcpServerId(id)||!isRecord(server))return null;
     const command=typeof server.command==='string'&&server.command.trim().length>0;
-    const url=typeof server.url==='string'&&server.url.trim().length>0;
-    if(command===url||(Object.hasOwn(server,'command')&&!command)||(Object.hasOwn(server,'url')&&!url))return null;
-    if(pi){
+    if(mode==='antigravity'&&(Object.hasOwn(server,'httpUrl')||Object.hasOwn(server,'sseUrl')
+      ||(Object.hasOwn(server,'serverUrl')&&Object.hasOwn(server,'url'))||!agyDescriptorShape(server)))return null;
+    const urlKey=mode==='antigravity'&&Object.hasOwn(server,'serverUrl')?'serverUrl':'url';
+    const endpoint=server[urlKey];
+    const url=typeof endpoint==='string'&&endpoint.trim().length>0;
+    if(command===url||(Object.hasOwn(server,'command')&&!command)||(Object.hasOwn(server,urlKey)&&!url))return null;
+    if(mode==='pi'){
       if(!piDescriptorShape(server))return null;
       // Pi 1.9 normalizes hyphens to underscores in MCP namespaces; ambiguous IDs are not a reliable inventory.
       const namespace=id.replace(/-/g,'_');
@@ -95,7 +116,7 @@ function mcpRows(servers:unknown,pi=false):SetupNativeTools['codex_mcp'] {
       namespaces.add(namespace);
       if(server.type!==undefined&&(command?server.type!=='stdio':server.type!=='http'&&server.type!=='streamable-http'))return null;
     }
-    const remote=url?remoteHostname(server.url as string):{hostname:null};
+    const remote=url?remoteHostname(endpoint as string):{hostname:null};
     if(remote===null)return null;
     rows.push({id,hostname:remote.hostname});
   }
@@ -114,7 +135,15 @@ function piMcp(text:string|null):SetupNativeTools['pi_mcp'] {
   if(text===null)return null;
   try{
     const root=parseJsonText(text,null);
-    return !hasUniqueJsonMembers(text)||!isRecord(root)?null:!Object.hasOwn(root,'mcpServers')?[]:mcpRows(root.mcpServers,true);
+    return !hasUniqueJsonMembers(text)||!isRecord(root)?null:!Object.hasOwn(root,'mcpServers')?[]:mcpRows(root.mcpServers,'pi');
+  }catch{return null;}
+}
+
+function antigravityMcp(text:string|null):SetupNativeTools['antigravity_mcp'] {
+  if(text===null)return null;
+  try{
+    const root=parseJsonText(text,null);
+    return !hasUniqueJsonMembers(text)||!isRecord(root)?null:!Object.hasOwn(root,'mcpServers')?[]:mcpRows(root.mcpServers,'antigravity');
   }catch{return null;}
 }
 
@@ -125,6 +154,7 @@ export function readSetupNativeTools(env: NodeJS.ProcessEnv): SetupNativeTools {
   return {
     claude_plugins: env.CLAUDE_CONFIG_DIR !== undefined ? null : claudePlugins(readGlobalMetadata(home,['.claude','plugins','installed_plugins.json'])),
     codex_mcp: env.CODEX_HOME !== undefined ? null : codexMcp(readGlobalMetadata(home,['.codex','config.toml'])),
+    antigravity_mcp: antigravityMcp(readGlobalMetadata(home,['.gemini','config','mcp_config.json'])),
     pi_mcp: env.PI_CODING_AGENT_DIR !== undefined ? null : piMcp(readGlobalMetadata(home,['.pi','agent','mcp.json'])),
   };
 }
