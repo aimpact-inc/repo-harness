@@ -587,6 +587,11 @@ needs:
         name: "没人看着也继续干"
       - id: council
         name: "请几个模型一起出主意"
+        cancelled:
+          reason: "多模型 Council 席位启动路径已退休，评审改为按风险独立评审与项目 PM 协调"
+          disposition: superseded
+          source: https://github.com/aimpact-inc/repo-harness/pull/4952
+          removed_by: 4952
       - id: resident-advisor
         name: "常驻的顾问 agent"
         cancelled:
