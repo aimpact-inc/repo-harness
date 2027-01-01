@@ -203,6 +203,30 @@ describe("Sidebar", () => {
     await app.waitFor("id:environment-block-quota");
   });
 
+  test("a stale weekly balance is an upper bound, and the Antigravity label identifies only Gemini", async () => {
+    const observedAt = "2026-12-20T02:15:00.000Z";
+    const app = await openShell(HOME_BOARD, {
+      replies: {
+        quota: {
+          protocol: "repo-harness.quota.v1", read_at: "2026-12-20T03:15:00.000Z",
+          accounts: [{
+            account: "agy_gemini", source: "agy_usage", observed_at: observedAt,
+            state: "unknown", reason: "reading older than 30 min",
+            windows: [{
+              window: "weekly", window_minutes: 10080, used_percent: 45.7, resets_at: "2026-12-24T00:00:00.000Z",
+              elapsed_percent: null, pace: null, state: "unknown", reason: "reading older than 30 min",
+            }],
+          }],
+        },
+      },
+    });
+    await app.waitFor("id:rail-quota-antigravity >> text:≤55%");
+    const bound = zh("rail.quota.atMost", { account: zh("setup.quota.account.agy_gemini"), percent: 55 });
+    await app.waitFor(`label:${bound} · ${zh("rail.quota.observedAt", { time: observedAt })}`);
+    expect(says(app, "rail-quota-claude", "–")).toBe(true);
+    expect(says(app, "rail-quota-codex", "–")).toBe(true);
+  });
+
   test("a new wait is announced one time, and what waited at the first report of a repository is not", async () => {
     const [first, second] = HOME_BOARD.repositories as [BbsHomeV1["repositories"][number], BbsHomeV1["repositories"][number]];
     const [deploy, question] = HOME_BOARD.owner_waits as [BbsHomeV1["owner_waits"][number], BbsHomeV1["owner_waits"][number]];

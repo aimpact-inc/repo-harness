@@ -49,6 +49,8 @@ export const en = {
   'header.repository.active': '{count} online',
   'rail.quota.left': '{account}: {percent}% left this week · {state}',
   'rail.quota.unread': '{account}: no quota reading',
+  'rail.quota.atMost': '{account}: at most {percent}% left this week · stale reading',
+  'rail.quota.observedAt': 'Observed {time}',
 
   'theme.toggle': 'Theme: {mode}. Change theme',
   'theme.system': 'system',
@@ -130,6 +132,8 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'header.repository.active': '{count} 在线',
   'rail.quota.left': '{account}：本周剩 {percent}% · {state}',
   'rail.quota.unread': '{account}：没有额度读数',
+  'rail.quota.atMost': '{account}：本周最多剩 {percent}% · 读数已过期',
+  'rail.quota.observedAt': '观测于 {time}',
 
   'theme.toggle': '主题：{mode}。切换主题',
   'theme.system': '跟随系统',

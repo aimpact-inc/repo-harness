@@ -4,8 +4,8 @@ import type { BotAccessCacheV1 } from './bot-access';
 import { decodeBotAccessSnapshot } from '../../core/operator/bot-access';
 import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../board/quota';
-import { OPERATOR_MACHINES_PATH, type MachinesReport } from '../../core/operator/machines';
-import { readMachinesReport } from './machines';
+import { machineNameOf, OPERATOR_MACHINE_LOAD_ROUTE, OPERATOR_MACHINES_PATH } from '../../core/operator/machines';
+import { createMachinesReader } from './machines';
 import { type OperatorRead, rejectQuery, errorBody, sendJson, sendRefusal } from './http-helpers';
 import { AGENTS_CONFIGURATION_FAILURES, OPERATOR_SETTINGS_AGENTS_PATH, readAgentsSettings } from './agents-settings-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, requireLanguageSettings, readDocumentationLanguage } from './language-settings-route';
@@ -29,7 +29,7 @@ function refuseSeatRead({ request, response, headOnly }: OperatorRead, error: un
 }
 
 export function createEnvironmentRead(
-  options: Pick<OperatorServerOptions, 'read_quota' | 'read_machines' | 'env' | 'language_settings'>,
+  options: Pick<OperatorServerOptions, 'read_quota' | 'env' | 'language_settings'>,
   readSetupCache: () => SetupSnapshotV3,
   readAgentRuntimes: () => AgentRuntimesCacheV1,
   readBotAccess: () => BotAccessCacheV1,
@@ -37,8 +37,7 @@ export function createEnvironmentRead(
   isClosed: () => boolean,
 ) {
   let quotaBusy = false;
-  /** The reading that runs now. The page asks every few seconds, so two open pages share one. */
-  let machines: Promise<MachinesReport> | null = null;
+  const machines = createMachinesReader(options.env ?? process.env);
   return async (read: OperatorRead): Promise<boolean> => {
     const { request, response, headOnly, url } = read;
     const { pathname } = url;
@@ -99,11 +98,15 @@ export function createEnvironmentRead(
       return true;
     }
 
-    if (pathname === OPERATOR_MACHINES_PATH) {
+    const machineLoad = OPERATOR_MACHINE_LOAD_ROUTE.exec(pathname);
+    if (pathname === OPERATOR_MACHINES_PATH || machineLoad !== null) {
       if (rejectQuery(read, 'Machines accepts no query selectors.')) return true;
-      machines ??= (options.read_machines ?? (() => readMachinesReport(options.env ?? process.env)))()
-        .finally(() => { machines = null; });
-      sendJson(response, 200, await machines, headOnly);
+      const name = machineLoad === null ? null : machineNameOf(machineLoad[1]!);
+      if (machineLoad !== null && name === null) {
+        sendRefusal(request, response, 400, errorBody('invalid_request', 'This is not a name of a Herdr machine.'), headOnly);
+        return true;
+      }
+      sendJson(response, 200, await (name === null ? machines.report() : machines.load(name)), headOnly);
       return true;
     }
 

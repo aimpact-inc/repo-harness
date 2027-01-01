@@ -1,5 +1,5 @@
 import { Text, View } from "nsh";
-import { weeklyRemainingAtMost, type QuotaAccount, type QuotaState } from "@rh/core/board/seats-dispatch/quota";
+import { weeklyRemainingAtMost, weeklyRemainingPercent, type QuotaAccount, type QuotaState } from "@rh/core/board/seats-dispatch/quota";
 import { AgentMark, type AgentMarkName } from "../components/AgentMark";
 import type { QuotaController } from "../features/board/quota-api";
 import { HOST_NAME } from "../features/conversation/thread-list";
@@ -27,16 +27,23 @@ export function QuotaMeter(props: {
     const view = props.quota.view();
     const account = view.kind === "ready" ? view.report.accounts.find((row) => row.account === id) : undefined;
     const left = weeklyRemainingAtMost(account);
-    return account && left !== null ? { left: Math.max(0, Math.round(left)), state: account.state } : null;
+    if (!account || left === null) return null;
+    const stale = weeklyRemainingPercent(account) === null;
+    // Round an upper bound upward: rounding down can understate its limit.
+    return { left: Math.max(0, stale ? Math.ceil(left) : Math.round(left)), stale, observedAt: account.observed_at, state: account.state };
   };
   return (
     <View testID="rail-quota" class={`items-center ${props.vertical ? "flex-col" : "ml-auto flex-row"}`}>
       {METERS.map(({ account, mark, name }) => {
         const label = () => {
           const now = read(account);
-          return now === null
-            ? t("rail.quota.unread", { account: name })
-            : t("rail.quota.left", { account: name, percent: now.left, state: t(`setup.quota.state.${now.state}`) });
+          const accountName = account === "agy_gemini" ? t("setup.quota.account.agy_gemini") : name;
+          if (now === null) return t("rail.quota.unread", { account: accountName });
+          if (now.stale) {
+            const bound = t("rail.quota.atMost", { account: accountName, percent: now.left });
+            return now.observedAt === null ? bound : `${bound} · ${t("rail.quota.observedAt", { time: now.observedAt })}`;
+          }
+          return t("rail.quota.left", { account: accountName, percent: now.left, state: t(`setup.quota.state.${now.state}`) });
         };
         return (
           <Tooltip content={label()} placement={props.vertical ? "right" : "top"}>
@@ -44,7 +51,7 @@ export function QuotaMeter(props: {
               accessibilityLabel={label()} onPress={props.onOpen}>
               <AgentMark agent={mark} />
               <Text class={`text-xs font-medium tabular-nums ${INK[read(account)?.state ?? "unknown"] ?? "text-muted-foreground"}`}>
-                {read(account) === null ? "–" : `${read(account)!.left}%`}
+                {read(account) === null ? "–" : `${read(account)!.stale ? "≤" : ""}${read(account)!.left}%`}
               </Text>
             </Button>
           </Tooltip>

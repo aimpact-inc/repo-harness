@@ -26,7 +26,7 @@ import { agyEnvironment, agyProbeEnv, readAgyCatalogOffThread } from '../../src/
 import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
 import { seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seats-dispatch/seat-routing';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
-import { decodeMachinesReport, OPERATOR_MACHINES_PATH } from '../../src/core/operator/machines';
+import { decodeMachineLoadAnswer, decodeMachinesReport, OPERATOR_MACHINES_PATH } from '../../src/core/operator/machines';
 import { buildQuotaReport, OPERATOR_QUOTA_PATH, unknownQuotaReading } from '../../src/core/board/seats-dispatch/quota';
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
@@ -394,6 +394,8 @@ describe('agent settings routes', () => {
     expect(report.local.disk!.total_bytes).toBeGreaterThan(0);
     expect([report.herdr, report.local.seats]).toEqual([{ state: 'missing' }, null]);
     expect((await fetch(`${url}?on=box`)).status).toBe(400);
+    expect(decodeMachineLoadAnswer(await (await fetch(`${url}/box/load`)).json())).toMatchObject({ name: 'box', reading: null });
+    expect((await fetch(`${url}/box%3Brm/load`)).status).toBe(400);
   });
 
   test('Pi review fixture is admitted through the settings route and named in unsupported-runtime guidance', async () => {
