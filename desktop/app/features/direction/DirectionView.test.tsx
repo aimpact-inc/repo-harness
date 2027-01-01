@@ -463,7 +463,7 @@ describe("Desktop direction board", () => {
   test("one logical PM keeps a quoted unsent draft between the board and standalone view", async () => {
     const app=await open("./Direction.fixture.tsx",OPEN);
     await app.waitFor("id:direction-canvas-node-P2");
-    expect(app.shows("id:fixture-pm-scope-mounts >> text:1")).toBe(true);
+    expect(app.texts().includes("scope-mounts:1")).toBe(true);
     await app.press("id:direction-canvas-node-P2");
     await app.waitFor("id:pm-quote-P2");
     await app.type("id:pm-input","Keep this project draft");
@@ -471,20 +471,20 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:pm-quote-P2")).toBe(true);
     expect(app.shows("id:pm-fold")).toBe(false);
     expect(app.value("id:pm-input")).toBe("Keep this project draft");
-    expect(app.shows("id:fixture-pm-scope-mounts >> text:1")).toBe(true);
+    expect(app.texts().includes("scope-mounts:1")).toBe(true);
     await app.press("id:fixture-mode-whiteboard");
     await app.waitFor("id:pm-quote-P2");
     expect(app.value("id:pm-input")).toBe("Keep this project draft");
-    expect(app.shows("id:fixture-pm-scope-mounts >> text:1")).toBe(true);
+    expect(app.texts().includes("scope-mounts:1")).toBe(true);
     await app.press("id:fixture-mode-pm");
     await app.press("id:pm-unquote-P2");
     expect(app.shows("id:pm-quote-P2")).toBe(false);
     await app.press("id:fixture-missing");
     await app.waitUntil(()=>app.value("id:pm-input")==="");
-    expect(app.shows("id:fixture-pm-scope-mounts >> text:2")).toBe(true);
+    expect(app.texts().includes("scope-mounts:2")).toBe(true);
     await app.press("id:fixture-board");
     await app.waitUntil(()=>app.value("id:pm-input")==="Keep this project draft");
-    expect(app.shows("id:fixture-pm-scope-mounts >> text:3")).toBe(true);
+    expect(app.texts().includes("scope-mounts:3")).toBe(true);
   });
 
   test("a late accepted admission does not navigate back into the departed whiteboard", async () => {
@@ -495,13 +495,13 @@ describe("Desktop direction board", () => {
     await app.type("id:pm-input","hold admission");
     await app.waitUntil(()=>app.shows("id:pm-send") && !(app.accessibility("id:pm-send")?.disabled ?? false));
     await app.press("id:pm-send");
-    await app.waitFor("id:fixture-held-count >> text:1");
+    await app.waitUntil(()=>app.texts().includes("held-count:1"));
     await app.press("id:fixture-mode-pm");
     expect(app.shows("id:direction-view")).toBe(false);
     await app.press("id:fixture-release-held");
     await app.waitUntil(()=>app.value("id:pm-input")==="");
     expect(app.shows("id:direction-view")).toBe(false);
-    expect(app.shows("id:fixture-pm-scope-mounts >> text:1")).toBe(true);
+    expect(app.texts().includes("scope-mounts:1")).toBe(true);
     await app.waitFor("id:pm-turn-1");
     expect(app.shows("id:pm-turn-2")).toBe(false);
   });

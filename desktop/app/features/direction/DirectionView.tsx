@@ -53,7 +53,8 @@ const standingText = (entry: BoardEntry) => t(`direction.standing.${standingKey(
 const ROOM_FOR_BOTH = 1000;
 
 type Shown = "graph" | "rest" | "text";
-type Page = "board" | "features";
+export type DirectionPage = "board" | "features";
+type Page = DirectionPage;
 
 interface Drawing extends PlacedBoard {
   readonly board: DirectionBoard;
@@ -594,13 +595,15 @@ export function DirectionView(props: {
   readonly read?: DirectionReader;
   readonly readTree?: FeatureTreeReader;
   readonly pm: ProjectPmConversation;
+  readonly page: DirectionPage;
+  readonly onPage: (page: DirectionPage)=>void;
   /** The selected entry. The page address holds it, so the way back from the map finds it again. */
   readonly entry: string | null;
   readonly onEntry: (id: string | null) => void;
   /** Shows the places of an entry on the architecture map. */
   readonly onPlan?: (plan: EntryPlan) => void;
 }) {
-  const page = signal<Page>("board");
+  const page = () => props.page;
   const tree = createFeatureTree(() => ({
     origin: props.origin, repositoryId: props.repositoryId, refreshGeneration: props.refreshGeneration, read: props.readTree ?? fetchFeatureTree,
   }));
@@ -661,7 +664,7 @@ export function DirectionView(props: {
             {(why) => (
               // The project PM can answer even when the board itself cannot be read.
               <View class="min-h-0 flex-1 gap-3">
-                <PageSwitch page={page()} onPage={(next) => page.set(next)} />
+                <PageSwitch page={page()} onPage={props.onPage} />
                 <If when={page() === "board"} else={<FeatureTreeView tree={tree()} goal={null} quoted={props.pm.chat.quotes().filter(id=>id.startsWith(FEATURE_LABEL_PREFIX)).map(id=>id.slice(FEATURE_LABEL_PREFIX.length))} onQuote={(id)=>{if(id!==GOAL_BOX){const quote=FEATURE_LABEL_PREFIX+id;if(props.pm.chat.quotes().includes(quote))props.pm.chat.unquote(quote);else props.pm.chat.quote(quote)}}} />}>
                   <Unavailable reason={why()} />
                 </If>
@@ -678,7 +681,7 @@ export function DirectionView(props: {
             {() => (
               <Board
                 page={page()}
-                onPage={(next) => page.set(next)}
+                onPage={props.onPage}
                 tree={tree()}
                 snapshot={now()}
                 entry={props.entry}

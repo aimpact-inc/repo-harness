@@ -3,7 +3,7 @@ import { mount, signal, Text, untracked, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { setOperatorLocale } from "../../i18n";
 import { Button } from "../../ui";
-import { DirectionView } from "./DirectionView";
+import { DirectionView, type DirectionPage } from "./DirectionView";
 import { ProjectPmScope } from "./PmChatScope";
 import { PmChatPanel } from "./PmChat";
 import type { DirectionRead } from "./direction-api";
@@ -56,6 +56,7 @@ const pms = new Map(names.map((name) => [name, fixturePm(live, name === "goal-ac
 const shown = signal("board");
 const entry = signal<string | null>(null);
 const mode = signal<"whiteboard"|"pm">("whiteboard");
+const page = signal<DirectionPage>("board");
 
 mount(() => (
   <Window id="main" title="Direction">
@@ -69,6 +70,7 @@ mount(() => (
                 repositoryId={pm.repositoryId}
                 refreshGeneration={0}
                 pm={pm}
+                page={page()} onPage={(next)=>page.set(next)}
                 entry={entry()}
                 onEntry={(id) => {entry.set(id);mode.set("whiteboard")}}
                 read={async (_origin, repositoryId) => reads[repositoryId] ?? board(live())}
@@ -87,8 +89,8 @@ mount(() => (
             </Button>
           )}
         </Each>
-        <Text testID="fixture-pm-scope-mounts">{scopeMounts()}</Text>
-        <Text testID="fixture-held-count">{heldCount()}</Text>
+        <Text testID="fixture-pm-scope-mounts">{`scope-mounts:${scopeMounts()}`}</Text>
+        <Text testID="fixture-held-count">{`held-count:${heldCount()}`}</Text>
         <Button testID="fixture-release-held" size="sm" onPress={()=>{const release=releaseHeld;releaseHeld=null;release?.()}}>Release held send</Button>
         <Button testID="fixture-mode-pm" size="sm" onPress={()=>mode.set("pm")}>PM</Button>
         <Button testID="fixture-mode-whiteboard" size="sm" onPress={()=>mode.set("whiteboard")}>Whiteboard</Button>

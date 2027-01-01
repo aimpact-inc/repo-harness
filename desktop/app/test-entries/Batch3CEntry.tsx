@@ -22,7 +22,7 @@ import type { OfficeSetupReads } from "../features/board/OfficeSetupChecklist";
 import type { EntryPlan } from "../features/architecture/architecture-plan";
 import type { DirectionReader } from "../features/direction/direction-api";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
-import { DirectionView } from "../features/direction/DirectionView";
+import { DirectionView, type DirectionPage } from "../features/direction/DirectionView";
 import { BOARD_TEXT } from "../features/direction/direction-board.fixture";
 import { DocsPage } from "../features/docs/DocsPage";
 import { toggleOperatorLocale } from "../i18n";
@@ -672,6 +672,7 @@ function Batch3CTestRoot() {
   const docsPath = signal<string | null>("docs/README.md");
   const moduleId = signal<string | null>(null);
   const entry = signal<string | null>(null);
+  const directionPage=signal<DirectionPage>("board");
   const plan = signal<EntryPlan | null>(null);
   const openedDoc = signal<string | null>(null);
   const pendingModuleId = signal<string | null>(null);
@@ -845,6 +846,7 @@ function Batch3CTestRoot() {
         <ProjectPmScope origin="http://127.0.0.1:43123" repositoryId={REPO_ID} render={(pm)=>
         <DirectionView
           pm={pm}
+          page={directionPage()} onPage={(next)=>directionPage.set(next)}
           origin="http://127.0.0.1:43123"
           repositoryId={REPO_ID}
           refreshGeneration={0}

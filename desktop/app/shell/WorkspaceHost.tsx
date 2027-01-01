@@ -6,7 +6,7 @@ import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWork
 import type { EntryPlan } from "../features/architecture/architecture-plan";
 import { BoardPage } from "../features/board/BoardPage";
 import { ConversationPage } from "../features/conversation/ConversationPage";
-import { DirectionView } from "../features/direction/DirectionView";
+import { DirectionView, type DirectionPage } from "../features/direction/DirectionView";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
 import { PmChatPanel } from "../features/direction/PmChat";
 import { DocsPage } from "../features/docs/DocsPage";
@@ -36,6 +36,7 @@ export interface WorkspaceHostProps {
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
+  const directionPage = signal<DirectionPage>("board");
   const pmWorkspace = computed(() => workspace() === "pm" || workspace() === "whiteboard");
   const setupWorkspace = computed(() => workspace() === "environment" || workspace() === "tools");
   const setupLoader = createSnapshotLoader((sig) => fetchSetupSnapshot(props.origin!, sig));
@@ -199,6 +200,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
                     repositoryId={pm.repositoryId}
                     refreshGeneration={props.store.refreshTick()}
                     pm={pm}
+                    page={directionPage()} onPage={(next)=>directionPage.set(next)}
                     entry={loc().item}
                     onEntry={(id) => {
                       if(workspace()==="whiteboard" && selectedRepository()?.id===pm.repositoryId && props.origin===pm.origin)
