@@ -20,9 +20,10 @@ import {
   type SetupHost,
   type SetupHostFacts,
   type SetupHostSkillRoot,
+  type SetupOtherSkill,
   type SetupOverallStatus,
   type SetupSkill,
-  type SetupSnapshotV2,
+  type SetupSnapshotV3,
   type SetupSummary,
 } from './types';
 import type { SkillProjectionRow } from '../skill-surface/projection-state';
@@ -57,8 +58,8 @@ export interface SetupRawCatalogPackage {
 /** One host skill root as the collector read it. */
 export interface SetupRawSkillRoot {
   readonly host: SetupHost;
-  /** Names in the standard global root; null when not inspectable. */
-  readonly entries: readonly string[] | null;
+  /** Entries in the standard global root; null when not inspectable. */
+  readonly entries: readonly SetupOtherSkill[] | null;
 }
 
 /** One `ROUTES` entry. Route hosts can include hosts outside SETUP_HOSTS; the projection reads only SETUP_HOSTS. */
@@ -171,10 +172,16 @@ function publicSkillName(name: string): boolean {
 function skillRoots(input: SetupProjectionInput): SetupHostSkillRoot[] {
   const catalog = input.skill_catalog;
   if (catalog === null) return [];
-  return input.skill_roots.map(({ host, entries }) => ({
-    host,
-    other_skills: entries === null ? null : [...new Set(entries.filter(name => !catalog.has(name) && publicSkillName(name)))].sort(),
-  }));
+  return input.skill_roots.map(({ host, entries }) => {
+    if (entries === null) return { host, other_skills: null };
+    const byName = new Map<string, SetupOtherSkill>();
+    for (const entry of entries) {
+      if (catalog.has(entry.name) || !publicSkillName(entry.name)) continue;
+      const previous = byName.get(entry.name);
+      byName.set(entry.name, { name: entry.name, source: previous && previous.source !== entry.source ? 'unknown' : entry.source });
+    }
+    return { host, other_skills: [...byName.keys()].sort().map(name => byName.get(name)!) };
+  });
 }
 
 function hooks(routes: readonly SetupRawRoute[]): SetupHookEvent[] {
@@ -230,7 +237,7 @@ function fleet(input: SetupProjectionInput): SetupFleetRole[] {
   return roles;
 }
 
-export function projectSetupSnapshot(input: SetupProjectionInput): SetupSnapshotV2 {
+export function projectSetupSnapshot(input: SetupProjectionInput): SetupSnapshotV3 {
   const checks = new Map(input.checks.map(check => [check.id, check]));
   const problems: SetupCheck[] = [];
   for (const check of input.checks) {

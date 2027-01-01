@@ -590,7 +590,8 @@ describe("Batch 3B workspaces headless UI", () => {
     // The current machine has only judged Skill hosts, not a project inventory.
     expect(app.shows("id:project-tool-declarations")).toBe(false);
     expect(app.texts()).not.toContain("project-only-skill");
-    expect(app.texts()).not.toContain(translate("en", "setup.host.antigravity"));
+    // Unreadable global roots are separate from the judged RH skill matrix.
+    expect(app.texts()).toContain(translate("en", "setup.skills.rootMissing"));
     for (const skill of TOOL_CATALOG.tools.filter((entry) => entry.kind === "skill")) {
       expect(app.shows(`id:tool-row-${skill.id}`)).toBe(true);
       expect(app.texts()).toContain(skill.name);
@@ -632,6 +633,19 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:environment-open-notify");
     expect(app.shows("id:notify-section")).toBe(true);
     expect(app.shows("id:hc-section")).toBe(true);
+  });
+
+  test("Tools groups only proven staged links; an independent same-name entry and unknown source stay separate", async () => {
+    const app = await open("./test-entries/Batch3BEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:toggle-setup-state");
+    await app.press("id:switch-tools");
+    expect(app.count("id:skill-staged-shared-fixture")).toBe(1);
+    expect(app.texts("id:skill-staged-shared-fixture").join(" ")).toContain("Claude Code, Codex");
+    await app.press("id:other-skills-pi");
+    expect(app.texts("id:other-skill-pi-shared-fixture").join(" ")).toContain(translate("en", "setup.skills.hostDirectory"));
+    await app.press("id:other-skills-claude");
+    expect(app.texts("id:other-skill-claude-unknown-fixture").join(" ")).toContain(translate("en", "setup.skills.sourceUnknown"));
+    expect(app.texts()).toContain(translate("en", "setup.skills.rootMissing"));
   });
 
   test("Tools project declaration card never displays a preceding same-label project response", async () => {

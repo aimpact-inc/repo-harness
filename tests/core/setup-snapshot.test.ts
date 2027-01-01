@@ -5,7 +5,7 @@ import { ROUTES } from '../../src/cli/hook/route-registry';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import { summarizeHookUsage } from '../../src/core/setup/hook-usage';
 import { projectSetupSnapshot, type SetupProjectionInput } from '../../src/core/setup/projection';
-import { SETUP_HOSTS, type SetupSnapshotV2 } from '../../src/core/setup/types';
+import { SETUP_HOSTS, type SetupSnapshotV3 } from '../../src/core/setup/types';
 
 const FAKE_SECRETS = ['sk-proj-FAKEFAKEFAKEFAKEFAKEFAKE0001', 'ghp_FAKEFAKEFAKEFAKEFAKEFAKE0002', 'hunter2-fake-password'];
 
@@ -81,7 +81,7 @@ function input(overrides: Partial<SetupProjectionInput> = {}): SetupProjectionIn
     ]),
     // Claude: user skills, a catalog package, a dot entry and a credential-like name. Codex: no root. Pi: a root outside HOME.
     skill_roots: [
-      { host: 'claude', entries: ['zeta', 'think', '.system', `key-${FAKE_SECRETS[0]}`, 'alpha'] },
+      { host: 'claude', entries: ['zeta', 'think', '.system', `key-${FAKE_SECRETS[0]}`, 'alpha'].map(name => ({ name, source: 'host_directory' as const })) },
       { host: 'codex', entries: null },
       { host: 'pi', entries: [] },
       { host: 'antigravity', entries: null },
@@ -103,7 +103,7 @@ function input(overrides: Partial<SetupProjectionInput> = {}): SetupProjectionIn
 describe('setup snapshot projection', () => {
   test('emits setup v2 and rejects a v1 snapshot', () => {
     const snapshot = projectSetupSnapshot(input());
-    expect(snapshot.projection_version).toBe('repo-harness.setup.v2');
+    expect(snapshot.projection_version).toBe('repo-harness.setup.v3');
     expect(() => decodeSetupSnapshot({ ...snapshot, projection_version: 'repo-harness.setup.v1' })).toThrow();
   });
   test('Pi has version and detection facts with no adapter or fleet authority', () => {
@@ -152,7 +152,7 @@ describe('setup snapshot projection', () => {
       { name: 'think', summary: 'Plans authoring work; authoritative for authorization reviews.', catalog_hosts: ['claude', 'codex'], hosts: { claude: { state: 'stale copy', ok: false }, codex: { state: 'missing', ok: false }, pi: null, antigravity: null } },
     ]);
     expect(snapshot.skill_roots).toEqual([
-      { host: 'claude', other_skills: ['alpha', 'zeta'] },
+      { host: 'claude', other_skills: [{ name: 'alpha', source: 'host_directory' }, { name: 'zeta', source: 'host_directory' }] },
       { host: 'codex', other_skills: null },
       { host: 'pi', other_skills: [] },
       { host: 'antigravity', other_skills: null },
@@ -245,7 +245,7 @@ describe('hook usage summary', () => {
 });
 
 describe('setup snapshot decoder', () => {
-  const ready = (): SetupSnapshotV2 => projectSetupSnapshot(input());
+  const ready = (): SetupSnapshotV3 => projectSetupSnapshot(input());
   const rejects = (mutate: (snapshot: any) => void) => {
     const snapshot = structuredClone(ready()) as any;
     mutate(snapshot);
@@ -298,10 +298,14 @@ describe('setup snapshot decoder', () => {
     rejects(s => { s.skill_roots.reverse(); });
     rejects(s => { s.skill_roots.pop(); });
     rejects(s => { s.skill_roots[0].root = '/Users/alice/.claude/skills'; });
-    rejects(s => { s.skill_roots[0].other_skills = ['zeta', 'alpha']; });
-    rejects(s => { s.skill_roots[0].other_skills = ['alpha', 'alpha']; });
-    rejects(s => { s.skill_roots[0].other_skills = ['[configured]']; });
-    rejects(s => { s.skill_roots[0].other_skills.push('Reads /Users/alice'); });
+    rejects(s => { s.skill_roots[0].other_skills.reverse(); });
+    rejects(s => { s.skill_roots[0].other_skills.push(s.skill_roots[0].other_skills[0]); });
+    rejects(s => { s.skill_roots[0].other_skills[0].name = '[configured]'; });
+    rejects(s => { s.skill_roots[0].other_skills[0].name = 'Reads /Users/alice'; });
+    rejects(s => { s.skill_roots[0].other_skills = ['alpha']; });
+    rejects(s => { s.skill_roots[0].other_skills[0].source = 'installed'; });
+    rejects(s => { s.skill_roots[0].other_skills[0].path = '/Users/alice'; });
+    rejects(s => { s.projection_version = 'repo-harness.setup.v2'; });
     rejects(s => { s.install_selection = 'some'; });
     rejects(s => { s.install_selection = ['bad plugin']; });
     rejects(s => { Object.assign(s, unavailableSetupSnapshot(), { install_selection: 'all' }); });

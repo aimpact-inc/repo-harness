@@ -7,7 +7,7 @@ import {
   type SkillTier,
 } from "@rh/core/skill-surface/plugin-manifest";
 import type { SetupNativeTools } from "@rh/core/setup/native-tools";
-import type { SetupHost, SetupHostSkillRoot, SetupSkill, SetupSnapshotV2 } from "@rh/core/setup/types";
+import { groupOtherSkills, type SetupHost, type SetupHostSkillRoot, type SetupSkill, type SetupSnapshotV3 } from "@rh/core/setup/types";
 import { HostMatrixHead, HostMatrixRow } from "../../components/HostMatrix";
 import { StatusMark, type StatusTone } from "../../components/StatusMark";
 import { ToolGroup } from "../../components/ToolGroup";
@@ -92,8 +92,8 @@ function OtherSkills(props: { readonly root: SetupHostSkillRoot }) {
         }
       >
         <View class="flex-row flex-wrap gap-1.5 pt-2">
-          <Each of={names()} key={(name) => name}>
-            {(name) => <Badge variant="outline">{name()}</Badge>}
+          <Each of={names()} key={(entry) => entry.name}>
+            {(entry) => <View testID={`other-skill-${props.root.host}-${entry().name}`}><Badge variant="outline">{entry().name} · {t(entry().source === "host_directory" ? "setup.skills.hostDirectory" : "setup.skills.sourceUnknown")}</Badge></View>}
           </Each>
         </View>
       </Collapsible>
@@ -152,7 +152,7 @@ export function NativeMcp(props: { readonly tools: SetupNativeTools }) {
 }
 
 /** The repo-harness skills on each host, the other skills in the host roots and the recommended skills. */
-export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null }) {
+export function SkillsSection(props: { readonly setup: SetupSnapshotV3 | null }) {
   return (
     <View class="gap-4">
       <If when={props.setup}>
@@ -160,6 +160,7 @@ export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null })
           const skills = () => orderSkills(setup().skills);
           const hosts = () => judgedSkillHosts(skills());
           const abnormal = () => skills().filter(skillAbnormal).length;
+          const other = () => groupOtherSkills(setup().skill_roots);
           return (
             <View class="gap-4">
               <Card size="sm">
@@ -223,7 +224,16 @@ export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null })
                   else={<Text class="text-sm text-muted-foreground">{t("setup.skills.otherUnknown")}</Text>}
                 >
                   <View>
-                    <Each of={setup().skill_roots} key={(root) => root.host}>
+                    <If when={other().staged.length > 0}>
+                      <Text class="text-sm font-medium text-strong">{t("setup.skills.stagedLinks")}</Text>
+                      <Each of={other().staged} key={(group) => group.name}>
+                        {(group) => <Row class="px-3 py-2"><View testID={`skill-staged-${group().name}`} class="flex-row justify-between gap-2">
+                          <Text class="text-sm text-foreground">{group().name}</Text>
+                          <Text class="text-xs text-muted-foreground">{group().hosts.map(hostName).join(", ")}</Text>
+                        </View></Row>}
+                      </Each>
+                    </If>
+                    <Each of={other().hosts} key={(root) => root.host}>
                       {(root) => <OtherSkills root={root()} />}
                     </Each>
                   </View>

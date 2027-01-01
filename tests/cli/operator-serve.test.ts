@@ -25,7 +25,7 @@ import { unavailableDevActivitySnapshot } from '../../src/core/dev-activity/deco
 import type { DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
 import { unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import { projectSetupSnapshot } from '../../src/core/setup/projection';
-import type { SetupSnapshotV2 } from '../../src/core/setup/types';
+import type { SetupSnapshotV3 } from '../../src/core/setup/types';
 import { ROUTES } from '../../src/cli/hook/route-registry';
 import type { BotAccessSnapshotV1 } from '../../src/core/operator/bot-access';
 import type { BotAccessCacheV1 } from '../../src/effects/operator/bot-access';
@@ -477,7 +477,7 @@ describe('operator serve command and HTTP boundary', () => {
 
   test('serves only the setup cache on GET and never runs setup check on the request path', async () => {
     let reads = 0;
-    const ready: SetupSnapshotV2 = projectSetupSnapshot({
+    const ready: SetupSnapshotV3 = projectSetupSnapshot({
       collected_at: '2026-10-10T00:00:00.000Z', setup_status: 'ok', summary: { ok: 1, warn: 0, fail: 0, na: 0, needs_agent: 0 },
       checks: [], check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, skill_roots: [], native_tools: { claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
       routes: ROUTES, fleet_roles: [], fleet_hosts: null, hook_usage: null,
@@ -485,7 +485,7 @@ describe('operator serve command and HTTP boundary', () => {
     let current: unknown = ready;
     const spawnSpy = spyOn(childProcess, 'spawn');
     const spawnSyncSpy = spyOn(childProcess, 'spawnSync');
-    const server = await startOperatorServer({ port: 0, read_setup: () => { reads++; return current as SetupSnapshotV2; } });
+    const server = await startOperatorServer({ port: 0, read_setup: () => { reads++; return current as SetupSnapshotV3; } });
     try {
       const response = await fetch(`${server.url}/api/v1/setup`);
       expect(response.status).toBe(200);

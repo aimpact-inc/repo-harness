@@ -20,7 +20,7 @@ import {
   type EnvironmentDocZone,
 } from '../../core/operator/environment-chat';
 import type { SeatPoolV1 } from '../../core/board/seats-dispatch/seat-pool';
-import type { SetupSnapshotV2 } from '../../core/setup/types';
+import type { SetupSnapshotV3 } from '../../core/setup/types';
 import type { SharedSettingsRefusal } from './global-cli';
 import type { SecurityFinding, SecurityScanReport } from '../../core/security/scan-report';
 import { publishFileByRename } from '../atomic-append';
@@ -40,7 +40,7 @@ import { toolInput, type HostTool } from './host-tools';
 export type EnvironmentRhResult = { readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly stderr: string };
 
 export type EnvironmentSetupRead =
-  | { readonly ok: true; readonly snapshot: SetupSnapshotV2 }
+  | { readonly ok: true; readonly snapshot: SetupSnapshotV3 }
   | { readonly ok: false };
 
 export interface EnvironmentChatToolPorts {

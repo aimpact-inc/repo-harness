@@ -8,7 +8,7 @@ import {
   ENVIRONMENT_CHAT_VIEW_KIND,
   type EnvironmentChatViewV1,
 } from "@rh/core/operator/environment-chat";
-import type { SetupSnapshotV2 } from "@rh/core/setup/types";
+import type { SetupSnapshotV3 } from "@rh/core/setup/types";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import type { ToolTab } from "../api/location";
@@ -25,8 +25,8 @@ const CHAT_SESSION_ID = "11111111-1111-4111-8111-111111111111";
 const CHAT_TURN_ID = "22222222-2222-4222-8222-222222222222";
 const REPAIR_CHECK_ID = "status.adapter.claude";
 
-const SETUP: SetupSnapshotV2 = {
-  projection_version: "repo-harness.setup.v2",
+const SETUP: SetupSnapshotV3 = {
+  projection_version: "repo-harness.setup.v3",
   status: "ready",
   reason: null,
   collected_at: "2026-12-10T10:00:00.000Z",

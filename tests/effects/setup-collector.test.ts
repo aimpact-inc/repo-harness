@@ -1,13 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { tmpWorkspace } from '../helpers/repo-fixture';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 import { ROUTES } from '../../src/cli/hook/route-registry';
-import { projectSetupSnapshot } from '../../src/core/setup/projection';
+import { projectSetupSnapshot, type SetupRawSkillRoot } from '../../src/core/setup/projection';
 import { decodeSetupSnapshot } from '../../src/core/setup/decode';
-import type { SetupHost, SetupSnapshotV2 } from '../../src/core/setup/types';
+import { groupOtherSkills, type SetupHost, type SetupSnapshotV3 } from '../../src/core/setup/types';
 import type { AgentRuntimeProbeV1 } from '../../src/core/board/seats-dispatch/agents-settings';
 import {
   AGENT_RUNTIME_PROBE_ARGV,
@@ -30,11 +30,11 @@ import { agyProbeEnvOverlay } from '../../src/effects/board/seats-catalog';
 import { agyCatalogScript } from '../helpers/agy-cli-fixture';
 import { recordPluginSelection } from '../helpers/install-ownership';
 
-function snapshot(collectedAt: string): SetupSnapshotV2 {
+function snapshot(collectedAt: string, roots: readonly SetupRawSkillRoot[] = []): SetupSnapshotV3 {
   return projectSetupSnapshot({
     collected_at: collectedAt, setup_status: 'ok', summary: { ok: 1, warn: 0, fail: 0, na: 0, needs_agent: 0 },
     checks: [{ id: 'doctor.cli-version', title: 'repo-harness CLI version', status: 'ok', detail: '0.21.1' }],
-    check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, skill_roots: [], native_tools: { claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
+    check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: roots.length ? new Map() : null, skill_roots: roots, native_tools: { claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
     routes: ROUTES, fleet_roles: [], fleet_hosts: null, hook_usage: null,
   });
 }
@@ -52,10 +52,91 @@ test('skill-root observation preserves independently unknown native overrides', 
     mkdirSync(join(home, '.pi', 'agent', 'skills', 'standard-skill'), { recursive: true });
     mkdirSync(join(custom, 'skills', 'private-profile-skill'), { recursive: true });
     const standard = readHostSkillRoots({ HOME: home }, false);
-    expect(standard.find(row => row.host === 'pi')?.entries).toEqual(['standard-skill']);
+    expect(standard.find(row => row.host === 'pi')?.entries).toEqual([{ name: 'standard-skill', source: 'host_directory' }]);
     const overridden = readHostSkillRoots({ HOME: home, PI_CODING_AGENT_DIR: custom }, false);
     expect(overridden).toEqual([{ host: 'claude', entries: [] }, { host: 'codex', entries: [] }, { host: 'pi', entries: null }, { host: 'antigravity', entries: null }]);
     expect(JSON.stringify(overridden)).not.toContain('private-profile-skill');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+
+test('staged links identify only the fixed same-name target; host directories remain distinct and unknown stays unknown', () => {
+  const home = mkdtempSync(join(tmpdir(), 'rh-staged-skill-'));
+  try {
+    const staged = join(home, '.agents', 'skills');
+    const claude = join(home, '.claude', 'skills');
+    const codex = join(home, '.codex', 'skills');
+    const pi = join(home, '.pi', 'agent', 'skills');
+    const outside = join(home, 'private-outside');
+    for (const path of [join(staged, 'shared'), join(staged, 'different'), claude, codex, join(pi, 'shared'), outside]) mkdirSync(path, { recursive: true });
+    const link = (target: string, path: string) => symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir');
+    link(join(staged, 'shared'), join(claude, 'shared'));
+    link(process.platform === 'win32' ? join(staged, 'shared') : relative(codex, join(staged, 'shared')), join(codex, 'shared'));
+    link(join(staged, 'different'), join(claude, 'wrong-name'));
+    link(outside, join(claude, 'outside'));
+    mkdirSync(join(staged, 'missing'));
+    link(join(staged, 'missing'), join(claude, 'missing'));
+    rmSync(join(staged, 'missing'), { recursive: true });
+    const inspected: string[] = [];
+    const roots = readHostSkillRoots({ HOME: home }, false, path => {
+      inspected.push(path);
+      return lstatSync(path, { bigint: true });
+    });
+    const observed = snapshot('2026-12-21T00:00:00.000Z', roots);
+    expect(decodeSetupSnapshot(observed)).toEqual(observed);
+    expect(observed.skill_roots[0].other_skills).toEqual([
+      { name: 'missing', source: 'unknown' }, { name: 'outside', source: 'unknown' },
+      { name: 'shared', source: 'shared_staged' }, { name: 'wrong-name', source: 'unknown' },
+    ]);
+    expect(observed.skill_roots[1].other_skills).toEqual([{ name: 'shared', source: 'shared_staged' }]);
+    expect(observed.skill_roots[2].other_skills).toEqual([{ name: 'shared', source: 'host_directory' }]);
+    const groups = groupOtherSkills(observed.skill_roots);
+    expect(groups.staged).toEqual([{ name: 'shared', hosts: ['claude', 'codex'] }]);
+    expect(groups.hosts.find(row => row.host === 'pi')?.other_skills).toEqual([{ name: 'shared', source: 'host_directory' }]);
+    expect(inspected).not.toContain(outside);
+    expect(inspected).not.toContain(join(staged, 'different'));
+    expect(JSON.stringify(observed)).not.toContain(home);
+    // A linked host root is not an inspectable standard root.
+    rmSync(pi, { recursive: true, force: true });
+    link(outside, pi);
+    expect(readHostSkillRoots({ HOME: home }, false)[2].entries).toBeNull();
+    renameSync(staged, staged + '-old');
+    link(outside, staged);
+    inspected.length = 0;
+    const unknownStage = readHostSkillRoots({ HOME: home }, false, path => {
+      inspected.push(path);
+      return lstatSync(path, { bigint: true });
+    });
+    expect(unknownStage[0].entries?.find(entry => entry.name === 'shared')?.source).toBe('unknown');
+    expect(inspected).not.toContain(join(staged, 'shared'));
+
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+for (const drift of ['target', 'root'] as const) test(`a staging ${drift} changed between host observations invalidates every same-name link`, () => {
+  const home = mkdtempSync(join(tmpdir(), 'rh-staged-drift-'));
+  try {
+    const staged = join(home, '.agents', 'skills', 'shared');
+    const claude = join(home, '.claude', 'skills');
+    const codex = join(home, '.codex', 'skills');
+    for (const path of [staged, claude, codex]) mkdirSync(path, { recursive: true });
+    for (const root of [claude, codex]) symlinkSync(staged, join(root, 'shared'), process.platform === 'win32' ? 'junction' : 'dir');
+    let firstSeen = false, changed = false;
+    const roots = readHostSkillRoots({ HOME: home }, false, path => {
+      if (path === staged) {
+        if (firstSeen && !changed) {
+          const moved = drift === 'root' ? join(home, '.agents', 'skills') : staged;
+          renameSync(moved, moved + '-previous');
+          mkdirSync(staged, { recursive: true });
+          changed = true;
+        }
+        firstSeen = true;
+      }
+      return lstatSync(path, { bigint: true });
+    });
+    expect(changed).toBe(true);
+    expect(roots[0].entries).toEqual([{ name: 'shared', source: 'unknown' }]);
+    expect(roots[1].entries).toEqual([{ name: 'shared', source: 'unknown' }]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -422,7 +503,7 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       expect(outcome.snapshot.hooks.flatMap(event => event.routes)).toHaveLength(ROUTES.length);
       expect(outcome.snapshot.skills.length).toBeGreaterThan(0);
       expect(outcome.snapshot.skill_roots).toEqual([
-        { host: 'claude', other_skills: ['my-skill'] },
+        { host: 'claude', other_skills: [{ name: 'my-skill', source: 'host_directory' }] },
         { host: 'codex', other_skills: null },
         { host: 'pi', other_skills: null },
         { host: 'antigravity', other_skills: null },

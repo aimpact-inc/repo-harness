@@ -48,7 +48,7 @@ import {
   type SeatsSettingsV1,
   type WorkerSeatId,
 } from "@rh/core/board/seats-settings";
-import type { SetupSnapshotV2 } from "@rh/core/setup/types";
+import type { SetupSnapshotV3 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import type { SemanticTone } from "../../theme/tokens";
 import { SegmentedButtons } from "../../components/SegmentedButtons";
@@ -509,7 +509,7 @@ function SeatCard(props: {
   readonly form: SeatsSettingsForm;
   readonly agents: AgentsSettingsForm;
   readonly settings: SeatsSettingsV1;
-  readonly setup: SetupSnapshotV2 | null;
+  readonly setup: SetupSnapshotV3 | null;
   readonly quota: QuotaController;
   readonly locked: boolean;
   readonly overridden: boolean;
@@ -1083,7 +1083,7 @@ export interface SeatsSectionProps {
   readonly form: SeatsSettingsForm;
   readonly overrides: SeatOverridesController;
   readonly agents: AgentsSettingsForm;
-  readonly setup: SetupSnapshotV2 | null;
+  readonly setup: SetupSnapshotV3 | null;
   readonly quota: QuotaController;
 }
 

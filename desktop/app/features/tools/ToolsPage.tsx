@@ -1,7 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { TOOL_TABS, type ToolTab } from "../../api/location";
 import type { ProjectToolsV1 } from "@rh/core/setup/project-tools";
-import type { SetupSnapshotV2 } from "@rh/core/setup/types";
+import type { SetupSnapshotV3 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import { Badge, Button, Card } from "../../ui";
@@ -45,7 +45,7 @@ function ProjectPluginDeclarations(props: { readonly rows: ProjectToolsV1['claud
 }
 
 export function ToolsPage(props:{
-  readonly snapshot:SetupSnapshotV2|null;
+  readonly snapshot:SetupSnapshotV3|null;
   readonly loading:boolean;
   readonly failedReason:string|null;
   readonly refreshFailed:boolean;

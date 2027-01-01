@@ -8,7 +8,7 @@
 import type { SetupNativeTools } from './native-tools';
 import type { SkillProjectionState } from '../skill-surface/projection-state';
 
-export const SETUP_PROJECTION = 'repo-harness.setup.v2' as const;
+export const SETUP_PROJECTION = 'repo-harness.setup.v3' as const;
 
 /** Same members and order as `RouteHost` (src/cli/hook/route-registry.ts). */
 export const SETUP_HOSTS = ['claude', 'codex', 'pi', 'antigravity'] as const;
@@ -106,11 +106,38 @@ export interface SetupSkill {
   hosts: SetupPerHost<SetupSkillHostRow | null>;
 }
 
-/** Standard global directory observation; does not establish native source, version or project availability. */
+export const SETUP_OTHER_SKILL_SOURCES = ['host_directory', 'shared_staged', 'unknown'] as const;
+export type SetupOtherSkillSource = typeof SETUP_OTHER_SKILL_SOURCES[number];
+/** Observed directory/link form only: never installation, origin, version or authority. */
+export interface SetupOtherSkill {
+  name: string;
+  source: SetupOtherSkillSource;
+}
 export interface SetupHostSkillRoot {
   host: SetupHost;
-  /** Sorted safe noncatalog names; null when the global root could not be inspected. */
-  other_skills: string[] | null;
+  /** Sorted safe noncatalog entries; null when the global root could not be inspected. */
+  other_skills: SetupOtherSkill[] | null;
+}
+
+/** One observable staged target per name, with only the hosts proven to link it.
+ * Same-name host directories or unknown links remain separate host observations. */
+export function groupOtherSkills(roots: readonly SetupHostSkillRoot[]) {
+  const stagedByName = new Map<string, SetupHost[]>();
+  const hosts = roots.flatMap(root => {
+    if (root.other_skills === null) return [root];
+    const separate = root.other_skills.filter(entry => {
+      if (entry.source !== 'shared_staged') return true;
+      const hosts = stagedByName.get(entry.name) ?? [];
+      if (!hosts.includes(root.host)) hosts.push(root.host);
+      stagedByName.set(entry.name, hosts);
+      return false;
+    });
+    return separate.length || root.other_skills.length === 0 ? [{ host: root.host, other_skills: separate }] : [];
+  });
+  const staged = [...stagedByName.keys()].sort().map(name => ({
+    name, hosts: SETUP_HOSTS.filter(host => stagedByName.get(name)!.includes(host)),
+  }));
+  return { staged, hosts };
 }
 
 /** The install ledger's plugin selection, which `rh update` installs again. */
@@ -182,7 +209,7 @@ export interface SetupFleetRole {
   hosts: SetupPerHost<'installed' | 'missing' | null>;
 }
 
-export interface SetupSnapshotV2 {
+export interface SetupSnapshotV3 {
   projection_version: typeof SETUP_PROJECTION;
   status: SetupSnapshotStatus;
   /** Null exactly when status is ready. */

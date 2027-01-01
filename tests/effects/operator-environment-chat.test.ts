@@ -32,7 +32,7 @@ import { CLI_PORTS } from '../../src/cli/index';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../src/core/setup/decode';
-import type { SetupCheck, SetupSnapshotV2 } from '../../src/core/setup/types';
+import type { SetupCheck, SetupSnapshotV3 } from '../../src/core/setup/types';
 import { createEnvironmentChatHost, type EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
 import { environmentChatTools, pendingSeatTiersTurn, slashPath, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from '../../src/effects/operator/environment-chat-tools';
 import { sharedSettingsRefusal } from '../../src/effects/operator/global-cli';
@@ -59,7 +59,7 @@ const REPAIR: SetupCheck = { id: 'status.adapter.claude', status: 'needs_agent',
 const INIT: SetupCheck = { id: 'doctor.repo-init', status: 'needs_agent', title: 'Repository adapter', detail: 'missing', command: 'rh init --repo example' };
 const WARN: SetupCheck = { id: 'doctor.skill-projection', status: 'warn', title: 'Skill projection', detail: 'drift', command: null };
 
-function snapshot(checks: readonly SetupCheck[], collectedAt = '2026-12-10T00:00:00.000Z'): SetupSnapshotV2 {
+function snapshot(checks: readonly SetupCheck[], collectedAt = '2026-12-10T00:00:00.000Z'): SetupSnapshotV3 {
   const hosts = ['claude', 'codex', 'pi', 'antigravity'].map(host => ({
     host, reported: false, adapter_check: null, detected: null, adapter: null, cli_version: null, ...(host === 'pi' ? { package_check: null } : {}),
   }));
@@ -551,7 +551,7 @@ interface ChatHarness {
   readonly harnessHome: string;
   readonly opened: ClaudeSessionOptions[];
   readonly ran: (readonly string[])[];
-  setup: SetupSnapshotV2;
+  setup: SetupSnapshotV3;
   recheck: (() => readonly SetupCheck[]) | null;
 }
 
