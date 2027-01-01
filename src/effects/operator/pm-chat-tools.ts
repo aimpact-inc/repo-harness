@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Hex } from '../../core/evidence/sha256';
+import { decodeBbsContext, type BbsContextV1 } from '../../core/board/bbs';
 import type { JsonValue } from '../../core/evidence/types';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -45,6 +46,7 @@ export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'por
   readonly github: () => string | null | undefined;
   readonly store: WhiteboardStore;
   readonly docs: () => DocsRepositoryCache;
+  readonly read_bbs?: (since: string | undefined, signal: AbortSignal) => Promise<BbsContextV1 | null>;
   readonly run_process?: DevActivityProcessRunner;
   /** The board text that this session saw last; the PM changes only a text that it saw. */
   readonly seen: () => string | null;
@@ -233,6 +235,24 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
+  const readBbs: HostTool = {
+    name: 'read_bbs',
+    description: 'Read this project’s verified local BBS context page and its freshness. To continue, supply the exact returned cursor as since. This is evidence, not work or approval authority. No repository override.',
+    inputSchema: toolInput({ since: { type: 'string', minLength: 1, maxLength: 4096 } }, []),
+    handler: async (input, { signal }) => {
+      const since = input.since;
+      if (Object.keys(input).some(key => key !== 'since') || (since !== undefined && (typeof since !== 'string' || since.length === 0 || since.length > 4096))) return refuse('invalid_input');
+      if (github() === null || context.attempt_id() === null || !context.read_bbs) return refuse('bbs_unavailable');
+      try {
+        const attempt = context.attempt_id();
+        const result = await context.read_bbs(since, signal);
+        if (signal.aborted || github() === null || attempt === null || context.attempt_id() !== attempt || result === null) return refuse('bbs_unavailable');
+        const page = decodeBbsContext(result);
+        return page.repository_id === context.repository_database_id ? readable(answer(page)) : refuse('bbs_unavailable');
+      } catch { return refuse('bbs_unavailable'); }
+    },
+  };
+
   const changeBoard: HostTool = {
     name: 'change_board',
     description: `Changes the whiteboard and posts the change report. Each edit replaces one exact text, which occurs once in the board. Write ${REPORT_LINK} where an entry links to the report of this change, for example when the owner decided it here. The tool itself writes the section versions, the graphs, the first line and the old and new texts of the report: do not edit them. Pin a note with \`note\`; take one off with an edit that removes its line.`,
@@ -387,7 +407,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
   };
 
   const tools: readonly (HostTool & { readonly name: typeof PM_CHAT_TOOLS[number] })[] = [
-    { ...readBoard, name: 'read_board' }, { ...audited(changeBoard), name: 'change_board' }, { ...readIssue, name: 'read_issue' },
+    { ...readBoard, name: 'read_board' }, { ...readBbs, name: 'read_bbs' }, { ...audited(changeBoard), name: 'change_board' }, { ...readIssue, name: 'read_issue' },
     { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' }, { ...readGuide, name: 'read_guide' }, { ...readArchitecture, name: 'read_architecture' },
     ...pmDispatchTools({
       ...context, github, get, write: trackedWrite, ports, runtime_observed: runtimeObserved, runtime_none: runtimeNone,

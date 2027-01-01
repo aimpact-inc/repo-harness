@@ -4,8 +4,10 @@ import { operatorAuditPath,operatorStateDir } from '../../src/effects/operator/w
 import { runOperatorWrite } from '../../src/effects/operator/write-run';
 import { pmToolTarget } from '../../src/effects/operator/pm-tool-audit';
 import { openAskQuestion } from '../../src/effects/board/attention-inbox/ask-question';
-import { answerPmMailQuestion, sendPmMessage } from '../../src/effects/board/mailbox-service';
+import { answerPmMailQuestion, readClaimedPmBbs, sendPmMessage } from '../../src/effects/board/mailbox-service';
 import { expect, test } from 'bun:test';
+import { bbsContext, bbsMatch, bbsHome, createBbsJournal } from '../../src/core/board/bbs';
+import { MailboxBbsAccess, type MailboxBbsPort } from '../../src/effects/board/mailbox-bbs-access';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -106,6 +108,26 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
     const world = { nativeFactWritable:true, nativeFacts:0, currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, capacityBody: null as string | null, capacityReads: 0, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
+    const bbsState = { reads: [] as {id:string,since?:string}[], revision: 1, generation:'generation-1',
+      operator: registration, repository: scope.repository_id, verify: async (ids: readonly string[]) => ids };
+    const bbsIdentity = () => ({ repository_id: bbsState.repository, registration_id: bbsState.generation });
+    const bbsPort:MailboxBbsPort = {
+      readScope: ids => {
+        const rows = ids === undefined || ids.includes(bbsState.repository) ? [bbsIdentity()] : [];
+        return {authorizationRevision:bbsState.revision,registered:rows,observed:rows};
+      },
+      verifyCheckouts: ids => bbsState.verify(ids),
+      resolveConversation: async operator => operator === bbsState.operator ? {...bbsIdentity(),operator_repository_id:operator,authorizationRevision:bbsState.revision,checkout:'verified-fixture'} : null,
+      verifyConversation: async () => true,
+      context: (id,since) => { bbsState.reads.push({id,since}); return bbsContext(createBbsJournal(id,'fixture'),since); },
+      match: (id,tags) => bbsMatch(createBbsJournal(id,'fixture'),tags),
+      home: () => bbsHome([]),
+    };
+    const bbsAccess = new MailboxBbsAccess(bbsPort);
+    const readBbs = async (accepted: PmInputRow, requested: string, since: string | undefined, checkSignal: AbortSignal) => {
+      const current = await verifiedPmInputScope(requested,env,checkSignal);
+      return current ? readClaimedPmBbs(store,bbsAccess,current,accepted,since,checkSignal,()=>false) : null;
+    };
     const issue = () => ({ number: 41, title: 'Direction', url: `${repo}/issues/41`, updated_at: at, body: world.body });
     const run: DevActivityProcessRunner = async (command, argv, options) => {
       world.visited.push(options.cwd ?? '');
@@ -149,7 +171,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       return { ok: false, code: 'failed' };
     };
     const executor = (run_brain: (input: PiPmBrainInput) => Promise<PiPmBrainResult>) => createProjectPmExecutor({
-      env, run_process: run, run_brain,
+      env, run_process: run, run_brain, readPmBbs: readBbs,
       recordPmNativeCompletion(accepted) {
         world.nativeFacts++;
         return world.nativeFactWritable&&store.recordPmNativeCompletion(accepted);
@@ -173,7 +195,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
         return store.readPmRunningThread(scope, accepted.request_id, accepted.attempt_id!, accepted.payload_sha256);
       },
     });
-    return { home, env, registration, row, store, databasePath, world, executor, config, pm, run, scope, close: () => { store.close(); rmSync(home, { recursive: true, force: true }); } };
+    return { home, env, registration, row, store, databasePath, world, executor, config, pm, run, scope, bbsState, readBbs, close: () => { store.close(); rmSync(home, { recursive: true, force: true }); } };
   } catch (error) { store.close(); rmSync(home, { recursive: true, force: true }); throw error; }
 }
 const call = async (brain: PiPmBrainInput, name: string, args: Record<string, unknown> = {}) => {
@@ -181,6 +203,58 @@ const call = async (brain: PiPmBrainInput, name: string, args: Record<string, un
   expect(tool).not.toBeUndefined();
   return tool!.handler(args, { signal: signal() });
 };
+
+test.skipIf(process.platform === 'win32')('actual PM attempt reads only current verified BBS pages and rejects stale identity', async () => {
+  const f=await fixture();
+  try {
+    expect(await f.readBbs(f.row,f.registration,undefined,signal())).toBeNull(); // inbox not yet active
+    let callbackError: unknown;
+    const result=await f.executor(async brain=>{ try {
+      expect(await call(brain,'read_bbs')).toMatchObject({isError:true});
+      expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain,'read_bbs',{repository_id:'202'})).toMatchObject({isError:true});
+      expect(f.bbsState.reads).toEqual([]);
+      const page=JSON.parse(await call(brain,'read_bbs') as string);
+      expect(page).toMatchObject({repository_id:f.row.repository_id,freshness:'unknown',more:false});
+      expect(JSON.parse(await call(brain,'read_bbs',{since:page.cursor}) as string)).toMatchObject({repository_id:f.row.repository_id});
+      expect(f.bbsState.reads).toEqual([{id:f.row.repository_id,since:undefined},{id:f.row.repository_id,since:page.cursor}]);
+      expect(await f.readBbs({...f.row,attempt_id:randomUUID()},f.registration,undefined,signal())).toBeNull();
+      expect(await f.readBbs({...f.row,payload_sha256:'wrong'},f.registration,undefined,signal())).toBeNull();
+      f.bbsState.repository='202';
+      expect(await call(brain,'read_bbs')).toMatchObject({isError:true});
+      f.bbsState.repository=f.row.repository_id;
+      f.bbsState.verify=async ids=>{f.bbsState.generation='changed';return ids;};
+      expect(await call(brain,'read_bbs')).toMatchObject({isError:true});
+      expect(f.bbsState.reads).toHaveLength(2);
+      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+      return nativeDone;
+    } catch(error) { callbackError = error; throw error; } })(f.row,signal(),f.registration);
+    if(callbackError) throw callbackError;
+    expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+  }finally{f.close();}
+});
+
+test.skipIf(process.platform === 'win32')('a BBS read that overlaps PM stop or unknown settlement cannot return data', async () => {
+  for (const stop of [true,false]) {
+    const f=await fixture();
+    const checking=Promise.withResolvers<void>(), resume=Promise.withResolvers<void>();
+    try {
+      expect(f.store.activatePmInbox(f.scope)).toBe(true);
+      f.bbsState.verify=async ids=>{checking.resolve();await resume.promise;return ids;};
+      const pending=f.readBbs(f.row,f.registration,undefined,signal());
+      await checking.promise;
+      if(stop) {
+        expect(f.store.requestPmStop(f.scope,{target_request_id:f.row.request_id,expected_seq:f.row.seq,
+          expected_config_revision:f.row.config_revision,expected_attempt_id:f.row.attempt_id})).not.toBeNull();
+      } else {
+        expect(f.store.settlePmInput(f.scope,f.row.request_id,f.row.attempt_id!,{state:'unknown',reason:'native_outcome_unknown',cleanup:'unknown'})).toBe(true);
+      }
+      resume.resolve();
+      expect(await pending).toBeNull();
+      expect(f.bbsState.reads).toEqual([]);
+    }finally{resume.resolve();f.close();}
+  }
+});
 
 test.skipIf(process.platform === 'win32')('actual one-project source readers, fresh context, scoped tool write and explicit readback distillation', async () => {
   const f = await fixture();
