@@ -4,6 +4,7 @@ import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import { unavailableDevActivitySnapshot } from "@rh/core/dev-activity/decode";
 import { sha256Hex } from "@rh/core/evidence/sha256";
+import { unknownProjectToolDeclarations } from "@rh/core/setup/project-tools";
 import { RUNTIME_OVERLAY_VERSION } from "@rh/core/operator/runtime-status";
 import { translate } from "../i18n";
 import { HOME_BOARD, homeActivity } from "../test-entries/home-board.fixture";
@@ -252,6 +253,25 @@ describe("Sidebar", () => {
     await app.press("id:nav-item-docs");
     await chooseRepository(app, FIRST);
     expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.docs")]);
+  });
+
+  test("switches projects from the real header while staying on Tools", async () => {
+    const project = (repository_id:string, skill:string) => ({protocol:1,kind:"project_tool_declarations",repository_id,...unknownProjectToolDeclarations(),claude_skill_folders:[skill]});
+    const app=await openShell(HOME_BOARD,{replies:{
+      [`repositories/${FIRST}/tool-declarations`]:project(FIRST,"first-only-skill"),
+      [`repositories/${SECOND}/tool-declarations`]:project(SECOND,"second-only-skill"),
+    }});
+    await app.press("id:nav-item-environment");
+    await app.press("id:environment-open-tools");
+    await chooseRepository(app,FIRST);
+    await app.waitFor("text:first-only-skill");
+    expect(app.shows("id:tools-page")).toBe(true);
+    expect(breadcrumb(app)).toEqual(["repo-harness",zh("nav.tools")]);
+    await chooseRepository(app,SECOND);
+    await app.waitFor("text:second-only-skill");
+    expect(app.shows("id:tools-page")).toBe(true);
+    expect(app.shows("text:first-only-skill")).toBe(false);
+    expect(breadcrumb(app)).toEqual(["repo-harness-page",zh("nav.tools")]);
   });
 
   test("a long list scrolls, and a search opens the first match", async () => {

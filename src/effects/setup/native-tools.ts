@@ -58,6 +58,13 @@ function claudePlugins(text: string | null): SetupNativeTools['claude_plugins'] 
   } catch { return null; }
 }
 
+/** Claude allows environment substitution in declared MCP URLs. The reader must never resolve it. */
+function claudeEndpointTemplate(value:string):boolean {
+  if(!value.includes('${')||/[\u0000-\u001f\u007f]/u.test(value))return false;
+  const stripped=value.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^{}\r\n]*)?\}/gu,'');
+  return stripped!==value&&!/[{}]/u.test(stripped);
+}
+
 function remoteHostname(value: string): { readonly hostname: string | null } | null {
   try {
     const url = new URL(value);
@@ -121,7 +128,10 @@ function mcpRows(servers:unknown,mode:'codex'|'pi'|'antigravity'|'claude'='codex
       namespaces.add(namespace);
       if(server.type!==undefined&&(command?server.type!=='stdio':server.type!=='http'&&server.type!=='streamable-http'))return null;
     }
-    const remote=url?remoteHostname(endpoint as string):{hostname:null};
+    // Never guess the effective hostname of a declared environment template.
+    const template=mode==='claude'&&url&&(endpoint as string).includes('${');
+    if(template&&!claudeEndpointTemplate(endpoint as string))return null;
+    const remote=url?(template?{hostname:null}:remoteHostname(endpoint as string)):{hostname:null};
     if(remote===null)return null;
     rows.push({id,hostname:remote.hostname});
   }
