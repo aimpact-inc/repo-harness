@@ -144,6 +144,7 @@ export function NativePlugins(props: { readonly tools: SetupNativeTools }) {
 export function NativeMcp(props: { readonly tools: SetupNativeTools }) {
   return <Card size="sm" testID="native-mcp-metadata">
     <SectionHeading title={t("tools.tab.mcp")} subtitle={t("setup.nativeTools.note")} />
+      <ConfiguredMcp title="setup.nativeTools.claudeMcp" rows={props.tools.claude_mcp} />
       <ConfiguredMcp title="setup.nativeTools.codex" rows={props.tools.codex_mcp} />
       <ConfiguredMcp title="setup.nativeTools.pi" rows={props.tools.pi_mcp} />
       <ConfiguredMcp title="setup.nativeTools.antigravity" rows={props.tools.antigravity_mcp} />
