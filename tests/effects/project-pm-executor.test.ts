@@ -101,7 +101,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:'Change the board now.', quotes: [] }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { currentClaim:claim,mergeMode:"red" as "red"|"merged"|"unknown",mergeDecisions:[] as unknown[],commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, capacityBody: null as string | null, capacityReads: 0, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
+    const world = { currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, capacityBody: null as string | null, capacityReads: 0, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
     const issue = () => ({ number: 41, title: 'Direction', url: `${repo}/issues/41`, updated_at: at, body: world.body });
     const run: DevActivityProcessRunner = async (command, argv, options) => {
       world.visited.push(options.cwd ?? '');
@@ -149,13 +149,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       recheck_work: async () => world.workFact,
       ...(continuationMode&&{
         verifyPmDispatchClaims:async(accepted,requested,proofs)=>requested===registration&&store.verifiedPmDispatchClaims(scope,accepted,proofs),
-        work_ports:()=>({run_rh:async argv=>{world.commands.push([...argv]);return world.mergeMode==='merged'&&argv[1]==='closeout'?{ok:true,stderr:'',stdout:JSON.stringify({kind:'repo-harness.board-closeout',pr:12,worktree:{outcome:'removed',checkout_present:false,branch_present:false},panes:[],stale_terminals:[]})}:{ok:false,stdout:'',stderr:'Native policy: pending checks'};},
-          merge_continuation:async decision=>{
-            world.mergeDecisions.push(decision);
-            if(world.mergeMode==='merged')return {exit_code:0,decisions:[{pr:12,eligible:true}],target:12,merge:{protocol:1,kind:'repo-harness-publication-merge',repository:'example/pm',provider_repository_id:'101',pr:12,head_sha:decision.head_sha,base_ref:'main',base_sha:'b'.repeat(40),merge_commit_sha:'c'.repeat(40),parent_sha:'b'.repeat(40),policy_ref:'b'.repeat(40),revert:'fixture'}};
-            if(world.mergeMode==='unknown')return {exit_code:5,decisions:[{pr:12,eligible:true}],target:12,merge:{ok:false,exit_code:5,error:'merge_outcome_unknown',message:'fixture unknown'}};
-            return {exit_code:4,decisions:[{pr:12,eligible:false,reason:'required_check',detail:'red CI'}],target:null,merge:null};
-          },
+        work_ports:()=>({run_rh:async argv=>{world.commands.push([...argv]);return {ok:false,stdout:'',stderr:'Native policy: pending checks'};},
           notice:async()=>({status:'pending' as const,reason:'unused'})})
       }),
       async activatePmInbox(requested) { return requested === registration && world.activateInbox && store.activatePmInbox(scope); },
@@ -639,60 +633,43 @@ test.skipIf(process.platform==='win32')('only exact ordinary question has an aud
   }finally{r.close();}
 });
 
-test.skipIf(process.platform==='win32')('actual PM executor exposes exact continuation only after durable typed dispatch evidence; red native policy stays pending',async()=>{
+test.skipIf(process.platform==='win32')('verified durable dispatch allows exact continuation review but never autonomous publication',async()=>{
   const f=await fixture(false,true,false,false,undefined,true);
   try{
     const result=await f.executor(async brain=>{
       expect(brain.before_submit?.()).toBe(true);
       expect(brain.tools.some(tool=>tool.name==='review_pull_request')).toBe(true);
-      expect(brain.tools.some(tool=>tool.name==='merge_pull_request')).toBe(true);
+      expect(brain.tools.some(tool=>tool.name==='merge_pull_request')).toBe(false);
       expect(brain.tools.some(tool=>tool.name==='dispatch_issue')).toBe(false);
-      expect(JSON.stringify(await call(brain,'merge_pull_request',{number:13}))).toContain('continuation_unverified');
-      expect(await call(brain,'merge_pull_request',{number:12,reason:'The change is within the agreed scope.'})).toContain('pending: native merge refused');
-      expect(f.world.mergeDecisions).toEqual([{pr:12,parent:40,head_sha:'a'.repeat(40),claim_urls:[f.world.currentClaim]}]);
+      expect(brain.system_prompt).toContain('Only the owner decides');
       expect(f.world.commands).toEqual([]);
       f.world.currentClaim=`${repo}/issues/7#issuecomment-99`;
       expect(JSON.stringify(await call(brain,'review_pull_request',{number:12}))).toContain('continuation_unverified');
-      expect(f.world.mergeDecisions).toHaveLength(1);
+      expect(f.world.commands).toEqual([]);
       expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
       return nativeDone;
     })(f.row,signal(),f.registration);
     expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+    const audit=readOperatorAuditRecords(operatorAuditPath(f.env));
+    expect(audit.some(record=>'operation' in record&&record.operation==='pm_merge_pull_request')).toBe(false);
   }finally{f.close();}
 });
 
-test.skipIf(process.platform==='win32')('PM own exact-head merge judgment records one native receipt; unknown cannot replay with changed reason',async()=>{
-  const f=await fixture(false,true,false,false,undefined,true);
+test.skipIf(process.platform==='win32')('typed owner turns have no PM merge or reclamation tool even after admitted prior dispatch',async()=>{
+  const f=await fixture(false,false,false,false,undefined,true);
   try{
-    f.world.mergeMode='merged';
     const result=await f.executor(async brain=>{
       expect(brain.before_submit?.()).toBe(true);
-      const response=await call(brain,'merge_pull_request',{number:12,reason:'The agreed feature and its checks are sufficient.'});
-      expect(JSON.stringify(response)).toContain('PM exact-head judgment');
-      expect(f.world.mergeDecisions).toHaveLength(1);
-      expect(JSON.stringify(response)).toContain('cleanup_pending');
-      expect(f.world.commands).toEqual([]);
+      expect(brain.tools.some(tool=>tool.name==='dispatch_issue')).toBe(true);
+      expect(brain.tools.some(tool=>tool.name==='review_pull_request')).toBe(true);
+      expect(brain.tools.some(tool=>tool.name==='merge_pull_request'||tool.name==='closeout')).toBe(false);
+      expect(brain.system_prompt).toContain('The owner decides; the PM does not merge.');
       expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
       return nativeDone;
     })(f.row,signal(),f.registration);
-    expect(result).toMatchObject({state:'completed',effects:{kind:'resolved',references:[`${repo}/pull/12`]}});
-    const audit=readOperatorAuditRecords(operatorAuditPath(f.env));
-    expect(audit.filter(record=>record.phase==='result'&&typeof record.body==='object'&&record.body!==null&&'pm_decision' in record.body))
-      .toMatchObject([{status:200,body:{effect:'resolved',pm_decision:{pr:12,parent:40,head_sha:'a'.repeat(40),claim_urls:[f.world.currentClaim],decision:'pm_merge',reason:'The agreed feature and its checks are sufficient.'}}}]);
+    expect(f.world.commands).toEqual([]);
+    expect(result).toMatchObject({state:'completed',effects:{kind:'none'}});
   }finally{f.close();}
-  const u=await fixture(false,true,false,false,undefined,true);
-  try{
-    u.world.mergeMode='unknown';
-    const result=await u.executor(async brain=>{
-      expect(brain.before_submit?.()).toBe(true);
-      expect(JSON.stringify(await call(brain,'merge_pull_request',{number:12,reason:'The feature is ready.'}))).toContain('reconcile_required');
-      expect(JSON.stringify(await call(brain,'merge_pull_request',{number:12,reason:'Different wording, same target.'}))).toContain('reconcile_required');
-      expect(u.world.mergeDecisions).toHaveLength(1);
-      expect(u.world.commands).toEqual([]);
-      return nativeDone;
-    })(u.row,signal(),u.registration);
-    expect(result).toEqual({state:'unknown',reason:'project_effect_unknown',cleanup:'confirmed',brain_fallback:fixtureFallback});
-  }finally{u.close();}
 });
 
 test.skipIf(process.platform==='win32')('explicit one-time owner recovery loads actual packaged guide and settles without synthetic work authority',async()=>{

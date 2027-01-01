@@ -1,4 +1,4 @@
-import { runBoardMerge,runPmBoardMerge } from '../../src/effects/board/acceptance-gate/merge';
+import { runBoardMerge } from '../../src/effects/board/acceptance-gate/merge';
 import { runReview,withReviewLock } from '../../src/effects/board/acceptance-gate/review';
 import type { BoardV1, BoardHostPortsV1 } from '../../src/core/board/board-contract';
 import { expect,test } from 'bun:test';
@@ -84,29 +84,23 @@ test('actual native merge and review boundary reject a different head before any
     expect((await runBoardMerge({repo_root:home,parent:5,host,board:green,repository_id:101,pr:12,expected_head_sha:head,dry_run:false,merge})).exit_code).toBe(0);
     expect(calls).toMatchObject([{pr_number:12,expected_head_sha:head,expected_base_sha:base,provider_repository_id:'101'}]);
 
-    // An explicitly verified logical PM choice replaces only the old
-    // independent-acceptance requirement, never publication readiness.
+    // Normal acceptance is still required even for verified prior dispatch.
+    // There is no PM publication override.
     calls.length=0;
     const pending={...green,pull_requests:[{...green.pull_requests[0],acceptance:{status:'not_accepted'}}]} as BoardV1;
     const ordinary=await runBoardMerge({repo_root:home,parent:5,host,board:pending,repository_id:101,pr:12,expected_head_sha:head,dry_run:false,merge});
     expect(ordinary.decisions[0]).toMatchObject({eligible:false,reason:'not_accepted'});
-    const pmInput={repo_root:home,parent:5,host,repository:'example/pm',repository_id:101,decision:{pr:12,head_sha:head},board:pending,
-      verify:async()=>true,publication:async(request:unknown)=>merge(request)};
-    expect((await runPmBoardMerge(pmInput)).exit_code).toBe(0);
-    expect(calls).toMatchObject([{pr_number:12,expected_head_sha:head,expected_base_sha:base,provider_repository_id:'101'}]);
-    calls.length=0;
-    expect((await runPmBoardMerge({...pmInput,verify:async()=>false})).exit_code).toBe(4);
-    expect((await runPmBoardMerge({...pmInput,decision:{pr:12,head_sha:base}})).exit_code).toBe(4);
-    expect((await runPmBoardMerge({...pmInput,repository:'example/foreign'})).exit_code).toBe(4);
     for(const patch of [
       {required_check:{status:'failure',contexts:[{name:'CI',status:'failure'}]}},
-      {review_fail:{url:'https://github.com/example/pm/pull/12#issuecomment-2',recorded_at:'2026-01-01T00:00:00.000Z'}},
+      {review_fail:{url:'https://github.com/example/pm/pull/12#issuecomment-2',recorded_at:'2026-01-01T00:00:00.000Z'}, acceptance:{status:'not_accepted'}},
       {acceptance:{status:'unknown',reason:'comments_truncated',evidence_url:null}},
       {merge_readiness:{ready:false,blockers:[{code:'changes_requested'}]}},
       {merge_readiness:{ready:false,blockers:[{code:'unresolved_threads'}]}},
       {is_draft:true},
-    ])expect((await runPmBoardMerge({...pmInput,board:{...pending,pull_requests:[{...pending.pull_requests[0],...patch}]} as BoardV1})).exit_code).toBe(4);
-    expect((await runPmBoardMerge({...pmInput,board:{...pending,acceptance_merge:'off'}})).exit_code).toBe(4);
+    ])expect((await runBoardMerge({repo_root:home,parent:5,host,repository_id:101,pr:12,expected_head_sha:head,dry_run:false,merge,
+      board:{...green,pull_requests:[{...green.pull_requests[0],...patch}]} as BoardV1})).exit_code).toBe(4);
+    expect((await runBoardMerge({repo_root:home,parent:5,host,repository_id:101,pr:12,expected_head_sha:head,dry_run:false,merge,
+      board:{...green,acceptance_merge:'off'}})).exit_code).toBe(4);
     expect(calls).toEqual([]);
     await expect(withReviewLock('101',lock=>runReview({repo_root:home,parent:5,host,locked_board:{board,lock},pr:12,expected_head_sha:base,
       dry_run:false,env,launch:async()=>{throw new Error('must not start native reviewer');}}),env)).rejects.toThrow('exact requested PR head changed');

@@ -1,13 +1,9 @@
 import type { PmContinuation } from './pm-continuation';
-import type { BoardMergeResultV1 } from '../board/acceptance-gate/merge';
-import { isPrivateBoardText,isPublicPmText } from '../../core/security/public-board-text';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
-import { carriedPassContext } from '../../core/board/acceptance-gate/review-rules';
-import { ACCEPTANCE_RECORD_HEADER } from '../../core/board/board-contract';
 import { decodeBoardSeats, type BoardParentsSeatV1 } from '../../core/board/board-snapshot/parents';
-import { CLAIM_HEADER, field, issueClaim, parseAcceptanceRecord, protocolComments, type BoardCommentPageV1 } from '../../core/board/source';
+import { CLAIM_HEADER, field, issueClaim, protocolComments, type BoardCommentPageV1 } from '../../core/board/source';
 import { NO_COORDINATOR_CLAIM, ROUTE_LABEL_PREFIX } from '../../core/board/seats-dispatch/dispatch';
 import { seatTurnState } from '../../core/board/seats-dispatch/desk';
 import { isReviewSeat, ROUTING_CLASSES } from '../../core/board/seats-settings';
@@ -29,7 +25,7 @@ import { WHITEBOARD_PM } from './whiteboard-store';
 
 /**
  * The tools with which the PM coordinates: it writes issues and starts the
- * commands of rh that dispatch, review and merge. The rules of those commands
+ * commands of rh that dispatch and review. The rules of those commands
  * decide; nothing here can pass them. An order names one issue or one pull
  * request of this repository, and no command line, tool, permission or path.
  */
@@ -37,8 +33,6 @@ import { WHITEBOARD_PM } from './whiteboard-store';
 export interface PmWorkPorts {
   /** `rh <argv>` in the registered project. */
   readonly run_rh: (argv: readonly string[], signal: AbortSignal) => Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string; readonly not_submitted?: true }>;
-  /** Internal one exact-head PM decision; never a public CLI waiver. */
-  readonly merge_continuation?: (decision:PmContinuation,signal:AbortSignal)=>Promise<BoardMergeResultV1>;
   /** No terminal address or arbitrary text crosses this port. */
   readonly notice: (target:PmWorkerNotice,signal:AbortSignal)=>Promise<PmWorkerNoticeReceipt>;
 }
@@ -443,71 +437,13 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     return { review: display, collected };
   };
 
-  /** Who accepted the head, from the records that rh writes. Null for a pull request that rh merges without one. */
-  const acceptedBy = async (number: number, head: string, signal: AbortSignal): Promise<string | null> => {
-    const page = await comments(number, signal);
-    // In a fix round only the seat that failed reviews again, and rh carries the PASS of the other one.
-    const carried = new Set(carriedPassContext({ head_sha: head, comments: page }).rows.map(row => JSON.stringify(row)));
-    const names = protocolComments(page, ACCEPTANCE_RECORD_HEADER)
-      .flatMap(record => (parseAcceptanceRecord(record) ?? []).map(row => ({ row, url: record.url })))
-      .filter(({ row }) => row.verdict === 'PASS' && (row.subject_sha === head || carried.has(JSON.stringify(row)))).map(({ row, url }) => `${row.seat ?? 'reviewer'}${row.model === null ? '' : ` (${row.model})`}: ${url}`);
-    return names.length === 0 ? null : names.join('\n');
-  };
-
-  const mergePullRequest = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
-    const number = id(input.number);
-    const { parent, issues, head } = await openPullRequest(number, signal);
-    const mergeCommand=['board','merge','--parent',String(parent),'--pr',String(number)];
-    let acceptedHead=head;
-    if(context.continuation){
-      if(parent!==context.continuation.parent||head!==context.continuation.head_sha)return {merge:'pending: current target changed'};
-      if(!ports.merge_continuation)return {merge:'pending: native PM publication unavailable'};
-      if(typeof input.reason!=='string'||input.reason.trim()===''||input.reason.length>1000||!isPublicPmText(input.reason)||isPrivateBoardText(input.reason))
-        throw new Refusal('merge_reason_required');
-      if(JSON.stringify(await context.verify_continuation?.(signal))!==JSON.stringify(context.continuation))
-        return {merge:'pending: exact continuation changed before merge'};
-      const native=await ports.merge_continuation(context.continuation,signal);
-      if(native.exit_code!==0&&native.exit_code!==5)return {merge:'pending: native merge refused',detail:native.merge??native.decisions};
-      if(native.exit_code!==0||!native.merge||!('head_sha' in native.merge)||native.merge.head_sha!==head
-        ||native.merge.kind!=='repo-harness-publication-merge'||native.merge.protocol!==1||!/^[a-f0-9]{40}$/u.test(native.merge.merge_commit_sha)
-        ||native.merge.pr!==number||native.merge.repository!==name()||native.merge.provider_repository_id!==context.repository_database_id)
-        throw new Refusal('merge_receipt_unverified','The exact requested head was not confirmed; preserve the result and reconcile before retrying.');
-      context.runtime_observed(itemUrl('pull',number));
-      acceptedHead=native.merge.head_sha;
-    }else{
-      const run=await ports.run_rh(mergeCommand,signal);
-      const after=await get([`repos/${name()}/pulls/${number}`,'--jq','{merged, head: .head.sha}'],signal);
-      // Native rh answers success only after its own readback.
-      if(isRecord(after)?after.merged!==true:!run.ok)throw new Refusal('not_merged',said(run));
-      if(isRecord(after)&&after.merged===true){context.runtime_observed(itemUrl('pull',number));acceptedHead=String(after.head);}
-    }
-    const by = await acceptedBy(number, acceptedHead, signal).catch(() => context.continuation?null:'not readable now');
-    context.acted({ kind: 'merged', number, url: itemUrl('pull', number), text: by ?? '', parent: null, issues });
-    // A logical PM's verified publication is independent of Worker process reclamation.
-    // The old closeout can remove a terminal/worktree without an owning-process receipt.
-    if (context.continuation) return { merged: number,
-      accepted_by: 'PM exact-head judgment' + (by ? ' (independent evidence: ' + by + ')' : ''),
-      cleanup_pending: 'Worker resource reclamation needs verified native evidence; no legacy closeout was issued.' };
-    const cleanup = await ports.run_rh(['board', 'closeout', '--pr', String(number)], signal);
-    let cleanupReceipt: unknown;
-    try { cleanupReceipt = JSON.parse(cleanup.stdout); } catch { cleanupReceipt = null; }
-    if (cleanup.ok && isRecord(cleanupReceipt) && cleanupReceipt.kind === 'repo-harness.board-closeout'
-      && cleanupReceipt.pr === number && isRecord(cleanupReceipt.worktree) && cleanupReceipt.worktree.outcome === 'removed'
-      && cleanupReceipt.worktree.checkout_present === false && cleanupReceipt.worktree.branch_present === false
-      && Array.isArray(cleanupReceipt.panes) && cleanupReceipt.panes.every(pane => isRecord(pane) && pane.outcome === 'closed')
-      && Array.isArray(cleanupReceipt.stale_terminals) && cleanupReceipt.stale_terminals.every(pane => isRecord(pane) && pane.outcome === 'closed')) {
-      context.runtime_observed(itemUrl('pull', number));
-    }
-    return { merged: number, accepted_by: by ?? 'Nobody: rh merges a change of low risk on green checks, without a review.', ...(cleanup.ok ? {} : { cleanup_incomplete: said(cleanup) }) };
-  };
-
   // The shared PM tool factory serializes and settles mutating calls, including board changes.
   const tool = <N extends Name>(own: N, description: string, inputSchema: HostTool['inputSchema'], run: (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<unknown>): HostTool & { readonly name: N } => ({
     name: own, description, inputSchema,
     handler: async (input, { signal }) => {
       const source = context.source();
       if(source==='work'){
-        if((own!=='review_pull_request'&&own!=='merge_pull_request')||!context.continuation||input.number!==context.continuation.pr
+        if(own!=='review_pull_request'||!context.continuation||input.number!==context.continuation.pr
           ||!context.verify_continuation)return refused('continuation_unverified');
         const fresh=await context.verify_continuation(signal);
         if(!fresh||JSON.stringify(fresh)!==JSON.stringify(context.continuation))return refused('continuation_unverified');
@@ -546,6 +482,5 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     }, ['number', 'goal', 'limits', 'done_when']), dispatchIssue),
     tool('stop_work', 'Unavailable until the exact current worker and owning-machine stop receipt can be verified. Does not stop or release a claim.', toolInput({ number }, ['number']), stopWork),
     tool('review_pull_request', 'Has another agent review a pull request, or collects the result of a review that has ended. rh selects the reviewer, never the agent that wrote the code.', toolInput({ number }, ['number']), reviewPullRequest),
-    tool('merge_pull_request', 'Merges a pull request through native RH publication. On an exact verified continuation PM decides whether an independent review is needed; provide the reason for its judgment. Actual checks, branch policy and unresolved reviews still apply.', toolInput({ number, reason:{type:'string'} }, ['number']), mergePullRequest),
   ];
 }

@@ -5,7 +5,7 @@ import type { JsonValue } from '../../core/evidence/types';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
-import { isPublicPmText,isPrivateBoardText,withoutSecrets } from '../../core/security/public-board-text';
+import { withoutSecrets } from '../../core/security/public-board-text';
 import { changedQuote, PM_GUIDE_INDEX, type PM_CHAT_TOOLS, type PmChatChange, type PmChatSource } from '../../core/operator/pm-chat';
 import { applyBoardEdits, BoardEditError, pinNote, type BoardEdit } from '../../core/operator/whiteboard-edit';
 import type { BoardNote } from '../../core/operator/whiteboard';
@@ -135,12 +135,6 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
       if (mutates && result.not_submitted === true) runtimeNone();
       return result;
     },
-    ...(context.ports.merge_continuation&&{merge_continuation:async (...args:Parameters<NonNullable<PmDispatchContext['ports']['merge_continuation']>>)=>{
-      runtimeBegin();
-      const result=await context.ports.merge_continuation!(...args);
-      if(result.exit_code!==0&&result.exit_code!==5)runtimeNone();
-      return result;
-    }}),
     notice: async (...args) => {
       runtimeBegin();
       const result=await context.ports.notice(...args);
@@ -165,13 +159,8 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
         await lastBefore;
         if (context.attempt_id() !== attempt || signal.aborted || settlementSignal.aborted) return refuse('no_change_in_this_turn');
         if (observedAttempt !== attempt) { observedAttempt = attempt; uncertainCalls.clear(); }
-        const pmDecision=tool.name==='merge_pull_request'&&context.source()==='work'&&context.continuation
-          &&input.number===context.continuation.pr&&typeof input.reason==='string'&&input.reason.trim()!==''&&input.reason.length<=1000
-          &&isPublicPmText(input.reason)&&!isPrivateBoardText(input.reason)
-          ?{...context.continuation,claim_urls:[...context.continuation.claim_urls],reason:input.reason,decision:'pm_merge'}:null;
-        const inputValue = (pmDecision===null?input:{...input,pm_decision:pmDecision}) as JsonValue;
-        // A changed rationale does not make an uncertain publication safe to repeat.
-        const binding = sha256Hex(canonicalize({ tool: tool.name, input: pmDecision===null?inputValue:{pr:pmDecision.pr,head_sha:pmDecision.head_sha} }));
+        const inputValue = input as JsonValue;
+        const binding = sha256Hex(canonicalize({ tool: tool.name, input: inputValue }));
         if (uncertainCalls.has(binding)) return refuse('reconcile_required', 'This exact tool action has an unresolved effect. Read the target before retrying.');
         const request = randomUUID();
         const effect: Observation = { writes: false, runtime_pending: 0, runtime_resolved: 0, uncertain: false, references: new Set() };
@@ -193,7 +182,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
             const attempted = effect.writes || effect.runtime_pending > 0 || effect.runtime_resolved > 0;
             if (effect.runtime_pending > 0 || (attempted && (error || effect.references.size === 0 || effect.references.size > 32))) effect.uncertain = true;
             const status = effect.uncertain ? 409 : error ? 400 : 200;
-            return { status, body: { effect: effect.uncertain ? 'unknown' : attempted ? 'resolved' : 'none', references: attempted ? [...effect.references].slice(0, 32) : [], ...(pmDecision&&{pm_decision:pmDecision}) } };
+            return { status, body: { effect: effect.uncertain ? 'unknown' : attempted ? 'resolved' : 'none', references: attempted ? [...effect.references].slice(0, 32) : [] } };
           },
         }, context.env);
         const reply = execution.reply;

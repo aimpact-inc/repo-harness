@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import type { BoardPullRequestV1, BoardV1 } from '../../../core/board/board-contract';
-import { boardMergeDecisions, type BoardMergeDecisionV1, type BoardPmMergeDecision } from '../../../core/board/acceptance-gate/merge';
+import { boardMergeDecisions, type BoardMergeDecisionV1 } from '../../../core/board/acceptance-gate/merge';
 import { BoardSourceError } from '../../../core/board/source';
 import { decodeRestPullRequest } from '../../../core/board/source-pull-request';
 import {
@@ -151,8 +151,8 @@ function mergeRequest(
 }
 
 /** The eligible pull request that one merge takes: the requested one, or the first in plan merge order for null. */
-function selectBoardMerge(board: BoardV1, requested: number | null, pm?:BoardPmMergeDecision) {
-  const decisions = boardMergeDecisions(board,pm);
+function selectBoardMerge(board: BoardV1, requested: number | null) {
+  const decisions = boardMergeDecisions(board);
   const chosen = requested === null ? decisions.find(decision => decision.eligible) : decisions.find(decision => decision.pr === requested);
   const pr = chosen?.eligible === true ? board.pull_requests.find(entry => entry.number === chosen.pr)! : null;
   return { decisions, chosen, pr };
@@ -251,29 +251,4 @@ export async function runBoardMergeOffThread(
   if (pr === null) return { repository: board.repository, decisions, target: null, merge: null, exit_code: 4 };
   const result = await executeMergeOffThread(mergeRequest(input, board, pr, String(input.repository_id)));
   return { repository: board.repository, decisions, target: pr.number, merge: result.document, exit_code: result.exit_code };
-}
-
-/** Internal logical-PM path: a fresh one-target board read and exact current
- * continuation verification after that read. Uses the same pinned publication
- * worker as native Board; no CLI option and no independent PASS fabrication. */
-export async function runPmBoardMerge(input: BoardCollectInput & {
-  readonly repository: string;
-  readonly repository_id: number;
-  readonly decision: BoardPmMergeDecision;
-  readonly verify:()=>Promise<boolean>;
-  readonly board?: BoardV1;
-  readonly publication?: (input:PublicationMergeRequest)=>Promise<PublicationMergeResult>;
-}):Promise<BoardMergeResultV1>{
-  let board:BoardV1;
-  try{board=input.board??await collectBoard(input);}catch{return {decisions:[],target:null,merge:null,exit_code:4};}
-  const {decision}=input;
-  const refused=()=>({repository:board.repository,decisions:[],target:null,merge:null,exit_code:4 as const});
-  if(board.repository!==input.repository||board.parent.number!==input.parent||board.parent.repository!==undefined
-    ||!/^[a-f0-9]{40}$/u.test(decision.head_sha)||board.pull_requests.find(pr=>pr.number===decision.pr)?.head_sha!==decision.head_sha)return refused();
-  const {decisions,pr}=selectBoardMerge(board,decision.pr,decision);
-  let verified=false;
-  if(pr!==null)try{verified=await input.verify();}catch{}
-  if(pr===null||!verified)return {repository:board.repository,decisions,target:null,merge:null,exit_code:4};
-  const result=await (input.publication??executeMergeOffThread)(mergeRequest(input,board,pr,String(input.repository_id)));
-  return {repository:board.repository,decisions,target:pr.number,merge:result.document,exit_code:result.exit_code};
 }

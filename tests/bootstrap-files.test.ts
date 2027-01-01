@@ -73,7 +73,10 @@ describe("Bootstrap Script Contracts", () => {
     expect(evaluator).toContain("disposable clone/worktree");
     expect(evaluator).toContain("Workspace-write is disposable-only");
     const routing = read("docs/reference-configs/agentic-development-flow.md");
-    expect(routing).toContain("Use independent gatekeeper/cross-model review for large changes, I1/I2 paths or model uncertainty");
+    expect(routing).toContain("For a configured logical PM, evidence and risk determine whether to request independent review.");
+    expect(routing).toContain("Only a verified current continuation of previously owner-admitted work may use the exact-head native PM merge tool with its rationale.");
+    expect(routing).toContain("No independent PASS is fabricated; actual publication checks, holds, native permission and outstanding review findings still apply.");
+    expect(routing).toContain("The security bar is I1 (no user key, token or credential leaks) and I2 (no deletion or overwrite of a user file without authorization).");
   });
 
   test("repo root should include routing docs and one typed hook implementation", () => {
@@ -147,7 +150,8 @@ describe("Bootstrap Script Contracts", () => {
     expect(pkg.bin.rh).toBe("src/cli/index.ts");
     expect(pkg.bin["repo-harness-hook"]).toBe("dist/hook-entry.js");
     expect(pkg.files).toContain("assets/");
-    expect(pkg.files.filter((file: string) => file.startsWith("docs/reference-configs/"))).toHaveLength(24);
+    expect(pkg.files.filter((file: string) => file.startsWith("docs/reference-configs/"))).toHaveLength(25);
+    expect(pkg.files).toContain("docs/reference-configs/legacy-pm-recovery.md");
     const version = spawnSync(process.execPath, [pkg.bin.rh, "--version"], { cwd: ROOT, encoding: "utf8" });
     expect(version.status, version.stderr).toBe(0);
     expect(version.stdout.trim()).toBe(pkg.version);

@@ -164,7 +164,7 @@ PRs and CI. It edits no product code. It may call the read-only role
 gatekeeper review and the Codex cross-review never run as its sub-agents: they
 run in Herdr seats, for worktree isolation and one writer per file.
 
-For a configured logical PM, evidence and risk determine whether to request independent review. Only a verified current continuation of previously owner-admitted work may use the exact-head native PM merge tool with its rationale. No independent PASS is fabricated; actual publication checks, holds, native permission and outstanding review findings still apply. Do not infer worker process reclamation from a merge. Other legacy orchestration paths retain their current review rules.
+For a configured logical PM in normal mode, evidence and risk determine whether to request independent review and what to propose to the owner. The owner explicitly decides whether to merge the exact head through native publication; neither a typed turn nor an observed continuation grants a PM merge tool. Native acceptance evidence, required checks, holds, permissions and outstanding review findings still apply. Never fabricate an independent PASS or infer worker reclamation from a merge. Night Shift is off by default and not yet implemented: any future bounded autonomous publication requires a separate explicit owner enablement, and real high-risk uncertainty remains parked. Other legacy orchestration paths retain their current review rules.
 
 ### Change hazards
 
@@ -202,7 +202,7 @@ The board rule R5 reads only the rows with `path_visible: true`: a changed path 
 | Changes release, publish or deploy, including `deploy/sql/`. | `deploy/sql/**`, `src/core/release/**`, `src/effects/release/**`, `scripts/check-npm-release.sh`, `scripts/check-release-published.sh` |
 <!-- review-high-list:list:end -->
 
-The fixed seat review schedule below retains its existing scope outside the configured logical PM path. For a configured logical PM, use [Bot and worker](#bot-and-worker) to decide whether to request independent review. The tier and hazards remain risk facts, and the evidence, authorization, exact-head and publication checks still apply.
+The fixed seat review schedule below retains its existing scope outside the configured logical PM path. For a configured logical PM, use [Bot and worker](#bot-and-worker) to decide whether to request independent review and propose an exact-head decision to the owner. The native acceptance and publication checks still apply; no PM judgment replaces their evidence. The tier and hazards remain risk facts.
 
 Review depth, seats, rounds, carry and the finding bar live in [references/acceptor.md §1](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#1-who-accepts), [§2.2](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#22-rounds) and [§3](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#3-findings). The Acceptor SOP owns the round, findings and publish steps.
 

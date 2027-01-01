@@ -20,6 +20,7 @@ import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
 import { verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
+import { readLegacyPmHistoryEvidence } from '../../src/effects/operator/legacy-pm-history';
 import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { mailboxClientRequest, mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
@@ -3929,10 +3930,30 @@ describe('persistent project PM input queue', () => {
     });
   },30_000);
 
+  test.skipIf(process.platform === 'win32')('logical PM activation fails closed when the legacy history reader is missing', async () => {
+    const daemon = makeDaemon();
+    const { registration_id } = pmProject(daemon);
+    const signal = new AbortController().signal;
+    const project = await verifiedPmInputScope(registration_id, daemon.env, signal);
+    expect(project).not.toBeNull();
+    // The isolated project has truly absent old history; lack of a reader is
+    // nevertheless unknown, not proof of absence.
+    expect(readLegacyPmHistoryEvidence(project!, daemon.env)).toMatchObject({state:'absent'});
+    await withService(daemon, {}, async service => {
+      const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
+      const worker = await register(socket, key, { repository_id: '101', thread_id: 'issue:1', role: 'worker', session_id: 'worker' });
+      const send = { op: 'send_pm', repository_id: '101', message_id: 'no-history-reader', purpose: 'report', body: 'worker report' };
+      expect(await rpc(socket, worker.key, send)).toMatchObject({ok:false,error:'mail_pm_route_unavailable'});
+      expect(await service.activatePmInbox(registration_id, signal)).toBe(false);
+      expect(await rpc(socket, worker.key, send)).toMatchObject({ok:false,error:'mail_pm_route_unavailable'});
+      expect(await rpcOk(socket, key, {op:'pm_thread_view',registration_id})).toMatchObject({mailbox_route:{state:'logical_not_activated'}});
+    });
+  }, 30_000);
+
   test.skipIf(process.platform === 'win32')('logical PM send is current-seat authorized and unread until exact completed settlement', async () => {
     const daemon = makeDaemon();
     const { registration_id, dir, config } = pmProject(daemon);
-    await withService(daemon, {}, async service => {
+    await withService(daemon, { readLegacyPmHistoryEvidence }, async service => {
       const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
       const worker = await register(socket, key, { repository_id: '101', thread_id: 'issue:1', role: 'worker', session_id: 'worker' });
       const gatekeeper = await register(socket, key, { repository_id: '101', thread_id: 'issue:2', role: 'gatekeeper', session_id: 'gatekeeper' });
@@ -3966,7 +3987,7 @@ describe('persistent project PM input queue', () => {
   test.skipIf(process.platform === 'win32')('rh ask uses durable logical PM delivery, exact recovery and separate owner decision', async () => {
     const daemon = makeDaemon();
     const { registration_id } = pmProject(daemon);
-    await withService(daemon, {}, async service => {
+    await withService(daemon, { readLegacyPmHistoryEvidence }, async service => {
       const key = daemon.supervisorKey(), socket = daemon.paths.socketPath;
       const registerWorker = (repository_id: string, thread_id: string, session_id: string) =>
         register(socket,key,{repository_id,thread_id,role:'worker',session_id});

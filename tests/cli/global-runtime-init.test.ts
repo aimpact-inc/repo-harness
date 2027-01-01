@@ -885,7 +885,9 @@ test.skipIf(process.platform === 'win32')('runtime update adopts legacy package 
       const path = join(roots[host], pkg.name);
       return path === restored ? [] : [{ path, target: join(packageRoot, pkg.source), adopt: selected.has(pkg.name) }];
     }));
-    expect(legacy).toHaveLength(23);
+    // The retired seat-handoff facade is not part of the current catalog.
+    expect(legacy.some(({ path }) => path === join(roots.antigravity, 'repo-harness-seat-handoff'))).toBe(false);
+    expect(legacy).toHaveLength(22);
     const routerLinks = Object.values(roots).map(root => ({ path: join(root, catalog.router), target: packageRoot, adopt: true }));
     const unrecorded = [...legacy, ...routerLinks];
     for (const { path, target } of unrecorded) {

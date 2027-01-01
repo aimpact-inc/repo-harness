@@ -36,7 +36,7 @@ export const whiteboardGoalPath = (repositoryId: string) => `/api/v1/repositorie
 
 export const PM_CHAT_TOOLS = [
   'read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture',
-  'create_issue', 'change_issue', 'dispatch_issue', 'stop_work', 'review_pull_request', 'merge_pull_request',
+  'create_issue', 'change_issue', 'dispatch_issue', 'stop_work', 'review_pull_request',
 ] as const;
 
 /** Progressive disclosure of existing packaged guidance, not a parallel guide or memory system. */

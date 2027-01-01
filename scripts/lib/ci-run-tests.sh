@@ -291,7 +291,7 @@ _ci_build_runtime_bundles_if_selected() {
   if grep -qsE 'hook-entry\.js|seedGlobalPackageFixture' -- "$@"; then
     (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && bun run build:hook-bundle) || return $?
   fi
-  if grep -qsE 'loadOarProcessBundle|operator/oar-pm-brain|runOarPmBrain' -- "$@"; then
+  if grep -qsE 'loadOarProcessBundle|operator/oar-pm-brain|runOarPmBrain|oar-process\.js|oar-process-NOTICE\.txt' -- "$@"; then
     (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && bun run build:oar-process-bundle) || return $?
   fi
   return 0

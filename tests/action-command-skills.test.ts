@@ -286,10 +286,14 @@ describe("repo-harness action command skills", () => {
     for (const field of ["Status:", "Role:", "Agent:", "Branch:", "Scope:", "Not in scope:", "Prior claim:"]) {
       expect(templates).toContain(field);
     }
-    // The claim note now names the coordinator as the only poster and
-    // repeats the write-access rule. `Coordinator:` is a required link to
-    // the coordinator's own claim, so the template no longer offers "none".
-    expect(templates).toContain("The coordinator posts it, including the");
+    // The logical PM and native worker share the existing claim protocol.
+    // A coordinator posts dispatched worker claims; unqualified claims are
+    // requests. A logical PM display marker alone grants no authority.
+    expect(templates).toContain("The coordinator posts each dispatched worker claim");
+    expect(templates).toContain("`author_association` is `OWNER`, `MEMBER`, or `COLLABORATOR`; anyone else's claim is a request");
+    expect(templates).toContain("current project registration and exact dispatch receipts still decide its authority");
+    expect(templates).toContain("Missing required fields");
+    expect(templates).toContain("release with `Status: released` and repost cleanly");
     expect(templates).not.toContain("Coordinator: none");
     for (const status of ["unclaimed", "unclaimed · waits for #n", "writer <agent> · active", "writer <agent> · PR #p", "merged", "待认领", "待认领 · 等待 #n 合并"]) {
       expect(templates).toContain(status);

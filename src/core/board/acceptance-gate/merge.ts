@@ -71,10 +71,7 @@ export function planRefusal(board: BoardV1, pr: BoardPullRequestV1): { readonly 
   const hold = board.plan.block.holds.find(entry => !isParentLink(board.parent, entry.issue) && linked.has(entry.issue));
   return hold === undefined ? null : { reason: 'plan_hold', detail: `the plan holds #${hold.issue}: ${hold.reason}` };
 }
-/** Internal projection of one PM judgment; its authority is checked by the owning Supervisor before publication. */
-export interface BoardPmMergeDecision { readonly pr:number; readonly head_sha:string }
-
-function refusal(board: BoardV1, pr: BoardPullRequestV1, pm?:BoardPmMergeDecision): { readonly reason: BoardMergeRefusalV1; readonly detail: string } | null {
+function refusal(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: BoardMergeRefusalV1; readonly detail: string } | null {
   if (board.acceptance_merge !== 'on') return { reason: 'acceptance_merge_off', detail: `publication.acceptance_merge is ${board.acceptance_merge} on ${board.default_branch}` };
   if (board.plan.status !== 'observed') {
     const refused = planRefusal(board, pr);
@@ -100,8 +97,7 @@ function refusal(board: BoardV1, pr: BoardPullRequestV1, pm?:BoardPmMergeDecisio
   const orderRefusal = mergeOrderRefusal(board, pr, items, onBoard, { planRefusal, blockerKey, reachableOpenBlockers });
   if (orderRefusal !== null) return orderRefusal;
   const lowSkipAllowed = isLowTierSkipAllowed(pr, board.autopilot);
-  const pmAccepted=pm?.pr===pr.number&&pm.head_sha===pr.head_sha&&pr.acceptance.status!=='unknown'&&pr.review_fail===null;
-  if (!pmAccepted && (pr.acceptance.status !== 'accepted' || (pr.acceptance.via === 'tier_low' && !lowSkipAllowed))) {
+  if (pr.acceptance.status !== 'accepted' || (pr.acceptance.via === 'tier_low' && !lowSkipAllowed)) {
     return { reason: 'not_accepted', detail: `#${pr.number} has no PASS acceptance record for ${pr.head_sha.slice(0, 9)} (${pr.acceptance.status === 'accepted' ? pr.acceptance.via : pr.acceptance.status})` };
   }
   if (pr.required_check.status !== 'success') return { reason: 'required_check', detail: requiredCheckDetail(pr.required_check) };
@@ -376,7 +372,7 @@ export function evaluateOwnerQuestionDefaultExecution(input: {
   });
 }
 /** One decision for each open pull request, in plan unit order when the plan is observed, else by number; blocked-by order is a refusal. */
-export function boardMergeDecisions(board: BoardV1, pm?:BoardPmMergeDecision): BoardMergeDecisionV1[] {
+export function boardMergeDecisions(board: BoardV1): BoardMergeDecisionV1[] {
   const units = board.plan.status === 'observed' ? planOrderUnits(board.plan.block) : [];
   const rank = (pr: BoardPullRequestV1): number => {
     const positions = [...pr.closes, ...pr.refs].map(number => units.findIndex(unit => unit.includes(number))).filter(index => index >= 0);
@@ -385,7 +381,7 @@ export function boardMergeDecisions(board: BoardV1, pm?:BoardPmMergeDecision): B
   return board.pull_requests.filter(pr => pr.state === 'open')
     .sort((left, right) => rank(left) - rank(right) || left.number - right.number)
     .map((pr) => {
-      const refused = refusal(board, pr, pm);
+      const refused = refusal(board, pr);
       return refused === null ? { pr: pr.number, eligible: true } : { pr: pr.number, eligible: false, ...refused };
     });
 }
