@@ -1,7 +1,7 @@
 schemaVersion: "archcontext.flow/v1"
 id: "flow.board.attention"
 capabilityId: "capability.organization.board"
-name: "Read a parent board and its attention findings"
+name: "Read a parent board"
 applicability: "required"
 participants:
   - id: "board"
@@ -32,7 +32,7 @@ outcomes:
           sinkId: "sink.board.render"
     terminal:
       participant: "board"
-      label: "Return the board or the findings and write nothing"
+      label: "Return the observed board and write nothing"
   - id: "unavailable"
     kind: "error"
     label: "A provider read fails or returns more pages than one read holds"

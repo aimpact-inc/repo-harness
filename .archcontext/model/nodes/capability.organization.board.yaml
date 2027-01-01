@@ -5,13 +5,13 @@
   "name": "Board",
   "status": "active",
   "layer": "core",
-  "summary": "Projects the board of one parent issue from GitHub plan data, linked pull requests and hc seat terminals, runs the attention rules on it, and owns the seat launch and quota reads that the board and the claims use.",
+  "summary": "Projects the board of one parent issue from GitHub plan data, linked pull requests and hc seat terminals, provides the observed data for Desktop attention evaluation, and owns the seat launch and quota reads that the board and the claims use.",
   "responsibilities": [
     "Read one parent issue with its sub-issues, blocked-by edges, labels, milestone and protocol comments, and the pull requests whose body closes or refs a sub-issue.",
     "Decode the plan block of the newest coordinator plan comment; refuse an unknown protocol or kind.",
     "Read the seat labels of the hc terminals that carry the parent label; a terminal without a seat label stays unavailable.",
     "Reuse the single-PR merge readiness projection for open pull requests; never decide merge readiness again.",
-    "Run the attention rules with constant thresholds; list a rule whose input is unavailable as unevaluated.",
+    "Evaluate read-only Attention findings for the Desktop from observed board facts; list a rule whose input is unavailable as unevaluated.",
     "Own the change hazard list in assets/review-hazards.v1.json, the High list in assets/review-high-list.v1.json and their decoder; rule R3 reads only the path-visible hazards and rule R5 only the path-visible High signals.",
     "Own the quota read model (#1716) with one strict decoder per source, for the Claude capture file contract and the codex app-server account/rateLimits/read result; a missing or malformed field makes its window unknown with a named reason, and each window is classified by the decision table, worst window first.",
     "Own the quota readers of rh quota. They read the Claude capture file under HOME and run one codex app-server initialize and account/rateLimits/read exchange that starts no model turn; a failed read is an unknown account with its reason.",
@@ -19,7 +19,7 @@
     "Own the seat launch of rh seats argv and the public contracts of the seats and agents sections of the global configuration.",
     "Own the only writer of the seats section; the operator console save calls it.",
     "Own quota-aware seat routing for five task classes, the Claude reserve and frontend wait rule, low-quota explorer settings, and the shared hyper model projection for human quota lines and seat launch argv.",
-    "Own the one local Supervisor per repo-harness home: the mailbox service, the attention schedule of each repository and the BBS contracts. The BBS is a read-only projection of board, mailbox and question facts; it routes no mail and decides nothing."
+    "Own the one local Supervisor per repo-harness home: the mailbox service, the scoped observation cadence of each repository and the BBS contracts. The BBS is a read-only projection of board, mailbox and question facts; it routes no mail and decides nothing."
   ],
   "source": {
     "include": [

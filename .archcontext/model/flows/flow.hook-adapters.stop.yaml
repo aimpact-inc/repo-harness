@@ -1,7 +1,7 @@
 schemaVersion: archcontext.flow/v1
 id: flow.hook-adapters.stop
 capabilityId: capability.runtime-harness.hook-adapters
-name: "Emit Stop notices and seat reset advisories"
+name: "Emit observed Stop and WorkerMeter advisories"
 applicability: required
 participants:
   - id: route-runtime
