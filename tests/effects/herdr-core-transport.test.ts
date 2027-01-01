@@ -10,7 +10,7 @@ import {
   seatLoginShell, withPendingTabPlacements, type HerdrAppTab, type ResolveRepositorySpaceOptions,
 } from '../../src/effects/terminal/herdr-app';
 import {
-  attentionHostPorts, boardHostPorts, boardSeatTerminals, isLeftoverShell,
+  boardHostPorts, boardSeatTerminals, isLeftoverShell,
 } from '../../src/effects/terminal/herdr-board-ports';
 import {
   HerdrCoreError, hcEvents, hcGet, hcKill, hcKillAsync, hcLabel, hcList, hcListAsync, hcListTerminals,
@@ -175,10 +175,6 @@ posixTest('success: labels go in on run and list, and come back out of get', asy
     .toEqual({ address: 't4', name: 'rh-worker', state: 'live' });
   expect(run.argv()).toEqual(['run', '--json', '--bg', '--label', 'repo-harness.role=notify-relay', '--label', 'repo-harness.task=1475',
     '--name', 'rh-notify-relay', '--cwd', '/w', '--no-parent', '--keep', '--', 'claude', '--resume']);
-
-  const watcherRun = fake('ok', { address: 't8', state: 'live' }, { ls: { hidden_finished: 0, terminals: [] } });
-  expect(attentionHostPorts({ env: watcherRun.env }).startWatcher({ repository: 1186405141, parent: 1503 }, '/w', ['bun', 'cli.ts'])).toEqual({ status: 'started', address: 't8' });
-  expect(watcherRun.argv()).toContain('--keep');
 
   // hc omits the name of an unnamed terminal in ls rows.
   const list = fake('ok', { hidden_finished: 0, terminals: [{ address: 't4', agent: 'claude', state: 'live', turn: 0 },
@@ -2043,9 +2039,6 @@ test.skipIf(process.platform === 'win32' || Bun.which('hc') === null)('real hc: 
     const seats = boardHostPorts({ env }).seatTerminals('1186405141');
     expect(seats.status === 'observed' && seats.terminals.map(row => [row.address, row.labels.seat, row.labels.issue]))
       .toEqual([[seatAddr, 'worker-opus-high', '4051']]);
-    const watchers = attentionHostPorts({ env }).watchers({ repository: 1186405141, parent: 4045 });
-    expect(watchers.status === 'observed' && watchers.watchers.map(row => [row.address, row.repository, row.parent]))
-      .toEqual([[watcherAddr, '1186405141', '4045']]);
     const capacity = hcReadCapacityObservation({ env }, [], () => new Map());
     expect(capacity?.local_inventory_complete).toBe(true);
     expect(capacity?.workers).toMatchObject([{ machine: null, issue: '4051' }]);

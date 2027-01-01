@@ -16,9 +16,8 @@ test('Supervisor delivers fresh PM source evidence without a BBS cache and never
   const client = new AbortController();
   let reads = 0;
   const observations: unknown[] = [];
-  const noEffect = (): never => { throw new Error('Read-only source window must not access terminal control.'); };
   const scheduler = createBoardSupervisor((scope, signal, _slots, publish) => ({
-    host:{ownTerminal:noEffect,watchers:noEffect,startWatcher:noEffect,send:noEffect,state:noEffect,wait:noEffect}, env,
+    env,
     now:()=>now, log_path:join(repoRoot,'attention.jsonl'),
     collect:supervisorObservationCollector(scope,signal,async()=>{
       if(++reads > 1) throw new BoardCollectError('fixture outage',503);

@@ -1,4 +1,4 @@
-import { attentionWindowMs, type AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
+import { isReviewSeat, isWorkerSeat } from '../../core/board/seats-settings';
 import type { BoardV1 } from '../../core/board/board-contract';
 import { BoardSourceError } from '../../core/board/source';
 import { HerdrCoreError, hcEvents, type HcEventStream, type HcStreamItem } from '../terminal/herdr-core';
@@ -15,6 +15,14 @@ export class AttentionWatchError extends Error {
 export type SupervisorEventSubscriber = (labels: HcLabels, onItem: (item: HcStreamItem) => void) => HcEventStream;
 
 const MINUTE = 60_000;
+export function supervisorObservationWindowMs(board: BoardV1): number {
+  const live = board.execution.status === 'observed'
+    && board.execution.terminals.some(terminal =>
+      terminal.seat_status === 'observed' && terminal.state === 'live'
+      && (isWorkerSeat(terminal.seat) || isReviewSeat(terminal.seat)));
+  return live ? 15 * MINUTE : 60 * MINUTE;
+}
+
 export const SUPERVISOR_COLLECT_BACKOFF_MS: readonly [number, number, number] = Object.freeze([1 * MINUTE, 5 * MINUTE, 15 * MINUTE]);
 const SEAT_WAKE_EVENTS: ReadonlySet<string> = new Set(['status', 'turn', 'exited', 'finished', 'removed']);
 
@@ -27,7 +35,6 @@ export interface SupervisorWindowInput {
   readonly on_deadline?: (nextCheckMs: number | null) => void | Promise<void>;
   readonly collect: () => BoardV1 | Promise<BoardV1>;
   readonly previous?: BoardV1 | null;
-  readonly host: AttentionHostPortsV1;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: () => Date;
   readonly sleep?: (ms: number) => Promise<void>;
@@ -181,7 +188,7 @@ export async function runSupervisorWindow(input: SupervisorWindowInput, failures
     await input.on_deadline(null);
     if (input.signal?.aborted) return 0;
   }
-  const end = now().getTime() + attentionWindowMs(board);
+  const end = now().getTime() + supervisorObservationWindowMs(board);
   if (input.repository_id !== undefined && (input.subscribe_events !== undefined || input.sleep === undefined)) {
     await sleepUntilHcEventOrDeadline({
       repositoryId: input.repository_id,
