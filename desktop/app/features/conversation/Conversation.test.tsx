@@ -994,6 +994,52 @@ test("Code opens the selected repository and returns to Bot without navigation",
   expect(bodies("read")).toHaveLength(reads);
 });
 
+test("Code marks the one terminal that was chosen, from the chat list, a tab and the pane menu", async () => {
+  let workers = ["5", "6", "7"].map((digit, at) =>
+    thread(digit, { issue: 501 + at, seat_ref: conversationSeatRef(FIRST, `t${at + 1}`) }));
+  const seats = workers.map((worker, at) =>
+    ({ ...SEATS.seats[0]!, address: `t${at + 1}`, seat: "worker-opus-high", issue: worker.issue, status: "working", status_kind: "working" }) as BoardParentsSeatV1);
+  const { app, clock } = await openConsole({ read: () => ok(page(FIRST, { workers })) }, 900,
+    () => ({ "board/seats": { ...SEATS, seats } }));
+  const chosen = () => ["t1", "t2", "t3"].filter((seat) => app.accessibility(`id:rail-chat-${seat}`)?.selected);
+  await app.press("id:mode-code");
+  await app.waitFor("id:code-dock");
+  await app.waitFor("id:rail-chat-t2");
+  // Three terminals open in two panes: the second and the third share one.
+  await app.press("id:rail-chat-t2");
+  await app.waitUntil(() => chosen().join() === "t2");
+  await app.press("id:rail-chat-t3");
+  await app.waitFor(`id:code-panel-${threadId("7")}`);
+  await app.waitUntil(() => chosen().join() === "t3");
+  await app.press(`id:code-tab-${threadId("6")}`);
+  await app.waitUntil(() => chosen().join() === "t2");
+  // A tab dropped over the chosen terminal takes its place.
+  await app.press("id:rail-chat-t1");
+  await app.waitUntil(() => chosen().join() === "t1");
+  await app.drag(`id:code-tab-${threadId("7")}`, `id:code-tab-${threadId("5")}`);
+  await app.waitUntil(() => !app.shows(`id:code-panel-${threadId("5")}`));
+  await app.waitUntil(() => chosen().join() === "t3");
+  // Another worker, or a new session of one, rebuilds the panes and leaves the choice.
+  await app.press("id:rail-chat-t2");
+  await app.waitUntil(() => chosen().join() === "t2");
+  workers = [thread("8", { issue: 509, seat_ref: conversationSeatRef(FIRST, "t9") }), ...workers];
+  await clock.runFor(5000);
+  await app.waitFor(`id:code-tab-${threadId("8")}`);
+  await app.waitUntil(() => chosen().join() === "t2");
+  workers = workers.map((worker) => worker.issue === 501 ? { ...worker, binding: binding("9") } : worker);
+  await clock.runFor(5000);
+  await app.waitUntil(() => chosen().join() === "t2");
+  // A new layout keeps the chosen terminal in front.
+  await app.press("id:code-tabs");
+  await app.waitUntil(() => !app.shows(`id:code-panel-${threadId("5")}`));
+  expect(app.shows(`id:code-panel-${threadId("6")}`)).toBe(true);
+  expect(chosen()).toEqual(["t2"]);
+  await app.press(`id:code-actions-${threadId("6")}`);
+  await app.press(en("code.closePane"));
+  await app.waitUntil(() => !app.shows(`id:code-tab-${threadId("6")}`));
+  await app.waitUntil(() => chosen().length === 1 && chosen()[0] !== "t2");
+});
+
 test("a worker jump preserves the open conversation and its unsent message", async () => {
   const { app, bodies } = await openConversation({ read: () => ok(CONVERSATION) });
   await app.waitFor(`id:conversation-worker-${threadId("2")}`);

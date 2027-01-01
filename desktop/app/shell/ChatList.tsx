@@ -6,6 +6,7 @@ import { PM_LOCATION } from "../api/location";
 import { registeredLabel } from "../api/reads";
 import type { ChatFacts } from "../features/conversation/thread-facts";
 import { chatRows, type ChatRow } from "../features/conversation/thread-list";
+import { WorkerTile } from "../components/WorkerTile";
 import type { HomeRepository, HomeRepositoryState } from "../features/home/home-view";
 import { t } from "../i18n";
 import { Button, Collapsible, Icon, ScrollArea, SidebarMenu, SidebarMenuButton, Tooltip } from "../ui";
@@ -69,11 +70,16 @@ function ProjectChats(props: ProjectChatsProps) {
   const isOpen = (row: ChatRow) => {
     if (props.store.code()) {
       const found = panel(row);
-      return found?.current.visible(found.id) ?? false;
+      return found !== null && found.current.focused() === found.id;
     }
     if (props.store.conversationRepoId() !== props.repositoryId) return false;
     const thread = props.store.openThread();
     return row.seat_ref === null ? thread === null : thread?.seat_ref === row.seat_ref;
+  };
+  /** In Code, a terminal without a pane is quiet. */
+  const ink = (row: ChatRow) => {
+    const found = props.store.code() ? panel(row) : null;
+    return found && !found.current.visible(found.id) ? "text-muted-foreground" : "text-sidebar-foreground";
   };
   const note = () => {
     if (rows().length > 0 || props.facts.seatsRead === "reading") return null;
@@ -109,13 +115,18 @@ function ProjectChats(props: ProjectChatsProps) {
                     );
                   }}
                 >
-                  <Text class="flex-1 min-w-0 line-clamp-1 text-sm text-sidebar-foreground">{row().name}</Text>
+                  <If when={row().family}>
+                    {(family) => <WorkerTile size="xs" family={family()} label={row().host} />}
+                  </If>
+                  <Text class={`flex-1 min-w-0 line-clamp-1 text-sm ${ink(row())}`}>{row().name}</Text>
                   <If when={terminal(row())}>
                     {(address) => <Text class="shrink-0 font-mono text-xs text-muted-foreground">{address()}</Text>}
                   </If>
-                  <Text class={`shrink-0 text-xs ${STATE_CLASS[row().state]}`}>
-                    {t(`conversation.state.${row().state}`)}
-                  </Text>
+                  <If when={row().state !== "idle"}>
+                    <Text class={`shrink-0 text-xs ${STATE_CLASS[row().state]}`}>
+                      {t(`conversation.state.${row().state}`)}
+                    </Text>
+                  </If>
                 </SidebarMenuButton>
               </View>
             </Tooltip>
@@ -158,7 +169,7 @@ export function ChatList(props: ChatListProps) {
               trigger={
                 <View class="min-w-0 flex-row items-center gap-2 pr-2">
                   <SidebarMenuButton testID={`rail-project-${id}-pm`} size="sm"
-                    isActive={props.store.code() ? props.store.code()?.repositoryId === id : props.store.location().workspace==="pm"&&props.store.selectedRepoId()===id}
+                    isActive={!props.store.code() && props.store.location().workspace==="pm"&&props.store.selectedRepoId()===id}
                     class="min-w-0 flex-1" accessibilityLabel={name(repo())}
                     onPress={()=>batch(()=>{
                       if(!props.store.repositories().some(row=>row.repository_id===id))return;
@@ -170,7 +181,7 @@ export function ChatList(props: ChatListProps) {
                       props.store.navigate(PM_LOCATION);
                       props.store.selectRepo(id);
                     })}>
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium">{name(repo())}</Text>
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium text-muted-foreground">{name(repo())}</Text>
                   </SidebarMenuButton>
                   <Button testID={`rail-project-${id}-toggle`} variant="ghost" size="icon-sm"
                     accessibilityLabel={t("rail.project.workers",{project:name(repo())})}

@@ -7,7 +7,7 @@ import type { DockAreaLayout, DockAreaRef, DockNode } from "../../ui";
 export const ARRANGEMENTS = ["tabs", "columns", "rows"] as const;
 type Arrangement = (typeof ARRANGEMENTS)[number];
 
-function groups(node: DockNode): string[][] {
+export function groups(node: DockNode): string[][] {
   return node.type === "tabs" ? [node.panels] : node.children.flatMap(groups);
 }
 
@@ -18,11 +18,30 @@ function arrangement(node: DockNode): Arrangement {
   return node.axis === "horizontal" ? "columns" : "rows";
 }
 
-export function arrange(ids: string[], mode: Arrangement): DockAreaLayout {
-  const tabs = (items: string[]): DockNode => ({ type: "tabs", panels: items, activeIndex: 0 });
+/** `front` stays the chosen tab of its group. */
+export function arrange(ids: string[], mode: Arrangement, front: string | null = null): DockAreaLayout {
+  const tabs = (items: string[]): DockNode =>
+    ({ type: "tabs", panels: items, activeIndex: Math.max(0, items.indexOf(front ?? "")) });
   if (ids.length < 2 || mode === "tabs") return { center: tabs(ids) };
   return { center: { type: "split", axis: mode === "rows" ? "vertical" : "horizontal",
     children: [tabs([ids[0]!]), tabs(ids.slice(1))] } };
+}
+
+/** The tab that one step from `before` to `after` chose, when nothing else moved. */
+export function chosenTab(before: DockNode, after: DockNode): string | null {
+  if (before.type === "tabs" && after.type === "tabs") {
+    const same = before.panels.join("\n") === after.panels.join("\n");
+    const index = after.activeIndex ?? 0;
+    return same && index !== (before.activeIndex ?? 0) ? after.panels[index] ?? null : null;
+  }
+  if (before.type === "tabs" || after.type === "tabs" || before.children.length !== after.children.length) return null;
+  return before.children.map((child, at) => chosenTab(child, after.children[at]!)).find(id => id !== null) ?? null;
+}
+
+/** The tab that shows in the group of `id`; null when `id` is not open. */
+export function frontOf(node: DockNode, id: string): string | null {
+  if (node.type !== "tabs") return node.children.map(child => frontOf(child, id)).find(found => found !== null) ?? null;
+  return node.panels.includes(id) ? node.panels[node.activeIndex ?? 0] ?? null : null;
 }
 
 export function createDockCommands(options: {
@@ -30,6 +49,10 @@ export function createDockCommands(options: {
   ids: string[];
   writable: () => boolean;
   visible: (id: string) => boolean;
+  /** The pane that has the keyboard, or had it last. */
+  focused: () => string | null;
+  /** Gives the keyboard to a pane. */
+  focus: (id: string) => void;
   panelForSeat: (seat: string) => string | undefined;
   layout: () => DockAreaLayout;
   apply: (layout: DockAreaLayout) => void;
@@ -42,11 +65,14 @@ export function createDockCommands(options: {
   const restore = () => { if (zoomed() !== null) dock().toggleZoom(); };
   const preset = (mode: Arrangement) => {
     if (!live) return;
+    const front = options.focused();
     restore();
-    options.apply(arrange(ids, mode));
+    options.apply(arrange(ids, mode, front));
+    if (front) options.focus(front);
   };
   const show = (id: string) => {
     if (!live || !ids.includes(id)) return;
+    options.focus(id);
     restore();
     if (open().includes(id)) dock().selectPanel(id);
     else dock().addPanel(id, "center");
@@ -70,6 +96,7 @@ export function createDockCommands(options: {
       restore();
       const panels = open();
       options.apply({ center: { type: "tabs", panels, activeIndex: panels.indexOf(id) } });
+      options.focus(id);
       return;
     }
     if (command === "close") {
@@ -82,6 +109,7 @@ export function createDockCommands(options: {
     if (command === "zoom") {
       dock().selectPanel(id);
       dock().toggleZoom(group);
+      options.focus(id);
       return;
     }
     // Split with an existing sibling. A second viewer would compete for the PTY size.
@@ -93,13 +121,15 @@ export function createDockCommands(options: {
     restore();
     dock().selectPanel(id);
     dock().movePanel(peer, { group, side: command });
+    options.focus(id);
   };
   return {
     project, preset, show, actions, invoke,
     multiple: ids.length > 1,
     writable: options.writable,
+    focused: options.focused,
     panelForSeat: options.panelForSeat,
-    visible: (id: string) => open().includes(id) && options.visible(id),
+    visible: options.visible,
     mode: () => arrangement(layout().center),
     menu(id: string, at: { x: number; y: number }) {
       void Menu.popup(actions(id).map(action => ({

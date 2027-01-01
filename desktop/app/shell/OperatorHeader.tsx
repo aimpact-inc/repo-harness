@@ -1,5 +1,5 @@
 import { ARRANGEMENTS, CodeDock } from "../features/conversation/code-dock";
-import { computed, signal, Text, View, windowSize } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import type { Workspace } from "../api/location";
@@ -8,7 +8,7 @@ import { registeredLabel } from "../api/reads";
 import type { HomeView } from "../features/home/home-view";
 import { t, type OperatorMessageKey } from "../i18n";
 import { LAYOUT } from "../theme/tokens";
-import { Button, Icon, Popover, Tooltip } from "../ui";
+import { Badge, Button, Icon, Popover, SegmentedControl, Tooltip } from "../ui";
 import { railWidth, type RailCollapseController } from "./NavRail";
 import { NewProjectDialog } from "./NewProjectDialog";
 import { currentRepository, openRepository } from "./repository";
@@ -93,15 +93,13 @@ export function OperatorHeader(props: OperatorHeaderProps) {
   const currentWorkspace = computed(() => props.store.location().workspace);
   const railScope = () => props.store.code() ? "code" as const : currentWorkspace();
   const collapsed = computed(() => props.rail.collapsed(railScope()));
-  const compact = () => props.store.code() !== null && windowSize().width < 1080;
   // `TitleBar` pads its left end by the window controls' width; the toggle cluster then reaches the rail's edge, so the
   // breadcrumb starts where the page does.
-  const clusterWidth = () => compact() ? TOGGLE_CLUSTER_WIDTH
-    : Math.max(railWidth(collapsed()) - titleBar().left, TOGGLE_CLUSTER_WIDTH);
+  const clusterWidth = () => Math.max(railWidth(collapsed()) - titleBar().left, TOGGLE_CLUSTER_WIDTH);
 
   return (
     <TitleBar
-      class="border-b border-border bg-background items-center"
+      class="border-b border-hairline bg-background items-center"
       style={{ minHeight: LAYOUT.titleBarHeight }}
     >
       <View class="flex-row items-center pl-2" style={{ width: clusterWidth(), flexShrink: 0 }}>
@@ -128,41 +126,41 @@ export function OperatorHeader(props: OperatorHeaderProps) {
       <View class="flex-row items-center gap-2 pl-2 pr-4">
         <If when={props.store.code() ? dock?.() : null}>
           {(controls) => <>
-            <Text class="text-xs text-muted-foreground">{t(controls().writable() ? "code.interactive" : "code.readOnly")}</Text>
-            <View testID="header-code-layout" class="flex-row items-center rounded-lg bg-muted p-1">
-              <Each of={ARRANGEMENTS} key={mode => mode}>
-                {(mode) => <Button testID={"code-" + mode()} size="sm"
-                  variant={controls().mode() === mode() ? "outline" : "ghost"}
-                  disabled={!controls().multiple} onPress={() => controls().preset(mode())}>
-                  {t(`code.${mode()}`)}
-                </Button>}
-              </Each>
-            </View>
+            <If when={!controls().writable()}>
+              <Badge testID="header-code-readonly" variant="warning">{t("code.readOnly")}</Badge>
+            </If>
+            <SegmentedControl testID="header-code-layout" accessibilityLabel={t("code.layout")}
+              disabled={!controls().multiple} value={controls().mode()} onPick={mode => controls().preset(mode)}
+              options={ARRANGEMENTS.map(mode => ({ value: mode, layout: mode, label: t(`code.${mode}`), testID: "code-" + mode }))} />
           </>}
         </If>
-        <View class="flex-row items-center rounded-lg bg-muted p-1">
-          <Button testID="mode-bot" size="sm" variant={props.store.code() ? "ghost" : "outline"}
-            onPress={() => props.store.setCode(null)}>Bot</Button>
-          <Button testID="mode-code" size="sm" variant={props.store.code() ? "outline" : "ghost"}
-            disabled={!currentRepository(props.store) || !props.origin}
-            onPress={() => {
-              const repositoryId = currentRepository(props.store);
-              if (repositoryId && !props.store.code()) props.store.setCode({ repositoryId, binding: null });
-            }}>Code</Button>
-        </View>
-        <Button
-          testID="header-refresh"
-          variant="outline"
-          size="sm"
-          loading={props.store.refreshing()}
-          disabled={props.origin === null}
-          onPress={props.onRefresh}
-        >
-          <If when={!props.store.refreshing()}>
-            <Icon name="refresh-cw" />
-          </If>
-          {t("status.refresh")}
-        </Button>
+        <SegmentedControl<"bot" | "code">
+          value={props.store.code() ? "code" : "bot"}
+          options={[
+            { value: "bot", label: "Bot", testID: "mode-bot" },
+            { value: "code", label: "Code", testID: "mode-code", off: !currentRepository(props.store) || !props.origin },
+          ]}
+          onPick={(mode) => {
+            if (mode === "bot") return props.store.setCode(null);
+            const repositoryId = currentRepository(props.store);
+            if (repositoryId && !props.store.code()) props.store.setCode({ repositoryId, binding: null });
+          }}
+        />
+        <Tooltip content={t("status.refresh")} placement="bottom">
+          <Button
+            testID="header-refresh"
+            variant="ghost"
+            size="icon-sm"
+            accessibilityLabel={t("status.refresh")}
+            loading={props.store.refreshing()}
+            disabled={props.origin === null}
+            onPress={props.onRefresh}
+          >
+            <If when={!props.store.refreshing()}>
+              <Icon name="refresh-cw" class="text-muted-foreground" />
+            </If>
+          </Button>
+        </Tooltip>
       </View>
     </TitleBar>
   );
