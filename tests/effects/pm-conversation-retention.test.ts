@@ -83,22 +83,64 @@ test('retains exact completed evidence and source while removing only eligible t
   } finally { reopened.close(); rmSync(directory,{recursive:true,force:true}); }
 });
 
-test('approval-linked completion remains retained even after native callback is confirmed', () => {
-  const store = new MailboxStore(':memory:');
-  const s = scope('101');
+test('resolved approval keeps its separate receipt while eligible duplicate typed chat expires', () => {
+  const directory=mkdtempSync(join(tmpdir(),'rh-approval-retention-'));
+  const path=join(directory,'mail.sqlite');
+  const s=scope('101');
+  const store=new MailboxStore(path);
+  const payload=canonicalize({text:'duplicate old typed prompt',quotes:['feature:example']});
+  const result:PmInputSettlement={...completed,reply:'duplicate old typed reply'};
+  const row=claim(store,s,old,payload);
+  const relay=randomUUID(),digest=sha256Prefixed('Read fixture');
+  const target={relay_id:relay,attempt_id:row.attempt_id!,native_seq:1,action_sha256:digest,decision:'reject' as const};
+  const offer={harness:'codex',model:'fixture',native_session_sha256:sha256Prefixed('session'),
+    native_request_sha256:sha256Prefixed('request'),native_seq:1,action_sha256:digest,title:'Fixture',details:'Read fixture',decisions:['reject' as const]};
+  expect(store.openPmApproval(row,relay,offer,old)?.state).toBe('pending');
+  expect(store.decidePmApproval(s,target,old)?.state).toBe('deciding');
+  const answered=store.finishPmApproval(relay,2)!;
+  expect(answered.state).toBe('answered');
+  expect(store.settlePmInput(s,row.request_id,row.attempt_id!,result,old)).toBe(true);
+  const expired=claim(store,s);
+  const expiredRelay=randomUUID();
+  expect(store.openPmApproval(expired,expiredRelay,offer,old)?.state).toBe('pending');
+  expect(store.expirePmApproval(expiredRelay)?.state).toBe('expired');
+  expect(store.settlePmInput(s,expired.request_id,expired.attempt_id!,completed,old)).toBe(true);
+  const mismatched=claim(store,s);
+  const mismatchedRelay=randomUUID();
+  expect(store.openPmApproval(mismatched,mismatchedRelay,offer,old)?.state).toBe('pending');
+  expect(store.decidePmApproval(s,{...target,relay_id:mismatchedRelay,attempt_id:mismatched.attempt_id!},old)?.state).toBe('deciding');
+  expect(store.finishPmApproval(mismatchedRelay,2)?.state).toBe('answered');
+  expect(store.settlePmInput(s,mismatched.request_id,mismatched.attempt_id!,completed,old)).toBe(true);
+  store.close();
+  const raw=new Database(path);
+  const approvalBefore=raw.query('SELECT * FROM pm_native_approvals WHERE relay_id=?').get(relay);
+  raw.query('UPDATE pm_native_approvals SET attempt_id=? WHERE relay_id=?').run(randomUUID(),mismatchedRelay);
+  raw.close();
+  const reopened=new MailboxStore(path);
   try {
-    const row = claim(store,s);
-    const relay = randomUUID(), digest = sha256Prefixed('Read fixture');
-    const opened = store.openPmApproval(row,relay,{harness:'codex',model:'fixture',native_session_sha256:sha256Prefixed('session'),
-      native_request_sha256:sha256Prefixed('request'),native_seq:1,action_sha256:digest,title:'Fixture',details:'Read fixture',decisions:['reject']},old)!;
-    expect(opened.state).toBe('pending');
-    expect(store.decidePmApproval(s,{relay_id:relay,attempt_id:row.attempt_id!,native_seq:1,action_sha256:digest,decision:'reject'},old)?.state).toBe('deciding');
-    expect(store.finishPmApproval(relay,2)?.state).toBe('answered');
-    expect(store.settlePmInput(s,row.request_id,row.attempt_id!,completed,old)).toBe(true);
-    expect(store.retirePmConversation(now)).toBe(0);
-    expect(store.readPmInput(s,row.request_id)?.settlement).toEqual(completed);
-    expect(store.readPmApproval(s,relay)?.state).toBe('answered');
-  } finally { store.close(); }
+    expect(reopened.retirePmConversation(now)).toBe(1);
+    expect(reopened.retirePmConversation(now)).toBe(0);
+    const view=decodePmThreadView(reopened.readPmThread(s,null))!;
+    const retired=view.entries.find(entry=>entry.receipt.request_id===row.request_id)!;
+    expect(retired).toMatchObject({source:'typed',prompt:null,quotes:['feature:example'],receipt:{settlement:{state:'completed',reply:null,retired_at:now}}});
+    expect(reopened.readPmApproval(s,relay)).toEqual(answered);
+    expect(reopened.readPmInput(s,expired.request_id)?.settlement).toEqual(completed);
+    expect(reopened.readPmInput(s,mismatched.request_id)?.settlement).toEqual(completed);
+    expect(reopened.acceptPmInput(s,row.request_id,payload,now)).toEqual(retired.receipt);
+    expect(reopened.acceptPmInput(s,row.request_id,typed,now)).toBeNull();
+    expect(reopened.settlePmInput(s,row.request_id,row.attempt_id!,result,now)).toBe(true);
+    expect(reopened.settlePmInput(s,row.request_id,row.attempt_id!,{...result,reply:'changed'},now)).toBe(false);
+    expect(reopened.decidePmApproval(s,target,now)).toBeNull();
+    expect(reopened.finishPmApproval(relay,3)).toBeNull();
+  } finally {reopened.close();}
+  const after=new Database(path);
+  try {
+    expect(after.query('SELECT * FROM pm_native_approvals WHERE relay_id=?').get(relay)).toEqual(approvalBefore);
+    const saved=after.query<{payload:string|null;settlement_json:string;retired_settlement_sha256:string},[string]>('SELECT payload,settlement_json,retired_settlement_sha256 FROM pm_inputs WHERE request_id=?').get(row.request_id)!;
+    expect(saved.payload).toBeNull();
+    expect(saved.settlement_json).not.toContain('duplicate old typed reply');
+    expect(saved.retired_settlement_sha256).toBe(sha256Prefixed(canonicalize(result)));
+  } finally {after.close();rmSync(directory,{recursive:true,force:true});}
 });
 
 test('linked mail must be processed; mail body and provenance stay intact', () => {

@@ -1085,7 +1085,7 @@ export class MailboxStore {
       const rows = this.db.query<PmInputRow, [string, string]>(`SELECT p.* FROM pm_inputs p
         WHERE p.state='completed' AND p.retired_settlement_sha256 IS NULL AND p.payload IS NOT NULL
         AND p.created_at<? AND p.settled_at<?
-        AND NOT EXISTS (SELECT 1 FROM pm_native_approvals a WHERE a.repository_id=p.repository_id AND a.input_request_id=p.request_id)
+        AND NOT EXISTS (SELECT 1 FROM pm_native_approvals a WHERE a.repository_id=p.repository_id AND a.input_request_id=p.request_id AND a.state!='answered')
         AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.recipient_kind='pm_inbox' AND m.recipient_repository_id=p.repository_id AND m.pm_input_request_id=p.request_id AND m.state!='processed')`).all(cutoff, cutoff);
       let retired = 0;
       for (const row of rows) {
@@ -1109,6 +1109,23 @@ export class MailboxStore {
         if (!mail && !decodePmGoalInput(payload) && !decodePmNoteInput(payload) && !decodePmWorkInput(payload)) {
           if (!isRecord(payload)) continue;
           try { typedQuotes = canonicalize(decodePmChatMessage(payload).quotes); } catch { continue; }
+        }
+        const approvals = this.db.query<PmApprovalRow,[string,string]>(
+          'SELECT * FROM pm_native_approvals WHERE repository_id=? AND input_request_id=?'
+        ).all(row.repository_id,row.request_id);
+        // Resolved native approvals have their own immutable receipt. Only the duplicate typed chat may expire.
+        if (approvals.length > 0) {
+          if (typedQuotes === null) continue;
+          try {
+            if (!approvals.every(approval => {
+              const receipt = pmApprovalReceipt(approval);
+              return samePmScope(approval,row) && approval.attempt_id === row.attempt_id
+                && receipt.state === 'answered' && receipt.decided_at !== null
+                && Date.parse(receipt.created_at) >= Date.parse(row.created_at)
+                && Date.parse(receipt.decided_at) >= Date.parse(receipt.created_at)
+                && Date.parse(receipt.decided_at) <= Date.parse(row.settled_at!);
+            })) continue;
+          } catch { continue; }
         }
         const {brain_fallback: _operationalFallback, ...retained} = settlement;
         const changes = this.db.query<null, [string | null, string | null, string, string, number]>(`UPDATE pm_inputs SET payload=?,retired_typed_quotes_json=?,

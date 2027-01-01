@@ -401,6 +401,41 @@ global package.
 | `command_environment_undeclared` | A command has no declared environment (`local`, `cloud`, or `both`). | Declare the command environment at its Commander registration site. |
 | `candidate_request_protocol_retired` | An older parent sent a protocol 1 candidate request. | `bun add -g repo-harness@<version> --no-cache && rh update` |
 
+## Project PM cutover from a native orchestrator
+
+The logical project PM replaces the old native coordinator; it does not resume
+that coordinator's session. A clean project with no active legacy assignment or
+outstanding mail can activate its PM inbox automatically once configured. An
+existing project may need reconciliation before activation.
+
+Before changing the project PM, the owner should pause new coordinator dispatch
+and check actual open issues, PR heads, ongoing workers and unresolved effects.
+Keep the old private mailbox, worktrees and uncommitted changes intact. In a
+still-current, bound legacy orchestrator seat, inspect its own messages with
+`rh mail read --all --json` or `rh mail read <message-id>`. Receipt, processing
+and completion are separate: acknowledge only actual receipt, and mark processed
+only after the action or its outcome has genuinely been handled and verified.
+Do not replay an uncertain effect or copy old messages into the new inbox.
+If the old seat is no longer bound, a worker question or approval is unresolved,
+or the actual outcome cannot be reconciled, stop and retain the evidence.
+
+Verify independently that the exact legacy owning-machine process has exited;
+an empty mailbox or a changed seat configuration does not prove process
+reclamation. Configure the logical PM in the project's settings and observe the
+mailbox route. A `legacy_reconciliation_pending` route reports the active legacy
+assignment, queued messages or acknowledged-but-unprocessed messages. A
+`identity_mismatch` means the existing route belongs to a different registered
+checkout. Neither status is a successful transition.
+
+This build has no supported final retirement operation for a remaining active
+legacy orchestrator assignment. Stopping its process alone may leave that
+record active. If it or any unreconciled message remains, the existing project
+cutover is blocked; retain the records and bring the exact status to the
+maintainer. Do not replace the old seat just to clear the record, edit the
+database, manufacture acknowledgements, or reinstall to erase it. There is no
+bulk history migration or automatic replay. The pending existing-project
+acceptance is separate from new-project activation.
+
 ## Oldest Direct Upgrade
 
 0.38.0 is the oldest installation that this package upgrades directly. An
