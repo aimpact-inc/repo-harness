@@ -2,7 +2,7 @@
 
 > **Captured**: 2026-08-03, after a dual-track review (independent Codex report + a Claude-side blind track: two read-only exploration passes plus one high-effort judgment pass that never saw the Codex report; every load-bearing citation below was re-verified in session).
 >
-> **Source**: [huangruiteng/loopx](https://github.com/huangruiteng/loopx) at commit `91d8ed06cd3bd21df4e97a5f3db71791b7226206`, local checkout `/Users/kito/Projects/loopx` (clean worktree).
+> **Source**: [huangruiteng/loopx](https://github.com/huangruiteng/loopx) at commit `91d8ed06cd3bd21df4e97a5f3db71791b7226206`.
 >
 > **Repo baseline**: `5d6a9e411390ffc971acfb4097d70abc80ef3156` (`main`)
 >
