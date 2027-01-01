@@ -23,8 +23,7 @@ Continue with the issue. Do not create the file unless the owner or the PM asks.
    that the issue names, in `docs/architecture/archimap.html` and their
    capability documents; the ADRs of these modules; the open entries of the
    whiteboard that touch the feature.
-4. A feature without scenarios is not ready. Propose scenarios to the PM and
-   wait for the decision. Work that does not depend on them can continue.
+4. When the feature needs an acceptance scenario or a clarification, propose it to the PM. Do not invent missing intent or introduce a checklist for work that already has sufficient evidence.
 
 ## Who writes what
 
@@ -42,10 +41,8 @@ has it, and cite the decision in the pull request.
 
 ## Finish
 
-1. Write one test for each scenario. Name the feature id and the scenario in
-   the test or in the pull request.
-2. A different agent checks each scenario in the real application. The agent
-   that wrote the code does not accept its own work.
+1. Verify the affected behavior with evidence appropriate to its risk. Cite stable feature/scenario IDs and exact tested source; a paper journey is not real-app acceptance.
+2. Use independent real-app checks when they add actual evidence. Do not impose a fixed number of reviewers or tests.
 3. When a module boundary changed, update the architecture model.
 4. Do not write a state. It follows from the merge and the release.
 
@@ -58,3 +55,27 @@ change a scenario to make work pass.
 ## Run a user journey
 
 Read `references/journey.md` before a run on paper or in the application.
+
+
+## PM authoring
+
+Load only the relevant branch and its owner-approved goal. Use the existing
+reference for the one canonical v2 tree. Rename or rearrange without changing
+IDs, effective release package, active journeys or acceptance semantics.
+Material behavior changes need the owner's decision, and a new distinct outcome
+gets a new ID. Retire an entire branch when direction changes, preserving the
+actual reason and source; only record removal after it happened. Explicit prune
+and historical replacement references point to the exact old tree commit.
+Do not keep a compatibility alias or repeat Git history in another file.
+
+Delivery state is not acceptance. Verify the actual recorded run against the
+scenario and behavior revision and tested implementation before claiming
+acceptance. An unresolved reference remains unverified; paper evidence can
+inform a proposal but cannot establish real application success.
+
+Author a proposal on the observed exact tree source using existing scoped Git
+change and owner acceptance, not a new automatic merge mechanism. Use the optional
+transition check in the existing reference to validate the proposal against its
+exact local base without granting authority. The future
+logical PM writer must use its exact project authority and proposal transition
+validator; this skill itself grants neither write access nor publication.

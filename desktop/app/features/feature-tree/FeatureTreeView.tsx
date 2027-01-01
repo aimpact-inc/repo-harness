@@ -38,6 +38,7 @@ interface StatePart {
 }
 /** The state of a lowest feature, or how many features below a box are in each state. A cancelled one is not part of the product. */
 export function stateParts(node: TreeNode): readonly StatePart[] {
+  if (node.cancelled !== null) return [{ state: "cancelled", text: stateName("cancelled") }];
   if ("state" in node && node.state !== null) return [{ state: node.state, text: node.released === true && node.state !== "shipped" ? t("features.released-iteration", { state: stateName(node.state) }) : stateName(node.state) }];
   const sums = sumStates(node.features);
   return FEATURE_STATES.filter((state) => state !== "cancelled" && sums[state] > 0).map((state) => ({ state, text: `${stateName(state)} ${sums[state]}` }));
@@ -65,7 +66,7 @@ function BoxView(props: { readonly own: TreeBox; readonly quoted: boolean }) {
   const node = () => (props.own.box.kind === "node" ? props.own.box : null);
   const gone = () => {
     const own = node()?.node;
-    return own !== undefined && "state" in own && own.state === "cancelled";
+    return own !== undefined && own.cancelled !== null;
   };
   const open = () => "open" in props.own.box && props.own.box.open;
   return (
@@ -278,7 +279,7 @@ export function FeatureTreeView(props: Omit<TreeProps, "needs"> & { readonly tre
 
 /** The totals of the product, for the row above the tree. */
 export function FeatureTotals(props: { readonly tree: FeatureTreeRead | null }) {
-  const sums = () => (props.tree?.state === "ok" ? sumStates(props.tree.value.needs.flatMap((need) => need.features)) : null);
+  const sums = () => (props.tree?.state === "ok" ? sumStates(props.tree.value.needs) : null);
   return (
     <If when={sums()}>
       {(own) => (
@@ -318,18 +319,25 @@ export function FeatureQuote(props: { readonly id: string; readonly tree: Featur
                 {(part) => <Text class={cn("text-xs", STATE_TEXT[part().state])}>{part().text}</Text>}
               </Each>
             </View>
-            <If when={feature()?.cancelled}>
+            <If when={found()?.node.cancelled}>
               {(why) => (
-                <Text class="text-sm text-foreground">
-                  {[why().reason, ...(why().removed_by === null ? [] : [t("features.removed-by", { pr: String(why().removed_by) })]), ...(why().look_again === null ? [] : [t("features.again", { text: why().look_again! })])].join(" ")}
-                </Text>
+                <View class="gap-0.5">
+                  <Text class="text-sm text-foreground">
+                    {[why().reason, ...(why().removed_by === null ? [] : [t("features.removed-by", { pr: String(why().removed_by) })]), ...(why().look_again === null ? [] : [t("features.again", { text: why().look_again! })])].join(" ")}
+                  </Text>
+                  <If when={why().disposition}>{value => <Text class="text-xs text-muted-foreground">{t("features.disposition", {value:value()})}</Text>}</If>
+                  <If when={why().source}>{value => <Text class="text-xs text-muted-foreground">{t("features.source", {value:value()})}</Text>}</If>
+                </View>
               )}
             </If>
+            <Each of={[...(own().node.replaces)]} key={ref => ref.id}>
+              {ref => <Text class="text-xs text-muted-foreground">{t("features.replaces", {id:ref().id, at:ref().at})}</Text>}
+            </Each>
             <If when={feature()?.story}>{(story) => <Text class="text-sm text-foreground">{story()}</Text>}</If>
             <If when={(feature()?.scenarios.length ?? 0) > 0}>
               <Text class="text-xs font-semibold text-strong">{t("features.done")}</Text>
             </If>
-            <Each of={[...(feature()?.scenarios ?? [])]} key={(scenario) => scenario.name}>
+            <Each of={[...(feature()?.scenarios ?? [])]} key={(scenario) => scenario.id}>
               {(scenario) => (
                 <View class="gap-0.5">
                   <Text class="text-sm font-medium text-strong">{scenario().name}</Text>
@@ -338,6 +346,14 @@ export function FeatureQuote(props: { readonly id: string; readonly tree: Featur
                   </Each>
                 </View>
               )}
+            </Each>
+            <Each of={[...(feature()?.evidence ?? [])]} key={ref => JSON.stringify(ref)}>
+              {ref => <View class="gap-0.5">
+                <Text class="text-xs text-muted-foreground">{t("features.evidence.ref", {scenario:ref().scenario, kind:ref().kind, revision:t(ref().definition_matches ? "features.evidence.match" : "features.evidence.historical")})}</Text>
+                <Text class="text-xs text-muted-foreground">{t("features.evidence.tree", {value:ref().tree_commit})}</Text>
+                <Text class="text-xs text-muted-foreground">{t("features.evidence.tested", {value:ref().tested_commit})}</Text>
+                <Text class="text-xs text-muted-foreground">{t("features.evidence.record", {value:ref().record_commit + ":" + ref().record_path})}</Text>
+              </View>}
             </Each>
             <If when={(feature()?.excludes.length ?? 0) > 0}>
               <Text class="text-xs text-muted-foreground">{`${t("features.excludes")}: ${feature()!.excludes.join("; ")}`}</Text>
