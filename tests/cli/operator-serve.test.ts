@@ -319,7 +319,7 @@ describe('operator serve command and HTTP boundary', () => {
     const access = mock((): never => { throw new Error('Unexpected conversation service access'); });
     const dismiss = mock(async (_id: string) => {});
     using service = spyOn(conversation, 'createOperatorConversation').mockReturnValue({
-      read: access, dismiss, prepare: access, close: async () => {},
+      read: access, observe: access, dismiss, prepare: access, close: async () => {},
     });
     const home = mkdtempSync(join(tmpdir(), 'rh-operator-dispatch-'));
     const env = { HOME: home, REPO_HARNESS_HOME: join(home, 'rh') };

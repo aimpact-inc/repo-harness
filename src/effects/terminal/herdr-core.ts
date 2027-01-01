@@ -271,7 +271,7 @@ function terminalSummary(value: unknown, isAddress = isHcAddress): HcTerminalSum
   return { address: value.address, name: optional(value, 'name', orNull(isString), `terminal ${value.address}`) ?? null, state: value.state };
 }
 
-function terminal(value: unknown): HcTerminal {
+export function decodeLocalTerminal(value: unknown): HcTerminal {
   return decodeTerminal(value, isHcAddress);
 }
 
@@ -502,13 +502,13 @@ export function hcWait(terminalAddress: string, seconds: number, options: HerdrC
 /** `hc kill`: end a repo-harness terminal's program (hangup, then escalate). Returns the terminal as hc observed it. */
 export function hcKill(terminalAddress: string, options: HerdrCoreOptions = {}): HcTerminal {
   const target = hcGet(terminalAddress, options).address;
-  return terminal(hc('kill', ['--', target], options));
+  return decodeLocalTerminal(hc('kill', ['--', target], options));
 }
 
 /** `hcKill` without blocking the event loop, for the operator. */
 export async function hcKillAsync(terminalAddress: string, options: HerdrCoreOptions = {}): Promise<HcTerminal> {
   const target = (await hcGetAsync(terminalAddress, options)).address;
-  return terminal(await invokeAsync('hc', ['kill', '--json', '--', target], options));
+  return decodeLocalTerminal(await invokeAsync('hc', ['kill', '--json', '--', target], options));
 }
 
 /** `hc rm`: remove a finished repo-harness terminal. hc refuses a live one (kind `live`). Returns the removed address. */
@@ -523,7 +523,7 @@ export function hcRm(terminalAddress: string, options: HerdrCoreOptions = {}): s
 function streamItem(line: string): HcStreamItem | null {
   const value = parseObject('hc', line);
   if (Array.isArray(value.terminals) && Number.isSafeInteger(value.seq)) {
-    return { type: 'snapshot', seq: value.seq as number, terminals: value.terminals.filter(row => !isRemoteTerminal(row)).map(terminal) };
+    return { type: 'snapshot', seq: value.seq as number, terminals: value.terminals.filter(row => !isRemoteTerminal(row)).map(decodeLocalTerminal) };
   }
   const params = value.params;
   if (value.method === 'event' && isRecord(params) && isString(params.terminal) && isRemoteHcAddress(params.terminal)) return null;
@@ -531,7 +531,7 @@ function streamItem(line: string): HcStreamItem | null {
   const seq = params.seq as number;
   if (value.method === 'heartbeat') return null;
   if (value.method === 'missed' && Array.isArray(params.terminals)) {
-    return { type: 'missed', seq, terminals: params.terminals.filter(row => !isRemoteTerminal(row)).map(terminal) };
+    return { type: 'missed', seq, terminals: params.terminals.filter(row => !isRemoteTerminal(row)).map(decodeLocalTerminal) };
   }
   if (value.method === 'event' && isString(params.terminal) && isHcAddress(params.terminal) && isString(params.type)
     && (isRecord(params.data) || (params.data === null && params.type === 'foreground'))) {
