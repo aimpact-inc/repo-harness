@@ -9,7 +9,7 @@
 import { isRecord } from '../../evidence/is-record';
 import { sha256Prefixed } from '../../evidence/sha256';
 import { modelFamily } from '../../review/model-family';
-import { hcStatusClass, isBusySeat, ISSUE_FLOW_WORKER_LIMIT, type HcStatusClass, type SeatBusyInput } from './desk';
+import { hcStatusClass, isBusySeat, type HcStatusClass, type SeatBusyInput } from './desk';
 import { GITHUB_REPOSITORY } from '../github-repository';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../google-ai-ultra-models';
 import type { ModelVendorFamily } from '../model-catalog';
@@ -192,6 +192,7 @@ export interface BuildCapacitySnapshotInput {
   readonly seats: SeatsConfigV1;
   readonly config: CapacityConfigV1;
   readonly herdr: CapacityHerdrObservationInput | null;
+  /** Explicit managed-worker capacity for this local machine; the per-parent dispatch limit is not a machine cap. */
   readonly worker_slot_limit?: number;
 }
 
@@ -434,7 +435,8 @@ export function buildCapacitySnapshot(input: BuildCapacitySnapshotInput): Capaci
   const localWorkers = rawWorkers.filter(worker => worker.machine === null);
   const localBusyWorkers = localWorkers.filter(isBusySeat).length;
   const localSlotsKnown = input.herdr?.local_inventory_complete === true && localWorkers.every(worker => worker.execution_slot !== 'unknown');
-  const slotLimit = Math.max(0, input.worker_slot_limit ?? ISSUE_FLOW_WORKER_LIMIT);
+  const slotLimit = input.worker_slot_limit !== undefined && Number.isSafeInteger(input.worker_slot_limit) && input.worker_slot_limit >= 0
+    ? input.worker_slot_limit : null;
 
   const remoteMachines: CapacityMachineV1[] = [];
   const seenRemote = new Set<string>();
@@ -455,7 +457,7 @@ export function buildCapacitySnapshot(input: BuildCapacitySnapshotInput): Capaci
       alias: localAlias,
       online: true,
       runtimes: Object.freeze(installedRuntimes),
-      free_slots: localSlotsKnown ? Math.max(0, slotLimit - localBusyWorkers) : null,
+      free_slots: localSlotsKnown && slotLimit !== null ? Math.max(0, slotLimit - localBusyWorkers) : null,
     }),
     ...remoteMachines,
   ];

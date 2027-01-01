@@ -60,7 +60,6 @@ import {
   SetupFreshness,
   SetupNotice,
 } from "../setup/SetupSections";
-import { SkillsSection } from "../setup/SkillsSection";
 
 export interface EnvironmentPageProps {
   readonly snapshot: SetupSnapshotV2 | null;
@@ -73,6 +72,9 @@ export interface EnvironmentPageProps {
   readonly staleRegistrations: number;
   readonly origin: string | null;
   readonly refreshTick: number;
+  readonly onOpenTools?: () => void;
+  /** Keep the controller and unsent input while the paired Tools view is visible. */
+  readonly visible?: boolean;
   readonly agentsForm?: AgentsSettingsForm;
   readonly seatsForm?: SeatsSettingsForm;
   readonly seatOverrides?: SeatOverridesController;
@@ -87,7 +89,6 @@ export interface EnvironmentPageProps {
 
 const DETAIL_TITLE: Readonly<Record<EnvironmentDetail, OperatorMessageKey>> = {
   seats: "console.env.seats",
-  skills: "console.env.skills",
   hooks: "console.env.hooks",
   notify: "console.env.notify",
   repository: "environment.repository",
@@ -251,6 +252,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
   );
 
   return (
+    <If when={props.visible !== false}>
     <View testID="environment-page" class="flex-1 min-h-0">
       <View class="px-8 pt-6 pb-4 gap-4">
         <View class="flex-row flex-wrap items-center gap-3">
@@ -307,6 +309,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
                 repositoryLabel={props.repository?.label ?? null}
                 staleRegistrations={props.staleRegistrations}
                 onOpen={(next) => detail.set(next)}
+                onOpenTools={props.onOpenTools}
               />
             </EnvironmentPanel>
           </If>
@@ -322,13 +325,6 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
               />
               <FleetCard setup={setup()} />
               <QuotaSectionCard quota={quota} />
-            </EnvironmentPanel>
-          </If>
-
-          <If when={detail() === "skills"}>
-            <EnvironmentPanel id="skills">
-              {notice("sparkles")}
-              <SkillsSection setup={setup()} repair={repair} />
             </EnvironmentPanel>
           </If>
 
@@ -389,5 +385,6 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
         </If>
       </View>
     </View>
+    </If>
   );
 }

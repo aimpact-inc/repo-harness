@@ -331,6 +331,25 @@ describe('capacity snapshot (#3976)', () => {
     expect(snapshot.machines[0]?.free_slots).toBe(freeSlots);
   });
 
+  test('a complete local inventory without an explicit managed-machine cap cannot report free slots', async () => {
+    const observedAt = '2026-12-05T10:00:00.000Z';
+    const env = scratchHome({}).env;
+    const worker = {machine:null,space_name:null,space_id:null,issue:'3976',status:'working',status_ms:null,address:'t1',repository_id:'42'};
+    const collect = (worker_slot_limit?:number) => collectLocalCapacitySnapshot(decodeCapacityConfig(undefined),{
+      env, now:()=>Date.parse(observedAt),read_quota:async()=>sampleQuotaReport(observedAt),collect_runtime_probes:sampleProbes,
+      read_herdr:()=>({local_inventory_complete:true,machines:[],workers:[worker]}),
+      read_execution_slots:()=>({status:'observed',slots:[]}),
+      ...(worker_slot_limit===undefined?{}:{worker_slot_limit}),
+    });
+    const observed = await collect();
+    expect(observed.machines[0]?.free_slots).toBeNull();
+    expect(observed.active_workers).toHaveLength(1);
+    expect((await collect(3)).machines[0]?.free_slots).toBe(2);
+    expect((await collect(0)).machines[0]?.free_slots).toBe(0);
+    expect((await collect(-1)).machines[0]?.free_slots).toBeNull();
+    expect((await collect(2.5)).machines[0]?.free_slots).toBeNull();
+  });
+
   test('manual and scheduled publish count idle workers with leases under the current seat binding', async () => {
     const { root, home, env } = scratchHome({ capacity: { repository: 'owner/control', issue: 1 } });
     const { directory, databasePath } = mailboxServicePaths(env);

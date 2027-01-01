@@ -13,7 +13,7 @@ import { StatusMark, type StatusTone } from "../../components/StatusMark";
 import { ToolGroup } from "../../components/ToolGroup";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Badge, Card, Collapsible, CollapsibleTrigger } from "../../ui";
-import { CheckRow, hostName, Row, SectionHeading, type CheckRepair } from "./SetupParts";
+import { hostName, Row, SectionHeading } from "./SetupParts";
 import { judgedSkillHosts, orderSkills, skillAbnormal, skillCell, type SkillCell } from "./setup-api";
 
 const SKILL_CELL: Readonly<
@@ -33,8 +33,6 @@ const SKILL_CELL: Readonly<
   not_judged: { key: "setup.skillState.notJudged", tone: "muted" },
 };
 
-/** The checks that judge the installed skills; each carries its own repair command. */
-const SKILL_CHECKS = ["doctor.skill-projection", "doctor.antigravity-skills"];
 const skillOwners = new Map(skillManifest.packages.map((pkg) => [pkg.name, pkg.owner]));
 
 /** The abnormal states of one skill in words, hosts in the same state on one line. */
@@ -139,7 +137,7 @@ function NativeTools(props: { readonly tools: SetupNativeTools }) {
 }
 
 /** The repo-harness skills on each host, the other skills in the host roots and the recommended skills. */
-export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null; readonly repair?: CheckRepair }) {
+export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null }) {
   return (
     <View class="gap-4">
       <If when={props.setup}>
@@ -165,14 +163,6 @@ export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null; r
                     </If>
                   }
                 />
-                <View>
-                  <Each
-                    of={setup().checks.filter((check) => SKILL_CHECKS.includes(check.id))}
-                    key={(check) => check.id}
-                  >
-                    {(check) => <CheckRow check={check()} repair={props.repair} />}
-                  </Each>
-                </View>
                 <If
                   when={skills().length > 0}
                   else={<Text class="text-sm text-muted-foreground">{t("setup.skills.empty")}</Text>}
