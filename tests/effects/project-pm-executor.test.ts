@@ -1,4 +1,6 @@
-import { readOperatorAuditRecords,operatorAuditPath,operatorStateDir } from '../../src/effects/operator/write-audit';
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
+import { readOperatorAuditRecords } from '../helpers/read-operator-audit';
+import { operatorAuditPath,operatorStateDir } from '../../src/effects/operator/write-audit';
 import { runOperatorWrite } from '../../src/effects/operator/write-run';
 import { pmToolTarget } from '../../src/effects/operator/pm-tool-audit';
 import { openAskQuestion } from '../../src/effects/board/attention-inbox/ask-question';
@@ -42,6 +44,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
   delete env.REPO_HARNESS_HOME;
+  activateFreshAuditFixture(env);
   const path = join(home, 'project'), foreign = join(home, 'foreign');
   const databasePath=durable?join(home,'mailbox.sqlite'):':memory:';
   const store = new MailboxStore(databasePath);

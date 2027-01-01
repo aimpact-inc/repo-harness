@@ -1,3 +1,5 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
+import { readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -15,7 +17,7 @@ import { MailboxStore, type MailboxAssignmentTarget } from '../../src/effects/bo
 import type { ConversationPorts } from '../../src/effects/operator/conversation';
 import { CONVERSATION_SESSION_READS } from '../../src/effects/operator/conversation-session';
 import { createOperatorConversationRoute } from '../../src/effects/operator/conversation-route';
-import { operatorAuditPath, readOperatorAuditRecords } from '../../src/effects/operator/write-audit';
+import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { OPERATOR_WRITE_BODY_MAX_BYTES, OPERATOR_WRITE_TOKEN_HEADER } from '../../src/effects/operator/write-channel';
 import * as herdr from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
@@ -56,6 +58,7 @@ afterEach(async () => {
 function fixture(maxConcurrency = 2, timeoutMs = 3000) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'd1-operator-')));
   const env: NodeJS.ProcessEnv = { HOME: home, REPO_HARNESS_HOME: join(home, 'rh') };
+  activateFreshAuditFixture(env);
   const root = join(home, 'private-checkout');
   mkdirSync(join(root, '.git'), { recursive: true });
   const state = {

@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture,readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { publicEnvironmentChatText, localEnvironmentChatText } from '../../src/core/security/chat-text';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -675,6 +676,7 @@ async function startChat(script: Script, enabled: readonly string[] = ['claude']
   const ran: (readonly string[])[] = [];
   const fake = fakeClaude(harnessHome, script);
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, 'custom-claude'), REPO_HARNESS_HOME: harnessHome };
+  activateFreshAuditFixture(env);
   const port: EnvironmentChatRuntimePort = {
     open: async (_runtime, options) => {
       opened.push(options);
@@ -775,8 +777,8 @@ describe('environment chat routes', () => {
     expect(options!.launchArgs).toEqual(environmentChatClaudeLaunchArgs());
     expect(options!.cwd.startsWith(join(h.harnessHome, 'operator', 'environment-chat'))).toBe(true);
 
-    const audit = readFileSync(operatorAuditPath({ HOME: h.home, REPO_HARNESS_HOME: h.harnessHome }), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(audit.map(entry => [entry.phase, entry.operation ?? entry.status])).toEqual([['intent', 'environment_chat_message'], ['result', 202]]);
+    const audit = readOperatorAuditRecords(operatorAuditPath({ HOME: h.home, REPO_HARNESS_HOME: h.harnessHome }));
+    expect(audit.map(entry => [entry.phase, entry.phase==='intent'?entry.operation:entry.status])).toEqual([['intent', 'environment_chat_message'], ['result', 202]]);
   });
 
   test('one session runs one turn: a second message answers 409 turn_active; abort ends the turn aborted and keeps the session', async () => {
@@ -1096,7 +1098,7 @@ describe('environment chat routes', () => {
     expect(replaced.thread).not.toBe(identity.thread);
     expect(h.opened).toHaveLength(0);
     expect(h.ran).toHaveLength(0);
-    expect(existsSync(operatorAuditPath({HOME:h.home,REPO_HARNESS_HOME:h.harnessHome}))).toBe(false);
+    expect(readOperatorAuditRecords(operatorAuditPath({HOME:h.home,REPO_HARNESS_HOME:h.harnessHome}))).toEqual([]);
     expect(()=>decodeEnvironmentChatHistory({protocol:1,kind:'repo-harness.environment-chat-history',complete:true,
       sessions:[{session_id:sid,runtime:'claude',prompt:'not allowed'}]})).toThrow('environment_chat_invalid');
   });

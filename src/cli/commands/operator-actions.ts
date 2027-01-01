@@ -10,6 +10,8 @@ import { readRecordedInstallState } from '../../effects/host-config/install-stat
 import { PACKAGE_ROOT } from '../installer/package-root';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
 import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects/host-config/gate';
+import { activateAuditSqlite } from '../../effects/operator/operator-audit-sqlite';
+import { operatorAuditPathIn, prepareOperatorStateDir } from '../../effects/operator/write-audit';
 import { OperatorWriteRefusal, runOperatorWrite } from '../../effects/operator/write-run';
 import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
@@ -353,3 +355,11 @@ async function runPmConfig(raw:Common,file?:string) {
 }
 export const pmConfigRead=(raw:Common)=>runPmConfig(raw);
 export const pmConfigApply=(file:string,raw:Common)=>runPmConfig(raw,file);
+
+/** Explicit local owner maintenance; no background auto-import or bypass. */
+export function auditActivate(raw:{attestAllOldWritersStopped?:boolean;attestNewAccountNoPriorAudit?:boolean}):void {
+  if(raw.attestAllOldWritersStopped!==true) throw new OperatorArgumentError('Offline owner attestation is required');
+  const path=operatorAuditPathIn(prepareOperatorStateDir());
+  const receipt=activateAuditSqlite(path,true,raw.attestNewAccountNoPriorAudit===true);
+  process.stdout.write(JSON.stringify({ok:true,...receipt})+'\n');
+}

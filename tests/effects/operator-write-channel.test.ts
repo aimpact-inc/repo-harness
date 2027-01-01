@@ -1,7 +1,8 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
+import { readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import * as fs from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,9 @@ import { PassThrough } from 'node:stream';
 import * as atomicAppend from '../../src/effects/atomic-append';
 import { acquireExclusiveDirectoryLock } from '../../src/effects/locking/exclusive-directory-lock';
 import { OPERATOR_ROUTES, OperatorServerError, startOperatorServer, type OperatorRouteV1, type OperatorServerHandle } from '../../src/effects/operator/server';
-import { operatorAuditPath } from '../../src/effects/operator/write-audit';
+import { operatorAuditPath,operatorAuditPathIn,prepareOperatorStateDir } from '../../src/effects/operator/write-audit';
+import { Database } from 'bun:sqlite';
+
 import { handleOperatorWrite, OPERATOR_WRITE_TOKEN_HEADER, type OperatorWriteRoute } from '../../src/effects/operator/write-channel';
 import { OperatorWriteRefusal, runOperatorWrite } from '../../src/effects/operator/write-run';
 
@@ -28,7 +31,7 @@ interface Harness {
   writeToken: string;
   release: () => void;
   /** The audit log as it stood when `break_result_audit` replaced it. */
-  auditAtBreak: string;
+  auditAtBreak: Buffer;
 }
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -61,7 +64,7 @@ function echoRoute(harness: () => Harness): OperatorWriteRoute {
           if (mode === 'break_result_audit') {
             // The action has run; now the result record cannot be appended.
             const audit = operatorAuditPath(current.env);
-            current.auditAtBreak = readFileSync(audit, 'utf-8');
+            current.auditAtBreak = readFileSync(audit);
             rmSync(audit);
             mkdirSync(audit);
           }
@@ -75,16 +78,17 @@ function echoRoute(harness: () => Harness): OperatorWriteRoute {
   };
 }
 
-async function startHarness(homeOf: () => string = () => mkdtempSync(join(tmpdir(), 'repo-harness-operator-write-'))): Promise<Harness> {
+async function startHarness(homeOf: () => string = () => mkdtempSync(join(tmpdir(), 'repo-harness-operator-write-')), activate = true): Promise<Harness> {
   const home = homeOf();
   let current: Harness | null = null;
   const env = { REPO_HARNESS_HOME: home };
+  if(activate)activateFreshAuditFixture(env);
   const server = await startOperatorServer({
     port: 0, env,
     route_inventory: [...OPERATOR_ROUTES, ECHO_INVENTORY],
     write_routes: [echoRoute(() => current!)],
   });
-  current = { server, env, home, executions: [], writeToken: server.write_token, release: () => {}, auditAtBreak: '' };
+  current = { server, env, home, executions: [], writeToken: server.write_token, release: () => {}, auditAtBreak: Buffer.alloc(0) };
   cleanups.push(async () => {
     current!.release();
     await server.close();
@@ -116,7 +120,7 @@ function post(harness: Harness, body: unknown, overrides: Record<string, string 
 function auditRecords(harness: Harness): Record<string, unknown>[] {
   const path = operatorAuditPath(harness.env);
   if (!existsSync(path)) return [];
-  return readFileSync(path, 'utf-8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+  return readOperatorAuditRecords(path) as unknown as Record<string,unknown>[];
 }
 
 describe('operator write channel', () => {
@@ -275,6 +279,7 @@ describe('operator write channel', () => {
 
   test('an unwritable intent record stops the action before it runs', async () => {
     const harness = await startHarness();
+    rmSync(operatorAuditPath(harness.env));
     mkdirSync(operatorAuditPath(harness.env), { recursive: true });
     const response = await post(harness, { request_id: randomUUID(), mode: 'ok', value: 'v1' });
     expect(response.status).toBe(503);
@@ -401,28 +406,29 @@ describe('operator write channel', () => {
     expect(cliSource).not.toMatch(/write_routes|route_inventory/u);
   });
 
-  test('a short audit write is not taken as a written intent record', async () => {
+  test('a failed SQLite intent insertion never runs the action or leaves an intent', async () => {
     const harness = await startHarness();
-    const original = fs.writeSync;
-    const spy = spyOn(fs, 'writeSync').mockImplementation(((fd: number, data: string) => original(fd, data.slice(0, 10))) as typeof fs.writeSync);
+    const dbPath=operatorAuditPathIn(prepareOperatorStateDir(harness.env));
+
+    const db=new Database(dbPath,{create:false});
     try {
-      const response = await post(harness, { request_id: randomUUID(), mode: 'ok', value: 'v1' });
+      db.exec("CREATE TRIGGER reject_intent BEFORE INSERT ON audit_request BEGIN SELECT RAISE(ABORT,'fault'); END;");
+      const response=await post(harness,{request_id:randomUUID(),mode:'ok',value:'v1'});
       expect(response.status).toBe(503);
       expect((await response.json()).error.code).toBe('audit_unavailable');
-    } finally {
-      spy.mockRestore();
-    }
-    expect(harness.executions).toEqual([]);
-    // The torn tail is cut, so the next write still finds a readable log.
-    expect(auditRecords(harness)).toEqual([]);
-    expect((await post(harness, { request_id: randomUUID(), mode: 'ok', value: 'v2' })).status).toBe(200);
+      expect(harness.executions).toEqual([]);
+      expect(auditRecords(harness)).toEqual([]);
+      db.exec('DROP TRIGGER reject_intent');
+      expect((await post(harness,{request_id:randomUUID(),mode:'ok',value:'v2'})).status).toBe(200);
+    } finally {db.close();}
   });
 
   test('a symlinked operator directory still audits, runs once and replays', async () => {
-    const harness = await startHarness();
+    const harness = await startHarness(undefined,false);
     const realDir = mkdtempSync(join(tmpdir(), 'repo-harness-operator-real-'));
     cleanups.push(() => rmSync(realDir, { recursive: true, force: true }));
     symlinkSync(realDir, join(harness.home, 'operator'));
+    activateFreshAuditFixture(harness.env);
     const requestId = randomUUID();
     const first = await post(harness, { request_id: requestId, mode: 'ok', value: 'v1' });
     expect(first.status).toBe(200);
@@ -503,7 +509,7 @@ describe('operator write channel', () => {
   });
 
   test('a new audit log and state directory are made durable before the action runs', async () => {
-    const harness = await startHarness();
+    const harness = await startHarness(undefined,false);
     const events: string[] = [];
     const original = atomicAppend.syncDirectoryDurably;
     const spy = spyOn(atomicAppend, 'syncDirectoryDurably').mockImplementation((path: string) => {
@@ -514,12 +520,16 @@ describe('operator write channel', () => {
     const push = executions.push.bind(executions);
     executions.push = (...values: string[]) => { events.push(...values.map(value => `execute:${value}`)); return push(...values); };
     try {
+      activateFreshAuditFixture(harness.env);
       expect((await post(harness, { request_id: randomUUID(), mode: 'ok', value: 'first' })).status).toBe(200);
       expect((await post(harness, { request_id: randomUUID(), mode: 'ok', value: 'second' })).status).toBe(200);
     } finally {
       spy.mockRestore();
     }
     const operatorDir = join(harness.home, 'operator');
-    expect(events).toEqual([`sync:${harness.home}`, `sync:${operatorDir}`, 'execute:first', 'execute:second']);
+    expect(events.slice(-2)).toEqual(['execute:first','execute:second']);
+    expect(events.slice(0,-2)).toContain(`sync:${harness.home}`);
+    expect(events.slice(0,-2)).toContain(`sync:${operatorDir}`);
+    expect(events.slice(0,-2).every(event=>event.startsWith('sync:'))).toBe(true);
   });
 });

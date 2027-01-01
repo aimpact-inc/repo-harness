@@ -1,7 +1,8 @@
 import type { PmDispatchClaimProof } from '../../core/board/mailbox';
 import { isRecord } from '../../core/evidence/is-record';
 import { isPrivateBoardText, isPublicPmText } from '../../core/security/public-board-text';
-import { operatorAuditPath, readOperatorAuditRecords, type OperatorWriteIntentRecordV1, type OperatorWriteResultRecordV1 } from './write-audit';
+import { operatorAuditPath } from './write-audit';
+import { readSqlitePmAuditScope } from './operator-audit-sqlite';
 
 /** Existing operator audit receipts, scoped to the exact PM attempt. No second ledger. */
 export type PmToolEffects =
@@ -17,33 +18,14 @@ export function pmToolReference(value: unknown, github: string): value is string
   return value.toLowerCase().startsWith(prefix) && /^(?:issues|pull)\/\d+(?:#issuecomment-\d+)?$/u.test(value.slice(prefix.length));
 }
 
-/** Only one ordered intent/result pair can bind a request ID, across the whole account log. */
-function orderedPairs(records:ReadonlyArray<OperatorWriteIntentRecordV1|OperatorWriteResultRecordV1>,requested:ReadonlySet<string>) {
-  const pairs=new Map<string,{intent:OperatorWriteIntentRecordV1;result?:OperatorWriteResultRecordV1}|null>();
-  for(const record of records){
-    if(!requested.has(record.request_id))continue;
-    const existing=pairs.get(record.request_id);
-    if(record.phase==='intent'){
-      pairs.set(record.request_id,pairs.has(record.request_id)?null:{intent:record});
-    }else{
-      pairs.set(record.request_id,existing&&!existing.result?{intent:existing.intent,result:record}:null);
-    }
-  }
-  return pairs;
-}
-
 /** On restart an intent without its matching result is never a no-effect receipt. */
 export function readPmToolEffects(repositoryId: string, attemptId: string, env: NodeJS.ProcessEnv): PmToolEffects {
   const references = new Set<string>();
   try {
-    const target = pmToolTarget(repositoryId, attemptId);
-    const records = readOperatorAuditRecords(operatorAuditPath(env));
-    const intents = records.filter(record => record.phase === 'intent' && record.target === target);
-    const requested = new Set(intents.map(intent => intent.request_id));
-    let uncertain = requested.size !== intents.length;
-    const pairs = orderedPairs(records,requested);
-    for (const intent of intents) {
-      const result = pairs.get(intent.request_id)?.result;
+    const pairs=readSqlitePmAuditScope(operatorAuditPath(env),{project:repositoryId,attempt:attemptId});
+    let uncertain = false;
+    for (const {intent,result} of pairs) {
+      if (!intent) {uncertain=true;continue;}
       if (!result || result.binding_sha256 !== intent.binding_sha256 || !isRecord(result.body)) {
         uncertain = true;
         continue;
@@ -73,17 +55,14 @@ export interface DispatchProofSnapshot {
   hasAnyClaim(claims: readonly string[]): boolean;
 }
 
-/** One strict account-wide log scan, then a project-scoped immutable observation.
- * The caller must still verify current claims in SQLite before admission. */
-export function readDispatchProofSnapshot(registrationId:string,env:NodeJS.ProcessEnv,read=readOperatorAuditRecords):DispatchProofSnapshot|null {
+/** One indexed project dispatch snapshot. The caller must still verify current claims in SQLite before admission. */
+export function readDispatchProofSnapshot(registrationId:string,env:NodeJS.ProcessEnv,read=readSqlitePmAuditScope):DispatchProofSnapshot|null {
   try{
-    const records=read(operatorAuditPath(env));
+    const pairs=read(operatorAuditPath(env),{project:registrationId,operation:'pm_dispatch_issue'});
     const prefix=`pm_tool:${registrationId}:`;
-    const requested=new Set(records.flatMap(record=>record.phase==='intent'&&record.operation==='pm_dispatch_issue'&&record.target.startsWith(prefix)?[record.request_id]:[]));
     const matches=new Map<string,PmDispatchClaimProof|null>();
-    for(const pair of orderedPairs(records,requested).values()){
-      if(!pair)continue;
-      const {intent,result}=pair;
+    for(const {intent,result} of pairs){
+      if(!intent) return null;
       const attempt_id=intent.target.slice(prefix.length);
       if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(attempt_id))continue;
       if(!result||result.binding_sha256!==intent.binding_sha256||result.status!==200

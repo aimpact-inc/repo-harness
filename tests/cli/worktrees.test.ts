@@ -1,3 +1,5 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
+import { readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -39,6 +41,7 @@ function fixture() {
   writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [repo] }));
   const env = { ...process.env, HOME: parent, REPO_HARNESS_HOME: home, REPO_HARNESS_WORKTREE_ROOT: root };
   recordPluginSelection(env, ['operator']);
+  activateFreshAuditFixture(env);
   const entry = resolve(import.meta.dir, '../../src/cli/index.ts');
   const cli = (...args: string[]) => spawnSync(process.execPath, [entry, 'worktrees', ...args], { cwd: main, env, encoding: 'utf8', timeout: 90_000 });
   // The real process inventory is a separate input. The controlled preload (#1128) gives the CLI an empty, known inventory.
@@ -80,8 +83,8 @@ test('list --json gives a digest per row, and clean refuses a yellow row or bad 
   expect(f.cli('clean', '--ids', green.id, '--expected-digest', output.digests[green.id], '--request-id', 'NOT-A-UUID').status).toBe(2);
   expect(existsSync(f.green) && existsSync(f.yellow)).toBe(true);
   // Only the yellow request ran; bad arguments stop before the write run.
-  const audit = readFileSync(join(f.home, 'operator/audit.jsonl'), 'utf8');
-  expect(audit.split('\n').filter(Boolean).map(line => JSON.parse(line).phase)).toEqual(['intent', 'result']);
+  const audit = readOperatorAuditRecords(join(f.home, 'operator/audit.sqlite'));
+  expect(audit.map(record => record.phase)).toEqual(['intent', 'result']);
 });
 
 test('clean removes exactly the green selection, replays a reused request id and refuses a changed one', () => {
@@ -106,9 +109,9 @@ test('clean removes exactly the green selection, replays a reused request id and
   const again = f.controlledCli('clean', '--ids', green.id, '--expected-digest', digest, '--json');
   expect(again.status).toBe(2);
   expect(JSON.parse(again.stderr)).toMatchObject({ status: 409, error: { code: 'digest_changed' } });
-  const audit = readFileSync(join(f.home, 'operator/audit.jsonl'), 'utf8');
+  const audit = readOperatorAuditRecords(join(f.home, 'operator/audit.sqlite'));
   // Wrong digest, clean and the new request ran; the replay did not.
-  expect(audit.split('\n').filter(Boolean).map(line => JSON.parse(line).phase)).toEqual(Array.from({ length: 3 }, () => ['intent', 'result']).flat());
+  expect(audit.map(record => record.phase)).toEqual(Array.from({ length: 3 }, () => ['intent', 'result'] as const).flat());
 });
 
 test('17 green rows give JSON batches and human commands that each pass the request decoder', () => {

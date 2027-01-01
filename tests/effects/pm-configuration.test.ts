@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { randomUUID } from 'node:crypto';
 import { pmConfigurationPath, decodePmConfigurationView, decodePmConfigurationResult } from '../../src/core/operator/pm-configuration';
 import { startOperatorServer } from '../../src/effects/operator/server';
@@ -23,6 +24,7 @@ function fixture() {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-pm-config-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
   delete env.REPO_HARNESS_HOME;
+  activateFreshAuditFixture(env);
   const path = join(home, 'project');
   mkdirSync(path);
   gitExecFileSync(['init', '-q', path], { env });

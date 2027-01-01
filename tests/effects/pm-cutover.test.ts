@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import {expect,test} from 'bun:test';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,realpathSync} from 'node:fs';
@@ -29,6 +30,7 @@ const at='2027-01-01T00:00:00.000Z';
 async function fixture(){
   const home=realpathSync(mkdtempSync(join(tmpdir(),'rh-pm-cutover-')));
   const env={...process.env,HOME:home,USERPROFILE:home,REPO_HARNESS_HOME:join(home,'rh')};
+  activateFreshAuditFixture(env);
   const repo=join(home,'project'),repository_id=String(810_000_000+Math.floor(Math.random()*80_000_000));
   const identity={seat:'orchestrator' as const,repository:repository_id};
   const ownerPath=orchestratorInputPath(identity);

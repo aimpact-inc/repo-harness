@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture,readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -80,7 +81,7 @@ test('changed live pending binding, owner stop, unknown response and restart nev
 });
 
 test('actual native HTTP owner channel: read-only status, token/origin denial, exact audited decision and lost-response readback',async()=>{
-  const home=mkdtempSync(join(tmpdir(),'rh-pm-approval-http-'));const env={HOME:home,USERPROFILE:home,REPO_HARNESS_HOME:join(home,'rh')};
+  const home=mkdtempSync(join(tmpdir(),'rh-pm-approval-http-'));const env={HOME:home,USERPROFILE:home,REPO_HARNESS_HOME:join(home,'rh')};activateFreshAuditFixture(env);
   const f=fixture();let answers=0,decisions=0;
   const waiting=f.relay.hold(f.claim,offer,{pending:()=>true,answer:async()=>{answers++;return 11;}},new AbortController().signal);
   const pending=f.store.listPmApprovals(scope)[0]!,target=targetOf(pending);
@@ -95,7 +96,7 @@ test('actual native HTTP owner channel: read-only status, token/origin denial, e
     const path=server.url+'/api/v1/repositories/repo_abc/pm-chat';
     const post=(suffix:string,body:unknown,token=true,origin?:string)=>fetch(path+suffix,{method:'POST',headers:{'Content-Type':'application/json',...(token?{[OPERATOR_WRITE_TOKEN_HEADER]:server.write_token}:{}),...(origin?{Origin:origin}:{})},body:JSON.stringify(body)});
     expect((await post('/approvals',{},false)).status).toBe(403);expect((await post('/approvals',{},true,server.url)).status).toBe(403);
-    expect(await (await post('/approvals',{})).json()).toEqual([pending]);expect(existsSync(operatorAuditPath(env))).toBe(false);
+    expect(await (await post('/approvals',{})).json()).toEqual([pending]);expect(readOperatorAuditRecords(operatorAuditPath(env))).toEqual([]);
     const op=randomUUID(),body={request_id:op,...target};
     expect((await post('/approval',body,false)).status).toBe(403);expect((await post('/approval',body,true,server.url)).status).toBe(403);expect(answers).toBe(0);
     expect((await post('/approval',body)).status).toBe(409);expect(answers).toBe(1);expect(decisions).toBe(1);

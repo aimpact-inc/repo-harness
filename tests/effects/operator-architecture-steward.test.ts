@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -173,6 +174,7 @@ async function withSteward(
       JSON.stringify({ agents: { enabled: ['claude'], uses: { review: [] } } }, null, 2),
     );
     const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), REPO_HARNESS_HOME: join(home, '.repo-harness') };
+    activateFreshAuditFixture(env);
     mkdirSync(join(repoDir, '.ai', 'harness'), { recursive: true });
     writeFileSync(join(repoDir, '.ai', 'harness', 'policy.json'), '{}');
     const reg = registerRepoHarnessRepo(repoDir, 'manual', { env, requireAdopted: false });
@@ -599,6 +601,7 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
     const bin = join(root, 'bin');
     mkdirSync(bin);
     const env = { ...process.env, HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: rhHome, PATH: `${bin}${delimiter}${process.env.PATH}` };
+    activateFreshAuditFixture(env);
     writeFileSync(join(rhHome, 'config.json'), JSON.stringify({ agents: { enabled: ['claude'], uses: { review: [] } } }));
     const reg = registerRepoHarnessRepo(repo, 'manual', { env, requireAdopted: false });
     expect(reg.registered).toBe(true);

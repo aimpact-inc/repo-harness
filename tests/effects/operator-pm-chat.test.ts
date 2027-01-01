@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { decodePmChatMessage } from '../../src/core/board/mailbox';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -98,6 +99,7 @@ async function start(script: Script) {
   mkdirSync(join(home, '.repo-harness'));
   writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: { enabled: ['claude'], uses: { review: [] } } }));
   const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: harness };
+  activateFreshAuditFixture(env);
   const github = fakeGitHub(harness);
   const prompts: string[] = [];
   const toolNames: string[][] = [];
