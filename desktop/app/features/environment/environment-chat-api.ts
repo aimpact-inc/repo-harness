@@ -154,7 +154,7 @@ export const RECHECK_BADGE: Readonly<Record<EnvironmentChatRecheckState, BadgeVa
 
 function viewRunning(view: EnvironmentChatViewV1): boolean {
   return (
-    view.active_turn !== null || view.turns.some((turn) => turn.recheck?.state === "running")
+    view.active_turn !== null || view.turns.some((turn) => turn.recheck?.state === "running" || turn.cleanup === "pending")
   );
 }
 

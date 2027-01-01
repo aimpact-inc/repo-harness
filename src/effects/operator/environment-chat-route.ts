@@ -33,6 +33,7 @@ export type EnvironmentChatFailure =
 
 export const ENVIRONMENT_CHAT_REFUSALS: Readonly<Record<EnvironmentChatFailure, { readonly status: number; readonly message: string; readonly next_action: string }>> = Object.freeze({
   session_not_found: { status: 404, message: 'No environment chat session has this id.', next_action: 'Start a new environment chat.' },
+  cleanup_unverified:{status:409,message:'The prior native cleanup could not be confirmed.',next_action:'Inspect the prior turn and its cleanup before continuing. No new process was started.'},
   turn_active: { status: 409, message: 'This environment chat session is running a turn.', next_action: 'Wait for the turn to end, or abort it, then send again with a new request_id.' },
   no_active_turn: { status: 409, message: 'This environment chat session is not running a turn.', next_action: 'Read the session view; there is nothing to abort.' },
   runtime_not_enabled: { status: 422, message: 'The runtime is not enabled.', next_action: 'Enable the runtime under Hosts, or choose an enabled runtime.' },

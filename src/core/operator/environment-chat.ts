@@ -642,6 +642,10 @@ export const ENVIRONMENT_CHAT_TOOL_STATES = Object.freeze(['running', 'ok', 'fai
 export type EnvironmentChatToolState = typeof ENVIRONMENT_CHAT_TOOL_STATES[number];
 export const ENVIRONMENT_CHAT_TURN_STATES = Object.freeze(['running', 'completed', 'aborted', 'failed'] as const);
 export type EnvironmentChatTurnState = typeof ENVIRONMENT_CHAT_TURN_STATES[number];
+export const ENVIRONMENT_CHAT_CLEANUP_STATES = Object.freeze(['pending','confirmed','unknown'] as const);
+export type EnvironmentChatCleanupState = typeof ENVIRONMENT_CHAT_CLEANUP_STATES[number];
+export const ENVIRONMENT_CHAT_LAUNCH_STATES=Object.freeze(['pending','confirmed','not_started','unknown'] as const);
+export type EnvironmentChatLaunchState=typeof ENVIRONMENT_CHAT_LAUNCH_STATES[number];
 export const ENVIRONMENT_CHAT_RECHECK_STATES = Object.freeze(['running', 'passed', 'still_failing', 'unavailable'] as const);
 export type EnvironmentChatRecheckState = typeof ENVIRONMENT_CHAT_RECHECK_STATES[number];
 
@@ -668,6 +672,9 @@ export interface EnvironmentChatTurnV1 {
   readonly action_id: string | null;
   readonly prompt: string;
   readonly state: EnvironmentChatTurnState;
+  /** Owned native process and served tools are separate from the turn result. */
+  readonly cleanup: EnvironmentChatCleanupState;
+  readonly launch:EnvironmentChatLaunchState;
   readonly reply: string;
   readonly tools: readonly EnvironmentChatToolV1[];
   readonly recheck: EnvironmentChatRecheckV1 | null;
@@ -740,7 +747,11 @@ function decodeTool(value: unknown): EnvironmentChatToolV1 {
 
 function decodeTurn(value: unknown): EnvironmentChatTurnV1 {
   const turn = record(value);
-  exactKeys(turn, ['turn_id', 'source', 'action_id', 'prompt', 'state', 'reply', 'tools', 'recheck']);
+  exactKeys(turn, ['turn_id', 'source', 'action_id', 'prompt', 'state', 'reply', 'tools', 'recheck', ...(Object.hasOwn(turn,'cleanup')?['cleanup']:[]),...(Object.hasOwn(turn,'launch')?['launch']:[])]);
+  const state=oneOf(turn.state,ENVIRONMENT_CHAT_TURN_STATES);
+  const cleanup=Object.hasOwn(turn,'cleanup')?oneOf(turn.cleanup,ENVIRONMENT_CHAT_CLEANUP_STATES):'unknown';
+  const launch=Object.hasOwn(turn,'launch')?oneOf(turn.launch,ENVIRONMENT_CHAT_LAUNCH_STATES):'unknown';
+  if(state==='running'&&(cleanup==='confirmed'||launch==='not_started')||state!=='running'&&launch==='pending')throw new Error('environment_chat_invalid');
   if (!isEnvironmentChatSessionId(turn.turn_id)) throw new Error('environment_chat_invalid');
   const source = oneOf(turn.source, ENVIRONMENT_CHAT_SOURCES);
   if (source === 'repair_prefill' ? typeof turn.action_id !== 'string' || !ACTION_ID.test(turn.action_id) : turn.action_id !== null) throw new Error('environment_chat_invalid');
@@ -763,7 +774,7 @@ function decodeTurn(value: unknown): EnvironmentChatTurnV1 {
     source,
     action_id: turn.action_id as string | null,
     prompt: turn.prompt,
-    state: oneOf(turn.state, ENVIRONMENT_CHAT_TURN_STATES),
+    state, cleanup, launch,
     reply: turn.reply,
     tools: Object.freeze(turn.tools.map(decodeTool)),
     recheck,
@@ -778,7 +789,7 @@ export function decodeEnvironmentChatView(value: unknown): EnvironmentChatViewV1
   if (typeof view.runtime !== 'string' || !isEnvironmentChatRuntimeId(view.runtime)) throw new Error('environment_chat_invalid');
   if (!Array.isArray(view.turns)) throw new Error('environment_chat_invalid');
   const turns = view.turns.map(decodeTurn);
-  const running = turns.filter(turn => turn.state === 'running');
+  const running = turns.filter(turn => turn.state === 'running'||turn.cleanup==='pending');
   if (view.active_turn === null ? running.length !== 0 : running.length !== 1 || running[0]!.turn_id !== view.active_turn) throw new Error('environment_chat_invalid');
   const pending = view.pending_seat_tiers_turn;
   if (pending !== null && (!isEnvironmentChatSessionId(pending) || !turns.some(turn => turn.turn_id === pending && isEnvironmentSeatTiersPreview(turn)))) throw new Error('environment_chat_invalid');

@@ -51,6 +51,7 @@ const NOTICE_CODES: readonly string[] = [
   "session_not_found",
   "turn_active",
   "no_active_turn",
+  "cleanup_unverified",
   "runtime_not_enabled",
   "runtime_not_restrictable",
   "action_not_repairable",
@@ -134,7 +135,7 @@ function TurnRow(props: {
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={props.pendingConfirmation} else={
           <Badge variant={props.turn.state === "completed" && props.turn.action_id !== null && props.turn.recheck === null ? "outline" : TURN_BADGE[props.turn.state]}>
-            {t(props.turn.state === "completed" && props.turn.action_id !== null && props.turn.recheck === null
+            {t(props.turn.state === "running"&&props.turn.launch==="pending"?"environment.chat.launch.pending":props.turn.state === "completed" && props.turn.action_id !== null && props.turn.recheck === null
               ? "environment.chat.turn.noRepair"
               : `environment.chat.turn.${props.turn.state}` as OperatorMessageKey)}
           </Badge>
@@ -144,6 +145,12 @@ function TurnRow(props: {
             disabled={!props.canPrepareConfirmation} onPress={props.onPrepareConfirmation}>
             {t("environment.chat.confirmation.prepare")}
           </Button>
+        </If>
+        <If when={props.turn.state!=="running"&&props.turn.launch==="unknown"}><Badge variant="warning">{t("environment.chat.launch.unknown")}</Badge></If>
+        <If when={props.turn.state!=="running"&&props.turn.cleanup!=="confirmed"}>
+          <Badge testID={`environment-chat-cleanup-${props.turn.turn_id}`} variant="warning">
+            {t(props.turn.cleanup==="pending"?"environment.chat.cleanup.pending":"environment.chat.cleanup.unknown")}
+          </Badge>
         </If>
         <If when={props.turn.recheck}>
           {(recheck) => (
@@ -198,12 +205,15 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
     const settings = props.agentsForm.view();
     return settings.kind === "unavailable" ? settings.reason : null;
   };
-  const running = () => view()?.active_turn != null;
+  const running = () => view()?.turns.some(turn=>turn.state==="running")===true;
+  const busyTurn=()=>view()?.active_turn!=null||view()?.turns.some(turn=>turn.recheck?.state==="running")===true;
   const tooLong = () => environmentChatTextTooLongForSend(chat.draft());
-  const canPrepareConfirmation = () => !running() && !chat.sending() && chat.draft().trim() === "" && chat.repair() === null;
+  const canContinue=()=>chat.sessionId()===null||view()?.turns.at(-1)?.cleanup==="confirmed";
+  const canPrepareConfirmation = () => canContinue() && !busyTurn() && !chat.sending() && chat.draft().trim() === "" && chat.repair() === null;
   const canSend = () =>
     !chat.sending() &&
-    !running() &&
+    !busyTurn() &&
+    canContinue() &&
     !tooLong() &&
     chat.draft().trim() !== "" &&
     (chat.sessionId() !== null || chat.runtime() !== null);
