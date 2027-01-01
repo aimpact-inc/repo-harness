@@ -73,6 +73,9 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
         rows=rows.map(each=>each.receipt.seq===row.receipt.seq?{...each,prompt:null,receipt}:each);
       } else if (row?.receipt.state === "running" && row.prompt === "dispatch") {
         finish(row, "An agent works on the pinned notes.", ["https://github.com/owner/repo/issues/7", "https://github.com/owner/repo/pull/12"],{from:{harness:"claude",model:"haiku"},to:{harness:"pi",model:"fixture/model"},reason:"preferred_unavailable"});
+      } else if (row?.receipt.state === "running" && row.prompt === "effect unknown") {
+        update(row,{state:"unknown",blocked_reason:"outcome_unknown",settled_at:TIME,
+          settlement:{state:"unknown",reason:"project_effect_unknown",cleanup:"confirmed"}});
       } else if (row?.receipt.state === "running" && row.prompt === "unknown") {
         update(row, { state: "unknown", blocked_reason: "outcome_unknown", settled_at: TIME,
           settlement: { state: "unknown", reason: "distillation_unverified", cleanup: "confirmed", brain_fallback:{from:{harness:"claude",model:"haiku"},to:{harness:"pi",model:"fixture/model"},reason:"preferred_unavailable"}, pending: { reply: "Partial answer.", effects: { kind: "resolved", references: [REPORT] }, distillation_refs: [] } } });
@@ -95,7 +98,7 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
         ? accepted(requestId) : refused("pm_input_conflict");
       const seq = rows.length + 1;
       rows = [...rows, { receipt: { seq, repository_id: "1", pm_id: "pm", request_id: requestId, state: "queued", attempt_id: null,
-        config_revision: `sha256:${"0".repeat(64)}`, blocked_reason: null, settlement: null, settled_at: null, stop_requested_at: null }, created_at: TIME, source: 'typed', worker_thread_id:null, prompt: text === "collision" ? "different payload" : text, quotes }];
+        config_revision: `sha256:${"0".repeat(64)}`, blocked_reason: first()?.receipt.state==="unknown"?"earlier_outcome_unknown":null, settlement: null, settled_at: null, stop_requested_at: null }, created_at: TIME, source: 'typed', worker_thread_id:null, prompt: text === "collision" ? "different payload" : text, quotes }];
       if (text === "collision" || text === "lost response") return { state: "unreachable" };
       return accepted(requestId);
     },
