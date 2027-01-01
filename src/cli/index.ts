@@ -589,7 +589,7 @@ export function buildProgram(): Command {
     supervisorHost,
     pluginSelected(recordedSelection, 'operator') ? async input => {
       const { createProjectPmExecutor } = await import('../effects/operator/project-pm-executor');
-      return createProjectPmExecutor(input);
+      return createProjectPmExecutor({...input,board_host:withExecutionSlots(supervisorHost,input.readExecutionSlots)});
     } : undefined,
     pluginSelected(recordedSelection, 'operator') ? async input => {
       const { startPmNoteWake } = await import('../effects/operator/pm-note-wake');

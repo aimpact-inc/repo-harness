@@ -41,7 +41,7 @@ async function start() {
   const issues = new Map<number, Item>([item(5), item(7, { parent: 5, body: 'Goal: notes.\r\nThe note stays.', labels: ['bug', 'tier:low'] }), item(8, { parent: 5 }), item(41, { labels: ['whiteboard'] }), item(12)]);
   const pulls = new Map<number, Pull>([[12, { state: 'open', merged: false, head: HEAD, body: 'Closes #7' }]]);
   const mailbox=new MailboxStore(':memory:');cleanups.push(()=>mailbox.close());
-  const world = { continuation:null as PmContinuation|null,continuationCurrent:true,issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as PmWorkerNotice[], ended: new Set<string>(), stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
+  const world = { continuation:null as PmContinuation|null,continuationCurrent:true,pmMerges:[] as PmContinuation[],issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as PmWorkerNotice[], ended: new Set<string>(), stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
   const post = (number: number, body: string, association = 'OWNER') => {
     const own = issues.get(number)!;
     const url = `${REPO}/issues/${number}#issuecomment-${number}${own.comments.length + 1}`;
@@ -92,6 +92,7 @@ async function start() {
         seats:world.seats.map(seat=>({name:null,agent:null,state:'live',status_kind:null,status_msg:null,status_ms:null,turn:1,where:null,branch:null,parent:'5',seat_status:'observed',...seat})) }));
       world.argv.push([...argv]); return world.rh(argv);
     },
+    merge_continuation:async(decision:PmContinuation)=>{world.pmMerges.push(decision);return {exit_code:4 as const,decisions:[],target:null,merge:null};},
     notice: async (target:PmWorkerNotice)=>{world.sent.push(target);return queuePmWorkerNotice(mailbox,'1','owner/repo',target);},
   };
   const turn = async (script:(call:Call)=>Promise<string>, source:PmChatSource='typed', text='Go.', _seen?:number) => {
@@ -377,9 +378,10 @@ test('a work observation cannot operate arbitrary PRs; exact continuation uses n
   expect(h.world.argv).toEqual([]);
   h.world.continuationCurrent=true;
   h.world.rh=()=>no('required checks are red');
-  const pending=await h.use('merge_pull_request',{number:12},'work');
+  const pending=await h.use('merge_pull_request',{number:12,reason:'Checks are required.'},'work');
   expect(JSON.parse(pending.said)).toMatchObject({merge:'pending: native merge refused'});
-  expect(h.world.argv).toEqual([['board','merge','--parent','5','--pr','12','--expected-head',HEAD,'--dry-run']]);
+  expect(h.world.argv).toEqual([]);
+  expect(h.world.pmMerges).toEqual([h.world.continuation]);
   h.world.argv.length=0;
   h.world.rh=argv=>ok(JSON.stringify({kind:'repo-harness.review-result',text:argv.includes('--dry-run')?'PR #12 ready on gatekeeper (full review)':'PR #12 started on gatekeeper (full review)',
     started:argv.includes('--dry-run')?[]:[{pr:12,seat:'gatekeeper',marker_url:`${REPO}/pull/12#issuecomment-9`}],refused:[]}));

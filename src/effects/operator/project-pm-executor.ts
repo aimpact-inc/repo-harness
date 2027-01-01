@@ -1,3 +1,5 @@
+import { runPmBoardMerge } from '../board/acceptance-gate/merge';
+import type { BoardHostPortsV1 } from '../../core/board/board-contract';
 import { verifyPmContinuation } from './pm-continuation';
 import { githubGet } from './github-read';
 import type { PmDispatchClaimProof } from '../../core/board/mailbox';
@@ -46,6 +48,7 @@ import { createWhiteboardStore } from './whiteboard-store';
 
 export interface ProjectPmExecutorOptions {
   readonly env: NodeJS.ProcessEnv;
+  readonly board_host?:BoardHostPortsV1;
   /** The owning Supervisor's exact-running-attempt projection of its only input store. */
   readonly readPmHistory: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<PmThreadView | null>;
   readonly activatePmInbox?: (registrationId: string, signal: AbortSignal) => Promise<boolean>;
@@ -299,6 +302,12 @@ ${body}`, quotes: [] };
       const ports = workPorts(env, () => callable() ? project.checkout : null);
       const scopedPorts:PmWorkPorts={
         ...ports,
+        ...(options.board_host&&{merge_continuation:async(decision,mergeSignal)=>{
+          const verified=async()=>callable()&&JSON.stringify(await readContinuation(mergeSignal))===JSON.stringify(decision);
+          if(!await verified())return {decisions:[],target:null,merge:null,exit_code:4};
+          return runPmBoardMerge({repo_root:project.checkout,repository:project.github,parent:decision.parent,host:options.board_host!,env,
+            repository_id:Number(row.repository_id),decision,verify:verified});
+        }}),
         notice:(target,noticeSignal)=>callable()&&options.noticePmWorker?options.noticePmWorker(row,registrationId,target,AbortSignal.any([signal,noticeSignal]))
           :Promise.resolve({status:'pending',reason:'The current Supervisor worker mailbox is unavailable.'}),
       };

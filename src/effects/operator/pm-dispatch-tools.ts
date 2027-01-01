@@ -1,4 +1,6 @@
 import type { PmContinuation } from './pm-continuation';
+import type { BoardMergeResultV1 } from '../board/acceptance-gate/merge';
+import { isPrivateBoardText,isPublicPmText } from '../../core/security/public-board-text';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
@@ -33,6 +35,8 @@ import { WHITEBOARD_PM } from './whiteboard-store';
 export interface PmWorkPorts {
   /** `rh <argv>` in the registered project. */
   readonly run_rh: (argv: readonly string[], signal: AbortSignal) => Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string; readonly not_submitted?: true }>;
+  /** Internal one exact-head PM decision; never a public CLI waiver. */
+  readonly merge_continuation?: (decision:PmContinuation,signal:AbortSignal)=>Promise<BoardMergeResultV1>;
   /** No terminal address or arbitrary text crosses this port. */
   readonly notice: (target:PmWorkerNotice,signal:AbortSignal)=>Promise<PmWorkerNoticeReceipt>;
 }
@@ -405,25 +409,37 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
   const mergePullRequest = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
     const number = id(input.number);
     const { parent, issues, head } = await openPullRequest(number, signal);
-    // rh reads the acceptance record and the checks of the head from GitHub now, and it pins the head that it merges.
-    const mergeCommand=['board','merge','--parent',String(parent),'--pr',String(number),
-      ...(context.continuation?['--expected-head',context.continuation.head_sha]:[])];
+    const mergeCommand=['board','merge','--parent',String(parent),'--pr',String(number)];
+    let acceptedHead=head;
     if(context.continuation){
       if(parent!==context.continuation.parent||head!==context.continuation.head_sha)return {merge:'pending: current target changed'};
-      const check=await ports.run_rh([...mergeCommand,'--dry-run'],signal);
-      if(!check.ok)return {merge:'pending: native merge refused',detail:said(check)};
+      if(!ports.merge_continuation)return {merge:'pending: native PM publication unavailable'};
+      if(typeof input.reason!=='string'||input.reason.trim()===''||input.reason.length>1000||!isPublicPmText(input.reason)||isPrivateBoardText(input.reason))
+        throw new Refusal('merge_reason_required');
+      if(JSON.stringify(await context.verify_continuation?.(signal))!==JSON.stringify(context.continuation))
+        return {merge:'pending: exact continuation changed before merge'};
+      const native=await ports.merge_continuation(context.continuation,signal);
+      if(native.exit_code!==0&&native.exit_code!==5)return {merge:'pending: native merge refused',detail:native.merge??native.decisions};
+      if(native.exit_code!==0||!native.merge||!('head_sha' in native.merge)||native.merge.head_sha!==head
+        ||native.merge.kind!=='repo-harness-publication-merge'||native.merge.protocol!==1||!/^[a-f0-9]{40}$/u.test(native.merge.merge_commit_sha)
+        ||native.merge.pr!==number||native.merge.repository!==name()||native.merge.provider_repository_id!==context.repository_database_id)
+        throw new Refusal('merge_receipt_unverified','The exact requested head was not confirmed; preserve the result and reconcile before retrying.');
+      context.runtime_observed(itemUrl('pull',number));
+      acceptedHead=native.merge.head_sha;
+    }else{
+      const run=await ports.run_rh(mergeCommand,signal);
+      const after=await get([`repos/${name()}/pulls/${number}`,'--jq','{merged, head: .head.sha}'],signal);
+      // Native rh answers success only after its own readback.
+      if(isRecord(after)?after.merged!==true:!run.ok)throw new Refusal('not_merged',said(run));
+      if(isRecord(after)&&after.merged===true){context.runtime_observed(itemUrl('pull',number));acceptedHead=String(after.head);}
     }
-    if(context.continuation&&JSON.stringify(await context.verify_continuation?.(signal))!==JSON.stringify(context.continuation))
-      return {merge:'pending: exact continuation changed before merge'};
-    const run = await ports.run_rh(mergeCommand, signal);
-    const after = await get([`repos/${name()}/pulls/${number}`, '--jq', '{merged, head: .head.sha}'], signal);
-    if(context.continuation&&(!isRecord(after)||after.head!==context.continuation.head_sha))
-      throw new Refusal('merge_receipt_unverified','The exact requested head was not confirmed; preserve the result and reconcile before retrying.');
-    // rh answers yes only after its own readback, so a failed read here does not hide a merge.
-    if (isRecord(after) ? after.merged !== true : !run.ok) throw new Refusal('not_merged', said(run));
-    if (isRecord(after) && after.merged === true) context.runtime_observed(itemUrl('pull', number));
-    const by = await acceptedBy(number, isRecord(after) ? String(after.head) : head, signal).catch(() => 'not readable now');
+    const by = await acceptedBy(number, acceptedHead, signal).catch(() => context.continuation?null:'not readable now');
     context.acted({ kind: 'merged', number, url: itemUrl('pull', number), text: by ?? '', parent: null, issues });
+    // A logical PM's verified publication is independent of Worker process reclamation.
+    // The old closeout can remove a terminal/worktree without an owning-process receipt.
+    if (context.continuation) return { merged: number,
+      accepted_by: 'PM exact-head judgment' + (by ? ' (independent evidence: ' + by + ')' : ''),
+      cleanup_pending: 'Worker resource reclamation needs verified native evidence; no legacy closeout was issued.' };
     const cleanup = await ports.run_rh(['board', 'closeout', '--pr', String(number)], signal);
     let cleanupReceipt: unknown;
     try { cleanupReceipt = JSON.parse(cleanup.stdout); } catch { cleanupReceipt = null; }
@@ -482,6 +498,6 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     }, ['number', 'goal', 'limits', 'done_when']), dispatchIssue),
     tool('stop_work', 'Unavailable until the exact current worker and owning-machine stop receipt can be verified. Does not stop or release a claim.', toolInput({ number }, ['number']), stopWork),
     tool('review_pull_request', 'Has another agent review a pull request, or collects the result of a review that has ended. rh selects the reviewer, never the agent that wrote the code.', toolInput({ number }, ['number']), reviewPullRequest),
-    tool('merge_pull_request', 'Merges a pull request through rh. rh reads the acceptance and the checks of the newest commit from GitHub and refuses without them.', toolInput({ number }, ['number']), mergePullRequest),
+    tool('merge_pull_request', 'Merges a pull request through native RH publication. On an exact verified continuation PM decides whether an independent review is needed; provide the reason for its judgment. Actual checks, branch policy and unresolved reviews still apply.', toolInput({ number, reason:{type:'string'} }, ['number']), mergePullRequest),
   ];
 }
