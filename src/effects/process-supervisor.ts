@@ -222,19 +222,46 @@ function collectBounded(
   });
 }
 
+/**
+ * On POSIX, wait for the start barrier on fd 3, verify launchability, then
+ * `exec "$@"` so the shell replaces itself in-place with the target binary
+ * (0 MB wrapper overhead instead of a second resident Bun process).
+ */
+const POSIX_EXEC_LAUNCHER_SCRIPT = [
+  'result="$1"; shift',
+  'IFS= read -r _ <&3 || { printf \'{"code":1,"signal":null,"spawnError":"process supervisor exited before releasing the target start barrier","launchFailed":true}\\n\' > "$result"; exit 1; }',
+  'exec 3<&-',
+  'cmd="$1"',
+  'case "$cmd" in',
+  '  */*) if [ ! -f "$cmd" ] || [ ! -x "$cmd" ]; then printf \'{"code":1,"signal":null,"spawnError":"process launch failed","launchFailed":true}\\n\' > "$result"; exit 1; fi ;;',
+  '  *) if ! command -v "$cmd" >/dev/null 2>&1; then printf \'{"code":1,"signal":null,"spawnError":"process launch failed","launchFailed":true}\\n\' > "$result"; exit 1; fi ;;',
+  'esac',
+  'exec "$@"',
+].join('\n');
+
 async function superviseTarget(options: SupervisorOptions, expensiveLock: ExpensiveRunLockHandle | null): Promise<number> {
   if (!parentIsAlive(options.parentPid)) throw new Error('helper caller exited before supervised process start');
   const launcherResultPath = `${options.metadataPath}.launcher.json`;
-  const child = spawn(process.execPath, [
-    PROCESS_GROUP_LAUNCHER,
-    ...PROCESS_GROUP_LAUNCHER_PREFIX_ARGS,
-    '--result', launcherResultPath,
-    '--command', options.command,
-    ...options.args,
-  ], {
-    detached: process.platform !== 'win32',
-    stdio: [options.inheritStdin ? 'inherit' : 'ignore', options.stdio, options.stdio, 'pipe'],
-  });
+  // Expensive-run locks register the launcher as the parent PGID around the target.
+  const usePosixExecLauncher = process.platform !== 'win32' && expensiveLock === null;
+  const child = usePosixExecLauncher
+    ? spawn('/bin/sh', [
+      '-c', POSIX_EXEC_LAUNCHER_SCRIPT, '--', launcherResultPath, options.command, ...options.args,
+    ], {
+      detached: true,
+      stdio: [options.inheritStdin ? 'inherit' : 'ignore', options.stdio, options.stdio, 'pipe'],
+    })
+    : spawn(process.execPath, [
+      '--smol',
+      PROCESS_GROUP_LAUNCHER,
+      ...PROCESS_GROUP_LAUNCHER_PREFIX_ARGS,
+      '--result', launcherResultPath,
+      '--command', options.command,
+      ...options.args,
+    ], {
+      detached: process.platform !== 'win32',
+      stdio: [options.inheritStdin ? 'inherit' : 'ignore', options.stdio, options.stdio, 'pipe'],
+    });
   const startBarrier = child.stdio[3];
   if (!child.pid || !(startBarrier instanceof Writable)) {
     if (child.pid && expensiveLock !== null) preserveExpensiveRunLock = true;
@@ -404,7 +431,7 @@ async function superviseTarget(options: SupervisorOptions, expensiveLock: Expens
     parentLost: didLoseParent,
     spawnError: completed.error?.message
       ?? launcherResult?.spawnError
-      ?? (outcome === 'completed' ? 'process group launcher did not publish a result' : ''),
+      ?? (!usePosixExecLauncher && outcome === 'completed' ? 'process group launcher did not publish a result' : ''),
     completed: true,
     processGroupPid: child.pid ?? null,
     launchFailed: !didTimeOut
@@ -477,4 +504,8 @@ export async function runProcessSupervisorCli(argv: readonly string[]): Promise<
   }
 }
 
-if (import.meta.main) process.exitCode = await runProcessSupervisorCli(process.argv.slice(2));
+if (import.meta.main) {
+  void runProcessSupervisorCli(process.argv.slice(2)).then((exitCode) => {
+    process.exitCode = exitCode;
+  });
+}

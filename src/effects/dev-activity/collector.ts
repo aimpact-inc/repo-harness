@@ -12,6 +12,7 @@ import { basename, isAbsolute } from 'node:path';
 
 import { spawnRegisteredProcessGroup } from '../process-group-registry';
 import { terminateProcessGroup } from '../process-group-termination';
+import { withGhSlot, withGitSlot } from '../process-budget';
 
 import { DEV_ACTIVITY_SHIPPED_WINDOW_MS, DEV_ACTIVITY_TRUNCATED_REASON_PREFIX, type DevActivitySnapshotV2, type DevActivitySourceHealth } from '../../core/dev-activity/types';
 import type { PullRequestFiles } from '../../core/operator/pull-request-files';
@@ -116,7 +117,7 @@ export type DevActivityProcessRunner = (
  * its own registered process group; a deadline, abort or oversized stdout
  * terminates that group (Windows: the `taskkill /T` tree) before settling.
  */
-export const runDevActivityProcess: DevActivityProcessRunner = (command, argv, options) => new Promise((settle) => {
+const spawnDevActivityProcess: DevActivityProcessRunner = (command, argv, options) => new Promise((settle) => {
   if (options.signal.aborted) { settle({ ok: false, code: 'aborted' }); return; }
   let child: ReturnType<typeof spawn>;
   try {
@@ -169,6 +170,13 @@ export const runDevActivityProcess: DevActivityProcessRunner = (command, argv, o
     finish(code === 0 ? { ok: true, stdout: Buffer.concat(chunks).toString('utf8') } : { ok: false, code: 'failed' });
   });
 });
+
+export const runDevActivityProcess: DevActivityProcessRunner = (command, argv, options) => {
+  if (options.signal.aborted) return Promise.resolve({ ok: false, code: 'aborted' });
+  const gate = command === 'gh' ? withGhSlot : withGitSlot;
+  return gate(() => spawnDevActivityProcess(command, argv, options), options.signal)
+    .catch(() => ({ ok: false as const, code: 'aborted' as const }));
+};
 
 export interface DevActivityCollectorOptions {
   readonly env?: NodeJS.ProcessEnv;

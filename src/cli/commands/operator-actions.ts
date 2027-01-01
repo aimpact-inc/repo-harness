@@ -153,6 +153,7 @@ export async function runOperatorServe(options: OperatorServeOptions): Promise<v
     tests_collector: true,
     direction_collector: true,
     architecture_map_collector: true,
+    on_demand_collectors: true,
   });
   process.stdout.write(`${JSON.stringify({ url: server.url, write_token: server.write_token, protocol: OPERATOR_SERVER_PROTOCOL })}\n`);
   const stdin = process.stdin;

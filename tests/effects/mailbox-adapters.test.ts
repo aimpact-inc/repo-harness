@@ -12,6 +12,7 @@ import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/c
 import { mailboxClientRequest } from '../../src/effects/board/mailbox-client';
 import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
+import { handleMailboxMcpLine } from '../../src/cli/commands/board/mailbox-mcp';
 import { discoverMailboxSocketPath } from '../../src/cli/commands/seats-launch';
 import { formatMailboxInboxDelta, formatMailboxMessage } from '../../src/cli/hook/mailbox-format';
 import { runMailboxHint, runMailboxInbox } from '../../src/cli/hook/mailbox-inbox';
@@ -213,6 +214,13 @@ describe('rh mail CLI and mailbox MCP server', () => {
     } finally {
       await daemon.stop();
     }
+  });
+
+  test('handleMailboxMcpLine answers ping, ignores notifications, and returns JSON-RPC errors for invalid input', () => {
+    expect(handleMailboxMcpLine({}, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }))).toBe('{"jsonrpc":"2.0","id":1,"result":{}}');
+    expect(handleMailboxMcpLine({}, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).toBeNull();
+    expect(JSON.parse(handleMailboxMcpLine({}, '{broken')!)).toMatchObject({ id: null, error: { code: -32700 } });
+    expect(JSON.parse(handleMailboxMcpLine({}, JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'resources/list' }))!)).toMatchObject({ id: 2, error: { code: -32601 } });
   });
 });
 

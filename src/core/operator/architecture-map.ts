@@ -19,6 +19,11 @@ import { PULL_REQUEST_FILES_REASONS, type PullRequestFiles } from './pull-reques
 import { isRecord } from '../evidence/is-record';
 import type { TestsSnapshotV1, TestsUnavailableReason } from './tests';
 
+/** All PR impact reads in one map cycle share this budget, including runtime selection. */
+export const ARCHITECTURE_MAP_PR_BUDGET_MS = 20_000;
+/** Both constraint reads and the index refresh between them. */
+export const ARCHITECTURE_MAP_CONSTRAINT_BUDGET_MS = 120_000;
+
 import {
   ARCHCTX_CODE,
   ARCHCTX_TOKEN,

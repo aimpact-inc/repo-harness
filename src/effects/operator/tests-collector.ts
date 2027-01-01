@@ -37,6 +37,7 @@ import { keepObservation, readRepository, startObservationLoop, type RepositoryO
 import { repoHarnessHome } from '../repo-harness-home';
 
 export const TESTS_COLLECT_INTERVAL_MS = 15 * 60_000;
+export const TESTS_LEASE_MS = 10 * 60_000;
 const TESTS_PENDING_RETRY_MS = 5_000;
 const GH_TIMEOUT_MS = 30_000;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -60,6 +61,9 @@ export interface TestsCollectorOptions {
   readonly interval_ms?: number;
   readonly run_process?: DevActivityProcessRunner;
   readonly now?: () => Date;
+  /** Collect only repositories leased by `read()`, and evict expired parsed artifacts from memory. */
+  readonly on_demand?: boolean;
+  readonly lease_ms?: number;
 }
 
 export interface TestsCollectorHandle {
@@ -119,8 +123,21 @@ export function startTestsCollector(options: TestsCollectorOptions): TestsCollec
   const env = ghEnv(options.env ?? process.env);
   const run = options.run_process ?? runDevActivityProcess;
   const now = () => (options.now ?? (() => new Date()))();
+  const onDemand = options.on_demand === true;
+  const leaseMs = options.lease_ms ?? TESTS_LEASE_MS;
   /** Parsed artifacts of the newest run per repository, kept across cycles. */
   const downloads = new Map<string, { readonly key: string; readonly run: Run; readonly parsed: Parsed }>();
+  const leases = new Map<string, number>();
+  let knownRegisteredIds: ReadonlySet<string> | null = null;
+  let demandResolved = !onDemand;
+  let releaseDemand: (() => void) | null = null;
+  const firstCycleAfter = onDemand ? new Promise<void>((resolve) => { releaseDemand = resolve; }) : undefined;
+  const ensureDemanded = () => {
+    if (demandResolved) return;
+    demandResolved = true;
+    releaseDemand?.();
+    releaseDemand = null;
+  };
   let activityPending = false;
   // The cycle in flight owns the abort signal; close() aborts it, so a running gh ends with the loop.
   let signal: AbortSignal = new AbortController().signal;
@@ -269,35 +286,56 @@ export function startTestsCollector(options: TestsCollectorOptions): TestsCollec
       signal = cycleSignal;
       let repos: readonly RepoHarnessRegisteredRepo[];
       try { repos = readRepoHarnessRegistryStrictSnapshot({ env }).repos; }
-      catch { return { state: 'observed', value: { registry: 'failed' } }; }
+      catch { knownRegisteredIds = null; return { state: 'observed', value: { registry: 'failed' } }; }
+      knownRegisteredIds = new Set(repos.map(repo => repo.id));
+      const nowMs = performance.now();
+      if (onDemand) {
+        for (const [id, until] of leases) if (until <= nowMs) leases.delete(id);
+      }
+      const targetRepos = onDemand ? repos.filter(repo => leases.has(repo.id)) : repos;
       const activity = options.read_dev_activity();
-      activityPending = activity.collected_at === null;
+      activityPending = activity.collected_at === null && targetRepos.length > 0;
       const next = new Map<string, TestsRepositoryCache>();
       // One repository at a time: a daily artifact changes once a day, and each download can be large.
-      for (const repo of repos) {
+      for (const repo of targetRepos) {
         if (cycleSignal.aborted) return { state: 'unavailable', reason: 'github_unavailable' };
         next.set(repo.id, await collectRepository(repo, activity));
       }
-      // A repository that left the registry keeps no parsed result and no download.
+      // A repository that left the registry keeps no parsed result and no download; an expired lease frees memory.
       for (const id of [...downloads.keys()]) {
         if (next.has(id)) continue;
         downloads.delete(id);
-        await rm(testsArtifactRoot(env, id), { recursive: true, force: true });
+        if (!knownRegisteredIds.has(id)) await rm(testsArtifactRoot(env, id), { recursive: true, force: true });
       }
-      return { state: 'observed', value: { registry: 'ok', repositories: next, complete: true } };
+      return { state: 'observed', value: { registry: 'ok', repositories: next, complete: !onDemand } };
     },
     // Keep rule: a cycle that throws keeps the last cache; each snapshot keeps its own collection time.
     keep: keepObservation,
     // A cycle that throws before its first success reads as pending, as it did on main.
     failure: 'tests_pending',
     interval_ms: () => (activityPending ? Math.min(options.interval_ms ?? TESTS_COLLECT_INTERVAL_MS, TESTS_PENDING_RETRY_MS) : options.interval_ms ?? TESTS_COLLECT_INTERVAL_MS),
+    first_cycle_after: firstCycleAfter,
   });
   return Object.freeze({
     read: (repositoryId: string): TestsRepositoryCache => {
+      if (onDemand) {
+        leases.set(repositoryId, performance.now() + leaseMs);
+        ensureDemanded();
+        const state = loop.read();
+        const hasEntry = state.state === 'observed' && state.value.registry === 'ok' && state.value.repositories.has(repositoryId);
+        if (knownRegisteredIds !== null && !knownRegisteredIds.has(repositoryId)) {
+          return { state: 'unavailable', reason: 'repository_not_found' };
+        }
+        if (!hasEntry) loop.wake();
+      }
       const read = readRepository(loop.read(), repositoryId, 'tests_pending');
       return 'value' in read ? read.value : { state: 'unavailable', reason: read.reason };
     },
-    settled: loop.settled,
-    close: loop.close,
+    settled: () => (demandResolved ? loop.settled() : Promise.resolve()),
+    close: async () => {
+      const closing = loop.close();
+      ensureDemanded();
+      await closing;
+    },
   });
 }

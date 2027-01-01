@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { createInterface } from 'node:readline';
 import { version } from '../../../../package.json';
 import { MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
@@ -15,6 +13,9 @@ interface ToolResult {
   readonly content: Array<{ readonly type: 'text'; readonly text: string }>;
   readonly isError?: boolean;
 }
+
+const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
+const SERVER_INSTRUCTIONS = 'Manage Supervisor seat mailbox messages. A wake reminder is not a receipt; acknowledge each handled message with mail_ack.';
 
 const TOOLS = [
   {
@@ -122,25 +123,72 @@ function callTool(env: NodeJS.ProcessEnv, name: string, rawArgs: Record<string, 
   return toolResult({ ok: false, error: 'mail_request_invalid' });
 }
 
-export function createMailboxMcpServer(options: MailboxMcpOptions = {}): Server {
-  const env = options.env ?? process.env;
-  const server = new Server(
-    { name: 'repo-harness-mailbox', version },
-    {
-      capabilities: { tools: {} },
-      instructions: 'Manage Supervisor seat mailbox messages. A wake reminder is not a receipt; acknowledge each handled message with mail_ack.',
-    },
-  );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const args = (request.params.arguments ?? {}) as Record<string, unknown>;
-    return callTool(env, request.params.name, args) as never;
-  });
-  return server;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Lightweight MCP JSON-RPC 2.0 handler for the three mailbox tools. Avoiding
+ * `@modelcontextprotocol/sdk` keeps each per-seat resident MCP proxy under
+ * ~12 MB RSS instead of ~53 MB.
+ */
+export function handleMailboxMcpLine(env: NodeJS.ProcessEnv, line: string): string | null {
+  const trimmed = line.trim();
+  if (trimmed === '') return null;
+  let message: unknown;
+  try {
+    message = JSON.parse(trimmed);
+  } catch {
+    return JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+  }
+  if (!isPlainObject(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
+    if (isPlainObject(message) && Object.hasOwn(message, 'id')) {
+      const id = typeof message.id === 'string' || typeof message.id === 'number' ? message.id : null;
+      return JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } });
+    }
+    return null;
+  }
+  // JSON-RPC notifications omit `id` and expect no reply.
+  if (!Object.hasOwn(message, 'id')) return null;
+  const id = typeof message.id === 'string' || typeof message.id === 'number' ? message.id : null;
+  const params = isPlainObject(message.params) ? message.params : {};
+  switch (message.method) {
+    case 'initialize': {
+      const requested = typeof params.protocolVersion === 'string' && params.protocolVersion.length > 0
+        ? params.protocolVersion
+        : DEFAULT_PROTOCOL_VERSION;
+      return JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: requested,
+          capabilities: { tools: {} },
+          serverInfo: { name: 'repo-harness-mailbox', version },
+          instructions: SERVER_INSTRUCTIONS,
+        },
+      });
+    }
+    case 'ping':
+      return JSON.stringify({ jsonrpc: '2.0', id, result: {} });
+    case 'tools/list':
+      return JSON.stringify({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+    case 'tools/call': {
+      const name = typeof params.name === 'string' ? params.name : '';
+      const args = isPlainObject(params.arguments) ? params.arguments : {};
+      return JSON.stringify({ jsonrpc: '2.0', id, result: callTool(env, name, args) });
+    }
+    default:
+      return JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
+  }
 }
 
 export async function startMailboxMcpStdio(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const server = createMailboxMcpServer({ env });
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  await new Promise<void>((resolve) => {
+    const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    reader.on('line', (line) => {
+      const reply = handleMailboxMcpLine(env, line);
+      if (reply !== null) process.stdout.write(`${reply}\n`);
+    });
+    reader.once('close', () => resolve());
+  });
 }

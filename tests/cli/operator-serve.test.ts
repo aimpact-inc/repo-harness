@@ -1357,6 +1357,34 @@ describe('architecture map', () => {
     }
   });
 
+  test('on-demand architecture map collector starts no child until read and evicts after lease expiry', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-archmap-ondemand-')));
+    const registry = registryHome([{ path: root, accessMode: 'read_only' }]);
+    const id = registry.ids[0]!;
+    const started: string[] = [];
+    const run_process = (async (argv: readonly string[]) => {
+      started.push(argv[1]!);
+      return { ok: true, stdout: JSON.stringify({ id: argv[1]!, ok: true, snapshot: { ...map, repository_id: argv[1]! } }) };
+    }) as never;
+    const collector = startArchitectureMapCollector({ env: registry.env, interval_ms: 80, on_demand: true, lease_ms: 50, run_process });
+    try {
+      await collector.settled();
+      expect(started).toEqual([]);
+      expect(collector.read(id)).toEqual({ state: 'unavailable', reason: 'architecture_map_pending' });
+      await waitFor(() => collector.read(id).state === 'ready', 'on-demand read wakes the map child');
+      expect(started).toEqual([id]);
+      // Let the 50ms lease expire and at least one 80ms cycle run without calling read() (which renews the lease).
+      await Bun.sleep(220);
+      expect(started).toEqual([id]);
+      // After lease expiry the cycle evicted the cached map from memory.
+      expect(collector.read(id)).toEqual({ state: 'unavailable', reason: 'architecture_map_pending' });
+    } finally {
+      await collector.close();
+      rmSync(root, { recursive: true, force: true });
+      rmSync(registry.home, { recursive: true, force: true });
+    }
+  });
+
   test('a repository is served when its child returns, and a closed collector starts and publishes nothing', async () => {
     const roots = [0, 1].map(() => realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-architecture-cycle-'))));
     const registry = registryHome(roots.map(path => ({ path, accessMode: 'read_only' as const })));

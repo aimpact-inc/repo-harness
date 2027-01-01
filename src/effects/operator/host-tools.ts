@@ -1,7 +1,5 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
 import type { ClaudeMcpServer } from './restricted-claude-session';
 
@@ -20,6 +18,16 @@ export async function serveHostTools(
   tools: readonly HostTool[],
   instructions: string,
 ): Promise<{ readonly server: ClaudeMcpServer; readonly close: () => Promise<void> }> {
+  // Load the MCP SDK only when a restricted chat session actually starts (~25 MB RSS saved at server boot).
+  const [
+    { Server },
+    { WebStandardStreamableHTTPServerTransport },
+    { CallToolRequestSchema, ListToolsRequestSchema },
+  ] = await Promise.all([
+    import('@modelcontextprotocol/sdk/server/index.js'),
+    import('@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'),
+    import('@modelcontextprotocol/sdk/types.js'),
+  ]);
   const mcp = new Server({ name, version: '1' }, { capabilities: { tools: {} }, instructions });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true });
   const closing = new AbortController();

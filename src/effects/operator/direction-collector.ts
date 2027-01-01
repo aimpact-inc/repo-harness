@@ -19,6 +19,7 @@ import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 
 /** One GitHub request for each repository in each cycle. */
 export const DIRECTION_COLLECT_INTERVAL_MS = 2 * 60_000;
+export const DIRECTION_LEASE_MS = 10 * 60_000;
 const DIRECTION_PENDING_RETRY_MS = 5_000;
 export const GH_TIMEOUT_MS = 30_000;
 
@@ -36,6 +37,10 @@ export interface DirectionCollectorOptions {
   readonly interval_ms?: number;
   readonly run_process?: DevActivityProcessRunner;
   readonly now?: () => Date;
+  readonly first_cycle_after?: Promise<void>;
+  /** Collect only repositories leased by `read()`, and evict expired repositories from memory. */
+  readonly on_demand?: boolean;
+  readonly lease_ms?: number;
 }
 
 export interface RepositoryCollectorHandle<C> {
@@ -96,6 +101,22 @@ export function startRepositoryCollector<S, R extends string>(
   const run = options.run_process ?? runDevActivityProcess;
   const now = options.now ?? (() => new Date());
   const interval = options.interval_ms ?? DIRECTION_COLLECT_INTERVAL_MS;
+  const onDemand = options.on_demand === true;
+  const leaseMs = options.lease_ms ?? DIRECTION_LEASE_MS;
+  const leases = new Map<string, number>();
+  let knownRegisteredIds: ReadonlySet<string> | null = null;
+  let demandResolved = !onDemand;
+  let releaseDemand: (() => void) | null = null;
+  const demandReady = onDemand ? new Promise<void>((resolve) => { releaseDemand = resolve; }) : undefined;
+  const ensureDemanded = () => {
+    if (demandResolved) return;
+    demandResolved = true;
+    releaseDemand?.();
+    releaseDemand = null;
+  };
+  const firstCycleAfter = onDemand
+    ? (options.first_cycle_after ? Promise.all([options.first_cycle_after, demandReady]).then(() => {}) : demandReady)
+    : options.first_cycle_after;
   // The last answer of each repository, with the GitHub name that it belongs to. `fresh` is one since the last full
   // gap: a retry for a missing name does not ask GitHub for it again.
   let answers = new Map<string, { readonly github: string | null; readonly cache: Cache; readonly fresh: boolean }>();
@@ -105,18 +126,24 @@ export function startRepositoryCollector<S, R extends string>(
     cycle: async ({ signal, publish }) => {
       let ids: string[];
       try { ids = readRepoHarnessRegistryStrictSnapshot({ env }).repos.map(repo => repo.id); }
-      catch { return { state: 'observed', value: { registry: 'failed' } }; }
-      const names = new Map(ids.map(id => [id, options.read_github(id)]));
+      catch { knownRegisteredIds = null; return { state: 'observed', value: { registry: 'failed' } }; }
+      knownRegisteredIds = new Set(ids);
+      const nowMs = performance.now();
+      if (onDemand) {
+        for (const [id, until] of leases) if (until <= nowMs) leases.delete(id);
+      }
+      const targetIds = onDemand ? ids.filter(id => leases.has(id)) : ids;
+      const names = new Map(targetIds.map(id => [id, options.read_github(id)]));
       const again = namePending;
       namePending = [...names.values()].includes(undefined);
-      // An answer ends with its registration, and with the GitHub name that it was read from.
+      // An answer ends with its registration, its lease, and with the GitHub name that it was read from.
       answers = new Map([...answers].filter(([id, { github }]) => names.get(id) === github && names.has(id))
         .map(([id, answer]) => [id, { ...answer, fresh: answer.fresh && again }]));
       const observed = (complete: boolean): RepositoryObservation<Cache> =>
-        ({ registry: 'ok', repositories: new Map([...answers].map(([id, { cache }]) => [id, cache])), complete });
+        ({ registry: 'ok', repositories: new Map([...answers].map(([id, { cache }]) => [id, cache])), complete: !onDemand && complete });
       // An answer that ended is not served while the reads of this cycle run.
       publish(observed(false));
-      await boundedMap(ids, DEV_ACTIVITY_REPOSITORY_CONCURRENCY, async (id) => {
+      await boundedMap(targetIds, DEV_ACTIVITY_REPOSITORY_CONCURRENCY, async (id) => {
         const github = names.get(id);
         if (signal.aborted || github === undefined || answers.get(id)?.fresh === true) return;
         answers.set(id, { github, cache: await collect({ id, github, env, run, signal, now: now() }), fresh: true });
@@ -128,14 +155,27 @@ export function startRepositoryCollector<S, R extends string>(
     keep: keepObservation,
     failure: 'direction_pending',
     interval_ms: () => (namePending ? Math.min(interval, DIRECTION_PENDING_RETRY_MS) : interval),
+    first_cycle_after: firstCycleAfter,
   });
   return Object.freeze({
     read: (repositoryId: string): Cache => {
+      if (onDemand) {
+        leases.set(repositoryId, performance.now() + leaseMs);
+        ensureDemanded();
+        if (knownRegisteredIds !== null && !knownRegisteredIds.has(repositoryId)) {
+          return { state: 'unavailable', reason: 'repository_not_found' };
+        }
+        if (!answers.has(repositoryId)) loop.wake();
+      }
       const read = readRepository(loop.read(), repositoryId, 'direction_pending');
       return 'value' in read ? read.value : { state: 'unavailable', reason: read.reason };
     },
-    settled: loop.settled,
-    close: loop.close,
+    settled: () => (demandResolved ? loop.settled() : Promise.resolve()),
+    close: async () => {
+      const closing = loop.close();
+      ensureDemanded();
+      await closing;
+    },
   });
 }
 

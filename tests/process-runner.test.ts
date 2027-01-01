@@ -4,6 +4,7 @@ import { existsSync, chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "os";
 import { join } from "path";
 import { capProcessOutput, runProcess } from "../src/effects/process-runner";
+import { createAsyncSemaphore } from "../src/effects/process-budget";
 import {
   processGroupExists,
   taskkillAttemptSucceeded,
@@ -305,5 +306,32 @@ describe.skipIf(process.platform === "win32")("process group termination", () =>
     await new Promise((resolve) => child.once("exit", resolve));
 
     expect(await terminateProcessGroup(child.pid!, 10_000)).toEqual({ confirmed: true, forced: false });
+  });
+
+  test("createAsyncSemaphore bounds concurrency and cancels queued waiters on abort without leaking slots", async () => {
+    const sem = createAsyncSemaphore(1);
+    let active = 0;
+    let maxActive = 0;
+    let releaseFirst!: () => void;
+    const first = sem.run(async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise<void>(resolve => { releaseFirst = resolve; });
+      active--;
+      return "first";
+    });
+    const controller = new AbortController();
+    const aborted = sem.run(async () => "never", controller.signal);
+    const third = sem.run(async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      active--;
+      return "third";
+    });
+    controller.abort();
+    await expect(aborted).rejects.toThrow("subprocess wait aborted");
+    releaseFirst();
+    expect(await Promise.all([first, third])).toEqual(["first", "third"]);
+    expect(maxActive).toBe(1);
   });
 });

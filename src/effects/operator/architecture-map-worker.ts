@@ -21,6 +21,8 @@ import {
 } from '../../core/architecture/projection';
 import {
   ARCHITECTURE_DEBT_KINDS,
+  ARCHITECTURE_MAP_CONSTRAINT_BUDGET_MS,
+  ARCHITECTURE_MAP_PR_BUDGET_MS,
   ARCHITECTURE_VIOLATION_READS,
   archctxRefusal,
   architectureImpact,
@@ -76,9 +78,7 @@ const MODEL_ROOT = '.archcontext/model';
 /** `archctx resolve` echoes each node's footprint per path; this many paths stay well under its 8 MiB output cap. */
 const RESOLVE_BATCH = 2_000;
 /** All PR impact reads share this budget, including runtime selection. */
-export const ARCHITECTURE_MAP_PR_BUDGET_MS = 20_000;
-/** Both constraint reads and the index refresh between them. A cold index of this repository took 23 s on a loaded host, a read up to 37 s. */
-export const ARCHITECTURE_MAP_CONSTRAINT_BUDGET_MS = 120_000;
+export { ARCHITECTURE_MAP_PR_BUDGET_MS, ARCHITECTURE_MAP_CONSTRAINT_BUDGET_MS };
 const GIT_TIMEOUT_MS = 30_000;
 
 type Record_ = Record<string, unknown>;

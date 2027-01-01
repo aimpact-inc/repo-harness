@@ -133,6 +133,22 @@ setInterval(() => {}, 1000);
     expect(runs).toBe(after);
   });
 
+  test('on-demand mode runs no child until first read', async () => {
+    let runs = 0;
+    const run: SetupProcessRunner = async () => {
+      runs++;
+      return ok(snapshot(new Date().toISOString()));
+    };
+    const collector = startSetupCollector({ run_process: run, interval_ms: 60_000, on_demand: true });
+    try {
+      await Bun.sleep(30);
+      expect(runs).toBe(0);
+      expect(collector.read().status).toBe('unavailable');
+      await until(() => collector.read().status === 'ready');
+      expect(runs).toBe(1);
+    } finally { await collector.close(); }
+  });
+
   test('probes agent runtimes after setup check in the same cycle and keeps the last good probe', async () => {
     const probe: AgentRuntimeProbeV1 = { protocol: 1, kind: 'agent_runtime_probe', collected_at: '2026-10-27T00:00:00.000Z',
       entries: [{ id: 'codex', group: 'default', installation: { kind: 'available', via: 'executable', version: 'codex-cli 0.164.0' } }] };

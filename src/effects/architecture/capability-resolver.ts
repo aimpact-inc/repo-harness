@@ -435,10 +435,8 @@ export async function runCapabilityResolverCli(argv: string[]): Promise<void> {
 }
 
 if (import.meta.main) {
-  try {
-    await runCapabilityResolverCli(process.argv.slice(2));
-  } catch (error) {
+  void runCapabilityResolverCli(process.argv.slice(2)).catch((error) => {
     console.error(`[CapabilityResolver] ${(error as Error).message}`);
     process.exit((error as { exitCode?: number }).exitCode ?? 1);
-  }
+  });
 }
