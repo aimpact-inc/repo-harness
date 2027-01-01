@@ -9,7 +9,9 @@ import type { BoardRepositoryOption } from "./board-api";
 import type { DayRead } from "./day-api";
 import { drawCampus, type CampusHit } from "./campus-draw";
 import { type Point } from "./campus-layout";
-import { campusProjection, type CampusRepo } from "./campus-model";
+import { campusProjection, stationOf, type CampusRepo } from "./campus-model";
+import { AGENTS, platformName } from "./factory-agents";
+import { PixelArt } from "./PixelArt";
 
 function readLabel(repo: CampusRepo) {
   if (repo.read.state !== "ok") return repo.label;
@@ -30,6 +32,53 @@ function status(repo: CampusRepo) {
   if (repo.active) label.push(t("campus.tasks", { count: repo.active }));
   label.push(t("campus.merged", { count: repo.merged }));
   return [...new Set(label)].join(" · ");
+}
+
+function CampusCrew(props: { readonly repos: readonly CampusRepo[]; readonly active: number }) {
+  const rows = computed(() => {
+    const work = new Map<string, string[]>();
+    for (const repo of props.repos) {
+      for (const card of repo.cards) {
+        if (card.stage !== "build" && card.stage !== "review") continue;
+        const station = stationOf(card);
+        if (!station) continue;
+        const tasks = work.get(station) ?? [];
+        const stage = card.blocked ? t("campus.crew.blocked") : t(card.stage === "review" ? "line.stage.review" : "line.stage.build");
+        tasks.push(stage + " " + repo.label + " #" + card.pull_request);
+        work.set(station, tasks);
+      }
+    }
+    const agents = AGENTS.map(agent => ({ art: agent.art, name: platformName(agent), tasks: work.get(agent.art) ?? [] }));
+    return [
+      { art: "boss" as const, name: "PM", tasks: props.active ? [t("campus.active", { count: props.active })] : [] },
+      ...agents,
+      ...(work.has("other") ? [{ art: null, name: t("campus.other"), tasks: work.get("other")! }] : []),
+    ];
+  });
+  return (
+    <Scroll
+      testID="campus-crew"
+      class="absolute bottom-12 left-2 w-44 rounded-md"
+      style={{ backgroundColor: colors.ink, maxHeight: "80%" }}
+      contentClass="px-2 py-1 gap-1"
+    >
+      <Each of={rows()} key={row => row.name}>
+        {row => (
+          <View testID={`campus-crew-${row().art ?? "other"}`} class="min-h-10 flex-row items-center gap-2">
+            <View class={`w-8 shrink-0 items-center ${row().tasks.length ? "opacity-100" : "opacity-50"}`}>
+              <If when={row().art}>{art => <PixelArt name={art()} />}</If>
+            </View>
+            <View class="min-w-0 flex-1">
+              <Text class="text-xs font-semibold" style={{ color: colors.paper }}>{row().name}</Text>
+              <Text class="text-xs" style={{ color: row().tasks.length ? colors.roof : colors.steel }}>
+                {row().tasks.join(" · ") || t("campus.crew.empty")}
+              </Text>
+            </View>
+          </View>
+        )}
+      </Each>
+    </Scroll>
+  );
 }
 
 export function FactoryCampus(props: {
@@ -103,7 +152,7 @@ export function FactoryCampus(props: {
         <View class="relative flex-1 min-w-0 overflow-hidden">
           <Canvas
             testID="campus-map"
-            class="flex-1"
+            class={repos().length ? "ml-48 flex-1" : "flex-1"}
             onTouchStart={(e) => {
               touch = { x: e.pageX - pan().x, y: e.pageY - pan().y };
             }}
@@ -146,6 +195,9 @@ export function FactoryCampus(props: {
             <Text class="absolute inset-x-0 top-24 text-center text-sm" style={{ color: colors.paper }}>
               {t("campus.empty")}
             </Text>
+          </If>
+          <If when={repos().length > 0}>
+            <CampusCrew repos={repos()} active={total("active")} />
           </If>
           <View class="absolute bottom-2 left-2 flex-row items-center gap-1">
             <Button
