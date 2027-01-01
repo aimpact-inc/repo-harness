@@ -7,6 +7,8 @@ import type { EntryPlan } from "../features/architecture/architecture-plan";
 import { BoardPage } from "../features/board/BoardPage";
 import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DirectionView } from "../features/direction/DirectionView";
+import { ProjectPmScope } from "../features/direction/PmChatScope";
+import { PmChatPanel } from "../features/direction/PmChat";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { ToolsPage } from "../features/tools/ToolsPage";
@@ -34,6 +36,7 @@ export interface WorkspaceHostProps {
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
+  const pmWorkspace = computed(() => workspace() === "pm" || workspace() === "whiteboard");
   const setupWorkspace = computed(() => workspace() === "environment" || workspace() === "tools");
   const setupLoader = createSnapshotLoader((sig) => fetchSetupSnapshot(props.origin!, sig));
 
@@ -181,25 +184,45 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
-      <If when={workspace() === "whiteboard" ? props.store.selectedRepoId() : null}>
-        {(repositoryId) => (
-          <View testID="whiteboard-page" class="flex-1 min-h-0 p-4">
-            <DirectionView
-              origin={props.origin}
-              repositoryId={repositoryId()}
-              refreshGeneration={props.store.refreshTick()}
-              entry={loc().item}
-              onEntry={(id) => props.store.navigate({ workspace: "whiteboard", module: null, item: id })}
-              onPlan={(next) => {
-                planned.set({ repositoryId: repositoryId(), plan: next });
-                props.store.navigate({ workspace: "architecture", module: null, item: null });
-              }}
-            />
-          </View>
-        )}
+      <If when={pmWorkspace() && props.origin !== null && selectedRepository() !== null}>
+          <ProjectPmScope origin={props.origin!} repositoryId={selectedRepository()!.id} render={(pm) => (
+            <View class="flex-1 min-h-0">
+              <If when={workspace() === "pm"}>
+                <View testID="pm-project-page" class="flex-1 min-h-0 p-4">
+                  <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null} />
+                </View>
+              </If>
+              <If when={workspace() === "whiteboard"}>
+                <View testID="whiteboard-page" class="flex-1 min-h-0 p-4">
+                  <DirectionView
+                    origin={pm.origin}
+                    repositoryId={pm.repositoryId}
+                    refreshGeneration={props.store.refreshTick()}
+                    pm={pm}
+                    entry={loc().item}
+                    onEntry={(id) => {
+                      if(workspace()==="whiteboard" && selectedRepository()?.id===pm.repositoryId && props.origin===pm.origin)
+                        props.store.navigate({ workspace: "whiteboard", module: null, item: id });
+                    }}
+                    onPlan={(next) => {
+                      if(workspace()!=="whiteboard" || selectedRepository()?.id!==pm.repositoryId || props.origin!==pm.origin)return;
+                      planned.set({ repositoryId: pm.repositoryId, plan: next });
+                      props.store.navigate({ workspace: "architecture", module: null, item: null });
+                    }}
+                  />
+                </View>
+              </If>
+            </View>
+          )} />
       </If>
 
-      <If when={workspace() === "whiteboard" && noRepository()}>
+      <If when={pmWorkspace() && props.origin === null && !noRepository()}>
+        <View testID="pm-host-unavailable" class="flex-1 items-center justify-center">
+          <Empty><EmptyHeader><EmptyDescription>{t("pm.unread")}</EmptyDescription></EmptyHeader></Empty>
+        </View>
+      </If>
+
+      <If when={pmWorkspace() && noRepository()}>
         <View testID="whiteboard-no-repository" class="flex-1">
           <Empty>
             <EmptyHeader>

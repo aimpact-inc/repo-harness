@@ -38,7 +38,8 @@ import { measureBoard } from "./board-measure";
 import { readSides, writeSides } from "./board-sides";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
 import { PmChatPanel } from "./PmChat";
-import { createPmChat, pmChatPorts, pmChatText, type PmChatPorts } from "./pm-chat-api";
+import { pmChatText, type PmChat } from "./pm-chat-api";
+import type { ProjectPmConversation } from "./PmChatScope";
 
 const REFRESH_MS = 60_000;
 const PENDING_RETRY_MS = 4_000;
@@ -352,10 +353,7 @@ function Board(props: {
   readonly entry: string | null;
   readonly onEntry: (id: string | null) => void;
   readonly onPlan?: (plan: EntryPlan) => void;
-  readonly chatKey: string;
-  readonly ports: PmChatPorts;
-  /** The text on GitHub changed, so the page reads it now. */
-  readonly onChanged: () => void;
+  readonly chat: PmChat;
 }) {
   const shown = signal<Shown>("graph");
   const folded = signal(false);
@@ -366,8 +364,7 @@ function Board(props: {
     measured = true;
     if (width < ROOM_FOR_BOTH && selected() === null) folded.set(true);
   };
-  const chat = createPmChat(props.chatKey, props.ports, props.onChanged);
-  effect(() => chat.start());
+  const chat = props.chat;
   // The sides that the modules had on this computer. Null until they are read, so that no module moves after the first view.
   const sides = signal<{ readonly url: string; readonly kept: Sides } | null>(null);
   effect(() => {
@@ -596,7 +593,7 @@ export function DirectionView(props: {
   readonly refreshGeneration: number;
   readonly read?: DirectionReader;
   readonly readTree?: FeatureTreeReader;
-  readonly chatPorts?: (origin: string, repositoryId: string) => PmChatPorts;
+  readonly pm: ProjectPmConversation;
   /** The selected entry. The page address holds it, so the way back from the map finds it again. */
   readonly entry: string | null;
   readonly onEntry: (id: string | null) => void;
@@ -609,10 +606,9 @@ export function DirectionView(props: {
   }));
   const result = signal<{ readonly key: string; readonly read: DirectionRead } | null>(null);
   const key = () => JSON.stringify([props.origin, props.repositoryId]);
-  const changedAgain = signal(0);
   effect(() => {
     void props.refreshGeneration;
-    void changedAgain();
+    void props.pm.revision();
     const origin = props.origin;
     if (origin === null) return;
     const [own, repositoryId, read] = [key(), props.repositoryId, props.read ?? fetchDirection];
@@ -652,6 +648,7 @@ export function DirectionView(props: {
       <If
         when={snapshot()}
         else={
+          <View class="min-h-0 flex-1 gap-3">
           <If
             when={reason()}
             else={
@@ -662,21 +659,23 @@ export function DirectionView(props: {
             }
           >
             {(why) => (
-              // Without a whiteboard there is no conversation, and the tree still shows what the product does.
+              // The project PM can answer even when the board itself cannot be read.
               <View class="min-h-0 flex-1 gap-3">
                 <PageSwitch page={page()} onPage={(next) => page.set(next)} />
-                <If when={page() === "board"} else={<FeatureTreeView tree={tree()} goal={null} quoted={[]} onQuote={() => {}} />}>
+                <If when={page() === "board"} else={<FeatureTreeView tree={tree()} goal={null} quoted={props.pm.chat.quotes().filter(id=>id.startsWith(FEATURE_LABEL_PREFIX)).map(id=>id.slice(FEATURE_LABEL_PREFIX.length))} onQuote={(id)=>{if(id!==GOAL_BOX){const quote=FEATURE_LABEL_PREFIX+id;if(props.pm.chat.quotes().includes(quote))props.pm.chat.unquote(quote);else props.pm.chat.quote(quote)}}} />}>
                   <Unavailable reason={why()} />
                 </If>
               </View>
             )}
           </If>
+          <PmChatPanel chat={props.pm.chat} board={null} tree={tree()} selected={null} />
+          </View>
         }
       >
         {(now) => (
-          // Another repository gets another conversation.
+          // The project scope owns the conversation independently of this board.
           <Each of={[key()]} key={(own) => own}>
-            {(own) => (
+            {() => (
               <Board
                 page={page()}
                 onPage={(next) => page.set(next)}
@@ -685,9 +684,7 @@ export function DirectionView(props: {
                 entry={props.entry}
                 onEntry={props.onEntry}
                 onPlan={props.onPlan}
-                chatKey={own()}
-                ports={(props.chatPorts ?? pmChatPorts)(props.origin!, props.repositoryId)}
-                onChanged={() => changedAgain.set(untracked(() => changedAgain()) + 1)}
+                chat={props.pm.chat}
               />
             )}
           </Each>

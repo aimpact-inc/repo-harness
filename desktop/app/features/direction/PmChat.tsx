@@ -1,6 +1,6 @@
 import type { PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
 import { PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
-import { List, Scroll, openUrl, platform, Text, View } from "nsh";
+import { cleanup, List, Scroll, openUrl, platform, Text, View } from "nsh";
 import type { PmInputReceipt, PmThreadEntry, PmInputEffects, PmInputDistillation } from "@rh/core/board/pm-input-result";
 import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
 import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
@@ -129,7 +129,7 @@ function SettlementEvidence(props: { readonly receipt: PmInputReceipt }) {
   );
 }
 
-function Turn(props: { readonly entry: PmThreadEntry; readonly onSelect: (id: string) => void; readonly chat: PmChat }) {
+function Turn(props: { readonly entry: PmThreadEntry; readonly onSelect?: (id: string) => void; readonly canSelectQuote:(id:string)=>boolean; readonly chat: PmChat }) {
   return (
     <View testID={`pm-turn-${props.entry.receipt.seq}`} class="gap-2 pb-4">
       <Card variant="muted" size="xs" class={`max-w-xs gap-1.5 ${props.entry.source === "typed" ? "self-end" : "self-start"}`}>
@@ -137,7 +137,11 @@ function Turn(props: { readonly entry: PmThreadEntry; readonly onSelect: (id: st
           <Text class="text-xs text-muted-foreground">{t(props.entry.source === "note" ? "pm.thread.sourceNote" : props.entry.source === "mail" ? "pm.thread.sourceMail" : props.entry.source === "goal" ? "pm.thread.sourceGoal" : "pm.thread.sourceWork")}</Text>
         </If>
         <Each of={props.entry.quotes} key={(quote) => quote}>
-          {(quote) => <Button size="sm" variant="link" class="h-auto self-start px-0" onPress={() => props.onSelect(quote())}>{quote() === GOAL ? t("direction.goal") : quote()}</Button>}
+          {(quote) => (
+            <If when={props.onSelect !== undefined && props.canSelectQuote(quote())} else={<Text class="text-xs text-muted-foreground">{quote() === GOAL ? t("direction.goal") : quote()}</Text>}>
+              <Button size="sm" variant="link" class="h-auto self-start px-0" onPress={() => props.onSelect?.(quote())}>{quote() === GOAL ? t("direction.goal") : quote()}</Button>
+            </If>
+          )}
         </Each>
         <Text class="text-sm text-foreground">{props.entry.prompt ?? (props.entry.receipt.settlement?.state === "completed" && props.entry.receipt.settlement.reply === null ? t("pm.thread.historyRetired") : t("pm.thread.promptUnavailable"))}</Text>
       </Card>
@@ -199,8 +203,10 @@ function pinnedTo(board: DirectionBoard, on: string | null): string {
 }
 
 /** What the owner points at: the whole entry while it is the last pressed one, else one line. */
-function Quoted(props: Omit<PmChatPanelProps, "tree"> & { readonly id: string; readonly board: DirectionBoard }) {
+function Quoted(props: Omit<PmChatPanelProps, "tree" | "onSelect"> & { readonly id: string; readonly board: DirectionBoard; readonly onSelect: (id: string | null) => void }) {
   const chat = props.chat;
+  let visible = true;
+  cleanup(()=>{visible=false;});
   const entry = (): BoardEntry | null => props.board.entries.find((each) => each.id === props.id) ?? null;
   const below = (id: string): number =>
     props.board.entries.filter((each) => each.parent === id).reduce((sum, each) => sum + 1 + below(each.id), 0);
@@ -287,6 +293,7 @@ function Quoted(props: Omit<PmChatPanelProps, "tree"> & { readonly id: string; r
               chat={chat}
               goal={props.board.goal.sentence}
               onSaved={() => {
+                if(!visible)return;
                 chat.unquote(GOAL);
                 props.onSelect(null);
               }}
@@ -323,7 +330,7 @@ export interface PmChatPanelProps {
   readonly board: DirectionBoard | null;
   readonly tree: FeatureTreeRead | null;
   readonly selected: string | null;
-  readonly onSelect: (id: string | null) => void;
+  readonly onSelect?: (id: string | null) => void;
   readonly onPlan?: (plan: EntryPlan) => void;
 }
 
@@ -331,11 +338,14 @@ export interface PmChatPanelProps {
  * The durable PM main Thread beside the graph. A press on a box points at it here and sends nothing.
  * Receipt evidence triggers a fresh canonical board read; status never implies execution from admission alone.
  */
-export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => void }) {
+export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => void }) {
   const chat = props.chat;
+  let visible=true;
+  cleanup(()=>{visible=false;});
+  const canSelectQuote = (id:string) => props.board !== null && (id === GOAL || props.board.entries.some(entry=>entry.id===id) || props.board.notes.some(note=>note.id===id));
   const tooLong = () => pmChatTooLong(chat.draft());
   const canSend = () => !chat.busy() && (chat.pending() !== null || (!chat.unread() && chat.view() !== null && !tooLong() && pmChatText(chat.draft()) !== ""));
-  const send = () => void chat.send().then((sent) => { if (sent) props.onSelect(null); });
+  const send = () => void chat.send().then((sent) => { if (sent && visible) props.onSelect?.(null); });
   const approvalCards=()=>{
     const all=chat.approvals();
     const active=all.filter(item=>item.state==="pending"||item.state==="deciding");
@@ -346,7 +356,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
     <View testID="pm-chat" role="region" accessibilityLabel={t("pm.title")} class="min-h-0 flex-1 gap-3">
       <View class="flex-row items-center justify-between">
         <Text role="header" class="text-base font-semibold text-strong">{t("pm.title")}</Text>
-        <Button testID="pm-fold" size="sm" variant="ghost" onPress={props.onFold}>{t("pm.fold")}</Button>
+        <If when={props.onFold !== undefined}><Button testID="pm-fold" size="sm" variant="ghost" onPress={props.onFold}>{t("pm.fold")}</Button></If>
       </View>
       <If when={chat.unread() ? null : (chat.view()?.mailbox_route ?? null)}>
         {(route) => (
@@ -404,7 +414,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
           </If>
         }
       >
-        {(entry) => <Turn entry={entry()} onSelect={props.onSelect} chat={chat} />}
+        {(entry) => <Turn entry={entry()} onSelect={props.onSelect} canSelectQuote={canSelectQuote} chat={chat} />}
       </List>
       <If when={chat.unread()}>
         <Text testID="pm-unread" class="text-xs text-warning-text">{t("pm.unread")}</Text>
@@ -414,9 +424,17 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
           <If
             when={id().startsWith(FEATURE_LABEL_PREFIX)}
             else={
-              <If when={props.board}>
+              <If when={props.onSelect !== undefined && canSelectQuote(id()) ? props.board : null} else={
+                <Card testID={`pm-quote-${id()}`} size="xs" class="gap-1 border-primary">
+                  <View class="flex-row items-center gap-2">
+                    <Text class="min-w-0 flex-1 text-sm font-medium">{id() === GOAL ? t("direction.goal") : id()}</Text>
+                    <Button testID={`pm-unquote-${id()}`} size="icon-sm" variant="ghost" accessibilityLabel={t("pm.quote.remove", {id:id()})}
+                      disabled={chat.busy() || chat.pending() !== null} onPress={() => chat.unquote(id())}><Icon name="x" /></Button>
+                  </View>
+                </Card>
+              }>
                 {(board) => (
-                  <Quoted chat={chat} board={board()} selected={props.selected} onSelect={props.onSelect} onPlan={props.onPlan} id={id()} />
+                  <Quoted chat={chat} board={board()} selected={props.selected} onSelect={props.onSelect!} onPlan={props.onPlan} id={id()} />
                 )}
               </If>
             }

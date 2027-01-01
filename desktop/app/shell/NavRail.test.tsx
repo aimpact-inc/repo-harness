@@ -38,6 +38,8 @@ async function openShell(
   {
     repositories = REPOSITORIES as readonly object[], replies = {} as Readonly<Record<string, object>>, slow = "",
     activity = (): object => homeActivity(Date.now()), dock = [] as string[], shown = [] as Shown[], options = {} as OpenOptions,
+    pm = undefined as undefined | ((path:string,body:string)=>{status:number;body:string}|undefined),
+    requestId = "request",
   } = {},
 ): Promise<App> {
   const app = await open("../test-entries/ReadyShell.tsx", {
@@ -54,13 +56,15 @@ async function openShell(
     },
     modules: {
       "repo-harness-native": {
-        "OperatorHost.postWrite": () => {
+        "OperatorHost.postWrite": (path:string,body:string) => {
+          const logical = pm?.(path,body);
+          if (logical !== undefined) return logical;
           const reply = typeof home === "function" ? home() : home;
           return typeof reply === "string"
             ? { status: 503, body: JSON.stringify({ error: { code: reply, message: "private", next_action: "private" } }) }
             : { status: 200, body: JSON.stringify(reply) };
         },
-        "OperatorHost.randomUuid": "request",
+        "OperatorHost.randomUuid": requestId,
         "OperatorHost.setDockBadge": (label: string) => { dock.push(label); },
       },
       nsh: {
@@ -276,6 +280,44 @@ describe("Sidebar", () => {
     expect(app.shows("id:rail-chats")).toBe(false);
     await chooseRepository(app, FIRST);
     expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.architecture")]);
+  });
+
+  test("project name opens its logical PM; worker expansion and legacy grant stay independent", async () => {
+    const paths:string[]=[];
+    const requestId="00000000-0000-4000-8000-000000000001";
+    const response=(value:unknown)=>({status:200,body:JSON.stringify(value)});
+    const app=await openShell(HOME_BOARD,{requestId,pm:(path,raw)=>{
+      paths.push(path);
+      const project=path.includes(FIRST)?"1":path.includes(SECOND)?"2":null;
+      if(!project||!path.includes("/pm-chat/"))return undefined;
+      if(path.endsWith("/read")) return response({repository_id:project,pm_id:"pm",thread_id:"main",mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0},
+        entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null});
+      if(path.endsWith("/approvals"))return response([]);
+      if(path.endsWith("/messages"))return response({protocol:1,kind:"operator_pm_chat_accepted",turn_id:requestId});
+      return {status:503,body:"{}"};
+    }});
+    await app.press(`id:rail-project-${FIRST}-open`);
+    await app.waitFor("id:pm-project-page");
+    await app.waitUntil(()=>paths.some(p=>p===`/api/v1/repositories/${FIRST}/pm-chat/read`));
+    expect(breadcrumb(app)).toEqual(["repo-harness",zh("pm.title")]);
+    expect(app.shows("id:conversation-page")).toBe(false);
+    await app.type("id:pm-input","First project draft");
+    const before=breadcrumb(app);
+    await app.press(`id:rail-project-${FIRST}-toggle`);
+    expect(breadcrumb(app)).toEqual(before);
+    expect(app.value("id:pm-input")).toBe("First project draft");
+    await app.press(`id:rail-project-${SECOND}-open`);
+    await app.waitUntil(()=>paths.some(p=>p===`/api/v1/repositories/${SECOND}/pm-chat/read`));
+    expect(breadcrumb(app)).toEqual(["repo-harness-page",zh("pm.title")]);
+    expect(app.value("id:pm-input")).toBe("");
+    await app.press(`id:rail-project-${FIRST}-open`);
+    await app.waitUntil(()=>app.value("id:pm-input")==="First project draft");
+    expect(paths.some(p=>p.includes("/conversation/"))).toBe(false);
+    expect(paths.some(p=>p.endsWith("/messages"))).toBe(false);
+    await app.waitUntil(()=>app.shows("id:pm-send") && !(app.accessibility("id:pm-send")?.disabled ?? false));
+    await app.press("id:pm-send");
+    await app.waitUntil(()=>paths.some(p=>p===`/api/v1/repositories/${FIRST}/pm-chat/messages`));
+    expect(paths.filter(p=>p.endsWith("/messages"))).toEqual([`/api/v1/repositories/${FIRST}/pm-chat/messages`]);
   });
 
   test("the sidebar groups the chats by project, opens the one in the title bar and asks for no conversation", async () => {

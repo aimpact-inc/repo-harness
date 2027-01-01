@@ -16,6 +16,7 @@ import { RepositoryList } from "./RepositoryList";
 const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   home: "nav.home",
   chat: "nav.chat",
+  pm: "pm.title",
   board: "nav.board",
   docs: "nav.docs",
   pages: "nav.pages",

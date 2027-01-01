@@ -15,7 +15,8 @@ const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "
 
 /** A durable queue fixture with FIFO processing and exact request-ID readback after a lost admission response. */
 export function fixturePm(board: Signal<string>, goalAccepted = false,
-  mailboxRoute: PmMailboxRouteStatus = {state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0}): PmChatPorts {
+  mailboxRoute: PmMailboxRouteStatus = {state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0},
+  beforeSend?: (text:string)=>Promise<void>): PmChatPorts {
   let rows: readonly PmThreadEntry[] = [];
   let requestCount = 0;
   let approvals: PmApprovalReceipt[]=[];
@@ -83,6 +84,7 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
       return row?.prompt === request.text && JSON.stringify(row.quotes) === JSON.stringify(request.quotes) ? row.receipt : null;
     },
     send: async (requestId, text, quotes) => {
+      if(beforeSend)await beforeSend(text);
       if (text === "refuse") return refused("pm_input_private");
       if (text === "retry id" && !lostOnce.has(requestId)) { lostOnce.add(requestId); return { state: "unreachable" }; }
       const existing = rows.find(({ receipt }) => receipt.request_id === requestId);

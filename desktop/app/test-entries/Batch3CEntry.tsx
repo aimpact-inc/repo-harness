@@ -21,6 +21,7 @@ import type { OfficeRepositoryView } from "../features/board/office-model";
 import type { OfficeSetupReads } from "../features/board/OfficeSetupChecklist";
 import type { EntryPlan } from "../features/architecture/architecture-plan";
 import type { DirectionReader } from "../features/direction/direction-api";
+import { ProjectPmScope } from "../features/direction/PmChatScope";
 import { DirectionView } from "../features/direction/DirectionView";
 import { BOARD_TEXT } from "../features/direction/direction-board.fixture";
 import { DocsPage } from "../features/docs/DocsPage";
@@ -841,7 +842,9 @@ function Batch3CTestRoot() {
       </If>
 
       <If when={tab() === "whiteboard"}>
+        <ProjectPmScope origin="http://127.0.0.1:43123" repositoryId={REPO_ID} render={(pm)=>
         <DirectionView
+          pm={pm}
           origin="http://127.0.0.1:43123"
           repositoryId={REPO_ID}
           refreshGeneration={0}
@@ -852,7 +855,7 @@ function Batch3CTestRoot() {
             plan.set(next);
             tab.set("arch");
           }}
-        />
+        />}/>
       </If>
 
       <If when={tab() === "arch"}>

@@ -88,6 +88,8 @@ Empty and failure states keep the B2 behavior: a stale read says 「过期」 an
 
 ## 6. Conversation: two panes (#4358)
 
+**Logical PM transition.** The name of a project opens its PM main Thread directly, even if no worker or whiteboard is present. The adjacent arrow only expands or collapses the worker list. The whiteboard and the selected project's PM page share the same active logical controller, so unsent context and pending admission stay intact. This route uses scoped read-only PM data until the owner sends a message; it does not open a native worker Session or the old conversation grant. The existing live worker view is temporarily accessible while durable worker Thread identity, history and confirmed process reclamation (#4776/#4777) remain pending; this is not completed side-pane/archive acceptance. Remove the old Conversation sidebar item only after those seams are accepted.
+
 Data: host session logs through per-host adapters (PRD «Rendering»). The input sends to the orchestrator mailbox. This section is the design target for D1. The static views in this change do not build the data path.
 
 - **Left pane: the orchestrator.** Header: repository, 「总控」, its state, 「打开总控窗口」. Messages:

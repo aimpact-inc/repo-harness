@@ -1,4 +1,4 @@
-import { computed, effect, signal, Text, View } from "nsh";
+import { computed, effect, signal, Text, untracked, View } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { OperatorStore } from "../api/client";
 import { registeredLabel } from "../api/reads";
@@ -6,7 +6,7 @@ import type { ChatFacts } from "../features/conversation/thread-facts";
 import { chatRows, type ChatRow } from "../features/conversation/thread-list";
 import type { HomeRepository, HomeRepositoryState } from "../features/home/home-view";
 import { t } from "../i18n";
-import { Collapsible, ScrollArea, SidebarGroupTrigger, SidebarMenu, SidebarMenuButton, Tooltip } from "../ui";
+import { Button, Collapsible, Icon, ScrollArea, SidebarMenu, SidebarMenuButton, Tooltip } from "../ui";
 import { currentRepository } from "./repository";
 import { REPOSITORY_STATE } from "./RepositoryList";
 
@@ -40,7 +40,7 @@ export function createOpenProjects(store: OperatorStore): OpenProjects {
   const current = computed(() => currentRepository(store));
   effect(() => {
     const id = current();
-    if (id !== null) set(id, true);
+    if (id !== null && untracked(()=>store.location().workspace) !== "pm") set(id, true);
   });
   const ids = computed(() => store.repositories().map((repo) => repo.repository_id).filter((id) => opened().has(id)));
   return { ids, isOpen: (id) => opened().has(id), set };
@@ -133,14 +133,17 @@ export function ChatList(props: ChatListProps) {
               open={props.projects.isOpen(id)}
               trigger={
                 <View class="min-w-0 flex-row items-center gap-2 pr-2">
-                  <SidebarGroupTrigger
-                    testID={`rail-project-${id}-toggle`}
-                    open={props.projects.isOpen(id)}
+                  <Button testID={`rail-project-${id}-toggle`} size="icon-sm" variant="ghost"
+                    accessibilityLabel={name(repo())} expanded={props.projects.isOpen(id)}
+                    onPress={() => props.projects.set(id,!props.projects.isOpen(id))}>
+                    <Icon name={props.projects.isOpen(id) ? "chevron-down" : "chevron-right"} />
+                  </Button>
+                  <SidebarMenuButton testID={`rail-project-${id}-open`}
+                    isActive={props.store.location().workspace === "pm" && props.store.selectedRepoId() === id}
                     accessibilityLabel={[name(repo()), state(id)?.text].filter(Boolean).join(", ")}
-                    onOpenChange={(open) => props.projects.set(id, open)}
-                  >
-                    {name(repo())}
-                  </SidebarGroupTrigger>
+                    class="flex-1 min-w-0" onPress={() => props.store.openPmProject(id)}>
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium">{name(repo())}</Text>
+                  </SidebarMenuButton>
                   <If when={state(id)}>
                     {(found) => <Text class={`shrink-0 text-xs ${found().class}`}>{found().text}</Text>}
                   </If>

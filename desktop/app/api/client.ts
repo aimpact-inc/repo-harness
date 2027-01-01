@@ -214,6 +214,8 @@ export interface OperatorStore {
   readonly selectRepo: (repoId: string) => void;
   /** For a user action only. Without a registered repository it shows the page and opens nothing. */
   readonly openConversation: (repoId: string | null, thread?: ThreadPick) => void;
+  /** Open the registered project’s logical PM without requesting a native conversation grant. */
+  readonly openPmProject: (repoId: string) => void;
   readonly closeConversation: () => void;
   readonly refresh: (origin: string) => Promise<void>;
   /** Reads Dev Activity in the background. A failed or malformed read keeps the last good snapshot. */
@@ -274,6 +276,14 @@ export function createOperatorStore(): OperatorStore {
     batch(() => {
       selectedRepoId.set(repoId);
       if (location().workspace === "chat") conversationRepoId.set(repoId);
+    });
+  };
+
+  const openPmProject = (repoId: string) => {
+    if (!repositories().some(row => row.repository_id === repoId)) return;
+    batch(() => {
+      navigate({ workspace: "pm", module: null, item: null });
+      if (repoId !== selectedRepoId()) selectRepo(repoId);
     });
   };
 
@@ -369,6 +379,7 @@ export function createOperatorStore(): OperatorStore {
     hydrateRepository,
     selectRepo,
     openConversation,
+    openPmProject,
     closeConversation,
     refresh,
     readDevActivity,

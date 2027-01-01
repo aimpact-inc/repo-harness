@@ -1,9 +1,11 @@
 import "../../theme/fonts";
-import { mount, signal, View } from "nsh";
+import { mount, signal, Text, untracked, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { setOperatorLocale } from "../../i18n";
 import { Button } from "../../ui";
 import { DirectionView } from "./DirectionView";
+import { ProjectPmScope } from "./PmChatScope";
+import { PmChatPanel } from "./PmChat";
 import type { DirectionRead } from "./direction-api";
 import { BOARD_TEXT } from "./direction-board.fixture";
 import { fixturePm } from "./pm-chat.fixture";
@@ -40,29 +42,44 @@ const reads: Readonly<Record<string, DirectionRead>> = {
   github: { state: "unavailable", reason: "github_unavailable" },
 };
 
+const scopeMounts=signal(0);
+const heldCount=signal(0);
+let releaseHeld:(()=>void)|null=null;
+const beforeSend=async(text:string)=>{
+  if(text!=="hold admission")return;
+  await new Promise<void>(resolve=>{releaseHeld=resolve;heldCount.update(n=>n+1);});
+};
 const names = ["board", "goal-accepted", "legacy-mail", "new-mail", ...Object.keys(reads)];
 const pms = new Map(names.map((name) => [name, fixturePm(live, name === "goal-accepted",
   name === "legacy-mail" ? {state:"legacy_reconciliation_pending",legacy_active:1,legacy_queued:2,legacy_acknowledged:3}
-    : name === "new-mail" ? {state:"logical_not_activated",legacy_active:0,legacy_queued:0,legacy_acknowledged:0} : undefined)]));
+    : name === "new-mail" ? {state:"logical_not_activated",legacy_active:0,legacy_queued:0,legacy_acknowledged:0} : undefined,beforeSend)]));
 const shown = signal("board");
 const entry = signal<string | null>(null);
+const mode = signal<"whiteboard"|"pm">("whiteboard");
 
 mount(() => (
   <Window id="main" title="Direction">
     <View class="flex-1 bg-background">
       <View class="flex-1 p-4">
-        <DirectionView
-          origin="http://127.0.0.1:43210"
-          repositoryId={shown()}
-          refreshGeneration={0}
-          entry={entry()}
-          onEntry={(id) => entry.set(id)}
-          read={async (_origin, repositoryId) => reads[repositoryId] ?? board(live())}
-          readTree={async (_origin, repositoryId) => (repositoryId === "github" ? { state: "unavailable", reason: "github_unavailable" } : { state: "ok", value: FEATURE_TREE })}
-          chatPorts={(_origin, repositoryId) => pms.get(repositoryId)!}
-        />
+        <ProjectPmScope origin="http://127.0.0.1:43210" repositoryId={shown()} ports={(_origin,repositoryId)=>{untracked(()=>scopeMounts.update(n=>n+1));return pms.get(repositoryId)!}}
+          render={(pm)=><View class="flex-1 min-h-0">
+            <If when={mode()==="whiteboard"}>
+              <DirectionView
+                origin="http://127.0.0.1:43210"
+                repositoryId={pm.repositoryId}
+                refreshGeneration={0}
+                pm={pm}
+                entry={entry()}
+                onEntry={(id) => {entry.set(id);mode.set("whiteboard")}}
+                read={async (_origin, repositoryId) => reads[repositoryId] ?? board(live())}
+                readTree={async (_origin, repositoryId) => (repositoryId === "github" ? { state: "unavailable", reason: "github_unavailable" } : { state: "ok", value: FEATURE_TREE })}
+              />
+            </If>
+            <If when={mode()==="pm"}><PmChatPanel chat={pm.chat} board={null} tree={null} selected={null}/></If>
+          </View>} />
+
       </View>
-      <View class="flex-row gap-2 p-2">
+      <View class="flex-row flex-wrap gap-2 p-2">
         <Each of={names} key={(name) => name}>
           {(name) => (
             <Button testID={`fixture-${name()}`} size="sm" variant="outline" onPress={() => { entry.set(null); shown.set(name()); }}>
@@ -70,6 +87,11 @@ mount(() => (
             </Button>
           )}
         </Each>
+        <Text testID="fixture-pm-scope-mounts">{scopeMounts()}</Text>
+        <Text testID="fixture-held-count">{heldCount()}</Text>
+        <Button testID="fixture-release-held" size="sm" onPress={()=>{const release=releaseHeld;releaseHeld=null;release?.()}}>Release held send</Button>
+        <Button testID="fixture-mode-pm" size="sm" onPress={()=>mode.set("pm")}>PM</Button>
+        <Button testID="fixture-mode-whiteboard" size="sm" onPress={()=>mode.set("whiteboard")}>Whiteboard</Button>
         <Button testID="fixture-zh" size="sm" variant="outline" onPress={() => setOperatorLocale("zh")}>zh</Button>
       </View>
     </View>
