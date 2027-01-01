@@ -1,5 +1,5 @@
 import { computed, signal, Text, View } from "nsh";
-import type { SetupCheck, SetupHostFacts, SetupSnapshotV2 } from "@rh/core/setup/types";
+import type { SetupCheck, SetupHostFacts, SetupSnapshotV3 } from "@rh/core/setup/types";
 import { CommandLine } from "../../components/CommandLine";
 import { StatusMark } from "../../components/StatusMark";
 import { WorkerTile } from "../../components/WorkerTile";
@@ -81,7 +81,7 @@ function CheckCard(props: {
 }
 
 /** What to fix, then the reminders. The headline counts the first card only. */
-function Checks(props: { readonly setup: SetupSnapshotV2; readonly repair: CheckRepair; readonly onOpenTools?: () => void }) {
+function Checks(props: { readonly setup: SetupSnapshotV3; readonly repair: CheckRepair; readonly onOpenTools?: () => void }) {
   const checks = computed(() => orderChecks(props.setup.checks));
   return (
     <View class="gap-4">
@@ -145,7 +145,7 @@ function RowText(props: { readonly row: EnvironmentRow }) {
 
 export interface EnvironmentOverviewProps {
   /** The readable setup snapshot; null while the first check runs and after it failed. */
-  readonly setup: SetupSnapshotV2 | null;
+  readonly setup: SetupSnapshotV3 | null;
   readonly repair: CheckRepair;
   readonly agentsForm: AgentsSettingsForm;
   /** Null when the seat settings are not read. */

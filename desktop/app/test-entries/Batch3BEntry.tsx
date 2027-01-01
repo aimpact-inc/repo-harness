@@ -4,7 +4,7 @@ import { Window } from "nsh/desktop";
 import type { ToolTab, WorkspaceLocation } from "../api/location";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
-import type { SetupSnapshotV2 } from "@rh/core/setup/types";
+import type { SetupSnapshotV3 } from "@rh/core/setup/types";
 import type { AgentsSettingsV2 } from "@rh/core/board/seats-dispatch/agents-settings";
 import { DEFAULT_SEATS_CONFIG, ROLE_SEAT_IDS, newWorkerSeat, type SeatsConfigV1, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { SeatOverridesResponseV1 } from "@rh/core/board/seats-dispatch/seat-overrides";
@@ -33,8 +33,8 @@ const SAMPLE_REPOS: readonly OperatorRepositoryV1[] = [
   },
 ];
 
-const SAMPLE_SETUP: SetupSnapshotV2 = {
-  projection_version: "repo-harness.setup.v2",
+const SAMPLE_SETUP: SetupSnapshotV3 = {
+  projection_version: "repo-harness.setup.v3",
   status: "ready",
   reason: null,
   collected_at: "2026-12-04T10:00:00.000Z",
@@ -119,10 +119,10 @@ const SAMPLE_SETUP: SetupSnapshotV2 = {
     },
   ],
   skill_roots: [
-    {
-      host: "claude",
-      other_skills: [],
-    },
+    { host: "claude", other_skills: [{ name: "shared-fixture", source: "shared_staged" }, { name: "unknown-fixture", source: "unknown" }] },
+    { host: "codex", other_skills: [{ name: "shared-fixture", source: "shared_staged" }] },
+    { host: "pi", other_skills: [{ name: "shared-fixture", source: "host_directory" }] },
+    { host: "antigravity", other_skills: null },
   ],
   native_tools: { claude_plugins: [{ id: "fixture-off@market", version: null, configured_enabled: false }, { id: "fixture-unknown@market", version: null, configured_enabled: null }, { id: "fixture@market", version: "1.2.3", configured_enabled: true }], claude_mcp: [{ id: "claude-user-docs", hostname: "claude.example.com" }], codex_mcp: [{ id: "docs", hostname: "docs.example.com" }], pi_mcp: [{ id: "pi-docs", hostname: "pi.example.com" }], antigravity_mcp: [{ id: "agy-docs", hostname: "agy.example.com" }] },
   install_selection: "all",

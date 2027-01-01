@@ -7,7 +7,7 @@ import {
   type SetupHostFacts,
   type SetupSkill,
   type SetupSkillHostRow,
-  type SetupSnapshotV2,
+  type SetupSnapshotV3,
 } from "@rh/core/setup/types";
 
 export const SETUP_CHECK_COMMAND = "rh setup check";
@@ -15,8 +15,8 @@ export const SETUP_CHECK_COMMAND = "rh setup check";
 export async function fetchSetupSnapshot(
   origin: string,
   signalAbort?: AbortSignal,
-): Promise<SetupSnapshotV2> {
-  const answer = await getJson<SetupSnapshotV2>(
+): Promise<SetupSnapshotV3> {
+  const answer = await getJson<SetupSnapshotV3>(
     origin,
     "/api/v1/setup",
     decodeSetupSnapshot,
@@ -67,7 +67,7 @@ export function judgedSkillHosts(skills: readonly SetupSkill[]): readonly SetupH
 }
 
 /** The hosts that report an installed or missing state for a subagent role. */
-export function fleetHosts(fleet: SetupSnapshotV2["fleet"]): readonly SetupHost[] {
+export function fleetHosts(fleet: SetupSnapshotV3["fleet"]): readonly SetupHost[] {
   return SETUP_HOSTS.filter((host) => fleet.some((role) => role.hosts[host] !== null));
 }
 

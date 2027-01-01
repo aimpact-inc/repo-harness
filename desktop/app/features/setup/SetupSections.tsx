@@ -6,7 +6,7 @@ import {
   writeReportingLanguage,
   type ReportingHost,
 } from "../../api/reads";
-import type { SetupHost, SetupSnapshotV2 } from "@rh/core/setup/types";
+import type { SetupHost, SetupSnapshotV3 } from "@rh/core/setup/types";
 import { REPORTING_LANGUAGES, REPORTING_PRESETS } from "@rh/core/host-config/reporting-languages";
 import { CommandLine } from "../../components/CommandLine";
 import { HostMatrixHead, HostMatrixRow } from "../../components/HostMatrix";
@@ -43,13 +43,13 @@ import {
 import { hostName, Row, SectionHeading, StatusMark } from "./SetupParts";
 import { fleetHosts, SETUP_CHECK_COMMAND } from "./setup-api";
 
-export function readySetup(snapshot: SetupSnapshotV2 | null): SetupSnapshotV2 | null {
+export function readySetup(snapshot: SetupSnapshotV3 | null): SetupSnapshotV3 | null {
   return snapshot && snapshot.status !== "unavailable" ? snapshot : null;
 }
 
 /** The setup read's wait and failure, shown only in the blocks that need the setup snapshot. */
 export function SetupNotice(props: {
-  readonly snapshot: SetupSnapshotV2 | null;
+  readonly snapshot: SetupSnapshotV3 | null;
   readonly loading: boolean;
   readonly failedReason: string | null;
   readonly icon: IconName;
@@ -83,7 +83,7 @@ export function SetupNotice(props: {
 
 /** The age notes of a shown setup snapshot: stale collection or a failed refresh. */
 export function SetupFreshness(props: {
-  readonly snapshot: SetupSnapshotV2 | null;
+  readonly snapshot: SetupSnapshotV3 | null;
   readonly refreshFailed: boolean;
 }) {
   const now = () => Date.now();
@@ -332,7 +332,7 @@ const FLEET_PURPOSE: Readonly<Record<string, OperatorMessageKey>> = {
 };
 
 /** The subagent roles that repo-harness installs, with the hosts that report them. */
-export function FleetCard(props: { readonly setup: SetupSnapshotV2 | null }) {
+export function FleetCard(props: { readonly setup: SetupSnapshotV3 | null }) {
   return (
     <If when={props.setup}>
       {(setup) => {

@@ -16,22 +16,23 @@ import {
   SETUP_HOOK_MISMATCH_KINDS,
   SETUP_HOOK_USAGE_WINDOW_HOURS,
   SETUP_HOSTS,
+  SETUP_OTHER_SKILL_SOURCES,
   SETUP_PROJECTION,
   SETUP_REASONS,
   SETUP_SNAPSHOT_STATUSES,
   type SetupReason,
-  type SetupSnapshotV2,
+  type SetupSnapshotV3,
 } from './types';
 import { SKILL_PROJECTION_STATES } from '../skill-surface/projection-state';
 
-export function unavailableSetupSnapshot(reason: SetupReason = 'collection_pending'): SetupSnapshotV2 {
+export function unavailableSetupSnapshot(reason: SetupReason = 'collection_pending'): SetupSnapshotV3 {
   return {
     projection_version: SETUP_PROJECTION, status: 'unavailable', reason, collected_at: null,
     setup_status: null, summary: null, checks: [], hosts: [], skills: [], skill_roots: [], native_tools: unknownNativeTools(), install_selection: null, hooks: [], hook_usage: null, fleet: [],
   };
 }
 
-export function decodeSetupSnapshot(value: unknown): SetupSnapshotV2 {
+export function decodeSetupSnapshot(value: unknown): SetupSnapshotV3 {
   const fail = (what: string): never => { throw new Error(`setup projection invalid: ${what}`); };
   const { obj, nullable, oneOf, bool, count, array } = decodeReaders(fail);
   // Public text must already be redacted: redaction is idempotent on safe text.
@@ -146,7 +147,11 @@ export function decodeSetupSnapshot(value: unknown): SetupSnapshotV2 {
     const r = obj(raw, ['host', 'other_skills'], 'skill root');
     if (r.host !== SETUP_HOSTS[index]) fail('skill root order');
     nullable(r.other_skills, x => {
-      const names = array(x, 'other skills').map(name => id(text(name, 'other skill name'), 'other skill name'));
+      const names = array(x, 'other skills').map(raw => {
+        const entry = obj(raw, ['name', 'source'], 'other skill');
+        oneOf(entry.source, SETUP_OTHER_SKILL_SOURCES, 'other skill source');
+        return id(text(entry.name, 'other skill name'), 'other skill name');
+      });
       if (names.join('\n') !== [...new Set(names)].sort().join('\n')) fail('other skills order');
       return names;
     });
@@ -220,5 +225,5 @@ export function decodeSetupSnapshot(value: unknown): SetupSnapshotV2 {
     || (v.hooks as unknown[]).length || hookUsage !== null || (v.fleet as unknown[]).length)) {
     fail('unavailable snapshot carries data');
   }
-  return v as unknown as SetupSnapshotV2;
+  return v as unknown as SetupSnapshotV3;
 }

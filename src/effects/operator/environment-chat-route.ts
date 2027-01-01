@@ -9,7 +9,7 @@ import {
   isEnvironmentChatRuntimeId,
   type EnvironmentChatAcceptedV1,
 } from '../../core/operator/environment-chat';
-import type { SetupSnapshotV2 } from '../../core/setup/types';
+import type { SetupSnapshotV3 } from '../../core/setup/types';
 import { EnvironmentChatHostError, type EnvironmentChatHost, type EnvironmentChatHostFailure } from './environment-chat-host';
 import type { OperatorWriteRoute } from './write-channel';
 import { OperatorWriteRefusal } from './write-run';
@@ -73,7 +73,7 @@ export interface EnvironmentChatRouteInput {
   /** The enabled runtimes of the host config; throws when the config cannot be read. */
   readonly enabled_runtimes: () => readonly string[];
   /** The setup snapshot cache that the Environment page shows. */
-  readonly read_setup: () => SetupSnapshotV2;
+  readonly read_setup: () => SetupSnapshotV3;
 }
 
 export function environmentChatMessagesWriteRoute(input: EnvironmentChatRouteInput): OperatorWriteRoute {
@@ -96,7 +96,7 @@ export function environmentChatMessagesWriteRoute(input: EnvironmentChatRouteInp
             if (!isEnvironmentChatRuntimeId(request.runtime)) throw refusal('runtime_not_restrictable');
           }
           if (request.action_id !== null) {
-            let snapshot: SetupSnapshotV2 | null;
+            let snapshot: SetupSnapshotV3 | null;
             try { snapshot = input.read_setup(); } catch { snapshot = null; }
             const check = snapshot?.status === 'ready' ? snapshot.checks.find(candidate => candidate.id === request.action_id) : undefined;
             if (check?.status !== 'needs_agent') throw refusal('action_not_repairable');

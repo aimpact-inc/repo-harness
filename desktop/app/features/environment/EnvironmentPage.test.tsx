@@ -42,7 +42,7 @@ describe("Environment page", () => {
     const title = "Host architecture projection configuration";
     const unknown = "Runtime capability: from_a_newer_service";
     const setup = decodeSetupSnapshot({
-      projection_version: "repo-harness.setup.v2", status: "ready", reason: null, collected_at: "2026-12-21T00:00:00.000Z",
+      projection_version: "repo-harness.setup.v3", status: "ready", reason: null, collected_at: "2026-12-21T00:00:00.000Z",
       setup_status: "attention", summary: { ok: 0, warn: 2, fail: 0, na: 0, needs_agent: 0 },
       checks: [
         { id: "doctor.architecture-projection", status: "warn", title, detail: "unreadable", command: null },
@@ -126,7 +126,7 @@ describe("Environment page", () => {
   test("one refresh of the open page reads the setup one time", async () => {
     const reads: string[] = [];
     const setup = decodeSetupSnapshot({
-      projection_version: "repo-harness.setup.v2", status: "unavailable", reason: "setup_check_failed", collected_at: null,
+      projection_version: "repo-harness.setup.v3", status: "unavailable", reason: "setup_check_failed", collected_at: null,
       setup_status: null, summary: null, checks: [], hosts: [], skills: [], skill_roots: [], native_tools: { claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
       hooks: [], hook_usage: null, fleet: [],
     });

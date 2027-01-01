@@ -7,7 +7,7 @@ import {
   type SeatConfigV1,
   type SeatsSettingsV1,
 } from "@rh/core/board/seats-settings";
-import type { SetupCheck, SetupHost, SetupHostFacts, SetupSnapshotV2 } from "@rh/core/setup/types";
+import type { SetupCheck, SetupHost, SetupHostFacts, SetupSnapshotV3 } from "@rh/core/setup/types";
 import type { StatusTone } from "../../components/StatusMark";
 import { t } from "../../i18n";
 import type { BotAccessState } from "../bots/bots-api";
@@ -116,7 +116,7 @@ export function seatRows(
   ];
 }
 
-function hooksRow(setup: SetupSnapshotV2 | null): EnvironmentRow {
+function hooksRow(setup: SetupSnapshotV3 | null): EnvironmentRow {
   const row = (tone: StatusTone, value: string): EnvironmentRow => ({
     id: "hooks", tone, label: t("console.env.hooks"), value, detail: "hooks",
   });
@@ -153,6 +153,6 @@ function accessRows(access: BotAccessState): readonly EnvironmentRow[] {
 }
 
 /** Hooks and notifications, one line each. A value that no read gave says so. */
-export function extraRows(setup: SetupSnapshotV2 | null, access: BotAccessState): readonly EnvironmentRow[] {
+export function extraRows(setup: SetupSnapshotV3 | null, access: BotAccessState): readonly EnvironmentRow[] {
   return [hooksRow(setup), ...accessRows(access)];
 }

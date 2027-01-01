@@ -5,7 +5,7 @@ import { PENDING_READ_MS } from "../../api/observation";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import { environmentRepairPrefill } from "@rh/core/operator/environment-chat";
 import type { ProjectProfileState } from "@rh/core/workflow/project-profile";
-import type { SetupCheck, SetupSnapshotV2 } from "@rh/core/setup/types";
+import type { SetupCheck, SetupSnapshotV3 } from "@rh/core/setup/types";
 import { CommandLine } from "../../components/CommandLine";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
@@ -61,7 +61,7 @@ import {
 } from "../setup/SetupSections";
 
 export interface EnvironmentPageProps {
-  readonly snapshot: SetupSnapshotV2 | null;
+  readonly snapshot: SetupSnapshotV3 | null;
   readonly loading: boolean;
   readonly failedReason: string | null;
   readonly refreshFailed: boolean;
