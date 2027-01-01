@@ -4,6 +4,8 @@ import type { BotAccessCacheV1 } from './bot-access';
 import { decodeBotAccessSnapshot } from '../../core/operator/bot-access';
 import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../board/quota';
+import { OPERATOR_MACHINES_PATH, type MachinesReport } from '../../core/operator/machines';
+import { readMachinesReport } from './machines';
 import { type OperatorRead, rejectQuery, errorBody, sendJson, sendRefusal } from './http-helpers';
 import { AGENTS_CONFIGURATION_FAILURES, OPERATOR_SETTINGS_AGENTS_PATH, readAgentsSettings } from './agents-settings-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, requireLanguageSettings, readDocumentationLanguage } from './language-settings-route';
@@ -27,7 +29,7 @@ function refuseSeatRead({ request, response, headOnly }: OperatorRead, error: un
 }
 
 export function createEnvironmentRead(
-  options: Pick<OperatorServerOptions, 'read_quota' | 'env' | 'language_settings'>,
+  options: Pick<OperatorServerOptions, 'read_quota' | 'read_machines' | 'env' | 'language_settings'>,
   readSetupCache: () => SetupSnapshotV3,
   readAgentRuntimes: () => AgentRuntimesCacheV1,
   readBotAccess: () => BotAccessCacheV1,
@@ -35,6 +37,8 @@ export function createEnvironmentRead(
   isClosed: () => boolean,
 ) {
   let quotaBusy = false;
+  /** The reading that runs now. The page asks every few seconds, so two open pages share one. */
+  let machines: Promise<MachinesReport> | null = null;
   return async (read: OperatorRead): Promise<boolean> => {
     const { request, response, headOnly, url } = read;
     const { pathname } = url;
@@ -92,6 +96,14 @@ export function createEnvironmentRead(
         sendRefusal(request, response, AGENTS_CONFIGURATION_FAILURES[error.code].status,
           errorBody(error.code, error.message, AGENTS_CONFIGURATION_FAILURES[error.code].next_action), headOnly);
       }
+      return true;
+    }
+
+    if (pathname === OPERATOR_MACHINES_PATH) {
+      if (rejectQuery(read, 'Machines accepts no query selectors.')) return true;
+      machines ??= (options.read_machines ?? (() => readMachinesReport(options.env ?? process.env)))()
+        .finally(() => { machines = null; });
+      sendJson(response, 200, await machines, headOnly);
       return true;
     }
 

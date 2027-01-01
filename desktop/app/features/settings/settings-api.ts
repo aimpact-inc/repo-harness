@@ -384,3 +384,71 @@ export function createAgentsSettingsForm(
     { origin, refreshTick, sharedSaves: seatsSaves, enabled, initialSettings },
   );
 }
+
+export type ReportView<R> =
+  | { readonly kind: "loading" }
+  | { readonly kind: "unavailable"; readonly reason: SettingsReason }
+  | { readonly kind: "ready"; readonly report: R };
+
+/** One report of the service that the page only reads: the last answer stays in view while a new one is read. */
+export interface ReportController<R> {
+  readonly view: Accessor<ReportView<R>>;
+  readonly reading: Accessor<boolean>;
+  readonly refresh: () => void;
+}
+
+/** Reads when `triggerKey` gets a new value, and on `refresh`. A null key reads nothing. */
+export function createReportController<R>(
+  path: string,
+  decode: (value: unknown) => R,
+  origin: Accessor<string | null>,
+  triggerKey: Accessor<string | null>,
+  initialReport?: R,
+): ReportController<R> {
+  const view = signal<ReportView<R>>(
+    initialReport ? { kind: "ready", report: initialReport } : { kind: "loading" },
+  );
+  const reading = signal(false);
+  let activeCtrl: AbortController | null = null;
+
+  const refresh = () => {
+    const o = origin();
+    if (!o || activeCtrl !== null) return;
+    const ctrl = new AbortController();
+    activeCtrl = ctrl;
+    reading.set(true);
+    void fetchSettings(o, path, decode, ctrl.signal)
+      .then((res) => {
+        if (ctrl.signal.aborted) return;
+        activeCtrl = null;
+        reading.set(false);
+        view.set(
+          res.state === "ok"
+            ? { kind: "ready", report: res.settings }
+            : { kind: "unavailable", reason: res.reason },
+        );
+      })
+      .catch(() => {
+        if (ctrl.signal.aborted) return;
+        activeCtrl = null;
+        reading.set(false);
+        view.set({ kind: "unavailable", reason: "unreachable" });
+      });
+  };
+
+  effect(() => {
+    const key = triggerKey();
+    const o = origin();
+    if (initialReport) return;
+    if (key !== null && o !== null) {
+      refresh();
+    }
+    return () => {
+      activeCtrl?.abort();
+      activeCtrl = null;
+      reading.set(false);
+    };
+  });
+
+  return { view, reading, refresh };
+}

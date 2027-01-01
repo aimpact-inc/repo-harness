@@ -17,6 +17,8 @@ import { ToolsPage } from "../features/tools/ToolsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { createEnvironmentChat, environmentChatPorts, environmentChatRuntimes } from "../features/environment/environment-chat-api";
 import { createQuotaController } from "../features/board/quota-api";
+import type { MachinesReport } from "@rh/core/operator/machines";
+import { createMachinesController } from "../features/environment/MachinesSection";
 import {
   createSeatOverridesController,
   createSeatsSettingsForm,
@@ -401,6 +403,23 @@ const SAMPLE_BOARD: BoardV1 = {
   tooling: { hc: { status: "unavailable", reason: "hc_missing" }, herdr_app: { status: "not_pinned" } },
 };
 
+const SAMPLE_MACHINES: MachinesReport = {
+  protocol: "repo-harness.machines.v1",
+  read_at: "2026-12-04T12:00:00.000Z",
+  local: {
+    host: "studio", cpu: "Apple M3 Max", cores: 16, cpu_percent: 45,
+    memory: { used_bytes: 61 * 1024 ** 3, total_bytes: 64 * 1024 ** 3 },
+    disk: { used_bytes: 1_498e9, total_bytes: 2_000e9 }, seats: 2,
+  },
+  herdr: {
+    state: "ready",
+    machines: [
+      { name: "mini", host: "mac-mini", state: "connected", version: "0.1.23", since: null, seats: 1 },
+      { name: "box", host: "build-box", state: "needs_login", version: "0.1.23", since: new Date(Date.now() - 180_000).toISOString(), seats: 0 },
+    ],
+  },
+};
+
 type Tab = "environment" | "board" | "tools";
 
 function Batch3BTestRoot() {
@@ -439,6 +458,8 @@ function Batch3BTestRoot() {
     () => null,
     SAMPLE_QUOTA,
   );
+
+  const machines = createMachinesController(() => null, () => null, SAMPLE_MACHINES);
 
   const chat = createEnvironmentChat(environmentChatPorts(() => null), () => environmentChatRuntimes(agentsForm));
   cleanup(() => chat.dispose());
@@ -491,6 +512,7 @@ function Batch3BTestRoot() {
               seatsForm={seatsForm}
               seatOverrides={seatOverrides}
               quota={quota}
+              machines={machines}
               initialReportingHosts={[{ host: "claude", state: "managed-current", preset: "follow" }]}
               initialBotAccess={SAMPLE_BOT_ACCESS}
               initialDocumentationLanguage="zh-CN"

@@ -132,6 +132,48 @@ describe("Environment page", () => {
     expect(app.texts()).toContain("posts:0");
   });
 
+  test("Machines shows the load of this machine and the Herdr machines, with a command only for the one that needs a sign-in", async () => {
+    const app = await open("../../test-entries/Batch3BEntry.tsx", { platform: "macos", width: 1100, height: 900 });
+    await app.press("id:environment-open-machines");
+    expect(app.texts()).toContain(translate("en", "machines.online", { count: 2 }));
+    const local = app.texts("id:machine-local").join(" ");
+    expect(local).toContain("studio");
+    expect(local).toContain(translate("en", "machines.seats", { count: 2 }));
+    expect(local).toContain("45%");
+    expect(local).toContain(translate("en", "machines.left", { left: "3 GB", total: "64 GB" }));
+    expect(local).toContain(translate("en", "machines.left", { left: "502 GB", total: "2 TB" }));
+    expect(app.texts("id:machine-mini").join(" ")).toContain(translate("en", "machines.state.connected"));
+    expect(app.texts("id:machine-box").join(" ")).toContain(translate("en", "machines.state.needsLogin"));
+    expect(app.texts().filter((line) => line.startsWith("hc machine"))).toEqual(["hc machine login box", "hc machine add user@host"]);
+    expect(app.texts()).toContain(translate("en", "machines.dispatchLocal"));
+  });
+
+  test("Machines reads only while its area is open, and names a missing Herdr and an rh without the route", async () => {
+    const report = {
+      protocol: "repo-harness.machines.v1", read_at: "2026-12-21T00:00:00.000Z",
+      local: { host: "studio", cpu: null, cores: 8, cpu_percent: null, memory: null, disk: null, seats: null },
+      herdr: { state: "missing" },
+    };
+    const page = (network: Record<string, { status?: number; body: unknown }>) =>
+      open("../conversation/Conversation.fixture.tsx", { platform: "macos", width: 1440, height: 900, network });
+    const app = await page({ "*/api/v1/machines": { body: report } });
+    await app.press("id:nav-item-environment");
+    await app.waitFor("id:environment-open-machines");
+    const reads = () => app.requests().filter((request) => request.url.endsWith("/api/v1/machines")).length;
+    expect(reads()).toBe(0);
+    await app.press("id:environment-open-machines");
+    await app.waitFor("id:machine-local");
+    expect(reads()).toBe(1);
+    expect(app.texts()).toContain(translate("en", "machines.herdrMissing"));
+    expect(app.texts().filter((line) => line === translate("en", "machines.unread")).length).toBe(3);
+    expect(app.texts()).not.toContain("hc machine add user@host");
+
+    const old = await page({ "*/api/v1/machines": { status: 404, body: { error: { code: "not_found", message: "" } } } });
+    await old.press("id:nav-item-environment");
+    await old.press("id:environment-open-machines");
+    await old.waitFor("id:machines-unavailable");
+  });
+
   test("one list tells an installed runtime without hooks from a missing one, and an edit shows the save bar", async () => {
     const app = await openPage();
     await app.press("id:environment-open-agents");

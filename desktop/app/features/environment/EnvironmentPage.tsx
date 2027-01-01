@@ -31,6 +31,7 @@ import { BotAccessSection } from "../bots/BotAccessSection";
 import { createBotAccess } from "../bots/bots-api";
 import { createAgentsSettingsForm, type AgentsSettingsForm } from "../settings/settings-api";
 import { AgentSettings, AgentsSaveBar } from "./AgentSettings";
+import { createMachinesController, MachinesSection, onlineCount, type MachinesController } from "./MachinesSection";
 import { DocumentationLanguageControl } from "./DocumentationLanguageControl";
 import { ProjectProfileControl } from "./ProjectProfileControl";
 import { EnvironmentChat } from "./EnvironmentChat";
@@ -77,6 +78,7 @@ export interface EnvironmentPageProps {
   readonly seatsForm?: SeatsSettingsForm;
   readonly seatOverrides?: SeatOverridesController;
   readonly quota?: QuotaController;
+  readonly machines?: MachinesController;
   readonly initialReportingHosts?: readonly ReportingHost[];
   readonly initialBotAccess?: BotAccessSnapshotV1;
   readonly initialDocumentationLanguage?: DocumentationLanguage | null;
@@ -87,6 +89,7 @@ export interface EnvironmentPageProps {
 
 const AREA: Readonly<Record<EnvironmentArea, { readonly title: OperatorMessageKey; readonly icon: IconName }>> = {
   overview: { title: "console.env.overview", icon: "wrench" },
+  machines: { title: "machines.title", icon: "monitor" },
   agents: { title: "console.env.runtimes", icon: "bot" },
   seats: { title: "console.env.seats", icon: "users-round" },
   quota: { title: "setup.quota.title", icon: "gauge" },
@@ -150,6 +153,13 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
     createQuotaController(
       () => props.origin,
       () => (props.origin ? `${props.origin}:${props.refreshTick}` : null),
+    );
+  // The load of the machine is a reading of one moment, so it is read when the area opens and on Refresh.
+  const machines =
+    props.machines ??
+    createMachinesController(
+      () => props.origin,
+      () => (props.origin && area() === "machines" ? `${props.origin}:${props.refreshTick}` : null),
     );
   const botAccess = createBotAccess(() => props.origin, pendingTick, props.initialBotAccess);
   // The runtime probe and the Bot access collector start with the service: the page reads again until both ended once.
@@ -226,6 +236,10 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
     switch (area()) {
       case "overview":
         return [t("console.env.title"), checkedAt()].filter(Boolean).join(" · ");
+      case "machines": {
+        const read = machines.view();
+        return read.kind === "ready" ? t("machines.online", { count: onlineCount(read.report) }) : null;
+      }
       case "agents":
         return t("console.env.runtimesLead");
       case "hooks":
@@ -327,6 +341,10 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
                   onOpenTools={props.onOpenTools}
                 />
               </EnvironmentPanel>
+            </If>
+
+            <If when={area() === "machines"}>
+              <EnvironmentPanel id="machines"><MachinesSection machines={machines} /></EnvironmentPanel>
             </If>
 
             <If when={area() === "agents"}>

@@ -549,7 +549,7 @@ describe("Batch 3B pure helpers", () => {
 describe("Batch 3B workspaces headless UI", () => {
   test("EnvironmentPage shows one area at a time from a list that stays, and the setup wait only where the setup is read", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx", { width: 920, height: 620 });
-    const blocks = ["overview", "agents", "seats", "quota", "hooks", "notify", "repository"];
+    const blocks = ["overview", "machines", "agents", "seats", "quota", "hooks", "notify", "repository"];
     const wait = "Reading configuration (about 20 s)";
     const shownBlocks = () => blocks.filter((id) => app.shows(`id:environment-block-${id}`));
     expect(app.shows("id:environment-page")).toBe(true);

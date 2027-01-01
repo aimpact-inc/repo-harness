@@ -7,7 +7,7 @@ import type { WorkerFamily } from "../home/home-view";
 
 /** The areas of the page, in the groups of its list: the state of the machine, the agents, the open repository. */
 export const ENVIRONMENT_AREAS = [
-  ["overview"],
+  ["overview", "machines"],
   ["agents", "seats", "quota", "hooks", "notify"],
   ["repository"],
 ] as const;
