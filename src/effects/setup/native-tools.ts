@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import { parseJsonText, parseTomlText } from '../../core/evidence/file-syntax';
 import { isRecord } from '../../core/evidence/is-record';
 import { hasUniqueJsonMembers } from '../../core/evidence/json-object-update';
-import { unknownProjectToolDeclarations, type ProjectToolDeclarations, type ProjectToolsV1 } from '../../core/setup/project-tools';
+import { unknownProjectToolDeclarations, type PiProjectMcpDeclaration, type ProjectToolDeclarations, type ProjectToolsV1 } from '../../core/setup/project-tools';
 import { MAX_NATIVE_TOOLS, safeClaudePluginId, safeMcpServerId, safeNativeToolHostname, safeNativeToolVersion, unknownNativeTools, type SetupNativeTools } from '../../core/setup/native-tools';
 
 const MAX_CONFIG_BYTES = 1024 * 1024;
@@ -244,7 +244,34 @@ function claudeProjectMcp(text: string | null): ProjectToolsV1['claude_mcp'] {
     return hasUniqueJsonMembers(text) && isRecord(raw) ? (Object.hasOwn(raw, 'mcpServers') ? mcpRows(raw.mcpServers, 'claude') : []) : null;
   } catch { return null; }
 }
-function projectMcp(root: DirectoryObservation, parts: readonly string[], parse: (text: string | null) => ProjectToolsV1['claude_mcp']): ProjectObservation<ProjectToolsV1['claude_mcp']> | null {
+/** Pi 1.9 project-only overrides are declarations, not independent endpoints; do not resolve their user-level bases. */
+function piProjectMcp(text: string | null): ProjectToolsV1['pi_mcp'] {
+  if (text === null) return null;
+  try {
+    const raw = parseJsonText(text, null);
+    if (!hasUniqueJsonMembers(text) || !isRecord(raw)) return null;
+    if (!Object.hasOwn(raw,'mcpServers')) return [];
+    if (!isRecord(raw.mcpServers) || Object.keys(raw.mcpServers).length > MAX_NATIVE_TOOLS) return null;
+    const definitions: Record<string, unknown> = Object.create(null);
+    const overrides: PiProjectMcpDeclaration[] = [];
+    const namespaces = new Set<string>();
+    const exposure = (value: unknown) => typeof value === 'string' && ['codemode','deferred','direct','hidden','codemode-deferred'].includes(value);
+    for (const [id, entry] of Object.entries(raw.mcpServers)) {
+      if (!safeMcpServerId(id) || !isRecord(entry) || namespaces.has(id.replace(/-/g,'_')) || Object.hasOwn(entry,'auth')) return null;
+      namespaces.add(id.replace(/-/g,'_'));
+      if (['command','url','type'].some(key => Object.hasOwn(entry,key))) { definitions[id] = entry; continue; }
+      if (Object.keys(entry).some(key => !['enabled','exposure','toolExposure'].includes(key))
+        || (entry.enabled !== undefined && typeof entry.enabled !== 'boolean')
+        || (entry.exposure !== undefined && !exposure(entry.exposure))
+        || (entry.toolExposure !== undefined && (!isRecord(entry.toolExposure) || !Object.values(entry.toolExposure).every(exposure)))) return null;
+      overrides.push({id,kind:'override',hostname:null});
+    }
+    const declared = mcpRows(definitions,'pi');
+    if (declared === null) return null;
+    return [...declared.map(row => ({...row,kind:'definition' as const})), ...overrides].sort((a,b)=>a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  } catch { return null; }
+}
+function projectMcp<T>(root: DirectoryObservation, parts: readonly string[], parse: (text: string | null) => T): ProjectObservation<T> | null {
   const directories = observeProjectParents(root, parts.slice(0,-1));
   if (directories === null) return null;
   const text = readToolMetadata(root.path, parts);
@@ -260,11 +287,15 @@ export function readProjectToolDeclarations(root: string): ProjectToolDeclaratio
   if (observedRoot === null) return unknown;
   const claudeSkills = projectSkillFolders(observedRoot, ['.claude','skills']);
   const claudeMcp = projectMcp(observedRoot, ['.mcp.json'], claudeProjectMcp);
-  const codexSkills = projectSkillFolders(observedRoot, ['.agents','skills']);
+  const agentSkills = projectSkillFolders(observedRoot, ['.agents','skills']);
   const codexConfiguredMcp = projectMcp(observedRoot, ['.codex','config.toml'], codexMcp);
+  const piSkills = projectSkillFolders(observedRoot, ['.pi','skills']);
+  const piConfiguredMcp = projectMcp(observedRoot, ['.pi','mcp.json'], piProjectMcp);
+  const agyConfiguredMcp = projectMcp(observedRoot, ['.agents','mcp_config.json'], antigravityMcp);
   const declarations = {
     claude_skill_folders: currentRows(claudeSkills), claude_mcp: currentRows(claudeMcp),
-    codex_skill_folders: currentRows(codexSkills), codex_mcp: currentRows(codexConfiguredMcp),
+    agent_skill_folders: currentRows(agentSkills), codex_mcp: currentRows(codexConfiguredMcp),
+    pi_skill_folders: currentRows(piSkills), pi_mcp: currentRows(piConfiguredMcp), antigravity_mcp: currentRows(agyConfiguredMcp),
   };
   return directoryCurrent(observedRoot) ? declarations : unknown;
 }

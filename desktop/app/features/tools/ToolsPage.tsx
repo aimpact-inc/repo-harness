@@ -7,24 +7,26 @@ import { Badge, Button, Card, Icon } from "../../ui";
 import { readySetup, SetupFreshness, SetupNotice } from "../setup/SetupSections";
 import { SkillsSection } from "../setup/SkillsSection";
 
-/** The same presentation for every verified project declaration source, not a native capability matrix. */
-function ProjectProviderDeclarations(props: {
-  readonly skillsTitle: OperatorMessageKey;
-  readonly mcpTitle: OperatorMessageKey;
-  readonly skills: ProjectToolsV1['claude_skill_folders'];
-  readonly mcp: ProjectToolsV1['claude_mcp'];
-}) {
+/** One declared source is rendered once; these are not native capability matrices. */
+function ProjectSkillDeclarations(props: { readonly title: OperatorMessageKey; readonly rows: ProjectToolsV1['claude_skill_folders'] }) {
   return <View class="gap-1">
-    <Text class="text-sm text-strong">{t(props.skillsTitle)}</Text>
-    <If when={props.skills !== null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
-      <If when={(props.skills?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
-        <View class="flex-row flex-wrap gap-1.5"><Each of={props.skills ?? []} key={name => name}>{(name) => <Badge variant="outline">{name()}</Badge>}</Each></View>
+    <Text class="text-sm text-strong">{t(props.title)}</Text>
+    <If when={props.rows !== null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
+      <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
+        <View class="flex-row flex-wrap gap-1.5"><Each of={props.rows ?? []} key={name => name}>{(name) => <Badge variant="outline">{name()}</Badge>}</Each></View>
       </If>
     </If>
-    <Text class="text-sm text-strong">{t(props.mcpTitle)}</Text>
-    <If when={props.mcp !== null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
-      <If when={(props.mcp?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
-        <Each of={props.mcp ?? []} key={entry => entry.id}>{(entry) => <View class="flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></View>}</Each>
+  </View>;
+}
+function ProjectMcpDeclarations(props: {
+  readonly title: OperatorMessageKey;
+  readonly rows: readonly { readonly id:string; readonly hostname:string|null; readonly kind?: 'definition'|'override' }[]|null;
+}) {
+  return <View class="gap-1">
+    <Text class="text-sm text-strong">{t(props.title)}</Text>
+    <If when={props.rows !== null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
+      <If when={(props.rows?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
+        <Each of={props.rows ?? []} key={entry => entry.id}>{(entry) => <View class="flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().kind === 'override' ? t("tools.project.piOverride") : entry().hostname ?? t("setup.nativeTools.hostnameUnknown")}</Text></View>}</Each>
       </If>
     </If>
   </View>;
@@ -61,10 +63,13 @@ export function ToolsPage(props:{
               <Text class="text-xs text-muted-foreground">{t("tools.project.reading")}</Text>
             </If>
             <If when={!props.projectLoading || project()}>
-              <ProjectProviderDeclarations skillsTitle="tools.project.skills" mcpTitle="tools.project.mcp"
-                skills={project()?.claude_skill_folders ?? null} mcp={project()?.claude_mcp ?? null} />
-              <ProjectProviderDeclarations skillsTitle="tools.project.codexSkills" mcpTitle="tools.project.codexMcp"
-                skills={project()?.codex_skill_folders ?? null} mcp={project()?.codex_mcp ?? null} />
+              <ProjectSkillDeclarations title="tools.project.skills" rows={project()?.claude_skill_folders ?? null} />
+              <ProjectSkillDeclarations title="tools.project.agentSkills" rows={project()?.agent_skill_folders ?? null} />
+              <ProjectSkillDeclarations title="tools.project.piSkills" rows={project()?.pi_skill_folders ?? null} />
+              <ProjectMcpDeclarations title="tools.project.mcp" rows={project()?.claude_mcp ?? null} />
+              <ProjectMcpDeclarations title="tools.project.codexMcp" rows={project()?.codex_mcp ?? null} />
+              <ProjectMcpDeclarations title="tools.project.piMcp" rows={project()?.pi_mcp ?? null} />
+              <ProjectMcpDeclarations title="tools.project.agyMcp" rows={project()?.antigravity_mcp ?? null} />
             </If>
           </Card>}
         </If>
