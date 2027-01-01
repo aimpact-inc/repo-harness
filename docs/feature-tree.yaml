@@ -96,6 +96,8 @@ needs:
         excludes:
           - "另外保留一个「对话」页"
           - "PM 的身份、排队和恢复，见 project-pm-bot、pm-input-lifecycle 和 pm-context-recovery"
+      - id: chatbox-skills-attachments
+        name: "对话输入可以选技能、附文档和图片"
       - id: code-mode
         name: "Code 模式：在桌面版里直接用 herdr 的终端"
         story: "负责人切到 Code 模式查看和操作当前项目 Thread 关联的真实 Herdr Session，不用另开 Herdr。"
@@ -471,6 +473,19 @@ needs:
         name: "云端看得到本机额度"
       - id: clean-uninstall
         name: "卸载后恢复原样"
+      - id: web-console
+        name: "网页版控制台"
+        cancelled:
+          reason: "换成桌面版"
+          removed_by: 3922
+      - id: mcp-server
+        name: "MCP 服务"
+        cancelled:
+          reason: "PR 里没写原因"
+          removed_by: 4646
+  - id: choose-agent-tools
+    name: "清楚选择 agent 能用的工具"
+    features:
       - id: tools-page
         name: "工具页：技能、MCP、连接器和插件一处看清"
         package: repo-harness-desktop
@@ -499,16 +514,10 @@ needs:
         excludes:
           - "在页面上直接安装、删除或登录，第一版只给命令"
           - "显示密钥、令牌或本机私人路径"
-      - id: web-console
-        name: "网页版控制台"
-        cancelled:
-          reason: "换成桌面版"
-          removed_by: 3922
-      - id: mcp-server
-        name: "MCP 服务"
-        cancelled:
-          reason: "PR 里没写原因"
-          removed_by: 4646
+      - id: skills-hub
+        name: "技能目录：选用现有技能，原版只有一处"
+        package: repo-harness-desktop
+
   - id: shared-resource-use
     name: "把现有机器、订阅额度和算力用好"
     features:
