@@ -9,6 +9,10 @@ import { verifyPmContinuation } from './pm-continuation';
 import { readCurrentPmWorkFacts } from './pm-work-recheck';
 import { priorDispatchIssueCandidates } from './pm-tool-audit';
 
+export type PmCanonicalWorkRead =
+  | { readonly state: 'observed'; readonly observations: readonly PmCanonicalWorkObservation[] }
+  | { readonly state: 'unavailable'; readonly reason: 'audit_unavailable' };
+
 /** One project-cycle read of canonical work. A logical assignment and completed typed dispatch prove the source identity, not the native process. */
 export async function readPmCanonicalWork(options:{
   readonly project:VerifiedPmInputScope;
@@ -17,9 +21,10 @@ export async function readPmCanonicalWork(options:{
   readonly get:GithubGet;
   readonly gh:LeafGhAsync;
   readonly verifyPrior:(proofs:readonly PmDispatchClaimProof[])=>boolean;
-},signal:AbortSignal):Promise<readonly PmCanonicalWorkObservation[]> {
+},signal:AbortSignal):Promise<PmCanonicalWorkRead> {
   const {project,workers,env,get,gh}=options;
   const eligible=priorDispatchIssueCandidates(project.registration_id,project.github,env);
+  if(eligible===null)return {state:'unavailable',reason:'audit_unavailable'};
   const groups=new Map<number,MailboxSeatBinding[]>();
   for(const worker of workers){
     if(worker.repository_id!==project.scope.repository_id||worker.role!=='worker')continue;
@@ -68,5 +73,5 @@ export async function readPmCanonicalWork(options:{
       for(const work of facts)observations.push({worker:bound[0],work,proofs});
     }catch{/* Missing, foreign or changed source leaves no new observation. */}
   }
-  return observations;
+  return {state:'observed',observations};
 }

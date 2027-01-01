@@ -94,8 +94,9 @@ export function startPmNoteWake(options: {
 }) {
   const run = options.run_process ?? runDevActivityProcess;
   const env = sourceEnv(options.env);
-  const loop = startObservationLoop<null, 'pm_note_watch_failed'>({
+  const loop = startObservationLoop<null, 'pm_note_watch_failed' | 'pm_work_audit_unavailable'>({
     cycle: async ({ signal }) => {
+      let auditUnavailable=false;
       for (const entry of readRepoHarnessRegistryStrictSnapshot({ env }).repos) {
         if (signal.aborted) break;
         if (entry.accessMode !== 'read_write') continue;
@@ -115,7 +116,8 @@ export function startPmNoteWake(options: {
                   const result=await run('gh',argv,{cwd:project.checkout,env,timeout_ms:GH_TIMEOUT_MS,signal});
                   return {status:result.ok&&!signal.aborted&&project.withCurrent(()=>true)===true?0:null,stdout:result.ok?result.stdout:''};
                 }},signal);
-                if(!signal.aborted)options.pmSources.admit(project,facts);
+                if(facts.state==='unavailable')auditUnavailable=true;
+                else if(!signal.aborted)options.pmSources.admit(project,facts.observations);
               }
             }catch{/* Unavailable work facts do not block independent note facts. */}
           }
@@ -130,7 +132,7 @@ export function startPmNoteWake(options: {
           }
         } catch { /* No stale source or cross-repository fallback. */ }
       }
-      return { state: 'observed', value: null };
+      return auditUnavailable ? {state:'unavailable',reason:'pm_work_audit_unavailable'} : { state: 'observed', value: null };
     },
     keep: replaceObservation, failure: 'pm_note_watch_failed', interval_ms: options.interval_ms ?? 10 * 60_000,
   });
@@ -141,5 +143,5 @@ export function startPmNoteWake(options: {
     pendingWake=true;
     void loop.settled().then(()=>{pendingWake=false;if(!closed)loop.wake();});
   };
-  return { readLegacyPmHistoryEvidence,settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.some(claim=>priorDispatchClaimProofs(registrationId,[claim],options.env)!==null))wake();},close:()=>{closed=true;return loop.close();} };
+  return { readLegacyPmHistoryEvidence,read:loop.read,settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.some(claim=>priorDispatchClaimProofs(registrationId,[claim],options.env)!==null))wake();},close:()=>{closed=true;return loop.close();} };
 }

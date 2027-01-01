@@ -482,6 +482,28 @@ test.skipIf(process.platform === 'win32')('actual source observation loop admits
 });
 
 
+test.skipIf(process.platform === 'win32')('unavailable work audit does not suppress an independent due note or admit empty work',async()=>{
+  const f=await fixture();
+  try{
+    f.world.body=pinNote(BOARD_TEXT,{on:'P14',text:'Ask two users.',when:'#12 merged'});
+    f.store.registerAssignment({repository_id:f.scope.repository_id,thread_id:'issue:7',role:'worker',assignment_id:randomUUID(),session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:at},randomUUID());
+    mkdirSync(operatorStateDir(f.env),{recursive:true});
+    writeFileSync(operatorAuditPath(f.env),'{malformed}\n');
+    let workAdmissions=0,noteAdmissions=0;
+    const producer=startPmNoteWake({env:f.env,run_process:f.run,interval_ms:60_000,
+      activatePmInbox:async()=>f.store.activatePmInbox(f.scope),
+      hasPmNote:(scope,note)=>f.store.hasPmNote(scope,note),
+      acceptPmNote:async(_registration,scope,note)=>{noteAdmissions++;return f.store.acceptPmCanonicalNote(scope,note,at);},
+      pmSources:{workers:()=>f.store.listPmSourceWorkers(f.scope.repository_id),verifyPrior:()=>false,admit:()=>{workAdmissions++;return false;}}});
+    try{
+      await producer.settled();
+      expect(producer.read()).toEqual({state:'unavailable',reason:'pm_work_audit_unavailable'});
+      expect(workAdmissions).toBe(0);expect(noteAdmissions).toBe(1);
+      expect(readFileSync(operatorAuditPath(f.env),'utf8')).toBe('{malformed}\n');
+    }finally{await producer.close();}
+  }finally{f.close();}
+});
+
 test.skipIf(process.platform === 'win32')('real legacy slot blocks both the project source cycle and typed Brain activation',async()=>{
   const f=await fixture();
   try{
