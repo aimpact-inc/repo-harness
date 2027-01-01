@@ -11,7 +11,6 @@ import { CopyButton } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Badge, Button, type BadgeVariant } from "../../ui";
-import { ARCHIMAP_DOC_PATH } from "../docs/docs-api";
 import {
   ARCHITECTURE_DOCS_POLL_MS,
   dispatchArchitectureDocsRun,
@@ -56,7 +55,6 @@ export function ArchitectureDocsActionBar(props: {
   readonly initialStatus?: ArchitectureDocsStatusV1 | null;
   readonly readStatus?: ArchitectureDocsStatusReader;
   readonly dispatchRun?: ArchitectureDocsRunDispatcher;
-  readonly onOpenDoc?: (path: string) => void;
   readonly onCompleted?: () => void;
 }) {
   const statusRead = signal<ArchitectureDocsStatusRead | null>(
@@ -209,16 +207,6 @@ export function ArchitectureDocsActionBar(props: {
                   )
                 : t(`architecture.docsAction.button.${status().recommended_action}` as OperatorMessageKey)}
             </Button>
-            <If when={status().archimap_present && props.onOpenDoc !== undefined}>
-              <Button
-                testID="arch-open-archimap"
-                size="xs"
-                variant="outline"
-                onPress={() => props.onOpenDoc?.(ARCHIMAP_DOC_PATH)}
-              >
-                {t("architecture.docsAction.openArchimap")}
-              </Button>
-            </If>
           </>
         )}
       </If>
