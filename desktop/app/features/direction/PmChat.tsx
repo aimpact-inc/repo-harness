@@ -1,9 +1,10 @@
 import { List, openUrl, platform, Text, View } from "nsh";
-import { PM_CHAT_TEXT_MAX_CHARS, type PmChatAction, type PmChatChange, type PmChatQuote, type PmChatTurnV1 } from "@rh/core/operator/pm-chat";
+import { boardContext, PM_CHAT_TEXT_MAX_CHARS, type PmChatAction, type PmChatChange, type PmChatQuote, type PmChatTurnV1 } from "@rh/core/operator/pm-chat";
 import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
 import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
 import { refusalText } from "../../api/refusal-text";
 import type { OperatorWriteFailure } from "../../api/write-result";
+import { CopyButton } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
 import {
@@ -244,6 +245,7 @@ function Quoted(props: Omit<PmChatPanelProps, "tree"> & { readonly id: string; r
                       </Button>
                     )}
                   </If>
+                  <CopyButton testID="direction-copy-context" variant="ghost" label={t("pm.quote.copy")} value={boardContext(props.board, props.id)} />
                   <If when={isGoal()}>
                     <Button
                       testID="pm-goal-edit"

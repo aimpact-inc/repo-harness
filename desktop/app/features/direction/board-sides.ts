@@ -21,3 +21,22 @@ export function writeSides(issueUrl: string, sides: Sides): void {
     // The sides stay as they are while the page is open.
   });
 }
+
+const CHAT_WIDTH_KEY = "repo-harness:whiteboard-chat-width";
+export const CHAT_WIDTH = 384;
+
+/** The width that the reader gave the conversation on this computer. */
+export async function readChatWidth(): Promise<number> {
+  try {
+    const width = Number((await Storage.getItem(CHAT_WIDTH_KEY)) ?? CHAT_WIDTH);
+    return Number.isFinite(width) ? width : CHAT_WIDTH;
+  } catch {
+    return CHAT_WIDTH;
+  }
+}
+
+export function writeChatWidth(width: number): void {
+  void Storage.setItem(CHAT_WIDTH_KEY, String(Math.round(width))).catch(() => {
+    // The width stays as it is while the page is open.
+  });
+}

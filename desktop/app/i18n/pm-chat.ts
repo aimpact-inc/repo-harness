@@ -1,6 +1,7 @@
 export const en = {
   'pm.title': 'Talk with the PM',
   'pm.fold': 'Hide',
+  'pm.resize': 'Width of the conversation',
   'pm.empty': 'Say what is wrong or what you want done. Press a box to point at it. For a thought that can wait, ask the PM to pin a note.',
   'pm.field': 'What should change?',
   'pm.send': 'Send',
@@ -8,6 +9,7 @@ export const en = {
   'pm.tooLong': 'The message has more than {max} characters.',
   'pm.quote.remove': 'Do not point at {id}',
   'pm.quote.below': 'Includes the {count} entries below it.',
+  'pm.quote.copy': 'Copy for an agent',
   'pm.goal.edit': 'Change the goal',
   'pm.goal.hint': 'A few short sentences: what the product is, for whom and for which work, what it achieves, and the least that counts as success. It is as public as the repository.',
   'pm.goal.now': 'The goal now: {text}',
@@ -64,6 +66,7 @@ export const en = {
 export const zh: Readonly<Record<keyof typeof en, string>> = {
   'pm.title': '和 PM 对话',
   'pm.fold': '收起',
+  'pm.resize': '对话的宽度',
   'pm.empty': '哪里不对、想要什么，直接说。点图里的框，就能指着它说。以后再说的想法，让 PM 钉一张便签。',
   'pm.field': '想改什么，直接说',
   'pm.send': '发送',
@@ -71,6 +74,7 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'pm.tooLong': '超过了 {max} 个字符。',
   'pm.quote.remove': '不指着 {id}',
   'pm.quote.below': '包括它下面的 {count} 条。',
+  'pm.quote.copy': '复制给 Agent',
   'pm.goal.edit': '改目标',
   'pm.goal.hint': '几句短话：产品是什么，给谁用、做什么事，达到什么效果，最少做到什么才算成功。它和仓库一样公开。',
   'pm.goal.now': '现在的目标：{text}',

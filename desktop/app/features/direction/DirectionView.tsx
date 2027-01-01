@@ -22,6 +22,9 @@ import {
   Icon,
   Item,
   Markdown,
+  Popover,
+  ResizablePanel,
+  ResizablePanelGroup,
   Spinner,
   Tabs,
   TabsList,
@@ -33,9 +36,9 @@ import { createFeatureTree, fetchFeatureTree, type FeatureTreeRead, type Feature
 import { FeatureTotals, FeatureTreeView } from "../feature-tree/FeatureTreeView";
 import { GOAL_BOX } from "../feature-tree/tree-layout";
 import { boardChanges, hasChanges, readSeen, writeSeen, type BoardChanges, type EntryChange } from "./board-changes";
-import { layoutBoard, type PlacedBoard, type Sides } from "./board-layout";
-import { measureBoard } from "./board-measure";
-import { readSides, writeSides } from "./board-sides";
+import { layoutBoard, looseEntries, openedAt, pathTo, type PlacedBoard, type Sides } from "./board-layout";
+import { DOT_LINE, dotSize, hasHead, measureBoard } from "./board-measure";
+import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from "./board-sides";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
 import { PmChatPanel } from "./PmChat";
 import { createPmChat, pmChatPorts, pmChatText, type PmChatPorts } from "./pm-chat-api";
@@ -48,7 +51,7 @@ type StandingKey = "owner" | "pm" | "assumed" | "open";
 const standingKey = (entry: BoardEntry): StandingKey => entry.decidedBy ?? (entry.standing === "open" ? "open" : "assumed");
 const standingText = (entry: BoardEntry) => t(`direction.standing.${standingKey(entry)}` as OperatorMessageKey);
 
-/** The width from which the graph and the conversation stand beside each other: Tailwind's `xl` less the sidebar. */
+/** The width from which the graph and the conversation stand beside each other. Below it the conversation lies over the graph. */
 const ROOM_FOR_BOTH = 1000;
 
 type Shown = "graph" | "rest" | "text";
@@ -56,13 +59,14 @@ type Page = "board" | "features";
 
 interface Drawing extends PlacedBoard {
   readonly board: DirectionBoard;
+  /** The open branch from the goal down. */
+  readonly open: readonly string[];
 }
 
-/** The drawing of the board text, or the fault that prevents it. */
-function draw(text: string, kept: Sides): Drawing | string {
+/** The board of the text, or the fault that prevents a drawing. */
+function read(text: string): DirectionBoard | string {
   try {
-    const board = readBoardText(text);
-    return { board, ...layoutBoard(board, kept, measureBoard(board)) };
+    return readBoardText(text);
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -71,35 +75,82 @@ function draw(text: string, kept: Sides): Drawing | string {
 interface BoardNode extends DiagramNode {
   /** Null for the goal. */
   readonly entry: BoardEntry | null;
+  readonly depth: number;
+  readonly open: boolean;
+  /** What hangs on the entry, one dot for each. */
+  readonly dots: readonly { readonly id: string; readonly size: number; readonly standing: BoardEntry["standing"] }[];
 }
 
-function NodeBox(props: { readonly node: BoardNode; readonly selected: boolean; readonly changed: boolean }) {
+const headOf = (entry: BoardEntry, changed: boolean) =>
+  [entry.id, standingText(entry), ...(changed ? [t("direction.changed")] : [])].join(" · ");
+
+function NodeBox(props: {
+  readonly node: BoardNode;
+  readonly small: boolean;
+  readonly selected: boolean;
+  readonly changed: boolean;
+  /** Something changed in the closed branch of this box. */
+  readonly changedBelow: boolean;
+}) {
   const entry = () => props.node.entry;
   const standing = () => entry()?.standing;
+  const first = () => props.node.depth === 1;
+  const marked = () => props.selected || props.node.open;
   const head = () => {
     const own = entry();
-    if (own === null) return t("direction.goal");
-    return [own.id, standingText(own), ...(props.changed ? [t("direction.changed")] : [])].join(" · ");
+    if (own === null) return props.small ? null : t("direction.goal");
+    return hasHead(own, props.node.depth) ? headOf(own, props.changed) : null;
   };
   return (
     <View
       class={cn(
-        "flex-1 justify-center rounded-md px-3",
-        entry()?.parent === GOAL ? "bg-recessed" : "bg-card",
-        props.selected || entry() === null ? "border-2 border-primary" : "border border-border",
-        !props.selected && standing() === "assumed" && "border-dashed border-warning",
-        !props.selected && standing() === "open" && "border-info",
+        "flex-1 justify-center px-3",
+        first() ? "rounded-3xl items-center" : "rounded-md",
+        props.node.open ? "bg-rh-accent-tint" : !first() && props.node.dots.length > 0 ? "bg-recessed" : "bg-card",
+        marked() || entry() === null ? "border-2 border-primary" : first() ? "border-2 border-foreground" : "border border-border",
+        !marked() && standing() === "assumed" && "border-dashed border-warning",
+        !marked() && standing() === "open" && "border-info",
       )}
     >
+      <If when={head()}>
+        {(text) => (
+          <Text
+            class={cn(
+              "text-xs line-clamp-1",
+              standing() === "assumed" ? "text-warning-text" : standing() === "open" ? "text-info-text" : "text-muted-foreground",
+            )}
+          >
+            {text()}
+          </Text>
+        )}
+      </If>
       <Text
         class={cn(
-          "text-xs line-clamp-1",
-          standing() === "assumed" ? "text-warning-text" : standing() === "open" ? "text-info-text" : "text-muted-foreground",
+          "text-sm text-strong",
+          entry() !== null && "font-medium line-clamp-2",
+          (first() || (entry() === null && props.small)) && "text-center font-semibold",
         )}
       >
-        {head()}
+        {entry() === null && props.small ? t("direction.goal") : props.node.title}
       </Text>
-      <Text class={entry() === null ? "text-sm text-strong" : "text-sm font-medium text-strong line-clamp-2"}>{props.node.title}</Text>
+      <If when={props.node.dots.length > 0}>
+        <View class="flex-row items-center justify-center gap-1.5 overflow-hidden" style={{ height: DOT_LINE }}>
+          <Each of={props.node.dots} key={(dot) => dot.id}>
+            {(dot) => (
+              <View
+                class={cn(
+                  "shrink-0 rounded-full",
+                  dot().standing === "decided" ? "bg-foreground" : dot().standing === "assumed" ? "border-2 border-warning" : "border-2 border-info",
+                )}
+                style={{ width: dot().size, height: dot().size }}
+              />
+            )}
+          </Each>
+        </View>
+      </If>
+      <If when={props.changedBelow || (props.changed && head() === null)}>
+        <View testID={`direction-mark-${props.node.id}`} class="absolute right-3 top-2 size-2 rounded-full bg-info" />
+      </If>
     </View>
   );
 }
@@ -111,40 +162,50 @@ function BoardCanvas(props: {
   /** The boxes that the next message to the PM points at. */
   readonly quoted: readonly string[];
   readonly changed: ReadonlySet<string>;
-  readonly onSelect: (id: string | null) => void;
+  readonly onPress: (id: string) => void;
+  readonly onSurface: () => void;
 }) {
+  const below = (id: string) => props.drawing.board.entries.filter((entry) => entry.parent === id);
   // The keyboard goes through the boxes in text order.
   const nodes = computed((): BoardNode[] => {
-    const { board, boxes } = props.drawing;
+    const { board, boxes, open } = props.drawing;
     return [
-      { id: GOAL, entry: null, title: board.goal.sentence, ...boxes.get(GOAL)!, accessibilityLabel: `${t("direction.goal")}: ${board.goal.sentence}` },
-      ...board.entries.map((entry): BoardNode => ({
-        id: entry.id, entry, title: entry.title, ...boxes.get(entry.id)!,
-        accessibilityLabel: `${entry.id}, ${entry.title}, ${standingText(entry)}`,
-      })),
+      {
+        id: GOAL, entry: null, depth: 0, open: false, dots: [], title: board.goal.sentence, ...boxes.get(GOAL)!,
+        accessibilityLabel: `${t("direction.goal")}: ${board.goal.sentence}`,
+      },
+      ...board.entries.flatMap((entry): BoardNode[] => {
+        const box = boxes.get(entry.id);
+        return box === undefined ? [] : [{
+          id: entry.id, entry, title: entry.title, ...box, depth: pathTo(board, entry.id).length, open: open.includes(entry.id),
+          dots: below(entry.id).map(({ id, standing }) => ({ id, standing, size: dotSize(below(id).length) })),
+          accessibilityLabel: `${entry.id}, ${entry.title}, ${standingText(entry)}`,
+        }];
+      }),
     ];
   });
+  /** The boxes above a change, so that a closed branch still says that something in it changed. */
+  const hidden = computed(() => new Set([...props.changed].flatMap((id) => pathTo(props.drawing.board, id).slice(0, -1))));
   const edges = computed(() => {
     const assumed = new Set(props.drawing.board.entries.filter((entry) => entry.standing === "assumed").map((entry) => entry.id));
-    const lit = props.selected;
-    return props.drawing.edges.map((edge): Connection => {
-      const active = lit !== null && (edge.from === lit || edge.to === lit);
-      return { ...edge, arrows: "none", dashed: assumed.has(edge.to), active, dimmed: lit !== null && !active };
-    });
+    return props.drawing.edges.map((edge): Connection => ({
+      ...edge,
+      arrows: "none",
+      dashed: assumed.has(edge.to),
+      active: props.drawing.open.includes(edge.to) || edge.to === props.selected,
+      // A line to the goal is as strong as what stands behind it.
+      ...(edge.from === GOAL ? { width: Math.min(6, 1.6 + below(edge.to).length) } : {}),
+    }));
   });
   return (
-    <View
-      testID="direction-canvas-region"
-      accessibilityLabel={t("direction.canvas")}
-      class="relative min-h-64 flex-1 overflow-hidden rounded-md border border-border"
-    >
+    <View testID="direction-canvas-region" accessibilityLabel={t("direction.canvas")} class="relative min-w-0 flex-1 overflow-hidden">
       <Diagram
         testID="direction-canvas"
         nodes={nodes()}
         edges={edges()}
         selected={props.selected ?? undefined}
-        onSelect={props.onSelect}
-        onSurfacePress={() => props.onSelect(null)}
+        onSelect={props.onPress}
+        onSurfacePress={props.onSurface}
         fitKey={props.fitKey}
         wheel="pan"
         labels={{
@@ -153,7 +214,13 @@ function BoardCanvas(props: {
           fit: t("architecture.map.fitLabel"),
         }}
         renderNode={(node, { selected }) => (
-          <NodeBox node={node()} selected={selected() || props.quoted.includes(node().id)} changed={props.changed.has(node().id)} />
+          <NodeBox
+            node={node()}
+            small={props.drawing.boxes.get(GOAL)!.width < 100}
+            selected={selected() || props.quoted.includes(node().id)}
+            changed={props.changed.has(node().id)}
+            changedBelow={!node().open && hidden().has(node().id)}
+          />
         )}
       />
     </View>
@@ -193,23 +260,74 @@ function ChangedEntry(props: { readonly change: EntryChange; readonly onSelect: 
   );
 }
 
-function Changes(props: { readonly changes: BoardChanges; readonly onSelect: (id: string) => void; readonly onSeen: () => void }) {
+/** The changes since the last look, over the page, so that they take no room from the conversation. */
+function Changes(props: {
+  /** "unknown" when the last look cannot be read. */
+  readonly changes: BoardChanges | "unknown";
+  readonly onSelect: (id: string) => void;
+  readonly onSeen: () => void;
+}) {
+  const open = signal(false);
+  const known = () => (props.changes === "unknown" ? null : props.changes);
+  const count = () => {
+    const own = known();
+    return own === null ? 0 : own.entries.length + (own.goal === null ? 0 : 1) + (own.order === null ? 0 : 1);
+  };
+  const seen = () => {
+    open.set(false);
+    props.onSeen();
+  };
   return (
-    <Scroll testID="direction-changes" class="max-h-72 shrink-0" contentClass="gap-2">
-      <Text class="text-base font-semibold text-strong">{t("direction.changes.title")}</Text>
-      <If when={props.changes.goal !== null}>
-        <Text class="text-sm text-foreground">{t("direction.changes.goal")}</Text>
-        <Before text={props.changes.goal!} />
+    <Popover
+      testID="direction-changes"
+      open={open()}
+      onOpenChange={(next) => open.set(next)}
+      align="end"
+      class="w-96 gap-3 p-4"
+      trigger={
+        <Button testID="direction-changes-open" size="sm" variant="outline">
+          <Text class="text-sm font-medium text-foreground">{t("direction.changes.title")}</Text>
+          <If when={count() > 0}><Badge variant="info">{String(count())}</Badge></If>
+        </Button>
+      }
+    >
+      <If
+        when={known()}
+        else={
+          <View testID="direction-changes-unknown" class="gap-3">
+            <Text class="text-sm text-warning-text">{t("direction.changes.unknown")}</Text>
+            <Button size="sm" variant="outline" onPress={seen}>{t("direction.changes.restart")}</Button>
+          </View>
+        }
+      >
+        {(own) => (
+          <View class="gap-3">
+            <Scroll class="max-h-96" contentClass="gap-3">
+              <If when={own().goal !== null}>
+                <Text class="text-sm text-foreground">{t("direction.changes.goal")}</Text>
+                <Before text={own().goal!} />
+              </If>
+              <If when={own().order !== null}>
+                <Text class="text-sm text-foreground">{t("direction.changes.order")}</Text>
+                <Before text={own().order!} />
+              </If>
+              <Each of={own().entries} key={(change) => change.id}>
+                {(change) => (
+                  <ChangedEntry
+                    change={change()}
+                    onSelect={(id) => {
+                      open.set(false);
+                      props.onSelect(id);
+                    }}
+                  />
+                )}
+              </Each>
+            </Scroll>
+            <Button testID="direction-seen" size="sm" onPress={seen}>{t("direction.changes.seen")}</Button>
+          </View>
+        )}
       </If>
-      <If when={props.changes.order !== null}>
-        <Text class="text-sm text-foreground">{t("direction.changes.order")}</Text>
-        <Before text={props.changes.order!} />
-      </If>
-      <Each of={props.changes.entries} key={(change) => change.id}>
-        {(change) => <ChangedEntry change={change()} onSelect={props.onSelect} />}
-      </Each>
-      <Button testID="direction-seen" size="sm" variant="outline" onPress={props.onSeen}>{t("direction.changes.seen")}</Button>
-    </Scroll>
+    </Popover>
   );
 }
 
@@ -294,26 +412,65 @@ function Rest(props: { readonly board: DirectionBoard; readonly onSelect: (id: s
   );
 }
 
-/** The notes beside the graph. A press points at the note, like a press on a box. */
-function Notes(props: { readonly board: DirectionBoard; readonly quoted: readonly string[]; readonly onNote: (id: string) => void }) {
+function Pin(props: {
+  readonly testID: string;
+  readonly head: string;
+  readonly text: string;
+  readonly quoted: boolean;
+  readonly onPress: () => void;
+}) {
   return (
-    <Scroll testID="direction-notes" class="max-h-32 shrink-0" contentClass="flex-row flex-wrap gap-2">
+    <View class="relative pt-1.5">
+      <Item
+        testID={props.testID}
+        variant="outline"
+        size="sm"
+        class={cn("flex-col items-start gap-0.5 rounded-none bg-warning-tint pt-3 shadow-sm", props.quoted ? "border-primary" : "border-warning")}
+        selected={props.quoted}
+        accessibilityLabel={`${props.head}: ${props.text}`}
+        onPress={props.onPress}
+      >
+        <Text class="text-xs text-warning-text line-clamp-1">{props.head}</Text>
+        <Text class="text-sm font-medium text-strong line-clamp-3">{props.text}</Text>
+      </Item>
+      <View class="absolute inset-x-0 top-0 items-center">
+        <View class="size-3 rounded-full bg-destructive" />
+      </View>
+    </View>
+  );
+}
+
+/** What is not part of the direction yet, pinned at the right of the graph: the entries without a place, then the notes. */
+function Pins(props: {
+  readonly board: DirectionBoard;
+  readonly quoted: readonly string[];
+  readonly changed: ReadonlySet<string>;
+  readonly onSelect: (id: string) => void;
+}) {
+  return (
+    <Scroll testID="direction-pins" class="w-60 shrink-0" contentClass="gap-2.5 p-3">
+      <Each of={looseEntries(props.board)} key={({ entry }) => entry.id}>
+        {(own) => (
+          <View style={{ marginLeft: Math.min(own().depth, 4) * 12 }}>
+            <Pin
+              testID={`direction-pin-${own().entry.id}`}
+              head={headOf(own().entry, props.changed.has(own().entry.id))}
+              text={own().entry.title}
+              quoted={props.quoted.includes(own().entry.id)}
+              onPress={() => props.onSelect(own().entry.id)}
+            />
+          </View>
+        )}
+      </Each>
       <Each of={props.board.notes} key={(note) => note.id}>
         {(note) => (
-          <Item
+          <Pin
             testID={`direction-note-${note().id}`}
-            variant="outline"
-            size="sm"
-            class={cn("w-60 flex-col items-start gap-0.5 bg-warning-tint", props.quoted.includes(note().id) && "border-primary bg-warning-tint")}
-            selected={props.quoted.includes(note().id)}
-            accessibilityLabel={`${t("pm.note")} ${note().id}: ${note().text}`}
-            onPress={() => props.onNote(note().id)}
-          >
-            <Text class="text-xs text-warning-text line-clamp-1">
-              {[t("pm.note"), ...(note().on === null ? [] : [note().on === GOAL ? t("direction.goal") : note().on]), ...(note().when === null ? [] : [note().when])].join(" · ")}
-            </Text>
-            <Text class="text-sm text-foreground line-clamp-2">{note().text}</Text>
-          </Item>
+            head={[t("pm.note"), ...(note().on === null ? [] : [note().on === GOAL ? t("direction.goal") : note().on]), ...(note().when === null ? [] : [note().when])].join(" · ")}
+            text={note().text}
+            quoted={props.quoted.includes(note().id)}
+            onPress={() => props.onSelect(note().id)}
+          />
         )}
       </Each>
     </Scroll>
@@ -359,13 +516,15 @@ function Board(props: {
 }) {
   const shown = signal<Shown>("graph");
   const folded = signal(false);
+  const room = signal(0);
+  const wide = computed(() => room() >= ROOM_FOR_BOTH);
   // A small window begins with the whole graph. There the conversation lies over it, and a press on a box opens it.
-  let measured = false;
   const measure = (width: number) => {
-    if (measured || width === 0) return;
-    measured = true;
-    if (width < ROOM_FOR_BOTH && selected() === null) folded.set(true);
+    if (room() === 0 && width > 0 && width < ROOM_FOR_BOTH && selected() === null) folded.set(true);
+    room.set(width);
   };
+  const chatWidth = signal(CHAT_WIDTH);
+  void readChatWidth().then((width) => chatWidth.set(width));
   const chat = createPmChat(props.chatKey, props.ports, props.onChanged);
   effect(() => chat.start());
   // The sides that the modules had on this computer. Null until they are read, so that no module moves after the first view.
@@ -381,26 +540,37 @@ function Board(props: {
       ended = true;
     };
   });
-  const drawing = computed(() => {
-    const own = sides();
-    return own?.url === props.snapshot.issue.url ? draw(props.snapshot.issue.body, own.kept) : null;
+  const parsed = computed(() => read(props.snapshot.issue.body));
+  const board = () => {
+    const now = parsed();
+    return typeof now === "string" ? null : now;
+  };
+  const fault = () => {
+    const now = parsed();
+    return typeof now === "string" ? now : null;
+  };
+  const path = signal<readonly string[]>([]);
+  const drawn = computed((): Drawing | null => {
+    const [now, own] = [board(), sides()];
+    if (now === null || own?.url !== props.snapshot.issue.url) return null;
+    // A new text can lack the end of the open branch.
+    const last = path().findLast((id) => now.entries.some((entry) => entry.id === id));
+    const open = last === undefined ? [] : openedAt(now, last);
+    return { board: now, open, ...layoutBoard(now, own.kept, open, measureBoard(now, open)) };
   });
   effect(() => {
-    const now = drawing();
-    if (now === null || typeof now === "string") return;
+    const now = drawn();
+    if (now === null) return;
     const { url } = props.snapshot.issue;
     const kept = untracked(sides)!.kept;
     if (JSON.stringify(kept) === JSON.stringify(now.sides)) return;
     writeSides(url, now.sides);
     sides.set({ url, kept: now.sides });
   });
-  const drawn = () => {
-    const now = drawing();
-    return now === null || typeof now === "string" ? null : now;
-  };
-  const fault = () => {
-    const now = drawing();
-    return typeof now === "string" ? now : null;
+  /** Opens the branch of an entry. One that does not hang on the goal stands beside the graph and opens nothing. */
+  const reveal = (id: string) => {
+    const now = board();
+    if (now !== null && (id === GOAL || pathTo(now, id).length > 0)) path.set(openedAt(now, id));
   };
   // The text of the last look. The first look on this computer has nothing to compare, so it becomes the last one.
   const seen = signal<{ readonly url: string; readonly text: string | null } | null>(null);
@@ -442,26 +612,42 @@ function Board(props: {
   };
   const changed = computed((): ReadonlySet<string> => new Set(changes()?.entries.map((change) => change.id)));
   // An entry that left the board is no selection.
-  const selected = () => (props.entry !== null && drawn()?.boxes.has(props.entry) ? props.entry : null);
+  const selected = computed(() => {
+    const id = props.entry;
+    return id !== null && (id === GOAL ? drawn() !== null : drawn()?.board.entries.some((entry) => entry.id === id)) ? id : null;
+  });
+  /** Points at an entry. The boxes above it, which the reader pressed on the way, cover more than that, so they leave. */
+  const point = (id: string) => {
+    const now = board();
+    if (now !== null) for (const above of pathTo(now, id).slice(0, -1)) chat.unquote(above);
+    chat.quote(id);
+    folded.set(false);
+  };
   // Every selection points at its entry, also the one that the page address brings.
   effect(() => {
     const id = selected();
     if (id === null) return;
     untracked(() => {
-      chat.quote(id);
-      folded.set(false);
+      reveal(id);
+      point(id);
     });
   });
+  /** A press points at a box and opens it. A second press closes it. */
+  const press = (id: string) => {
+    const open = drawn()?.open ?? [];
+    if (id === selected() && open.includes(id)) path.set(open.slice(0, open.indexOf(id)));
+    else select(id);
+  };
   const select = (id: string | null) => {
     if (id === null && pmChatText(chat.draft()) === "" && chat.goalDraft() === null) chat.clearQuotes();
-    if (id !== null) shown.set("graph");
+    if (id !== null) {
+      shown.set("graph");
+      reveal(id);
+    }
     // A note is no box of the graph, so the page address does not hold it.
     const note = drawn()?.board.notes.some((each) => each.id === id) ?? false;
     props.onEntry(note ? null : id);
-    if (note) {
-      chat.quote(id!);
-      folded.set(false);
-    }
+    if (note) point(id!);
   };
   const onBoard = () => props.page === "board";
   const quotedBoxes = () => chat.quotes().map((id) => (id === GOAL ? GOAL_BOX : id.startsWith(FEATURE_LABEL_PREFIX) ? id.slice(FEATURE_LABEL_PREFIX.length) : ""));
@@ -471,115 +657,151 @@ function Board(props: {
     chat.quote(id);
     folded.set(false);
   };
-  return (
-    <View class="relative min-h-0 flex-1 flex-row gap-4" onLayout={({ bounds }) => measure(bounds.size.width)}>
-      {/* The tree draws fewer columns in a narrow room, so it stays clear of the panel that covers the whiteboard. */}
-      <View class={cn("min-h-0 min-w-0 flex-1 gap-3", !onBoard() && !folded() && "pr-96 xl:pr-0")}>
-        <View class="flex-row flex-wrap items-center gap-x-3 gap-y-2">
-          <PageSwitch page={props.page} onPage={props.onPage} />
-          <If when={!onBoard()}><FeatureTotals tree={props.tree} /></If>
-          <If when={onBoard() ? drawn() : null}>
-            <View class="flex-row">
-              <Tabs value={shown()} onValueChange={(next) => shown.set(next as Shown)}>
-                <TabsList testID="direction-shown" accessibilityLabel={t("direction.shown")}>
-                  <TabsTrigger testID="direction-shown-graph" value="graph">{t("direction.shown.graph")}</TabsTrigger>
-                  <TabsTrigger testID="direction-shown-rest" value="rest">{t("direction.shown.rest")}</TabsTrigger>
-                  <TabsTrigger testID="direction-shown-text" value="text">{t("direction.shown.text")}</TabsTrigger>
-                </TabsList>
-              </Tabs>
-            </View>
-          </If>
-          <If when={onBoard()}>
-            <Text class="text-xs text-muted-foreground">
-              {t("direction.updated", { time: new Date(props.snapshot.issue.updated_at).toLocaleString() })}
-            </Text>
-            <View>
-              <ExternalLink
-                testID="direction-issue"
-                href={props.snapshot.issue.url}
-                label={t("direction.issue", { number: props.snapshot.issue.number })}
-              />
-            </View>
+  const content = () => (
+    <>
+      <View class="flex-row flex-wrap items-center gap-x-3 gap-y-2">
+        <PageSwitch page={props.page} onPage={props.onPage} />
+        <If when={!onBoard()}><FeatureTotals tree={props.tree} /></If>
+        <If when={onBoard() ? drawn() : null}>
+          <View class="flex-row">
+            <Tabs value={shown()} onValueChange={(next) => shown.set(next as Shown)}>
+              <TabsList testID="direction-shown" accessibilityLabel={t("direction.shown")}>
+                <TabsTrigger testID="direction-shown-graph" value="graph">{t("direction.shown.graph")}</TabsTrigger>
+                <TabsTrigger testID="direction-shown-rest" value="rest">{t("direction.shown.rest")}</TabsTrigger>
+                <TabsTrigger testID="direction-shown-text" value="text">{t("direction.shown.text")}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </View>
+        </If>
+        <If when={onBoard()}>
+          <Text class="text-xs text-muted-foreground">
+            {t("direction.updated", { time: new Date(props.snapshot.issue.updated_at).toLocaleString() })}
+          </Text>
+          <View>
+            <ExternalLink
+              testID="direction-issue"
+              href={props.snapshot.issue.url}
+              label={t("direction.issue", { number: props.snapshot.issue.number })}
+            />
+          </View>
+        </If>
+        <View class="ml-auto flex-row items-center gap-2">
+          <If when={onBoard() ? compared() : null}>
+            {(own) => <Changes changes={own()} onSelect={select} onSeen={markSeen} />}
           </If>
           <If when={folded()}>
-            <Button testID="pm-unfold" size="sm" variant="outline" class="ml-auto" onPress={() => folded.set(false)}>{t("pm.title")}</Button>
+            <Button testID="pm-unfold" size="sm" variant="outline" onPress={() => folded.set(false)}>{t("pm.title")}</Button>
           </If>
         </View>
-        <If
-          when={onBoard()}
-          else={
-            <FeatureTreeView tree={props.tree} goal={drawn()?.board.goal.sentence ?? null} quoted={quotedBoxes()} onQuote={quoteBox} />
-          }
-        >
-          <If when={drawn()?.board.order}>
-            {(order) => (
-              <Text testID="direction-order" class="text-sm text-foreground line-clamp-3">
-                {`${t("direction.order")}: ${order()}`}
-              </Text>
-            )}
-          </If>
-          <If when={fault()}>
-            {(why) => (
-              <Alert testID="direction-broken" variant="warning">
-                <AlertTitle>{t("direction.broken.title")}</AlertTitle>
-                <AlertDescription>
-                  <Text class="font-mono text-xs">{why()}</Text>
-                </AlertDescription>
-              </Alert>
-            )}
-          </If>
-          <If when={(drawn()?.board.graphFaults.length ?? 0) > 0}>
-            <Alert testID="direction-differs" variant="warning">
-              <AlertTitle>{t("direction.differs.title")}</AlertTitle>
+      </View>
+      <If
+        when={onBoard()}
+        else={
+          <FeatureTreeView tree={props.tree} goal={drawn()?.board.goal.sentence ?? null} quoted={quotedBoxes()} onQuote={quoteBox} />
+        }
+      >
+        <If when={drawn()?.board.order}>
+          {(order) => (
+            <View testID="direction-order">
+              <Markdown markdown={`${t("direction.order")}: ${order()}`} onLinkPress={openLink} />
+            </View>
+          )}
+        </If>
+        <If when={fault()}>
+          {(why) => (
+            <Alert testID="direction-broken" variant="warning">
+              <AlertTitle>{t("direction.broken.title")}</AlertTitle>
               <AlertDescription>
-                {t("direction.differs.body", { places: drawn()?.board.graphFaults.join(", ") ?? "" })}
+                <Text class="font-mono text-xs">{why()}</Text>
               </AlertDescription>
             </Alert>
-          </If>
-          <If when={fault() !== null || (drawn() !== null && shown() === "text")}>
-            <BoardText text={props.snapshot.issue.body} />
-          </If>
-          <If when={shown() === "rest" ? drawn() : null}>
-            {(now) => <Rest board={now().board} onSelect={select} />}
-          </If>
-          <If when={shown() === "graph" ? drawn() : null}>
-            {(now) => (
+          )}
+        </If>
+        <If when={(drawn()?.board.graphFaults.length ?? 0) > 0}>
+          <Alert testID="direction-differs" variant="warning">
+            <AlertTitle>{t("direction.differs.title")}</AlertTitle>
+            <AlertDescription>
+              {t("direction.differs.body", { places: drawn()?.board.graphFaults.join(", ") ?? "" })}
+            </AlertDescription>
+          </Alert>
+        </If>
+        <If when={fault() !== null || (drawn() !== null && shown() === "text")}>
+          <BoardText text={props.snapshot.issue.body} />
+        </If>
+        <If when={shown() === "rest" ? drawn() : null}>
+          {(now) => <Rest board={now().board} onSelect={select} />}
+        </If>
+        <If when={shown() === "graph" ? drawn() : null}>
+          {(now) => (
+            <View class="min-h-64 flex-1 flex-row overflow-hidden rounded-md border border-border">
               <BoardCanvas
-                fitKey={props.snapshot.issue.url}
+                fitKey={JSON.stringify([props.snapshot.issue.url, now().open])}
                 drawing={now()}
                 selected={selected()}
                 quoted={chat.quotes()}
                 changed={changed()}
-                onSelect={select}
+                onPress={press}
+                onSurface={() => select(null)}
               />
-            )}
-          </If>
-          <If when={shown() === "graph" && (drawn()?.board.notes.length ?? 0) > 0 ? drawn() : null}>
-            {(now) => <Notes board={now().board} quoted={chat.quotes()} onNote={select} />}
-          </If>
-        </If>
-      </View>
-      <If when={!folded()}>
-        <View class="absolute inset-y-0 right-0 min-h-0 w-96 gap-3 border-l border-border bg-background pl-4 shadow-lg xl:relative xl:shrink-0 xl:shadow-none">
-          <If when={compared() === "unknown"}>
-            <View testID="direction-changes-unknown" class="gap-1.5">
-              <Text class="text-sm text-warning-text">{t("direction.changes.unknown")}</Text>
-              <Button size="sm" variant="outline" onPress={markSeen}>{t("direction.changes.restart")}</Button>
+              <If when={now().board.notes.length > 0 || now().board.entries.some((entry) => entry.parent === null)}>
+                <Pins board={now().board} quoted={chat.quotes()} changed={changed()} onSelect={select} />
+              </If>
             </View>
-          </If>
-          <If when={changes()}>
-            {(own) => <Changes changes={own()} onSelect={select} onSeen={markSeen} />}
-          </If>
-          <PmChatPanel
-            chat={chat}
-            board={drawn()?.board ?? null}
-            tree={props.tree}
-            selected={selected()}
-            onSelect={select}
-            onPlan={props.onPlan}
-            onFold={() => folded.set(true)}
-          />
-        </View>
+          )}
+        </If>
+      </If>
+    </>
+  );
+  const conversation = () => (
+    <PmChatPanel
+      chat={chat}
+      board={board()}
+      tree={props.tree}
+      selected={selected()}
+      onSelect={select}
+      onPlan={props.onPlan}
+      onFold={() => folded.set(true)}
+    />
+  );
+  return (
+    <View class="relative min-h-0 flex-1" onLayout={({ bounds }) => measure(bounds.size.width)}>
+      <If when={room() > 0}>
+        <If
+          when={wide()}
+          else={
+            <>
+              {/* The tree draws fewer columns in a narrow room, so it stays clear of the panel that covers the whiteboard. */}
+              <View class={cn("min-h-0 min-w-0 flex-1 gap-3", !onBoard() && !folded() && "pr-96")}>{content()}</View>
+              <If when={!folded()}>
+                <View class="absolute inset-y-0 right-0 min-h-0 w-96 border-l border-border bg-background pl-4 shadow-lg">{conversation()}</View>
+              </If>
+            </>
+          }
+        >
+          <ResizablePanelGroup
+            testID="direction-panels"
+            withHandle
+            handleTestID="direction-resize"
+            handleAccessibilityLabel={t("pm.resize")}
+            class="min-h-0 flex-1"
+          >
+            <ResizablePanel minSize={520} class={cn("min-h-0 gap-3", !folded() && "pr-4")}>{content()}</ResizablePanel>
+            <ResizablePanel
+              fixed
+              visible={!folded()}
+              size={chatWidth()}
+              minSize={300}
+              maxSize={720}
+              class="min-h-0 pl-4"
+              onResize={({ size }) => {
+                chatWidth.set(size);
+                writeChatWidth(size);
+              }}
+            >
+              {conversation()}
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </If>
       </If>
     </View>
   );
