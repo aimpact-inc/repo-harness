@@ -77,6 +77,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
       state.calls.push({ key: auth, request });
       switch (request.op) {
         case 'grant_conversation': return grant(state.grantTtlMs);
+        case 'conversation_observe': return ok({ targets: (await state.roster()).filter(t => t.hc_address === request.address) });
         case 'conversation_roster': return ok({ targets: await state.roster() });
         case 'revoke_conversation': return ok(null);
         case 'conversation_feedback': return ok({ message_id: request.message_id, state: 'queued' });
@@ -957,4 +958,35 @@ test('private literals of a departed worker stay masked in remaining threads for
   expect(refreshed.content).toContain('[private]');
   for (const literal of departedLiterals) expect(refreshed.content).not.toContain(literal);
   expect(calls('revoke_conversation')).toEqual([]);
+});
+
+test('a native observer follows only the displayed worker instance while its exact grant is live', async () => {
+  const { post, state, calls } = fixture();
+  state.targets = [target, worker];
+  const page = decodeOperatorConversation((await post('read', openRead)).data);
+  const { binding, thread_id } = page.workers[0]!;
+  const request = { ...selected, thread_id, binding, proof: null };
+  expect((await post('observe', request, { origin: 'https://example.invalid' })).status).toBe(403);
+  expect((await post('observe', { ...request, address: 't1' })).status).toBe(400);
+  expect((await post('observe', { ...request, thread_id: page.orchestrator!.thread_id })).status).toBe(403);
+  expect((await post('observe', request)).data).toEqual({ address: 't5' });
+  const terminal = {
+    address: 't5', state: 'live', turn: 1, pid: 33,
+    labels: { [RH_LABEL.seat]: 'worker-neon-high', [RH_LABEL.repository]: '92341', [RH_LABEL.issue]: '4358' },
+    foreground: { pid: 34, name: 'agy', argv: ['/opt/bin/agy'], cwd: state.registration!.root },
+    status: { state: 'working', app: 'antigravity' },
+  };
+  const proof = { core: 'core-a', created_ms: 12, terminal };
+  const renew = (change = {}) => post('observe', { ...request, proof: { ...proof, ...change } });
+  expect((await renew()).data).toEqual({ expires_at: expect.any(Number) });
+  for (const change of [{ core: 'core-b' }, { created_ms: 13 }, { terminal: { ...terminal, pid: 55 } },
+    { terminal: { ...terminal, address: 't1' } }, { terminal: { ...terminal, foreground: null } }]) {
+    expect((await renew(change)).status).toBe(409);
+  }
+  state.targets = [target, { ...worker, seat: { ...worker.seat, assignment_id: 'replacement' } }];
+  expect((await renew()).status).toBe(403);
+  await post('close');
+  expect((await renew()).status).toBe(403);
+  expect(calls('grant_conversation')).toHaveLength(1);
+  expect(state.focus).toHaveLength(0);
 });

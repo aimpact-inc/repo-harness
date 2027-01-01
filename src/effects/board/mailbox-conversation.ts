@@ -123,9 +123,9 @@ function createHostPins(env: NodeJS.ProcessEnv) {
       }
       return null;
     },
-    matches(target: MailboxAssignmentTarget, terminal: HcTerminal): boolean {
+    matches(target: MailboxAssignmentTarget, pid: number | undefined): boolean {
       const pin = pins.get(target.seat.assignment_id);
-      return pin !== undefined && pin.pid !== null && pin.key === pinKey(target) && pin.pid === terminal.foreground?.pid;
+      return pin !== undefined && pin.pid !== null && pin.key === pinKey(target) && pin.pid === pid;
     },
   };
 }
@@ -150,7 +150,7 @@ export function createConversationReader(store: MailboxStore, env: NodeJS.Proces
         || !target.host || !target.native_session_id || !SESSION_ID.test(target.native_session_id)
         || !SESSION_ID.test(target.seat.session_id)) return null;
       const terminal = await hcGetAsync(address, { env, signal });
-      return isConversationTerminal(target, terminal) && pins.matches(target, terminal) ? target : null;
+      return isConversationTerminal(target, terminal) && pins.matches(target, terminal.foreground?.pid) ? target : null;
     })));
     signal.throwIfAborted();
     // A pane can acquire a second assignment, or a clear can replace the session under the same assignment.
@@ -167,7 +167,15 @@ export function createConversationReader(store: MailboxStore, env: NodeJS.Proces
   };
   /** Call after a seat binds or rebinds its session, while its host is in the foreground. */
   const bound = (target: MailboxAssignmentTarget): Promise<WorkerForegroundObservation | null> => pins.record(target);
-  return Object.assign(read, { bound });
+  // The native viewer already sampled this foreground. Renew against the
+  // original bind without launching hc list/get for each paint.
+  function worker(repositoryId: string, address: string, pid: number): MailboxAssignmentTarget[] {
+    const rows = store.listActiveTargetsAtAddress(address);
+    const current = rows[0];
+    return rows.length === 1 && current?.seat.role === 'worker' && current.seat.repository_id === repositoryId
+      && pins.matches(current, pid) && !store.isRelaunchReserved(current.seat.assignment_id) ? [current] : [];
+  }
+  return Object.assign(read, { bound, worker });
 }
 
 export type ConversationReader = ReturnType<typeof createConversationReader>;

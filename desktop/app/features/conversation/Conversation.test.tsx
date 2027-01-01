@@ -800,6 +800,7 @@ describe("Repository conversation", () => {
     // An unbound worker (#815) has no terminal to focus.
     await app.press(`id:conversation-worker-${threadId("4")}`);
     await app.waitFor("id:conversation-worker-open-pane");
+    expect(app.enabled("id:conversation-worker-observe")).toBe(false);
     expect(app.enabled("id:conversation-worker-open-pane")).toBe(false);
     await expect(app.press("id:conversation-worker-open-pane")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
 
@@ -808,7 +809,13 @@ describe("Repository conversation", () => {
     await app.press(`id:conversation-worker-${threadId("1")}`);
     await app.waitFor("id:conversation-worker-open-pane");
     expect(app.enabled("id:conversation-worker-open-pane")).toBe(true);
+    await app.press("id:conversation-worker-observe");
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.worker.ended")}`);
+    expect(app.shows("id:conversation-worker-thread")).toBe(false);
+    expect(bodies("focus")).toEqual([]);
     await app.press("id:conversation-worker-open-pane");
+    expect(app.enabled("id:conversation-worker-observe")).toBe(true);
+    expect(app.shows("id:conversation-worker-thread")).toBe(false);
     expect(app.enabled("id:conversation-worker-open-pane")).toBe(false);
     await expect(app.press("id:conversation-worker-open-pane")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
     await app.waitFor(`id:conversation-workers >> text:${en("conversation.worker.pane.done")}`);
@@ -818,6 +825,10 @@ describe("Repository conversation", () => {
     ]);
     expect(bodies("feedback")).toEqual([]);
     expect(app.shows("id:conversation-focus-note")).toBe(false);
+
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.worker.ended")}`);
+    await app.press("id:conversation-worker-observe");
+    await app.waitFor("id:conversation-worker-thread");
 
     // Another worker thread does not inherit the first worker's focus note.
     await app.press("id:conversation-back");

@@ -6,6 +6,7 @@ mod macos;
 mod proof;
 mod server;
 mod state;
+mod observer;
 mod worktree;
 
 use http_write::WriteHttpReply;
@@ -18,6 +19,7 @@ use worktree::NativeActionResult;
 fn native(registry: &mut Registry) {
     #[cfg(all(unix, debug_assertions))]
     registry.register::<proof::HerdrTerminal>();
+    registry.register::<observer::WorkerTerminal>();
     registry.module::<OperatorHost>();
 }
 

@@ -1,12 +1,13 @@
 //! Debug-only launcher. Only the host chooses the existing hc instance.
+use crate::observer::runtime;
 use herdr_client::{
     Client, Fault, Input, InputSender, InteractiveStream, ObserverStream, Output, Viewer,
 };
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 use nsh_herdr_terminal::Surface;
-use std::{path::PathBuf, sync::OnceLock};
-use tokio::{runtime::Runtime, sync::watch};
+use std::path::PathBuf;
+use tokio::sync::watch;
 
 #[derive(serde::Deserialize)]
 struct Target {
@@ -57,18 +58,6 @@ async fn open(t: Target, (cols, rows): (u16, u16)) -> Result<View, Fault> {
                 .await?,
         ))
     }
-}
-
-fn runtime() -> Result<&'static Runtime, Fault> {
-    static HOST: OnceLock<std::io::Result<Runtime>> = OnceLock::new();
-    HOST.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-    })
-    .as_ref()
-    .map_err(|_| Fault::Down)
 }
 
 #[derive(Clone, PartialEq, Props)]
