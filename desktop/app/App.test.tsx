@@ -625,6 +625,7 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain(translate("en","tools.project.piOverride"));
     expect(app.texts()).toContain("agy-project-mcp");
     expect(app.texts()).toContain("fixture@market");
+    for (const key of ["setup.nativeTools.pluginUserOn","setup.nativeTools.pluginUserOff","setup.nativeTools.pluginUserUnknown"] as const) expect(app.texts()).toContain(translate("en",key));
     expect(app.texts()).toContain("1.2.3");
     expect(app.texts()).toContain("docs.example.com");
     expect(app.texts()).toContain("pi-docs");
@@ -658,6 +659,8 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).not.toContain("project-mcp");
     expect(app.texts()).not.toContain("project-on@fixture-market");
     expect(app.texts()).not.toContain("project-off@fixture-market");
+    expect(app.texts()).toContain("fixture@market"); // independent global plugin observation
+    expect(app.texts()).toContain(translate("en","setup.nativeTools.pluginUserOn"));
     expect(app.texts()).not.toContain("codex-project-skill");
     expect(app.texts()).not.toContain("codex-project-mcp");
     expect(app.texts()).not.toContain("pi-project-skill");

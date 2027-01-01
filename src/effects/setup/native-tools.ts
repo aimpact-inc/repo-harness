@@ -37,13 +37,14 @@ function readToolMetadata(home: string, parts: readonly string[]): string | null
   } catch { return null; }
 }
 
-function claudePlugins(text: string | null): SetupNativeTools['claude_plugins'] {
+function claudePlugins(text: string | null, settings: string | null): SetupNativeTools['claude_plugins'] {
   if (text === null) return null;
   try {
     const root = parseJsonText(text,null);
     if (!hasUniqueJsonMembers(text) || !isRecord(root) || root.version !== 2 || !isRecord(root.plugins)) return null;
     const keys = Object.keys(root.plugins);
     if (keys.length > MAX_NATIVE_TOOLS) return null;
+    const enabled = new Map(claudePluginDeclarations(settings)?.map(row => [row.id, row.enabled]));
     const rows: NonNullable<SetupNativeTools['claude_plugins']>[number][] = [];
     for (const id of keys.sort()) {
       const entries = root.plugins[id];
@@ -52,7 +53,7 @@ function claudePlugins(text: string | null): SetupNativeTools['claude_plugins'] 
       if (user.length === 0) continue;
       if (user.length !== 1 || !safeClaudePluginId(id)) return null;
       // Native versions can be hashes or other labels. Only expose verified SemVer shape.
-      rows.push({id,version:safeNativeToolVersion(user[0].version) ? user[0].version : null});
+      rows.push({id,version:safeNativeToolVersion(user[0].version) ? user[0].version : null, configured_enabled: enabled.get(id) ?? null});
     }
     return rows;
   } catch { return null; }
@@ -167,7 +168,7 @@ export function readSetupNativeTools(env: NodeJS.ProcessEnv): SetupNativeTools {
   const home = env.HOME ?? env.USERPROFILE;
   if (!home || !isAbsolute(home)) return unknownNativeTools();
   return {
-    claude_plugins: env.CLAUDE_CONFIG_DIR !== undefined ? null : claudePlugins(readToolMetadata(home,['.claude','plugins','installed_plugins.json'])),
+    claude_plugins: env.CLAUDE_CONFIG_DIR !== undefined ? null : claudePlugins(readToolMetadata(home,['.claude','plugins','installed_plugins.json']), readToolMetadata(home,['.claude','settings.json'])),
     codex_mcp: env.CODEX_HOME !== undefined ? null : codexMcp(readToolMetadata(home,['.codex','config.toml'])),
     antigravity_mcp: antigravityMcp(readToolMetadata(home,['.gemini','config','mcp_config.json'])),
     pi_mcp: env.PI_CODING_AGENT_DIR !== undefined ? null : piMcp(readToolMetadata(home,['.pi','agent','mcp.json'])),
@@ -254,8 +255,8 @@ function claudeProjectMcp(text: string | null): ProjectToolsV1['claude_mcp'] {
     return hasUniqueJsonMembers(text) && isRecord(raw) ? (Object.hasOwn(raw, 'mcpServers') ? mcpRows(raw.mcpServers, 'claude') : []) : null;
   } catch { return null; }
 }
-/** The shared project settings declaration is not an installed/active plugin observation. */
-function claudeProjectPlugins(text: string | null): ProjectToolsV1['claude_plugin_declarations'] {
+/** Explicit plugin settings declarations do not prove native activation or project-effective enablement. */
+function claudePluginDeclarations(text: string | null): ProjectToolsV1['claude_plugin_declarations'] {
   if (text === null) return null;
   try {
     const raw = parseJsonText(text, null);
@@ -314,7 +315,7 @@ export function readProjectToolDeclarations(root: string): ProjectToolDeclaratio
   if (observedRoot === null) return unknown;
   const claudeSkills = projectSkillFolders(observedRoot, ['.claude','skills']);
   const claudeMcp = projectMetadata(observedRoot, ['.mcp.json'], claudeProjectMcp);
-  const claudePlugins = projectMetadata(observedRoot, ['.claude','settings.json'], claudeProjectPlugins);
+  const claudePlugins = projectMetadata(observedRoot, ['.claude','settings.json'], claudePluginDeclarations);
   const agentSkills = projectSkillFolders(observedRoot, ['.agents','skills']);
   const codexConfiguredMcp = projectMetadata(observedRoot, ['.codex','config.toml'], codexMcp);
   const piSkills = projectSkillFolders(observedRoot, ['.pi','skills']);

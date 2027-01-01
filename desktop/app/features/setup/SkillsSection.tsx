@@ -124,7 +124,13 @@ function NativeTools(props: { readonly tools: SetupNativeTools }) {
       <If when={props.tools.claude_plugins !== null}>
         <If when={(props.tools.claude_plugins?.length ?? 0) > 0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
           <Each of={props.tools.claude_plugins ?? []} key={entry => entry.id}>
-            {(entry) => <Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().version ?? t("setup.nativeTools.versionUnknown")}</Text></Row>}
+            {(entry) => <Row class="px-3 py-2 flex-row justify-between gap-2">
+              <Text class="text-sm">{entry().id}</Text>
+              <View class="gap-1">
+                <Text class="text-xs text-muted-foreground">{entry().version ?? t("setup.nativeTools.versionUnknown")}</Text>
+                <Text class="text-xs text-muted-foreground">{t(entry().configured_enabled === true ? "setup.nativeTools.pluginUserOn" : entry().configured_enabled === false ? "setup.nativeTools.pluginUserOff" : "setup.nativeTools.pluginUserUnknown")}</Text>
+              </View>
+            </Row>}
           </Each>
         </If>
       </If>

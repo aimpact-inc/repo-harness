@@ -47,6 +47,14 @@ test('skill-root observation preserves independently unknown native overrides', 
       .toEqual([{ host: 'claude', entries: null }, { host: 'codex', entries: null }, { host: 'pi', entries: null }, { host: 'antigravity', entries: null }]);
     expect(readHostSkillRoots({ HOME: home, PI_CODING_AGENT_DIR: 'relative' }, false))
       .toEqual([{ host: 'claude', entries: [] }, { host: 'codex', entries: [] }, { host: 'pi', entries: null }, { host: 'antigravity', entries: null }]);
+    const custom = join(home, 'custom-pi');
+    mkdirSync(join(home, '.pi', 'agent', 'skills', 'standard-skill'), { recursive: true });
+    mkdirSync(join(custom, 'skills', 'private-profile-skill'), { recursive: true });
+    const standard = readHostSkillRoots({ HOME: home }, false);
+    expect(standard.find(row => row.host === 'pi')?.entries).toEqual(['standard-skill']);
+    const overridden = readHostSkillRoots({ HOME: home, PI_CODING_AGENT_DIR: custom }, false);
+    expect(overridden).toEqual([{ host: 'claude', entries: [] }, { host: 'codex', entries: [] }, { host: 'pi', entries: null }, { host: 'antigravity', entries: null }]);
+    expect(JSON.stringify(overridden)).not.toContain('private-profile-skill');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -337,6 +345,7 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       writeFileSync(join(home, '.pi/agent/auth.json'), JSON.stringify({ anthropic: { type: 'oauth', refresh: secrets[2], access: secrets[0] } }));
       mkdirSync(join(home, '.claude/plugins'), {recursive:true});
       writeFileSync(join(home, '.claude/plugins/installed_plugins.json'), JSON.stringify({version:2,plugins:{'fixture@market':[{scope:'user',version:'1.2.3',installPath:home+'/private',secret:secrets[0]}]}}));
+      writeFileSync(join(home, '.claude/settings.json'), JSON.stringify({enabledPlugins:{'fixture@market':false},env:{TOKEN:secrets[0]}}));
       writeFileSync(join(home, '.codex/config.toml'), `[mcp_servers.x]\nurl = "https://docs.example.com/private/path?token=${secrets[1]}"\nbearer_token = "${secrets[1]}"\n`);
       writeFileSync(join(home,'.pi/agent/mcp.json'), JSON.stringify({mcpServers:{'pi-docs':{url:`https://pi.example.com/private/path?token=${secrets[2]}`,headers:{Authorization:secrets[2]}}}}));
       writeFileSync(join(home,'.gemini/config/mcp_config.json'),JSON.stringify({mcpServers:{'agy-docs':{serverUrl:`https://agy.example.com/private/path?token=${secrets[2]}`,headers:{Authorization:secrets[2]},oauth:{clientId:'fixture',clientSecret:secrets[0]}}}}));
@@ -357,7 +366,7 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
         { host: 'pi', other_skills: null },
         { host: 'antigravity', other_skills: null },
       ]);
-      expect(outcome.snapshot.native_tools).toEqual({claude_plugins:[{id:'fixture@market',version:'1.2.3'}],codex_mcp:[{id:'x',hostname:'docs.example.com'}],pi_mcp:[{id:'pi-docs',hostname:'pi.example.com'}],antigravity_mcp:[{id:'agy-docs',hostname:'agy.example.com'}]});
+      expect(outcome.snapshot.native_tools).toEqual({claude_plugins:[{id:'fixture@market',version:'1.2.3',configured_enabled:false}],codex_mcp:[{id:'x',hostname:'docs.example.com'}],pi_mcp:[{id:'pi-docs',hostname:'pi.example.com'}],antigravity_mcp:[{id:'agy-docs',hostname:'agy.example.com'}]});
       expect(text).not.toContain('/private/path');
       expect(outcome.snapshot.install_selection).toBeNull();
       for (const forbidden of [root, home, '/Users/', '/private/', ...secrets]) expect(text).not.toContain(forbidden);
