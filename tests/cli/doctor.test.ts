@@ -3,7 +3,7 @@ import { PACKAGE_ROOT } from '../../src/cli/installer/package-root';
 import { buildProgram, CLI_PORTS } from '../../src/cli/index';
 import { localOnlyCommandPaths } from '../../src/cli/installer/command-environment';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
-import { installStateStatus, ownerForInstallPath, readInstallState, retireWazaHostSurfaces, versions } from '../../src/cli/installer/install-profile';
+import { installStateStatus, ownerForInstallPath, readInstallState, versions } from '../../src/cli/installer/install-profile';
 import { installSelectionCommand, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { hashManagedTree } from '../../src/effects/managed-tree';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
@@ -20,7 +20,6 @@ import { fileURLToPath } from 'url';
 import { execFileSync, execSync, spawnSync } from 'child_process';
 import {
   checkAgyHost,
-  checkCodegraphRetirement,
   checkCodexCliVersion,
   checkMagpie,
   checkRetiredPiExtension,
@@ -877,7 +876,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('codex-adapter');
       expect(ids).toContain('claude-adapter');
       expect(ids).toContain('codex-trust-state');
-      expect(ids.filter((id) => id.includes('codegraph'))).toEqual(['codegraph-retirement']);
+      expect(ids.filter((id) => id.includes('codegraph'))).toEqual([]);
       expect(ids).not.toContain('security-config');
       expect(ids).toContain('typed-hook-routes');
       expect(ids).toContain('board-attention-watcher');
@@ -1327,7 +1326,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test.skipIf(process.platform === 'win32')('CLI doctor emits only the codegraph-retirement marker row and never probes codegraph', () => {
+  test.skipIf(process.platform === 'win32')('CLI doctor emits no codegraph rows and never probes codegraph', () => {
     const envRoot = setupFakeEnvironment('repo-harness-doctor-no-codegraph');
     const logFile = path.join(envRoot.root, 'tool.log');
     try {
@@ -1349,23 +1348,23 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       for (const id of ['typed-hook-routes', 'capability-registry']) {
         expect(outside.find((entry: { id: string }) => entry.id === id)).toMatchObject({ status: 'na', detail: 'not in a git repository' });
       }
-      expect(outside.filter((entry: { id: string }) => entry.id.includes('codegraph')).map((entry: { id: string }) => entry.id)).toEqual(['codegraph-retirement']);
+      expect(outside.filter((entry: { id: string }) => entry.id.includes('codegraph'))).toEqual([]);
 
       execSync('git init', { cwd: envRoot.root, stdio: 'ignore' });
       const res = doctor();
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
       const report = JSON.parse(res.stdout);
-      expect(report.checks.filter((entry: { id: string }) => entry.id.includes('codegraph')).map((entry: { id: string }) => entry.id)).toEqual(['codegraph-retirement']);
+      expect(report.checks.filter((entry: { id: string }) => entry.id.includes('codegraph'))).toEqual([]);
       expect(res.stdout).not.toContain('rh arch codegraph');
       expect(fs.existsSync(logFile)).toBe(false);
 
-      // A selection without architecture emits architecture-projection=na and still only the marker row.
+      // A selection without architecture emits architecture-projection=na and still no codegraph row.
       const statePath = installStateFixturePath(env);
       fs.mkdirSync(path.dirname(statePath), { recursive: true });
       fs.writeFileSync(statePath, JSON.stringify({ protocol: 5, ...versions(['product']), selection: ['product'], transaction_id: 'doctor',
         applied_at: '2026-11-01T00:00:00.000Z', previous: null }));
       const unselectedReport = JSON.parse(doctor().stdout);
-      expect(unselectedReport.checks.filter((entry: { id: string }) => entry.id.includes('codegraph')).map((entry: { id: string }) => entry.id)).toEqual(['codegraph-retirement']);
+      expect(unselectedReport.checks.filter((entry: { id: string }) => entry.id.includes('codegraph'))).toEqual([]);
       expect(unselectedReport.checks.find((entry: { id: string }) => entry.id === 'architecture-projection')).toMatchObject({
         status: 'na',
         detail: expect.stringContaining('the architecture plugin is not selected; run: rh install --plugins architecture,product'),
@@ -1375,165 +1374,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       fs.rmSync(envRoot.root, { recursive: true, force: true });
     }
   }, 15000);
-
-  test('codegraph-retirement check skips cloud profile, avoids rh update with no install state, scopes to installed hosts and target, and fails closed on malformed markers', () => {
-    withTempHome('repo-harness-doctor-cg-marker', (home) => {
-      const env = { HOME: home };
-
-      // No install state and no ledger hosts: status na, and never tells the user to run rh update.
-      const noState = checkCodegraphRetirement(env);
-      expect(noState).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'na',
-        detail: 'no install state; run: rh install',
-      });
-      expect(noState?.detail).not.toContain('rh update');
-
-      // Adapter-only install without global install-state.json still checks ledger-recorded hosts with a working command.
-      const agyOnlySkill = path.join(home, '.gemini', 'config', 'skills', 'repo-harness-product');
-      seedPathRecords(env, {
-        [pathRecordKey(env, agyOnlySkill)]: { owner: 'product', host: 'antigravity', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
-      });
-      expect(checkCodegraphRetirement(env)).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'warn',
-        detail: 'missing retirement marker for: antigravity; preserve existing host and project data; a fresh install in a clean host environment is required',
-      });
-      const codexOnlySkill = path.join(home, '.codex', 'skills', 'repo-harness-product');
-      seedPathRecords(env, {
-        [pathRecordKey(env, codexOnlySkill)]: { owner: 'product', host: 'codex', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
-      });
-      expect(checkCodegraphRetirement(env)).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'warn',
-        detail: 'missing retirement marker for: codex; preserve existing host and project data; a fresh install in a clean host environment is required',
-      });
-
-      // Cloud profile: check is skipped completely (no row).
-      recordPluginSelection(env, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
-      expect(checkCodegraphRetirement(env)).toBeNull();
-      withEnv({ HOME: home, REPO_HARNESS_HOME: path.join(home, '.repo-harness') }, () => {
-        const cloudReport = runDoctor(CLI_PORTS.doctor, home);
-        expect(cloudReport.checks.filter((entry) => entry.id.startsWith('codegraph'))).toEqual([]);
-      });
-
-      // Single-host local install (codex only in ledger path records; ~/.claude on disk is ignored without ledger records).
-      fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
-      const codexSkill = path.join(home, '.codex', 'skills', 'repo-harness-product');
-      seedRecordedInstall(env, ['product'], ['product'], [
-        { path: codexSkill, owner: 'product', committed: { type: 'symlink', target: '/pkg/product' } },
-      ]);
-      expect(checkCodegraphRetirement(env)).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'warn',
-        detail: 'missing retirement marker for: codex; preserve existing host and project data; a fresh install in a clean host environment is required',
-      });
-      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'na',
-        detail: 'no installed hosts in scope',
-      });
-
-      const tx = path.join(home, 'tx-marker');
-      fs.mkdirSync(tx, { recursive: true });
-      withHostConfigFileTransaction(tx, () => {
-        openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.1', { at: '2026-12-07T10:20:00.000Z' });
-      });
-      expect(checkCodegraphRetirement(env)).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'ok',
-        detail: 'recorded for codex (0.40.1)',
-      });
-
-      // Multi-host install (codex + claude + antigravity recorded) warns on unmarked hosts and passes once all are marked.
-      const claudeSkill = path.join(home, '.claude', 'skills', 'repo-harness-product');
-      const agySkill = path.join(home, '.gemini', 'config', 'skills', 'repo-harness-product');
-      seedRecordedInstall(env, ['product'], ['product'], [
-        { path: codexSkill, owner: 'product', committed: { type: 'symlink', target: '/pkg/product' } },
-        { path: claudeSkill, owner: 'product', committed: { type: 'symlink', target: '/pkg/product' } },
-        { path: agySkill, owner: 'product', committed: { type: 'symlink', target: '/pkg/product' } },
-      ]);
-      expect(checkCodegraphRetirement(env)).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'warn',
-        detail: 'missing retirement marker for: claude, antigravity; preserve existing host and project data; a fresh install in a clean host environment is required',
-      });
-
-      withHostConfigFileTransaction(tx, () => {
-        const gate = openHostConfigGate({ env });
-        gate.recordCodegraphRetired('claude', '0.40.1', { at: '2026-12-07T10:20:01.000Z' });
-        gate.recordCodegraphRetired('antigravity', '0.40.1', { at: '2026-12-07T10:20:02.000Z' });
-      });
-      expect(checkCodegraphRetirement(env)).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'ok',
-        detail: 'recorded for codex (0.40.1), claude (0.40.1), antigravity (0.40.1)',
-      });
-      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'ok',
-        detail: 'recorded for claude (0.40.1)',
-      });
-
-      // A marked host whose ledger still holds an intact CodeGraph fragment warns with 0.40.2 recovery; a user edit passes.
-      const claudeJson = path.join(home, '.claude.json');
-      fs.writeFileSync(claudeJson, '{"numStartups":1}\n');
-      openHostConfigGate({ env }).apply([
-        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-      ]);
-      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'warn',
-        detail: expect.stringContaining('fresh install in a clean host environment is required'),
-      });
-      fs.writeFileSync(claudeJson, '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n');
-      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'ok',
-        detail: 'recorded for claude (0.40.1)',
-      });
-
-      // Absent recorded ~/.claude.json on an unmarked host directs rh config restore before the 0.40.2 update; a dangling symlink also directs repairing/removing it.
-      const ledgerPathBeforeRestoreHint = hostConfigPaths(env).ledger;
-      const savedLedger = fs.readFileSync(ledgerPathBeforeRestoreHint, 'utf8');
-      const unmarkedClaude = JSON.parse(savedLedger);
-      delete unmarkedClaude.codegraph_retired.claude;
-      fs.writeFileSync(ledgerPathBeforeRestoreHint, JSON.stringify(unmarkedClaude));
-      fs.rmSync(claudeJson);
-      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'warn',
-        detail: expect.stringMatching(/review the recorded configuration paths .*fresh install in a clean host environment is required/),
-      });
-      if (process.platform !== 'win32') {
-        const aliasTarget = path.join(home, 'dotfiles-claude.json');
-        fs.writeFileSync(aliasTarget, '{"numStartups":1}\n');
-        fs.symlinkSync(aliasTarget, claudeJson);
-        openHostConfigGate({ env }).apply([
-          { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-        ]);
-        fs.rmSync(aliasTarget);
-        expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
-          id: 'codegraph-retirement',
-          status: 'warn',
-          detail: expect.stringMatching(/dangling symlink.*review the recorded configuration paths .*fresh install in a clean host environment is required/),
-        });
-        fs.rmSync(claudeJson);
-      }
-      fs.writeFileSync(ledgerPathBeforeRestoreHint, savedLedger);
-      fs.writeFileSync(claudeJson, '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n');
-
-      const ledgerPath = hostConfigPaths(env).ledger;
-      const malformed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
-      malformed.codegraph_retired.codex = { host: 'claude', release: '0.40.1', at: '2026-12-07T10:20:00.000Z' };
-      fs.writeFileSync(ledgerPath, JSON.stringify(malformed));
-      expect(checkCodegraphRetirement(env)).toMatchObject({
-        id: 'codegraph-retirement',
-        status: 'fail',
-        detail: expect.stringContaining('the ledger has an invalid shape'),
-      });
-    });
-  });
 });
 
 describe('doctor install profile', () => {
@@ -1896,30 +1736,16 @@ describe('doctor skill projection', () => {
       fs.mkdirSync(path.dirname(projection.destination), { recursive: true });
       fs.symlinkSync(projection.source, projection.destination);
     }
-    const staging = path.join(home, '.agents/skills/think');
-    fs.mkdirSync(staging, { recursive: true });
-    fs.writeFileSync(path.join(staging, 'SKILL.md'), '# user think skill\n');
-    const userSkillLink = path.join(home, '.codex/skills/think');
-    fs.symlinkSync(staging, userSkillLink);
-    seedRecordedInstall(f.env, FULL_PLUGINS, 'all', [
-      ...codexProjections.map(projection => ({
-        path: projection.destination,
-        owner: ownerForInstallPath(projection.destination, f.env)!,
-        committed: { type: 'symlink' as const, target: projection.source },
-      })),
-      { path: userSkillLink, owner: 'core', committed: { type: 'symlink' as const, target: staging } },
-    ]);
-
-    const tx = path.join(home, 'tx-retire-doctor');
-    fs.mkdirSync(tx, { recursive: true });
-    expect(retireWazaHostSurfaces(f.env, tx, 'codex')).toEqual([{ path: userSkillLink, action: 'released' }]);
-    expect(fs.readlinkSync(userSkillLink)).toBe(staging);
+    seedRecordedInstall(f.env, FULL_PLUGINS, 'all', codexProjections.map(projection => ({
+      path: projection.destination,
+      owner: ownerForInstallPath(projection.destination, f.env)!,
+      committed: { type: 'symlink' as const, target: projection.source },
+    })));
 
     const result = checkSkillProjection('codex', f.env);
     expect(result.skills!.length).toBe(codexProjections.length);
     expect(result.skills!.every(row => row.ok)).toBe(true);
     expect(result.detail).toContain('"surface_drift":[]');
-    expect(result.detail).not.toContain(userSkillLink);
     expect(installStateStatus(readInstallState(f.env)!, f.env).ownership_unsupported).toEqual([]);
 
     if (process.platform === 'darwin') {

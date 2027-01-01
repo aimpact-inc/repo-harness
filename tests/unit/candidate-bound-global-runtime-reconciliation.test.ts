@@ -36,8 +36,7 @@ import { antigravityMcpConfigPath, openHostConfigGate, planPathRevertEntry } fro
 import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
-import { RETIRED_PI_PROVIDER_STEP } from '../../src/cli/installer/pi-package';
-import { RETIRED_PLUGIN_SKILLS_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
+import { RETIRED_PLUGIN_SKILLS_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
 import { hostConfigPaths, readLedger, vaultPath, writeLedger } from '../../src/effects/host-config/store';
@@ -1475,7 +1474,7 @@ function checkpoint(step: string) {
   test.each([
     { label: 'missing hc, ~/.local/bin off PATH', hcBefore: null, requests: 1,
       lines: (dir: string) => [`[runtime] ok: ensure herdr-core (hc) - installed hc ${HC_MIN_VERSION} (sha256 verified) into ${dir}`, `add ${dir} to PATH to use hc; this run uses it for its later steps`] },
-    { label: 'hc below the floor, and a record of the retired Pi provider', hcBefore: '0.1.15', requests: 0, retiredProvider: 'npm:pi-antigravity-acp-provider@0.1.23',
+    { label: 'hc below the floor', hcBefore: '0.1.15', requests: 0,
       lines: (_dir: string, hc: string) => [`[runtime] ok: ensure herdr-core (hc) - hc client 0.1.15 was below the repo-harness floor ${HC_MIN_VERSION}; hc update --version ${HC_MIN_VERSION} updated it to ${HC_MIN_VERSION} at ${hc}`] },
     { label: 'hc at the floor, and the changes of a retired seat', hcBefore: HC_MIN_VERSION, requests: 0, retiredSeat: true,
       lines: (_dir: string, hc: string) => ['[runtime] ok: migrate seats configuration - Wrote the migrated seat configuration. seats.gatekeeper.model: gpt-6.2-sol is now gpt-6.3-astra.', `[runtime] ok: ensure herdr-core (hc) - hc ${HC_MIN_VERSION} at ${hc} is at or above ${HC_MIN_VERSION}; no change`] },
@@ -1527,17 +1526,10 @@ function checkpoint(step: string) {
 
       // An explicit PATH: the fake hc dir or no hc, and never ~/.local/bin.
       const env = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:${hcBin}:/usr/bin:/bin`, REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun'), PI_CODING_AGENT_DIR: join(home, '.pi', 'agent') };
-      const update = (...output: string[]) => {
-        if ('retiredProvider' in row && row.retiredProvider) {
-          mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true });
-          writeFileSync(join(env.PI_CODING_AGENT_DIR, 'settings.json'), JSON.stringify({ packages: [row.retiredProvider] }));
-          recordPiEntry(row.retiredProvider, env);
-        }
-        return spawnSync(process.execPath, [
-          join(parentRoot, 'src', 'cli', 'index.ts'),
-          'update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', ...output,
-        ], { cwd: repo, encoding: 'utf-8', env });
-      };
+      const update = (...output: string[]) => spawnSync(process.execPath, [
+        join(parentRoot, 'src', 'cli', 'index.ts'),
+        'update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', ...output,
+      ], { cwd: repo, encoding: 'utf-8', env });
       const result = update('--json');
 
       expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
@@ -1547,16 +1539,6 @@ function checkpoint(step: string) {
       for (const line of lines(join(home, '.local', 'bin'), join(hcBin, 'hc'))) expect(reconcile?.detail).toContain(line);
       expect(reconcile?.detail?.includes('migrate seats configuration')).toBe('retiredSeat' in row);
       expect(server.requests()).toHaveLength(requests);
-      if ('retiredProvider' in row && row.retiredProvider) {
-        const command = `[runtime] ok: ${RETIRED_PI_PROVIDER_STEP} - `;
-        expect(reconcile?.detail).toContain(command);
-        expect(reconcile?.detail).toContain(`pi remove ${row.retiredProvider}`);
-        const text = update();
-        expect(text.status, `${text.stderr}\n${text.stdout}`).toBe(0);
-        expect(text.stdout).toContain(command);
-        expect(text.stdout).toContain(`pi remove ${row.retiredProvider}`);
-        expect(JSON.parse(readFileSync(join(env.PI_CODING_AGENT_DIR, 'settings.json'), 'utf8'))).toEqual({ packages: [row.retiredProvider] });
-      }
       if ('profile' in row) expect(existsSync(join(home, '.codex', 'hooks.json'))).toBe(false);
     } finally {
       server.stop();
@@ -1676,7 +1658,7 @@ function checkpoint(step: string) {
     }
   }, 30_000);
 
-  test('candidate reconciliation fails closed when skipping 0.40.2 and succeeds after 0.40.2 retirement while preserving wire compatibility', () => {
+  test('candidate reconciliation preserves v0.46.0 Protocol 3 wire compatibility and existing codegraph_retired ledger markers', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-codegraph-gate-')));
     const home = join(root, 'home');
     const repo = join(root, 'repo');
@@ -1756,16 +1738,7 @@ function checkpoint(step: string) {
         return run;
       };
 
-      const snapshot = () => [codexConfig, claudeJson, claudeSettings, antigravityMcp, hostConfigPaths(env).ledger].map((file) => readFileSync(file));
-      const beforeSkip = snapshot();
-
-      // Skipping 0.40.2 (unmarked pre-0.40.0 ledger) fails closed with 0.40.2 recovery and writes nothing.
-      const skippedBridge = runReconcile({ includeLegacyCodegraphFlag: true });
-      expect(skippedBridge.status).not.toBe(0);
-      expect(skippedBridge.stderr).toContain('fresh install in a clean host environment is required');
-      expect(snapshot()).toEqual(beforeSkip);
-
-      // Adding markers while intact recorded entries remain ALSO fails closed before any write.
+      // Preserve v0.46.0 codegraph_retired markers and Protocol 3 wire compatibility (`obsidian_skills: false, codegraph: false`).
       const markTx = join(root, 'tx-mark');
       mkdirSync(markTx, { recursive: true });
       withHostConfigFileTransaction(markTx, () => {
@@ -1773,13 +1746,7 @@ function checkpoint(step: string) {
         gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
         gate.recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:02.000Z' });
       });
-      const beforeIntact = snapshot();
-      const markedIntact = runReconcile({ includeLegacyCodegraphFlag: false });
-      expect(markedIntact.status).not.toBe(0);
-      expect(markedIntact.stderr).toContain('intact rh-recorded CodeGraph entry');
-      expect(snapshot()).toEqual(beforeIntact);
 
-      // After 0.40.2 retirement (intact entries removed; user-edited Codex table preserved), reconciliation succeeds for both wire shapes.
       const editedCodex = `${codexUser}${codexTable}env = { LOG_LEVEL = "debug" }\n`;
       writeFileSync(codexConfig, editedCodex);
       gate.revert([claudeJson, claudeSettings, antigravityMcp], { owner: 'architecture' });
@@ -1891,8 +1858,8 @@ function checkpoint(step: string) {
     }
   }, 30_000);
 
-  test('candidate-bound rh update retires Waza rules, forwards kept_edited stderr notices, releases skills/.skill-lock.json byte-identically, and rolls back cleanly on later failure', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-waza-retire-')));
+  test('candidate-bound rh update retires removed plugin skills and rolls back cleanly on later failure', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-retired-plugin-skills-')));
     const home = join(root, 'home');
     const repo = join(root, 'repo');
     const candidate = fixtureCandidate(root);
@@ -1907,43 +1874,10 @@ function checkpoint(step: string) {
       mkdirSync(repo, { recursive: true });
       writeCoreOnlyInstallState(home);
 
-      // Keep `~/.claude/rules` absent before gate write so rollback exercises recreating an rh-created directory.
-      mkdirSync(join(home, '.claude'), { recursive: true });
-      mkdirSync(join(home, '.codex'), { recursive: true });
-      const claudeRule = join(home, '.claude', 'rules', 'anti-patterns.md');
-      const codexRule = join(home, '.codex', 'rules', 'english.md');
-      const editedCodexRule = join(home, '.codex', 'rules', 'chinese.md');
-      const unrecordedRule = join(home, '.agents', 'rules', 'durable-context.md');
-      const gate = openHostConfigGate({ env });
-      gate.writePaths([
-        { path: claudeRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } },
-        { path: codexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# en\n') } },
-        { path: editedCodexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# zh\n') } },
-      ]);
-      writeFileSync(editedCodexRule, '# user edited chinese\n');
-      mkdirSync(join(home, '.agents', 'rules'), { recursive: true });
-      writeFileSync(unrecordedRule, '# unrecorded durable-context\n');
-
-      const stagedThink = join(stagedSkillRoot(home), 'think');
       const thinkSrc = join(root, 'think-src');
       mkdirSync(thinkSrc, { recursive: true });
       writeFileSync(join(thinkSrc, 'SKILL.md'), '# think\n');
-      const claudeThink = join(hostSkillRoot(home, 'claude', env), 'think');
-      const agyThink = join(antigravitySkillRoot(home), 'think');
-      gate.writePaths([
-        { path: stagedThink, owner: 'core', entry: { type: 'directory', source: thinkSrc } },
-        { path: claudeThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
-        { path: agyThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
-      ]);
-      const lockPath = providerSkillLock(home, env).path;
-      mkdirSync(join(home, '.agents'), { recursive: true });
-      writeFileSync(lockPath, `${JSON.stringify({ version: 3, skills: { 'user-custom': { source: 'user/repo' } } }, null, 2)}\n`);
-      gate.delegate([{ path: lockPath, owner: 'core', selectors: ['skills.think', 'skills.mermaid'] }], () => {
-        const data = JSON.parse(readFileSync(lockPath, 'utf8'));
-        data.skills.think = { source: 'tw93/Waza' };
-        data.skills.mermaid = { source: 'BfdCampos/dotfiles' };
-        writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
-      });
+      const gate = openHostConfigGate({ env });
       // Links of a retired plugin (#4643): update removes the unchanged one and keeps the one that the user moved.
       const claudeObsidian = join(hostSkillRoot(home, 'claude', env), 'obsidian-memory');
       const codexObsidian = join(hostSkillRoot(home, 'codex', env), 'obsidian-memory');
@@ -1956,9 +1890,10 @@ function checkpoint(step: string) {
       ))) });
       rmSync(codexObsidian);
       symlinkSync(repo, codexObsidian, 'dir');
-      const wazaMarkerTx = join(root, 'tx-waza-markers');
-      mkdirSync(wazaMarkerTx, { recursive: true });
-      withHostConfigFileTransaction(wazaMarkerTx, () => {
+      // Keep v0.46.0 codegraph_retired ledger markers to verify upgrade compatibility.
+      const markerTx = join(root, 'tx-v046-markers');
+      mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
         gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
         gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
         gate.recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:02.000Z' });
@@ -1978,6 +1913,8 @@ function checkpoint(step: string) {
           sync_skill: false,
           host_adapters: true,
           external_skills: false,
+          obsidian_skills: false,
+          codegraph: false,
         };
         const run = runCandidateChild(request, {
           ...env,
@@ -1988,55 +1925,25 @@ function checkpoint(step: string) {
         return run;
       };
 
-      // Failure AFTER RETIRED_WAZA_HOST_SURFACES_STEP rolls back deleted rules (including recreated ~/.claude/rules) and ledger claims.
+      // Failure AFTER RETIRED_PLUGIN_SKILLS_STEP rolls back removed plugin skills and ledger claims.
       const failBin = join(root, 'fail-hc');
       mkdirSync(failBin, { recursive: true });
-      writeShellExecutableFixture(root, join(failBin, 'hc'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hc ${HC_MIN_VERSION}"; exit 0; fi\necho "injected post-waza-retirement failure" >&2\nexit 1\n`);
-      const lockBefore = readFileSync(lockPath);
-      const claudeRuleBefore = readFileSync(claudeRule);
-      const codexRuleBefore = readFileSync(codexRule);
+      writeShellExecutableFixture(root, join(failBin, 'hc'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hc ${HC_MIN_VERSION}"; exit 0; fi\necho "injected post-plugin-retirement failure" >&2\nexit 1\n`);
       const failed = runReconcile({ pathPrefix: failBin });
       expect(failed.status).not.toBe(0);
-      expect(readFileSync(claudeRule)).toEqual(claudeRuleBefore);
       expect(readlinkSync(claudeObsidian)).toBe(thinkSrc);
       expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeObsidian)]?.owner).toBe('strategy-memory');
-      expect(readFileSync(codexRule)).toEqual(codexRuleBefore);
-      expect(readFileSync(editedCodexRule, 'utf8')).toBe('# user edited chinese\n');
-      expect(readFileSync(lockPath)).toEqual(lockBefore);
-      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeRule)]).toBeDefined();
-      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, editedCodexRule)]).toBeDefined();
-      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeThink)]).toBeDefined();
-      expect(readLedger(hostConfigPaths(env)).fragments.map((fragment) => fragment.selector).sort()).toEqual(['skills.mermaid', 'skills.think']);
 
-      // Successful candidate reconciliation retires unchanged rules, forwards kept_edited notice on stderr, and releases skills/.skill-lock.json.
+      // Successful candidate reconciliation removes unchanged retired plugin skill and keeps the moved one.
       const first = runReconcile();
       expect(first.status, `${first.stderr}\n${first.stdout}`).toBe(0);
-      expect(first.stderr).toContain(`[runtime] ok: ${RETIRED_WAZA_HOST_SURFACES_STEP}`);
-      expect(first.stderr).toContain(`kept_edited ${pathRecordKey(env, editedCodexRule)}`);
       expect(first.stderr).toContain(`[runtime] ok: ${RETIRED_PLUGIN_SKILLS_STEP}`);
       expect(first.stderr).toContain(`${pathRecordKey(env, codexObsidian)}: kept`);
       expect(lstatSync(claudeObsidian, { throwIfNoEntry: false })).toBeUndefined();
       expect(readlinkSync(codexObsidian)).toBe(repo);
       expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeObsidian)]).toBeUndefined();
       expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, codexObsidian)]?.owner).toBe('strategy-memory');
-      expect(existsSync(claudeRule)).toBe(false);
-      expect(existsSync(codexRule)).toBe(false);
-      expect(readFileSync(editedCodexRule, 'utf8')).toBe('# user edited chinese\n');
-      expect(readFileSync(unrecordedRule, 'utf8')).toBe('# unrecorded durable-context\n');
-      expect(readFileSync(lockPath)).toEqual(lockBefore);
-      expect(existsSync(join(stagedThink, 'SKILL.md'))).toBe(true);
-      expect(lstatSync(claudeThink).isSymbolicLink()).toBe(true);
-      expect(lstatSync(agyThink).isSymbolicLink()).toBe(true);
-      const afterLedger = readLedger(hostConfigPaths(env));
-      expect(afterLedger.paths[pathRecordKey(env, stagedThink)]).toBeUndefined();
-      expect(afterLedger.paths[pathRecordKey(env, claudeThink)]).toBeUndefined();
-      expect(afterLedger.paths[pathRecordKey(env, agyThink)]).toBeUndefined();
-      expect(afterLedger.fragments.filter((fragment) => fragment.file === realpathSync(lockPath)).map((fragment) => fragment.selector)).toEqual(['skills.mermaid']);
-
-      // Second reconciliation is an idempotent no-op.
-      const second = runReconcile();
-      expect(second.status, `${second.stderr}\n${second.stdout}`).toBe(0);
-      expect(second.stderr).not.toContain(RETIRED_WAZA_HOST_SURFACES_STEP);
+      expect(Object.keys(readLedger(hostConfigPaths(env)).codegraph_retired ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
