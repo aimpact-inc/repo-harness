@@ -850,11 +850,13 @@ test('coordinator ties use comment IDs and a handoff selects the successor', () 
   expect(selected([first, { ...second, body: `${second.body}\nPrior claim: ${first.url}` }])).toBe(second.url);
 });
 
-test('the packet carries the worker Authority line, and templates.md quotes the same text', async () => {
+test('the emitted worker packet carries the current EDD brief and Authority line', async () => {
   const tasks: string[] = [];
   const run = ports({ placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
   await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(tasks).toHaveLength(1);
+  expect(tasks[0]).toContain('Work as the writer assigned by the project PM');
+  expect(tasks[0]).toContain('Feature Tree');
   expect(tasks[0]).toContain('report to the project PM with `rh mail send-pm --repository-id \'9\' --purpose report --body \'<message>\' --message-id \'<stable-id>\'` when done or blocked.');
   expect(tasks[0]).not.toContain('hc send');
   expect(tasks[0]).not.toContain('--thread-id');

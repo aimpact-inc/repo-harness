@@ -175,7 +175,7 @@ export function isJsonlReviewLaunch(prompt: string): boolean {
 }
 
 /** The packet header binds the review to its subject and round. */
-const PACKET_HEAD = /Task: review PR #(?<pr>[1-9][0-9]*) at head (?<head>[0-9a-f]{40}|[0-9a-f]{64}) \(tier (?<tier>medium|high), round (?<round>[1-9][0-9]*)\), as the (?<seat>[a-z]+(?:-[a-z]+)*) of repo-harness-issue-flow\./u;
+const PACKET_HEAD = /Task: review PR #(?<pr>[1-9][0-9]*) at head (?<head>[0-9a-f]{40}|[0-9a-f]{64}) \(tier (?<tier>medium|high), round (?<round>[1-9][0-9]*)\), as the (?<seat>[a-z]+(?:-[a-z]+)*) for the project PM\./u;
 
 export function parseReviewPacket(text: string): ReviewPacketBinding | null {
   const fields = PACKET_HEAD.exec(text)?.groups;
@@ -187,7 +187,7 @@ export function parseReviewPacket(text: string): ReviewPacketBinding | null {
 }
 
 export function reviewPacketHeader(decision: Extract<ReviewDecisionV1, { action: 'start' }>, start: ReviewSeatStartV1): string {
-  return `Task: review PR #${decision.pr} at head ${decision.head_sha} (tier ${decision.tier}, round ${decision.round}), as the ${start.seat} of repo-harness-issue-flow.`;
+  return `Task: review PR #${decision.pr} at head ${decision.head_sha} (tier ${decision.tier}, round ${decision.round}), as the ${start.seat} for the project PM.`;
 }
 
 /** The writer family that rh took from the head branch claims. It ends the packet line and the native agy binding. */
@@ -259,7 +259,7 @@ export function reviewPacket(
       : `PR base: ${baseLabel}.`;
   return [
     reviewPacketHeader(decision, start),
-    `The worktree is at that head. ${reviewScope(decision.tier, start.seat, start.delta_from)}`,
+    `The worktree is at that head. ${reviewScope(decision.tier, start.seat, start.delta_from)} Use applicable Feature Tree acceptance and ADRs as the evidence contract.`,
     ...(baseLine === null ? [] : [baseLine]),
     `Read ${inputPath} first (online fallback: gh pr view ${decision.pr} --comments). You are read-only.`,
     'Stay strictly inside this PR worktree for all file reads and searches (never recursively scan /tmp, /private/tmp, $HOME, ~/Library, or sibling worktrees). Run a command only when evidence is missing, stale, or failed, or to prove one specific suspected defect; never rerun passing CI checks or write large fuzz suites. A CI that still runs is not missing evidence: do not wait for it or run its tests.',

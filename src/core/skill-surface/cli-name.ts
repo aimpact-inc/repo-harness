@@ -5,8 +5,7 @@ export const CLI_NAME = 'rh';
 export const RETIRED_CLI_NAME = 'repo-harness';
 
 /**
- * The persisted protocol lines that start with the package name, each a whole line: the comment headers of
- * `assets/skills/repo-harness-issue-flow/references/templates.md`, the review start markers and the
+ * The persisted protocol lines that start with the package name, each a whole line: board comment headers, review markers and the
  * Slack review lines. A test keeps this list a superset of the header constants.
  */
 export const RETIRED_CLI_PROTOCOL_HEADERS: readonly string[] = [

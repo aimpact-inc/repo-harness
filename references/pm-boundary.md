@@ -23,7 +23,7 @@ repository access, an executable, a shell, credentials or new permissions.
 Host setup owns those choices. Check the actual callable tools after setup.
 A prompt or tool description does not enforce an operating-system boundary.
 
-PM CLI, PM MCP and Bot dispatch adapters are retired. Do not use historical
+Dedicated PM CLI, PM MCP and standalone Bot dispatch adapters are retired. The configured project PM executor stays within its actual host tool and authorization boundary. Do not use historical
 claims, offers or task bindings to start new work. The retained OAR and Herdr
 host paths do not restore those removed entrypoints.
 
