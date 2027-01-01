@@ -179,10 +179,10 @@ export type RepositoryObservation<V> =
 /**
  * The one-repository read of a repository observation. `pending` is served before
  * the first cycle; a repository that a complete cycle does not name is
- * `repository_not_found`.
+ * `repository_not_found`, unless the caller knows that it was `registered` after that cycle.
  */
 export function readRepository<V, F extends string>(
-  state: ObservationState<RepositoryObservation<V>, F>, repositoryId: string, pending: F,
+  state: ObservationState<RepositoryObservation<V>, F>, repositoryId: string, pending: F, registered = false,
 ): { readonly value: V } | { readonly reason: F | 'repository_not_found' | 'registry_unavailable' } {
   if (state.state === 'pending') return { reason: pending };
   if (state.state === 'unavailable') return { reason: state.reason };
@@ -190,5 +190,5 @@ export function readRepository<V, F extends string>(
   if (published.registry === 'failed') return { reason: 'registry_unavailable' };
   const value = published.repositories.get(repositoryId);
   if (value !== undefined) return { value };
-  return { reason: published.complete ? 'repository_not_found' : pending };
+  return { reason: published.complete && !registered ? 'repository_not_found' : pending };
 }

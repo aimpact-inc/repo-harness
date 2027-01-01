@@ -67,7 +67,7 @@ afterEach(async () => {
 });
 
 /** HOME and REPO_HARNESS_HOME are separate temporary roots, so each authority is checked at its own place. */
-async function startHarness(config?: unknown, readQuota = async (): Promise<unknown> => buildQuotaReport([unknownQuotaReading('claude', 'no capture')], Date.now()), sourceRoot?: string): Promise<Harness> {
+async function startHarness(config?: unknown, readQuota = async (): Promise<unknown> => buildQuotaReport([unknownQuotaReading('claude', 'no capture')], Date.now()), sourceRoot?: string, collectors: Partial<Parameters<typeof startOperatorServer>[0]> = {}): Promise<Harness> {
   const home = mkdtempSync(join(tmpdir(), 'repo-harness-agents-home-'));
   const harnessHome = mkdtempSync(join(tmpdir(), 'repo-harness-agents-state-'));
   activateFreshAuditFixture({HOME:home,REPO_HARNESS_HOME:harnessHome});
@@ -83,6 +83,7 @@ async function startHarness(config?: unknown, readQuota = async (): Promise<unkn
     language_settings: createOperatorLanguageSettings({ HOME: home, REPO_HARNESS_HOME: harnessHome }, sourceRoot),
     read_agent_runtimes: () => state.cache,
     read_quota: readQuota,
+    ...collectors,
   });
   cleanups.push(async () => {
     await server.close();
@@ -108,6 +109,107 @@ async function settings(harness: Harness): Promise<ReturnType<typeof decodeAgent
 }
 
 const sha256 = (path: string) => `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
+
+describe('open repository route', () => {
+  const open = async (h: Harness, body: object) => {
+    const response = await fetch(`${h.server.url}/api/v1/repositories/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': h.writeToken },
+      body: JSON.stringify({ request_id: randomUUID(), ...body }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const listed = async (h: Harness) => (await (await fetch(`${h.server.url}/api/v1/repositories`)).json()).repositories;
+  function folder(h: Harness, name: string, adopted: boolean) {
+    const root = join(canonicalRepoPath(h.home), name);
+    mkdirSync(join(root, '.ai', 'harness'), { recursive: true });
+    if (adopted) writeFileSync(join(root, '.ai', 'harness', 'policy.json'), '{}');
+    return root;
+  }
+
+  test('POST registers an adopted folder read-only, and a second open keeps the row', async () => {
+    const h = await startHarness(undefined, undefined, undefined, {
+      docs_collector: true, direction_collector: true, architecture_map_collector: true, on_demand_collectors: true,
+    });
+    // The first cycles end with an empty registry.
+    for (const path of ['board/seats', 'docs/tree', 'direction', 'feature-tree', 'architecture/map']) {
+      for (let tries = 0; tries < 100; tries++) {
+        if ((await (await fetch(`${h.server.url}/api/v1/repositories/repo_unknown/${path}`)).text()).includes('repository_not_found')) break;
+        await Bun.sleep(20);
+      }
+    }
+    const root = folder(h, 'existing', true);
+    const registry = join(h.harnessHome, 'registered-repos.json');
+    const id = repoHarnessRepoIdFor(root);
+    expect(await open(h, { path: root })).toEqual({ status: 200, body: { repository_id: id } });
+    expect(await listed(h)).toEqual([{ repository_id: id, display_name: 'existing', access_mode: 'read_only' }]);
+    // The board and the collectors read the registry on their own cycles; the new repository must not be refused until then.
+    for (const path of ['board/seats', 'board/parents', 'docs/tree', 'direction', 'feature-tree', 'architecture/map']) {
+      const response = await fetch(`${h.server.url}/api/v1/repositories/${id}/${path}`);
+      expect([path, await response.text()]).toEqual([path, expect.not.stringContaining('repository_not_found')]);
+    }
+    const stored = readFileSync(registry);
+    expect(await open(h, { path: root })).toEqual({ status: 200, body: { repository_id: id } });
+    expect(readFileSync(registry)).toEqual(stored);
+  });
+
+  test('POST refuses a folder without repo-harness, a relative path and a damaged registry, and writes nothing', async () => {
+    const h = await startHarness();
+    const registry = join(h.harnessHome, 'registered-repos.json');
+    const plain = await open(h, { path: folder(h, 'plain', false) });
+    expect([plain.status, plain.body.error.code]).toEqual([409, 'repository_not_adopted']);
+    expect((await open(h, { path: 'plain' })).status).toBe(400);
+    expect(existsSync(registry)).toBe(false);
+    writeFileSync(registry, '{ damaged');
+    const damaged = await open(h, { path: folder(h, 'existing', true) });
+    expect([damaged.status, damaged.body.error.code]).toEqual([503, 'registry_unavailable']);
+    expect(readFileSync(registry, 'utf8')).toBe('{ damaged');
+  });
+});
+
+describe('repository setup route', () => {
+  const setup = async (h: Harness, path: string) => {
+    const response = await fetch(`${h.server.url}/api/v1/repositories/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': h.writeToken },
+      body: JSON.stringify({ request_id: randomUUID(), path }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd });
+
+  test('POST sets up a plain repository, keeps its files and registers it', async () => {
+    const h = await startHarness();
+    const root = join(canonicalRepoPath(h.home), 'plain');
+    mkdirSync(root);
+    git(root, 'init', '-q');
+    writeFileSync(join(root, 'README.md'), 'mine\n');
+    const id = repoHarnessRepoIdFor(root);
+    expect(await setup(h, root)).toEqual({ status: 200, body: { repository_id: id } });
+    expect(existsSync(join(root, '.ai', 'harness', 'policy.json'))).toBe(true);
+    expect(readFileSync(join(root, 'README.md'), 'utf8')).toBe('mine\n');
+    const { repositories } = await (await fetch(`${h.server.url}/api/v1/repositories`)).json();
+    expect(repositories).toEqual([{ repository_id: id, display_name: 'plain', access_mode: 'read_only' }]);
+  });
+
+  test('POST refuses a linked worktree before it writes, and reports why the home folder fails', async () => {
+    const h = await startHarness();
+    const home = canonicalRepoPath(h.home);
+    const root = join(home, 'main');
+    const linked = join(home, 'linked');
+    mkdirSync(root);
+    git(root, 'init', '-q');
+    git(root, 'commit', '-q', '--allow-empty', '-m', 'first');
+    git(root, 'worktree', 'add', '-q', linked);
+    const worktree = await setup(h, linked);
+    expect([worktree.status, worktree.body.error.code]).toEqual([409, 'repository_not_primary_checkout']);
+    expect(readdirSync(linked)).toEqual(['.git']);
+    const refused = await setup(h, home);
+    expect([refused.status, refused.body.error.code]).toEqual([422, 'repository_setup_failed']);
+    expect(refused.body.error.message).toContain('HOME');
+    expect(existsSync(join(home, '.ai'))).toBe(false);
+  });
+});
 
 describe('language settings routes', () => {
   const reportPath = '/api/v1/settings/report-language';

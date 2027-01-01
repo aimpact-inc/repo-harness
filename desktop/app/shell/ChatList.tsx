@@ -142,7 +142,7 @@ export function ChatList(props: ChatListProps) {
                       props.store.navigate(PM_LOCATION);
                       props.store.selectRepo(id);
                     })}>
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium">{name(repo())}</Text>
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium text-sidebar-foreground">{name(repo())}</Text>
                   </SidebarMenuButton>
                   <Button testID={`rail-project-${id}-toggle`} variant="ghost" size="icon-sm"
                     accessibilityLabel={t("rail.project.workers",{project:name(repo())})}

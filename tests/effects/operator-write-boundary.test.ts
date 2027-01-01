@@ -66,7 +66,7 @@ describe('operator structural write boundary', () => {
       'environment_chat_messages', 'environment_chat_abort',
       'pm_configuration_apply', 'pm_chat_messages', 'pm_chat_abort', 'pm_unknown_dispose', 'pm_approval_decide', 'whiteboard_goal',
       'question_answers', 'settings_report_language_write',
-      'repository_documentation_language_write', 'repository_project_profile_write', 'settings_agents_write', 'settings_seats_write',
+      'repository_open', 'repository_setup', 'repository_documentation_language_write', 'repository_project_profile_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
       'architecture_repairs',
       'architecture_docs_runs',
@@ -75,7 +75,7 @@ describe('operator structural write boundary', () => {
       'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_unknown_preview','pm_unknown_status','pm_configuration_read', ...admittedWrites.slice(4)];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
-    expect(admittedWrites).toHaveLength(20);
+    expect(admittedWrites).toHaveLength(22);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutation: OperatorRouteV1 = { id: 'fake_write', method, pattern: '/api/v1/fleet/tasks/anything', write: false };
       expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...postRoutes, 'fake_write']);
@@ -147,6 +147,8 @@ describe('operator structural write boundary', () => {
       'settings_agents',
       'settings_report_language',
       'settings_report_language_write',
+      'repository_open',
+      'repository_setup',
       'repository_documentation_language',
       'repository_documentation_language_write',
       'repository_project_profile',

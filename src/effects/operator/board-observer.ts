@@ -671,6 +671,8 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       if (registration === 'absent') return { state: 'unavailable', reason: 'repository_not_found' };
       return documents().parents.get(repositoryId) ?? { state: 'pending' };
     },
+    /** The registry gained a repository: read it now, not at the next 30 s cycle. */
+    registered: (): void => registry.wake(),
     close(): Promise<void> {
       if (closeWork !== null) return closeWork;
       cancelIdleRetire();

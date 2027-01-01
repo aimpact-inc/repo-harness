@@ -38,6 +38,7 @@ import { createBoundedTaskReadHandler, readOperatorTaskProcess, repositoryWorker
 import { assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expectedRequestAuthority, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal } from './http-helpers';
 import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute } from './write-channel';
 import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute } from './agents-settings-route';
+import { OPERATOR_REPOSITORY_OPEN_ROUTE, OPERATOR_REPOSITORY_SETUP_ROUTE, repositoryOpenWriteRoute, repositorySetupWriteRoute } from './repository-open-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 import { OPERATOR_PM_CONFIGURATION_READ_ROUTE, OPERATOR_PM_CONFIGURATION_APPLY_ROUTE } from '../../core/operator/pm-configuration';
 import { admitPmConfigurationChannel, pmConfigurationWriteRoute, readPmConfiguration } from './pm-configuration-route';
@@ -143,6 +144,10 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'settings_agents', method: 'GET', pattern: OPERATOR_SETTINGS_AGENTS_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language', method: 'GET', pattern: OPERATOR_REPORT_LANGUAGE_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language_write', method: 'POST', pattern: OPERATOR_REPORT_LANGUAGE_ROUTE.source, write: true }),
+  // It adds one row to the repository registry; the chosen folder stays unchanged.
+  Object.freeze({ id: 'repository_open', method: 'POST', pattern: OPERATOR_REPOSITORY_OPEN_ROUTE.source, write: true }),
+  // It runs `rh init` in the folder that the user confirmed.
+  Object.freeze({ id: 'repository_setup', method: 'POST', pattern: OPERATOR_REPOSITORY_SETUP_ROUTE.source, write: true }),
   Object.freeze({ id: 'repository_documentation_language', method: 'GET', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: false }),
   Object.freeze({ id: 'repository_documentation_language_write', method: 'POST', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: true }),
   Object.freeze({ id: 'repository_project_profile', method: 'GET', pattern: OPERATOR_PROJECT_PROFILE_ROUTE.source, write: false }),
@@ -439,6 +444,9 @@ export async function startOperatorServer(
     }
     return architectureDocs;
   };
+  const repositoryRegistered = (id: string): void => {
+    for (const collector of [docs, tests, direction, featureTree, architectureMap, boardObserver]) collector?.registered(id);
+  };
   const writeRoutes = [
     ...conversation.writeRoutes,
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
@@ -449,6 +457,8 @@ export async function startOperatorServer(
     }),
     environmentChatAbortWriteRoute({ host: environmentChatHost }),
     reportingLanguageWriteRoute(options.language_settings),
+    repositoryOpenWriteRoute(options.env, repositoryRegistered),
+    repositorySetupWriteRoute(options.env, repositoryRegistered),
     documentationLanguageWriteRoute(options.env),
     projectProfileWriteRoute(options.env),
     pmConfigurationWriteRoute(options.env),

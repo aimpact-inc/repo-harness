@@ -387,7 +387,7 @@ function NativeApproval(props:{readonly receipt:PmApprovalReceipt;readonly chat:
   return <Card testID={`pm-native-approval-${receipt().relay_id}`} size="xs" class="gap-2 border-warning">
     <Text class="text-xs text-warning-text">{t(`pm.approval.${receipt().state}`)}</Text>
     <Text class="text-xs text-muted-foreground">{receipt().harness} · {receipt().model}</Text>
-    <Text class="text-sm font-semibold">{receipt().title}</Text>
+    <Text class="text-sm font-semibold text-foreground">{receipt().title}</Text>
     <Scroll class="max-h-48"><Text class="text-xs font-mono text-foreground">{receipt().details}</Text></Scroll>
     <If when={receipt().state==="pending"}>
       <View class="flex-row gap-2 justify-end">

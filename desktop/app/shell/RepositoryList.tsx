@@ -4,13 +4,12 @@ import { registeredLabel } from "../api/reads";
 import type { HomeRepository, HomeRepositoryState } from "../features/home/home-view";
 import { t, type OperatorMessageKey } from "../i18n";
 import {
-  Button,
-  Icon,
   Input,
   ScrollArea,
   SidebarGroupLabel,
   SidebarMenu,
   SidebarMenuButton,
+  SidebarSeparator,
   Tooltip,
 } from "../ui";
 
@@ -34,6 +33,8 @@ export interface RepositoryListProps {
   /** The repository in the title bar. */
   readonly shown: string | null;
   readonly onOpen: (id: string) => void;
+  /** Picks a folder on this computer and registers it. */
+  readonly onOpenFolder: () => void;
   readonly onNewProject: () => void;
 }
 
@@ -60,44 +61,26 @@ export function RepositoryList(props: RepositoryListProps) {
     return rows().filter((row) => row.name.toLocaleLowerCase().includes(wanted));
   });
 
-  const add = () => (
-    <Tooltip content={t("newProject.open")} placement="top">
-      <Button
-        testID="repository-new-project"
-        variant="ghost"
-        size="icon-sm"
-        accessibilityLabel={t("newProject.open")}
-        onPress={props.onNewProject}
-      >
-        <Icon name="plus" class="text-muted-foreground" />
-      </Button>
-    </Tooltip>
-  );
-
   return (
     <View class="gap-1">
       <If
         when={searchable()}
-        else={<SidebarGroupLabel action={add()}>{t("header.repositories")}</SidebarGroupLabel>}
+        else={<SidebarGroupLabel>{t("header.repositories")}</SidebarGroupLabel>}
       >
-        <View class="flex-row items-center gap-1 pl-1">
-          <Input
-            testID="repository-search"
-            autoFocus
-            autoCorrect={false}
-            size="sm"
-            class="flex-1 min-w-0"
-            placeholder={t("header.repositories.search")}
-            accessibilityLabel={t("header.repositories.search")}
-            value={query()}
-            onChange={(e) => query.set(e.value)}
-            onSubmit={() => {
-              const first = matches()[0];
-              if (first) props.onOpen(first.id);
-            }}
-          />
-          {add()}
-        </View>
+        <Input
+          testID="repository-search"
+          autoFocus
+          autoCorrect={false}
+          size="sm"
+          placeholder={t("header.repositories.search")}
+          accessibilityLabel={t("header.repositories.search")}
+          value={query()}
+          onChange={(e) => query.set(e.value)}
+          onSubmit={() => {
+            const first = matches()[0];
+            if (first) props.onOpen(first.id);
+          }}
+        />
       </If>
       <ScrollArea testID="repository-list" class="max-h-96">
         <SidebarMenu>
@@ -124,6 +107,15 @@ export function RepositoryList(props: RepositoryListProps) {
           <Text class="px-2 py-2 text-xs text-muted-foreground">{t("header.repositories.none")}</Text>
         </If>
       </ScrollArea>
+      <SidebarSeparator />
+      <SidebarMenu>
+        <SidebarMenuButton testID="repository-open-folder" size="sm" icon="folder-open" onPress={props.onOpenFolder}>
+          <Text class="flex-1 text-sm text-sidebar-foreground">{t("openRepository.open")}</Text>
+        </SidebarMenuButton>
+        <SidebarMenuButton testID="repository-new-project" size="sm" icon="plus" onPress={props.onNewProject}>
+          <Text class="flex-1 text-sm text-sidebar-foreground">{t("newProject.open")}</Text>
+        </SidebarMenuButton>
+      </SidebarMenu>
     </View>
   );
 }

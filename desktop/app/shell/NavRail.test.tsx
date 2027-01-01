@@ -37,17 +37,20 @@ interface Shown { readonly id: string; readonly title: string; readonly body: st
 async function openShell(
   home: HomeReply | (() => HomeReply),
   {
-    repositories = REPOSITORIES as readonly object[], replies = {} as Readonly<Record<string, object>>, slow = "",
+    repositories = REPOSITORIES as readonly object[] | (() => readonly object[]), replies = {} as Readonly<Record<string, object>>, slow = "",
     activity = (): object => homeActivity(Date.now()), dock = [] as string[], shown = [] as Shown[], options = {} as OpenOptions,
-    nativeWrite = (_path:string,_body:string):{status:number;body:string}|null => null, nativeUuid="request",
+    nativeWrite = (_path:string,_body:string):{status:number;body:string}|null => null, nativeUuid="request", chosen = () => ({ ok: false, cancelled: true }) as object,
   } = {},
 ): Promise<App> {
   const app = await open("../test-entries/ReadyShell.tsx", {
     platform: "macos", width: 1280, height: 800, ...options,
     network: {
-      [`${ORIGIN}/api/v1/repositories`]: {
-        body: { protocol: 1, kind: "operator_repositories", repositories, stale_registrations: 0 },
-      },
+      [`${ORIGIN}/api/v1/repositories`]: () => ({
+        body: {
+          protocol: 1, kind: "operator_repositories", stale_registrations: 0,
+          repositories: typeof repositories === "function" ? repositories() : repositories,
+        },
+      }),
       [`${ORIGIN}/api/v1/dev-activity`]: () => ({ body: activity() }),
       [`${ORIGIN}/api/v1/runtime/status`]: { body: TERMINALS },
       ...Object.fromEntries(Object.entries(replies).map(([path, body]) => [`${ORIGIN}/api/v1/${path}`, { body }])),
@@ -64,6 +67,7 @@ async function openShell(
             : { status: 200, body: JSON.stringify(reply) };
         },
         "OperatorHost.randomUuid": nativeUuid,
+        "OperatorHost.chooseRepository": chosen,
         "OperatorHost.setDockBadge": (label: string) => { dock.push(label); },
       },
       nsh: {
@@ -92,6 +96,65 @@ async function chooseRepository(app: App, id: string) {
 /** The title bar is the first text of the window. */
 const breadcrumb = (app: App) => app.texts().slice(0, 2);
 const says = (app: App, id: string, text: string) => app.shows(`id:${id} >> text:${text}`);
+
+describe("Open repository", () => {
+  const path = "/work/existing app";
+  const added = { repository_id: "repo_00000000000000aa", display_name: "existing app", access_mode: "read_only" };
+  const pickFolder = async (app: App) => {
+    await openSwitch(app);
+    await app.press("id:repository-open-folder");
+  };
+
+  test("registers the chosen folder and opens it; a cancel writes nothing", async () => {
+    const writes: unknown[] = [];
+    let picks = 0;
+    const app = await openShell(HOME_BOARD, {
+      repositories: () => (writes.length > 0 ? [...REPOSITORIES, added] : REPOSITORIES),
+      chosen: () => (picks++ === 0 ? { ok: false, cancelled: true } : { ok: true, cancelled: false, value: path }),
+      nativeWrite: (to, body) => {
+        if (to !== "/api/v1/repositories/open") return null;
+        writes.push(JSON.parse(body));
+        return { status: 200, body: JSON.stringify({ repository_id: added.repository_id }) };
+      },
+    });
+    await pickFolder(app);
+    await app.waitUntil(() => picks === 1 && !app.shows("id:repository-list"));
+    expect(writes).toEqual([]);
+    expect(app.shows("id:open-repository-dialog")).toBe(false);
+    await pickFolder(app);
+    await app.waitUntil(() => breadcrumb(app)[0] === added.display_name);
+    expect(writes).toEqual([{ request_id: "request", path }]);
+  });
+
+  test("a folder without repo-harness is set up with one press; a failed setup shows its reason and can run again", async () => {
+    const calls: string[] = [];
+    const error = (code: string, message: string) => JSON.stringify({ error: { code, message, next_action: "private" } });
+    const app = await openShell(HOME_BOARD, {
+      repositories: () => (calls.length === 3 ? [...REPOSITORIES, added] : REPOSITORIES),
+      chosen: () => ({ ok: true, cancelled: false, value: path }),
+      nativeWrite: (to, body) => {
+        if (!to.startsWith("/api/v1/repositories/")) return null;
+        expect(JSON.parse(body).path).toBe(path);
+        calls.push(to.slice("/api/v1/repositories/".length));
+        if (calls.length === 1) return { status: 409, body: error("repository_not_adopted", "private") };
+        if (calls.length === 2) return { status: 422, body: error("repository_setup_failed", "disk is full") };
+        return { status: 200, body: JSON.stringify({ repository_id: added.repository_id }) };
+      },
+    });
+    await pickFolder(app);
+    await app.waitFor("id:open-repository-dialog");
+    expect(app.texts()).toContain(zh("openRepository.notAdopted"));
+    expect(app.texts()).toContain(path);
+    expect(app.texts()).not.toContain("private");
+    expect(calls).toEqual(["open"]);
+    await app.press("id:open-repository-setup");
+    await app.waitFor("text:disk is full");
+    await app.press("id:open-repository-setup");
+    await app.waitUntil(() => breadcrumb(app)[0] === added.display_name);
+    expect(app.shows("id:open-repository-dialog")).toBe(false);
+    expect(calls).toEqual(["open", "setup", "setup"]);
+  });
+});
 
 describe("Sidebar", () => {
   test("lists each repository with one short state, the waiting one first, and counts the waits on the conversation and the Dock", async () => {
