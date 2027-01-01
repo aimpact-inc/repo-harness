@@ -105,8 +105,8 @@ async function start(script: Script) {
   const store = createWhiteboardStore({env,read_github:()=>world.github,run_process:github.run});
   const readDocs = () => ({state:'unavailable',reason:'docs_pending'} as const);
   const readFeatures = () => ({state:'ready' as const,snapshot:{protocol:1 as const,kind:'operator_feature_tree' as const,
-    repository_id:world.featureRepo ?? id,collected_at:at,needs:[{id:'direction',name:'See where it goes',journey:[],features:[{
-      id:'pm-chat',name:'Talk with the PM',story:null,scenarios:[],excludes:['releases'],cancelled:null,state:'doing' as const,released:false,package:null,features:[],
+    repository_id:world.featureRepo ?? id,collected_at:at,needs:[{id:'direction',name:'See where it goes',journey:[],cancelled:null,replaces:[],features:[{
+      id:'pm-chat',name:'Talk with the PM',story:null,scenarios:[],excludes:['releases'],cancelled:null,replaces:[],evidence:[],state:'doing' as const,released:false,package:null,features:[],
     }]}]}});
   const readWork = createPmWorkRead({env,read_github:()=>world.github,read_activity:()=>activity(id,world.fault),run_process:github.run});
   let last: string|null = null;
@@ -160,7 +160,7 @@ test('current-turn source index preserves observation provenance and rejects for
   const whiteboard = { protocol: 1 as const, kind: 'operator_direction' as const, repository_id: 'repo-a', collected_at: at,
     issue: { number: 41, title: 'Direction', url: URL_41, updated_at: at, body: BOARD_TEXT } };
   const feature = { state: 'ready' as const, snapshot: { protocol: 1 as const, kind: 'operator_feature_tree' as const, repository_id: 'repo-a', collected_at: at,
-    needs: Array.from({ length: 14 }, (_, i) => ({ id: `n-${i}`, name: i === 0 ? `synthetic ghp_${'a'.repeat(36)}` : `Need ${i}`, journey: [], features: [] })) } };
+    needs: Array.from({ length: 14 }, (_, i) => ({ id: `n-${i}`, name: i === 0 ? `synthetic ghp_${'a'.repeat(36)}` : `Need ${i}`, journey: [], cancelled:null, replaces:[], features: [] })) } };
   const documents = { state: 'ready' as const, tree: { protocol: 1 as const, kind: 'operator_docs_tree' as const, repository_id: 'repo-a', ref: 'refs/remotes/origin/main', commit: 'b'.repeat(40), collected_at: at, files: [] } };
   const current = pmContextSourceIndex({ repository_id: 'repo-a', whiteboard, feature, documents });
   expect(current.feature).toBe(feature.snapshot);
@@ -180,7 +180,7 @@ test('a mismatched feature source is unavailable rather than another project con
   await h.say('What is going on?');
   expect(h.prompts[0]).toContain('Feature tree: unavailable (repository mismatch).');
   expect(h.prompts[0]).not.toContain('See where it goes');
-  await expect(h.say('quote this', ['feature:pm-chat'])).rejects.toThrow('quote_missing');
+  await expect(h.say('quote this', ['feature:pm-chat'])).rejects.toThrow('quote_source_unavailable');
 });
 
 test('the owner corrects an entry, the PM changes the board, and the page has the change at once', async () => {

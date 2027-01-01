@@ -186,8 +186,8 @@ test('the PM creates an issue under a parent, and sets its route and tier', asyn
 
 test('verified project leaf labels are created and read back, preserve unrelated labels, and carry actual feature evidence into dispatch', async () => {
   const h = await start();
-  const leaf = { id:'notes', name:'Keep notes', story:null, scenarios:[{ name:'Restore note', given:'A saved note', when:'I return', then:'It is visible' }], excludes:['Release'], cancelled:null, state:'planned' as const, released:false,package:null,features:[] };
-  h.world.features = { state:'ready', snapshot:{ protocol:1, kind:'operator_feature_tree', repository_id:repoHarnessRepoIdFor(h.home), collected_at:'2026-12-30T00:00:00.000Z', needs:[{ id:'direction', name:'Direction', journey:[], features:[leaf, {...leaf,id:'other',state:'cancelled',released:null,cancelled:{reason:'Dropped',removed_by:null,look_again:null}}] }] } };
+  const leaf = { id:'notes', name:'Keep notes', story:null, scenarios:[{ id:'restore-note', name:'Restore note', given:'A saved note', when:'I return', then:'It is visible' }], excludes:['Release'], cancelled:null, replaces:[], evidence:[], state:'planned' as const, released:false,package:null,features:[] };
+  h.world.features = { state:'ready', snapshot:{ protocol:1, kind:'operator_feature_tree', repository_id:repoHarnessRepoIdFor(h.home), collected_at:'2026-12-30T00:00:00.000Z', needs:[{ id:'direction', name:'Direction', journey:[], cancelled:null, replaces:[], features:[leaf, {...leaf,id:'other',state:'cancelled',released:null,cancelled:{reason:'Dropped',removed_by:null,look_again:null,disposition:null,source:null}}] }] } };
   const wrong = await h.use('create_issue',{title:'Bad',body:'Goal.',feature_id:'direction'});
   expect(wrong.said).toContain('feature_unverified'); expect(h.world.issues.has(99)).toBe(false);
   expect((await h.use('create_issue',{title:'Bad',body:'Goal.',feature_id:'other'})).said).toContain('feature_unverified');

@@ -137,21 +137,25 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
   }
   for (const fact of receipts.values()) if (fact !== null) launches.push(fact);
   const pulls = new Map<number, DayPullRequestV1>();
-  let after: string | null = null;
-  for (let page = 1; ; page += 1) {
-    const data = record(await runGraphql(args => runGhAsync(input, args), DAY_QUERY, [
-      { key: 'search', value: search }, ...(after === null ? [] : [{ key: 'after', value: after }]),
-    ]), 'answer');
-    const found = record(data.search, 'search');
-    for (const node of d.array(found.nodes, 'search')) {
-      const pr = pullRequest(record(node, 'pull request'));
-      pulls.set(pr.number, pr);
+  const readSearch = async (query: string): Promise<boolean> => {
+    let after: string | null = null;
+    for (let page = 1; ; page += 1) {
+      const data = record(await runGraphql(args => runGhAsync(input, args), DAY_QUERY, [
+        { key: 'search', value: query }, ...(after === null ? [] : [{ key: 'after', value: after }]),
+      ]), 'answer');
+      const found = record(data.search, 'search');
+      for (const node of d.array(found.nodes, 'search')) {
+        const pr = pullRequest(record(node, 'pull request'));
+        pulls.set(pr.number, pr);
+      }
+      const info = record(found.pageInfo, 'page');
+      const more = d.bool(info.hasNextPage, 'page');
+      if (!more || page === PAGE_LIMIT) return more;
+      after = text(info.endCursor, 'page');
     }
-    const info = record(found.pageInfo, 'page');
-    const more = d.bool(info.hasNextPage, 'page');
-    if (!more || page === PAGE_LIMIT) {
-      return projectBoardDay({ repository, from: from.toISOString(), to: to.toISOString(), observed_at: input.now.toISOString(), pulls: [...pulls.values()], pulls_truncated: more, launches, merged, day_finished: finished });
-    }
-    after = text(info.endCursor, 'page');
-  }
+  };
+  const changedTruncated = await readSearch(search);
+  // Open work does not disappear simply because it had no updates this day.
+  const openTruncated = await readSearch(`repo:${repository} is:pr is:open created:<=${to.toISOString()}`);
+  return projectBoardDay({ repository, from: from.toISOString(), to: to.toISOString(), observed_at: input.now.toISOString(), pulls: [...pulls.values()], pulls_truncated: changedTruncated || openTruncated, launches, merged, day_finished: finished });
 }

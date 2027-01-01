@@ -8,7 +8,7 @@ import { spawnSync } from 'child_process';
 import { PassThrough, Writable } from 'stream';
 import { createHash } from 'crypto';
 import { HERDR_CORE_STEP, reconcileManagedArchctx, runGlobalRuntimeSetup, verifyInstalledManagedRuntime } from '../../src/cli/commands/global-runtime';
-import { parsePackedTarballFilename } from '../../src/cli/commands/global-runtime/cli-install';
+import { installCli, parsePackedTarballFilename } from '../../src/cli/commands/global-runtime/cli-install';
 import { HERDR_SKILL_STEP } from '../../src/cli/commands/herdr-skill';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
 import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, decodeSeatsConfig, newWorkerSeat, type SeatsConfigV1 } from '../../src/core/board/seats-settings';
@@ -2125,7 +2125,7 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
     }
   });
 
-  test('builds missing dist/hook-entry.js before installing a local checkout CLI', () => {
+  test('builds missing hook and OAR process artifacts before installing a local checkout CLI', () => {
     registerArchitecturePlugin();
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-bundle-'));
     const source = join(tmp, 'source');
@@ -2142,6 +2142,7 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       setupFakeSource(source);
       setupCheckoutFixture(home, source);
       writeFileSync(join(source, 'src', 'cli', 'hook-entry.ts'), 'export {};\n');
+      writeFileSync(join(source, 'scripts', 'build-oar-process-bundle.ts'), 'export {};\n');
       writeExecutable(
         tmp,
         join(fakeBin, 'bun'),
@@ -2151,6 +2152,7 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
           `printf '%s\\n' "$*" >> "${bunLog}"`,
           'if [[ "${1:-}" == "--version" ]]; then echo "1.4.0"; exit 0; fi',
           'if [[ "${1:-}" == "run" && "${2:-}" == "build:hook-bundle" ]]; then mkdir -p dist; printf "#!/usr/bin/env bun\\n" > dist/hook-entry.js; exit 0; fi',
+          'if [[ "${1:-}" == "run" && "${2:-}" == "build:oar-process-bundle" ]]; then mkdir -p dist; printf "export {};\\n" > dist/oar-process.js; if [[ "${OAR_FIXTURE_NOTICE:-1}" == "1" ]]; then printf "fixture notice\\n" > dist/oar-process-NOTICE.txt; fi; exit 0; fi',
           'exit 0',
           '',
         ].join('\n'),
@@ -2168,8 +2170,25 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
 
       expect(result.exitCode, result.stdout).toBe(0);
       const bunCommands = readFileSync(bunLog, 'utf-8').trim().split('\n');
-      expect(bunCommands).toEqual(['--version', 'run build:hook-bundle', `add -g --omit=dev ${source}`]);
+      expect(bunCommands).toEqual(['--version', 'run build:hook-bundle', 'run build:oar-process-bundle', `add -g --omit=dev ${source}`]);
       expect(existsSync(join(source, 'dist', 'hook-entry.js'))).toBe(true);
+      expect(existsSync(join(source, 'dist', 'oar-process.js'))).toBe(true);
+      expect(existsSync(join(source, 'dist', 'oar-process-NOTICE.txt'))).toBe(true);
+      // A partly materialized or falsely successful build must not proceed to global install.
+      rmSync(join(source, 'dist', 'oar-process-NOTICE.txt'));
+      writeFileSync(bunLog, '');
+      const env = { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), OAR_FIXTURE_NOTICE: '0' };
+      const failed = installCli(source, repo, join(fakeBin, 'bun'), env);
+      expect(failed.status).toBe('failed');
+      expect(failed.detail).toContain('did not materialize required artifacts');
+      expect(readFileSync(bunLog, 'utf8').trim()).toBe('run build:oar-process-bundle');
+      writeFileSync(bunLog, '');
+      const repaired = installCli(source, repo, join(fakeBin, 'bun'), { ...env, OAR_FIXTURE_NOTICE: '1' });
+      expect(repaired.status).toBe('ok');
+      expect(readFileSync(bunLog, 'utf8').trim().split('\n')).toEqual(['run build:oar-process-bundle', `add -g --omit=dev ${source}`]);
+      writeFileSync(bunLog, '');
+      expect(installCli(source, repo, join(fakeBin, 'bun'), env).status).toBe('ok');
+      expect(readFileSync(bunLog, 'utf8').trim()).toBe(`add -g --omit=dev ${source}`);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

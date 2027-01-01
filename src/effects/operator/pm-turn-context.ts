@@ -7,7 +7,7 @@ import type { DocsRepositoryCache } from './docs-collector';
 import type { FeatureTreeCache } from './feature-tree-collector';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 
-export type PmChatFailure = 'quote_missing' | DirectionUnavailableReason;
+export type PmChatFailure = 'quote_missing' | 'quote_source_unavailable' | DirectionUnavailableReason;
 
 export class PmChatError extends Error {
   constructor(readonly code: PmChatFailure) {
@@ -73,6 +73,11 @@ export async function readPmTurnContext(options: PmTurnContextReaders, id: strin
   const sources = pmContextSourceIndex({ repository_id: id, whiteboard: read.snapshot, feature: options.read_features(id), documents: options.read_docs(id) });
   // Quote only the same project-scoped source observation that the turn names.
   const featureSnapshot = sources.feature;
+  signal.throwIfAborted();
+  // A missing source (including a malformed board or foreign projection) cannot prove an absent entry.
+  if (input.quotes.some(quote => quote.startsWith(FEATURE_LABEL_PREFIX) ? featureSnapshot === null : board === null)) {
+    throw new PmChatError('quote_source_unavailable');
+  }
   const needs = featureSnapshot?.needs ?? [];
   const features: string[] = [];
   const featureOf = (label: string): FoundFeature | null => featureSnapshot === null ? null : findFeature(needs, label.slice(FEATURE_LABEL_PREFIX.length));

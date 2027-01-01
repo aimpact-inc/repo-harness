@@ -51,22 +51,29 @@ function isCheckoutSource(sourceRoot: string): boolean {
   return existsSync(join(sourceRoot, 'tsconfig.json'));
 }
 
-/**
- * A fresh checkout or git archive lacks dist/hook-entry.js (built by prepack
- * for npm). Build it before installing so host adapters resolve the bundle.
- */
-function ensureCheckoutHookBundle(
+/** A fresh checkout or git archive lacks the artifacts produced at prepack. */
+function ensureCheckoutBundles(
   sourceRoot: string,
   bunExecutable: string,
   env: NodeJS.ProcessEnv | undefined,
   version: string | null,
 ): GlobalRuntimeStep | null {
-  if (!existsSync(join(sourceRoot, "src", "cli", "hook-entry.ts")) || existsSync(join(sourceRoot, "dist", "hook-entry.js"))) {
-    return null;
+  const bundles = [
+    { source: 'src/cli/hook-entry.ts', script: 'build:hook-bundle', artifacts: ['dist/hook-entry.js'] },
+    { source: 'scripts/build-oar-process-bundle.ts', script: 'build:oar-process-bundle', artifacts: ['dist/oar-process.js', 'dist/oar-process-NOTICE.txt'] },
+  ];
+  const materialized = (artifact: string) => {
+    try { const entry = lstatSync(join(sourceRoot, artifact)); return entry.isFile() && entry.size > 0; }
+    catch { return false; }
+  };
+  for (const { source, script, artifacts } of bundles) {
+    if (!existsSync(join(sourceRoot, source)) || artifacts.every(materialized)) continue;
+    const built = runProcess(bunExecutable, ['run', script], sourceRoot, env, true, CLI_INSTALL_TIMEOUT_MS);
+    if (built.status === 'ok' && artifacts.every(materialized)) continue;
+    const detail = built.status === 'ok' ? `${script} did not materialize required artifacts` : `${script} failed`;
+    return withStepName({ ...built, status: 'failed' }, 'install repo-harness CLI', version ? `version=${version}; ${detail}` : detail);
   }
-  const built = runProcess(bunExecutable, ["run", "build:hook-bundle"], sourceRoot, env, true, CLI_INSTALL_TIMEOUT_MS);
-  if (built.status === "ok") return null;
-  return withStepName(built, "install repo-harness CLI", version ? `version=${version}; hook-bundle build failed` : "hook-bundle build failed");
+  return null;
 }
 
 export function installCli(
@@ -103,7 +110,7 @@ export function installCli(
   }
   const isLocalCheckout = installSpec === undefined && existsSync(join(sourceRoot, "package.json"));
   if (isLocalCheckout) {
-    const bundleFailure = ensureCheckoutHookBundle(sourceRoot, bunExecutable, env, version);
+    const bundleFailure = ensureCheckoutBundles(sourceRoot, bunExecutable, env, version);
     if (bundleFailure !== null) return bundleFailure;
   }
   const spec = installSpec ?? (isLocalCheckout ? sourceRoot : "repo-harness");

@@ -1,5 +1,6 @@
 // The same deterministic PM attempt uses actual OAR registry/probe and one isolated session.
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import type { AvailableInstallation, Runtime, RawEvent, Session, PromptRun } from '@botiverse/oar';
 import type { PiPmBrainInput, PiPmBrainResult } from './pi-pm-brain';
 import { serveHostTools } from './host-tools';
@@ -15,8 +16,12 @@ type OarProcessBundle = Pick<typeof import('@botiverse/oar'),
 let processBundle: Promise<OarProcessBundle> | undefined;
 /** Load only the packed process bundle; missing artifacts never select a dev SDK. */
 export function loadOarProcessBundle(): Promise<OarProcessBundle> {
+  if (processBundle) return processBundle;
+  // A missing artifact has not begun module evaluation, so a later build may recover.
+  // Retain the actual import promise (including rejection): evaluation may have had side effects.
+  if (!existsSync(new URL('../../../dist/oar-process.js', import.meta.url))) return Promise.reject(new Error('OAR process bundle not built'));
   // @ts-expect-error Generated at pack time; the pinned SDK supplies its type contract.
-  return processBundle ??= import('../../../dist/oar-process.js');
+  return processBundle = import('../../../dist/oar-process.js');
 }
 
 type RuntimePort = Pick<Runtime, 'id' | 'execution' | 'installation' | 'refusedSessionOptions' | 'manualCompaction' | 'sessionCapabilities' | 'withPlacement'>;

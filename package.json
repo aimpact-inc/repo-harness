@@ -140,8 +140,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "archctx": "0.23.1",
-    "archctx-contracts": "0.23.1",
+    "archctx": "0.23.2",
+    "archctx-contracts": "0.23.2",
     "commander": "^15.1.0",
     "mdast-util-from-markdown": "2.1.0",
     "oxc-parser": "0.164.0",

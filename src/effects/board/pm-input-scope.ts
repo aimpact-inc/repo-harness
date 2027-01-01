@@ -39,12 +39,17 @@ export function createPmDisplayScopeReader(env: NodeJS.ProcessEnv) {
     flights.set(key, next);
     return next;
   };
-  return (registrationId: string, signal: AbortSignal) => verifyScope(registrationId, env, signal, join);
+  return async <T>(registrationId: string, signal: AbortSignal, read: (scope: PmInputScope) => T): Promise<T | null> => {
+    try {
+      const observed = await verifyScope(registrationId, env, signal, join);
+      return observed === null ? null : await observed.readDisplayCurrent(read);
+    } catch { return null; }
+  };
 }
 
 async function verifyScope(
   registrationId: string, env: NodeJS.ProcessEnv, signal: AbortSignal, displayJoin?: DisplayJoin,
-): Promise<VerifiedPmInputScope | null> {
+): Promise<(VerifiedPmInputScope & { readDisplayCurrent<T>(read: (scope: PmInputScope) => T): Promise<T | null> }) | null> {
   const observed: { document: ReturnType<typeof readPmDocument> | null } = { document: null };
   const project = await verifiedPmProject(registrationId, env, signal, local => {
     try {
@@ -70,6 +75,14 @@ async function verifyScope(
   return {
     scope, brains: pm.brains, registration_id: project.registration_id, checkout: project.checkout,
     github: project.github, default_branch: project.default_branch,
+    readDisplayCurrent(read) {
+      return project.readDisplayCurrent(() => {
+        const current = readPmDocument(project);
+        if (current.bytes_revision !== doc.bytes_revision || current.config_revision !== scope.config_revision
+          || !pmDocumentMatches(project, current.pm)) return null;
+        return read(scope);
+      });
+    },
     withCurrent(action) {
       return project.withCurrent(() => {
         try {

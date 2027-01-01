@@ -37,7 +37,7 @@ const nativeUnavailable: PiPmBrainResult = { outcome: 'not_submitted', cleanup: 
 const fixtureFallback={from:{harness:'claude',model:'unsupported'},to:{harness:'pi',model:'fixture/first'},reason:'fixture_oar_unavailable'};
 const signal = () => new AbortController().signal;
 
-async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false,preferredPi=false,recoveryMode=false) {
+async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false,preferredPi=false,recoveryMode=false,typedQuotes:readonly string[] = []) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -98,7 +98,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
             {message_id,repository_id:question.repository_id,purpose:'report',question_id:question.question_id,body},env);return {status:'ok',message_state:message.state};},
           inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ACK');}}});
       else expect(store.insertPmMessage({ message_id: 'worker-report-7', sender: { ...worker, session_id: worker.session_id! }, repository_id: scope.repository_id, purpose: 'report', body: 'Fixture verified worker report, PR #12.', created_at: at })).not.toBeNull();
-    } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:'Change the board now.', quotes: [] }), at);
+    } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: recoveryMode?LEGACY_PM_RECOVERY_PROMPT:'Change the board now.', quotes: typedQuotes }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
     const world = { currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, capacityBody: null as string | null, capacityReads: 0, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
@@ -302,12 +302,124 @@ test.skipIf(process.platform === 'win32')('a refused canonical write cannot be c
       expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toMatchObject({ isError: true });
       return nativeDone;
     })(f.row, signal(), f.registration);
-    expect(result).toEqual({ state: 'unknown', reason: 'distillation_pending', cleanup: 'confirmed',
-      pending: { reply: 'Done.', effects: { kind: 'none' }, distillation_refs: [] },brain_fallback:fixtureFallback });
+    expect(result).toEqual({ state: 'completed', reply: 'This turn ended, but the requested whiteboard change could not be fully verified. The durable change remains pending.', cleanup: 'confirmed',
+      effects: { kind: 'none' }, distillation: { kind: 'pending', reason: 'record_missing_or_mismatch', references: [] },brain_fallback:fixtureFallback });
     expect(f.world.comments).toHaveLength(0);
+    expect(f.store.settlePmInput(f.scope, f.row.request_id, f.row.attempt_id!, result)).toBe(true);
+    const next = f.store.claimPmInput(f.scope, randomUUID());
+    expect(next).not.toBeNull();
+    expect(next?.request_id).not.toBe(f.row.request_id);
   } finally { f.close(); }
 });
 
+
+test.skipIf(process.platform === 'win32')('known missing quote settles without a Brain or effects, but unavailable source keeps the same input deferred', async () => {
+  for (const kind of ['missing', 'unavailable-feature', 'unavailable-board'] as const) {
+    const quote = kind === 'missing' ? 'P999' : kind === 'unavailable-feature' ? 'feature:pm-chat' : 'P14';
+    const f = await fixture(false, false, false, false, undefined, false, false, false, [quote]);
+    try {
+      if (kind === 'unavailable-board') f.world.body = 'unparsed board';
+      let launched = false;
+      const result = await f.executor(async () => { launched = true; throw new Error('must not submit'); })(f.row, signal(), f.registration);
+      expect(launched).toBe(false);
+      expect(f.world.comments).toEqual([]);
+      if (kind === 'missing') {
+        expect(result).toMatchObject({ state: 'completed', cleanup: 'confirmed', effects: { kind: 'none' },
+          reply: expect.stringContaining('No change made'), distillation: { kind: 'pending', references: [] } });
+        expect(f.store.settlePmInput(f.scope, f.row.request_id, f.row.attempt_id!, result)).toBe(true);
+        const next = f.store.claimPmInput(f.scope, randomUUID());
+        expect(next).not.toBeNull();
+        expect(next?.request_id).not.toBe(f.row.request_id);
+      } else {
+        expect(result).toMatchObject({ state: 'deferred', reason: 'quote_source_unavailable', cleanup: 'confirmed' });
+        expect(f.store.settlePmInput(f.scope, f.row.request_id, f.row.attempt_id!, result)).toBe(true);
+        expect(f.store.claimPmInput(f.scope, randomUUID())).toBeNull();
+      }
+    } finally { f.close(); }
+  }
+});
+
+test.skipIf(process.platform === 'win32')('an audited exact no-op can distill no change but never clears a different failed binding', async () => {
+  for (const independentFailure of [false, true]) {
+    const f = await fixture();
+    try {
+      const result = await f.executor(async brain => {
+        expect(brain.before_submit?.()).toBe(true);
+        if (independentFailure) {
+          expect(await call(brain, 'change_board', { ...input, edits: [{ old_text: 'not an entry', new_text: 'Owner decision' }] })).toMatchObject({ isError: true });
+        }
+        const noop = { ...input, edits: [{ old_text: 'The mailbox queues notices.', new_text: 'The mailbox queues notices.' }] };
+        expect(JSON.parse(await call(brain, 'change_board', noop) as string)).toEqual({ changed: false, reason: 'same' });
+        if (!independentFailure) expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toContain('Recorded');
+        else expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toMatchObject({ isError: true });
+        return nativeDone;
+      })(f.row, signal(), f.registration);
+      expect(f.world.comments).toEqual([]);
+      expect(result).toMatchObject({ state: 'completed', effects: { kind: 'none' },
+        distillation: independentFailure ? { kind: 'pending', references: [] } : { kind: 'no_change' } });
+      const records = readOperatorAuditRecords(operatorAuditPath(f.env));
+      const receipts = records.filter(each => each.phase === 'result');
+      expect(receipts.some(each => each.phase === 'result' && each.status === 200 && JSON.stringify(each.body) === JSON.stringify({ effect: 'none', references: [] }))).toBe(true);
+    } finally { f.close(); }
+  }
+});
+
+test.skipIf(process.platform === 'win32')('an exact same binding can recover a pre-write board drift with an audited no-op', async () => {
+  const f = await fixture();
+  try {
+    const result = await f.executor(async brain => {
+      expect(brain.before_submit?.()).toBe(true);
+      const noop = { ...input, edits: [{ old_text: 'The mailbox queues notices.', new_text: 'The mailbox queues notices.' }] };
+      f.world.body = replaceGoal(BOARD_TEXT, 'A changed but unrelated goal.', `${repo}/issues/41#issuecomment-99`);
+      expect(await call(brain, 'change_board', noop)).toMatchObject({ isError: true });
+      expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toMatchObject({ isError: true });
+      expect(JSON.parse(await call(brain, 'change_board', noop) as string)).toEqual({ changed: false, reason: 'same' });
+      expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toContain('Recorded');
+      return nativeDone;
+    })(f.row, signal(), f.registration);
+    expect(result).toMatchObject({ state: 'completed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
+    expect(f.world.comments).toEqual([]);
+  } finally { f.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('a second successful binding does not erase an earlier refused canonical change', async () => {
+  const f = await fixture();
+  try {
+    const report = `${repo}/issues/41#issuecomment-1`;
+    const result = await f.executor(async brain => {
+      expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain, 'change_board', { ...input, edits: [{ old_text: 'not an entry', new_text: 'Owner decision' }] })).toMatchObject({ isError: true });
+      expect(JSON.parse(await call(brain, 'change_board', input) as string)).toEqual({ changed: true, report });
+      expect(await call(brain, 'record_distillation', { kind: 'verified', references: [report] })).toMatchObject({ isError: true });
+      return nativeDone;
+    })(f.row, signal(), f.registration);
+    expect(result).toMatchObject({ state: 'completed', cleanup: 'confirmed', effects: { kind: 'resolved', references: [report] },
+      distillation: { kind: 'pending', references: [report] } });
+    expect(f.world.comments).toHaveLength(1);
+  } finally { f.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('submitted unknown effect and Stop after a refused binding do not advance the queue', async () => {
+  for (const unknownWrite of [true, false]) {
+    const f = await fixture();
+    const stop = new AbortController();
+    try {
+      if (unknownWrite) f.world.waitForReport = async () => { throw new Error('fixture report response lost'); };
+      const result = await f.executor(async brain => {
+        expect(brain.before_submit?.()).toBe(true);
+        if (unknownWrite) await call(brain, 'change_board', input);
+        else {
+          await call(brain, 'change_board', { ...input, edits: [{ old_text: 'not an entry', new_text: 'Owner decision' }] });
+          stop.abort();
+        }
+        return nativeDone;
+      })(f.row, stop.signal, f.registration);
+      expect(result).toMatchObject({ state: 'unknown', cleanup: 'confirmed', reason: unknownWrite ? 'project_effect_unknown' : 'project_scope_changed_after_submission' });
+      expect(f.store.settlePmInput(f.scope, f.row.request_id, f.row.attempt_id!, result)).toBe(true);
+      expect(f.store.claimPmInput(f.scope, randomUUID())).toBeNull();
+    } finally { f.close(); }
+  }
+});
 
 test.skipIf(process.platform === 'win32')('actual executor handles note provenance without owner decision or worker dispatch, rechecks source before model', async () => {
   const f = await fixture(true);
@@ -558,7 +670,7 @@ test.skipIf(process.platform === 'win32')('a verified due note can move into the
     const result = await f.executor(async brain => {
       expect(brain.before_submit?.()).toBe(true);
       const refused = await call(brain,'change_board',{edits,why:'The condition is met.',decided_by:'owner',affects:'nothing'});
-      expect(refused).toMatchObject({isError:true});
+      expect(refused).toMatchObject({isError:true,content:[{type:'text',text:expect.stringContaining('owner_attribution_not_authorized')}]});
       expect(f.world.comments).toHaveLength(0);
       const changed = await call(brain,'change_board',{edits,why:'The condition is met.',decided_by:'pm',affects:'nothing'});
       expect(typeof changed === 'string' ? JSON.parse(changed) : changed).toMatchObject({changed:true,report});

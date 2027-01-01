@@ -6,7 +6,7 @@
       "name": "repo-harness-desktop",
       "dependencies": {
         "@dagrejs/dagre": "3.1.3",
-        "archctx-contracts": "0.23.1",
+        "archctx-contracts": "0.23.2",
         "mdast-util-from-markdown": "2.1.0",
       },
       "devDependencies": {
@@ -76,7 +76,7 @@
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.0.2", "", { "os": "win32", "cpu": "x64" }, "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g=="],
 
-    "archctx-contracts": ["archctx-contracts@0.23.1", "", { "dependencies": { "@sinclair/typebox": "^0.34.52" } }, "sha512-jilCO69vz099ifMoSbUCyX6tNjy0+O1Z2gnv9Z7gy1lrmU5Qof98Zyc4B0/D7oRxJJ2ezV/IlT7PETvjyvvk7A=="],
+    "archctx-contracts": ["archctx-contracts@0.23.2", "", { "dependencies": { "@sinclair/typebox": "^0.34.52" } }, "sha512-G0g9v7LNGMcHYBvYHE3xEIs8g7+yiLgv11wAc+VnKF/7VXb2oQps4U//ifCu67LzlyJlPnjhufysOn39VP6CLg=="],
 
     "bun-types": ["bun-types@1.5.0", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-HRxf3tNMrtEtkN0nxmBQYyMGxXufB67mFDxuDqxjvBsPsl7w1sdegPZbB7m8I57YhK+wMCNQt3yaKI4NFATr6w=="],
 

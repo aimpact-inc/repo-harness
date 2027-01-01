@@ -1293,16 +1293,18 @@ function executeRequest(
         throw new MailboxServiceError('mail_request_invalid');
       }
       return (async () => {
-        let verified: Awaited<ReturnType<typeof verifiedPmInputScope>>;
-        try { verified = request.include_approvals === true
-          ? await readPmDisplayScope(registrationId, signal)
-          : await verifiedPmInputScope(registrationId, env, signal); }
-        catch { throw new MailboxServiceError('pm_project_unverified'); }
-        if (!verified || signal.aborted) throw new MailboxServiceError('pm_project_unverified');
-        const view = verified.withCurrent(scope => {
-          const thread = store.readPmThread(scope, before as number | null, verified.registration_id);
-          return request.include_approvals === true ? {thread, approvals:store.listPmApprovals(scope)} : thread;
-        });
+        // Only the polling display uses asynchronous local identity rechecks.
+        // The other path remains on the fresh, synchronous admission scope.
+        const view = request.include_approvals === true
+          ? await readPmDisplayScope(registrationId, signal, scope => ({
+              thread: store.readPmThread(scope, before as number | null, registrationId),
+              approvals: store.listPmApprovals(scope),
+            }))
+          : await (async () => {
+              const verified = await verifiedPmInputScope(registrationId, env, signal);
+              if (!verified || signal.aborted) return null;
+              return verified.withCurrent(scope => store.readPmThread(scope, before as number | null, verified.registration_id));
+            })();
         if (view === null) throw new MailboxServiceError('pm_project_unverified');
         return view;
       })();

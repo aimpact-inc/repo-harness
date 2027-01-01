@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MailboxStore } from '../../src/effects/board/mailbox-store';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPmDisplayScopeReader, verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
@@ -65,6 +65,7 @@ test.skipIf(process.platform === 'win32')('display joins only overlapping exact 
   const gate = join(home, 'provider-gate');
   const fail = join(home, 'provider-fail');
   const outstanding: Promise<unknown>[] = [];
+  const store = new MailboxStore(':memory:');
   const calls = () => existsSync(log) ? readFileSync(log,'utf8').trim().split('\n').filter(Boolean) : [];
   const waitFor = async (predicate: () => boolean) => {
     const deadline = Date.now() + 5_000;
@@ -103,7 +104,19 @@ while(!existsSync(${JSON.stringify(gate)}))await Bun.sleep(10);
 if(existsSync(${JSON.stringify(fail)}))process.exit(1);
 console.log(JSON.stringify({id:repo.startsWith('alpha/')?101:202,full_name:repo,default_branch:'main'}));
 `,{mode:0o755});
-    const read=createPmDisplayScopeReader(env);
+    // Only independently verified admission scopes can seed the fixture.
+    writeFileSync(gate,'ready');
+    const [seedA,seedB]=await Promise.all([verifiedPmInputScope(a.id,env,signal()),verifiedPmInputScope(b.id,env,signal())]);
+    const idA=randomUUID(), idB=randomUUID(), now=new Date().toISOString();
+    expect(seedA?.withCurrent(scope=>store.acceptPmInput(scope,idA,JSON.stringify({text:'A only',quotes:[]}),now))?.request_id).toBe(idA);
+    expect(seedB?.withCurrent(scope=>store.acceptPmInput(scope,idB,JSON.stringify({text:'B only',quotes:[]}),now))?.request_id).toBe(idB);
+    expect(calls().sort()).toEqual(['alpha/same-name','beta/same-name']);
+    rmSync(gate);
+    rmSync(log);
+    const display=createPmDisplayScopeReader(env);
+    const read=(id: string, signal: AbortSignal)=>display(id,signal,scope=>({
+      thread:store.readPmThread(scope,null,id), approvals:store.listPmApprovals(scope),
+    }));
     const left=read(a.id,signal()), duplicate=read(a.id,signal()), other=read(b.id,signal());
     // The authority path must call gh even while a display observation is in flight.
     const fresh=verifiedPmInputScope(a.id,env,signal());
@@ -112,31 +125,22 @@ console.log(JSON.stringify({id:repo.startsWith('alpha/')?101:202,full_name:repo,
     writeFileSync(gate,'ready');
     const [first,second,different,authority]=await Promise.all([left,duplicate,other,fresh]);
     expect(calls().sort()).toEqual(['alpha/same-name','alpha/same-name','beta/same-name']);
-    expect(first?.withCurrent(scope=>scope.repository_id)).toBe('101');
-    expect(second?.withCurrent(scope=>scope.repository_id)).toBe('101');
-    expect(different?.withCurrent(scope=>scope.repository_id)).toBe('202');
+    expect(first?.thread.repository_id).toBe('101');
+    expect(second?.thread.repository_id).toBe('101');
+    expect(different?.thread.repository_id).toBe('202');
     expect(authority?.withCurrent(scope=>scope.repository_id)).toBe('101');
-    const store = new MailboxStore(':memory:');
-    try {
-      const idA=randomUUID(), idB=randomUUID(), now=new Date().toISOString();
-      // Fixture seed B directly; A uses a separate fresh scope, not the joined display observation.
-      expect(authority?.withCurrent(scope=>store.acceptPmInput(scope,idA,JSON.stringify({text:'A only',quotes:[]}),now))?.request_id).toBe(idA);
-      expect(store.acceptPmInput(different!.scope,idB,JSON.stringify({text:'B only',quotes:[]}),now)?.request_id).toBe(idB);
-      const rows = (scope: NonNullable<typeof first>) => scope.withCurrent(current=>({
-        thread:store.readPmThread(current,null,scope.registration_id), approvals:store.listPmApprovals(current),
-      }));
-      expect(rows(first!)?.thread.entries.map(entry=>entry.receipt.request_id)).toEqual([idA]);
-      expect(rows(second!)?.thread.entries.map(entry=>entry.receipt.request_id)).toEqual([idA]);
-      expect(rows(different!)?.thread.entries.map(entry=>entry.receipt.request_id)).toEqual([idB]);
-    } finally { store.close(); }
-
+    expect(first?.thread.entries.map(entry=>entry.receipt.request_id)).toEqual([idA]);
+    expect(second?.thread.entries.map(entry=>entry.receipt.request_id)).toEqual([idA]);
+    expect(different?.thread.entries.map(entry=>entry.receipt.request_id)).toEqual([idB]);
+    expect(first?.approvals).toEqual([]);
+    expect(different?.approvals).toEqual([]);
 
     // After settlement no positive observation survives; provider error never returns old data.
     writeFileSync(fail,'denied');
     expect(await read(a.id,signal())).toBeNull();
     expect(calls().length).toBe(4);
     rmSync(fail);
-    expect((await read(a.id,signal()))?.scope.repository_id).toBe('101');
+    expect((await read(a.id,signal()))?.thread.repository_id).toBe('101');
     expect(calls().length).toBe(5);
 
     // Exact config change while an old observation is still running creates a new flight.
@@ -149,9 +153,84 @@ console.log(JSON.stringify({id:repo.startsWith('alpha/')?101:202,full_name:repo,
     outstanding.push(changed);
     await waitFor(()=>calls().length===7);
     writeFileSync(gate,'ready');
-    expect((await old)?.withCurrent(()=>true)).toBeNull();
-    expect((await changed)?.withCurrent(scope=>scope.repository_id)).toBe('101');
-    expect((await changed)?.brains).toEqual([{harness:'pi',model:'example/new-model'}]);
+    expect(await old).toBeNull();
+    expect((await changed)?.thread.repository_id).toBe('101');
+    expect((await changed)?.thread.entries.map(entry=>entry.receipt.request_id)).toEqual([idA]);
+
+    // Hold the second local Git probe (after the provider completed). A
+    // different-project registry mutation must finish before Git is released,
+    // and the captured authorization revision must fail the final display read.
+    const probeArm=join(home,'probe-arm'), probeStarted=join(home,'probe-started'), probeRelease=join(home,'probe-release');
+    const actualGit=Bun.which('git')!;
+    env.REPO_HARNESS_GIT_BIN=join(home,'git');
+    writeFileSync(env.REPO_HARNESS_GIT_BIN,`#!${process.execPath}
+import {existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+const args=process.argv.slice(2);
+if(args.join(' ')===${JSON.stringify('-C '+a.path+' rev-parse --git-dir --git-common-dir')}&&existsSync(${JSON.stringify(probeArm)})&&readFileSync(${JSON.stringify(probeArm)},'utf8')==='armed'){
+  writeFileSync(${JSON.stringify(probeStarted)},String(process.pid));
+  while(!existsSync(${JSON.stringify(probeRelease)}))await Bun.sleep(10);
+}
+if(args.join(' ')===${JSON.stringify('-C '+a.path+' remote get-url origin')}&&existsSync(${JSON.stringify(probeArm)})&&readFileSync(${JSON.stringify(probeArm)},'utf8')==='origin'){
+  const r=spawnSync(${JSON.stringify(actualGit)},args,{encoding:'utf8'});
+  writeFileSync(${JSON.stringify(probeStarted)},String(process.pid));
+  while(!existsSync(${JSON.stringify(probeRelease)}))await Bun.sleep(10);
+  process.stdout.write(r.stdout??'');process.stderr.write(r.stderr??'');process.exit(r.status??1);
+}
+const r=spawnSync(${JSON.stringify(actualGit)},args,{stdio:'inherit'});
+process.exit(r.status??1);
+`,{mode:0o755});
+    rmSync(gate);
+    let displayed=false;
+    const stale=display(a.id,signal(),()=>{displayed=true;return true;});
+    outstanding.push(stale);
+    await waitFor(()=>calls().length===8);
+    writeFileSync(probeArm,'armed');
+    writeFileSync(gate,'ready');
+    try {
+      await waitFor(()=>existsSync(probeStarted));
+      // This cannot progress in the same event loop if the display probe
+      // incorrectly uses a synchronous Git child under the registry lock.
+      const probePid=Number(readFileSync(probeStarted,'utf8'));
+      expect(process.kill(probePid,0)).toBe(true);
+      expect(setRepoHarnessAccessMode(b.path,'read_only',{env}).registered).toBe(true);
+      expect(process.kill(probePid,0)).toBe(true);
+      expect(existsSync(probeRelease)).toBe(false);
+      expect(displayed).toBe(false);
+    } finally { writeFileSync(probeRelease,'release'); }
+    expect(await stale).toBeNull();
+    expect(displayed).toBe(false);
+    // A real origin probe captured matching Git output, but the checkout
+    // or common directory is replaced at the same path before its completion.
+    for (const [index,target] of [join(a.path,'.git'),a.path].entries()) {
+      rmSync(gate);rmSync(probeArm);rmSync(probeStarted);rmSync(probeRelease);
+      let observedReplacement=false;
+      const swapped=display(a.id,signal(),()=>{observedReplacement=true;return true;});
+      outstanding.push(swapped);
+      await waitFor(()=>calls().length===9+index);
+      writeFileSync(probeArm,'origin');writeFileSync(gate,'ready');
+      try {
+        await waitFor(()=>existsSync(probeStarted));
+        const backup=join(home,'original-'+index);
+        renameSync(target,backup);
+        cpSync(backup,target,{recursive:true});
+      } finally { writeFileSync(probeRelease,'release'); }
+      expect(await swapped).toBeNull();
+      expect(observedReplacement).toBe(false);
+    }
+    delete env.REPO_HARNESS_GIT_BIN;
+
+    // A malformed/repurposed origin after provider admission must not
+    // become a view or cause an extra provider lookup.
+    rmSync(gate);
+    const moved=read(a.id,signal());
+    outstanding.push(moved);
+    await waitFor(()=>calls().length===11);
+    gitExecFileSync(['-C',a.path,'remote','set-url','origin','file:///not-github'],{env});
+    writeFileSync(gate,'ready');
+    expect(await moved).toBeNull();
+    expect(await read(a.id,signal())).toBeNull();
+    gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/alpha/same-name.git'],{env});
 
     // Registry revocation and repurposed origins refuse before another provider call.
     expect(setRepoHarnessAccessMode(a.path,'read_only',{env}).registered).toBe(true);
@@ -159,11 +238,12 @@ console.log(JSON.stringify({id:repo.startsWith('alpha/')?101:202,full_name:repo,
     expect(setRepoHarnessAccessMode(a.path,'read_write',{env}).registered).toBe(true);
     gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/beta/same-name.git'],{env});
     expect(await read(a.id,signal())).toBeNull();
-    expect(calls().length).toBe(7);
+    expect(calls().length).toBe(11);
   } finally {
     // Release every synthetic provider if an assertion fails before the barrier.
     writeFileSync(gate,'ready');
     await Promise.allSettled(outstanding);
+    store.close();
     rmSync(home,{recursive:true,force:true});
   }
 },30_000);

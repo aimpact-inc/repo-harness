@@ -165,12 +165,13 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
         const request = randomUUID();
         const effect: Observation = { writes: false, runtime_pending: 0, runtime_resolved: 0, uncertain: false, references: new Set() };
         const execution: { reply: string | CallToolResult | null; entered: boolean } = { reply: null, entered: false };
+        // Even an intent whose execution never starts must be included in the final audit readback.
+        context.effect_audited(attempt);
         const result = await runOperatorWrite(request, {
           operation: `pm_${tool.name}`, target: pmToolTarget(context.repository_id, attempt),
           input: inputValue,
           execute: async () => {
             execution.entered = true;
-            context.effect_audited(attempt);
             observation = effect;
             try {
               execution.reply = await tool.handler(input, { signal: settlementSignal });
@@ -200,6 +201,17 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
           return refuse('reconcile_required', reply === null ? extra.next_action : JSON.stringify({ result: reply, ...extra }));
         }
         if (!known || reply === null) return refuse('audit_unavailable', 'The tool was not admitted; nothing was submitted.');
+        // The no-op and attribution refusal are pre-write facts, not inferred from model text.
+        if (tool.name === 'change_board') {
+          const parsed: unknown = JSON.parse(typeof reply === 'string' ? reply : reply.content.find(each => each.type === 'text')?.text ?? 'null');
+          const noOp = isRecord(parsed) && parsed.changed === false && parsed.reason === 'same';
+          const attributionRefused = isRecord(parsed) && parsed.refused === 'owner_attribution_not_authorized';
+          if ((noOp || attributionRefused)
+            && (!isRecord(auditBody) || auditBody.effect !== 'none' || result.status !== (noOp ? 200 : 400) || !execution.entered)) {
+            context.effect_unknown(attempt);
+            return refuse('reconcile_required');
+          }
+        }
         return reply;
       });
       last = next.catch(() => {});
@@ -243,7 +255,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
       const note = noteOf(input.note);
       const { why, affects, decided_by: decidedBy } = input;
       if (list === null || note === undefined || (list.length === 0 && note === null) || typeof why !== 'string' || typeof affects !== 'string' || why.trim() === '' || affects.trim() === '' || (decidedBy !== 'owner' && decidedBy !== 'pm')) return refuse('invalid_input');
-      if (source !== 'typed' && decidedBy === 'owner') return refuse('invalid_input', 'The owner said nothing in this turn, so you decide.');
+      if (source !== 'typed' && decidedBy === 'owner') return refuse('owner_attribution_not_authorized', 'The owner said nothing in this turn, so you decide.');
       const line = (text: string) => text.replace(/\s+/gu, ' ').trim();
       const seen = context.seen();
       if (seen === null) return refuse('board_not_read', 'Call read_board first.');
@@ -260,6 +272,7 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
           context.changed({ report: result.report, entries: result.entries.map(changedQuote) });
           return answer({ changed: true, report: result.report });
         }
+        if (result.code === 'same') return answer({ changed: false, reason: 'same' });
         if (result.code === 'private') return refuse('private_text', 'The board is public. Leave out credentials, local, home and network paths, and email addresses. Use public HTTPS links without credentials or session parameters. Write it as [words](address), or put a space after it.');
         if (result.code !== 'changed') return refuse(result.code);
         context.saw(result.text);

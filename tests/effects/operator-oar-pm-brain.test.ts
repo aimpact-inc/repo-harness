@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import type { AvailableInstallation, Runtime, Session, RawEvent, Event, PromptRun } from '@botiverse/oar';
 import { eligibleOarPmRuntime, loadOarProcessBundle, oarCleanupConfirmed, runOarPmBrain } from '../../src/effects/operator/oar-pm-brain';
 import type { HostTool } from '../../src/effects/operator/host-tools';
@@ -59,6 +62,40 @@ function fixture() {
   };
   return { world, ports, runtime, session, records, root };
 }
+
+test('missing packed artifact can recover before evaluation, but a failed evaluation stays cached', () => {
+  const repo = join(import.meta.dir, '..', '..');
+  const root = mkdtempSync(join(tmpdir(), 'rh-oar-load-fixture-'));
+  try {
+    cpSync(join(repo, 'src'), join(root, 'src'), { recursive: true });
+    cpSync(join(repo, 'package.json'), join(root, 'package.json'));
+    symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'), 'junction');
+    mkdirSync(join(root, 'dist'));
+    const script = `
+      import { loadOarProcessBundle } from './src/effects/operator/oar-pm-brain.ts';
+      import { copyFileSync, writeFileSync } from 'node:fs';
+      const target = './dist/oar-process.js';
+      if (process.argv[1] === 'missing') {
+        const missing = await loadOarProcessBundle().then(() => false, () => true);
+        if (!missing) throw new Error('Missing bundle was accepted');
+        copyFileSync(${JSON.stringify(join(repo, 'dist', 'oar-process.js'))}, target);
+        const first = loadOarProcessBundle();
+        const sdk = await first;
+        if (sdk.defaultRuntimes.list().length !== 14 || first !== loadOarProcessBundle()) throw new Error('Real bundle not loaded and cached');
+      } else {
+        writeFileSync(target, 'throw new Error("fixture evaluation failure");');
+        const first = loadOarProcessBundle();
+        if (!(await first.then(() => false, () => true))) throw new Error('Evaluation failure was accepted');
+        copyFileSync(${JSON.stringify(join(repo, 'dist', 'oar-process.js'))}, target);
+        if (first !== loadOarProcessBundle()) throw new Error('Failed evaluation was retried');
+      }
+    `;
+    for (const mode of ['missing', 'evaluation']) {
+      const result = Bun.spawnSync([process.execPath, '--no-install', '-e', script, mode], { cwd: root });
+      expect(result.exitCode, new TextDecoder().decode(result.stderr)).toBe(0);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('actual pinned OAR registry has dynamic installed adapters; no provider opens', () => {
   const ids = defaultRuntimes.list().map(runtime => runtime.id);

@@ -148,37 +148,40 @@ export function dayEvents(pulls: readonly DayPullRequestV1[], launches: readonly
  * marks the card in its place; only a new worker or a new commit moves it back to build.
  */
 export function dayCards(events: readonly DayEventV1[], at: string): DayCardV1[] {
-  const cards = new Map<number, DayCardV1 & { readonly head: string | null; readonly heads: readonly string[] }>();
+  const cards = new Map<number, DayCardV1 & { readonly head: string | null; readonly heads: readonly string[]; readonly checkFailed: boolean; readonly reviewReturned: boolean }>();
   for (const event of [...events].sort(byTime)) {
     if (time(event.at) > time(at)) break;
     const card = cards.get(event.pull_request);
     if (card?.stage === 'merged' || card?.stage === 'closed') continue;
-    const put = (stage: DayStage, blocked: DayCardV1['blocked'] = null, head = card?.head ?? null): void => {
+    const head = card?.head ?? null;
+    const replaced = event.head_sha !== null && event.head_sha !== head && (card?.heads.includes(event.head_sha) ?? false);
+    const named = event.head_sha ?? head;
+    const same = named === head;
+    const failed = same && (card?.checkFailed ?? false);
+    const returned = same && (card?.reviewReturned ?? false);
+    const put = (stage: DayStage, nextHead = head, checkFailed = failed, reviewReturned = returned): void => {
       cards.set(event.pull_request, {
-        pull_request: event.pull_request, stage, blocked, head, heads: head === null || card?.heads.includes(head) ? card?.heads ?? [] : [...card?.heads ?? [], head], since: card?.stage === stage ? card.since : event.at,
+        pull_request: event.pull_request, stage, blocked: reviewReturned ? 'review_returned' : checkFailed ? 'check_failed' : null,
+        head: nextHead, heads: nextHead === null || card?.heads.includes(nextHead) ? card?.heads ?? [] : [...card?.heads ?? [], nextHead],
+        checkFailed, reviewReturned, since: card?.stage === stage ? card.since : event.at,
       });
     };
-    // A result for a commit that later work replaced says nothing about the present work.
-    // A head that no event named yet is unknown, not replaced.
-    const head = card?.head ?? null;
-    const current = event.head_sha === null || head === null || head === event.head_sha;
-    const replaced = event.head_sha !== null && event.head_sha !== head && (card?.heads.includes(event.head_sha) ?? false);
-    // A review result does not repair a failed check.
-    const failedCheck = card?.blocked === 'check_failed' ? card.blocked : null;
+    // Only a previously observed, replaced head is known to be old.
+    // Results on a previously unnamed head are actual observations, not fabricated commits.
     switch (event.kind) {
       case 'opened': if (card === undefined) put('build'); break;
-      case 'work_started': put('build'); break;
-      case 'commit_observed': put('build', null, event.head_sha); break;
-      case 'check_started': if (!replaced) put('test', null, event.head_sha); break;
-      case 'check_failed': if (current) put(card?.stage ?? 'test', 'check_failed'); break;
-      case 'check_passed': if (current && card?.stage === 'test') put('test'); break;
-      case 'review_started': if (current) put('review', failedCheck); break;
-      case 'review_returned': if (current) put('review', 'review_returned'); break;
-      case 'review_passed': if (current) put('review', failedCheck); break;
-      case 'merged': case 'closed': put(event.kind); break;
+      case 'work_started': put('build', head, false, false); break;
+      case 'commit_observed': if (!replaced && (!same || !card)) put('build', named, false, false); break;
+      case 'check_started': if (!replaced) put(same && card?.stage === 'review' ? 'review' : 'test', named); break;
+      case 'check_failed': if (!replaced) put(same ? card?.stage ?? 'test' : 'test', named, true, returned); break;
+      case 'check_passed': if (!replaced) put(same ? card?.stage ?? 'test' : 'test', named, false, returned); break;
+      case 'review_started': if (!replaced) put('review', named); break;
+      case 'review_returned': if (!replaced) put('review', named, failed, true); break;
+      case 'review_passed': if (!replaced) put('review', named, failed, false); break;
+      case 'merged': case 'closed': put(event.kind, head, false, false); break;
     }
   }
-  return [...cards.values()].map(({ head: _head, heads: _heads, ...card }) => card).sort((a, b) => a.pull_request - b.pull_request);
+  return [...cards.values()].map(({ head: _head, heads: _heads, checkFailed: _failed, reviewReturned: _returned, ...card }) => card).sort((a, b) => a.pull_request - b.pull_request);
 }
 
 /**
@@ -249,7 +252,7 @@ export function projectBoardDay(input: {
     coverage: coverage(),
     missing: [
       { source: 'owner_waits', pull_request: null, reason: 'not_read' }, 
-      ...(input.launches.some(launch => launch.kind === 'worker' && time(launch.at) >= from && time(launch.at) <= to) ? [] : [{ source: 'writers', pull_request: null, reason: 'no_record' } as const]),
+      ...(events.some(event => event.kind === 'work_started') ? [] : [{ source: 'writers', pull_request: null, reason: 'no_record' } as const]),
       ...(input.pulls_truncated ? [{ source: 'pull_requests', pull_request: null, reason: 'truncated' } as const] : []),
       ...pulls.flatMap(pr => pr.truncated.map(source => ({ source, pull_request: pr.number, reason: 'truncated' } as const))),
     ],

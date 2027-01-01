@@ -33,7 +33,7 @@ import { runPiPmBrain } from './pi-pm-brain';
 import { runOarPmBrain } from './oar-pm-brain';
 import { pmChatTools } from './pm-chat-tools';
 import { type PmWorkPorts } from './pm-dispatch-tools';
-import { pmSystemPrompt, readPmTurnContext } from './pm-turn-context';
+import { PmChatError, pmSystemPrompt, readPmTurnContext } from './pm-turn-context';
 import { readAskQuestionStore } from '../board/attention-inbox/ask-question';
 import { renderAskQuestionMailBody, type LogicalQuestionAnswerReceipt, type LogicalQuestionDecision, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
 import { runOperatorWrite } from './write-run';
@@ -257,10 +257,22 @@ ${body}`, quotes: [] };
       ]);
       if (signal.aborted || !current()) return deferred('project_sources_unverified');
       const readWork = createPmWorkRead({ env, run_process: run, read_github: id => id === registrationId && current() ? project.github : null, read_activity: () => activity });
-      const context = await readPmTurnContext({ store, read_docs: id => id === registrationId && current() ? docs : { state: 'unavailable', reason: 'docs_pending' },
+      let context: Awaited<ReturnType<typeof readPmTurnContext>>;
+      try { context = await readPmTurnContext({ store, read_docs: id => id === registrationId && current() ? docs : { state: 'unavailable', reason: 'docs_pending' },
         read_features: id => id === registrationId && current() ? feature : { state: 'unavailable', reason: 'direction_pending' },
-        read_work: readWork }, registrationId, { source: queuedGoal !== null ? 'goal' : queuedNote !== null ? 'note' : queuedWork !== null ? 'work' : queuedMail !== null ? 'mail' : 'typed', ...message }, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)])).catch(() => null);
-      if (context === null || !current()) return deferred('project_sources_unverified');
+        read_work: readWork }, registrationId, { source: queuedGoal !== null ? 'goal' : queuedNote !== null ? 'note' : queuedWork !== null ? 'work' : queuedMail !== null ? 'mail' : 'typed', ...message }, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)])); }
+      catch (error) {
+        if (!current() || signal.aborted) return deferred('project_sources_unverified');
+        if (error instanceof PmChatError && error.code === 'quote_source_unavailable') return deferred(error.code);
+        if (error instanceof PmChatError && error.code === 'quote_missing'
+          && queuedGoal === null && queuedNote === null && queuedWork === null && queuedMail === null && !recovery) {
+          return { state: 'completed', cleanup: 'confirmed', effects: { kind: 'none' },
+            reply: 'A quoted entry is no longer present in the current project. No change made. Remove the quote and send the request again.',
+            distillation: { kind: 'pending', reason: 'record_missing_or_mismatch', references: [] } };
+        }
+        return deferred('project_sources_unverified');
+      }
+      if (!current() || signal.aborted) return deferred('project_sources_unverified');
       if (queuedGoal !== null) {
         try {
           const actual = readBoardText(context.board_text).goal;
@@ -282,8 +294,8 @@ ${body}`, quotes: [] };
       const changes: PmChatChange[] = [];
       let decision: PmInputDistillation | null = null;
       let recoveryGuideRead=false;
-      let canonicalFailed = false;
-      let lastFailedBinding: string | null = null;
+      const failedCanonicalBindings = new Set<string>();
+      const correctableAttributionFailures = new Set<string>();
       let canonicalInFlight = 0;
       const writes = new Set<Promise<unknown>>();
       const callable = () => active && !signal.aborted && current();
@@ -328,28 +340,39 @@ ${body}`, quotes: [] };
         // An attempted but rejected canonical write is not evidence of no-change.
         return { ...tool, handler: async (input, call) => {
           if (!active) return tool.handler(input, call);
-          if (queuedNote !== null) {
-            const due = await verifiedDuePmNote(project, queuedNote, env, run, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)]));
-            if (due.state !== 'due') { canonicalFailed = true; return refused('note_source_unverified'); }
-          }
           canonicalInFlight++;
           decision = null;
           const binding = sha256Prefixed(canonicalize(input));
           try {
+            if (queuedNote !== null) {
+              const due = await verifiedDuePmNote(project, queuedNote, env, run, AbortSignal.any([signal, AbortSignal.timeout(SOURCE_MS)]));
+              if (due.state !== 'due') { failedCanonicalBindings.add(binding); correctableAttributionFailures.delete(binding); return refused('note_source_unverified'); }
+            }
             const result = await tool.handler(input, call);
             const text = typeof result === 'string' ? result : result.content.find(each => each.type === 'text')?.text;
             let observed: unknown;
             try { observed = JSON.parse(text ?? ''); } catch { observed = null; }
-            if (isRecord(observed) && observed.changed === true && observed.effect_status === undefined) {
-              canonicalFailed = false;
-              lastFailedBinding = null;
-            } else if (isRecord(observed) && observed.refused === 'same') {
-              if (lastFailedBinding === binding) { canonicalFailed = false; lastFailedBinding = null; }
-            } else { canonicalFailed = true; lastFailedBinding = binding; }
+            if (isRecord(observed) && observed.effect_status === undefined && (observed.changed === true
+              || (observed.changed === false && observed.reason === 'same'))) {
+              failedCanonicalBindings.delete(binding);
+              correctableAttributionFailures.delete(binding);
+              // A due-note mutation may correct only the previous, proven pre-write
+              // attribution refusal for precisely the same request body. It still
+              // needs the actual authorized PM write and its existing report evidence.
+              if (queuedNote !== null && observed.changed === true && input.decided_by === 'pm') {
+                const previous = sha256Prefixed(canonicalize({ ...input, decided_by: 'owner' }));
+                if (correctableAttributionFailures.delete(previous)) failedCanonicalBindings.delete(previous);
+              }
+            } else {
+              failedCanonicalBindings.add(binding);
+              if (queuedNote !== null && input.decided_by === 'owner' && isRecord(observed)
+                && observed.refused === 'owner_attribution_not_authorized') correctableAttributionFailures.add(binding);
+              else correctableAttributionFailures.delete(binding);
+            }
             return result;
           } catch (error) {
-            canonicalFailed = true;
-            lastFailedBinding = binding;
+            failedCanonicalBindings.add(binding);
+            correctableAttributionFailures.delete(binding);
             throw error;
           } finally { canonicalInFlight--; }
         } };
@@ -388,7 +411,7 @@ ${body}`, quotes: [] };
         handler: async input => {
           decision = null;
           while (writes.size > 0) await Promise.allSettled([...writes]);
-          if (!callable() || recovery&&!recoveryGuideRead || canonicalFailed || canonicalInFlight > 0 || !Array.isArray(input.references) || input.references.length > 32 || !input.references.every(ref => typeof ref === 'string')) return refused('distillation_unverified');
+          if (!callable() || recovery&&!recoveryGuideRead || failedCanonicalBindings.size > 0 || canonicalInFlight > 0 || !Array.isArray(input.references) || input.references.length > 32 || !input.references.every(ref => typeof ref === 'string')) return refused('distillation_unverified');
           const refs = sourceRefs();
           if (input.kind === 'no_change' && input.references.length === 0 && refs.length === 0) decision = { kind: 'no_change' };
           else if (input.kind === 'verified' && refs.length > 0 && refs.length === input.references.length && refs.every(ref => input.references instanceof Array && input.references.includes(ref))) decision = { kind: 'verified', references: refs };
@@ -436,13 +459,16 @@ ${body}`, quotes: [] };
           : finalDecision?.kind === 'verified' && refs.length === finalDecision.references.length && refs.every(ref => finalDecision.references.includes(ref));
         const scopeCurrent = current();
         const recoverySafe=!recovery||readLegacyPmHistoryEvidence(project,env)!==null;
-        if (canonicalFailed || canonicalInFlight > 0 || !verifiedDecision || !scopeCurrent || !recoverySafe || finalDecision === null) {
+        if (failedCanonicalBindings.size > 0 || canonicalInFlight > 0 || !verifiedDecision || !scopeCurrent || !recoverySafe || finalDecision === null) {
           const reason = !scopeCurrent ? 'project_scope_changed_after_submission' : !recoverySafe ? 'legacy_recovery_source_unverified' : 'distillation_pending';
           const typed = queuedGoal === null && queuedNote === null && queuedWork === null && queuedMail === null;
           // The native turn, cleanup and actual effects are already proved. Only ordinary
           // typed or linked non-question mail may continue the queue with extraction pending.
-          if (scopeCurrent && !canonicalFailed && canonicalInFlight === 0 && ((typed&&!recovery) || ordinaryMail)) {
-            const completed = decodePmInputSettlement({state:'completed', reply:result.reply, cleanup:'confirmed', effects,
+          if (scopeCurrent && !signal.aborted && canonicalInFlight === 0 && ((typed&&!recovery) || (ordinaryMail && failedCanonicalBindings.size === 0))) {
+            const reply = failedCanonicalBindings.size > 0
+              ? 'This turn ended, but the requested whiteboard change could not be fully verified. The durable change remains pending.'
+              : result.reply;
+            const completed = decodePmInputSettlement({state:'completed', reply, cleanup:'confirmed', effects,
               distillation:{kind:'pending', reason:'record_missing_or_mismatch', references:refs}, ...(brain_fallback?{brain_fallback}:{})});
             if (completed) return completed;
           }
