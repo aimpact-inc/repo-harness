@@ -119,6 +119,25 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"
+      # A dependency upgrade must prove the actually published package once, not rewrite a historical receipt.
+      - name: Published ArchContext integration evidence
+        id: archctx-release
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          before="$(git show "$BASE_SHA:package.json" | bun -e 'const m=JSON.parse(await Bun.stdin.text()); console.log(JSON.stringify([m.dependencies?.archctx,m.dependencies?.["archctx-contracts"]]));')"
+          current="$(bun -e 'const m=await Bun.file("package.json").json(); console.log(JSON.stringify([m.dependencies?.archctx,m.dependencies?.["archctx-contracts"]]));')"
+          if [[ "$before" != "$current" ]]; then
+            bun run check:archctx-integration --out "${RUNNER_TEMP}/archctx-published-clean-room.json"
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.archctx-release.outputs.verified == 'true'
+        with:
+          name: archctx-published-clean-room-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/archctx-published-clean-room.json
+          if-no-files-found: error
       # An `Enforced by` target can be any file of the tree, documentation included.
       - name: LedgerEnforcement
         if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name == 'pull_request' }}
