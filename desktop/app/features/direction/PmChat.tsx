@@ -346,7 +346,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold: () => v
         <Text role="header" class="text-base font-semibold text-strong">{t("pm.title")}</Text>
         <Button testID="pm-fold" size="sm" variant="ghost" onPress={props.onFold}>{t("pm.fold")}</Button>
       </View>
-      <If when={!chat.unread() && chat.view()?.mailbox_route}>
+      <If when={chat.unread() ? null : (chat.view()?.mailbox_route ?? null)}>
         {(route) => (
           <View testID="pm-mailbox-route" class="gap-1">
             <Text class={`text-xs ${route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch" ? "text-warning-text" : "text-muted-foreground"}`}>{t(`pm.mailbox.route.${route().state}`)}</Text>
