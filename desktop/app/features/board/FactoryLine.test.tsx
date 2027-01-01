@@ -68,13 +68,26 @@ describe("the Line on Progress", () => {
     expect(app.texts("id:campus-active")).toEqual([translate("en", "campus.active", {count:2})]);
     expect(app.texts("id:campus-missing")).toEqual([translate("en", "campus.noData", {count:1})]);
     expect(app.texts("id:campus-repo-" + offline).join(" ")).toContain(translate("en","line.reason.day_read_failed"));
+    const checkCrew = () => {
+      const crew = app.layout("id:campus-crew")!;
+      const zoom = app.layout("id:campus-minus")!;
+      expect(crew.height).toBeGreaterThan(0);
+      expect(crew.x).toBe(zoom.x);
+      expect(crew.y + crew.height).toBeLessThan(zoom.y);
+      expect(crew.x + crew.width).toBeLessThan(app.layout("id:campus-map")!.x);
+      expect(app.texts("id:campus-crew-claude").join(" ")).toContain("Build Mobile #35");
+    };
+    checkCrew();
     await app.press("id:campus-full");
+    checkCrew();
     await app.press("id:campus-plus");
     await app.drag("id:campus-map", {x:40,y:10});
     await app.press("id:campus-fit");
     await app.press("id:campus-full");
     await app.press("id:line-play");
-    await app.wait(2400);
+    await app.wait(100);
+    expect(app.texts("id:campus-crew-claude").join(" ")).toContain(translate("en", "campus.crew.empty"));
+    await app.wait(2300);
     await app.press("id:line-play");
     const clock = app.texts("id:line-clock");
     expect(clock).not.toEqual(["12:00"]);

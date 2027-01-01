@@ -135,6 +135,20 @@ export function NativePlugins(props: { readonly tools: SetupNativeTools }) {
         </If>
       </If>
       <If when={props.tools.claude_plugins === null}><Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text></If>
+      <Text class="text-sm font-medium text-strong">{t("setup.nativeTools.codexPlugins")}</Text>
+      <If when={props.tools.codex_plugin_declarations!==null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
+        <If when={(props.tools.codex_plugin_declarations?.length??0)>0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
+          <Each of={props.tools.codex_plugin_declarations??[]} key={entry=>entry.id}>{entry=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{t(entry().enabled?"setup.nativeTools.pluginUserOn":"setup.nativeTools.pluginUserOff")}</Text></Row>}</Each>
+        </If>
+      </If>
+      <Text class="text-sm font-medium text-strong">{t("setup.nativeTools.agyPlugins")}</Text>
+      <If when={props.tools.antigravity_plugins!==null} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text>}>
+        <If when={(props.tools.antigravity_plugins?.length??0)>0} else={<Text class="text-xs text-muted-foreground">{t("setup.nativeTools.empty")}</Text>}>
+          <Each of={props.tools.antigravity_plugins??[]} key={entry=>entry.id}>{entry=><Row class="px-3 py-2 flex-row justify-between gap-2"><Text class="text-sm">{entry().id}</Text><Text class="text-xs text-muted-foreground">{entry().version??t("setup.nativeTools.versionUnknown")}</Text></Row>}</Each>
+        </If>
+      </If>
+      <Text class="text-xs text-muted-foreground">{t("setup.nativeTools.piPluginsUnsupported")}</Text>
+
 
     </Card>
   );

@@ -616,11 +616,18 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain(translate("en","tools.connectors.unavailable"));
     expect(app.shows("id:native-tools-metadata")).toBe(true);
     expect(app.texts()).toContain("fixture@market");
+    expect(app.texts()).toContain("codex-user@market");
+    expect(app.texts()).toContain("agy-user");
+    expect(app.texts()).not.toContain("codex-project@market");
+    expect(app.texts()).toContain(translate("en","setup.nativeTools.piPluginsUnsupported"));
     for (const key of ["setup.nativeTools.pluginUserOn","setup.nativeTools.pluginUserOff","setup.nativeTools.pluginUserUnknown"] as const) expect(app.texts()).toContain(translate("en",key));
     expect(app.texts()).toContain("1.2.3");
     expect(app.texts()).not.toContain("pi-docs");
     await app.press("id:tools-scope-project");
     expect(app.shows("id:project-plugin-declarations")).toBe(true);
+    expect(app.shows("id:project-codex-plugin-declarations")).toBe(true);
+    expect(app.texts()).toContain("codex-project@market");
+    expect(app.texts()).not.toContain("codex-user@market");
     expect(app.texts()).toContain("project-on@fixture-market");
     expect(app.texts()).toContain("project-off@fixture-market");
     expect(app.texts()).toContain(translate("en","tools.project.pluginOn"));
@@ -671,6 +678,7 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:tools-scope-project");
     expect(app.texts()).not.toContain("project-on@fixture-market");
     expect(app.texts()).not.toContain("project-off@fixture-market");
+    expect(app.texts()).not.toContain("codex-project@market");
     expect(app.texts()).toContain(translate("en", "setup.nativeTools.unknown"));
     await app.press("id:tools-tab-mcp");
     for (const name of ["project-mcp","codex-project-mcp","pi-project-override","agy-project-mcp"]) expect(app.texts()).not.toContain(name);

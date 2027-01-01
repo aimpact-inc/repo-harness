@@ -63,7 +63,7 @@ const SETUP: SetupSnapshotV3 = {
   ],
   skills: [],
   skill_roots: [],
-  native_tools: { claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null },
+  native_tools: { codex_plugin_declarations:null, antigravity_plugins:null, claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null },
   install_selection: "all",
   hooks: [],
   hook_usage: null,

@@ -34,7 +34,7 @@ function snapshot(collectedAt: string, roots: readonly SetupRawSkillRoot[] = [])
   return projectSetupSnapshot({
     collected_at: collectedAt, setup_status: 'ok', summary: { ok: 1, warn: 0, fail: 0, na: 0, needs_agent: 0 },
     checks: [{ id: 'doctor.cli-version', title: 'repo-harness CLI version', status: 'ok', detail: '0.21.1' }],
-    check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: roots.length ? new Map() : null, skill_roots: roots, native_tools: { claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
+    check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: roots.length ? new Map() : null, skill_roots: roots, native_tools: { codex_plugin_declarations:null, antigravity_plugins:null, claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
     routes: ROUTES, fleet_roles: [], fleet_hosts: null, hook_usage: null,
   });
 }
@@ -413,7 +413,7 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       checks: [], check_commands: new Map(), adapters: [], cli_versions: {},
       skill_rows: packages.map(pkg => ({ host: 'claude' as const, name: pkg.name, state: 'ok link' as const, ok: true })),
       skill_catalog: new Map(packages.map(pkg => [pkg.name, { summary: pkg.summary, hosts: pkg.hosts }])),
-      skill_roots: [], native_tools: { claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
+      skill_roots: [], native_tools: { codex_plugin_declarations:null, antigravity_plugins:null, claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
       routes: ROUTES, fleet_roles: roles, fleet_hosts: null, hook_usage: null,
     }));
     expect(packages.length).toBeGreaterThan(0);
@@ -508,7 +508,7 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
         { host: 'pi', other_skills: null },
         { host: 'antigravity', other_skills: null },
       ]);
-      expect(outcome.snapshot.native_tools).toEqual({claude_plugins:[{id:'fixture@market',version:'1.2.3',configured_enabled:false}],claude_mcp:[{id:'claude-docs',hostname:'claude.example.com'}],codex_mcp:[{id:'x',hostname:'docs.example.com'}],pi_mcp:[{id:'pi-docs',hostname:'pi.example.com'}],antigravity_mcp:[{id:'agy-docs',hostname:'agy.example.com'}]});
+      expect(outcome.snapshot.native_tools).toEqual({codex_plugin_declarations:[],antigravity_plugins:null,claude_plugins:[{id:'fixture@market',version:'1.2.3',configured_enabled:false}],claude_mcp:[{id:'claude-docs',hostname:'claude.example.com'}],codex_mcp:[{id:'x',hostname:'docs.example.com'}],pi_mcp:[{id:'pi-docs',hostname:'pi.example.com'}],antigravity_mcp:[{id:'agy-docs',hostname:'agy.example.com'}]});
       expect(text).not.toContain('/private/path');
       expect(text).not.toContain('not-user');
       expect(outcome.snapshot.install_selection).toBeNull();
