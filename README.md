@@ -4,7 +4,7 @@
 
 ### Drive agent work from the cloud. Run it on your own machine. Review the PR.
 
-<img src="docs/images/repo-harness-hook-carrot.png" alt="repo-harness hooks leading Codex and Claude forward with repo-local workflow state" width="820">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/repo-harness-hook-carrot.png" alt="repo-harness hooks leading Codex and Claude forward with repo-local workflow state" width="820">
 
 [![npm version](https://img.shields.io/npm/v/repo-harness.svg)](https://www.npmjs.com/package/repo-harness)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -299,7 +299,7 @@ registered repository. The desktop app in [`desktop/`](desktop/README.md)
 starts the same server and shows it in a native window on macOS, Windows and
 Linux.
 
-<img src="docs/images/operator-console/console-home.png" alt="repo-harness operator console home page with Needs you, Continue, Stages and Today panels" width="900">
+<img src="https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/docs/images/operator-console/console-home.png" alt="repo-harness operator console home page with Needs you, Continue, Stages and Today panels" width="900">
 
 The document viewer reads committed files. Change product intent and decisions
 through a PR. In Environment, configure enabled runtimes and review assignments.
