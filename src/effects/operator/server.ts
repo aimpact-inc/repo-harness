@@ -60,8 +60,9 @@ export { OPERATOR_RUNTIME_STATUS_PATH, OPERATOR_DEV_ACTIVITY_PATH, OPERATOR_REPO
 import { handleArchitectureRead } from './architecture-reads';
 import { createEnvironmentRead, OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH } from './environment-reads';
 export { OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH };
-import { createProgressRead, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE } from './progress-reads';
-export { OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE };
+import { createBoardDayCache } from './board-day-cache';
+import { createProgressRead, OPERATOR_BOARD_DAY_ROUTE, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE } from './progress-reads';
+export { OPERATOR_BOARD_DAY_ROUTE, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE };
 import { createDocsRead, OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE } from './docs-reads';
 export { OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE };
 import { createPageRead, OPERATOR_PAGES_ROUTE, OPERATOR_PAGE_VERSION_ROUTE } from './page-reads';
@@ -112,6 +113,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'environment_chat', method: 'GET', pattern: OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.source, write: false }),
   Object.freeze({ id: 'bot_access', method: 'GET', pattern: OPERATOR_BOT_ACCESS_PATH, write: false }),
   Object.freeze({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false }),
+  Object.freeze({ id: 'board_day', method: 'GET', pattern: OPERATOR_BOARD_DAY_ROUTE.source, write: false }),
   Object.freeze({ id: 'board_seats', method: 'GET', pattern: OPERATOR_BOARD_SEATS_ROUTE.source, write: false }),
   Object.freeze({ id: 'board_parents', method: 'GET', pattern: OPERATOR_BOARD_PARENTS_ROUTE.source, write: false }),
   Object.freeze({ id: 'docs_tree', method: 'GET', pattern: OPERATOR_DOCS_TREE_ROUTE.source, write: false }),
@@ -608,7 +610,7 @@ export async function startOperatorServer(
     const read = { request, response, url, headOnly };
     if (handleHomeRead(read, home)
       || handleArchitectureRead(read, architecture)
-      || readProgress(read)
+      || await readProgress(read)
       || readDocs(read)
       || readDirection(read)
       || readFeatureTree(read)
@@ -708,7 +710,19 @@ export async function startOperatorServer(
     isClosed,
     readMap: options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const),
   };
-  const readProgress = createProgressRead(boardReads);
+  const dayCache = createBoardDayCache({
+    env: boardEnvironment,
+    changed: id => {
+      const activity = home.activity();
+      const github = activity.repositories.find(repo => repo.repository_id === id)?.sources.find(source => source.kind === 'github');
+      if (github?.status !== 'ok') return null;
+      return JSON.stringify(activity.items.flatMap(item => {
+        const pr = item.repository_id === id ? item.pull_request : null;
+        return pr === null ? [] : [[pr.number, pr.state, pr.head_sha, pr.updated_at, pr.ci, pr.review, pr.merged_at, pr.closed_at]];
+      }));
+    },
+  });
+  const readProgress = createProgressRead(boardReads, dayCache);
   const readDocs = createDocsRead(
     readDocsCache,
     maxConcurrency, timeoutMs, isClosed,
@@ -745,6 +759,7 @@ export async function startOperatorServer(
       void featureTree?.close();
       void architectureMap?.close();
       void boardObserver?.close();
+      void dayCache.close();
       rejectListen(error);
     };
     const onListening = () => {
@@ -774,7 +789,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), featureTree?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, dayCache.close(), boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), featureTree?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

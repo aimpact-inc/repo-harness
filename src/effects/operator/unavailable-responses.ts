@@ -1,6 +1,7 @@
 import { FEATURE_TREE_PATH } from '../../core/ci/feature-tree';
 import type { FeatureTreeUnavailableReason } from '../../core/operator/feature-tree-view';
 import type { ArchitectureMapUnavailableV1 } from '../../core/operator/architecture-map';
+import type { BoardDayReadFailure } from '../../core/operator/board-day';
 import type { BoardParentsReadFailure, BoardReadFailure } from '../../core/operator/board-read';
 import { DIRECTION_BOARD_LABEL, type DirectionUnavailableReason } from '../../core/operator/direction';
 import type { DocsUnavailableReason } from '../../core/operator/docs';
@@ -30,6 +31,15 @@ export const ARCHITECTURE_MAP_UNAVAILABLE: Readonly<Record<ArchitectureMapUnavai
   architecture_map_failed: { status: 503, message: 'The map process read the committed model, then failed.', next_action: `${ARCHITECTURE_MAP_RETRY} If the error stays, restart \`rh operator serve\`.` },
   architecture_map_timeout: { status: 503, message: 'The map process passed its time limit.', next_action: `${ARCHITECTURE_MAP_RETRY} If the error stays, check that git and archctx answer in the repository.` },
   architecture_map_process_failed: { status: 503, message: 'The map process did not start or gave no result.', next_action: `${ARCHITECTURE_MAP_RETRY} If the error stays, restart \`rh operator serve\`.` },
+};
+
+export const BOARD_DAY_UNAVAILABLE: Readonly<Record<BoardDayReadFailure, { readonly status: number; readonly message: string; readonly next_action: string }>> = {
+  day_date_invalid: { status: 400, message: 'The day must be a calendar day of the last 7 days.', next_action: 'Pass `?date=` with a day such as 2027-01-01.' },
+  registry_unavailable: { status: 503, message: 'The repository registry is unreadable.', next_action: OPERATOR_REGISTRY_ACTION },
+  repository_not_found: { status: 404, message: 'No registered repository has this id.', next_action: OPERATOR_ADOPT_ACTION },
+  day_read_failed: { status: 503, message: 'The day could not be read from GitHub.', next_action: 'Run `rh board day --date <day> --json` in the repository for the error. The next read starts after 5 minutes.' },
+  day_invalid: { status: 503, message: 'The day failed validation.', next_action: OPERATOR_DIAGNOSTIC_ACTION },
+  day_pending: { status: 503, message: 'The first read of the day is not complete.', next_action: 'Retry in a few seconds.' },
 };
 
 export const BOARD_UNAVAILABLE: Readonly<Record<BoardReadFailure, { readonly status: number; readonly message: string; readonly next_action: string }>> = {

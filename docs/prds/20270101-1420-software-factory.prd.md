@@ -23,7 +23,7 @@ The owner approved the design on 2027-01-01 in a local session. This PRD does no
 - Key risk: GitHub shows pull request work. It does not show who works on it or what happens between two events.
 - Unknowns: the source of agent names and of closed owner waits; NSH canvas speed.
 - Acceptance scenarios: 14, of which 8 are negative.
-- Suggested next step: get a recorded work start from the PM runtime, then measure one complete day again.
+- Suggested next step: slice 2, the Line view. The Campus waits for recorded worker starts.
 
 ## Problem
 
@@ -52,8 +52,10 @@ Its functions have other homes now:
 - Recommended Defaults: the page opens on today. Playback stops at now and continues live.
 - Freedoms: building details, particles, easing, sample data.
 - **What not to do:** do not show percent complete, and do not guess a worker's activity between two events.
-- **First proof point (not passed on 2027-01-01):** GitHub gives the facts of the pull requests, but almost no work has a recorded start. See Measured results.
-- **Falsifier:** take all pull requests that merged in the repository on one complete day, by any author, from a separate GitHub search. If fewer than 90% of them have a recorded work start, an observed commit, a check result and a merge, do not draw the Line or the Campus. If the list is cut, the day is not finished or nothing merged, the result is `unmeasurable`, and the work also stops.
+- **First proof point (2027-01-01):** passed for the GitHub facts of pull requests, not passed for worker starts. See Measured results.
+- **Falsifier:** the owner split the gate on 2027-01-01, because the two views need different facts. Each gate uses all pull requests that merged in the repository on complete days, by any author, from a separate GitHub search. A cut list, an unfinished day or a day without merges is `unmeasurable`, and that is not a pass.
+  - **Line:** 90% have an observed commit, a check result and a merge. Passed: 85 of 86 on 2026-12-27, 2026-12-30 and 2026-12-31.
+  - **Campus and its characters at work:** 90% also have a recorded worker start. Not passed. Without it, the picture would show workers that nobody observed.
 
 ### Feasibility Boundary
 
@@ -83,7 +85,8 @@ Read on 2027-01-01 from this repository. A separate search by merge time, by any
 | 2026-12-30 | 26 | 0 | 0% |
 | 2026-12-31 | 41 | 0 | 0% |
 
-- **The 90% rule fails even under the old proxy.** There was no worker launch with an issue in the index after 2026-12-27. Actual startup coverage remains unverified until the factual receipts are observed on a complete day.
+- **The Campus gate fails even under the old proxy.** There was no worker launch with an issue in the index after 2026-12-27. Actual startup coverage remains unverified until the factual receipts are observed on a complete day.
+- **A recorder alone does not repair this.** Of 176 pull requests that merged from 2026-12-27 to 2027-01-01 17:20, only 54 close an issue that has no other pull request. A start that names only an issue cannot be given to the others. Work that `rh` did not start has no record here.
 - **The GitHub part is sufficient.** In a sample of 78 merged pull requests from 2026-12-29 to 2026-12-31, all have a commit, a check result and a merge. A commit is not a start, so this does not satisfy the rule.
 - GitHub keeps this history with times. One search page of 20 pull requests costs about 4 of the 5,000 points for one hour. A recorder is not necessary for this part.
 - In the same sample, 30 pull requests had a failed `Required / CI`. Each failure was on an older commit, so a read of the newest commit does not show it after the merge.
@@ -111,7 +114,8 @@ Read on 2027-01-01 from this repository. A separate search by merge time, by any
 | Metric | Target | Measurement Method | Degradation Threshold |
 |---|---:|---|---:|
 | Periodic GitHub requests added | 0 | Count `gh` and API calls for 10 minutes with the page closed, then open | 0 |
-| Merged pull requests of one complete day with a recorded work start, an observed commit, a check result and a merge | 90% | `coverage` of `rh board day`. The denominator is a separate search. `unmeasurable` is not a pass | 90% |
+| Line: merged pull requests of complete days with an observed commit, a check result and a merge | 90% | `github_facts` of `rh board day`. The denominator is a separate search. `unmeasurable` is not a pass | 90% |
+| Campus: the same, and a recorded worker start | 90% | `complete` of `rh board day` | 90% |
 | Events shown with a wrong time or repository | 0 | The same comparison | 0 |
 | Time to name the repositories that wait for the owner, with 6 repositories | 5 s | Owner test on the real page | 10 s |
 
@@ -141,7 +145,7 @@ Read on 2027-01-01 from this repository. A separate search by merge time, by any
 ### Scenario 4: an item waits for the owner
 
 - Given: a question is open for the owner.
-- When: the owner looks at the Campus or the Line.
+- When: the owner looks at the Campus or the Line, after a source gives the waits with their times. Slice 2 does not have this source, and its page says so.
 - Then: the item stands in Needs you, its repository is first in the list, and a press opens that question in Bot chat.
 - Machine-checkable evidence: list order and the target location of the press.
 
@@ -261,13 +265,16 @@ Read on 2027-01-01 from this repository. A separate search by merge time, by any
 ### Module 2 (P0): Line view and timeline
 
 - Purpose: show where each item of one repository is at time `t`.
-- Columns: Request, Build, Test, Review, Needs you, Merged.
+- Columns: Build, Test, Review, Merged.
+- Request and Needs you have no source with times yet. The page says this in words and draws no empty column. Open questions for now stay at the top of Progress. Each column comes when its source exists.
 - Hard Constraints:
   - One pure function in `src/core/` computes the state: `dayCards(events, t)` in `src/core/board/day.ts`. Replay and live use the same function.
   - One card is one pull request. An issue without a pull request has its own card. Cards of one issue show the same issue number.
-  - A card shows its repository color, number, title, agent and the time in this stage.
-  - The state has a stage and a list of open waits. They are separate. A card with an open wait stands in the Needs you column and names the stage in which it stopped. When the wait closes, the card goes to its present stage.
-  - Request and the word "assigned" need the PM runtime. Until then the Request column says that it has no source.
+  - A card shows its number, title, agent and the time in this stage. The color of the repository comes with the Campus, where more than one repository is on the page.
+  - Build starts when GitHub received the pull request or a commit. The page does not call this a start of work.
+  - A character stands on a card only when a record names the agent: a worker start, or the reviewer of a review record. Otherwise the card has no character, and the page says that the agent is unknown.
+  - When a source of waits exists, the state has a stage and a list of open waits. They are separate. A card with an open wait stands in the Needs you column and names the stage in which it stopped. When the wait closes, the card goes to its present stage.
+  - The word "assigned" needs the PM runtime.
   - A failed check or a returned review marks the card red in its present column. The card goes to Build only on a later `work_started` or `commit_observed` event.
   - A second run on the same commit stays in Test.
   - Cards of one issue finish separately.
@@ -309,9 +316,9 @@ Bot mode ([#4775](https://github.com/aimpact-inc/repo-harness/issues/4775)) and 
 
 | Slice | Result | Ready when | Waits for |
 | --- | --- | --- | --- |
-| 1. Day read | `rh board day` prints one day of one repository | The command is done. The 90% rule is not passed: the work start is missing | A recorded work start from the PM runtime of #4760 |
-| 2. Line view | The Line view and timeline on Progress, beside the list | Scenarios 2–5 and 7–14 pass in the real app | Slice 1 |
-| 3. Campus | All repositories, zoom, drag, full screen | Scenarios 1 and 6 pass; frame rate measured on the owner's Mac | Slice 2 |
+| 1. Day read | `rh board day` prints one day of one repository | Done | Nothing |
+| 2. Line view | The Line view and timeline on Progress, beside the list | The Line gate passes (done), and scenarios 2, 3, 5, 9, 11, 12 and 13 pass | Slice 1 |
+| 3. Campus | All repositories, zoom, drag, full screen | The Campus gate passes, scenarios 1 and 6 pass, and the frame rate is measured on the owner's Mac | Slice 2, and recorded worker starts |
 | 4. PM state | PM queue and turn state on the PM character. A lamp says that the PM talks or plans before an issue exists | The page shows a queued and a running input | The PM runtime of #4760 on main |
 
 Progress keeps its list. The factory is a second view of the page, and the list stays the first view until the owner changes this.
@@ -320,7 +327,7 @@ Each slice is one pull request that `git revert` can undo. No slice stores data.
 
 ### Art
 
-#4815 removed the cast. Restore only these nine pictures from `afb8c5fc391fe2ac44a33e6e4b62ace281c7ed13:desktop/assets/office/`: `boss`, `claude`, `claude-headset`, `codex`, `pi`, `cat`, `cat-standing`, `bug`, `sign`. Take only the picture-packing logic from the old `desktop/scripts/build-office-art.py`. Do not restore the old scene, state or routes. Do not restore `room.png` or `building.png`: they have fixed rooms and desks. Code draws the new buildings. Do this in slice 2, where the first consumer is.
+#4815 removed the cast. Restore pictures from `afb8c5fc391fe2ac44a33e6e4b62ace281c7ed13:desktop/assets/office/`: `boss`, `claude`, `claude-headset`, `codex`, `pi`, `cat`, `cat-standing`, `bug`, `sign`. Restore a picture only when a view uses it: the Line uses `claude`, `codex`, `pi`, `cat` and `bug`. Take only the picture-packing logic from the old `desktop/scripts/build-office-art.py`. Do not restore the old scene, state or routes. Do not restore `room.png` or `building.png`: they have fixed rooms and desks. Code draws the new buildings. Do this in slice 2, where the first consumer is.
 
 ### Proposed feature tree change
 
@@ -375,7 +382,7 @@ We build the picture ourselves. The cast is ours, and the layout depends on RH d
 
 | Item | Impact | Resolution Path | Owner |
 |---|---|---|---|
-| Work start and agent name | The 90% rule cannot pass, and the Campus cannot put work on a platform | The PM runtime records for each worker run: the time, the repository, the issue or pull request, and the agent. Do not guess them from a commit or a branch name | The owner of #4760 |
+| Work start and agent name | The Campus gate cannot pass | Each worker run records the time, the repository, the issue, the agent, and the pull request when it exists. A start that names only an issue needs a later link to one pull request. Do not guess from a commit or a branch name | The owner of #4760 |
 | [UNKNOWN] Source of closed owner waits | Replay cannot show when the owner answered | Show open waits for now only, until a source has the time | Implementer of slice 2 |
 | Time of one read | 15 to 32 seconds is slow for a page | Keep the finished days in memory, and show the last read while a new one runs | Implementer of slice 2 |
 | [UNVERIFIED] Cached layers and frame rate of the NSH canvas | The Campus can be slow | A short test at the start of slice 3 | Implementer of slice 3 |
@@ -385,7 +392,7 @@ We build the picture ourselves. The cast is ours, and the layout depends on RH d
 
 You are implementing this PRD.
 
-- Build first: the recorded work start, in the PM runtime. Then measure one complete day. Do not start slice 2 before it passes.
+- Build first: slice 2, on the output of `rh board day`. Do not start slice 3 before its gate passes.
 - Do not reinterpret: playback only; no new GitHub polling; no stored copy; missing data is not idle; assigned is not started; a failed check is not rework; merged is not released; one pure state function.
 - You may improve: event compaction, drawing, motion, and the speed of the replay.
 - Verify with: `bun run check:type`, `bun run check:state-boundaries`, `bun run check:cli-manifest`, the affected test files with `bun run test:files`, and a comparison of one real day with GitHub.

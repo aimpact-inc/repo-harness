@@ -1,6 +1,7 @@
 import { execFile, type ExecFileException } from 'child_process';
 import {
   BoardSourceError,
+  githubRemoteRepository,
   decodeIssueComments,
   decodeRestBlockedBy,
   decodeRestIssueLabelers,
@@ -84,7 +85,11 @@ export async function selectLocalGitHubRepository(input: LocalRepositoryInput, i
     input.signal,
   );
   if (!hasGitHubRemote(remotes, isGitHubRemote)) return null;
-  return { remotesDigest: sha256Hex(remotes), readId: () => withGhSlot(() => readAbortableRepositoryId(input, env), input.signal) };
+  return { remotesDigest: sha256Hex(remotes), githubRepositories: [...new Set(remotes.split(/\r?\n/u).flatMap(line => {
+    const match = REMOTE_FETCH_LINE.exec(line);
+    const repository = match === null ? null : githubRemoteRepository(match[1]!);
+    return repository === null ? [] : [repository];
+  }))], readId: () => withGhSlot(() => readAbortableRepositoryId(input, env), input.signal) };
 }
 
 async function readAbortableRepositoryId(input: LocalRepositoryInput, env: NodeJS.ProcessEnv): Promise<number> {
