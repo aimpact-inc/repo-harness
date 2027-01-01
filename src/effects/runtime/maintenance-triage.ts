@@ -95,8 +95,8 @@ export class MaintenanceTriageTimeoutError extends Error {
 /**
  * The one ledger parser. Each entry starts at `- Date:` and owns its Date line,
  * its first-seen `- <Field>: <value>` lines, and indented non-list continuation
- * lines. Repeated fields and other lines stay unowned; the parsed entries are
- * used for advisory maintenance triage and rule proposals.
+ * lines. Repeated fields and other lines stay unowned so LedgerEnforcement can
+ * reject them without a second parser.
  */
 export function parseLedgerEntries(text: string): LedgerEntry[] {
   const entries: LedgerEntry[] = [];

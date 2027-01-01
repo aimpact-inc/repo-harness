@@ -28,6 +28,12 @@ export interface CommentHygieneParameters {
 }
 
 export const RULES = {
+  LedgerEnforcement: {
+    id: 'LedgerEnforcement',
+    parameters: {},
+    repair: 'Change each named tasks/lessons.md entry as its finding states. The Lessons Retro section of '
+      + 'docs/reference-configs/agentic-development-flow.md is the contract for the fields and the Seen count.',
+  },
   AdrContract: {
     id: 'AdrContract',
     parameters: {},
@@ -57,6 +63,7 @@ export const RULES = {
     repair: 'Explain the code invariant, move work history to the issue, and give temporary comments an issue and removal condition.',
   },
 } as const satisfies {
+  readonly LedgerEnforcement: RuleEntry<never>;
   readonly AdrContract: RuleEntry<never>;
   readonly CodeBoundaries: RuleEntry<keyof CodeBoundariesParameters>;
   readonly StateBoundaries: RuleEntry<never>;

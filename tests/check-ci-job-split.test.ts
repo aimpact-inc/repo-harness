@@ -736,8 +736,8 @@ describe('single affected verification and daily fallback', () => {
       ['State boundaries', `\${{ ${afterInstall} && needs.selection.outputs.mode != 'documentation' }}`, 'bun run check:state-boundaries'],
       ['Release versions', `\${{ ${afterInstall} && needs.selection.outputs.mode != 'documentation' }}`, 'bun scripts/check-skill-version.ts --project .'],
       ['PR architecture constraint and freshness', `\${{ ${afterInstall} && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}`, 'bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"'],
-      // ADR and feature-tree contracts run on each PR, including documentation-only PRs.
-      ['EDD source checks', `\${{ ${afterInstall} && github.event_name == 'pull_request' }}`, 'bash scripts/check-ci.sh edd --base "$BASE_SHA"'],
+      // LedgerEnforcement runs on each PR, a documentation-only PR included.
+      ['LedgerEnforcement', `\${{ ${afterInstall} && github.event_name == 'pull_request' }}`, 'bash scripts/check-ci.sh ledger --base "$BASE_SHA"'],
     ]);
     for (const step of checks) expect(step['continue-on-error']).toBeUndefined();
     // A ready code PR runs 7 jobs, each on Linux: every other job is daily.
@@ -896,7 +896,7 @@ describe('single affected verification and daily fallback', () => {
         }
       }
     }
-    // The static job must succeed in each mode; the ADR and feature-tree contracts are not optional.
+    // The static job must succeed in each mode; LedgerEnforcement is not optional.
     for (const statics of ['success', 'failure', 'cancelled', 'skipped', '']) {
       expect(run('success', 'success', 'affected', statics) === 0).toBe(statics === 'success');
       expect(run('success', 'skipped', 'documentation', statics) === 0).toBe(statics === 'success');
