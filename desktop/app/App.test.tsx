@@ -877,6 +877,32 @@ describe("Environment chat headless UI", () => {
     expect(app.texts()).toContain(translate("en", "environment.chat.tool.refused", { code: "outside_whitelist" }));
   });
 
+  test("Environment recorded history opens read-only without Send, Abort, or draft carryover", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
+    await app.press("id:environment-chat-open");
+    await app.press("id:environment-chat-history");
+    await app.waitFor("id:environment-chat-history-list");
+    await app.waitFor("id:environment-chat-history-11111111-1111-4111-8111-111111111111");
+    expect(app.shows("id:environment-chat-input")).toBe(true);
+    await app.press("id:environment-chat-history-11111111-1111-4111-8111-111111111111");
+    await app.waitFor("id:environment-chat-history-readonly");
+    expect(app.shows("id:environment-chat-turn-22222222-2222-4222-8222-222222222222")).toBe(true);
+    expect(app.accessibility("id:environment-chat-send")?.disabled).toBe(true);
+    expect(app.shows("id:environment-chat-abort")).toBe(false);
+    expect(app.shows("id:environment-chat-model")).toBe(false);
+    expect(app.texts()).toContain(translate("en","console.env.toFix",{fix:2}));
+    expect(app.texts()).not.toContain(translate("en","console.env.summary",{fix:2,handed:1}));
+    expect(app.texts()).toContain("posts:0");
+    expect(app.texts()).toContain("aborts:0");
+    // A repair click explicitly exits the recorded view into a fresh draft.
+    await app.press("id:check-repair-status.adapter.claude");
+    expect(app.shows("id:environment-chat-history-readonly")).toBe(false);
+    expect(app.shows("id:environment-chat-repair")).toBe(true);
+    expect(app.shows("id:environment-chat-restart")).toBe(false);
+    expect(app.accessibility("id:environment-chat-history")?.disabled).toBe(true);
+    expect(app.texts()).toContain("posts:0");
+  });
+
   test("Abort ends the turn, the check shows Still not fixed, and a refused Send keeps the message without sending it again", async () => {
     const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     await app.press("id:check-repair-status.adapter.claude");
@@ -1066,7 +1092,11 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:docs-retired-options")).toBe(true);
     expect(app.texts().join(" ")).toContain("Antigravity ACP provider");
 
-    await app.press("id:switch-docs-stale");
+    expect(app.shows("id:docs-intent-docs/architecture/archimap.html")).toBe(false);
+    await app.press("id:docs-archive-toggle");
+    await app.press("id:docs-dir-docs/architecture");
+    await app.press("id:docs-file-docs/architecture/archimap.html");
+    expect(app.shows("id:docs-source")).toBe(true);
     expect(app.shows("id:docs-baseline-stale")).toBe(true);
     expect(app.texts().join(" ")).toContain("a819074c");
 
@@ -1081,10 +1111,12 @@ describe("Batch 3C headless native views", () => {
         { path: "docs/CHANGELOG.md", size: 10, sha256: "1".repeat(64) },
         { path: "docs/spec.md", size: 20, sha256: "2".repeat(64) },
         { path: "docs/adr/ADR-0006-seats.md", size: 30, sha256: "3".repeat(64) },
+        { path: "docs/architecture/archimap.html", size: 40, sha256: "4".repeat(64) },
       ],
     });
     expect(treePart.specPath).toBe("docs/spec.md");
     expect(treePart.adrPaths).toEqual(["docs/adr/ADR-0006-seats.md"]);
+    expect(treePart.otherCount).toBe(2);
     expect(
       resolveActiveDocsPath(
         {
@@ -1141,12 +1173,10 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:arch-docs-action-button")).toBe(true);
     // The page says before the start what the button does.
     expect(app.texts("id:arch-docs-action-hint").join(" ")).toBe(translate("en", "architecture.docsAction.hint.cli.pull_request"));
-    expect(app.shows("id:arch-open-archimap")).toBe(true);
+    expect(app.shows("id:arch-open-archimap")).toBe(false);
     expect(app.shows("id:arch-view-modules")).toBe(true);
     expect(app.shows("id:arch-tab-map")).toBe(true);
     expect(app.shows("id:arch-tab-history")).toBe(true);
-    await app.press("id:arch-open-archimap");
-    expect(app.shows("id:arch-opened-doc")).toBe(true);
     await app.press("id:arch-docs-action-button");
 
     await app.press("id:arch-canvas-node-capability.core.operator");

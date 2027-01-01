@@ -4,9 +4,6 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import flowSchema from 'archctx-contracts/schemas/repo/architecture-flow.schema.json';
-import nodeSchema from 'archctx-contracts/schemas/repo/architecture-node.schema.json';
-import relationSchema from 'archctx-contracts/schemas/repo/architecture-relation.schema.json';
 import {
   ARCHITECTURE_DOCS_BRANCH_PREFIX,
   ARCHITECTURE_DOCS_MCP_SERVER,
@@ -30,7 +27,6 @@ import {
   type ArchitectureDocsRuntimeId,
   type ArchitectureDocsStatusV1,
 } from '../../core/operator/architecture-docs-action';
-import { readCommittedNativeContext } from '../architecture/model-reader';
 import { gitExecFile, gitExecFileSync, gitSpawnSync } from '../git/runner';
 import { executionChildEnvironment } from '../git/execution-child-environment';
 import { runSetupProcess, type SetupProcessRunner } from '../setup/collector';
@@ -233,6 +229,7 @@ export async function readArchitectureDocsStatus(
       staleAnchors = null;
     }
     try {
+      const { readCommittedNativeContext } = require('../architecture/model-reader') as typeof import('../architecture/model-reader');
       const { context } = readCommittedNativeContext(root);
       unappliedAdrs = context.decisions.filter(decision => decision.appliesTo.length === 0).length;
     } catch {
@@ -534,7 +531,11 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
             unappliedAdrs: status.unapplied_adrs,
             archimapPresent: status.archimap_present,
             existingAdrPaths: listExistingAdrPaths(worktree.worktreePath),
-            schemas: { node: nodeSchema, relation: relationSchema, flow: flowSchema },
+            schemas: {
+              node: require('archctx-contracts/schemas/repo/architecture-node.schema.json'),
+              relation: require('archctx-contracts/schemas/repo/architecture-relation.schema.json'),
+              flow: require('archctx-contracts/schemas/repo/architecture-flow.schema.json'),
+            },
           });
           const outcome = await session.prompt(prompt, {
             inputId: runId,

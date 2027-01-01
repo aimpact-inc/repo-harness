@@ -11,6 +11,7 @@ import {
 } from '../../core/board/source';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
+import { withGhSlot, withGitSlot } from '../process-budget';
 import {
   GH_MAX_BUFFER_BYTES,
   GH_TIMEOUT_MS,
@@ -79,13 +80,16 @@ export async function readLocalRepositoryIdAsync(input: LocalRepositoryInput, is
 export async function selectLocalGitHubRepository(input: LocalRepositoryInput, isGitHubRemote: (url: string) => boolean) {
   const env = withoutRepositorySelectingGitEnv(input.env);
   delete env.GH_REPO;
-  const remotes = await gitExecFile(REMOTE_FETCH_ARGS, { cwd: input.repo_root, env, signal: input.signal });
+  const remotes = await withGitSlot(
+    () => gitExecFile(REMOTE_FETCH_ARGS, { cwd: input.repo_root, env, signal: input.signal }),
+    input.signal,
+  );
   if (!hasGitHubRemote(remotes, isGitHubRemote)) return null;
   return { remotesDigest: sha256Hex(remotes), githubRepositories: [...new Set(remotes.split(/\r?\n/u).flatMap(line => {
     const match = REMOTE_FETCH_LINE.exec(line);
     const repository = match === null ? null : githubRemoteRepository(match[1]!);
     return repository === null ? [] : [repository];
-  }))], readId: () => readAbortableRepositoryId(input, env) };
+  }))], readId: () => withGhSlot(() => readAbortableRepositoryId(input, env), input.signal) };
 }
 
 async function readAbortableRepositoryId(input: LocalRepositoryInput, env: NodeJS.ProcessEnv): Promise<number> {

@@ -2,6 +2,7 @@ import { projectBoardDay, type BoardDayV1, type DayCheckV1, type DayLaunchV1, ty
 import { decodeReaders } from '../../core/evidence/decode-readers';
 import { readLifecycleIndex } from './board-snapshot/lifecycle-index';
 import { BoardCollectError, readGhJsonAsync, runGhAsync, type GhAsyncInput } from './collect-gh';
+import { withGhSlot } from '../process-budget';
 import { runGraphql } from './collect-graphql';
 
 const PAGE_LIMIT = 15;
@@ -103,7 +104,7 @@ export function dayWindow(date: string | undefined, now: Date): { readonly from:
 
 /** The pull requests that merged in the window, by any author; null when GitHub did not return all of them. */
 async function mergedNumbers(input: GhAsyncInput, repository: string, from: Date, to: Date): Promise<number[] | null> {
-  const found = record(record(await runGraphql(args => runGhAsync(input, args), MERGED_QUERY, [
+  const found = record(record(await runGraphql(args => withGhSlot(() => runGhAsync(input, args), input.signal), MERGED_QUERY, [
     { key: 'search', value: `repo:${repository} is:pr is:merged merged:${from.toISOString()}..${to.toISOString()}` },
   ]), 'answer').search, 'search');
   const numbers = d.array(found.nodes, 'search').map(node => d.count(record(node, 'pull request').number, 'pull request'));
@@ -113,7 +114,7 @@ async function mergedNumbers(input: GhAsyncInput, repository: string, from: Date
 /** One read of GitHub and of the lifecycle index for one day. It stores nothing and it does not poll. */
 export async function readBoardDay(input: GhAsyncInput & { readonly date?: string; readonly now: Date; readonly expected_repository?: string }): Promise<BoardDayV1> {
   const { from, to, finished } = dayWindow(input.date, input.now);
-  const local = record(await readGhJsonAsync(input, ['api', '--hostname', 'github.com', input.expected_repository === undefined ? 'repos/{owner}/{repo}' : `repos/${input.expected_repository}`]), 'repository');
+  const local = record(await withGhSlot(() => readGhJsonAsync(input, ['api', '--hostname', 'github.com', input.expected_repository === undefined ? 'repos/{owner}/{repo}' : `repos/${input.expected_repository}`]), input.signal), 'repository');
   const repository = local.full_name;
   const repositoryId = d.count(local.id, 'repository');
   if (typeof repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) throw new BoardCollectError('the local GitHub repository is unknown');
@@ -141,7 +142,7 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
   const readSearch = async (query: string): Promise<boolean> => {
     let after: string | null = null;
     for (let page = 1; ; page += 1) {
-      const data = record(await runGraphql(args => runGhAsync(input, args), DAY_QUERY, [
+      const data = record(await runGraphql(args => withGhSlot(() => runGhAsync(input, args), input.signal), DAY_QUERY, [
         { key: 'search', value: query }, ...(after === null ? [] : [{ key: 'after', value: after }]),
       ]), 'answer');
       const found = record(data.search, 'search');

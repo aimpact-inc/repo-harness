@@ -20,13 +20,11 @@ import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../core/operator/architectur
 import type { DocsRemoteMismatchV1 } from '../../core/operator/docs';
 import { unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
 import { ARCHITECTURE_FAILURES, type ArchitectureRequest, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
-import { ARCHITECTURE_VIEW_TIMEOUT_MS } from '../architecture/architecture-read';
-import { readCommittedNativeContext } from '../architecture/model-reader';
-import { decodeContractDriftPacket, type ContractDriftPacketV1, type ProjectionExpectedSnapshotV1 } from 'archctx-contracts';
-import { claudeArchitectureStewardRuntime, createArchitectureStewardHost, type ArchitectureDriftReadTarget, type ArchitectureStewardHost, type ArchitectureStewardRuntimePort } from './architecture-steward-host';
+import type { ContractDriftPacketV1, ProjectionExpectedSnapshotV1 } from 'archctx-contracts';
+import type { ArchitectureDriftReadTarget, ArchitectureStewardHost, ArchitectureStewardRuntimePort } from './architecture-steward-host';
 import type { GoverningAdrSummary } from '../../core/operator/architecture-steward';
 import { architectureRepairsWriteRoute, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from './architecture-steward-route';
-import { claudeArchitectureDocsRuntime, createArchitectureDocsHost, type ArchitectureDocsHost, type ArchitectureDocsHostOptions, type ArchitectureDocsRuntimePort } from './architecture-docs-host';
+import type { ArchitectureDocsHost, ArchitectureDocsHostOptions, ArchitectureDocsRuntimePort } from './architecture-docs-host';
 import { architectureDocsRunsWriteRoute, OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE } from './architecture-docs-route';
 import { OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { startBoardObserver, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
@@ -50,7 +48,7 @@ import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR
 import { pmChatWriteRoutes, readPmThread, readPmApprovals, admitPmApprovalChannel } from './pm-chat-route';
 import type { PmSupervisorClient } from './pm-supervisor-client';
 import { createWhiteboardStore } from './whiteboard-store';
-import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
+import { OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, readEnvironmentChatHistory, OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
 import type { EnvironmentChatToolPorts } from './environment-chat-tools';
 import { sharedSettingsRefusal } from './global-cli';
 import { readAgentsConfiguration } from '../configuration/agents-configuration';
@@ -111,6 +109,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   // The environment chat (G40): one OAR session that repairs the local agent environment with the served rh tools only.
   Object.freeze({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true }),
   Object.freeze({ id: 'environment_chat_abort', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE.source, write: true }),
+  Object.freeze({ id: 'environment_chat_history', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, write: false }),
   Object.freeze({ id: 'environment_chat', method: 'GET', pattern: OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.source, write: false }),
   Object.freeze({ id: 'bot_access', method: 'GET', pattern: OPERATOR_BOT_ACCESS_PATH, write: false }),
   Object.freeze({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false }),
@@ -209,6 +208,8 @@ export interface OperatorServerOptions {
   readonly read_architecture_map?: (repositoryId: string) => ArchitectureMapRepositoryCache;
   /** Start the in-process architecture map collector (operator serve). Ignored when a cache reader is injected. */
   readonly architecture_map_collector?: boolean;
+  /** Keep heavy background collectors on-demand with leases and idle worker retirement (used by `operator serve`). */
+  readonly on_demand_collectors?: boolean;
   readonly read_quota?: () => Promise<unknown>;
   /** The board, parents and seats GETs read only memory. Tests inject the cache reads or the observer ports; production starts the observer. */
   readonly board_cache?: BoardObserverReads;
@@ -352,6 +353,8 @@ export async function startOperatorServer(
   const stewardReads = new AbortController();
   const readLiveDrift = (target: ArchitectureDriftReadTarget, verifyGreen: boolean, expected: ProjectionExpectedSnapshotV1 | null): Promise<ContractDriftPacketV1> => {
     if (injectedDriftRead) return Promise.resolve().then(() => injectedDriftRead(target.repository_path, verifyGreen));
+    const { ARCHITECTURE_VIEW_TIMEOUT_MS } = require('../architecture/architecture-read') as typeof import('../architecture/architecture-read');
+    const { decodeContractDriftPacket } = require('archctx-contracts') as typeof import('archctx-contracts');
     const request: ArchitectureRequest = { kind: 'architecture_drift', repository_id: target.repository_id, verify_green: verifyGreen, expected_snapshot: expected };
     return readOperatorTaskProcess({
       env: options.env, kind: 'architecture', request, decode: value => decodeContractDriftPacket(value), failures: ARCHITECTURE_FAILURES,
@@ -367,6 +370,7 @@ export async function startOperatorServer(
   const questions = createOperatorQuestions({ env: options.env, child_env: boardEnvironment, queue: options.pm_queue });
   const readGoverningAdrs = (target: ArchitectureDriftReadTarget, affectedNodes: readonly string[]): readonly GoverningAdrSummary[] => {
     if (affectedNodes.length === 0) return [];
+    const { readCommittedNativeContext } = require('../architecture/model-reader') as typeof import('../architecture/model-reader');
     const { context } = readCommittedNativeContext(target.repository_path);
     const nodes = context.model.nodes;
     const parents = new Map<string, string>();
@@ -402,24 +406,30 @@ export async function startOperatorServer(
   };
   let architectureSteward: ArchitectureStewardHost | null = null;
   const architectureStewardHost = (): ArchitectureStewardHost => {
-    architectureSteward ??= createArchitectureStewardHost({
-      runtime: options.architecture_steward?.runtime ?? claudeArchitectureStewardRuntime,
-      read_drift: readLiveDrift,
-      read_governing_adrs: readGoverningAdrs,
-      // Without a map collector there is no constraint evidence, so no repair is verified.
-      measure_constraints: target => options.architecture_steward?.measure_constraints?.(target.repository_path)
-        ?? architectureMap?.measure(target.repository_id, stewardReads.signal) ?? Promise.resolve(null),
-    });
+    if (architectureSteward === null) {
+      const { claudeArchitectureStewardRuntime, createArchitectureStewardHost } = require('./architecture-steward-host') as typeof import('./architecture-steward-host');
+      architectureSteward = createArchitectureStewardHost({
+        runtime: options.architecture_steward?.runtime ?? claudeArchitectureStewardRuntime,
+        read_drift: readLiveDrift,
+        read_governing_adrs: readGoverningAdrs,
+        // Without a map collector there is no constraint evidence, so no repair is verified.
+        measure_constraints: target => options.architecture_steward?.measure_constraints?.(target.repository_path)
+          ?? architectureMap?.measure(target.repository_id, stewardReads.signal) ?? Promise.resolve(null),
+      });
+    }
     return architectureSteward;
   };
   let architectureDocs: ArchitectureDocsHost | null = null;
   const architectureDocsHost = (): ArchitectureDocsHost => {
-    architectureDocs ??= createArchitectureDocsHost({
-      env: options.env,
-      runtime: options.architecture_docs?.runtime ?? claudeArchitectureDocsRuntime,
-      read_status: options.architecture_docs?.read_status,
-      run_cli: options.architecture_docs?.run_cli,
-    });
+    if (architectureDocs === null) {
+      const { claudeArchitectureDocsRuntime, createArchitectureDocsHost } = require('./architecture-docs-host') as typeof import('./architecture-docs-host');
+      architectureDocs = createArchitectureDocsHost({
+        env: options.env,
+        runtime: options.architecture_docs?.runtime ?? claudeArchitectureDocsRuntime,
+        read_status: options.architecture_docs?.read_status,
+        run_cli: options.architecture_docs?.run_cli,
+      });
+    }
     return architectureDocs;
   };
   const writeRoutes = [
@@ -517,6 +527,11 @@ export async function startOperatorServer(
       else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, {
         Allow: OPERATOR_WRITE_ALLOWED_METHODS,
       });
+      return;
+    }
+    if (pathname === OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH) {
+      if (write) await readEnvironmentChatHistory({ request,response,url,headOnly },writeToken,environmentChatHost,()=>closed);
+      else sendRefusal(request,response,405,errorBody('method_not_allowed','Only POST is supported.'),headOnly,{Allow:OPERATOR_WRITE_ALLOWED_METHODS});
       return;
     }
     if (OPERATOR_PM_THREAD_READ_ROUTE.test(pathname) || OPERATOR_PM_INPUT_STATUS_ROUTE.test(pathname)) {
@@ -628,23 +643,27 @@ export async function startOperatorServer(
     : options.runtime_collector && !options.read_runtime_status
       ? await startDefaultRuntimeService({ ...process.env, ...options.env })
       : null;
+  const onDemand = options.on_demand_collectors === true;
   const devActivity = options.dev_activity_collector && !options.read_dev_activity
     ? startDevActivityCollector({
       env: options.env,
       read_runtime: options.read_runtime_status ?? runtimeService?.read ?? null,
+      ...(onDemand ? { max_concurrency: 1 } : {}),
     })
     : null;
-  const setup = options.setup_collector && !options.read_setup ? startSetupCollector({ env: options.env, agent_runtimes: {} }) : null;
+  const setup = options.setup_collector && !options.read_setup
+    ? startSetupCollector({ env: options.env, agent_runtimes: {}, ...(onDemand ? { on_demand: true } : {}) })
+    : null;
   const botAccessCollects = options.bot_access_collector === true && !options.read_bot_access;
   const notify = botAccessCollects && !options.read_notify ? startNotifyCollector({ env: options.env }) : null;
   const botAccess = botAccessCollects
     ? startBotAccessCollector({ env: options.env, read_notify: options.read_notify ?? notify!.read, first_cycle_after: notify?.settled() })
     : null;
   const docs = options.docs_collector && !options.read_docs
-    ? startDocsCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot })
+    ? startDocsCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot, ...(onDemand ? { on_demand: true } : {}) })
     : null;
   const tests = options.tests_collector && !options.read_tests
-    ? startTestsCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot })
+    ? startTestsCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot, ...(onDemand ? { on_demand: true } : {}) })
     : null;
   const collectorGithub = devActivity?.read_github
     ?? ((id: string) => {
@@ -652,17 +671,24 @@ export async function startOperatorServer(
       const activity = (options.read_dev_activity ?? unavailableDevActivitySnapshot)();
       return activity.status === 'unavailable' ? undefined : activity.repositories.find(repository => repository.repository_id === id)?.github ?? null;
     });
-  const direction = options.direction_collector && !options.read_direction ? startDirectionCollector({ env: options.env, read_github: collectorGithub }) : null;
-  const featureTree = options.direction_collector && !options.read_feature_tree ? startFeatureTreeCollector({ env: options.env, read_github: collectorGithub }) : null;
+  const direction = options.direction_collector && !options.read_direction
+    ? startDirectionCollector({ env: options.env, read_github: collectorGithub, ...(onDemand && devActivity ? { first_cycle_after: devActivity.settled() } : {}) })
+    : null;
+  const featureTree = options.direction_collector && !options.read_feature_tree
+    ? startFeatureTreeCollector({ env: options.env, read_github: collectorGithub, ...(onDemand ? { on_demand: true } : {}) })
+    : null;
   const architectureMap = options.architecture_map_collector && !options.read_architecture_map
     ? startArchitectureMapCollector({
       env: options.env,
       read_pull_requests: repositoryId => architecturePullRequestsSource((options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot)(), repositoryId),
       read_tests: options.read_tests ?? tests?.read,
       first_cycle_after: devActivity?.settled(),
+      ...(onDemand ? { on_demand: true } : {}),
     })
     : null;
-  const boardObserver = options.board_cache ? null : startBoardObserver({ env: options.env, ...options.board_observer });
+  const boardObserver = options.board_cache
+    ? null
+    : startBoardObserver({ env: options.env, ...(onDemand ? { on_demand: true, idle_retire_ms: 10_000 } : {}), ...options.board_observer });
   const boardReads: BoardObserverReads = options.board_cache ?? boardObserver!;
   const isClosed = () => closed;
   const home = {

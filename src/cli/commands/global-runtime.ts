@@ -35,7 +35,7 @@ import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
 
 export type { CandidateHandoffContext, GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
-export { BUN_BOOTSTRAP_STEP, MIN_BUN_VERSION, bunVersionIsSupported } from './global-runtime/bun-runtime';
+export { BUN_BOOTSTRAP_STEP } from './global-runtime/bun-runtime';
 export { findInstalledPackageRoot, readPackageManifest, reconcileManagedArchctx, recordValue, verifyInstalledManagedRuntime } from './global-runtime/managed-runtime';
 export type { PackageManifest } from './global-runtime/managed-runtime';
 export { CANDIDATE_RECONCILE_STEP, reconciledByCandidate } from './global-runtime/candidate-handoff';

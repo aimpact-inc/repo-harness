@@ -922,7 +922,6 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
                   initialStatus={props.initialDocsStatus}
                   readStatus={props.readDocsStatus}
                   dispatchRun={props.dispatchDocsRun}
-                  onOpenDoc={props.onOpenDoc}
                   onCompleted={() => docsRefresh.update((n) => n + 1)}
                 />
               )}

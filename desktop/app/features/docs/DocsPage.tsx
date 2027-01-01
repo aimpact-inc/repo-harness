@@ -246,10 +246,21 @@ export function DocsPage(props: DocsPageProps) {
       return;
     }
     const ctrl = new AbortController();
-    void fetchDocsTree(o, rid, ctrl.signal).then((read) => {
-      if (!ctrl.signal.aborted) treeState.set({ repoId: rid, read });
-    });
-    return () => ctrl.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () => {
+      void fetchDocsTree(o, rid, ctrl.signal).then((read) => {
+        if (ctrl.signal.aborted) return;
+        treeState.set({ repoId: rid, read });
+        if (read.state === "unavailable" && read.reason === "docs_pending") {
+          timer = setTimeout(load, 1000);
+        }
+      });
+    };
+    load();
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
   });
 
   const activeTree = computed<DocsRead<DocsTreeV1> | null>(() => {
@@ -413,35 +424,6 @@ export function DocsPage(props: DocsPageProps) {
                                       </View>
                                       <Text class="font-mono text-xs text-muted-foreground shrink-0">
                                         spec.md
-                                      </Text>
-                                    </View>
-                                  </Button>
-                                )}
-                              </If>
-
-                              <If when={intent().archimapPath}>
-                                {(mapPath) => (
-                                  <Button
-                                    testID={`docs-intent-${mapPath()}`}
-                                    variant="ghost"
-                                    size="sm"
-                                    class="w-full"
-                                    selected={effectivePath() === mapPath()}
-                                    onPress={() =>
-                                      props.onOpen({
-                                        workspace: "docs",
-                                        module: null,
-                                        item: mapPath(),
-                                      })
-                                    }
-                                  >
-                                    <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-                                      <Icon
-                                        name="network"
-                                        class="size-3.5 text-muted-foreground shrink-0"
-                                      />
-                                      <Text class="min-w-0 shrink line-clamp-1 text-sm text-foreground">
-                                        {t("docs.intent.archimap")}
                                       </Text>
                                     </View>
                                   </Button>

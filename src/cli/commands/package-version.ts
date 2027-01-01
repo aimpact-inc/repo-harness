@@ -13,6 +13,13 @@ export function compareVersions(a: string, b: string): number | null {
   return Bun.semver.order(left, right);
 }
 
+export const MIN_BUN_VERSION = "1.4.0";
+export function bunVersionIsSupported(version: string | undefined): boolean {
+  if (!version) return false;
+  const comparison = compareVersions(version, MIN_BUN_VERSION);
+  return comparison !== null && comparison >= 0;
+}
+
 export function readLatestPackageVersion(env?: NodeJS.ProcessEnv): { version?: string; error?: string } {
   const activeEnv = env ?? process.env;
   if (activeEnv[LATEST_VERSION_ENV]) {

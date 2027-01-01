@@ -448,6 +448,34 @@ export interface EnvironmentChatViewV1 {
   readonly turns: readonly EnvironmentChatTurnV1[];
 }
 
+export const ENVIRONMENT_CHAT_HISTORY_KIND = 'repo-harness.environment-chat-history' as const;
+export const ENVIRONMENT_CHAT_HISTORY_LIMIT = 100;
+export interface EnvironmentChatHistoryV1 {
+  readonly protocol: typeof ENVIRONMENT_CHAT_PROTOCOL;
+  readonly kind: typeof ENVIRONMENT_CHAT_HISTORY_KIND;
+  /** False means the bounded current-profile observation was incomplete. */
+  readonly complete: boolean;
+  readonly sessions: readonly { readonly session_id: string; readonly runtime: EnvironmentChatRuntimeId }[];
+}
+
+export function decodeEnvironmentChatHistory(value: unknown): EnvironmentChatHistoryV1 {
+  const data = record(value);
+  exactKeys(data, ['protocol', 'kind', 'complete', 'sessions']);
+  if (data.protocol !== ENVIRONMENT_CHAT_PROTOCOL || data.kind !== ENVIRONMENT_CHAT_HISTORY_KIND
+    || typeof data.complete !== 'boolean' || !Array.isArray(data.sessions) || data.sessions.length > ENVIRONMENT_CHAT_HISTORY_LIMIT) throw new Error('environment_chat_invalid');
+  const ids = new Set<string>();
+  const sessions = data.sessions.map(raw => {
+    const item = record(raw);
+    exactKeys(item, ['session_id', 'runtime']);
+    if (!isEnvironmentChatSessionId(item.session_id) || ids.has(item.session_id)
+      || typeof item.runtime !== 'string' || !isEnvironmentChatRuntimeId(item.runtime)) throw new Error('environment_chat_invalid');
+    ids.add(item.session_id);
+    return Object.freeze({ session_id: item.session_id, runtime: item.runtime });
+  });
+  return Object.freeze({ protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: ENVIRONMENT_CHAT_HISTORY_KIND,
+    complete: data.complete, sessions: Object.freeze(sessions) });
+}
+
 /** The served rh tools by name, with their category. */
 export const ENVIRONMENT_CHAT_TOOLS: Readonly<Record<string, EnvironmentChatToolCategory>> = Object.freeze({
   setup_check: 'check',

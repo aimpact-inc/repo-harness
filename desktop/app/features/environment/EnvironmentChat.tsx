@@ -208,7 +208,7 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
   const running = () => view()?.turns.some(turn=>turn.state==="running")===true;
   const busyTurn=()=>view()?.active_turn!=null||view()?.turns.some(turn=>turn.recheck?.state==="running")===true;
   const tooLong = () => environmentChatTextTooLongForSend(chat.draft());
-  const canContinue=()=>chat.sessionId()===null||view()?.turns.at(-1)?.cleanup==="confirmed";
+  const canContinue=()=>!chat.historyMode() && !chat.historyBusy() && (chat.sessionId()===null||view()?.turns.at(-1)?.cleanup==="confirmed");
   const canPrepareConfirmation = () => canContinue() && !busyTurn() && !chat.sending() && chat.draft().trim() === "" && chat.repair() === null;
   const canSend = () =>
     !chat.sending() &&
@@ -271,6 +271,7 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
                 )}
               </Each>
             </DropdownMenu>
+            <If when={!chat.historyMode()}>
             <DropdownMenu
               align="start"
               trigger={
@@ -298,19 +299,46 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
                 )}
               </Each>
             </DropdownMenu>
+            </If>
           </View>
           <If when={chat.sessionId() !== null}>
             <Button
               testID="environment-chat-restart"
               size="sm"
               variant="ghost"
-              disabled={chat.sending() || running()}
+              disabled={chat.sending() || (!chat.historyMode() && running())}
               onPress={() => chat.restart()}
             >
               {t("environment.chat.restart")}
             </Button>
           </If>
         </View>
+        <If when={chat.sessionId() === null}>
+          <Button testID="environment-chat-history" size="sm" variant="outline"
+            disabled={chat.sending() || chat.historyBusy() || chat.draft().trim() !== "" || chat.repair() !== null}
+            onPress={() => chat.refreshHistory()}>
+            {t("environment.chat.history")}
+          </Button>
+          <If when={chat.historyFailed()}>
+            <Text class="text-sm text-muted-foreground">{t("environment.chat.history.unavailable")}</Text>
+          </If>
+          <If when={chat.history()}>
+            {(history) => <Scroll testID="environment-chat-history-list" class="max-h-40 shrink-0" contentClass="gap-1">
+              <If when={!history().complete}><Text class="text-xs text-muted-foreground">{t("environment.chat.history.partial")}</Text></If>
+              <If when={history().complete && history().sessions.length === 0}><Text class="text-xs text-muted-foreground">{t("environment.chat.history.empty")}</Text></If>
+              <Each of={history().sessions} key={(row) => row.session_id}>
+                {(row) => <Button testID={`environment-chat-history-${row().session_id}`} size="sm" variant="ghost"
+                  disabled={chat.historyBusy() || chat.draft().trim() !== "" || chat.repair() !== null}
+                  onPress={() => chat.openHistory(row().session_id)}>
+                  {runtimeName(row().runtime)} · {row().session_id.slice(0, 8)}
+                </Button>}
+              </Each>
+            </Scroll>}
+          </If>
+        </If>
+        <If when={chat.historyMode()}>
+          <Text testID="environment-chat-history-readonly" class="text-sm text-muted-foreground">{t("environment.chat.history.readonly")}</Text>
+        </If>
         <If when={current() === null && props.agentsForm.view().kind === "ready"}>
           <Alert variant="warning">
             <AlertTitle>{t("environment.chat.noRuntime")}</AlertTitle>
@@ -395,7 +423,7 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
             </Text>
           )}
         </If>
-        <InputGroup invalid={tooLong()} disabled={chat.sending()}>
+        <InputGroup invalid={tooLong()} disabled={chat.sending() || chat.historyMode() || chat.historyBusy()}>
           <InputGroupTextarea
             testID="environment-chat-input"
             autoCorrect={platform.os !== "windows"}
@@ -403,13 +431,13 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
             autoFocus
             placeholder={t("environment.chat.field")}
             accessibilityLabel={t("environment.chat.field")}
-            disabled={chat.sending()}
+            disabled={chat.sending() || chat.historyMode() || chat.historyBusy()}
             invalid={tooLong()}
             class="min-h-24"
             onChange={(e) => chat.setDraft(e.value)}
           />
           <InputGroupAddon align="block-end" class="justify-end">
-            <If when={running()}>
+            <If when={running() && !chat.historyMode()}>
               <Button
                 testID="environment-chat-abort"
                 size="sm"

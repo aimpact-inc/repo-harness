@@ -1,11 +1,15 @@
 import { localEnvironmentChatText } from '../../core/security/chat-text';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, realpathSync, type BigIntStats } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import {
   decodeEnvironmentChatView,
+  decodeEnvironmentChatHistory,
+  ENVIRONMENT_CHAT_HISTORY_KIND,
+  ENVIRONMENT_CHAT_HISTORY_LIMIT,
+  type EnvironmentChatHistoryV1,
   ENVIRONMENT_CHAT_MCP_SERVER,
   ENVIRONMENT_CHAT_PROTOCOL,
   ENVIRONMENT_CHAT_VIEW_KIND,
@@ -134,9 +138,110 @@ export interface EnvironmentChatHost {
   readonly abort: (sessionId: string) => { readonly session_id: string; readonly turn_id: string };
   /** The local session view; null when no session has this id. */
   readonly view: (sessionId: string) => EnvironmentChatViewV1 | null;
+  readonly history: () => EnvironmentChatHistoryV1;
+  readonly historyView: (sessionId: string) => EnvironmentChatViewV1 | null;
   /** Resolves when every turn and recheck in flight has settled (tests). */
   readonly settled: () => Promise<void>;
   readonly close: () => Promise<void>;
+}
+
+// This read uses the existing account profile store, never a supplied path.
+const HISTORY_RECORD_BYTES = 16 * 1024;
+const HISTORY_TURNS_BYTES = 4 * 1024 * 1024;
+const HISTORY_SCAN_LIMIT = 400;
+const historyIdentity = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.mode}`;
+const historyFileIdentity = (stat: BigIntStats) => `${historyIdentity(stat)}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+
+function historyDirectory(path: string): BigIntStats | null {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (stat === undefined) return null;
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('environment_chat_history_unavailable');
+  return stat;
+}
+
+function historyDirectories(root: string, sessionId?: string): readonly [string, BigIntStats][] | null {
+  // The profile root is selected by the host; require real directories below it.
+  const paths = [dirname(dirname(root)), dirname(root), root, ...(sessionId === undefined ? [] : [join(root, sessionId)])];
+  const observed: [string, BigIntStats][] = [];
+  for (const path of paths) {
+    const stat = historyDirectory(path);
+    if (stat === null) return null;
+    if (observed.length > 0 && realpathSync(path) !== join(realpathSync(dirname(path)), basename(path))) throw new Error('environment_chat_history_unavailable');
+    observed.push([path, stat]);
+  }
+  return observed;
+}
+
+function historyDirectoriesMatch(observed: readonly [string, BigIntStats][]): boolean {
+  return observed.every(([path, prior]) => {
+    const current = historyDirectory(path);
+    return current !== null && historyIdentity(current) === historyIdentity(prior);
+  });
+}
+
+function historyFile(path: string, limit: number): BigIntStats {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || stat.size < 1n || stat.size > BigInt(limit)) throw new Error('environment_chat_history_unavailable');
+  return stat;
+}
+
+function historyJson(path: string, limit: number): unknown {
+  const before = historyFile(path, limit);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (historyFileIdentity(opened) !== historyFileIdentity(before) || !opened.isFile() || opened.nlink !== 1n) throw new Error('environment_chat_history_unavailable');
+    const bytes = Buffer.alloc(Number(opened.size));
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, length);
+      if (count === 0) break;
+      length += count;
+    }
+    if (length !== bytes.length || historyFileIdentity(fstatSync(fd, { bigint: true })) !== historyFileIdentity(before)
+      || historyFileIdentity(historyFile(path, limit)) !== historyFileIdentity(before)) throw new Error('environment_chat_history_unavailable');
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } finally { closeSync(fd); }
+}
+
+function historyRecord(root: string, sessionId: string): SessionRecordV1 {
+  const raw = historyJson(join(root, sessionId, 'session.json'), HISTORY_RECORD_BYTES);
+  if (raw === null || typeof raw !== 'object' || Object.keys(raw).sort().join() !== 'model,native_session_id,protocol,runtime,session_id') throw new Error('environment_chat_history_unavailable');
+  const value = raw as SessionRecordV1;
+  if (value.protocol !== ENVIRONMENT_CHAT_PROTOCOL || value.session_id !== sessionId || !isEnvironmentChatRuntimeId(value.runtime)
+    || (value.model !== null && !isEnvironmentChatModel(value.runtime, value.model))
+    || (value.native_session_id !== null && (typeof value.native_session_id !== 'string' || value.native_session_id.length === 0))) throw new Error('environment_chat_history_unavailable');
+  return value;
+}
+
+function historyList(root: string): EnvironmentChatHistoryV1 {
+  let complete = true;
+  const sessions: EnvironmentChatHistoryV1['sessions'][number][] = [];
+  try {
+    const observed = historyDirectories(root);
+    if (observed !== null) {
+      const directory = opendirSync(root);
+      try {
+        let visited = 0;
+        for (let entry = directory.readSync(); entry !== null; entry = directory.readSync()) {
+          if (++visited > HISTORY_SCAN_LIMIT || sessions.length >= ENVIRONMENT_CHAT_HISTORY_LIMIT) { complete = false; break; }
+          if (!isEnvironmentChatSessionId(entry.name)) continue;
+          try {
+            const scoped = historyDirectories(root, entry.name);
+            if (scoped === null || !entry.isDirectory() || entry.isSymbolicLink()) throw new Error('environment_chat_history_unavailable');
+            const record = historyRecord(root, entry.name);
+            // The list does not read the transcript or expose the native session reference.
+            historyFile(join(root, entry.name, 'turns.json'), HISTORY_TURNS_BYTES);
+            if (!historyDirectoriesMatch(scoped)) throw new Error('environment_chat_history_unavailable');
+            sessions.push({ session_id: record.session_id, runtime: record.runtime });
+          } catch { complete = false; }
+        }
+      } finally { directory.closeSync(); }
+      if (!historyDirectoriesMatch(observed)) { complete = false; sessions.length = 0; }
+    }
+  } catch { complete = false; sessions.length = 0; }
+  return decodeEnvironmentChatHistory({ protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: ENVIRONMENT_CHAT_HISTORY_KIND,
+    complete, sessions: sessions.sort((a,b) => a.session_id.localeCompare(b.session_id)) });
 }
 
 function projectTurn(view: NonNullable<ReturnType<ClaudeSession['view']>>): { readonly reply: string; readonly tools: readonly EnvironmentChatToolV1[] } {
@@ -404,6 +509,31 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
       if (!isEnvironmentChatSessionId(sessionId)) return null;
       const entry = sessions.get(sessionId) ?? load(sessionId);
       return entry === null ? null : viewOf(entry);
+    },
+    history() { return historyList(root); },
+    historyView(sessionId: string) {
+      if (!isEnvironmentChatSessionId(sessionId) || closed) return null;
+      try {
+        const observed = historyDirectories(root, sessionId);
+        if (observed === null) return null;
+        const record = historyRecord(root, sessionId);
+        const stored = historyJson(join(root, sessionId, 'turns.json'), HISTORY_TURNS_BYTES);
+        if (!Array.isArray(stored) || !historyDirectoriesMatch(observed)) return null;
+        const local = sessions.get(sessionId);
+        if (local && (local.runtime !== record.runtime || local.model !== record.model)) return null;
+        const active = local?.active && (local.active.state === 'running' || local.active.cleanup === 'pending') ? local.active.turn_id : null;
+        const ended = stored.map(raw => {
+          const turn = raw as { state?: unknown; cleanup?: unknown; launch?: unknown; recheck?: EnvironmentChatTurnV1['recheck'] };
+          return local?.active ? raw : { ...turn, state: turn.state === 'running' ? 'failed' : turn.state,
+            cleanup: turn.state === 'running' || turn.cleanup === 'pending' || turn.cleanup === undefined ? 'unknown' : turn.cleanup,
+            launch: turn.launch === undefined || turn.launch === 'pending' ? 'unknown' : turn.launch,
+            recheck: turn.recheck?.state === 'running' ? { action_id: turn.recheck.action_id, state: 'unavailable', collected_at: null } : turn.recheck };
+        });
+        const view = decodeEnvironmentChatView({ protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: ENVIRONMENT_CHAT_VIEW_KIND,
+          session_id: sessionId, runtime: record.runtime, active_turn: active, pending_seat_tiers_turn: null, turns: ended });
+        if (record.native_session_id === null && view.turns.some(turn => turn.launch === 'confirmed')) return null;
+        return view;
+      } catch { return null; }
     },
     async settled() {
       while (work.size > 0) await Promise.all([...work]);

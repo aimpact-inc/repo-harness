@@ -211,6 +211,48 @@ describe('dev activity collector on real repositories', () => {
     }
   });
 
+  test.skipIf(process.platform === 'win32')('an explicit gh binary transfers one artifact without starving the metadata lane; queued transfers abort', async () => {
+    const f = fixture(['lanes'], 0);
+    const cwd = f.repos.lanes!, executable = join(f.root,'custom-gh');
+    const started = join(f.root,'transfer-started'), release = join(f.root,'transfer-release'), second = join(f.root,'second-started');
+    const transfer = new AbortController(), queued = new AbortController(), metadata = new AbortController();
+    const outstanding: Promise<unknown>[] = [];
+    try {
+      writeFileSync(executable,`#!/usr/bin/env node
+const fs=require('node:fs'),args=process.argv.slice(2);
+if(args[0]==='run'&&args[1]==='download'){
+  if(args[2]==='second'){fs.writeFileSync(${JSON.stringify(second)},'started');process.exit(0);}
+  fs.writeFileSync(${JSON.stringify(started)},String(process.pid));
+  const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){clearInterval(timer);console.log('download complete')}},10);
+}else console.log('metadata complete');
+`,{mode:0o755});
+      const env={...f.env,REPO_HARNESS_GH_BIN:executable};
+      const run=(argv:string[],signal:AbortSignal)=>runDevActivityProcess('gh',argv,{cwd,env,signal,timeout_ms:20_000});
+      const first=run(['run','download','first'],transfer.signal);
+      outstanding.push(first);
+      for(let waited=0;waited<5000&&!(existsSync(started)&&readFileSync(started,'utf8')!=='');waited+=10)await Bun.sleep(10);
+      expect(existsSync(started)).toBe(true);
+      const pid=Number(readFileSync(started,'utf8'));
+      expect(Number.isInteger(pid)&&pid>0).toBe(true);
+      const later=run(['run','download','second'],queued.signal);
+      outstanding.push(later);
+      const info=run(['api','fixture'],metadata.signal);
+      outstanding.push(info);
+      expect(await Promise.race([info,Bun.sleep(5_000).then(()=>null)])).toEqual({ok:true,stdout:'metadata complete\n'});
+      expect(process.kill(pid,0)).toBe(true);
+      expect(existsSync(second)).toBe(false);
+      queued.abort();
+      expect(await later).toEqual({ok:false,code:'aborted'});
+      expect(existsSync(second)).toBe(false);
+      writeFileSync(release,'done');
+      expect(await first).toEqual({ok:true,stdout:'download complete\n'});
+    } finally {
+      transfer.abort();queued.abort();metadata.abort();
+      await Promise.allSettled(outstanding);
+      rmSync(f.root,{recursive:true,force:true});
+    }
+  });
+
   for (const cause of ['timeout', 'aborted'] as const) {
     test(`reaps a direct child that ignores SIGTERM on ${cause}`, async () => {
       const f = fixture(['resistant'], 0);
