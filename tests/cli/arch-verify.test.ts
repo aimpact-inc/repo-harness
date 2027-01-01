@@ -28,7 +28,7 @@ const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 /** The policy the global configuration holds on an installed machine; the test HOME has none. */
-const policy: ArchitectureProjectionPolicy = { provider: 'archctx', applyMode: 'manual', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 120_000 };
+const policy: ArchitectureProjectionPolicy = { provider: 'archctx', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 120_000 };
 
 /**
  * A fixture repository whose model validates: the module model, plus the product

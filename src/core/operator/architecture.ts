@@ -1,5 +1,5 @@
 import { ALL_REFACTOR_DECISION_KINDS, REFACTOR_DECISION_STATUSES, type ProjectionExpectedSnapshotV1, type RefactorDecisionStatus, type RefactorDecisionV1 } from 'archctx-contracts';
-import { isGroupNode, type ModuleIndexV1, type ModuleDetailV1 } from '../architecture/module-view';
+import { isGroupNode, type ModuleIndexV2, type ModuleDetailV2 } from '../architecture/module-view';
 
 export const ARCHITECTURE_CAPABILITY_ID = /^capability\.[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 export const ARCHITECTURE_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -68,7 +68,7 @@ const recommendationId = match(/^recommendation\.[0-9a-f]{16}$/u);
 const isoTimestamp = match(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/u);
 const path: Check = value => text(value) && !(value as string).startsWith('/') && !/^[A-Za-z]:/.test(value as string)
   && !/[\\\x00-\x1f\x7f]/.test(value as string) && (value as string).split('/').every(part => part !== '' && part !== '.' && part !== '..');
-const state = object({ model_valid: one('valid', 'invalid', 'unknown'), generated_summary: one('fresh', 'stale', 'unknown'), section3: one('present', 'pending') });
+const state = object({ model_valid: one('valid', 'invalid', 'unknown') });
 const step = object({ id: text, from: text, to: text, label: text,
   evidence: object({ entrypointId: text, sourceSymbol: text, sinkId: text }) });
 const flow: Check = value => object({ id: text, capabilityId: capability, name: text, applicability: one('not-applicable'), rationale: text })(value)
@@ -79,14 +79,14 @@ const nodeKind: Check = value => typeof value === 'string' && value.length > 0 &
 const footprint = object({ include: list(text), exclude: list(text) });
 const graphNode: Check = value => object({ id: text, kind: nodeKind, name: text, role: one('center', 'child', 'caller', 'callee') })(value)
   || object({ id: text, kind: one('group'), role: one('caller', 'callee'), count: positive, members: list(object({ id: text, name: text })) })(value);
-const index = object({ schema_version: one('repo-harness.architecture-modules.v1'), commit,
+const index = object({ schema_version: one('repo-harness.architecture-modules.v2'), commit,
   modules: list(object({ id: capability, domain: text, name: text, status: text, components: integer, state })) });
-const detail = object({ schema_version: one('repo-harness.architecture-module.v1'), commit,
+const detail = object({ schema_version: one('repo-harness.architecture-module.v2'), commit,
   module: object({ id: capability, name: text, status: text, summary: text, responsibilities: list(text), notes: list(text), source: footprint, verification: list(text),
     entrypoints: list(object({ id: text, path, symbols: list(object({ name: text, sinks: list(object({ id: text, path, symbol: text })) })) })),
     components: list(object({ id: text, kind: nodeKind, name: text, summary: text, source: footprint })) }),
   graph: object({ center: capability, nodes: list(graphNode), edges: list(object({ source: text, target: text, intent: text, relation_kind: text, direction: one('directed') })) }),
-  flows: list(flow), section3: nullable(text), linked_docs: list(object({ path, kind: one('contract', 'plan', 'adr'), status: nullable(text) })), state });
+  flows: list(flow), linked_docs: list(object({ path, kind: one('contract', 'plan', 'adr'), status: nullable(text) })), state });
 const refactorCounts = object({ accepted: integer, acknowledged: integer, deferred: integer, resolved: integer, rejected: integer, waived: integer });
 const refactorDecision = object({
   recommendation_id: recommendationId,
@@ -118,13 +118,13 @@ export function compareArchitectureRefactorDecisions(left: Pick<ArchitectureRefa
   return left.recommendation_id < right.recommendation_id ? -1 : left.recommendation_id > right.recommendation_id ? 1 : 0;
 }
 
-export function decodeArchitectureModuleIndex(value: unknown): ModuleIndexV1 {
+export function decodeArchitectureModuleIndex(value: unknown): ModuleIndexV2 {
   if (!index(value)) throw new Error('architecture_module_index_invalid');
-  return value as ModuleIndexV1;
+  return value as ModuleIndexV2;
 }
-export function decodeArchitectureModuleDetail(value: unknown): ModuleDetailV1 {
+export function decodeArchitectureModuleDetail(value: unknown): ModuleDetailV2 {
   if (!detail(value)) throw new Error('architecture_module_detail_invalid');
-  const result = value as ModuleDetailV1;
+  const result = value as ModuleDetailV2;
   const ids = new Set(result.graph.nodes.map(node => node.id));
   if (result.graph.center !== result.module.id || !ids.has(result.graph.center)
     || ids.size !== result.graph.nodes.length || result.graph.edges.some(edge => !ids.has(edge.source) || !ids.has(edge.target))

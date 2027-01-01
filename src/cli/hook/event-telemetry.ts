@@ -8,11 +8,7 @@ import { appendSegmentedLog } from '../../effects/segmented-log';
 export const HOOK_EVENT_TELEMETRY_PROTOCOL = 'loop-engine-hook-event/v2' as const;
 export const HOOK_EVENT_TELEMETRY_PATH = '.ai/harness/runs/hook-events.jsonl';
 
-/**
- * One record per handled hook event. Telemetry is not an authority: the
- * profile benchmark reads `elapsed_ms`, `blocked` and `fingerprint`, and no
- * hook decision reads it back.
- */
+/** One record per handled hook event. Telemetry is not an authority: no hook decision reads it back. */
 export interface HookEventTelemetryRecord {
   readonly protocol: typeof HOOK_EVENT_TELEMETRY_PROTOCOL;
   readonly event_id: string;

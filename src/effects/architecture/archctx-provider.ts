@@ -1,4 +1,4 @@
-import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
+import { parseJsonText } from '../../core/evidence/file-syntax';
 import { loadArchitectureProjectionPolicy, readGlobalArchitectureConfiguration } from './projection-config';
 import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -6,7 +6,7 @@ import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DOCS_PROJECTION_MANIFEST_SCHEMA_VERSION, ARCHITECTURE_DOCS_PROJECTION_MANIFEST_UPGRADE_COMMAND, ERROR_CATALOG, PROJECTION_MANIFEST_UPGRADE_REQUIRED, errorEnvelope, failureIssues, architectureDocsProjectionCompatibilityIssues, PROJECTION_REQUEST_SCHEMA_VERSION, digestJson, type ArchContextError, type ArchctxCapabilitiesV1, type ArchitectureDebtDeltaReportV1, type ArchitectureDebtReportV1, type DocsAnchorsReportV2, type IndexSeedResultV1, type Json, type ProjectionExpectedSnapshotV1, type ProjectionMode, type ProjectionRequestV1, type ProjectionResultV4 } from 'archctx-contracts';
+import { ARCHCONTEXT_NODE_RANGE, ERROR_CATALOG, errorEnvelope, failureIssues, type ArchContextError, type ArchctxCapabilitiesV1, type ArchitectureDebtDeltaReportV1, type ArchitectureDebtReportV1, type DocsAnchorsReportV2, type IndexSeedResultV1, type ProjectionExpectedSnapshotV1 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
 import { readWorkflowPolicyDocument } from '../state/state-policy';
 import { POLICY_ABSENT, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
@@ -14,8 +14,8 @@ import { trustedNodeCandidates } from '../runtime/node-candidates';
 import { selectCompatibleNode } from '../runtime/node-runtime';
 import { runProcess } from '../process-runner';
 import type { CapabilityOwnership } from '../../core/capabilities/registry';
-import { ARCHCTX_REQUIRED_VERSION, ArchctxClientError, assertArchctxVersion, assertProjectionResult, decodeArchitectureDebtDelta, decodeArchitectureDebtReport, decodeDocsAnchorsReport, decodeIndexSeedResult } from '../../core/architecture/projection';
-import type { ArchctxProcessResult, ArchctxProviderOptions, ResolvedArchctxPackage, ArchitectureProjectionReadinessV1 } from '../../core/architecture/contracts';
+import { ARCHCTX_REQUIRED_VERSION, ArchctxClientError, assertArchctxVersion, decodeArchitectureDebtDelta, decodeArchitectureDebtReport, decodeDocsAnchorsReport, decodeIndexSeedResult } from '../../core/architecture/projection';
+import type { ArchctxProcessResult, ArchctxProviderOptions, ResolvedArchctxPackage, ArchitectureModelReadinessV2 } from '../../core/architecture/contracts';
 import { gitExecFileSync, gitSpawnSync } from '../git/runner';
 
 const ARCHCTX_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -423,7 +423,7 @@ const ARCHCTX_LOCAL_STORE_COMMANDS = new Set<string>([
   'docs', 'agent-context', 'practices', 'review', 'complete', 'plan', 'apply', 'manifest',
 ]);
 const READONLY_PROJECTION_SUBCOMMANDS = new Set<string>([
-  'snapshot', 'freshness', 'slice', 'publish-status', 'verify-pr',
+  'snapshot', 'verify-pr',
 ]);
 const SYNC_VALUE_FLAGS = new Set<string>(['--changed', '--format']);
 
@@ -485,79 +485,46 @@ export function runArchctxPassThrough(cwd: string, args: readonly string[], opti
   return result.status ?? 1;
 }
 
-const PROJECTION_MANIFEST_INCOMPATIBLE = 'projection-manifest-incompatible';
-const COMMITTED_PROJECTION_MANIFEST = 'docs/architecture/.projection-manifest.json';
-
-/**
- * archctx owns the manifest compatibility rule. The committed manifest must pass that rule
- * for the installed engine and then have the current schema, or readiness fails closed and
- * apply stays off. The rule runs first, as in archctx: a newer schema or an unmet floor needs
- * a newer repo-harness, and only a compatible superseded schema can be re-baselined. The rule
- * alone accepts that superseded schema, but every archctx command that reads it refuses it.
- */
-function assertCommittedProjectionManifestCompatible(repoRoot: string, capabilities: ArchctxCapabilitiesV1): void {
-  const path = join(repoRoot, COMMITTED_PROJECTION_MANIFEST);
-  if (!existsSync(path)) return;
-  const text = readFileSync(path, 'utf8');
-  let manifest: unknown;
-  try { manifest = parseJsonText(text, COMMITTED_PROJECTION_MANIFEST); }
-  catch (error) {
-    if (!(error instanceof FileSyntaxError)) throw error;
-    throw new ArchctxClientError({ code: 'RH_ARCHCTX_PROJECTION_MANIFEST_INVALID', action: 'inspect-projection-manifest', message: error.message });
-  }
-  if (!isRecord(manifest)) throw new ArchctxClientError({ code: 'RH_ARCHCTX_PROJECTION_MANIFEST_INVALID', action: 'inspect-projection-manifest', message: `${COMMITTED_PROJECTION_MANIFEST} is not a JSON object` });
-  const issues = architectureDocsProjectionCompatibilityIssues(manifest, {
-    rendererVersion: capabilities.renderers.architectureDocs,
-    protocolVersion: capabilities.protocols.projectionRequest,
-  });
-  if (issues.length > 0) {
-    throw new ArchctxClientError({ code: 'AC_PRECONDITION_FAILED', action: 'update-repo-harness', reasonCode: PROJECTION_MANIFEST_INCOMPATIBLE, details: { issues }, message: `${COMMITTED_PROJECTION_MANIFEST} is incompatible with the installed archctx: ${issues.join('; ')}` });
-  }
-  if (manifest.schemaVersion !== ARCHITECTURE_DOCS_PROJECTION_MANIFEST_SCHEMA_VERSION) {
-    throw new ArchctxClientError({ code: 'AC_PRECONDITION_FAILED', action: 'upgrade-projection-manifest', reasonCode: PROJECTION_MANIFEST_UPGRADE_REQUIRED, message: `${COMMITTED_PROJECTION_MANIFEST} schema ${JSON.stringify(manifest.schemaVersion)} is not ${ARCHITECTURE_DOCS_PROJECTION_MANIFEST_SCHEMA_VERSION}; run ${ARCHITECTURE_DOCS_PROJECTION_MANIFEST_UPGRADE_COMMAND}` });
-  }
-}
-
-/** `readModelReady` is the model read of `architecture-read.ts`; this module does not import that module. */
 export function inspectArchitectureProjectionReadiness(
   repoRoot: string,
   readModelReady: (repoRoot: string, options: ArchctxProviderOptions) => boolean,
   options: ArchctxProviderOptions = {},
-): ArchitectureProjectionReadinessV1 {
+): ArchitectureModelReadinessV2 {
   const policy = options.policy ?? loadArchitectureProjectionPolicy(options.env);
-  let source: ArchitectureProjectionReadinessV1['modelAuthority']['source'] = 'unadopted';
-  let codeFacts: ArchitectureProjectionReadinessV1['codeFacts'] = { requirement: 'required', state: 'not-evaluated' };
+  let source: ArchitectureModelReadinessV2['modelAuthority']['source'] = 'unadopted';
+  let modelReady = false;
+  let codeFacts: ArchitectureModelReadinessV2['codeFacts'] = { requirement: 'required', state: 'not-evaluated' };
   const base = () => ({
-    schemaVersion: 'repo-harness.architecture-projection-readiness/v1' as const,
-    modelAuthority: { source, ready: source !== 'unadopted' && capabilityAuthorityReady(repoRoot) },
+    schemaVersion: 'repo-harness.architecture-model-readiness/v2' as const,
+    modelAuthority: { source, ready: modelReady },
     codeFacts,
-    apply: { mode: policy.applyMode, enabled: false },
   });
   try {
     source = capabilitySource(repoRoot);
-    if (policy.provider === 'disabled') return {
+    if (policy.provider === 'disabled') {
+      modelReady = source === 'archcontext' && readModelReady(repoRoot, options);
+      return {
       ...base(),
       projectionProvider: { provider: 'disabled', state: 'disabled', binaryPath: null, nodePath: null, command: null, version: null, reason: readGlobalArchitectureConfiguration(options.env).initialized ? 'global architecture.projection_provider=disabled' : 'global architecture configuration is missing; run rh update once' },
-      next: source === 'archcontext' && readModelReady(repoRoot, options) ? null : architectureAdoptionStep(),
-    };
+      next: modelReady ? null : architectureAdoptionStep(),
+      };
+    }
     if (source === 'unadopted') throw new ArchctxClientError({ code: 'RH_ARCHCTX_POLICY_MISSING', action: 'adopt-repository', message: 'repository policy is missing; run rh init' });
     const nodePath = resolveCompatibleNodeRuntime(options.env ?? process.env, options.trustedNodeCandidateSource);
     const handshake = archctxCapabilities(repoRoot, options);
-    assertCommittedProjectionManifestCompatible(repoRoot, handshake.capabilities);
     const facts = readArchitectureCodeFacts(new ArchctxClient(repoRoot, policy.requiredVersion, options), policy.timeoutMs);
     codeFacts = { requirement: 'required', ...facts };
-    const modelReady = readModelReady(repoRoot, options);
+    modelReady = readModelReady(repoRoot, options);
     return {
       ...base(),
       projectionProvider: { provider: 'archctx', state: 'ready', binaryPath: handshake.resolved.binaryPath, nodePath, command: [nodePath, handshake.resolved.binaryPath], version: handshake.resolved.version, reason: 'exact package-local handshake passed; code facts are reported separately' },
-      apply: { mode: policy.applyMode, enabled: policy.applyMode !== 'disabled' && modelReady && codeFacts.state === 'ready' },
       next: facts.state !== 'ready' ? codeFactsFixCommand(facts.state) : source !== 'archcontext' || !modelReady ? architectureAdoptionStep() : null,
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    const state: ArchitectureProjectionReadinessV1['projectionProvider']['state'] = error instanceof ArchctxClientError
+    const state: ArchitectureModelReadinessV2['projectionProvider']['state'] = error instanceof ArchctxClientError
       ? ['RH_ARCHCTX_PACKAGE_MISSING', 'RH_ARCHCTX_POLICY_MISSING'].includes(error.code) ? 'missing'
-        : ['RH_ARCHCTX_PACKAGE_MISMATCH', 'AC_RUNTIME_VERSION_UNSUPPORTED'].includes(error.code) || [PROJECTION_MANIFEST_INCOMPATIBLE, PROJECTION_MANIFEST_UPGRADE_REQUIRED].includes(error.reasonCode ?? '') ? 'mismatch' : 'error'
+        : ['RH_ARCHCTX_PACKAGE_MISMATCH', 'AC_RUNTIME_VERSION_UNSUPPORTED'].includes(error.code) ? 'mismatch' : 'error'
       : 'error';
     return {
       ...base(),
@@ -565,28 +532,6 @@ export function inspectArchitectureProjectionReadiness(
       next: error instanceof ArchctxClientError ? error.action === 'update-repo-harness' ? 'update repo-harness' : error.action : 'repair the reported provider error',
     };
   }
-}
-
-export interface ArchitectureProjectionRequestOptions {
-  changedPaths?: readonly string[];
-  requestId?: string;
-  adoptionPlanId?: string;
-  expectedWorktreeDigest?: string;
-  targets?: ProjectionRequestV1['targets'];
-}
-
-/** One immutable input identity for the whole call, including observed acceptance. */
-export function architectureProjectionRequest(mode: ProjectionMode, repoRoot: string, options: ArchitectureProjectionRequestOptions & ArchctxProviderOptions = {}): ProjectionRequestV1 {
-  const expected = readArchitectureProjectionSnapshot(repoRoot, options);
-  if (options.expectedWorktreeDigest !== undefined && options.expectedWorktreeDigest !== expected.worktreeDigest) throw new ArchctxClientError({ code: 'RH_ARCHCTX_PLAN_MISMATCH', action: 'rebuild-plan', message: 'worktree differs from the reviewed plan; run rh arch projection plan --json' });
-  const body: Omit<ProjectionRequestV1, 'requestId'> = {
-    schemaVersion: PROJECTION_REQUEST_SCHEMA_VERSION,
-    profile: 'repo-harness/v1', mode, targets: options.targets ?? ['architecture-docs'],
-    changedPaths: [...new Set(options.changedPaths ?? [])].sort(), expected,
-    ...(mode === 'adopt' ? { adoptionPlanId: options.adoptionPlanId } : {}),
-    ...(mode === 'apply' || mode === 'adopt' ? { acceptObservedMajorChange: true as const } : {}),
-  };
-  return { ...body, requestId: options.requestId ?? `repo-harness.${mode}.${digestJson(body as unknown as Json).slice('sha256:'.length)}` };
 }
 
 const PROJECTION_SNAPSHOT_FIELDS = ['repositoryId', 'workspaceId', 'headSha', 'worktreeDigest'] as const;
@@ -635,10 +580,6 @@ function decodeProjectionExpectedSnapshot(value: unknown): ProjectionExpectedSna
 /** A package-relative name: the installed skill and the package carry the same file on every host. */
 function architectureAdoptionStep(): string {
   return 'The repository has no complete ArchContext model. Follow "Adopt ArchContext in a repository" in references/worker.md of the repo-harness-architecture skill (assets/skill-commands/repo-harness-architecture/references/worker.md in the repo-harness package).';
-}
-
-export function runArchitectureProjection(request: ProjectionRequestV1, repoRoot: string, options: ArchctxProviderOptions = {}): ProjectionResultV4 {
-  return runProjectionCommand(request, repoRoot, options);
 }
 
 /**
@@ -1167,121 +1108,6 @@ export function runArchctxIndexSeed(
   return decodeIndexSeedResult(envelope.data);
 }
 
-const PROJECTION_WRITE_RECONCILE_GUIDANCE =
-  'outcome unknown. Run rh arch projection check --json and git diff to reconcile before authorizing a fresh apply.';
-
-/**
- * Structured archctx error codes emitted exclusively before `changeSetEngine.apply`
- * writes files. Never include `AC_UNCLASSIFIED_FAILURE`, `AC_RUNTIME_UNAVAILABLE`,
- * or unvetted codes that can surface after partial or committed writes.
- */
-const PRE_WRITE_PROJECTION_ERROR_CODES = new Set<string>([
-  'AC_REPO_NOT_FOUND',
-  'AC_RUNTIME_VERSION_UNSUPPORTED',
-  'AC_NODE_VERSION_UNSUPPORTED',
-  'AC_CODE_FACTS_UNAVAILABLE',
-  'AC_CODE_FACTS_NOT_READY',
-  'AC_MODEL_ADOPTION_REQUIRED',
-  'AC_POLICY_VIOLATION',
-  'AC_PATH_DENIED',
-  'AC_USER_CONFIRMATION_REQUIRED',
-  'AC_CAPABILITY_UNSUPPORTED',
-]);
-
-/** `AC_SCHEMA_INVALID` reasons proven pre-write (explicitly excludes post-write `projection-result-invalid`). */
-const PRE_WRITE_PROJECTION_SCHEMA_REASONS = new Set<string>([
-  'projection-input-invalid',
-  'projection-adoption-profile-invalid',
-  'projection-adoption-approval-input-invalid',
-  'plan-input-invalid',
-  'apply-input-invalid',
-  'constraint-model-invalid',
-  'state-machine-model-invalid',
-  'cli-input-invalid',
-  'product-id-invalid',
-  'workspace-exports-unsupported',
-]);
-
-/** `AC_PRECONDITION_FAILED` reasons proven pre-write (explicitly excludes post-write `changeset-rollback-conflict`). */
-const PRE_WRITE_PROJECTION_PRECONDITION_REASONS = new Set<string>([
-  'projection-snapshot-mismatch',
-  'projection-inputs-changed-during-run',
-  'projection-manifest-upgrade-required',
-  'projection-manifest-invalid',
-  'projection-manifest-incompatible',
-  'architecture-model-ignored',
-  'projection-footprint-uncovered',
-  'projection-ownership-repair-required',
-  'projection-orphan-review-required',
-  'projection-adoption-refused',
-  'projection-adoption-preimage-missing',
-  'projection-adoption-preview-mismatch',
-  'projection-adoption-fixed-point-unproven',
-  'projection-accepted-fixed-point-unproven',
-  'projection-ambiguous-ownership',
-  'plan-worktree-changed',
-  'plan-model-invalid',
-  'apply-repository-mismatch',
-  'apply-draft-missing',
-  'apply-profile-missing',
-  'apply-profile-changed',
-  'apply-worktree-changed',
-  'apply-head-changed',
-  'apply-model-invalid',
-  'apply-model-changed',
-  'apply-preimage-changed',
-  'runtime-writer-locked',
-  'runtime-writer-owned',
-  'daemon-foreign-running',
-  'daemon-control-file-unrecognized',
-]);
-
-function isProvenPreWriteProjectionRefusal(error: ArchctxClientError): boolean {
-  if (PRE_WRITE_PROJECTION_ERROR_CODES.has(error.code)) return true;
-  if (error.code === 'AC_SCHEMA_INVALID') {
-    return error.reasonCode !== undefined && PRE_WRITE_PROJECTION_SCHEMA_REASONS.has(error.reasonCode);
-  }
-  if (error.code === 'AC_PRECONDITION_FAILED') {
-    return error.reasonCode !== undefined && PRE_WRITE_PROJECTION_PRECONDITION_REASONS.has(error.reasonCode);
-  }
-  return false;
-}
-
-function runProjectionCommand(request: ProjectionRequestV1, repoRoot: string, options: ArchctxProviderOptions): ProjectionResultV4 {
-  const policy = options.policy ?? loadArchitectureProjectionPolicy(options.env);
-  const writeMode = request.mode === 'apply' || request.mode === 'adopt';
-  if (writeMode && policy.applyMode === 'disabled') throw new Error('architecture projection apply is disabled');
-  archctxCapabilities(repoRoot, { ...options, policy });
-  const client = new ArchctxClient(repoRoot, policy.requiredVersion, options);
-  // Pre-launch deadline and runtime checks stay distinct from started write mutations.
-  remainingTimeout(options, policy.timeoutMs, 'archctx projection run');
-  if (!options.run) {
-    resolveCompatibleNodeRuntime(options.env ?? process.env, options.trustedNodeCandidateSource);
-  }
-  try {
-    const data = client.data(['projection', 'run', '--request-json', JSON.stringify(request)], policy.timeoutMs);
-    return assertProjectionResult(data, request.requestId);
-  } catch (error) {
-    if (!writeMode) throw error;
-    if (error instanceof ArchctxClientError && (
-      error.code === 'RH_ARCHCTX_LAUNCH_FAILED'
-      || isProvenPreWriteProjectionRefusal(error)
-      || (error.code === 'RH_ARCHCTX_TIMEOUT' && error.providerMessage.startsWith('architecture projection timeout before '))
-    )) {
-      throw error;
-    }
-    const code = error instanceof ArchctxClientError ? error.code : 'RH_ARCHCTX_WRITE_OUTCOME_UNKNOWN';
-    const detail = error instanceof ArchctxClientError
-      ? error.providerMessage
-      : error instanceof Error ? error.message : String(error);
-    throw new ArchctxClientError({
-      code,
-      action: 'reconcile-projection-state',
-      message: `${detail}; ${PROJECTION_WRITE_RECONCILE_GUIDANCE}`,
-    });
-  }
-}
-
 export function remainingTimeout(options: Pick<ArchctxProviderOptions, 'deadlineMs' | 'nowMs'>, maximumMs: number, phase: string): number {
   if (options.deadlineMs === undefined) return maximumMs;
   const remaining = Math.floor(options.deadlineMs - (options.nowMs ?? Date.now)());
@@ -1297,7 +1123,7 @@ function resolvePackageManifest(base: string, name: string, missingMessage: stri
   }
 }
 
-export function capabilitySource(repoRoot: string): ArchitectureProjectionReadinessV1['modelAuthority']['source'] {
+export function capabilitySource(repoRoot: string): ArchitectureModelReadinessV2['modelAuthority']['source'] {
   const policy = readWorkflowPolicyDocument(repoRoot);
   if (!policy.present) return 'unadopted';
   const context = policy.rootIsObject ? policyValue(policy, 'context') : POLICY_ABSENT;

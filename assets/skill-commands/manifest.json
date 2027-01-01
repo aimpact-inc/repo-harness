@@ -167,26 +167,6 @@
       "audience": "worker"
     },
     {
-      "name": "repo-harness-archimap",
-      "kind": "facade",
-      "source": "assets/skills/repo-harness-archimap",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "architecture",
-      "explicitOnly": false,
-      "discoverability": "profile-facade",
-      "requires": [],
-      "mutatesRepoByDefault": true,
-      "summary": "Draws or refreshes the human-facing architecture map at docs/architecture/archimap.html from the architecture model and measured code facts.",
-      "retirementCandidate": null,
-      "audience": "worker"
-    },
-    {
       "name": "windows-python-first",
       "kind": "facade",
       "source": "assets/skills/windows-python-first",
@@ -511,6 +491,19 @@
           "actionId": "retired-skill-facades",
           "historicalFingerprints": [
             "sha256:231ff026952fcc3477333e4673911aadd30edaa2fb5d5dae5c5c78b4a28ee3fb"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "repo-harness-archimap",
+      "replacement": null,
+      "note": "Retired static HTML presentation; RH.app reads the architecture model. Remove only proven RH-owned installed facade.",
+      "cleanup": [
+        {
+          "actionId": "retired-skill-facades",
+          "historicalFingerprints": [
+            "sha256:b488b14972a962ac126919188143c74521da37561181241136b4633ad3a777d0"
           ]
         }
       ]

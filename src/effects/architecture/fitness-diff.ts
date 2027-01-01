@@ -1,11 +1,11 @@
 // Effects layer for `rh arch snapshot-diff` and `rh arch fitness`.
-// Resolves Git refs, loads YAML/JSON policies and archimap-measure reports,
-// reads NativeContextExportV1 snapshots via readArchitectureNativeContext,
+// Resolves Git refs, loads YAML/JSON policies and architecture-measure reports,
+// reads NativeContextExportV2 snapshots via readArchitectureNativeContext,
 // and delegates all diff and fitness evaluation to the pure core module.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import type { NativeContextExportV1 } from 'archctx-contracts';
+import type { NativeContextExportV2 } from 'archctx-contracts';
 import {
   archVerifyExitCode,
   diffArchitectureSnapshots,
@@ -13,10 +13,10 @@ import {
   FitnessError,
   formatArchitectureFitnessText,
   formatArchitectureSnapshotDiffText,
-  parseArchimapMeasureReport,
+  parseArchitectureMeasureReport,
   parseFitnessPolicy,
   STANDARD_FITNESS_POLICY,
-  type ArchimapMeasureFactsV1,
+  type ArchitectureMeasureFactsV1,
   type ArchitectureSnapshotDiffV1,
   type FitnessPolicyV1,
 } from '../../core/architecture/arch-verify';
@@ -69,7 +69,7 @@ function readContextResult(
   source: NativeContextSource,
   errorPrefix: string,
   providerOptions: ArchctxProviderOptions,
-): { readonly ok: true; readonly context: NativeContextExportV1 } | { readonly ok: false; readonly error: string } {
+): { readonly ok: true; readonly context: NativeContextExportV2 } | { readonly ok: false; readonly error: string } {
   try {
     return { ok: true, context: readArchitectureNativeContext(repoRoot, source, providerOptions) };
   } catch (error) {
@@ -101,7 +101,7 @@ function loadPolicyFile(filePath: string): { readonly ok: true; readonly policy:
   }
 }
 
-function loadMeasureFile(filePath: string): { readonly ok: true; readonly measure: ArchimapMeasureFactsV1 } | { readonly ok: false; readonly error: string } {
+function loadMeasureFile(filePath: string): { readonly ok: true; readonly measure: ArchitectureMeasureFactsV1 } | { readonly ok: false; readonly error: string } {
   let rawText: string;
   try {
     rawText = readFileSync(filePath, 'utf8');
@@ -115,7 +115,7 @@ function loadMeasureFile(filePath: string): { readonly ok: true; readonly measur
     return { ok: false, error: `fitness_measure_invalid: ${filePath}: ${error instanceof Error ? error.message : String(error)}` };
   }
   try {
-    return { ok: true, measure: parseArchimapMeasureReport(parsed) };
+    return { ok: true, measure: parseArchitectureMeasureReport(parsed) };
   } catch (error) {
     if (error instanceof FitnessError) return { ok: false, error: error.message };
     return { ok: false, error: `fitness_measure_invalid: ${error instanceof Error ? error.message : String(error)}` };
@@ -216,7 +216,7 @@ export function runFitnessCheckEffect(
     policySource = DEFAULT_FITNESS_POLICY_PATH;
   }
 
-  let measure: ArchimapMeasureFactsV1 | undefined;
+  let measure: ArchitectureMeasureFactsV1 | undefined;
   if (options.measure !== undefined) {
     if (options.measure.trim() === '') {
       return { ok: false, exitCode: 2, error: 'fitness_option_invalid: --measure path must not be empty' };

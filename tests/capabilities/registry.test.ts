@@ -221,7 +221,7 @@ describe("capabilityIdentityFromNodeId", () => {
   ])("projects %s", (nodeId, domain, name) => {
     expect(capabilityIdentityFromNodeId(nodeId)).toEqual({
       id: `${domain}-${name}`, domain, name,
-      architecture_module: `docs/architecture/modules/${domain}/${name}.md`,
+      architecture_module: null,
     });
   });
 
@@ -234,7 +234,6 @@ describe("capabilityRegistryFromNativeContext", () => {
   const repoRoot = join(import.meta.dir, "../..");
   const profile: NativeCapabilityProfileInput = {
     nodeId: "capability.engine.state", status: "active", domain: "engine", name: "state",
-    modulePath: "docs/architecture/modules/engine/state.md",
     contractFiles: { agents: "AGENTS.md", claude: "CLAUDE.md" },
     includeAnchors: ["src/effects/state", "src/core/state"],
     lspProfile: "typescript-lsp", verification: ["bun run check:type"],
@@ -251,18 +250,18 @@ describe("capabilityRegistryFromNativeContext", () => {
     for (const native of context.capabilityProfiles) {
       expect(capabilityIdentityFromNodeId(native.nodeId)).toEqual({
         id: `${native.domain}-${native.name}`, domain: native.domain, name: native.name,
-        architecture_module: native.modulePath,
+        architecture_module: null,
       });
       expect(resolution.owners.get(native.nodeId)).toEqual({
         id: `${native.domain}-${native.name}`, domain: native.domain, name: native.name,
         prefixes: native.includeAnchors, contract_files: native.contractFiles,
-        architecture_module: native.modulePath,
+        architecture_module: null,
         lsp_profile: native.lspProfile as string, verification_hints: native.verification as string[],
       });
     }
   }, 30_000);
 
-  test.each(["domain", "name", "modulePath"] as const)("rejects identity drift in %s", (field) => {
+  test.each(["domain", "name"] as const)("rejects identity drift in %s", (field) => {
     const resolution = map([{ ...profile, [field]: "drifted" }]);
     expect(resolution.status).toBe("invalid");
     expect(resolution.diagnostics.map((item) => item.code)).toEqual(["ARCHCONTEXT_NODE_ID_INVALID"]);
@@ -280,7 +279,6 @@ describe("capabilityRegistryFromNativeContext", () => {
   test("keeps archctx anchor order and all owners, but lists only active capabilities", () => {
     const profiles = [profile, ...["planned", "deprecated"].map((status) => ({
       ...profile, status, nodeId: `capability.engine.${status}`, name: status,
-      modulePath: `docs/architecture/modules/engine/${status}.md`,
     }))];
     const resolution = map(profiles);
     if (resolution.status !== "valid") throw new Error(`expected valid registry: ${JSON.stringify(resolution.diagnostics)}`);

@@ -32,9 +32,6 @@ const UNIGNORED = '[Architecture] notice unavailable: .ai/harness/state/ is not 
 const UNIGNORED_MESSAGE = 'Architecture: notice unavailable (.ai/harness/state/ is not Git-ignored); run rh update.';
 const ARCHIMAP = 'docs/architecture/archimap.html';
 const ARCHIMAP_MARKER = '.ai/harness/state/agent-notice-archimap';
-const ARCHIMAP_HEADER = `[Archimap] ${ARCHIMAP} was not updated, but this branch changed the architecture model.`;
-const ARCHIMAP_FOOTER = 'Refresh the map with the repo-harness-archimap skill before the PR is ready.';
-const ARCHIMAP_MESSAGE = `Archimap: the architecture model changed on this branch; refresh ${ARCHIMAP}.`;
 /** Commits only the map and moves main to it, so the map exists but this branch has not changed it. */
 function adoptArchimap(root: string): void {
   fixtureWrite(root, ARCHIMAP, '<!doctype html><title>Map</title>\n');
@@ -42,11 +39,10 @@ function adoptArchimap(root: string): void {
   fixtureGit(root, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-qm', 'map']);
   fixtureGit(root, ['branch', '-f', 'main', 'HEAD']);
 }
-const touchRegistry = (root: string) => fixtureWrite(root, '.ai/context/capabilities.json', `${readFileSync(join(root, '.ai/context/capabilities.json'), 'utf8')}\n`);
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('AgentNotice', () => {
-  test.each(['status', 'archimap', 'checkpoint'] as const)('budget-dropped %s is delivered on the next call', kind => {
+  test.each(['status', 'checkpoint'] as const)('budget-dropped %s is delivered on the next call', kind => {
     const root = kind === 'checkpoint' ? fixture() : registryFixture();
     const env = noticeEnv(root);
     const report = kind === 'checkpoint' ? checkpointArchitectureDebt(root, noticeOwnership(root), { env })!.report : null;
@@ -54,13 +50,12 @@ describe('AgentNotice', () => {
       fixtureWrite(root, '.ai/harness/policy.json', JSON.stringify({ context: { capability_source: 'registry' } }));
       writeNoticeRegistry(root);
     } else rmSync(join(root, 'packages'), { recursive: true });
-    if (kind === 'archimap') { adoptArchimap(root); touchRegistry(root); }
     const path = `packages/${Array(3).fill('界'.repeat(65)).join('/')}/index.ts`;
     fixtureWrite(root, path, 'export const extra = 1;\n');
     const owned = { ...noticeOwnership(root), unowned_paths: [path] };
     const options: ArchctxProviderOptions = { env, run: () => ({ status: 0, signal: null, stderr: '',
       stdout: JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', requestId: 'checkpoint', ok: true, data: report }) }) };
-    const expected = kind === 'status' ? '[Architecture] inactive:' : kind === 'archimap' ? '[Archimap]' : renderAgentNotice(report!)!.content;
+    const expected = kind === 'status' ? '[Architecture] inactive:' : renderAgentNotice(report!)!.content;
     const first = collectAgentNotice(root, () => owned, options);
     expect(first.content).toContain('unowned changed path');
     expect(first.content).not.toContain(expected);
@@ -290,7 +285,7 @@ describe('AgentNotice', () => {
     expect(handled.exitCode).toBe(0);
     expect(handled.sessionContexts?.find((section) => section.id === 'architecture-debt')?.content).toContain('[Architecture] posture:');
     // Negative: when the provider is disabled or the model manifest is absent, prepare does not run without a review base.
-    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'disabled', projection_apply: 'disabled' } }));
+    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'disabled' } }));
     calls.length = 0;
     collectAgentNotice(root, ownership, options, 'session-start');
     expect(calls).toEqual([]);
@@ -352,7 +347,7 @@ describe('AgentNotice', () => {
     expect(scope.content).toStartWith(`[ArchitectureDebt] 1 new in ${NOTICE_CAPABILITY}\n`);
   });
 
-  test('#2491: a deadline or Git timeout in the checkpoint or the archimap read gives one fixed diagnostic and no block', () => {
+  test('#2491: a deadline or Git timeout in the checkpoint gives one fixed diagnostic and no block', () => {
     type Case = (root: string) => { readonly options: ArchctxProviderOptions; readonly ownership?: (options: ArchctxProviderOptions) => CapabilityOwnership | null };
     // Only `git merge-base` hangs and gets killed by its timeout; the fixed clock keeps the deadline from running out first.
     const slowMergeBase = (root: string): ArchctxProviderOptions => {
@@ -362,19 +357,6 @@ describe('AgentNotice', () => {
     };
     const cases: Record<string, Case> = {
       'checkpoint git': root => ({ options: slowMergeBase(root) }),
-      'archimap git': root => {
-        adoptArchimap(root);
-        // No owned path, so the checkpoint returns before Git; only the archimap read times out.
-        return { options: slowMergeBase(root), ownership: () => ({ ...noticeOwnership(root), capabilities: [] }) };
-      },
-      'archimap fallback git': root => {
-        adoptArchimap(root);
-        return { options: slowMergeBase(root), ownership: () => null };
-      },
-      'archimap and checkpoint git': root => {
-        adoptArchimap(root);
-        return { options: slowMergeBase(root) };
-      },
       'before the process': root => ({ options: { env: noticeEnv(root), deadlineMs: Date.now() - 1, run: noCheckpoint } }),
       'after decode': root => {
         let now = 0;
@@ -391,7 +373,7 @@ describe('AgentNotice', () => {
         };
       },
     };
-    const mergeBaseCalls = { 'checkpoint git': 1, 'archimap git': 1, 'archimap fallback git': 1, 'archimap and checkpoint git': 2 } as Record<string, number>;
+    const mergeBaseCalls = { 'checkpoint git': 1 } as Record<string, number>;
     for (const [name, setup] of Object.entries(cases)) {
       const root = fixture();
       const { options, ownership } = setup(root);
@@ -626,7 +608,7 @@ describe('AgentNotice', () => {
 
   test('#850: an explicitly disabled provider prints no inactive line but keeps unowned paths', () => {
     const root = registryFixture();
-    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'disabled', projection_apply: 'disabled' } }));
+    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'disabled' } }));
     const notice = collectAgentNotice(root, scoped => resolveCapabilityOwnership(root, undefined, scoped), { env: noticeEnv(root), run: noCheckpoint });
     expect(notice.content).toStartWith('[ArchitectureDebt] 1 unowned changed path\n');
     expect(notice.content).not.toContain('[Architecture]');
@@ -639,7 +621,7 @@ describe('AgentNotice', () => {
     rmSync(join(root, 'home/.repo-harness/config.json'));
     const missing = collectAgentNotice(root, () => ownership, { env: noticeEnv(root), run: noCheckpoint });
     expect(missing.content).toBe(`[Architecture] inactive: global architecture configuration is missing; run rh update. Run: ${STATUS}`);
-    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'manual' } }));
+    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'archctx' } }));
     const catalog = ERROR_CATALOG.AC_MODEL_ADOPTION_REQUIRED;
     const error = { ...catalog, message: 'adopt the model', reasonCode: 'model-missing' };
     const refused = collectAgentNotice(root, () => ownership, {
@@ -771,87 +753,22 @@ describe('AgentNotice', () => {
     expect(inactive.content).toBe(`[Architecture] inactive: ${NO_MODEL}. Run: ${STATUS}`);
     expect(inactive.diagnostics).toContain('refs/heads/absent');
     expect(existsSync(join(root, '.ai/harness/state/agent-notice'))).toBe(false);
-    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'disabled', projection_apply: 'disabled' } }));
+    fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'disabled' } }));
     const disabled = collectAgentNotice(root, broken, { env: noticeEnv(root), run: noCheckpoint });
     expect(disabled.content).toBeUndefined();
     expect(disabled.systemMessage).toBeUndefined();
     expect(disabled.diagnostics).toContain('refs/heads/absent');
   });
 
-  test('archimap: a model change without a map refresh prints once per trigger set while archctx is inactive', () => {
-    const root = registryFixture();
-    adoptArchimap(root);
-    touchRegistry(root);
-    const options = { env: noticeEnv(root), run: noCheckpoint };
-    const ownership = (scoped: ArchctxProviderOptions) => resolveCapabilityOwnership(root, undefined, scoped);
-    const first = collectAgentNotice(root, ownership, options);
-    expect(first.diagnostics).toBeUndefined();
-    expect(first.content).toStartWith(`[Architecture] inactive: ${NO_MODEL}. Run: ${STATUS}\n`);
-    expect(first.content).toEndWith([ARCHIMAP_HEADER, '- .ai/context/capabilities.json', ARCHIMAP_FOOTER].join('\n'));
-    expect(first.systemMessage).toEndWith(`\n${ARCHIMAP_MESSAGE}`);
-    expect(existsSync(join(root, ARCHIMAP_MARKER))).toBe(true);
-    expect(collectAgentNotice(root, ownership, options)).toEqual({});
-    // A new trigger set prints again, bounded to three rows with an exact overflow count.
-    for (const name of ['a', 'b', 'c', 'd']) fixtureWrite(root, `.archcontext/model/nodes/${name}.yaml`, '{}\n');
-    const second = collectAgentNotice(root, ownership, options).content!;
-    expect(second).toEndWith([
-      ARCHIMAP_HEADER, '- .ai/context/capabilities.json', '- .archcontext/model/nodes/a.yaml', '- .archcontext/model/nodes/b.yaml',
-      '(+2 more architecture model paths)', ARCHIMAP_FOOTER,
-    ].join('\n'));
-    expect(second).not.toContain('[Architecture] inactive');
-    expect(collectAgentNotice(root, ownership, options).content ?? '').not.toContain('[Archimap]');
-  });
-
-  test('archimap: no notice without a map file or when the branch also changed the map', () => {
-    const root = registryFixture();
-    touchRegistry(root);
-    const options = { env: noticeEnv(root), run: noCheckpoint };
-    const ownership = (scoped: ArchctxProviderOptions) => resolveCapabilityOwnership(root, undefined, scoped);
-    const absent = collectAgentNotice(root, ownership, options);
-    expect(absent.content).not.toContain('[Archimap]');
-    expect(absent.systemMessage).not.toContain('Archimap');
-    // The untracked map is a change on this branch.
-    fixtureWrite(root, ARCHIMAP, '<!doctype html><title>Map</title>\n');
-    expect(collectAgentNotice(root, ownership, options)).toEqual({});
-    expect(existsSync(join(root, ARCHIMAP_MARKER))).toBe(false);
-  });
-
-  test('archimap: an active loop prints the map line beside the debt, and a disabled provider keeps it', () => {
-    const root = fixture();
-    adoptArchimap(root);
-    fixtureWrite(root, '.ai/context/capabilities.json', '{}\n');
-    const notice = collectAgentNotice(root, () => noticeOwnership(root), { env: noticeEnv(root) });
-    expect(notice.diagnostics).toBeUndefined();
-    expect(notice.content).toStartWith(`[ArchitectureDebt] 1 new in ${NOTICE_CAPABILITY}\n`);
-    expect(notice.content).toEndWith([ARCHIMAP_HEADER, '- .ai/context/capabilities.json', ARCHIMAP_FOOTER].join('\n'));
-    const disabled = registryFixture();
-    adoptArchimap(disabled);
-    touchRegistry(disabled);
-    fixtureWrite(disabled, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'disabled', projection_apply: 'disabled' } }));
-    const quiet = collectAgentNotice(disabled, scoped => resolveCapabilityOwnership(disabled, undefined, scoped), { env: noticeEnv(disabled), run: noCheckpoint });
-    expect(quiet.content).not.toContain('[Architecture]');
-    expect(quiet.content).toEndWith(ARCHIMAP_FOOTER);
-    expect(quiet.systemMessage).toContain(ARCHIMAP_MESSAGE);
-  });
-
-  test('archimap: an archctx ownership timeout in archcontext mode keeps the map line and gives only a diagnostic for the timeout', () => {
+  test('existing old archimap does not require regeneration when the model changes', () => {
     const root = fixture();
     adoptArchimap(root);
     fixtureWrite(root, '.archcontext/model/nodes/extra.yaml', '{}\n');
     const options = { env: noticeEnv(root), run: timedOut };
-    const ownership = (scoped: ArchctxProviderOptions) => resolveCapabilityOwnership(root, undefined, scoped);
-    const failed = collectAgentNotice(root, ownership, options);
-    // #2491: a resolve timeout is a notice-path timeout, so it gives no block and its diagnostic names no command.
-    expect(failed.content).toBe([ARCHIMAP_HEADER, '- .archcontext/model/nodes/extra.yaml', ARCHIMAP_FOOTER].join('\n'));
-    expect(failed.systemMessage).toBe(ARCHIMAP_MESSAGE);
-    expect(failed.diagnostics).toBe(`${NOTICE_TIMEOUT}\n`);
-    // #1429: the ownership reader still asks for a retry, not an update.
-    expect(() => ownership(options)).toThrow('ARCHCONTEXT_RESOLVE_TIMEOUT: archctx resolve timed out; the architecture notice is skipped for this turn; fix: rh doctor --json');
-    expect(existsSync(join(root, ARCHIMAP_MARKER))).toBe(true);
-    // The map line has its own marker, so the repeated failure prints neither line again.
-    const repeated = collectAgentNotice(root, ownership, options);
-    expect(repeated.content).toBeUndefined();
-    expect(repeated.diagnostics).toBe(`${NOTICE_TIMEOUT}\n`);
+    const result = collectAgentNotice(root, scoped => resolveCapabilityOwnership(root, undefined, scoped), options);
+    expect(result.content).toBeUndefined();
+    expect(result.diagnostics).toBe(`${NOTICE_TIMEOUT}\n`);
+    expect(existsSync(join(root, ARCHIMAP_MARKER))).toBe(false);
   });
 
   test('#1429: only a package-local archctx mismatch tells the ownership reader to update', () => {
@@ -860,26 +777,6 @@ describe('AgentNotice', () => {
     const options = { env: noticeEnv(root), consumerRoot: join(root, 'home/consumer') };
     expect(() => resolveCapabilityOwnership(root, undefined, options))
       .toThrow(/^capability_ownership:unavailable ARCHCONTEXT_RESOLVE_FAILED: RH_ARCHCTX_PACKAGE_MISMATCH: .*; fix: rh update$/);
-  });
-
-  test('archimap: a failed shared diff is one diagnostic and keeps the setup line; no review base prints nothing', () => {
-    const root = registryFixture();
-    adoptArchimap(root);
-    touchRegistry(root);
-    const broken = () => ({ review_base: 'refs/heads/absent', capability_ids: [], capabilities: [], unowned_paths: ['packages/new-core/index.ts'] });
-    const failed = collectAgentNotice(root, broken, { env: noticeEnv(root), run: noCheckpoint });
-    expect(failed.content).toBe(`[Architecture] inactive: ${NO_MODEL}. Run: ${STATUS}`);
-    expect(failed.diagnostics!.trim().split('\n')).toHaveLength(1);
-    // The archimap check alone reads the diff and reports its own failure.
-    const alone = collectAgentNotice(root, () => ({ ...broken(), unowned_paths: [] }), { env: noticeEnv(root), run: noCheckpoint });
-    expect(alone.content).toBeUndefined();
-    expect(alone.diagnostics).toContain('refs/heads/absent');
-    const unbased = collectAgentNotice(root, () => ({ ...broken(), review_base: null }), { env: noticeEnv(root), run: noCheckpoint });
-    expect(unbased).toEqual({});
-    expect(existsSync(join(root, ARCHIMAP_MARKER))).toBe(false);
-    // Without the map the unowned filter reads the same diff, so the shared failure is not repeated.
-    rmSync(join(root, ARCHIMAP));
-    expect(collectAgentNotice(root, broken, { env: noticeEnv(root), run: noCheckpoint }).diagnostics).toBe(failed.diagnostics);
   });
 
   test('SessionStart prepare and checkpoint strip inherited ARCHCONTEXT_LOCAL_STORE_PATH, ARCHCONTEXT_STATE_DIR, and ARCHCONTEXT_CODE_FACTS_STORE_PATH so unrelated SQLite and user files stay untouched', () => {

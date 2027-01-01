@@ -1,11 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { ArchctxClientError, decodeDocsAnchorsReport, decodeProjectionCheckFreshness } from '../../src/core/architecture/projection';
+import { ArchctxClientError, decodeDocsAnchorsReport } from '../../src/core/architecture/projection';
 import { ArchitectureModelReader } from '../../src/effects/architecture/model-reader';
-import { generatedSummaryState, moduleGraph, type ModelNode } from '../../src/core/architecture/module-view';
+import { moduleGraph, type ModelNode } from '../../src/core/architecture/module-view';
 import { decodeArchitectureModuleDetail } from '../../src/core/operator/architecture';
-import { projectionResultReceiptDigest } from 'archctx-contracts';
 import { sha256Hex } from '../../src/core/evidence/sha256';
 import type { JsonValue } from '../../src/core/evidence/types';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
@@ -14,7 +13,7 @@ import { extractIssueReviewSections, renderReviewInputDocument, reviewInputRelat
 import { redactReviewInputText } from '../../src/core/security/review-input-redaction';
 import { containsSecret, replaceSecrets } from '../../src/core/security/secret-patterns';
 import { applyRedactionSpans } from '../../src/core/security/secret-text-utils';
-import { MODULE_DOC, MODULE_FLOW, MODULE_ID, MODULE_NODE, fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository, projectionCheckResult } from '../helpers/module-repository';
+import { MODULE_DOC, MODULE_FLOW, MODULE_ID, MODULE_NODE, fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository } from '../helpers/module-repository';
 import { assertLinearRedactionScaling } from '../helpers/redaction-scaling';
 
 // Fits the instructions and shard header while the fixtures still need several shards.
@@ -24,16 +23,16 @@ function repo(options: Parameters<typeof moduleRepository>[0] = {}): string { co
 afterEach(() => { roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })); });
 
 describe('committed module review prompt', () => {
-  test('reads schema-valid facts, real flow evidence, section 3 and document metadata deterministically', () => {
+  test('reads schema-valid facts, real flow evidence, canonical contract and document metadata deterministically', () => {
     const root = repo();
     const first = new ArchitectureModelReader(root).reviewPrompt(MODULE_ID);
     const second = new ArchitectureModelReader(root).reviewPrompt(MODULE_ID);
     expect(second).toEqual(first);
-    expect(first.schema_version).toBe('repo-harness.module-review-prompt.v1');
+    expect(first.schema_version).toBe('repo-harness.module-review-prompt.v2');
     expect(first.prompt).toContain('sourceSymbol'); expect(first.prompt).toContain('Keep one model authority.');
     expect(first.prompt).not.toContain('Private plan body'); expect(first.prompt).not.toContain('Not part of section 3.');
     expect(first.prompt).not.toContain(root); expect(first.worktree_dirty_paths).toEqual([]); expect(first.dirty_content_sha256).toBeNull();
-    expect(new ArchitectureModelReader(root).list().modules[0].state).toEqual({ model_valid: 'valid', generated_summary: 'unknown', section3: 'present' });
+    expect(new ArchitectureModelReader(root).list().modules[0].state).toEqual({ model_valid: 'valid' });
     const { shard, prompt, digest, ...metadata } = first;
     // JSON round trip gives the canonicalizer its JSON-value input contract.
     expect(digest).toBe(sha256Hex(canonicalize(JSON.parse(JSON.stringify(metadata)) as JsonValue)));
@@ -60,27 +59,29 @@ describe('committed module review prompt', () => {
   test('binds source hashes and sizes to the committed export inputs', () => {
     const root = repo(), reader = new ArchitectureModelReader(root), packet = reader.reviewPrompt(MODULE_ID);
     const model = packet.sources.filter(source => source.path.startsWith('.archcontext/model/'));
-    for (const source of packet.sources.filter(source => source.path.startsWith('.archcontext/') || source.path === MODULE_DOC)) {
+    for (const source of packet.sources.filter(source => source.path.startsWith('.archcontext/') || source.path === 'AGENTS.md')) {
       const bytes = readFileSync(join(root, source.path));
       expect(source).toMatchObject({ bytes: bytes.length, sha256: sha256Hex(bytes) });
     }
     expect(packet.model_sha256).toBe(sha256Hex(canonicalize(model.map(({ path, sha256 }) => ({ path, sha256 })))));
-    expect(packet.doc_sha256).toBe(sha256Hex(readFileSync(join(root, MODULE_DOC))));
+    expect(packet.input_digest).toMatch(/^sha256:[0-9a-f]{64}$/); expect(packet.sources.some(source => source.path === MODULE_DOC)).toBe(false);
     expect(reader.detail(MODULE_ID).state.model_valid).toBe('valid');
   });
-  test('fails on a missing capability; missing module doc and empty section 3 are pending', () => {
-    const root = repo({ section3: '' });
-    expect(() => new ArchitectureModelReader(root).reviewPrompt('capability.test.missing')).toThrow('capability_not_found');
-    expect(new ArchitectureModelReader(root).reviewPrompt(MODULE_ID).prompt).toContain('§3 pending');
-    fixtureGit(root, ['rm', MODULE_DOC]); fixtureCommit(root);
-    const prompt = new ArchitectureModelReader(root).reviewPrompt(MODULE_ID);
-    expect(prompt.doc_sha256).toBeNull(); expect(prompt.prompt).toContain('§3 pending');
+  test('fails on a missing capability; absent or malformed historical module docs do not change model input', () => {
+    const root = repo(), reader = new ArchitectureModelReader(root), before = reader.reviewPrompt(MODULE_ID);
+    expect(() => reader.reviewPrompt('capability.test.missing')).toThrow('capability_not_found');
+    fixtureWrite(root, MODULE_DOC, '## Invalid stale prose');
+    expect(new ArchitectureModelReader(root).reviewPrompt(MODULE_ID)).toEqual(before);
+    fixtureGit(root, ['rm', '-f', MODULE_DOC]); fixtureCommit(root);
+    const after = new ArchitectureModelReader(root).reviewPrompt(MODULE_ID);
+    expect(after.input_digest).toBe(before.input_digest); expect(after.model_sha256).toBe(before.model_sha256);
+    expect(after.sources).toEqual(before.sources);
   });
   test('keeps dirty bytes out of prompt content and changes digest on same-path edits', () => {
     const root = repo(), clean = new ArchitectureModelReader(root).reviewPrompt(MODULE_ID);
     fixtureWrite(root, MODULE_DOC, 'Dirty human content.\n'); fixtureWrite(root, 'src/module/new.ts', 'first');
     const dirty = new ArchitectureModelReader(root).reviewPrompt(MODULE_ID);
-    expect(dirty.worktree_dirty_paths).toEqual([MODULE_DOC, 'src/module/new.ts']);
+    expect(dirty.worktree_dirty_paths).toEqual(['src/module/new.ts']);
     expect(dirty.prompt).toContain('Keep one model authority.'); expect(dirty.prompt).not.toContain('Dirty human content.');
     expect(dirty.digest).not.toBe(clean.digest); expect(dirty.dirty_content_sha256).not.toBeNull();
     fixtureWrite(root, 'src/module/new.ts', 'second');
@@ -104,7 +105,7 @@ describe('committed module review prompt', () => {
     expect(second.packet.dirty_content_sha256).not.toBe(first.packet.dirty_content_sha256);
     expect(second.packet.digest).not.toBe(first.packet.digest);
     expect(second.packet.model_sha256).toBe(first.packet.model_sha256);
-    expect(second.packet.doc_sha256).toBe(first.packet.doc_sha256);
+    expect(second.packet.input_digest).toBe(first.packet.input_digest);
     for (const packet of [first.packet, second.packet]) {
       expect(packet.prompt).not.toContain('staged first'); expect(packet.prompt).not.toContain('staged second');
       expect(packet.prompt).not.toContain('fixed worktree bytes');
@@ -153,9 +154,9 @@ describe('committed module review prompt', () => {
     }
   });
   test('oversize UTF-8 content is complete across bounded shards with one digest and instructions only at the end', () => {
-    const root = repo({ section3: '决策🙂'.repeat(5000), budget: SHARD_BUDGET_BYTES }), reader = new ArchitectureModelReader(root);
+    const root = repo({ contractText: '决策🙂'.repeat(5000), budget: SHARD_BUDGET_BYTES }), reader = new ArchitectureModelReader(root);
     const first = reader.reviewPrompt(MODULE_ID), packets = Array.from({ length: first.shard.count }, (_, index) => reader.reviewPrompt(MODULE_ID, { shard: index + 1 }));
-    expect(first.budget.incomplete).toBe(true); expect(first.budget.omitted_sections).toContain('section3');
+    expect(first.budget.incomplete).toBe(true); expect(first.budget.omitted_sections).toContain('contracts');
     expect(packets.length).toBeGreaterThan(1);
     let full = '';
     for (const packet of packets) {
@@ -170,7 +171,7 @@ describe('committed module review prompt', () => {
     expect(() => reader.reviewPrompt(MODULE_ID, { shard: packets.length + 1 })).toThrow('shard_out_of_range');
   });
   test('every multi-shard boundary lists deferred sections, including instructions', () => {
-    const root = repo({ section3: 'x'.repeat(560), budget: SHARD_BUDGET_BYTES });
+    const root = repo({ contractText: 'x'.repeat(560), budget: SHARD_BUDGET_BYTES });
     const reader = new ArchitectureModelReader(root), first = reader.reviewPrompt(MODULE_ID);
     expect(first.shard.count).toBeGreaterThan(1);
     expect(first.budget.omitted_sections.length).toBeGreaterThan(0);
@@ -189,11 +190,11 @@ describe('committed module review prompt', () => {
     expect(() => new ArchitectureModelReader(root)).toThrow('path_escape'); fixtureCommit(root);
     expect(() => new ArchitectureModelReader(root)).toThrow('path_escape');
   });
-  test('rejects secrets in committed section 3 and diff but accepts tokens: null', () => {
+  test('rejects secrets in committed contract and diff but accepts tokens: null', () => {
     for (const section3 of ['sk-'+ 'A'.repeat(25), 'https://hooks.slack.com/services/TTEST/BTEST/fake-secret', 'https://user:pass@example.invalid/db']) {
-      expect(() => new ArchitectureModelReader(repo({ section3 })).reviewPrompt(MODULE_ID)).toThrow('secret_detected');
+      expect(() => new ArchitectureModelReader(repo({ contractText: section3 })).reviewPrompt(MODULE_ID)).toThrow('secret_detected');
     }
-    const root = repo({ section3: 'tokens: null\nTOKEN: null\nSECRET: none\nPASSWORD: ""' });
+    const root = repo({ contractText: 'tokens: null\nTOKEN: null\nSECRET: none\nPASSWORD: ""' });
     const reader = new ArchitectureModelReader(root), base = reader.commit;
     expect(reader.reviewPrompt(MODULE_ID).prompt).toContain('tokens: null');
     fixtureWrite(root, 'src/module/read.ts', '// ghp_'+'A'.repeat(25)); const head = fixtureCommit(root);
@@ -238,7 +239,7 @@ describe('committed module review prompt', () => {
   });
   test('refreshes HEAD and manifest budget in each new reader', () => {
     const root = repo(), before = new ArchitectureModelReader(root).reviewPrompt(MODULE_ID);
-    fixtureWrite(root, MODULE_DOC, '## 3. Decisions\nNew committed decision.\n');
+    fixtureWrite(root, 'AGENTS.md', 'New committed decision.\n');
     fixtureWrite(root, '.archcontext/manifest.yaml', fixtureYaml({ ...JSON.parse(readFileSync(join(root, '.archcontext/manifest.yaml'), 'utf8')), runtime: { contextBudgetBytes: 3000 } })); fixtureCommit(root);
     const after = new ArchitectureModelReader(root).reviewPrompt(MODULE_ID);
     expect(after.commit).not.toBe(before.commit); expect(after.budget.input_cap_bytes).toBe(3000); expect(after.prompt).toContain('New committed decision.');
@@ -401,43 +402,16 @@ function moduleNode(root: string): Record<string, unknown> & { source: Record<st
 }
 const anchorsReport = (findingPath = 'src/module/read.ts') => ({
   schemaVersion: 'archcontext.docs-anchors/v2', profile: 'repo-harness/v1', codeFacts: { availability: 'unavailable', reasonCode: 'index-missing' },
-  summary: { nodes: 2, documents: 1, citations: 3, findings: 2, unchecked: 0, byKind: { 'line-moved': 0, 'line-out-of-range': 1, 'missing-path': 1, 'missing-symbol': 0, 'unknown-selector': 0 } },
+  summary: { nodes: 2, documents: 1, citations: 3, findings: 3, unchecked: 0, byKind: { 'line-moved': 0, 'line-out-of-range': 1, 'missing-path': 2, 'missing-symbol': 0, 'unknown-selector': 0 } },
   nodes: [
     { nodeId: 'capability.other.module', citationCount: 1, findings: [{ kind: 'missing-path', origin: { kind: 'node-summary' }, citation: { text: 'gone/other.ts', path: 'gone/other.ts' } }], unchecked: [] },
     { nodeId: MODULE_ID, documentPath: MODULE_DOC, citationCount: 2,
-      findings: [{ kind: 'line-out-of-range', origin: { kind: 'document', path: MODULE_DOC, line: 5 }, citation: { text: `${findingPath}:99`, path: findingPath, line: 99 }, lineCount: 1 }], unchecked: [] },
+      findings: [{ kind: 'line-out-of-range', origin: { kind: 'node-summary' }, citation: { text: `${findingPath}:99`, path: findingPath, line: 99 }, lineCount: 1 }, { kind: 'missing-path', origin: { kind: 'document', path: MODULE_DOC, line: 9 }, citation: { text: 'old-doc-only.ts', path: 'old-doc-only.ts' } }], unchecked: [] },
   ],
 });
 
 describe('issue 677 architecture readers', () => {
-  test('generated_summary comes from a projection check for HEAD and stays unknown without one', () => {
-    const root = repo(), reader = new ArchitectureModelReader(root);
-    expect(reader.list().modules[0].state.generated_summary).toBe('unknown');
-    const stale = decodeProjectionCheckFreshness(projectionCheckResult(reader.commit, [MODULE_DOC]));
-    const fresh = decodeProjectionCheckFreshness(projectionCheckResult(reader.commit, []));
-    // A stale target on another path, such as a shared agent-context file, leaves the module fresh.
-    expect(reader.list({ freshness: decodeProjectionCheckFreshness(projectionCheckResult(reader.commit, ['AGENTS.md'])) }).modules[0].state.generated_summary).toBe('fresh');
-    // A manifest-only difference still compared every target output, so the module is fresh.
-    const manifestOnly = decodeProjectionCheckFreshness(projectionCheckResult(reader.commit, [], ['projection-manifest-changed']));
-    expect(reader.detail(MODULE_ID, { freshness: manifestOnly }).state.generated_summary).toBe('fresh');
-    expect(reader.list({ freshness: stale }).modules[0].state.generated_summary).toBe('stale');
-    expect(reader.detail(MODULE_ID, { freshness: fresh }).state.generated_summary).toBe('fresh');
-    expect(reader.reviewPrompt(MODULE_ID, { freshness: stale }).prompt).toContain('"generated_summary":"stale"');
-    expect(reader.reviewPrompt(MODULE_ID).prompt).toContain('"generated_summary":"unknown"');
-    // A check that failed for a reason that is not per target proves no module fresh.
-    const incomplete = decodeProjectionCheckFreshness(projectionCheckResult(reader.commit, [], ['projection-manifest-missing']));
-    expect(generatedSummaryState(incomplete, MODULE_DOC)).toBe('unknown');
-    // A result without freshness keeps a valid receipt digest, so only the missing field fails.
-    const { freshness: _freshness, receiptDigest: _digest, ...withoutFreshness } = projectionCheckResult(reader.commit, []);
-    expect(() => decodeProjectionCheckFreshness({ ...withoutFreshness, receiptDigest: projectionResultReceiptDigest(withoutFreshness) })).toThrow('no freshness');
-    // An uncommitted model edit keeps HEAD, so the check still applies; a new commit does not.
-    const node = moduleNode(root); node.summary = 'Uncommitted summary.'; fixtureWrite(root, MODULE_NODE, fixtureYaml(node));
-    expect(new ArchitectureModelReader(root).list({ freshness: stale }).modules[0].state.generated_summary).toBe('stale');
-    fixtureCommit(root);
-    expect(() => new ArchitectureModelReader(root).list({ freshness: stale })).toThrow('projection_check_commit_mismatch');
-  });
-
-  test('the prompt carries notes, source footprint, components and an optional backlog; uncommitted text stays out', () => {
+  test('the prompt carries notes, source footprint, components and current model facts; historical prose stays out', () => {
     const root = repo();
     const node = moduleNode(root);
     node.notes = ['Readers never write.'];
@@ -453,13 +427,13 @@ describe('issue 677 architecture readers', () => {
     expect(detail.module.components).toEqual([{ id: 'component.module.core', kind: 'component', name: 'Module Core', summary: 'Project facts.', source: { include: [], exclude: [] } }]);
     expect(decodeArchitectureModuleDetail(detail)).toEqual(detail);
     const packet = next.reviewPrompt(MODULE_ID);
-    expect(packet.prompt).toContain('\n\nBACKLOG\n- Split the committed reader.');
+    expect(packet.prompt).not.toContain('Split the committed reader.');
     expect(packet.prompt).toContain('Readers never write.'); expect(packet.prompt).toContain('src/module/generated/**'); expect(packet.prompt).toContain('Project facts.');
     expect(packet.prompt).not.toContain('Old.');
     fixtureWrite(root, MODULE_DOC, '## Optimization Backlog\n- Uncommitted backlog item.\n');
     const dirty = new ArchitectureModelReader(root).reviewPrompt(MODULE_ID);
-    expect(dirty.prompt).toContain('Split the committed reader.'); expect(dirty.prompt).not.toContain('Uncommitted backlog item.');
-    expect(dirty.worktree_dirty_paths).toEqual([MODULE_DOC]);
+    expect(dirty.prompt).not.toContain('Split the committed reader.'); expect(dirty.prompt).not.toContain('Uncommitted backlog item.');
+    expect(dirty.worktree_dirty_paths).toEqual([]);
   });
 
   test('a docs anchors report adds the module stale citations only', () => {
@@ -469,7 +443,7 @@ describe('issue 677 architecture readers', () => {
     expect(plain.prompt).not.toContain('\n\nSTALE CITATIONS\n'); expect(plain.sources.map(source => source.path)).not.toContain('anchors');
     const packet = reader.reviewPrompt(MODULE_ID, { anchors: report });
     expect(packet.prompt).toContain('\n\nSTALE CITATIONS\n'); expect(packet.prompt).toContain('src/module/read.ts:99');
-    expect(packet.prompt).not.toContain('gone/other.ts');
+    expect(packet.prompt).not.toContain('gone/other.ts'); expect(packet.prompt).not.toContain('old-doc-only.ts');
     expect(packet.sources.find(source => source.path === 'anchors')).toMatchObject({ class: 'optional', disposition: 'included' });
     expect(packet.digest).not.toBe(plain.digest);
     expect(reader.reviewPrompt(MODULE_ID, { anchors: decodeDocsAnchorsReport(anchorsReport('src/module/core.ts')) }).digest).not.toBe(packet.digest);
@@ -477,7 +451,7 @@ describe('issue 677 architecture readers', () => {
     // Uncommitted document edits do not change the report the caller supplied.
     fixtureWrite(root, MODULE_DOC, '## 3. Decisions\nDirty.\n');
     const dirty = new ArchitectureModelReader(root).reviewPrompt(MODULE_ID, { anchors: report });
-    expect(dirty.prompt).toContain('src/module/read.ts:99'); expect(dirty.worktree_dirty_paths).toEqual([MODULE_DOC]);
+    expect(dirty.prompt).toContain('src/module/read.ts:99'); expect(dirty.worktree_dirty_paths).toEqual([]);
   });
 
   test('every schema node kind is accepted and relations stay directed', () => {
@@ -506,9 +480,9 @@ describe('issue 677 architecture readers', () => {
     const reader = new ArchitectureModelReader(root);
     expect(reader.list().modules[0].state.model_valid).toBe('valid');
     expect(reader.reviewPrompt(MODULE_ID).capability_id).toBe(MODULE_ID);
-    expect(reader.detail(MODULE_ID).linked_docs.map(doc => doc.path)).toEqual(['plans/plan-test.md']);
+    expect(reader.detail(MODULE_ID).linked_docs.map(doc => doc.path)).toEqual(['AGENTS.md', 'CLAUDE.md', 'plans/plan-test.md']);
     fixtureWrite(root, 'plans/plan-c\\d.md', `> **Capability ID**: ${MODULE_ID}\n> **Status**: Draft\n`);
-    expect(new ArchitectureModelReader(root).detail(MODULE_ID).linked_docs).toHaveLength(1);
+    expect(new ArchitectureModelReader(root).detail(MODULE_ID).linked_docs).toHaveLength(3);
     fixtureCommit(root);
     expect(() => new ArchitectureModelReader(root).detail(MODULE_ID)).toThrow('path_invalid');
   });

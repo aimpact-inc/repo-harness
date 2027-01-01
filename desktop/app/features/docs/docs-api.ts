@@ -312,17 +312,8 @@ export function detectArtifactBaseline(
   path: string,
   text: string,
 ): { readonly commit: string | null; readonly generatedAt: string | null } {
-  if (/\.html?$/iu.test(path)) {
-    const metaMatch =
-      /<script[^>]*id=["']archimap-meta["'][^>]*>([\s\S]*?)<\/script>/iu.exec(text);
-    const body = metaMatch ? metaMatch[1]! : text;
-    const baseMatch = /"base"\s*:\s*"([0-9a-f]{7,64})"/iu.exec(body);
-    const genMatch = /"generated"\s*:\s*"(\d{4}-\d{2}-\d{2})"/iu.exec(body);
-    return {
-      commit: baseMatch ? baseMatch[1]!.toLowerCase() : null,
-      generatedAt: genMatch ? genMatch[1]! : null,
-    };
-  }
+  // HTML is an opaque user artifact, not an architecture-model status source.
+  if (/\.html?$/iu.test(path)) return { commit: null, generatedAt: null };
   const mdBase =
     /(?:^|\n)\s*(?:[-*]\s*)?(?:\*\*Baseline\*\*|Baseline|base_commit)\s*:\s*`?(?:[A-Za-z0-9._/-]+@)?([0-9a-f]{7,64})`?/iu.exec(
       text.slice(0, 2000),
@@ -337,7 +328,7 @@ export function detectArtifactBaselineCommit(path: string, text: string): string
 /**
  * Flags a projected artifact as stale when its embedded baseline commit differs from the served
  * branch tip AND either no generation date is recorded or its generation date trails the branch
- * commit date by more than 7 days (avoiding false positives on the commit that writes the map).
+ * commit date by more than 7 days (avoiding false positives on the commit that writes the artifact).
  */
 export function isBaselineStale(
   baselineCommit: string | null,

@@ -439,8 +439,8 @@ describe("root rule invariants", () => {
   test("both host files name the architecture targets and skill", () => {
     for (const file of RULE_FILES) {
       const content = rootRules(file);
-      expect(content).toContain("`docs/architecture/archimap.html`");
-      expect(content).toContain("`docs/architecture/modules/`");
+      expect(content).toContain("`.archcontext/model/`");
+      expect(content).toContain("RH.app is the human architecture view");
       expect(content).toContain("`repo-harness-architecture`");
     }
   });
@@ -449,7 +449,7 @@ describe("root rule invariants", () => {
     for (const file of RULE_FILES) {
       const content = rootRules(file);
       expect(content).toContain("The owner keeps (owner, 2026-11-09, #2008; list narrowed 2026-11-16): credentials, tokens and secrets");
-      expect(content).toContain("Merge to main with no per-PR ask when the owner asks or rule (2) or (3) applies; a red `Required / CI` blocks it");
+      expect(content).toContain("Merge to main with no per-PR ask when the owner asks or rule (2) applies; a red `Required / CI` blocks it");
       expect(content).toContain("`publication.acceptance_merge` `off` on the PR base stops rule merges.");
       expect(content).toContain("A production deployment needs an explicit owner authorization for that deployment; no standing GO and no joint decision covers it.");
       expect(content).toContain("[Review by risk](docs/reference-configs/agentic-development-flow.md#review-by-risk)");

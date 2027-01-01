@@ -7,19 +7,19 @@ import {
   restrictedClaudeLaunchArgs,
 } from './restricted-claude-launch';
 
-export const ARCHITECTURE_DOCS_PROTOCOL = 1 as const;
+export const ARCHITECTURE_DOCS_PROTOCOL = 2 as const;
 export const ARCHITECTURE_DOCS_STATUS_KIND = 'architecture_docs_status' as const;
 export const ARCHITECTURE_DOCS_RUN_ACCEPTED_KIND = 'architecture_docs_run_accepted' as const;
 export const ARCHITECTURE_DOCS_RUN_VIEW_KIND = 'architecture_docs_run_view' as const;
 export const ARCHITECTURE_DOCS_MCP_SERVER = 'rh_arch_docs' as const;
 
-export const ARCHITECTURE_DOCS_ACTION_KINDS = ['bootstrap_model', 'sync_projection', 'refresh_docs'] as const;
+export const ARCHITECTURE_DOCS_ACTION_KINDS = ['bootstrap_model', 'refresh_docs'] as const;
 export type ArchitectureDocsActionKind = (typeof ARCHITECTURE_DOCS_ACTION_KINDS)[number];
 
-export const ARCHITECTURE_DOCS_RECOMMENDED_ACTIONS = [...ARCHITECTURE_DOCS_ACTION_KINDS, 'up_to_date'] as const;
+export const ARCHITECTURE_DOCS_RECOMMENDED_ACTIONS = ['bootstrap_model', 'refresh_docs', 'up_to_date'] as const;
 export type ArchitectureDocsRecommendedAction = (typeof ARCHITECTURE_DOCS_RECOMMENDED_ACTIONS)[number];
 
-export const ARCHITECTURE_DOCS_RUN_MODES = ['cli', 'agent'] as const;
+export const ARCHITECTURE_DOCS_RUN_MODES = ['agent'] as const;
 export type ArchitectureDocsRunMode = (typeof ARCHITECTURE_DOCS_RUN_MODES)[number];
 
 export const ARCHITECTURE_DOCS_RUN_STATES = ['running', 'completed', 'failed'] as const;
@@ -60,13 +60,11 @@ const SUMMARY_MAX_CHARS = 600;
 /** null: the check did not run or gave no answer. */
 export interface ArchitectureDocsStatusFacts {
   readonly adopted: boolean;
-  readonly projection_fresh: boolean | null;
-  readonly archimap_present: boolean;
-  readonly stale_anchors: number | null;
+  readonly model_valid: boolean | null;
   readonly unapplied_adrs: number | null;
 }
 
-export interface ArchitectureDocsStatusV1 extends ArchitectureDocsStatusFacts {
+export interface ArchitectureDocsStatusV2 extends ArchitectureDocsStatusFacts {
   readonly protocol: typeof ARCHITECTURE_DOCS_PROTOCOL;
   readonly kind: typeof ARCHITECTURE_DOCS_STATUS_KIND;
   readonly repository_id: string;
@@ -76,13 +74,13 @@ export interface ArchitectureDocsStatusV1 extends ArchitectureDocsStatusFacts {
   readonly active_run_id: string | null;
 }
 
-export interface ArchitectureDocsRunDispatchRequestV1 {
+export interface ArchitectureDocsRunDispatchRequestV2 {
   readonly repository_id: string;
   readonly action: ArchitectureDocsActionKind;
   readonly runtime: string | null;
 }
 
-export interface ArchitectureDocsRunAcceptedV1 {
+export interface ArchitectureDocsRunAcceptedV2 {
   readonly protocol: typeof ARCHITECTURE_DOCS_PROTOCOL;
   readonly kind: typeof ARCHITECTURE_DOCS_RUN_ACCEPTED_KIND;
   readonly run_id: string;
@@ -91,7 +89,7 @@ export interface ArchitectureDocsRunAcceptedV1 {
   readonly mode: ArchitectureDocsRunMode;
 }
 
-export interface ArchitectureDocsRunViewV1 {
+export interface ArchitectureDocsRunViewV2 {
   readonly protocol: typeof ARCHITECTURE_DOCS_PROTOCOL;
   readonly kind: typeof ARCHITECTURE_DOCS_RUN_VIEW_KIND;
   readonly run_id: string;
@@ -115,15 +113,10 @@ export function isArchitectureDocsRunId(value: unknown): value is string {
   return typeof value === 'string' && RUN_UUID_PATTERN.test(value);
 }
 
-export function architectureDocsModeForAction(action: ArchitectureDocsActionKind): ArchitectureDocsRunMode {
-  return action === 'sync_projection' ? 'cli' : 'agent';
-}
-
 export function recommendArchitectureDocsAction(facts: ArchitectureDocsStatusFacts): ArchitectureDocsRecommendedAction {
   if (!facts.adopted) return 'bootstrap_model';
-  if (!facts.archimap_present || (facts.stale_anchors ?? 0) > 0 || (facts.unapplied_adrs ?? 0) > 0) return 'refresh_docs';
-  // Only a full read is up to date. The CLI run seeds the index that a failed read can miss.
-  return facts.projection_fresh === true && facts.stale_anchors === 0 && facts.unapplied_adrs === 0 ? 'up_to_date' : 'sync_projection';
+  // A valid committed model and bound decisions are sufficient; old document output is not an authority.
+  return facts.model_valid === true && facts.unapplied_adrs === 0 ? 'up_to_date' : 'refresh_docs';
 }
 
 function exactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
@@ -139,7 +132,7 @@ function oneOf<T extends string>(values: readonly T[], value: unknown): value is
   return typeof value === 'string' && (values as readonly string[]).includes(value);
 }
 
-export function decodeArchitectureDocsStatus(value: unknown): ArchitectureDocsStatusV1 {
+export function decodeArchitectureDocsStatus(value: unknown): ArchitectureDocsStatusV2 {
   if (
     !isRecord(value)
     || !exactKeys(value, [
@@ -149,9 +142,7 @@ export function decodeArchitectureDocsStatus(value: unknown): ArchitectureDocsSt
       'head_sha',
       'delivery',
       'adopted',
-      'projection_fresh',
-      'archimap_present',
-      'stale_anchors',
+      'model_valid',
       'unapplied_adrs',
       'recommended_action',
       'active_run_id',
@@ -163,9 +154,7 @@ export function decodeArchitectureDocsStatus(value: unknown): ArchitectureDocsSt
     || !(value.head_sha === null || (typeof value.head_sha === 'string' && COMMIT_SHA_PATTERN.test(value.head_sha)))
     || !oneOf(ARCHITECTURE_DOCS_RUN_TARGETS, value.delivery)
     || typeof value.adopted !== 'boolean'
-    || !(value.projection_fresh === null || typeof value.projection_fresh === 'boolean')
-    || typeof value.archimap_present !== 'boolean'
-    || !(value.stale_anchors === null || nonNegativeInt(value.stale_anchors))
+    || !(value.model_valid === null || typeof value.model_valid === 'boolean')
     || !(value.unapplied_adrs === null || nonNegativeInt(value.unapplied_adrs))
     || !oneOf(ARCHITECTURE_DOCS_RECOMMENDED_ACTIONS, value.recommended_action)
     || !(value.active_run_id === null || isArchitectureDocsRunId(value.active_run_id))
@@ -179,16 +168,14 @@ export function decodeArchitectureDocsStatus(value: unknown): ArchitectureDocsSt
     head_sha: value.head_sha as string | null,
     delivery: value.delivery,
     adopted: value.adopted,
-    projection_fresh: value.projection_fresh as boolean | null,
-    archimap_present: value.archimap_present,
-    stale_anchors: value.stale_anchors,
+    model_valid: value.model_valid as boolean | null,
     unapplied_adrs: value.unapplied_adrs,
     recommended_action: value.recommended_action,
     active_run_id: value.active_run_id as string | null,
   });
 }
 
-export function decodeArchitectureDocsRunDispatchRequest(value: unknown): ArchitectureDocsRunDispatchRequestV1 {
+export function decodeArchitectureDocsRunDispatchRequest(value: unknown): ArchitectureDocsRunDispatchRequestV2 {
   if (!isRecord(value)) throw new Error('architecture_docs_request_invalid');
   const keys = Object.keys(value);
   if (keys.some(key => !['repository_id', 'action', 'runtime'].includes(key))) {
@@ -209,7 +196,7 @@ export function decodeArchitectureDocsRunDispatchRequest(value: unknown): Archit
   });
 }
 
-export function decodeArchitectureDocsRunAccepted(value: unknown): ArchitectureDocsRunAcceptedV1 {
+export function decodeArchitectureDocsRunAccepted(value: unknown): ArchitectureDocsRunAcceptedV2 {
   if (
     !isRecord(value)
     || !exactKeys(value, ['protocol', 'kind', 'run_id', 'repository_id', 'action', 'mode'])
@@ -233,7 +220,7 @@ export function decodeArchitectureDocsRunAccepted(value: unknown): ArchitectureD
   });
 }
 
-export function decodeArchitectureDocsRunView(value: unknown): ArchitectureDocsRunViewV1 {
+export function decodeArchitectureDocsRunView(value: unknown): ArchitectureDocsRunViewV2 {
   if (
     !isRecord(value)
     || !exactKeys(value, [
@@ -285,15 +272,12 @@ export function decodeArchitectureDocsRunView(value: unknown): ArchitectureDocsR
 
 export const ARCHITECTURE_DOCS_MCP_TOOLS = Object.freeze([
   `mcp__${ARCHITECTURE_DOCS_MCP_SERVER}__run_rh_arch`,
-  `mcp__${ARCHITECTURE_DOCS_MCP_SERVER}__run_archimap_measure`,
 ] as const);
 
 /**
- * I2: the session writes only the documents that archctx cannot write: the archimap, the human sections of the module
- * documents and the ADR front matter. The model changes through ChangeSets, which archctx validates.
+ * The only direct document writes are existing ADRs. Model changes go through validated ChangeSets.
  */
 const ARCHITECTURE_DOCS_ALLOWED_RULES = Object.freeze([
-  'Edit(./docs/architecture/**)',
   'Edit(./docs/adr/**)',
   ...ARCHITECTURE_DOCS_MCP_TOOLS,
 ] as const);
@@ -317,20 +301,15 @@ export function architectureDocsClaudeLaunchArgs(): readonly string[] {
 /** The archctx commands that the prompt names, each with its flags. Every other command and flag is refused. */
 const RH_ARCH_COMMANDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'index seed': ['--json'],
-  init: ['--json', '--model-only', '--infer', '--name'],
+  init: ['--json', '--infer', '--name'],
   'manifest plan': ['--json', '--id', '--decisions'],
   plan: ['--json', '--id', '--operations-file'],
   apply: ['--json', '--id', '--approved', '--expected-worktree-digest'],
   hash: ['--json', '--path'],
   validate: ['--json'],
-  'docs anchors': ['--json'],
-  'docs adopt': ['--json', '--profile'],
   'flows check': ['--json'],
-  'projection check': ['--json'],
-  'projection apply': ['--json'],
-  'projection adopt': ['--json', '--adoption-plan-id'],
 });
-const FLAGS_WITHOUT_VALUE: ReadonlySet<string> = new Set(['--json', '--model-only', '--infer', '--approved']);
+const FLAGS_WITHOUT_VALUE: ReadonlySet<string> = new Set(['--json', '--infer', '--approved']);
 
 export type ArchitectureDocsCommandRefusal = 'command_not_allowed' | 'argument_not_allowed' | 'path_outside_worktree';
 
@@ -368,10 +347,9 @@ export function sanitizeArchitectureDocsSummary(raw: string): string {
 
 export interface ArchitectureDocsPromptInput {
   readonly repositoryId: string;
-  readonly action: Exclude<ArchitectureDocsActionKind, 'sync_projection'>;
-  readonly staleAnchors: number | null;
+  readonly action: ArchitectureDocsActionKind;
+  readonly modelValid: boolean | null;
   readonly unappliedAdrs: number | null;
-  readonly archimapPresent: boolean;
   readonly existingAdrPaths: readonly string[];
   /** The JSON Schemas of a node, a relation and a flow, as archctx publishes them. */
   readonly schemas: Readonly<Record<'node' | 'relation' | 'flow', unknown>>;
@@ -382,14 +360,14 @@ export function renderArchitectureDocsAgentPrompt(input: ArchitectureDocsPromptI
     ? input.existingAdrPaths.slice(0, 32).map(path => JSON.stringify(path)).join(', ')
     : 'none';
   const lines = [
-    `Maintain architecture documentation and model artifacts for repository ${input.repositoryId} in this isolated worktree.`,
-    `Action: ${input.action}. Status facts: archimapPresent=${String(input.archimapPresent)}, staleAnchors=${input.staleAnchors ?? 'unknown'}, unappliedAdrs=${input.unappliedAdrs ?? 'unknown'}.`,
+    `Maintain the canonical architecture model for repository ${input.repositoryId} in this isolated worktree.`,
+    `Action: ${input.action}. Status facts: modelValid=${input.modelValid ?? 'unknown'}, unappliedAdrs=${input.unappliedAdrs ?? 'unknown'}.`,
     `Existing ADR files: ${adrList}.`,
     'HARD RULES:',
-    '- Use only the served tools `run_rh_arch` and `run_archimap_measure` for CLI commands (never run bare `archctx` and never call Bash).',
+    '- Use only the served tool `run_rh_arch` for CLI commands (never run bare `archctx` and never call Bash).',
     '- NEVER invent or create new ADR files from source code. Only normalize frontmatter (`archcontext.adr/v1`) and populate accurate `appliesTo` node IDs on existing ADR files listed above.',
-    '- Edit and Write work only under `docs/architecture/` and `docs/adr/`. Change every file under `.archcontext/` through a ChangeSet.',
-    '- Never hand-edit generated regions marked by ArchContext; update them through `run_rh_arch` (`projection adopt` or `projection apply`).',
+    '- Edit and Write work only under `docs/adr/`. Change every file under `.archcontext/` through a ChangeSet.',
+    '- Do not generate or modify static architecture documents or maps. The App reads the canonical model.',
     'HOW TO CHANGE THE MODEL:',
     '- Plan one ChangeSet at a time: `["arch", "plan", "--id", "changeset.<name>", "--operations-file", "-", "--json"]`, with the operations in the `operations` argument of `run_rh_arch`. An operation is `{"op":"create_entity"|"update_entity_fields"|"delete_entity","path":".archcontext/model/nodes/<id>.yaml","expectedHash":"missing" or the hash,"body":"<the complete YAML document>"}`; a delete has no body. Relations are in `.archcontext/model/relations/`, flows in `.archcontext/model/flows/`.',
     '- Read the hash of an existing file with `["arch", "hash", "--path", "<file>"]`.',
@@ -401,17 +379,16 @@ export function renderArchitectureDocsAgentPrompt(input: ArchitectureDocsPromptI
     '1. Call `run_rh_arch` with `["arch", "index", "seed", "--json"]`.',
     ...(input.action === 'bootstrap_model'
       ? [
-          '2. If `.archcontext/manifest.yaml` is missing, call `run_rh_arch` with `["arch", "init", "--model-only", "--name", "' + input.repositoryId + '"]`.',
+          '2. If `.archcontext/manifest.yaml` is missing, call `run_rh_arch` with `["arch", "init", "--name", "' + input.repositoryId + '"]`.',
           ...(input.existingAdrPaths.length > 0
             ? ['   Bind `docs/adr` in `.archcontext/manifest.yaml` with `["arch", "manifest", "plan", "--id", "changeset.manifest.decisions", "--decisions", "docs/adr"]` and `apply`, then normalize existing ADR frontmatter and accurate `appliesTo` node IDs without creating any new ADR files.']
             : []),
-          '   Author semantic capabilities, layers, components, relations, and P1/P2 flows with ChangeSets, then generate module documents via `["arch", "projection", "apply", "--json"]` (or preview `["arch", "docs", "adopt", "--profile", "repo-harness/v1"]` and `["arch", "projection", "adopt", "--json", "--adoption-plan-id", "<id>"]`).',
+          '   Author semantic capabilities, layers, components, relations, and P1/P2 flows with ChangeSets, backed by current source and contract evidence.',
         ]
       : [
-          '2. Run `["arch", "docs", "anchors", "--json"]` and `["arch", "flows", "check", "--json"]`. Repair stale citations in human sections of `docs/architecture/modules/**/*.md`, repair unapplied or dangling `appliesTo` references on existing `docs/adr/ADR-*.md` (never create new ADRs), and run `["arch", "projection", "apply", "--json"]`.',
+          '2. Run model validation and `["arch", "flows", "check", "--json"]`. Trace source and contracts; repair the canonical graph and unapplied or dangling `appliesTo` references on existing `docs/adr/ADR-*.md` (never create new ADRs).',
         ]),
-    '3. Call `run_archimap_measure` (`modules` holds the grouping while no map exists) and create or refresh `docs/architecture/archimap.html` linking each overview module to `modules/<domain>/<capability>.md`.',
-    '4. Verify with `["arch", "validate", "--json"]` and `["arch", "projection", "check", "--json"]`. Report a concise summary of what changed.',
+    '3. Verify with `["arch", "validate", "--json"]` and `["arch", "flows", "check", "--json"]`. Report a concise summary of what changed.',
   ];
   return lines.join('\n');
 }

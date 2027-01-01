@@ -567,7 +567,7 @@ describe('architecture map', () => {
   test('composite verify keeps an unavailable flow error and reports the other checks', () => {
     const root = realpathSync(moduleRepository());
     try {
-      const policy = { provider: 'archctx', applyMode: 'manual', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 120_000 } as const;
+      const policy = { provider: 'archctx', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 120_000 } as const;
       const head = fixtureGit(root, ['rev-parse', 'HEAD']);
       const verify = readArchVerification(root, head, head, { policy });
       if (!verify.ok) throw new Error(verify.error.message);
@@ -1383,7 +1383,7 @@ describe('working-tree constraints', () => {
       fixtureWrite(root, 'src/effects/worker.ts', 'export {};\n');
       fixtureWrite(root, 'src/core/b.ts', 'export {};\n');
       const commit = fixtureCommit(root);
-      const policy = { provider: 'archctx', applyMode: 'manual', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 60_000 } as const;
+      const policy = { provider: 'archctx', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 60_000 } as const;
       const env = { ...process.env, ARCHCONTEXT_STATE_DIR: join(scratch, 'state') };
       const map = { commit, archctx_version: ARCHCTX_REQUIRED_VERSION };
       let history: ConstraintHistory | null = null;
@@ -1392,7 +1392,7 @@ describe('working-tree constraints', () => {
         history = next.history;
         return next.section;
       };
-      const refused = cycle({ env, policy: { ...policy, provider: 'disabled', applyMode: 'disabled' } });
+      const refused = cycle({ env, policy: { ...policy, provider: 'disabled' } });
       expect([refused.measurement, refused.baseline]).toMatchObject([{ state: 'incomplete', reason_codes: ['code-facts-unavailable'] }, null]);
       expect(constraintRecovery(refused)).toBe('rh arch index seed --json');
       const clean = cycle({ env, policy });
@@ -1578,7 +1578,7 @@ describe('operator architecture refactor decisions', () => {
     expect(movedCommit.dependencies).toEqual(dirtySameCommit.dependencies);
   });
 
-  test('ArchitectureModelReader links subtree-matching ADRs as kind adr in ModuleDetailV1', () => {
+  test('ArchitectureModelReader links subtree-matching ADRs as kind adr in ModuleDetailV2', () => {
     const root = moduleRepository();
     try {
       const adrPath = 'docs/adr/ADR-0001-module-boundary.md';

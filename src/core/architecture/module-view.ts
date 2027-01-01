@@ -1,7 +1,6 @@
 import type { Json } from 'archctx-contracts';
 import { isRecord } from '../evidence/is-record';
 import { containsSecret } from '../security/secret-patterns';
-import type { GeneratedSummaryFreshness } from './projection';
 
 export class ModuleReadError extends Error {
   constructor(public readonly code: string, public readonly path?: string) { super(path ? `${code}: ${path}` : code); }
@@ -11,8 +10,6 @@ export type ModelNodeKind = string;
 
 export interface ModuleState {
   model_valid: 'valid' | 'invalid' | 'unknown';
-  generated_summary: 'fresh' | 'stale' | 'unknown';
-  section3: 'present' | 'pending';
 }
 export interface ModelNode {
   id: string;
@@ -46,8 +43,8 @@ export interface LinkedModuleDoc { path: string; kind: 'contract' | 'plan' | 'ad
 /** The declared source footprint. ArchContext owns the glob rules; this is a copy for readers. */
 export interface SourceFootprint { include: string[]; exclude: string[] }
 export interface ModuleComponent { id: string; kind: ModelNodeKind; name: string; summary: string; source: SourceFootprint }
-export interface ModuleDetailV1 {
-  schema_version: 'repo-harness.architecture-module.v1';
+export interface ModuleDetailV2 {
+  schema_version: 'repo-harness.architecture-module.v2';
   commit: string;
   module: {
     id: string; name: string; status: string; summary: string; responsibilities: string[]; notes: string[];
@@ -55,21 +52,13 @@ export interface ModuleDetailV1 {
   };
   graph: ModuleGraph;
   flows: ModelFlow[];
-  section3: string | null;
   linked_docs: LinkedModuleDoc[];
   state: ModuleState;
 }
-export interface ModuleIndexV1 {
-  schema_version: 'repo-harness.architecture-modules.v1';
+export interface ModuleIndexV2 {
+  schema_version: 'repo-harness.architecture-modules.v2';
   commit: string;
   modules: { id: string; domain: string; name: string; status: string; components: number; state: ModuleState }[];
-}
-
-/** Without a check result the state stays unknown. A module whose document path has a stale target is stale. */
-export function generatedSummaryState(freshness: GeneratedSummaryFreshness | null, docPath: string): ModuleState['generated_summary'] {
-  if (freshness === null) return 'unknown';
-  if (freshness.stalePaths.has(docPath)) return 'stale';
-  return freshness.complete ? 'fresh' : 'unknown';
 }
 
 function footprint(node: ModelNode): SourceFootprint {
@@ -111,28 +100,28 @@ export function moduleGraph(center: string, nodes: readonly ModelNode[], relatio
 }
 
 export function moduleDetail(commit: string, node: ModelNode, nodes: readonly ModelNode[], relations: readonly ModelRelation[],
-  flows: readonly ModelFlow[], section3: string | null, linkedDocs: LinkedModuleDoc[],
-  state: Pick<ModuleState, 'model_valid' | 'generated_summary'>): ModuleDetailV1 {
+  flows: readonly ModelFlow[], linkedDocs: LinkedModuleDoc[],
+  state: ModuleState): ModuleDetailV2 {
   const graph = moduleGraph(node.id, nodes, relations);
   const local = new Set(nodes.filter(item => item.id === node.id || item.parent === node.id).map(item => item.id));
   const components = nodes.filter(item => item.parent === node.id).sort((a, b) => a.id.localeCompare(b.id, 'en'))
     .map(item => ({ id: item.id, kind: item.kind, name: item.name, summary: item.summary, source: footprint(item) }));
   return {
-    schema_version: 'repo-harness.architecture-module.v1', commit,
+    schema_version: 'repo-harness.architecture-module.v2', commit,
     module: { id: node.id, name: node.name, status: node.status, summary: node.summary,
       responsibilities: node.responsibilities ?? [], notes: node.notes ?? [], source: footprint(node),
       entrypoints: node.source?.entrypoints ?? [], verification: node.extensions?.verification ?? [], components },
     graph, flows: flows.filter(flow => flow.capabilityId === node.id || (flow.applicability === 'required' && flow.participants.some(participant => local.has(participant.nodeId))))
       .sort((a, b) => a.id.localeCompare(b.id, 'en')),
-    section3, linked_docs: linkedDocs,
-    state: { ...state, section3: section3 ? 'present' : 'pending' },
+    linked_docs: linkedDocs,
+    state,
   };
 }
 
-export const ARCHITECTURE_SLICE_SCHEMA = 'repo-harness.architecture-slice.v1' as const;
+export const ARCHITECTURE_SLICE_SCHEMA = 'repo-harness.architecture-slice.v2' as const;
 export const SLICE_REFERENCE_POLICIES = ['omit', 'name-only', 'include'] as const;
 export type SliceReferencePolicy = (typeof SLICE_REFERENCE_POLICIES)[number];
-export const SLICE_HIDE_FIELDS = ['source', 'notes', 'decisions', 'flows', 'section3', 'verification'] as const;
+export const SLICE_HIDE_FIELDS = ['source', 'notes', 'decisions', 'flows', 'verification'] as const;
 export type SliceHideField = (typeof SLICE_HIDE_FIELDS)[number];
 export const SLICE_FORMATS = ['llms', 'llms-full', 'json'] as const;
 export type SliceFormat = (typeof SLICE_FORMATS)[number];
@@ -178,13 +167,11 @@ export interface SlicedNode {
   readonly layer?: string;
   readonly parent?: string;
   readonly domain?: string;
-  readonly module_path?: string;
   readonly responsibilities: readonly string[];
   readonly notes?: readonly string[];
   readonly source?: SourceFootprint;
   readonly entrypoints?: readonly SlicedNodeEntrypoint[];
   readonly verification?: readonly string[];
-  readonly section3?: string;
 }
 
 export interface SlicedRedactedNode {
@@ -258,7 +245,7 @@ export interface SliceReport {
   readonly hidden_fields: readonly SliceHideField[];
 }
 
-export interface ArchitectureSliceV1 {
+export interface ArchitectureSliceV2 {
   readonly schema_version: typeof ARCHITECTURE_SLICE_SCHEMA;
   readonly snapshot: {
     readonly source: 'ref' | 'worktree';
@@ -312,13 +299,7 @@ export type SliceNativeModelRecord = Readonly<Record<string, unknown>>;
 export interface SliceCapabilityProfile {
   readonly nodeId: string;
   readonly domain: string;
-  readonly modulePath: string;
   readonly verification?: readonly string[] | null;
-}
-
-export interface SliceContextDocument {
-  readonly path: string;
-  readonly section3: { readonly state: string; readonly body: string | null };
 }
 
 export interface SliceContextDecision {
@@ -343,7 +324,6 @@ export interface SliceContextInput {
     readonly flows: readonly SliceNativeModelRecord[];
   };
   readonly capabilityProfiles: readonly SliceCapabilityProfile[];
-  readonly documents: readonly SliceContextDocument[];
   readonly decisions: readonly SliceContextDecision[];
 }
 
@@ -493,7 +473,7 @@ function collectWithDescendants(
 export function selectArchitectureSlice(
   context: SliceContextInput,
   options: SliceSelectionOptions = {},
-): ArchitectureSliceV1 {
+): ArchitectureSliceV2 {
   const references: SliceReferencePolicy = options.references === undefined ? 'name-only' : options.references;
   if (typeof references !== 'string' || !SLICE_REFERENCE_POLICY_SET.has(references)) {
     throw new SliceError('slice_option_invalid', `invalid references policy: ${String(options.references)}`);
@@ -539,14 +519,6 @@ export function selectArchitectureSlice(
     const list = capabilityIdsByDomain.get(profile.domain) ?? [];
     list.push(profile.nodeId);
     capabilityIdsByDomain.set(profile.domain, list);
-  }
-
-  const section3ByDocPath = new Map<string, string>();
-  for (const doc of context.documents) {
-    if (doc.section3.state === 'present' && typeof doc.section3.body === 'string') {
-      const trimmed = doc.section3.body.trim();
-      if (trimmed.length > 0) section3ByDocPath.set(doc.path, trimmed);
-    }
   }
 
   for (const capId of capabilities) {
@@ -637,7 +609,6 @@ export function selectArchitectureSlice(
   const hideSource = hideSet.has('source');
   const hideNotes = hideSet.has('notes');
   const hideVerification = hideSet.has('verification');
-  const hideSection3 = hideSet.has('section3');
   const hideFlows = hideSet.has('flows');
   const hideDecisions = hideSet.has('decisions');
 
@@ -652,7 +623,6 @@ export function selectArchitectureSlice(
       : { include: [], exclude: [] };
     const rawVerification = profile?.verification
       ?? (isRecord(raw.extensions) ? asStringArray(raw.extensions.verification) : []);
-    const section3Text = profile ? section3ByDocPath.get(profile.modulePath) : undefined;
 
     return {
       id,
@@ -662,12 +632,11 @@ export function selectArchitectureSlice(
       summary: String(raw.summary),
       ...(layer !== undefined ? { layer } : {}),
       ...(parent !== undefined ? { parent } : {}),
-      ...(profile !== undefined ? { domain: profile.domain, module_path: profile.modulePath } : {}),
+      ...(profile !== undefined ? { domain: profile.domain } : {}),
       responsibilities: asStringArray(raw.responsibilities),
       ...(!hideNotes ? { notes: asStringArray(raw.notes) } : {}),
       ...(!hideSource ? { source: rawSource, entrypoints: extractEntrypoints(raw) } : {}),
       ...(!hideVerification ? { verification: [...rawVerification] } : {}),
-      ...(!hideSection3 && section3Text !== undefined ? { section3: section3Text } : {}),
     };
   });
 
@@ -747,7 +716,7 @@ export function selectArchitectureSlice(
   const selectedCapabilities = nodes.filter((node) => node.kind === 'capability').length;
   const selectedComponents = nodes.filter((node) => node.kind !== 'capability').length;
 
-  const slice: ArchitectureSliceV1 = {
+  const slice: ArchitectureSliceV2 = {
     schema_version: ARCHITECTURE_SLICE_SCHEMA,
     snapshot,
     selection: {
@@ -825,7 +794,7 @@ function collectDescendantsInSlice(rootId: string, nodes: readonly SlicedNode[])
  * Fails closed if the rendered output matches any secret pattern.
  */
 export function renderArchitectureSliceLlms(
-  slice: ArchitectureSliceV1,
+  slice: ArchitectureSliceV2,
   mode: 'compact' | 'full',
 ): string {
   if (mode !== 'compact' && mode !== 'full') {
@@ -862,9 +831,8 @@ export function renderArchitectureSliceLlms(
       for (const cap of capabilities) {
         const domain = cap.domain ?? 'unknown';
         const layer = cap.layer ?? 'unlayered';
-        const docTag = cap.module_path ? ` [doc: ${cap.module_path}]` : '';
         const components = collectDescendantsInSlice(cap.id, slice.nodes).length;
-        lines.push(`- ${cap.id} (${domain}, ${layer}, ${cap.status}): ${cap.summary}${docTag} [components: ${components}]`);
+        lines.push(`- ${cap.id} (${domain}, ${layer}, ${cap.status}): ${cap.summary} [components: ${components}]`);
       }
     }
 
@@ -904,7 +872,6 @@ export function renderArchitectureSliceLlms(
       const meta: string[] = [`kind: ${node.kind}`, `status: ${node.status}`];
       if (node.domain !== undefined) meta.push(`domain: ${node.domain}`);
       if (node.layer !== undefined) meta.push(`layer: ${node.layer}`);
-      if (node.module_path !== undefined) meta.push(`doc: ${node.module_path}`);
       lines.push(`- ${meta.join(' | ')}`);
       lines.push(`- Summary: ${node.summary}`);
 
@@ -962,11 +929,6 @@ export function renderArchitectureSliceLlms(
         }
       }
 
-      if (node.section3 !== undefined) {
-        lines.push('');
-        lines.push('#### Section 3');
-        lines.push(node.section3);
-      }
     }
 
     if (slice.external_nodes.length > 0) {

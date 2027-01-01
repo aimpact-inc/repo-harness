@@ -8,7 +8,7 @@ import type { CapabilityOwnership } from '../../core/capabilities/registry';
 import { capabilitySource, changedSinceReviewBase, checkpointArchitectureDebt, prepareArchitectureTask, remainingTimeout } from '../../effects/architecture/archctx-provider';
 import { readGlobalArchitectureConfiguration } from '../../effects/architecture/projection-config';
 import { assertSafeRepoWritePath, writeHookStateFile } from '../../effects/hook-state-file';
-import { parseIssueBranch, policyReviewBase, readWorkflowPolicy } from '../../effects/state/state-policy';
+import { parseIssueBranch, readWorkflowPolicy } from '../../effects/state/state-policy';
 import { CapabilityOwnershipError, loadRegistryAuthority } from '../../effects/state/state-capability-ownership';
 import { boundedHookDiagnostic } from './hook-protocol';
 import { gitExecFileSync } from '../../effects/git/runner';
@@ -16,8 +16,6 @@ import { gitExecFileSync } from '../../effects/git/runner';
 const STATE_DIR = '.ai/harness/state/';
 const MARKER = `${STATE_DIR}agent-notice`;
 const STATUS_MARKER = `${STATE_DIR}agent-notice-status`;
-const ARCHIMAP_MARKER = `${STATE_DIR}agent-notice-archimap`;
-const ARCHIMAP_FILE = 'docs/architecture/archimap.html';
 const STATUS_COMMAND = 'rh arch projection status --json';
 const NOTICE_TIMEOUT_LINE = 'repo-harness: architecture notice: not finished in its time budget; the next hook measures again';
 const NOTICE_WRITER_BUSY_LINE = 'repo-harness: architecture notice: local store writer busy; the next hook measures again';
@@ -29,7 +27,6 @@ const INACTIVE_CODES: ReadonlySet<string> = new Set([
   'AC_MODEL_ADOPTION_REQUIRED', 'AC_CODE_FACTS_UNAVAILABLE', 'AC_CODE_FACTS_NOT_READY', 'RH_ARCHCTX_PACKAGE_MISSING',
 ]);
 const REGISTRY_FILE = '.ai/context/capabilities.json';
-const modelPath = (path: string) => path.startsWith('.archcontext/model/') || path === REGISTRY_FILE;
 const singleLine = (text: string) => text.replace(/[\r\n\t]+/g, ' ');
 const clip = (text: string, bytes: number) => Buffer.from(text).subarray(0, bytes).toString('utf8').replace(/\uFFFD$/u, '');
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -61,8 +58,6 @@ interface Observation {
   readonly debt: { readonly branch: string; readonly ids: readonly string[]; readonly block: NoticeBlock } | null;
   /** The unowned-path filter failed in a setup state. Only stderr gets it. */
   readonly unmeasured?: unknown;
-  readonly archimap?: { readonly paths: readonly string[]; readonly block: NoticeBlock } | null;
-  readonly archimapError?: unknown;
   /** True when SessionStart task posture preparation can run even if review-base ownership failed. */
   readonly taskReady?: boolean;
 }
@@ -138,7 +133,7 @@ function changedUnownedPaths(owned: CapabilityOwnership | null, changedPaths: Ch
   return owned.unowned_paths.filter(path => changed.has(path)).sort();
 }
 
-/** One git diff per review base per hook run for the unowned filter and the archimap check. Each reader of a base gets the same failure. */
+/** One git diff per review base per hook run for the unowned filter and checkpoint. Each reader of a base gets the same failure. */
 function memoChanged(repoRoot: string, options: ArchctxProviderOptions): (reviewBase: string) => ChangedPaths {
   const results = new Map<string, { readonly set: ReadonlySet<string> } | { readonly error: unknown }>();
   return reviewBase => () => {
@@ -150,27 +145,6 @@ function memoChanged(repoRoot: string, options: ArchctxProviderOptions): (review
     }
     if ('error' in result) throw result.error;
     return result.set;
-  };
-}
-
-/** The map file marks adoption. Staleness needs only git and the review base, so an archctx setup state or failure does not hide it. */
-function archimapPaths(repoRoot: string, reviewBase: () => string | null, changedFor: (reviewBase: string) => ChangedPaths): string[] {
-  if (!existsSync(join(repoRoot, ARCHIMAP_FILE))) return [];
-  const base = reviewBase();
-  if (!base) return [];
-  const changed = changedFor(base)();
-  if (changed.has(ARCHIMAP_FILE)) return [];
-  return [...changed].filter(modelPath).sort();
-}
-
-function archimapBlock(paths: readonly string[]): NoticeBlock {
-  return {
-    content: boundedBlock(
-      `[Archimap] ${ARCHIMAP_FILE} was not updated, but this branch changed the architecture model.`,
-      paths.slice(0, 3).map(path => `- ${singleLine(path)}`), paths.length, count => `(+${count} more architecture model paths)`,
-      'Refresh the map with the repo-harness-archimap skill before the PR is ready.',
-    ),
-    systemMessage: `Archimap: the architecture model changed on this branch; refresh ${ARCHIMAP_FILE}.`,
   };
 }
 
@@ -271,23 +245,14 @@ function observe(repoRoot: string, ownership: (options: ArchctxProviderOptions) 
   const failed = ownershipError !== undefined;
   const changedFor = memoChanged(repoRoot, options);
   const changed = owned?.review_base ? changedFor(owned.review_base) : null;
-  // Measure debt before the optional map and posture reads spend the shared budget.
+  // Measure debt before the optional posture reads spend the shared budget.
   const rest = failed ? { status: statusOf(ownershipError), unowned: null, debt: null } : observeDebt(repoRoot, source, owned, changed, options);
   let taskReady = rest.status.kind === 'active';
   if (point === 'session-start' && !taskReady && failed && !(ownershipError instanceof CapabilityOwnershipError) && !noticeTimeout(ownershipError)) {
     try { taskReady = readiness(repoRoot, options.env).kind === 'active'; }
     catch { taskReady = false; }
   }
-  // An ownership answer carries its review base. Without one (an archctx
-  // failure, or no answer on a clean tree), read the same policy base from Git.
-  const mapBase = () => !failed && owned ? owned.review_base : policyReviewBase(readWorkflowPolicy(repoRoot));
-  let archimap: Observation['archimap'] = null;
-  let archimapError: unknown;
-  try {
-    const paths = archimapPaths(repoRoot, mapBase, changedFor);
-    archimap = paths.length > 0 ? { paths, block: archimapBlock(paths) } : null;
-  } catch (error) { archimapError = error; }
-  return { ...rest, taskReady, archimap, ...(archimapError === undefined ? {} : { archimapError }) };
+  return { ...rest, taskReady };
 }
 
 function observeDebt(repoRoot: string, source: ReturnType<typeof capabilitySource>, owned: CapabilityOwnership | null, changed: ChangedPaths | null, options: ArchctxProviderOptions): Observation {
@@ -394,13 +359,6 @@ function debtNotice(repoRoot: string, options: ArchctxProviderOptions, observati
   ], options);
 }
 
-/** Its own marker, so the map reminder never consumes or repeats the debt notice. */
-function archimapNotice(repoRoot: string, options: ArchctxProviderOptions, observation: Observation): NoticeBlock[] {
-  const { archimap } = observation;
-  if (!archimap) return [];
-  return undelivered(repoRoot, ARCHIMAP_MARKER, [{ key: digest([currentBranch(repoRoot, options), archimap.paths]), block: archimap.block }], options);
-}
-
 /**
  * Every notice-path error goes through here. A timeout gives one fixed line per
  * hook run, whichever reads timed out: it names no command and carries no raw
@@ -472,16 +430,9 @@ export function collectAgentNotice(repoRoot: string, ownership: (options: Archct
   } catch (error) { problems.add(error); }
   try { blocks.push(...debtNotice(repoRoot, options, observation)); }
   catch (error) { problems.add(error); }
-  // A failure that the status or unowned filter already reported (the shared
-  // diff, or the same unavailable review subject) is not repeated.
-  const { archimapError } = observation;
-  const reported = status.kind === 'failure' || status.kind === 'quiet' ? status.error : observation.unmeasured;
-  if (archimapError !== undefined && (reported === undefined || errorText(archimapError) !== errorText(reported))) problems.add(archimapError);
-  try { blocks.push(...archimapNotice(repoRoot, options, observation)); }
-  catch (error) { problems.add(error); }
   let prepareWriterBusy = false;
   if (point === 'session-start') {
-    try { if (![STATUS_MARKER, MARKER, ARCHIMAP_MARKER].every(path => ignored(repoRoot, path, options))) blocks.push(unignoredBlock()); }
+    try { if (![STATUS_MARKER, MARKER].every(path => ignored(repoRoot, path, options))) blocks.push(unignoredBlock()); }
     catch (error) { problems.add(error); }
     if (observation.taskReady) {
       try {

@@ -1,26 +1,10 @@
 #!/usr/bin/env bun
-// Code facts for an architecture map: LOC per module, value-import edges between modules,
-// and coverage of the architecture model's capability nodes.
-//
-// Usage (run from the target repo root, or pass --root):
-//   bun measure.ts (--map <archimap.html> | --modules <modules.json>) --model <dir> [--include-tests] [--root <repo>]
-//
-// --model is required: the map is a projection of an adopted architecture model, never of a
-// package or directory layout. --model names the model node directory (.archcontext/model/nodes).
-// The capability document of each node comes from docs/architecture/.projection-manifest.json.
-// A missing model option or manifest is a usage error (exit 2): no guessed path, no layout fallback.
-//
-// Module definitions come from the JSON block `<script type="application/json" id="archimap-meta">`
-// in the map HTML, or from a JSON file. Shape:
-//   { "modules": [ { "id", "label"?, "include": [glob], "exclude"?: [glob], "nodes"?: [nodeId] } ] }
-// Model nodes may point to behavior specs through `extensions.behaviorSpecs` ([{ id, path }]). Each module
-// lists the specs of the nodes it covers (`modules[].behaviorSpecs`). Exit 2 with
-// `behavior_spec_invalid:<node id>`, `behavior_spec_missing:<path>` or `behavior_spec_uncovered:<node id>`.
-// Declared state machines live in the `state-machines` directory beside --model. Each module lists the
-// machines of the capabilities it covers (`modules[].stateMachines`: { id, name, capabilityId, path, doc }).
-// archctx checks a machine; this script reads only its identity. `doc` is null when the capability has
-// no projected document (it is then in `model.undocumentedNodes`). Exit 2 with `state_machine_uncovered:<machine id>`.
-// Output: JSON on stdout (`unparsed` lists files the transpiler rejected; their edges are missing). Exit 0 ok (coverage gaps are data), 2 usage/shape error, 1 unexpected failure.
+// Code facts: LOC, value-import edges and coverage of the adopted architecture model.
+// Usage: bun scripts/architecture-measure.ts --modules <modules.json> --model <dir> [--include-tests] [--root <repo>]
+// The caller provides module definitions and the model directory, never a human projection.
+// Module definitions: { "modules": [{ "id", "include": [glob], "exclude"?: [glob], "nodes"?: [nodeId] }] }
+// Behavior specs and state machines resolve to the nearest covered model node.
+// Output JSON: coverage gaps, unresolved imports, and unparsed files are facts, not guessed ownership.
 // Workspace specifiers (`@scope/pkg`, `@scope/pkg/sub`) resolve to a concrete tracked file, and the edge goes to the module owning that file. The bare name uses the package entry (exports/module/main/src/index); a subpath uses an exact or single-star `exports` key (deterministic conditions: import/default/bun/types), and a present `exports` field gates subpaths — undeclared, null, or indeterminable subpaths stay unresolved. A specifier that resolves to no tracked file is counted under `unresolved`; no ownership guess produces an edge.
 // Limits: tsconfig path aliases are not resolved; nested condition objects resolve only through their fixed condition order; only tracked files (git ls-files) are scanned.
 
@@ -48,10 +32,6 @@ const OTHER_CODE_EXT = [".py", ".go", ".rs", ".java", ".kt", ".swift", ".rb", ".
 const TEST_GLOBS = ["**/*.test.*", "**/*.spec.*", "tests/**", "test/**", "**/__tests__/**", "**/fixtures/**"].map((p) => new Bun.Glob(p));
 const LIST_LIMIT = 20;
 const EXAMPLE_LIMIT = 10;
-// The projection manifest is the only authority for a capability's document path.
-const MANIFEST_PATH = "docs/architecture/.projection-manifest.json";
-const MANIFEST_SCHEMA_VERSION = "archcontext.architecture-docs-projection-manifest/v5";
-
 function git(root: string, ...args: string[]): string {
   return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 1 << 28 });
 }
@@ -91,20 +71,14 @@ function parseModules(raw: string, source: string): ModuleDef[] {
   });
 }
 
-function loadModules(mapPath: string | undefined, modulesPath: string | undefined): ModuleDef[] {
-  if (Boolean(mapPath) === Boolean(modulesPath)) throw new UsageError("pass exactly one of --map or --modules");
-  const file = (mapPath ?? modulesPath) as string;
-  let text: string;
+function loadModules(file: string | undefined): ModuleDef[] {
+  if (!file) throw new UsageError("--modules is required");
   try {
-    text = readFileSync(file, "utf8");
+    return parseModules(readFileSync(file, "utf8"), file);
   } catch (error) {
+    if (error instanceof UsageError) throw error;
     throw new UsageError(`cannot read ${file}: ${(error as Error).message}`);
   }
-  if (modulesPath) return parseModules(text, file);
-  for (const tag of text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-    if (/\bid\s*=\s*["']archimap-meta["']/.test(tag[1] ?? "")) return parseModules(tag[2] ?? "", `${file} #archimap-meta`);
-  }
-  throw new UsageError(`${file}: no <script type="application/json" id="archimap-meta"> block`);
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -196,12 +170,10 @@ interface StateMachine {
   capabilityId: string;
   /** The machine file, repository-relative. */
   path: string;
-  /** The capability document that holds the archctx diagram of the machine; null when none is projected. */
-  doc: string | null;
 }
 
 // A model without a state-machine directory declares no machine.
-function loadStateMachines(dir: string, root: string): Omit<StateMachine, "doc">[] {
+function loadStateMachines(dir: string, root: string): StateMachine[] {
   let names: string[];
   try {
     names = readdirSync(dir).filter((n) => n.endsWith(".yaml")).sort();
@@ -225,95 +197,16 @@ function loadStateMachines(dir: string, root: string): Omit<StateMachine, "doc">
 }
 
 function stateMachinesByModule(
-  modules: ModuleDef[], modelNodes: ModelNode[], machines: Omit<StateMachine, "doc">[], docs: CapabilityDocs,
+  modules: ModuleDef[], modelNodes: ModelNode[], machines: StateMachine[],
 ): StateMachine[][] {
   const byId = new Map(modelNodes.map((n) => [n.id, n]));
   const out = modules.map((): StateMachine[] => []);
   for (const machine of machines) {
     const covering = coveringModules(machine.capabilityId, modules, byId);
     if (covering.length === 0) throw new UsageError(`state_machine_uncovered:${machine.id}`);
-    const doc = docs.byNode.get(machine.capabilityId) ?? null;
-    for (const i of covering) out[i]!.push({ ...machine, doc });
+    for (const i of covering) out[i]!.push(machine);
   }
   return out;
-}
-
-interface CapabilityDocs {
-  /** Node id -> document path, from the entity-summary targets of the manifest. */
-  byNode: Map<string, string>;
-  /** Capability ids that an entity-summary target documents. */
-  capabilities: Set<string>;
-}
-
-// The capability-to-document map comes from the committed projection manifest. A target row that
-// does not carry the fields this script needs fails closed: a guessed path would link the wrong
-// document.
-function loadManifest(root: string): CapabilityDocs {
-  const file = path.join(root, MANIFEST_PATH);
-  let raw: string;
-  try {
-    raw = readFileSync(file, "utf8");
-  } catch {
-    throw new UsageError(`${MANIFEST_PATH} is missing under ${root}; publish the architecture projection before you measure`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    throw new UsageError(`${MANIFEST_PATH} does not parse: ${(error as Error).message}`);
-  }
-  const schemaVersion = record(parsed)?.schemaVersion;
-  if (schemaVersion !== MANIFEST_SCHEMA_VERSION) {
-    // This script cannot evaluate the archctx floors, so the message names both archctx remedies.
-    throw new UsageError(`${MANIFEST_PATH}: schemaVersion ${JSON.stringify(schemaVersion)} is not ${MANIFEST_SCHEMA_VERSION}; re-baseline a superseded manifest with archctx docs apply --approved, or update repo-harness for a newer manifest or when archctx reports projection-manifest-incompatible`);
-  }
-  const targets = record(parsed)?.targets;
-  if (targets === undefined || targets === null || record(targets) === null) {
-    throw new UsageError(`${MANIFEST_PATH}: "targets" must be an object keyed by targetId`);
-  }
-  const members = capabilityMembers(record(parsed)?.semanticBaseline);
-  const byNode = new Map<string, string>();
-  const capabilities = new Set<string>();
-  for (const [targetId, row] of Object.entries(targets as Record<string, unknown>)) {
-    const target = record(row);
-    const where = `${MANIFEST_PATH}: targets[${JSON.stringify(targetId)}]`;
-    if (target === null) throw new UsageError(`${where} must be an object`);
-    if (target.type !== "entity-summary") continue;
-    const scope = record(target.scope);
-    if (scope?.kind !== "entity" || scope.entityKind !== "capability") continue;
-    const capabilityId = scope.id;
-    if (typeof capabilityId !== "string" || capabilityId === "") throw new UsageError(`${where}.scope.id must be a capability id`);
-    const docPath = target.path;
-    if (typeof docPath !== "string" || docPath === "") throw new UsageError(`${where}.path must be a document path`);
-    if (capabilities.has(capabilityId) && byNode.get(capabilityId) !== docPath) {
-      throw new UsageError(`${MANIFEST_PATH}: capability ${capabilityId} is documented by more than one target`);
-    }
-    capabilities.add(capabilityId);
-    for (const nodeId of [capabilityId, ...(members.get(capabilityId) ?? [])]) {
-      const existing = byNode.get(nodeId);
-      if (existing !== undefined && existing !== docPath) {
-        throw new UsageError(`${MANIFEST_PATH}: node ${nodeId} is documented by both ${existing} and ${docPath}`);
-      }
-      byNode.set(nodeId, docPath);
-    }
-  }
-  return { byNode, capabilities };
-}
-
-/** Capability id -> member node ids, from the manifest's semantic baseline. */
-function capabilityMembers(value: unknown): Map<string, string[]> {
-  const entries = record(value)?.capabilities;
-  if (!Array.isArray(entries)) throw new UsageError(`${MANIFEST_PATH}: "semanticBaseline.capabilities" must be an array`);
-  const members = new Map<string, string[]>();
-  for (const [index, entry] of entries.entries()) {
-    const capability = record(entry);
-    const ids = capability?.memberNodeIds;
-    if (typeof capability?.capabilityId !== "string" || !Array.isArray(ids) || ids.some((id) => typeof id !== "string")) {
-      throw new UsageError(`${MANIFEST_PATH}: semanticBaseline.capabilities[${index}] must name a capabilityId and its memberNodeIds`);
-    }
-    members.set(capability.capabilityId, ids as string[]);
-  }
-  return members;
 }
 
 function isFile(abs: string): boolean {
@@ -448,239 +341,22 @@ function workspacePackages(root: string, files: string[]): Map<string, Workspace
   return packages;
 }
 
-// Board geometry: the map is hand-placed HTML, so the check reads inline px values from the text.
-// A board that holds a `.node` is checked; every other board is listed as unchecked.
-interface Box { left: number; top: number; right: number; bottom: number }
-interface Point { x: number; y: number }
-interface Segment { a: Point; b: Point }
-interface GeometryFinding { board: string; kind: string; x: number; y: number; detail: string }
-
-const END_TOLERANCE = 8;
-const LABEL_CHAR_WIDTH = 7;
-const LABEL_HEIGHT = 16;
-
-function inlinePx(style: string, prop: string): number | null {
-  const match = new RegExp(`(?<![\\w-])${prop}\\s*:\\s*(-?\\d+(?:\\.\\d+)?)px`).exec(style);
-  return match ? Number(match[1]) : null;
-}
-
-function pathPoints(d: string, board: string): Point[][] {
-  const tokens = d.match(/[A-Za-z]|-?\d*\.?\d+/g) ?? [];
-  const subpaths: Point[][] = [];
-  let current: Point = { x: 0, y: 0 };
-  let command = "";
-  for (let i = 0; i < tokens.length;) {
-    if (/^[A-Za-z]$/.test(tokens[i]!)) {
-      command = tokens[i++]!;
-      if (!"MHVL".includes(command)) throw new UsageError(`geometry_path_unsupported:${board}`);
-    } else if (command === "") {
-      throw new UsageError(`geometry_path_unsupported:${board}`);
-    }
-    const arity = command === "H" || command === "V" ? 1 : 2;
-    const args = tokens.slice(i, i + arity).map(Number);
-    if (args.length < arity || args.some(Number.isNaN)) throw new UsageError(`geometry_path_unsupported:${board}`);
-    i += arity;
-    if (command === "H") current = { x: args[0]!, y: current.y };
-    else if (command === "V") current = { x: current.x, y: args[0]! };
-    else current = { x: args[0]!, y: args[1]! };
-    if (command === "M") {
-      subpaths.push([current]);
-      command = "L";
-    } else if (subpaths.length === 0) {
-      throw new UsageError(`geometry_path_unsupported:${board}`);
-    } else {
-      subpaths[subpaths.length - 1]!.push(current);
-    }
-  }
-  return subpaths;
-}
-
-function borderDistance(p: Point, b: Box): number {
-  const dx = Math.max(b.left - p.x, 0, p.x - b.right);
-  const dy = Math.max(b.top - p.y, 0, p.y - b.bottom);
-  if (dx > 0 || dy > 0) return Math.hypot(dx, dy);
-  return Math.min(p.x - b.left, b.right - p.x, p.y - b.top, b.bottom - p.y);
-}
-
-function overlapArea(a: Box, b: Box): Box | null {
-  const left = Math.max(a.left, b.left);
-  const top = Math.max(a.top, b.top);
-  const right = Math.min(a.right, b.right);
-  const bottom = Math.min(a.bottom, b.bottom);
-  return right > left && bottom > top ? { left, top, right, bottom } : null;
-}
-
-// The part of a segment inside a closed box (Liang-Barsky), or null when it misses the box.
-function clipSegment(s: Segment, b: Box): [Point, Point] | null {
-  const dx = s.b.x - s.a.x;
-  const dy = s.b.y - s.a.y;
-  let t0 = 0;
-  let t1 = 1;
-  const edges: [number, number][] = [[-dx, s.a.x - b.left], [dx, b.right - s.a.x], [-dy, s.a.y - b.top], [dy, b.bottom - s.a.y]];
-  for (const [p, q] of edges) {
-    if (p === 0) {
-      if (q < 0) return null;
-      continue;
-    }
-    const t = q / p;
-    if (p < 0) t0 = Math.max(t0, t);
-    else t1 = Math.min(t1, t);
-    if (t0 > t1) return null;
-  }
-  return [{ x: s.a.x + t0 * dx, y: s.a.y + t0 * dy }, { x: s.a.x + t1 * dx, y: s.a.y + t1 * dy }];
-}
-
-// A segment has a point strictly inside the box when its clipped part has an interior midpoint.
-// This also holds for a zero-length segment, which clips to a single point.
-function entersInterior(s: Segment, b: Box): Point | null {
-  const part = clipSegment(s, b);
-  if (part === null) return null;
-  const mid = { x: (part[0].x + part[1].x) / 2, y: (part[0].y + part[1].y) / 2 };
-  return mid.x > b.left && mid.x < b.right && mid.y > b.top && mid.y < b.bottom ? mid : null;
-}
-
-function boardBoxes(html: string, caption: string, classes: string[]): { box: Box; text: string }[] {
-  const found: { box: Box; text: string }[] = [];
-  for (const tag of html.matchAll(/<(?:a|div)\b([^>]*)>/g)) {
-    const attrs = tag[1] ?? "";
-    const tokens = (/\bclass\s*=\s*"([^"]*)"/.exec(attrs)?.[1] ?? "").split(/\s+/);
-    const cls = classes.find((c) => tokens.includes(c));
-    if (cls === undefined) continue;
-    const style = /\bstyle\s*=\s*"([^"]*)"/.exec(attrs)?.[1] ?? "";
-    const [left, top, width, height] = ["left", "top", "width", "height"].map((p) => inlinePx(style, p));
-    const labelBox = cls === "elabel";
-    if (left == null || top == null || (!labelBox && (width == null || height == null))) {
-      throw new UsageError(`geometry_box_unplaced:${caption}`);
-    }
-    const end = (tag.index ?? 0) + tag[0].length;
-    const text = labelBox
-      ? html.slice(end, html.indexOf("</div>", end)).replace(/<[^>]*>/g, "").replace(/&#?\w+;/g, "x").trim()
-      : "";
-    found.push({
-      text,
-      box: { left, top, right: left + (width ?? 0), bottom: top + (height ?? 0) },
-    });
-  }
-  return found;
-}
-
-function boardFindings(caption: string, html: string): GeometryFinding[] {
-  const nodes = boardBoxes(html, caption, ["node"]).map((n) => n.box);
-  const panels = boardBoxes(html, caption, ["panel"]).map((n) => n.box);
-  const labels = boardBoxes(html, caption, ["elabel"]).map((l) => ({
-    left: l.box.left, top: l.box.top, right: l.box.left + LABEL_CHAR_WIDTH * [...l.text].length, bottom: l.box.top + LABEL_HEIGHT,
-  }));
-  const findings: GeometryFinding[] = [];
-  const add = (kind: string, x: number, y: number, detail: string) =>
-    findings.push({ board: caption, kind, x: Math.round(x), y: Math.round(y), detail });
-  const at = (b: Box) => `(${b.left},${b.top})-(${b.right},${b.bottom})`;
-
-  for (let i = 0; i < nodes.length; i++) {
-    for (let j = i + 1; j < nodes.length; j++) {
-      const hit = overlapArea(nodes[i]!, nodes[j]!);
-      if (hit) add("box_overlap", hit.left, hit.top, `node ${at(nodes[i]!)} overlaps node ${at(nodes[j]!)}`);
-    }
-  }
-
-  const lines: Point[][][] = [];
-  for (const tag of html.matchAll(/<path\b([^>]*)>/g)) {
-    const d = /\bd\s*=\s*"([^"]*)"/.exec(tag[1] ?? "")?.[1];
-    if (d !== undefined) lines.push(pathPoints(d, caption));
-  }
-  const borders = [...nodes, ...panels];
-  const segmentsOf = (subpaths: Point[][]): Segment[] =>
-    subpaths.flatMap((pts) => pts.slice(1).map((b, i) => ({ a: pts[i]!, b })));
-  const allSegments = lines.flatMap(segmentsOf);
-
-  for (const subpath of lines.flat()) {
-    if (subpath.length < 2) continue;
-    const first = subpath[0]!;
-    const last = subpath[subpath.length - 1]!;
-    for (const p of [first, last]) {
-      if (!borders.some((b) => borderDistance(p, b) <= END_TOLERANCE)) {
-        add("line_end_open", p.x, p.y, `path end (${p.x},${p.y}) is more than ${END_TOLERANCE} px from every node and panel border`);
-      }
-    }
-  }
-
-  // A node border has a tolerance of END_TOLERANCE: a segment runs through a node when it has a
-  // point more than that far inside every side, so path ends need no special case.
-  const insets = nodes.map((n) => ({
-    node: n,
-    inset: { left: n.left + END_TOLERANCE, top: n.top + END_TOLERANCE, right: n.right - END_TOLERANCE, bottom: n.bottom - END_TOLERANCE },
-  }));
-  for (const s of allSegments) {
-    for (const { node, inset } of insets) {
-      const hit = entersInterior(s, inset);
-      if (hit) add("line_through_box", hit.x, hit.y, `path segment (${s.a.x},${s.a.y})-(${s.b.x},${s.b.y}) runs more than ${END_TOLERANCE} px inside node ${at(node)}`);
-    }
-  }
-
-  for (const label of labels) {
-    const segment = allSegments.find((s) => clipSegment(s, label) !== null);
-    if (segment) add("label_on_line", label.left, label.top, `label ${at(label)} meets path segment (${segment.a.x},${segment.a.y})-(${segment.b.x},${segment.b.y})`);
-    const node = nodes.find((n) => overlapArea(label, n) !== null);
-    if (node) add("label_on_box", label.left, label.top, `label ${at(label)} overlaps node ${at(node)}`);
-  }
-  return findings;
-}
-
-// The content of the first `.board` element after a caption, or null when the next caption comes first.
-function boardContent(html: string, caption: string, from: number, captions: RegExpMatchArray[]): string | null {
-  const open = /<div\b[^>]*\bclass\s*=\s*"(?:[^"]*\s)?board(?:\s[^"]*)?"[^>]*>/g;
-  open.lastIndex = from;
-  const start = open.exec(html);
-  const limit = captions.find((c) => (c.index ?? 0) >= from)?.index ?? html.length;
-  if (start === null || start.index >= limit) return null;
-  const tags = /<(\/?)div\b[^>]*>/g;
-  tags.lastIndex = start.index + start[0].length;
-  let depth = 1;
-  for (let tag = tags.exec(html); tag !== null; tag = tags.exec(html)) {
-    depth += tag[1] ? -1 : 1;
-    if (depth === 0) return html.slice(start.index + start[0].length, tag.index);
-  }
-  throw new UsageError(`geometry_board_unclosed:${caption}`);
-}
-
-function geometryOf(mapPath: string): { checked: string[]; unchecked: string[]; findings: GeometryFinding[] } {
-  const html = readFileSync(mapPath, "utf8")
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "")
-    .replace(/<defs\b[\s\S]*?<\/defs>/gi, "");
-  const captions = [...html.matchAll(/<h2\b[^>]*\bclass\s*=\s*"[^"]*\bcaption\b[^"]*"[^>]*>([\s\S]*?)<\/h2>/g)];
-  const result = { checked: [] as string[], unchecked: [] as string[], findings: [] as GeometryFinding[] };
-  for (const match of captions) {
-    const caption = (match[1] ?? "").replace(/<[^>]*>/g, "").trim();
-    const body = boardContent(html, caption, (match.index ?? 0) + match[0].length, captions);
-    if (body === null || !/<(?:a|div)\b[^>]*\bclass\s*=\s*"(?:[^"]*\s)?node(?:\s[^"]*)?"/.test(body)) {
-      result.unchecked.push(caption);
-      continue;
-    }
-    result.checked.push(caption);
-    result.findings.push(...boardFindings(caption, body));
-  }
-  return result;
-}
-
 function main(): void {
   const { values } = parseArgs({
     options: {
-      map: { type: "string" }, modules: { type: "string" }, model: { type: "string" },
+      modules: { type: "string" }, model: { type: "string" },
       "include-tests": { type: "boolean", default: false }, root: { type: "string" },
     },
     strict: true,
     allowPositionals: false,
   });
   const root = path.resolve(values.root ?? process.cwd());
-  // The model option has no default: the map does not fall back to package or directory layout.
+  // The model option has no default: measurement does not fall back to package or directory layout.
   if (values.model === undefined || values.model === "") {
     throw new UsageError("--model is required: pass the architecture model directory (.archcontext/model/nodes)");
   }
-  const modules = loadModules(values.map, values.modules);
+  const modules = loadModules(values.modules);
   const modelNodes = loadModel(path.resolve(root, values.model), root);
-  const capabilityDocs = loadManifest(root);
-  const docsOf = (m: ModuleDef): string[] =>
-    [...new Set(m.nodes.map((id) => capabilityDocs.byNode.get(id)).filter((p): p is string => p !== undefined))].sort();
   const includeTests = values["include-tests"] === true;
 
   let listed: string[];
@@ -709,9 +385,9 @@ function main(): void {
 
   const specs = behaviorSpecsByModule(modules, modelNodes);
   const machineDir = path.join(path.dirname(path.resolve(root, values.model)), "state-machines");
-  const machines = stateMachinesByModule(modules, modelNodes, loadStateMachines(machineDir, root), capabilityDocs);
+  const machines = stateMachinesByModule(modules, modelNodes, loadStateMachines(machineDir, root));
   const rows = modules.map((m, i) => ({
-    id: m.id, files: 0, loc: 0, self: 0, docs: docsOf(m), behaviorSpecs: specs[i]!, stateMachines: machines[i]!,
+    id: m.id, files: 0, loc: 0, self: 0, behaviorSpecs: specs[i]!, stateMachines: machines[i]!,
   }));
   const edges = new Map<string, number>();
   const unresolved: string[] = [];
@@ -799,7 +475,7 @@ function main(): void {
   const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   const moduleOrder = new Map(modules.map((m, i) => [m.id, i]));
   const output: Record<string, unknown> = {
-    schema: "archimap-measure/v1",
+    schema: "architecture-measure/v1",
     root,
     head: git(root, "rev-parse", "HEAD").trim(),
     testsIncluded: includeTests,
@@ -824,11 +500,7 @@ function main(): void {
     uncoveredNodes: modelNodes.filter((n) => n.kind === "capability" && !listedBy.has(n.id)).map((n) => n.id).sort(),
     unknownNodes: [...listedBy.keys()].filter((id) => !known.has(id)).sort(),
     duplicateNodes: [...listedBy].filter(([, count]) => count > 1).map(([id]) => id).sort(),
-    // A capability node with no entity-summary target has no document to link to. Report it; do
-    // not build a path from its id.
-    undocumentedNodes: modelNodes.filter((n) => n.kind === "capability" && !capabilityDocs.capabilities.has(n.id)).map((n) => n.id).sort(),
   };
-  if (values.map) output.geometry = geometryOf(values.map);
   process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
 }
 

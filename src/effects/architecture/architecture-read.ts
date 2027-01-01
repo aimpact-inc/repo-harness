@@ -7,11 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { Worker } from 'node:worker_threads';
-import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, decodeContractDriftPacket, digestJson, type ContractDriftPacketV1, type RefImpactBatchRequestV1, type RuntimeVerifyV2, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
+import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, decodeContractDriftPacket, digestJson, type ContractDriftPacketV1, type RefImpactBatchRequestV1, type RuntimeVerifyV2, decodeArchitectureHistory, type ArchContextError, type ArchitectureHistory, type NativeContextExportV2 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
 import type { ProjectionExpectedSnapshotV1 } from 'archctx-contracts';
 import { capabilityRegistryFromNativeContext, type ArchcontextPathOwner } from '../../core/capabilities/registry';
-import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, type DifferingRenderTarget, type NativeContextSource } from '../../core/architecture/projection';
+import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, type NativeContextSource } from '../../core/architecture/projection';
 import { fullyMeasured, sameConstraintInputs, worktreeConstraintObservation, type WorktreeConstraintObservation, type WorktreeConstraintRead } from '../../core/architecture/worktree-constraints';
 import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { ARCH_VERIFY_CONTRACT_CODE, type ArchVerifyCheckErrorV1 } from '../../core/architecture/arch-verify';
@@ -35,7 +35,7 @@ export const ARCHITECTURE_HISTORY_TIMEOUT_MS = 120_000;
 /** The limit of one operator view read and of one resolve batch of the architecture map. */
 export const ARCHITECTURE_VIEW_TIMEOUT_MS = 60_000;
 
-const nativeContextRefs = new Map<string, NativeContextExportV1>();
+const nativeContextRefs = new Map<string, NativeContextExportV2>();
 const NATIVE_CONTEXT_REF_LIMIT = 4;
 
 function freezeNativeContext(value: unknown): void {
@@ -49,7 +49,7 @@ export function readArchitectureNativeContext(
   repoRoot: string,
   source: NativeContextSource,
   options: ArchctxProviderOptions = {},
-): NativeContextExportV1 {
+): NativeContextExportV2 {
   if (source.kind === 'ref' && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(source.commit)) {
     throw new ArchctxClientError({ code: 'RH_ARCHCTX_NATIVE_CONTEXT_INVALID', action: 'update-repo-harness', message: 'native context ref must be a full commit SHA' });
   }
@@ -90,13 +90,6 @@ export function architectureModelReady(repoRoot: string, options: ArchctxProvide
     if (error instanceof ArchctxClientError && MODEL_NOT_READY_CODES.has(error.code)) return false;
     throw error;
   }
-}
-
-export function readArchitectureHandEdits(repoRoot: string, options: ArchctxProviderOptions = {}) {
-  const policy = options.policy ?? loadArchitectureProjectionPolicy(options.env);
-  if (policy.provider === 'disabled') throw new Error('architecture projection provider is disabled');
-  const client = new ArchctxClient(repoRoot, policy.requiredVersion, options);
-  return decodeArchitectureHandEdits(client.data(['docs', 'drift', '--profile', 'repo-harness/v1', '--json'], policy.timeoutMs));
 }
 
 export interface ArchitectureHistoryPage { readonly offset: number; readonly limit: number; readonly ref: string | null }
@@ -162,50 +155,7 @@ export function resolveArchitecturePaths(
   return { ok: true, owners: decodeArchitecturePathOwners(value, queries) };
 }
 
-const COMMITTED_PROJECTION_MANIFEST = 'docs/architecture/.projection-manifest.json';
 
-/**
- * The commit that starts the daily lag clock (`firstRenderChangeCommit`) for the differing targets of
- * `render-check`. The input authority is archctx at HEAD: the committed manifest rows, the model's
- * capability nodes and `archctx resolve` for the changed paths. Any read or contract failure throws.
- */
-export function readRenderClockStart(
-  repoRoot: string,
-  targets: readonly DifferingRenderTarget[],
-  manifestCommit: string,
-  shas: readonly string[],
-  options: ArchctxProviderOptions = {},
-): string {
-  if (targets.length === 0) return manifestCommit;
-  const git = (args: string[]) => gitExecFileSync(['-C', repoRoot, ...args], { encoding: 'utf8' });
-  const archctxAt = (rev: string) => JSON.parse(git(['show', `${rev}:package.json`])).dependencies?.archctx;
-  const commits = shas.map(sha => {
-    const paths = git(['diff', '--name-only', '--no-renames', '-z', `${sha}^`, sha, '--']).split('\0').filter(Boolean);
-    return { sha, paths, rendererChanged: paths.includes('package.json') && archctxAt(`${sha}^`) !== archctxAt(sha) };
-  });
-  const manifest: unknown = JSON.parse(readFileSync(join(repoRoot, COMMITTED_PROJECTION_MANIFEST), 'utf8'));
-  const issues = architectureDocsProjectionManifestIssues(manifest);
-  if (issues.length > 0) throw new Error(`${COMMITTED_PROJECTION_MANIFEST} is invalid: ${issues.join('; ')}`);
-  const capabilityNodeIds = new Set(readArchitectureNativeContext(repoRoot, { kind: 'worktree' }, options).model.nodes
-    .filter(node => node.kind === 'capability').map(node => node.id as string));
-  const paths = [...new Set(commits.flatMap(commit => commit.paths))].filter(path => !path.startsWith('.archcontext/'));
-  const owners = new Map<string, ArchitecturePathOwner>();
-  if (paths.length > 0) {
-    const read = resolveArchitecturePaths(repoRoot, paths, options, ARCHITECTURE_VIEW_TIMEOUT_MS);
-    if (!read.ok) throw new Error(`archctx resolve rejected the model: ${read.error.code}: ${read.error.message}`);
-    read.owners.forEach((owner, index) => owners.set(paths[index]!, owner));
-  }
-  return firstRenderChangeCommit(manifestCommit, commits, targets, {
-    committedRows: (manifest as ArchitectureDocsProjectionManifestV5).targets,
-    capabilityNodeIds,
-    ownerOf: path => {
-      const owner = owners.get(path);
-      return owner && (owner.matched || owner.ambiguous) ? owner.owningCapabilityId : undefined;
-    },
-  });
-}
-
-/** The read commands of the operator architecture views. No write command is in this union. */
 export type ArchitectureViewArgs =
   | readonly ['debt', '--json']
   | readonly ['flows', 'check', '--no-sync', '--json']

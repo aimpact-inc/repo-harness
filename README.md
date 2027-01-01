@@ -232,7 +232,7 @@ Use [Evidence-Driven Development (EDD)](docs/reference-configs/agentic-developme
 | **Seats** | Workers and review seats in Herdr panes, with native permissions. The project PM coordinates work; roles are not extra tool grants. |
 | **Issue board** | Retained `rh board` commands read parent issues and coordinate eligible dispatch, acceptance, publication and verified closeout within native authority. |
 | **Acceptance review** | A read-only review seat checks the PR head; receipts publish as acceptance records. |
-| **Architecture context** | ArchContext projection, module review prompts, slices, fitness rules and measured refactor findings. |
+| **Architecture context** | ArchContext model, module review prompts, slices, fitness rules and measured refactor findings. |
 | **Operator console and desktop app** | A loopback-only board for tasks, repos, agents, skills, hooks and architecture, in a browser or a native desktop app. |
 
 ## Command cheat sheet
@@ -319,8 +319,7 @@ assigned steps.
 | `repo-harness-cloud-bridge` | Bot | Cloud profile: map available and `remote_only` commands, hand off to the local machine (Claude) |
 | `repo-harness-setup` | Worker | Install, migration, repair or scaffold |
 | `repo-harness-test` | Worker | Explicit-only source tests and real fixtures |
-| `repo-harness-architecture` | Worker | Explicit-only model, projection or diagram work |
-| `repo-harness-archimap` | Worker | Refresh the architecture map `docs/architecture/archimap.html` |
+| `repo-harness-architecture` | Worker | Explicit-only model and boundary work |
 | `windows-python-first` | Worker | Native Windows file and shell work through Python |
 
 The manifest at `assets/skill-commands/manifest.json` is the source of truth.
@@ -360,7 +359,7 @@ route coverage of each host.
 | Bot integration and merge policy | [`control-bot-boundary.md`](docs/control-bot-boundary.md) |
 | `rh` command allowlist for Claude Code | [`rh-command-allowlist.md`](docs/reference-configs/rh-command-allowlist.md) |
 | External tooling (Herdr, Mermaid) | [`external-tooling.md`](docs/reference-configs/external-tooling.md) |
-| Architecture map | [`docs/architecture/archimap.html`](docs/architecture/archimap.html) |
+| Architecture map | RH.app Architecture (from `.archcontext/model/`) |
 | Product spec | [`docs/spec.md`](docs/spec.md) |
 
 ## Contributing
@@ -383,7 +382,7 @@ for release lanes and skill sync.
 | --- | --- |
 | [herdr](https://herdr.dev/) (`hc`) | Peer-terminal runtime on the local machine: seats, notices, the acceptance reviewer |
 | `mermaid` | Authoring and readability review for architecture diagrams |
-| ArchContext (`archctx`) | The architecture model, projection and code facts behind `rh arch` |
+| ArchContext (`archctx`) | The architecture model and code facts behind `rh arch` |
 
 None of these are vendored into your repository. See
 [external tooling](docs/reference-configs/external-tooling.md) for how each is installed.

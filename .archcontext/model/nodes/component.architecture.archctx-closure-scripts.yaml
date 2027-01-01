@@ -7,7 +7,8 @@ parent: capability.runtime-harness.architecture
 layer: scripts
 summary: The scripts-layer files of ArchContext Closure. Responsibilities stay with the parent node.
 responsibilities:
-  - Hold the scripts-layer source files of ArchContext Closure so layer direction is checked per directory.
+  - Run installed native model and machine-facts checks; measure tracked source LOC, value-import edges and declared model coverage without a human projection.
 source:
   include:
     - scripts/axr5-archctx-clean-room.ts
+    - scripts/architecture-measure.ts

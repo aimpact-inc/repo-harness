@@ -366,7 +366,7 @@ describe("real archctx 0.20.0 pure-Git refactor lifecycle (end-to-end)", () => {
     mkdirSync(join(home, ".repo-harness"), { recursive: true });
     writeFileSync(
       join(home, ".repo-harness/config.json"),
-      JSON.stringify({ architecture: { projection_provider: "archctx", projection_apply: "manual" } }),
+      JSON.stringify({ architecture: { projection_provider: "archctx" } }),
     );
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     const nodeBin = resolveCompatibleNodeRuntime(process.env);
@@ -676,7 +676,7 @@ describe("real archctx 0.20.0 pure-Git refactor lifecycle (end-to-end)", () => {
 
     recordPluginSelection(env);
     mkdirSync(join(home, ".repo-harness"), { recursive: true });
-    writeFileSync(join(home, ".repo-harness/config.json"), JSON.stringify({ architecture: { projection_provider: "archctx", projection_apply: "manual" } }));
+    writeFileSync(join(home, ".repo-harness/config.json"), JSON.stringify({ architecture: { projection_provider: "archctx" } }));
     const cliEntry = join(REPO_ROOT, "src/cli/index.ts");
     const verifyCliRes = spawnSync(process.execPath, [cliEntry, "arch", "refactor", "verify", legacyRetire.recId, "--repo", repoRoot], {
       cwd: secondCheckout,

@@ -4,11 +4,13 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { PROJECTION_REQUEST_SCHEMA_VERSION, type ProjectionRequestV1 } from 'archctx-contracts';
 import { cleanRoomEnvironment, finishCleanRoom, readSingletonHostStatus, singletonHostStateScoped, stopArchctxDaemon, type ArchctxStateDirInvocation } from './lib/axr5-clean-room-runtime';
-import { ARCHCTX_REQUIRED_VERSION, summarizeArchitectureRender } from '../src/core/architecture/projection';
-import { archctxCapabilities, architectureProjectionRequest, readArchitectureProjectionSnapshot, resolveCompatibleNodeRuntime, runArchctxIndexSeed, runArchitectureProjection } from '../src/effects/architecture/archctx-provider';
-import { applyArchitectureProjection } from '../src/effects/architecture/projection-apply';
+import { ARCHCTX_REQUIRED_VERSION, decodeFlowSelectorCheck } from '../src/core/architecture/projection';
+import { ArchctxClient, archctxCapabilities, resolveCompatibleNodeRuntime, runArchctxIndexSeed } from '../src/effects/architecture/archctx-provider';
+import { readArchitectureNativeContext } from '../src/effects/architecture/architecture-read';
+import { ArchitectureModelReader } from '../src/effects/architecture/model-reader';
+import { decodeArchitectureModuleDetail, decodeArchitectureModuleIndex } from '../src/core/operator/architecture';
+import { publicValue } from '../src/core/operator/architecture-public-value';
 
 const VERSION = ARCHCTX_REQUIRED_VERSION;
 if(process.argv.includes('--arch-context-root')||process.argv.includes('--revision'))throw Error('Use the exact published packages in bun.lock; source archive/revision mode is retired.');
@@ -50,7 +52,7 @@ try {
   }, null, 2)}\n`);
   const hostHome = offlineEnv.HOME!;
   mkdirSync(join(hostHome, '.repo-harness'), { recursive: true });
-  writeFileSync(join(hostHome, '.repo-harness/config.json'), JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'manual' } }));
+  writeFileSync(join(hostHome, '.repo-harness/config.json'), JSON.stringify({ architecture: { projection_provider: 'archctx' } }));
   run('npm', ['install', '--offline', '--ignore-scripts', '--omit=dev', '--omit=optional'], consumer, offlineEnv);
   for(const name of ['archctx','archctx-contracts']){
     const installed=JSON.parse(readFileSync(join(consumer,'node_modules',name,'package.json'),'utf8'));
@@ -94,7 +96,7 @@ try {
     purpose: 'Prove the packed archctx clean-room projection contract.',
     capabilities: ['capability.fixture.projection'],
     users: [{ id: 'developer', description: 'Maintainer verifying clean-room projection.' }],
-    successCriteria: ['Clean-room apply reaches a fixed point with zero drift.'],
+    successCriteria: ['The canonical model and flow proof are available without a document projection.'],
     nonGoals: [],
     riskDomains: [],
   }));
@@ -166,6 +168,8 @@ try {
       terminal: { participant: 'fixture', label: kind },
     })),
   }));
+  const agentContract = 'Fixture architecture contract.\n';
+  writeFileSync(join(fixtureRepo, 'AGENTS.md'), agentContract);
   run('git', ['config', 'user.email', 'axr5@example.invalid'], fixtureRepo);
   run('git', ['config', 'user.name', 'AXR5 Clean Room'], fixtureRepo);
   run('git', ['add', '.'], fixtureRepo);
@@ -187,37 +191,48 @@ try {
   const runtimeEnv = { ...offlineEnv, PATH: `${conflictDir}:${process.env.PATH ?? ''}` };
   const nodeBin = resolveCompatibleNodeRuntime(runtimeEnv);
   const daemon: ArchctxStateDirInvocation = { nodeBin, archctxBin: installedBinary, stateDir: runtimeEnv.ARCHCONTEXT_STATE_DIR, env: runtimeEnv, cwd: fixtureRepo };
+  const providerOpts = { consumerRoot: consumer, env: runtimeEnv };
+  const commit = run('git', ['rev-parse', 'HEAD'], fixtureRepo).stdout.trim();
+  const committed = readArchitectureNativeContext(fixtureRepo, { kind: 'ref', commit }, providerOpts);
+  const current = readArchitectureNativeContext(fixtureRepo, { kind: 'worktree' }, providerOpts);
+  if (!committed.capabilityProfiles.some(profile => profile.nodeId === 'capability.fixture.projection')
+    || committed.inputDigest !== current.inputDigest
+    || !committed.contracts.some(contract => contract.path === 'AGENTS.md' && contract.text === agentContract)) {
+    throw new Error('clean-room native model and declared contract did not match the Git revision');
+  }
+  // The App and CLI consume this reader, then the Operator's closed DTO decoders.
+  // Inject the same freshly installed package, never a checkout or PATH provider.
+  const reader = new ArchitectureModelReader(fixtureRepo, providerOpts);
+  const modules = decodeArchitectureModuleIndex(publicValue(reader.list(), reader.root));
+  const detail = decodeArchitectureModuleDetail(publicValue(reader.detail('capability.fixture.projection'), reader.root));
+  if (modules.commit !== commit || detail.commit !== commit
+    || !modules.modules.some(module => module.id === detail.module.id && module.components === 1 && module.state.model_valid === 'valid')
+    || detail.graph.center !== 'capability.fixture.projection'
+    || !detail.graph.edges.some(edge => edge.source === detail.module.id && edge.target === 'component.fixture.core')
+    || !detail.module.entrypoints?.some(entry => entry.path === 'src/projection-fixture/index.ts' && entry.symbols.some(symbol => symbol.name === 'runProjectionFixture'))
+    || !detail.linked_docs.some(doc => doc.kind === 'contract' && doc.path === 'AGENTS.md')
+    || !detail.flows.some(flow => flow.id === 'flow.fixture.primary')) {
+    throw new Error('clean-room Operator model projection omitted canonical graph, source, flow or contract evidence');
+  }
   cleanRoomDaemon = daemon;
   runArchctxIndexSeed(fixtureRepo, { consumerRoot: consumer, env: runtimeEnv });
   const validateProbe = JSON.parse(run(nodeBin, [installedBinary, 'validate', '--json'], fixtureRepo, runtimeEnv).stdout) as { ok?: boolean; data?: { valid?: boolean; diagnostics?: unknown[] } };
   if (validateProbe.ok !== true || validateProbe.data?.valid !== true) {
     throw new Error(`clean-room fixture model invalid: ${JSON.stringify(validateProbe.data?.diagnostics ?? validateProbe)}`);
   }
-  const providerOpts = { consumerRoot: consumer, env: runtimeEnv };
-  const expected = readArchitectureProjectionSnapshot(fixtureRepo, providerOpts);
-  const request: ProjectionRequestV1 = {
-    schemaVersion: PROJECTION_REQUEST_SCHEMA_VERSION,
-    requestId: 'repo-harness.axr5-clean-room',
-    profile: 'repo-harness/v1',
-    mode: 'plan',
-    targets: ['architecture-docs'],
-    changedPaths: ['src/projection-fixture/index.ts'],
-    expected,
+  const sync = new ArchctxClient(fixtureRepo, VERSION, providerOpts).data(['sync', '--json'], 60_000) as {
+    schemaVersion?: string; headSha?: string; codeFacts?: { provider?: string }; modelDigest?: string;
   };
-  const projection = runArchitectureProjection(request, fixtureRepo, providerOpts);
-  // Without a ready index archctx reads no import edge, and the condition-object exports case does not run.
-  if (projection.outputSnapshot.generatedFrom.codeFactsStatus !== 'ready') throw new Error('clean-room projection did not read a ready code-facts index');
-
-  const firstApply = applyArchitectureProjection(fixtureRepo, { ...providerOpts, changedPaths: ['src/projection-fixture/index.ts'] });
-  if (firstApply.status !== 'applied') throw new Error(`clean-room projection apply returned unexpected status: ${firstApply.status} (${JSON.stringify(firstApply.humanActions)})`);
-  const checkAfterApply = runArchitectureProjection(architectureProjectionRequest('check', fixtureRepo, providerOpts), fixtureRepo, providerOpts);
-  const checkRender = summarizeArchitectureRender(checkAfterApply);
-  if (checkAfterApply.status !== 'noop' || checkRender.renderEquivalent !== true) {
-    throw new Error(`clean-room projection check after apply did not prove fixed point: status=${checkAfterApply.status}, renderEquivalent=${String(checkRender.renderEquivalent)}`);
+  if (sync.schemaVersion !== 'archcontext.sync/v3' || sync.headSha !== commit || !sync.codeFacts?.provider || !sync.modelDigest) {
+    throw new Error('clean-room machine sync did not report the actual indexed revision');
   }
-  const secondApply = applyArchitectureProjection(fixtureRepo, providerOpts);
-  if (secondApply.status !== 'noop' || secondApply.files.length !== 0) {
-    throw new Error(`clean-room second projection apply was not a noop: status=${secondApply.status}, files=${secondApply.files.length}`);
+  const flows = decodeFlowSelectorCheck(new ArchctxClient(fixtureRepo, VERSION, providerOpts).data(['flows', 'check', '--no-sync', '--json'], 60_000));
+  if (flows.codeFacts.availability !== 'ready' || !flows.ok || flows.summary.proven < 1) {
+    throw new Error(`clean-room flow proof failed: ${JSON.stringify(flows.summary)}`);
+  }
+  const cleanWorktree = run('git', ['status', '--porcelain', '--untracked-files=all'], fixtureRepo).stdout.trim() === '';
+  if (!cleanWorktree || existsSync(join(fixtureRepo, 'docs', 'architecture'))) {
+    throw new Error('clean-room native reads or machine sync wrote static repository output');
   }
   // archctx serves each CLI call through one singleton archctxd per state directory.
   const stateDir = runtimeEnv.ARCHCONTEXT_STATE_DIR;
@@ -235,7 +250,7 @@ try {
   if (!Object.values(singletonHost).every(Boolean)) throw new Error(`clean-room singleton host proof failed: ${JSON.stringify(singletonHost)}`);
 
   const readback = {
-    schemaVersion: 'repo-harness.axr5-clean-room/v2',
+    schemaVersion: 'repo-harness.axr5-clean-room/v3',
     status: 'verified',
     source: { registry: 'https://registry.npmjs.org', version: VERSION, verifiedFrom: 'bun.lock' },
     packages: {
@@ -252,22 +267,10 @@ try {
       authoritativeNodeSchema: installedNodeSchema.properties.schemaVersion.const,
       authoritativeNodeSchemaDigest: `sha256:${createHash('sha256').update(installedNodeSchemaBody).digest('hex')}`,
       capabilities: handshake.capabilities,
-      projection: {
-        requestId: projection.requestId,
-        status: projection.status,
-        worktreeDigestMatched: projection.inputSnapshot.worktreeDigest === expected.worktreeDigest,
-        rendererVersion: projection.outputSnapshot.rendererVersion,
-        layoutVersion: projection.outputSnapshot.layoutVersion,
-        codeFacts: projection.outputSnapshot.generatedFrom,
-      },
-      fixedPoint: {
-        applyStatus: firstApply.status,
-        applyFiles: firstApply.files.length,
-        checkStatus: checkAfterApply.status,
-        checkRenderEquivalent: checkRender.renderEquivalent,
-        secondApplyStatus: secondApply.status,
-        secondApplyFiles: secondApply.files.length,
-      },
+      nativeModel: { schemaVersion: committed.schemaVersion, commit, inputDigest: committed.inputDigest,
+        exactContract: true, codeFacts: sync.codeFacts, flowProof: flows.summary, cleanWorktree,
+        operatorModel: { indexSchema: modules.schema_version, detailSchema: detail.schema_version,
+          capabilityId: detail.module.id, commit: detail.commit, graphNodes: detail.graph.nodes.length, graphEdges: detail.graph.edges.length } },
     },
   };
   readbackBody = `${JSON.stringify(readback, null, 2)}\n`;

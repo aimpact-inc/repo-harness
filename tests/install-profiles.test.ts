@@ -86,7 +86,7 @@ const CORE_FACADES = ['repo-harness-check', 'repo-harness-test'];
 const EXTERNAL_SKILLS = ['mermaid'];
 /** The host roots and skills each plugin owns (the herdr portal ships for Claude only). */
 const PLUGIN_SKILLS: Readonly<Partial<Record<PluginId, readonly (readonly ['codex' | 'claude', string])[]>>> = {
-  architecture: [['codex', 'repo-harness-architecture'], ['codex', 'repo-harness-archimap']],
+  architecture: [['codex', 'repo-harness-architecture']],
   'peer-runtime': [['claude', 'repo-harness-herdr-portal']],
   platform: [['codex', 'windows-python-first']],
   product: [['codex', 'repo-harness-product'], ['codex', 'repo-harness-feature-tree']],

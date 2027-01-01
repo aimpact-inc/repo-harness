@@ -15,7 +15,7 @@ test('one global configuration controls two repos without repository projection 
   const home = join(root, 'home');
   mkdirSync(join(home, '.repo-harness'), { recursive: true });
   writeFileSync(join(home, '.repo-harness/config.json'), JSON.stringify({ architecture: {
-    projection_provider: 'archctx', projection_apply: 'manual',
+    projection_provider: 'archctx',
   } }));
   // `rh arch projection` is a guarded command of the architecture plugin.
   recordPluginSelection({ HOME: home });
@@ -32,8 +32,6 @@ test('one global configuration controls two repos without repository projection 
     expect(result.status).toBe(0);
     const value = JSON.parse(result.stdout);
     expect(value.projectionProvider.provider).toBe('archctx');
-    expect(value.apply.mode).toBe('manual');
-    expect(value.apply.enabled).toBe(false); // No project model has been authored.
   }
 }, 60000);
 
@@ -55,7 +53,7 @@ test('global setup seeds once and preserves unrelated global configuration', () 
   expect(existsSync(f.path)).toBe(false);
   writeFileSync(f.path, JSON.stringify({ seats: { untouched: true }, protectedHelperRuntime: { preserved: true } }));
   expect(ensureGlobalArchitectureProjection(f.env, globalConfigurationWriter(f.env)).status).toBe('ok');
-  expect(loadArchitectureProjectionPolicy(f.env)).toMatchObject({ provider: 'archctx', applyMode: 'manual' });
+  expect(loadArchitectureProjectionPolicy(f.env)).toMatchObject({ provider: 'archctx' });
   const first = readFileSync(f.path, 'utf8');
   expect(JSON.parse(first)).toMatchObject({ seats: { untouched: true }, protectedHelperRuntime: { preserved: true } });
   expect(ensureGlobalArchitectureProjection(f.env, globalConfigurationWriter(f.env)).status).toBe('ok');
@@ -64,7 +62,7 @@ test('global setup seeds once and preserves unrelated global configuration', () 
 
 test('global setup preserves an explicit global disabled choice and rejects malformed or partial settings without writes', () => {
   const f = globalFixture();
-  const disabled = JSON.stringify({ architecture: { projection_provider: 'disabled', projection_apply: 'disabled' } });
+  const disabled = JSON.stringify({ architecture: { projection_provider: 'disabled' } });
   writeFileSync(f.path, disabled);
   expect(ensureGlobalArchitectureProjection(f.env, globalConfigurationWriter(f.env)).status).toBe('ok');
   expect(readFileSync(f.path, 'utf8')).toBe(disabled);
@@ -105,4 +103,19 @@ test('adoption removes architecture settings and every other policy key outside 
 
   const custom = policyFor({ architecture: { freshness_gate: 'strict', rule: 'Team-specific architecture rule.', review_owner: 'platform' } });
   expect(custom.architecture).toBeUndefined();
+});
+
+test('one-time setup retires only a valid obsolete apply key and keeps the user provider and timeout', () => {
+  const f = globalFixture();
+  for (const provider of ['archctx', 'disabled']) {
+    const architecture = { projection_provider: provider, projection_timeout_ms: 34567 };
+    writeFileSync(f.path, JSON.stringify({ architecture: { ...architecture, projection_apply: provider === 'archctx' ? 'manual' : 'disabled' }, custom: { keep: true } }));
+    expect(() => loadArchitectureProjectionPolicy(f.env)).toThrow('run rh update');
+    expect(ensureGlobalArchitectureProjection(f.env, globalConfigurationWriter(f.env)).status).toBe('ok');
+    const after = readFileSync(f.path, 'utf8');
+    expect(JSON.parse(after)).toEqual({ architecture, custom: { keep: true } });
+    expect(loadArchitectureProjectionPolicy(f.env)).toMatchObject({ provider, timeoutMs: 34567 });
+    expect(ensureGlobalArchitectureProjection(f.env, globalConfigurationWriter(f.env)).status).toBe('ok');
+    expect(readFileSync(f.path, 'utf8')).toBe(after);
+  }
 });

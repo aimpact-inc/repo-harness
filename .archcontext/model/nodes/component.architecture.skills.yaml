@@ -5,10 +5,9 @@ name: Architecture Skills
 status: active
 parent: capability.runtime-harness.architecture
 layer: assets
-summary: Holds the repo-harness-architecture and repo-harness-archimap skill packages.
+summary: Holds the repo-harness-architecture skill package.
 responsibilities:
-  - Holds the repo-harness-architecture and repo-harness-archimap skill packages.
+  - Holds the repo-harness-architecture skill package.
 source:
   include:
-    - assets/skills/repo-harness-archimap/**
     - assets/skill-commands/repo-harness-architecture/**

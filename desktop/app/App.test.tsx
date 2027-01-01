@@ -1135,13 +1135,13 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:docs-retired-options")).toBe(true);
     expect(app.texts().join(" ")).toContain("Antigravity ACP provider");
 
-    expect(app.shows("id:docs-intent-docs/architecture/archimap.html")).toBe(false);
+    expect(app.shows("id:docs-intent-docs/artifacts/review-summary.html")).toBe(false);
     await app.press("id:docs-archive-toggle");
-    await app.press("id:docs-dir-docs/architecture");
-    await app.press("id:docs-file-docs/architecture/archimap.html");
+    await app.press("id:docs-dir-docs/artifacts");
+    await app.press("id:docs-file-docs/artifacts/review-summary.html");
     expect(app.shows("id:docs-source")).toBe(true);
-    expect(app.shows("id:docs-baseline-stale")).toBe(true);
-    expect(app.texts().join(" ")).toContain("a819074c");
+    expect(app.shows("id:docs-baseline-stale")).toBe(false);
+    expect(app.texts().join(" ")).toContain("Review summary");
 
     const treePart = partitionIntentDocs({
       protocol: 1,
@@ -1154,7 +1154,7 @@ describe("Batch 3C headless native views", () => {
         { path: "docs/CHANGELOG.md", size: 10, sha256: "1".repeat(64) },
         { path: "docs/spec.md", size: 20, sha256: "2".repeat(64) },
         { path: "docs/adr/ADR-0006-seats.md", size: 30, sha256: "3".repeat(64) },
-        { path: "docs/architecture/archimap.html", size: 40, sha256: "4".repeat(64) },
+        { path: "docs/artifacts/review-summary.html", size: 40, sha256: "4".repeat(64) },
       ],
     });
     expect(treePart.specPath).toBe("docs/spec.md");
@@ -1175,8 +1175,8 @@ describe("Batch 3C headless native views", () => {
       ),
     ).toBe("docs/spec.md");
     const parsedOverview = parseIntentOverview(
-      "docs/architecture/archimap.html",
-      '<script id="archimap-meta">{"base":"a819074cb418","generated":"2026-11-28"}</script>',
+      "docs/artifacts/review-summary.md",
+      "Baseline: a819074cb418",
       null,
     );
     expect(
@@ -1216,7 +1216,6 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:arch-docs-action-button")).toBe(true);
     // The page says before the start what the button does.
     expect(app.texts("id:arch-docs-action-hint").join(" ")).toBe(translate("en", "architecture.docsAction.hint.cli.pull_request"));
-    expect(app.shows("id:arch-open-archimap")).toBe(false);
     expect(app.shows("id:arch-view-modules")).toBe(true);
     expect(app.shows("id:arch-tab-map")).toBe(true);
     expect(app.shows("id:arch-tab-history")).toBe(true);

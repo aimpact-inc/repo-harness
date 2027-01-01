@@ -33,7 +33,7 @@ import {
   type InstallStateErrorCode,
 } from '../../effects/host-config/install-state';
 import { selectionLabel, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
-import { architecturePort, isArchitectureUnavailable, type ArchitectureProjectionReadinessV1 } from '../../core/architecture/contracts';
+import { architecturePort, isArchitectureUnavailable, type ArchitectureModelReadinessV2 } from '../../core/architecture/contracts';
 import { globalArchitectureSectionPresent } from '../../effects/configuration/global-configuration';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { gitToplevel } from '../../effects/git/runner';
@@ -77,7 +77,7 @@ export interface StatusReport {
         error: string;
         path: string;
       };
-  architectureProjection?: ArchitectureProjectionReadinessV1 | ArchitectureProjectionNotSelected | { error: string };
+  architectureProjection?: ArchitectureModelReadinessV2 | ArchitectureProjectionNotSelected | { error: string };
 }
 
 export function readRepoStatus(cwd: string): StatusReport['repo'] {
@@ -323,7 +323,6 @@ export function formatStatus(report: StatusReport, asJson = false): string {
       lines.push(`  model authority: ${report.architectureProjection.modelAuthority.source} (${report.architectureProjection.modelAuthority.ready ? 'ready' : 'blocked'})`);
       lines.push(`  provider: ${report.architectureProjection.projectionProvider.provider} (${report.architectureProjection.projectionProvider.state})`);
       lines.push(`  code facts: ${report.architectureProjection.codeFacts.state}`);
-      lines.push(`  apply: ${report.architectureProjection.apply.mode}`);
       if (report.architectureProjection.next) lines.push(`  next: ${report.architectureProjection.next}`);
     }
   }

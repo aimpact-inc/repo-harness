@@ -783,7 +783,7 @@ writable, so edit the node files directly through an archctx ChangeSet.
 Capability metadata comes from one `export native --worktree` call to the
 package-local archctx for each command. `rh arch` and `doctor` read the model
 only through this export. Hooks take capability identity from the node id:
-`capability.<domain>.<name>` gives `<domain>-<name>` and its module document.
+`capability.<domain>.<name>` gives `<domain>-<name>` without a physical module document. The native mode reports `architecture_module: null`; ownership does not depend on generated Markdown.
 Path ownership under `archcontext` comes only from the
 package-local archctx `resolve --paths-from` command. One process resolves one batch of
 paths. It runs in-process and reads no code-facts index. `SessionStart`
@@ -805,13 +805,12 @@ packaged resolver; run rh arch validate`. From archctx
 `AC_SCHEMA_INVALID`, as the export readers do. Ownership resolution then reports
 the `capability_registry:invalid` blocker. A model ChangeSet can repair that node.
 
-Architecture projection execution is user-level configuration in
+Architecture model access is user-level configuration in
 `~/.repo-harness/config.json#architecture`. `rh install` and
-`rh update` initialize it once with `projection_provider: "archctx"`,
-`projection_apply: "manual"`, and `projection_timeout_ms: 120000`. Repeated
-setup preserves an explicit global choice, including disabled. Setup migrates a
-section from the retired automatic queue once: `automatic` becomes `manual` and
-`projection_failure_gate` is removed. Until then, readers refuse that section
+`rh update` initialize it once with `projection_provider: "archctx"`
+and `projection_timeout_ms: 120000`. Repeated
+setup preserves an explicit global choice, including disabled. Setup removes the retired `projection_apply` key once (only the former
+`manual` or `disabled` values). Until then, readers refuse that section
 and name the migration command. Malformed or partial settings fail closed without
 rewriting the file; unrelated user settings are preserved. The exact provider
 version is owned by the packaged release contract, not a configurable repo pin.
@@ -821,14 +820,12 @@ removes retired `architecture.projection_*` execution keys from repo policy and
 reports global provider readiness, without writing user configuration or
 inventing the project's model. Minimal adoption does not author a policy.
 Runtime does not read or merge retired repo execution settings. Capability
-identity, model files, documentation ownership and project freshness gates
-remain repository-local. Missing model/adoption evidence still blocks apply;
-the global apply mode does not authorize ownership adoption or semantic acceptance.
+identity and canonical model files remain repository-local. Model readiness is independent of static documents; a provider handshake does not authorize model changes or static document retirement.
 
 Use `rh arch projection policy --json` to inspect the global
 source path, initialization state and effective execution settings without a
 provider process. `rh arch projection status --json` adds the
-exact package capability handshake and project apply readiness.
+exact package capability handshake, model authority and code-facts readiness.
 `projectionProvider.command` is the managed invocation `[nodePath, binaryPath]`.
 Guidance runs archctx only as `rh arch <command>`, which starts the pinned
 package-local archctx. Update installs the pinned CLI entry at
@@ -851,207 +848,21 @@ of the wire contract. The exact archctx version pin is the compatibility check.
 
 No hook runs architecture projection or records architecture drift. When a
 change alters responsibilities, entrypoints, relations or flows, the Agent uses
-`repo-harness-architecture`, changes the model through a ChangeSet, and fixes
-human prose and debt. Feature PRs do not apply or commit generated regions or
-the projection manifest. The archctx rolling writer publishes those outputs.
+`repo-harness-architecture`, changes the model through a ChangeSet, and fixes in-scope canonical evidence and debt. No feature PR generates static human-facing architecture output.
 
-### Rolling writer
+### Human document retirement
 
-Run `rh arch projection publish <status|once|follow>` in the
-target repository. From a source checkout of repo-harness, run
-`bun <checkout>/src/cli/index.ts arch projection publish <mode>`, also
-in the target repository. Run `bun install --frozen-lockfile` in the checkout
-first: a stale `node_modules` fails the archctx version check. The command
-resolves the archctx pinned by the repo-harness package and a compatible Node
-runtime. It runs archctx in the target repository root, and archctx derives the
-writer repository from that directory. It fixes the upstream target to `origin`,
-base `main`, branch `archctx/projection`, publisher `gh`. The command forwards
-SIGINT and SIGTERM to archctx and returns its exit code. archctx owns the shared
-lock, worktree, render, commit, push and rolling PR. It never pushes main. No
-GitHub App, new secret or Actions writer is used.
+The RH rolling human-document writer is retired. Stop any externally
+supervised old follow process before switching to the new release. The App
+reads the native model and retained agent contracts. PM may curate unique
+current facts into the model or ADRs, then use the official owner-approved
+retirement transaction:
 
-`follow` runs only under bun from a repo-harness Git source checkout. The
-checkout at `origin/main`, with its dependencies installed for that commit, is
-the one owner of the writer code version. archctx uses the checkout only as the
-Git repository and renders in its own detached worktree under
-`ARCHCONTEXT_STATE_DIR`, so moving the checkout does not move the projection
-target. Every 300 seconds, `follow` fetches `origin main`. When main moved, it
-refuses a checkout with local changes, fast-forwards, runs
-`bun install --frozen-lockfile`, records the installed commit in
-`node_modules/.repo-harness-writer-install`, writes an `updated` JSON line and
-exits with status 75. A missing install record also triggers the install and
-the restart. The supervisor restarts the process on that non-zero exit, so the
-next process runs the new code and the archctx that main pins. When the
-checkout, the install record and the running code all match main, `follow` checks
-its publish window (default once per day at `02:00` local time, configured via
-`REPO_HARNESS_PROJECTION_PUBLISH_TIME` or
-`REPO_HARNESS_PROJECTION_PUBLISH_INTERVAL`) and runs one archctx `once`
-publication when due or when the oldest unpublished main commit is 3 h or older,
-skipping intermediate `main` commits inside the window.
-`rh arch projection publish once` remains immediate with no window gate. When the fetch, the
-fast-forward or the install
-fails, `follow` writes an `update-failed` JSON line with code
-`writer_update_failed`, the checkout HEAD and the `origin/main` commit to stdout
-on each try, and the same line to stderr once per distinct error. It does not
-publish until the update succeeds. When main moves several times, each move
-costs at most one restart, and launchd `ThrottleInterval` spaces restarts at 300
-seconds. One window stays open: archctx fetches main itself and has no input
-for the checked commit. It fetches before its first render and again in its
-internal retry loop. A main move after the writer's check, before either fetch,
-can render one newer commit with the older writer. The rolling PR's CI does not
-compare renders. The Daily architecture freshness lane runs render equivalence
-on main. When the published output differs from what current main renders, the
-lane warns and passes. When the oldest unpublished main commit is 3 h or older,
-or when the render check reports a human action, the daily report also opens one
-reminder issue. Of the first-parent commits after the newest commit that
-changes the projection manifest (M), the oldest unpublished commit is the first
-one that changes an input of a differing target. archctx at HEAD is the input
-authority. Every target reads the archctx version in `package.json` and the
-model (`.archcontext/`). The type of the committed manifest row sets the class.
-An entity summary or agent context also reads the declared source footprint of
-its scope capability, docs and Markdown included, as the archctx resolver reports
-it. Every other target (runtime topology, history) renders the whole model, so
-it also reads every declared source footprint. An added or removed target reads
-only the model and the archctx version. A scope capability that is not in the
-model, or a target with no committed row, fails the lane. Without such a commit,
-the oldest unpublished commit is M.
-A version mismatch that renders the same output is harmless. The next main move
-renders again with the new writer. The upstream fix is
-Ancienttwo/arch-context#504 (`--base-sha`). A projection that stays stale for
-3 h then gets the reminder issue of the daily report. The daily run stays
-green, because this state is no defect of main. A
-local commit or a dirty file that blocks the fast-forward needs an operator
-repair. The installed package is not used for `follow`: releases lag main, and
-a long-running process does not reload a `rh update`. The operator supplies
-existing Git and gh authentication. The resulting PR runs normal CI. The merge
-rule for that PR is below.
+- `rh arch docs retire --json` previews exact paths and the retirement digest.
+- `rh arch docs retire --approved --expected-retirement-digest <plan.data.retirementDigest> --json` applies only the reviewed plan.
 
-Set `ARCHCONTEXT_STATE_DIR` to one explicit absolute path shared by this
-repository's writer invocations. Keep the writer checkout and the state dir in
-one stable path that survives a reboot. Do not use a directory that the OS can
-clear, such as `/tmp/`. Do not run a second service with a different state
-root. Inspect
-`rh arch projection publish status` with that same state dir;
-another state dir reports an empty state. For initial setup, run `once`. If
-the archctx result reports missing code facts, read `data.worktreePath` from
-`status`, run `rh arch index seed --json` in that worktree with the same
-`ARCHCONTEXT_STATE_DIR`, then run `once` again. Seed only that
-writer-owned worktree. Do not index other workspaces.
-Inspect facts again if archctx reports a stale index after the base moves; the
-command does not invent a repair.
-
-Run `rh arch projection publish follow` under the operator's process supervisor
-after setup. From the source checkout, use
-`bun <checkout>/src/cli/index.ts arch projection publish follow` as the supervisor
-argv. A fatal setup error, such as an incompatible Node runtime, exits non-zero.
-The supervisor must restart the process after a non-zero exit (launchd: `KeepAlive`
-with `SuccessfulExit` false). Inspect each JSON run result and `status`: `busy` means another writer holds the lock;
-`human-action-required` needs the reported model, proof or ownership decision;
-`failed` carries the upstream error. Do not interpret a live process as
-successful publication.
-
-The command passes `--accept-observed-major-change` to `once` and `follow`,
-not to `status`. The writer accepts an observed major change only when archctx
-can prove it. archctx declines the acceptance while any capability has an
-unprovable P1 or P2 proof. The run result is then `human-action-required` with
-a `humanActions` entry `reasonCode: "unprovable-required-flow"`. When archctx
-can still publish the unaffected targets, the run result is `published` with
-`projectionStatus: "applied-partial"`; the blocked targets keep their committed
-bytes. Treat both results as incomplete. Nothing unproven is published, and the
-model still needs the missing proof. Add it in a model PR; start from
-`rh arch debt --json`. The rolling PR (`archctx/projection`) merges on green CI
-when `publication.acceptance_merge` is `on` (via `rh publication merge`;
-otherwise the owner merges). Its merge is the acceptance, and repo-harness keeps
-no separate accept step. The rolling PR body records `Base: main at <sha>`.
-`rh arch projection verify-pr --base origin/main --json` verifies that generated
-regions match.
-`humanEditedPaths` in the `verify-pr` result means changes to human-owned text,
-not hand edits inside generated regions.
-Service installation and activation are operator steps, not package-install effects.
-
-`AgentNotice` reads the pinned package-local archctx
-`checkpoint --changed-path <path>... --json`. In practice, only citation debt
-(`stale-anchor`) reaches the session. Checkpoint receives only owned changed
-paths. An ambiguous owner stops the ownership resolve before checkpoint runs.
-The effect selects
-changed owned paths against the merge-base of the effective `review_base`.
-It includes staged, unstaged and untracked paths. With no changed owned path,
-it calls no checkpoint. Each archctx call (ownership resolve or checkpoint)
-has a 3 s deadline. The Git calls that build the review subject keep their own
-timeouts. Checkpoint needs no code-facts index. Dependency and flow debt stay
-in CI.
-
-One module selects, formats and dedupes the notice. It emits at most three
-items and 800 UTF-8 bytes, with capability, model field and command on each
-item. The command is a repo-harness command, because a global install has
-no archctx on PATH. A citation item names
-`rh arch projection anchors --json`. Another archctx action
-names `rh arch debt --json`.
-Overflow points to `rh arch debt --json`. The marker
-`.ai/harness/state/agent-notice` is Git-ignored. It stores SHA-256 of JSON
-`[branch, sorted item ids, sorted unowned paths]`. Registry repositories also
-get the unowned paths that differ from the review-base merge-base. When Git
-does not ignore `.ai/harness/state/`, each SessionStart says so in one line.
-Setup states such as a missing
-`.archcontext/manifest.yaml` give one deduplicated `[Architecture] inactive`
-line, and other failures give one `[Architecture] notice unavailable` line. The producer field is `id`. Checkpoint has no base
-classification or severity. "New" in the header means a new notice set.
-The full PR comparison remains the source for introduced debt.
-
-The old manifest-based owed rule is removed from hooks. No hook projects architecture or changes the
-model. A failed observation emits no notice and one operator diagnostic on
-stderr at exit 0.
-CI checks architecture in two jobs. The PR advisory reports new debt relative
-to the PR base, at most 20 items, and prints coverage gaps. Its item actions
-and the `apply`/`adopt` hint for a declined unprovable major change name
-repo-harness commands by the notice rule above. It then runs
-`rh arch projection hand-edits --json --base <PR base>`. This reads
-archctx `docs drift` manual-edit reason codes and warns only for paths changed
-in the PR. It does not parse generated markers. All advisory outcomes exit 0.
-The daily job runs `rh arch projection render-check --json`. It uses
-archctx `changes[].outputChanged`. An incomplete check fails. Real render drift
-warns, and the daily report opens the reminder issue. The issue contains differing paths and
-human actions, and routes repair to the writer or model owner. It does not ask
-a feature worker to apply and commit a manifest.
-
-Hook advisories for the Agent go out as `hookSpecificOutput.additionalContext`
-on Claude and Codex. Neither host gives plain stdout of `PreToolUse`,
-`PostToolUse` or `Stop` to the model. stderr of a successful hook is an operator
-diagnostic only. The debt notice reaches every session with changed owned paths,
-including workers, once at SessionStart, inside the existing 1,500-token context
-budget. Stop and
-`UserPromptSubmit` run no notice: on agy the per-turn notice took a median 749 ms
-and on Claude Stop about 1 s, measured on 2026-12-04.
-
-The id marker dedupes the notice across sessions. Claude also gets a one-sentence
-`systemMessage` from the same notice. Codex gets no human line.
-
-Manual projection apply remains available for explicitly authorized adoption
-and repair. It is not a feature-PR freshness step. `archctx@0.20.0` runs every
-command in-process with no background service and no projection replay.
-`rh arch projection apply --json` returns its result directly; verify zero drift
-with `rh arch projection check --json` (or `rh arch sync --check --json`).
-repo-harness keeps no second candidate, receipt or approval store.
-
-Managed install and update verify the exact pinned `archctx` and
-`archctx-contracts` package versions, pinned `@vscode/tree-sitter-wasm` grammar package, compatible Node
-runtime and `capabilities --json` handshake. ArchContext runs in-process, so
-install, update and worktree cleanup manage no background service.
-
-Built-in code-facts indexing runs `rh arch index seed --json`. In
-`archctx@0.20.0`, the optional `--timeout-ms <ms>` flag is accepted on the CLI
-while code-facts writer-lock acquisition uses ArchContext's fixed internal retry
-budget (tracked as an upstream ArchContext follow-up). `archctx@0.20.0` builds
-and stores `code-facts.sqlite` under `ARCHCONTEXT_STATE_DIR` (or the default
-ArchContext state root) with zero worktree files written. Worktree creation
-writes no worktree-local index directory.
-
-The runtime snapshot excludes `.ai/harness/**`, so concurrent harness receipts
-and traces cannot invalidate a provider snapshot.
-
-Managed Claude and Codex host adapters use 30 seconds for every route.
-Installer refresh replaces only repo-harness-owned entries and preserves
-sibling user hooks.
+Unknown or mixed content must be resolved before retirement. No RH runtime
+regenerates the old human-facing documents.
 
 ### `source.include` anchors
 
@@ -1096,7 +907,7 @@ contents.
 | `summary` | `summary` | required non-empty node/v2 field; archctx validates it; not translated into registry semantics |
 | `responsibilities` | `responsibilities` | required non-empty string array; archctx validates it; not translated into registry semantics |
 | `id` | derived | `<domain>-<name>` |
-| `architecture_module` | derived | `docs/architecture/modules/<domain>/<name>.md` |
+| `architecture_module` | none in native context | `null`; no generated document path |
 | `prefixes` | `capabilityProfiles[].includeAnchors` | the archctx anchors of `source.include`, in sorted order; never used for ownership |
 | `contract_files` | `extensions.contractFiles.agents` / `.claude` | declared, never derived: root-facing capabilities deliberately do not follow their prefix |
 | `lsp_profile` | `extensions.lspProfile` | required |

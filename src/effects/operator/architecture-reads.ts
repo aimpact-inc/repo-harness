@@ -4,7 +4,7 @@ import { ARCHITECTURE_FAILURES, type ArchitectureRequest, parseArchitectureReque
 import type { ArchitectureStewardHost } from './architecture-steward-host';
 import { ARCHITECTURE_STEWARD_REFUSALS, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE } from './architecture-steward-route';
 import type { ArchitectureDocsHost, ArchitectureDocsHostOptions } from './architecture-docs-host';
-import type { ArchitectureDocsStatusV1 } from '../../core/operator/architecture-docs-action';
+import type { ArchitectureDocsStatusV2 } from '../../core/operator/architecture-docs-action';
 import { ARCHITECTURE_DOCS_REFUSALS, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE } from './architecture-docs-route';
 import type { createBoundedTaskReadHandler } from './supervised-read-process';
 import { type OperatorRead, rejectQuery, architectureStatus, errorBody, sendJson, sendRefusal } from './http-helpers';
@@ -21,7 +21,6 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
   readonly architectureDocsHost: () => ArchitectureDocsHost;
   readonly docsEnv?: NodeJS.ProcessEnv;
   readonly readDocsStatus?: ArchitectureDocsHostOptions['read_status'];
-  readonly runDocsCli?: ArchitectureDocsHostOptions['run_cli'];
   readonly isClosed: () => boolean;
   readonly readMap: (repositoryId: string) => ArchitectureMapRepositoryCache;
 }): boolean {
@@ -111,7 +110,7 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
     const activeRunId = sources.architectureDocsHost().activeRunId(repositoryId);
     const controller = new AbortController();
     let settled = false;
-    const finishOk = (status: ArchitectureDocsStatusV1) => {
+    const finishOk = (status: ArchitectureDocsStatusV2) => {
       if (settled) return;
       settled = true;
       response.removeListener('close', onResponseClose);
@@ -140,7 +139,7 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
         const { readArchitectureDocsStatus } = require('./architecture-docs-host') as typeof import('./architecture-docs-host');
         return readArchitectureDocsStatus(
           { repository_id: repositoryId, repository_path: repoPath },
-          { env: sources.docsEnv, activeRunId, run_cli: sources.runDocsCli, signal: controller.signal },
+          { env: sources.docsEnv, activeRunId, signal: controller.signal },
         );
       })
       .then(

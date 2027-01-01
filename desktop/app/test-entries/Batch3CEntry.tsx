@@ -4,7 +4,7 @@ import { Window } from "nsh/desktop";
 import { Button } from "../ui";
 import type { ArchitectureRefactorDecisionsV1 } from "@rh/core/operator/architecture";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
-import type { ModuleDetailV1, ModuleIndexV1 } from "@rh/core/architecture/module-view";
+import type { ModuleDetailV2, ModuleIndexV2 } from "@rh/core/architecture/module-view";
 import { docsLines, type DocsFileV2, type DocsTreeV1 } from "@rh/core/operator/docs";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import type { Timeline } from "../features/architecture/ArchitectureHistory";
@@ -82,7 +82,7 @@ const SAMPLE_INTENT_TREE: DocsTreeV1 = {
   files: [
     { path: "docs/spec.md", size: 300, sha256: "4".repeat(64) },
     { path: "docs/adr/ADR-0006-seat-decoupling.md", size: 420, sha256: "5".repeat(64) },
-    { path: "docs/architecture/archimap.html", size: 512, sha256: "6".repeat(64) },
+    { path: "docs/artifacts/review-summary.html", size: 512, sha256: "6".repeat(64) },
     { path: "docs/CHANGELOG.md", size: 128, sha256: "7".repeat(64) },
   ],
 };
@@ -119,9 +119,9 @@ const SAMPLE_ADR_FILE: DocsFileV2 = {
   worktree_differs: false,
 };
 
-const STALE_ARCHIMAP_TEXT =
-  '<html><body><script type="application/json" id="archimap-meta">{"base":"a819074cb418eb23c9a2e9bcd13b4cc88f143fc2","generated":"2026-11-28"}</script></body></html>';
-const SAMPLE_STALE_MAP_FILE: DocsFileV2 = {
+const SAMPLE_ARTIFACT_TEXT =
+  '<html><body><p>Review summary</p><script type="application/json">{"base":"a819074cb418eb23c9a2e9bcd13b4cc88f143fc2","generated":"2026-11-28"}</script></body></html>';
+const SAMPLE_ARTIFACT_FILE: DocsFileV2 = {
   protocol: 2,
   kind: "operator_docs_file",
   adr: null,
@@ -129,11 +129,11 @@ const SAMPLE_STALE_MAP_FILE: DocsFileV2 = {
   ref: "refs/heads/main",
   commit: COMMIT_B,
   committed_at: "2026-12-13T00:00:00.000Z",
-  path: "docs/architecture/archimap.html",
-  size: STALE_ARCHIMAP_TEXT.length,
+  path: "docs/artifacts/review-summary.html",
+  size: SAMPLE_ARTIFACT_TEXT.length,
   sha256: "6".repeat(64),
-  text: STALE_ARCHIMAP_TEXT,
-  lines: docsLines(STALE_ARCHIMAP_TEXT),
+  text: SAMPLE_ARTIFACT_TEXT,
+  lines: docsLines(SAMPLE_ARTIFACT_TEXT),
   worktree_differs: false,
 };
 
@@ -301,8 +301,8 @@ const SAMPLE_MAP: ArchitectureMapV1 = {
   },
 };
 
-const SAMPLE_INDEX: ModuleIndexV1 = {
-  schema_version: "repo-harness.architecture-modules.v1",
+const SAMPLE_INDEX: ModuleIndexV2 = {
+  schema_version: "repo-harness.architecture-modules.v2",
   commit: COMMIT_A,
   modules: [
     {
@@ -311,7 +311,7 @@ const SAMPLE_INDEX: ModuleIndexV1 = {
       name: "Operator Console",
       status: "active",
       components: 2,
-      state: { model_valid: "valid", generated_summary: "fresh", section3: "present" },
+      state: { model_valid: "valid" },
     },
     {
       id: "capability.runtime-harness.global-runtime-reconciliation",
@@ -319,7 +319,7 @@ const SAMPLE_INDEX: ModuleIndexV1 = {
       name: "Global Runtime Reconciliation",
       status: "active",
       components: 13,
-      state: { model_valid: "valid", generated_summary: "unknown", section3: "present" },
+      state: { model_valid: "valid" },
     },
     {
       id: "capability.runtime-harness.herdr-notify-relay",
@@ -327,13 +327,13 @@ const SAMPLE_INDEX: ModuleIndexV1 = {
       name: "Herdr Notify Relay and Events",
       status: "deprecated",
       components: 4,
-      state: { model_valid: "invalid", generated_summary: "stale", section3: "pending" },
+      state: { model_valid: "invalid" },
     },
   ],
 };
 
-const SAMPLE_DETAIL: ModuleDetailV1 = {
-  schema_version: "repo-harness.architecture-module.v1",
+const SAMPLE_DETAIL: ModuleDetailV2 = {
+  schema_version: "repo-harness.architecture-module.v2",
   commit: COMMIT_A,
   module: {
     id: "capability.core.operator",
@@ -364,9 +364,8 @@ const SAMPLE_DETAIL: ModuleDetailV1 = {
     ],
   },
   flows: [],
-  section3: "Section 3 specification body.",
   linked_docs: [{ path: "docs/README.md", kind: "contract", status: "accepted" }],
-  state: { model_valid: "valid", generated_summary: "fresh", section3: "present" },
+  state: { model_valid: "valid" },
 };
 
 const SAMPLE_REFACTOR: ArchitectureRefactorDecisionsV1 = {
@@ -419,7 +418,7 @@ type Tab =
   | "docs-source"
   | "docs-refusal"
   | "docs-intent"
-  | "docs-stale"
+  | "docs-artifact"
   | "whiteboard"
   | "arch"
   | "arch-read"
@@ -508,10 +507,10 @@ function Batch3CTestRoot() {
           Docs Intent
         </Button>
         <Button
-          testID="switch-docs-stale"
+          testID="switch-docs-artifact"
           variant="outline"
           size="sm"
-          onPress={() => tab.set("docs-stale")}
+          onPress={() => tab.set("docs-artifact")}
         >
           Docs Stale
         </Button>
@@ -573,19 +572,19 @@ function Batch3CTestRoot() {
           initialTree={{ state: "ok", value: SAMPLE_INTENT_TREE }}
           initialFile={{ state: "ok", value: SAMPLE_ADR_FILE }}
           onOpen={(loc) => {
-            if (loc.item === SAMPLE_STALE_MAP_FILE.path) tab.set("docs-stale");
+            if (loc.item === SAMPLE_ARTIFACT_FILE.path) tab.set("docs-artifact");
           }}
         />
       </If>
 
-      <If when={tab() === "docs-stale"}>
+      <If when={tab() === "docs-artifact"}>
         <DocsPage
           repositoryId={REPO_ID}
-          path="docs/architecture/archimap.html"
+          path="docs/artifacts/review-summary.html"
           origin="http://127.0.0.1:43123"
           refreshTick={0}
           initialTree={{ state: "ok", value: SAMPLE_INTENT_TREE }}
-          initialFile={{ state: "ok", value: SAMPLE_STALE_MAP_FILE }}
+          initialFile={{ state: "ok", value: SAMPLE_ARTIFACT_FILE }}
           onOpen={() => {}}
         />
       </If>
@@ -626,28 +625,26 @@ function Batch3CTestRoot() {
             tab.set("whiteboard");
           }}
           initialDocsStatus={{
-            protocol: 1,
+            protocol: 2,
             kind: "architecture_docs_status",
             repository_id: REPO_ID,
             head_sha: null,
             delivery: "pull_request",
             adopted: true,
-            projection_fresh: false,
-            archimap_present: true,
-            stale_anchors: 0,
+            model_valid: false,
             unapplied_adrs: 0,
-            recommended_action: "sync_projection",
+            recommended_action: "refresh_docs",
             active_run_id: null,
           }}
           dispatchDocsRun={async (input) => ({
             state: "ok",
             value: {
-              protocol: 1,
+              protocol: 2,
               kind: "architecture_docs_run_accepted",
               run_id: "11111111-1111-4111-8111-111111111111",
               repository_id: input.repository_id,
               action: input.action,
-              mode: input.action === "sync_projection" ? "cli" : "agent",
+              mode: "agent",
             },
           })}
         />

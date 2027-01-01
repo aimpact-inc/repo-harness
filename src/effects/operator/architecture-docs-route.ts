@@ -5,10 +5,9 @@ import {
   OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE,
   OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE,
   OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE,
-  architectureDocsModeForAction,
   decodeArchitectureDocsRunDispatchRequest,
   isArchitectureDocsRuntimeId,
-  type ArchitectureDocsRunAcceptedV1,
+  type ArchitectureDocsRunAcceptedV2,
   type ArchitectureDocsRuntimeId,
 } from '../../core/operator/architecture-docs-action';
 import {
@@ -117,22 +116,17 @@ export function architectureDocsRunsWriteRoute(input: ArchitectureDocsRouteInput
           }
           if (repositoryPath === null) throw refusal('repository_not_found');
 
-          const mode = architectureDocsModeForAction(request.action);
-          let chosen: ArchitectureDocsRuntimeId = 'claude';
-          if (mode === 'agent') {
-            let enabled: readonly string[];
-            try {
-              enabled = input.enabled_runtimes();
-            } catch {
-              throw refusal('agents_config_unavailable');
-            }
-            const requested = request.runtime ?? 'claude';
-            if (!enabled.includes(requested)) throw refusal('runtime_not_enabled');
-            if (!isArchitectureDocsRuntimeId(requested)) throw refusal('runtime_not_supported');
-            chosen = requested;
+          let enabled: readonly string[];
+          try {
+            enabled = input.enabled_runtimes();
+          } catch {
+            throw refusal('agents_config_unavailable');
           }
+          const chosen = request.runtime ?? 'claude';
+          if (!enabled.includes(chosen)) throw refusal('runtime_not_enabled');
+          if (!isArchitectureDocsRuntimeId(chosen)) throw refusal('runtime_not_supported');
 
-          let started: { readonly run_id: string; readonly mode: 'cli' | 'agent' };
+          let started: { readonly run_id: string; readonly mode: 'agent' };
           try {
             started = await input.host().dispatch({
               repository_id: request.repository_id,
@@ -145,7 +139,7 @@ export function architectureDocsRunsWriteRoute(input: ArchitectureDocsRouteInput
             throw error;
           }
 
-          const body: ArchitectureDocsRunAcceptedV1 = {
+          const body: ArchitectureDocsRunAcceptedV2 = {
             protocol: ARCHITECTURE_DOCS_PROTOCOL,
             kind: ARCHITECTURE_DOCS_RUN_ACCEPTED_KIND,
             run_id: started.run_id,

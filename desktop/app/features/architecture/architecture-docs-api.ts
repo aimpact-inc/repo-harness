@@ -9,22 +9,22 @@ import {
   decodeArchitectureDocsRunView,
   decodeArchitectureDocsStatus,
   type ArchitectureDocsActionKind,
-  type ArchitectureDocsRunAcceptedV1,
-  type ArchitectureDocsRunViewV1,
-  type ArchitectureDocsStatusV1,
+  type ArchitectureDocsRunAcceptedV2,
+  type ArchitectureDocsRunViewV2,
+  type ArchitectureDocsStatusV2,
 } from "@rh/core/operator/architecture-docs-action";
 
 const RUNS_PATH = "/api/v1/architecture/docs-runs";
 export const ARCHITECTURE_DOCS_POLL_MS = 1500;
 
 export type ArchitectureDocsStatusRead =
-  | { readonly state: "ok"; readonly status: ArchitectureDocsStatusV1 }
+  | { readonly state: "ok"; readonly status: ArchitectureDocsStatusV2 }
   | { readonly state: "unavailable"; readonly reason: string };
 
-export type ArchitectureDocsRunWrite = OperatorWriteAnswer<ArchitectureDocsRunAcceptedV1>;
+export type ArchitectureDocsRunWrite = OperatorWriteAnswer<ArchitectureDocsRunAcceptedV2>;
 
 export type ArchitectureDocsRunViewRead =
-  | { readonly state: "ok"; readonly view: ArchitectureDocsRunViewV1 }
+  | { readonly state: "ok"; readonly view: ArchitectureDocsRunViewV2 }
   | { readonly state: "refused"; readonly error: OperatorApiErrorV1 }
   | { readonly state: "unreachable" };
 

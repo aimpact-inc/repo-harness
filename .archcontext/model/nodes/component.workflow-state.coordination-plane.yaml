@@ -14,5 +14,4 @@ source:
     - src/effects/state/coordination-*.ts
     - src/effects/state/pruned-worktree-intents.ts
     - src/effects/state/worktree-trash.ts
-    - src/effects/state/canonical-target.ts
     - src/effects/terminal/task-session-admission.ts

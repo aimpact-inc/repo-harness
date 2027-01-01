@@ -4,8 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { isCiRepairIssueBody } from '../src/core/ci/test-report';
-import { archimapLinkDrift } from '../scripts/check-archimap-links';
-import { ARCHITECTURE_EVIDENCE, ARCHITECTURE_JOB, CIReportError, architectureActionRow, junitFiles, parseArchitectureSummary, reportCI, renderReport, watchDailyCI, type GitHubAPI } from '../scripts/report-ci';
+import { CIReportError, junitFiles, reportCI, renderReport, watchDailyCI, type GitHubAPI } from '../scripts/report-ci';
 
 function fixture(run: (f: { api: GitHubAPI; git: (...args: string[]) => string; before: string; after: string; candidateHead: string; prCommits: number; root: string; issues: any[]; comments: { issue: number; body: string }[]; calls: { path: string; method: string }[]; setConclusion: (value: string) => void; setRun: (id: number, attempt: number) => void; denyIssues: () => void }) => Promise<void>, candidateCommits = 1, mergeMode: 'squash' | 'merge' = 'squash') {
   const root = mkdtempSync(join(tmpdir(), 'ci-report-fixture-'));
@@ -198,7 +197,7 @@ test('two failing tests in one job open two repair issues titled by test', () =>
   const file = 'tests/repair-key.test.ts';
   const report = junitFile(file, 'repair key', [{ name: 'first test', failed: true }, { name: 'second test', failed: true }]);
   const api = testReportAPI(f, [{ id: 44, name: 'Daily full tests and package', conclusion: 'failure' }], [{ id: 7, name: 'junit-daily-1' }]);
-  const result = await reportCI('test/repo', 12, api, undefined, async () => [{ path: 'report.xml', text: report }]);
+  const result = await reportCI('test/repo', 12, api, async () => [{ path: 'report.xml', text: report }]);
   expect(result.errors).toEqual([]);
   expect(result.repairs.map(entry => entry.key).sort()).toEqual([
     `ci-repair:test:${file} > repair key > first test`,
@@ -223,7 +222,7 @@ test('one test failing in several jobs opens one repair issue with the job list'
     { id: 44, name: 'Affected tests (shard 0/3)', conclusion: 'failure' },
     { id: 45, name: 'Daily full tests and package', conclusion: 'failure' },
   ], [{ id: 7, name: 'junit-affected-shard-0-1' }, { id: 8, name: 'junit-daily-1' }]);
-  const result = await reportCI('test/repo', 12, api, undefined, async () => [{ path: 'report.xml', text: report }]);
+  const result = await reportCI('test/repo', 12, api, async () => [{ path: 'report.xml', text: report }]);
   expect(result.errors).toEqual([]);
   expect(result.repairs).toEqual([{ key: `ci-repair:test:${file} > repair key > shared test`, issue_url: 'https://github.com/test/repo/issues/1', delivery: 'created' }]);
   expect(f.issues).toHaveLength(1);
@@ -237,7 +236,7 @@ test('one test failing in several jobs opens one repair issue with the job list'
 test('a job with no readable test report keeps the job repair key', () => fixture(async f => {
   f.setConclusion('failure');
   const api = testReportAPI(f, [{ id: 44, name: 'Daily full tests and package', conclusion: 'failure' }], [{ id: 7, name: 'junit-daily-1' }]);
-  const result = await reportCI('test/repo', 12, api, undefined, async () => null);
+  const result = await reportCI('test/repo', 12, api, async () => null);
   expect(result.errors).toEqual([]);
   expect(result.repairs).toEqual([{ key: 'ci-repair:job:Daily full tests and package', issue_url: 'https://github.com/test/repo/issues/1', delivery: 'created' }]);
   expect(f.issues).toHaveLength(1);
@@ -247,7 +246,7 @@ test('a job with no readable test report keeps the job repair key', () => fixtur
 test('an unreadable test report keeps the job key and records the degradation', () => fixture(async f => {
   f.setConclusion('failure');
   const api = testReportAPI(f, [{ id: 44, name: 'Daily full tests and package', conclusion: 'failure' }], [{ id: 7, name: 'junit-daily-1' }]);
-  const result = await reportCI('test/repo', 12, api, undefined, async () => { throw new Error('gh run download failed'); });
+  const result = await reportCI('test/repo', 12, api, async () => { throw new Error('gh run download failed'); });
   expect(result.errors).toEqual([]);
   expect(result.repairs).toEqual([{ key: 'ci-repair:job:Daily full tests and package', issue_url: 'https://github.com/test/repo/issues/1', delivery: 'created' }]);
   expect(f.issues[0].body).toContain('The test report could not be read; the job key is used.');
@@ -704,113 +703,4 @@ test('report and watchdog uploads include the real hidden report directory', () 
     expect(uploads[0].with['include-hidden-files']).toBe(true);
     expect(uploads[0].with['if-no-files-found']).toBe('error');
   }
-});
-
-const architectureEvidence = readFileSync(join(import.meta.dir, '..', ARCHITECTURE_EVIDENCE), 'utf8');
-const architectureSummary = { status: 'planned', renderEquivalent: false, differingPaths: ['docs/architecture/a.md'], humanActions: [], freshness: 'stale', unpublishedSince: '2026-11-12T01:01:09.000Z', archimapLinks: { dead: [], missing: [] } };
-// The fixture job is the daily architecture job; every other provider answer is the shared fixture.
-const architectureAPI = (f: { api: GitHubAPI }): GitHubAPI => async (path, method, body) => path.includes('/attempts/1/jobs')
-  ? { jobs: [{ id: 44, name: ARCHITECTURE_JOB, conclusion: 'failure', check_run_url: 'https://api.github.com/repos/test/repo/check-runs/55' }] }
-  : f.api(path, method, body);
-
-test('a daily architecture failure opens a named repair issue with the summary, render differences and writer action row', () => fixture(async f => {
-  f.setConclusion('failure');
-  const input = { summaryText: JSON.stringify(architectureSummary), evidence: architectureEvidence };
-  const first = await reportCI('test/repo', 12, architectureAPI(f), input);
-  expect(first.errors).toEqual([]);
-  expect(first.repairs).toEqual([{ key: `ci-repair:job:${ARCHITECTURE_JOB}`, issue_url: 'https://github.com/test/repo/issues/1', delivery: 'created' }]);
-  const issue = f.issues[0];
-  expect(issue.title).toBe(`[CI repair] architecture stale (planned) @ ${f.after.slice(0, 12)}`);
-  expect(issue.body).toStartWith(`<!-- ci-repair:job:${ARCHITECTURE_JOB} -->`);
-  expect(issue.body).toContain(`\`\`\`json\n${JSON.stringify(architectureSummary, null, 2)}\n\`\`\``);
-  expect(issue.body).toContain('Render differences: docs/architecture/a.md');
-  expect(issue.body).toContain('Freshness: stale; oldest unpublished main commit: 2026-11-12T01:01:09.000Z');
-  expect(issue.body).toContain('Archimap module links: dead none; missing none');
-  expect(issue.body).not.toContain('Archimap action');
-  expect(issue.body).toContain(architectureActionRow(parseArchitectureSummary(input.summaryText), architectureEvidence));
-  expect(issue.body).toContain('| `renderEquivalent: false` |');
-  expect(issue.body).not.toContain('run typecheck + affected tests');
-  expect((await reportCI('test/repo', 12, architectureAPI(f), input)).repairs[0]?.delivery).toBe('reused');
-  expect(f.issues).toHaveLength(1);
-}));
-
-test.each(['stale', 'human-action'] as const)('a green daily run with the %s verdict opens one reminder issue and reuses it', freshness => fixture(async f => {
-  const input = { summaryText: JSON.stringify({ ...architectureSummary, freshness }), evidence: architectureEvidence };
-  const first = await reportCI('test/repo', 12, f.api, input);
-  expect(first).toMatchObject({ conclusion: 'success', errors: [] });
-  expect(first.repairs).toEqual([{ key: `ci-repair:job:${ARCHITECTURE_JOB}`, issue_url: 'https://github.com/test/repo/issues/1', delivery: 'created' }]);
-  expect(f.issues[0].title).toBe(`[CI repair] architecture ${freshness} (planned) @ ${f.after.slice(0, 12)}`);
-  expect(f.issues[0].body).toContain('the rolling writer has not published the current model');
-  expect((await reportCI('test/repo', 12, f.api, input)).repairs[0]?.delivery).toBe('reused');
-  expect(f.issues).toHaveLength(1);
-}));
-
-test.each(['fresh', 'lag'] as const)('a green daily run with the %s verdict opens no issue', freshness => fixture(async f => {
-  const report = await reportCI('test/repo', 12, f.api, { summaryText: JSON.stringify({ ...architectureSummary, freshness }), evidence: architectureEvidence });
-  expect(report).toMatchObject({ errors: [], repairs: [] });
-  expect(f.issues).toEqual([]);
-}));
-
-test('a failed test and a stale verdict in one run open two issues', () => fixture(async f => {
-  f.setConclusion('failure');
-  const report = await reportCI('test/repo', 12, f.api, { summaryText: JSON.stringify(architectureSummary), evidence: architectureEvidence });
-  expect(report.repairs.map(entry => entry.key)).toContain(`ci-repair:job:${ARCHITECTURE_JOB}`);
-  expect(f.issues).toHaveLength(2);
-}));
-
-test('a dead or missing archimap module link names the links and the refresh action in the repair issue', () => fixture(async f => {
-  f.setConclusion('failure');
-  const summary = { ...architectureSummary, renderEquivalent: true, differingPaths: [], freshness: 'fresh',
-    archimapLinks: { dead: ['docs/architecture/modules/a/gone.md'], missing: ['docs/architecture/modules/b/new.md'] } };
-  const report = await reportCI('test/repo', 12, architectureAPI(f), { summaryText: JSON.stringify(summary), evidence: architectureEvidence });
-  expect(report.errors).toEqual([]);
-  const issue = f.issues[0];
-  expect(issue.title).toBe(`[CI repair] architecture fresh (planned), archimap links @ ${f.after.slice(0, 12)}`);
-  expect(issue.body).toContain('Archimap module links: dead docs/architecture/modules/a/gone.md; missing docs/architecture/modules/b/new.md');
-  expect(issue.body).toContain('Archimap action: refresh `docs/architecture/archimap.html`');
-}));
-
-test('the archimap link check reads module document links of the map against modules[].docs', () => {
-  const html = '<a href="history.md"></a><a href="https://example.invalid/modules/x.md"></a><a href="#modules"></a>'
-    + '<a href="modules/a/kept.md"></a><a class="node" href="modules/a/kept.md"></a><a href="modules/a/gone.md#top"></a>'
-    // Single quotes, spaces around = and upper case are the same link to the parser.
-    + "<a href='modules/c/quoted.md'></a><a href='modules/c/gone-quoted.md'></a><a href = \"modules/d/spaced.md\"></a><A HREF = 'modules/d/gone-spaced.md'></A>";
-  const docs = ['docs/architecture/modules/a/kept.md', 'docs/architecture/modules/b/new.md', 'docs/architecture/modules/c/quoted.md', 'docs/architecture/modules/d/spaced.md'];
-  const present = new Set(docs);
-  expect(archimapLinkDrift(html, docs, path => present.has(path))).toEqual({
-    dead: ['docs/architecture/modules/a/gone.md', 'docs/architecture/modules/c/gone-quoted.md', 'docs/architecture/modules/d/gone-spaced.md'],
-    missing: ['docs/architecture/modules/b/new.md'] });
-});
-
-test('a daily architecture failure without a summary says so and routes to the command-error row', () => fixture(async f => {
-  f.setConclusion('failure');
-  const report = await reportCI('test/repo', 12, architectureAPI(f), { summaryText: null, evidence: architectureEvidence });
-  expect(report.errors).toEqual([]);
-  const issue = f.issues[0];
-  expect(issue.title).toBe(`[CI repair] architecture without summary @ ${f.after.slice(0, 12)}`);
-  expect(issue.body).toContain('The job uploaded no architecture summary: the check or the oldest unpublished commit read gave no result.');
-  expect(issue.body).toContain('| Command error, `blocked` or a failure status |');
-}));
-
-test('an invalid architecture summary or a missing action row is reported, and the issue is still opened', () => fixture(async f => {
-  f.setConclusion('failure');
-  const report = await reportCI('test/repo', 12, architectureAPI(f), { summaryText: '{"status":"planned","renderEquivalent":false,"differingPaths":[1],"humanActions":[],"freshness":"stale","unpublishedSince":"2026-11-12T01:01:09.000Z"}', evidence: '' });
-  expect(report.errors).toEqual([
-    'Architecture summary invalid: Architecture summary differingPaths must be a string array',
-    `Architecture action unavailable: No action row starts with Command error, \`blocked\` or a failure status in ${ARCHITECTURE_EVIDENCE}`,
-  ]);
-  expect(report.repairs[0]).toMatchObject({ key: `ci-repair:job:${ARCHITECTURE_JOB}`, delivery: 'created' });
-  expect(f.issues[0].body).toContain('The architecture summary is not valid');
-}));
-
-test.each([
-  [{ status: 'planned', renderEquivalent: true, differingPaths: [], humanActions: [] }, '| `renderEquivalent: true` |'],
-  [{ status: 'planned', renderEquivalent: false, differingPaths: ['docs/architecture/a.md'], humanActions: [] }, '| `renderEquivalent: false` |'],
-  [{ status: 'human-action-required', renderEquivalent: null, differingPaths: [], humanActions: [{ reasonCode: 'unresolved-major-change' }] }, '| `human-action-required` with `unresolved-major-change` |'],
-  [{ status: 'human-action-required', renderEquivalent: null, differingPaths: [], humanActions: [{ reasonCode: 'ownership-conflict' }] }, '| Other `humanActions` reason codes, or `adoption-required` |'],
-  [{ status: 'adoption-required', renderEquivalent: null, differingPaths: [], humanActions: [] }, '| Other `humanActions` reason codes, or `adoption-required` |'],
-  [{ status: 'planned-partial', renderEquivalent: null, differingPaths: [], humanActions: [] }, '| Command error, `blocked` or a failure status |'],
-  [{ status: 'blocked', renderEquivalent: null, differingPaths: [], humanActions: [] }, '| Command error, `blocked` or a failure status |'],
-])('each architecture result maps to one row of the real evidence table: %j', (summary, row) => {
-  expect(architectureActionRow(summary, architectureEvidence)).toStartWith(row);
 });

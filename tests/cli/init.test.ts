@@ -190,7 +190,7 @@ describe("init command", () => {
         detail: expect.stringContaining("run rh update"),
       });
       const disabled = JSON.stringify({
-        architecture: { projection_provider: "disabled", projection_apply: "disabled" },
+        architecture: { projection_provider: "disabled" },
         refactor_recommendations: { enabled: false },
       });
       writeFileSync(configPath, disabled);

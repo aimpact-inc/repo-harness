@@ -7,7 +7,7 @@ import {
   type DependencyConstraintEvaluationV1,
   type DependencyConstraintReasonCode,
   type DependencyConstraintViolationV1,
-  type NativeContextExportV1,
+  type NativeContextExportV2,
   type ProjectionExpectedSnapshotV1,
 } from 'archctx-contracts';
 import { isRecord } from '../evidence/is-record';
@@ -71,7 +71,7 @@ export function worktreeConstraintObservation(
   value: unknown,
   binding: WorktreeConstraintIdentity & Pick<WorktreeConstraintObservation, 'treeClean' | 'measuredAt'>,
   layerDirection: ReadonlySet<string>,
-  model: NativeContextExportV1['model'],
+  model: NativeContextExportV2['model'],
 ): WorktreeConstraintObservation {
   const { status, coverage, reasonCodes, constraintIds, violations, unresolvedImports } = decodeConstraintEvaluation(value);
   const evaluated = new Set(constraintIds);

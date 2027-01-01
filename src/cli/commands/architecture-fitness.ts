@@ -39,7 +39,7 @@ export function buildArchitectureFitnessCommand(): Command {
     .description('Evaluate declarative architecture fitness rules against the architecture model')
     .option('--policy <file>', 'Path to a YAML or JSON fitness policy file (defaults to .ai/harness/fitness.yaml)')
     .option('--preset <name>', 'Built-in fitness policy preset (standard)')
-    .option('--measure <file>', 'Path to an archimap-measure/v1 JSON report for measure-budget rules')
+    .option('--measure <file>', 'Path to an architecture-measure/v1 JSON report for measure-budget rules')
     .option('--base <ref>', 'Base Git commit or ref for diff-impact-guard rules')
     .option('--ref <rev>', 'Target Git commit or ref to evaluate (defaults to HEAD)')
     .option('--worktree', 'Evaluate the uncommitted worktree model instead of a commit ref')

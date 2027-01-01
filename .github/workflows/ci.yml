@@ -113,8 +113,8 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.selection.outputs.mode != 'documentation' }}
         run: bun scripts/check-skill-version.ts --project .
       # Only the plugin-internals constraint (ADR-0002 rule 5) and the released CHANGELOG
-      # sections can fail this step; architecture debt and hand edits are warnings.
-      - name: PR architecture constraint and freshness
+      # sections can fail this step; architecture debt is advisory.
+      - name: PR architecture constraint and evidence
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -377,36 +377,6 @@ jobs:
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - run: bash scripts/check-ci.sh governance
-
-  architecture:
-    name: Daily architecture freshness
-    needs: selection
-    if: needs.selection.outputs.mode == 'daily'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.selection.outputs.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5.0
-      - name: Check architecture documents
-        env:
-          ARCHITECTURE_SUMMARY: ${{ runner.temp }}/architecture/summary.json
-        run: bash scripts/check-ci.sh architecture
-      # scripts/report-ci.ts reads this summary for the repair issue.
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: architecture-freshness-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/architecture/summary.json
-          if-no-files-found: warn
 
   test:
     name: Daily full tests and package

@@ -21,17 +21,15 @@ export const ARCHITECTURE_CONTRACT_VERSION = 3;
 export type ArchitectureContractVersion = typeof ARCHITECTURE_CONTRACT_VERSION;
 
 export type ProjectionProvider = 'disabled' | 'archctx';
-export type ProjectionApplyMode = 'disabled' | 'manual';
 
 export interface ArchitectureProjectionPolicy {
   provider: ProjectionProvider;
-  applyMode: ProjectionApplyMode;
   requiredVersion: string;
   timeoutMs: number;
 }
 
-export interface ArchitectureProjectionReadinessV1 {
-  schemaVersion: 'repo-harness.architecture-projection-readiness/v1';
+export interface ArchitectureModelReadinessV2 {
+  schemaVersion: 'repo-harness.architecture-model-readiness/v2';
   modelAuthority: { source: 'registry' | 'archcontext' | 'unadopted'; ready: boolean };
   /**
    * `command` is the managed invocation `[nodePath, binaryPath]`. Guidance runs
@@ -40,7 +38,6 @@ export interface ArchitectureProjectionReadinessV1 {
    */
   projectionProvider: { provider: ProjectionProvider; state: 'disabled' | 'missing' | 'mismatch' | 'error' | 'ready'; binaryPath: string | null; nodePath: string | null; command: [string, string] | null; version: string | null; reason: string; reasonCode?: string };
   codeFacts: { requirement: 'required'; state: 'not-evaluated' | 'ready' | 'not-ready' | 'index-missing' | 'unavailable'; issues?: Array<{ code: string; message: string }>; reasonCode?: string; message?: string };
-  apply: { mode: ProjectionApplyMode; enabled: boolean };
   /** The next operator step for adoption, code facts or provider repair; null when none is needed. */
   next: string | null;
 }
@@ -164,7 +161,7 @@ export interface ArchitectureSetupPort {
   readManagedPackages(globalPackageRoot: string, cwd: string, env: NodeJS.ProcessEnv): ManagedArchctxReadback;
   /** Migrates a retired section and writes the default section when it is absent. */
   ensureGlobalConfiguration(env: NodeJS.ProcessEnv, write: GlobalConfigurationWrite): ArchitectureSetupStep;
-  readiness(repoRoot: string, env?: NodeJS.ProcessEnv): ArchitectureProjectionReadinessV1;
+  readiness(repoRoot: string, env?: NodeJS.ProcessEnv): ArchitectureModelReadinessV2;
   configuration(env?: NodeJS.ProcessEnv): ArchitectureProjectionConfiguration;
 }
 

@@ -22,8 +22,8 @@ import {
   architectureDocsCommandRefusal,
   recommendArchitectureDocsAction,
   renderArchitectureDocsAgentPrompt,
-  type ArchitectureDocsRunViewV1,
-  type ArchitectureDocsStatusV1,
+  type ArchitectureDocsRunViewV2,
+  type ArchitectureDocsStatusV2,
 } from '../../src/core/operator/architecture-docs-action';
 import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from '../../src/effects/operator/restricted-claude-session';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
@@ -521,11 +521,13 @@ describe('Architecture Steward drift read and Claude repair', () => {
 
 describe('Architecture Docs Action routes and isolated worktree host', () => {
   test('classifies status, allowlists rh arch commands, and forbids inventing ADRs', () => {
-    expect(recommendArchitectureDocsAction({ adopted: false, projection_fresh: null, archimap_present: false, stale_anchors: 0, unapplied_adrs: 0 })).toBe('bootstrap_model');
-    expect(recommendArchitectureDocsAction({ adopted: true, projection_fresh: false, archimap_present: false, stale_anchors: 0, unapplied_adrs: 0 })).toBe('refresh_docs');
-    expect(recommendArchitectureDocsAction({ adopted: true, projection_fresh: false, archimap_present: true, stale_anchors: 0, unapplied_adrs: 0 })).toBe('sync_projection');
-    expect(recommendArchitectureDocsAction({ adopted: true, projection_fresh: true, archimap_present: true, stale_anchors: 0, unapplied_adrs: 0 })).toBe('up_to_date');
-    expect(architectureDocsCommandRefusal(['arch', 'projection', 'apply', '--json'])).toBeNull();
+    expect(recommendArchitectureDocsAction({ adopted: false, model_valid: null, unapplied_adrs: 0 })).toBe('bootstrap_model');
+    expect(recommendArchitectureDocsAction({ adopted: true, model_valid: false, unapplied_adrs: 0 })).toBe('refresh_docs');
+    expect(recommendArchitectureDocsAction({ adopted: true, model_valid: null, unapplied_adrs: 0 })).toBe('refresh_docs');
+    expect(recommendArchitectureDocsAction({ adopted: true, model_valid: true, unapplied_adrs: 0 })).toBe('up_to_date');
+    expect(architectureDocsCommandRefusal(['arch', 'projection', 'apply', '--json'])).toBe('command_not_allowed');
+    expect(architectureDocsCommandRefusal(['arch', 'init', '--name', 'demo', '--json'])).toBeNull();
+    expect(architectureDocsCommandRefusal(['arch', 'init', '--model-only'])).toBe('argument_not_allowed');
     expect(architectureDocsCommandRefusal(['arch', 'plan', '--id', 'changeset.a', '--operations-file', '-', '--json'])).toBeNull();
     expect(architectureDocsCommandRefusal(['arch', 'projection', 'publish', 'once'])).toBe('command_not_allowed');
     expect(architectureDocsCommandRefusal(['fleet', 'prune'])).toBe('command_not_allowed');
@@ -536,22 +538,18 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
     expect(architectureDocsCommandRefusal(['arch', 'hash', '--path=/etc/hosts'])).toBe('argument_not_allowed');
     expect(architectureDocsCommandRefusal(['arch', 'hash', '--path', 'docs/../../secret'])).toBe('path_outside_worktree');
     expect(architectureDocsCommandRefusal(['arch', 'hash', '--path', '/etc/hosts'])).toBe('path_outside_worktree');
-    const prompt = renderArchitectureDocsAgentPrompt({ repositoryId: 'repo.demo', action: 'refresh_docs', staleAnchors: 1, unappliedAdrs: 1, archimapPresent: true, existingAdrPaths: ['docs/adr/ADR-0001-a.md'], schemas: { node: {}, relation: {}, flow: {} } });
+    const prompt = renderArchitectureDocsAgentPrompt({ repositoryId: 'repo.demo', action: 'refresh_docs', modelValid: false, unappliedAdrs: 1, existingAdrPaths: ['docs/adr/ADR-0001-a.md'], schemas: { node: {}, relation: {}, flow: {} } });
     expect(prompt).toContain('NEVER invent or create new ADR files');
     const args = architectureDocsClaudeLaunchArgs();
-    expect(args[args.indexOf('--allowed-tools') + 1]).toBe('Edit(./docs/architecture/**),Edit(./docs/adr/**),mcp__rh_arch_docs__run_rh_arch,mcp__rh_arch_docs__run_archimap_measure');
+    expect(args[args.indexOf('--allowed-tools') + 1]).toBe('Edit(./docs/adr/**),mcp__rh_arch_docs__run_rh_arch');
     const denied = args[args.indexOf('--disallowed-tools') + 1]!.split(',');
     for (const rule of ['Read(./**/.env)', 'Read(./**/auth.json)', 'Read(./**/*credentials*.json)', 'Edit(./**/secrets.json)', 'Read(./**/.git/config)']) {
       expect(denied).toContain(rule);
     }
   });
 
-  test('reads archctx freshness, and a check without an answer is never up to date', async () => {
+  test('reads the exact committed model without depending on old static docs', async () => {
     const repo = mkdtempSync(join(tmpdir(), 'rh-arch-docs-status-'));
-    const envelope = (data: unknown) => ({ ok: true, stdout: JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, data }), stderr: '' });
-    const failed = { ok: false, stdout: '', stderr: 'architecture projection provider is disabled' };
-    const freshness = (reasonCodes: readonly string[]) => envelope({ profile: 'repo-harness/v1', freshness: { ok: reasonCodes.length === 0, reasonCodes, staleTargets: [] } });
-    const anchors = envelope({ summary: { findings: 0 } });
     try {
       const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: repo });
       git('init', '-b', 'main');
@@ -565,25 +563,34 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       writeFileSync(join(repo, 'docs', 'architecture', 'archimap.html'), '<html></html>\n');
       git('add', '.');
       git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
-      const read = async (projection: typeof failed, citations: typeof failed) => {
-        const status = await readArchitectureDocsStatus({ repository_id: 'repo.demo', repository_path: repo }, {
-          run_cli: async (_cwd, argv) => (argv.includes('freshness') ? projection : citations),
-        });
+      const read = async () => {
+        const status = await readArchitectureDocsStatus({ repository_id: 'repo.demo', repository_path: repo });
         expect(status.delivery).toBe('local_branch');
-        return [status.projection_fresh, status.stale_anchors, status.unapplied_adrs, status.recommended_action];
+        return [status.model_valid, status.unapplied_adrs, status.recommended_action];
       };
-      expect(await read(freshness([]), anchors)).toEqual([true, 0, 0, 'up_to_date']);
-      expect(await read(freshness(['projection-output-changed']), anchors)).toEqual([false, 0, 0, 'sync_projection']);
-      expect(await read(failed, anchors)).toEqual([null, 0, 0, 'sync_projection']);
-      expect(await read(freshness([]), failed)).toEqual([true, null, 0, 'sync_projection']);
+      expect(await read()).toEqual([true, 0, 'up_to_date']);
+      rmSync(join(repo, 'docs', 'architecture'), { recursive: true, force: true });
+      git('add', '-A');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'remove static docs');
+      expect(await read()).toEqual([true, 0, 'up_to_date']);
+      mkdirSync(join(repo, 'docs', 'architecture'), { recursive: true });
+      writeFileSync(join(repo, 'docs', 'architecture', 'index.md'), '# malformed old projection\n');
+      git('add', '-A');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'malformed old docs');
+      expect(await read()).toEqual([true, 0, 'up_to_date']);
+      writeFileSync(join(repo, '.archcontext', 'model', 'nodes', 'component.demo.yaml'), 'not-a-node: true\n');
+      expect(await read()).toEqual([true, 0, 'up_to_date']); // uncommitted edits do not describe HEAD
+      git('add', '-A');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'invalid model');
+      expect(await read()).toEqual([false, null, 'refresh_docs']);
       git('remote', 'add', 'origin', join(repo, 'missing.git'));
-      expect((await readArchitectureDocsStatus({ repository_id: 'repo.demo', repository_path: repo }, { run_cli: async () => failed })).delivery).toBe('pull_request');
+      expect((await readArchitectureDocsStatus({ repository_id: 'repo.demo', repository_path: repo })).delivery).toBe('pull_request');
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
   });
 
-  test('runs sync_projection via CLI with 0 sessions and refresh_docs via agent in isolated worktree', async () => {
+  test('refuses retired sync_projection and runs model agent in isolated worktree', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rh-arch-docs-'));
     const home = join(root, 'home');
     const repo = join(root, 'repo');
@@ -610,13 +617,13 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
     const opened: ClaudeSessionOptions[] = [];
     const cliCalls: { cwd: string; argv: readonly string[] }[] = [];
     const statusPaths: string[] = [];
-    let cliRun = 0;
+    let agentRun = 0;
     let releaseAgent!: () => void;
     const agentGate = new Promise<void>(resolve => { releaseAgent = resolve; });
-    const statusBody: ArchitectureDocsStatusV1 = {
-      protocol: 1, kind: 'architecture_docs_status', repository_id: repoId, head_sha: null, delivery: 'local_branch',
-      adopted: true, projection_fresh: false, archimap_present: true, stale_anchors: 0, unapplied_adrs: 0,
-      recommended_action: 'sync_projection', active_run_id: null,
+    const statusBody: ArchitectureDocsStatusV2 = {
+      protocol: 2, kind: 'architecture_docs_status', repository_id: repoId, head_sha: null, delivery: 'local_branch',
+      adopted: true, model_valid: false, unapplied_adrs: 0,
+      recommended_action: 'refresh_docs', active_run_id: null,
     };
     const server = await startOperatorServer({
       port: 0,
@@ -625,7 +632,6 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
         read_status: target => { statusPaths.push(target.repository_path); return statusBody; },
         run_cli: async (cwd, argv) => {
           cliCalls.push({ cwd, argv });
-          if (argv[2] === 'apply') writeFileSync(join(cwd, 'projected.md'), `generated-${++cliRun}\n`);
           return { ok: true, stdout: '{}', stderr: '' };
         },
         runtime: {
@@ -637,7 +643,7 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
               view: () => null,
               prompt: async () => {
                 await agentGate;
-                writeFileSync(join(opts.cwd, 'archimap.html'), '<html></html>\n');
+                writeFileSync(join(opts.cwd, '.archcontext-model-fixture'), `model change-${++agentRun}\n`);
                 return { state: 'completed', text: ['updated'], tools: [], model: null };
               },
               dispose: async () => {},
@@ -646,9 +652,9 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
         },
       },
     });
-    const waitRun = async (runId: string): Promise<ArchitectureDocsRunViewV1> => {
+    const waitRun = async (runId: string): Promise<ArchitectureDocsRunViewV2> => {
       for (let i = 0; i < 100; i += 1) {
-        const view = (await (await fetch(`${server.url}/api/v1/architecture/docs-runs/${runId}`)).json()) as ArchitectureDocsRunViewV1;
+        const view = (await (await fetch(`${server.url}/api/v1/architecture/docs-runs/${runId}`)).json()) as ArchitectureDocsRunViewV2;
         if (view.state !== 'running') return view;
         await Bun.sleep(20);
       }
@@ -662,20 +668,12 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
     try {
       const statusRes = await fetch(`${server.url}/api/v1/repositories/${repoId}/architecture/docs-status`);
       expect(statusRes.status).toBe(200);
-      expect(((await statusRes.json()) as ArchitectureDocsStatusV1).recommended_action).toBe('sync_projection');
+      expect(((await statusRes.json()) as ArchitectureDocsStatusV2).recommended_action).toBe('refresh_docs');
 
-      const cliRes = await postRun('sync_projection');
-      expect(cliRes.status).toBe(202);
-      const cliAccepted = (await cliRes.json()) as { run_id: string; mode: string };
-      expect(cliAccepted.mode).toBe('cli');
-      const cliView = await waitRun(cliAccepted.run_id);
-      expect(cliView).toMatchObject({ state: 'completed', delivery: 'local_branch', mode: 'cli', branch: `archctx/docs-steward-${cliAccepted.run_id.slice(0, 8)}` });
-      // The checkout keeps its commit and its files; the result waits on the branch.
-      expect(revision('HEAD')).toBe(base);
-      expect(git('status', '--porcelain').stdout.toString()).toBe('');
-      expect(revision(cliView.branch!)).toBe(cliView.commit_sha!);
+      const obsolete = await postRun('sync_projection');
+      expect(obsolete.status).toBe(400);
       expect(opened).toHaveLength(0);
-      expect(cliCalls.every(call => call.cwd !== repo)).toBe(true);
+      expect(cliCalls).toHaveLength(0);
 
       const agentRes = await postRun('refresh_docs');
       expect(agentRes.status).toBe(202);
@@ -687,8 +685,9 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       releaseAgent();
       const agentView = await waitRun(agentAccepted.run_id);
       expect(agentView).toMatchObject({ state: 'completed', delivery: 'local_branch', mode: 'agent' });
-      expect(agentView.branch).not.toBe(cliView.branch);
-      expect(revision(cliView.branch!)).toBe(cliView.commit_sha!);
+      expect(revision('HEAD')).toBe(base);
+      expect(git('status', '--porcelain').stdout.toString()).toBe('');
+      expect(revision(agentView.branch!)).toBe(agentView.commit_sha!);
       expect(opened).toHaveLength(1);
       expect(opened[0]!.cwd).not.toBe(repo);
       // The agent gets the facts of the commit that it works on.
@@ -710,7 +709,7 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho https://github.com/example/demo/pull/7\n', { mode: 0o755 });
       const delivered: string[] = [];
       for (let i = 0; i < 2; i += 1) {
-        const response = await postRun('sync_projection');
+        const response = await postRun('refresh_docs');
         const view = await waitRun(((await response.json()) as { run_id: string }).run_id);
         expect(view).toMatchObject({ state: 'completed', delivery: 'pull_request', pr_url: 'https://github.com/example/demo/pull/7' });
         expect(git('branch', '--list', view.branch!).stdout.toString()).toBe('');
@@ -726,7 +725,7 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
 
       // A gh that cannot start leaves the result on the local branch, as a failed push does.
       writeFileSync(join(bin, 'gh'), '#!/missing/interpreter\n', { mode: 0o755 });
-      const noGhRes = await postRun('sync_projection');
+      const noGhRes = await postRun('refresh_docs');
       const noGh = await waitRun(((await noGhRes.json()) as { run_id: string }).run_id);
       expect(noGh).toMatchObject({ state: 'failed', delivery: 'local_branch', pr_url: null });
       expect(revision(noGh.branch!)).toBe(noGh.commit_sha!);
@@ -735,22 +734,22 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       const hook = join(repo, '.git', 'hooks', 'pre-commit');
       mkdirSync(dirname(hook), { recursive: true });
       writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-      const hookRes = await postRun('sync_projection');
+      const hookRes = await postRun('refresh_docs');
       const hookView = await waitRun(((await hookRes.json()) as { run_id: string }).run_id);
       expect(hookView).toMatchObject({ state: 'failed', delivery: 'local_branch', pr_url: null });
       expect(revision(hookView.branch!)).toBe(hookView.commit_sha!);
       expect(revision(`${hookView.branch!}^`)).toBe(latest);
-      expect(git('show', `${hookView.branch!}:projected.md`).stdout.toString()).toBe(`generated-${cliRun}\n`);
+      expect(git('show', `${hookView.branch!}:.archcontext-model-fixture`).stdout.toString()).toBe(`model change-${agentRun}\n`);
       expect(git('ls-remote', '--heads', 'origin').stdout.toString()).not.toContain(hookView.branch!);
       rmSync(hook);
 
       // A push that GitHub refuses.
       writeFileSync(join(remote, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-      const remoteFailRes = await postRun('sync_projection');
+      const remoteFailRes = await postRun('refresh_docs');
       expect(remoteFailRes.status).toBe(202);
       const remoteFailAccepted = (await remoteFailRes.json()) as { run_id: string };
       const failedView = await waitRun(remoteFailAccepted.run_id);
-      expect(failedView).toMatchObject({ state: 'failed', delivery: 'local_branch', mode: 'cli' });
+      expect(failedView).toMatchObject({ state: 'failed', delivery: 'local_branch', mode: 'agent' });
       expect(failedView.commit_sha).toMatch(/^[0-9a-f]{40}$/u);
       // A branch keeps the commit of a failed push, so git cannot collect it.
       expect(revision(failedView.branch!)).toBe(failedView.commit_sha!);
@@ -758,13 +757,13 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
 
       // Without an answer from GitHub, nothing starts: the checkout can be old.
       rmSync(remote, { recursive: true, force: true });
-      const callsBefore = cliCalls.length;
+      const callsBefore = opened.length;
       for (let i = 0; i < 2; i += 1) {
-        const refused = await postRun('sync_projection');
+        const refused = await postRun('refresh_docs');
         expect(refused.status).toBe(503);
         expect(((await refused.json()) as { error: { code: string } }).error.code).toBe('default_branch_unreachable');
       }
-      expect(cliCalls).toHaveLength(callsBefore);
+      expect(opened).toHaveLength(callsBefore);
     } finally {
       releaseAgent();
       await server.close();

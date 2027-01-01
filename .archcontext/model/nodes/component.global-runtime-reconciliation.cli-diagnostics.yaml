@@ -13,7 +13,6 @@ responsibilities:
   - Turn readiness gaps into a read-only Agent bootstrap checklist.
 source:
   include:
-    - "src/cli/tty-prompt.ts"
     - "src/cli/commands/validators.ts"
     - "src/cli/commands/doctor.ts"
     - "src/cli/commands/setup-check.ts"

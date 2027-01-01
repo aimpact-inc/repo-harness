@@ -5,12 +5,12 @@ Worker reference. Use only within the assigned architecture scope.
 ## Protocol
 
 1. Confirm the target repo path and architecture scope. Run every archctx command as `rh arch <command>` in the target repo. Do not run a bare archctx from PATH: a PATH copy can have another version and can print a help envelope with `"ok": true`.
-   Projection diagnostics need built-in code facts. Run `rh arch index seed --json` to populate or refresh the code-facts index under ArchContext state without writing to the worktree.
-2. Inspect the committed architecture entry for the projection profile (`docs/architecture/index.md`, or the capability pages under `docs/architecture/modules/` for `repo-harness/v1`) and `.archcontext/model/nodes/`. For a coverage or registration scope, follow the coverage procedure below.
+   Flow and source diagnostics need built-in code facts. Run `rh arch index seed --json` to populate or refresh the code-facts index under ArchContext state without writing to the worktree.
+2. Inspect the committed canonical architecture model under `.archcontext/model/` and the actual declared source, contracts and ADRs. For a coverage or registration scope, follow the coverage procedure below.
 3. When the scope maps to repo code or config, resolve the capability with:
    - `rh arch resolve --paths-from - --json` (under `archcontext`) or `rh run capability-resolver match --repo <repo> --path <path> --format json` (under `registry`)
-4. Update the model and human-owned prose for the changed responsibility. Generated regions, diagrams and the projection manifest belong to the archctx rolling writer (see "Rolling writer"). Do not apply or commit generated output in a feature PR.
-5. archctx-generated Markdown Mermaid is the model's generated diagram. This skill does not hand-write diagrams or standalone HTML; use the external `mermaid` skill only to review layout and renderability of the Markdown source. The human-facing HTML map `docs/architecture/archimap.html` belongs to the `repo-harness-archimap` skill, which refreshes it after a model change.
+4. Update the canonical model for the changed responsibility. Do not generate or commit static architecture output in a feature PR.
+5. The App projects the live graph. Do not create or refresh HTML or Markdown maps as a model prerequisite. Preserve existing documents until their unique facts have been curated and their explicit retirement is approved.
 6. Verify with:
    - `rh arch debt --json --base <review-base>` (handle debt in scope)
    - `rh arch projection anchors --json` (read-only; see "Drift signals")
@@ -18,36 +18,19 @@ Worker reference. Use only within the assigned architecture scope.
    - `bun run check:helpers` when a helper source or its standalone projection changed
    - The module reader and the review diff read the committed HEAD model, but archctx `resolve` reads the worktree model. Commit the model before a review diff.
 
-## Rolling writer
+## Retire old static architecture documents
 
-The rolling writer publishes generated regions, diagrams and the projection
-manifest after a model PR merges. Publication is an operator step. A worker does
-not run it unless its task authorizes the push. An operator with Git and gh
-authentication for the target repo sets `ARCHCONTEXT_STATE_DIR` to one stable
-absolute path. The operator then runs
-`rh arch projection publish once` in the target repo (immediate publication, no
-window gate), or runs `publish follow` from a repo-harness Git source checkout
-under a process supervisor. `follow` keeps that checkout at `origin/main`, skips
-intermediate `main` commits inside its daily publish window (default `02:00`
-local time, overridden via `REPO_HARNESS_PROJECTION_PUBLISH_TIME` or
-`REPO_HARNESS_PROJECTION_PUBLISH_INTERVAL`), and bypasses that window when the
-oldest unpublished main commit is 3 h or older. `follow` does not publish while it
-cannot update. `rh arch projection publish status` with the same
-`ARCHCONTEXT_STATE_DIR` reports the last run; another state dir reports an empty
-state. The writer pushes only the `archctx/projection` branch and opens or
-updates one rolling PR. Before that PR merges, check out its head in a clean
-worktree and run
-`rh arch projection verify-pr --base origin/main --json`. The merge
-of the rolling PR accepts the proven major changes in it.
+PM curates unique current intent and evidence into canonical model or ADRs,
+then the owner may approve the official ArchContext transaction. Run
+`rh arch docs retire --json` for a read-only plan. Review its paths and retirement digest;
+only then use `rh arch docs retire --approved --expected-retirement-digest <plan.data.retirementDigest> --json`
+in the authorized worktree. Do not hand-edit generated regions, delete mixed
+documents, regenerate retired output, or discard unverified human content.
+The retained agent contracts and semantic baseline are not human document output.
 
 ## Drift signals
 
-- Generated sections: `rh arch projection check --json`, or `rh arch sync --check --json` for an in-process exit-code check (0 fresh, 2 drifted or pending).
-  `changes[].outputChanged` reports render changes. When generated output differs, inspect `rh arch projection publish status` and the open rolling PR.
-- Human-written sections: `rh arch projection anchors --json`.
-  It runs `docs anchors` and writes no file. It lists cited paths that are
-  missing, line numbers out of range, symbols that are missing and lines that
-  moved. Fix the citations in your scope. Report the others.
+- Canonical node citations: `rh arch projection anchors --json` is an optional legacy diagnostic; consider only findings whose origin is a canonical model node. The review prompt ignores document-origin findings. A missing or stale generated document is not model drift.
 - Flow selectors: `rh arch flows check --json`. It checks the flow
   selectors in seconds. Use its reported proof failures to repair the model in scope. It needs built-in code facts.
   Add `--no-sync` to check against an existing index through a private snapshot.
@@ -56,19 +39,19 @@ of the rolling PR accepts the proven major changes in it.
 
 ## Coverage and Agent-owned registration
 
-An empty model, missing module docs, unmatched tracked package roots, or multiple
+An empty model, unmatched tracked package roots, or multiple
 packages sharing an ancestor capability are reasons to inspect, not proof that a new
 capability is required. Hooks do not observe coverage, decide responsibilities or
 write nodes.
 
-1. Read the existing semantic architecture docs and trace the relevant entrypoints,
+1. Read the canonical semantic model and trace the relevant entrypoints,
    dependencies, ownership and verification in source. Use `rh arch` queries when the code-facts index is seeded.
    Compare `rh run capability-resolver list --format json` and
    `rh run capability-resolver match --path <source-path> --format json`
    (or `rh arch resolve` under `archcontext`).
    Package layout is inventory evidence; it does not establish semantic boundaries.
 2. Give a concrete recommendation: retain an intentional umbrella, create a justified
-   capability, or restore a missing projection. Include source evidence, responsibility,
+   capability, or refine an existing capability. Include source evidence, responsibility,
    proposed prefixes, overlap with existing nodes, contract paths and verification.
    Within already authorized architecture work, the Agent may decide and execute;
    do not ask for the same approval again. During unrelated work, keep this as advice.
@@ -82,11 +65,7 @@ write nodes.
    model YAML by hand when a ChangeSet route exists.
 5. Run `rh arch validate --format json` and
    `rh arch flows check --no-sync --json`. Verify source matching with
-   capability-resolver. Commit the model and human prose. After merge, an
-   operator runs `rh arch projection publish once` or a
-   supervised `follow`, as "Rolling writer" describes, to publish the generated
-   module documents. Missing docs for an unchanged node need writer repair, not
-   a duplicate node.
+   capability-resolver. Commit the canonical model and its actual decision references. Generated files do not determine model completeness.
 
 ## Model ChangeSets
 
@@ -108,8 +87,7 @@ write nodes.
   it does not grant extra scope.
 - `apply` returns the applied ChangeSet inline (`status: "applied"`, base digests
   and operations). Verify the result with `git diff -- .archcontext/model/`,
-  `rh arch validate --format json` and `rh arch projection check --json`
-  (or `rh arch sync --check --json`), and summarize the changed model paths in
+  `rh arch validate --format json` and `rh arch flows check --json`, and summarize the changed model paths in
   the PR body.
 - A component footprint is `source.include` on the `component.*` node, with an
   optional `source.exclude`. ArchContext validation owns the include and exclude
@@ -128,9 +106,7 @@ write nodes.
   that become owned, contested or unowned, or change owner.
 - A flow step is proven only with a relation for the exact step, a source symbol that is
   unique in its file, and a direct `calls` edge from source to sink in the code-facts index.
-- A relation to another capability can change its generated page. Leave that
-  output to the rolling writer (`rh arch projection publish`
-  after merge). Workers commit only their model and human prose.
+- A relation to another capability changes the graph. Workers commit canonical model changes and actual decision references, not generated pages.
 - `rh arch module list`, `rh arch module review-prompt` and Engineer contract
   revisions read the committed HEAD snapshot. Commit the model before you verify
   them. An uncommitted model change shows in `worktree_dirty_paths`. An
@@ -138,17 +114,9 @@ write nodes.
 
 ## Adopt ArchContext in a repository
 
-Initial adoption is an explicit ownership migration. Its first approved generated
-baseline is separate from steady-state feature work. Subsequent generated updates
-belong to the rolling writer: after each merge, an operator runs
-`rh arch projection publish once` or a supervised `follow`.
-
-Do not pass `--request-id` to the projection commands in this authorized adoption
-flow. repo-harness derives the default request identity from the request body.
-
-Use this flow when `rh arch projection status --json` returns a `next` step.
-Then the repository has no complete ArchContext model, and `apply.enabled` is
-`false`. Do the flow in one branch. Commit the result in one pull request.
+Initial adoption is an explicit canonical model ownership migration. Do the
+flow in one branch and commit the result in one pull request. Do not use
+static document freshness to decide whether a model exists.
 
 1. Run `rh arch index seed --json`.
 2. While `.ai/harness/policy.json#context.capability_source` is `registry`, export
@@ -157,9 +125,7 @@ Then the repository has no complete ArchContext model, and `apply.enabled` is
    The output is a JSON array of complete `archcontext.node/v2` capability nodes.
    An empty registry gives an empty array. Then author the first nodes as
    "Coverage and Agent-owned registration" describes.
-3. Run `rh arch init --model-only --name <product name>`. `--model-only`
-   disables ArchContext hook, skill and instruction-block projection
-   (`projection.instructions: false`) because repo-harness owns those surfaces.
+3. Run `rh arch init --name <product name>`. Initialization is always model-only because repo-harness owns its hook, skill and instruction surfaces.
    It writes `.archcontext/manifest.yaml`, `.archcontext/product.yaml` and one
    sample node `capability.architecture.context`. The sample node has no
    `responsibilities` or `extensions`, so repo-harness cannot read it. When
@@ -194,14 +160,8 @@ Then the repository has no complete ArchContext model, and `apply.enabled` is
    that name the registry file. Keep one authority. Do not keep the registry as
    a second source.
 7. Run `rh arch validate --format json`. Commit.
-8. Run `rh arch projection apply --json`. A repository with an
-   existing `docs/architecture/index.md` returns `adoption-required`. Then read the
-   `adoptionPlanId` from the preview
-   `rh arch docs adopt --profile repo-harness/v1`. The preview writes
-   no file. Run
-   `rh arch projection adopt --json --adoption-plan-id <adoptionPlanId>`.
-9. Commit the projected `docs/architecture/` files. Run
-   `rh arch projection check --json` and expect `noop`.
+8. Verify the committed model with `rh arch module list --json` and actual
+   source ownership. No generated document baseline is required.
 
 ## Failure Modes
 

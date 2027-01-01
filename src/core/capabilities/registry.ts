@@ -18,7 +18,6 @@ export interface NativeCapabilityProfileInput {
   readonly status: string;
   readonly domain: string;
   readonly name: string;
-  readonly modulePath: string;
   readonly contractFiles: Readonly<Record<string, string>>;
   readonly includeAnchors: readonly string[];
   readonly lspProfile: string | null;
@@ -226,6 +225,8 @@ export function validateCapabilityRegistryValue(
     readonly sharedPrefixes?: boolean;
     /** ArchContext capabilities may own paths only through globs, so they can have no anchor. */
     readonly anchorless?: boolean;
+    /** Native model ownership is independent of projected document paths. */
+    readonly modelOnly?: boolean;
   } = {},
 ): CapabilityRegistryResolution {
   const repoRoot = options.repoRoot ?? "";
@@ -276,6 +277,7 @@ export function validateCapabilityRegistryValue(
       : "(unknown)";
     for (const field of REQUIRED_STRING_FIELDS) {
       const fieldValue = rawCapability[field];
+      if (field === "architecture_module" && options.modelOnly && fieldValue === null) continue;
       if (typeof fieldValue !== "string" || fieldValue.trim() === "") {
         diagnostics.push(diagnostic(
           "FIELD_REQUIRED",
@@ -695,7 +697,7 @@ export function capabilityIdentityFromNodeId(nodeId: string): CapabilityIdentity
     id: `${parts.domain}-${parts.name}`,
     domain: parts.domain,
     name: parts.name,
-    architecture_module: architectureModulePathFor(parts.domain, parts.name),
+    architecture_module: null,
   };
 }
 
@@ -710,11 +712,11 @@ export function capabilityRegistryFromNativeContext(
 
   for (const profile of context.capabilityProfiles) {
     const identity = capabilityIdentityFromNodeId(profile.nodeId);
-    if (!identity || identity.domain !== profile.domain || identity.name !== profile.name || identity.architecture_module !== profile.modulePath) {
+    if (!identity || identity.domain !== profile.domain || identity.name !== profile.name) {
       diagnostics.push(diagnostic(
         "ARCHCONTEXT_NODE_ID_INVALID",
         profile.nodeId,
-        `${profile.nodeId}: domain, name and modulePath must match the capability identity`,
+        `${profile.nodeId}: domain and name must match the capability identity`,
       ));
       continue;
     }
@@ -732,7 +734,7 @@ export function capabilityRegistryFromNativeContext(
       name: profile.name,
       prefixes: [...profile.includeAnchors],
       contract_files: { agents: profile.contractFiles.agents, claude: profile.contractFiles.claude },
-      architecture_module: profile.modulePath,
+      architecture_module: null,
       lsp_profile: profile.lspProfile,
       verification_hints: [...profile.verification],
     });
@@ -742,7 +744,7 @@ export function capabilityRegistryFromNativeContext(
   capabilities.sort((left, right) => byteCompare(left.id, right.id));
   const validated = validateCapabilityRegistryValue(
     { version: CAPABILITY_REGISTRY_VERSION, capabilities },
-    { repoRoot: options.repoRoot, sharedPrefixes: true, anchorless: true },
+    { repoRoot: options.repoRoot, sharedPrefixes: true, anchorless: true, modelOnly: true },
   );
   if (validated.status !== "valid") return { status: "invalid", registry: null, owners: null, diagnostics: validated.diagnostics };
   return {

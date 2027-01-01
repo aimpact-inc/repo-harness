@@ -195,6 +195,7 @@ describe("contract-worktree helper integration", () => {
         ".ai/harness/state/circuit-breaker.json", ".ai/harness/state/protected-paths.json",
         ".ai/harness/failures/latest.jsonl", ".ci-affected-tests.json",
       ]);
+      writeFileSync(join(f.worktree, ".ai/harness/state/agent-notice-archimap"), `${"a".repeat(64)}\n`);
       const preview = f.cli(...f.cleanup, "--dry-run");
       expect(preview.status, preview.stdout + preview.stderr).toBe(0);
       f.retained();
@@ -203,6 +204,17 @@ describe("contract-worktree helper integration", () => {
       expect(existsSync(f.worktree)).toBe(false);
       expect(existsSync(f.metadata)).toBe(false);
       expect(f.branchStatus()).not.toBe(0);
+    });
+  });
+
+  test("retired architecture notice with unknown contents is not disposable", () => {
+    withIgnoredCleanupFixture(".ai/harness/", f => {
+      writeIgnoredFiles(f.worktree, [".ai/harness/state/agent-notice-archimap"]);
+      const preview = f.cli(...f.cleanup, "--dry-run");
+      expect(preview.status).toBe(1);
+      f.retained();
+      expect(f.cli(...f.cleanup).status).toBe(1);
+      f.retained();
     });
   });
 

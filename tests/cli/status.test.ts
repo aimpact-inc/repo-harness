@@ -276,7 +276,7 @@ describe('status command (Phase 1C)', () => {
         execSync('git -c user.name=Test -c user.email=test@example.com commit -m fixture', { cwd: repo, stdio: 'ignore' });
         const report = runStatus(repo);
         expect(report.architectureProjection).toEqual({
-          schemaVersion: 'repo-harness.architecture-projection-readiness/v1',
+          schemaVersion: 'repo-harness.architecture-model-readiness/v2',
           modelAuthority: { source: 'archcontext', ready: true },
           projectionProvider: {
             provider: 'disabled',
@@ -288,7 +288,6 @@ describe('status command (Phase 1C)', () => {
             reason: 'global architecture configuration is missing; run rh update once',
           },
           codeFacts: { requirement: 'required', state: 'not-evaluated' },
-          apply: { mode: 'disabled', enabled: false },
           next: null,
         });
         const text = formatStatus(report, false);

@@ -20,7 +20,7 @@ const recorded = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'arch
 const flowsAt = recorded.data.debt.checks.findIndex((entry) => entry.check === 'flows');
 const recordedDebt = redigest({ ...recorded.data.debt, checks: [...recorded.data.debt.checks.slice(0, flowsAt + 1), { check: 'state-machines', coverage: 'complete', reasonCodes: [] }, ...recorded.data.debt.checks.slice(flowsAt + 1)] });
 recorded.data.debt = recordedDebt;
-const policy: ArchitectureProjectionPolicy = { provider: 'archctx', applyMode: 'manual', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 120_000 };
+const policy: ArchitectureProjectionPolicy = { provider: 'archctx', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 120_000 };
 const roots: string[] = [];
 
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -176,7 +176,7 @@ describe('completeArchitectureDebt', () => {
     writeFileSync(manifest, JSON.stringify({ ...JSON.parse(pinned), version: '0.0.1' }));
     expect(() => completeArchitectureDebt(f.repoRoot, f.headSha, { consumerRoot: f.consumerRoot, policy, run })).toThrow(`expected archctx@${ARCHCTX_REQUIRED_VERSION}, got archctx@0.0.1`);
     writeFileSync(manifest, pinned);
-    expect(() => completeArchitectureDebt(f.repoRoot, f.headSha, { consumerRoot: f.consumerRoot, policy: { ...policy, provider: 'disabled', applyMode: 'disabled' }, run }))
+    expect(() => completeArchitectureDebt(f.repoRoot, f.headSha, { consumerRoot: f.consumerRoot, policy: { ...policy, provider: 'disabled' }, run }))
       .toThrow('architecture projection provider is disabled');
     expect(calls).toEqual([]);
   });

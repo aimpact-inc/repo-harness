@@ -4,7 +4,7 @@ type CommandDisposition = {
 };
 
 const passCommands = [
-  'capabilities', 'init', 'index', 'validate', 'check', 'model', 'context', 'status', 'repo', 'landscape', 'explore', 'prepare',
+  'capabilities', 'init', 'sync', 'index', 'validate', 'check', 'model', 'context', 'status', 'repo', 'landscape', 'explore', 'prepare',
   'practices', 'checkpoint', 'plan', 'apply', 'hash', 'review', 'complete', 'manifest', 'doctor', 'paths', 'export',
   'resolve', 'impact', 'history', 'flows', 'state-machines', 'deps', 'constraints', 'docs', 'daemon',
 ] as const;
@@ -15,7 +15,6 @@ const refused = (use: string): CommandDisposition => ({ disposition: 'refused', 
 export function buildArchctxCommandDispositions(): Readonly<Record<string, CommandDisposition>> {
   return {
     ...Object.fromEntries(passCommands.map(name => [name, { disposition: 'pass' } as CommandDisposition])),
-    sync: owned('rh arch projection apply (or rh arch sync --check)'),
     projection: owned('rh arch projection'),
     debt: owned('rh arch debt'),
     verify: owned('rh arch verify'),
@@ -31,32 +30,23 @@ export function buildArchctxCommandDispositions(): Readonly<Record<string, Comma
   };
 }
 
-/**
- * The archctx `projection` subcommands that `rh arch projection` does not
- * register. The read-only ones pass; the provider runs stay owned by the
- * registered check, plan and apply.
- */
+// The legacy human-document writer is not a public RH command. Snapshot and
+// verify-pr remain actual machine evidence (including retained agent contracts).
 export const ARCHCTX_PROJECTION_SUBCOMMAND_DISPOSITIONS: Readonly<Record<string, CommandDisposition>> = {
   snapshot: { disposition: 'pass' },
-  freshness: { disposition: 'pass' },
-  'publish-status': { disposition: 'pass' },
   'verify-pr': { disposition: 'pass' },
-  slice: { disposition: 'pass' },
-  run: owned('rh arch projection check|plan|apply'),
 };
 
-const SYNC_READONLY_FLAGS: ReadonlySet<string> = new Set(['--check', '--help', '-h']);
-const SYNC_VALUE_FLAGS: ReadonlySet<string> = new Set(['--changed', '--format']);
-
-export function hasStandaloneSyncFlag(rest: readonly string[]): boolean {
-  for (let index = 0; index < rest.length; index += 1) {
-    const token = rest[index];
-    if (token === undefined || token === '--') return false;
-    if (SYNC_VALUE_FLAGS.has(token)) {
-      index += 1;
-      continue;
-    }
-    if (SYNC_READONLY_FLAGS.has(token)) return true;
-  }
-  return false;
-}
+export const ARCHCTX_DOCS_SUBCOMMAND_DISPOSITIONS: Readonly<Record<string, CommandDisposition>> = {
+  '': { disposition: 'pass' },
+  '--help': { disposition: 'pass' },
+  '-h': { disposition: 'pass' },
+  // Context7 library operations are not human architecture document generation.
+  status: { disposition: 'pass' },
+  resolve: { disposition: 'pass' },
+  pin: { disposition: 'pass' },
+  fetch: { disposition: 'pass' },
+  purge: { disposition: 'pass' },
+  anchors: { disposition: 'pass' },
+  retire: { disposition: 'pass' },
+};

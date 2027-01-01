@@ -20,8 +20,7 @@ Continue with the issue. Do not create the file unless the owner or the PM asks.
 2. Find your feature by the label `feature:<id>` of your issue. No label on
    work that a user can see: ask the PM, and do not guess.
 3. Read four things: the scenarios and `excludes` of the feature; the modules
-   that the issue names, in `docs/architecture/archimap.html` and their
-   capability documents; the ADRs of these modules; the open entries of the
+   that the issue names, in the architecture model and declared contracts; the ADRs of these modules; the open entries of the
    whiteboard that touch the feature.
 4. When the feature needs an acceptance scenario or a clarification, propose it to the PM. Do not invent missing intent or introduce a checklist for work that already has sufficient evidence.
 
@@ -32,7 +31,6 @@ Continue with the issue. Do not create the file unless the owner or the PM asks.
 | Feature tree | The PM only | `docs/feature-tree.yaml`, alone or with the implementation |
 | State of a feature | Nobody | Computed from issues, pull requests and releases |
 | Architecture model | The agent that changes a boundary | `repo-harness-architecture` |
-| Architecture map | The agent that changes the model | `repo-harness-archimap` |
 
 You are not the PM: propose the change and send the PM the link, as
 `rh docs show whiteboard` says under Propose. You are the PM: change the file,

@@ -227,9 +227,7 @@ export function readRegistry(repo: string): CapabilityRegistry {
   return resolution.registry;
 }
 
-// Anchors must exist only for listed (active) capabilities. Every capability
-// node, whatever its status, still owns its architecture module. Under a
-// projection manifest, a page is an orphan when the manifest does not project it.
+// Anchors must exist only for listed (active) capabilities. Registry mode may check explicit module pages; native ownership has no human document prerequisite.
 function validateRegistryEffects(
   registry: CapabilityRegistry,
   repo: string,
@@ -251,12 +249,12 @@ function validateRegistryEffects(
     for (const path of projectedPages) architectureModules.add(path);
   } else {
     for (const capability of allCapabilities) {
-      architectureModules.add(normalizeCapabilityPath(capability.architecture_module!, repo));
+      if (capability.architecture_module !== null) architectureModules.add(normalizeCapabilityPath(capability.architecture_module, repo));
     }
   }
 
   const modulesRoot = resolve(repo, "docs/architecture/modules");
-  if (existsSync(modulesRoot)) {
+  if ((projectedPages !== null || architectureModules.size > 0) && existsSync(modulesRoot)) {
     const stack = [modulesRoot];
     while (stack.length > 0) {
       const current = stack.pop()!;
