@@ -77,8 +77,9 @@ export function createAsyncSemaphore(limit: number): AsyncSemaphore {
   };
 }
 
-/** At most one real `gh` process (~43 MB Go binary) runs at a time across background collectors. */
+/** One metadata `gh` process across background collectors; a long artifact transfer has its own single slot. */
 const ghSemaphore = createAsyncSemaphore(1);
+const ghArtifactSemaphore = createAsyncSemaphore(1);
 
 /** At most two background `git` subprocesses run at a time across collectors. */
 const gitSemaphore = createAsyncSemaphore(2);
@@ -88,6 +89,10 @@ const heavyChildSemaphore = createAsyncSemaphore(1);
 
 export function withGhSlot<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   return ghSemaphore.run(task, signal);
+}
+
+export function withGhArtifactSlot<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  return ghArtifactSemaphore.run(task, signal);
 }
 
 export function withGitSlot<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {

@@ -49,7 +49,7 @@ import {
 import { buildOperatorCommand } from '../../src/cli/commands/operator';
 import { RENDER_LIBRARY_VERSION } from '../../src/effects/operator/diagram-render';
 import { diagram as diagramCommand, parseOperatorServeOptions } from '../../src/cli/commands/operator-actions';
-import { decodeArchitectureMapRefusal, projectArchitectureMap, type ArchitectureMapV1, type ArchitecturePullRequestsSource } from '../../src/core/operator/architecture-map';
+import { decodeArchitectureMapRefusal, projectArchitectureMap, type ArchitectureMapV1, type ArchitecturePullRequestsSource, type ArchitectureTestsSource } from '../../src/core/operator/architecture-map';
 import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } from '../../src/effects/operator/architecture-map-collector';
 import { fakeHc } from '../helpers/fake-hc';
 import { createServer as createSocketServer, type Socket } from 'node:net';
@@ -1316,13 +1316,37 @@ describe('architecture map', () => {
         expect(failing.read(id)).toEqual({ state: 'unavailable', ...expected });
       } finally { await failing.close(); }
     }
-    // The tests layer comes from the tests collector's cache when the child's map arrives.
+    // The tests layer is the current cached observation, independent of a model child.
     const child = async () => ({ ok: true, stdout: JSON.stringify({ id, ok: true, snapshot: { ...map, repository_id: id } }) });
-    const withTests = startArchitectureMapCollector({ env: registry.env, interval_ms: 60_000, run_process: child as never, read_tests: () => ({ state: 'unavailable', reason: 'no_daily_run' }) });
+    let coverageSource: ArchitectureTestsSource = { state: 'unavailable', reason: 'tests_pending' };
+    let testChildRuns=0;
+    const withTests = startArchitectureMapCollector({ env: registry.env, interval_ms: 60_000,
+      run_process: (async()=>{testChildRuns++;return child();}) as never, read_tests: () => coverageSource });
     try {
       await withTests.settled();
       const read = withTests.read(id);
-      expect(read.state === 'ready' && read.map.layers.tests).toEqual({ state: 'unavailable', reason: 'no_daily_run' });
+      expect(read.state === 'ready' && read.map.layers.tests).toEqual({ state: 'unavailable', reason: 'tests_pending' });
+      const snapshot = {
+        protocol:1 as const, kind:'operator_tests' as const, repository_id:id, collected_at:'2026-10-27T09:00:00.000Z',
+        run:{id:41,attempt:1,head_sha:'d'.repeat(40),created_at:'2026-10-27T03:00:00Z',conclusion:'success',channel:'daily_full' as const},
+        projection:{state:'ok' as const,files:[{file:'tests/ledger.test.ts',capabilities:[{id:'capability.pipeline.ledger',via:['import' as const]}],
+          command:'bun run test:files tests/ledger.test.ts --timeout 60000 --max-concurrency 1'}]},
+        results:{state:'ok' as const,files:[{file:'tests/ledger.test.ts',duration_ms:1,cases:[{suite:null,name:'ledger case',result:'passed' as const,duration_ms:1}]}]},
+        repairs:{state:'unavailable' as const,reason:'repairs_unavailable' as const},
+      };
+      coverageSource={state:'ready',snapshot};
+      const ready=withTests.read(id);
+      expect(ready.state==='ready'&&ready.map.layers.tests).toEqual({state:'ok',run:{id:41,head_sha:'d'.repeat(40),created_at:snapshot.run.created_at},
+        results:'ok',capabilities:[{id:'capability.pipeline.ledger',files:1,passed:1,failed:0,skipped:0,no_result:0}]});
+      const repeated=withTests.read(id);
+      expect(ready.state==='ready'&&repeated.state==='ready'&&ready.map===repeated.map).toBe(true);
+      coverageSource={state:'unavailable',reason:'no_daily_run'};
+      const stale=withTests.read(id);
+      expect(stale.state==='ready'&&stale.map.layers.tests).toEqual({state:'unavailable',reason:'no_daily_run'});
+      coverageSource={state:'ready',snapshot:{...snapshot,repository_id:'foreign'}};
+      const foreign=withTests.read(id);
+      expect(foreign.state==='ready'&&foreign.map.layers.tests).toEqual({state:'unavailable',reason:'tests_invalid'});
+      expect(testChildRuns).toBe(1);
     } finally { await withTests.close(); }
     // The open PRs reach the child in a private file that exists only while the child runs.
     const source: ArchitecturePullRequestsSource = { state: 'ok', observed_at: '2026-10-27T08:59:00.000Z', pull_requests: [

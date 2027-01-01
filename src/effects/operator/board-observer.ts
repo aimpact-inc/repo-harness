@@ -593,7 +593,6 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
         // A board that this cycle did not read leaves the served set, instead of waiting for the next cycle.
         publish({ parents: new Map(parents), boards: new Map(boards) });
         await ask({ kind: 'retain', keys: [...used] }, signal);
-        if (used.size === 0) scheduleIdleRetire();
         factsGapMs = cycleGap(rate !== null && rate !== 'timeout' && rate.ok ? rate.value as GitHubRateLimit : null);
         return published();
       } catch {
@@ -634,6 +633,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
     if (reg.state !== 'observed') return;
     const repo = reg.value.find(candidate => candidate.id === repositoryId);
     if (repo === undefined) return;
+    cancelIdleRetire();
     if (!states.has(repositoryId) && !lifecycle.signal.aborted) start(repo);
     if (!hadLease) facts.wake();
   }

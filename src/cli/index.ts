@@ -24,7 +24,7 @@ import { MIN_BUN_VERSION, bunVersionIsSupported } from './commands/package-versi
 // The recorded selection, read once per process. Core reaches the architecture code only through the ports.
 const recordedSelection = readRecordedSelection();
 let architectureSelectionInitialized = false;
-function ensureArchitectureSelection(): void {
+export function ensureArchitectureSelection(): void {
   if (architectureSelectionInitialized) return;
   architectureSelectionInitialized = true;
   if (pluginSelected(recordedSelection, 'architecture')) {

@@ -9,7 +9,7 @@
 // browser. The open PRs come from the Dev Activity cache in this process and
 // reach the child in a private temporary file, because the child resolves
 // their owners with archctx. The tests layer comes from the tests collector's
-// cache in this process, read when the child's map arrives. A repository whose child fails keeps no older map: the map always
+// cache in this process, overlaid on read without restarting the child. A repository whose child fails keeps no older map: the map always
 // names the commit it describes. The working-tree constraints are the one part
 // with a history: this process keeps each checkout's clean baseline in memory
 // and compares the child's newest read with it.
@@ -130,23 +130,23 @@ function childConstraints(value: unknown): WorktreeConstraintRead {
   try { return decodeWorktreeConstraintRead(value); } catch { return UNREAD; }
 }
 
-function childMap(record: Record<string, unknown>, repositoryId: string, tests: (repositoryId: string) => ArchitectureTestsSource): ArchitectureMapRepositoryCache {
+function childMap(record: Record<string, unknown>, repositoryId: string): ArchitectureMapRepositoryCache {
   if (record.ok === false) return childFailure(record);
   try {
     const map = decodeArchitectureMap(record.snapshot);
-    return map.repository_id === repositoryId ? { state: 'ready', map: withTestCoverage(map, tests(repositoryId)) } : INVALID;
+    return map.repository_id === repositoryId ? { state: 'ready', map } : INVALID;
   } catch {
     return INVALID;
   }
 }
 
 /** The child's one result line, checked against the repository it was asked for. */
-function childResult(stdout: string, repositoryId: string, tests: (repositoryId: string) => ArchitectureTestsSource): ChildResult {
+function childResult(stdout: string, repositoryId: string): ChildResult {
   let value: unknown;
   try { value = JSON.parse(stdout); } catch { return withoutRead(INVALID); }
   const record = value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
   if (record?.id !== repositoryId) return withoutRead(INVALID);
-  return { cache: childMap(record, repositoryId, tests), constraints: childConstraints(record.constraints) };
+  return { cache: childMap(record, repositoryId), constraints: childConstraints(record.constraints) };
 }
 
 interface Checkout { readonly id: string; readonly path: string }
@@ -166,6 +166,27 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
   const env = { ...process.env, ...options.env };
   const run = options.run_process ?? runSetupProcess;
   const tests = options.read_tests ?? (() => ({ state: 'unavailable', reason: 'tests_pending' } as const));
+  // Cache only the latest overlay per immutable base map. Weak keys release
+  // retired maps; repeated display reads refresh the Tests lease but do not
+  // re-decode the entire map when that source has not changed.
+  const coverage = new WeakMap<ArchitectureMapV1, { source: object | string; map: ArchitectureMapV1 }>();
+  const currentCoverage = (map: ArchitectureMapV1, repositoryId: string): ArchitectureMapV1 => {
+    let source: ArchitectureTestsSource;
+    try {
+      source = tests(repositoryId);
+      if (source.state === 'ready' && source.snapshot.repository_id !== repositoryId) source = { state: 'unavailable', reason: 'tests_invalid' };
+    } catch {
+      source = { state: 'unavailable', reason: 'tests_invalid' };
+    }
+    const key = source.state === 'ready' ? source.snapshot : source.reason;
+    const previous = coverage.get(map);
+    if (previous?.source === key) return previous.map;
+    let next: ArchitectureMapV1;
+    try { next = withTestCoverage(map, source); }
+    catch { next = withTestCoverage(map, { state: 'unavailable', reason: 'tests_invalid' }); }
+    coverage.set(map, { source: key, map: next });
+    return next;
+  };
   const onDemand = options.on_demand === true;
   const leaseMs = options.lease_ms ?? ARCHITECTURE_MAP_LEASE_MS;
 
@@ -216,7 +237,7 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
       rmSync(dir, { recursive: true, force: true });
     }
     if (!result.ok) return withoutRead({ state: 'unavailable', reason: result.code === 'timeout' ? 'architecture_map_timeout' : 'architecture_map_process_failed' });
-    return childResult(result.stdout, repositoryId, tests);
+    return childResult(result.stdout, repositoryId);
   };
 
   /** Adds one constraint read to the checkout's history. */
@@ -345,7 +366,8 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
         return { state: 'unavailable', reason: 'repository_not_found' };
       }
       const read = readRepository(loop.read(), repositoryId, 'architecture_map_pending');
-      return 'value' in read ? read.value : { state: 'unavailable', reason: read.reason };
+      if (!('value' in read)) return { state: 'unavailable', reason: read.reason };
+      return read.value.state === 'ready' ? { state: 'ready', map: currentCoverage(read.value.map, repositoryId) } : read.value;
     },
     wake,
     measure: (repositoryId: string, signal: AbortSignal) => new Promise<ArchitectureConstraintEvidence | null>(resolve => {

@@ -625,3 +625,26 @@ test('on-demand board observer avoids spawning the worker until leased and retir
     expect(f.worker.spawned[0]!.killed).toBe(true);
   } finally { await observer.close(); }
 });
+
+
+test('an active repository lease with no open board keeps its worker; actual idle expiry still retires', async () => {
+  const f=fixture();
+  f.rows([]);
+  const observer=startBoardObserver({ports:f.ports,clock:f.clock,on_demand:true,idle_retire_ms:5_000});
+  try {
+    await f.tick(0);
+    expect(observer.parents('repo-a')).toEqual({state:'pending'});
+    const retains=()=>f.worker.spawned.flatMap(worker=>worker.requests).filter(request=>request.kind==='retain').length;
+    await until(()=>retains()===1);
+    expect(f.worker.spawned[0]!.requests.some(request=>request.kind==='board')).toBe(false);
+    await f.tick(5_000);
+    expect(f.worker.spawned[0]!.killed).toBe(false);
+    await f.tick(30_000);
+    await until(()=>retains()>=2);
+    expect(f.worker.spawned.length).toBe(1);
+    expect(f.worker.spawned[0]!.killed).toBe(false);
+    await f.tick(BOARD_LEASE_MS+30_000);
+    await f.tick(5_000);
+    expect(f.worker.spawned[0]!.killed).toBe(true);
+  } finally { await observer.close(); }
+});
