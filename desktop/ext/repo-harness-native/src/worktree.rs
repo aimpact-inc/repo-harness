@@ -214,6 +214,14 @@ pub async fn choose_editor() -> NativeActionResult {
     }
 }
 
+pub async fn choose_repository(title: String, button_label: String) -> NativeActionResult {
+    match file_dialog().title(title).button_label(button_label).open_folder().await {
+        Ok(Some(path)) => NativeActionResult::success(Some(path.to_string_lossy().into_owned())),
+        Ok(None) => NativeActionResult::cancelled(),
+        Err(err) => NativeActionResult::err("open_failed", "Try choosing the folder again.", err),
+    }
+}
+
 pub async fn save_svg_file(default_name: String, svg_content: String) -> NativeActionResult {
     let file_name = if default_name.trim().is_empty() {
         "architecture-map.svg".to_owned()

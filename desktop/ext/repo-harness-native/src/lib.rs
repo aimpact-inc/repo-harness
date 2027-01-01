@@ -76,6 +76,11 @@ impl OperatorHost {
         worktree::choose_editor().await
     }
 
+    /// Opens a native folder picker and returns the path of the chosen repository.
+    pub async fn choose_repository(title: String, button_label: String) -> NativeActionResult {
+        worktree::choose_repository(title, button_label).await
+    }
+
     /// Updates the macOS Dock icon badge (`""` clears; `"3"` or `"?"` sets).
     pub async fn set_dock_badge(label: String) {
         macos::set_dock_badge(label).await;

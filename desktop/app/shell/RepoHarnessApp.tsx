@@ -271,7 +271,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                 <OperatorHeader
                   store={store}
                   rail={rail}
-                  origin={origin()}
+                  host={() => { const host = readyHost(); return currentHost(host) ? host : null; }}
                   home={home()}
                   onRefresh={refreshData}
                 />
@@ -282,8 +282,8 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                     origin={origin()}
                     home={home()}
                     threads={threads.selected()}
-                    questions={questionViews}
                     quota={quota}
+                    questions={questionViews}
                     onChooseEditor={handleChooseEditor}
                     onRefresh={refreshData}
                   />
