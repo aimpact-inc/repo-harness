@@ -7,61 +7,21 @@ layers hold every workflow fact, and each fact has one source. The user-level
 
 | Layer | Question | Source |
 | --- | --- | --- |
-| Flow | Who acts, when, and in what order | `repo-harness-issue-flow` skill |
+| Flow | Who acts, when, and in what order | [EDD](agentic-development-flow.md), with the project PM and BBS for collaborative work |
 | Roles | Which seat runs which model, and which sub-agents it may call | The `seats` section of `~/.repo-harness/config.json`; sub-agent roles in `agents/fleet/` |
 | Tools | How an action runs | Herdr, the review and publication commands, `contract-worktree` |
 
 ## Flow
 
-The GitHub issue and PR hold the task state. The issue holds the scope,
-dependencies, boundaries and acceptance. The PR holds the change, checks,
-risk and rollback. No plan, sprint, contract, review or notes file holds
-task state.
+The [EDD SOP](agentic-development-flow.md) owns the engineering lifecycle, including intent, evidence, work, verification, review, publication and reclaim. The GitHub issue and PR hold task identity, scope, evidence and status. Direct Development needs no coordination issue when no handoff or multi-writer ownership exists. The project PM and the retained `rh board` and `rh mail` commands coordinate actual work within their separate boundaries. The dedicated PM CLI/MCP and standalone Bot dispatch adapters are retired; the configured project PM executor remains distinct from those retired entrypoints.
 
-- An orchestrator splits the goal into issues, dispatches work and
-  integrates the results.
-- A worker claims one issue and delivers one PR.
-- An acceptor takes one review in one round of the PR.
-- An integrator merges. Only `rh publication merge` runs this
-  step.
-
-The `repo-harness-issue-flow` skill owns the lifecycle, the seats, the
-comment board and the templates. Read `SKILL.md` and its `references/`
-files; this page does not repeat them.
-
-Durable product intent lives in `docs/spec.md`. A PRD (`docs/prds/*.prd.md`) and
-its parent issue hold the intent of one batch. The optional
-[whiteboard](whiteboard.md) shows the current direction, assumptions and open
-choices. The optional [feature tree](feature-tree.md), `docs/feature-tree.yaml`,
-shows what the product does for its users. Durable architecture lives in
-`docs/architecture/archimap.html` and the capability pages that it links.
-A repeated mistake lives in `tasks/lessons.md`.
-
-An ordinary task records goal, scope, changes, verification, risk and
-rollback in the PR description. A one-time decision goes in the issue.
+Durable product behavior lives in `docs/spec.md` and the [feature tree](feature-tree.md). The optional [whiteboard](whiteboard.md) holds current direction, assumptions and choices, not a second history. ADRs hold durable decisions and the current architecture model holds structure. Repeated mistakes belong in `tasks/lessons.md`.
 
 ## Roles
 
-A seat is a process: the orchestrator, a worker or a review seat. A
-sub-agent is an `agents/fleet/` role that runs inside a seat process. A
-claim role (coordinator, writer, head owner, integrator, acceptor) is the
-role that a GitHub claim gives on one issue or PR. The model choice is
-advice, not a gate. Any host can fill a seat.
+The roles in the [EDD SOP](agentic-development-flow.md#bot-and-worker) are responsibilities, not permissions or a separate runtime. A Herdr seat is an actual process; a sub-agent runs inside a seat; a GitHub claim binds one task or PR. The PM coordinates; a Worker owns changes; a Verifier observes behavior; a Reviewer evaluates a candidate and its evidence. Model choice is advice, not a gate.
 
-| Role | Suggested fit | Writes |
-| --- | --- | --- |
-| Orchestrator | Long-lived top-level session, strong reasoning model | Issues, comments and dispatch; no product code |
-| Worker | Capable coding model | One issue's branch and PR |
-| Acceptor | Fresh context, read-only. Use the issue-flow review rule below. | Review threads and the acceptance record |
-| Gap reviewer | Different family from the orchestrator (optional, large batches) | Comments on drafts; no scope decision |
-
-`rh seats argv <seat>` prints the launch argv of the
-orchestrator, worker and review seats. `agents/fleet/` holds the sub-agent
-roles that a seat may call; the installer projects each role to Claude and
-Codex. For issue-flow, [Review by risk](agentic-development-flow.md#review-by-risk)
-and the acceptor SOP (§1 and §2.2) select the Low skip, one independent
-review or two parallel reviews. High alone does not require two reviews.
-Each review records `model_relation` in its receipt as evidence, not a merge condition.
+`rh seats argv <seat>` prints the launch arguments of actual worker and review seats. `agents/fleet/` holds the permitted sub-agent roles. The existing receipt-bearing board path uses [Review by risk](agentic-development-flow.md#review-by-risk), including Low skip or independent seat claims. High alone does not require two reviews. Each review records `model_relation` as evidence, not a merge condition. Old review launches must settle or reconcile under their actual binding before changing the launch packet; no alias revives old authority.
 
 ## Tools
 

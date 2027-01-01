@@ -1,27 +1,5 @@
-# Root Reference: Handoff
+# Existing task recovery
 
-Use when work must resume later in another session or with another agent.
+This packaged reference supports recovery of an already accepted task. The general lifecycle and resume steps live in `rh docs show agentic-development-flow`, section When work stalls. Do not create a handoff or resume file, MCP bridge packet or a new task to recover an unknown result.
 
-The GitHub issue, its claim comments and the PR carry the session handoff. No
-local file carries resume state. `.ai/harness/handoff/` holds only the MCP
-bridge inputs `task-goal.md` and `chatgpt-plan.md`.
-
-## Protocol
-
-1. Confirm the issue, the branch and the claim that the work runs under.
-2. Push the branch head that the next session continues from.
-3. Post an `issue claim status` comment on the issue. Give the branch, the head
-   SHA, what is done, what is left and the next command.
-4. When the seat moves to another agent, post a `handoff` comment that names
-   the next head owner and the exact head SHA.
-5. To resume, read the issue with all comments, the latest claim status and
-   the PR. Continue from the next command that the latest status gives.
-
-The comment shapes are in
-`assets/skills/repo-harness-issue-flow/references/templates.md`.
-
-## Boundaries
-
-- Does not write a local handoff, resume or Codex-global packet file.
-- Does not run `/check`. Route a readiness request to the check workflow.
-- A handoff comment does not grant commit, push, merge or deletion authority.
+Read the existing issue, claim status, branch, exact head and PR. For retained claim-based coordination, a `repo-harness issue claim status` or `repo-harness handoff` comment is a record of the existing claim and successor, not proof of new authority. Verify the successor and current ownership before another writer starts. Never replay an uncertain effect. Commit, push, merge and deletion each keep their actual authorization boundaries.

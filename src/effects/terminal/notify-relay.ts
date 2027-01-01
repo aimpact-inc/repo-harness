@@ -3,7 +3,7 @@
 // done turn to the Bot webhook and the selected human channels.
 
 import { hostname } from 'node:os';
-import { isAutopilotParkCategory } from '../../core/board/autopilot';
+import { isOwnerParkCategory } from '../../core/board/owner-park';
 import {
   ATTENTION_FINDING_EVENT_KIND,
   DISCORD_MAX_CONTENT_CHARS,
@@ -13,7 +13,7 @@ import {
   shouldNotifyHumanChannel,
   splitHumanChannelText,
   type BlockedBoardContextV1,
-} from '../../core/board/attention-inbox/owner-inbox';
+} from '../../core/board/notify-policy';
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { redactSecretValue } from '../../core/evidence/redaction';
 import { sha256Hex } from '../../core/evidence/sha256';
@@ -338,7 +338,7 @@ function postEventAllowsHumanChannels(event: { readonly kind: string; readonly d
     return shouldNotifyHumanChannel({
       kind: 'agent.blocked',
       blocked_kind: typeof event.data.blocked_kind === 'string' ? event.data.blocked_kind : null,
-      owner_park_category: isAutopilotParkCategory(event.data.owner_park_category) ? event.data.owner_park_category : null,
+      owner_park_category: isOwnerParkCategory(event.data.owner_park_category) ? event.data.owner_park_category : null,
       touches_i1_or_i2: event.data.touches_i1_or_i2 === true,
     });
   }

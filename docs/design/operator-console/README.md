@@ -3,7 +3,7 @@
 Design material for the operator console redesign. The design brief is
 [`../../prds/DESIGN-operator-console-uiux.md`](../../prds/DESIGN-operator-console-uiux.md) and
 the PRD is the snapshot
-[`docs/prds/20261026-2310-operator-console-uiux.prd.md`](../../prds/20261026-2310-operator-console-uiux.prd.md)
+`docs/prds/20261026-2310-operator-console-uiux.prd.md` (removed; see git history at `abda102bc`)
 (rev 269). Where this file and the design brief disagree, the brief wins.
 
 | Material | Where |

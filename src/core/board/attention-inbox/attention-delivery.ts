@@ -148,20 +148,17 @@ function deliveryText(parent: number, findings: readonly BoardFinding[]): string
   return `[rh-attention] #${parent} ${findingLines(findings)}`;
 }
 
-const AUTOPILOT_RENUDGE_RULES: ReadonlySet<BoardRuleId> = new Set(['A11', 'A14', 'A18', 'A20']);
-
-function isRenudgeEligible(finding: BoardFinding, autopilotActive: boolean): boolean {
-  return finding.priority === 'P0' || finding.priority === 'P1'
-    || (autopilotActive && AUTOPILOT_RENUDGE_RULES.has(finding.rule));
+function isRenudgeEligible(finding: BoardFinding): boolean {
+  return finding.priority === 'P0' || finding.priority === 'P1';
 }
 
-function isDeliveryEligible(finding: BoardFinding, entry: AttentionSentEntryV1 | undefined, nowMs: number, autopilotActive: boolean): boolean {
+function isDeliveryEligible(finding: BoardFinding, entry: AttentionSentEntryV1 | undefined, nowMs: number): boolean {
   if (entry === undefined) return true;
-  return isRenudgeEligible(finding, autopilotActive) && entry.count < MAX_SENDS_PER_FINDING && nowMs - entry.last_sent_ms >= RENUDGE_INTERVAL_MS;
+  return isRenudgeEligible(finding) && entry.count < MAX_SENDS_PER_FINDING && nowMs - entry.last_sent_ms >= RENUDGE_INTERVAL_MS;
 }
 
-function isFindingCappedAndDue(finding: BoardFinding, entry: AttentionSentEntryV1 | undefined, nowMs: number, autopilotActive: boolean): boolean {
-  return isRenudgeEligible(finding, autopilotActive) && entry !== undefined && entry.count >= MAX_SENDS_PER_FINDING && nowMs - entry.last_sent_ms >= RENUDGE_INTERVAL_MS;
+function isFindingCappedAndDue(finding: BoardFinding, entry: AttentionSentEntryV1 | undefined, nowMs: number): boolean {
+  return isRenudgeEligible(finding) && entry !== undefined && entry.count >= MAX_SENDS_PER_FINDING && nowMs - entry.last_sent_ms >= RENUDGE_INTERVAL_MS;
 }
 
 /**
@@ -180,7 +177,7 @@ function planOwnerNotice(
   const slots = liveSeatTerminals(board, 'orchestrator').map(terminal => sent.get(attentionSentSlot('orchestrator', terminal.address)));
   const candidates = stalled.length > 0
     ? stalled.filter(finding => !history.keys.has(attentionFindingKey(finding)))
-    : attention.findings.filter(finding => slots.some(slot => isFindingCappedAndDue(finding, slot?.get(attentionFindingKey(finding)), nowMs, board.autopilot !== undefined)));
+    : attention.findings.filter(finding => slots.some(slot => isFindingCappedAndDue(finding, slot?.get(attentionFindingKey(finding)), nowMs)));
   const findings = candidates.filter(finding => carried?.has(attentionFindingKey(finding)) !== true);
   if (findings.length === 0) return { notice: null, capped: false };
   if (history.last_day >= OWNER_NOTICES_PER_DAY) return { notice: null, capped: true };
@@ -197,9 +194,8 @@ function planOwnerNotice(
 
 /**
  * One message per live orchestrator terminal that has eligible findings, and
- * at most one owner notice. P2 and P3 findings send once per terminal slot
- * (except A11/A14/A18/A20 while auto-pilot is active); renudge-eligible
- * findings re-remind up to `MAX_SENDS_PER_FINDING` after
+ * at most one owner notice. P2 and P3 findings send once per terminal slot;
+ * P0 and P1 findings re-remind up to `MAX_SENDS_PER_FINDING` after
  * `RENUDGE_INTERVAL_MS`.
  */
 export function planAttentionDeliveries(
@@ -212,7 +208,6 @@ export function planAttentionDeliveries(
   const route = 'orchestrator';
   const deliveries: AttentionDeliveryV1[] = [];
   const skipped: AttentionSkipV1[] = [];
-  const autopilotActive = board.autopilot !== undefined;
   const owner = planOwnerNotice(board, attention, history, sent, nowMs);
   if (owner.capped) skipped.push({ route: 'owner', reason: 'owner_daily_cap' });
   const findings = attention.findings.filter(finding => finding.route === route);
@@ -223,13 +218,13 @@ export function planAttentionDeliveries(
     const fresh = findings.some((finding) => {
       const key = attentionFindingKey(finding);
       const entries = slots.map(slot => sent.get(slot)?.get(key)).filter((entry): entry is AttentionSentEntryV1 => entry !== undefined);
-      return entries.length === 0 || entries.some(entry => isDeliveryEligible(finding, entry, nowMs, autopilotActive));
+      return entries.length === 0 || entries.some(entry => isDeliveryEligible(finding, entry, nowMs));
     });
     if (fresh) skipped.push({ route, reason: board.execution.status === 'unavailable' ? board.execution.reason : 'no_seat_terminal' });
   }
   for (const terminal of terminals) {
     const slot = sent.get(attentionSentSlot(route, terminal.address));
-    const eligible = findings.filter(finding => isDeliveryEligible(finding, slot?.get(attentionFindingKey(finding)), nowMs, autopilotActive));
+    const eligible = findings.filter(finding => isDeliveryEligible(finding, slot?.get(attentionFindingKey(finding)), nowMs));
     if (eligible.length === 0) continue;
     deliveries.push({
       route, terminal: terminal.address, timing: deliveryTiming(terminal.status),
@@ -237,7 +232,7 @@ export function planAttentionDeliveries(
     });
   }
   if (deliveries.length === 0 && owner.notice === null && terminals.some(terminal => findings.some(finding =>
-    isFindingCappedAndDue(finding, sent.get(attentionSentSlot(route, terminal.address))?.get(attentionFindingKey(finding)), nowMs, autopilotActive)))) {
+    isFindingCappedAndDue(finding, sent.get(attentionSentSlot(route, terminal.address))?.get(attentionFindingKey(finding)), nowMs)))) {
     skipped.push({ route, reason: 'renudge_cap' });
   }
   return { window_ms: attentionWindowMs(board), deliveries, owner_notice: owner.notice, skipped };

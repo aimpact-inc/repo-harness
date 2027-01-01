@@ -6,8 +6,7 @@ Use the [GrokBot init auto-exec guide](bot-onboarding.md) on connect.
 
 A minimal Bot host loads `repo-harness-check` and lite working rules: brief,
 edit, targeted verification, and review by risk. Exclude by default
-`repo-harness-cross-review`, `repo-harness-herdr-portal`, and control
-`review admit` / `review revoke`.
+`repo-harness-herdr-portal`, and control `review admit` / `review revoke`.
 Skip the root router's required `herdr` skill load (`SKILL.md`) unless the
 host actually drives Herdr.
 
@@ -76,8 +75,7 @@ gets no acceptance pane and no acceptance record.
   is not supported. When main moved after the reviewed base, the merge proof
   also needs a git checkout whose `origin` remote git can fetch.
 - The Bot owner manages the GitHub token permissions.
-- Exit codes and the handling of each: the
-  [issue-flow orchestrator guide](../assets/skills/repo-harness-issue-flow/references/orchestrator.md).
+- Exit codes are documented by `rh publication merge --help` and `rh board merge --help`.
 
 ### CI on an unprotected base
 

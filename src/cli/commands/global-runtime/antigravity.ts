@@ -5,7 +5,6 @@ import { existsSync } from "fs";
 import { join } from "path";
 import { runInstall, type InstallCommandOptions, type InstallCommandResult } from "../install";
 import { withHostConfigTransaction } from "../../installer/install-profile";
-import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers } from "../../installer/codegraph-retirement";
 import { stagedSkillRoot } from "../../../effects/host-skill-roots";
 import { projectStagedSkills } from './external-skills';
 import { homeDir, withProcessEnv } from './shared';
@@ -21,7 +20,6 @@ export function installAntigravityRuntime(
   runtimeLock: RuntimeTransactionContext,
   options: Pick<InstallCommandOptions, 'reportLanguage' | 'syncSkill' | 'hooks' | 'updateMode'>,
 ): InstallCommandResult {
-  assertCodegraphRetirementGate(env, 'antigravity');
   try {
     return withHostConfigTransaction(env, undefined, (transaction) => {
       const target = 'antigravity';
@@ -30,7 +28,6 @@ export function installAntigravityRuntime(
       const herdr = configureRequiredHerdrSkill(target, env, transaction);
       result.lines.push(`[${target}] ${herdr.status}: ${herdr.step}${herdr.detail ? ` (${herdr.detail})` : ''}`);
       if (herdr.status === 'failed') throw new AntigravityRuntimeInstallFailure({ exitCode: 1, lines: result.lines });
-      recordFreshHostCodegraphMarkers(env, ['antigravity']);
       return result;
     }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
   } catch (error) {
@@ -52,7 +49,7 @@ export function projectAvailableAntigravitySkills(sourceRoot: string, env: NodeJ
   const step = 'project staged Antigravity skills';
   const staged = stagedSkillRoot(homeDir(env));
   const skills = readSkillSurfaceCatalog(sourceRoot).packages
-    .filter(pkg => pkg.kind === 'external' && !pkg.explicitOnly && pkg.provider !== 'tw93/Waza' && pkg.hosts.includes('antigravity'))
+    .filter(pkg => pkg.kind === 'external' && !pkg.explicitOnly && pkg.hosts.includes('antigravity'))
     .map(pkg => pkg.name)
     .filter(name => existsSync(join(staged, name, 'SKILL.md')));
   if (skills.length === 0) return { step, status: 'skipped', detail: 'no staged external skills' };

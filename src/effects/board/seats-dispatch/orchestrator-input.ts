@@ -208,53 +208,6 @@ export interface OrchestratorInputBinding {
   readonly hc_address: string | null;
 }
 
-export interface OwnerInputEvidence {
-  readonly hc_address: string;
-  readonly session_id: string;
-  readonly latest_input_sequence: number;
-  readonly check: {
-    readonly input_sequence: number;
-    readonly working_turn: number;
-    readonly pending_owner_input: OwnerFact;
-    readonly open_interaction: OwnerFact;
-  } | null;
-}
-
-export type OwnerInputRead =
-  | { readonly status: 'observed'; readonly evidence: OwnerInputEvidence }
-  | { readonly status: 'unavailable'; readonly reason: string };
-
-/**
- * The recorded input facts of a bound orchestrator. It reads local records only and judges no turn: the core restart
- * rule compares `working_turn` with the live hc turn. A check from another terminal is no check of this binding.
- */
-export function readOwner(binding: OrchestratorInputBinding): OwnerInputRead {
-  const { repository_id: repository, session_id: sessionId, hc_address: hcAddress } = binding;
-  const identity = seatResetIdentity({ [SEAT_ENV]: 'orchestrator', [SEAT_REPOSITORY_ENV]: repository });
-  if (identity === null) return { status: 'unavailable', reason: 'seat_not_orchestrator' };
-  if (hcAddress === null) return { status: 'unavailable', reason: 'terminal_unknown' };
-  let record: InputRecord;
-  try {
-    record = currentInputRecord(identity);
-  } catch (error) {
-    return { status: 'unavailable', reason: error instanceof OrchestratorInputError ? error.code : 'input_record_invalid' };
-  }
-  const session = readSeatSession(identity);
-  if (session === null) return { status: 'unavailable', reason: 'seat_session_unknown' };
-  if (session.sessionId !== sessionId || record.session_id !== sessionId) return { status: 'unavailable', reason: 'seat_session_mismatch' };
-  const { sequence, check } = record;
-  return {
-    status: 'observed',
-    evidence: {
-      hc_address: hcAddress, session_id: sessionId, latest_input_sequence: sequence,
-      check: check === null || check.hc_address !== hcAddress ? null : {
-        input_sequence: sequence, working_turn: check.working_turn,
-        pending_owner_input: check.pending_owner_input, open_interaction: check.open_interaction,
-      },
-    },
-  };
-}
-
 /** Durable owner-input evidence only. No terminal probe or exit proof is inferred. */
 export function readLegacyOwnerCutover(binding:OrchestratorInputBinding):{state:'absent'}|{state:'cleared';record:InputRecord}|null {
   const identity=seatResetIdentity({[SEAT_ENV]:'orchestrator',[SEAT_REPOSITORY_ENV]:binding.repository_id});

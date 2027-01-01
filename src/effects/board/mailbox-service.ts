@@ -64,17 +64,15 @@ import {
   type MailboxWakeState,
 } from '../../core/board/mailbox';
 import { type ExecutionSlotLease, type ExecutionSlotReader } from '../../core/board/seats-dispatch/execution-slots';
-import { isReviewRuntimeId } from '../../core/review/review-runtimes';
 import {
   acquireExclusiveDirectoryLock,
   ExclusiveLockContentionError,
   type ExclusiveDirectoryLockHandle,
 } from '../locking/exclusive-directory-lock';
-import { repoHarnessHome } from '../repo-harness-home';
 import { isHcAddress } from '../terminal/herdr-labels';
+import { repoHarnessHome } from '../repo-harness-home';
 import { MailboxBbsAccess, type MailboxBbsPort } from './mailbox-bbs-access';
 import { createConversationReader, recordBoundWorkerStart, type ConversationReader } from './mailbox-conversation';
-import { mailboxCosignReply, readMailboxCosignRequest, type MailboxCosignPort } from './mailbox-cosign';
 import { mailboxServicePaths, type MailboxServicePaths } from './mailbox-paths';
 import {
   MailboxStore,
@@ -419,7 +417,7 @@ function registerAssignment(store: MailboxStore, access: MailboxBbsAccess, bindi
   const threadId = threadIdField(request, 'thread_id');
   const role = enumField(request, 'role', ROLES);
   assertRoleThread(threadId, role);
-  if (role === 'orchestrator' && store.pmInbox(repositoryId) !== null) throw new MailboxServiceError('mail_pm_route_conflict');
+  if (role === 'orchestrator') throw new MailboxServiceError('mail_pm_route_conflict');
   const sessionId = request.session_id === undefined ? `launch:${randomUUID()}` : stringField(request, 'session_id');
   const host = optionalEnumField(request, 'host', HOSTS);
   const hcAddress = optionalStringField(request, 'hc_address');
@@ -1059,38 +1057,6 @@ type SocketBinding =
   | { readonly kind: 'desktop'; readonly digest: string }
   | { readonly kind: 'seat'; readonly seat: MailboxSeatBinding; readonly target: MailboxAssignmentTarget | null };
 
-async function boardCosign(
-  store: MailboxStore, binding: SocketBinding, wire: Record<string, unknown>, signal: AbortSignal, port?: MailboxCosignPort,
-) {
-  if (binding.kind !== 'seat' || !port) throw new MailboxServiceError('mail_scope_denied');
-  const { repository_id, assignment_id, session_id } = binding.seat;
-  const { host, hc_address } = binding.target ?? {};
-  const assertCurrent = () => {
-    signal.throwIfAborted();
-    const current = authorize(store, binding, { kind: 'board_cosign', repository_id });
-    if (!current || current.host !== host || current.hc_address !== hc_address || current.native_session_id !== session_id
-      || store.isRelaunchReserved(assignment_id)) throw new MailboxServiceError(UNBOUND_CODE);
-  };
-  assertCurrent();
-  if (!host || !isReviewRuntimeId(host) || !hc_address || !isHcAddress(hc_address)
-    || !/^[1-9][0-9]{0,19}$/u.test(repository_id) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(session_id)) {
-    throw new MailboxServiceError(UNBOUND_CODE);
-  }
-  assertExactFields(wire, 'action', 'parent', 'parent_repository', 'pr', 'decision_url', 'head_sha', 'subject_sha256', 'terminal');
-  const request = readMailboxCosignRequest(wire);
-  if (!request) throw new MailboxServiceError('mail_request_invalid');
-  const caller = Object.freeze({ repository_id, assignment_id, session_id, host, hc_address });
-  try {
-    const reply = mailboxCosignReply(request, caller, await port(request, caller, assertCurrent, signal));
-    if (reply) return reply;
-  } catch {
-    // Port exceptions are private, including any attached error code.
-  } finally {
-    assertCurrent();
-  }
-  throw new MailboxServiceError('mail_service_error');
-}
-
 async function readBbs(
   store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding,
   kind: 'bbs_context' | 'bbs_match', request: Record<string, unknown>, signal: AbortSignal,
@@ -1226,7 +1192,7 @@ async function desktopRequest(
 
 function executeRequest(
   store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>, signal: AbortSignal,
-  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign: MailboxCosignPort | undefined, env: NodeJS.ProcessEnv, approvals: ReturnType<typeof createPmApprovalRelay>, legacyPmRestartQuiescent: ((id:string)=>boolean)|undefined,readLegacyPmHistoryEvidence:MailboxServiceOptions['readLegacyPmHistoryEvidence'],
+  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, env: NodeJS.ProcessEnv, approvals: ReturnType<typeof createPmApprovalRelay>, legacyPmRestartQuiescent: ((id:string)=>boolean)|undefined,readLegacyPmHistoryEvidence:MailboxServiceOptions['readLegacyPmHistoryEvidence'],
   readPmDisplayScope: ReturnType<typeof createPmDisplayScopeReader>,
 ): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
@@ -1433,8 +1399,6 @@ function executeRequest(
         return current.receipt;
       })();
     }
-    case 'board_cosign':
-      return boardCosign(store, binding, request, signal, cosign);
     case 'grant_bbs_home':
     case 'grant_conversation': {
       authorize(store, binding, { kind: op });
@@ -1539,7 +1503,7 @@ function attachConnection(
   supervisorDigest: string,
   sockets: Set<Socket>,
   notify: (op: string, result: unknown) => void,
-  { watchAttention, cosign,legacyPmRestartQuiescent,readLegacyPmHistoryEvidence }: Pick<MailboxServiceOptions, 'watchAttention' | 'cosign' | 'legacyPmRestartQuiescent' | 'readLegacyPmHistoryEvidence'>,
+  { watchAttention,legacyPmRestartQuiescent,readLegacyPmHistoryEvidence }: Pick<MailboxServiceOptions, 'watchAttention' | 'legacyPmRestartQuiescent' | 'readLegacyPmHistoryEvidence'>,
   readExecutionSlots: ExecutionSlotReader,
   serviceClosing: AbortSignal,
   readTargets: ConversationReader,
@@ -1622,8 +1586,7 @@ function attachConnection(
           startWatch(session, parsed);
           continue;
         }
-        if (parsed.op === 'board_cosign' && Buffer.byteLength(line) > 1024) throw new MailboxServiceError('mail_request_invalid');
-        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env, approvals,legacyPmRestartQuiescent,readLegacyPmHistoryEvidence,readPmDisplayScope);
+        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, env, approvals,legacyPmRestartQuiescent,readLegacyPmHistoryEvidence,readPmDisplayScope);
         if (result instanceof Promise) {
           void result.then(
             value => {
@@ -1654,8 +1617,6 @@ export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort
   readonly legacyPmRestartQuiescent?: (repositoryId:string)=>boolean;
   /** Existing Operator legacy-history reader, supplied only by the composition root. */
   readonly readLegacyPmHistoryEvidence?: (project:VerifiedPmInputScope,env:NodeJS.ProcessEnv)=>{state:'absent'|'present';digest:string}|null;
-  /** Only the local Supervisor supplies this port. Disconnect and service close abort the call without waiting for it. */
-  readonly cosign?: MailboxCosignPort;
   /** The explicit read port skips cache creation. Otherwise the daemon supplies its cache factory. */
   readonly openBbsCache?: (input: {
     env: NodeJS.ProcessEnv;

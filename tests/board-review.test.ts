@@ -4,8 +4,7 @@ import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, r
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseReviewPacket, parseReviewWriterFamily, planReview, reviewPacket, type ReviewDecisionV1, type ReviewSeat } from '../src/core/board/acceptance-gate/review';
-import { CosignProposalError, resolveCosignProposal, serializeCosignProposal, type CosignProposalSourceV1 } from '../src/core/board/acceptance-gate/cosign-proposal';
-import { reviewGateSkip, type VerifiedScopeCosign } from '../src/core/board/acceptance-gate/review-gate';
+import { reviewGateSkip } from '../src/core/board/acceptance-gate/review-gate';
 import { extractOpenReviewPublishThreads, renderReviewInputDocument, reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from '../src/core/board/acceptance-gate/review-input';
 import { redactReviewInputText } from '../src/core/security/review-input-redaction';
 import { delegateLockedReview, ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, runDelegatedReview, runReview, withReviewLock, type ReviewPorts } from '../src/effects/board/acceptance-gate/review';
@@ -26,11 +25,6 @@ import { labeledSeatArgv, SeatProviderUnavailableError } from '../src/cli/comman
 import type { SeatRouteV1 } from '../src/core/board/seats-dispatch/seat-routing';
 import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/core/board/seats-settings';
 import { acceptance, carriedPassContext, confinedCarriedPasses, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, reviewForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
-import { attestCosign, cosignBodyDigest, cosignSubjectDigest, createCosignRequest } from '../src/core/review/cosign';
-import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
-import * as mailbox from '../src/effects/board/mailbox-client';
-import { readScopeCosign } from '../src/effects/review/cosign-scope';
-import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 import { renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { redactSeatTextLines, SEAT_TEXT_LINE_WITHHELD } from '../src/core/board/seats-dispatch/seat-text-redaction';
 import {
@@ -113,19 +107,16 @@ test('a Medium head prefers another family when available but unknown writer fam
   expect(medium('deepseek')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper' }] });
   expect(medium('openai')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'reviewer' }] });
   expect(medium(null)[0]).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper' }] });
-  const autopilot = { low_tier_skip: true };
   const mediumAuto = (writer_family: BoardPullRequestV1['writer_family'], comments = page(), head = SHA) =>
-    planReview({ board: { ...board([pr(1, { tier: 'medium', writer_family, head_sha: head })]), autopilot }, comments: new Map([[1, comments]]), gatekeeper: GATEKEEPER });
+    planReview({ board: board([pr(1, { tier: 'medium', writer_family, head_sha: head })]), comments: new Map([[1, comments]]), gatekeeper: GATEKEEPER });
   expect(mediumAuto('anthropic')[0]).toMatchObject({ action: 'start', tier: 'medium', round: 1, seats: [{ seat: 'gatekeeper', delta_from: null }] });
   expect(mediumAuto('openai')[0]).toMatchObject({ action: 'start', tier: 'medium', round: 1, seats: [{ seat: 'reviewer', delta_from: null }] });
-  // Medium fix and conflict heads under auto-pilot start one cross-family seat with delta_from on the earlier reviewed head.
   expect(mediumAuto('anthropic', page(marker(OLD), record(OLD, undefined, 'FAIL', 'gatekeeper')))[0])
     .toMatchObject({ action: 'start', tier: 'medium', round: 2, seats: [{ seat: 'gatekeeper', delta_from: OLD }] });
   expect(mediumAuto('anthropic', page(marker(OLD), record(OLD, undefined, 'PASS', 'gatekeeper')))[0])
     .toMatchObject({ action: 'start', tier: 'medium', round: 2, seats: [{ seat: 'gatekeeper', delta_from: OLD }] });
-  // Under auto-pilot only a dual head takes both seats; an unknown tier takes one cross-family seat.
-  expect(seatsOf(planReview({ board: { ...board([pr(1, { tier: 'high', writer_family: 'anthropic', second_review: 'pending' })]), autopilot }, comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
-  expect(seatsOf(planReview({ board: { ...board([pr(1, { tier: null, writer_family: 'anthropic' })]), autopilot }, comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper']);
+  expect(seatsOf(planReview({ board: board([pr(1, { tier: 'high', writer_family: 'anthropic', second_review: 'pending' })]), comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
+  expect(seatsOf(planReview({ board: board([pr(1, { tier: null, writer_family: 'anthropic' })]), comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper']);
 });
 
 test('a pull request that links a plan-held issue is skipped; the others still start', () => {
@@ -559,9 +550,10 @@ test('the packet names the round, tier, head, harness and the RECEIPT-JSON hand-
   expect(text).toContain('Write at most five P3 notes, one line each.');
   expect(text).toContain('End your last reply with the line RECEIPT-JSON');
   expect(parseReviewPacket(text)).toEqual({ pr: 1, head_sha: SHA, seat: 'gatekeeper', tier: 'high', round: 2 });
-  expect(parseReviewPacket(text.replace('as the gatekeeper of', 'as the reviewer of'))?.seat).toBe('reviewer');
-  expect(parseReviewPacket(text.replace('as the gatekeeper of', 'as the gatekeeper-deep of'))).toBeNull();
-  expect(parseReviewPacket(text.replace('as the gatekeeper of', 'as the worker of'))).toBeNull();
+  expect(parseReviewPacket(text.replace('as the gatekeeper for', 'as the reviewer for'))?.seat).toBe('reviewer');
+  expect(parseReviewPacket(text.replace('as the gatekeeper for', 'as the gatekeeper-deep for'))).toBeNull();
+  expect(parseReviewPacket(text.replace('as the gatekeeper for', 'as the worker for'))).toBeNull();
+  expect(parseReviewPacket(text.replace('for the project PM.', 'of repo-harness-issue-flow.'))).toBeNull();
   // An earlier acceptance record counts for the round; a round-2 record without confined carry caps at round 3.
   const r = (round: number) => comment(`repo-harness acceptance record\nSeat: gatekeeper\nTier: medium\n\n| Round | Role | Subject | Verdict |\n|---|---|---|---|\n| ${round} | pi (gpt-6.1-sol), read-only | \`${OLD}\` | FAIL: 1 P1 |\n\nModel relation: different-family\n\nFindings:\n\n- P1 F1 at src/a.ts:1: trigger: run; bug -> fix`);
   expect(start(page(r(1))).round).toBe(2);
@@ -591,8 +583,8 @@ test.each([
   const decision = { pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier, round, seats: [start], writer_models: [], writer_family: null } as const;
   const packet = reviewPacket(decision, start, 'pi');
   expect(packet.split('\n').slice(0, 2)).toEqual([
-    `Task: review PR #1 at head ${SHA} (tier ${tier}, round ${round}), as the ${seat} of repo-harness-issue-flow.`,
-    `The worktree is at that head. ${scope}`,
+    `Task: review PR #1 at head ${SHA} (tier ${tier}, round ${round}), as the ${seat} for the project PM.`,
+    `The worktree is at that head. ${scope} Use applicable Feature Tree acceptance and ADRs as the evidence contract.`,
   ]);
   expect(parseReviewPacket(packet)).toEqual({ pr: 1, head_sha: SHA, seat, tier, round });
 });
@@ -650,12 +642,12 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(view(FIX, [...failThenPass, ['claude', FIX, 2, 'PASS']], { fixDelta: ['src/a.ts', 'src/other.ts'] })).toEqual(['pass', 'recorded', 'accepted']);
   expect(view(FIX, [...failThenPass, ['claude', FIX, 2, 'PASS']], { fixDelta: ['src/a.ts', 'src/effects/board/closeout.ts'] })).toEqual(['none', 'recorded', 'not_accepted']);
   const fixed = read(FIX, [...failThenPass, ['claude', FIX, 2, 'PASS']]);
-  const dual = reviewRule(fixed, 'high', true, { low_tier_skip: true });
+  const dual = reviewRule(fixed, 'high', true);
   expect(dual).toBe('dual');
   expect(acceptance(reviewForRule(fixed, dual), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
   const highCarryPending = read(FIX, passThenFail);
   const highDualPr = pr(1, { head_sha: FIX, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(highCarryPending, false), second_review: secondReview(reviewForRule(highCarryPending, 'dual')) });
-  expect(seatsOf(planReview({ board: { ...board([highDualPr]), autopilot: { low_tier_skip: true } }, comments: new Map([[1, highCarryPending.comments]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
+  expect(seatsOf(planReview({ board: board([highDualPr]), comments: new Map([[1, highCarryPending.comments]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
   // Under auto-pilot, Medium keeps rule 'medium' and carries round-1 PASS only when the fix delta is observed and touches no I1/I2 path.
   const mediumRead = (rows: readonly Row[], failFindings: ReviewPublishReceipt['findings'] = [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run it.', evidence: 'Broken.', fix: 'Fix it.' }]) => {
     const comments = rows.flatMap(([harness, subject, round, verdict, claimed = true, model_relation = 'different-family'], at) => {
@@ -669,7 +661,7 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
     return { state: 'open', head_sha: FIX, comments: page(...comments) } as unknown as BoardPullRequestReadV1;
   };
   const mediumFixed = mediumRead([['claude', OLD, 1, 'FAIL', true, 'same-family'], ['pi', OLD, 1, 'PASS', true, 'different-family'], ['claude', FIX, 2, 'PASS', true, 'same-family']]);
-  const mediumRule = reviewRule(mediumFixed, 'medium', false, { low_tier_skip: true });
+  const mediumRule = reviewRule(mediumFixed, 'medium', false);
   expect(mediumRule).toBe('medium');
   expect(reviewForRule(mediumFixed, 'medium')).toMatchObject({ rule: 'medium', singleReviewInsufficient: true });
   expect(secondReview(reviewForRule(mediumFixed, 'medium', ['src/a.ts']))).toBe('not_required');
@@ -679,11 +671,9 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts', 'src/effects/evidence/secret-env.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(mediumFixed, mediumRule, null), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(mediumFixed, mediumRule), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
-  expect(reviewRule(fixed, 'low', false, { low_tier_skip: true })).toBe('none');
   expect(reviewRule(fixed, 'low', false)).toBe('none');
-  // Two reviews only on a dual head (#3885): High and unknown tiers, and Low with low_tier_skip explicitly disabled, take the Medium rule.
-  expect(reviewRule(fixed, 'low', false, { low_tier_skip: false })).toBe('medium');
-  expect([reviewRule(fixed, 'high', false), reviewRule(fixed, null, false), reviewRule(fixed, 'high', false, { low_tier_skip: true })]).toEqual(['medium', 'medium', 'medium']);
+  // Two reviews only on a dual head (#3885): High and unknown tiers take the Medium rule.
+  expect([reviewRule(fixed, 'high', false), reviewRule(fixed, null, false)]).toEqual(['medium', 'medium']);
   expect(reviewRule(fixed, 'low', true)).toBe('dual');
   // Low acceptance accepts on green CI without verified prose or explicit tier:low, and never accepts on unresolved FAIL or truncated comments.
   const greenLowCheck = { status: 'success' as const, completed_at: '2026-11-18T12:00:00Z', contexts: [{ name: 'Required / CI', status: 'success' as const }] };
@@ -696,14 +686,12 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(acceptance(reviewForRule(truncatedLowRead, 'none'), greenLowCheck, ['low'])).toMatchObject({ status: 'unknown', reason: 'comments_truncated' });
   // reviewGateSkip and planReview never short-circuit tier_low when review_fail !== null, dual_review === true, or low_tier_skip === false.
   const tierLowAccepted = { status: 'accepted' as const, via: 'tier_low' as const, accepted_at: '2026-11-18T12:00:00Z', evidence_url: 'https://github.com/example/repo/pull/1' };
-  for (const [override, autopilotCfg] of [
-    [{ tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted, review_fail: { url: 'https://example.test/fail', recorded_at: '2026-11-18T12:01:00Z' } }, undefined],
-    [{ tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted, review_fail: { url: 'https://example.test/fail', recorded_at: '2026-11-18T12:01:00Z' } }, { low_tier_skip: true }],
-    [{ tier: 'low' as const, dual_review: true, second_review: 'pending' as const, writer_family: 'anthropic' as const, acceptance: tierLowAccepted }, { low_tier_skip: true }],
-    [{ tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted }, { low_tier_skip: false }],
+  for (const override of [
+    { tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted, review_fail: { url: 'https://example.test/fail', recorded_at: '2026-11-18T12:01:00Z' } },
+    { tier: 'low' as const, dual_review: true, second_review: 'pending' as const, writer_family: 'anthropic' as const, acceptance: tierLowAccepted },
   ] as const) {
     const candidate = pr(1, override);
-    const b = { ...board([candidate]), ...(autopilotCfg === undefined ? {} : { autopilot: autopilotCfg }) };
+    const b = board([candidate]);
     expect(reviewGateSkip(b, candidate)).toBeNull();
     expect(planReview({ board: b, comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0]).toMatchObject({ action: 'start' });
   }
@@ -739,10 +727,10 @@ test('Medium carry needs an observed delta off I1/I2 paths and routes carried fi
     ...makePair('gatekeeper', 'codex', models.codex, OLD, 1, 'PASS', 'different-family', [], 1),
     ...makePair('reviewer', 'claude', models.claude, OLD, 1, 'FAIL', 'same-family', p1AndP2, 2),
   );
-  // Confined fix routes to reviewer (even though reviewer === writer_family) with delta_from: OLD, both with auto-pilot ON and OFF.
-  for (const autopilot of [undefined, { low_tier_skip: true }] as const) {
+  // Confined fix routes to reviewer (even though reviewer === writer_family) with delta_from: OLD.
+  {
     const [confinedStart] = planReview({
-      board: { ...board([pr(1, { tier: 'medium', writer_family: 'anthropic', gatekeeper_review: 'pass', carried_fix_confined: true })]), ...(autopilot ? { autopilot } : {}) },
+      board: board([pr(1, { tier: 'medium', writer_family: 'anthropic', gatekeeper_review: 'pass', carried_fix_confined: true })]),
       comments: new Map([[1, orientAPending]]),
       gatekeeper: gkConfig,
       reviewer: claudeReviewer,
@@ -753,7 +741,7 @@ test('Medium carry needs an observed delta off I1/I2 paths and routes carried fi
     });
     // Unconfined fix falls back to standard cross-family gatekeeper delta review.
     const [unconfinedStart] = planReview({
-      board: { ...board([pr(1, { tier: 'medium', writer_family: 'anthropic', gatekeeper_review: 'none', carried_fix_confined: false })]), ...(autopilot ? { autopilot } : {}) },
+      board: board([pr(1, { tier: 'medium', writer_family: 'anthropic', gatekeeper_review: 'none', carried_fix_confined: false })]),
       comments: new Map([[1, orientAPending]]),
       gatekeeper: gkConfig,
       reviewer: claudeReviewer,
@@ -780,7 +768,7 @@ test('Medium carry needs an observed delta off I1/I2 paths and routes carried fi
     ...makePair('gatekeeper', 'codex', models.codex, OLD, 1, 'FAIL', 'same-family', [p1AndP2[0]!], 21),
   );
   const [orientBConfined] = planReview({
-    board: { ...board([pr(1, { tier: 'medium', writer_family: 'openai', carried_fix_confined: true })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { tier: 'medium', writer_family: 'openai', carried_fix_confined: true })]),
     comments: new Map([[1, orientBPending]]),
     gatekeeper: gkConfig,
     reviewer: deepseekReviewer,
@@ -790,7 +778,7 @@ test('Medium carry needs an observed delta off I1/I2 paths and routes carried fi
     seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }],
   });
   const [orientBUnconfined] = planReview({
-    board: { ...board([pr(1, { tier: 'medium', writer_family: 'openai', carried_fix_confined: false })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { tier: 'medium', writer_family: 'openai', carried_fix_confined: false })]),
     comments: new Map([[1, orientBPending]]),
     gatekeeper: gkConfig,
     reviewer: deepseekReviewer,
@@ -2073,7 +2061,7 @@ else if (args[0] === 'app-server') for await (const line of console) {
     const ready = board([pr(1, { head_ref: 'feat/1', head_sha: head, base_sha: head, tier: 'medium', dual_review: false, writer_family: 'anthropic', closes: [10] })]);
     const source = (path: string) => JSON.stringify(join(import.meta.dir, '../src', path));
     const supervisor = Bun.spawn([process.execPath, '-e', `
-const { reviewRunner } = await import(${source('cli/commands/board/attention-inbox.ts')});
+const { reviewRunner } = await import(${source('cli/commands/board/supervisor.ts')});
 const { withReviewLock } = await import(${source('effects/board/acceptance-gate/review.ts')});
 const { startMailboxService } = await import(${source('effects/board/mailbox-service.ts')});
 const { supervisorEnvironment } = await import(${source('effects/board/supervisor-watch.ts')});
@@ -2158,7 +2146,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   expect(secondReview(reviewForRule(directReadPending, 'dual', ['src/b.ts', 'tests/b.test.ts']))).toBe('pending');
   expect(gatekeeperReview(directReadPending, confinedCarriedPasses(carriedPassContext(directReadPending), ['src/b.ts', 'tests/b.test.ts']))).toBe('pass');
   const [directStart] = planReview({
-    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'pass', second_review: 'pending', carried_fix_confined: true, round3_fix_confined: true })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'pass', second_review: 'pending', carried_fix_confined: true, round3_fix_confined: true })]),
     comments: new Map([[1, directR2Pending]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
@@ -2242,7 +2230,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   expect(acceptance(reviewForRule(i1Read, 'dual', ['src/effects/evidence/secret-env.ts']), check, ['high']).status).toBe('not_accepted');
   expect(secondReview(reviewForRule(i1Read, 'dual', ['src/effects/evidence/secret-env.ts']))).toBe('recorded'); // reviewer recorded R2, gatekeeper missing
   const [i1Start] = planReview({
-    board: { ...board([pr(1, { head_sha: SHA2, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { head_sha: SHA2, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false })]),
     comments: new Map([[1, page(...mkPair('gatekeeper', 'codex', models.codex, SHA1, 1, 'PASS', 'different-family', [], 23), ...mkPair('reviewer', 'claude', models.claude, SHA1, 1, 'FAIL', 'same-family', fI1, 24))]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
@@ -2302,14 +2290,14 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   expect(acceptance(reviewForRule(manualBothR3Pass, 'medium', ['src/b.ts', 'src/effects/evidence/secret-env.ts']), check, ['high']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(manualBothR3Pass, 'medium', null), check, ['high']).status).toBe('not_accepted');
   const [unconfinedR3Skip] = planReview({
-    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_dual_eligible: false })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_dual_eligible: false })]),
     comments: new Map([[1, directR2Pending]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
   });
   expect(unconfinedR3Skip).toMatchObject({ pr: 1, action: 'skip', reason: 'review_round_cap' });
   const [dualR3Start] = planReview({
-    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'openai', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_fix_confined: false, round3_dual_eligible: true })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'openai', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_fix_confined: false, round3_dual_eligible: true })]),
     comments: new Map([[1, directR2Pending]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
@@ -2559,7 +2547,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   expect(round3FixCheckContext(r3ComplexRead)).toMatchObject({ source_sha: SHA2, target_sha: SHA3 });
   expect(isRound3FixCheckConfined(round3FixCheckContext(r3ComplexRead), ['src/b.ts'])).toBe(true);
   expect(planReview({
-    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'pass', second_review: 'pending', carried_fix_confined: true, round3_fix_confined: true })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'pass', second_review: 'pending', carried_fix_confined: true, round3_fix_confined: true })]),
     comments: new Map([[1, r2ComplexFailComments]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
@@ -2633,13 +2621,11 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
     prExtra: Partial<BoardPullRequestV1>,
     boardExtra: Parameters<typeof makeScopeBoard>[1] = {},
     prComments: BoardCommentPageV1 = page(),
-    receipt?: VerifiedScopeCosign,
   ) => {
     const current = pr(prExtra.number ?? 1, { closes: [10], tier: 'medium', writer_family: 'anthropic', ...prExtra });
     return planReview({
       board: makeScopeBoard([current], boardExtra),
       comments: new Map([[current.number, prComments]]),
-      scope_cosigns: receipt && new Map([[current.number, receipt]]),
       gatekeeper: GATEKEEPER,
       reviewer: DEFAULT_SEATS_CONFIG.reviewer,
     })[0]!;
@@ -2743,46 +2729,6 @@ test('planReview flags scope_growth for unlisted high-risk paths and evidence_un
 
   const suffixMismatchJoint = comment('Joint decision (orchestrator + gatekeeper): approve src/cli/installer/uninstall.ts.bak');
   expect(runPlan(scopeFailPr, scopeFailBoard, page(suffixMismatchJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
-
-  const path = 'src/cli/installer/uninstall.ts';
-  const sourcePath = 'deploy/sql/.gitkeep';
-  const cosign = (
-    scope: readonly string[],
-    kind: Parameters<typeof serializeCosignProposal>[0]['kind'] = 'scope_growth',
-    verdict: 'COSIGNED' | 'REJECTED' = 'COSIGNED',
-  ) => {
-    const body = serializeCosignProposal({ ...cosignFields, decision: 'Include the listed paths.', kind, scope });
-    const { subject } = resolveCosignProposal(cosignSource({ page: page(cosignComment(1, body), ...cosignEvidence) }));
-    const request = createCosignRequest({
-      request_id: 'scope-1', subject, review: { mode: 'standalone' },
-      initiator: { session_id: 'orch', harness: 'codex', actual_model: 'gpt-6.3-astra' },
-    });
-    return attestCosign(request, subject, {
-      signer: { session_id: 'gate', harness: 'claude', actual_model: 'claude-opus-4-6' }, matching_prompts: 1,
-      answer: { protocol: 1, kind: 'repo-harness-cosign-answer', request_id: request.request_id, subject_sha256: request.subject_sha256, verdict, reason: 'Reviewed the scope.' },
-    });
-  };
-  const signed = cosign([path]);
-  expect(runPlan(scopeFailPr, scopeFailBoard, page(), signed)).toMatchObject({ action: 'start' });
-  const projection = { request: { subject: signed.request.subject }, answer: { verdict: signed.answer.verdict } };
-  expect(runPlan(scopeFailPr, scopeFailBoard, page(), projection)).toMatchObject({ action: 'start' });
-  const blocked = { action: 'skip', reason: 'scope_growth' };
-  for (const receipt of [
-    cosign([path], 'scope_growth', 'REJECTED'),
-    cosign([path], 'review_row_skip'),
-    cosign([path], 'invariant_residual'),
-    cosign(['src/cli/installer/**']),
-    cosign([path + '.bak']),
-  ]) expect(runPlan(scopeFailPr, scopeFailBoard, page(), receipt)).toMatchObject(blocked);
-  expect(runPlan({ ...scopeFailPr, head_sha: OLD }, scopeFailBoard, page(), signed)).toMatchObject(blocked);
-  expect(runPlan({ ...scopeFailPr, number: 43 }, scopeFailBoard, page(), signed)).toMatchObject(blocked);
-  expect(runPlan(scopeFailPr, { repository: 'o/other' }, page(), signed)).toMatchObject(blocked);
-  expect(runPlan(scopeFailPr, { issue_bodies: { '10': { status: 'unavailable', reason: 'read failed' } } }, page(), signed)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
-  expect(runPlan(scopeFailPr, { review_i3_paths: null }, page(), signed)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
-
-  const renamed = { ...scopeFailPr, rename_sources: [sourcePath], tier: 'high', second_review: 'pending' } as const;
-  expect(runPlan(renamed, scopeFailBoard, page(), signed)).toMatchObject(blocked);
-  expect(seatsOf(runPlan(renamed, scopeFailBoard, page(), cosign([path, sourcePath])))).toEqual(['gatekeeper', 'reviewer']);
 
   // Incomplete files, rename_sources, or review_i3_paths fail closed with evidence_unavailable.
   expect(runPlan({ files: null })).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
@@ -3107,172 +3053,4 @@ test('redactReviewInputText and renderReviewInputDocument enforce narrowed #4213
     expect(redactReviewInputText(inlineLine)).not.toContain('hunter2');
     expect(redactSeatTextLines(inlineLine)).toEqual([SEAT_TEXT_LINE_WITHHELD]);
   }
-});
-
-const cosignUrl = (id: number) => `https://github.com/o/r/pull/42#issuecomment-${id}`;
-const cosignComment = (id: number, body: string, extra: Partial<BoardCommentV1> = {}): BoardCommentV1 =>
-  ({ ...comment(body, cosignUrl(id)), author_login: 'owner', performed_via_github_app: null, ...extra });
-const cosignFields = { head_sha: SHA, kind: 'scope_growth', decision: 'Include both paths.\nKeep the gate.', scope: ['src/b.ts', 'src/a.ts'], evidence: [cosignUrl(3), cosignUrl(2)] } as const;
-const cosignProposalBody = serializeCosignProposal(cosignFields);
-const jointDecision = 'Joint decision (orchestrator + gatekeeper)';
-const cosignEvidence = [cosignComment(2, jointDecision + '\r\nReason: The type check needs both paths.'), cosignComment(3, 'Tests\r\npassed.')];
-const cosignSource = (extra: Partial<CosignProposalSourceV1> = {}): CosignProposalSourceV1 => ({
-  repository: 'o/r', repository_id: '101', pr: 42, head_sha: SHA, decision_url: cosignUrl(1), writer: () => true,
-  page: page(cosignComment(1, cosignProposalBody), ...cosignEvidence, cosignComment(4, 'Unrelated.', { author_association: 'NONE' })), ...extra,
-});
-function cosignRefusal(source: CosignProposalSourceV1): string {
-  try { resolveCosignProposal(source); } catch (error) {
-    if (!(error instanceof CosignProposalError)) throw error;
-    expect(error.message).toBe(`cosign proposal refused: ${error.code}`);
-    expect(error.cause).toBeUndefined();
-    return error.code;
-  }
-  return 'resolved';
-}
-
-test('only an author with observed repository write access can propose, cite or compete', () => {
-  const reader = (login: string) => login === 'owner';
-  expect(cosignRefusal(cosignSource({ writer: () => false }))).toBe('comment_write_access');
-  expect(cosignRefusal(cosignSource({ writer: () => undefined }))).toBe('comment_write_access');
-  const cited = page(cosignComment(1, cosignProposalBody), cosignEvidence[0]!, cosignComment(3, 'Tests\r\npassed.', { author_login: 'member' }));
-  expect(cosignRefusal(cosignSource({ page: cited, writer: reader }))).toBe('comment_write_access');
-  const rival = (login: string) => page(cosignComment(1, cosignProposalBody), ...cosignEvidence, cosignComment(5, cosignProposalBody, { author_login: login }));
-  expect(cosignRefusal(cosignSource({ page: rival('member'), writer: login => login === 'owner' ? true : login === 'member' ? false : undefined }))).toBe('resolved');
-  expect(cosignRefusal(cosignSource({ page: rival('unknown'), writer: login => login === 'owner' ? true : undefined }))).toBe('proposal_ambiguous');
-  const chatter = page(cosignComment(1, cosignProposalBody), ...cosignEvidence, cosignComment(5, 'Looks good.', { author_login: 'chatter' }));
-  expect(cosignRefusal(cosignSource({ page: chatter, writer: login => { if (login !== 'owner') throw new Error(login); return true; } }))).toBe('resolved');
-});
-
-test('seat scope replay accepts only the authenticated digest of the current proposal and never reads local evidence', () => {
-  const { decision_url, ...source } = cosignSource();
-  const { subject } = resolveCosignProposal({ ...source, decision_url });
-  const subject_sha256 = cosignSubjectDigest(subject);
-  const env = { HOME: process.env.HOME };
-  const worktree = mock(() => ({ refusal: 'seat cannot replay locally' }));
-  const input = { ...source, env, parent: 7, parent_repository: 'o/plans', worktree };
-  const result = { kind: 'scope', subject_sha256 };
-  const client = spyOn(mailbox, 'mailboxClientRequest').mockReturnValue({ ok: true, result });
-  try {
-    expect(readScopeCosign({ ...input, env: { ...env, [SEAT_ENV]: 'orchestrator' } })).toBeUndefined();
-    expect(client).not.toHaveBeenCalled();
-    takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: 'fixture-binding' });
-    expect(readScopeCosign(input)).toEqual({ request: { subject }, answer: { verdict: 'COSIGNED' } });
-    expect(client).toHaveBeenCalledExactlyOnceWith(env, 'fixture-binding', {
-      op: 'board_cosign', action: 'scope', parent: 7, parent_repository: 'o/plans', pr: 42, decision_url, head_sha: SHA, subject_sha256,
-    }, { timeoutMs: expect.any(Number) });
-
-    const changed = page(cosignComment(1, cosignProposalBody), cosignEvidence[0]!, cosignComment(3, 'Updated.'));
-    expect(readScopeCosign({ ...input, page: changed })).toBeUndefined();
-    expect(client).toHaveBeenCalledTimes(2);
-    for (const reply of [{ kind: 'unknown', subject_sha256 }, { ...result, extra: true }]) {
-      client.mockReturnValue({ ok: true, result: reply });
-      expect(readScopeCosign(input)).toBeUndefined();
-    }
-    client.mockReturnValue({ ok: false, error: 'mailbox_client_timeout' });
-    expect(readScopeCosign(input)).toBeUndefined();
-    expect(worktree).not.toHaveBeenCalled();
-  } finally {
-    takeSeatMailboxKey({});
-    client.mockRestore();
-  }
-});
-
-test('cosign proposal binds the whole proposal and evidence bodies, and any live drift voids the request', () => {
-  const resolved = resolveCosignProposal(cosignSource());
-  expect(resolved).toEqual({
-    subject: {
-      repository_id: '101', pr: 42, head_sha: SHA, kind: 'scope_growth', scope: ['src/a.ts', 'src/b.ts'],
-      decision: { url: cosignUrl(1), body_sha256: cosignBodyDigest(cosignProposalBody) },
-      evidence: cosignEvidence.map(({ url, body }) => ({ url, body_sha256: cosignBodyDigest(body) })),
-    },
-    decision_text: cosignFields.decision,
-    evidence_text: cosignEvidence.map(({ url, body }) => ({ url, body })),
-  });
-  expect(resolveCosignProposal(cosignSource({ page: page(cosignComment(1, cosignProposalBody.replace('\n', '\r\n')), ...cosignEvidence) })).subject).toEqual(resolved.subject);
-
-  const request = createCosignRequest({
-    request_id: 'request-1', subject: resolved.subject, review: { mode: 'standalone' },
-    initiator: { session_id: 'orch', harness: 'codex', actual_model: 'gpt-6.3-astra' },
-  });
-  const attest = (source: CosignProposalSourceV1) => attestCosign(request, resolveCosignProposal(source).subject, {
-    signer: { session_id: 'gate', harness: 'claude', actual_model: 'claude-opus-4-6' }, matching_prompts: 1,
-    answer: { protocol: 1, kind: 'repo-harness-cosign-answer', request_id: 'request-1', subject_sha256: request.subject_sha256, verdict: 'COSIGNED', reason: 'In scope.' },
-  });
-  expect(attest(cosignSource()).answer.verdict).toBe('COSIGNED');
-  const edited = (change: Partial<Parameters<typeof serializeCosignProposal>[0]>, evidence = cosignEvidence, head_sha = SHA) =>
-    cosignSource({ head_sha, page: page(cosignComment(1, serializeCosignProposal({ ...cosignFields, ...change })), ...evidence) });
-  for (const [source, field] of [
-    [edited({ decision: 'Include one path.' }), 'decision'],
-    [edited({ scope: ['src/a.ts'] }), 'decision'],
-    [edited({ kind: 'review_row_skip' }), 'kind'],
-    [edited({ head_sha: OLD }, cosignEvidence, OLD), 'head_sha'],
-    [edited({}, [cosignComment(2, jointDecision + ': The tests need both paths.'), cosignEvidence[1]!]), 'evidence'],
-    [edited({}, [cosignEvidence[0]!, cosignComment(3, 'Tests failed.')]), 'evidence'],
-  ] as const) expect(() => attest(source)).toThrow(`live subject changed at ${field}`);
-});
-
-test('only a cited joint decision with a reason satisfies the record requirement for each kind', () => {
-  for (const kind of ['scope_growth', 'review_row_skip', 'invariant_residual'] as const) {
-    const proposal = cosignComment(1, serializeCosignProposal({ ...cosignFields, kind, evidence: [cosignUrl(3)] }));
-    for (const body of [
-      'Tests passed.', jointDecision, jointDecision + ':  ', jointDecision + '\nReason:  \nSeat: orchestrator t1',
-      'Please post ' + jointDecision + ': the tests need both paths.',
-      // The marker of a release with an advisor seat no longer counts.
-      'Joint decision (orchestrator + advisor): the tests need both paths.',
-    ]) {
-      const source = cosignSource({ page: page(proposal, cosignEvidence[0]!, cosignComment(3, body)) });
-      expect(cosignRefusal(source)).toBe('joint_decision_required');
-    }
-  }
-});
-
-test('cosign proposal refuses drifted, deleted, ambiguous or unproven live comments with a fixed code', () => {
-  const [typeCheck, tests] = cosignEvidence as [BoardCommentV1, BoardCommentV1];
-  const proposal = cosignComment(1, cosignProposalBody);
-  const thread = (...comments: BoardCommentV1[]) => cosignSource({ page: page(...comments) });
-  for (const [name, source, code] of [
-    ['truncated page', cosignSource({ page: { ...cosignSource().page, truncated: true } }), 'page_truncated'],
-    ['moved head', cosignSource({ head_sha: OLD }), 'head_drift'],
-    ['missing live head', cosignSource({ head_sha: undefined as unknown as string }), 'head_drift'],
-    ['deleted proposal', thread(typeCheck, tests), 'comment_missing'],
-    ['deleted evidence', thread(proposal, typeCheck), 'comment_missing'],
-    ['joint decision posted later', thread(proposal, { ...typeCheck, created_at: '2026-11-10T00:00:00Z' }, tests), 'joint_decision_required'],
-    ['repeated evidence entry', thread(proposal, typeCheck, tests, { ...tests, url: tests.url.replace('/pull/', '/issues/') }), 'comment_ambiguous'],
-    ['second proposal on the head', thread(proposal, typeCheck, tests, cosignComment(5, cosignProposalBody)), 'proposal_ambiguous'],
-    ['second proposal on an old head', thread(proposal, typeCheck, tests, cosignComment(5, serializeCosignProposal({ ...cosignFields, head_sha: OLD }))), 'resolved'],
-    ['second proposal without write access', thread(proposal, typeCheck, tests, cosignComment(5, cosignProposalBody, { author_association: 'CONTRIBUTOR' })), 'resolved'],
-    ['second proposal from the cloud', thread(proposal, typeCheck, tests, cosignComment(5, cosignProposalBody, { performed_via_github_app: { slug: 'claude' } })), 'resolved'],
-    ['another repository', cosignSource({ repository: 'o/other' }), 'comment_reference_invalid'],
-    ['another pull request', cosignSource({ pr: 43 }), 'comment_reference_invalid'],
-    ['alias URL', cosignSource({ decision_url: proposal.url.replace('/pull/', '/issues/') }), 'comment_reference_invalid'],
-    ['invalid repository ID', cosignSource({ repository_id: 'o/r' }), 'subject_invalid'],
-    ['ordinary comment', cosignSource({ decision_url: typeCheck.url }), 'proposal_malformed'],
-  ] as const) expect(cosignRefusal(source), name).toBe(code);
-  for (const [extra, code] of [
-    [{ author_association: 'CONTRIBUTOR' }, 'comment_write_access'],
-    [{ performed_via_github_app: undefined }, 'comment_provenance_unobserved'],
-    [{ performed_via_github_app: { slug: 'claude' } }, 'comment_cloud_origin'],
-  ] as const) {
-    expect(cosignRefusal(thread({ ...proposal, ...extra }, typeCheck, tests))).toBe(code);
-    expect(cosignRefusal(thread(proposal, { ...typeCheck, ...extra }, tests))).toBe(code);
-    expect(cosignRefusal(thread(proposal, typeCheck, { ...tests, ...extra }))).toBe(code);
-  }
-});
-
-test('cosign proposal accepts only one strict JSON object and leaves subject rules to the core validator', () => {
-  const refusal = (body: string) => cosignRefusal(cosignSource({ page: page(cosignComment(1, body), ...cosignEvidence) }));
-  const header = 'repo-harness cosign proposal\n';
-  const json = JSON.stringify(cosignFields);
-  const { head_sha: _head, ...withoutHead } = cosignFields;
-  const changed = (change: object) => header + JSON.stringify({ ...cosignFields, ...change });
-  for (const body of [
-    json, ` ${header}${json}`, `repo-harness cosign proposal \n${json}`, `${header}${json}\nApproved.`, `${header}{"secret`, `${header}null`,
-    `${header}${json.replace('{', `{"head_sha":"${OLD}",`)}`, header + JSON.stringify(withoutHead), changed({ approved: true }),
-    changed({ decision: '' }), changed({ decision: ' padded' }), changed({ decision: 'nul\0' }), changed({ decision: 'x'.repeat(4097) }), changed({ evidence: cosignUrl(2) }),
-  ]) expect(refusal(body), body.slice(0, 80)).toBe('proposal_malformed');
-  for (const change of [{ kind: 'approval' }, { scope: [] }, { scope: ['src/a.ts', 'src/a.ts'] }, { evidence: [] }, { evidence: [cosignUrl(2), cosignUrl(2)] }, { evidence: [cosignUrl(1)] }]) {
-    expect(refusal(changed(change)), JSON.stringify(change)).toBe('subject_invalid');
-  }
-  expect(refusal(changed({ evidence: ['https://github.com/o/r/pull/42'] }))).toBe('comment_reference_invalid');
-  expect(() => serializeCosignProposal({ ...cosignFields, decision: ' ' })).toThrow(CosignProposalError);
 });

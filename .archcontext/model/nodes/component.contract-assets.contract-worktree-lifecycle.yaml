@@ -16,10 +16,5 @@ source:
     - scripts/contract-*
     - scripts/ship-worktrees.sh
     - scripts/merge-gate.ts
-    - specs/tla/ShipCloseoutClaim.*
   exclude:
     - scripts/contract-worktree-runtime.ts
-extensions:
-  behaviorSpecs:
-    - id: ship-closeout-claim
-      path: specs/tla/ShipCloseoutClaim.tla

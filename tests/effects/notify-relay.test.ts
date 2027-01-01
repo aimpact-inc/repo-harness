@@ -8,7 +8,6 @@ import { assertBotEvent } from '../../assets/herdr/github-events/bot-event.mjs';
 import { askMasked } from '../../src/cli/commands/herdr-actions';
 import type { HcEventStream, HcStreamItem, HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
-import { OWNER_INBOX_KIND, OWNER_INBOX_PROTOCOL, formatOwnerInboxDigest } from '../../src/core/board/attention-inbox/owner-inbox';
 import { containsSecret, hasUnredactedSecret, isSecretFieldName, redactSecretAssignments, replaceSecrets } from '../../src/core/security/secret-patterns';
 import { stagePrivateWindowsFileForTests, WindowsPrivateAclInvalidError, WindowsPrivateAclTimeoutError } from '../../src/effects/git/windows-private-acl';
 import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
@@ -916,47 +915,33 @@ describe('notify relay', () => {
       // End-to-end formatted owner digest through postNotifyEventDetailed for backslash-newline curl,
       // dedented early-quote continuation, Cookie/Set-Cookie/curl -b, and single-quoted multiline curl.
       const beforeContDigest = f.calls.length;
-      const contDigestText = formatOwnerInboxDigest({
-        protocol: OWNER_INBOX_PROTOCOL,
-        kind: OWNER_INBOX_KIND,
-        observed_at: '2026-12-03T10:00:00.000Z',
-        repository: 'aimpact-inc/repo-harness',
-        parents: [3800],
-        items: [
-          {
-            parent: 3800,
-            target_kind: 'issue',
-            target_number: 3819,
-            category: 'high_security_uncertain',
-            question: [
-              'Run:',
-              'curl --user alice:\\\ndemo_cont_secret https://svc.example/',
-              "curl -u 'alice:\ndemo_sq_digest_secret' https://svc.example/",
-              'curl -H "Cookie: session=demo_cookie_digest1" https://api.example.com',
-              'Set-Cookie: sid=demo_cookie_digest2; HttpOnly',
-              'curl -b "session=demo_cookie_digest3" https://api.example.com',
-              'PASSWORD="prod" rotate\ndemo_dedent_digest_val',
-            ].join('\n'),
-            recommendation: 'safe',
-            default_action: null,
-            deadline: null,
-            url: 'https://github.com/aimpact-inc/repo-harness/issues/3819#issuecomment-7001',
-            created_at: '2026-12-03T09:00:00.000Z',
-          },
-          {
-            parent: 3800,
-            target_kind: 'issue',
-            target_number: 3820,
-            category: 'high_security_uncertain',
-            question: 'PASSWORD="\nTOKEN="line1\ndemo_leak6_val"',
-            recommendation: 'approve',
-            default_action: null,
-            deadline: null,
-            url: 'https://github.com/aimpact-inc/repo-harness/issues/3820#issuecomment-7002',
-            created_at: '2026-12-03T09:01:00.000Z',
-          },
-        ],
-      })!;
+      const contDigestText = [
+        'Owner inbox (aimpact-inc/repo-harness) — 2 open items:',
+        '1. [high_security_uncertain] issue #3819 (parent #3800)',
+        '   Question: Run:',
+        'curl --user alice:\\',
+        'demo_cont_secret https://svc.example/',
+        "curl -u 'alice:",
+        "demo_sq_digest_secret' https://svc.example/",
+        'curl -H "Cookie: session=demo_cookie_digest1" https://api.example.com',
+        'Set-Cookie: sid=demo_cookie_digest2; HttpOnly',
+        'curl -b "session=demo_cookie_digest3" https://api.example.com',
+        'PASSWORD="prod" rotate',
+        'demo_dedent_digest_val',
+        '   Recommendation: safe',
+        '   Default: none',
+        '   Deadline: none',
+        '   URL: https://github.com/aimpact-inc/repo-harness/issues/3819#issuecomment-7001',
+        '2. [high_security_uncertain] issue #3820 (parent #3800)',
+        '   Question: PASSWORD="',
+        'TOKEN="line1',
+        'demo_leak6_val"',
+        '   Recommendation: approve',
+        '   Default: none',
+        '   Deadline: none',
+        '   URL: https://github.com/aimpact-inc/repo-harness/issues/3820#issuecomment-7002',
+        'Reply in one message in the orchestrator pane. A GitHub comment or notify reply never starts an action.',
+      ].join('\n');
       const contDigest = await postNotifyEventDetailed(f.env, {
         repository: 'repo-harness',
         kind: 'owner.digest',

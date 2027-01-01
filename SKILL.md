@@ -6,32 +6,17 @@ when_to_use: "repo-harness"
 
 # repo-harness
 
-Bot entrypoint. Resolve scope, worker ownership and the authorized outcome.
-When acting as a PM Bot, use [the shared PM boundary](references/pm-boundary.md).
-The PM coordinates work. Coding agents own source edits, tests and repairs.
-GrokBot init: [bot onboarding](docs/bot-onboarding.md).
-This role applies to Grok, Hermes, Dot and other Bot hosts. It does not restrict
-an explicitly assigned coding worker or a direct development session.
-Use `rh status --json` and GitHub issues/PRs when active harness state is needed.
-Load only the files relevant to the current task.
-Load the required `herdr` skill before controlling Herdr panes or agents.
-Discover panes by task path, then use explicit targets.
+Use [Evidence-Driven Development](docs/reference-configs/agentic-development-flow.md) as the single engineering SOP. In an adopted repository, `rh docs show agentic-development-flow` loads the same guide. Resolve the user's intended outcome, current authorization and actual callable host tools. Direct Development is the default; parallel writers coordinate through the project PM and BBS.
 
-1. **setup** — bind the mode and target repo, then assign `repo-harness-setup`.
-2. **plan** — use `repo-harness-check` for scoped design or plan review.
-   PRD or Goal: `repo-harness-product`. Issues: `repo-harness-issue-flow`.
-3. **execute** — assign a [worker brief](docs/reference-configs/herdr-notify.md#worker-briefs). Load worker techniques
-   from `repo-harness-test` or
-   [`repo-harness-architecture`](assets/skill-commands/repo-harness-architecture/SKILL.md)
-   only when needed.
-4. **verify** — use `repo-harness-check` to assess recorded checks and risk.
-   When a worker reports `done` with source changes, read the cheap diff-scoped architecture signals. The repository-wide refactor scan runs once per merge, not at `done`.
-5. **handoff** — read `references/handoff.md` only when work must resume later.
+When coordinating as a PM, use [the shared role boundary](references/pm-boundary.md). The project PM executor is not a grant of new tools. Coding agents own source edits, tests and repairs; an assigned coding worker or direct Code session has its own scope. Retired standalone PM CLI/MCP and Bot dispatch adapters do not start new work.
 
-For a lost worker response or Bot control integration, read
-`references/bot-control.md`. Inspect the peer pane. Do not resend the request.
+Load specialist guidance only when needed:
+- Setup or repair: `repo-harness-setup`; use `rh status --json` for actual harness state.
+- Product intent and acceptance: `repo-harness-product`, `repo-harness-feature-tree` and the relevant whiteboard entries.
+- Architecture boundaries: `repo-harness-architecture`; read the relevant ADR and owning code.
+- Worker brief, native Herdr and BBS: `rh docs show herdr-notify`; load the `herdr` skill before pane control and select explicit task-owned targets.
+- Verification and review: `repo-harness-test` and `repo-harness-check`; share exact evidence, not repeated checks or fabricated PASS.
+- Provider issue triage/reproduction/draft fix only: `rh docs show issue-pipeline`.
+- Resume under the existing issue/PR/claim; for unknown responses use [Bot control](references/bot-control.md). Inspect the same request and receipts, never resend an uncertain write.
 
-Keep main publication, deletion, credentials/permissions and release/production
-within their separate authorization boundaries. Ordinary work needs scoped
-changes, verification and a PR description. Load architecture or command details
-only when the task needs them.
+Keep main publication, deletion, credentials/permissions and release/production in their distinct authorization boundaries. Reclaim task sessions and worktrees only by actual readback. Night Shift is not delivered. For Bot host setup, see [bot onboarding](docs/bot-onboarding.md).

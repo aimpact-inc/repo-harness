@@ -7,8 +7,7 @@ Preserve its invariant. Choose the smallest coherent change.
 Ask only when a missing decision can change scope, data authority, cost or an
 irreversible action. Use reversible defaults when evidence supports them.
 Record goal, scope, owning paths, checks, risk and rollback in the GitHub issue
-or PR description. Use `repo-harness-issue-flow` for a tracked requirement; no
-local plan file holds task state. A plan does not grant implementation approval.
+or PR description. No local plan file holds task state. A plan does not grant implementation approval.
 A worker follows the claimed issue and its boundary.
 Ordinary work uses the issue or PR description without extra artifacts.
 

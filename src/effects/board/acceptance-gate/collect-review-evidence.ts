@@ -135,8 +135,8 @@ async function mergeBase(runGh: RunGhAsync, repository: string, read: BoardPullR
  * files that the edit allowlist clears, from their YAML at the merge base and the head commit. The base tip can hold changes that the
  * pull request does not make, so it is not the old side. A failed read clears no file.
  */
-export async function tierEvidence(runGh: RunGhAsync, repository: string, read: BoardPullRequestReadV1, i3: readonly string[] | null, autopilotEnabled: boolean): Promise<BoardPullRequestTierEvidenceV1> {
-  const renames = autopilotEnabled || (i3 !== null && i3.length > 0) || read.has_renamed_files === true;
+export async function tierEvidence(runGh: RunGhAsync, repository: string, read: BoardPullRequestReadV1, i3: readonly string[] | null): Promise<BoardPullRequestTierEvidenceV1> {
+  const renames = (i3 !== null && i3.length > 0) || read.has_renamed_files === true;
   if (read.files === null) return { rename_sources: null, cleared_paths: [] };
   if (!renames && !read.files.some(isAllowedEditPath)) return { rename_sources: [], cleared_paths: [] };
   const files = read.file_details ?? null;

@@ -327,14 +327,14 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
     expect(resolution.diagnostics).toEqual([]);
   });
 
-  // Current closed catalog excludes retired skills (plan, advisor, colab, strategy-memory, and prompt facades).
-  test("covers all 16 repo-owned entries plus the 2 external skills (18 packages)", () => {
+  // Current closed catalog excludes retired skills (plan, advisor, seat-handoff, issue-flow, autopilot, cross-review, orchestrator, colab, strategy-memory, and prompt facades).
+  test("covers all 12 repo-owned entries plus the 2 external skills (14 packages)", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
-    expect(resolution.catalog.packages.length).toBe(18);
+    expect(resolution.catalog.packages.length).toBe(14);
     expect(resolution.catalog.packages.some((p) => p.provider === "tw93/Waza")).toBe(false);
     expect(existsSync(join(ROOT, "src/core/skill-surface/waza-shared-rules.json"))).toBe(false);
     const repoOwned = resolution.catalog.packages.filter((p) => p.kind !== "external");
-    expect(repoOwned.length).toBe(16);
+    expect(repoOwned.length).toBe(12);
     expect(repoOwned.map(p => p.name)).not.toContain("claude-plan");
     const external = resolution.catalog.packages.filter((p) => p.kind === "external");
     expect(external.map((p) => p.name).sort()).toEqual([
@@ -360,10 +360,10 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
     }
   });
 
-  test("retiredPackages records all 30 retired names with a live or null replacement", () => {
+  test("retiredPackages records all 35 retired names with a live or null replacement", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
     const catalog = resolution.catalog;
-    expect(catalog.retiredPackages.length).toBe(30);
+    expect(catalog.retiredPackages.length).toBe(35);
     const liveNames = new Set(catalog.packages.map((p) => p.name));
     for (const entry of catalog.retiredPackages) {
       expect(entry.note.length).toBeGreaterThan(0);
@@ -371,25 +371,19 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
     }
     expect(catalog.retiredPackages.find((e) => e.name === "repo-harness-autoplan")?.replacement).toBeNull();
     expect(catalog.retiredPackages.find((e) => e.name === "codex-review")?.replacement).toBeNull();
-    // The exclusive CLI/schema/host/session is now retired without an alias.
-    expect(catalog.retiredPackages.find((e) => e.name === "claude-review")?.replacement).toBe("repo-harness-cross-review");
+    // The exclusive CLI/schema/host/session is retired without an alias or replacement skill.
+    expect(catalog.retiredPackages.find((e) => e.name === "claude-review")?.replacement).toBeNull();
     expect(catalog.retiredPackages.find((e) => e.name === "repo-harness-handoff")?.replacement).toBe("repo-harness");
+    for (const retired of ["repo-harness-issue-flow", "repo-harness-autopilot", "repo-harness-cross-review", "repo-harness-orchestrator"]) {
+      expect(catalog.packages.some((p) => p.name === retired)).toBe(false);
+      expect(catalog.retiredPackages.find((e) => e.name === retired)?.replacement).toBeNull();
+    }
   });
 });
 
-// SSD-06 migration note (per plan Ruling R5): evals/skill-routing/discovery-baseline.json
-// is untouchable historical pre-cutover evidence -- it intentionally continues
-// to describe the PRE-cutover 19-facade/2-provider-skill world. The live
-// manifest.json now describes the POST-cutover target world, so comparing
-// live selector output against that frozen baseline would fail by design
-// (the whole point of the cutover is that they diverge). This describe block
-// therefore no longer reads discovery-baseline.json at all; every assertion
-// below pins the plan's target discovery matrix directly
-// (plans/plan-20260715-1140-skill-surface-discovery-convergence.md, "Target
-// discovery matrix"). discovery-baseline.json's own historical parity is
-// separately preserved as an internal-consistency check in
-// tests/skill-routing-eval.test.ts (baseline vs. its own recorded inventory,
-// not the live filesystem).
+// The live manifest.json describes the post-cutover target world; every
+// assertion below pins the target discovery matrix directly. The frozen
+// pre-cutover discovery-baseline.json and routing-eval suite were retired.
 describe("skill-surface catalog: target post-cutover discovery matrix", () => {
   const catalogSource = readFileSync(MANIFEST_PATH, "utf-8");
   const resolution = parseSkillSurfaceCatalog(catalogSource, { declared: true });
@@ -398,22 +392,20 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
 
   test("facadesForSelection matches the target discovery matrix for core only and every plugin", () => {
     expect(facadesForSelection(catalog, [])).toEqual([
-      "repo-harness-check", "repo-harness-test", "repo-harness-issue-flow", "repo-harness-autopilot",
+      "repo-harness-check", "repo-harness-test",
     ]);
     expect(facadesForSelection(catalog, PLUGIN_IDS)).toEqual([
-      "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-feature-tree", "repo-harness-issue-flow",
-      "repo-harness-autopilot",
+      "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-feature-tree",
       "repo-harness-architecture", "repo-harness-archimap", "windows-python-first",
-      "repo-harness-orchestrator",
     ]);
   });
 
   test("a plugin-owned facade projects only when its owner plugin is selected", () => {
     const core = facadesForSelection(catalog, []);
-    expect(facadesForSelection(catalog, ["product"])).toEqual([...core.slice(0, 2), "repo-harness-product", "repo-harness-feature-tree", ...core.slice(2)]);
+    expect(facadesForSelection(catalog, ["product"])).toEqual([...core, "repo-harness-product", "repo-harness-feature-tree"]);
     expect(facadesForSelection(catalog, ["architecture"])).toEqual([...core, "repo-harness-architecture", "repo-harness-archimap"]);
     expect(facadesForSelection(catalog, ["platform"])).toEqual([...core, "windows-python-first"]);
-    expect(facadesForSelection(catalog, ["peer-runtime"])).toEqual([...core, "repo-harness-orchestrator"]);
+    expect(facadesForSelection(catalog, ["peer-runtime"])).toEqual(core);
   });
 
   test("repo-harness-cloud-bridge projects only on the cloud install profile for Claude", () => {
@@ -439,32 +431,26 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
     }
   });
 
-  test("hostSkillPlacements: cross-review places repo-harness-cross-review on every host and peer-runtime places repo-harness-herdr-portal on claude only", () => {
+  test("hostSkillPlacements: peer-runtime places repo-harness-herdr-portal on claude only", () => {
     expect(hostSkillPlacements(catalog, [])).toEqual({ claude: [], codex: [], pi: [], antigravity: [] });
-    // The Pi skill root belongs to the pi plugin, so cross-review reaches Pi only with it.
-    expect(hostSkillPlacements(catalog, ["cross-review"])).toEqual({
-      claude: ["repo-harness-cross-review"],
-      codex: ["repo-harness-cross-review"],
-      pi: [],
-      antigravity: ["repo-harness-cross-review"],
-    });
-    expect(hostSkillPlacements(catalog, ["cross-review", "pi"]).pi).toEqual(["repo-harness-cross-review"]);
+    expect(hostSkillPlacements(catalog, ["cross-review"])).toEqual({ claude: [], codex: [], pi: [], antigravity: [] });
+    expect(hostSkillPlacements(catalog, ["cross-review", "pi"]).pi).toEqual([]);
     expect(hostSkillPlacements(catalog, ["peer-runtime"])).toEqual({ claude: ["repo-harness-herdr-portal"], codex: [], pi: [], antigravity: [] });
     expect(hostSkillPlacements(catalog, PLUGIN_IDS)).toEqual({
-      claude: ["repo-harness-cross-review", "repo-harness-herdr-portal"],
-      codex: ["repo-harness-cross-review"],
-      pi: ["repo-harness-cross-review"],
-      antigravity: ["repo-harness-cross-review"],
+      claude: ["repo-harness-herdr-portal"],
+      codex: [],
+      pi: [],
+      antigravity: [],
     });
   });
 
   test("hostSkillPlacements without a selection (init.ts's init flow) is the unconditional bundle", () => {
     const unconditional = hostSkillPlacements(catalog);
     expect(unconditional).toEqual({
-      claude: ["repo-harness-cross-review", "repo-harness-herdr-portal"],
-      codex: ["repo-harness-cross-review"],
-      pi: ["repo-harness-cross-review"],
-      antigravity: ["repo-harness-cross-review"],
+      claude: ["repo-harness-herdr-portal"],
+      codex: [],
+      pi: [],
+      antigravity: [],
     });
   });
 
@@ -477,20 +463,18 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
     const { repoHarnessSkills, externalSkills } = mutationPathSkillNames(catalog);
     expect(repoHarnessSkills).toEqual([
       "repo-harness", "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-feature-tree",
-      "repo-harness-issue-flow", "repo-harness-autopilot",
       "repo-harness-cloud-bridge",
       "repo-harness-architecture", "repo-harness-archimap",
       "windows-python-first",
-      "repo-harness-orchestrator",
     ]);
     expect(externalSkills).toEqual([
-      "repo-harness-cross-review", "repo-harness-herdr-portal", "herdr", "mermaid",
+      "repo-harness-herdr-portal", "herdr", "mermaid",
     ]);
   });
 
   test("selectionOwnedSkillNames matches the provider-skill + selection-projected external set", () => {
     expect([...selectionOwnedSkillNames(catalog)].sort()).toEqual(
-      ["mermaid", "repo-harness-cross-review", "repo-harness-herdr-portal"],
+      ["mermaid", "repo-harness-herdr-portal"],
     );
   });
 });
@@ -515,9 +499,9 @@ describe("skill-surface catalog: explicit-only projection onto host-native switc
     return existsSync(path) && /^\s*allow_implicit_invocation:\s*false\s*$/m.test(readFileSync(path, "utf-8"));
   }
 
-  test("the explicit-only set is exactly repo-harness-architecture, repo-harness-autopilot, repo-harness-test, and the orchestrator skill", () => {
+  test("the explicit-only set is exactly repo-harness-architecture and repo-harness-test", () => {
     expect(facades.filter((pkg) => pkg.discoverability === "explicit-only").map((pkg) => pkg.name).sort()).toEqual([
-      "repo-harness-architecture", "repo-harness-autopilot", "repo-harness-orchestrator",
+      "repo-harness-architecture",
       "repo-harness-test",
     ]);
   });
@@ -532,19 +516,7 @@ describe("skill-surface catalog: explicit-only projection onto host-native switc
   });
 
   test("explicit-only facades stay installed: facade selection filters kind and owner, never discoverability", () => {
-    for (const name of ["repo-harness-test", "repo-harness-autopilot"]) {
-      expect(facadesForSelection(catalog, [])).toContain(name);
-    }
-    const autopilot = catalog.packages.find((entry) => entry.name === "repo-harness-autopilot");
-    expect(autopilot).toMatchObject({
-      kind: "facade",
-      owner: "core",
-      explicitOnly: false,
-      discoverability: "explicit-only",
-      mutatesRepoByDefault: false,
-      audience: "bot",
-      hosts: ["claude", "codex", "pi", "antigravity"],
-    });
+    expect(facadesForSelection(catalog, [])).toContain("repo-harness-test");
     const testRouter = catalog.packages.find((entry) => entry.name === "repo-harness-test");
     expect(testRouter).toMatchObject({
       kind: "facade",
@@ -555,7 +527,7 @@ describe("skill-surface catalog: explicit-only projection onto host-native switc
       audience: "worker",
       hosts: ["claude", "codex", "pi", "antigravity"],
     });
-    for (const name of ["repo-harness-test", "repo-harness-autopilot", "repo-harness-architecture"]) {
+    for (const name of ["repo-harness-test", "repo-harness-architecture"]) {
       expect(facadesForSelection(catalog, PLUGIN_IDS)).toContain(name);
     }
   });
@@ -588,10 +560,8 @@ test("audience source selection returns disjoint complete load groups and reject
   expect(worker.status).toBe(0);
   const lines = (body: string) => body.trim().split("\n");
   expect(lines(bot.stdout).map((line) => line.split("\t")[0])).toEqual([
-    "repo-harness", "repo-harness-check", "repo-harness-product", "repo-harness-issue-flow",
-    "repo-harness-autopilot", "repo-harness-cloud-bridge",
-    "repo-harness-cross-review", "repo-harness-herdr-portal",
-    "repo-harness-orchestrator",
+    "repo-harness", "repo-harness-check", "repo-harness-product",
+    "repo-harness-cloud-bridge", "repo-harness-herdr-portal",
   ]);
   expect(lines(worker.stdout).map((line) => line.split("\t")[0])).toEqual([
     "repo-harness-setup", "repo-harness-test", "repo-harness-feature-tree", "repo-harness-architecture", "repo-harness-archimap", "windows-python-first",

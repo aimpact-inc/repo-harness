@@ -204,14 +204,15 @@ describe('host envelopes on the real hook entry (#678)', () => {
     try {
       const input = { cwd: root, conversationId: 'agy-seat' };
       const tools = ['gh', 'mcp', 'net', 'read', 'shell', 'tasks'] as const;
-      const wanted = agySeatBrief('orchestrator', { runtime: 'agy', model: null, effort: null, advisor_model: null, tools, fleet: [] });
+      expect(() => agySeatBrief('orchestrator', { runtime: 'agy', model: null, effort: null, advisor_model: null, tools, fleet: [] }))
+        .toThrow('The orchestrator seat is retired');
       const run = (extraEnv: NodeJS.ProcessEnv) => {
         const start = host(root, 'antigravity', 'SessionStart', 'default', input, extraEnv);
         expect([start.status, start.stderr]).toEqual([0, '']);
         return JSON.parse(start.stdout).injectSteps[0].systemMessage.systemMessage as string;
       };
       const seat = { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_TOOLS: tools.join(',') };
-      expect(run(seat)).toContain(wanted);
+      expect(run(seat)).toContain('[SeatBrief] The orchestrator seat is retired. Use the project PM Bot (or run rh operator pm cutover for existing projects).');
       const workerTools = ['edit', 'gh', 'net', 'read', 'shell'] as const;
       const worker = { REPO_HARNESS_SEAT: 'worker-neon-high', REPO_HARNESS_SEAT_TOOLS: workerTools.join(',') };
       const workerBrief = run(worker);

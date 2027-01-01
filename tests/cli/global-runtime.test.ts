@@ -4,9 +4,9 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { desktopInstallerCommand } from '../../src/cli/installer/desktop';
-import { RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup, removeBrainRootConfiguration } from '../../src/cli/commands/global-runtime';
+import { runGlobalRuntimeSetup, removeBrainRootConfiguration } from '../../src/cli/commands/global-runtime';
 import { checkSkillProjection } from '../../src/cli/commands/doctor';
-import { installStateStatus, readInstallState, RETIRED_WAZA_SKILL_NAMES } from '../../src/cli/installer/install-profile';
+import { installStateStatus, readInstallState } from '../../src/cli/installer/install-profile';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey } from '../../src/effects/host-config/path-records';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
@@ -267,13 +267,13 @@ describe('runtime ignore rules step', () => {
     const legacyBytes = JSON.stringify({ version: 1, entries: [{ repo_id: 'id', repo_path: listed, exclude_path: exclude(listed) }] });
     writeFileSync(legacyLedger, legacyBytes);
 
-    // A regular file at the skill root forces syncCrossReviewSkills to fail without short-circuiting ignore rules.
+    // A regular file at the skill root forces the retained Herdr skill step to fail after ignore rules.
     const codexSkills = join(f.env.HOME!, '.codex', 'skills');
     mkdirSync(dirname(codexSkills), { recursive: true });
     writeFileSync(codexSkills, 'not a directory\n');
     const result = update({}, ['cross-review']);
     expect(result.exitCode).toBe(1);
-    expect(result.steps.filter(entry => entry.status === 'failed').map(entry => entry.step)).toEqual(['cross-review skills']);
+    expect(result.steps.filter(entry => entry.status === 'failed').map(entry => entry.step)).toEqual(['configure required Herdr skill']);
     expect(step(result, 'write runtime ignore rules')?.status).toBe('ok');
     expect(step(result, RETIRE)?.status).toBe('ok');
     expect(readFileSync(userExcludes)).toEqual(userBytes);
@@ -553,109 +553,6 @@ describe('CodeGraph host-config retirement gate in rh install and rh update', ()
     }
   }
 
-  test('unmarked and intact-recorded hosts fail closed before any write; marked clean or user-edited hosts pass per target', () => {
-    const cli = join(import.meta.dir, '../../src/cli/index.ts');
-    const runCli = (cwd: string, env: NodeJS.ProcessEnv, args: string[]) =>
-      spawnSync(process.execPath, ['--no-env-file', cli, ...args], { cwd, env, encoding: 'utf8' });
-
-    withCodegraphHome(({ root, home, env, codexConfig, claudeJson, claudeSettings, antigravityMcp, codexUser, claudeJsonUser, antigravityUser }) => {
-      const ledgerPath = hostConfigPaths(env).ledger;
-      const snapshot = () => [codexConfig, claudeJson, claudeSettings, antigravityMcp, ledgerPath].map((file) => readFileSync(file));
-      const initial = snapshot();
-
-      // Unmarked hosts fail closed in rh update, rh install, --dry-run, and --target antigravity before writing anything.
-      for (const updateMode of [true, false]) {
-        expect(() => runGlobalRuntimeSetup({
-          cwd: root, env, plugins: ['architecture'], updateMode, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-        }), `updateMode=${updateMode}`).toThrow(/CodeGraph host-config retirement is incomplete.*fresh install in a clean host environment is required/);
-      }
-      for (const args of [
-        ['update', '--no-cli', '--dry-run', '--json'],
-        ['update', '--target', 'antigravity', '--dry-run', '--json'],
-        ['update', '--target', 'antigravity', '--json'],
-      ]) {
-        const res = runCli(root, env, args);
-        expect(res.status, args.join(' ')).not.toBe(0);
-        expect(res.stdout + res.stderr, args.join(' ')).toContain('fresh install in a clean host environment is required');
-      }
-      expect(snapshot()).toEqual(initial);
-
-      // Marked hosts with intact rh-recorded CodeGraph entries still fail closed and write nothing.
-      const markTx = join(home, 'tx-mark');
-      mkdirSync(markTx, { recursive: true });
-      withHostConfigFileTransaction(markTx, () => {
-        const gate = openHostConfigGate({ env });
-        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-        gate.recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:02.000Z' });
-      });
-      const markedIntact = snapshot();
-      expect(() => runGlobalRuntimeSetup({
-        cwd: root, env, plugins: ['architecture'], updateMode: true, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-      })).toThrow(/intact rh-recorded CodeGraph entry.*fresh install in a clean host environment is required/);
-      expect(snapshot()).toEqual(markedIntact);
-
-      // Once codex is user-edited and claude/antigravity entries are removed, rh update passes and preserves user edits and markers.
-      const editedCodex = `${codexUser}[mcp_servers.codegraph]\ncommand = "/user/codegraph"\n`;
-      writeFileSync(codexConfig, editedCodex);
-      openHostConfigGate({ env }).revert([claudeJson, claudeSettings, antigravityMcp], { owner: 'architecture' });
-      const beforeMarkers = readLedger(hostConfigPaths(env)).codegraph_retired;
-
-      const dry = runCli(root, env, ['update', '--no-cli', '--dry-run', '--json']);
-      expect(dry.status, dry.stdout + dry.stderr).toBe(0);
-
-      const updated = runGlobalRuntimeSetup({
-        cwd: root, env, plugins: ['architecture'], updateMode: true, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-      });
-      expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
-      expect(readFileSync(codexConfig, 'utf8')).toBe(editedCodex);
-      expect(readFileSync(claudeJson, 'utf8')).toBe(claudeJsonUser);
-      expect(readFileSync(antigravityMcp, 'utf8')).toBe(antigravityUser);
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toEqual(beforeMarkers);
-    });
-  }, 60_000);
-
-  test('fresh rh install records codegraph_retired markers for installed hosts so subsequent rh update passes', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-fresh-codegraph-marker-')));
-    registerArchitecturePlugin();
-    const home = join(root, 'home');
-    const bin = join(root, 'bin');
-    const bunInstall = join(home, '.bun');
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      HOME: home,
-      BUN_INSTALL: bunInstall,
-      PATH: `${bin}:/usr/bin:/bin`,
-      REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun'),
-    };
-    try {
-      mkdirSync(home, { recursive: true });
-      mkdirSync(bin, { recursive: true });
-      writeFileSync(join(bin, 'bun'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.4.4; fi\nexit 0\n');
-      chmodSync(join(bin, 'bun'), 0o755);
-      writeFakeHc(bin);
-      seedGlobalPackageFixture(env);
-
-      const installed = runGlobalRuntimeSetup({
-        cwd: root, env, plugins: [], updateMode: false, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-      });
-      expect(installed.exitCode, installed.stdout + installed.stderr).toBe(0);
-      const markersAfterInstall = readLedger(hostConfigPaths(env)).codegraph_retired;
-      expect(markersAfterInstall).toEqual({
-        codex: { host: 'codex', release: PACKAGE_VERSION, at: expect.any(String) },
-        claude: { host: 'claude', release: PACKAGE_VERSION, at: expect.any(String) },
-      });
-
-      const updated = runGlobalRuntimeSetup({
-        cwd: root, env, plugins: [], updateMode: true, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-      });
-      expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toEqual(markersAfterInstall);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
   test.skipIf(process.platform === 'win32')('a first rh install that is killed at the Herdr step can run again', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-killed-first-install-')));
     const home = join(root, 'home');
@@ -684,243 +581,8 @@ describe('CodeGraph host-config retirement gate in rh install and rh update', ()
 
       const again = install();
       expect(again.status, again.stdout + again.stderr).toBe(0);
-      expect(Object.keys(readLedger(paths).codegraph_retired ?? {}).sort()).toEqual(['claude', 'codex']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 60_000);
-});
-
-describe('one-shot Waza host-surface retirement in rh update', () => {
-  function withWazaHome(run: (ctx: {
-    root: string;
-    home: string;
-    bin: string;
-    env: NodeJS.ProcessEnv;
-    claudeRule: string;
-    codexRule: string;
-    stagedRule: string;
-    editedRule: string;
-    unrecordedRule: string;
-    lockPath: string;
-    stagedDirs: readonly string[];
-    skillLinks: readonly { readonly path: string; readonly target: string }[];
-  }) => void): void {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-retire-waza-')));
-    const home = join(root, 'home');
-    const bin = join(root, 'bin');
-    const bunInstall = join(home, '.bun');
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      HOME: home,
-      BUN_INSTALL: bunInstall,
-      PATH: `${bin}:/usr/bin:/bin`,
-      REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun'),
-    };
-    try {
-      mkdirSync(home, { recursive: true });
-      mkdirSync(bin, { recursive: true });
-      writeFileSync(join(bin, 'bun'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.4.4; fi\nexit 0\n');
-      chmodSync(join(bin, 'bun'), 0o755);
-      writeFakeHc(bin);
-      seedGlobalPackageFixture(env);
-      recordPluginSelection(env, []);
-
-      // Keep `~/.claude/rules` absent before gate write so `ledger.directories` records it (verifying rollback parent restoration).
-      mkdirSync(join(home, '.claude'), { recursive: true });
-      mkdirSync(join(home, '.codex'), { recursive: true });
-      mkdirSync(join(home, '.agents'), { recursive: true });
-      const claudeRule = join(home, '.claude', 'rules', 'anti-patterns.md');
-      const codexRule = join(home, '.codex', 'rules', 'chinese.md');
-      const stagedRule = join(home, '.agents', 'rules', 'english.md');
-      const editedRule = join(home, '.codex', 'rules', 'durable-context.md');
-      const unrecordedRule = join(home, '.claude', 'rules', 'english.md');
-      const gate = openHostConfigGate({ env });
-      gate.writePaths([
-        { path: claudeRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti-patterns\n') } },
-        { path: codexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# chinese\n') } },
-        { path: stagedRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# english\n') } },
-        { path: editedRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# durable-context\n') } },
-      ]);
-      writeFileSync(editedRule, '# user edited durable-context\n');
-      writeFileSync(unrecordedRule, '# english\n');
-
-      // Seed Waza staged dirs + host symlinks (claude, codex, pi, antigravity) + .skill-lock.json (Waza + Mermaid + user).
-      const stagedDirs: string[] = [];
-      const skillLinks: { path: string; target: string }[] = [];
-      for (const name of RETIRED_WAZA_SKILL_NAMES) {
-        const staged = join(stagedSkillRoot(home), name);
-        stagedDirs.push(staged);
-        const src = join(root, 'waza-src', name);
-        mkdirSync(src, { recursive: true });
-        writeFileSync(join(src, 'SKILL.md'), `# ${name} content\n`);
-        gate.writePaths([{ path: staged, owner: 'core', entry: { type: 'directory', source: src } }]);
-        for (const [dir, owner] of [
-          [hostSkillRoot(home, 'claude', env), 'core' as const],
-          [hostSkillRoot(home, 'codex', env), 'core' as const],
-          [hostSkillRoot(home, 'pi', env), 'pi' as const],
-          [antigravitySkillRoot(home), 'core' as const],
-        ] as const) {
-          const dest = join(dir, name);
-          skillLinks.push({ path: dest, target: staged });
-          gate.writePaths([{ path: dest, owner, entry: { type: 'symlink', target: staged } }]);
-        }
-      }
-      const lockPath = providerSkillLock(home, env).path;
-      mkdirSync(dirname(lockPath), { recursive: true });
-      writeFileSync(lockPath, `${JSON.stringify({ version: 3, skills: { 'user-custom': { source: 'user/repo' } } }, null, 2)}\n`);
-      gate.delegate([
-        { path: lockPath, owner: 'core', selectors: [...RETIRED_WAZA_SKILL_NAMES.map((name) => `skills.${name}`), 'skills.mermaid'] },
-      ], () => {
-        const data = JSON.parse(readFileSync(lockPath, 'utf8'));
-        for (const name of RETIRED_WAZA_SKILL_NAMES) data.skills[name] = { source: 'tw93/Waza' };
-        data.skills.mermaid = { source: 'BfdCampos/dotfiles' };
-        writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
-      });
-
-      const markerTx = join(root, 'tx-waza-markers');
-      mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-        gate.recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:02.000Z' });
-      });
-
-      run({ root, home, bin, env, claudeRule, codexRule, stagedRule, editedRule, unrecordedRule, lockPath, stagedDirs, skillLinks });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }
-
-  test('same-version rh update retires Waza rules, releases skills/.skill-lock.json byte-identically, keeps rh install untouched, and passes doctor/state checks', () => {
-    withWazaHome(({ root, home, env, claudeRule, codexRule, stagedRule, editedRule, unrecordedRule, lockPath, stagedDirs, skillLinks }) => {
-      const lockBefore = readFileSync(lockPath);
-
-      // rh install (updateMode: false) must NOT retire recorded Waza rules or skills.
-      const installed = runGlobalRuntimeSetup({
-        cwd: root, env, plugins: [], updateMode: false, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-      });
-      expect(installed.exitCode, installed.stdout).toBe(0);
-      expect(installed.steps.find((step) => step.step === RETIRED_WAZA_HOST_SURFACES_STEP)).toBeUndefined();
-      expect([existsSync(claudeRule), existsSync(codexRule), existsSync(stagedRule)]).toEqual([true, true, true]);
-
-      // Same-version rh update retires unchanged rules, preserves edited/unrecorded rules, and releases Waza skills/.skill-lock.json without disk writes.
-      const updated = runGlobalRuntimeSetup({
-        cwd: root, env, plugins: [], updateMode: true, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-      });
-      expect(updated.exitCode, updated.stdout).toBe(0);
-      const retireStep = updated.steps.find((step) => step.step === RETIRED_WAZA_HOST_SURFACES_STEP);
-      expect(retireStep?.status).toBe('ok');
-      expect(retireStep?.detail).toContain(`removed ${claudeRule}`);
-      expect(retireStep?.detail).toContain(`removed ${codexRule}`);
-      expect(retireStep?.detail).toContain(`removed ${stagedRule}`);
-      expect(retireStep?.detail).toContain(`kept_edited ${editedRule}`);
-      expect([existsSync(claudeRule), existsSync(codexRule), existsSync(stagedRule)]).toEqual([false, false, false]);
-      expect(readFileSync(editedRule, 'utf8')).toBe('# user edited durable-context\n');
-      expect(readFileSync(unrecordedRule, 'utf8')).toBe('# english\n');
-
-      // All Waza skill directories, symlinks, and .skill-lock.json bytes are byte-identical on disk while ledger claims are released.
-      expect(readFileSync(lockPath)).toEqual(lockBefore);
-      const ledger = readLedger(hostConfigPaths(env));
-      for (const staged of stagedDirs) {
-        expect(existsSync(join(staged, 'SKILL.md'))).toBe(true);
-        expect(ledger.paths[pathRecordKey(env, staged)]).toBeUndefined();
-      }
-      for (const { path, target } of skillLinks) {
-        expect(readlinkSync(path)).toBe(target);
-        expect(ledger.paths[pathRecordKey(env, path)]).toBeUndefined();
-      }
-      expect(ledger.fragments.filter((fragment) => fragment.file === realpathSync(lockPath)).map((fragment) => fragment.selector)).toEqual(['skills.mermaid']);
-
-      // rh install --state & rh doctor skill-projection report clean ownership with zero unsupported or drifted Waza records.
-      const status = installStateStatus(readInstallState(env)!, env);
-      expect(status.ownership_unsupported).toEqual([]);
-      expect(status.drift.surface_drift).toEqual([]);
-      const doctorProjection = checkSkillProjection('both', env);
-      expect(doctorProjection.detail).toContain('"surface_drift":[]');
-      expect(doctorProjection.detail).not.toContain(join(home, '.codex', 'skills', 'think'));
-
-      // Second rh update is an idempotent no-op.
-      const second = runGlobalRuntimeSetup({
-        cwd: root, env, plugins: [], updateMode: true, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-      });
-      expect(second.exitCode, second.stdout).toBe(0);
-      expect(second.steps.find((step) => step.step === RETIRED_WAZA_HOST_SURFACES_STEP)).toBeUndefined();
-      expect(readFileSync(lockPath)).toEqual(lockBefore);
-    });
-  }, 30_000);
-
-  test('post-retirement failure rolls back deleted Waza rules (recreating rh-created rules/ dir) and restores Waza skill/.skill-lock.json ledger claims', () => {
-    withWazaHome(({ root, home, bin, env, claudeRule, codexRule, stagedRule, lockPath, unrecordedRule }) => {
-      // Remove the unrecorded file in ~/.claude/rules so retiring claudeRule empties and rmdirs the rh-created ~/.claude/rules dir.
-      rmSync(unrecordedRule);
-      // Fail deterministically AFTER RETIRED_WAZA_HOST_SURFACES_STEP inside Herdr skill setup.
-      rmSync(join(bin, 'hc'));
-      writeFileSync(join(bin, 'hc'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hc ${HC_MIN_VERSION}"; exit 0; fi\necho "injected post-waza-retirement failure" >&2\nexit 1\n`);
-      chmodSync(join(bin, 'hc'), 0o755);
-
-      const lockBefore = readFileSync(lockPath);
-      const claudeRuleBefore = readFileSync(claudeRule);
-      const codexRuleBefore = readFileSync(codexRule);
-      const stagedRuleBefore = readFileSync(stagedRule);
-      const beforeLedger = readLedger(hostConfigPaths(env));
-
-      const failed = runGlobalRuntimeSetup({
-        cwd: root, env, plugins: [], updateMode: true, installCli: false, syncSkill: false, hostAdapters: true, externalSkills: false,
-      });
-      expect(failed.exitCode).toBe(1);
-      expect(failed.steps.find((step) => step.step === RETIRED_WAZA_HOST_SURFACES_STEP)?.status).toBe('ok');
-      expect(failed.steps.some((step) => step.status === 'failed')).toBe(true);
-      expect(readFileSync(claudeRule)).toEqual(claudeRuleBefore);
-      expect(readFileSync(codexRule)).toEqual(codexRuleBefore);
-      expect(readFileSync(stagedRule)).toEqual(stagedRuleBefore);
-      expect(readFileSync(lockPath)).toEqual(lockBefore);
-      const afterLedger = readLedger(hostConfigPaths(env));
-      expect(afterLedger.directories).toContain(pathRecordKey(env, join(home, '.claude', 'rules')));
-      expect(afterLedger.paths[pathRecordKey(env, claudeRule)]).toBeDefined();
-      expect(afterLedger.paths[pathRecordKey(env, join(hostSkillRoot(home, 'claude', env), 'think'))]).toBeDefined();
-      expect(afterLedger.fragments.filter((fragment) => fragment.file === realpathSync(lockPath)).map((fragment) => fragment.selector).sort())
-        .toEqual(beforeLedger.fragments.filter((fragment) => fragment.file === realpathSync(lockPath)).map((fragment) => fragment.selector).sort());
-    });
-  }, 30_000);
-
-  test('rh update --dry-run previews Waza rule removals, kept_edited rules, and skill/.skill-lock.json releases per --target without writing', () => {
-    const cli = join(import.meta.dir, '../../src/cli/index.ts');
-    withWazaHome(({ root, home, env, claudeRule, codexRule, stagedRule, editedRule, lockPath }) => {
-      const ledgerPath = hostConfigPaths(env).ledger;
-      const snapshots = [claudeRule, codexRule, stagedRule, editedRule, lockPath, ledgerPath].map((file) => readFileSync(file));
-
-      const dryRun = (args: string[]) => {
-        const res = spawnSync(process.execPath, ['--no-env-file', cli, 'update', ...args, '--dry-run', '--json'], { cwd: root, env, encoding: 'utf8' });
-        expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
-        return JSON.parse(res.stdout).host_config.items as Array<{ path: string; selector: string; action: string }>;
-      };
-
-      const bothItems = dryRun(['--no-cli']);
-      expect(bothItems).toContainEqual({ path: pathRecordKey(env, claudeRule), selector: 'waza-rule', action: 'remove' });
-      expect(bothItems).toContainEqual({ path: pathRecordKey(env, codexRule), selector: 'waza-rule', action: 'remove' });
-      expect(bothItems).toContainEqual({ path: pathRecordKey(env, stagedRule), selector: 'waza-rule', action: 'remove' });
-      expect(bothItems).toContainEqual({ path: pathRecordKey(env, editedRule), selector: 'waza-rule', action: 'host_config_user_value_kept' });
-      expect(bothItems).toContainEqual({ path: pathRecordKey(env, join(stagedSkillRoot(home), 'think')), selector: 'waza-skill', action: 'record' });
-      expect(bothItems).toContainEqual({ path: realpathSync(lockPath), selector: 'skills.think', action: 'record' });
-
-      const codexItems = dryRun(['--no-cli', '--target', 'codex']);
-      expect(codexItems).toContainEqual({ path: pathRecordKey(env, codexRule), selector: 'waza-rule', action: 'remove' });
-      expect(codexItems).toContainEqual({ path: pathRecordKey(env, editedRule), selector: 'waza-rule', action: 'host_config_user_value_kept' });
-      expect(codexItems.some((item) => item.path === pathRecordKey(env, claudeRule) || item.path === pathRecordKey(env, stagedRule))).toBe(false);
-      expect(codexItems.some((item) => item.path === realpathSync(lockPath))).toBe(false);
-
-      const claudeItems = dryRun(['--no-cli', '--target', 'claude']);
-      expect(claudeItems).toContainEqual({ path: pathRecordKey(env, claudeRule), selector: 'waza-rule', action: 'remove' });
-      expect(claudeItems.some((item) => item.path === pathRecordKey(env, codexRule) || item.path === pathRecordKey(env, stagedRule))).toBe(false);
-
-      // Even with --no-hooks, Waza retirement preview stays active.
-      const noHooksItems = dryRun(['--no-cli', '--no-hooks']);
-      expect(noHooksItems).toContainEqual({ path: pathRecordKey(env, claudeRule), selector: 'waza-rule', action: 'remove' });
-
-      // Dry-run wrote zero bytes to host files or ledger.
-      expect([claudeRule, codexRule, stagedRule, editedRule, lockPath, ledgerPath].map((file) => readFileSync(file))).toEqual(snapshots);
-      expect(lstatSync(join(hostSkillRoot(home, 'codex', env), 'think')).isSymbolicLink()).toBe(true);
-    });
   }, 60_000);
 });

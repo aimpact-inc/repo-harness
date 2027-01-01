@@ -126,7 +126,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     handler: 'stop',
     docMatcher: 'session stop',
     responsibility:
-      'Request a seat handoff reset when a reset seat reaches the transcript size bound (or emit a soft-watermark context/worker meter advisory).',
+      'Emit a non-blocking WorkerMeter advisory for live worker seats when elapsed time or transcript size reaches the soft threshold.',
   }),
   Object.freeze({
     event: 'PostToolBatch' as const,

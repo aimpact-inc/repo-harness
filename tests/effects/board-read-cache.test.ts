@@ -8,6 +8,7 @@ import type { StartedMailboxService } from '../../src/effects/board/mailbox-serv
 import type { BoardHostPortsV1 } from '../../src/core/board/board-contract';
 import { BoardSourceError } from '../../src/core/board/source';
 import { askQuestionStorePath } from '../../src/effects/board/attention-inbox/ask-question';
+import { openBbsCache, type BbsCache } from '../../src/effects/board/bbs-cache';
 import { conditionalBoardReads } from '../../src/effects/board/board-read-cache';
 import { readPullRequestsWithRunner } from '../../src/effects/board/board-snapshot/collect-pull-requests';
 import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS } from '../../src/effects/board/board-snapshot/keyed-sources';
@@ -112,23 +113,26 @@ test('Supervisor composition publishes scoped questions and service counts, then
       boundary: 'ordinary', question: 'private choice', choices: [], created_at,
     }));
     writeFileSync(path, JSON.stringify({ protocol: ASK_QUESTION_STORE_PROTOCOL, kind: ASK_QUESTION_STORE_KIND, questions }));
-    const compose = supervisorComposition({ ...host, liveChildParents: unavailable }, attentionHostPorts({ env }));
+    const inner = supervisorComposition({ ...host, liveChildParents: unavailable }, attentionHostPorts({ env }));
     // Read the actual published cache directly; no legacy restart reader is needed.
     let service!: StartedMailboxService;
-    const createCapacity=compose.createCapacity!;
-    compose.createCapacity = input => {
-      service=input.service;
-      return createCapacity(input);
+    let cache!: BbsCache;
+    const supervisorOptions = {
+      openBbsCache: (input: Parameters<typeof openBbsCache>[0]) => (cache = openBbsCache(input)),
     };
-    const scopeContains=(id:string)=>activeScope(service.bbsCache!.readScope([id])).repositories.has(id);
+    const compose: typeof inner = (scope, svc, scopedEnv, signal, slots, observe) => {
+      service = svc;
+      return inner(scope, svc, scopedEnv, signal, slots, observe);
+    };
+    const scopeContains = (id: string) => activeScope(cache.readScope([id])).repositories.has(id);
     const initial = { parent: 11, repo_root: repo, deliver: false, review: false };
-    supervisor = await startSupervisor(env, {}, { compose, initial });
+    supervisor = await startSupervisor(env, supervisorOptions, { compose, initial });
     const file = join(supervisor.paths.directory, 'bbs.json');
     const limit = Date.now() + 5_000;
     while (!existsSync(file) && Date.now() < limit) await Bun.sleep(10);
     expect(supervisor.latest(4, 11)?.parent.title).toBe('private title');
     expect(scopeContains('4')).toBe(true);
-    const first = service.bbsCache!.context('4');
+    const first = cache.context('4');
     expect(first.freshness).toBe('fresh');
     const rows = first.records.map(line => JSON.parse(line).row);
     expect(rows.filter(row => row.kind === 'wait')).toMatchObject([{ target_kind: 'question', target_number: 4, created_at }]);
@@ -138,13 +142,13 @@ test('Supervisor composition publishes scoped questions and service counts, then
     expect(readFileSync(file, 'utf8')).not.toContain('private');
     expect(scopeContains('5')).toBe(false);
     await Promise.all([supervisor.close(), supervisor.close()]);
-    expect(await service.verifyBbsContext('4',new AbortController().signal)).toBe(false);
-    supervisor = await startSupervisor(env, {}, { compose });
+    expect(await service.verifyBbsContext('4', new AbortController().signal)).toBe(false);
+    supervisor = await startSupervisor(env, supervisorOptions, { compose });
     expect(scopeContains('4')).toBe(true);
-    expect(service.bbsCache!.context('4', first.cursor)).toMatchObject({ freshness: 'stale', cursor: first.cursor, records: [] });
+    expect(cache.context('4', first.cursor)).toMatchObject({ freshness: 'stale', cursor: first.cursor, records: [] });
     await supervisor.close();
     remote('replaced');
-    supervisor = await startSupervisor(env, {}, { compose });
+    supervisor = await startSupervisor(env, supervisorOptions, { compose });
     expect(scopeContains('4')).toBe(false);
     expect(readFileSync(join(repo, 'admissions'), 'utf8')).toBe('id\n');
     expect(readFileSync(join(repo, 'calls'), 'utf8').trim().split('\n')).toHaveLength(1);

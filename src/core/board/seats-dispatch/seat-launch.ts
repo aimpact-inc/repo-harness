@@ -3,7 +3,6 @@
 // never claims a limit that the host cannot apply.
 import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, seatConfigField, workerHarness, type LaunchSeatId, type RoutingClass, type SeatConfigV1, type SeatTool, type WorkerHarness } from '../seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
-import type { CosignReviewV1 } from '../../review/cosign-mode';
 import { brief } from './seat-launch-brief';
 import { AGY_DISABLE_AUTO_UPDATE_ENV, SEAT_HARNESS_ENV, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv } from './seat-launch-runtimes';
 
@@ -69,11 +68,10 @@ export function agySeatLimits(_seat: LaunchSeatId, config: SeatConfigV1): readon
   ];
 }
 
-/** `withCard`: the session also gets `ORCHESTRATOR_CARD`, so the brief omits what the card states. */
-export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1, repositoryId?: string, withCard = false): string {
+export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1, repositoryId?: string): string {
   const limits = agySeatLimits(seat, config);
   return [
-    brief(seat, config, [], limits, undefined, repositoryId, withCard),
+    brief(seat, config, [], limits, undefined, repositoryId),
     'Never read auth or credential files.',
     ...(seat === 'orchestrator' ? [
       'Write only your own scratch files under /tmp and outside every repository and worktree. Never edit repository files.',
@@ -160,18 +158,16 @@ export interface SeatLaunchOptions {
   readonly unsetMailboxKey?: boolean;
   /** The rh runtime and CLI entry of a real launch. A caller that reads only the limits gives none. */
   readonly mailboxCliArgv?: readonly string[];
-  /** Set only for a review seat that must answer a cosign, alone or with its review. */
-  readonly cosign?: CosignReviewV1['mode'];
 }
 
 function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, config: SeatConfigV1, claudeAgentTypes: readonly string[], options: SeatLaunchOptions): RuntimeLaunch {
   switch (runtime) {
-    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv, options.cosign);
+    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv);
     case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, {
       reviewCwd: options.codexReviewCwd, unsetMailboxKey: options.unsetMailboxKey,
-      repositoryId: options.repositoryId, cosign: options.cosign,
+      repositoryId: options.repositoryId,
     });
-    case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.startedAtMs, options.unsetMailboxKey !== false, options.cosign);
+    case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.startedAtMs, options.unsetMailboxKey !== false);
     case 'agy': {
       if (options.agy === undefined) throw new Error('agy requires verified launch inputs.');
       return agyLaunch(seat, config, options.repositoryId, options.agy, options.extraUnsetEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.routeClass);

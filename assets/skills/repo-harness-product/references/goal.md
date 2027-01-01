@@ -20,8 +20,7 @@ repo-local `AGENTS.md` or `CLAUDE.md` first.
    completion status.
 4. Map any requested work from a historical planning reference to the current GitHub issue.
    Use the issue URL and its accepted scope in the goal prompt. If an issue does
-   not exist, route issue drafting to the `repo-harness-issue-flow` skill within the
-   user's write scope. Do not start implementation from the historical row.
+   not exist, draft the issue directly within the user's write scope. Do not start implementation from the historical row.
 5. Build one bounded goal from the issue brief. Verify named repository paths,
    concrete acceptance checks and the stop condition. Record the linked PR when
    one exists. Do not mint task IDs, contracts, offers or leases.

@@ -2,7 +2,7 @@
 
 Each project has one persistent, configured PM Bot. The configured eligible harness runs its conversation turns; all OAR-provided harnesses are selectable candidates, with Claude, Codex, Pi and Antigravity as the initial acceptance matrix rather than a fixed list; a session is an execution instance, not the identity or the state of the PM. The PM keeps the intent of the user and the work of the agents in agreement. It splits and refines the intent, dispatches workers, reads their feedback, accepts results and reports. RH gives the PM state, tools and facts. RH does not decide the next step and does not supervise the runtime of a worker.
 
-This plan records the owner's clarification of 2026-12-31: configure the PM once per project and compose the context for each conversation. It follows [bounded defenses](20261231-1130-bounded-defenses.prd.md) and owner decision [P35](https://github.com/aimpact-inc/repo-harness/issues/4636#issuecomment-8251994063). It contains no implementation.
+This plan records the owner's clarification of 2026-12-31: configure the PM once per project and compose the context for each conversation. It follows bounded defenses (removed `docs/prds/20261231-1130-bounded-defenses.prd.md`; see git history at `abda102bc`) and owner decision [P35](https://github.com/aimpact-inc/repo-harness/issues/4636#issuecomment-8251994063). It contains no implementation.
 
 ## Problem
 

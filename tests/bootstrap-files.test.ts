@@ -27,6 +27,19 @@ describe("Bootstrap Script Contracts", () => {
     expect(skill.split("\n").length).toBeLessThanOrEqual(80);
   });
 
+  test("root PM references use the current execution and recovery boundary", () => {
+    const skill = read("SKILL.md");
+    const boundary = read("references/pm-boundary.md");
+    const control = read("references/bot-control.md");
+    expect(skill).toContain("references/pm-boundary.md");
+    expect(skill).toContain("references/bot-control.md");
+    expect(boundary).toContain("The configured project PM executor");
+    expect(boundary).toContain("A missing launch result is unknown");
+    expect(control).toContain("hc read <terminal>");
+    expect(control).toContain("Do not allocate a fresh request for unknown delivery");
+    expect(control).not.toContain("herdr agent read");
+  });
+
   test("Codex agent metadata should exist for user-level installation", () => {
     const metadata = read("agents/openai.yaml");
     expect(metadata).toContain("interface:");

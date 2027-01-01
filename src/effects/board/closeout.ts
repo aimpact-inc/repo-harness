@@ -3,7 +3,6 @@ import { dirname, isAbsolute, sep } from 'path';
 import { hcStatusClass, isBusyWorkerStatus, type SeatBusyInput } from '../../core/board/seats-dispatch/desk';
 import { executionSlotKeepReason } from '../../core/board/seats-dispatch/execution-slots';
 import { parseRefs } from '../../core/board/source';
-import type { BoardWorkerCapacityV1 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board-contract';
 import { GitExecError, gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import type { WorktreeProcess } from '../git/worktree-processes';
@@ -12,7 +11,6 @@ import { cleanupTaskWorktree } from '../terminal/runtime-closeout';
 import { BoardCollectError, readGhJsonAsync, type GhAsyncInput } from './collect-gh';
 import { readRepositoryIdAsync } from './github-reads';
 import type { WorktreeHookCounts } from './board-snapshot/lifecycle-index';
-import { readBoardWorkerCapacity } from './seats-dispatch/autopilot-store';
 
 export { isBlockedByIgnoredWorktreeReason };
 
@@ -38,7 +36,6 @@ export interface BoardCloseoutV1 {
   readonly kind: typeof BOARD_CLOSEOUT_KIND;
   readonly pr: number;
   readonly merge_commit: string;
-  readonly capacity?: BoardWorkerCapacityV1;
   readonly panes: readonly BoardCloseoutPaneV1[];
   /**
    * The finished seat terminals of other pull requests whose cwd directory is gone (#2675): `closed` when the pass removed
@@ -570,6 +567,5 @@ export async function runBoardCloseout(input: BoardCloseoutInput): Promise<Board
   const counts = proof.worktree.status === 'proved' ? input.summarizeHooks(proof.worktree.path) : null;
   const hook_summary = counts === null ? null : { branch: pr.head_ref, counts_by_code: counts };
   const worktree = await removeWorktree(input, pr, proof, panes);
-  const capacity = readBoardWorkerCapacity(input.repo_root, repositoryId, input.host.closeoutTerminals);
-  return { kind: BOARD_CLOSEOUT_KIND, pr: pr.number, merge_commit: pr.merge_commit, panes, stale_terminals, hook_summary, ...worktree, ...(capacity === undefined ? {} : { capacity }) };
+  return { kind: BOARD_CLOSEOUT_KIND, pr: pr.number, merge_commit: pr.merge_commit, panes, stale_terminals, hook_summary, ...worktree };
 }

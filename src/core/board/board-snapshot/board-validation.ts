@@ -126,9 +126,6 @@ export function validateBoardEnvelope(board: Partial<BoardV1>): void {
     && board.parent.repository.toLowerCase() !== board.repository.toLowerCase();
   if (!isMergeHold(board.merge_hold, true, crossRepoParent)) throw new Error('invalid board merge_hold');
   if (!isSeatLiveness(board.seat_liveness)) throw new Error('invalid board seat_liveness');
-  if (board.autopilot !== undefined && (!isBoardRecord(board.autopilot) || typeof board.autopilot.low_tier_skip !== 'boolean')) throw new Error('invalid board autopilot');
-  const external: unknown = board.autopilot_external_blockers;
-  if (external !== undefined && (!Array.isArray(external) || !external.every(isExternalBlocker))) throw new Error('invalid board autopilot_external_blockers');
   const decisions: unknown = board.decisions;
   if (decisions !== undefined && (!Array.isArray(decisions) || decisions.length === 0 || !decisions.every(isDecisionComment))) {
     throw new Error('invalid board decisions');
@@ -165,14 +162,11 @@ export function validateBoardItems(items: readonly BoardItemV1[]): void {
   }
 }
 
-export function validateBoardPullRequests(pullRequests: readonly BoardPullRequestV1[], autopilotEnabled: boolean): void {
+export function validateBoardPullRequests(pullRequests: readonly BoardPullRequestV1[]): void {
   for (const pr of pullRequests) {
     if (!validSeatSubstitutions(pr.seat_substitutions)) throw new Error(`invalid board seat_substitutions on PR #${pr.number}`);
     if (!isOpenQuestions(pr.open_questions)) throw new Error(`invalid board open_questions on PR #${pr.number}`);
     if (!isMergeHold(pr.merge_hold, false, false)) throw new Error(`invalid board merge_hold on PR #${pr.number}`);
-    const merge: unknown = pr.autopilot_merge;
-    if (autopilotEnabled && pr.state === 'open' && !(isBoardRecord(merge)
-      && (merge.required_park === null || isMergePark(merge.required_park)))) throw new Error(`invalid board autopilot_merge on PR #${pr.number}`);
     const fail: unknown = pr.review_fail;
     if (fail !== null && !(isBoardRecord(fail) && typeof fail.url === 'string' && isTime(fail.recorded_at))) throw new Error(`invalid board review_fail on PR #${pr.number}`);
     const cleared: unknown = pr.cleared_hazard_paths;
