@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { runBoardMerge } from '../../src/effects/board/acceptance-gate/merge';
 import { runReview,withReviewLock } from '../../src/effects/board/acceptance-gate/review';
 import type { BoardV1, BoardHostPortsV1 } from '../../src/core/board/board-contract';
@@ -15,6 +16,7 @@ import type { PmWorkInput, PmDispatchClaimProof } from '../../src/core/board/mai
 test('exact current same-PM dispatch audit and claim bind one continuation; retired evidence survives',async()=>{
   const home=mkdtempSync(join(tmpdir(),'rh-pm-continuation-'));
   const env={...process.env,REPO_HARNESS_HOME:home};
+  activateFreshAuditFixture(env);
   const store=new MailboxStore(':memory:');
   const scope:PmInputScope={repository_id:'101',repo_key:'fixture',pm_id:'pm',config_revision:'sha256:'+'a'.repeat(64)};
   const github='example/pm',registrationId='fixture',at='2026-01-01T00:00:00.000Z';

@@ -1,3 +1,5 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
+import { readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -67,6 +69,7 @@ afterEach(async () => {
 async function startHarness(config?: unknown, readQuota = async (): Promise<unknown> => buildQuotaReport([unknownQuotaReading('claude', 'no capture')], Date.now()), sourceRoot?: string): Promise<Harness> {
   const home = mkdtempSync(join(tmpdir(), 'repo-harness-agents-home-'));
   const harnessHome = mkdtempSync(join(tmpdir(), 'repo-harness-agents-state-'));
+  activateFreshAuditFixture({HOME:home,REPO_HARNESS_HOME:harnessHome});
   const configPath = join(home, '.repo-harness', 'config.json');
   if (config !== undefined) {
     mkdirSync(join(home, '.repo-harness'), { recursive: true });
@@ -432,8 +435,8 @@ describe('agent settings routes', () => {
     });
     expect((await settings(harness)).config.revision).toBe(result.config_revision);
     expect(existsSync(join(harness.home, '.repo-harness', 'operator'))).toBe(false);
-    const audit = readFileSync(operatorAuditPath({ REPO_HARNESS_HOME: harness.harnessHome }), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(audit.map(record => [record.phase, record.operation ?? null, record.target ?? null])).toEqual([['intent', 'settings_agents', 'config'], ['result', null, null]]);
+    const audit = readOperatorAuditRecords(operatorAuditPath({ REPO_HARNESS_HOME: harness.harnessHome }));
+    expect(audit.map(record => record.phase==='intent'?[record.phase,record.operation,record.target]:[record.phase,null,null])).toEqual([['intent', 'settings_agents', 'config'], ['result', null, null]]);
 
     const same = await post(harness, { expected_revision: result.config_revision, changes: [{ runtime: 'codex', enabled: true, uses: ['review'] }] });
     expect(await same.json()).toEqual({ config_revision: result.config_revision, changed_keys: [] });

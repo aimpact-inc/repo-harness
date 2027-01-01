@@ -22,6 +22,11 @@ export function buildOperatorCommand(): Command {
     .description('Draw one eraser-diagram block and print its PNG path, or the errors (needs the optional render capability)')
     .argument('<file>', 'File with the block JSON, or - for stdin')
     .action(async (file: string) => (await actions()).diagram(file));
+  declareCommandEnvironment(operator.command('audit-activate'), 'local')
+    .description('One-time offline SQLite audit activation; preserves legacy receipts')
+    .requiredOption('--attest-all-old-writers-stopped', 'Owner verified every old RH CLI, Desktop and Supervisor writer has exited')
+    .option('--attest-new-account-no-prior-audit', 'Only for a genuinely new account: owner verifies there were never prior audit effects')
+    .action(async (raw:{attestAllOldWritersStopped?:boolean;attestNewAccountNoPriorAudit?:boolean}) => (await actions()).auditActivate(raw));
   const pm = operator.command('pm').description('Send to and read the durable project PM Bot');
   declareCommandEnvironment(pm.command('send'), 'local')
     .description('Accept one PM message from a file or stdin; print the durable request ID')

@@ -6,12 +6,11 @@ import type { JsonValue } from '../../core/evidence/types';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError, type ExclusiveDirectoryLockHandle } from '../locking/exclusive-directory-lock';
 import {
   OPERATOR_AUDIT_PROTOCOL,
-  appendOperatorAuditRecord,
   operatorAuditPathIn,
   prepareOperatorStateDir,
-  readOperatorAuditRequest,
   type OperatorAuditRequestState,
 } from './write-audit';
+import { appendSqliteAuditIntent, appendSqliteAuditResult, readSqliteAuditRequest } from './operator-audit-sqlite';
 
 /**
  * The write run shared by the HTTP channel and the CLI (I7): both pass a
@@ -87,7 +86,7 @@ function runFailure(requestId: string, status: number, code: string, message: st
 }
 
 const busy = (requestId: string) => runFailure(requestId, 503, 'busy', 'Another write to this target is running.', 'Wait for the other write to finish, then retry with the same request_id.');
-const auditUnavailable = (requestId: string) => runFailure(requestId, 503, 'audit_unavailable', 'The operator audit log is unavailable. Nothing was changed.', 'Check the operator audit log, then retry with the same request_id.');
+const auditUnavailable = (requestId: string) => runFailure(requestId, 503, 'audit_unavailable', 'The operator audit authority is unavailable. Nothing was changed.', 'Check the audit authority or complete the explicit offline activation, then retry with the same request_id.');
 const reconcileRequired = (requestId: string) => runFailure(requestId, 409, 'reconcile_required', 'The action may have run, but its result is not recorded.', OPERATOR_RECONCILE_ACTION);
 const requestMismatch = (requestId: string) => runFailure(requestId, 409, 'request_mismatch', 'This request_id was already used for a different request.', 'Send a new request_id for a different request.');
 
@@ -136,7 +135,7 @@ export async function runOperatorWrite(
   } catch {
     return auditUnavailable(requestId);
   }
-  // Built from the resolved root: the directory sync after an append refuses a symlinked path.
+  // Resolve the canonical account root before opening the committed SQLite authority.
   const auditPath = operatorAuditPathIn(root);
   const targetKey = `${root}\0${operation.target}`;
   if (activeTargets.has(targetKey)) return busy(requestId);
@@ -146,9 +145,9 @@ export async function runOperatorWrite(
   activeTargets.add(targetKey);
   try {
     const admission = withAuditLock(root, (): OperatorAuditRequestState | 'admitted' => {
-      const state = readOperatorAuditRequest(auditPath, requestId);
+      const state = readSqliteAuditRequest(auditPath, requestId);
       if (state.intent !== null || state.result !== null) return state;
-      appendOperatorAuditRecord(auditPath, {
+      appendSqliteAuditIntent(auditPath, {
         protocol: OPERATOR_AUDIT_PROTOCOL,
         phase: 'intent',
         recorded_at: new Date().toISOString(),
@@ -182,7 +181,7 @@ export async function runOperatorWrite(
       }
     }
     const recorded = withAuditLock(root, () => {
-      appendOperatorAuditRecord(auditPath, {
+      appendSqliteAuditResult(auditPath, {
         protocol: OPERATOR_AUDIT_PROTOCOL,
         phase: 'result',
         recorded_at: new Date().toISOString(),

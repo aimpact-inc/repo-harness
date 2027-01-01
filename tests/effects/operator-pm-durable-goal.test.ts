@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -21,6 +22,7 @@ const goal = 'One person steers many agents.\nServes: owners of small teams.';
 function fixture(fault: 'lost_queue' | 'no_queue' | 'lost_report' = 'lost_queue') {
   const home = mkdtempSync(join(tmpdir(),'rh-durable-goal-'));
   const env = { HOME:home, USERPROFILE:home, REPO_HARNESS_HOME:home };
+  activateFreshAuditFixture(env);
   const store = new MailboxStore(':memory:');
   const world = { body:BOARD_TEXT, comments:[] as string[], patches:0, requests:[] as string[] };
   const issue = () => ({ number:41, title:'Direction', url, updated_at:'2027-01-01T00:00:00Z', body:world.body });

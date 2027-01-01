@@ -1,3 +1,4 @@
+import { activateFreshAuditFixture,readOperatorAuditRecords } from '../helpers/read-operator-audit';
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -14,6 +15,7 @@ import { runOperatorWrite } from '../../src/effects/operator/write-run';
 test('the queue-backed actual PM route binds exact request ID/payload, reads lost receipt without starting legacy host or re-sending', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rh-pm-client-'));
   const env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh') };
+  activateFreshAuditFixture(env);
   const store = new MailboxStore(':memory:');
   try {
     const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
@@ -67,6 +69,7 @@ test('the actual operator native read route requires token and never audits/star
   const { existsSync } = await import('node:fs');
   const home = mkdtempSync(join(tmpdir(), 'rh-pm-native-read-'));
   const env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh') };
+  activateFreshAuditFixture(env);
   const store = new MailboxStore(':memory:');
   const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
   const id = randomUUID();
@@ -129,7 +132,7 @@ test('the actual operator native read route requires token and never audits/star
     expect(matching.status).toBe(200);
     expect(await matching.json()).toMatchObject({ request_id: id, state: 'queued' });
     expect(requests).toEqual(['pm_thread_view','pm_thread_view','pm_thread_view','pm_thread_view','pm_thread_view','pm_input_status','pm_input_status']);
-    expect(existsSync(operatorAuditPath(env))).toBe(false);
+    expect(readOperatorAuditRecords(operatorAuditPath(env))).toEqual([]);
     const queued = store.readPmInput(scope, id)!;
     const stopUrl = server.url + '/api/v1/repositories/repo_abc/pm-chat/abort';
     const target = { request_id: randomUUID(), target_request_id: id, expected_seq: queued.seq,
@@ -152,6 +155,7 @@ test('the CLI uses the actual registered checkout and same audit/queue contract'
   const { mkdirSync, writeFileSync } = await import('node:fs');
   const home = mkdtempSync(join(tmpdir(), 'rh-pm-cli-'));
   const env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh'), PATH: process.env.PATH };
+  activateFreshAuditFixture(env);
   const project = join(home, 'project');
   mkdirSync(project);
   gitExecFileSync(['init', '-q', project], { env });
@@ -208,6 +212,7 @@ test('the CLI uses the actual registered checkout and same audit/queue contract'
 test('exact owner stop uses a separate audited UUID and read-only receipt reconciliation without re-signalling', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rh-pm-stop-'));
   const env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, 'rh') };
+  activateFreshAuditFixture(env);
   const store = new MailboxStore(':memory:');
   const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
   const input = randomUUID(), operation = randomUUID();
@@ -242,6 +247,7 @@ test('with no durable PM service, the operator never opens a resident fallback o
   const {existsSync} = await import('node:fs');
   const home = mkdtempSync(join(tmpdir(),'rh-pm-no-resident-'));
   const env = {HOME:home,USERPROFILE:home,REPO_HARNESS_HOME:home};
+  activateFreshAuditFixture(env);
   const server=await startOperatorServer({port:0,env});
   try {
     const base=server.url+'/api/v1/repositories/repo_abc/pm-chat';
