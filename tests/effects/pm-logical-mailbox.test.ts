@@ -11,7 +11,7 @@ import { buildAskCommand } from '../../src/cli/commands/board/ask';
 import { sha256Hex } from '../../src/core/evidence/sha256';
 import { mailboxThreadRef } from '../../src/core/board/mailbox';
 import { renderAskQuestionMailBody, questionCard, questionFingerprint, questionAnswerMessageId } from '../../src/core/board/attention-inbox/ask-question';
-import { sendPmMessage, inspectPmQuestion, queuePmWorkerNotice, queuePmWorkerNoticeForClaim, answerPmMailQuestion, answerOwnerLogicalQuestion, queueLogicalQuestionAnswer, MailboxServiceError } from '../../src/effects/board/mailbox-service';
+import { sendMessage, sendPmMessage, inspectPmQuestion, queuePmWorkerNotice, queuePmWorkerNoticeForClaim, answerPmMailQuestion, answerOwnerLogicalQuestion, queueLogicalQuestionAnswer, MailboxServiceError } from '../../src/effects/board/mailbox-service';
 import { answerAskQuestionFromCard, answerAskQuestionInPane, readAskQuestionStore, openAskQuestion, recoverAskQuestions, type AskQuestionMailboxPortV1 } from '../../src/effects/board/attention-inbox/ask-question';
 import { observeMailboxQuestions } from '../../src/effects/board/attention-inbox/ask-recovery';
 import { MailboxStore, MAILBOX_SCHEMA_VERSION, type PmInputScope } from '../../src/effects/board/mailbox-store';
@@ -113,6 +113,36 @@ test('unrecognized v1 messages table refuses atomically without dropping data', 
     expect(()=>new MailboxStore(path)).toThrow('mailbox_database_version_unsupported');
     const preserved = new Database(path); expect(preserved.query('PRAGMA user_version').get()).toEqual({user_version:1}); expect(preserved.query('SELECT * FROM messages').all()).toEqual([{body:'keep'}]); preserved.close();
   } finally { rmSync(home,{recursive:true,force:true}); }
+});
+
+test('peer coordination uses current Worker assignment, stable source and immutable replay receipt', () => {
+  const store = new MailboxStore(':memory:');
+  try {
+    expect(store.activatePmInbox(scope)).toBe(true);
+    const sender = assignment(store,'worker','issue:1');
+    const peer = assignment(store,'worker','issue:2');
+    const other = assignment(store,'worker','issue:2','202');
+    const reviewer = assignment(store,'gatekeeper','pr:4');
+    const binding = { kind:'seat' as const, seat:sender };
+    const request = { message_id:'peer-1', recipient:{repository_id:scope.repository_id,thread_id:peer.thread_id,role:'worker'},
+      purpose:'coordinate',body:'Current issue shares a changed module.' };
+    const first = sendMessage(store,binding,request);
+    expect(first).toMatchObject({sender_assignment_id:sender.assignment_id,
+      sender_session_id:sender.session_id,recipient:{assignment_id:peer.assignment_id},recipient_session_id:peer.session_id,state:'queued'});
+    expect(sendMessage(store,binding,request)).toEqual(first);
+    expect(()=>sendMessage(store,binding,{...request,body:'different'})).toThrow('mail_message_conflict');
+    expect(()=>sendMessage(store,binding,{...request,message_id:'foreign',recipient:{...request.recipient,repository_id:other.repository_id}})).toThrow('mail_scope_denied');
+    expect(()=>sendMessage(store,{kind:'seat',seat:reviewer},{...request,message_id:'reviewer'})).toThrow('mail_scope_denied');
+    expect(()=>sendMessage(store,binding,{...request,message_id:'wrong-purpose',purpose:'report'})).toThrow('mail_scope_denied');
+    const next=assignment(store,'worker',peer.thread_id);
+    const replay=sendMessage(store,binding,request);
+    expect(replay).toMatchObject({seq:first.seq,recipient:{assignment_id:peer.assignment_id},state:'superseded'});
+    expect(store.listAllMessages()).toHaveLength(1);
+    expect(sendMessage(store,binding,{...request,message_id:'peer-2'}).recipient.assignment_id).toBe(next.assignment_id);
+    assignment(store,'worker',sender.thread_id);
+    expect(()=>sendMessage(store,binding,{...request,message_id:'stale'})).toThrow('mail_caller_unbound');
+    expect(store.findPmMessage('peer-1')).toBeNull();
+  } finally { store.close(); }
 });
 
 test('logical inbox survives PM replacement and worker redispatch; exact completion processes only linked message', () => {

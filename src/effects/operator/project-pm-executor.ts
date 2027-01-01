@@ -52,6 +52,7 @@ export interface ProjectPmExecutorOptions {
   readonly verifyPmDispatchClaims?: (row:PmInputRow,registrationId:string,proofs:readonly PmDispatchClaimProof[],signal:AbortSignal)=>Promise<boolean>;
   readonly noticePmWorker?: (row:PmInputRow,registrationId:string,target:PmWorkerNotice,signal:AbortSignal)=>Promise<PmWorkerNoticeReceipt>;
   readonly answerPmQuestion?: (row:PmInputRow,registrationId:string,decision:LogicalQuestionDecision,signal:AbortSignal)=>Promise<LogicalQuestionAnswerReceipt|null>;
+  readonly readPmBbs?: StartedMailboxService['readPmBbs'];
   readonly readPmMail?: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<MailboxPmMessageRecord | null>;
   readonly run_process?: DevActivityProcessRunner;
   readonly recheck_work?: typeof recheckPmWorkFact;
@@ -312,6 +313,8 @@ ${body}`, quotes: [] };
         repository_id: registrationId, repository_database_id: row.repository_id, env, store, run_process: run,
         ...(continuation&&{continuation,verify_continuation:readContinuation}),
         github: () => callable() ? project.github : null,
+        read_bbs: (since, toolSignal) => callable() && options.readPmBbs
+          ? options.readPmBbs(row, registrationId, since, AbortSignal.any([signal, toolSignal, AbortSignal.timeout(SOURCE_MS)])) : Promise.resolve(null),
         docs: () => callable() ? docs : { state: 'unavailable', reason: 'docs_pending' },
         features: () => callable() ? feature : { state: 'unavailable', reason: 'direction_pending' },
         seen: () => seen, saw: text => { seen = text; }, source: () => callable() ? queuedGoal !== null ? 'goal' : queuedNote !== null ? 'note' : queuedWork !== null ? 'work' : queuedMail !== null ? 'mail' : 'typed' : null,
@@ -326,8 +329,8 @@ ${body}`, quotes: [] };
           void pending.catch(() => {}).finally(() => writes.delete(pending));
           return pending;
         },
-      }).filter(tool => recovery ? ['read_board','change_board','read_issue','search_issues','list_documents','read_document','read_guide','read_architecture'].includes(tool.name) : queuedGoal !== null ? ['read_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture'].includes(tool.name)
-        : (queuedNote === null && queuedWork === null && queuedMail === null) || ['read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture',...(continuation?['review_pull_request']:[])].includes(tool.name)).map((tool): HostTool => {
+      }).filter(tool => recovery ? ['read_board','read_bbs','change_board','read_issue','search_issues','list_documents','read_document','read_guide','read_architecture'].includes(tool.name) : queuedGoal !== null ? ['read_board', 'read_bbs', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture'].includes(tool.name)
+        : (queuedNote === null && queuedWork === null && queuedMail === null) || ['read_board', 'read_bbs', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture',...(continuation?['review_pull_request']:[])].includes(tool.name)).map((tool): HostTool => {
         if(tool.name==='read_guide')return {...tool,handler:async (input,call)=>{
           if(input.id==='legacy-pm-recovery'&&!recovery)return refused('legacy_recovery_owner_prompt_required');
           const result=await tool.handler(input,call);

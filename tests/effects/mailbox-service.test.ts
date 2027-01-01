@@ -2717,9 +2717,7 @@ describe('mailbox BBS access', () => {
       const seat = await register(socketPath, supervisor, bbsSeat);
       const worker = await register(socketPath, supervisor, { ...bbsSeat, thread_id: 'issue:4', role: 'worker' });
       const reviewer = await register(socketPath, supervisor, { ...bbsSeat, thread_id: 'pr:6', role: 'gatekeeper' });
-      for (const key of [supervisor, worker.key, reviewer.key]) {
-        for (const request of [context, match]) expect(await rpc(socketPath, key, request)).toMatchObject(denied);
-      }
+      for (const request of [context, match]) expect(await rpc(socketPath, supervisor, request)).toMatchObject(denied);
       for (const request of [grant, home, revoke]) expect(await rpc(socketPath, seat.key, request)).toMatchObject(denied);
       for (const request of [
         { ...context, repository_id: '101' }, { ...context, since: 4 }, { ...context, since: '' },
@@ -2729,6 +2727,11 @@ describe('mailbox BBS access', () => {
       ]) expect(await rpc(socketPath, seat.key, request)).toMatchObject(invalid);
       expect(fixture.scopes).toBe(0);
       expect(fixture.probes).toEqual([]);
+      for (const key of [worker.key, reviewer.key]) {
+        expect(await rpc(socketPath, key, { ...context, repository_id: '101' })).toMatchObject(invalid);
+        expect(await rpcOk(socketPath, key, context)).toMatchObject({ repository_id: '100' });
+        expect(await rpcOk(socketPath, key, match)).toMatchObject({ repository_id: '100' });
+      }
       const connection = await connectedRpc(socketPath, seat.key);
       try {
         const page = { repository_id: '100', freshness: 'unknown', records: [], cursor: 'v1.100.next.0', more: false };
@@ -2745,8 +2748,12 @@ describe('mailbox BBS access', () => {
       } finally { connection.close(); }
       await register(socketPath, supervisor, { ...bbsSeat, session_id: 'redispatched' });
       expect(await rpc(socketPath, seat.key, context)).toMatchObject(unbound);
-      expect(fixture.reads).toEqual([['context', '100', undefined], ['context', '100', context.since], ['match', '100', match.tags]]);
-      expect(fixture.probes).toEqual([['100'], ['100'], ['100']]);
+      expect(fixture.reads).toEqual([
+        ['context', '100', context.since], ['match', '100', match.tags],
+        ['context', '100', context.since], ['match', '100', match.tags],
+        ['context', '100', undefined], ['context', '100', context.since], ['match', '100', match.tags],
+      ]);
+      expect(fixture.probes).toEqual(Array.from({length:7},()=>['100']));
       expect((await rpcOk<DeliverySnapshot>(socketPath, supervisor, { op: 'read_delivery' })).wakes).toEqual([]);
     });
   });
@@ -2758,8 +2765,9 @@ describe('mailbox BBS access', () => {
     fixture.scope = { ...fixture.scope, observed: [bbsRepo, bbsOther] };
     await withService(daemon, { bbs }, async () => {
       const supervisor = daemon.supervisorKey();
-      const seat = await register(socketPath, supervisor, bbsSeat);
-      const other = await register(socketPath, supervisor, { ...bbsSeat, repository_id: '101' });
+      const workerSeat = { ...bbsSeat, role: 'worker' as const, thread_id: 'issue:2' };
+      const seat = await register(socketPath, supervisor, workerSeat);
+      const other = await register(socketPath, supervisor, { ...workerSeat, repository_id: '101' });
       const desktop = await rpcOk<Grant>(socketPath, supervisor, grant);
       const checkingSeat = Promise.withResolvers<void>();
       const checkingHome = Promise.withResolvers<void>();
@@ -2776,7 +2784,7 @@ describe('mailbox BBS access', () => {
       await Promise.all([checkingSeat.promise, checkingHome.promise]);
       try {
         await rpcOk(socketPath, other.key, match);
-        await register(socketPath, supervisor, { ...bbsSeat, session_id: 'replacement' });
+        await register(socketPath, supervisor, { ...workerSeat, session_id: 'replacement' });
         await rpcOk(socketPath, desktop.key, revoke);
       } finally { resume.resolve(); }
       expect(await page).toEqual({ id: 1, ...unbound });
