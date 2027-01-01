@@ -29,8 +29,7 @@ import { DocsReader, DocsReadError, validDocsRef } from './docs-reader';
 import type { DocsRepositoryCache } from './docs-collector';
 import { readFeatureTree } from './feature-tree-collector';
 import { toolInput, type HostTool } from './host-tools';
-import { runPiPmBrain } from './pi-pm-brain';
-import { runOarPmBrain } from './oar-pm-brain';
+import { eligiblePmBrainChoices, runPmBrain, type PmBrainAdapter, type PmBrainResult } from './pm-brain';
 import { pmChatTools } from './pm-chat-tools';
 import { type PmWorkPorts } from './pm-dispatch-tools';
 import { PmChatError, pmSystemPrompt, readPmTurnContext } from './pm-turn-context';
@@ -56,12 +55,10 @@ export interface ProjectPmExecutorOptions {
   readonly readPmMail?: (row: PmInputRow, registrationId: string, signal: AbortSignal) => Promise<MailboxPmMessageRecord | null>;
   readonly run_process?: DevActivityProcessRunner;
   readonly recheck_work?: typeof recheckPmWorkFact;
-  readonly run_brain?: typeof runPiPmBrain;
-  readonly run_oar?: typeof runOarPmBrain;
+  readonly run_brain?: PmBrainAdapter;
   readonly work_ports?: (env: NodeJS.ProcessEnv, checkout: () => string | null) => PmWorkPorts;
 }
 
-const nativeModel = /^[A-Za-z0-9][A-Za-z0-9._+-]*\/[A-Za-z0-9][A-Za-z0-9._:/+-]*$/u;
 const TURN_MS = 15 * 60_000;
 const SOURCE_MS = 30_000;
 export type ProjectPmExecutorOutcome = PmInputSettlement;
@@ -100,8 +97,7 @@ export function createProjectPmExecutor(options: ProjectPmExecutorOptions): Proj
   delete env.GH_REPO;
   env.GH_HOST = 'github.com';
   const run = options.run_process ?? runDevActivityProcess;
-  const brain = options.run_brain ?? runPiPmBrain;
-  const oar = options.run_oar ?? runOarPmBrain;
+  const brain = options.run_brain ?? runPmBrain;
   const workPorts = options.work_ports ?? pmWorkPorts;
   return async (row, signal, registrationId) => {
     if (row.state !== 'running' || row.attempt_id === null || row.payload === null || sha256Prefixed(row.payload) !== row.payload_sha256) return blocked('accepted_input_unverified');
@@ -207,9 +203,9 @@ ${body}`, quotes: [] };
           (logicalQuestion.boundary==='ordinary'?' (ordinary; answer only using answer_question if open).':' (restricted: only the native owner decision can answer).')};
       }
     }
-    const choices = project.brains.filter(each => each.harness !== 'pi' || nativeModel.test(each.model));
-    if (choices.length>0 && choices.every(each=>each.approvals==='host'&&(each.harness==='pi'||!options.holdPmApproval))) return deferred('native_approval_relay_unavailable');
-    if (choices.length === 0) return deferred('brain_unavailable');
+    const selection = eligiblePmBrainChoices(project.brains, options.holdPmApproval !== undefined);
+    if (selection.reason !== undefined) return deferred(selection.reason);
+    const { choices } = selection;
     const history = await options.readPmHistory(row, registrationId, signal).catch(() => null);
     const first = history?.first_unresolved;
     if (history === null || history.repository_id !== row.repository_id || history.pm_id !== row.pm_id || history.thread_id !== 'main'
@@ -428,10 +424,10 @@ ${body}`, quotes: [] };
       let fallbackReason='preferred_not_eligible';
       for (const choice of choices) {
         if (!current() || signal.aborted) return deferred('project_scope_unverified');
-        if (choice.approvals==='host' && (choice.harness==='pi'||!options.holdPmApproval)) continue;
-        let result: Awaited<ReturnType<typeof runPiPmBrain>>;
-        try { result = await (choice.harness === 'pi' ? brain : (input: Parameters<typeof brain>[0]) => oar({ ...input, harness: choice.harness, ...(choice.approvals==='host'?{approvals:'host' as const,holdApproval:(offer,live,approvalSignal)=>options.holdPmApproval!(row,registrationId,offer,live,approvalSignal)}:{}) }))({
-          cwd: project.checkout, model: choice.model, context: prompt, system_prompt: system,
+        let result: PmBrainResult;
+        try { result = await brain({
+          ...choice, cwd: project.checkout, context: prompt, system_prompt: system,
+          ...(choice.approvals === 'host' ? { holdApproval: (offer, live, approvalSignal) => options.holdPmApproval!(row, registrationId, offer, live, approvalSignal) } : {}),
           attempt_id: attempt, tools: [...tools, ...(questionTool?[questionTool]:[]), distilled], signal, env,
           before_submit: () => { active = current() && !signal.aborted; return active; },
         }); } catch {
