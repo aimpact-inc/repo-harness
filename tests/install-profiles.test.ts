@@ -83,7 +83,7 @@ const PROBE_PLUGINS = ALL_PLUGINS.filter(id => !isCommandPlugin(id) && id !== 'c
 /** The plugins that own host files, including peer-runtime's Claude portal skill. */
 const HOST_FILE_PLUGINS = ALL_PLUGINS.filter(id => id !== 'operator' && id !== 'cross-review');
 const CORE_FACADES = ['repo-harness-check', 'repo-harness-test'];
-const WAZA_SKILLS = ['think', 'hunt', 'check', 'health', 'mermaid'];
+const EXTERNAL_SKILLS = ['mermaid'];
 /** The host roots and skills each plugin owns (the herdr portal ships for Claude only). */
 const PLUGIN_SKILLS: Readonly<Partial<Record<PluginId, readonly (readonly ['codex' | 'claude', string])[]>>> = {
   architecture: [['codex', 'repo-harness-architecture'], ['codex', 'repo-harness-archimap']],
@@ -237,7 +237,7 @@ function writeManagedHostSurfaces(
   if (profile === 'cloud') {
     for (const facade of [...CORE_FACADES, 'repo-harness-cloud-bridge']) markedFacade(join(home, '.claude', 'skills', facade));
   }
-  for (const skill of WAZA_SKILLS) writePath(join(home, '.codex', 'skills', skill, 'SKILL.md'), '# external\n');
+  for (const skill of EXTERNAL_SKILLS) writePath(join(home, '.codex', 'skills', skill, 'SKILL.md'), '# external\n');
   for (const agent of MANAGED_AGENTS) writePath(join(home, '.codex', 'agents', `${agent}.toml`), '# managed\n');
   for (const id of plugins) {
     // Provider skills sync without an owner marker; facades carry one.
@@ -258,7 +258,7 @@ function writeManagedHostSurfaces(
   }));
   // Each fixture names the paths that its synthetic gate-backed writers created.
   const paths = [canonical, ...CORE_FACADES.map(name => join(home, '.codex/skills', name)),
-    ...WAZA_SKILLS.map(name => join(home, '.codex/skills', name)),
+    ...EXTERNAL_SKILLS.map(name => join(home, '.codex/skills', name)),
     ...MANAGED_AGENTS.map(agent => join(home, '.codex/agents', agent + '.toml')),
     ...plugins.flatMap(id => (PLUGIN_SKILLS[id] ?? []).map(([host, skill]) => join(home, '.' + host, 'skills', skill)))];
   const routers = paths.filter(path => dirname(path).endsWith('/skills')).map(path => join(dirname(path), 'repo-harness'));
@@ -1211,7 +1211,7 @@ describe('install selection', () => {
         gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
         gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
       });
-      for (const skill of WAZA_SKILLS) rmSync(join(env.HOME!, '.codex', 'skills', skill), { recursive: true });
+      for (const skill of EXTERNAL_SKILLS) rmSync(join(env.HOME!, '.codex', 'skills', skill), { recursive: true });
       rmSync(join(env.HOME!, '.claude', 'skills', 'repo-harness-herdr-portal'), { recursive: true });
       const bin = join(env.HOME!, 'fake-bin');
       const bunxLog = join(env.HOME!, 'bunx.log');
@@ -2140,9 +2140,21 @@ describe('skill projection ownership', () => {
         if (acquisition === 'unrecorded') symlinkSync(source, path);
         else openHostConfigGate({ env }).writePaths([{ path, owner: acquisition === 'gate-created' ? 'core' : 'product', entry: { type: 'symlink', target: source } }]);
       }
+      if (acquisition === 'gate-created') {
+        const ledgerPath = hostConfigPaths(env).ledger;
+        const ledgerBefore = readFileSync(ledgerPath);
+        expect(() => applyInstallSelection('all', ALL_PLUGINS, env)).toThrow(/refusing install selection update:.*\[waza-skill\].*skills\/think.*Manual recovery/s);
+        expect(readFileSync(ledgerPath)).toEqual(ledgerBefore);
+        for (const path of paths) {
+          expect(ownedPath(env, path)).toBeNull();
+          expect(readlinkSync(path)).toBe(source);
+          expect(readFileSync(join(source, 'SKILL.md'), 'utf8')).toBe('# staged\n');
+        }
+        return;
+      }
       applyInstallSelection('all', ALL_PLUGINS, env);
       for (const path of paths) {
-        // Historical Waza records are no longer accepted after direct-upgrade floor 0.46.0.
+        // Unrecorded links and non-core records stay outside the historical Waza check.
         expect(ownedPath(env, path)).toBeNull();
         expect(() => openHostConfigGate({ env }).writePaths([{ path, owner: 'core', entry: { type: 'symlink', target: source } }])).toThrow();
         expect(readlinkSync(path)).toBe(source);
@@ -2177,7 +2189,7 @@ describe('skill projection ownership', () => {
     writeManagedHostSurfaces(env, ALL_PLUGINS);
     const names = ['think', 'hunt', 'check', 'health'];
     const paths = names.map(name => join(env.HOME!, '.codex/skills', name));
-    for (const path of paths) rmSync(path, { recursive: true });
+    for (const path of paths) rmSync(path, { recursive: true, force: true });
     discardRemovedFixtureRecords(env);
     for (const [index, path] of paths.entries()) {
       writePath(join(env.HOME!, '.agents/skills', names[index]!, 'SKILL.md'), '# staged\n');
@@ -2189,6 +2201,143 @@ describe('skill projection ownership', () => {
     applyInstallSelection('all', ALL_PLUGINS, env);
     expect(ownedPath(env, paths[0]!)).toBeNull();
     expect(readlinkSync(paths[0]!)).toBe(join(env.HOME!, '.codex/skills/mermaid'));
+  }));
+
+  test('residual Waza claims fail closed on install update and rollback without dropping ledger records or touching user files', () => withHome((env) => {
+    writeManagedHostSurfaces(env, ALL_PLUGINS);
+    applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-01T00:00:00Z'));
+    applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'));
+    const rule = join(env.HOME!, '.codex', 'rules', 'anti-patterns.md');
+    const skillSource = join(env.HOME!, '.agents', 'skills', 'think');
+    const skill = join(env.HOME!, '.claude', 'skills', 'think');
+    const lock = skillLock(env);
+    writePath(rule, 'user edited rule\n');
+    writePath(join(skillSource, 'SKILL.md'), '# think\n');
+    mkdirSync(dirname(skill), { recursive: true });
+    symlinkSync(skillSource, skill);
+    writePath(lock, `${JSON.stringify({ version: 3, skills: { think: { source: 'tw93/Waza', edited: true }, mermaid: { source: 'user/mermaid' } } }, null, 2)}\n`);
+
+    const paths = hostConfigPaths(env);
+    const ledger = readLedger(paths);
+    const ruleHash = `sha256:${createHash('sha256').update('original rule\n').digest('hex')}`;
+    writeLedger(paths, {
+      ...ledger,
+      paths: {
+        ...ledger.paths,
+        [pathRecordKey(env, rule)]: {
+          owner: 'core', host: 'codex', kind: 'created', baseline: { state: 'unknown' },
+          committed: { type: 'file', sha256: ruleHash },
+        },
+        [pathRecordKey(env, skill)]: {
+          owner: 'core', host: 'claude', kind: 'created', baseline: { state: 'unknown' },
+          committed: { type: 'symlink', target: skillSource },
+          identity: observeEntryIdentity(skill)!,
+        },
+      },
+      fragments: [
+        ...ledger.fragments,
+        {
+          file: lock, owner: 'core', selector: 'skills.think', kind: 'add',
+          inserted: '"think":{"source":"tw93/Waza"}',
+        },
+      ],
+    });
+    const ledgerBefore = readFileSync(paths.ledger);
+    const stateBefore = readFileSync(installStateFixturePath(env));
+    const lockBefore = readFileSync(lock, 'utf8');
+
+    for (const run of [
+      () => applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-03T00:00:00Z')),
+      () => rollbackInstallSelection(env),
+    ]) {
+      let message = '';
+      try { run(); } catch (error) { message = String((error as Error).message); }
+      expect(message).toMatch(/\[waza-rule\].*anti-patterns\.md disk=edited/);
+      expect(message).toMatch(/\[waza-skill\].*skills\/think disk=matches/);
+      expect(message).toMatch(/\[waza-lock-fragment\].*skills\.think\) disk=edited/);
+      expect(message).toContain('Manual recovery');
+      expect(readFileSync(paths.ledger)).toEqual(ledgerBefore);
+      expect(readFileSync(installStateFixturePath(env))).toEqual(stateBefore);
+      expect(readFileSync(rule, 'utf8')).toBe('user edited rule\n');
+      expect(readlinkSync(skill)).toBe(skillSource);
+      expect(readFileSync(lock, 'utf8')).toBe(lockBefore);
+    }
+  }));
+
+  test('residual Pi-ACP claims in fragments, paths, and files fail closed on install update and rollback', () => withHome((base) => {
+    const env = withPi(base);
+    writeManagedHostSurfaces(env, ALL_PLUGINS);
+    applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-01T00:00:00Z'));
+    applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'));
+    const pkg = 'npm:pi-antigravity-acp-provider@0.1.23';
+    const settings = join(env.HOME!, '.pi', 'agent', 'settings.json');
+    const pkgPath = join(env.HOME!, '.pi', 'agent', 'extensions', 'pi-antigravity-acp-provider');
+    const pkgFile = join(env.HOME!, '.pi', 'agent', 'pi-antigravity-acp-provider.json');
+    writePath(settings, `${JSON.stringify({ packages: [pkg] }, null, 2)}\n`);
+    writePath(join(pkgPath, 'index.js'), 'export default {};\n');
+    writePath(pkgFile, '{"edited":true}\n');
+
+    const paths = hostConfigPaths(env);
+    const ledger = readLedger(paths);
+    const origFileHash = `sha256:${createHash('sha256').update('{"edited":false}\n').digest('hex')}`;
+    writeLedger(paths, {
+      ...ledger,
+      paths: {
+        ...ledger.paths,
+        [pathRecordKey(env, pkgPath)]: {
+          owner: 'pi', host: 'pi', kind: 'created', baseline: { state: 'unknown' },
+          committed: { type: 'directory', sha256: hashManagedTree(pkgPath) },
+          identity: observeEntryIdentity(pkgPath)!,
+        },
+      },
+      files: {
+        ...ledger.files,
+        [pkgFile]: {
+          kind: 'created', baseline: { state: 'known', existed: false },
+          committed: { type: 'file', sha256: origFileHash }, backup: null, external_change: false,
+        },
+      },
+      fragments: [
+        ...ledger.fragments,
+        { file: settings, owner: 'pi', selector: `packages[${pkg}]`, kind: 'add', inserted: JSON.stringify(pkg) },
+      ],
+    });
+    const ledgerBefore = readFileSync(paths.ledger);
+    const settingsBefore = readFileSync(settings, 'utf8');
+
+    for (const run of [
+      () => applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-03T00:00:00Z')),
+      () => rollbackInstallSelection(env),
+    ]) {
+      let message = '';
+      try { run(); } catch (error) { message = String((error as Error).message); }
+      expect(message).toMatch(/\[pi-acp-path\].*pi-antigravity-acp-provider disk=matches/);
+      expect(message).toMatch(/\[pi-acp-file\].*pi-antigravity-acp-provider\.json disk=edited/);
+      expect(message).toMatch(/\[pi-acp-fragment\].*packages\[npm:pi-antigravity-acp-provider@0\.1\.23\]\) disk=matches/);
+      expect(message).toContain('pi remove npm:pi-antigravity-acp-provider@0.1.23');
+      expect(readFileSync(paths.ledger)).toEqual(ledgerBefore);
+      expect(readFileSync(settings, 'utf8')).toBe(settingsBefore);
+      expect(readFileSync(pkgFile, 'utf8')).toBe('{"edited":true}\n');
+    }
+  }));
+
+  test('clean host with zero residual Waza or Pi-ACP claims succeeds on update and rollback', () => withHome((env) => {
+    writeManagedHostSurfaces(env, ALL_PLUGINS);
+    const lock = skillLock(env);
+    writePath(lock, `${JSON.stringify({ version: 3, skills: { mermaid: { source: 'user/mermaid' } } }, null, 2)}\n`);
+    const paths = hostConfigPaths(env);
+    const ledger = readLedger(paths);
+    writeLedger(paths, {
+      ...ledger,
+      fragments: [
+        ...ledger.fragments,
+        { file: lock, owner: 'core', selector: 'skills.mermaid', kind: 'add', inserted: '"mermaid":{"source":"user/mermaid"}' },
+      ],
+    });
+    const first = applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-01T00:00:00Z')).state;
+    const second = applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z')).state;
+    expect(second.previous?.selection).toBe(first.selection);
+    expect(rollbackInstallSelection(env).selection).toBe('all');
   }));
 
   test('Windows install probes resolve PATHEXT launchers and backslash canonical evidence', () => {

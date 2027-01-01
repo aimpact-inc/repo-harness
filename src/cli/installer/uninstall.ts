@@ -10,7 +10,7 @@ import { PACKAGE_ROOT } from './package-root';
 import { piPackageRemoval, recordedPiPackages, removePiPackage } from './pi-package';
 import { globalContextPath, globalRuntimeContextHosts, inspectUnrecordedGlobalRules, previewGlobalRulesAdoptedRevert, type GlobalContextHost } from './global-context';
 import { legacyRepositoryExcludesPath } from './repository-excludes';
-import { readInstallState, retiredAgentRecordCheck, withHostConfigTransaction } from './install-profile';
+import { assertNoResidualHistoricalOwnershipClaims, readInstallState, retiredAgentRecordCheck, withHostConfigTransaction } from './install-profile';
 import { applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentRetirement } from './targets/antigravity';
 import { assertDirectUpgrade, prepareHostState } from './host-state';
 import type { PathRecord } from '../../core/host-config/types';
@@ -138,6 +138,7 @@ function readUninstallState(opts: UninstallOptions) {
   const lock = providerSkillLock(home, env);
   const files = hostConfigFiles(home, opts.target);
   assertDirectUpgrade(env);
+  assertNoResidualHistoricalOwnershipClaims(env, 'uninstall');
   const hookAdoption = planReleasedHookAdoption(env, files.json);
   const state = readInstallState(env);
   const records = selectUninstallRecords(state, readPathRecords(env));
@@ -341,6 +342,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   try {
     if (!opts.dryRun) {
       prepareHostState(env);
+      assertNoResidualHistoricalOwnershipClaims(env, 'uninstall');
       adoptReleasedHooks(env, hostConfigFiles(home, opts.target).json);
     }
     ({ state, records, piPackages, lock, files, hookAdoption } = readUninstallState(opts));
