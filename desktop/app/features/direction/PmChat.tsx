@@ -387,7 +387,7 @@ function NativeApproval(props:{readonly receipt:PmApprovalReceipt;readonly chat:
   return <Card testID={`pm-native-approval-${receipt().relay_id}`} size="xs" class="gap-2 border-warning">
     <Text class="text-xs text-warning-text">{t(`pm.approval.${receipt().state}`)}</Text>
     <Text class="text-xs text-muted-foreground">{receipt().harness} · {receipt().model}</Text>
-    <Text class="text-sm font-semibold">{receipt().title}</Text>
+    <Text class="text-sm font-semibold text-foreground">{receipt().title}</Text>
     <Scroll class="max-h-48"><Text class="text-xs font-mono text-foreground">{receipt().details}</Text></Scroll>
     <If when={receipt().state==="pending"}>
       <View class="flex-row gap-2 justify-end">
@@ -535,7 +535,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
               <If when={props.onSelect !== undefined && canSelectQuote(id()) ? props.board : null} else={
                 <Card testID={`pm-quote-${id()}`} size="xs" class="gap-1 border-primary">
                   <View class="flex-row items-center gap-2">
-                    <Text class="min-w-0 flex-1 text-sm font-medium">{id() === GOAL ? t("direction.goal") : id()}</Text>
+                    <Text class="min-w-0 flex-1 text-sm font-medium text-foreground">{id() === GOAL ? t("direction.goal") : id()}</Text>
                     <Button testID={`pm-unquote-${id()}`} size="icon-sm" variant="ghost" accessibilityLabel={t("pm.quote.remove", {id:id()})}
                       disabled={chat.busy() || chat.pending() !== null} onPress={() => chat.unquote(id())}><Icon name="x" /></Button>
                   </View>

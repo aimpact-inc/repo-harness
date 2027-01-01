@@ -30,7 +30,7 @@ import {
   Tooltip,
   type IconName,
 } from "../ui";
-import { ChatList, type OpenProjects } from "./ChatList";
+import { ChatList, CodeRail, type OpenProjects } from "./ChatList";
 
 export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
 
@@ -63,25 +63,28 @@ const THEME_ICON: Readonly<Record<ThemePreference, IconName>> = {
 };
 
 export interface RailCollapseController {
-  readonly collapsed: (workspace: Workspace) => boolean;
-  readonly toggle: (workspace: Workspace) => void;
+  readonly collapsed: (workspace: Workspace | "code") => boolean;
+  readonly toggle: (workspace: Workspace | "code") => void;
   readonly hydrate: () => Promise<void>;
 }
 
 export function createRailCollapseController(): RailCollapseController {
   // The choice for the pages with a wide drawing: they open with a narrow rail.
+  const codeCollapsed = signal(false);
   const archChoice = signal<boolean | null>(null);
   const pagesChoice = signal<boolean | null>(null);
 
   const scopeFor = (ws: Workspace) => (ws === "architecture" || ws === "whiteboard" ? "architecture" : "pages");
 
-  const collapsed = (ws: Workspace): boolean => {
+  const collapsed = (ws: Workspace | "code"): boolean => {
+    if (ws === "code") return codeCollapsed();
     const scope = scopeFor(ws);
     if (scope === "architecture") return archChoice() ?? true;
     return pagesChoice() ?? false;
   };
 
-  const toggle = (ws: Workspace) => {
+  const toggle = (ws: Workspace | "code") => {
+    if (ws === "code") return codeCollapsed.set(!codeCollapsed());
     const scope = scopeFor(ws);
     const next = !collapsed(ws);
     if (scope === "architecture") archChoice.set(next);
@@ -126,7 +129,8 @@ export interface NavRailProps {
 }
 
 export function NavRail(props: NavRailProps) {
-  const isCollapsed = computed(() => props.rail.collapsed(props.store.location().workspace));
+  const code = () => props.store.code() !== null;
+  const isCollapsed = computed(() => props.rail.collapsed(code() ? "code" : props.store.location().workspace));
 
   /** The first problem in words and the page that has the way out of it, or that all is well. */
   const status = computed((): { readonly tone: StatusTone; readonly text: string; readonly page: SidebarWorkspace } => {
@@ -193,36 +197,43 @@ export function NavRail(props: NavRailProps) {
     <View
       testID="nav-rail"
       style={{
+        display: code() && isCollapsed() ? "none" : "flex",
         width: railWidth(isCollapsed()),
         flexShrink: 0,
       }}
     >
       <Sidebar>
-        <SidebarHeader class="px-3 pt-3">
-          <View class={`flex-row items-center ${isCollapsed() ? "justify-center" : ""}`}>
-            <Button
-              variant="ghost"
-              size={isCollapsed() ? "icon" : "default"}
-              accessibilityLabel="repo-harness"
-              onPress={() => selectWorkspace("board")}
-              class={isCollapsed() ? "" : "px-1"}
-            >
-              <BrandMark class={isCollapsed() ? "size-6" : "size-7"} />
-              <If when={!isCollapsed()}>
-                <Text class="text-lg font-bold text-strong" style={{ fontFamily: FONT_DISPLAY_BOLD }}>
-                  repo-harness
-                </Text>
-              </If>
-            </Button>
-          </View>
-        </SidebarHeader>
+        <If when={!code()}>
+          <SidebarHeader class="px-3 pt-3">
+            <View class={`flex-row items-center ${isCollapsed() ? "justify-center" : ""}`}>
+              <Button
+                variant="ghost"
+                size={isCollapsed() ? "icon" : "default"}
+                accessibilityLabel="repo-harness"
+                onPress={() => selectWorkspace("board")}
+                class={isCollapsed() ? "" : "px-1"}
+              >
+                <BrandMark class={isCollapsed() ? "size-6" : "size-7"} />
+                <If when={!isCollapsed()}>
+                  <Text class="text-lg font-bold text-strong" style={{ fontFamily: FONT_DISPLAY_BOLD }}>
+                    repo-harness
+                  </Text>
+                </If>
+              </Button>
+            </View>
+          </SidebarHeader>
 
-        <SidebarGroup>
-          <SidebarMenu>{WORKSPACES.map((entry) => renderItem(entry))}</SidebarMenu>
-        </SidebarGroup>
-        <SidebarSeparator class="mb-2" />
+          <SidebarGroup>
+            <SidebarMenu>{WORKSPACES.map((entry) => renderItem(entry))}</SidebarMenu>
+          </SidebarGroup>
+          <SidebarSeparator class="mb-2" />
+        </If>
         <If when={!isCollapsed()} else={<View class="flex-1" />}>
-          <ChatList store={props.store} projects={props.projects} reported={props.home.repositories} chats={props.chats} />
+          <If when={code()} else={
+            <ChatList store={props.store} projects={props.projects} reported={props.home.repositories} chats={props.chats} />
+          }>
+            <CodeRail store={props.store} reported={props.home.repositories} chats={props.chats} />
+          </If>
         </If>
 
         <SidebarSeparator />
