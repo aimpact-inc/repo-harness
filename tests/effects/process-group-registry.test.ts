@@ -41,6 +41,8 @@ if (site === 'setup') {
 } else {
   throw new Error('unknown site ' + site);
 }
+// A collector starts its child after it has a process slot, so one turn later than the call.
+await new Promise(resolve => setImmediate(resolve));
 process.stdout.write('READY\\n');
 setInterval(() => undefined, 1 << 30);
 `;
