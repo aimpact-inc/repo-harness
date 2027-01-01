@@ -50,6 +50,7 @@ function CheckCard(props: {
   readonly checks: readonly SetupCheck[];
   readonly preview: number;
   readonly repair: CheckRepair;
+  readonly onOpenTools?: () => void;
 }) {
   const expanded = signal(false);
   const hidden = () => props.checks.length - props.preview;
@@ -59,7 +60,7 @@ function CheckCard(props: {
         <CardTitle>{props.title}</CardTitle>
         <View>
           <Each of={expanded() ? props.checks : props.checks.slice(0, props.preview)} key={(check) => check.id}>
-            {(check) => <CheckRow check={check()} repair={props.repair} />}
+            {(check) => <CheckRow check={check()} repair={props.repair} onViewTools={["doctor.skill-projection","doctor.antigravity-skills"].includes(check().id) ? props.onOpenTools : undefined} />}
           </Each>
         </View>
         <If when={hidden() > 0}>
@@ -80,7 +81,7 @@ function CheckCard(props: {
 }
 
 /** What to fix, then the reminders. The headline counts the first card only. */
-function Checks(props: { readonly setup: SetupSnapshotV2; readonly repair: CheckRepair }) {
+function Checks(props: { readonly setup: SetupSnapshotV2; readonly repair: CheckRepair; readonly onOpenTools?: () => void }) {
   const checks = computed(() => orderChecks(props.setup.checks));
   return (
     <View class="gap-4">
@@ -90,6 +91,7 @@ function Checks(props: { readonly setup: SetupSnapshotV2; readonly repair: Check
         checks={checks().filter((check) => !isReminder(check))}
         preview={5}
         repair={props.repair}
+        onOpenTools={props.onOpenTools}
       />
       <CheckCard
         id="reminders"
@@ -97,6 +99,7 @@ function Checks(props: { readonly setup: SetupSnapshotV2; readonly repair: Check
         checks={checks().filter(isReminder)}
         preview={3}
         repair={props.repair}
+        onOpenTools={props.onOpenTools}
       />
     </View>
   );
@@ -152,17 +155,18 @@ export interface EnvironmentOverviewProps {
   readonly repositoryLabel: string | null;
   readonly staleRegistrations: number;
   readonly onOpen: (detail: EnvironmentDetail) => void;
+  readonly onOpenTools?: () => void;
 }
 
 /**
- * The environment in one column: what to fix, the runtimes, the seats, then skills, hooks and notifications. A row opens
+ * The environment in one column: what to fix, the runtimes, the seats, then hooks and notifications. A row opens
  * its settings area. The size of the worktrees is not known here: `rh worktrees list` prints each size and the
  * `rh worktrees clean` command of its green worktrees.
  */
 export function EnvironmentOverview(props: EnvironmentOverviewProps) {
   return (
     <View testID="environment-overview" class="gap-5">
-      <If when={props.setup}>{(setup) => <Checks setup={setup()} repair={props.repair} />}</If>
+      <If when={props.setup}>{(setup) => <Checks setup={setup()} repair={props.repair} onOpenTools={props.onOpenTools} />}</If>
 
       <View class="gap-3">
         <View class="gap-1">
@@ -234,6 +238,17 @@ export function EnvironmentOverview(props: EnvironmentOverviewProps) {
           </Each>
         </View>
       </Card>
+
+      <If when={props.onOpenTools}>
+        <Item testID="environment-open-tools" variant="outline" onPress={props.onOpenTools}>
+          <ItemMedia variant="icon"><Icon name="sparkles" class="size-4 text-muted-foreground" /></ItemMedia>
+          <ItemContent class="gap-0.5">
+            <ItemTitle>{t("nav.tools")}</ItemTitle>
+            <ItemDescription>{t("tools.scope")}</ItemDescription>
+          </ItemContent>
+          <ItemActions><Icon name="chevron-right" class="size-3.5 text-muted-foreground" /></ItemActions>
+        </Item>
+      </If>
 
       <Item
         testID="environment-open-repository"

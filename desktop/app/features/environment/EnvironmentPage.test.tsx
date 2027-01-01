@@ -104,8 +104,8 @@ describe("Environment page", () => {
 
   test("values that no read gave say so, and the page offers no delete command", async () => {
     const app = await openPage();
-    // Seats, skills and notifications.
-    expect(app.texts().filter((line) => line === translate("en", "console.env.notRead")).length).toBe(3);
+    // Seats and notifications.
+    expect(app.texts().filter((line) => line === translate("en", "console.env.notRead")).length).toBe(2);
     expect(app.texts()).toContain("rh worktrees list");
     expect(said(app)).not.toContain("rh worktrees clean");
   });

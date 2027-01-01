@@ -14,6 +14,7 @@ import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import { Button } from "../ui";
 import { BoardPage } from "../features/board/BoardPage";
+import { ToolsPage } from "../features/tools/ToolsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { createQuotaController } from "../features/board/quota-api";
 import {
@@ -421,7 +422,7 @@ const SAMPLE_BOARD: BoardV1 = {
   tooling: { hc: { status: "unavailable", reason: "hc_missing" }, herdr_app: { status: "not_pinned" } },
 };
 
-type Tab = "environment" | "board";
+type Tab = "environment" | "board" | "tools";
 
 function Batch3BTestRoot() {
   const tab = signal<Tab>("environment");
@@ -496,8 +497,9 @@ function Batch3BTestRoot() {
         </View>
 
         <View class="flex-1">
-          <If when={tab() === "environment"}>
+          <If when={tab() === "environment" || tab() === "tools"}>
             <EnvironmentPage
+              visible={tab() === "environment"}
               snapshot={setupReady() ? SAMPLE_SETUP : null}
               loading={!setupReady()}
               failedReason={null}
@@ -506,6 +508,7 @@ function Batch3BTestRoot() {
               staleRegistrations={1}
               origin={null}
               refreshTick={0}
+              onOpenTools={() => tab.set("tools")}
               agentsForm={agentsForm}
               seatsForm={seatsForm}
               seatOverrides={seatOverrides}
@@ -515,6 +518,11 @@ function Batch3BTestRoot() {
               initialDocumentationLanguage="zh-CN"
               initialProjectProfile={{ status: "set", profile: { users: "seed", confirmed_on: "2026-12-04" }, due: false }}
             />
+          </If>
+
+          <If when={tab() === "tools"}>
+            <ToolsPage snapshot={setupReady() ? SAMPLE_SETUP : null} loading={!setupReady()} failedReason={null}
+              refreshFailed={false} onOpenEnvironment={() => tab.set("environment")} />
           </If>
 
           <If when={tab() === "board"}>

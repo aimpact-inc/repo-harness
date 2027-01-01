@@ -55,14 +55,14 @@ These rules come from the owner. They hold before any other rule in this brief.
 | D9 | Work dispatch goes through the CLI and Herdr only. | In force. The Desktop never dispatches a seat |
 | D11 | The console talks only to the advisor seat. | Replaced. The resident advisor is removed (#4357). The Desktop input sends ordinary messages to the orchestrator mailbox |
 | D13 | "Environment" means the local agent work environment. | In force |
-| D14 | A short sidebar. | Changed to six items, see §4 |
+| D14 | A short sidebar. | Seven items; Tools replaces Conversation only after Bot navigation is accepted, see §4 |
 | D15 | The pixel office stays on Progress. | In force. Building and room are redrawn (§7). Boss commands go to the orchestrator through the mailbox |
-| D16, D17 | Worktree, CLI, tools, rules and tests pages are deleted. | In force |
+| D16, D17 | Worktree, CLI, tools, rules and tests pages are deleted. | Tools is restored by #4778; the other pages stay deleted. |
 | D18 | "Ask agent to fix" opens an environment chat drawer. | In force. The chat runs on a restricted `claude` subprocess, not OAR |
 
 ## 4. Shell
 
-- **Sidebar.** Six items in this order, no groups: 首页, 对话, 进度, 架构, 文档, 环境. 对话 shows a badge with the number of waits on the owner, from the same read as Home. While one repository has not reported its count, the badge shows the known waits with a plus (「2+」).
+- **Sidebar.** Seven items in this order, no groups: 首页, 白板, 对话, 进度, 架构, 文档, 环境. Tools is a separate address reached through Environment until Bot navigation replaces 对话 with 工具, keeping seven items. 对话 shows a badge with the number of waits on the owner, from the same read as Home. While one repository has not reported its count, the badge shows the known waits with a plus (「2+」).
 - **Repository list.** Under the items, one row for each registered repository: its name and one short state (「1 等你」, 「2 在跑」, 「3 在线」, 「空闲」, 「卡住 1」, 「过期」). A repository without a report has no words on its row. The repositories that wait on the owner come first, the others keep the registry order. The list scrolls, and from nine repositories a search field takes the place of its heading. A press opens that repository: on 对话, 架构, 文档 and Pages the page stays open, on the other pages its Progress room opens. The list replaces the title bar repository switch. In the collapsed sidebar one button opens the sidebar again.
 - **Footer.** One status line in words (「一切正常」 or the first problem) and the version, then the language and theme controls. A press on a problem opens the page that has the way out of it.
 - **Title bar.** The page name and, for a repository page, the repository name. Page actions sit at the right end.
@@ -178,9 +178,9 @@ Data: the setup snapshot (`SetupSnapshotV2`), runtime detection, seats and the B
 
 1. **Header.** 「本机 agent 工作环境」, the time of the last check, and the drawer toggle (「环境对话」 / 「收起对话」). One sentence: 「3 项要修，1 项已经交给 agent」. A warning is a reminder: it does not count as 「要修」, and it has its own card, 「提醒」. The page has no 「重新检查」: the title bar's 「刷新」 reads again, and a first check that still runs fills the page when it ends.
 2. **要修的.** One row per problem: what is wrong, in plain words. The technical title and the detail of the check are in 「详情」. The one action is 「让 agent 修」. It opens the drawer with the message filled in. A check that no agent can take shows its command to copy. A row whose recheck passed shows 「复查通过」 and leaves the count.
-3. **运行时.** One card per host CLI (Claude CLI, Codex CLI, Pi, Antigravity): state badge, version and hooks on separate lines, the review choice and the 「启用」 switch. An installed CLI that nobody set up shows 「没有接入」, not 「没装」. Sign-in, wake, mail and MCP per runtime have no source yet (§10); one line says so.
+3. **运行时.** One card per host CLI (Claude CLI, Codex CLI, Pi, Antigravity): state badge, version and hooks on separate lines, the review choice and the 「启用」 switch. An installed CLI that nobody set up shows 「没有接入」, not 「没装」. Sign-in, wake and mail per runtime have no source yet (§10); the Tools page observes configured MCP metadata, not live connectivity.
 4. **席位与模型.** Orchestrator, workers, gatekeeper, each in one line. 「修改」 opens the seat settings.
-5. **技能、hooks 和通知.** Skills, hooks, MCP and notifications: one row each with a status dot. A row opens its own settings area with a way back. The repository settings open the same way from the row after this card.
+5. **Hooks and notifications.** One row each with a status dot; the separate Tools page has a neutral navigation link and no duplicate repair list. A row opens its own settings area with a way back. The repository settings open the same way from the row after this card.
 6. **可回收.** One line: the size, what it is, and a command to copy. A clean needs the selected ids and their digest (`rh worktrees clean --ids … --expected-digest …`), so the page offers `rh worktrees list` until the model carries that complete command.
 
 ### Environment chat drawer
@@ -199,7 +199,8 @@ The static views in this change render from small view models. Each live source 
 | --- | --- | --- | --- |
 | `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) for the waits, the seats, the repository states and the next check. Dev Activity for 今天合并, 最近合并, the pull request titles and the 「doing」 line. The question cards of the Operator for the choices. `home-live.ts` joins them | Worker tiles, running-worker count (the BBS counts active seats), stuck count, child progress of a parent, plan reviews |
 | `OfficeView` | `desktop/app/features/board/office-view.ts`, live mapping in `office-live.ts` | Parents, seats, the parent board, question cards and `BbsHomeV1`. The conversation read gives the plan of one desk after a press on it | The time of a wake, the lines of the mailbox, plan reviews that wait on the owner, batch capacity |
-| `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats, Bot access | Per host: sign-in state, wake method and latency (from the A0 host matrix), how it reads mail, its MCP servers. The size of the reclaimable worktrees |
+| `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats, Bot access | Per host: sign-in state, wake method and latency (from the A0 host matrix), how it reads mail. The size of the reclaimable worktrees |
+| Tools | `desktop/app/features/tools/ToolsPage.tsx` | Existing `SetupSnapshotV2`: managed skill matrix, standard global other skills, Claude plugin IDs/versions and Codex/Pi/Antigravity configured MCP IDs/optional DNS hostnames | Effective project scope, connected/account status, native validation, source/version for other providers, plugin child relationships; no claims until observed |
 | Thread list | `desktop/app/features/conversation/thread-list.ts` | The conversation read (host session logs), the board seat in the terminal of the thread for the state and the PR, the parent boards for the titles, the question cards, the pages, Dev Activity for the CI state. `thread-facts.ts` reads them. The mailbox record gives the thread that a worker report quotes; the conversation read carries it | Message times, a pin, 「总控已读」, the words of a worker report, a route for a message to a worker |
 
 `homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess. A total is known only when every repository on the page is fresh and measured its own count; otherwise the total is unknown and the status sentence says so. A repository is idle only when its waits and its work are both measured as zero; unmeasured counts show 「还没报上来」.

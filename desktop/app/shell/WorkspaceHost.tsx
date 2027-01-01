@@ -9,6 +9,7 @@ import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DirectionView } from "../features/direction/DirectionView";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
+import { ToolsPage } from "../features/tools/ToolsPage";
 import { HomePage } from "../features/home/HomePage";
 import type { ThreadFacts } from "../features/conversation/thread-facts";
 import type { HomeView } from "../features/home/home-view";
@@ -33,24 +34,25 @@ export interface WorkspaceHostProps {
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
+  const setupWorkspace = computed(() => workspace() === "environment" || workspace() === "tools");
   const setupLoader = createSnapshotLoader((sig) => fetchSetupSnapshot(props.origin!, sig));
 
   effect(() => {
     const o = props.origin;
-    const ws = workspace();
+    const active = setupWorkspace();
     props.store.refreshTick();
     if (!o) {
       setupLoader.reset();
       return;
     }
     // The key is the service, so a refresh keeps the shown snapshot until the new one arrives.
-    if (ws === "environment") void setupLoader.load(o);
+    if (active) void setupLoader.load(o);
   });
 
   // The first setup check runs in the background for some seconds: the page reads again until it ends.
   effect(() => {
     const o = props.origin;
-    if (!o || workspace() !== "environment" || setupLoader.refreshing()) return;
+    if (!o || !setupWorkspace() || setupLoader.refreshing()) return;
     if (setupLoader.data()?.reason !== "collection_pending") return;
     const timer = setTimeout(() => void setupLoader.load(o), PENDING_READ_MS);
     return () => clearTimeout(timer);
@@ -134,8 +136,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
-      <If when={workspace() === "environment"}>
+      <If when={setupWorkspace()}>
         <EnvironmentPage
+          visible={workspace() === "environment"}
           snapshot={setupLoader.data()}
           loading={setupPending()}
           failedReason={setupFailedReason()}
@@ -144,6 +147,17 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           staleRegistrations={props.store.staleRegistrations()}
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
+          onOpenTools={() => props.store.navigate({ workspace: "tools", module: null, item: null })}
+        />
+      </If>
+
+      <If when={workspace() === "tools"}>
+        <ToolsPage
+          snapshot={setupLoader.data()}
+          loading={setupPending()}
+          failedReason={setupFailedReason()}
+          refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
+          onOpenEnvironment={() => props.store.navigate({ workspace: "environment", module: null, item: null })}
         />
       </If>
 

@@ -11,11 +11,10 @@ import type { SetupCheck, SetupHost, SetupHostFacts, SetupSnapshotV2 } from "@rh
 import type { StatusTone } from "../../components/StatusMark";
 import { t } from "../../i18n";
 import type { BotAccessState } from "../bots/bots-api";
-import { skillAbnormal } from "../setup/setup-api";
 import type { WorkerFamily } from "../home/home-view";
 
 /** The settings areas that open from a row of the overview. */
-export type EnvironmentDetail = "seats" | "skills" | "hooks" | "notify" | "repository";
+export type EnvironmentDetail = "seats" | "hooks" | "notify" | "repository";
 
 /** One line of the overview. A null `tone` has no state to show. */
 export interface EnvironmentRow {
@@ -140,17 +139,6 @@ export function seatRows(
   ];
 }
 
-function skillsRow(setup: SetupSnapshotV2 | null): EnvironmentRow {
-  const row = (tone: StatusTone, value: string): EnvironmentRow => ({
-    id: "skills", tone, label: t("console.env.skills"), value, detail: "skills",
-  });
-  if (setup === null || setup.skills.length === 0) return row("muted", t("console.env.notRead"));
-  const abnormal = setup.skills.filter(skillAbnormal).length;
-  return abnormal === 0
-    ? row("success", t("console.env.skills.ok", { count: setup.skills.length }))
-    : row("warning", t("console.env.skills.differ", { count: abnormal }));
-}
-
 function hooksRow(setup: SetupSnapshotV2 | null): EnvironmentRow {
   const row = (tone: StatusTone, value: string): EnvironmentRow => ({
     id: "hooks", tone, label: t("console.env.hooks"), value, detail: "hooks",
@@ -187,7 +175,7 @@ function accessRows(access: BotAccessState): readonly EnvironmentRow[] {
   ];
 }
 
-/** Skills, hooks and notifications, one line each. A value that no read gave says so. */
+/** Hooks and notifications, one line each. A value that no read gave says so. */
 export function extraRows(setup: SetupSnapshotV2 | null, access: BotAccessState): readonly EnvironmentRow[] {
-  return [skillsRow(setup), hooksRow(setup), ...accessRows(access)];
+  return [hooksRow(setup), ...accessRows(access)];
 }

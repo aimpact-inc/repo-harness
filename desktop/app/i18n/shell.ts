@@ -33,6 +33,7 @@ export const en = {
   'nav.pages': 'Pages',
 
   'nav.environment': 'Environment',
+  'nav.tools': 'Tools',
   'environment.repository': 'Repository',
   'environment.reclaimableSpace': 'Reclaimable space',
 
@@ -115,6 +116,7 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'nav.pages': '作品',
 
   'nav.environment': '环境',
+  'nav.tools': '工具',
   'environment.repository': '仓库设置',
   'environment.reclaimableSpace': '可回收空间',
 
