@@ -137,8 +137,7 @@ function list<T>(value: unknown, what: string, read: (item: unknown, at: number)
 
 function decodeTheme(value: unknown, at: number): TriageThemeV1 {
   const row = keys(value, ['key', 'theme', 'name', 'prevention_rule', 'why', 'correction_sources', 'seen', 'enforced_by', 'promoted', 'lines'], `themes[${at}]`);
-  // The key grammar is the ledger contract that `LedgerEnforcement` checks (#2815).
-  // A second grammar here would make two authorities for one value.
+  // The lesson theme key is supplied by maintenance triage; do not invent another key grammar.
   return {
     key: text(row.key, `themes[${at}].key`),
     theme: text(row.theme, `themes[${at}].theme`),

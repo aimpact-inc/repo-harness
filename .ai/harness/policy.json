@@ -26,13 +26,6 @@
     "i3_paths": []
   },
   "rules": {
-    "TestBudget": {
-      "enabled": true,
-      "ratio_cap": 2,
-      "file_cap": 1,
-      "test_paths": ["tests"],
-      "product_paths": ["src", "scripts"]
-    },
     "CodeBoundaries": {
       "enabled": true,
       "pure_roots": ["src/core"],

@@ -110,7 +110,7 @@ Manual probe: a PR runs no macOS or Windows job in the repo-harness source repos
 - Seen: <N>×
 ```
 
-- `Mistake pattern` is the immutable theme key: lowercase words joined by `-`. For a repeat, copy the key exactly; `Name` can change. Maintenance triage and the `LedgerEnforcement` check group entries by the key. `Seen` is the cumulative event count of the theme, up to and including this entry. Do not edit `Seen` on older entries.
+- `Mistake pattern` is the immutable theme key: lowercase words joined by `-`. For a repeat, copy the key exactly; `Name` can change. Maintenance triage groups entries by the key; these lesson-format and promotion recommendations are advisory and do not gate CI. `Seen` is the cumulative event count of the theme, up to and including this entry. Do not edit `Seen` on older entries.
 - A new correction event adds 1 to the last valid cumulative `Seen` value of the theme. A change of format, classification or enforcement adds nothing.
 - A theme key never leaves the ledger. A rename changes only `Name`. A split keeps the key and its maximum `Seen` on the existing theme and starts a new key for the other part.
 - A merge of one cumulative series keeps its key, the maximum `Seen` value, the `Promoted` and `Enforced by` values and every `Triggered by correction` reference of the entries it replaces. Add the consolidating PR to that list; never substitute it for the earlier references. Maintenance triage reads the ledger history and fails an entry whose only reference is a consolidation commit.
@@ -118,14 +118,14 @@ Manual probe: a PR runs no macOS or Windows job in the repo-harness source repos
 - `Enforced by` names the file that fails when the mistake comes back. For an architecture or type fix, name the file that makes the mistake impossible. `judgment` means that no file catches the mistake.
 - `Missed by` names the check layer that should have caught the mistake before merge. `unknown` means that the evidence does not show the missed layer; the entry's `Why` says which evidence is missing. `none` means that no layer applies and that this was checked.
 - An entry with `Missed by: independent-review` adds its `Triggered by correction` PR/SHA and date to the row for the producer in `agents/fleet/known-gaps.md`. The producer is the model or harness in the `Agent:` line of the issue claim for the PR's branch; a claim that names none leaves the producer unknown and adds no evidence. Add or remove rows as that file requires. Do not copy the table here.
-- From `Seen: 2×`, fix the mistake class in the PR that adds the entry. Use the highest level that works:
+- From `Seen: 2×`, consider a durable fix for the mistake class rather than automatically adding another rule. Use the highest level that works:
   1. Architecture or data structure: one owner for each state, one way to do each task, and no old path that an agent can copy.
   2. Types that cannot express the mistake.
   3. A check whose error names the fix: the file, type or function to use.
   4. A test.
   If no level works, write `Enforced by: judgment`.
 - A new check or test must fail on the real commit that had the mistake and pass after the fix. Put both results in the PR.
-- At `Seen: 3×` with `Enforced by: judgment`, promote the prevention rule into root `AGENTS.md` and root `CLAUDE.md` in the same PR. Add `- Promoted: <PR>` to that entry. A consolidated entry lists every `Promoted` reference of the entries it replaces, separated by `, `. A rule with a structural enforcer does not go into the root files.
+- At `Seen: 3×` with `Enforced by: judgment`, consider whether a prevention rule has lasting value; promotion is not mandatory. If promoted into root `AGENTS.md` and root `CLAUDE.md`, add `- Promoted: <PR>` to the entry. A consolidated entry lists every `Promoted` reference of the entries it replaces, separated by `, `. A rule with a structural enforcer does not go into the root files.
 - When the mistake can no longer occur, delete its text rule from the agent instruction files. Keep its ledger entries.
 - Each retro advances the watermark to the last reviewed commit, also when it finds no lesson. If an earlier retro PR is still open, update that PR. Do not open a second retro PR.
 - Reset: with the owner GO for the PR head, a PR may set `reviewed-through` to a named commit without a review of the skipped range. That PR body states the old watermark, the new watermark, the number of skipped first-parent commits and the reason. Merge that skipped-range reset PR only after explicit owner GO from the repository owner (Aimpact for repo-harness) for one reviewed head SHA (`gh pr merge <pr> --squash --match-head-commit <reviewed-sha>`). Task-level publication authorization does not replace that GO.

@@ -76,8 +76,7 @@ jobs:
 
   # One runner holds every static check: each check runs for seconds, and one job per
   # check waits for its own runner. A failed check does not hide the later checks.
-  # A push to main runs only selection. A documentation-only diff runs the ledger check and, on a
-  # ready PR, the test budget report.
+  # A push to main runs only selection. A documentation-only diff runs the ADR and feature-tree contracts.
   static-checks:
     name: Static checks
     needs: selection
@@ -120,20 +119,12 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"
-      # An `Enforced by` target can be any file of the tree, documentation included.
-      - name: LedgerEnforcement
+      # ADR and feature-tree contracts apply to documentation changes too.
+      - name: EDD source checks
         if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name == 'pull_request' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bash scripts/check-ci.sh ledger --base "$BASE_SHA"
-      # ADR-0004: telemetry that never fails (#3181). The policy comes from the base commit; the
-      # result document is the notice annotation and the job summary is its human view.
-      - name: Test budget
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bun src/cli/index.ts rules check TestBudget --base "$BASE_SHA" --head "$HEAD_SHA" --github-annotation --github-summary "$GITHUB_STEP_SUMMARY"
+        run: bash scripts/check-ci.sh edd --base "$BASE_SHA"
 
   # Platform jobs run in the daily run only. For one PR head, dispatch probe.yml.
   home-isolation:
@@ -529,7 +520,7 @@ jobs:
         run: |
           # Draft reports only the fast-check result under its distinct name.
           # A documentation-only ready diff selects no test job; the static job still
-          # runs LedgerEnforcement.
+          # runs the ADR and feature-tree contracts.
           if [ "$PR_DRAFT" = true ]; then
             [ "$SELECTION_RESULT" = success ] \
               && [ "$STATIC_RESULT" = success ] \

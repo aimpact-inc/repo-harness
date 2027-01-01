@@ -40,7 +40,6 @@ export const WORKFLOW_POLICY_KEYS = {
   minimum_harness_version: true,
   review: { i3_paths: true },
   rules: {
-    TestBudget: { enabled: true, ratio_cap: true, file_cap: true, test_paths: true, product_paths: true },
     CommentHygiene: { enabled: true, max_block_lines: true },
     CodeBoundaries: {
       enabled: true,

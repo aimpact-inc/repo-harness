@@ -1412,8 +1412,8 @@ describe('required-check coverage reads', () => {
   });
 });
 
-describe('TestBudget telemetry', () => {
-  test('an enabled rule reads no Test budget result and blocks nothing', () => {
+describe('Retired advisory policy', () => {
+  test('the old TestBudget policy key is inert and reads no retired result', () => {
     const calls: string[][] = [];
     const source = fakeGh({ requiredBucket: 'pass', policy: JSON.stringify({ rules: { TestBudget: {
       enabled: true, ratio_cap: 2, file_cap: 1, test_paths: ['tests'], product_paths: ['src'] } } }) });

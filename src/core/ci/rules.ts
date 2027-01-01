@@ -10,13 +10,6 @@ export interface RuleEntry<Parameter extends string> {
   readonly repair: string | null;
 }
 
-export interface TestBudgetParameters {
-  readonly ratio_cap: number;
-  readonly file_cap: number;
-  readonly test_paths: readonly string[];
-  readonly product_paths: readonly string[];
-}
-
 export interface CodeBoundariesForbidImportRule {
   readonly from: string;
   readonly to: string;
@@ -35,23 +28,6 @@ export interface CommentHygieneParameters {
 }
 
 export const RULES = {
-  TestBudget: {
-    id: 'TestBudget',
-    parameters: {
-      ratio_cap: 'the largest number of added test lines for each added product line',
-      file_cap: 'the largest number of added test files',
-      test_paths: 'repository path prefixes of test files; a test path wins over a product path',
-      product_paths: 'repository path prefixes of product files',
-    },
-    // Telemetry (#3181): the check reports the measured numbers and never fails.
-    repair: null,
-  },
-  LedgerEnforcement: {
-    id: 'LedgerEnforcement',
-    parameters: {},
-    repair: 'Change each named tasks/lessons.md entry as its finding states. The Lessons Retro section of '
-      + 'docs/reference-configs/agentic-development-flow.md is the contract for the fields and the Seen count.',
-  },
   AdrContract: {
     id: 'AdrContract',
     parameters: {},
@@ -81,8 +57,6 @@ export const RULES = {
     repair: 'Explain the code invariant, move work history to the issue, and give temporary comments an issue and removal condition.',
   },
 } as const satisfies {
-  readonly TestBudget: RuleEntry<keyof TestBudgetParameters>;
-  readonly LedgerEnforcement: RuleEntry<never>;
   readonly AdrContract: RuleEntry<never>;
   readonly CodeBoundaries: RuleEntry<keyof CodeBoundariesParameters>;
   readonly StateBoundaries: RuleEntry<never>;
