@@ -85,8 +85,7 @@ check its manual before choosing an operation.
   bounded test with its own acceptance and result receipt as a separate action.
   An RH purpose restriction is not an OS sandbox. Do not expand it into generic
   remote worker dispatch or project access.
-- `capacity.allowed_machine_aliases` only controls which existing machine
-  observations RH publishes. Connected does not establish remote runtime,
+- Connected machines do not establish remote runtime,
   quota, free slots, CI runner readiness, or the permitted direction. Keep
   unreadable and unmeasured facts unknown. Connection loss or missing output
   cannot prove non-execution; reconcile the task and its actual receipt before
