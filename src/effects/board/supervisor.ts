@@ -13,6 +13,8 @@ import type { SupervisorClock } from './supervisor-clock';
 
 export interface SupervisorWatch {
   readonly repositoryId: number;
+  /** Registration verified at Supervisor admission; never taken from a user-provided selector. */
+  readonly registrationId?: string;
   readonly repoRoot: string;
   readonly parent: number;
   readonly deliver: boolean;
@@ -169,29 +171,32 @@ export function createBoardSupervisor(compose: (
     // A sibling window can finish its notifications first. Serialize the local snapshot and commit together.
     const onDeadline = async (nextCheckMs: number | null) => {
       const entry = pending;
-      if (observer && runtime) {
+      if (runtime && (observer || (scope.registrationId && runtime.observePmWork))) {
         await repository.publish(async () => {
-          if (signal.aborted || !observer) return;
+          if (signal.aborted) return;
           if (!entry || entry.board !== state.latest) {
-            observer.markStale();
+            observer?.markStale();
             report('supervisor_observation_missing');
             return;
           }
-          try {
-            const { repository_id, board, facts } = entry;
-            await observer.publish({
-              repository_id, operator_repository_id: observer.operator_repository_id, parent, board, facts,
-              freshness: 'fresh', next_check_at: nextCheckMs === null ? null : new Date(nextCheckMs).toISOString(),
-              counts: runtime.readBbsCounts(repository_id), questions: repositoryQuestions(runtime.env, repository_id),
-            });
-            if (!signal.aborted && runtime.observePmWork) {
-              // A PM source observation must not fail or stale the existing Board publication.
-              try { await runtime.observePmWork(observer.operator_repository_id, repository_id, repoRoot, board, signal); }
-              catch { report('supervisor_pm_work_observation_failed'); }
+          const { repository_id, board, facts } = entry;
+          if (observer) {
+            try {
+              await observer.publish({
+                repository_id, operator_repository_id: observer.operator_repository_id, parent, board, facts,
+                freshness: 'fresh', next_check_at: nextCheckMs === null ? null : new Date(nextCheckMs).toISOString(),
+                counts: runtime.readBbsCounts(repository_id), questions: repositoryQuestions(runtime.env, repository_id),
+              });
+            } catch {
+              observer.markStale();
+              report('supervisor_observation_publish_failed');
             }
-          } catch {
-            observer.markStale();
-            report('supervisor_observation_publish_failed');
+          }
+          // BBS is a display projection, not the PM source of truth. The mailbox independently revalidates registration and current assignment.
+          const registration = scope.registrationId ?? observer?.operator_repository_id;
+          if (!signal.aborted && registration && runtime.observePmWork) {
+            try { await runtime.observePmWork(registration, repository_id, repoRoot, board, signal); }
+            catch { report('supervisor_pm_work_observation_failed'); }
           }
         });
       }

@@ -321,6 +321,7 @@ ${body}`, quotes: [] };
         ...(continuation&&{continuation,verify_continuation:readContinuation}),
         github: () => callable() ? project.github : null,
         docs: () => callable() ? docs : { state: 'unavailable', reason: 'docs_pending' },
+        features: () => callable() ? feature : { state: 'unavailable', reason: 'direction_pending' },
         seen: () => seen, saw: text => { seen = text; }, source: () => callable() ? queuedGoal !== null ? 'goal' : queuedNote !== null ? 'note' : queuedWork !== null ? 'work' : queuedMail !== null ? 'mail' : 'typed' : null,
         changed: change => changes.push(change), home: requireHome(env), ports: scopedPorts,
         turns: () => turns, acted: () => {}, // Ownership lives in current Board/assignment state, not chat.
@@ -333,8 +334,8 @@ ${body}`, quotes: [] };
           void pending.catch(() => {}).finally(() => writes.delete(pending));
           return pending;
         },
-      }).filter(tool => queuedGoal !== null ? ['read_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide'].includes(tool.name)
-        : (queuedNote === null && queuedWork === null && queuedMail === null) || ['read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide',...(continuation?['review_pull_request','merge_pull_request']:[])].includes(tool.name)).map((tool): HostTool => {
+      }).filter(tool => queuedGoal !== null ? ['read_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture'].includes(tool.name)
+        : (queuedNote === null && queuedWork === null && queuedMail === null) || ['read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture',...(continuation?['review_pull_request','merge_pull_request']:[])].includes(tool.name)).map((tool): HostTool => {
         if (tool.name !== 'change_board') return tool;
         // An attempted but rejected canonical write is not evidence of no-change.
         return { ...tool, handler: async (input, call) => {

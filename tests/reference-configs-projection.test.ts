@@ -4,6 +4,8 @@ import { join } from "path";
 import { renderHazardRegion, renderHighListRegion, renderHookRoutesRegion } from "../scripts/sync-reference-configs";
 import { checkSpan } from "../scripts/check-cli-manifest";
 import { buildProgram } from "../src/cli/index";
+import { listRuntimeDocs } from "../src/cli/commands/docs";
+import { PM_GUIDE_INDEX } from "../src/core/operator/pm-chat";
 import { REVIEW_HAZARDS, REVIEW_HIGH_LIST } from "../src/core/board/acceptance-gate/hazards";
 import { ROUTES, routesForHost } from "../src/cli/hook/route-registry";
 
@@ -26,6 +28,15 @@ describe("canonical reference configs", () => {
     const packed = pkg.files.filter(path => path.startsWith("docs/reference-configs/")).map(path => path.slice("docs/reference-configs/".length)).sort();
     expect(packed).toEqual(canonical);
     for (const name of docsOnly) expect(existsSync(join(SOURCE_DIR, name))).toBe(true);
+  });
+
+  test("every progressive PM guide is an existing packaged runtime reference", () => {
+    const docs = listRuntimeDocs();
+    for (const id of Object.keys(PM_GUIDE_INDEX)) {
+      const doc = docs.find(item => item.id === id);
+      expect(doc?.path).toBe(join(SOURCE_DIR, `${id}.md`));
+      expect(readFileSync(doc!.path, "utf8").trim().length).toBeGreaterThan(0);
+    }
   });
 
   // #1227 retired these six duplicated flow documents.

@@ -35,7 +35,7 @@ export const pmChatPath = (repositoryId: string) => `/api/v1/repositories/${enco
 export const whiteboardGoalPath = (repositoryId: string) => `/api/v1/repositories/${encodeURIComponent(repositoryId)}/direction/goal`;
 
 export const PM_CHAT_TOOLS = [
-  'read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide',
+  'read_board', 'change_board', 'read_issue', 'search_issues', 'list_documents', 'read_document', 'read_guide', 'read_architecture',
   'create_issue', 'change_issue', 'dispatch_issue', 'stop_work', 'review_pull_request', 'merge_pull_request',
 ] as const;
 
@@ -286,7 +286,7 @@ export function pmContextSourceIndex(input: {
       : `Feature tree: docs/feature-tree.yaml (cached observation ${tree.collected_at}); root needs: ${top || 'none recorded'}${needs.length > 12 ? `; ${needs.length - 12} more` : ''}. Read the source for full scenarios.`,
     docs === null
       ? `Committed documents: unavailable (${documents.state === 'unavailable' ? documents.reason : 'repository mismatch'}).`
-      : `Committed documents: ${docs.commit} (${publicPmText(docs.ref)}; cached observation ${docs.collected_at}). Use list_documents and read_document for relevant ADRs, architecture and instructions.`,
+      : `Committed documents: ${docs.commit} (${publicPmText(docs.ref)}; cached observation ${docs.collected_at}). Use list_documents and read_document for relevant ADRs and instructions. Use read_architecture for the committed model; it reports its own revision.`,
   ].join('\n') };
 }
 

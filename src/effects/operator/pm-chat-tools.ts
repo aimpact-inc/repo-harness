@@ -22,6 +22,8 @@ import { pmDispatchTools, type PmDispatchContext } from './pm-dispatch-tools';
 import { boardLines, type WhiteboardStore } from './whiteboard-store';
 import { runOperatorWrite } from './write-run';
 import { pmToolReference, pmToolTarget } from './pm-tool-audit';
+import { ARCHITECTURE_CAPABILITY_ID, ARCHITECTURE_FAILURES, decodeArchitectureModuleDetail, decodeArchitectureModuleIndex, type ArchitectureRequest } from '../../core/operator/architecture';
+import { readOperatorTaskProcess } from './supervised-read-process';
 
 /**
  * The tools of one PM chat session. The PM reads the issues, the pull requests
@@ -36,7 +38,7 @@ const SEARCH_RESULTS = 20;
 /** An entry whose only source is this conversation links to the public report of its change. */
 const REPORT_LINK = '{report}';
 
-export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'ports' | 'turns' | 'acted' | 'continuation' | 'verify_continuation'> {
+export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'ports' | 'turns' | 'acted' | 'continuation' | 'verify_continuation' | 'features'> {
   readonly repository_id: string;
   readonly repository_database_id?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -354,9 +356,37 @@ export function pmChatTools(context: PmChatToolContext): readonly HostTool[] {
     },
   };
 
+  const readArchitecture: HostTool = {
+    name: 'read_architecture',
+    description: 'Read the current registered project’s committed ArchContext module index, or one exact capability ID with responsibilities, flows and ADR links. The response names the independently observed local HEAD revision. No project path or command input.',
+    inputSchema: toolInput({ capability_id: { type: 'string', description: 'Omit for the module index; otherwise an exact capability ID from that index.' } }, []),
+    handler: async ({ capability_id }, { signal }) => {
+      if (capability_id !== undefined && (typeof capability_id !== 'string' || capability_id.length > 160 || !ARCHITECTURE_CAPABILITY_ID.test(capability_id))) return refuse('invalid_input');
+      if (github() === null) return refuse('github_unknown');
+      const request: ArchitectureRequest = capability_id === undefined
+        ? { kind:'architecture_modules', repository_id:context.repository_id }
+        : { kind:'architecture_module', repository_id:context.repository_id, capability_id:capability_id as string };
+      try {
+        const snapshot = await readOperatorTaskProcess({ env:context.env, kind:'architecture', request, failures:ARCHITECTURE_FAILURES,
+          signal:AbortSignal.any([signal,AbortSignal.timeout(20_000)]), decode:(value, req) => {
+            if (req.kind === 'architecture_modules') return decodeArchitectureModuleIndex(value);
+            if (req.kind !== 'architecture_module') throw new Error('identity');
+            const detail = decodeArchitectureModuleDetail(value);
+            if (detail.module.id !== req.capability_id) throw new Error('identity');
+            return detail;
+          } });
+        if (signal.aborted || github() === null) return refuse('github_unknown');
+        const docs = context.docs();
+        const ref = docs.state === 'ready' ? docs.tree.commit : null;
+        return readable(answer({ source:'local_committed_head', commit:snapshot.commit, documents_commit:ref,
+          same_documents_revision:ref === null ? null : ref === snapshot.commit, model:snapshot }));
+      } catch { return refuse('architecture_unavailable', 'The committed model could not be verified.'); }
+    },
+  };
+
   const tools: readonly (HostTool & { readonly name: typeof PM_CHAT_TOOLS[number] })[] = [
     { ...readBoard, name: 'read_board' }, { ...audited(changeBoard), name: 'change_board' }, { ...readIssue, name: 'read_issue' },
-    { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' }, { ...readGuide, name: 'read_guide' },
+    { ...searchIssues, name: 'search_issues' }, { ...listDocuments, name: 'list_documents' }, { ...readDocument, name: 'read_document' }, { ...readGuide, name: 'read_guide' }, { ...readArchitecture, name: 'read_architecture' },
     ...pmDispatchTools({
       ...context, github, get, write: trackedWrite, ports, runtime_observed: runtimeObserved, runtime_none: runtimeNone,
       acted: action => { reference(action.url); context.acted(action); },

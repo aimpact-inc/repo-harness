@@ -10,12 +10,14 @@ import { randomUUID } from 'node:crypto';
 
 import { BOARD_TEXT } from '../../desktop/app/features/direction/direction-board.fixture';
 import type { DirectionSnapshotV1 } from '../../src/core/operator/direction';
+import type { FeatureTreeCache } from '../../src/effects/operator/feature-tree-collector';
 import { type PmChatSource, type PmChatTurnV1 } from '../../src/core/operator/pm-chat';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
 import { directPmTools } from '../helpers/direct-pm-tools';
 import { readPmToolEffects } from '../../src/effects/operator/pm-tool-audit';
 import { createWhiteboardStore } from '../../src/effects/operator/whiteboard-store';
-import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
+import { MODULE_ID, fixtureGit, moduleRepository } from '../helpers/module-repository';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -41,7 +43,7 @@ async function start() {
   const issues = new Map<number, Item>([item(5), item(7, { parent: 5, body: 'Goal: notes.\r\nThe note stays.', labels: ['bug', 'tier:low'] }), item(8, { parent: 5 }), item(41, { labels: ['whiteboard'] }), item(12)]);
   const pulls = new Map<number, Pull>([[12, { state: 'open', merged: false, head: HEAD, body: 'Closes #7' }]]);
   const mailbox=new MailboxStore(':memory:');cleanups.push(()=>mailbox.close());
-  const world = { continuation:null as PmContinuation|null,continuationCurrent:true,pmMerges:[] as PmContinuation[],issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as PmWorkerNotice[], ended: new Set<string>(), stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
+  const world = { features: { state: 'unavailable', reason: 'tree_missing' } as FeatureTreeCache, labels: new Set<string>(), labelsReadable: true, omitFeatureOnCreate: false, continuation:null as PmContinuation|null,continuationCurrent:true,pmMerges:[] as PmContinuation[],issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as PmWorkerNotice[], ended: new Set<string>(), stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
   const post = (number: number, body: string, association = 'OWNER') => {
     const own = issues.get(number)!;
     const url = `${REPO}/issues/${number}#issuecomment-${number}${own.comments.length + 1}`;
@@ -60,6 +62,12 @@ async function start() {
     const reply = (value: unknown) => ({ ok: true as const, stdout: JSON.stringify(value) });
     const [, number, rest] = /^repos\/owner\/repo\/(?:issues|pulls)\/(\d+)(.*)$/u.exec(path!) ?? [];
     if (method === 'GET') {
+      if (path!.startsWith('repos/owner/repo/labels')) {
+        if (!world.labelsReadable) return { ok: false, code: 'failed' };
+        if (path!.includes('?')) return reply([...world.labels]);
+        const name = decodeURIComponent(path!.split('/').at(-1)!);
+        return world.labels.has(name) ? reply({ name }) : { ok: false, code: 'failed' };
+      }
       if (path!.includes('/pulls/')) return pulls.has(Number(number)) ? reply(pulls.get(Number(number))) : { ok: false, code: 'failed' };
       const own = issues.get(Number(number));
       if (own === undefined) return { ok: false, code: 'failed' };
@@ -69,8 +77,9 @@ async function start() {
     }
     if (world.refuse !== null && path!.endsWith(world.refuse)) return { ok: false, code: 'failed' };
     const input = JSON.parse(readFileSync(argv[argv.indexOf('--input') + 1]!, 'utf8')) as Record<string, any>;
+    if (path === 'repos/owner/repo/labels') { world.labels.add(input.name); return reply({ name: input.name }); }
     if (path === 'repos/owner/repo/issues') {
-      issues.set(...item(99, { body: input.body, labels: input.labels }));
+      issues.set(...item(99, { body: input.body, labels: world.omitFeatureOnCreate ? input.labels.filter((label:string) => !label.startsWith('feature:')) : input.labels }));
       return reply({ id: 1099, number: 99 });
     }
     if (rest === '/sub_issues') {
@@ -97,7 +106,7 @@ async function start() {
   };
   const turn = async (script:(call:Call)=>Promise<string>, source:PmChatSource='typed', text='Go.', _seen?:number) => {
     const direct=directPmTools({repository_id:id,env,github:()=> 'owner/repo',store,docs:()=>({state:'unavailable',reason:'docs_pending'}),
-      run_process:run,home,ports,...(world.continuation&&{continuation:world.continuation,verify_continuation:async()=>world.continuationCurrent?world.continuation:null})},BOARD_TEXT,source,turns);
+      features:()=>world.features, run_process:run,home,ports,...(world.continuation&&{continuation:world.continuation,verify_continuation:async()=>world.continuationCurrent?world.continuation:null})},BOARD_TEXT,source,turns);
     const reply=await script(async(name,input)=>(await direct.call(name,input)).text);
     const observed:PmChatTurnV1={turn_id:direct.attempt,at:new Date().toISOString(),source,quotes:[],prompt:text,reply,
       state:direct.unknown?'failed':'completed',...(direct.unknown?{effect_status:'unknown' as const}:{}),tool:null,changes:direct.changes,actions:direct.actions};
@@ -174,6 +183,55 @@ test('the PM creates an issue under a parent, and sets its route and tier', asyn
   await h.use('change_issue', { number: 7, route: 'deep', tier: 'high', parent: 99 });
   expect(h.world.issues.get(7)).toMatchObject({ parent: 99, labels: ['bug', 'route:deep', 'tier:high'] });
   expect(h.world.sent).toEqual([]);
+});
+
+test('verified project leaf labels are created and read back, preserve unrelated labels, and carry actual feature evidence into dispatch', async () => {
+  const h = await start();
+  const leaf = { id:'notes', name:'Keep notes', story:null, scenarios:[{ name:'Restore note', given:'A saved note', when:'I return', then:'It is visible' }], excludes:['Release'], cancelled:null, state:'planned' as const, features:[] };
+  h.world.features = { state:'ready', snapshot:{ protocol:1, kind:'operator_feature_tree', repository_id:repoHarnessRepoIdFor(h.home), collected_at:'2026-12-30T00:00:00.000Z', needs:[{ id:'direction', name:'Direction', journey:[], features:[leaf, {...leaf,id:'other',state:'cancelled',cancelled:{reason:'Dropped',look_again:null}}] }] } };
+  const wrong = await h.use('create_issue',{title:'Bad',body:'Goal.',feature_id:'direction'});
+  expect(wrong.said).toContain('feature_unverified'); expect(h.world.issues.has(99)).toBe(false);
+  expect((await h.use('create_issue',{title:'Bad',body:'Goal.',feature_id:'other'})).said).toContain('feature_unverified');
+  h.world.labelsReadable = false;
+  expect((await h.use('create_issue',{title:'Notes',body:'Goal.',feature_id:'notes'})).said).toContain('feature_label_unverified');
+  expect(h.world.issues.has(99)).toBe(false); expect(h.world.labels.size).toBe(0);
+  h.world.labelsReadable = true;
+  const made = await h.use('create_issue',{title:'Notes',body:'Goal.',parent:5,route:'normal',feature_id:'notes'});
+  expect(JSON.parse(made.said)).toMatchObject({created:99});
+  expect(h.world.labels.has('feature:notes')).toBe(true); expect(h.world.issues.get(99)?.labels).toEqual(['route:normal','feature:notes']);
+  h.world.issues.get(7)!.labels.push('feature:previous');
+  await h.use('change_issue',{number:7,feature_id:'notes'});
+  expect(h.world.issues.get(7)?.labels).toEqual(['bug','tier:low','feature:notes']);
+  await h.use('change_issue',{number:7,tier:'medium'});
+  expect(h.world.issues.get(7)?.labels).toEqual(['bug','feature:notes','tier:medium']);
+  await dispatched(h);
+  expect(h.comments(7).at(-1)).toContain('Keep notes (feature:notes');
+  expect(h.comments(7).at(-1)).toContain('Given A saved note, when I return, then It is visible');
+  expect(h.comments(7).at(-1)).toContain('Out of scope: Release');
+  h.world.omitFeatureOnCreate = true;
+  expect(JSON.parse((await h.use('create_issue',{title:'Notes again',body:'Goal.',feature_id:'notes'})).said)).toMatchObject({created:99,incomplete:'The feature label was not confirmed on the new issue.'});
+});
+
+test('PM reads the actual committed model index and one capability through the existing supervised reader', async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(),'pm-architecture-')));
+  const own = realpathSync(moduleRepository()), foreign = realpathSync(moduleRepository({ capabilityId:'capability.other.private' }));
+  cleanups.push(()=>{ for(const path of [home,own,foreign]) rmSync(path,{recursive:true,force:true}); });
+  const env={...process.env,HOME:home,REPO_HARNESS_HOME:home};
+  expect(registerRepoHarnessRepo(own,'manual',{env,requireAdopted:false}).registered).toBe(true);
+  expect(registerRepoHarnessRepo(foreign,'manual',{env,requireAdopted:false}).registered).toBe(true);
+  const id=repoHarnessRepoIdFor(own), commit=fixtureGit(own,['rev-parse','HEAD']);
+  const direct=directPmTools({repository_id:id,env,github:()=> 'owner/repo',home,store:createWhiteboardStore({env,read_github:()=> 'owner/repo'}),
+    docs:()=>({state:'unavailable',reason:'docs_pending'}), ports:{run_rh:async()=>{throw Error('Unexpected command');},notice:async()=>{throw Error('Unexpected notice');}}},BOARD_TEXT,'typed');
+  const list=await direct.call('read_architecture',{repository_id:repoHarnessRepoIdFor(foreign)});
+  expect(list.isError).toBe(false);
+  expect(JSON.parse(list.text)).toMatchObject({source:'local_committed_head',commit,documents_commit:null,same_documents_revision:null,model:{commit,modules:[{id:MODULE_ID}]}});
+  const detail=await direct.call('read_architecture',{capability_id:MODULE_ID});
+  expect(detail.isError).toBe(false);
+  expect(JSON.parse(detail.text)).toMatchObject({commit,model:{module:{id:MODULE_ID,responsibilities:['Keep committed content separate from worktree observations.']}}});
+  expect(detail.text).not.toContain(own); expect(detail.text).not.toContain(foreign);
+  expect((await direct.call('read_architecture',{capability_id:'capability.other.private'})).isError).toBe(true);
+  expect((await direct.call('read_architecture',{capability_id:'../other'})).text).toContain('invalid_input');
+  expect(direct.actions).toEqual([]);
 });
 
 test('a dispatch goes through rh with one issue number, and the instruction is on the issue and in the conversation', async () => {

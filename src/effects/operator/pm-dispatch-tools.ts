@@ -13,6 +13,8 @@ import { seatTurnState } from '../../core/board/seats-dispatch/desk';
 import { isReviewSeat, ROUTING_CLASSES } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { DIRECTION_BOARD_LABEL } from '../../core/operator/direction';
+import { FEATURE_LABEL_PREFIX, featureText, findFeature, type FoundFeature } from '../../core/operator/feature-tree-view';
+import type { FeatureTreeCache } from './feature-tree-collector';
 import type { PM_CHAT_TOOLS, PmChatAction, PmChatSource, PmChatTurnV1 } from '../../core/operator/pm-chat';
 import { renderInstruction, renderIssueChange, type PmStatement } from '../../core/operator/pm-dispatch';
 import {renderIssueNotice,type PmWorkerNotice,type PmWorkerNoticeReceipt} from '../../core/board/pm-worker-notice';
@@ -44,7 +46,9 @@ export interface PmWorkPorts {
 export interface PmDispatchContext {
   readonly github: () => string | null;
   readonly home: string;
+  readonly repository_id: string;
   readonly repository_database_id?: string;
+  readonly features?: () => FeatureTreeCache;
   readonly get: GithubGet;
   readonly write: GithubWrite;
   readonly ports: PmWorkPorts;
@@ -73,7 +77,7 @@ class Refusal extends Error {
   constructor(readonly code: string, readonly detail?: string) { super(code); }
 }
 
-type Name = Exclude<typeof PM_CHAT_TOOLS[number], 'read_board' | 'change_board' | 'read_issue' | 'search_issues' | 'list_documents' | 'read_document'>;
+type Name = Exclude<typeof PM_CHAT_TOOLS[number], 'read_board' | 'change_board' | 'read_issue' | 'search_issues' | 'list_documents' | 'read_document' | 'read_architecture'>;
 
 const TITLE_MAX_CHARS = 256;
 const BODY_MAX_CHARS = 60_000;
@@ -90,7 +94,8 @@ const statementInput = (description: string) => ({ ...toolInput({
 const labelInputs = {
   parent: { type: 'integer', minimum: 1, description: 'The parent issue. Work starts only from an issue that has one.' },
   route: { type: 'string', enum: [...ROUTING_CLASSES], description: 'The class of the work; it selects the agent.' },
-  tier: { type: 'string', enum: [...TIERS], description: 'The risk of the change; it sets the review.' },
+  tier: { type: 'string', enum: [...TIERS], description: 'The risk of the change; it informs review.' },
+  feature_id: { type: 'string', description: 'One existing, non-cancelled leaf ID in the project feature tree for user-visible work. Omit to preserve existing labels or for internal repairs.' },
 };
 
 const line = (value: unknown): string => (typeof value === 'string' && value.trim() !== '' ? value.replace(/\s+/gu, ' ').trim() : invalid());
@@ -205,11 +210,44 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     if ((await issueOf(number, signal)).state !== 'open') throw new Refusal('parent_closed');
   };
 
+  const observedFeature = (id: string): FoundFeature | null => {
+    const tree = context.features?.();
+    if (tree?.state !== 'ready' || tree.snapshot.repository_id !== context.repository_id) return null;
+    const found = findFeature(tree.snapshot.needs, id);
+    return found && 'state' in found.node && found.node.state !== null && found.node.state !== 'cancelled' ? found : null;
+  };
+  const requestedFeature = (value: unknown): string | null => optional(value, value => {
+    if (typeof value !== 'string' || value.length > 42 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value)) invalid('Use an existing leaf feature ID.');
+    if (!observedFeature(value)) throw new Refusal('feature_unverified', 'The current project feature was not verified. Read the feature tree before linking it.');
+    return value;
+  });
   const labelsOf = (input: Readonly<Record<string, unknown>>, before: readonly string[]): readonly string[] => {
     const set = [
       [ROUTE_LABEL_PREFIX, optional(input.route, oneOf(ROUTING_CLASSES))] as const, [TIER_LABEL_PREFIX, optional(input.tier, oneOf(TIERS))] as const,
+      [FEATURE_LABEL_PREFIX, requestedFeature(input.feature_id)] as const,
     ].filter(([, value]) => value !== null);
     return [...before.filter(label => !set.some(([prefix]) => label.startsWith(prefix))), ...set.map(([prefix, value]) => `${prefix}${value}`)];
+  };
+  // GitHub may silently omit an unknown issue label. Verify existence; only a complete successful label listing proves absence.
+  const ensureFeatureLabel = async (input: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
+    const id = requestedFeature(input.feature_id);
+    if (id === null) return;
+    const label = `${FEATURE_LABEL_PREFIX}${id}`;
+    const path = `repos/${name()}/labels/${encodeURIComponent(label)}`;
+    const exists = async () => { const read = await get([path, '--jq', '{name}'], signal); return isRecord(read) && read.name === label; };
+    if (await exists()) return;
+    for (let page = 1; page <= 20; page++) {
+      const names = await get([`repos/${name()}/labels?per_page=100&page=${page}`, '--jq', '[.[].name]'], signal);
+      if (!Array.isArray(names) || names.some(name => typeof name !== 'string')) break;
+      if (names.includes(label)) return;
+      if (names.length < 100) {
+        if (!observedFeature(id)) throw new Refusal('feature_unverified');
+        const result = await write('POST', `repos/${name()}/labels`, { name: label, color: 'ededed', description: 'Product feature in docs/feature-tree.yaml' }, '{name}', signal);
+        if (result !== null && isRecord(result) && result.name === label && await exists()) return;
+        throw new Refusal('feature_label_unverified', 'The label write was not confirmed; read the label before retrying.');
+      }
+    }
+    throw new Refusal('feature_label_unverified', 'The repository label could not be verified.');
   };
 
   /** The parent whose board decides about a pull request: the one of an issue that it closes. */
@@ -238,11 +276,16 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     const labels = labelsOf(input, []);
     const parent = optional(input.parent, id);
     if (parent !== null) await openParent(parent, signal);
+    await ensureFeatureLabel(input, signal);
     const made = await write('POST', `repos/${name()}/issues`, { title, body, labels }, '{id, number}', signal);
     if (!isRecord(made) || typeof made.number !== 'number' || typeof made.id !== 'number') throw new Refusal('write_failed', 'GitHub did not confirm the new issue. Search for it before you try again.');
     const url = itemUrl('issues', made.number);
     context.acted({ kind: 'issue_created', number: made.number, url, text: title, parent, issues: [] });
     if (parent !== null) await setParent(parent, { id: made.id, number: made.number, url, state: 'open', body, labels, parent: null }, signal);
+    if (input.feature_id != null) {
+      const observed = await issueOf(made.number, signal);
+      if (!labels.every(label => observed.labels.includes(label))) return { created: made.number, url, incomplete: 'The feature label was not confirmed on the new issue.' };
+    }
     return { created: made.number, url };
   };
 
@@ -287,6 +330,7 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     let incomplete: string | undefined;
     try {
       if (relabel) {
+        await ensureFeatureLabel(input, signal);
         const result = await write('PATCH', `repos/${name()}/issues/${number}`, { labels }, '{number}', signal);
         const observed = result === null ? null : await issueOf(number, signal);
         if (observed === null || observed.labels.length !== labels.length || labels.some(label => !observed.labels.includes(label))) throw new Refusal('write_failed', 'GitHub did not take the labels.');
@@ -307,8 +351,12 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     const number = id(input.number);
     const done = rows(input.done_when, statement);
     if (done.length === 0) invalid('Say when the work counts as done.');
-    const instruction = publicText(renderInstruction({ goal: statement(input.goal), limits: rows(input.limits, statement), done_when: done, modules: optional(input.modules, value => rows(value, moduleName)) ?? [] }));
-    const { state, parent } = await issueOf(number, signal);
+    const { state, parent, labels } = await issueOf(number, signal);
+    const base = renderInstruction({ goal: statement(input.goal), limits: rows(input.limits, statement), done_when: done, modules: optional(input.modules, value => rows(value, moduleName)) ?? [] });
+    const linked = labels.filter(label => label.startsWith(FEATURE_LABEL_PREFIX));
+    const found = linked.length === 1 ? observedFeature(linked[0]!.slice(FEATURE_LABEL_PREFIX.length)) : null;
+    const featureEvidence = found ? `\n\nFeature tree (observed source; recheck docs/feature-tree.yaml):\n${featureText(found)}` : linked.length ? `\n\nFeature linkage: ${linked.join(', ')} (current feature source unverified; recheck docs/feature-tree.yaml).` : '';
+    const instruction = publicText(base + featureEvidence);
     if (state !== 'open') throw new Refusal('issue_closed');
     if (parent === null) throw new Refusal('no_parent', `#${number} has no parent issue. rh starts work from the board of a parent, so set one with change_issue, or create one for this goal.`);
     const dispatch = ['board', 'dispatch', '--parent', String(parent), '--issues', String(number)];
@@ -481,7 +529,7 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     tool('create_issue', 'Creates an issue in this repository. The body says the goal, the scope, what is out of scope and when it counts as done.', toolInput({
       title: { type: 'string' }, body: { type: 'string', description: 'Markdown. It is as public as the repository.' }, ...labelInputs,
     }, ['title', 'body']), createIssue),
-    tool('change_issue', 'Changes the text of an issue or comments on it, and sets its parent, route and tier. A change of the text posts a comment with the old and the new words. The current exact worker mailbox receives the report reference; pending delivery is explicit and requires actual worker confirmation.', toolInput({
+    tool('change_issue', 'Changes the text of an issue or comments on it, and sets its parent, route, tier and optional feature ID. A change of the text posts a comment with the old and the new words. The current exact worker mailbox receives the report reference; pending delivery is explicit and requires actual worker confirmation.', toolInput({
       number,
       edits: { type: 'array', items: toolInput({ old_text: { type: 'string' }, new_text: { type: 'string' } }, ['old_text', 'new_text']), description: 'Each edit replaces one exact text, which occurs once in the body.' },
       why: { type: 'string', description: 'The reason of the edits, with the link to the decision.' },

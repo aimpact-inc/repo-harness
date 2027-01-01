@@ -13,6 +13,8 @@ layers hold every workflow fact, and each fact has one source. The user-level
 
 ## Flow
 
+For a configured logical PM Bot, the PM is a stable project identity with fresh turns under the Supervisor. The existing seat descriptions below apply to unconfigured legacy coordination; workers still own their individual work.
+
 The GitHub issue and PR hold the task state. The issue holds the scope,
 dependencies, boundaries and acceptance. The PR holds the change, checks,
 risk and rollback. No plan, sprint, contract, review or notes file holds
@@ -33,8 +35,7 @@ Durable product intent lives in `docs/spec.md`. A PRD (`docs/prds/*.prd.md`) and
 its parent issue hold the intent of one batch. The optional
 [whiteboard](whiteboard.md) shows the current direction, assumptions and open
 choices. The optional [feature tree](feature-tree.md), `docs/feature-tree.yaml`,
-shows what the product does for its users. Durable architecture lives in
-`docs/architecture/archimap.html` and the capability pages that it links.
+shows what the product does for its users. Durable architecture lives in the canonical ArchContext model and ADRs; `docs/architecture/archimap.html` is a human-facing projection and may be stale.
 A repeated mistake lives in `tasks/lessons.md`.
 
 An ordinary task records goal, scope, changes, verification, risk and
@@ -58,10 +59,10 @@ advice, not a gate. Any host can fill a seat.
 `rh seats argv <seat>` prints the launch argv of the
 orchestrator, worker and review seats. `agents/fleet/` holds the sub-agent
 roles that a seat may call; the installer projects each role to Claude and
-Codex. For issue-flow, [Review by risk](agentic-development-flow.md#review-by-risk)
+Codex. For legacy issue-flow, [Review by risk](agentic-development-flow.md#review-by-risk)
 and the acceptor SOP (§1 and §2.2) select the Low skip, one cross-family
 review or two parallel reviews. High alone does not require two reviews.
-Each review records `model_relation` in its receipt.
+Each review records `model_relation` in its receipt. A configured PM chooses review by evidence and risk for its exact verified continuation; the native publication verdict, holds and outstanding findings still decide.
 
 ## Tools
 
@@ -77,24 +78,19 @@ Each review records `model_relation` in its receipt.
   that runs the round publishes it with
   `rh review collect --seat <terminal> --pr <n>` from the receipt that a
   read-only review seat prints, or `rh review publish --pr <n> --receipt <path>`
-  for a receipt written outside the seat flow. The merge
-  executor refuses an unresolved review thread that a person started. A
-  thread that a review bot (a GitHub App account) started is advisory.
+  for a receipt written outside the seat flow. The native merge executor checks actual review threads and review-bot evidence; do not infer eligibility from account type.
 - Merge: `rh publication merge` runs only when
   `publication.acceptance_merge` is not `off` on the PR base. Otherwise the
   owner merges.
 - CI: run typecheck and the affected tests on the PR head. Run the full
   suite daily and before a release. A pending main-push run does not block
   the next merge.
-- Architecture: read `docs/architecture/archimap.html` and the linked
-  capability pages. Update the architecture model only for a real
-  responsibility change.
+- Architecture: read the relevant canonical model nodes and ADRs. Use the generated archimap as a human-facing view, not authority. Dispatch model and projection changes only for established work.
 
 ## Boundaries
 
 - Main merge requires current-task authorization, passing checks on the
-  exact head, no unresolved review threads that a person started and a
-  current base. Review bot threads are advisory.
+  exact head, real native review and hold requirements, and a current base.
 - Delete automatically only merged, clean, unowned worktrees and branches.
   Ask the user for every other deletion.
 - Credentials, tokens and secrets (I1) need user approval of the exact change.
