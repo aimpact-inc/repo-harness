@@ -1,4 +1,14 @@
 export const en = {
+  'pm.workers.title': 'Registered workers',
+  'pm.workers.scope': 'Registration does not establish a running or reclaimed session.',
+  'pm.workers.unavailable': 'Worker registrations are unavailable.',
+  'pm.workers.truncated': 'Showing the first 100 registrations.',
+  'pm.workers.none': 'No active worker registrations.',
+  'pm.workers.unassigned': 'Worker without an issue reference',
+  'pm.workers.issue': 'Issue #{issue}',
+  'pm.workers.reports': 'PM handling of worker reports',
+  'pm.workers.pageOnly': 'Current PM message page only; not worker session history.',
+  'pm.workers.noReports': 'No report in this page.',
   'pm.approval.pending': 'Native runtime requests your decision',
   'pm.approval.deciding': 'Decision recorded; native response unconfirmed',
   'pm.approval.answered': 'Native decision answered',
@@ -124,6 +134,16 @@ export const en = {
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
+  'pm.workers.title': '已注册 Worker',
+  'pm.workers.scope': '注册不代表会话正在运行或已回收。',
+  'pm.workers.unavailable': '暂无法读取 Worker 注册。',
+  'pm.workers.truncated': '显示前 100 条注册。',
+  'pm.workers.none': '没有活动的 Worker 注册。',
+  'pm.workers.unassigned': '没有关联 Issue 的 Worker',
+  'pm.workers.issue': 'Issue #{issue}',
+  'pm.workers.reports': 'PM 处理 Worker 报告的状态',
+  'pm.workers.pageOnly': '仅当前 PM 消息页，并非 Worker 会话历史。',
+  'pm.workers.noReports': '当前页没有此 Worker 的报告。',
   'pm.approval.pending': '原生运行时等待你的决定',
   'pm.approval.deciding': '已记录决定，尚未确认原生响应',
   'pm.approval.answered': '已确认原生响应',

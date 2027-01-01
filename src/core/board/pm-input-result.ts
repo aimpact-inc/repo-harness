@@ -166,6 +166,8 @@ export interface PmThreadEntry {
   readonly receipt: PmInputReceipt;
   readonly created_at: string;
   readonly source: 'typed' | 'note' | 'work' | 'mail' | 'goal' | null;
+  /** Exact historical worker report sender, not a session or worker outcome. */
+  readonly worker_thread_id: string | null;
   readonly prompt: string | null;
   readonly quotes: readonly string[];
 }
@@ -261,8 +263,10 @@ export function decodePmThreadView(value: unknown): PmThreadView | null {
   const entries: PmThreadEntry[] = [];
   let prior = 0;
   for (const row of value.entries) {
-    if (!isRecord(row) || !keys(row, 'created_at,prompt,quotes,receipt,source') || !time(row.created_at)
+    if (!isRecord(row) || !keys(row, 'created_at,prompt,quotes,receipt,source,worker_thread_id') || !time(row.created_at)
       || ![null, 'typed', 'note', 'work', 'mail', 'goal'].includes(row.source as string | null)
+      || (row.worker_thread_id!==null&&(registered_workers===null||row.source!=='mail'||row.prompt===null
+        ||typeof row.worker_thread_id!=='string'||!MAILBOX_THREAD_REF_PATTERN.test(row.worker_thread_id)))
       || (row.prompt !== null && !isPublicPmText(row.prompt)) || !Array.isArray(row.quotes)
       || row.quotes.length > PM_CHAT_MAX_QUOTES || new Set(row.quotes).size !== row.quotes.length
       || !row.quotes.every(quote => typeof quote === 'string' && PM_CHAT_QUOTE_ID.test(quote))) return null;
@@ -270,7 +274,7 @@ export function decodePmThreadView(value: unknown): PmThreadView | null {
     if (!receipt || !same(receipt) || receipt.seq <= prior) return null;
     if (receipt.settlement?.state === 'completed' && receipt.settlement.reply === null && row.source === 'typed' && row.prompt !== null) return null;
     prior = receipt.seq;
-    entries.push({ receipt, created_at: row.created_at, source: row.source as 'typed' | 'note' | 'work' | 'mail' | 'goal' | null, prompt: row.prompt as string | null, quotes: row.quotes as string[] });
+    entries.push({ receipt, created_at: row.created_at, source: row.source as 'typed' | 'note' | 'work' | 'mail' | 'goal' | null, prompt: row.prompt as string | null, worker_thread_id:row.worker_thread_id as string|null, quotes: row.quotes as string[] });
   }
   const first = decodePmInputReceipt(value.first_unresolved);
   if (value.first_unresolved !== null && (!first || !same(first) || first.state === 'completed' || first.state === 'cancelled')) return null;

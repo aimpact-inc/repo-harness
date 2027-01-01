@@ -208,6 +208,42 @@ test('registered worker directory is bounded project metadata and stable across 
   }finally{store.close();rmSync(home,{recursive:true,force:true});}
 });
 
+test('logical PM report projection keeps exact historical Worker thread identity, not issue or session',()=>{
+  const home=mkdtempSync(join(tmpdir(),'rh-worker-reports-')),path=join(home,'mail.sqlite');
+  const registration='repo_0123456789abcdef';
+  let store=new MailboxStore(path);
+  try{
+    const first=assignment(store,'worker','issue:42'), second=assignment(store,'worker','issue:42:other');
+    const review=assignment(store,'gatekeeper','issue:42'), foreign=assignment(store,'worker','issue:42','202');
+    expect(store.activatePmInbox(scope)).toBe(true);
+    for(const [i,sender] of [first,second,review].entries()){
+      expect(store.insertPmMessage({message_id:'report-'+i,sender,repository_id:'101',
+        purpose:sender.role==='gatekeeper'?'review_result':'report',body:'private report '+i,created_at:at})).not.toBeNull();
+      const claim=store.claimPmInput(scope,randomUUID())!;
+      expect(store.settlePmInput(claim,claim.request_id,claim.attempt_id!,completed)).toBe(true);
+    }
+    assignment(store,'worker','issue:42');
+    const read=()=>decodePmThreadView(store.readPmThread(scope,null,registration))!;
+    const expected=[mailboxThreadRef(registration,first.thread_id).thread_id,mailboxThreadRef(registration,second.thread_id).thread_id,null];
+    expect(read().entries.map(row=>row.worker_thread_id)).toEqual(expected);
+    expect(read().entries.map(row=>row.receipt.state)).toEqual(['completed','completed','completed']);
+    expect(store.readPmThread(scope,null).entries.every(row=>row.worker_thread_id===null)).toBe(true);
+    for(const secret of [first.assignment_id,first.session_id,second.thread_id,'private report'])expect(JSON.stringify(read())).not.toContain(secret);
+    store.close();store=new MailboxStore(path);
+    expect(read().entries.map(row=>row.worker_thread_id)).toEqual(expected);
+    const before=read();
+    expect(decodePmThreadView({...before,registered_workers:null})).toBeNull();
+    expect(decodePmThreadView({...before,entries:[{...before.entries[0],source:'work'},...before.entries.slice(1)]})).toBeNull();
+    expect(decodePmThreadView({...before,entries:[{...before.entries[0],worker_thread_id:'issue:42'},...before.entries.slice(1)]})).toBeNull();
+    // Synthetic corrupt sender link is not a valid report identity or source receipt.
+    store.close();const raw=new Database(path);
+    raw.query('UPDATE messages SET sender_assignment_id=? WHERE message_id=?').run(foreign.assignment_id,'report-0');
+    raw.close();store=new MailboxStore(path);
+    expect(read().entries[0]).toMatchObject({source:'mail',prompt:null,worker_thread_id:null});
+    expect(read().entries[1]?.worker_thread_id).toBe(expected[1]!);
+  }finally{store.close();rmSync(home,{recursive:true,force:true});}
+});
+
 test('owner cutover never shadows active legacy PM; only current same-project worker/gatekeeper can send', () => {
   const store=new MailboxStore(':memory:');
   try {

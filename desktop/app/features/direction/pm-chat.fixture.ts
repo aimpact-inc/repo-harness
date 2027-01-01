@@ -92,7 +92,7 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
         ? accepted(requestId) : refused("pm_input_conflict");
       const seq = rows.length + 1;
       rows = [...rows, { receipt: { seq, repository_id: "1", pm_id: "pm", request_id: requestId, state: "queued", attempt_id: null,
-        config_revision: `sha256:${"0".repeat(64)}`, blocked_reason: null, settlement: null, settled_at: null, stop_requested_at: null }, created_at: TIME, source: 'typed', prompt: text === "collision" ? "different payload" : text, quotes }];
+        config_revision: `sha256:${"0".repeat(64)}`, blocked_reason: null, settlement: null, settled_at: null, stop_requested_at: null }, created_at: TIME, source: 'typed', worker_thread_id:null, prompt: text === "collision" ? "different payload" : text, quotes }];
       if (text === "collision" || text === "lost response") return { state: "unreachable" };
       return accepted(requestId);
     },

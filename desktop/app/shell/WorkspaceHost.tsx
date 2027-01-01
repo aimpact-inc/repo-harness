@@ -9,6 +9,7 @@ import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DirectionView, type DirectionPage } from "../features/direction/DirectionView";
 import { ProjectPmScope } from "../features/direction/PmChatScope";
 import { PmChatPanel } from "../features/direction/PmChat";
+import { PmWorkerReports } from "../features/direction/PmWorkerReports";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { ToolsPage } from "../features/tools/ToolsPage";
@@ -189,8 +190,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           <ProjectPmScope origin={props.origin!} repositoryId={selectedRepository()!.id} render={(pm) => (
             <View class="flex-1 min-h-0">
               <If when={workspace() === "pm"}>
-                <View testID="pm-project-page" class="flex-1 min-h-0 p-4">
-                  <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null} />
+                <View testID="pm-project-page" class="flex-1 flex-row min-h-0 gap-3 p-4">
+                  <View class="flex-1 min-w-0 min-h-0"><PmChatPanel chat={pm.chat} board={null} tree={null} selected={null} /></View>
+                  <PmWorkerReports chat={pm.chat} />
                 </View>
               </If>
               <If when={workspace() === "whiteboard"}>

@@ -490,7 +490,7 @@ function readMessageFromRow(row: ReadMessageRow): MailboxReadMessageRecord {
 
 const PM_MESSAGE_READ = `SELECT m.seq,m.message_id,m.sender_assignment_id,m.sender_session_id,s.role AS sender_role,s.thread_id AS sender_thread_id,
   m.recipient_repository_id,m.purpose,m.body,m.state,m.created_at,m.pm_input_request_id FROM messages m
-  JOIN assignments s ON s.assignment_id=m.sender_assignment_id`;
+  JOIN assignments s ON s.assignment_id=m.sender_assignment_id AND s.repository_id=m.recipient_repository_id`;
 function pmMessageFromRow(row: PmInboxMessageRow): MailboxPmMessageRecord {
   const { recipient_repository_id, ...rest } = row;
   if (!((rest.sender_role === 'worker' && rest.purpose === 'report') || (rest.sender_role === 'gatekeeper' && rest.purpose === 'review_result')))
@@ -943,10 +943,13 @@ export class MailboxStore {
       'SELECT * FROM pm_inputs WHERE repository_id=?1 AND pm_id=?2 AND repo_key=?3 AND (?4 IS NULL OR seq<?4) ORDER BY seq DESC LIMIT ?5',
     ).all(scope.repository_id, scope.pm_id, scope.repo_key, beforeSeq, 101);
     const page = rows.slice(0, 100);
+    const mailbox_route=this.readPmMailboxRoute(scope);
+    const registered_workers=registrationId!==undefined&&mailbox_route.state==='logical_active'?this.readRegisteredWorkers(scope.repository_id,registrationId):null;
     const entries = page.map(row => {
       let prompt: string | null = null;
       let source: 'typed' | 'note' | 'work' | 'mail' | 'goal' | null = null;
       let quotes: readonly string[] = [];
+      let worker_thread_id:string|null=null;
       if (row.retired_typed_quotes_json !== null) {
         source = 'typed';
         quotes = JSON.parse(row.retired_typed_quotes_json);
@@ -964,6 +967,8 @@ export class MailboxStore {
             source = 'mail';
             const message = this.linkedPmMail(row);
             prompt = message === null ? null : `Project mailbox message #${message.seq}`;
+            if(message?.sender_role==='worker'&&registrationId!==undefined&&registered_workers!==null)
+              worker_thread_id=mailboxThreadRef(registrationId,message.sender_thread_id).thread_id;
           } else if (work !== null) {
             source = 'work';
             prompt = `Worker PR #${work.pr}: ${pmWorkLabel(work)}`;
@@ -979,14 +984,13 @@ export class MailboxStore {
           }
         } catch { /* Do not reconstruct or expose an unreadable payload. */ }
       }
-      return { receipt: this.pmReceipt(row, scope), created_at: row.created_at, source, prompt, quotes };
+      return { receipt: this.pmReceipt(row, scope), created_at: row.created_at, source, worker_thread_id, prompt, quotes };
     }).reverse();
     const first = this.firstUnsettledPmInput(scope.repository_id);
     const own = first !== null && samePmIdentity(first, scope);
-    const mailbox_route=this.readPmMailboxRoute(scope);
     return {
       repository_id: scope.repository_id, pm_id: scope.pm_id, thread_id: 'main', mailbox_route,
-      registered_workers: registrationId!==undefined&&mailbox_route.state==='logical_active'?this.readRegisteredWorkers(scope.repository_id,registrationId):null,
+      registered_workers,
       entries, first_unresolved: own ? this.pmReceipt(first, scope) : null,
       blocked_by_other_identity: first !== null && !own,
       next_before_seq: rows.length > 100 ? page[page.length - 1]!.seq : null,

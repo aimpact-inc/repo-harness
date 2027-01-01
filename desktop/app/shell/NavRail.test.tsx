@@ -285,13 +285,19 @@ describe("Sidebar", () => {
   test("project name opens its logical PM; worker expansion and legacy grant stay independent", async () => {
     const paths:string[]=[];
     const requestId="00000000-0000-4000-8000-000000000001";
+    const A="thread_"+"a".repeat(32), B="thread_"+"b".repeat(32);
+    const report=(seq:number,id:string)=>({receipt:{seq,repository_id:"1",pm_id:"pm",request_id:seq===1?"00000000-0000-4000-8000-000000000011":"00000000-0000-4000-8000-000000000012",
+      state:"completed",attempt_id:"00000000-0000-4000-8000-000000000003",config_revision:"sha256:"+"a".repeat(64),blocked_reason:null,
+      settlement:{state:"completed",cleanup:"confirmed",reply:"PM read report",effects:{kind:"none"},distillation:{kind:"no_change"}},
+      settled_at:"2027-01-01T00:00:00.000Z",stop_requested_at:null},created_at:"2027-01-01T00:00:00.000Z",source:"mail",
+      worker_thread_id:id,prompt:"Project mailbox message #"+seq,quotes:[]});
     const response=(value:unknown)=>({status:200,body:JSON.stringify(value)});
     const app=await openShell(HOME_BOARD,{requestId,pm:(path,raw)=>{
       paths.push(path);
       const project=path.includes(FIRST)?"1":path.includes(SECOND)?"2":null;
       if(!project||!path.includes("/pm-chat/"))return undefined;
       if(path.endsWith("/read")) return response({repository_id:project,pm_id:"pm",thread_id:"main",mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0},
-        registered_workers:null, entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null});
+        registered_workers:{threads:project==="1"?[{thread_id:A,issue:42},{thread_id:B,issue:42}]:[],truncated:false}, entries:project==="1"?[report(1,A),report(2,B)]:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null});
       if(path.endsWith("/approvals"))return response([]);
       if(path.endsWith("/messages"))return response({protocol:1,kind:"operator_pm_chat_accepted",turn_id:requestId});
       return {status:503,body:"{}"};
@@ -301,6 +307,13 @@ describe("Sidebar", () => {
     await app.waitUntil(()=>paths.some(p=>p===`/api/v1/repositories/${FIRST}/pm-chat/read`));
     expect(breadcrumb(app)).toEqual(["repo-harness",zh("pm.title")]);
     expect(app.shows("id:conversation-page")).toBe(false);
+    await app.waitFor(`id:pm-worker-${A}`);
+    await app.press(`id:pm-worker-${A}`);
+    await app.waitFor("id:pm-worker-report-1");
+    expect(app.shows("id:pm-worker-report-2")).toBe(false);
+    await app.press(`id:pm-worker-${B}`);
+    await app.waitFor("id:pm-worker-report-2");
+    expect(app.shows("id:pm-worker-report-1")).toBe(false);
     await app.type("id:pm-input","First project draft");
     const before=breadcrumb(app);
     await app.press(`id:rail-project-${FIRST}-toggle`);
@@ -310,6 +323,8 @@ describe("Sidebar", () => {
     await app.waitUntil(()=>paths.some(p=>p===`/api/v1/repositories/${SECOND}/pm-chat/read`));
     expect(breadcrumb(app)).toEqual(["repo-harness-page",zh("pm.title")]);
     expect(app.value("id:pm-input")).toBe("");
+    expect(app.shows(`id:pm-worker-${A}`)).toBe(false);
+    expect(app.shows("id:pm-worker-report-pane")).toBe(false);
     await app.press(`id:rail-project-${FIRST}-open`);
     await app.waitUntil(()=>app.value("id:pm-input")==="First project draft");
     expect(paths.some(p=>p.includes("/conversation/"))).toBe(false);
