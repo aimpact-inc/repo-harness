@@ -271,7 +271,7 @@ export async function readFeatureTree({ id, github, env, run, signal, now }: Rep
         else collectIds(feature.features, pack);
       }
     };
-    for (const need of tree.needs) collectIds(need.features, need.package);
+    for (const need of tree.needs) if (need.cancelled === null) collectIds(need.features, need.package);
     const work = await readWork(branch.name, new Set(active.keys()));
     const facts = release === null ? null : await readRelease(release, branch.target.oid, work, active);
     const last = await ask<Pick<TreeAnswer, 'branch' | 'release'>>(CONSISTENCY_QUERY);

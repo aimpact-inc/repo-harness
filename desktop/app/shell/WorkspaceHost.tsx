@@ -9,7 +9,8 @@ import { BoardPage } from "../features/board/BoardPage";
 import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DirectionView } from "../features/direction/DirectionView";
 import { DocsPage } from "../features/docs/DocsPage";
-import { EnvironmentPage } from "../features/environment/EnvironmentPage";
+import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
+import { toolTab, toolsLocation } from "../api/location";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { selectedProjectTools } from "../features/tools/project-tools-api";
 import { HomePage } from "../features/home/HomePage";
@@ -150,20 +151,20 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
-      <If when={setupWorkspace()}>
-        <EnvironmentPage
-          visible={workspace() === "environment"}
+      <Each of={[props.origin ?? ""]} key={origin => origin}>
+        {(origin) => <EnvironmentWorkspace
+          active={workspace() === "environment"}
           snapshot={setupLoader.data()}
           loading={setupPending()}
           failedReason={setupFailedReason()}
           refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
           repository={selectedRepository()}
           staleRegistrations={props.store.staleRegistrations()}
-          origin={props.origin}
+          origin={origin() || null}
           refreshTick={props.store.refreshTick()}
-          onOpenTools={() => props.store.navigate({ workspace: "tools", module: null, item: null })}
-        />
-      </If>
+          onOpenTools={() => props.store.navigate(toolsLocation("skills"))}
+        />}
+      </Each>
 
       <If when={workspace() === "tools"}>
         <ToolsPage
@@ -174,7 +175,8 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           repository={selectedRepository()}
           projectDeclarations={!projectToolsLoader.error() ? selectedProjectTools(projectToolsLoader.data(), props.origin, selectedRepository()?.id ?? null) : null}
           projectLoading={projectToolsLoader.refreshing()}
-          onOpenEnvironment={() => props.store.navigate({ workspace: "environment", module: null, item: null })}
+          tab={toolTab(loc().item)}
+          onTab={(tab) => props.store.navigate(toolsLocation(tab))}
         />
       </If>
 

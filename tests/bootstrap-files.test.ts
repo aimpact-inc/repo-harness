@@ -78,6 +78,8 @@ describe("Bootstrap Script Contracts", () => {
     expect(routing).toContain("Native acceptance evidence, required checks, holds, permissions and outstanding review findings still apply. Never fabricate an independent PASS or infer worker reclamation from a merge.");
     expect(routing).toContain("Night Shift is off by default and not yet implemented:");
     expect(routing).toContain("The security bar is I1 (no user key, token or credential leaks) and I2 (no deletion or overwrite of a user file without authorization).");
+    expect(routing).toContain("Use independent review for large changes, I1/I2 paths or model uncertainty");
+    expect(routing).toContain("A model family is not a per-PR merge condition");
   });
 
   test("repo root should include routing docs and one typed hook implementation", () => {

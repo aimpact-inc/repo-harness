@@ -72,8 +72,6 @@ export interface EnvironmentPageProps {
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly onOpenTools?: () => void;
-  /** Keep the controller and unsent input while the paired Tools view is visible. */
-  readonly visible?: boolean;
   readonly agentsForm?: AgentsSettingsForm;
   readonly seatsForm?: SeatsSettingsForm;
   readonly seatOverrides?: SeatOverridesController;
@@ -190,7 +188,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
     const agents = agentsForm.view();
     const access = botAccess();
     const waiting =
-      (agents.kind === "ready" && agents.settings.runtimes.reason === "collection_pending") ||
+      (!props.agentsForm && agents.kind === "ready" && agents.settings.runtimes.reason === "collection_pending") ||
       (access.kind === "unavailable" && access.reason === "bot_access_pending");
     pendingReads();
     if (!props.origin || !waiting) return;
@@ -253,7 +251,6 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
   );
 
   return (
-    <If when={props.visible !== false}>
     <View testID="environment-page" class="flex-1 min-h-0">
       <View class="px-8 pt-6 pb-4 gap-4">
         <View class="flex-row flex-wrap items-center gap-3">
@@ -383,6 +380,5 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
         </If>
       </View>
     </View>
-    </If>
   );
 }

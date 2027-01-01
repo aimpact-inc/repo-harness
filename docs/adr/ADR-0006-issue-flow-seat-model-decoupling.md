@@ -28,6 +28,8 @@ At `main@8d7017ea6682ca840a84163f1d96c75675c80b54`, model metadata, transport fl
 
 ## Decision
 
+The 2026-11-20 decision below records its original model routing. The later owner decision in §6 supersedes the per-PR model-family requirements in §2, §4 and Consequences; the review risk and seat contracts remain in force.
+
 ### 1. Single logical model catalog decoupled from host transport
 
 `src/core/board/model-catalog.ts` defines logical models and their transport routes. `seats-settings.ts` owns the stored configuration contract and the default candidates of the role seats. `recommended-models.ts` defines the recommendations for each role seat. For worker seats the code keeps facts only: model id, paths, quota account and efforts. Which model does which work is the owner's choice, stored in `seats.routing`.
@@ -69,6 +71,12 @@ Per-runtime sub-agent profiles (`explorer`, `deep-reasoner`, `harness-evaluator`
 
 - `rh board cluster --include-loose` combines loose open issues with unclaimed parent sub-issues, grouping compatible standard-tier work by target-file overlap and `pattern:<theme>` labels while isolating `tier:high` (`<=2` same-file issues), isolating `route:frontend`, and guaranteeing disjoint target files across parallel units.
 - `orchestrator` checks `/tmp/rh-triage/<repo>-<parent>.json` offline with `rh board triage-check` and commits one-way to GitHub via `rh board triage-apply`.
+
+### 6. 2027-01-01 — Superseding per-PR model-family rule
+
+The owner withdrew mandatory cross-model review in [M9/P30](https://github.com/aimpact-inc/repo-harness/issues/4636). A review receipt's different-family, same-family or unknown model relation is observed metadata, not an acceptance or dispatch condition. Do not require an additional reviewer or reject an otherwise eligible independent acceptor solely because of family.
+
+Keep the risk-based reviewer count, separate read-only acceptor seats, valid claims and current subject SHA, blocking findings, required CI and owner authorization. Model recommendations remain optional; a read-only milestone review can use Neon or Carbon when available. This decision does not change non-PR council decisions, cosign authority, native permissions, release or production approval.
 
 ## Consequences
 

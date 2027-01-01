@@ -116,7 +116,7 @@ function ConfiguredMcp(props:{readonly title:OperatorMessageKey;readonly rows:Se
 }
 
 /** A standard global file observation, not a runtime probe or project effective inventory. */
-function NativeTools(props: { readonly tools: SetupNativeTools }) {
+export function NativePlugins(props: { readonly tools: SetupNativeTools }) {
   return (
     <Card size="sm" testID="native-tools-metadata">
       <SectionHeading title={t("setup.nativeTools.title")} subtitle={t("setup.nativeTools.note")} />
@@ -135,11 +135,19 @@ function NativeTools(props: { readonly tools: SetupNativeTools }) {
         </If>
       </If>
       <If when={props.tools.claude_plugins === null}><Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text></If>
+
+    </Card>
+  );
+}
+
+/** Global MCP declarations, not live connection status. */
+export function NativeMcp(props: { readonly tools: SetupNativeTools }) {
+  return <Card size="sm" testID="native-mcp-metadata">
+    <SectionHeading title={t("tools.tab.mcp")} subtitle={t("setup.nativeTools.note")} />
       <ConfiguredMcp title="setup.nativeTools.codex" rows={props.tools.codex_mcp} />
       <ConfiguredMcp title="setup.nativeTools.pi" rows={props.tools.pi_mcp} />
       <ConfiguredMcp title="setup.nativeTools.antigravity" rows={props.tools.antigravity_mcp} />
-    </Card>
-  );
+  </Card>;
 }
 
 /** The repo-harness skills on each host, the other skills in the host roots and the recommended skills. */
@@ -220,7 +228,6 @@ export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null })
                   </View>
                 </If>
               </Card>
-              <NativeTools tools={setup().native_tools} />
             </View>
           );
         }}

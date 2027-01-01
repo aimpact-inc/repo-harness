@@ -10,6 +10,8 @@ import {
 } from "@rh/core/operator/environment-chat";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
+import { ToolsPage } from "../features/tools/ToolsPage";
+import type { ToolTab } from "../api/location";
 import {
   createEnvironmentChat,
   environmentChatRuntimes,
@@ -205,6 +207,8 @@ function EnvironmentChatTestRoot() {
     view: () => (unreadable() ? { kind: "unavailable", reason: "settings_invalid" } : readForm.view()),
   };
   const chat = createEnvironmentChat(ports, () => environmentChatRuntimes(agentsForm));
+  const showTools = signal(false);
+  const toolTab = signal<ToolTab>("skills");
 
   const last = () => {
     const list = posts();
@@ -218,6 +222,7 @@ function EnvironmentChatTestRoot() {
     <Window id="main" title="Environment Chat Test" titleBar={{ style: "hidden" }}>
       <View class="flex-1 bg-background">
         <View class="flex-row flex-wrap gap-2 p-2 border-b border-hairline">
+          <Button testID="probe-switch-tools" size="sm" variant="ghost" onPress={() => showTools.set(!showTools())}>Switch tools</Button>
           <Text testID="probe-posts">{`posts:${posts().length}`}</Text>
           <Text testID="probe-last">{`last:${last()}`}</Text>
           <Text testID="probe-aborts">{`aborts:${aborts()}`}</Text>
@@ -239,7 +244,7 @@ function EnvironmentChatTestRoot() {
           </If>
         </View>
         <View class="flex-1">
-          <EnvironmentPage
+          <If when={!showTools()}><EnvironmentPage
             snapshot={SETUP}
             loading={false}
             failedReason={null}
@@ -250,7 +255,8 @@ function EnvironmentChatTestRoot() {
             refreshTick={0}
             agentsForm={agentsForm}
             chat={chat}
-          />
+          /></If>
+          <If when={showTools()}><ToolsPage snapshot={SETUP} loading={false} failedReason={null} refreshFailed={false} tab={toolTab()} onTab={(tab) => toolTab.set(tab)} /></If>
         </View>
       </View>
     </Window>
