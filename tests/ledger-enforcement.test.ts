@@ -120,10 +120,10 @@ const cases: Case[] = [
   {
     name: 'an existing path and rule id stop at human review',
     base: null,
-    head: ledger(entry({ 'Enforced by': 'tests/guard.test.ts' }), entry({ 'Mistake pattern': 'theme-b', 'Enforced by': 'TestBudget' }), entry({ 'Mistake pattern': 'theme-c', 'Enforced by': 'LICENSE' })),
+    head: ledger(entry({ 'Enforced by': 'tests/guard.test.ts' }), entry({ 'Mistake pattern': 'theme-b', 'Enforced by': 'CodeBoundaries' }), entry({ 'Mistake pattern': 'theme-c', 'Enforced by': 'LICENSE' })),
     files: { 'tests/guard.test.ts': 'export {};\n', LICENSE: 'MIT\n' },
     status: 0,
-    output: ['LedgerEnforcement: human review. 3 entries, 0 findings', 'Human review: tasks/lessons.md:5 theme-a (2026-10-01): Enforced by tests/guard.test.ts exists. This check does not prove', 'Enforced by rule TestBudget exists', 'Enforced by LICENSE exists'],
+    output: ['LedgerEnforcement: human review. 3 entries, 0 findings', 'Human review: tasks/lessons.md:5 theme-a (2026-10-01): Enforced by tests/guard.test.ts exists. This check does not prove', 'Enforced by rule CodeBoundaries exists', 'Enforced by LICENSE exists'],
   },
   // Row 4: Seen 3× or more with judgment needs Promoted; a state that the base already has is carried.
   { name: 'Seen 3× with judgment and no Promoted fails', base: null, head: judged, status: 1, output: ['Promoted Seen 3× with Enforced by: judgment has no Promoted. Fix: promote the prevention rule'] },

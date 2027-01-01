@@ -454,11 +454,7 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
     expect(missingRepo.result.status).toBe('error');
     expect(missingRepo.result.error?.code).toBe('repository_unavailable');
 
-    // Converting --base to optional for CodeBoundaries keeps --base required (exit 1) for TestBudget and AdrContract.
-    const testBudgetNoBase = runCli(unknownField, ['TestBudget', '--head', 'HEAD']);
-    expect(testBudgetNoBase.status).toBe(1);
-    expect(testBudgetNoBase.stderr).toContain("required option '--base <rev>' not specified");
-
+    // AdrContract still requires a base commit.
     const adrNoBase = runCli(unknownField, ['AdrContract']);
     expect(adrNoBase.status).toBe(1);
     expect(adrNoBase.stderr).toContain("required option '--base <rev>' not specified");

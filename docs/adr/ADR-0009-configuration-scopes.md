@@ -67,8 +67,7 @@ worktrees of one clone share it, and the managed-entry ledger already uses it.
 ```
 
 `<worktree key>` is `gatesDirectoryName`: the SHA-256 of the worktree root. The
-evidence log stays one log for each worktree, as
-[ADR-0004](ADR-0004-test-budget-result-contract.md) requires.
+evidence log stays one log for each worktree.
 
 A seat sandbox can write `state/`, `artifacts/` and its own worktree directory of
 its own repository. It cannot write `config.json` or `ledger.json`, or the

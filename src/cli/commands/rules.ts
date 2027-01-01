@@ -3,20 +3,6 @@ import { declareCommandEnvironment } from '../installer/command-environment';
 import { appendFileSync, existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 import {
-  TEST_BUDGET_IMPLEMENTATION_VERSION,
-  TEST_BUDGET_RESULT_SCHEMA,
-  describeTestBudget,
-  evaluateTestBudget,
-  githubNoticeCommand,
-  readTestBudgetConfig,
-  renderTestBudgetSummary,
-  testBudgetError,
-  testBudgetPolicyDigest,
-  type TestBudgetBound,
-  type TestBudgetDiffEntry,
-  type TestBudgetResult,
-} from '../../core/ci/test-budget';
-import {
   RULES_LEDGER_PATH,
   RULES_RISK_KIND,
   RULES_RISK_PROTOCOL,
@@ -81,11 +67,11 @@ import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
 import { gitExecFileSync, gitSpawnSync } from '../../effects/git/runner';
 import { runHelper } from '../../effects/runtime/helper-runner';
 
-interface TestBudgetCheckInput {
-  /** Any directory inside the repository; the check runs at its top level. */
-  readonly cwd: string;
-  readonly base: string;
-  readonly head: string;
+/** A GitHub Actions workflow command for one `notice` annotation; the escapes keep it one command line. */
+function githubNoticeCommand(title: string, message: string): string {
+  const data = (value: string) => value.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  const property = (value: string) => data(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
+  return `::notice title=${property(title)}::${data(message)}`;
 }
 
 class CheckError extends Error {
@@ -117,78 +103,6 @@ function policyTextAt(repoRoot: string, base: string): string | null {
 
 // `--no-relative` keeps paths root-relative under a `diff.relative` setting.
 const DIFF_ARGS = ['--no-ext-diff', '--no-textconv', '--no-relative', '-M'] as const;
-
-/** `git diff --name-status` and `--numstat` with the same rename detection, joined by the new path. */
-function diffEntries(repoRoot: string, start: string, head: string): TestBudgetDiffEntry[] {
-  const names = git(repoRoot, ['diff', ...DIFF_ARGS, '--name-status', '-z', start, head, '--'], 'diff_unavailable').split('\0');
-  const stats = git(repoRoot, ['diff', ...DIFF_ARGS, '--numstat', '-z', start, head, '--'], 'diff_unavailable').split('\0');
-  const added = new Map<string, number | null>();
-  for (let index = 0; index < stats.length - 1; index += 1) {
-    // `added<TAB>deleted<TAB>path`: a path keeps any tab it holds. A rename prints an
-    // empty path, then the old and the new path as their own fields.
-    const record = stats[index]!;
-    const first = record.indexOf('\t');
-    const plus = record.slice(0, first);
-    const path = record.slice(record.indexOf('\t', first + 1) + 1);
-    const target = path === '' ? stats[(index += 2)]! : path;
-    added.set(target, plus === '-' ? null : Number(plus));
-  }
-  const entries: TestBudgetDiffEntry[] = [];
-  for (let index = 0; index < names.length - 1; index += 1) {
-    const status = names[index]!;
-    const kind = status[0];
-    const previous = kind === 'R' ? names[++index]! : null;
-    const path = names[++index]!;
-    const lines = added.get(path);
-    if (lines === undefined) throw new CheckError('diff_unavailable', `git diff --numstat has no line count for ${path}`);
-    const mapped = kind === 'A' ? 'added' : kind === 'M' || kind === 'T' ? 'modified' : kind === 'D' ? 'deleted' : kind === 'R' ? 'renamed' : null;
-    if (mapped === null) throw new CheckError('diff_unavailable', `git diff reported the unexpected status ${status} for ${path}`);
-    entries.push({ status: mapped, path, previous_path: previous, added_lines: lines });
-  }
-  return entries;
-}
-
-/**
- * Run `TestBudget` for one PR. The configuration comes from the base commit, so
- * a PR cannot change the parameters that judge it; the diff starts at the
- * merge-base of base and head.
- */
-export function runTestBudgetCheck(input: TestBudgetCheckInput): { result: TestBudgetResult; lines: string[] } {
-  const bound: { -readonly [Key in keyof TestBudgetBound]: TestBudgetBound[Key] | null } = {
-    head_sha: null, diff_start: null, policy_digest: null,
-    implementation_version: TEST_BUDGET_IMPLEMENTATION_VERSION, exception_digest: null,
-  };
-  try {
-    const repoRoot = git(input.cwd, ['rev-parse', '--show-toplevel'], 'repository_unavailable').trim();
-    bound.head_sha = commit(repoRoot, input.head, 'head_unavailable');
-    const base = commit(repoRoot, input.base, 'base_unavailable');
-    let decoded;
-    try {
-      decoded = decodeWorkflowPolicy(policyTextAt(repoRoot, base));
-    } catch (error) {
-      if (error instanceof CheckError) throw error;
-      throw new CheckError('policy_invalid', (error as Error).message);
-    }
-    const config = readTestBudgetConfig(decoded);
-    if (config.status === 'invalid') throw new CheckError('policy_invalid', `${POLICY_PATH} at ${base}: ${config.message}`);
-    bound.policy_digest = testBudgetPolicyDigest(config);
-    if (git(repoRoot, ['rev-parse', '--is-shallow-repository'], 'diff_unavailable').trim() !== 'false') {
-      throw new CheckError('diff_unavailable', 'the clone is shallow; the merge-base needs the full history');
-    }
-    bound.diff_start = git(repoRoot, ['merge-base', base, bound.head_sha], 'merge_base_unavailable').trim();
-    const result = evaluateTestBudget({
-      head_sha: bound.head_sha,
-      diff_start: bound.diff_start,
-      config,
-      entries: config.status === 'present' && config.config.enabled ? diffEntries(repoRoot, bound.diff_start, bound.head_sha) : [],
-    });
-    return { result, lines: describeTestBudget(result) };
-  } catch (error) {
-    if (!(error instanceof CheckError)) throw error;
-    const result = testBudgetError(bound, error.code, error.message);
-    return { result, lines: describeTestBudget(result) };
-  }
-}
 
 const ADR_DIR = 'docs/adr';
 const ARCH_MANIFEST_PATH = '.archcontext/manifest.yaml';
@@ -618,34 +532,15 @@ export function buildRulesCommand(loadTierAuthority: () => Promise<TierCheckAuth
   rules
     .command('check')
     .description('Check one rule and print its result document')
-    .argument('<rule>', `rule id (${RULES.TestBudget.id}, ${RULES.AdrContract.id}, ${RULES.CodeBoundaries.id}, ${RULES.StateBoundaries.id}, ${RULES.CommentHygiene.id})`)
-    .option('--base <rev>', 'base commit and policy source (required for TestBudget, AdrContract and CommentHygiene)')
-    .option('--head <rev>', 'PR head commit (required for TestBudget; defaults to working tree for AdrContract and CommentHygiene)')
+    .argument('<rule>', `rule id (${RULES.AdrContract.id}, ${RULES.CodeBoundaries.id}, ${RULES.StateBoundaries.id}, ${RULES.CommentHygiene.id})`)
+    .option('--base <rev>', 'base commit and policy source (required for AdrContract and CommentHygiene)')
+    .option('--head <rev>', 'PR head commit (defaults to working tree for AdrContract and CommentHygiene)')
     .option('--all', 'grade carried base findings in untouched docs/adr/ files as violations (AdrContract)')
     .option('--repo <path>', 'repository root to check (CodeBoundaries and StateBoundaries; defaults to the working directory)')
     .option('--json', 'print the JSON result document instead of human lines (CodeBoundaries, StateBoundaries, and CommentHygiene)')
     .option('--github-annotation', 'also print the result as a GitHub Actions notice titled with the result schema')
     .option('--github-summary <path>', 'also append the human summary as Markdown to this file ($GITHUB_STEP_SUMMARY in a job)')
     .action(async (rule: string, options: RulesCheckOptions) => {
-      if (rule === RULES.TestBudget.id) {
-        if (!options.base) {
-          process.stderr.write("error: required option '--base <rev>' not specified\n");
-          process.exitCode = 1;
-          return;
-        }
-        if (!options.head) {
-          process.stderr.write("error: required option '--head <rev>' not specified\n");
-          process.exitCode = 2;
-          return;
-        }
-        const { result, lines } = runTestBudgetCheck({ cwd: process.cwd(), base: options.base, head: options.head });
-        const document = JSON.stringify(result);
-        process.stdout.write(`${document}\n`);
-        if (options.githubAnnotation) process.stdout.write(`${githubNoticeCommand(TEST_BUDGET_RESULT_SCHEMA, document)}\n`);
-        if (options.githubSummary) appendFileSync(options.githubSummary, renderTestBudgetSummary(result));
-        process.stderr.write(`${lines.join('\n')}\n`);
-        return;
-      }
       if (rule === RULES.AdrContract.id) {
         if (!options.base) {
           process.stderr.write("error: required option '--base <rev>' not specified\n");

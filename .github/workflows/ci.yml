@@ -76,8 +76,7 @@ jobs:
 
   # One runner holds every static check: each check runs for seconds, and one job per
   # check waits for its own runner. A failed check does not hide the later checks.
-  # A push to main runs only selection. A documentation-only diff runs the ledger check and, on a
-  # ready PR, the test budget report.
+  # A push to main runs only selection. A documentation-only diff runs the ledger check.
   static-checks:
     name: Static checks
     needs: selection
@@ -126,14 +125,6 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/check-ci.sh ledger --base "$BASE_SHA"
-      # ADR-0004: telemetry that never fails (#3181). The policy comes from the base commit; the
-      # result document is the notice annotation and the job summary is its human view.
-      - name: Test budget
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bun src/cli/index.ts rules check TestBudget --base "$BASE_SHA" --head "$HEAD_SHA" --github-annotation --github-summary "$GITHUB_STEP_SUMMARY"
 
   # Platform jobs run in the daily run only. For one PR head, dispatch probe.yml.
   home-isolation:

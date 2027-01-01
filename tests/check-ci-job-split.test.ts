@@ -738,7 +738,6 @@ describe('single affected verification and daily fallback', () => {
       ['PR architecture constraint and freshness', `\${{ ${afterInstall} && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}`, 'bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"'],
       // LedgerEnforcement runs on each PR, a documentation-only PR included.
       ['LedgerEnforcement', `\${{ ${afterInstall} && github.event_name == 'pull_request' }}`, 'bash scripts/check-ci.sh ledger --base "$BASE_SHA"'],
-      ['Test budget', `\${{ ${afterInstall} && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}`, 'bun src/cli/index.ts rules check TestBudget --base "$BASE_SHA" --head "$HEAD_SHA" --github-annotation --github-summary "$GITHUB_STEP_SUMMARY"'],
     ]);
     for (const step of checks) expect(step['continue-on-error']).toBeUndefined();
     // A ready code PR runs 7 jobs, each on Linux: every other job is daily.
