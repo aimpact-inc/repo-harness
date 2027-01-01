@@ -1,16 +1,17 @@
 /**
  * The sanitized lifecycle index of one repository (#3204): `<repo-harness home>/lifecycle/<repository id>.jsonl`, an
  * append-only JSONL file outside every task worktree, so seat, friction and hook clues outlive `board closeout`.
- * Telemetry is not an authority: only the read-only `rh board retro` reads it back (#3205), and a failed append never changes a command result.
+ * Telemetry is not an authority: only the read-only `rh board retro` (#3205) and `rh board day` read it back, and a failed append never changes a command result.
  * I1: an event holds closed-enum codes, numeric IDs, seat and model IDs, durations and a transcript path only. It holds no
  * operator-typed SHA: a refused command has not confirmed it, and a hex secret has the same shape.
  * The shape gate drops any event with another value, so no stdout, stderr, file content or error prose reaches the file.
  */
-import { mkdirSync } from 'fs';
+import { mkdirSync, readFileSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { appendLineDurably } from '../../atomic-append';
 import { repoHarnessHome } from '../../repo-harness-home';
 import { readSegmentedLog } from '../../segmented-log';
+import { BoardCollectError } from '../collect-gh';
 
 export const LIFECYCLE_EVENT_PROTOCOL = 'repo-harness.lifecycle-event/v1' as const;
 
@@ -107,6 +108,34 @@ export function recordLifecycleEvents(repositoryId: () => number, events: readon
   } catch {
     // Telemetry never fails the primary command.
   }
+}
+
+export type IndexedEvent = LifecycleEvent & { readonly at: string };
+
+/** One record of the lifecycle index of `repositoryId` that the writer's own I1 shape gate accepts. */
+function indexedEvent(record: unknown, repositoryId: number): record is IndexedEvent {
+  if (typeof record !== 'object' || record === null) return false;
+  const { protocol, repository_id: repository, at } = record as Record<string, unknown>;
+  if (protocol !== LIFECYCLE_EVENT_PROTOCOL || repository !== repositoryId || typeof at !== 'string' || Number.isNaN(Date.parse(at))) return false;
+  // A record with a missing list throws inside the gate; it is refused like any other shape.
+  try { return sanitized(record as LifecycleEvent); } catch { return false; }
+}
+
+/** The events of the lifecycle index, or null when no command recorded one. The file is user-writable input: any line that the gate refuses fails the read. */
+export function readLifecycleIndex(repositoryId: number, env: NodeJS.ProcessEnv): IndexedEvent[] | null {
+  const path = lifecycleIndexPath(repositoryId, env);
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new BoardCollectError(`the lifecycle index ${path} cannot be read`);
+  }
+  return text.split('\n').flatMap((line, at) => {
+    if (line === '') return [];
+    let record: unknown = null;
+    try { record = JSON.parse(line); } catch { /* refused below */ }
+    if (!indexedEvent(record, repositoryId)) throw new BoardCollectError(`the lifecycle index ${path} line ${at + 1} is not a lifecycle event of repository ${repositoryId}`);
+    return [record];
+  });
 }
 
 /** The hook layer owns the telemetry log: its path relative to the worktree, its protocol and its declared routes. */

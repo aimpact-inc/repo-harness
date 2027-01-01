@@ -1,0 +1,248 @@
+import { parseAcceptanceRecord, protocolComments, type BoardCommentPageV1 } from './protocol-comments';
+
+export const BOARD_DAY_KIND = 'repo-harness.board-day';
+
+export const DAY_EVENT_KINDS = [
+  'opened', 'work_started', 'commit_observed', 'check_started', 'check_failed', 'check_passed',
+  'review_started', 'review_returned', 'review_passed', 'merged', 'closed',
+] as const;
+export type DayEventKind = (typeof DAY_EVENT_KINDS)[number];
+
+/** One fact with the time at which its source recorded it. */
+export interface DayEventV1 {
+  readonly id: string;
+  readonly at: string;
+  readonly kind: DayEventKind;
+  readonly pull_request: number;
+  /** The exact commit of the fact; null when the source names none. */
+  readonly head_sha: string | null;
+  /** The record that proves the fact. Two facts of one kind never share it. */
+  readonly source_ref: string;
+  /** The author time of an observed commit. It is not the time of work: an old commit can arrive today. */
+  readonly commit_time: string | null;
+  /** The failed checks, or the model or runtime that worked. Null when the source names none. */
+  readonly detail: string | null;
+}
+
+export interface DayCheckV1 {
+  readonly id: string;
+  readonly name: string;
+  readonly started_at: string | null;
+  /** Null while the check runs. */
+  readonly completed_at: string | null;
+  readonly result: 'passed' | 'failed' | 'inconclusive' | null;
+}
+
+export interface DayCommitV1 {
+  readonly oid: string;
+  readonly authored_at: string;
+  /** When GitHub received the commit as a head: the time of its first check suite. Null when it has none. */
+  readonly observed_at: string | null;
+  readonly checks: readonly DayCheckV1[];
+}
+
+export interface DayPullRequestV1 {
+  readonly number: number;
+  /** The title of now, not of the day. */
+  readonly title: string;
+  readonly issues: readonly number[];
+  readonly created_at: string;
+  readonly merged_at: string | null;
+  readonly closed_at: string | null;
+  readonly commits: readonly DayCommitV1[];
+  readonly reviews: readonly { readonly id: string; readonly state: 'approved' | 'changes_requested'; readonly submitted_at: string; readonly head_sha: string | null }[];
+  readonly comments: BoardCommentPageV1;
+  /** Sources that GitHub returned only in part. */
+  readonly truncated: readonly ('commits' | 'checks' | 'reviews')[];
+}
+
+/** A seat that `rh` started, from the lifecycle index of this machine. */
+export interface DayLaunchV1 {
+  readonly at: string;
+  readonly issues: readonly number[];
+  readonly pull_request: number | null;
+  readonly seat: string;
+  readonly model: string | null;
+}
+
+export type DayStage = 'build' | 'test' | 'review' | 'merged' | 'closed';
+
+export interface DayCardV1 {
+  readonly pull_request: number;
+  readonly stage: DayStage;
+  /** The time at which the card came to this stage. */
+  readonly since: string;
+  /** Why the work cannot go on. It does not move the card. */
+  readonly blocked: 'check_failed' | 'review_returned' | null;
+}
+
+const time = (at: string): number => Date.parse(at);
+const byTime = (a: DayEventV1, b: DayEventV1): number =>
+  time(a.at) - time(b.at) || a.pull_request - b.pull_request || DAY_EVENT_KINDS.indexOf(a.kind) - DAY_EVENT_KINDS.indexOf(b.kind);
+
+function makeEvent(pr: number, kind: DayEventKind, at: string, source_ref: string, rest: Partial<Pick<DayEventV1, 'head_sha' | 'commit_time' | 'detail'>> = {}): DayEventV1 {
+  return { id: `${pr}:${kind}:${source_ref}`, at, kind, pull_request: pr, source_ref, head_sha: null, commit_time: null, detail: null, ...rest };
+}
+
+/** The checks of one commit are one test round: it starts with the first check and ends with the first failure or the last pass. */
+function checkEvents(pr: number, commit: DayCommitV1): DayEventV1[] {
+  const started = commit.checks.flatMap(check => check.started_at ?? check.completed_at ?? []).sort((a, b) => time(a) - time(b))[0];
+  if (started === undefined) return [];
+  const round = `${commit.oid}:${commit.checks.map(check => check.id).sort().join(',')}`;
+  const event = (kind: DayEventKind, at: string, detail: string | null = null): DayEventV1 => makeEvent(pr, kind, at, round, { head_sha: commit.oid, detail });
+  const events = [event('check_started', started)];
+  const failed = commit.checks.filter(check => check.result === 'failed' && check.completed_at !== null)
+    .sort((a, b) => time(a.completed_at!) - time(b.completed_at!));
+  if (failed.length > 0) return [...events, event('check_failed', failed[0]!.completed_at!, failed.map(check => check.name).join(', '))];
+  if (commit.checks.some(check => check.result !== 'passed' || check.completed_at === null)) return events;
+  return [...events, event('check_passed', commit.checks.map(check => check.completed_at!).sort((a, b) => time(b) - time(a))[0]!)];
+}
+
+/** A claim comment is often published with its record, so it does not prove when a review started. */
+function reviewEvents(pr: DayPullRequestV1): DayEventV1[] {
+  return [
+    ...pr.reviews.map(review => makeEvent(pr.number, review.state === 'approved' ? 'review_passed' : 'review_returned', review.submitted_at, review.id, { head_sha: review.head_sha })),
+    ...protocolComments(pr.comments, 'repo-harness acceptance record').flatMap(comment => (parseAcceptanceRecord(comment) ?? []).map((row, index) => makeEvent(
+      pr.number, row.verdict === 'PASS' ? 'review_passed' : 'review_returned', comment.created_at, `${comment.url}:${index}`, { head_sha: row.subject_sha, detail: row.harness }))),
+  ];
+}
+
+/**
+ * The launches that belong to exactly one pull request: a review seat names it, and a worker names an issue that only
+ * this pull request closes. A launch that fits two pull requests proves neither.
+ */
+function launchEvents(pulls: readonly DayPullRequestV1[], launches: readonly DayLaunchV1[]): DayEventV1[] {
+  return launches.flatMap((launch) => {
+    const matches = launch.pull_request !== null
+      ? pulls.filter(pr => pr.number === launch.pull_request)
+      : pulls.filter(pr => pr.issues.some(issue => launch.issues.includes(issue)));
+    const pr = matches.length === 1 ? matches[0]! : null;
+    const end = pr?.merged_at ?? pr?.closed_at ?? null;
+    if (pr === null || (end !== null && time(launch.at) > time(end))) return [];
+    return [makeEvent(pr.number, launch.pull_request === null ? 'work_started' : 'review_started', launch.at, `launch:${launch.at}:${launch.seat}`, { detail: launch.model })];
+  });
+}
+
+export function dayEvents(pulls: readonly DayPullRequestV1[], launches: readonly DayLaunchV1[]): DayEventV1[] {
+  return [
+    ...launchEvents(pulls, launches),
+    ...pulls.flatMap(pr => [
+      makeEvent(pr.number, 'opened', pr.created_at, 'pull_request'),
+      ...pr.commits.flatMap(commit => [
+        ...(commit.observed_at === null ? [] : [makeEvent(pr.number, 'commit_observed', commit.observed_at, commit.oid, { head_sha: commit.oid, commit_time: commit.authored_at })]),
+        ...checkEvents(pr.number, commit),
+      ]),
+      ...reviewEvents(pr),
+      ...(pr.merged_at !== null ? [makeEvent(pr.number, 'merged', pr.merged_at, 'pull_request')]
+        : pr.closed_at !== null ? [makeEvent(pr.number, 'closed', pr.closed_at, 'pull_request')] : []),
+    ]),
+  ].sort(byTime);
+}
+
+/**
+ * Where each pull request stands at `at`. Live and replay use this one rule. A failed check or a returned review
+ * marks the card in its place; only a new worker or a new commit moves it back to build.
+ */
+export function dayCards(events: readonly DayEventV1[], at: string): DayCardV1[] {
+  const cards = new Map<number, DayCardV1 & { readonly head: string | null }>();
+  for (const event of [...events].sort(byTime)) {
+    if (time(event.at) > time(at)) break;
+    const card = cards.get(event.pull_request);
+    if (card?.stage === 'merged' || card?.stage === 'closed') continue;
+    const put = (stage: DayStage, blocked: DayCardV1['blocked'] = null, head = card?.head ?? null): void => {
+      cards.set(event.pull_request, {
+        pull_request: event.pull_request, stage, blocked, head, since: card?.stage === stage ? card.since : event.at,
+      });
+    };
+    // A result for a commit that later work replaced says nothing about the present work.
+    const current = event.head_sha === null || card?.head === event.head_sha;
+    switch (event.kind) {
+      case 'opened': if (card === undefined) put('build'); break;
+      case 'work_started': put('build'); break;
+      case 'commit_observed': put('build', null, event.head_sha); break;
+      case 'check_started': put('test', null, event.head_sha); break;
+      case 'check_failed': if (current) put('test', 'check_failed'); break;
+      case 'check_passed': if (current && card?.stage === 'test') put('test'); break;
+      case 'review_started': if (current) put('review'); break;
+      case 'review_returned': if (current) put('review', 'review_returned'); break;
+      case 'review_passed': if (current) put('review'); break;
+      case 'merged': case 'closed': put(event.kind); break;
+    }
+  }
+  return [...cards.values()].map(({ head: _head, ...card }) => card).sort((a, b) => a.pull_request - b.pull_request);
+}
+
+/**
+ * How much of the merged work the events prove. The merged pull requests come from a separate search, never from the
+ * pull requests that this read already has. Without a full count there is no number.
+ */
+export type DayCoverageV1 =
+  | { readonly status: 'unmeasurable'; readonly reason: 'day_not_finished' | 'truncated' | 'no_merges' }
+  | {
+    readonly status: 'measured';
+    readonly merged: number;
+    /** An observed commit and a check result. */
+    readonly github_facts: number;
+    /** A recorded start of a worker. A commit is not a start. */
+    readonly work_start: number;
+    /** All of them. The 90% rule uses this number. */
+    readonly complete: number;
+  };
+
+export interface BoardDayV1 {
+  readonly kind: typeof BOARD_DAY_KIND;
+  readonly protocol: 1;
+  readonly repository: string;
+  readonly from: string;
+  readonly to: string;
+  readonly observed_at: string;
+  readonly pull_requests: readonly { readonly number: number; readonly title: string; readonly issues: readonly number[] }[];
+  /** Events up to `to`. Those before `from` give the state at the start of the day. */
+  readonly events: readonly DayEventV1[];
+  /** The cards at `to`. */
+  readonly cards: readonly DayCardV1[];
+  readonly coverage: DayCoverageV1;
+  readonly missing: readonly { readonly source: 'commits' | 'checks' | 'reviews' | 'pull_requests' | 'owner_waits' | 'writers'; readonly pull_request: number | null; readonly reason: 'truncated' | 'not_read' | 'no_record' }[];
+}
+
+export function projectBoardDay(input: {
+  readonly repository: string; readonly from: string; readonly to: string; readonly observed_at: string;
+  readonly pulls: readonly DayPullRequestV1[]; readonly pulls_truncated: boolean; readonly launches: readonly DayLaunchV1[];
+  /** The pull requests of the separate search, or null when it was cut. */
+  readonly merged: readonly number[] | null;
+  readonly day_finished: boolean;
+}): BoardDayV1 {
+  const from = time(input.from), to = time(input.to);
+  const pulls = input.pulls.filter((pr) => {
+    const end = pr.merged_at ?? pr.closed_at;
+    return time(pr.created_at) <= to && (end === null || time(end) >= from);
+  });
+  const events = dayEvents(pulls, input.launches).filter(event => time(event.at) <= to);
+  const has = (pr: number, ...kinds: DayEventKind[]): boolean => events.some(event => event.pull_request === pr && kinds.includes(event.kind));
+  const coverage = (): DayCoverageV1 => {
+    if (!input.day_finished) return { status: 'unmeasurable', reason: 'day_not_finished' };
+    if (input.merged === null) return { status: 'unmeasurable', reason: 'truncated' };
+    if (input.merged.length === 0) return { status: 'unmeasurable', reason: 'no_merges' };
+    const facts = (pr: number): boolean => has(pr, 'commit_observed') && has(pr, 'check_failed', 'check_passed') && has(pr, 'merged');
+    // A missing fact of a cut source can exist on GitHub, so its absence proves nothing.
+    const cut = new Set(pulls.filter(pr => pr.truncated.length > 0).map(pr => pr.number));
+    if (input.merged.some(pr => !facts(pr) && (input.pulls_truncated || cut.has(pr)))) return { status: 'unmeasurable', reason: 'truncated' };
+    return {
+      status: 'measured', merged: input.merged.length, github_facts: input.merged.filter(facts).length,
+      work_start: input.merged.filter(pr => has(pr, 'work_started')).length,
+      complete: input.merged.filter(pr => facts(pr) && has(pr, 'work_started')).length,
+    };
+  };
+  return {
+    kind: BOARD_DAY_KIND, protocol: 1, repository: input.repository, from: input.from, to: input.to, observed_at: input.observed_at,
+    pull_requests: pulls.map(({ number, title, issues }) => ({ number, title, issues })).sort((a, b) => a.number - b.number),
+    events, cards: dayCards(events, input.to),
+    coverage: coverage(),
+    missing: [
+      { source: 'owner_waits', pull_request: null, reason: 'not_read' }, 
+      ...(input.launches.some(launch => time(launch.at) >= from && time(launch.at) <= to) ? [] : [{ source: 'writers', pull_request: null, reason: 'no_record' } as const]),
+      ...(input.pulls_truncated ? [{ source: 'pull_requests', pull_request: null, reason: 'truncated' } as const] : []),
+      ...pulls.flatMap(pr => pr.truncated.map(source => ({ source, pull_request: pr.number, reason: 'truncated' } as const))),
+    ],
+  };
+}

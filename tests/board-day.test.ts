@@ -1,0 +1,155 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { dayCards, type BoardDayV1 } from '../src/core/board/day';
+import { dayWindow, readBoardDay } from '../src/effects/board/day-read';
+
+const A = 'a'.repeat(40), B = 'b'.repeat(40);
+const NOW = new Date(2027, 0, 2, 18, 0);
+const at = (hour: number, minute = 0): string => new Date(2027, 0, 1, hour, minute).toISOString();
+const connection = (nodes: unknown[], totalCount = nodes.length) => ({ totalCount, nodes });
+const run = (databaseId: number, conclusion: string | null, startedAt: string, completedAt: string | null, name = 'Required / CI') =>
+  ({ __typename: 'CheckRun', databaseId, name, conclusion, startedAt, completedAt });
+const commit = (oid: string, observed: string, checks: unknown[] | null, authoredDate = observed) =>
+  ({ commit: { oid, authoredDate, checkSuites: { nodes: [{ createdAt: observed }] }, statusCheckRollup: checks === null ? null : { contexts: connection(checks) } } });
+const pull = (number: number, fields: Record<string, unknown> = {}) => ({
+  number, title: `PR ${number}`, createdAt: at(9), mergedAt: null, closedAt: null,
+  closingIssuesReferences: { nodes: [{ number: 7 }] }, reviews: connection([]), comments: connection([]), commits: connection([]), ...fields,
+});
+
+const homes: string[] = [];
+afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
+const launch = (when: string, fields: { issues?: number[]; pr?: number }) => ({
+  protocol: 'repo-harness.lifecycle-event/v1', at: when, repository_id: 42, kind: 'seat.lifecycle', phase: 'launch', seat: 'worker',
+  terminal: null, issues: fields.issues ?? [], pr: fields.pr ?? null, model: 'opus', duration_ms: null, transcript_path: null,
+});
+
+/** `merged` is the separate search: its count and the pull requests that it returned. */
+async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: [number, number[]]; date?: string; more?: boolean } = {}): Promise<BoardDayV1> {
+  const home = mkdtempSync(join(tmpdir(), 'rh-board-day-'));
+  homes.push(home);
+  mkdirSync(join(home, 'lifecycle'));
+  if (options.launches) writeFileSync(join(home, 'lifecycle', '42.jsonl'), options.launches.map(line => `${JSON.stringify(line)}\n`).join(''));
+  const [issueCount, numbers] = options.merged ?? [0, []];
+  return readBoardDay({
+    repo_root: '/unused', now: NOW, date: options.date ?? '2027-01-01', env: { REPO_HARNESS_HOME: home },
+    gh_runner: (args) => {
+      const answer = args.includes('graphql') ? { data: { search: args.some(arg => arg.includes('merged:'))
+          ? { issueCount, nodes: numbers.map(number => ({ number })) }
+          : { pageInfo: { hasNextPage: options.more ?? false, endCursor: 'next' }, nodes: pulls } } }
+          : { id: 42, full_name: 'o/r' };
+      return { status: 0, stdout: JSON.stringify(answer) };
+    },
+  });
+}
+const card = (day: BoardDayV1, number: number, when: string) => dayCards(day.events, when).find(entry => entry.pull_request === number);
+
+describe('rh board day', () => {
+  test('a failed check keeps the card in test until a new commit arrives', async () => {
+    const day = await read([pull(1, {
+      mergedAt: at(13), closedAt: at(13),
+      commits: connection([
+        commit(A, at(9), [run(1, 'FAILURE', at(10), at(10, 30))]),
+        commit(B, at(11), [run(2, 'SUCCESS', at(12), at(12, 30))]),
+      ]),
+    })]);
+    expect(card(day, 1, at(10, 45))).toMatchObject({ stage: 'test', blocked: 'check_failed', since: at(10) });
+    expect(card(day, 1, at(11))).toMatchObject({ stage: 'build', blocked: null });
+    expect(card(day, 1, at(12, 45))).toMatchObject({ stage: 'test', blocked: null });
+    expect(card(day, 1, at(13))).toMatchObject({ stage: 'merged', since: at(13) });
+  });
+
+  test('an old commit that arrives today does not move work to the past', async () => {
+    const day = await read([pull(1, { commits: connection([
+      commit(A, at(10), [run(1, 'FAILURE', at(10), at(10, 30))]), commit(B, at(14), null, at(9, 30)),
+    ]) })]);
+    expect(card(day, 1, at(12))).toMatchObject({ stage: 'test', blocked: 'check_failed' });
+    expect(day.events.find(event => event.head_sha === B)).toMatchObject({ kind: 'commit_observed', at: at(14), commit_time: at(9, 30) });
+    expect(day.events.some(event => event.kind === 'work_started')).toBe(false);
+  });
+
+  test('a worker start counts only for the one pull request that closes its issue', async () => {
+    const launches = [launch(at(8), { issues: [7] }), launch(at(11), { pr: 1 })];
+    const one = await read([pull(1)], { launches });
+    expect(one.events.filter(event => event.source_ref.startsWith('launch:')).map(event => [event.kind, event.at, event.detail]))
+      .toEqual([['work_started', at(8), 'opus'], ['review_started', at(11), 'opus']]);
+    expect(card(one, 1, at(8, 30))).toMatchObject({ stage: 'build', since: at(8) });
+    const two = await read([pull(1), pull(2)], { launches });
+    expect(two.events.some(event => event.kind === 'work_started')).toBe(false);
+  });
+
+  test('coverage counts the separate list of merges and needs a recorded start', async () => {
+    const done = (number: number, issue: number, oid: string) => pull(number, {
+      mergedAt: at(13), closedAt: at(13), closingIssuesReferences: { nodes: [{ number: issue }] },
+      commits: connection([commit(oid, at(10), [run(number, 'SUCCESS', at(10), at(11))])]),
+    });
+    const pulls = [done(1, 7, A), done(2, 8, B)];
+    const launches = [launch(at(8), { issues: [7] })];
+    expect((await read(pulls, { launches, merged: [3, [1, 2, 3]] })).coverage)
+      .toEqual({ status: 'measured', merged: 3, github_facts: 2, work_start: 1, complete: 1 });
+    expect((await read(pulls, { merged: [101, [1, 2]] })).coverage).toEqual({ status: 'unmeasurable', reason: 'truncated' });
+    expect((await read(pulls, { merged: [3, [1, 2, 3]], more: true })).coverage).toEqual({ status: 'unmeasurable', reason: 'truncated' });
+    expect((await read([])).coverage).toEqual({ status: 'unmeasurable', reason: 'no_merges' });
+    expect((await read([], { date: '2027-01-02' })).coverage).toEqual({ status: 'unmeasurable', reason: 'day_not_finished' });
+  });
+
+  test('two records with the same time and commit stay two events', async () => {
+    const review = (id: string) => ({ id, state: 'APPROVED', submittedAt: at(11), commit: { oid: A } });
+    const day = await read([pull(1, { reviews: connection([review('r1'), review('r2')]) })]);
+    expect(day.events.filter(event => event.kind === 'review_passed').map(event => event.source_ref)).toEqual(['r1', 'r2']);
+    expect(new Set(day.events.map(event => event.id)).size).toBe(day.events.length);
+  });
+
+  test('a late result of a replaced commit does not block the new work', async () => {
+    const day = await read([pull(1, { commits: connection([
+      commit(A, at(9), [run(1, 'FAILURE', at(10), at(11, 30))]), commit(B, at(11), null),
+    ]) })]);
+    expect(card(day, 1, at(12))).toMatchObject({ stage: 'build', blocked: null });
+  });
+
+  test('a returned review stays in review and names the reviewer', async () => {
+    const day = await read([pull(1, {
+      commits: connection([commit(A, at(9), null)]),
+      comments: connection([{
+        url: 'https://github.com/o/r/pull/1#issuecomment-2', createdAt: at(11), authorAssociation: 'MEMBER',
+        body: `repo-harness acceptance record\nSeat: reviewer\n\n| Round | Role | Subject | Verdict |\n| --- | --- | --- | --- |\n| 1 | codex (gpt), read-only | ${A} | FAIL |`,
+      }]),
+    })], { launches: [launch(at(10), { pr: 1 })] });
+    expect(card(day, 1, at(10))).toMatchObject({ stage: 'review', blocked: null });
+    expect(card(day, 1, at(11))).toMatchObject({ stage: 'review', blocked: 'review_returned' });
+    expect(day.events.find(event => event.kind === 'review_returned')?.detail).toBe('codex');
+  });
+
+  test('one merge does not finish another pull request of the same issue', async () => {
+    const day = await read([pull(1, { mergedAt: at(12), closedAt: at(12) }), pull(2)]);
+    expect(day.cards.map(entry => [entry.pull_request, entry.stage])).toEqual([[1, 'merged'], [2, 'build']]);
+  });
+
+  test('a cancelled or running check is no result', async () => {
+    const day = await read([
+      pull(1, { commits: connection([commit(A, at(9), [run(1, 'CANCELLED', at(10), at(10, 5))])]) }),
+      pull(2, { commits: connection([commit(B, at(9), [run(2, 'SUCCESS', at(10), at(10, 5)), run(3, null, at(10), null, 'Other')])]) }),
+    ]);
+    expect(day.events.some(event => event.kind === 'check_passed' || event.kind === 'check_failed')).toBe(false);
+  });
+
+  test('a partial source is named and the known facts stay', async () => {
+    const day = await read([pull(1, { commits: connection([commit(A, at(9), null)], 16) })]);
+    expect(day.missing).toContainEqual({ source: 'commits', pull_request: 1, reason: 'truncated' });
+    expect(day.missing).toContainEqual({ source: 'owner_waits', pull_request: null, reason: 'not_read' });
+    expect(day.missing).toContainEqual({ source: 'writers', pull_request: null, reason: 'no_record' });
+    expect(day.cards).toHaveLength(1);
+  });
+
+  test('a malformed answer fails and a pull request that ended before the day is left out', async () => {
+    await expect(read([pull(1, { createdAt: 'yesterday' })])).rejects.toThrow('unexpected pull request');
+    const old = new Date(2026, 11, 30, 9).toISOString();
+    expect((await read([pull(1, { createdAt: old, mergedAt: old, closedAt: old })])).pull_requests).toEqual([]);
+  });
+
+  test('the day must be a real day of the last week', () => {
+    expect(dayWindow(undefined, NOW)).toEqual({ from: new Date(2027, 0, 2), to: NOW, finished: false });
+    for (const date of ['2026-02-30', '2027-01-03', '2026-12-01', 'today']) expect(() => dayWindow(date, NOW)).toThrow('--date');
+  });
+});
