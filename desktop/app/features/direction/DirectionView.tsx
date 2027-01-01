@@ -35,7 +35,7 @@ import { createFeatureTree, fetchFeatureTree, type FeatureTreeRead, type Feature
 import { FeatureTotals, FeatureTreeView } from "../feature-tree/FeatureTreeView";
 import { GOAL_BOX } from "../feature-tree/tree-layout";
 import { boardChanges, hasChanges, readSeen, writeSeen, type BoardChanges, type EntryChange } from "./board-changes";
-import { layoutBoard, looseEntries, openedAt, pathTo, type PlacedBoard, type Sides } from "./board-layout";
+import { entriesToCheck, layoutBoard, looseEntries, markedBoxes, openedAt, pathTo, type PlacedBoard, type Sides } from "./board-layout";
 import { DOT_LINE, dotSize, hasHead, measureBoard } from "./board-measure";
 import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from "./board-sides";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
@@ -91,15 +91,22 @@ function NodeBox(props: {
   readonly changed: boolean;
   /** Something changed in the closed branch of this box. */
   readonly changedBelow: boolean;
+  /** The PM replaced a choice of the owner here, or in the closed branch of this box. */
+  readonly replaced: boolean;
+  /** The current work is here, or in the closed branch of this box. */
+  readonly now: boolean;
 }) {
   const entry = () => props.node.entry;
   const standing = () => entry()?.standing;
   const first = () => props.node.depth === 1;
   const marked = () => props.selected || props.node.open;
+  const mark = () => props.replaced || props.changedBelow || (props.changed && first());
   const head = () => {
     const own = entry();
-    if (own === null) return props.small ? null : t("direction.goal");
-    return hasHead(own, props.node.depth) ? headOf(own, props.changed) : null;
+    if (own === null) return !props.small ? t("direction.goal") : props.now ? t("direction.now") : null;
+    if (!hasHead(own, props.node.depth, props.now)) return null;
+    const words = first() && own.standing === "decided" ? [] : [headOf(own, props.changed)];
+    return [...(props.now ? [t("direction.now")] : []), ...words].join(" · ");
   };
   return (
     <View
@@ -110,6 +117,7 @@ function NodeBox(props: {
         marked() || entry() === null ? "border-2 border-primary" : first() ? "border-2 border-foreground" : "border border-border",
         !marked() && standing() === "assumed" && "border-dashed border-warning",
         !marked() && standing() === "open" && "border-info",
+        !marked() && props.now && "border-2 border-success",
       )}
     >
       <If when={head()}>
@@ -117,7 +125,8 @@ function NodeBox(props: {
           <Text
             class={cn(
               "text-xs line-clamp-1",
-              standing() === "assumed" ? "text-warning-text" : standing() === "open" ? "text-info-text" : "text-muted-foreground",
+              mark() && "pr-4",
+              props.now ? "text-success-text" : standing() === "assumed" ? "text-warning-text" : standing() === "open" ? "text-info-text" : "text-muted-foreground",
             )}
           >
             {text()}
@@ -148,8 +157,11 @@ function NodeBox(props: {
           </Each>
         </View>
       </If>
-      <If when={props.changedBelow || (props.changed && head() === null)}>
-        <View testID={`direction-mark-${props.node.id}`} class="absolute right-3 top-2 size-2 rounded-full bg-info" />
+      <If when={mark()}>
+        <View
+          testID={`direction-mark-${props.node.id}`}
+          class={cn("absolute right-3 top-2 size-2 rounded-full", props.replaced ? "bg-destructive" : "bg-info")}
+        />
       </If>
     </View>
   );
@@ -184,8 +196,18 @@ function BoardCanvas(props: {
       }),
     ];
   });
+  const marks = computed(() => {
+    const { board } = props.drawing;
+    return {
+      now: markedBoxes(props.drawing, board.now),
+      replaced: markedBoxes(props.drawing, board.entries.flatMap((entry) => (entry.replacesOwner ? [entry.id] : []))),
+    };
+  });
   /** The boxes above a change, so that a closed branch still says that something in it changed. */
-  const hidden = computed(() => new Set([...props.changed].flatMap((id) => pathTo(props.drawing.board, id).slice(0, -1))));
+  const hidden = computed(() => new Set([
+    ...[...props.changed].flatMap((id) => pathTo(props.drawing.board, id).slice(0, -1)),
+    ...(markedBoxes(props.drawing, props.changed).has(GOAL) ? [GOAL] : []),
+  ]));
   const edges = computed(() => {
     const assumed = new Set(props.drawing.board.entries.filter((entry) => entry.standing === "assumed").map((entry) => entry.id));
     return props.drawing.edges.map((edge): Connection => ({
@@ -193,6 +215,7 @@ function BoardCanvas(props: {
       arrows: "none",
       dashed: assumed.has(edge.to),
       active: props.drawing.open.includes(edge.to) || edge.to === props.selected,
+      ...(marks().now.has(edge.to) ? { tone: "success" as const } : {}),
       // A line to the goal is as strong as what stands behind it.
       ...(edge.from === GOAL ? { width: Math.min(6, 1.6 + below(edge.to).length) } : {}),
     }));
@@ -220,6 +243,8 @@ function BoardCanvas(props: {
             selected={selected() || props.quoted.includes(node().id)}
             changed={props.changed.has(node().id)}
             changedBelow={!node().open && hidden().has(node().id)}
+            replaced={marks().replaced.has(node().id)}
+            now={marks().now.has(node().id)}
           />
         )}
       />
@@ -271,7 +296,7 @@ function Changes(props: {
   const known = () => (props.changes === "unknown" ? null : props.changes);
   const count = () => {
     const own = known();
-    return own === null ? 0 : own.entries.length + (own.goal === null ? 0 : 1) + (own.order === null ? 0 : 1);
+    return own === null ? 0 : own.entries.length + (own.goal === null ? 0 : 1) + (own.order === null ? 0 : 1) + (own.now === null ? 0 : 1);
   };
   const seen = () => {
     open.set(false);
@@ -286,11 +311,12 @@ function Changes(props: {
       class="w-96 gap-3 p-4"
       trigger={
         <Button testID="direction-changes-open" size="sm" variant="outline">
-          <Text class="text-sm font-medium text-foreground">{t("direction.changes.title")}</Text>
+          <Text class="text-sm font-medium text-foreground">{t("direction.changes.open")}</Text>
           <If when={count() > 0}><Badge variant="info">{String(count())}</Badge></If>
         </Button>
       }
     >
+      <Text class="text-base font-semibold text-strong">{t("direction.changes.title")}</Text>
       <If
         when={known()}
         else={
@@ -311,6 +337,10 @@ function Changes(props: {
                 <Text class="text-sm text-foreground">{t("direction.changes.order")}</Text>
                 <Before text={own().order!} />
               </If>
+              <If when={own().now !== null}>
+                <Text class="text-sm text-foreground">{t("direction.changes.now")}</Text>
+                <Before text={own().now!} />
+              </If>
               <Each of={own().entries} key={(change) => change.id}>
                 {(change) => (
                   <ChangedEntry
@@ -327,6 +357,51 @@ function Changes(props: {
           </View>
         )}
       </If>
+    </Popover>
+  );
+}
+
+/** What waits for the judgement of the owner, so that they need not read the whole board to find it. */
+function ToCheck(props: { readonly entries: readonly BoardEntry[]; readonly onSelect: (id: string) => void }) {
+  const open = signal(false);
+  return (
+    <Popover
+      testID="direction-check"
+      open={open()}
+      onOpenChange={(next) => open.set(next)}
+      align="end"
+      class="w-96 gap-3 p-4"
+      trigger={
+        <Button testID="direction-check-open" size="sm" variant="outline">
+          <Text class="text-sm font-medium text-foreground">{t("direction.check.title")}</Text>
+          <Badge variant={props.entries.some((entry) => entry.replacesOwner) ? "danger" : "warning"}>{String(props.entries.length)}</Badge>
+        </Button>
+      }
+    >
+      <Scroll class="max-h-96" contentClass="gap-3">
+        <Each of={[...props.entries]} key={(entry) => entry.id}>
+          {(entry) => (
+            <View class="items-start gap-0.5">
+              <Badge variant={entry().replacesOwner ? "danger" : "warning"}>
+                {t(entry().replacesOwner ? "direction.check.replaced" : "direction.standing.assumed")}
+              </Badge>
+              <Button
+                testID={`direction-check-${entry().id}`}
+                size="sm"
+                variant="link"
+                class="h-auto px-0"
+                onPress={() => {
+                  open.set(false);
+                  props.onSelect(entry().id);
+                }}
+              >
+                {`${entry().id} ${entry().title}`}
+              </Button>
+              <Markdown markdown={entry().sentence} onLinkPress={openLink} />
+            </View>
+          )}
+        </Each>
+      </Scroll>
     </Popover>
   );
 }
@@ -416,6 +491,8 @@ function Pin(props: {
   readonly testID: string;
   readonly head: string;
   readonly text: string;
+  /** What takes the memo off the board. Null where nothing has to. */
+  readonly end: string | null;
   readonly quoted: boolean;
   readonly onPress: () => void;
 }) {
@@ -435,6 +512,7 @@ function Pin(props: {
       >
         <Text class="text-xs text-memo-foreground line-clamp-1">{props.head}</Text>
         <Text class="text-sm font-medium text-memo-foreground line-clamp-3">{props.text}</Text>
+        <If when={props.end}>{(end) => <Text class="text-xs text-memo-foreground line-clamp-3">{end()}</Text>}</If>
       </View>
     </View>
   );
@@ -456,6 +534,7 @@ function Pins(props: {
               testID={`direction-pin-${own().entry.id}`}
               head={headOf(own().entry, props.changed.has(own().entry.id))}
               text={own().entry.title}
+              end={own().entry.standing !== "open" ? null : own().entry.settles === undefined ? t("direction.settles.none") : t("direction.settles", { text: own().entry.settles! })}
               quoted={props.quoted.includes(own().entry.id)}
               onPress={() => props.onSelect(own().entry.id)}
             />
@@ -468,6 +547,7 @@ function Pins(props: {
             testID={`direction-note-${note().id}`}
             head={[t("pm.note"), ...(note().on === null ? [] : [note().on === GOAL ? t("direction.goal") : note().on]), ...(note().when === null ? [] : [note().when])].join(" · ")}
             text={note().text}
+            end={null}
             quoted={props.quoted.includes(note().id)}
             onPress={() => props.onSelect(note().id)}
           />
@@ -659,7 +739,9 @@ function Board(props: {
   };
   const content = () => (
     <>
-      <View class="flex-row flex-wrap items-center gap-x-3 gap-y-2">
+      {/* The buttons keep their place at the right while the row before them wraps. */}
+      <View class="flex-row items-start gap-3">
+        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-3 gap-y-2">
         <PageSwitch page={props.page} onPage={props.onPage} />
         <If when={!onBoard()}><FeatureTotals tree={props.tree} /></If>
         <If when={onBoard() ? drawn() : null}>
@@ -685,7 +767,11 @@ function Board(props: {
             />
           </View>
         </If>
-        <View class="ml-auto flex-row items-center gap-2">
+        </View>
+        <View class="shrink-0 flex-row items-center gap-2">
+          <If when={onBoard() && board() !== null && entriesToCheck(board()!).length > 0 ? board() : null}>
+            {(own) => <ToCheck entries={entriesToCheck(own())} onSelect={select} />}
+          </If>
           <If when={onBoard() ? compared() : null}>
             {(own) => <Changes changes={own()} onSelect={select} onSeen={markSeen} />}
           </If>

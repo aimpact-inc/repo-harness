@@ -10,9 +10,10 @@ export interface EntryChange {
 }
 
 export interface BoardChanges {
-  /** The earlier goal and order, when they say something else now. An earlier board without an order gives "". */
+  /** The earlier goal, order and work, when they say something else now. An earlier board without them gives "". */
   readonly goal: string | null;
   readonly order: string | null;
+  readonly now: string | null;
   readonly entries: readonly EntryChange[];
 }
 
@@ -34,11 +35,12 @@ export function boardChanges(before: DirectionBoard, after: DirectionBoard): Boa
   return {
     goal: before.goal.sentence === after.goal.sentence ? null : before.goal.sentence,
     order: before.order === after.order ? null : before.order ?? "",
+    now: before.now.join() === after.now.join() ? null : before.now.join(", "),
     entries: [...changes.filter(owners), ...changes.filter((change) => !owners(change))],
   };
 }
 
-export const hasChanges = ({ goal, order, entries }: BoardChanges) => goal !== null || order !== null || entries.length > 0;
+export const hasChanges = ({ goal, order, now, entries }: BoardChanges) => goal !== null || order !== null || now !== null || entries.length > 0;
 
 const seenKey = (issueUrl: string) => `repo-harness:direction-seen:${issueUrl}`;
 

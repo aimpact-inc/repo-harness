@@ -1,4 +1,4 @@
-import { DEEP, type BoardMeasure } from "./board-layout";
+import { DEEP, shownAt, type BoardMeasure } from "./board-layout";
 import { GOAL, type BoardEntry, type DirectionBoard } from "@rh/core/operator/whiteboard";
 
 /** The width of `text` at 14 px in the UI font, estimated from above: a CJK glyph is 1 em. */
@@ -20,21 +20,22 @@ export const linesOf = (text: string, width: number) =>
 
 /** The size of the dot that stands for an entry: it grows with the number of entries on it. */
 export const dotSize = (below: number) => Math.min(22, 8 + 3 * below);
-/** A settled entry on the goal shows only its title. The others name their standing in a small line. */
-export const hasHead = (entry: BoardEntry, depth: number) => depth !== 1 || entry.standing !== "decided";
+/** A settled entry on the goal shows only its title, unless the work is there. The others have a small line above it. */
+export const hasHead = (entry: BoardEntry, depth: number, now: boolean) => depth !== 1 || now || entry.standing !== "decided";
 
 /** Every box is as high as its text needs: a small line, the title, and the dots of what hangs on it. */
 export function measureBoard(board: DirectionBoard, path: readonly string[]): BoardMeasure {
   const entries = new Map(board.entries.map((entry) => [entry.id, entry]));
+  const now = shownAt(board, path, board.now);
   const parents = new Set(board.entries.map((entry) => entry.parent));
   return {
     box: (id, depth) => {
-      if (id === GOAL && path.length >= DEEP) return { width: SMALL_GOAL, height: 2 * PADDING_Y + LINE };
+      if (id === GOAL && path.length >= DEEP) return { width: SMALL_GOAL, height: 2 * PADDING_Y + SMALL_LINE + LINE };
       const width = WIDTHS[Math.min(depth, WIDTHS.length - 1)]!;
       if (id === GOAL) return { width, height: 2 * PADDING_Y + SMALL_LINE + linesOf(board.goal.sentence, width) * LINE };
       const entry = entries.get(id)!;
       const lines = Math.min(TITLE_LINES, linesOf(entry.title, width));
-      return { width, height: 2 * PADDING_Y + (hasHead(entry, depth) ? SMALL_LINE : 0) + lines * LINE + (parents.has(id) ? DOT_LINE : 0) };
+      return { width, height: 2 * PADDING_Y + (hasHead(entry, depth, now.has(id)) ? SMALL_LINE : 0) + lines * LINE + (parents.has(id) ? DOT_LINE : 0) };
     },
   };
 }

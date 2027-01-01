@@ -5,7 +5,7 @@ import { setOperatorLocale } from "../../i18n";
 import { Button } from "../../ui";
 import { DirectionView } from "./DirectionView";
 import type { DirectionRead } from "./direction-api";
-import { BOARD_TEXT } from "./direction-board.fixture";
+import { AWAY_TEXT, BOARD_TEXT, STEERED_TEXT } from "./direction-board.fixture";
 import { fixturePm } from "./pm-chat.fixture";
 import { FEATURE_TREE } from "../feature-tree/feature-tree.fixture";
 
@@ -34,6 +34,8 @@ const reads: Readonly<Record<string, DirectionRead>> = {
       .replace("The view first, then the plugin.", "The plugin first.")
       .replace(/^- \*\*P4\*\* .*\n/mu, "- **P6** [Assumed] M1 · [One language](https://example.com/p6): The owner reads it without help.\n"),
   ),
+  steered: board(STEERED_TEXT),
+  away: board(AWAY_TEXT),
   broken: board(BOARD_TEXT.replace("[Assumed] M2", "[Assumed] M9")),
   missing: { state: "unavailable", reason: "board_missing" },
   ambiguous: { state: "unavailable", reason: "board_ambiguous" },

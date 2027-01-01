@@ -51,7 +51,7 @@ export function replaceGoal(text: string, goal: string, source: string): string 
   const start = all.findIndex((line) => GOAL_START.test(line));
   if (start < 0) throw new BoardEditError('The board has no goal line.');
   let end = start + 1;
-  while (end < all.length && all[end]!.trim() !== '' && !/^(?:\*\*Order\*\* |## )/u.test(all[end]!)) end += 1;
+  while (end < all.length && all[end]!.trim() !== '' && !/^(?:\*\*(?:Order|Now)\*\* |## )/u.test(all[end]!)) end += 1;
   const next = [...all.slice(0, start), `**Goal** ${lines[0]} [Source](${source})`, ...lines.slice(1), ...all.slice(end)].join('\n');
   // A line that the board format reads as something else, such as a heading, does not come back as the goal.
   let read: string | null = null;
@@ -303,6 +303,7 @@ function entryDifferences(before: string, after: string, quote: (text: string) =
   }
   changed('goal', old.goal.sentence, now.goal.sentence);
   changed('order', old.order ?? '', now.order ?? '');
+  changed('now', old.now.join(', '), now.now.join(', '));
   const left = new Map(old.entries.map((entry) => [entry.id, entryText(entry)]));
   for (const entry of now.entries) {
     const text = entryText(entry);

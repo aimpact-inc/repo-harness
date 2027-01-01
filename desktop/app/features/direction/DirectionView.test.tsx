@@ -1,8 +1,8 @@
 import { describe, expect, open, test } from "nsh/test";
 import { boardChanges, hasChanges } from "./board-changes";
-import { boardSides, layoutBoard, looseEntries, openedAt } from "./board-layout";
+import { boardSides, entriesToCheck, layoutBoard, looseEntries, openedAt, shownAt } from "./board-layout";
 import { readBoardText } from "@rh/core/operator/whiteboard";
-import { BOARD_TEXT } from "./direction-board.fixture";
+import { BOARD_TEXT, STEERED_TEXT } from "./direction-board.fixture";
 
 const OPEN = { platform: "macos", width: 1400, height: 860, colorScheme: "light" } as const;
 
@@ -43,6 +43,24 @@ describe("direction board text", () => {
     }
     expect(read("  Lands in `a.b`; meets `a.b`.")).toThrow("names a place twice");
     expect(read(`${LINE}\n${LINE}`)).toThrow("already names its places");
+  });
+
+  test("reads what is in work, what settles an open entry, and where the PM replaced a choice of the owner", () => {
+    const board = readBoardText(STEERED_TEXT);
+    const entry = (id: string) => board.entries.find((each) => each.id === id)!;
+    expect(board.now).toEqual(["P8"]);
+    expect(entry("P9").settles).toBe("one board is full.");
+    expect(entry("P9").sentence).toBe("Does a large project need two? Settled when: one board is full.");
+    expect(entry("P7").settles).toBe(undefined);
+    expect(entriesToCheck(board).map(({ id }) => id)).toEqual(["P8", "P14"]);
+    expect(readBoardText(BOARD_TEXT).now).toEqual([]);
+    // The mark stands on the closed box that hides the entry.
+    expect([["M1"], ["P2"], ["P8"]]).toEqual([[], ["M1"], ["M1", "P2"]].map((open) => [...shownAt(board, open, board.now)]));
+    const read = (now: string) => () => readBoardText(STEERED_TEXT.replace("**Now** P8", now));
+    expect(read("**Now** P99")).toThrow("P99 is not in the graph");
+    expect(read("**Now** P9")).toThrow("P9 is not in the graph");
+    expect(read("**Now** the plugin")).toThrow("this does not name entries as");
+    expect(read("**Now** P8\n**Now** M1")).toThrow("already says what is in work");
   });
 
   const boardOf = (...entries: readonly string[]) =>
@@ -130,6 +148,9 @@ describe("direction board text", () => {
       ["P14", "Manual trial", null],
     ]);
     expect(boardChanges(now, old).order).toBe("");
+    const moved = read(["## Open & Disputed v2", "**Now** M1, P14\n\n## Open & Disputed v2"]);
+    expect([boardChanges(old, moved).now, boardChanges(moved, old).now, boardChanges(moved, moved).now]).toEqual(["", "M1, P14", null]);
+    expect(hasChanges(boardChanges(old, moved))).toBe(true);
   });
 
   test("names where the board's own graph differs from the text", () => {
@@ -245,6 +266,40 @@ describe("Desktop direction board", () => {
       await app.waitUntil(() => !app.shows("id:direction-changes-open"));
       if (next !== null) await app.press(next);
     }
+  });
+
+  test("marks the work on a closed branch, lists what the owner has to check, and a memo says what settles it", async () => {
+    const app = await openBoard();
+    expect(app.texts().join("\n")).toContain("Does not say yet what settles it");
+    await app.press("id:fixture-steered");
+    await app.waitFor("id:direction-mark-M1");
+    const shown = app.texts();
+    expect(shown).toContain("Now");
+    expect(shown.join("\n")).toContain("Settled when: one board is full.");
+    await app.press("id:direction-check-open");
+    await app.waitFor("id:direction-check-P14");
+    expect(app.texts().join("\n")).toContain("The PM replaced your choice");
+    await app.press("id:direction-check-P8");
+    await app.waitFor("id:direction-mark-P8");
+    expect(app.shows("id:direction-mark-M1")).toBe(false);
+    expect(app.texts().join("\n")).toContain("Now · P8 · Decided · PM");
+    await app.waitFor("id:pm-quote-P8");
+  });
+
+  test("keeps the marks of the side that a deep branch hides on the goal, which leads back to them", async () => {
+    const app = await openBoard();
+    await app.press("id:fixture-away");
+    await app.waitFor("id:direction-mark-M2");
+    expect(app.shows("id:direction-mark-G")).toBe(false);
+    await app.press("id:direction-canvas-node-M1");
+    await app.press("id:direction-canvas-node-P2");
+    await app.waitFor("id:direction-mark-G");
+    expect(app.shows("id:direction-canvas-node-M2")).toBe(false);
+    expect(app.texts()).toContain("Now");
+    await app.press("id:direction-canvas-node-G");
+    await app.waitFor("id:direction-mark-M2");
+    expect(app.shows("id:direction-mark-G")).toBe(false);
+    expect(app.texts()).toContain("Now");
   });
 
   test("keeps the text readable when the graph cannot be drawn, and reports a graph that differs", async () => {
