@@ -76,6 +76,12 @@ For example, on a Mac:
 bun run package:macos --out /tmp/rh-nsh-pkg
 ```
 
+### Windows installer preview
+
+The optional `windows_setup_preview` input of the Desktop workflow downloads the official NSH Setup v0.1.2 Windows x86_64 archive, verifies its pinned SHA-256, and invokes its compiler by absolute path (without changing PATH). The same package command recompiles NSH's generated `.iss` after the bundled CLI and license files are staged and the ZIP has passed its existing checks. The unsigned installer, its checksum and the upstream compiler notices are a separate CI artifact, not a release asset.
+
+Before promotion to a release installer, test interactive installation on each supported Windows version, run the installed CLI with the bundled Bun, check native launch and exit, upgrade from a previous installation (including stale files in `rh/`), uninstall while retaining user data, and verify recovery and coexistence with the terminal ZIP installer. NSH Setup is new and the upstream compiler is unsigned; no signing or installer parity is implied by the build. The existing ZIP, release asset checks and terminal install/update path remain unchanged.
+
 ## Release assets
 
 Each build produces `repo-harness-desktop-<os>-<arch>.tar.gz` or a Windows `.zip` and a matching `.sha256` file with the lowercase digest. The terminal installer expects both files on the same GitHub Release. The OS names are `macos`, `linux` and `windows`. The CPU names are `arm64` and `x64`. The installer stops if an asset is missing or the digest differs. Linux on arm64 has no archive. Use `bun add -g repo-harness` there.

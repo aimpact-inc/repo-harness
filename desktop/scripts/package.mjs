@@ -5,19 +5,30 @@ import { parseArgs } from "node:util";
 import { checkLicenses, writeLicenses } from "./licenses.mjs";
 import { checkMacosMinimum } from "./macos-minimum.mjs";
 import { smoke } from "./smoke-cli.mjs";
+import { compileWindowsSetup } from "./windows-setup.mjs";
 
 const desktop = resolve(import.meta.dir, "..");
 const repo = resolve(desktop, "..");
-const { values: { out, target } } = parseArgs({ options: {
+const { values: { out, target, "setup-compiler": setupCompiler } } = parseArgs({ options: {
   target: { type: "string" }, out: { type: "string", short: "o", default: ".nsh/out" },
+  "setup-compiler": { type: "string" },
 } });
 if (!target || target !== ({ darwin: "macos", win32: "windows", linux: "linux" })[process.platform]) {
   throw new Error("Build on the target OS with its native Bun runtime.");
+}
+if (setupCompiler !== undefined && (target !== "windows" || !setupCompiler)) {
+  throw new Error("--setup-compiler requires Windows and an explicit compiler path.");
 }
 const output = resolve(out);
 mkdirSync(output, { recursive: true });
 const scratch = mkdtempSync(join(output, ".package-"));
 const stage = join(scratch, "host");
+
+async function writeDigest(file, sidecar) {
+  const hash = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(file).stream()) hash.update(chunk);
+  writeFileSync(sidecar, hash.digest("hex") + "\n", { flag: "wx" });
+}
 
 function run(cwd, ...cmd) {
   const result = Bun.spawnSync(cmd, { cwd, stdout: "inherit", stderr: "inherit" });
@@ -56,7 +67,9 @@ try {
   const runtime = mac ? "Contents/Resources/rh" : "rh";
   const extension = target === "windows" ? ".zip" : ".tar.gz";
   const archive = `repo-harness-desktop-${target}-${process.arch}${extension}`;
-  for (const file of [name, archive, archive + ".sha256"]) {
+  const setup = setupCompiler === undefined ? null : `repo-harness-desktop-windows-${process.arch}-setup.exe`;
+  const files = [name, archive, archive + ".sha256", ...(setup ? [setup, setup + ".sha256"] : [])];
+  for (const file of files) {
     if (existsSync(join(output, file))) throw new Error(`Use --out with a new directory. ${file} already exists.`);
   }
   const licenses = mac ? "Contents/Resources/licenses" : "licenses";
@@ -80,9 +93,14 @@ try {
   } finally {
     rmSync(unpacked, { recursive: true, force: true });
   }
-  const hash = new Bun.CryptoHasher("sha256");
-  for await (const chunk of Bun.file(join(scratch, archive)).stream()) hash.update(chunk);
-  writeFileSync(join(output, archive + ".sha256"), hash.digest("hex") + "\n", { flag: "wx" });
+  // NSH may have compiled an incomplete installer; rebuild its generated script only after
+  // the final runtime and licenses are staged and the exact archive has passed smoke.
+  if (setup !== null) {
+    const compiled = compileWindowsSetup({ stage, scratch, name, compiler: resolve(setupCompiler), run });
+    await writeDigest(compiled, join(output, setup + ".sha256"));
+    renameSync(compiled, join(output, setup));
+  }
+  await writeDigest(join(scratch, archive), join(output, archive + ".sha256"));
   renameSync(app, join(output, name));
   renameSync(join(scratch, archive), join(output, archive));
   console.log(`Packaged ${join(output, archive)}`);
