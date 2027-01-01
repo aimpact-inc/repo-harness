@@ -421,12 +421,12 @@ export function createReportController<R>(
       .then((res) => {
         if (ctrl.signal.aborted) return;
         activeCtrl = null;
-        reading.set(false);
         view.set(
           res.state === "ok"
             ? { kind: "ready", report: res.settings }
             : { kind: "unavailable", reason: res.reason },
         );
+        reading.set(false);
       })
       .catch(() => {
         if (ctrl.signal.aborted) return;
