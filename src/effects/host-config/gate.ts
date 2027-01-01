@@ -20,8 +20,6 @@ import {
   expectedFromCommitted,
   sameExpected,
   type ExpectedFile,
-  type CodegraphRetiredMarker,
-  type CodegraphRetirementHost,
   type FileCommitted,
   type FileFormat,
   type FileRecord,
@@ -92,7 +90,6 @@ import {
   type PathEntry,
 } from './whole-path';
 import { locatedText, observeDeclaredFragments, settleDelegatedFragments, type HostConfigFragmentDeclaration, type HostConfigUnattributedDiff } from './delegated';
-import { validCodegraphRetiredMarker } from './ledger-validation';
 import { activeHostConfigFileTransaction, restoreHostConfigFiles, snapshotHostConfigWrite } from './transaction-files';
 import { type HostConfigDelegateDeclaration, type HostConfigToolDeclaration, type HostConfigFileChange, type HostConfigApplyResult, type HostConfigPathWrite, type HostConfigPathPlan, type HostConfigPlannedPath, type HostConfigPathOptions, type HostConfigDelegateResult, type HostConfigPathDeclaration, type HostConfigToolRevertEntry, type HostConfigRevertEntry, type RevertStep, type WholePathRevertOptions, type FileRevertInput, type FileRevertPlan, type HostConfigAdoption, type HostConfigRevertOptions, type HostConfigRollbackResult, type HostConfigGateOptions, type HostConfigGate, type HostConfigRepositoryScope, type HostConfigRepositoryGate, type HostConfigRepositoryFileGate } from './gate/types';
 import { antigravityHooksPathAt, antigravityGlobalRulesPathAt, antigravityMcpConfigPathAt, antigravitySkillsDirHostPath, antigravityAgentsDirHostPath, piGlobalRulesHostPath, piGlobalRulesPathAt, ANTIGRAVITY_HOOK_SELECTOR, piRulesPrecedenceConflict, decode, antigravityAgentsDirPath, piContextOverride, piContextFallback } from './gate/host-paths';
@@ -2274,32 +2271,6 @@ function refusePreview(): never {
   throw new HostConfigError('host_config_invalid_state', 'a preview gate writes nothing');
 }
 
-function recordCodegraphRetired(
-  paths: HostConfigPaths,
-  host: CodegraphRetirementHost,
-  release: string,
-  options: { readonly at?: string } = {},
-): boolean {
-  if (activeHostConfigFileTransaction() === undefined) {
-    throw new HostConfigError('host_config_invalid_state', 'recording a CodeGraph retirement marker requires an active host-config file transaction');
-  }
-  const marker: CodegraphRetiredMarker = { host, release, at: options.at ?? new Date().toISOString() };
-  if (!validCodegraphRetiredMarker(host, marker)) {
-    throw new HostConfigError('host_config_invalid_state', `invalid CodeGraph retirement marker for host ${String(host)}`);
-  }
-  const ledger = readLedger(paths);
-  if (ledger.codegraph_retired?.[host] !== undefined) return false;
-  ensurePrivateDirectory(paths.root);
-  writeLedger(paths, {
-    ...ledger,
-    codegraph_retired: {
-      ...(ledger.codegraph_retired ?? {}),
-      [host]: marker,
-    },
-  });
-  return true;
-}
-
 export function openHostConfigGate(options: HostConfigGateOptions = {}): HostConfigGate {
   const env = options.env ?? process.env;
   const paths = hostConfigPaths(env);
@@ -2322,7 +2293,6 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
       releaseAbsentTools: (port) => releaseAbsentTools(paths, port, true),
       keepUserPaths: refusePreview, adopt: refusePreview,
       revert: (only, revertOptions) => revertFiles(paths, only, { ...revertOptions, dryRun: true }, user),
-      recordCodegraphRetired: refusePreview,
       recorded, releaseFragments: refusePreview,
     };
   }
@@ -2347,7 +2317,6 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     adopt: (path, adoption) => adoptFile(paths, path, adoption, scope),
     recorded,
     releaseFragments: (path, owner, selectors) => releaseFragments(paths, resolveFile(path), owner, selectors),
-    recordCodegraphRetired: (host, release, recordOptions) => recordCodegraphRetired(paths, host, release, recordOptions),
   };
 }
 

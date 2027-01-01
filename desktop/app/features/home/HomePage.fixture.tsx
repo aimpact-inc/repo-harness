@@ -1,5 +1,5 @@
 import "../../theme/fonts";
-import { mount, setColorScheme, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, mount, setColorScheme, signal, Text, View } from "nsh";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { fetchBbsHome } from "../../api/client";
 import { workspaceHash } from "../../api/location";
@@ -7,6 +7,8 @@ import { setOperatorLocale } from "../../i18n";
 import { homeActivity } from "../../test-entries/home-board.fixture";
 import { Button } from "../../ui";
 import { createHomeFeed } from "./home-feed";
+import { createQuestionFeed, type QuestionFeedSnapshot } from "../questions/question-feed";
+import { fetchQuestions } from "../questions/questions-api";
 import { HomePage } from "./HomePage";
 
 const REPOSITORIES: readonly OperatorRepositoryV1[] = [
@@ -36,13 +38,17 @@ const readHome = async () => {
 
 /** The live Home page on stubbed transport: `OperatorHost.postWrite` for the board, `fetch` for the question cards. */
 mount(() => {
-  const home = createHomeFeed({
-    origin: () => (online() ? "http://127.0.0.1:43123" : null),
-    refreshTick: tick,
-    repositories: registry,
-    devActivity: () => homeActivity(Date.now()),
-    readBbsHome: readHome,
+  const scope=computed(()=>{tick();const rows=registry();return online()&&rows!==null?{origin:"http://127.0.0.1:43123",registered:rows.map(row=>row.repository_id)}:null;});
+  const snapshot=signal<QuestionFeedSnapshot>({scope:null,rows:new Map()});
+  const feed=createQuestionFeed({read:fetchQuestions,publish:value=>snapshot.set(value)});
+  cleanup(()=>feed.dispose());
+  const homeFeed = createHomeFeed({
+    origin: () => (online() ? "http://127.0.0.1:43123" : null), hostEpoch:scope,
+    questions:()=>{const current=snapshot();return current.scope===scope()?current.rows:new Map();},
+    refreshTick: tick, repositories: registry, devActivity: () => homeActivity(Date.now()), readBbsHome: readHome,
   });
+  effect(()=>feed.update(scope(),homeFeed.wantedQuestions().map(id=>({id,interval:30_000}))));
+  const home=homeFeed.view;
   return (
     <View class="flex-1 bg-background">
       <If when={controls()}>

@@ -2,7 +2,8 @@ import { afterEach, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PiPmRpcLines, PiPmTurnObservation, runPiPmBrain } from '../../src/effects/operator/pi-pm-brain';
+import { PiPmRpcLines, PiPmTurnObservation } from '../../src/effects/operator/pi-pm-brain';
+import { runPmBrain } from '../../src/effects/operator/pm-brain';
 import { toolInput } from '../../src/effects/operator/host-tools';
 
 const dirs: string[] = [];
@@ -81,7 +82,7 @@ const runFake = async (mode: string, before_submit?: () => boolean) => {
   const directory = mkdtempSync(join(tmpdir(),'rh-fake-pi-brain-')); dirs.push(directory);
   const executable=join(directory,'pi'), argv=join(directory,'argv'), prompt=join(directory,'prompt');
   writeFileSync(executable,FAKE);chmodSync(executable,0o700);writeFileSync(prompt,'');
-  const result=await runPiPmBrain({cwd:directory,model:'fixture/model',context,system_prompt:'PM fixture',attempt_id:request,tools:[{name:'fixture_read',description:'Synthetic read',inputSchema:toolInput({},[]),handler:()=> 'fixture'}],
+  const result=await runPmBrain({harness:'pi',cwd:directory,model:'fixture/model',context,system_prompt:'PM fixture',attempt_id:request,tools:[{name:'fixture_read',description:'Synthetic read',inputSchema:toolInput({},[]),handler:()=> 'fixture'}],
     env:{PATH:`${directory}:${process.env.PATH}`,HOME:directory,FAKE_MODE:mode,FAKE_ARGV:argv,FAKE_PROMPT:prompt},signal:AbortSignal.timeout(mode==='no-list'?700:5000),timeout_ms:3000,before_submit});
   return {result,argv:JSON.parse(readFileSync(argv,'utf8')) as string[],calls:readFileSync(prompt,'utf8')};
 };
