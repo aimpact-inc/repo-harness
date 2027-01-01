@@ -100,7 +100,7 @@ describe("Skill eval assets", () => {
   });
 
   function retiredPositiveGraders(graders: (typeof evals.evals)[number]["graders"]): string[] {
-    const retiredContract = /tasks\/(?:todos?\.md|research\.md|reviews\/)|scripts\/check-task-sync|check-task-workflow|\.ai\/hooks\/run-hook\.sh|skill-factory-check|\.skill-factory-state\.json/;
+    const retiredContract = /repo-harness-(?:issue-flow|autopilot|cross-review|orchestrator)|tasks\/(?:todos?\.md|research\.md|reviews\/)|scripts\/check-task-sync|check-task-workflow|\.ai\/hooks\/run-hook\.sh|skill-factory-check|\.skill-factory-state\.json/;
     const paths = graders.files_exist ?? [];
     const patterns = graders.files_contain?.map(({ pattern }) => pattern) ?? [];
     return [...paths, ...patterns].filter((value) => retiredContract.test(value.replace(/\\([./])/g, "$1")));
@@ -115,6 +115,7 @@ describe("Skill eval assets", () => {
   test.each([
     String.raw`tasks/todo\.md`,
     String.raw`scripts/check-task-sync\.sh`,
+    "repo-harness-issue-flow",
   ])("flags a positive content grader matching %s", (pattern) => {
     expect(retiredPositiveGraders({ files_contain: [{ path: "final-response.md", pattern }] })).toEqual([pattern]);
   });

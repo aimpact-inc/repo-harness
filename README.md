@@ -120,7 +120,7 @@ and each command declares where it runs (`local`, `cloud` or `both`).
 | Install | `rh install` | `rh install --target claude --profile cloud` |
 | Hooks | Claude, Codex, Antigravity and Pi adapters | None |
 | Plugins | Your selection | `architecture,product` only |
-| Herdr and seats | `hc`, Herdr skill, seats, board dispatch, review seats, auto-pilot | Not installed. Local commands fail with `remote_only` |
+| Herdr and seats | `hc`, Herdr skill, worker and review seats, retained board commands | Not installed. Local commands fail with `remote_only` |
 | GitHub | `gh` with batched GraphQL reads | REST only, including `rh publication merge` |
 | Secrets | Stay on this machine | Not added to the container |
 
@@ -219,14 +219,18 @@ sequenceDiagram
   authority in code. `rh commands --json` and `rh doctor` read it; docs do not
   copy it.
 
+## Engineering workflow
+
+Use [Evidence-Driven Development (EDD)](docs/reference-configs/agentic-development-flow.md) as the single lifecycle entry: intent, evidence, work, verify, learn, deliver and reclaim. Direct Development is the default; multi-writer work coordinates through project PM and BBS. Legacy auto-pilot, council and standalone PM CLI/MCP and Bot dispatch entrypoints are retired. Night Shift is not delivered.
+
 ## What you get
 
 | | |
 | --- | --- |
 | **Session continuity** | The branch names the issue. The issue and PR carry scope and the next step, so any agent continues without the original chat. |
 | **Cloud and local profiles** | One CLI with a recorded profile. Local-only commands fail closed in the cloud with `remote_only`. |
-| **Seats** | Orchestrator, worker, review and council seats in Herdr panes, with native permissions. |
-| **Issue board** | `rh board` reads a parent issue, dispatches ready units, starts reviews, merges eligible PRs and closes out seats and worktrees. |
+| **Seats** | Workers and review seats in Herdr panes, with native permissions. The project PM coordinates work; roles are not extra tool grants. |
+| **Issue board** | Retained `rh board` commands read parent issues and coordinate eligible dispatch, acceptance, publication and verified closeout within native authority. |
 | **Acceptance review** | A read-only review seat checks the PR head; receipts publish as acceptance records. |
 | **Architecture context** | ArchContext projection, module review prompts, slices, fitness rules and measured refactor findings. |
 | **Operator console and desktop app** | A loopback-only board for tasks, repos, agents, skills, hooks and architecture, in a browser or a native desktop app. |

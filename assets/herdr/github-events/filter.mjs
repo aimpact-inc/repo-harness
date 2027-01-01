@@ -1,7 +1,7 @@
 // GitHub event filter of the events Worker. The Worker entry can export only handlers (workerd),
 // so the rules live in this module.
 
-// The comment headers of assets/skills/repo-harness-issue-flow/references/templates.md.
+// Persisted comment headers shared with the board protocol.
 export const PROTOCOL_HEADERS = [
   'repo-harness issue claim', 'repo-harness issue claim status', 'repo-harness boundary question',
   'repo-harness scope change', 'repo-harness decision', 'repo-harness plan', 'repo-harness handoff',

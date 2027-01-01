@@ -48,10 +48,10 @@ export const PM_GUIDE_INDEX = {
   whiteboard: 'Intent, proposal/decision state, notes and whiteboard changes',
   'feature-tree': 'Validated product behavior and Given/When/Then acceptance; skill repo-harness-feature-tree',
   'ux-feature-guard': 'Product scope and UX validation; skill repo-harness-product',
-  'issue-pipeline': 'Provider issue triage, reproduction and fix to draft PR; project dispatch: skill repo-harness-issue-flow',
+  'issue-pipeline': 'Provider issue triage, reproduction and fix to draft PR; project work uses the current Feature Tree, EDD and the verified dispatch_issue tool',
   'herdr-skill-context': 'Owner-approved Herdr machine direction, test/CI purpose and resource facts; PM uses verified mailbox/tools, no direct pane input or unsupported reclaim',
   'harness-overview': 'RH responsibilities, capability and runtime concepts',
-  'agentic-development-flow': 'Evidence-driven planning and iteration',
+  'agentic-development-flow': 'Evidence-driven planning, Worker verification and owner exact-head decisions',
 } as const;
 
 export const PM_CHAT_TURN_STATES = ['running', 'completed', 'aborted', 'failed'] as const;

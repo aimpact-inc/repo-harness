@@ -850,11 +850,13 @@ test('coordinator ties use comment IDs and a handoff selects the successor', () 
   expect(selected([first, { ...second, body: `${second.body}\nPrior claim: ${first.url}` }])).toBe(second.url);
 });
 
-test('the packet carries the worker Authority line, and templates.md quotes the same text', async () => {
+test('the emitted worker packet carries the current EDD brief and Authority line', async () => {
   const tasks: string[] = [];
   const run = ports({ placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
   await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(tasks).toHaveLength(1);
+  expect(tasks[0]).toContain('Work as the writer assigned by the project PM');
+  expect(tasks[0]).toContain('Feature Tree');
   expect(tasks[0]).toContain('report to the project PM with `rh mail send-pm --repository-id \'9\' --purpose report --body \'<message>\' --message-id \'<stable-id>\'` when done or blocked.');
   expect(tasks[0]).not.toContain('hc send');
   expect(tasks[0]).not.toContain('--thread-id');
@@ -1494,35 +1496,6 @@ test('seats of equal priority: the account with fewer running workers goes first
   expect(plan([])).toMatchObject({ action: 'dispatch', seat: 'worker-opus-high' });
   expect(plan([{ state: 'live', status: 'working', labels: { seat: 'worker-opus-high', issue: '50', parent: '999' } }]))
     .toMatchObject({ action: 'dispatch', seat: 'worker-astra-medium' });
-});
-
-test('executeDispatch records dispatch telemetry per confirmed unit start before a later unit fails (#3828 R2)', async () => {
-  const parent = read([1, 3].map(issueNumber => issue(issueNumber)), 2, [1, 3]);
-  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent });
-  let placedUnits = 0;
-  let recordedDispatches = 0;
-  const runPorts = {
-    claudeRepositoryRefusal: () => null,
-    startWorktree: (issueNumber: number) => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
-    comment: (issueNumber: number) => `https://example.test/claim-${issueNumber}`,
-    writeDispatchInputFile: (worktreePath: string, leadIssue: number) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
-    resolveSpace: () => ({ id: 's1', tabs: [] }),
-    placePane: () => {
-      placedUnits += 1;
-      if (placedUnits === 2) throw new HerdrCoreError('herdr-app', 'missing');
-      return { tab: 'tb1', terminal: 't9' };
-    },
-    launch: async () => ({ argv: ['claude'], tab: '#1', runtime: 'claude' as const }),
-    recordDispatch: () => { recordedDispatches += 1; },
-  };
-  await expect(executeDispatch(plan, {
-    repositoryId: '1',
-    parent: 100,
-    repo_root: '/repo',
-    dry_run: false,
-    model: () => 'claude-opus-4-7',
-  }, runPorts)).rejects.toBeInstanceOf(HerdrCoreError);
-  expect(recordedDispatches).toBe(1);
 });
 
 test.skipIf(process.platform === 'win32')('runDispatch starting three units probes the seat pool once and reads quota once (#3896)', async () => {

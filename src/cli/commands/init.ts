@@ -39,13 +39,12 @@ import { runAdoptionApply, runAdoptionPlan } from "./adoption-plan";
 import type { AdoptionMode } from "../../core/adoption/modes";
 
 /**
- * Host-scoped skills bundled under `assets/skills/<skill>`. The cross-review
- * skill is host-aware; task-agent owns persistent plan consultation.
+ * Host-scoped skills bundled under `assets/skills/<skill>`. The catalog determines the host-aware placement.
  */
 type BundledHostSkill = { skill: string; host: SkillHost; step: string; owner: string };
 
 /**
- * The provider-skill bundle: repo-harness-cross-review and the herdr portal
+ * The provider-skill bundle: the Herdr portal
  * (host-aware provider mode selection lives inside each package). Without
  * `plugins` it is the unconditional bundle of the `rh init` flow,
  * which has no install-state concept; with `plugins` it is the part that the
