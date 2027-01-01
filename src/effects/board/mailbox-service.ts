@@ -27,7 +27,8 @@ import { readAskQuestionStore, settleLogicalQuestion } from './attention-inbox/a
 import { holdsSecret } from '../../core/security/secret-patterns';
 import { observedPmWork } from '../../core/board/pm-work-observation';
 import type { BoardV1 } from '../../core/board/board-contract';
-import { verifiedPmInputScope } from './pm-input-scope';
+import { verifiedPmInputScope, type VerifiedPmInputScope } from './pm-input-scope';
+import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
 import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
 import { MAX_TAGS, operatorId } from '../../core/board/bbs/contract';
 import { isMatchTag } from '../../core/board/bbs/tags';
@@ -179,7 +180,8 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readonly bbsCache: T | null;
   /** Supervisor-internal observations only; no public socket accepts a source envelope. */
   hasPmNote(scope: PmInputScope, note: PmNoteInput): boolean;
-  observePmWork(registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal): Promise<void>;
+  /** Fresh existing Board evidence can wake the single canonical source cycle, never enqueue work itself. */
+  newPmWorkClaims(registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal): Promise<readonly string[]>;
   acceptPmNote(registrationId: string, expected: PmInputScope, note: PmNoteInput, signal: AbortSignal): Promise<PmInputReceipt | null>;
   /** Explicit cutover action is in-process only; no CLI/RPC may manufacture a logical PM route. */
   activatePmInbox(registrationId: string, signal: AbortSignal): Promise<boolean>;
@@ -188,6 +190,12 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   holdPmApproval(row: PmInputRow, registrationId: string, offer: PmApprovalOffer, live: PmApprovalLive, signal: AbortSignal): Promise<PmApprovalReceipt | null>;
   readPmMail(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<MailboxPmMessageRecord | null>;
   verifyPmDispatchClaims(row:PmInputRow,registrationId:string,proofs:readonly PmDispatchClaimProof[],signal:AbortSignal):Promise<boolean>;
+  /** Current logical project-cycle facts; no native device or process control. */
+  readonly pmSources: {
+    workers(project:VerifiedPmInputScope):readonly MailboxSeatBinding[];
+    verifyPrior(project:VerifiedPmInputScope,proofs:readonly PmDispatchClaimProof[]):boolean;
+    admit(project:VerifiedPmInputScope,observations:readonly PmCanonicalWorkObservation[]):boolean;
+  };
   noticePmWorker(row:PmInputRow,registrationId:string,target:PmWorkerNotice,signal:AbortSignal):Promise<PmWorkerNoticeReceipt>;
   answerPmQuestion(row: PmInputRow, registrationId: string, decision: LogicalQuestionDecision, signal: AbortSignal): Promise<LogicalQuestionAnswerReceipt|null>;
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
@@ -1528,6 +1536,7 @@ export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort
   readonly bbs?: MailboxBbsPort;
   /** Advisory wake only after a durable PM request mutation has succeeded. */
   readonly onPmInputChanged?: (repositoryId: string) => void;
+  readonly onPmSourceChanged?: () => void;
   /** Only the local Supervisor supplies this port. Disconnect and service close abort the call without waiting for it. */
   readonly cosign?: MailboxCosignPort;
   /** The explicit read port skips cache creation. Otherwise the daemon supplies its cache factory. */
@@ -1629,6 +1638,8 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     const activeServer = createServer((socket) => {
       attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, (op, result) => {
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
+        if ((op==='register_assignment'||op==='bind_session')&&isRecord(result)&&isRecord(result.assignment)&&result.assignment.role==='worker')
+          try{options.onPmSourceChanged?.();}catch{/* Durable assignment already committed. */}
         if (op === 'send_pm' && isRecord(result) && isRecord(result.recipient) && typeof result.recipient.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.recipient.repository_id); } catch { /* Logical mail is already durable. */ }
         }
@@ -1682,24 +1693,27 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     paths,
     get bbsCache() { return closed ? null : bbsCache; },
     hasPmNote(scope, note) { return closed || openStore.hasPmNote(scope, note); },
-    async observePmWork(registrationId, repositoryId, repoRoot, board, signal) {
-      if (closed || signal.aborted) return;
-      const project = await verifiedPmInputScope(registrationId, env, signal);
-      if (closed || signal.aborted || !project || project.scope.repository_id !== repositoryId || project.checkout !== repoRoot) return;
-      const accepted = project.withCurrent(scope => {
-        // Short synchronous transaction boundary: read actual active assignments then admit the exact facts.
-        const observations = observedPmWork(repositoryId, project.github, board, openStore.listPmWorkerBindings(repositoryId));
-        let changed = false;
-        for (const { work, worker } of observations) {
-          if (openStore.hasPmWork(scope, work)) continue;
-          const current = openStore.findActiveTarget(worker.seat.assignment_id, worker.seat.session_id);
-          if (!current || !sameMailboxSeatBinding(current.seat, worker.seat) || current.hc_address !== worker.hc_address
-            || current.native_session_id !== worker.native_session_id) continue;
-          changed = openStore.acceptPmInput(scope, pmWorkRequestId(scope.repository_id, work), canonicalize(work), new Date().toISOString()) !== null || changed;
-        }
+    async newPmWorkClaims(registrationId,repositoryId,repoRoot,board,signal) {
+      if(closed||signal.aborted)return [];
+      const project=await verifiedPmInputScope(registrationId,env,signal);
+      if(closed||signal.aborted||!project||project.scope.repository_id!==repositoryId||project.checkout!==repoRoot)return [];
+      return project.withCurrent(scope=>openStore.readPmMailboxRoute(scope).state==='logical_active'?
+        [...new Set(observedPmWork(repositoryId,project.github,board,openStore.listPmWorkerBindings(repositoryId)).flatMap(({worker,work})=>{
+          const current=openStore.findActiveTarget(worker.seat.assignment_id,worker.seat.session_id);
+          const claim=board.items.find(item=>item.number===work.issue)?.claim;
+          return !openStore.hasPmWork(scope,work)&&!!current&&sameMailboxSeatBinding(current.seat,worker.seat)
+            &&current.hc_address===worker.hc_address&&current.native_session_id===worker.native_session_id
+            &&claim?.status==='active'&&claim.role==='writer'?[claim.url]:[];
+        }))]:[])??[];
+    },
+    pmSources:{
+      workers:project=>closed?[]:project.withCurrent(scope=>openStore.readPmMailboxRoute(scope).state==='logical_active'?openStore.listPmSourceWorkers(scope.repository_id):[])??[],
+      verifyPrior:(project,proofs)=>!closed&&project.withCurrent(scope=>openStore.readPmMailboxRoute(scope).state==='logical_active'&&openStore.verifiedPriorPmDispatchClaims(scope,proofs))===true,
+      admit:(project,observations)=>{
+        const changed=!closed&&project.withCurrent(scope=>openStore.acceptPmCanonicalWork(scope,observations))===true;
+        if(changed)try{options.onPmInputChanged?.(project.scope.repository_id);}catch{/* Durable observation already committed. */}
         return changed;
-      });
-      if (accepted) try { options.onPmInputChanged?.(repositoryId); } catch { /* durable observation already committed */ }
+      },
     },
     async acceptPmNote(registrationId, expected, note, signal) {
       if (closed || signal.aborted || decodePmNoteInput(note) === null) return null;
@@ -1770,7 +1784,10 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     pmStopRequested(row) { return !closed && openStore.pmStopRequested(row); },
     settlePmInput(scope, requestId, attemptId, result) {
       const settled = !closed && openStore.settlePmInput(scope, requestId, attemptId, result);
-      if (settled && result.state === 'completed') dispatcher?.notify();
+      if (settled && result.state === 'completed') {
+        dispatcher?.notify();
+        if(result.effects.kind==='resolved')try{options.onPmSourceChanged?.();}catch{/* Durable completion already committed. */}
+      }
       return settled;
     },
     async readPmHistory(row, registrationId, signal) {

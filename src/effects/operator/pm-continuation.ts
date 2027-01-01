@@ -17,7 +17,7 @@ export async function verifyPmContinuation(options: {
   readonly registrationId:string;
   readonly repositoryId:string;
   readonly github:string;
-  readonly work:PmWorkInput;
+  readonly work:Pick<PmWorkInput,'pr'|'parent'|'issue'|'head_sha'>;
   readonly env:NodeJS.ProcessEnv;
   readonly get:GithubGet;
   readonly verifyPrior:(proofs:readonly PmDispatchClaimProof[],signal:AbortSignal)=>Promise<boolean>;

@@ -1,3 +1,4 @@
+import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
 import { decodePmApprovalOffer, decodePmApprovalReceipt, matchesPmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt, type PmApprovalTarget } from '../../core/board/pm-native-approval';
 import { Database } from 'bun:sqlite';
 import { decodePmGoalInput } from '../../core/board/pm-goal-input';
@@ -15,7 +16,7 @@ import {
   isMailboxMessageId,
   decodePmNoteInput,
   decodePmWorkInput, pmWorkLabel,
-  pmWorkRequestId,
+  pmWorkRequestId, sameMailboxSeatBinding,
   type PmWorkInput,
   pmNoteRequestId,
   type PmNoteInput,
@@ -994,12 +995,18 @@ export class MailboxStore {
     if(current.attempt_id===null||!samePmScope(scope,current)||proofs.length===0||proofs.length>40||this.pmStopRequested(current))return false;
     const exact=this.readPmRunningThread(scope,current.request_id,current.attempt_id,current.payload_sha256);
     if(exact?.first_unresolved?.seq!==current.seq||exact.first_unresolved.attempt_id!==current.attempt_id)return false;
+    return this.verifiedPriorPmDispatchClaims(scope,proofs,current.seq);
+  }
+
+  /** A source observation can refer to an earlier completed typed dispatch even when the native worker is no longer live. This is not a merge or reclaim authorization. */
+  verifiedPriorPmDispatchClaims(scope:PmInputScope,proofs:readonly {claim_url:string,attempt_id:string}[],beforeSeq=Number.MAX_SAFE_INTEGER):boolean {
+    if(proofs.length===0||proofs.length>40)return false;
     for(const proof of proofs){
       const rows=this.db.query<PmInputRow,[string,string,string,string]>(
         'SELECT * FROM pm_inputs WHERE repository_id=? AND pm_id=? AND repo_key=? AND attempt_id=? LIMIT 2')
         .all(scope.repository_id,scope.pm_id,scope.repo_key,proof.attempt_id);
       const prior=rows[0];
-      if(rows.length!==1||!prior||prior.seq>=current.seq||prior.state!=='completed'||prior.settlement_json===null)return false;
+      if(rows.length!==1||!prior||prior.seq>=beforeSeq||prior.state!=='completed'||prior.settlement_json===null)return false;
       try{
         const typed=prior.retired_typed_quotes_json!==null||(prior.payload!==null&&decodePmChatMessage(JSON.parse(prior.payload))!==null);
         const receipt=decodePmReceiptSettlement(JSON.parse(prior.settlement_json));
@@ -1232,6 +1239,28 @@ export class MailboxStore {
        WHERE hc_address = ? AND status = 'active'`,
     ).all(hcAddress);
     return rows.map(targetFromRow);
+  }
+
+  /** Commit canonical facts while the same logical worker and previous completed typed dispatch are current. */
+  acceptPmCanonicalWork(scope:PmInputScope,observations:readonly PmCanonicalWorkObservation[]):boolean {
+    if(this.readPmMailboxRoute(scope).state!=='logical_active')return false;
+    const currentWorkers=this.listPmSourceWorkers(scope.repository_id);
+    let admitted=false;
+    for(const {worker,work,proofs} of observations){
+      if(worker.repository_id!==scope.repository_id||worker.role!=='worker'||!new RegExp(`^issue:${work.issue}(?::|$)`,'u').test(worker.thread_id))continue;
+      const current=currentWorkers.filter(binding=>new RegExp(`^issue:${work.issue}(?::|$)`,'u').test(binding.thread_id));
+      if(current.length!==1||!current[0]||!sameMailboxSeatBinding(current[0],worker)||!this.verifiedPriorPmDispatchClaims(scope,proofs)||this.hasPmWork(scope,work))continue;
+      admitted=this.acceptPmInput(scope,pmWorkRequestId(scope.repository_id,work),canonicalize(work),new Date().toISOString())!==null||admitted;
+    }
+    return admitted;
+  }
+
+  /** Durable current logical worker bindings, not evidence of a running native process. */
+  listPmSourceWorkers(repositoryId:string):readonly MailboxSeatBinding[] {
+    return this.db.query<AssignmentRow,[string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
+       FROM assignments WHERE repository_id=? AND role='worker' AND status='active'`,
+    ).all(repositoryId).map(row=>targetFromRow(row).seat);
   }
 
   /** Current worker execution bindings; no credential or message body leaves this port. */

@@ -1,7 +1,7 @@
 import { canonicalize } from '../evidence/canonical-json';
 import { sha256Prefixed } from '../evidence/sha256';
 import type { BoardRequiredCheckV1, BoardV1 } from './board-contract';
-import { decodePmWorkInput, type MailboxSeatBinding, type PmWorkInput } from './mailbox';
+import { decodePmWorkInput, type MailboxSeatBinding, type PmDispatchClaimProof, type PmWorkInput } from './mailbox';
 import { isWorkerSeat } from './seats-settings';
 
 /** A current assignment observation, not a persisted new lifecycle authority. */
@@ -9,6 +9,12 @@ export interface PmObservedWorker {
   readonly seat: MailboxSeatBinding;
   readonly hc_address: string | null;
   readonly native_session_id: string | null;
+}
+
+export interface PmCanonicalWorkObservation {
+  readonly worker:MailboxSeatBinding;
+  readonly work:PmWorkInput;
+  readonly proofs:readonly PmDispatchClaimProof[];
 }
 
 export interface PmWorkObservation {

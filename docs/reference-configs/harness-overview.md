@@ -13,7 +13,7 @@ layers hold every workflow fact, and each fact has one source. The user-level
 
 ## Flow
 
-For a configured logical PM Bot, the PM is a stable project identity with fresh turns under the Supervisor. The existing seat descriptions below apply to unconfigured legacy coordination; workers still own their individual work.
+For a configured logical PM Bot, the PM is a stable project identity with fresh turns under the Supervisor. The same project source cycle returns verified note and work facts, including canonical checks and review results from earlier typed PM dispatches even when a Worker process is not observable. A source observation is not proof of process reclamation. The existing seat descriptions below apply to unconfigured legacy coordination; workers still own their individual work.
 
 The GitHub issue and PR hold the task state. The issue holds the scope,
 dependencies, boundaries and acceptance. The PR holds the change, checks,

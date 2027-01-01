@@ -393,6 +393,29 @@ test.skipIf(process.platform === 'win32')('actual source observation loop admits
 });
 
 
+test.skipIf(process.platform === 'win32')('existing project source cycle wakes after an in-flight binding or completed dispatch without adding another timer',async()=>{
+  const f=await fixture();
+  const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  let scans=0;
+  const producer=startPmNoteWake({env:f.env,run_process:f.run,interval_ms:60_000,
+    hasPmNote:(scope,note)=>f.store.hasPmNote(scope,note),acceptPmNote:async()=>null,
+    activatePmInbox:async()=>{if(scans===0){entered.resolve();await release.promise;}return true;},pmSources:{workers:project=>{
+      expect(project.registration_id).toBe(f.registration);scans++;return [];
+    },verifyPrior:()=>false,admit:()=>false}});
+  try{
+    await entered.promise;
+    producer.wake();producer.wake();producer.wake();
+    release.resolve();
+    const deadline=Date.now()+5000;
+    while(scans<2&&Date.now()<deadline)await Bun.sleep(20);
+    expect(scans).toBe(2);
+    await producer.settled();
+    producer.wake();
+    while(scans<3&&Date.now()<deadline)await Bun.sleep(20);
+    expect(scans).toBe(3);
+  }finally{release.resolve();await producer.close();f.close();}
+});
+
 test.skipIf(process.platform === 'win32')('work fact is not owner authorization and stale PR head never invokes a Brain', async () => {
   const active = await fixture(false, true);
   try {

@@ -16,6 +16,9 @@ import { GH_TIMEOUT_MS, ghChildEnv, readDirectionBoard } from './direction-colle
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { replaceObservation, startObservationLoop } from '../observation-loop';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
+import { githubGet } from './github-read';
+import { readPmCanonicalWork } from './pm-work-source';
+import { priorDispatchClaimProofs } from './pm-tool-audit';
 import type { StartedMailboxService } from '../board/mailbox-service';
 
 export const noteFingerprint = (note: BoardNote) => sha256Prefixed(canonicalize({ id: note.id, on: note.on, text: note.text, when: note.when }));
@@ -110,6 +113,7 @@ export function startPmNoteWake(options: {
   readonly hasPmNote: StartedMailboxService['hasPmNote'];
   readonly acceptPmNote: StartedMailboxService['acceptPmNote'];
   readonly activatePmInbox?: StartedMailboxService['activatePmInbox'];
+  readonly pmSources?: StartedMailboxService['pmSources'];
   readonly run_process?: DevActivityProcessRunner;
   readonly interval_ms?: number;
 }) {
@@ -127,6 +131,19 @@ export function startPmNoteWake(options: {
           // logical inbox routes. Old active/unread native recipients refuse
           // cutover rather than sharing two writers.
           if (options.activatePmInbox && !(await options.activatePmInbox(entry.id, signal))) continue;
+          if(options.pmSources){
+            try{
+              const workers=options.pmSources.workers(project);
+              if(workers.length){
+                const facts=await readPmCanonicalWork({project,workers,env,get:githubGet(env,run),verifyPrior:proofs=>options.pmSources!.verifyPrior(project,proofs),gh:async argv=>{
+                  if(signal.aborted||project.withCurrent(()=>true)!==true)return {status:null,stdout:''};
+                  const result=await run('gh',argv,{cwd:project.checkout,env,timeout_ms:GH_TIMEOUT_MS,signal});
+                  return {status:result.ok&&!signal.aborted&&project.withCurrent(()=>true)===true?0:null,stdout:result.ok?result.stdout:''};
+                }},signal);
+                if(!signal.aborted)options.pmSources.admit(project,facts);
+              }
+            }catch{/* Unavailable work facts do not block independent note facts. */}
+          }
           for (const note of await noteCandidates(project, env, run, signal)) {
             if (signal.aborted) break;
             const exists = project.withCurrent(scope => options.hasPmNote(scope, note));
@@ -140,5 +157,12 @@ export function startPmNoteWake(options: {
     },
     keep: replaceObservation, failure: 'pm_note_watch_failed', interval_ms: options.interval_ms ?? 10 * 60_000,
   });
-  return { settled: loop.settled, close: loop.close };
+  let pendingWake=false;
+  let closed=false;
+  const wake=()=>{
+    if(closed||pendingWake)return;
+    pendingWake=true;
+    void loop.settled().then(()=>{pendingWake=false;if(!closed)loop.wake();});
+  };
+  return { settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.some(claim=>priorDispatchClaimProofs(registrationId,[claim],options.env)!==null))wake();},close:()=>{closed=true;return loop.close();} };
 }
