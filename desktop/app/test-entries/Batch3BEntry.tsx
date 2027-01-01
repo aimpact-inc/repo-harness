@@ -124,7 +124,7 @@ const SAMPLE_SETUP: SetupSnapshotV2 = {
       other_skills: [],
     },
   ],
-  native_tools: { claude_plugins: [{ id: "fixture-off@market", version: null, configured_enabled: false }, { id: "fixture-unknown@market", version: null, configured_enabled: null }, { id: "fixture@market", version: "1.2.3", configured_enabled: true }], codex_mcp: [{ id: "docs", hostname: "docs.example.com" }], pi_mcp: [{ id: "pi-docs", hostname: "pi.example.com" }], antigravity_mcp: [{ id: "agy-docs", hostname: "agy.example.com" }] },
+  native_tools: { claude_plugins: [{ id: "fixture-off@market", version: null, configured_enabled: false }, { id: "fixture-unknown@market", version: null, configured_enabled: null }, { id: "fixture@market", version: "1.2.3", configured_enabled: true }], claude_mcp: [{ id: "claude-user-docs", hostname: "claude.example.com" }], codex_mcp: [{ id: "docs", hostname: "docs.example.com" }], pi_mcp: [{ id: "pi-docs", hostname: "pi.example.com" }], antigravity_mcp: [{ id: "agy-docs", hostname: "agy.example.com" }] },
   install_selection: "all",
   hooks: [
     {

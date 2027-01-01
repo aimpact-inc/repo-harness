@@ -33,7 +33,7 @@ function snapshot(collectedAt: string): SetupSnapshotV2 {
   return projectSetupSnapshot({
     collected_at: collectedAt, setup_status: 'ok', summary: { ok: 1, warn: 0, fail: 0, na: 0, needs_agent: 0 },
     checks: [{ id: 'doctor.cli-version', title: 'repo-harness CLI version', status: 'ok', detail: '0.21.1' }],
-    check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, skill_roots: [], native_tools: { claude_plugins: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
+    check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, skill_roots: [], native_tools: { claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
     routes: ROUTES, fleet_roles: [], fleet_hosts: null, hook_usage: null,
   });
 }
@@ -315,7 +315,7 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       checks: [], check_commands: new Map(), adapters: [], cli_versions: {},
       skill_rows: packages.map(pkg => ({ host: 'claude' as const, name: pkg.name, state: 'ok link' as const, ok: true })),
       skill_catalog: new Map(packages.map(pkg => [pkg.name, { summary: pkg.summary, hosts: pkg.hosts }])),
-      skill_roots: [], native_tools: { claude_plugins: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
+      skill_roots: [], native_tools: { claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
       routes: ROUTES, fleet_roles: roles, fleet_hosts: null, hook_usage: null,
     }));
     expect(packages.length).toBeGreaterThan(0);
@@ -346,6 +346,7 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       mkdirSync(join(home, '.claude/plugins'), {recursive:true});
       writeFileSync(join(home, '.claude/plugins/installed_plugins.json'), JSON.stringify({version:2,plugins:{'fixture@market':[{scope:'user',version:'1.2.3',installPath:home+'/private',secret:secrets[0]}]}}));
       writeFileSync(join(home, '.claude/settings.json'), JSON.stringify({enabledPlugins:{'fixture@market':false},env:{TOKEN:secrets[0]}}));
+      writeFileSync(join(home, '.claude.json'), JSON.stringify({mcpServers:{'claude-docs':{type:'http',url:`https://claude.example.com/private/path?token=${secrets[0]}`,headers:{Authorization:secrets[0]}}},projects:{[home+'/private']:{mcpServers:{'not-user':{command:'never'}}}},oauthAccount:{accountUuid:secrets[0]}}));
       writeFileSync(join(home, '.codex/config.toml'), `[mcp_servers.x]\nurl = "https://docs.example.com/private/path?token=${secrets[1]}"\nbearer_token = "${secrets[1]}"\n`);
       writeFileSync(join(home,'.pi/agent/mcp.json'), JSON.stringify({mcpServers:{'pi-docs':{url:`https://pi.example.com/private/path?token=${secrets[2]}`,headers:{Authorization:secrets[2]}}}}));
       writeFileSync(join(home,'.gemini/config/mcp_config.json'),JSON.stringify({mcpServers:{'agy-docs':{serverUrl:`https://agy.example.com/private/path?token=${secrets[2]}`,headers:{Authorization:secrets[2]},oauth:{clientId:'fixture',clientSecret:secrets[0]}}}}));
@@ -366,8 +367,9 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
         { host: 'pi', other_skills: null },
         { host: 'antigravity', other_skills: null },
       ]);
-      expect(outcome.snapshot.native_tools).toEqual({claude_plugins:[{id:'fixture@market',version:'1.2.3',configured_enabled:false}],codex_mcp:[{id:'x',hostname:'docs.example.com'}],pi_mcp:[{id:'pi-docs',hostname:'pi.example.com'}],antigravity_mcp:[{id:'agy-docs',hostname:'agy.example.com'}]});
+      expect(outcome.snapshot.native_tools).toEqual({claude_plugins:[{id:'fixture@market',version:'1.2.3',configured_enabled:false}],claude_mcp:[{id:'claude-docs',hostname:'claude.example.com'}],codex_mcp:[{id:'x',hostname:'docs.example.com'}],pi_mcp:[{id:'pi-docs',hostname:'pi.example.com'}],antigravity_mcp:[{id:'agy-docs',hostname:'agy.example.com'}]});
       expect(text).not.toContain('/private/path');
+      expect(text).not.toContain('not-user');
       expect(outcome.snapshot.install_selection).toBeNull();
       for (const forbidden of [root, home, '/Users/', '/private/', ...secrets]) expect(text).not.toContain(forbidden);
       expect(existsSync(join(home, '.claude/agents'))).toBe(false);
