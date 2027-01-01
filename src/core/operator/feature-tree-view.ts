@@ -14,7 +14,7 @@ export const featureTreePath = (repositoryId: string) => `/api/v1/repositories/$
 /** An issue or a pull request names its feature with this label. The same text names a feature in a quote. */
 export const FEATURE_LABEL_PREFIX = 'feature:' as const;
 
-export const FEATURE_STATES = ['shipped', 'waiting', 'doing', 'planned', 'cancelled'] as const;
+export const FEATURE_STATES = ['shipped', 'waiting', 'doing', 'planned', 'unknown', 'cancelled'] as const;
 export type FeatureState = typeof FEATURE_STATES[number];
 
 export type FeatureTreeUnavailableReason =
@@ -29,7 +29,10 @@ export interface FeatureNode {
   readonly scenarios: readonly FeatureScenario[];
   readonly excludes: readonly string[];
   /** Why the PM cancelled it, and when to look again. */
-  readonly cancelled: { readonly reason: string; readonly look_again: string | null } | null;
+  readonly cancelled: { readonly reason: string; readonly removed_by: number | null; readonly look_again: string | null } | null;
+  /** True when named work is proven present in the latest observed release with matching package; null if unknown or not applicable. */
+  readonly released: boolean | null;
+  readonly package: string | null;
   /** Null when it has features of its own: their states count. */
   readonly state: FeatureState | null;
   readonly features: readonly FeatureNode[];
@@ -56,30 +59,51 @@ export interface FeatureWork {
   readonly open: boolean;
   /** The commits on the default branch of its merged pull requests. */
   readonly merged: readonly string[];
+  /** False when a bounded nested read did not prove all of the work facts. */
+  readonly complete: boolean;
 }
 
 export interface ReleaseFacts {
   readonly files: readonly string[];
   /** The commits of the default branch that the release does not have. */
   readonly missing: ReadonlySet<string>;
+  /** Merged commits whose ancestry in the actual release commit has been verified. */
+  readonly included: ReadonlySet<string>;
 }
 
-function stateOf(feature: Feature, own: string | null, work: FeatureWork | undefined, release: ReleaseFacts | null): FeatureState {
-  if (feature.cancelled !== null) return 'cancelled';
+/** A package is a declared release asset prefix, not a guessed platform name. */
+export function matchesReleasePackage(own: string | null, files: readonly string[]): boolean {
+  return own === null || files.some(file => {
+    if (/\.(?:sha(?:256|512)|sig|asc)$/iu.test(file)) return false;
+    return file === own || file.startsWith(own) && /^[-_.]/u.test(file.slice(own.length));
+  });
+}
+
+function deliveryOf(feature: Feature, own: string | null, work: FeatureWork | undefined, release: ReleaseFacts | null): { state: FeatureState; released: boolean | null } {
+  if (feature.cancelled !== null) return { state: 'cancelled', released: null };
   const merged = work?.merged ?? [];
-  const packed = release !== null && (own === null || release.files.some(file => file.startsWith(own)));
-  if (packed && merged.some(commit => !release.missing.has(commit))) return 'shipped';
-  if (work?.open) return 'doing';
-  return merged.length > 0 ? 'waiting' : 'planned';
+  const complete = work?.complete !== false;
+  const packed = release !== null && matchesReleasePackage(own, release.files);
+  const included = packed && merged.some(commit => release.included.has(commit));
+  const pending = merged.length > 0 && (!packed || merged.some(commit => release.missing.has(commit)));
+  // A missing package says nothing about an older release, and an
+  // unproven ancestry never establishes that any earlier work shipped.
+  const unknown = !complete || merged.length > 0 && release !== null && (!packed || !included && merged.some(commit => !release.missing.has(commit)));
+  const released = included ? true : unknown ? null : false;
+  if (work?.open) return { state: 'doing', released };
+  if (pending) return { state: 'waiting', released };
+  if (unknown) return { state: 'unknown', released };
+  return { state: included ? 'shipped' : 'planned', released };
 }
 
 export function withStates(tree: FeatureTree, work: ReadonlyMap<string, FeatureWork>, release: ReleaseFacts | null): readonly FeatureNeedNode[] {
   const visit = (feature: Feature, above: string | null): FeatureNode => {
     const own = feature.package ?? above;
+    const delivery = feature.features.length > 0 ? { state: null, released: null } : deliveryOf(feature, own, work.get(feature.id), release);
     return {
       id: feature.id, name: feature.name, story: feature.story, scenarios: feature.scenarios, excludes: feature.excludes,
-      cancelled: feature.cancelled && { reason: feature.cancelled.reason, look_again: feature.cancelled.look_again },
-      state: feature.features.length > 0 ? null : stateOf(feature, own, work.get(feature.id), release),
+      cancelled: feature.cancelled && { reason: feature.cancelled.reason, removed_by: feature.cancelled.removed_by, look_again: feature.cancelled.look_again },
+      ...delivery, package: own,
       features: feature.features.map(child => visit(child, own)),
     };
   };
@@ -90,7 +114,7 @@ export type StateSums = Readonly<Record<FeatureState, number>>;
 
 /** How many of the lowest features are in each state. */
 export function sumStates(nodes: readonly FeatureNode[]): StateSums {
-  const sums = { shipped: 0, waiting: 0, doing: 0, planned: 0, cancelled: 0 };
+  const sums = { shipped: 0, waiting: 0, doing: 0, planned: 0, unknown: 0, cancelled: 0 };
   const visit = (node: FeatureNode): void => {
     if (node.state === null) node.features.forEach(visit);
     else sums[node.state] += 1;
@@ -126,19 +150,25 @@ export function decodeFeatureTree(value: unknown): FeatureTreeV1 {
   const { obj, array, nullable, oneOf, match } = decodeReaders(fail);
   const line = (text: unknown) => match(text, LINE, 'text');
   const readFeature = (raw: unknown): void => {
-    const node = obj(raw, ['id', 'name', 'story', 'scenarios', 'excludes', 'cancelled', 'state', 'features'], 'feature');
+    const node = obj(raw, ['id', 'name', 'story', 'scenarios', 'excludes', 'cancelled', 'state', 'released', 'package', 'features'], 'feature');
     match(node.id, FEATURE_ID, 'id');
     line(node.name);
     nullable(node.story, line);
     for (const each of array(node.scenarios, 'scenarios')) Object.values(obj(each, ['name', 'given', 'when', 'then'], 'scenario')).forEach(line);
     array(node.excludes, 'excludes').forEach(line);
     nullable(node.cancelled, (each) => {
-      const { reason, look_again } = obj(each, ['reason', 'look_again'], 'cancelled');
+      const { reason, removed_by, look_again } = obj(each, ['reason', 'removed_by', 'look_again'], 'cancelled');
+      if (removed_by !== null && (typeof removed_by !== 'number' || !Number.isSafeInteger(removed_by) || removed_by <= 0)) fail('removed_by');
       line(reason);
       nullable(look_again, line);
     });
+    nullable(node.package, line);
+    if (node.released !== null && typeof node.released !== 'boolean') fail('released');
     const below = array(node.features, 'features');
-    if ((nullable(node.state, state => oneOf(state, FEATURE_STATES, 'state')) === null) !== (below.length > 0)) fail('state');
+    const state = nullable(node.state, value => oneOf(value, FEATURE_STATES, 'state'));
+    if ((state === null) !== (below.length > 0)) fail('state');
+    if ((state === null || state === 'cancelled') && node.released !== null ||
+        state === 'shipped' && node.released !== true || state === 'planned' && node.released !== false) fail('release baseline');
     below.forEach(readFeature);
   };
   const view = obj(value, ['protocol', 'kind', 'repository_id', 'collected_at', 'needs'], 'view');
@@ -160,19 +190,19 @@ export function decodeFeatureTree(value: unknown): FeatureTreeV1 {
 }
 
 const STATE_WORDS: Readonly<Record<FeatureState, string>> = {
-  shipped: 'in a release', waiting: 'merged, waits for a release', doing: 'in work', planned: 'not started', cancelled: 'cancelled',
+  shipped: 'in a release', waiting: 'merged, waits for a release', doing: 'in work', planned: 'not started', unknown: 'delivery unknown', cancelled: 'cancelled',
 };
 
 /** A box of the tree as text for the PM. */
 export function featureText({ above, node }: FoundFeature): string {
   const line = (each: FeatureNeedNode | FeatureNode) =>
-    `${each.name} (${FEATURE_LABEL_PREFIX}${each.id}${'state' in each && each.state !== null ? `, ${STATE_WORDS[each.state]}` : ''})`;
+    `${each.name} (${FEATURE_LABEL_PREFIX}${each.id}${'state' in each && each.state !== null ? `, ${STATE_WORDS[each.state]}${each.released === true && each.state !== 'shipped' ? '; previous work is in the release' : ''}` : ''})`;
   const below = (nodes: readonly FeatureNode[], depth: number): string[] => nodes.flatMap(each => [`${'  '.repeat(depth)}- ${line(each)}`, ...below(each.features, depth + 1)]);
   const own = 'state' in node ? [
     ...(node.story === null ? [] : [`Story: ${node.story}`]),
     ...node.scenarios.map(each => `Done when: ${each.name}. Given ${each.given}, when ${each.when}, then ${each.then}`),
     ...(node.excludes.length === 0 ? [] : [`Out of scope: ${node.excludes.join('; ')}`]),
-    ...(node.cancelled === null ? [] : [`Cancelled because: ${node.cancelled.reason}`]),
+    ...(node.cancelled === null ? [] : [`Cancelled because: ${node.cancelled.reason}`, ...(node.cancelled.removed_by === null ? [] : [`Removed by PR #${node.cancelled.removed_by}`]), ...(node.cancelled.look_again === null ? [] : [`Look again: ${node.cancelled.look_again}`])]),
   ] : [];
   return [`On the feature tree: ${[...above.map(each => each.name), line(node)].join(' > ')}`, ...own, ...below(node.features, 0)].join('\n');
 }

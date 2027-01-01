@@ -52,7 +52,7 @@ needs:
 - **An id never changes,** also when the feature gets a new name or another parent. Issues, tests and journeys point at it.
 - **Only a feature in work needs `story`, `scenarios` and `excludes`.** For a later feature the name is enough.
 - **Cancel, do not delete.** Write `cancelled` with a `reason`, the pull request that removed the code (`removed_by`) and, if there is one, the condition to `look_again`.
-- **`package` is the start of the name of the release file** that brings the feature to users, for example `my-app`. Write it on a need or a feature that has its own package. It counts for everything below. Without it, every release counts.
+- **`package` is the start of the name of the release file** that brings the feature to users, for example `my-app`. Write it on a need or a feature that has its own package. It counts for everything below. Use a distinguishing prefix followed by a filename separator (dash, underscore or dot); a checksum or signature alone is not a package. Without it, every release counts.
 - Write in the language of the owner, in plain words. The field names stay as shown.
 
 The parts come from known methods: the levels from the feature tree of requirements work, the first level and the journey from user story mapping, the sentence from the user story, and `given`, `when`, `then` from Gherkin.
@@ -69,13 +69,20 @@ A scenario checks one feature. A journey checks that several features work toget
 
 | State | Condition |
 | --- | --- |
-| Shipped | Merged work is in the newest release, and the release has the `package` |
-| In work | Nothing is shipped, and an issue or a pull request is open. An issue with the label `status:deferred` does not count |
-| Waits for a release | The work is merged, and nothing is open or shipped |
+| Shipped | Named merged work is proven in the newest observed release and its declared package is present; no newer observed work waits |
+| In work | An issue or a pull request is open. An issue with the label `status:deferred` does not count |
+| Waits for a release | Merged work waits for the declared package or for commits to enter the newest observed release; no work is open |
 | Cancelled | The PM cancelled it |
-| Not started | None of these |
+| Not started | No observed open or merged work |
+| Unknown | Delivery evidence is incomplete |
 
-The Desktop app computes the states from the labels, and shows them with the tree on the Direction page. Only the lowest features have a state of their own. A box above them shows the sums. If a source cannot be read, the state is unknown, never zero.
+The Desktop computes the current delivery state from the labels. A previous
+merge proven in the latest observed release with its declared package
+present is a separate observation: a feature can be released and have
+new work in progress. This does not search every old release. Neither a merge nor a
+release proves that the current feature scenarios have passed. Only the
+lowest features have a state of their own. A box above them shows the sums.
+If a source cannot be read, its evidence is unknown, never zero.
 
 ## When a decision is settled
 
