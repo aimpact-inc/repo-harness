@@ -162,3 +162,88 @@ test('linked mail must be processed; mail body and provenance stay intact', () =
     expect(decodePmThreadView(store.readPmThread(s,null))?.entries[0]).toMatchObject({source:'mail',receipt:{settlement:{reply:null,retired_at:now}}});
   } finally {store.close();}
 });
+
+test('old verified gatekeeper review body retires with exact immutable source and replay; no-change, held, report and pending bodies stay',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'rh-review-mail-retention-')), path=join(directory,'mail.sqlite');
+  const s=scope('101'), pendingScope=scope('202');
+  const store=new MailboxStore(path);
+  const seat=(role:'worker'|'gatekeeper',thread_id:string,repository_id=s.repository_id)=>{
+    const row=store.registerAssignment({repository_id,thread_id,role,assignment_id:randomUUID(),session_id:randomUUID(),
+      host:null,native_session_id:null,hc_address:null,created_at:old},randomUUID());
+    return {...row,session_id:row.session_id!};
+  };
+  const gate=seat('gatekeeper','pr:1'), leased=seat('gatekeeper','pr:2'), worker=seat('worker','issue:1'), pendingGate=seat('gatekeeper','pr:3',pendingScope.repository_id);
+  const input=(message_id:string,sender:typeof gate,purpose:'review_result'|'report',created_at=old)=>({message_id,sender,repository_id:sender.repository_id,purpose,body:'original '+message_id,created_at});
+  const review=input('review-expire',gate,'review_result'),held=input('review-held',leased,'review_result'),noChange=input('review-no-change',gate,'review_result'),
+    recentReview=input('review-recent',gate,'review_result',recent),ask=input('ask:question',worker,'report'),pending=input('review-pending',pendingGate,'review_result');
+  const complete=(mail:typeof review,result:PmInputSettlement,at=old)=>{
+    expect(store.insertPmMessage(mail)).not.toBeNull();
+    const row=store.claimPmInput(scope(mail.repository_id),randomUUID(),at)!;
+    expect(store.readPmMailForClaim(row,row.request_id,row.attempt_id!,row.payload_sha256)?.body).toBe(mail.body);
+    expect(store.settlePmInput(row,row.request_id,row.attempt_id!,result,at)).toBe(true);
+    return row;
+  };
+  expect(store.activatePmInbox(s)).toBe(true);expect(store.activatePmInbox(pendingScope)).toBe(true);
+  const first=complete(review,completed);
+  const second=complete(held,completed);
+  complete(noChange,{...completed,distillation:{kind:'no_change'}});
+  complete(recentReview,completed,recent);
+  complete(ask,completed);
+  expect(store.insertPmMessage(pending)).not.toBeNull();
+  const heldInput=store.claimPmInput(pendingScope,randomUUID(),old)!;
+  expect(store.settlePmInput(pendingScope,heldInput.request_id,heldInput.attempt_id!,{state:'unknown',reason:'native_outcome_unknown',cleanup:'unknown'},old)).toBe(true);
+  // Synthetic held slot; no native process or mailbox user data is touched.
+  store.close();
+  const raw=new Database(path);
+  raw.query('INSERT INTO execution_slots (assignment_id,session_id,repository_id,thread_id,role,wake_id) VALUES(?,?,?,?,?,?)').run(leased.assignment_id,leased.session_id,leased.repository_id,leased.thread_id,leased.role,'fixture-wake');
+  const before=raw.query('SELECT * FROM messages WHERE message_id=?').get(review.message_id) as Record<string,unknown>;
+  raw.close();
+  const reopened=new MailboxStore(path);
+  try{
+    expect(reopened.retirePmConversation(now)).toBe(4);
+    const retired=reopened.findPmMessage(review.message_id)!;
+    expect(retired).toMatchObject({state:'processed',body:null,body_retired_at:now,pm_input_request_id:first.request_id,seq:before.seq,
+      sender_assignment_id:gate.assignment_id,sender_session_id:gate.session_id});
+    expect(JSON.stringify(retired)).not.toContain('original review-expire');
+    expect(JSON.stringify(retired)).not.toContain('retired_binding_sha256');
+    expect(reopened.insertPmMessage({...review,created_at:now})).toEqual(retired);
+    expect(reopened.insertPmMessage({...review,body:'different'})).toBeNull();
+    expect(reopened.insertPmMessage({...review,sender:leased})).toBeNull();
+    expect(reopened.settlePmInput(s,first.request_id,first.attempt_id!,completed,now)).toBe(true);
+    expect(reopened.settlePmInput(s,first.request_id,first.attempt_id!,{...completed,reply:'different'},now)).toBe(false);
+    expect(decodePmThreadView(reopened.readPmThread(s,null))?.entries[0]).toMatchObject({source:'mail',prompt:`Project mailbox message #${before.seq}`,receipt:{settlement:{reply:null,distillation:completed.distillation}}});
+    expect(reopened.pendingPmInputHeads()).toEqual([]);
+    for(const expected of [held,noChange,recentReview,ask,pending])expect(reopened.findPmMessage(expected.message_id)?.body).toBe(expected.body);
+    expect(reopened.readPmMailForClaim(s,first.request_id,first.attempt_id!,first.payload_sha256)).toBeNull();
+  }finally{reopened.close();}
+  const raw2=new Database(path);
+  const after=raw2.query('SELECT * FROM messages WHERE message_id=?').get(review.message_id) as Record<string,unknown>;
+  expect(after.body).toBeNull();
+  expect(after.retired_binding_sha256).toBe(JSON.parse(first.payload!).binding_sha256);
+  const {body:_body,body_retired_at:_time,retired_binding_sha256:_binding,retired_metadata_sha256:_meta,...restBefore}=before;
+  const {body:_afterBody,body_retired_at:_afterTime,retired_binding_sha256:_afterBinding,retired_metadata_sha256:_afterMeta,...restAfter}=after;
+  expect(restAfter).toEqual(restBefore);
+  raw2.query('DELETE FROM execution_slots WHERE assignment_id=?').run(leased.assignment_id);
+  raw2.close();
+  const final=new MailboxStore(path);
+  try{
+    expect(final.retirePmConversation(now)).toBe(0); // previously retired reply does not prevent later safe body retirement
+    expect(final.findPmMessage(held.message_id)).toMatchObject({state:'processed',body:null,body_retired_at:now,pm_input_request_id:second.request_id});
+    expect(final.insertPmMessage(held)?.body).toBeNull();
+    expect(final.findPmMessage(noChange.message_id)?.body).toBe(noChange.body);
+    expect(final.findPmMessage(ask.message_id)?.body).toBe(ask.body);
+    expect(final.findPmMessage(pending.message_id)?.body).toBe(pending.body);
+  }finally{final.close();}
+  try{
+    const corrupt=new Database(path);
+    corrupt.query('UPDATE messages SET created_at=? WHERE message_id=?').run(recent,review.message_id);
+    corrupt.close();
+    const check=new MailboxStore(path);
+    try{
+      expect(()=>check.findPmMessage(review.message_id)).toThrow('mail_pm_retirement_invalid');
+      expect(()=>check.insertPmMessage(review)).toThrow('mail_pm_retirement_invalid');
+      expect(decodePmThreadView(check.readPmThread(s,null))?.entries[0]).toMatchObject({source:'mail',prompt:null});
+      expect(check.findPmMessage(held.message_id)?.body).toBeNull();
+    }finally{check.close();}
+  }finally{rmSync(directory,{recursive:true,force:true});}
+});
