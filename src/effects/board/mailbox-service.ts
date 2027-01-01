@@ -3,7 +3,7 @@ import type { PmDispatchClaimProof } from '../../core/board/mailbox';
 import { changeNotice, workerNoticeMessageId, workerNoticeMessagePrefix, type PmWorkerNotice, type PmWorkerNoticeReceipt } from '../../core/board/pm-worker-notice';
 import { decodePmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt } from '../../core/board/pm-native-approval';
 import { createPmApprovalRelay, type PmApprovalLive } from './pm-approval-relay';
-import { decodePmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmThreadView } from '../../core/board/pm-input-result';
+import { decodePmUnknownDispositionTarget, decodePmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmThreadView } from '../../core/board/pm-input-result';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -116,6 +116,7 @@ export type MailboxServiceErrorCode =
   | 'pm_input_conflict'
   | 'pm_input_private'
   | 'pm_input_disposition_refused'
+  | 'pm_unknown_disposition_refused'
   | 'pm_cutover_refused'
   | 'pm_approval_refused'
   | 'pm_question_refused'
@@ -1321,6 +1322,31 @@ function executeRequest(
         return view;
       })();
     }
+    case 'pm_unknown_preview':
+    case 'pm_unknown_status':
+    case 'pm_unknown_dispose': {
+      authorize(store,binding,{kind:'manage_pm_inputs'});
+      const preview=op==='pm_unknown_preview';
+      assertExactFields(request,'registration_id','target',...(preview?[]:['operation_id']));
+      const registrationId=stringField(request,'registration_id');
+      const stop=preview?decodePmStopTarget(request.target):null;
+      const target=preview?null:decodePmUnknownDispositionTarget(request.target);
+      const operationId=preview?null:parseOperatorRequestId(request.operation_id);
+      if(preview?(!stop||stop.expected_attempt_id===null):(!target||!operationId))throw new MailboxServiceError('mail_request_invalid');
+      return (async()=>{
+        const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+        if(!verified||signal.aborted)throw new MailboxServiceError('pm_project_unverified');
+        const result=verified.withCurrent(scope=>{
+          if(preview)return {value:store.previewPmUnknownDisposition(scope,verified.github,stop!)};
+          if(op==='pm_unknown_dispose'&&!store.disposePmUnknown(scope,verified.github,operationId!,target!))throw new MailboxServiceError('pm_unknown_disposition_refused');
+          const receipt=store.readExactPmUnknownDisposition(scope,verified.github,operationId!,target!);
+          if(op==='pm_unknown_dispose'&&!receipt)throw new Error('pm_unknown_disposition_readback_failed');
+          return {value:receipt};
+        });
+        if(!result)throw new MailboxServiceError('pm_project_unverified');
+        return result.value;
+      })();
+    }
     case 'pm_input_stop': {
       authorize(store, binding, { kind: 'manage_pm_inputs' });
       assertExactFields(request, 'registration_id', 'target_request_id', 'expected_seq', 'expected_config_revision', 'expected_attempt_id');
@@ -1746,7 +1772,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         if (op === 'send_pm' && isRecord(result) && isRecord(result.recipient) && typeof result.recipient.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.recipient.repository_id); } catch { /* Logical mail is already durable. */ }
         }
-        if ((op === 'pm_input_accept' || op === 'pm_goal_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop' || op==='pm_cutover_attest') && isRecord(result) && typeof result.repository_id === 'string') {
+        if ((op === 'pm_input_accept' || op === 'pm_goal_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop' || op==='pm_unknown_dispose' || op==='pm_cutover_attest') && isRecord(result) && typeof result.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.repository_id); } catch { /* Committed receipt is still successful. */ }
         }
       }, options, readExecutionSlots, closing.signal, readTargets, env, approvalRelay!, readPmDisplayScope);

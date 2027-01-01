@@ -7,7 +7,7 @@ import { sha256Prefixed } from '../../core/evidence/sha256';
 import type { JsonValue } from '../../core/evidence/types';
 import { decodePmGoalInput, type PmGoalInput } from '../../core/board/pm-goal-input';
 import type { PmChatMessage } from '../../core/board/mailbox';
-import { decodePmInputReceipt, decodePmThreadView, decodePmCutoverPreview, decodePmCutoverReceipt, matchesPmStopTarget, type PmStopTarget, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
+import { decodePmUnknownDispositionPreview, type PmUnknownDispositionTarget, decodePmInputReceipt, decodePmThreadView, decodePmCutoverPreview, decodePmCutoverReceipt, matchesPmStopTarget, type PmStopTarget, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
 import { PM_CHAT_PROTOCOL, PM_CHAT_ACCEPTED_KIND } from '../../core/operator/pm-chat';
 import { mailboxClientRequestAsync, type MailboxClientResponse } from '../board/mailbox-client';
 import { ensureSupervisor, readSupervisorKey } from '../board/supervisor-start';
@@ -23,6 +23,7 @@ const refusal = (error: string): OperatorWriteRefusal | null => {
     case 'pm_project_unverified': return new OperatorWriteRefusal(503, error, 'The registered project or PM could not be verified.', 'Verify the project configuration.');
     case 'pm_approval_refused': return new OperatorWriteRefusal(409,error,'This exact native approval is no longer pending.','Read the current approval receipt before making a new decision.');
     case 'pm_cutover_refused': return new OperatorWriteRefusal(409,error,'The exact legacy PM cutover is not ready or changed.','Read a fresh preview. No native process was reclaimed.');
+    case 'pm_unknown_disposition_refused': return new OperatorWriteRefusal(409,error,'The parked input changed or no longer permits reconciliation.','Read a fresh preview. The original unknown effect is not retried.');
     case 'pm_input_disposition_refused': return new OperatorWriteRefusal(409, error, 'The exact PM input or attempt no longer permits this stop.', 'Read its current receipt before deciding.');
     case 'pm_input_conflict': return new OperatorWriteRefusal(409, error, 'This request identity already belongs to a different input.', 'Inspect the existing request; do not replay it automatically.');
     case 'supervisor_unavailable_before_request': return new OperatorWriteRefusal(503, error, 'The Supervisor could not be reached before submitting the input.', 'Check the Supervisor and send again.');
@@ -125,6 +126,36 @@ export function createPmSupervisorClient(options: {
       },
     };
   }
+  async function unknownPreview(registration:string,target:PmStopTarget,signal?:AbortSignal){
+    const response=await request({op:'pm_unknown_preview',registration_id:registration,target},signal);
+    const preview=response.ok?decodePmUnknownDispositionPreview(response.result):null;
+    if(!preview)throw new Error('pm_unknown_preview_unavailable');
+    return preview;
+  }
+  const unknownProof=(raw:unknown,target:PmUnknownDispositionTarget,id:string)=>{
+    const receipt=decodePmInputReceipt(raw), decision=receipt?.disposition;
+    return receipt&&decision&&matchesPmStopTarget(receipt,target)&&receipt.state==='unknown'&&decision.operation_id===id
+      &&decision.kind===target.kind&&decision.effects_reconciled===target.effects_reconciled
+      &&decision.recommendation===target.recommendation&&JSON.stringify(decision.evidence)===JSON.stringify(target.evidence)?receipt:null;
+  };
+  async function unknownStatus(registration:string,target:PmUnknownDispositionTarget,id:string,signal?:AbortSignal){
+    const response=await request({op:'pm_unknown_status',registration_id:registration,target,operation_id:id},signal);
+    if(!response.ok)throw new Error('pm_unknown_status_unavailable');
+    if(response.result===null)return null;
+    const receipt=unknownProof(response.result,target,id);
+    if(!receipt)throw new Error('pm_unknown_status_unverified');
+    return receipt;
+  }
+  function unknownOperation(registration:string,target:PmUnknownDispositionTarget):OperatorWriteOperation{
+    const accepted=(receipt:PmInputReceipt)=>({status:202,body:receipt as unknown as JsonValue});
+    return {operation:'pm_unknown_dispose',target:`pm_unknown:${registration}`,input:target as unknown as JsonValue,
+      async execute(id){
+        const response=await request({op:'pm_unknown_dispose',registration_id:registration,target,operation_id:id});
+        if(!response.ok){const denied=refusal(response.error);if(denied)throw denied;throw new Error('pm_unknown_disposition_unknown');}
+        const receipt=unknownProof(response.result,target,id);if(!receipt)throw new Error('pm_unknown_disposition_unverified');
+        return accepted(receipt);
+      },async reconcile(id){const receipt=await unknownStatus(registration,target,id);return receipt?accepted(receipt):null;}};
+  }
   function stopOperation(registration: string, target: PmStopTarget): OperatorWriteOperation {
     const proof = (raw: unknown) => {
       const receipt = decodePmInputReceipt(raw);
@@ -210,7 +241,7 @@ export function createPmSupervisorClient(options: {
         return proof(response.result,id);
       }};
   }
-  return { status, thread, threadWithApprovals, answerQuestion, inputOperation, goalOperation, stopOperation, approvals, approvalStatus, approvalOperation,cutoverPreview,cutoverOperation };
+  return { unknownPreview,unknownStatus,unknownOperation,status, thread, threadWithApprovals, answerQuestion, inputOperation, goalOperation, stopOperation, approvals, approvalStatus, approvalOperation,cutoverPreview,cutoverOperation };
 
 }
 export type PmSupervisorClient = ReturnType<typeof createPmSupervisorClient>;

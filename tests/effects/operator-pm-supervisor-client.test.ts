@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
-import { decodePmInputReceipt, decodePmStopTarget, decodePmThreadView } from '../../src/core/board/pm-input-result';
+import { PM_UNKNOWN_DISPOSITION, type PmUnknownDispositionTarget, type PmStopTarget, decodePmInputReceipt, decodePmStopTarget, decodePmThreadView } from '../../src/core/board/pm-input-result';
 import { MailboxStore, type PmInputScope } from '../../src/effects/board/mailbox-store';
 import { createPmSupervisorClient } from '../../src/effects/operator/pm-supervisor-client';
 import { pmChatWriteRoutes } from '../../src/effects/operator/pm-chat-route';
@@ -265,4 +265,58 @@ test('with no durable PM service, the operator never opens a resident fallback o
     expect((await post('/read',{})).status).toBe(503);
     expect(existsSync(join(home,'operator','pm-chat'))).toBe(false);
   }finally{await server.close();rmSync(home,{recursive:true,force:true});}
+});
+
+
+test('Owner native unknown disposition: token-only preview, audited exact decision, lost response reconciles without a second write',async()=>{
+  const {startOperatorServer}=await import('../../src/effects/operator/server');
+  const {OPERATOR_WRITE_TOKEN_HEADER}=await import('../../src/effects/operator/write-channel');
+  const home=mkdtempSync(join(tmpdir(),'rh-pm-owner-reconcile-'));
+  const env={HOME:home,USERPROFILE:home,REPO_HARNESS_HOME:join(home,'rh')};
+  activateFreshAuditFixture(env);
+  const scope:PmInputScope={repository_id:'101',pm_id:'pm',repo_key:'clone',config_revision:'sha256:'+'a'.repeat(64)};
+  const store=new MailboxStore(':memory:'), id=randomUUID(), next=randomUUID(), attempt=randomUUID(), at='2025-01-01T00:00:00Z', github='example/repo';
+  store.acceptPmInput(scope,id,canonicalize({text:'Owner work',quotes:[]}),at);
+  const claimed=store.claimPmInput(scope,attempt,at)!;
+  store.settlePmInput(scope,id,attempt,{state:'unknown',reason:'project_effect_unknown',cleanup:'confirmed'},at);
+  store.acceptPmInput(scope,next,canonicalize({text:'Next',quotes:[]}),at);
+  const target:PmStopTarget={target_request_id:id,expected_seq:claimed.seq,expected_attempt_id:attempt,expected_config_revision:scope.config_revision};
+  const calls:string[]=[];
+  const queue=createPmSupervisorClient({env,cliArgv:[],async request(req){
+    calls.push(String(req.op));
+    if(req.registration_id!=='repo_abc')return {ok:false,error:'pm_project_unverified'};
+    if(req.op==='pm_unknown_preview')return {ok:true,result:store.previewPmUnknownDisposition(scope,github,req.target as PmStopTarget)};
+    if(req.op==='pm_unknown_status')return {ok:true,result:store.readExactPmUnknownDisposition(scope,github,req.operation_id as string,req.target as PmUnknownDispositionTarget)};
+    if(req.op==='pm_unknown_dispose'){
+      expect(store.disposePmUnknown(scope,github,req.operation_id as string,req.target as PmUnknownDispositionTarget)).not.toBeNull();
+      return {ok:false,error:'mailbox_client_timeout'};
+    }
+    return {ok:false,error:'mail_request_invalid'};
+  }});
+  const server=await startOperatorServer({port:0,env,pm_queue:queue});
+  try{
+    const post=(suffix:string,body:unknown,auth=true,origin?:string)=>fetch(server.url+'/api/v1/repositories/repo_abc/pm-chat/'+suffix,{method:'POST',headers:{'content-type':'application/json',...(auth?{[OPERATOR_WRITE_TOKEN_HEADER]:server.write_token}:{}),...(origin?{Origin:origin}:{})},body:JSON.stringify(body)});
+    expect((await post('disposition-preview',{target},false)).status).toBe(403);
+    expect((await post('disposition-preview',{target},true,'http://invalid.example')).status).toBe(403);
+    expect((await post('disposition-preview',{target,extra:true})).status).toBe(400);
+    expect(calls).toEqual([]);
+    const preview=await (await post('disposition-preview',{target})).json() as {state:string;expected_sha256:string};
+    expect(preview).toMatchObject({state:'ready',cleanup_source:'settlement_confirmed'});
+    const decision:PmUnknownDispositionTarget={...target,expected_attempt_id:attempt,expected_sha256:preview.expected_sha256,kind:PM_UNKNOWN_DISPOSITION,effects_reconciled:true,evidence:['https://github.com/example/repo/issues/1'],recommendation:'Reviewed available evidence; abandon original attempt.'};
+    const operation_id=randomUUID(),body={request_id:operation_id,...decision};
+    expect((await post('disposition',{...body,effects_reconciled:false})).status).toBe(400);
+    expect((await post('disposition',body,true,'http://invalid.example')).status).toBe(403);
+    expect((await post('disposition',body,false)).status).toBe(403);
+    expect((await post('disposition-status',{target:decision,operation_id})).status).toBe(200);
+    expect(store.claimPmInput(scope,randomUUID())).toBeNull();
+    expect((await post('disposition',body)).status).toBe(409);
+    expect(await (await post('disposition-status',{target:decision,operation_id})).json()).toMatchObject({state:'unknown',disposition:{operation_id}});
+    expect(await (await post('disposition-status',{target:{...decision,recommendation:'Wrong'},operation_id})).json()).toBeNull();
+    expect((await post('disposition',{...body,recommendation:'Wrong'})).status).toBe(409);
+    const result=await post('disposition',body);
+    expect(result.status).toBe(202);
+    expect(await result.json()).toMatchObject({state:'unknown',settlement:{state:'unknown'},disposition:{operation_id}});
+    expect(calls.filter(op=>op==='pm_unknown_dispose')).toHaveLength(1);
+    expect(store.claimPmInput(scope,randomUUID())?.request_id).toBe(next);
+  }finally{await server.close();store.close();rmSync(home,{recursive:true,force:true});}
 });

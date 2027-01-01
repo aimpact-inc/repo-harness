@@ -149,6 +149,61 @@ export const unknownPmInput = (reason: string): PmInputSettlement =>
   ({ state: 'unknown', reason, cleanup: 'unknown' });
 
 
+/** Owner attestation, not a successful effect/turn or evidence of non-submission. */
+export const PM_UNKNOWN_DISPOSITION = 'abandoned_after_verified_cleanup_and_reconciled_effects' as const;
+export interface PmUnknownDispositionDecision {
+  readonly kind: typeof PM_UNKNOWN_DISPOSITION;
+  readonly effects_reconciled: true;
+  readonly evidence: readonly string[];
+  readonly recommendation: string;
+}
+export interface PmUnknownDispositionTarget extends PmUnknownDispositionDecision {
+  readonly target_request_id: string;
+  readonly expected_seq: number;
+  readonly expected_config_revision: string;
+  readonly expected_attempt_id: string;
+  readonly expected_sha256: string;
+}
+export interface PmUnknownDispositionReceipt extends PmUnknownDispositionDecision {
+  readonly operation_id: string;
+  readonly recorded_at: string;
+  readonly cleanup_source: 'native_completion' | 'settlement_confirmed';
+}
+export type PmUnknownDispositionPreview =
+  | { readonly state: 'ready'; readonly expected_sha256: string; readonly cleanup_source: PmUnknownDispositionReceipt['cleanup_source'] }
+  | { readonly state: 'unavailable'; readonly reason: 'not_exact_head' | 'source_unverified' | 'cleanup_unverified' | 'approval_unresolved' };
+
+export function decodePmUnknownDispositionPreview(value:unknown):PmUnknownDispositionPreview|null {
+  if(!isRecord(value))return null;
+  if(value.state==='ready'&&keys(value,'cleanup_source,expected_sha256,state')&&revision(value.expected_sha256)
+    &&(value.cleanup_source==='native_completion'||value.cleanup_source==='settlement_confirmed'))return {state:'ready',expected_sha256:value.expected_sha256,cleanup_source:value.cleanup_source};
+  if(value.state==='unavailable'&&keys(value,'reason,state')&&['not_exact_head','source_unverified','cleanup_unverified','approval_unresolved'].includes(value.reason as string))
+    return {state:'unavailable',reason:value.reason as Extract<PmUnknownDispositionPreview,{state:'unavailable'}>['reason']};
+  return null;
+}
+
+function dispositionDecision(value:Record<string,unknown>):PmUnknownDispositionDecision|null {
+  const evidence=readReferences(value.evidence);
+  if(value.kind!==PM_UNKNOWN_DISPOSITION||value.effects_reconciled!==true||!evidence||evidence.length>8
+    ||typeof value.recommendation!=='string'||value.recommendation.trim()!==value.recommendation||value.recommendation.length===0
+    ||value.recommendation.length>500||/[\r\n]/u.test(value.recommendation)||!isPublicPmText(value.recommendation)||isPrivateBoardText(value.recommendation))return null;
+  return {kind:PM_UNKNOWN_DISPOSITION,effects_reconciled:true,evidence,recommendation:value.recommendation};
+}
+export function decodePmUnknownDispositionTarget(value:unknown):PmUnknownDispositionTarget|null {
+  if(!isRecord(value)||!keys(value,'effects_reconciled,evidence,expected_attempt_id,expected_config_revision,expected_seq,expected_sha256,kind,recommendation,target_request_id')
+    ||!parseOperatorRequestId(value.target_request_id)||!parseOperatorRequestId(value.expected_attempt_id)||!positive(value.expected_seq)
+    ||!revision(value.expected_config_revision)||!revision(value.expected_sha256))return null;
+  const decision=dispositionDecision(value);
+  return decision?{...decision,target_request_id:value.target_request_id as string,expected_seq:value.expected_seq,
+    expected_config_revision:value.expected_config_revision,expected_attempt_id:value.expected_attempt_id as string,expected_sha256:value.expected_sha256}:null;
+}
+export function decodePmUnknownDispositionReceipt(value:unknown):PmUnknownDispositionReceipt|null {
+  if(!isRecord(value)||!keys(value,'cleanup_source,effects_reconciled,evidence,kind,operation_id,recommendation,recorded_at')
+    ||!parseOperatorRequestId(value.operation_id)||!time(value.recorded_at)||(value.cleanup_source!=='native_completion'&&value.cleanup_source!=='settlement_confirmed'))return null;
+  const decision=dispositionDecision(value);
+  return decision?{...decision,operation_id:value.operation_id as string,recorded_at:value.recorded_at,cleanup_source:value.cleanup_source}:null;
+}
+
 /** Project-scoped durable admission projection; no internal payload digest or raw native transcript. */
 export type PmInputState = 'queued' | 'running' | 'completed' | 'unknown' | 'deferred' | 'cancelled';
 export type PmInputBlockedReason = 'configuration_changed' | 'earlier_configuration_changed' | 'outcome_unknown'
@@ -164,6 +219,8 @@ export interface PmInputReceipt {
   readonly blocked_reason: PmInputBlockedReason;
   readonly settlement: PmInputSettlement | PmRetiredSettlement | null;
   readonly settled_at: string | null;
+  /** Separate Owner disposition; original unknown state and effects remain unknown. */
+  readonly disposition?: PmUnknownDispositionReceipt;
   /** Owner requested this exact input/attempt stop; process/effects need separate settlement. */
   readonly stop_requested_at: string | null;
 }
@@ -255,7 +312,7 @@ const states: readonly unknown[] = ['queued','running','completed','unknown','de
 const reasons: readonly unknown[] = [null,'configuration_changed','earlier_configuration_changed','outcome_unknown','earlier_outcome_unknown','earlier_identity_changed','retry_scheduled','earlier_deferred'];
 
 export function decodePmInputReceipt(value: unknown): PmInputReceipt | null {
-  if (!isRecord(value) || !keys(value, 'attempt_id,blocked_reason,config_revision,pm_id,repository_id,request_id,seq,settled_at,settlement,state,stop_requested_at')
+  if (!isRecord(value) || !keys(value, 'disposition' in value ? 'attempt_id,blocked_reason,config_revision,disposition,pm_id,repository_id,request_id,seq,settled_at,settlement,state,stop_requested_at' : 'attempt_id,blocked_reason,config_revision,pm_id,repository_id,request_id,seq,settled_at,settlement,state,stop_requested_at')
     || !positive(value.seq) || !repositoryId(value.repository_id) || !pmId(value.pm_id) || !parseOperatorRequestId(value.request_id)
     || !states.includes(value.state) || !revision(value.config_revision) || !reasons.includes(value.blocked_reason)) return null;
   const attempted = value.state === 'running' || value.state === 'completed' || value.state === 'unknown' || value.state === 'deferred';
@@ -269,12 +326,16 @@ export function decodePmInputReceipt(value: unknown): PmInputReceipt | null {
   if (settled ? result?.state !== value.state || !time(value.settled_at) : value.settlement !== null || value.settled_at !== null) return null;
   if (result?.state === 'completed' && result.reply === null
     && Date.parse(result.retired_at) < Date.parse(value.settled_at as string)) return null;
-  if (value.state === 'unknown' && value.blocked_reason !== 'outcome_unknown') return null;
+  const disposition='disposition' in value?decodePmUnknownDispositionReceipt(value.disposition):null;
+  if ('disposition' in value && (!disposition||value.state!=='unknown'||value.blocked_reason!==null
+    ||!time(value.settled_at)||Date.parse(disposition.recorded_at)<Date.parse(value.settled_at)
+    ||(disposition.cleanup_source==='settlement_confirmed'&&(result?.state!=='unknown'||result.cleanup!=='confirmed'))))return null;
+  if (value.state === 'unknown' && value.blocked_reason !== (disposition?null:'outcome_unknown')) return null;
   if (value.state === 'deferred' && value.blocked_reason !== 'retry_scheduled' && value.blocked_reason !== 'configuration_changed') return null;
   return {
     seq: value.seq, repository_id: value.repository_id, pm_id: value.pm_id, request_id: value.request_id as string,
     state: value.state as PmInputState, attempt_id: value.attempt_id as string | null, config_revision: value.config_revision,
-    blocked_reason: value.blocked_reason as PmInputBlockedReason, settlement: result, settled_at: value.settled_at as string | null, stop_requested_at: value.stop_requested_at as string | null,
+    blocked_reason: value.blocked_reason as PmInputBlockedReason, settlement: result, settled_at: value.settled_at as string | null, ...(disposition?{disposition}:{}), stop_requested_at: value.stop_requested_at as string | null,
   };
 }
 
@@ -318,7 +379,7 @@ export function decodePmThreadView(value: unknown): PmThreadView | null {
     entries.push({ receipt, created_at: row.created_at, source: row.source as 'typed' | 'note' | 'work' | 'mail' | 'goal' | null, prompt: row.prompt as string | null, worker_thread_id:row.worker_thread_id as string|null, quotes: row.quotes as string[] });
   }
   const first = decodePmInputReceipt(value.first_unresolved);
-  if (value.first_unresolved !== null && (!first || !same(first) || first.state === 'completed' || first.state === 'cancelled')) return null;
+  if (value.first_unresolved !== null && (!first || !same(first) || first.state === 'completed' || first.state === 'cancelled' || first.disposition!==undefined)) return null;
   if (value.blocked_by_other_identity && first !== null) return null;
   if (value.next_before_seq !== null && value.next_before_seq !== entries[0]?.receipt.seq) return null;
   return { repository_id: value.repository_id, pm_id: value.pm_id, thread_id: 'main', mailbox_route, registered_workers, entries,

@@ -3977,6 +3977,40 @@ describe('persistent project PM input queue', () => {
     });
   }, 30_000);
 
+  test.skipIf(process.platform==='win32')('native PM unknown disposition RPC is current Owner-only and readback is exact',async()=>{
+    const daemon=makeDaemon();const {registration_id,dir,config}=pmProject(daemon);
+    await withService(daemon,{},async service=>{
+      const key=daemon.supervisorKey(),socket=daemon.paths.socketPath;
+      const worker=await register(socket,key,{repository_id:'101',thread_id:'issue:1',role:'worker',session_id:'worker'});
+      const request_id=randomUUID();
+      await rpcOk(socket,key,{op:'pm_input_accept',registration_id,request_id,text:'Owner work',quotes:[]});
+      const row=await service.claimPmInput(registration_id,new AbortController().signal);expect(row).not.toBeNull();
+      expect(service.settlePmInput(row!,request_id,row!.attempt_id!,{state:'unknown',reason:'project_effect_unknown',cleanup:'confirmed'})).toBe(true);
+      const next=randomUUID();await rpcOk(socket,key,{op:'pm_input_accept',registration_id,request_id:next,text:'Next',quotes:[]});
+      const target={target_request_id:request_id,expected_seq:row!.seq,expected_attempt_id:row!.attempt_id,expected_config_revision:row!.config_revision};
+      const previewRequest={op:'pm_unknown_preview',registration_id,target};
+      expect(await rpc(socket,worker.key,previewRequest)).toMatchObject({ok:false,error:'mail_scope_denied'});
+      const preview=await rpcOk<{state:string;expected_sha256:string}>(socket,key,previewRequest);
+      expect(preview).toMatchObject({state:'ready',cleanup_source:'settlement_confirmed'});
+      const decision={...target,expected_sha256:preview.expected_sha256,kind:'abandoned_after_verified_cleanup_and_reconciled_effects',effects_reconciled:true,evidence:['https://github.com/example/pm/issues/1'],recommendation:'Reviewed evidence; abandon original unknown attempt.'};
+      const operation_id=randomUUID(),write={op:'pm_unknown_dispose',registration_id,target:decision,operation_id};
+      const status={...write,op:'pm_unknown_status'};
+      for(const request of [write,status])expect(await rpc(socket,worker.key,request)).toMatchObject({ok:false,error:'mail_scope_denied'});
+      expect(await rpc(socket,key,{...write,target:{...decision,effects_reconciled:false}})).toMatchObject({ok:false,error:'mail_request_invalid'});
+      expect(await rpcOk(socket,key,status)).toBeNull();
+      expect(await service.claimPmInput(registration_id,new AbortController().signal)).toBeNull();
+      const result=await rpcOk<PmInputReceipt>(socket,key,write);
+      expect(result).toMatchObject({state:'unknown',blocked_reason:null,disposition:{operation_id}});
+      expect(await rpcOk(socket,key,status)).toEqual(result);
+      expect(await rpcOk(socket,key,{...status,target:{...decision,recommendation:'Changed'}})).toBeNull();
+      expect(await rpcOk(socket,key,write)).toEqual(result);
+      expect((await service.claimPmInput(registration_id,new AbortController().signal))?.request_id).toBe(next);
+      writeFileSync(join(dir,'config.json'),JSON.stringify({pm:{...config.pm,pm_id:'different-pm'}}));
+      expect(await rpcOk(socket,key,status)).toBeNull();
+      expect(await rpc(socket,key,write)).toMatchObject({ok:false,error:'pm_unknown_disposition_refused'});
+    });
+  },30_000);
+
   test.skipIf(process.platform === 'win32')('native PM approval RPC is owner-only and exact live callback is invoked once', async () => {
     const daemon=makeDaemon();
     const {registration_id,dir,config}=pmProject(daemon);

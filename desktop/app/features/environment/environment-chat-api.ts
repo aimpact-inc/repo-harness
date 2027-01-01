@@ -1,4 +1,4 @@
-import { batch, signal, type Accessor } from "nsh";
+import { batch, Clipboard, signal, Storage, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { SEAT_RUNTIMES, seatHostId } from "@rh/core/board/seats-settings";
 import { t } from "../../i18n";
@@ -14,6 +14,8 @@ import {
   decodeEnvironmentChatAccepted,
   decodeEnvironmentChatView,
   decodeEnvironmentChatHistory,
+  decodeEnvironmentChatDraftScope,
+  type EnvironmentChatDraftScopeV1,
   type EnvironmentChatHistoryV1,
   ENVIRONMENT_CHAT_RUNTIME_IDS,
   ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
@@ -26,6 +28,7 @@ import {
   type EnvironmentChatSource,
   type EnvironmentChatViewV1,
 } from "@rh/core/operator/environment-chat";
+import { createEnvironmentDraftStore, sameDraftScope, type DraftStorage, type StoredEnvironmentDraft } from "./environment-draft-store";
 import type { AgentsSettingsForm } from "../settings/settings-api";
 
 const MESSAGES_PATH = "/api/v1/environment/chat/messages";
@@ -59,6 +62,7 @@ export interface EnvironmentChatPorts {
   readonly abort: (sessionId: string, requestId: string) => Promise<EnvironmentChatWrite>;
   readonly read: (sessionId: string, signalAbort?: AbortSignal) => Promise<EnvironmentChatViewRead>;
   readonly history: () => Promise<EnvironmentChatHistoryV1 | null>;
+  readonly draftScope?: (sessionId: string | null) => Promise<EnvironmentChatDraftScopeV1 | null>;
   readonly historyView: (sessionId: string) => Promise<EnvironmentChatViewV1 | null>;
 }
 
@@ -67,11 +71,18 @@ export function environmentChatPorts(origin: Accessor<string | null>): Environme
     const expected = origin();
     if (!expected) return null;
     try {
+      const seq = OperatorHost.statusSeq();
       const reply = await OperatorHost.postWrite(HISTORY_PATH, JSON.stringify(fields));
-      return reply.status === 200 && origin() === expected ? JSON.parse(reply.body) : null;
+      return reply.status === 200 && origin() === expected && OperatorHost.statusSeq() === seq ? JSON.parse(reply.body) : null;
     } catch { return null; }
   }
   return {
+    draftScope: async (sessionId) => {
+      try {
+        const scope = decodeEnvironmentChatDraftScope(await readHistory({draft_scope:true,session_id:sessionId}));
+        return scope.session_id === sessionId ? scope : null;
+      } catch { return null; }
+    },
     history: async () => {
       try { return decodeEnvironmentChatHistory(await readHistory({})); }
       catch { return null; }
@@ -211,7 +222,13 @@ export interface EnvironmentChatController {
   readonly failure: Accessor<OperatorWriteFailure | null>;
   readonly rechecks: Accessor<ReadonlyMap<string, EnvironmentChatRecheckV1>>;
   readonly setOpen: (open: boolean) => void;
-  readonly setDraft: (text: string) => void;
+  readonly setDraft: (text: string, userAuthored?: boolean) => void;
+  readonly recoveredDraft: Accessor<StoredEnvironmentDraft | null>;
+  readonly draftRecoveryMessage: Accessor<"unavailable" | "none" | "saved" | "copied" | null>;
+  readonly discardDraft: () => void;
+  readonly inspectDraft: () => void;
+  readonly restoreDraft: () => void;
+  readonly copyDraft: () => void;
   readonly setRuntime: (runtime: string) => void;
   readonly setModel: (model: string | null) => void;
   readonly draftNote: Accessor<EnvironmentChatDraftNote | null>;
@@ -231,12 +248,19 @@ export interface EnvironmentChatController {
 export function createEnvironmentChat(
   ports: EnvironmentChatPorts,
   runtimes: Accessor<readonly EnvironmentChatRuntimeChoice[]>,
+  storage: DraftStorage = Storage,
 ): EnvironmentChatController {
   const open = signal(false);
   const draft = signal("");
   const repair = signal<EnvironmentChatRepair | null>(null);
   const draftNote = signal<EnvironmentChatDraftNote | null>(null);
   let ownText = false;
+  let generatedDraft = false;
+  const recoveredDraft = signal<StoredEnvironmentDraft | null>(null);
+  const draftRecoveryMessage = signal<"unavailable" | "none" | "saved" | "copied" | null>(null);
+  const durable = createEnvironmentDraftStore(storage);
+  let knownScope: EnvironmentChatDraftScopeV1 | null = null;
+  let persistence: Promise<unknown> = Promise.resolve();
   const picked = signal<EnvironmentChatRuntimeId | null>(null);
   const runtime = (): EnvironmentChatRuntimeId | null => {
     const list = runtimes().flatMap((entry) => (entry.blocked === null ? [entry.id] : []));
@@ -308,14 +332,80 @@ export function createEnvironmentChat(
     pollTimer = setTimeout(() => readNow(sid), ENVIRONMENT_CHAT_RETRY_MS);
   };
 
-  const setDraft = (text: string) => {
+  const currentScope = async (id: string | null, gen: number) => {
+    const scope = await ports.draftScope?.(id) ?? null;
+    return disposed || generation !== gen || sessionId() !== id || scope?.session_id !== id ? null : scope;
+  };
+  const pendingConfirmation = () => {
+    const current = view();
+    return sessionId() !== null && (current?.state !== "ok" || current.view.pending_seat_tiers_turn !== null
+      || current.view.turns.some(turn => turn.tools.some(tool => tool.name === "preview_security_review")));
+  };
+  const setDraft = (text: string, userAuthored = true) => {
     ownText = text.trim() !== "";
+    if (!userAuthored) generatedDraft = true;
+    const persist = userAuthored && !generatedDraft && repair() === null && !pendingConfirmation()
+      && !historyMode() && !inFlight && (failure() === null || text !== draft());
     batch(() => {
       draft.set(text);
       draftNote.set(null);
-      // An empty input drops the repair action: a later typed message carries no repair authority.
-      if (text.trim() === "") repair.set(null);
+      recoveredDraft.set(null);
+      if (text.trim() === "") { repair.set(null); generatedDraft = false; }
     });
+    if (persist && ports.draftScope) {
+      const id = sessionId(), gen = generation;
+      persistence = persistence.catch(() => undefined).then(async () => {
+        const scope = await currentScope(id, gen);
+        if (!scope || draft() !== text || generatedDraft || pendingConfirmation()) return;
+        if (await durable.retain(scope, text)) {
+          if (generation === gen && sessionId() === id) {
+            knownScope = text.trim() ? scope : null;
+            draftRecoveryMessage.set(text.trim() ? "saved" : null);
+          }
+        } else if (generation === gen && sessionId() === id) draftRecoveryMessage.set("unavailable");
+      }).catch(() => { if (generation === gen) draftRecoveryMessage.set("unavailable"); });
+    }
+  };
+  const inspectDraft = () => {
+    const id = sessionId(), gen = generation;
+    recoveredDraft.set(null); draftRecoveryMessage.set(null);
+    void currentScope(id, gen).then(async scope => {
+      if (!scope) { if (!disposed && generation === gen && sessionId() === id) draftRecoveryMessage.set("unavailable"); return; }
+      await persistence.catch(() => undefined);
+      const stored = await durable.inspect(scope);
+      const checked = await currentScope(id, gen);
+      if (!checked || !sameDraftScope(checked, scope)) return;
+      if (stored) { knownScope = scope; recoveredDraft.set(stored); }
+      else draftRecoveryMessage.set("none");
+    }).catch(() => { if (!disposed && generation === gen && sessionId() === id) draftRecoveryMessage.set("unavailable"); });
+  };
+  const useRecoveredDraft = (copy: boolean) => {
+    const stored = recoveredDraft(), id = sessionId(), gen = generation;
+    if (!stored || (!copy && (historyMode() || draft().trim() || repair() || pendingConfirmation()))) return;
+    void currentScope(id, gen).then(async scope => {
+      if (!scope || !sameDraftScope(scope, stored)) return;
+      const actual = await durable.inspect(scope);
+      const checked = await currentScope(id, gen);
+      if (!checked || !sameDraftScope(checked, scope) || actual?.text !== stored.text) return;
+      if (copy) {
+        await Clipboard.writeText(stored.text);
+        if (!disposed && generation === gen && sessionId() === id) draftRecoveryMessage.set("copied");
+      } else if (!historyMode() && !draft().trim() && !repair() && !pendingConfirmation()) {
+        ownText = true; generatedDraft = false; knownScope = scope;
+        draft.set(stored.text); recoveredDraft.set(null);
+      }
+    }).catch(() => { if (!disposed && generation === gen && sessionId() === id) draftRecoveryMessage.set("unavailable"); });
+  };
+  const discardDraft = () => {
+    const stored = recoveredDraft(), id = sessionId(), gen = generation;
+    if (!stored || inFlight) return;
+    void currentScope(id, gen).then(async scope => {
+      if (!scope || !sameDraftScope(scope, stored)) return;
+      if (!await durable.clear(scope)) { if (generation === gen) draftRecoveryMessage.set("unavailable"); return; }
+      if (!disposed && gen === generation && sessionId() === id) {
+        recoveredDraft.set(null); knownScope = null; draftRecoveryMessage.set("none");
+      }
+    }).catch(() => { if (!disposed && generation === gen && sessionId() === id) draftRecoveryMessage.set("unavailable"); });
   };
 
   const canOpenHistory = () => !disposed && !inFlight && !aborting() && !historyBusy()
@@ -373,14 +463,40 @@ export function createEnvironmentChat(
       source: action === null ? "typed" : "repair_prefill",
       ...(action === null ? {} : { action_id: action.action_id }),
     };
-    void ports.send(body).then(
+    const gen = generation;
+    const sendAfterRemoval = async () => {
+      await persistence.catch(() => undefined);
+      const scope = await currentScope(sid, gen);
+      if ((ports.draftScope && !scope) || (knownScope && (!scope || !sameDraftScope(scope, knownScope)))) {
+        if (!disposed && generation === gen && sessionId() === sid) draftRecoveryMessage.set("unavailable");
+        return null;
+      }
+      if (scope) {
+        try {
+          if (!await durable.clear(scope)) { draftRecoveryMessage.set("unavailable"); return null; }
+        } catch {
+          if (!disposed && generation === gen) draftRecoveryMessage.set("unavailable");
+          return null; // No provider request was submitted.
+        }
+        // Storage awaited a real disk operation. Re-read the same current scope
+        // immediately before the original explicit send; a host/profile switch
+        // during the await never sends against a different identity.
+        const checked = await currentScope(sid, gen);
+        if (!checked || !sameDraftScope(scope, checked)) { if (generation === gen) draftRecoveryMessage.set("unavailable"); return null; }
+      }
+      knownScope = null;
+      if (disposed || generation !== gen || sessionId() !== sid) return null;
+      return ports.send(body);
+    };
+    void sendAfterRemoval().then(
       (answer) => {
         inFlight = false;
         if (disposed) return;
         batch(() => {
           sending.set(false);
+          if (answer === null) return;
           if (answer.state === "ok") {
-            ownText = false;
+            ownText = false; generatedDraft = false;
             draft.set("");
             draftNote.set(null);
             repair.set(null);
@@ -390,7 +506,7 @@ export function createEnvironmentChat(
             failure.set(answer);
           }
         });
-        if (answer.state === "ok") readNow(answer.value.session_id);
+        if (answer?.state === "ok") readNow(answer.value.session_id);
       },
       () => {
         inFlight = false;
@@ -431,6 +547,8 @@ export function createEnvironmentChat(
     open,
     draft,
     draftNote,
+    recoveredDraft, draftRecoveryMessage, inspectDraft,
+    restoreDraft: () => useRecoveredDraft(false), copyDraft: () => useRecoveredDraft(true), discardDraft,
     repair,
     runtime,
     model,
@@ -458,12 +576,14 @@ export function createEnvironmentChat(
           generation += 1;
           stopPolling();
           sessionId.set(null); view.set(null);
+          recoveredDraft.set(null); knownScope = null; draftRecoveryMessage.set(null);
           historyMode.set(false); historyBusy.set(false); history.set(null); historyFailed.set(false);
         }
         if (ownText) {
           draftNote.set("kept");
           return;
         }
+        generatedDraft = true;
         draft.set(text);
         draftNote.set("prefilled");
         repair.set(next);
@@ -478,6 +598,7 @@ export function createEnvironmentChat(
       stopPolling();
       batch(() => {
         sessionId.set(null);
+        recoveredDraft.set(null); draftRecoveryMessage.set(null); knownScope = null;
         historyMode.set(false); historyBusy.set(false); history.set(null); historyFailed.set(false);
         view.set(null);
         failure.set(null);
