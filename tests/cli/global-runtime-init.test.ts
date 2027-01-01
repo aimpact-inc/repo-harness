@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, lstatSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
-import { legacySections } from '../../scripts/check-released-managed-values';
+import { legacySections } from '../helpers/released-sections';
 import { releasedRulesBlock } from '../helpers/upgrade-fixtures';
 import { tmpdir } from 'os';
 import { delimiter, dirname, join, relative } from 'path';
@@ -2777,7 +2777,9 @@ exit 0
       mkdirSync(join(home, '.repo-harness'), { recursive: true });
       setupManagedRuntimeReadback(tmp, home, fakeBin);
       const candidateVersion = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8')).version as string;
-      installCandidateRuntimeFixture(home, candidateVersion);
+      const candidateRoot = installCandidateRuntimeFixture(home, candidateVersion);
+      const candidateExplorer = join(candidateRoot, "agents/fleet/explorer.md");
+      writeFileSync(candidateExplorer, readFileSync(candidateExplorer, "utf8").trimEnd() + "\nUpdated role instruction.\n");
       writeFileSync(installStateFixturePath({ HOME: home }), `${JSON.stringify({
         protocol: 5, selection: [], ...versions([]), transaction_id: 'before-fleet-drift',
         applied_at: '2026-07-14T00:00:00.000Z', previous: null,
@@ -2793,7 +2795,7 @@ exit 0
       const editedExplorer = join(claudeDir, 'explorer.md');
       const editedBytes = '# locally edited explorer\n';
       writeFileSync(editedExplorer, editedBytes);
-      const releasedCodexExplorer = spawnSync('git', ['cat-file', 'blob', 'v0.39.2:.codex/agents/explorer.toml'], { cwd: ROOT }).stdout;
+      const releasedCodexExplorer = spawnSync('git', ['cat-file', 'blob', 'v0.46.0:.codex/agents/explorer.toml'], { cwd: ROOT }).stdout;
       const codexExplorer = join(codexDir, 'explorer.toml');
       writeFileSync(codexExplorer, releasedCodexExplorer);
 
@@ -2934,7 +2936,7 @@ exit 0
   });
 
   test.skipIf(process.platform === 'win32').each([
-    { name: 'released parent to current candidate', releasedParent: true },
+    { name: '0.46 released parent to current candidate', releasedParent: true, restores: true },
     { name: 'default update restores the staged Mermaid link', restores: true },
     { name: 'mismatched transaction ID skips staged Mermaid links', mismatch: true },
     { name: 'explicit opt-out skips staged Mermaid links', optOut: true },
@@ -2954,7 +2956,7 @@ exit 0
       const released = join(tmp, 'released');
       if (releasedParent) {
         const archive = join(tmp, 'released.tar');
-        const archived = spawnSync('git', ['archive', `--output=${archive}`, 'v0.36.1'], { cwd: ROOT, encoding: 'utf8' });
+        const archived = spawnSync('git', ['archive', `--output=${archive}`, 'v0.46.0'], { cwd: ROOT, encoding: 'utf8' });
         expect(archived.status, archived.stderr).toBe(0);
         mkdirSync(released);
         const extracted = spawnSync('tar', ['-xf', archive, '-C', released], { encoding: 'utf8' });
@@ -2969,7 +2971,7 @@ exit 0
       const providerLog = join(tmp, 'provider.log');
       writeExecutable(tmp, join(bin, 'bunx'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${providerLog}"\nexit 1\n`);
       const marker = STAGED_SKILLS_HANDOFF_ENV;
-      const expectMarker = !releasedParent && !optOut;
+      const expectMarker = !optOut;
       const markerPresent = `[[ -n "\${${marker}+set}" ]]`;
       writeExecutable(tmp, bun, [
         '#!/bin/bash',
@@ -3398,7 +3400,7 @@ describe('Global Working Rules refresh during install and update', () => {
   const userBetween = '## Herdr 跨 harness 协作\n\n- Talk to the peer pane.\n\n';
   const userAfter = '## Disk hygiene on the Mac mini\n\n- Keep the disk clean.\n';
   const releasedBlock = releasedRulesBlock();
-  const releasedTemplate = readFileSync(join(ROOT, 'tests/fixtures/global-rules/released-v0.41.0-template.md'), 'utf8').replace(/\r\n/g, '\n');
+  const releasedTemplate = readFileSync(join(ROOT, 'tests/fixtures/global-rules/released-v0.46.0-template.md'), 'utf8').replace(/\r\n/g, '\n');
   const released = new Map(legacySections(releasedTemplate.match(/```md\n([\s\S]*?)\n```/)![1]!));
   const mixedLegacy = [
     userBefore,
@@ -3587,7 +3589,8 @@ describe('Global Working Rules refresh during install and update', () => {
   test('a released block with a custom instruction and no ledger record syncs', () => withRulesRuntime(({ path, run }) => {
     const language = { preset: 'custom', instruction: 'Report in French.' } as const;
     const [old, current] = [releasedRulesBlock(language), renderGlobalRulesBlock(ROOT, language)];
-    expect(old).not.toBe(current);
+    // A missing workflow block is a real update even while the current rules
+    // template equals the supported 0.46 release.
     writeFileSync(path, `${userBefore}${old}`);
 
     expect(run().exitCode).toBe(0);

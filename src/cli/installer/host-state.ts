@@ -4,7 +4,7 @@ import { version as PACKAGE_VERSION } from '../../../package.json';
 import { isRecord } from '../../core/evidence/is-record';
 import { HostConfigError } from '../../core/host-config/types';
 import { upgradeFloorRefusal } from '../../core/host-config/upgrade-floor';
-import { readRawInstallState, readRecordedInstallState } from '../../effects/host-config/install-state';
+import { readRecordedInstallState } from '../../effects/host-config/install-state';
 import { assertLedgerFloor, hostConfigPaths, readLedger, repositoryLedgers } from '../../effects/host-config/store';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionLock } from '../../effects/locking/runtime-transaction-lock';
 import { configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt } from './configuration-ownership';
@@ -42,7 +42,7 @@ export function assertDirectUpgrade(env: NodeJS.ProcessEnv): void {
   const records = retiredOwnershipRecords(env);
   if (records === null) return;
   throw new HostConfigError('host_config_invalid_state',
-    upgradeFloorRefusal(records, PACKAGE_VERSION, readRawInstallState(env) !== undefined));
+    upgradeFloorRefusal(records, PACKAGE_VERSION));
 }
 
 /** Takes the global runtime lock after the floor check, because the lock creates a directory. `run` checks again under the lock. */

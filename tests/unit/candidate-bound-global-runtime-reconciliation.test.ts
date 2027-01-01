@@ -1353,7 +1353,7 @@ function checkpoint(step: string) {
     }, 60_000);
   }
 
-  test('the leftover summary comes from candidate C after B assets change in place', () => {
+  test('current-parent update never invokes the retired upgrade command after candidate C', () => {
     const root = mkdtempSync(join(tmpdir(), 'repo-harness-candidate-leftovers-'));
     const home = join(root, 'home');
     const repo = join(root, 'repo');
@@ -1363,6 +1363,7 @@ function checkpoint(step: string) {
     const bunLog = join(root, 'bun.log');
     try {
       mkdirSync(repo, { recursive: true });
+      expect(spawnSync('git', ['init','-q'], { cwd: repo, encoding:'utf8' }).status).toBe(0);
       mkdirSync(bin, { recursive: true });
       copyRuntimeFixture(parentRoot, '1.17.0', 150);
       copyRuntimeFixture(candidateRoot, '1.18.0', 150);
@@ -1400,12 +1401,10 @@ function checkpoint(step: string) {
 
       expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
       const runtime = JSON.parse(result.stdout) as { lines: string[] };
-      expect(runtime.lines.filter((line) => /^\d+ leftovers \(\d+ removable\)\. Run: rh upgrade$/.test(line))).toHaveLength(1);
+      expect(runtime.lines.some(line=>line.includes("Run: rh upgrade"))).toBe(false);
       // One line names the Desktop installer on a CLI-only host that can run Desktop.
       expect(runtime.lines.filter((line) => line === `[update] Desktop is available for this host. To install it: ${desktopInstallerCommand()}`)).toHaveLength(hasDesktopArchive() ? 1 : 0);
-      // The registered-repo line follows the leftover summary.
-      expect(runtime.lines.at(-1)).toMatch(/^Registered repos: \d+ of \d+ have pending project upgrade work.* Preview: rh upgrade --registered(\. Apply: rh upgrade --registered --apply --expected-revision sha256:[0-9a-f]{64})?$/);
-      expect(readFileSync(bunLog, 'utf-8')).toContain(`${candidateRoot}/src/cli/index.ts upgrade --summary-line`);
+      expect(readFileSync(bunLog, 'utf-8')).not.toContain('/src/cli/index.ts upgrade ');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1603,9 +1602,8 @@ function checkpoint(step: string) {
         cwd: repo, encoding: 'utf8', env,
       });
       expect(result.status, result.stdout + result.stderr).toBe(1);
-      const [bridge] = FLOOR_COMMANDS;
       const output = JSON.stringify(JSON.parse(result.stdout));
-      for (const command of [bridge, 'bun add -g repo-harness@1.36.0 --no-cache && rh update']) expect(output).toContain(command);
+      for (const command of FLOOR_COMMANDS) expect(output).toContain(command);
       expect(readFileSync(ledger)).toEqual(snapshot);
       expect(realpathSync(globalPackage)).toBe(parent);
       expect(readdirSync(runtimeTransactionRoot(globalRuntimeScope(env))).filter((name) => name.startsWith('install-'))).toEqual([]);
@@ -1764,7 +1762,7 @@ function checkpoint(step: string) {
       // Skipping 0.40.2 (unmarked pre-0.40.0 ledger) fails closed with 0.40.2 recovery and writes nothing.
       const skippedBridge = runReconcile({ includeLegacyCodegraphFlag: true });
       expect(skippedBridge.status).not.toBe(0);
-      expect(skippedBridge.stderr).toContain('bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2');
+      expect(skippedBridge.stderr).toContain('fresh install in a clean host environment is required');
       expect(snapshot()).toEqual(beforeSkip);
 
       // Adding markers while intact recorded entries remain ALSO fails closed before any write.

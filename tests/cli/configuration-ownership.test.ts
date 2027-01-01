@@ -284,8 +284,8 @@ test('the upgrade floor refuses a host that still has an ownership store of an o
     writeFileSync(path, JSON.stringify(content));
     if (refused === null) return expect(() => assertDirectUpgrade(env)).not.toThrow();
     // This host has no install state, so the bridge release first records one.
-    expect(() => assertDirectUpgrade(env)).toThrow(`${refused(path)}, so this installation is older than 0.38.0. repo-harness ${PACKAGE_VERSION} changed nothing. `
-      + `First run: bun add -g repo-harness@0.40.2 --no-cache && rh install --no-cli && rh update --version 0.40.2. Then run: bun add -g repo-harness@${PACKAGE_VERSION} --no-cache && rh update`);
+    expect(() => assertDirectUpgrade(env)).toThrow(`${refused(path)}, so this installation is older than 0.46.0. repo-harness ${PACKAGE_VERSION} changed nothing. `
+      + `Preserve the existing host and project data. A fresh install in a clean host environment is required; no automatic migration is supported.`);
   });
   fixture((home, env) => {
     mkdirSync(join(home, '.repo-harness'));

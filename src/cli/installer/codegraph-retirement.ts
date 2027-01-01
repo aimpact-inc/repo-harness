@@ -17,7 +17,7 @@ import { version as PACKAGE_VERSION } from '../../../package.json';
 import { assertDirectUpgrade } from './host-state';
 import { isPathInside } from '../../effects/path-containment';
 import { codegraphRetirementGateError, type CodegraphRecoveryHints } from './configuration-ownership';
-import { readRawInstallState, type InstallProfile } from '../../effects/host-config/install-state';
+import { type InstallProfile } from '../../effects/host-config/install-state';
 import { requireHome } from '../../effects/repo-harness-home';
 
 export type CodegraphRetirementGateTarget = CodegraphRetirementHost | 'both';
@@ -312,10 +312,9 @@ export function assertCodegraphRetirementGate(
   assertDirectUpgrade(env);
   const ledgerPaths = hostConfigPaths(env);
   const ledger = readLedger(ledgerPaths);
-  const hasInstallState = readRawInstallState(env) !== undefined;
   for (const [key, record] of Object.entries(ledger.paths)) {
     if (record.owner === 'architecture' && isRetiredPre040CodegraphBinaryPath(key, env)) {
-      throw codegraphRetirementGateError(scopeHosts, `unmigrated CodeGraph path record (${key})`, ledgerPaths.ledger, hasInstallState);
+      throw codegraphRetirementGateError(scopeHosts, `unmigrated CodeGraph path record (${key})`, ledgerPaths.ledger);
     }
   }
   const { issues, recoveryHints } = inspectHostCodegraphRetirement(env, ledgerPaths, ledger, scopeHosts, {
@@ -324,7 +323,7 @@ export function assertCodegraphRetirementGate(
   if (issues.length === 0) return;
   const failingHosts = [...new Set(issues.map((issue) => issue.host))];
   const detail = issues.map((issue) => issue.detail).join('; ');
-  throw codegraphRetirementGateError(failingHosts, detail, ledgerPaths.ledger, hasInstallState, recoveryHints);
+  throw codegraphRetirementGateError(failingHosts, detail, ledgerPaths.ledger, recoveryHints);
 }
 
 /**

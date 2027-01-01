@@ -22,14 +22,12 @@ export function writeOlderSkill(path: string): void {
   writeFileSync(join(path, OWNER_MARKER), `${JSON.stringify({ owner: 'repo-harness', surface: 'command-facade', content_hash: hashManagedTree(path) })}\n`);
 }
 
-/** The rules block that v0.41.0 wrote in a host rules file. */
+/** The rules block that v0.46.0 wrote in a host rules file. */
 export function releasedRulesBlock(language: ReportingLanguage = { preset: 'en', instruction: 'Use English to report to user.' }): string {
   const root = mkdtempSync(join(tmpdir(), 'released-rules-'));
   try {
-    const template = readFileSync(join(import.meta.dir, '../fixtures/global-rules/released-v0.41.0-template.md'), 'utf8');
+    const template = readFileSync(join(import.meta.dir, '../fixtures/global-rules/released-v0.46.0-template.md'), 'utf8');
     writeTree(root, { 'docs/reference-configs/global-working-rules.md': template });
-    return renderGlobalRulesBlock(root, language).replace(
-      "sync overwrites edits inside the markers.", "sync keeps an edited block unchanged.",
-    );
+    return renderGlobalRulesBlock(root, language);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }

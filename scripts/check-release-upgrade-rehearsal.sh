@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Upgrade rehearsal of a release: the last published repo-harness installs
+# Upgrade rehearsal of the 0.46 cutover: the supported published parent installs
 # this checkout's unpublished candidate.
 #
 # It runs only on a disposable GitHub-hosted runner, as lane
@@ -9,7 +9,7 @@
 # GitHub discards the machine after the job.
 #
 # What it proves that scripts/check-tarball-install-smoke.sh does not: the
-# published parent (the version npm serves as "latest") runs
+# exact published 0.46.0 parent runs
 # `update --version <candidate>` with its own command name, installs the
 # candidate package, the candidate reconciles the runtime, `rh --version`
 # then gives the candidate, no command link of another name stays, and the
@@ -82,9 +82,11 @@ ARCHCTX_PIN="$(bun -e 'console.log((await Bun.file(process.argv[1]).json()).depe
 [[ -n "$ARCHCTX_PIN" ]] || fail "the candidate does not pin archctx"
 
 NPM_REGISTRY=https://registry.npmjs.org
-PARENT="$(npm view repo-harness version --registry "$NPM_REGISTRY" 2>"$WORK/view-parent.err")" \
-  || { cat "$WORK/view-parent.err" >&2; fail "npm view of the parent version failed"; }
-[[ "$PARENT" != "$CANDIDATE" ]] || fail "repo-harness@$CANDIDATE is already the latest on npm; the rehearsal needs an unpublished candidate"
+PARENT=0.46.0
+PUBLISHED_PARENT="$(npm view "repo-harness@$PARENT" version --registry "$NPM_REGISTRY" 2>"$WORK/view-parent.err")" \
+  || { cat "$WORK/view-parent.err" >&2; fail "npm view of the exact parent version failed"; }
+[[ "$PUBLISHED_PARENT" == "$PARENT" ]] || fail "npm did not confirm repo-harness@$PARENT"
+[[ "$PARENT" != "$CANDIDATE" ]] || fail "the cutover needs an unpublished candidate newer than $PARENT"
 # Only a confirmed not-found counts as unpublished; any other error fails.
 if npm view "repo-harness@$CANDIDATE" version --registry "$NPM_REGISTRY" >"$WORK/view-candidate.out" 2>&1; then
   fail "repo-harness@$CANDIDATE is already on npm"
@@ -185,9 +187,9 @@ archctx_link_version() {
 echo "[rehearsal] 1/5 install parent repo-harness@$PARENT from npm"
 bun add -g "repo-harness@$PARENT" >"$WORK/parent-add.log" 2>&1 || { cat "$WORK/parent-add.log" >&2; fail "bun add of the parent failed"; }
 [[ -f "$HOME/.bun/install/global/node_modules/repo-harness/package.json" ]] || fail "bun add -g did not install into $HOME/.bun/install/global"
-# The parent's command is the CLI bin of its package.json (`repo-harness` before 0.33.0, then `rh`).
+# The exact supported parent already ships the rh CLI.
 PARENT_CLI="$(bun -e 'console.log(Object.keys((await Bun.file(process.argv[1]).json()).bin).filter(name => name !== "repo-harness-hook").join(" "))' "$HOME/.bun/install/global/node_modules/repo-harness/package.json")"
-[[ "$PARENT_CLI" =~ ^[a-z-]+$ ]] || fail "the parent package declares no single CLI bin: '$PARENT_CLI'"
+[[ "$PARENT_CLI" == rh ]] || fail "the supported parent must declare the rh CLI bin"
 [[ "$(command -v "$PARENT_CLI")" == "$HOME/.bun/bin/$PARENT_CLI" ]] || fail "$PARENT_CLI resolves to '$(command -v "$PARENT_CLI" || true)', not $HOME/.bun/bin/$PARENT_CLI"
 [[ "$("$PARENT_CLI" --version)" == "$PARENT" ]] || fail "installed parent is not $PARENT"
 # Opt in so the parent creates the managed block in the user's CLAUDE.md.

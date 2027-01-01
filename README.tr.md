@@ -31,7 +31,7 @@ irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 
 
 Seçili ana makinelerin kullanıcı dosyalarına `global-working-rules` ve `harness-workflow` bloklarını eklemek için `rh update --report-language follow` çalıştırın. İkinci blok yalnızca `.ai/harness/policy.json` içeren depolarda geçerlidir. Depo kuralları önceliklidir. Kişisel talimatları işaretlerin dışında tutun. Her ana makineyi `rh setup check` ile denetleyin.
 
-`rh init` depo kökündeki `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` ve `package.json` dosyalarını değiştirmez. Ana makineleri güncelledikten sonra `rh upgrade` ile değişiklikleri inceleyin ve `rh upgrade --apply` çalıştırın. Komut, yayımlanmış kopyaları veya eşleşen bölümleri yalnızca her kayıtlı ana makinede iki blok da eksiksizse ve dosyalar Git HEAD ve diziniyle eşleşiyorsa kaldırır.
+`rh init` depo kökündeki `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` ve `package.json` dosyalarını değiştirmez. Ana makine kurulumu ve güncellemesi aynı süreci kullanır. PM önce geçmişten kalıcı kararları çıkarır; kullanıcı düzenlemeleri ve sahipliği bilinmeyen dosyalar korunur.
 
 ## İlk komut
 

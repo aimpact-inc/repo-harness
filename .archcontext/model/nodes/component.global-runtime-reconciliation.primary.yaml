@@ -12,12 +12,10 @@ responsibilities:
   - Verify the native Desktop archive before binding the global launchers and host integrations to its runtime.
   - Hand the rest of an update to the installed candidate entrypoint after dependency readback.
   - Keep the protected helper platform contract.
-  - Remove retired repo-harness surfaces through the upgrade command with backups.
+  - Refresh managed runtime surfaces through install and update; preserve unknown or edited historical project files for PM review.
 source:
   include:
     - src/effects/runtime/protected-helper-platform.ts
     - src/effects/upgrade/**
     - install.sh
     - install.ps1
-  exclude:
-    - src/effects/upgrade/legacy-worktree-cleanup.ts

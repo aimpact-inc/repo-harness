@@ -1397,7 +1397,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(checkCodegraphRetirement(env)).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: 'missing retirement marker for: antigravity; run: bun add -g repo-harness@0.40.2 --no-cache && rh update --target antigravity',
+        detail: 'missing retirement marker for: antigravity; preserve existing host and project data; a fresh install in a clean host environment is required',
       });
       const codexOnlySkill = path.join(home, '.codex', 'skills', 'repo-harness-product');
       seedPathRecords(env, {
@@ -1406,7 +1406,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(checkCodegraphRetirement(env)).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: 'missing retirement marker for: codex; run: bun add -g repo-harness@0.40.2 --no-cache && rh install --no-cli && rh update --version 0.40.2',
+        detail: 'missing retirement marker for: codex; preserve existing host and project data; a fresh install in a clean host environment is required',
       });
 
       // Cloud profile: check is skipped completely (no row).
@@ -1426,7 +1426,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(checkCodegraphRetirement(env)).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: 'missing retirement marker for: codex; run: bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2',
+        detail: 'missing retirement marker for: codex; preserve existing host and project data; a fresh install in a clean host environment is required',
       });
       expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
         id: 'codegraph-retirement',
@@ -1456,7 +1456,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(checkCodegraphRetirement(env)).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: 'missing retirement marker for: claude, antigravity; run: bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2',
+        detail: 'missing retirement marker for: claude, antigravity; preserve existing host and project data; a fresh install in a clean host environment is required',
       });
 
       withHostConfigFileTransaction(tx, () => {
@@ -1484,7 +1484,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: expect.stringContaining('bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2'),
+        detail: expect.stringContaining('fresh install in a clean host environment is required'),
       });
       fs.writeFileSync(claudeJson, '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n');
       expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
@@ -1503,7 +1503,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: expect.stringMatching(/rh config restore .*&& rh update --version 0\.40\.2/),
+        detail: expect.stringMatching(/review the recorded configuration paths .*fresh install in a clean host environment is required/),
       });
       if (process.platform !== 'win32') {
         const aliasTarget = path.join(home, 'dotfiles-claude.json');
@@ -1516,7 +1516,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
           id: 'codegraph-retirement',
           status: 'warn',
-          detail: expect.stringMatching(/repair or remove the dangling symlink.*rh config restore .*&& rh update --version 0\.40\.2/),
+          detail: expect.stringMatching(/dangling symlink.*review the recorded configuration paths .*fresh install in a clean host environment is required/),
         });
         fs.rmSync(claudeJson);
       }

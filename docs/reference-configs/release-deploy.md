@@ -8,11 +8,8 @@ This repo keeps deployment contract surfaces under `deploy/` and private runtime
 state under ignored `_ops/`.
 
 Release prep is one PR. Commit the CHANGELOG section, the version bumps and the
-release checklist first, then run `bun scripts/check-released-managed-values.ts --write`
-and commit `assets/released-managed-values.v1.json` in the same PR (because the
-script reads Git commits rather than the dirty working tree; re-run `--write`
-after merging `origin/main` into the prep branch so the ledger matches the
-integrated tree). Amending an unpublished release's notes or checklist needs no
+release checklist. The v0.46.0 cutover fingerprints are fixed; release prep does
+not replay tags or accumulate historical values. Amending an unpublished release's notes or checklist needs no
 version-stamp reset or re-cut. The changelog check treats a `## [x.y.z]` heading on the base as
 released, even without a tag, except the newest heading while no `v<x.y.z>` tag
 holds it. A section merged earlier cannot be edited in the release prep PR.
@@ -137,11 +134,7 @@ publish again. The settle above is the other case.
 and prints `Release GO`, the release commit, this command list, and the host
 post-release steps. `bash scripts/release-owner-steps.sh run <version>` prints
 the bound plan and asks for owner confirmation before fetching, setting up
-the worktree, or installing dependencies. Release prep already records the
-new version's values from the prepared release commit into
-`assets/released-managed-values.v1.json` (and `scripts/check-released-managed-values.ts`
-checks only `git tag --merged HEAD` plus the prepared release commit reachable
-from `HEAD`), so step 6 needs no follow-up record PR. The rolling
+the worktree, or installing dependencies. The rolling
 `archctx/projection` PR follows its own schedule and merges on green CI.
 
 The orchestrator and a council member from a different model family
@@ -179,8 +172,10 @@ metadata for this local audit trail.
 Use [Owner Release GO](#owner-release-go) for the filing's "Owner steps"
 section. The sequence ends with verification of the tag and GitHub Release.
 
-Before the first publish, the release agent runs both upgrade rehearsals on
-the same release prep head. The candidate version must be absent from npm.
+For the 0.46 cutover, the release agent runs both upgrade rehearsals on
+the same release prep head using published repo-harness@0.46.0 (not npm latest).
+The candidate version must be absent from npm. Desktop packaged-install
+rehearsal remains separate.
 
 ```sh
 gh workflow run probe.yml --ref "$release_prep_branch" -f lane=release-rehearsal -f runner=ubuntu-latest

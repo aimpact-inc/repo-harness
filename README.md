@@ -77,11 +77,9 @@ rh init
 Init ends with a `=== Migration Report ===` and an `--- External Tooling ---`
 readiness block. Open an agent in the repo and give it an issue.
 
-> **Upgrade from 0.40.1 or older:** go through 0.40.2 first.
-> `bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2`,
-> then install the current release and run `rh update`. A host that skips
-> 0.40.2 stops before any write and prints these steps. The current release
-> no longer reads the records of a release before 0.38.0.
+> **Updating:** 0.46.0 and later use the current install/update chain.
+> Older versions require a fresh install in a clean host environment. Keep the
+> existing host and project data for review; no automatic migration is supported.
 
 <details>
 <summary><b>What <code>init</code> adds to your repository</b></summary>
@@ -98,10 +96,9 @@ your-repo/
 ```
 
 The repository owns `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `package.json`.
-Init leaves these files alone. To retire old rules, run `rh update --report-language follow`,
-preview with `rh upgrade`, then run `rh upgrade --apply`. The upgrade checks
-both blocks on each recorded host. It removes released copies or matching
-sections only when Git HEAD and the index hold the worktree bytes.
+Init leaves these files alone. Install and update reconcile the current host.
+The PM reviews and distils historical project intent before retiring obsolete
+generated data. User-edited and unknown files stay.
 
 No helper script, reference document or empty directory is copied in. Repos call
 `rh run <helper>` and read shared standards with `rh docs show <doc id>`.
@@ -263,7 +260,7 @@ sequenceDiagram
 | Local console | `rh operator serve` |
 | Worktrees | `rh worktrees list` → `rh worktrees clean --ids … --expected-digest …` |
 | Reference docs | `rh docs list` · `rh docs show harness-overview` |
-| Remove leftovers or uninstall | `rh upgrade [--apply]` · `rh uninstall --dry-run` |
+| Preview uninstall | `rh uninstall --dry-run` |
 
 ## Reviewing agent work
 
@@ -362,7 +359,7 @@ route coverage of each host.
 
 | Topic | Where |
 | --- | --- |
-| Install in depth, update, upgrade cleanup, uninstall, rollback | [`docs/usage.md`](docs/usage.md) |
+| Install in depth, update, uninstall, rollback | [`docs/usage.md`](docs/usage.md) |
 | Install profiles, plugins and the cloud profile | [`install-profiles.md`](docs/reference-configs/install-profiles.md) |
 | Harness overview: flow, roles, tools | [`harness-overview.md`](docs/reference-configs/harness-overview.md) |
 | Hook routes, guards and debugging | [`hook-operations.md`](docs/reference-configs/hook-operations.md) |
