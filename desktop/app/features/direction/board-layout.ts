@@ -71,6 +71,22 @@ export function pathTo(board: DirectionBoard, id: string): readonly string[] {
 export const openedAt = (board: DirectionBoard, id: string): readonly string[] =>
   pathTo(board, id).filter((each) => board.entries.some((entry) => entry.parent === each));
 
+/**
+ * Where a mark of `ids` shows: on the entry itself, or on the closed box that hides it. An entry without a place in the
+ * graph has none.
+ */
+export function shownAt(board: DirectionBoard, open: readonly string[], ids: Iterable<string>): ReadonlySet<string> {
+  return new Set([...ids].flatMap((id) => {
+    const path = pathTo(board, id);
+    const at = path.find((each) => !open.includes(each)) ?? path.at(-1);
+    return at === undefined ? [] : [at];
+  }));
+}
+
+/** The entries that the owner has to judge: first the own choices that the PM replaced, then what nobody has proven. */
+export const entriesToCheck = ({ entries }: DirectionBoard): readonly BoardEntry[] =>
+  [...entries.filter((entry) => entry.replacesOwner), ...entries.filter((entry) => entry.standing === "assumed")];
+
 /** The entries that do not hang on the goal, each after the one that it hangs on, with its depth below the first. */
 export function looseEntries(board: DirectionBoard): readonly { readonly entry: BoardEntry; readonly depth: number }[] {
   const children = childrenOf(board);

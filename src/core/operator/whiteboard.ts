@@ -16,6 +16,10 @@ export interface BoardEntry {
   readonly title: string;
   readonly source: string;
   readonly sentence: string;
+  /** What settles an open entry, as its sentence says after "Settled when:". */
+  readonly settles?: string;
+  /** The PM put this entry in the place of a choice of the owner, who has not answered yet. */
+  readonly replacesOwner?: true;
   /** Where the entry sits in the architecture model, when the board says so. */
   readonly places?: { readonly lands: string | null; readonly meets: readonly string[] };
 }
@@ -37,6 +41,8 @@ export interface DirectionBoard {
   readonly goal: { readonly source?: string; readonly sentence: string };
   /** What comes first and what follows, in one line. */
   readonly order: string | null;
+  /** The entries of the graph that the current work serves. */
+  readonly now: readonly string[];
   /** The Markdown of the "Open & Disputed" section without its open entries. */
   readonly open: string;
   readonly entries: readonly BoardEntry[];
@@ -51,6 +57,10 @@ const GOAL_LINE = /^\*\*Goal\*\* (\S.*)$/u;
 /** The source of the goal ends one of its lines. */
 const GOAL_SOURCE = / \[Source\]\((https:\/\/[^\s)]+)\)$/u;
 const ORDER_LINE = /^\*\*Order\*\* (\S.*?)\s*$/u;
+const NOW_LINE = /^\*\*Now\*\*(?: (.*?))?\s*$/u;
+const NOW_LIST = /^[A-Za-z][A-Za-z0-9-]*(?:, [A-Za-z][A-Za-z0-9-]*)*$/u;
+const SETTLES = /(?:^|\s)Settled when: (\S.*)$/u;
+const REPLACES_OWNER = /\breplaces the owner's choice: /u;
 const PM_LINE = /^PM: (\S.*?)(?: · .*)?$/u;
 const EARLIER = 'Earlier options';
 const SECTION = /^## (.+?)(?: v([1-9]\d*))?\s*$/u;
@@ -94,6 +104,7 @@ export function readBoardText(text: string): DirectionBoard {
   let goalLines = false;
   let order: string | null = null;
   let pm: string | null = null;
+  let now: { readonly line: number; readonly ids: readonly string[] } | null = null;
   const open: string[] = [];
   const earlier: string[] = [];
   const notes: BoardNote[] = [];
@@ -135,11 +146,17 @@ export function readBoardText(text: string): DirectionBoard {
     if (!started) {
       const found = goal ? null : GOAL_LINE.exec(raw.trimEnd());
       // The goal goes on up to a blank line.
-      if (goal && goalLines && raw.trim() && !ORDER_LINE.test(raw)) goal = goalWith(goal, `${goal.sentence}\n${raw.trim()}`);
+      if (goal && goalLines && raw.trim() && !ORDER_LINE.test(raw) && !NOW_LINE.test(raw)) goal = goalWith(goal, `${goal.sentence}\n${raw.trim()}`);
       else goalLines = found !== null;
       if (found) goal = goalWith({ sentence: '' }, found[1]!);
       order ??= ORDER_LINE.exec(raw)?.[1] ?? null;
       pm ??= PM_LINE.exec(raw)?.[1] ?? null;
+      const work = NOW_LINE.exec(raw);
+      if (work) {
+        if (now) fault('the board already says what is in work');
+        if (!NOW_LIST.test(work[1] ?? '')) fault('this does not name entries as: **Now** M1, P2');
+        now = { line, ids: work[1]!.split(', ') };
+      }
       return;
     }
     if (dropped) {
@@ -204,7 +221,14 @@ export function readBoardText(text: string): DirectionBoard {
 
   if (fence !== null) throw new Error('a code block has no end');
   if (!goal) throw new Error('the board has no goal line before its first section');
-  const entries = sections.flatMap((each) => each.entries);
+  const entries = sections.flatMap((each) => each.entries).map((entry): BoardEntry => {
+    const settles = entry.standing === 'open' ? SETTLES.exec(entry.sentence)?.[1] : undefined;
+    return {
+      ...entry,
+      ...(settles === undefined ? {} : { settles }),
+      ...(entry.decidedBy === 'pm' && REPLACES_OWNER.test(entry.sentence) ? { replacesOwner: true as const } : {}),
+    };
+  });
   if (!entries.length) throw new Error('the board has no entries');
   const parents = new Map(entries.map((entry) => [entry.id, entry.parent]));
   for (const entry of entries) {
@@ -217,12 +241,19 @@ export function readBoardText(text: string): DirectionBoard {
       passed.add(at);
     }
   }
+  // TypeScript does not see that the loop above can set it.
+  const work = now as { readonly line: number; readonly ids: readonly string[] } | null;
+  for (const id of work?.ids ?? []) {
+    let at: string | null | undefined = id;
+    while (at !== null && at !== undefined && at !== GOAL) at = parents.get(at);
+    if (id === GOAL || at !== GOAL) throw new Error(`line ${work!.line}: ${id} is not in the graph`);
+  }
   for (const { id, on } of notes) {
     if (on !== null && on !== GOAL && !parents.has(on)) throw new Error(`line ${lines.get(id)}: the entry ${on} of the note ${id} is not on the board`);
   }
   const loose = entries.filter((entry) => entry.parent === null);
   return {
-    pm, goal, order, open: open.join('\n').trim(), entries, notes, earlier: earlier.join('\n').trim(),
+    pm, goal, order, now: work?.ids ?? [], open: open.join('\n').trim(), entries, notes, earlier: earlier.join('\n').trim(),
     graphFaults: sections.flatMap((each) => graphFaults(each, loose)),
   };
 }

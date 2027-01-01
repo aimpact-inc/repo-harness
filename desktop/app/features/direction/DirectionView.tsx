@@ -35,7 +35,7 @@ import { createFeatureTree, fetchFeatureTree, type FeatureTreeRead, type Feature
 import { FeatureTotals, FeatureTreeView } from "../feature-tree/FeatureTreeView";
 import { GOAL_BOX } from "../feature-tree/tree-layout";
 import { boardChanges, hasChanges, readSeen, writeSeen, type BoardChanges, type EntryChange } from "./board-changes";
-import { layoutBoard, looseEntries, openedAt, pathTo, type PlacedBoard, type Sides } from "./board-layout";
+import { entriesToCheck, layoutBoard, looseEntries, openedAt, pathTo, shownAt, type PlacedBoard, type Sides } from "./board-layout";
 import { DOT_LINE, dotSize, hasHead, measureBoard } from "./board-measure";
 import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from "./board-sides";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
@@ -91,6 +91,10 @@ function NodeBox(props: {
   readonly changed: boolean;
   /** Something changed in the closed branch of this box. */
   readonly changedBelow: boolean;
+  /** The PM replaced a choice of the owner here, or in the closed branch of this box. */
+  readonly replaced: boolean;
+  /** The current work is here, or in the closed branch of this box. */
+  readonly now: boolean;
 }) {
   const entry = () => props.node.entry;
   const standing = () => entry()?.standing;
@@ -99,7 +103,9 @@ function NodeBox(props: {
   const head = () => {
     const own = entry();
     if (own === null) return props.small ? null : t("direction.goal");
-    return hasHead(own, props.node.depth) ? headOf(own, props.changed) : null;
+    if (!hasHead(own, props.node.depth, props.now)) return null;
+    const words = first() && own.standing === "decided" ? [] : [headOf(own, props.changed)];
+    return [...(props.now ? [t("direction.now")] : []), ...words].join(" · ");
   };
   return (
     <View
@@ -110,6 +116,7 @@ function NodeBox(props: {
         marked() || entry() === null ? "border-2 border-primary" : first() ? "border-2 border-foreground" : "border border-border",
         !marked() && standing() === "assumed" && "border-dashed border-warning",
         !marked() && standing() === "open" && "border-info",
+        !marked() && props.now && "border-2 border-success",
       )}
     >
       <If when={head()}>
@@ -117,7 +124,7 @@ function NodeBox(props: {
           <Text
             class={cn(
               "text-xs line-clamp-1",
-              standing() === "assumed" ? "text-warning-text" : standing() === "open" ? "text-info-text" : "text-muted-foreground",
+              props.now ? "text-success-text" : standing() === "assumed" ? "text-warning-text" : standing() === "open" ? "text-info-text" : "text-muted-foreground",
             )}
           >
             {text()}
@@ -148,8 +155,11 @@ function NodeBox(props: {
           </Each>
         </View>
       </If>
-      <If when={props.changedBelow || (props.changed && head() === null)}>
-        <View testID={`direction-mark-${props.node.id}`} class="absolute right-3 top-2 size-2 rounded-full bg-info" />
+      <If when={props.replaced || props.changedBelow || (props.changed && first())}>
+        <View
+          testID={`direction-mark-${props.node.id}`}
+          class={cn("absolute right-3 top-2 size-2 rounded-full", props.replaced ? "bg-destructive" : "bg-info")}
+        />
       </If>
     </View>
   );
@@ -184,6 +194,13 @@ function BoardCanvas(props: {
       }),
     ];
   });
+  const marks = computed(() => {
+    const { board, open } = props.drawing;
+    return {
+      now: shownAt(board, open, board.now),
+      replaced: shownAt(board, open, board.entries.flatMap((entry) => (entry.replacesOwner ? [entry.id] : []))),
+    };
+  });
   /** The boxes above a change, so that a closed branch still says that something in it changed. */
   const hidden = computed(() => new Set([...props.changed].flatMap((id) => pathTo(props.drawing.board, id).slice(0, -1))));
   const edges = computed(() => {
@@ -193,6 +210,7 @@ function BoardCanvas(props: {
       arrows: "none",
       dashed: assumed.has(edge.to),
       active: props.drawing.open.includes(edge.to) || edge.to === props.selected,
+      ...(marks().now.has(edge.to) ? { tone: "success" as const } : {}),
       // A line to the goal is as strong as what stands behind it.
       ...(edge.from === GOAL ? { width: Math.min(6, 1.6 + below(edge.to).length) } : {}),
     }));
@@ -220,6 +238,8 @@ function BoardCanvas(props: {
             selected={selected() || props.quoted.includes(node().id)}
             changed={props.changed.has(node().id)}
             changedBelow={!node().open && hidden().has(node().id)}
+            replaced={marks().replaced.has(node().id)}
+            now={marks().now.has(node().id)}
           />
         )}
       />
@@ -331,6 +351,51 @@ function Changes(props: {
   );
 }
 
+/** What waits for the judgement of the owner, so that they need not read the whole board to find it. */
+function ToCheck(props: { readonly entries: readonly BoardEntry[]; readonly onSelect: (id: string) => void }) {
+  const open = signal(false);
+  return (
+    <Popover
+      testID="direction-check"
+      open={open()}
+      onOpenChange={(next) => open.set(next)}
+      align="end"
+      class="w-96 gap-3 p-4"
+      trigger={
+        <Button testID="direction-check-open" size="sm" variant="outline">
+          <Text class="text-sm font-medium text-foreground">{t("direction.check.title")}</Text>
+          <Badge variant={props.entries.some((entry) => entry.replacesOwner) ? "danger" : "warning"}>{String(props.entries.length)}</Badge>
+        </Button>
+      }
+    >
+      <Scroll class="max-h-96" contentClass="gap-3">
+        <Each of={[...props.entries]} key={(entry) => entry.id}>
+          {(entry) => (
+            <View class="items-start gap-0.5">
+              <Badge variant={entry().replacesOwner ? "danger" : "warning"}>
+                {t(entry().replacesOwner ? "direction.check.replaced" : "direction.standing.assumed")}
+              </Badge>
+              <Button
+                testID={`direction-check-${entry().id}`}
+                size="sm"
+                variant="link"
+                class="h-auto px-0"
+                onPress={() => {
+                  open.set(false);
+                  props.onSelect(entry().id);
+                }}
+              >
+                {`${entry().id} ${entry().title}`}
+              </Button>
+              <Markdown markdown={entry().sentence} onLinkPress={openLink} />
+            </View>
+          )}
+        </Each>
+      </Scroll>
+    </Popover>
+  );
+}
+
 const EMPTY: Readonly<Record<string, "missing" | "ambiguous" | "pending">> = {
   board_missing: "missing",
   board_ambiguous: "ambiguous",
@@ -416,6 +481,8 @@ function Pin(props: {
   readonly testID: string;
   readonly head: string;
   readonly text: string;
+  /** What takes the memo off the board. Null where nothing has to. */
+  readonly end: string | null;
   readonly quoted: boolean;
   readonly onPress: () => void;
 }) {
@@ -435,6 +502,7 @@ function Pin(props: {
       >
         <Text class="text-xs text-memo-foreground line-clamp-1">{props.head}</Text>
         <Text class="text-sm font-medium text-memo-foreground line-clamp-3">{props.text}</Text>
+        <If when={props.end}>{(end) => <Text class="text-xs text-memo-foreground line-clamp-3">{end()}</Text>}</If>
       </View>
     </View>
   );
@@ -456,6 +524,7 @@ function Pins(props: {
               testID={`direction-pin-${own().entry.id}`}
               head={headOf(own().entry, props.changed.has(own().entry.id))}
               text={own().entry.title}
+              end={own().entry.standing !== "open" ? null : own().entry.settles === undefined ? t("direction.settles.none") : t("direction.settles", { text: own().entry.settles! })}
               quoted={props.quoted.includes(own().entry.id)}
               onPress={() => props.onSelect(own().entry.id)}
             />
@@ -468,6 +537,7 @@ function Pins(props: {
             testID={`direction-note-${note().id}`}
             head={[t("pm.note"), ...(note().on === null ? [] : [note().on === GOAL ? t("direction.goal") : note().on]), ...(note().when === null ? [] : [note().when])].join(" · ")}
             text={note().text}
+            end={null}
             quoted={props.quoted.includes(note().id)}
             onPress={() => props.onSelect(note().id)}
           />
@@ -686,6 +756,9 @@ function Board(props: {
           </View>
         </If>
         <View class="ml-auto flex-row items-center gap-2">
+          <If when={onBoard() && board() !== null && entriesToCheck(board()!).length > 0 ? board() : null}>
+            {(own) => <ToCheck entries={entriesToCheck(own())} onSelect={select} />}
+          </If>
           <If when={onBoard() ? compared() : null}>
             {(own) => <Changes changes={own()} onSelect={select} onSeen={markSeen} />}
           </If>

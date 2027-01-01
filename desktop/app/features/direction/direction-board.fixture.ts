@@ -56,3 +56,11 @@ flowchart LR
 
 - **P5** Vector search: one project does not need it. Look again if a search fails. [History](https://example.com/history)
 `;
+
+/** The same board with work in P8, a choice of the owner that the PM replaced, and an open entry that says what settles it. */
+export const STEERED_TEXT = [
+  ["## Open & Disputed v2", "**Now** P8\n\n## Open & Disputed v2"],
+  ["One full board would settle it.", "Settled when: one board is full."],
+  ["- **P8** [Decided · Owner]", "- **P8** [Decided · PM]"],
+  ["then reports.", "then reports; replaces the owner's choice: Ask first."],
+].reduce((text, [from, to]) => text.replace(from!, to!), BOARD_TEXT);

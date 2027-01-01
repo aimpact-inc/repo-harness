@@ -37,8 +37,10 @@ PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 
 **Order** <what comes first and what follows, in one line>
 
+**Now** M1, P2
+
 ## Open & Disputed v3
-- P7 [Open] · [Title](link): <the question, and what would settle it>
+- P7 [Open] · [Title](link): <the question>. Settled when: <what would settle it>
 
 ## Overall v4
 - **M1** [Decided · Owner] G · [Title](link): <one sentence>
@@ -56,6 +58,8 @@ PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 - The goal gives the position of the product in at most eight short lines: whom it serves, for which work, to which effect, and the least that counts as success. A blank line ends it.
 - `Overall` shows the product: its main parts, each with the choices and numbers that the owner may want to correct. A list of recent decisions, or entries about the whiteboard itself, does not show where the project goes.
 - `Order` gives the sequence of the main work. Dates and progress stay on their issues.
+- `Now` is optional. It names the entries of the graph that the current work serves, and nothing else. The Desktop view marks them. Progress stays on the issues.
+- An Open entry ends with `Settled when:` and the evidence or the decision that closes it. The Desktop view shows it on the memo, and says so when it is missing.
 - `Checked` is the last time that the PM compared the whiteboard with its sources. Each section has its own version, also `Open & Disputed`. A changed section gets a new version.
 - An entry has a stable ID, one standing, a parent, a linked title and one sentence. Link to something that does not move: an ADR, an issue, a comment, a PR or a file at a commit. In an issue body, use full `https` links.
 - An entry that changes code can name its places in the architecture model on one line under it: ``  Lands in `<node id>`; meets `<node id>`, `<node id>`.`` For a new module, write only ``  Meets `<node id>`.`` Give node ids only. The Desktop view shows these modules on the architecture map.
@@ -126,7 +130,7 @@ Affects: <work, and who was told>
 
 5. Send the link to the affected workers only. When the owner next speaks to the PM, give one short summary of the changes that the owner has not seen.
 
-- Put a changed owner decision first in the report. Mark the entry too: `[Decided · PM]`, with "replaces the owner's choice: <old title>" and the link to the report. Remove this mark when the owner has answered. Never present a PM decision as the owner's. No reply from the owner is not approval.
+- Put a changed owner decision first in the report. Mark the entry too: `[Decided · PM]`, with "replaces the owner's choice: <old title>" and the link to the report. Keep these words in English: the Desktop view puts the entry on the list of what the owner has to check. Remove this mark when the owner has answered. Never present a PM decision as the owner's. No reply from the owner is not approval.
 - The old text in the report is the only way back, so never edit or delete a report. When the owner corrects an entry, restore or change it, and correct the affected work.
 - Before you reverse an owner decision, open the evidence and check it yourself. If you cannot confirm it, keep the decision and put the doubt in `Open & Disputed`. Do not stop to ask.
 - Keep unresolved proposals, objections and pauses in `Open & Disputed` until they have an outcome. Link the proposal, the PM's answer and the hold record.
