@@ -10,6 +10,10 @@ import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identi
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessAccessMode } from '../../src/effects/repo-registry';
 import { repoHarnessHome } from '../../src/effects/repo-harness-home';
+import { readPmWorkWakeClaims } from '../../src/effects/board/mailbox-service';
+import { decodeBoard } from '../../src/core/board/board-snapshot/board';
+import type { BoardV1 } from '../../src/core/board/board-contract';
+import board1474 from '../fixtures/board/board-1474.json';
 
 test.skipIf(process.platform === 'win32')('verified project scope retains exact ordered Brain config; changed order or checkout revokes it', async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-pm-scope-')));
@@ -239,6 +243,53 @@ process.exit(r.status??1);
     gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/beta/same-name.git'],{env});
     expect(await read(a.id,signal())).toBeNull();
     expect(calls().length).toBe(11);
+
+    // Actual Board wake helper now uses the same read-only observation, not
+    // the independently verified write scope. Seed through real admission.
+    gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/alpha/same-name.git'],{env});
+    const admitted=await verifiedPmInputScope(a.id,env,signal());
+    expect(admitted?.withCurrent(scope=>store.activatePmInbox(scope))).toBe(true);
+    const worker=admitted?.withCurrent(scope=>store.registerAssignment({repository_id:scope.repository_id,
+      role:'worker',thread_id:'issue:1475',assignment_id:randomUUID(),session_id:randomUUID(),host:null,
+      native_session_id:'fixture-native',hc_address:'t2',created_at:new Date().toISOString()},randomUUID()));
+    expect(worker).not.toBeNull();
+    const original=decodeBoard(board1474),pr=original.pull_requests.find(row=>row.number===1491)!;
+    if(original.execution.status!=='observed')throw Error('fixture execution');
+    const github='alpha/same-name',claim=`https://github.com/${github}/issues/1475#issuecomment-1`;
+    const observedBoard:BoardV1={...original,repository:github,observed_at:new Date().toISOString(),
+      parent:{...original.parent,url:`https://github.com/${github}/issues/1474`},
+      items:original.items.map(item=>item.number===1475?{...item,claim:{status:'active',url:claim,created_at:original.observed_at,role:'writer',bundle:null,branch:pr.head_ref},
+        writer_completion:{pr:pr.number,head_sha:pr.head_sha,branch:pr.head_ref}}:item),
+      pull_requests:original.pull_requests.map(row=>row.number===1491?{...row,url:`https://github.com/${github}/pull/${row.number}`}:row),
+      execution:{status:'observed',terminals:original.execution.terminals.map(row=>row.address==='t2'?{
+        ...row,seat_status:'observed',seat:'worker-a',issue:1475,pr:pr.number,branch:pr.head_ref,state:'live'}:row)}};
+    const claims=(repositoryId='101',root=a.path)=>readPmWorkWakeClaims(store,display,a.id,repositoryId,root,observedBoard,signal(),()=>false);
+    expect(await claims()).toEqual([claim]);
+    expect(await claims('202')).toEqual([]);
+    expect(await claims('101',b.path)).toEqual([]);
+    expect(admitted?.withCurrent(scope=>store.readPmThread(scope,null).entries.map(entry=>entry.receipt.request_id))).toEqual([idA]);
+
+    // Hold actual Board wake verification after the provider read. While its
+    // Git process is still awaiting release, mutate the other project.
+    env.REPO_HARNESS_GIT_BIN=join(home,'git');
+    for(const path of [gate,probeArm,probeStarted,probeRelease])if(existsSync(path))rmSync(path);
+    const beforeWake=calls().length;
+    const waitingClaims=claims();outstanding.push(waitingClaims);
+    await waitFor(()=>calls().length===beforeWake+1);
+    writeFileSync(probeArm,'armed');writeFileSync(gate,'ready');
+    try{
+      await waitFor(()=>existsSync(probeStarted));
+      const pid=Number(readFileSync(probeStarted,'utf8'));
+      expect(process.kill(pid,0)).toBe(true);
+      expect(setRepoHarnessAccessMode(b.path,'read_write',{env}).registered).toBe(true);
+      expect(process.kill(pid,0)).toBe(true);
+    }finally{writeFileSync(probeRelease,'release');}
+    expect(await waitingClaims).toEqual([]);
+    delete env.REPO_HARNESS_GIT_BIN;
+    expect(await claims()).toEqual([claim]);
+    const freshAfter=await verifiedPmInputScope(a.id,env,signal());
+    expect(freshAfter?.withCurrent(scope=>store.readPmThread(scope,null).entries.map(entry=>entry.receipt.request_id))).toEqual([idA]);
+
   } finally {
     // Release every synthetic provider if an assertion fails before the barrier.
     writeFileSync(gate,'ready');
@@ -246,4 +297,4 @@ process.exit(r.status??1);
     store.close();
     rmSync(home,{recursive:true,force:true});
   }
-},30_000);
+},60_000);
