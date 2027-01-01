@@ -9,7 +9,8 @@ import { isRemoteHcAddress } from '../../core/terminal/hc-address';
 import { withoutOsc7577Token } from './osc7577';
 import { HERDR_APP_LABEL, RH_LABEL, hasRepoHarnessLabel, isHcAddress, validateRepoHarnessLabels, type HcLabels } from './herdr-labels';
 import { runHcConnectRpc, runHcConnectRpcAsync, type HcConnectRpcInput, type HcConnectRpcOutcome } from './herdr-connect';
-import { HERDR_MACHINE_STATES, type HerdrMachineState } from '../../core/terminal/herdr-machine-state';
+import { HC_MACHINE_NAME, HERDR_MACHINE_STATES, type HerdrMachineState } from '../../core/terminal/herdr-machine-state';
+import { decodePosixLoad, decodeWindowsLoad, POSIX_LOAD_ARGV, WINDOWS_LOAD_ARGV, type MachineLoad } from '../../core/terminal/machine-load';
 
 /**
  * herdr-core transport: typed `hc` CLI calls with `--json` and its event stream.
@@ -790,9 +791,6 @@ export interface HcMachine {
 }
 export interface HcMachines { readonly local_seats: number; readonly machines: readonly HcMachine[] }
 
-/** A machine name of hc. It has no space or shell character, so a printed command can hold it. */
-const HC_MACHINE_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/u;
-
 /**
  * The machines of this core with the count of live seats on each, from one `hc connect` `terminal.list`. It leaves out
  * the machines that the owner added as hidden, and never returns how a machine is reached: a custom command can hold a secret.
@@ -820,4 +818,29 @@ export async function hcMachinesAsync(options: HerdrCoreOptions = {}): Promise<H
       since_ms: optional(row, 'since_ms', orNull(isMs), where) ?? null, seats: seats.get(row.name) ?? 0 }];
   });
   return { local_seats: seats.get(null) ?? 0, machines };
+}
+
+/** A Windows machine needs 3 to 5 s, and its first answer after a pause was seen at 10 s. */
+const MACHINE_LOAD_TIMEOUT_S = 20;
+
+/**
+ * The load of one machine that this core has added. It runs only the two fixed scripts, which read and change nothing,
+ * without a terminal. A machine with no usable `sh` gets the PowerShell one.
+ */
+export async function hcMachineLoadAsync(name: string, options: HerdrCoreOptions = {}): Promise<MachineLoad> {
+  if (!HC_MACHINE_NAME.test(name)) throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, `invalid Herdr machine ${JSON.stringify(name)}`);
+  const exec = async (argv: readonly string[]): Promise<string> => {
+    const result = connectResult(await runHcConnectRpcAsync(connectInput('machine.exec', { on: name, argv, timeout: MACHINE_LOAD_TIMEOUT_S },
+      { ...options, timeoutMs: options.timeoutMs ?? (MACHINE_LOAD_TIMEOUT_S + 5) * 1000 })));
+    if (!isString(result.stdout)) throw invalidResponse('machine.exec has no stdout');
+    if (result.timed_out === true) throw new HerdrCoreError('hc', 'timeout');
+    return Buffer.from(result.stdout, 'base64').toString('utf8');
+  };
+  const posix = await exec(POSIX_LOAD_ARGV).then(decodePosixLoad, (error: unknown) => {
+    if (error instanceof HerdrCoreError && error.kind === 'spawn_failed') return null;
+    throw error;
+  });
+  const load = posix ?? decodeWindowsLoad(await exec(WINDOWS_LOAD_ARGV));
+  if (load === null) throw invalidResponse(`machine ${name} gave a load in another form`);
+  return load;
 }

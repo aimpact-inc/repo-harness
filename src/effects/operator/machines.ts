@@ -3,10 +3,11 @@ import { readFile, statfs } from 'node:fs/promises';
 import { cpus, freemem, homedir, hostname, totalmem } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  MACHINES_PROTOCOL, usedMemoryFromMeminfo, usedMemoryFromVmStat,
-  type HerdrMachines, type MachinesReport, type ResourceUse,
+  MACHINE_LOAD_PROTOCOL, MACHINES_PROTOCOL,
+  type HerdrMachines, type MachineLoadAnswer, type MachineReading, type MachinesReport,
 } from '../../core/operator/machines';
-import { HerdrCoreError, hcMachinesAsync, type HcMachines } from '../terminal/herdr-core';
+import { memoryFromMeminfo, use, usedMemoryFromVmStat, type ResourceUse } from '../../core/terminal/machine-load';
+import { HerdrCoreError, hcMachineLoadAsync, hcMachinesAsync, type HcMachines } from '../terminal/herdr-core';
 
 /** The time between the two CPU readings: long enough for a stable share, short enough for a page that waits. */
 const CPU_SAMPLE_MS = 300;
@@ -31,25 +32,21 @@ async function cpuPercent(): Promise<number | null> {
 }
 
 /** `os.freemem` counts cached files as used on macOS and Linux, so each has its own source. */
-async function usedMemory(platform: NodeJS.Platform): Promise<number | null> {
-  if (platform === 'linux') return usedMemoryFromMeminfo(await readFile('/proc/meminfo', 'utf8'));
-  if (platform !== 'darwin') return totalmem() - freemem();
-  return new Promise(resolve => {
+async function memoryUse(platform: NodeJS.Platform): Promise<ResourceUse | null> {
+  if (platform === 'linux') return memoryFromMeminfo(await readFile('/proc/meminfo', 'utf8').catch(() => ''));
+  if (platform !== 'darwin') return use(totalmem(), totalmem() - freemem());
+  const used = await new Promise<number | null>(resolve => {
     execFile('/usr/bin/vm_stat', { timeout: VM_STAT_TIMEOUT_MS, encoding: 'utf8' },
       (error, stdout) => resolve(error === null ? usedMemoryFromVmStat(stdout) : null));
   });
-}
-
-async function memoryUse(platform: NodeJS.Platform): Promise<ResourceUse | null> {
-  const used = await usedMemory(platform).catch(() => null);
-  return used === null ? null : { used_bytes: Math.min(used, totalmem()), total_bytes: totalmem() };
+  return used === null ? null : use(totalmem(), used);
 }
 
 async function diskUse(): Promise<ResourceUse | null> {
   const volume = await statfs(homedir()).catch(() => null);
   if (volume === null) return null;
   const total = volume.blocks * volume.bsize;
-  return { used_bytes: Math.max(0, total - volume.bavail * volume.bsize), total_bytes: total };
+  return use(total, total - volume.bavail * volume.bsize);
 }
 
 async function readHerdr(env: NodeJS.ProcessEnv): Promise<HcMachines | 'missing' | 'unreadable'> {
@@ -61,13 +58,12 @@ async function readHerdr(env: NodeJS.ProcessEnv): Promise<HcMachines | 'missing'
   }
 }
 
-/** One reading of this machine and of the machines that Herdr has added. It runs nothing on another machine. */
-export async function readMachinesReport(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): Promise<MachinesReport> {
+async function readReport(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, last: ReadonlyMap<string, MachineReading>): Promise<MachinesReport> {
   const [percent, memory, disk, read] = await Promise.all([cpuPercent(), memoryUse(platform), diskUse(), readHerdr(env)]);
   const herdr: HerdrMachines = typeof read === 'string' ? { state: read } : {
     state: 'ready',
     machines: read.machines.map(({ since_ms, ...machine }) => ({
-      ...machine, since: since_ms === null ? null : new Date(since_ms).toISOString(),
+      ...machine, since: since_ms === null ? null : new Date(since_ms).toISOString(), load: last.get(machine.name) ?? null,
     })),
   };
   const processors = cpus();
@@ -82,5 +78,42 @@ export async function readMachinesReport(env: NodeJS.ProcessEnv, platform: NodeJ
       seats: typeof read === 'string' ? null : read.local_seats,
     },
     herdr,
+  };
+}
+
+export interface MachinesReader {
+  /** This machine, the machines that Herdr has added, and the last reading of each. It runs nothing on another machine. */
+  readonly report: () => Promise<MachinesReport>;
+  /** A new reading of one machine. */
+  readonly load: (name: string) => Promise<MachineLoadAnswer>;
+}
+
+/**
+ * Reads only when it is asked: no timer. It holds the last reading of each machine while the service runs, and two
+ * readers of the same thing at the same time share one reading.
+ */
+export function createMachinesReader(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): MachinesReader {
+  const last = new Map<string, MachineReading>();
+  const running = new Map<string, Promise<MachineLoadAnswer>>();
+  let report: Promise<MachinesReport> | null = null;
+  const readLoad = async (name: string): Promise<MachineLoadAnswer> => {
+    let reading: MachineReading | null = null;
+    try {
+      reading = { ...await hcMachineLoadAsync(name, { env }), read_at: new Date().toISOString() };
+      last.set(name, reading);
+    } catch (error) {
+      if (!(error instanceof HerdrCoreError)) throw error;
+    }
+    return { protocol: MACHINE_LOAD_PROTOCOL, name, reading };
+  };
+  return {
+    report: () => report ??= readReport(env, platform, last).finally(() => { report = null; }),
+    load: name => {
+      const shared = running.get(name);
+      if (shared !== undefined) return shared;
+      const read = readLoad(name).finally(() => { running.delete(name); });
+      running.set(name, read);
+      return read;
+    },
   };
 }

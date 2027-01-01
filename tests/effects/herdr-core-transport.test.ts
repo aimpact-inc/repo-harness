@@ -14,8 +14,9 @@ import {
 } from '../../src/effects/terminal/herdr-board-ports';
 import {
   HerdrCoreError, hcEvents, hcGet, hcKill, hcKillAsync, hcLabel, hcList, hcListAsync, hcListTerminals,
-  hcRead, hcMachinesAsync, hcReadCapacityObservation, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcSendAsync, hcServerStatusAsync, hcWait, type HcStreamItem,
+  hcRead, hcMachineLoadAsync, hcMachinesAsync, hcReadCapacityObservation, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcSendAsync, hcServerStatusAsync, hcWait, type HcStreamItem,
 } from '../../src/effects/terminal/herdr-core';
+import { createMachinesReader } from '../../src/effects/operator/machines';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
 import { evaluateReapSeat } from '../../src/core/board/attention-inbox/reap';
@@ -2157,4 +2158,46 @@ posixTest('machines: one terminal.list gives the state and the seats of each mac
   expect((await asyncFailure(() => hcMachinesAsync({ env: fake('hc-error').env }))).kind).toBe('not_found');
   expect((await asyncFailure(() => hcMachinesAsync({ env: fake('hang').env, timeoutMs: 200 }))).reason).toBe('timeout');
   expect((await asyncFailure(() => hcMachinesAsync({ env: { PATH: '/nonexistent' } }))).reason).toBe('missing');
+});
+
+posixTest('machine load: the input stays open until the reply, and a machine without sh gets the PowerShell script', async () => {
+  const root = tmpWorkspace('hc-load'); roots.push(root);
+  const bin = join(root, 'bin'), log = join(root, 'calls.jsonl');
+  mkdirSync(bin);
+  // Like the real hc, this one drops a machine.exec whose input ends before the reply.
+  writeFileSync(join(bin, 'hc'), `#!${process.execPath}
+const fs = require('fs');
+let text = '', answered = false;
+process.stdin.on('data', chunk => {
+  text += chunk;
+  if (!text.includes('\\n')) return;
+  const { id, params } = JSON.parse(text);
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([params.on, params.argv[0]]) + '\\n');
+  const out = value => ({ result: { stdout: Buffer.from(value).toString('base64'), stderr: '', code: 0, timed_out: params.on === 'slow', truncated: false, ms: 1 } });
+  const reply = params.on === 'gone' ? { error: { code: -32000, message: 'no line', data: { kind: 'unavailable' } } }
+    : params.argv[0] === 'powershell' ? out('system windows,8,71,1000,400,5000,2000\\r\\n')
+    : params.on === 'win' ? { error: { code: -32000, message: 'cannot start sh', data: { kind: 'spawn_failed' } } }
+    : out(params.on === 'git-win' ? '' : 'system linux\\ncores 4\\n');
+  setTimeout(() => { answered = true; process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...reply }) + '\\n'); }, 50);
+});
+process.stdin.on('end', () => process.exit(answered ? 0 : 7));
+`);
+  chmodSync(join(bin, 'hc'), 0o755);
+  const env: NodeJS.ProcessEnv = { PATH: `${bin}:/bin:/usr/bin` };
+  expect(await hcMachineLoadAsync('box', { env })).toEqual({ cores: 4, cpu_percent: null, memory: null, disk: null });
+  expect((await hcMachineLoadAsync('win', { env })).cpu_percent).toBe(71);
+  expect((await hcMachineLoadAsync('git-win', { env })).cpu_percent).toBe(71);
+  expect((await asyncFailure(() => hcMachineLoadAsync('gone', { env }))).kind).toBe('unavailable');
+  expect((await asyncFailure(() => hcMachineLoadAsync('slow', { env }))).reason).toBe('timeout');
+  expect((await asyncFailure(() => hcMachineLoadAsync('box; rm', { env }))).reason).toBe('invalid_address');
+  expect(readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[])).toEqual([
+    ['box', 'sh'], ['win', 'sh'], ['win', 'powershell'], ['git-win', 'sh'], ['git-win', 'powershell'], ['gone', 'sh'], ['slow', 'sh'],
+  ]);
+
+  // The page shows the last reading at once; a machine that gives none keeps the one before it.
+  const reader = createMachinesReader(env);
+  const [one, two] = await Promise.all([reader.load('box'), reader.load('box')]);
+  expect(one).toBe(two);
+  expect(one.reading).toMatchObject({ cores: 4 });
+  expect((await reader.load('gone')).reading).toBeNull();
 });
