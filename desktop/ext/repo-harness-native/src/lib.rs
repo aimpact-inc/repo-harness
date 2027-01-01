@@ -2,6 +2,8 @@ mod async_bridge;
 mod contract;
 mod http_write;
 mod macos;
+#[cfg(all(unix, debug_assertions))]
+mod proof;
 mod server;
 mod state;
 mod worktree;
@@ -14,6 +16,8 @@ use worktree::NativeActionResult;
 
 #[native_module("repo-harness-native")]
 fn native(registry: &mut Registry) {
+    #[cfg(all(unix, debug_assertions))]
+    registry.register::<proof::HerdrTerminal>();
     registry.module::<OperatorHost>();
 }
 
