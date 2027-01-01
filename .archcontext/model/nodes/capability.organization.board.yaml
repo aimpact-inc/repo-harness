@@ -53,9 +53,9 @@
                 "symbol": "collectBoard"
               },
               {
-                "id": "sink.board.attention",
-                "path": "src/core/board/attention.ts",
-                "symbol": "evaluateBoardAttention"
+                "id": "sink.board.render",
+                "path": "src/cli/commands/board/board-snapshot.ts",
+                "symbol": "renderBoardText"
               }
             ]
           }

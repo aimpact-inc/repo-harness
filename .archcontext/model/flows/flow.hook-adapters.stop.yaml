@@ -22,7 +22,7 @@ steps:
 outcomes:
   - id: success
     kind: success
-    label: "Evaluate the seat reset request"
+    label: "Evaluate the WorkerMeter advisory"
     steps:
       - id: read-transcript
         from: session-lifecycle
@@ -30,7 +30,7 @@ outcomes:
         label: "Read the transcript path from the Stop payload"
         evidence:
           entrypointId: entrypoint.hook-adapters.stop
-          sourceSymbol: "seatReset"
+          sourceSymbol: "workerMeter"
           sinkId: sink.hook-adapters.transcript-path
     terminal:
       participant: session-lifecycle
