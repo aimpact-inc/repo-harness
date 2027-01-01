@@ -1204,13 +1204,6 @@ describe('install selection', () => {
     for (const row of rows) withHome((base) => {
       const env = row.pi ? withPi(base) : base;
       writeManagedHostSurfaces(env, row.pi ? ALL_WITH_PI : ALL_PLUGINS);
-      const piMarkerTx = join(env.HOME!, 'tx-pi-markers');
-      mkdirSync(piMarkerTx, { recursive: true });
-      withHostConfigFileTransaction(piMarkerTx, () => {
-        const gate = openHostConfigGate({ env });
-        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-      });
       for (const skill of EXTERNAL_SKILLS) rmSync(join(env.HOME!, '.codex', 'skills', skill), { recursive: true });
       rmSync(join(env.HOME!, '.claude', 'skills', 'repo-harness-herdr-portal'), { recursive: true });
       const bin = join(env.HOME!, 'fake-bin');
@@ -1263,13 +1256,6 @@ describe('install selection', () => {
       if (earlierCopy) {
         expect(configureRequiredHerdrSkill('both', env, undefined, false).status).toBe('ok');
         openHostConfigGate({ env }).writePaths([{ path: join(home, '.agents/skills/herdr'), owner: 'core', entry: { type: 'directory', source: join(home, '.codex/skills/herdr') } }]);
-        const herdrMarkerTx = join(home, 'tx-herdr-markers');
-        mkdirSync(herdrMarkerTx, { recursive: true });
-        withHostConfigFileTransaction(herdrMarkerTx, () => {
-          const gate = openHostConfigGate({ env });
-          gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-          gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-        });
       }
       const install = rh(...CORE_INSTALL);
       expect(install.status, `${install.stdout}\n${install.stderr}`).toBe(0);
@@ -1296,13 +1282,6 @@ describe('install selection', () => {
       if (row.afterReceipt) expect(rh(...CORE_INSTALL).status, row.name).toBe(0);
       else {
         expect(configureRequiredHerdrSkill('both', env, undefined, false).status).toBe('ok');
-        const herdrMarkerTx = join(env.HOME!, 'tx-herdr-user-markers');
-        mkdirSync(herdrMarkerTx, { recursive: true });
-        withHostConfigFileTransaction(herdrMarkerTx, () => {
-          const gate = openHostConfigGate({ env });
-          gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-          gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-        });
       }
       row.change(user);
       const before = readdirSync(user, { recursive: true }).map(String).sort();
@@ -1585,13 +1564,6 @@ describe('install selection', () => {
       const seedEnv = row.pi[0] ? withPi(base) : base;
       const env = row.pi[1] ? withPi(base) : base;
       writeManagedHostSurfaces(seedEnv, row.recorded);
-      const updateMarkerTx = join(seedEnv.HOME!, 'tx-update-markers');
-      mkdirSync(updateMarkerTx, { recursive: true });
-      withHostConfigFileTransaction(updateMarkerTx, () => {
-        const gate = openHostConfigGate({ env: seedEnv });
-        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-      });
       const source = bunGlobalPackageRoot(seedEnv)!;
       const seededPi = row.recorded.includes('pi') ? [installPiPackage(source, true, seedEnv)] : [];
       expect(seededPi.every(step => step.created), row.name).toBe(true);
@@ -1637,13 +1609,6 @@ describe('install selection', () => {
 
   test('after a candidate handoff the parent leaves the install state to the candidate', () => withHome((env) => {
     writeManagedHostSurfaces(env, ALL_PLUGINS);
-    const markerTx = join(env.HOME!, 'tx-handoff-markers');
-    mkdirSync(markerTx, { recursive: true });
-    withHostConfigFileTransaction(markerTx, () => {
-      const gate = openHostConfigGate({ env });
-      gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-    });
     applyInstallSelection('all', ALL_PLUGINS, env);
     const statePath = installStateFixturePath(env);
     // A newer candidate records a plugin that this version does not know.
@@ -2314,12 +2279,46 @@ describe('skill projection ownership', () => {
       expect(message).toMatch(/\[pi-acp-path\].*pi-antigravity-acp-provider disk=matches/);
       expect(message).toMatch(/\[pi-acp-file\].*pi-antigravity-acp-provider\.json disk=edited/);
       expect(message).toMatch(/\[pi-acp-fragment\].*packages\[npm:pi-antigravity-acp-provider@0\.1\.23\]\) disk=matches/);
-      expect(message).toContain('pi remove npm:pi-antigravity-acp-provider@0.1.23');
+      expect(message).toContain('Do not remove Pi aliases');
       expect(readFileSync(paths.ledger)).toEqual(ledgerBefore);
       expect(readFileSync(settings, 'utf8')).toBe(settingsBefore);
       expect(readFileSync(pkgFile, 'utf8')).toBe('{"edited":true}\n');
     }
   }));
+
+  test.each(['waza', 'pi', 'journal'] as const)('0.46 residual %s ownership preserves exact bytes before update or uninstall', (kind) => withHome(base => {
+    const env = kind === 'pi' ? withPi(base) : base;
+    recordPluginSelection(env, kind === 'pi' ? ['pi'] : []);
+    const statePath = installStateFixturePath(env);
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
+    writeFileSync(statePath, JSON.stringify({ ...state, core: { ...state.core, version: '0.46.0' } }));
+    const owned = kind === 'pi' ? join(env.HOME!, '.pi/agent/settings.json') : join(env.HOME!, '.codex/rules/english.md');
+    if (kind === 'pi') {
+      const source = 'npm:pi-antigravity-acp-provider@0.1.23';
+      writePath(owned, JSON.stringify({ packages: [source, 'npm:pi-antigravity-acp-provider@0.0.1'] }));
+      recordPiEntry(source, env);
+    } else {
+      const ledger = readLedger(hostConfigPaths(env));
+      writePath(owned, '# historical Waza rule\n');
+      const key = pathRecordKey(env, owned);
+      if (kind === 'journal') {
+        writePath(join(hostConfigPaths(env).root, 'retired-path-writes', createHash('sha256').update(key).digest('hex')), 'historical unsettled journal');
+        writeLedger(hostConfigPaths(env), ledger);
+      } else writeLedger(hostConfigPaths(env), { ...ledger, paths: { ...ledger.paths, [key]: {
+        owner: 'core', host: 'codex', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'file', sha256: `sha256:${createHash('sha256').update(readFileSync(owned)).digest('hex')}` },
+      } } });
+    }
+    const ledgerPath = hostConfigPaths(env).ledger;
+    const paths = [statePath, ledgerPath, owned, ...(kind === 'journal' ? [join(hostConfigPaths(env).root, 'retired-path-writes', createHash('sha256').update(pathRecordKey(env, owned)).digest('hex'))] : [])];
+    const before = paths.map(path => readFileSync(path));
+    for (const args of [['update', '--no-cli', '--json'], ['uninstall', '--dry-run', '--json']]) {
+      const result = spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, encoding: 'utf8', env });
+      expect(result.status, args.join(' ')).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain('residual historical ownership claim');
+      expect(paths.map(path => readFileSync(path))).toEqual(before);
+    }
+  }), 60_000);
 
   test('clean host with zero residual Waza or Pi-ACP claims succeeds on update and rollback', () => withHome((env) => {
     writeManagedHostSurfaces(env, ALL_PLUGINS);

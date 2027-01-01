@@ -1247,7 +1247,7 @@ test('uninstall refuses fail-closed on residual Pi-ACP claims without wiping the
     expect(output).toMatch(/\[pi-acp-path\].*pi-antigravity-acp-provider disk=matches/);
     expect(output).toMatch(/\[pi-acp-file\].*pi-antigravity-acp-provider\.json disk=edited/);
     expect(output).toMatch(/\[pi-acp-fragment\].*packages\[npm:pi-antigravity-acp-provider@0\.1\.23\]\) disk=matches/);
-    expect(output).toContain('pi remove npm:pi-antigravity-acp-provider@0.1.23');
+    expect(output).toContain('Do not remove Pi aliases');
     expect(readFileSync(paths.ledger)).toEqual(ledgerBefore);
     expect(readFileSync(statePath)).toEqual(stateBefore);
     expect(readFileSync(settings, 'utf8')).toBe(settingsBefore);

@@ -33,7 +33,6 @@ import { sha256Hex, sha256Prefixed } from '../../src/core/evidence/sha256';
 import { EMPTY_LEDGER, HostConfigError } from '../../src/core/host-config/types';
 import { globalRuntimeScope, runtimeTransactionRoot } from '../../src/effects/locking/runtime-transaction-lock';
 import { antigravityMcpConfigPath, openHostConfigGate, planPathRevertEntry } from '../../src/effects/host-config/gate';
-import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
 import { RETIRED_PLUGIN_SKILLS_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
@@ -683,11 +682,6 @@ describe('candidate-bound global runtime reconciliation', () => {
       for (const [path, , kind] of [...unchanged, [edited, 'strategy-memory', 'copy'], [ship, 'core', 'copy']] as const) {
         gate.writePaths([{ path, owner: 'core', entry: kind === 'link' ? { type: 'symlink', target: source } : { type: 'directory', source } }]);
       }
-      const markers = join(root, 'tx-markers');
-      mkdirSync(markers);
-      withHostConfigFileTransaction(markers, () => {
-        for (const host of ['codex', 'claude', 'antigravity'] as const) gate.recordCodegraphRetired(host, '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      });
       const owners = new Map([...unchanged, [edited, 'strategy-memory'] as const].map(([path, owner]) => [pathRecordKey(env, path), owner]));
       const seeded = readLedger(hostConfigPaths(env));
       writeLedger(hostConfigPaths(env), { ...seeded, paths: Object.fromEntries(Object.entries(seeded.paths).map(([key, record]) => [key, {
@@ -783,12 +777,6 @@ describe('candidate-bound global runtime reconciliation', () => {
           ...backedRecord, host: other, link_target: outside, identity: observeEntryIdentity(outside)!,
         } } });
       }
-      const markerTx = join(root, 'tx-fleet-markers');
-      mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-      });
 
       const update = (commit: boolean) => {
         const transaction = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
@@ -900,11 +888,6 @@ describe('candidate-bound global runtime reconciliation', () => {
         expect.objectContaining({ path: replaced, action: 'unresolved', reason: expect.stringContaining(vault) }),
       ]);
 
-      const markerTx = join(root, 'tx-legacy-codex-marker');
-      mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      });
 
       const transaction = beginInstallHostTransaction([paths.ledger], env);
       const result = runCandidateChild({
@@ -972,13 +955,6 @@ describe('candidate-bound global runtime reconciliation', () => {
 
       rmSync(host);
       symlinkSync(firstRoot, host, 'dir');
-      const markerTx = join(root, 'tx-root-switch-marker');
-      mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        const markerGate = openHostConfigGate({ env });
-        markerGate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-        markerGate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-      });
       const transaction = beginInstallHostTransaction([paths.ledger], env);
       const result = runCandidateChild({
         protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd: root, target: 'codex', sync_skill: false,
@@ -1013,11 +989,6 @@ describe('candidate-bound global runtime reconciliation', () => {
       writeFileSync(replaced, original);
       const gate = openHostConfigGate({ env });
       gate.writePaths([created, replaced].map(path => ({ path, owner: 'core', replace: path === replaced, entry: { type: 'file', bytes: managed } })));
-      const markerTx = join(root, 'tx-double-rollback-marker');
-      mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      });
       const paths = hostConfigPaths(env);
       const before = readLedger(paths).paths;
       const vault = vaultPath(paths, before[replaced]!.backup!);
@@ -1094,11 +1065,6 @@ describe('candidate-bound global runtime reconciliation', () => {
         const original = Buffer.from('Original user bytes\r\n');
         if (kind === 'replaced') writeFileSync(agent, original);
         openHostConfigGate({ env }).writePaths([{ path: agent, owner: 'core', replace: kind === 'replaced', entry: { type: 'file', bytes: managed } }]);
-        const markerTx = join(root, 'tx-replay-marker');
-        mkdirSync(markerTx, { recursive: true });
-        withHostConfigFileTransaction(markerTx, () => {
-          openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-        });
         const paths = hostConfigPaths(env);
         const before = readLedger(paths).paths[agent]!;
         const vault = before.backup ? vaultPath(paths, before.backup) : null;
@@ -1739,13 +1705,7 @@ function checkpoint(step: string) {
       };
 
       // Preserve v0.46.0 codegraph_retired markers and Protocol 3 wire compatibility (`obsidian_skills: false, codegraph: false`).
-      const markTx = join(root, 'tx-mark');
-      mkdirSync(markTx, { recursive: true });
-      withHostConfigFileTransaction(markTx, () => {
-        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-        gate.recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:02.000Z' });
-      });
+      writeLedger(hostConfigPaths(env), { ...readLedger(hostConfigPaths(env)), codegraph_retired: Object.fromEntries((['codex', 'claude', 'antigravity'] as const).map((host, i) => [host, { host, release: '0.40.2', at: new Date(Date.UTC(2026, 11, 7, 10, 20, i)).toISOString() }])) });
 
       const editedCodex = `${codexUser}${codexTable}env = { LOG_LEVEL = "debug" }\n`;
       writeFileSync(codexConfig, editedCodex);
@@ -1891,13 +1851,7 @@ function checkpoint(step: string) {
       rmSync(codexObsidian);
       symlinkSync(repo, codexObsidian, 'dir');
       // Keep v0.46.0 codegraph_retired ledger markers to verify upgrade compatibility.
-      const markerTx = join(root, 'tx-v046-markers');
-      mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-        gate.recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:02.000Z' });
-      });
+      writeLedger(hostConfigPaths(env), { ...readLedger(hostConfigPaths(env)), codegraph_retired: Object.fromEntries((['codex', 'claude', 'antigravity'] as const).map((host, i) => [host, { host, release: '0.40.2', at: new Date(Date.UTC(2026, 11, 7, 10, 20, i)).toISOString() }])) });
 
       const runReconcile = (extra: { pathPrefix?: string } = {}) => {
         const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
