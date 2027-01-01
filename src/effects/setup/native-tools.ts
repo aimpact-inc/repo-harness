@@ -1,14 +1,15 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parseJsonText, parseTomlText } from '../../core/evidence/file-syntax';
 import { isRecord } from '../../core/evidence/is-record';
 import { hasUniqueJsonMembers } from '../../core/evidence/json-object-update';
+import type { ProjectToolsV1 } from '../../core/setup/project-tools';
 import { MAX_NATIVE_TOOLS, safeClaudePluginId, safeMcpServerId, safeNativeToolHostname, safeNativeToolVersion, unknownNativeTools, type SetupNativeTools } from '../../core/setup/native-tools';
 
 const MAX_CONFIG_BYTES = 1024 * 1024;
 
 /** Existing, standard, regular files only; never open plugin paths, commands, profiles or credential stores. */
-function readGlobalMetadata(home: string, parts: readonly string[]): string | null {
+function readToolMetadata(home: string, parts: readonly string[]): string | null {
   try {
     let path = home;
     for (const part of parts.slice(0,-1)) {
@@ -94,7 +95,7 @@ function agyDescriptorShape(server:Record<string,unknown>):boolean {
     &&(server.tools===undefined||isRecord(server.tools));
 }
 
-function mcpRows(servers:unknown,mode:'codex'|'pi'|'antigravity'='codex'):SetupNativeTools['codex_mcp'] {
+function mcpRows(servers:unknown,mode:'codex'|'pi'|'antigravity'|'claude'='codex'):SetupNativeTools['codex_mcp'] {
   if(!isRecord(servers)||Object.keys(servers).length>MAX_NATIVE_TOOLS)return null;
   const rows:NonNullable<SetupNativeTools['codex_mcp']>[number][]=[];
   const namespaces=new Set<string>();
@@ -108,6 +109,10 @@ function mcpRows(servers:unknown,mode:'codex'|'pi'|'antigravity'='codex'):SetupN
     const endpoint=server[urlKey];
     const url=typeof endpoint==='string'&&endpoint.trim().length>0;
     if(command===url||(Object.hasOwn(server,'command')&&!command)||(Object.hasOwn(server,urlKey)&&!url))return null;
+    if(mode==='claude') {
+      if(!piDescriptorShape(server))return null;
+      if(server.type!==undefined&&(command?server.type!=='stdio':server.type!=='http'&&server.type!=='sse'))return null;
+    }
     if(mode==='pi'){
       if(!piDescriptorShape(server))return null;
       // Pi 1.9 normalizes hyphens to underscores in MCP namespaces; ambiguous IDs are not a reliable inventory.
@@ -152,9 +157,95 @@ export function readSetupNativeTools(env: NodeJS.ProcessEnv): SetupNativeTools {
   const home = env.HOME ?? env.USERPROFILE;
   if (!home || !isAbsolute(home)) return unknownNativeTools();
   return {
-    claude_plugins: env.CLAUDE_CONFIG_DIR !== undefined ? null : claudePlugins(readGlobalMetadata(home,['.claude','plugins','installed_plugins.json'])),
-    codex_mcp: env.CODEX_HOME !== undefined ? null : codexMcp(readGlobalMetadata(home,['.codex','config.toml'])),
-    antigravity_mcp: antigravityMcp(readGlobalMetadata(home,['.gemini','config','mcp_config.json'])),
-    pi_mcp: env.PI_CODING_AGENT_DIR !== undefined ? null : piMcp(readGlobalMetadata(home,['.pi','agent','mcp.json'])),
+    claude_plugins: env.CLAUDE_CONFIG_DIR !== undefined ? null : claudePlugins(readToolMetadata(home,['.claude','plugins','installed_plugins.json'])),
+    codex_mcp: env.CODEX_HOME !== undefined ? null : codexMcp(readToolMetadata(home,['.codex','config.toml'])),
+    antigravity_mcp: antigravityMcp(readToolMetadata(home,['.gemini','config','mcp_config.json'])),
+    pi_mcp: env.PI_CODING_AGENT_DIR !== undefined ? null : piMcp(readToolMetadata(home,['.pi','agent','mcp.json'])),
   };
+}
+
+interface DirectoryObservation {
+  readonly path: string;
+  readonly canonical: string;
+  readonly dev: number;
+  readonly ino: number;
+}
+
+/** Two path observations around canonical resolution; a detectable replacement is not evidence. */
+function observeDirectory(path: string, expectedCanonical?: string): DirectoryObservation | null {
+  try {
+    const before = lstatSync(path);
+    if (!before.isDirectory() || before.isSymbolicLink()) return null;
+    const canonical = realpathSync(path);
+    if (expectedCanonical !== undefined && canonical !== expectedCanonical) return null;
+    const after = lstatSync(path);
+    if (!after.isDirectory() || after.isSymbolicLink() || before.dev !== after.dev || before.ino !== after.ino) return null;
+    return { path, canonical, dev: before.dev, ino: before.ino };
+  } catch { return null; }
+}
+function directoryCurrent(observed: DirectoryObservation): boolean {
+  const current = observeDirectory(observed.path, observed.canonical);
+  return current !== null && current.dev === observed.dev && current.ino === observed.ino;
+}
+interface ProjectSkillObservation {
+  readonly rows: readonly string[];
+  readonly directories: readonly DirectoryObservation[];
+}
+
+/** Project skill declarations: folder identity only; never open SKILL.md contents or follow links. */
+function projectSkillFolders(root: DirectoryObservation): ProjectSkillObservation | null {
+  try {
+    const parents = [root];
+    for (const part of ['.claude', 'skills']) {
+      const parent = parents.at(-1)!;
+      if (!parents.every(directoryCurrent)) return null;
+      const observed = observeDirectory(join(parent.path, part), join(parent.canonical, part));
+      if (observed === null) return null;
+      parents.push(observed);
+    }
+    const directory = parents.at(-1)!;
+    if (!parents.every(directoryCurrent)) return null;
+    const entries = opendirSync(directory.path);
+    try {
+      const rows: string[] = [];
+      const candidates: DirectoryObservation[] = [];
+      let scanned = 0;
+      for (let entry = entries.readSync(); entry !== null; entry = entries.readSync()) {
+        if (++scanned > MAX_NATIVE_TOOLS || entry.isSymbolicLink() || !parents.every(directoryCurrent)) return null;
+        if (!entry.isDirectory()) continue;
+        const folder = observeDirectory(join(directory.path, entry.name), join(directory.canonical, entry.name));
+        if (folder === null) return null;
+        candidates.push(folder);
+        let file;
+        try { file = lstatSync(join(folder.path, 'SKILL.md')); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; return null; }
+        if (!file.isFile() || file.isSymbolicLink() || !safeMcpServerId(entry.name)) return null;
+        rows.push(entry.name);
+      }
+      const directories = [...parents, ...candidates];
+      return directories.every(directoryCurrent) ? { rows: rows.sort(), directories } : null;
+    } finally { entries.closeSync(); }
+  } catch { return null; }
+}
+
+/** Read exactly the registered checkout's standard declarations. This is stable-metadata observation, not race-proof native validation. */
+export function readProjectToolDeclarations(root: string): Pick<ProjectToolsV1, 'claude_skill_folders' | 'claude_mcp'> {
+  const unknown = { claude_skill_folders: null, claude_mcp: null };
+  if (!isAbsolute(root)) return unknown;
+  const observedRoot = observeDirectory(root);
+  if (observedRoot === null) return unknown;
+  const skills = projectSkillFolders(observedRoot);
+  let claude_mcp: ProjectToolsV1['claude_mcp'] = null;
+  // The project root is the only parent of the fixed MCP path. Reject detected root drift before and after reading.
+  if (!directoryCurrent(observedRoot)) return unknown;
+  const text = readToolMetadata(root, ['.mcp.json']);
+  if (!directoryCurrent(observedRoot)) return unknown;
+  if (text !== null) {
+    try {
+      const raw = parseJsonText(text, null);
+      if (hasUniqueJsonMembers(text) && isRecord(raw)) claude_mcp = Object.hasOwn(raw, 'mcpServers') ? mcpRows(raw.mcpServers, 'claude') : [];
+    } catch { /* unreadable source stays unknown */ }
+  }
+  const claude_skill_folders = skills !== null && skills.directories.every(directoryCurrent) ? skills.rows : null;
+  return directoryCurrent(observedRoot) ? { claude_skill_folders, claude_mcp } : unknown;
 }
