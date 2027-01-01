@@ -147,6 +147,24 @@ function codexMcp(text:string|null):SetupNativeTools['codex_mcp'] {
   }catch{return null;}
 }
 
+/** A declared plugin choice is not installed/effective status or an account connection. */
+function codexPluginDeclarations(text:string|null):SetupNativeTools['codex_plugin_declarations'] {
+  if(text===null)return null;
+  try{
+    const root=parseTomlText(text,null);
+    if(!isRecord(root))return null;
+    if(!Object.hasOwn(root,'plugins'))return [];
+    if(!isRecord(root.plugins)||Object.keys(root.plugins).length>MAX_NATIVE_TOOLS)return null;
+    const rows:NonNullable<SetupNativeTools['codex_plugin_declarations']>[number][]=[];
+    for(const id of Object.keys(root.plugins).sort()){
+      const entry=root.plugins[id];
+      if(!safeClaudePluginId(id)||!isRecord(entry)||typeof entry.enabled!=='boolean')return null;
+      rows.push({id,enabled:entry.enabled});
+    }
+    return rows;
+  }catch{return null;}
+}
+
 function piMcp(text:string|null):SetupNativeTools['pi_mcp'] {
   if(text===null)return null;
   try{
@@ -167,12 +185,15 @@ function antigravityMcp(text:string|null):SetupNativeTools['antigravity_mcp'] {
 export function readSetupNativeTools(env: NodeJS.ProcessEnv): SetupNativeTools {
   const home = env.HOME ?? env.USERPROFILE;
   if (!home || !isAbsolute(home)) return unknownNativeTools();
+  const codexConfig=env.CODEX_HOME!==undefined?null:readToolMetadata(home,['.codex','config.toml']);
   return {
+    codex_plugin_declarations:codexPluginDeclarations(codexConfig),
+    antigravity_plugins:readAntigravityPlugins(home),
     claude_plugins: env.CLAUDE_CONFIG_DIR !== undefined ? null : claudePlugins(readToolMetadata(home,['.claude','plugins','installed_plugins.json']), readToolMetadata(home,['.claude','settings.json'])),
     // Claude's documented user scope is top-level mcpServers in ~/.claude.json.
     // Ignore other members; never inspect a custom profile or invoke a native loader.
     claude_mcp: env.CLAUDE_CONFIG_DIR !== undefined ? null : parseClaudeMcp(readToolMetadata(home,['.claude.json'])),
-    codex_mcp: env.CODEX_HOME !== undefined ? null : codexMcp(readToolMetadata(home,['.codex','config.toml'])),
+    codex_mcp: codexMcp(codexConfig),
     antigravity_mcp: antigravityMcp(readToolMetadata(home,['.gemini','config','mcp_config.json'])),
     pi_mcp: env.PI_CODING_AGENT_DIR !== undefined ? null : piMcp(readToolMetadata(home,['.pi','agent','mcp.json'])),
   };
@@ -251,6 +272,45 @@ function projectSkillFolders(root: DirectoryObservation, parts: readonly string[
   } catch { return null; }
 }
 
+/** Documented plugin manifests only; no component files, activation or connection probes. */
+function readAntigravityPlugins(home:string):SetupNativeTools['antigravity_plugins'] {
+  try{
+    const root=observeDirectory(home);
+    if(!root)return null;
+    const parents=observeProjectParents(root,['.gemini','config','plugins']);
+    if(!parents)return null;
+    const directory=parents.at(-1)!;
+    const entries=opendirSync(directory.path),rows:NonNullable<SetupNativeTools['antigravity_plugins']>[number][]=[];
+    const observed=[...parents];
+    try{
+      let scanned=0;
+      for(let entry=entries.readSync();entry!==null;entry=entries.readSync()){
+        if(++scanned>MAX_NATIVE_TOOLS||!observed.every(directoryCurrent)||entry.isSymbolicLink())return null;
+        if(!entry.isDirectory())continue;
+        if(!safeMcpServerId(entry.name))return null;
+        const folder=observeDirectory(join(directory.path,entry.name),join(directory.canonical,entry.name));
+        if(!folder)return null;
+        observed.push(folder);
+        let parts=['plugin.json'];
+        try{
+          lstatSync(join(folder.path,'.antigravity-plugin'));
+          const nested=observeProjectParents(folder,['.antigravity-plugin']);
+          if(!nested)return null;
+          observed.push(...nested);
+          try{lstatSync(join(folder.path,'.antigravity-plugin','plugin.json'));parts=['.antigravity-plugin','plugin.json'];}
+          catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')return null;}
+        }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')return null;}
+        const text=readToolMetadata(folder.path,parts);
+        if(text===null||!hasUniqueJsonMembers(text))return null;
+        const manifest=parseJsonText(text,null);
+        if(!isRecord(manifest)||manifest.name!==entry.name)return null;
+        rows.push({id:entry.name,version:safeNativeToolVersion(manifest.version)?manifest.version:null});
+      }
+      return observed.every(directoryCurrent)?rows.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0):null;
+    }finally{entries.closeSync();}
+  }catch{return null;}
+}
+
 function parseClaudeMcp(text: string | null): SetupNativeTools['claude_mcp'] {
   if (text === null) return null;
   try {
@@ -320,13 +380,14 @@ export function readProjectToolDeclarations(root: string): ProjectToolDeclaratio
   const claudeMcp = projectMetadata(observedRoot, ['.mcp.json'], parseClaudeMcp);
   const claudePlugins = projectMetadata(observedRoot, ['.claude','settings.json'], claudePluginDeclarations);
   const agentSkills = projectSkillFolders(observedRoot, ['.agents','skills']);
-  const codexConfiguredMcp = projectMetadata(observedRoot, ['.codex','config.toml'], codexMcp);
+  const codexMetadata=projectMetadata(observedRoot,['.codex','config.toml'],text=>({mcp:codexMcp(text),plugins:codexPluginDeclarations(text)}));
+  const codex=currentRows(codexMetadata);
   const piSkills = projectSkillFolders(observedRoot, ['.pi','skills']);
   const piConfiguredMcp = projectMetadata(observedRoot, ['.pi','mcp.json'], piProjectMcp);
   const agyConfiguredMcp = projectMetadata(observedRoot, ['.agents','mcp_config.json'], antigravityMcp);
   const declarations = {
     claude_skill_folders: currentRows(claudeSkills), claude_plugin_declarations: currentRows(claudePlugins), claude_mcp: currentRows(claudeMcp),
-    agent_skill_folders: currentRows(agentSkills), codex_mcp: currentRows(codexConfiguredMcp),
+    agent_skill_folders: currentRows(agentSkills), codex_mcp: codex?.mcp??null,codex_plugin_declarations:codex?.plugins??null,
     pi_skill_folders: currentRows(piSkills), pi_mcp: currentRows(piConfiguredMcp), antigravity_mcp: currentRows(agyConfiguredMcp),
   };
   return directoryCurrent(observedRoot) ? declarations : unknown;
