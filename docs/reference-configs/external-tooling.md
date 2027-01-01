@@ -530,8 +530,7 @@ network fetch. The managed list is `explorer`, `deep-reasoner` and
 
 Use `explorer` for concurrent read-only work. Claude uses `haiku` or
 `sonnet`, and `agy` uses `gemini-4-carbon` or `gemini-4-neon`. Pi uses
-the configured role model. Code writes, cross-family planning and formal
-acceptance reviews run in Herdr seats.
+the configured role model. Code writes and formal acceptance reviews run in the configured task seats. Choose independent review by risk and actual evidence, not mandatory cross-family pairing.
 
 ### Two targets, one source
 

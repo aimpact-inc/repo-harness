@@ -469,12 +469,13 @@ describe("root rule invariants", () => {
 
   test("documents that linked the retired flow page no longer link the retired skill", () => {
     const spec = readFileSync(join(ROOT, "docs/spec.md"), "utf-8");
-    const onboarding = readFileSync(join(ROOT, "docs/bot-onboarding.md"), "utf-8");
+    const rootSkill = readFileSync(join(ROOT, "SKILL.md"), "utf-8");
     expect(spec).toContain("docs/reference-configs/agentic-development-flow.md");
     expect(spec).not.toContain("docs/issue-flow.md");
     expect(spec).not.toContain("repo-harness-issue-flow");
-    expect(onboarding).not.toContain("(issue-flow.md)");
-    expect(onboarding).not.toContain("repo-harness-issue-flow");
+    expect(rootSkill).not.toContain("(issue-flow.md)");
+    expect(rootSkill).not.toContain("repo-harness-issue-flow");
+    expect(rootSkill).not.toContain("bot-onboarding.md");
   });
 
   test("shipped text anchors name a symbol that the cited file holds, never a line number", () => {

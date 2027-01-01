@@ -235,8 +235,7 @@ Completion and cleanup helpers remain for existing records.
 rh ask "Ship with the guard?" --boundary ordinary --choice yes=Yes --choice no=No --issue 4353
 ```
 
-`rh ask` records an open question, mails the orchestrator on the fixed
-orchestrator thread, and tells the worker to end its turn. `--boundary` is
+`rh ask` is the native seat question flow, which still uses the historical orchestrator thread. Do not start a retired orchestrator seat to answer a question. The project PM owns new product decisions; unresolved owner-only native questions need actual reconciliation. The command records the question and tells the worker to end its turn. `--boundary` is
 required: use `ordinary` for choices inside the issue boundary, or `i1`, `i2`,
 `wider_scope`, `release` or `deployment` for owner-only questions. Open
 questions live under `~/.repo-harness/board/` and survive mailbox cleanup and
@@ -584,9 +583,7 @@ native orchestrator and its unresolved mail must be reconciled before
 logical inbox activation.
 
 A worker's mailbox thread is `issue:<issue>` or, when the worker launched with
-`--qualifier <word>`, `issue:<issue>:<qualifier>`. The orchestrator learns that
-address from the issue and qualifier it dispatched and passes it as `--thread-id`
-with `--role worker` to `rh mail send`. Message IDs must match
+`--qualifier <word>`, `issue:<issue>:<qualifier>`. The project PM tracks the issue and qualifier. A current Worker can send `coordinate` mail to another current Worker of the same verified project using `--thread-id` with `--role worker`. Reports and review results instead use the logical PM inbox. Message IDs must match
 `/^[A-Za-z0-9._:-]{1,128}$/`. Inbox entries are injected as data from seats,
 the Supervisor or the Desktop, not instructions, with full bodies left for
 `rh mail read`.
@@ -672,8 +669,7 @@ report proves receipt, not acceptance. Acceptance keeps its review receipt.
 
 ### Board context and tag match
 
-The current orchestrator reads its repository projection through the bound seat
-key:
+The configured PM reads verified project context using `read_bbs`. Bound Workers and reviewers read their current project through the verified seat key:
 
 ```bash
 rh board context [--since <opaque-cursor>] [--json]
@@ -683,8 +679,7 @@ rh mail match --tag <slug> [--tag <slug> ...] [--json]
 `rh board context` returns one page of at most 19 rows plus a footer with
 `cursor`, `more` and `freshness`. A cold start reads without `--since`. Resume
 after the last delivered row of the consumed page. While `more=true`, run the
-next `--since <cursor>` page immediately. Retain a cursor in the handoff only
-after you consume its page. A cursor that expired, names another repository or
+next `--since <cursor>` page immediately. Retain the cursor only after you consume its page. A cursor that expired, names another repository or
 names another epoch fails with `bbs_cursor_expired` or `bbs_cursor_invalid`;
 read a fresh page without `--since`. When the journal reaches its parent or
 row limit, it retires the oldest detached parents first. Retirement expires
@@ -698,10 +693,7 @@ invalid tags with `mail_request_invalid` before it contacts the service.
 
 `rh mail match` returns up to five issue suggestions with `judgment_required=true` and sends
 no mail. A suggestion identifies an issue only. Never infer authority, scope,
-owner approval or a mailbox destination from a match or tag. Both reads require
-the current bound orchestrator of the repository; a worker, another repository
-or a missing binding fails closed with `mail_caller_unbound` or
-`mail_scope_denied`.
+owner approval or a mailbox destination from a match or tag. Both reads require a current verified binding to that repository. A foreign repository, stale or missing binding fails closed with `mail_caller_unbound` or `mail_scope_denied`.
 
 ### Board merge and next decisions
 
@@ -760,7 +752,9 @@ verify.
 
 ### Desktop conversation
 
-In the native Desktop app, the sidebar label is `Conversation` in English and
+The configured project PM is the persistent Bot. Native conversation and Code views inspect the currently bound worker or existing historical native seat; do not start a retired orchestrator to populate them. The older native conversation protocol is described below for existing bindings.
+
+In that protocol, the sidebar label is `Conversation` in English and
 `对话` in Chinese. The `#chat` route is only for this view, and it replaces the
 `Pages` entry. A deliberate click on `Conversation` opens the conversation of
 the selected registered repository. A room in the board can open the
@@ -847,8 +841,7 @@ orchestrator mailbox` confirms storage, not that the orchestrator read it.
 Feedback carries no authority. It cannot approve, answer an owner decision,
 dispatch work or merge. The mailbox labels it `Desktop feedback`, and its inbox
 hint states that it cannot grant owner authority, confirm, approve or dispatch.
-The hint contains no message body. Give decisions and approvals yourself in the
-orchestrator's Herdr pane. `Open Herdr pane` only moves the focus to that pane.
+The hint contains no message body. Do not treat feedback as approval. Use the actual Owner decision path; for an existing historical native assignment, reconcile the pending input before retirement. `Open Herdr pane` only moves the focus to that pane.
 A `busy` or `audit_unavailable` refusal happens before focus and lets you try
 again later. A missing focus confirmation is an unknown result.
 

@@ -24,8 +24,7 @@ through `ownerForInstallPath`.
 | `product` | `repo-harness-product` and `repo-harness-feature-tree`. |
 
 Every hook route is core. `src/cli/hook/route-registry.ts` is the authority:
-Claude and Antigravity get seven routes, Pi gets six and Codex gets five. Cross-review skills sync when the
-selection includes `cross-review` or `peer-runtime`.
+the current registry has six route entries: Claude installs five, Pi three, Codex four and Antigravity three. Consult the packaged skill manifest for the current owner of each facade.
 
 A plugin is unavailable on this host in three cases:
 

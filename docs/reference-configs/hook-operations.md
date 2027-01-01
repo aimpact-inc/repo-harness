@@ -20,10 +20,7 @@ The runtime checks that a route is installed for the host before a handler
 runs. Handlers do not check the host.
 Codex runs a hook of `~/.codex/hooks.json` only after the user trusts it: start
 `codex`, enter `/hooks`, and review the hooks. All managed entries use a 30-second deadline.
-Stop has no deferred work: it requests a seat handoff reset when a reset seat
-reaches the transcript size bound (or emits a soft-watermark context/worker
-meter advisory). Stop does not run the
-architecture notice or projection and does not record architecture drift.
+Stop has no deferred work. It emits a soft-watermark worker meter advisory, never starts or restarts an orchestrator. It does not run architecture notice or projection and does not record architecture drift.
 
 Measure `Stop.default` using
 `.ai/harness/runs/hook-events.jsonl` `elapsed_ms`. The terminal's Working
@@ -99,12 +96,9 @@ manual removal. Review local changes first.
 No hook answers `/delegate` or `/parallel`. `.ai/harness/delegation/` holds
 only the native-role evidence.
 
-`SessionStart` emits the `[RepoHarness]` worktree convention, the orchestrator card on orchestrator
-seats, the Antigravity seat brief when present, and an optional
+`SessionStart` emits the `[RepoHarness]` worktree convention, the Antigravity seat brief when present, and an optional
 `architecture-debt` notice section at priority 2 (mandatory when present,
-bounded to 800 bytes). Each section names its source. The only local
-state that SessionStart reads is a pending seat reset request. It reads no
-handoff or resume file, and writes no run identity. One budget of
+bounded to 800 bytes). Each section names its source. It binds the current seat and records session evidence where supported. It does not inject an orchestrator judgment card, start or reset a seat, or write a fabricated run identity. One budget of
 1,500 estimated tokens applies to the whole payload.
 Mandatory sections stay. An optional section that does not fit becomes
 `[ContextRef:<id>] <source>`.
@@ -131,10 +125,10 @@ retired.
 The legacy submit hook records the latest input sequence without a restart
 prompt for explicit PM cutover. This evidence is not owner authorization.
 
-### Codex orchestrator session record
+### Historical Codex orchestrator session record
 
 On Codex, `SessionStart.default` also saves one local record for a bound
-orchestrator. It reuses the `bind_session` answer that proves the judgment card.
+orchestrator. It reuses the `bind_session` answer that proves the historical assignment. Never start a retired orchestrator to create the record.
 It sends no second request and reads no further key. A session without that proof
 gets no record.
 

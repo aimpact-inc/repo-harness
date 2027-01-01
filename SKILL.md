@@ -19,4 +19,4 @@ Load specialist guidance only when needed:
 - Provider issue triage/reproduction/draft fix only: `rh docs show issue-pipeline`.
 - Resume under the existing issue/PR/claim; for unknown responses use [Bot control](references/bot-control.md). Inspect the same request and receipts, never resend an uncertain write.
 
-Keep main publication, deletion, credentials/permissions and release/production in their distinct authorization boundaries. Reclaim task sessions and worktrees only by actual readback. Night Shift is not delivered. For Bot host setup, see [bot onboarding](docs/bot-onboarding.md).
+Keep main publication, deletion, credentials/permissions and release/production in their distinct authorization boundaries. Reclaim task sessions and worktrees only by actual readback. Night Shift is not delivered. For host setup, load `repo-harness-setup` and inspect the registered project and actual configured runtime.
