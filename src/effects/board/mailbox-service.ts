@@ -69,6 +69,7 @@ import {
   ExclusiveLockContentionError,
   type ExclusiveDirectoryLockHandle,
 } from '../locking/exclusive-directory-lock';
+import { isHcAddress } from '../terminal/herdr-labels';
 import { repoHarnessHome } from '../repo-harness-home';
 import { MailboxBbsAccess, type MailboxBbsPort } from './mailbox-bbs-access';
 import { createConversationReader, recordBoundWorkerStart, type ConversationReader } from './mailbox-conversation';

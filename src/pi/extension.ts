@@ -499,7 +499,7 @@ function isReadOnlySegment(tokens: readonly string[], isPowerShell: boolean): bo
   if (command === 'rh') {
     const [noun, verb, sub] = args;
     if (noun === 'quota' || noun === 'status' || noun === 'doctor') return true;
-    if (noun === 'board' && verb !== undefined) return ['read', 'parents', 'status', 'cluster', 'seats', 'triage-check'].includes(verb);
+    if (noun === 'board' && verb !== undefined) return ['read', 'parents', 'status', 'cluster', 'seats'].includes(verb);
     if (noun === 'rules') return verb === 'status' || verb === 'check';
     if (noun === 'seats' && verb !== undefined) return ['ls', 'list', 'status', 'argv'].includes(verb);
     if (noun === 'state') return verb === 'status' || verb === 'read';
