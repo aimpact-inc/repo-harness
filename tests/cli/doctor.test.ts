@@ -1804,7 +1804,8 @@ describe('doctor skill projection', () => {
     const result = checkSkillProjection('both', f.env);
     expect(result.status).toBe('warn');
     expect(result.detail).toContain('installedCopyExcludes');
-    expect(result.detail).toContain('run: rh upgrade');
+    expect(result.detail).toContain('run: rh update');
+    expect(result.detail).not.toContain('rh upgrade');
     expect(fs.readFileSync(contractPath, 'utf8')).toBe(before);
   }));
 
@@ -1818,7 +1819,8 @@ describe('doctor skill projection', () => {
     const result = checkSkillProjection('both', f.env);
     expect(result.status).toBe('warn');
     expect(result.detail).toContain('installedCopyIncludes');
-    expect(result.detail).toContain('run: rh update; then run: rh upgrade');
+    expect(result.detail).toContain('run: rh update');
+    expect(result.detail).not.toContain('rh upgrade');
     expect(fs.readFileSync(contractPath, 'utf8')).toBe(before);
   }));
 

@@ -197,11 +197,14 @@ describe("gitignore managed block .repo-harness rule", () => {
     expect(operation.content).not.toContain(".repo-harness/chatgpt-browser.tokens.json");
   });
 
-  test("a retired-rule subset proves a project block only at the rendered section position", () => {
+  test("only the supported exact 0.46 project block proves ownership; retired subsets and edits do not", () => {
     const header = "# Retired runtime state that still exists; rh upgrade lists these files";
     const project = (...lines: string[]) => ["# BEGIN: repo-harness generated-runtime", GITIGNORE_MANAGED_BLOCK_CONTENT, ...lines, "# END: repo-harness generated-runtime"].join("\n");
     const proof = ignoreBlockProof(gitignoreManagedBlockOperation("planned"));
-    expect(proof(project("", header, ".claude/.session-id", "tasks/current.md"))).toBe(true);
+    expect(proof(project())).toBe(true);
+    // A historical subset is not a released 0.46 block, even at its old valid position.
+    expect(proof(project("", header, ".claude/.session-id", "tasks/current.md"))).toBe(false);
+    expect(proof(RELEASED_PROJECT[".gitignore"]!.trimEnd())).toBe(false);
     expect(proof(project("", "custom-local/", "", header, "tasks/current.md"))).toBe(false);
     expect(proof(project("", header))).toBe(false);
     expect(proof(project("", header, "tasks/current.md", "my-rule/"))).toBe(false);
