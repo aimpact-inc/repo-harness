@@ -14,7 +14,7 @@ import { pathRecordsDigest, readPathRecords } from '../effects/host-config/path-
 import { GLOBAL_RULES_REFRESH_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_PLUGIN_SKILLS_STEP, HERDR_CORE_STEP, HOST_ADAPTERS_STEP, runGlobalRuntimeSetup, type GlobalRuntimeResult } from './commands/global-runtime';
 import { MIGRATE_SEATS_STEP } from './commands/global-runtime/configuration';
 import { assertCandidateReconciliationReceipt, assertInstalledAdapterProjection, CANDIDATE_RECONCILIATION_PROTOCOL, CLOUD_MAINTENANCE_HANDOFF_ENV, STAGED_SKILLS_HANDOFF_ENV, candidatePackageIdentity, consumeCandidateReconciliationCapability, parseCandidateRequest, routeRegistryDigest, type CandidateReconciliationReceipt } from './commands/candidate-reconciliation';
-import { applyInstallSelection, rollbackRuntimeHostConfig, prepareInParentTransaction, requireInstallState, resolveRecordedSelection } from './installer/install-profile';
+import { applyInstallSelection, assertNoResidualHistoricalOwnershipClaims, rollbackRuntimeHostConfig, prepareInParentTransaction, requireInstallState, resolveRecordedSelection } from './installer/install-profile';
 import { commandPluginRepairLines } from './installer/selection-lines';
 import { refusedPaths, registerArchitecturePlugin, selectionLines } from './runtime-transaction';
 
@@ -63,6 +63,7 @@ export function runCandidateRuntimeReconciliation(
   const hostMaintenance = request.host_adapters || (profile === 'cloud' && cloudMaintenanceTransaction === request.transaction_id);
   const complete = request.sync_skill && hostMaintenance;
   const hostAdapters = profile === 'local' && request.host_adapters;
+  assertNoResidualHistoricalOwnershipClaims(env, 'candidate update');
   // This version's own requests must carry the selection before any write.
   assertOverridesCarried(hostAdapters ? request.target : null, request.overrides ?? [], env);
   if (profile === 'cloud') retireClaudeHookAdapters(env, true);
