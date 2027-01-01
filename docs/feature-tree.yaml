@@ -561,6 +561,26 @@ needs:
         name: "一次派活给多个 agent"
       - id: agent-mail
         name: "agent 之间互相发消息"
+        story: "同一项目的 agent 可以不经 PM 中转直接交流真实发现，PM 也能查阅同一项目的 BBS。"
+        scenarios:
+          - id: direct-peer-coordinate
+            name: "同项目 Worker 直接协调"
+            given: "同一项目中两个 Worker 均有当前有效的任务绑定"
+            when: "其中一个 Worker 向另一个发出协调消息"
+            then: "消息通过本项目的信箱送给对应的当前 Worker，无需 PM 转发；重复提交同一消息不会重复投递"
+          - id: read-project-bbs
+            name: "读取本项目共同事实"
+            given: "项目已登记，PM、Worker 或 Reviewer 的当前身份可核实"
+            when: "agent 读取本项目的 BBS"
+            then: "从同一项目的真实观察读取当前事实；来源缺失或失效时不会当作空白或已确认"
+          - id: stale-peer-binding
+            name: "旧消息不跨任务或项目"
+            given: "接收 Worker 已重新派遣，或另一个项目的 agent 不属于当前项目"
+            when: "旧协调消息重试或尝试跨项目发送"
+            then: "不把旧消息改投新任务或其他项目；已提交的消息只返回原结果，不赋予新的派工或批准权限"
+        excludes:
+          - "把普通消息或 BBS 内容直接当成新的派工或负责人授权"
+          - "读取其他私人资源机或项目的会话状态"
       - id: mail-while-busy
         name: "忙的时候也收得到消息"
       - id: unattended
