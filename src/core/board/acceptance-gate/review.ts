@@ -302,7 +302,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const gated = reviewGateSkip(board, pr);
     if (gated !== null) return skip(gated.reason, gated.detail);
     // Dual sign-off uses both seats only for an I1/I2, I3 or incomplete-evidence head; every other non-Low head takes one independent seat.
-    const rule = boardPullRequestReviewRule(pr, board.autopilot);
+    const rule = boardPullRequestReviewRule(pr);
     if (rule === 'none') return skip('accepted', 'a Low pull request takes no review seat');
     const tier = rule === 'dual' ? 'high' : 'medium';
     const page = input.comments.get(pr.number);

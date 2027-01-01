@@ -89,8 +89,6 @@ export interface DoctorCheck {
 
 /** Plugin checks that the composition root (src/cli/index.ts) passes in. */
 export interface DoctorPorts {
-  /** The board attention watcher check of the repository at `cwd` (read-only: `hc ls` and `hc get` of the watcher terminals, then `gh api` for the repository id only when a watcher terminal exists). */
-  readonly attentionWatchCheck: (cwd: string) => DoctorCheckResult;
   /** The collapsed local-only command list derived from the registered CLI tree. */
   readonly localOnlyCommands: () => readonly string[];
 }
@@ -815,10 +813,8 @@ export function runDoctor(
   checks.push(checkTypedHookRoutes(repo), checkCapabilityRegistry(repo));
   if (cloud) {
     checks.push(remoteOnlyCheck('herdr-notify-relay', 'Herdr notify relay'));
-    checks.push(remoteOnlyCheck('board-attention-watcher', 'board attention watcher'));
   } else {
     checks.push(notifyRelayDoctorCheck());
-    checks.push(ports.attentionWatchCheck(cwd));
   }
   for (const plugin of REGISTERED_CHECKS) {
     const r = plugin.run();

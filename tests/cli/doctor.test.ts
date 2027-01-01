@@ -879,7 +879,6 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids.filter((id) => id.includes('codegraph'))).toEqual([]);
       expect(ids).not.toContain('security-config');
       expect(ids).toContain('typed-hook-routes');
-      expect(ids).toContain('board-attention-watcher');
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
@@ -1413,14 +1412,14 @@ describe('doctor install profile', () => {
       const rows = () => {
         const report = readReport();
         return Object.fromEntries(report.checks
-          .filter(entry => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher',
+          .filter(entry => ['install-profile', 'magpie', 'herdr-notify-relay',
             'claude-adapter', 'codex-adapter', 'antigravity-native-activation'].includes(entry.id))
           .map(entry => [entry.id, entry.id === 'install-profile' ? [entry.status, entry.remote_only ?? null] : entry.status]));
       };
       write('cloud');
       expect(rows()).toEqual({
         'install-profile': ['ok', localOnlyCommandPaths(buildProgram())],
-        magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na',
+        magpie: 'na', 'herdr-notify-relay': 'na',
         'claude-adapter': 'na', 'codex-adapter': 'na', 'antigravity-native-activation': 'na',
       });
       seedGlobalPackageFixture(env);

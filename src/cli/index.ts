@@ -52,13 +52,6 @@ export const CLI_PORTS: {
   readonly retention: RetentionPorts;
 } = {
   doctor: {
-    attentionWatchCheck: (cwd) => {
-      const { attentionWatchDoctorCheck } = require('../effects/board/attention-inbox/attention-watch') as typeof import('../effects/board/attention-inbox/attention-watch');
-      const { attentionHostPorts } = require('../effects/terminal/herdr-board-ports') as typeof import('../effects/terminal/herdr-board-ports');
-      const { readLocalRepositoryId } = require('../effects/board/github-reads') as typeof import('../effects/board/github-reads');
-      const { githubRemoteRepository } = require('../core/board/source') as typeof import('../core/board/source');
-      return attentionWatchDoctorCheck(attentionHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null));
-    },
     localOnlyCommands: () => {
       const { localOnlyCommandPaths } = require('./installer/command-environment') as typeof import('./installer/command-environment');
       return localOnlyCommandPaths(buildProgram());
@@ -144,13 +137,11 @@ export function buildProgram(): Command {
   const { buildVerifyCommand } = require('./commands/verify') as typeof import('./commands/verify');
   const { buildProjectProfileCommand } = require('./commands/project-profile') as typeof import('./commands/project-profile');
   const { buildPublicationCommand } = require('./commands/publication') as typeof import('./commands/publication');
-  const { buildAutopilotCommand, buildOwnerCommand } = require('./commands/autopilot') as typeof import('./commands/autopilot');
   const { buildBoardCommand } = require('./commands/board') as typeof import('./commands/board');
   const { buildAskCommand } = require('./commands/board/ask') as typeof import('./commands/board/ask');
   const { buildPageCommand } = require('./commands/page') as typeof import('./commands/page');
   const { recordLifecycleEvents } = require('../effects/board/board-snapshot/lifecycle-index') as typeof import('../effects/board/board-snapshot/lifecycle-index');
-  const { isOwnerNotifyConfigured } = require('../effects/board/attention-inbox/owner-inbox') as typeof import('../effects/board/attention-inbox/owner-inbox');
-  const { buildMergeOutcomeUnknownNotifyEvent } = require('../core/board/attention-inbox/owner-inbox') as typeof import('../core/board/attention-inbox/owner-inbox');
+  const { buildMergeOutcomeUnknownNotifyEvent } = require('../core/board/notify-policy') as typeof import('../core/board/notify-policy');
   const { attentionHostPorts, boardHostPorts } = require('../effects/terminal/herdr-board-ports') as typeof import('../effects/terminal/herdr-board-ports');
   const { buildFleetCommand } = require('./commands/fleet') as typeof import('./commands/fleet');
   const { buildBotsCommand } = require('./commands/bots') as typeof import('./commands/bots');
@@ -584,17 +575,9 @@ export function buildProgram(): Command {
       ? undefined
       : (input) => peerRuntimeNotify(process.env, buildMergeOutcomeUnknownNotifyEvent(input)),
   }));
-  program.addCommand(buildAutopilotCommand());
-  program.addCommand(buildOwnerCommand({
-    host: boardHost,
-    notify: peerRuntimeNotify,
-    isNotifyConfigured: peerRuntimeNotify === undefined ? undefined : isOwnerNotifyConfigured,
-  }));
   program.addCommand(buildBoardCommand(
     boardHost,
     attentionHostPorts(),
-    undefined,
-    undefined,
     peerRuntimeNotify,
     supervisorHost,
     pluginSelected(recordedSelection, 'operator') ? async input => {

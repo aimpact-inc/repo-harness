@@ -1,9 +1,8 @@
 import { isCiRepairIssueBody } from '../../ci/test-report';
-import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../autopilot';
 import { CREDENTIALS_LABEL } from '../seats-dispatch/dispatch';
 import { parseSeatSubstitution } from '../seats-dispatch/seat-routing';
 import { type SeatSubstitution } from '../board-contract';
-import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, readMergeHold, type BoardMergeHoldParkV1 } from '../merge-hold';
+import { readMergeHold } from '../merge-hold';
 import {
   REVIEW_START_HEADER,
   acceptance,
@@ -67,18 +66,15 @@ export function projectBoardCollections(
   linkedReads: readonly BoardPullRequestReadV1[],
   linksFor: (read: BoardPullRequestReadV1) => { readonly closes: number[]; readonly refs: number[] },
 ): {
-  readonly autopilot: AutopilotMergeGateV1 | undefined;
   readonly pullRequests: BoardPullRequestV1[];
   readonly items: BoardItemV1[];
   readonly daily: BoardDailyRunV1;
 } {
-  const autopilot: AutopilotMergeGateV1 | undefined = input.autopilot != null && isAutopilotEnabled(input.autopilot)
-    ? Object.freeze({ low_tier_skip: input.autopilot.low_tier_skip }) : undefined;
   const tiers = new Map(input.parent.sub_issues.map(issue => [issue.number, tierOf(issue.labels)] as const));
-  const pullRequests = projectBoardPullRequests(linkedReads, linksFor, input, tiers, autopilot);
+  const pullRequests = projectBoardPullRequests(linkedReads, linksFor, input, tiers);
   const items = projectBoardItems(input.parent.sub_issues, tiers, pullRequests, input.hold_comments);
   const daily = projectBoardDailyRun(input.daily_run, input.parent.repair_candidates);
-  return { autopilot, pullRequests, items, daily };
+  return { pullRequests, items, daily };
 }
 
 function projectBoardPullRequests(
@@ -86,10 +82,9 @@ function projectBoardPullRequests(
   linksFor: (read: BoardPullRequestReadV1) => { readonly closes: number[]; readonly refs: number[] },
   input: BoardInputV1,
   tiers: ReadonlyMap<number, BoardTier | null>,
-  autopilot: AutopilotMergeGateV1 | undefined,
 ): BoardPullRequestV1[] {
   const pullRequests = reads
-    .map(read => projectBoardPullRequest(read, linksFor(read), input, tiers, autopilot))
+    .map(read => projectBoardPullRequest(read, linksFor(read), input, tiers))
     .sort((left, right) => left.number - right.number);
   assertBoardPathOwners(input.path_owners, pullRequests);
   return pullRequests;
@@ -116,23 +111,11 @@ export function linksTouchCredentials(
   );
 }
 
-/** Required auto-pilot owner-park categories from complete file/rename evidence; `complete: false` blocks merge independent of category releases. */
-export function prAutopilotParkRequirements(
-  read: Pick<BoardPullRequestReadV1, 'files'>,
-  links: { readonly closes: readonly number[]; readonly refs: readonly number[] },
-  subIssues: readonly Pick<BoardSubIssueReadV1, 'number' | 'labels'>[],
-  renameSources: readonly string[] | null | undefined,
-): { readonly complete: boolean; readonly parks: readonly BoardMergeHoldParkV1[] } {
-  if (read.files === null || renameSources == null) return { complete: false, parks: [] };
-  return { complete: true, parks: autopilotParkRequirements([...read.files, ...renameSources], linksTouchCredentials(links, subIssues)) };
-}
-
 function projectBoardPullRequest(
   read: BoardPullRequestReadV1,
   links: { readonly closes: number[]; readonly refs: number[] },
   input: BoardInputV1,
   tiers: ReadonlyMap<number, BoardTier | null>,
-  autopilot: AutopilotMergeGateV1 | undefined,
 ): BoardPullRequestV1 {
   const { closes, refs } = links;
   const required = input.required_contexts.get(read.base_ref);
@@ -144,7 +127,7 @@ function projectBoardPullRequest(
   const tier = effectiveTier(read, closes, refs, input.parent, tiers, input.review_evidence, parsed);
   const touchesCredentials = linksTouchCredentials(links, input.parent.sub_issues);
   const dual = dualReview(read, input.review_evidence, touchesCredentials, parsed);
-  const rule = reviewRule(read, tier, dual, autopilot);
+  const rule = reviewRule(read, tier, dual);
   const prEvidence = input.review_evidence.pull_requests.get(read.number);
   const cleared = [...clearedHazardPaths(read, input.review_evidence)];
   const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
@@ -153,11 +136,6 @@ function projectBoardPullRequest(
   const { carriedFixConfined, round3FixConfined, round3DualEligible } = review;
   const prComments = input.hold_comments?.get(read.number) ?? read.comments;
   const renameSources = prEvidence?.rename_sources;
-  const parkCheck = autopilot === undefined || read.state !== 'open' ? null : prAutopilotParkRequirements(read, links, input.parent.sub_issues, renameSources);
-  const requiredPark = parkCheck === null ? null
-    : !parkCheck.complete
-      ? autopilotParkRequirement(null, false)
-      : parkCheck.parks.find(park => !isAutopilotParkReleased(prComments, park.category, read.head_sha)) ?? null;
   return Object.freeze({
     number: read.number,
     url: read.url,
@@ -196,7 +174,6 @@ function projectBoardPullRequest(
     ...(round3DualEligible === undefined ? {} : { round3_dual_eligible: round3DualEligible }),
     ...writerAttribution(read, closes, refs, input.parent),
     merge_hold: readMergeHold(prComments, false, read.head_sha),
-    ...(parkCheck === null ? {} : { autopilot_merge: Object.freeze({ required_park: requiredPark }) }),
   });
 }
 

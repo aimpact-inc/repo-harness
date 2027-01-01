@@ -2,15 +2,13 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { labelOwnTerminal, selfLabelingArgv } from '../../src/cli/commands/seats-labels';
-import { AUTOPILOT_LOCAL_AUTHORITY } from '../../src/core/board/autopilot';
 import { SEAT_CONTEXT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 const SEAT_SANDBOX_ENV = 'REPO_HARNESS_SEAT_SANDBOX';
 const SEAT_SANDBOX_POLICY_ENV = 'REPO_HARNESS_SEAT_SANDBOX_POLICY';
-import { AttentionWatchError } from '../../src/effects/board/attention-inbox/attention-watch';
+import { AttentionWatchError } from '../../src/effects/board/supervisor-loop';
 import { mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
 import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
-import { startAutopilot } from '../../src/effects/board/seats-dispatch/autopilot-store';
 import { ensureSupervisor, readSupervisorKey } from '../../src/effects/board/supervisor-start';
 import { assertAttentionCaller, attachAttentionWatch } from '../../src/effects/board/supervisor-watch';
 import { processExists } from '../../src/effects/process-group-termination';
@@ -82,7 +80,7 @@ test('Supervisor guards the file, daemon and watcher before host access even whe
   expect(existsSync(env.REPO_HARNESS_HOME)).toBe(false);
 });
 
-test('Supervisor attachment rejects stale labels, unregistered or mismatched checkouts and an unmigrated auto-pilot state before reading the key', async () => {
+test('Supervisor attachment rejects stale labels and unregistered or mismatched checkouts before reading the key', async () => {
   const { env, repo, terminal, target, cli } = fixture();
   checkout(repo);
   await assertAttentionCaller(env, 123);
@@ -104,19 +102,16 @@ test('Supervisor attachment rejects stale labels, unregistered or mismatched che
   await expect(attach({ ...target, repository_id: '124' })).rejects.toThrow('does not match the repository label');
   terminal();
   await expect(attach()).rejects.toMatchObject({ code: 'supervisor_key_unreadable' });
-  const { path, state } = startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY });
-  writeFileSync(path, JSON.stringify({ ...state, cadence_minutes: 45, last_advisor_tick_at: null }));
-  await expect(attach({ ...target, deliver: true })).rejects.toThrow('Run rh update');
 });
 
-test('an auto-started Supervisor keeps the time zone and the digest times of its launcher without the tokens', async () => {
+test('an auto-started Supervisor keeps the time zone of its launcher without the tokens', async () => {
   const { home, env, cli } = fixture();
   const runtime = join(home, 'runtime');
   writeFileSync(runtime, `#!/bin/sh\nenv > "$HOME/daemon.tmp" && mv "$HOME/daemon.tmp" "$HOME/daemon"\n`, { mode: 0o755 });
-  const started = ensureSupervisor({ ...env, TZ: 'Asia/Tokyo', REPO_HARNESS_OWNER_DIGEST_TIMES: '08:30,20:15' }, { cliArgv: [runtime, cli], timeoutMs: 2_000 });
+  const started = ensureSupervisor({ ...env, TZ: 'Asia/Tokyo' }, { cliArgv: [runtime, cli], timeoutMs: 2_000 });
   await expect(started).rejects.toMatchObject({ code: 'supervisor_start_failed' });
   const forwarded = readFileSync(join(home, 'daemon'), 'utf8').split('\n');
-  expect(forwarded).toEqual(expect.arrayContaining(['TZ=Asia/Tokyo', 'REPO_HARNESS_OWNER_DIGEST_TIMES=08:30,20:15']));
+  expect(forwarded).toEqual(expect.arrayContaining(['TZ=Asia/Tokyo']));
   expect(forwarded.join('\n')).not.toContain('fixture-token');
 });
 

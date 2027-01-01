@@ -1,6 +1,6 @@
 import { isArchitectureDecisionPath } from '../../ci/documentation-path';
 import { modelFamily } from '../../review/model-family';
-import { AUTOPILOT_OWNER_PARK_PATHS, matchedOwnerParkPaths, type AutopilotMergeGateV1 } from '../autopilot';
+import { OWNER_PARK_PATHS, matchedOwnerParkPaths } from '../owner-park';
 import { pathHighHits, pathHighTierHits, pathInvariantHits } from './hazards';
 import { claimedRows, highRuleMet, mediumRuleMet, resolvedFail } from './review-acceptance-predicates';
 import { contextReports, joinStatuses, reportStatus } from './review-required-checks';
@@ -415,7 +415,7 @@ export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha'
 export function dualReviewPaths(paths: readonly string[], i3Paths: readonly string[]): readonly string[] {
   return [...new Set([
     ...pathInvariantHits(paths, i3Paths).map(hit => hit.path),
-    ...matchedOwnerParkPaths(paths, AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain),
+    ...matchedOwnerParkPaths(paths, OWNER_PARK_PATHS.high_security_uncertain),
   ])];
 }
 
@@ -598,33 +598,29 @@ export type ReviewRule = 'dual' | 'medium' | 'none';
 
 /**
  * `dual`: two distinct-seat reviews of the head, only when `dualReview` holds (#3885). Every other non-Low tier
- * (`high`, `medium`, or `null`) takes the Medium rule: one independent-seat review. A Low tier takes no review seat (`none`)
- * both outside and under auto-pilot unless `autopilot.low_tier_skip === false` explicitly requires single review (`medium`).
+ * (`high`, `medium`, or `null`) takes the Medium rule: one independent-seat review. A Low tier takes no review seat (`none`).
  */
-export function reviewRule(read: Pick<BoardPullRequestReadV1, 'state'>, tier: BoardTier | null, dual: boolean, autopilot?: AutopilotMergeGateV1): ReviewRule {
+export function reviewRule(read: Pick<BoardPullRequestReadV1, 'state'>, tier: BoardTier | null, dual: boolean): ReviewRule {
   if (read.state !== 'open') return 'none';
   if (dual) return 'dual';
-  if (tier !== 'low') return 'medium';
-  return autopilot?.low_tier_skip === false ? 'medium' : 'none';
+  return tier === 'low' ? 'none' : 'medium';
 }
 
 /** Single-authority review rule for a projected board PR. An unresolved FAIL never skips review. */
 export function boardPullRequestReviewRule(
   pr: Pick<BoardPullRequestV1, 'state' | 'tier' | 'dual_review' | 'review_fail'>,
-  autopilot?: AutopilotMergeGateV1,
 ): ReviewRule {
   if (pr.state !== 'open') return 'none';
   if (pr.dual_review) return 'dual';
   if (pr.review_fail !== null) return 'medium';
-  return reviewRule(pr, pr.tier, pr.dual_review, autopilot);
+  return reviewRule(pr, pr.tier, pr.dual_review);
 }
 
 /** Single-authority predicate for whether a projected open PR may use the `tier_low` skip path. */
 export function isLowTierSkipAllowed(
   pr: Pick<BoardPullRequestV1, 'state' | 'tier' | 'dual_review' | 'review_fail'>,
-  autopilot?: AutopilotMergeGateV1,
 ): boolean {
-  return pr.state === 'open' && boardPullRequestReviewRule(pr, autopilot) === 'none';
+  return pr.state === 'open' && boardPullRequestReviewRule(pr) === 'none';
 }
 
 
@@ -703,7 +699,7 @@ export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly num
   const linked = [...new Set([...closes, ...refs])].filter(number => !isParentLink({ number: parent.parent.number, repository: parent.parent_repository }, number));
   if (linked.length === 0 || linked.some(number => !tiers.has(number))) return null;
   if (linked.some(number => tiers.get(number) === 'high')) return 'high';
-  if (paths.some(isArchitectureDecisionPath) || pathHighHits(paths).length > 0 || diff.cleared_paths.length > 0 || matchedOwnerParkPaths(paths, [...AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain, ...AUTOPILOT_OWNER_PARK_PATHS.deployment_request]).length > 0) return 'medium';
+  if (paths.some(isArchitectureDecisionPath) || pathHighHits(paths).length > 0 || diff.cleared_paths.length > 0 || matchedOwnerParkPaths(paths, [...OWNER_PARK_PATHS.high_security_uncertain, ...OWNER_PARK_PATHS.deployment_request]).length > 0) return 'medium';
   if (blockingReview(read, parsedComments)) return 'medium';
   return 'low';
 }

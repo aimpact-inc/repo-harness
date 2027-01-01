@@ -74,7 +74,7 @@ export function reviewGateSkip(board: BoardV1, pr: BoardPullRequestV1): { readon
   const refused = planRefusal(board, pr);
   if (refused !== null) return refused;
   if (prHasCommentHold(board, pr)) return { reason: 'merge_hold', detail: 'the pull request or a linked issue has a merge hold' };
-  const rule = boardPullRequestReviewRule(pr, board.autopilot);
+  const rule = boardPullRequestReviewRule(pr);
   if (pr.acceptance.status === 'accepted'
     && pr.review_fail === null
     && (pr.acceptance.via !== 'tier_low' || rule === 'none')) {

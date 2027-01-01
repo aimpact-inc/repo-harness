@@ -1512,13 +1512,13 @@ describe('install selection', () => {
       }
       return current;
     };
-    for (const path of ['seats council', 'board dispatch', 'board attention start', 'autopilot status', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
+    for (const path of ['seats council', 'board dispatch', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
       const command = resolveCommand(path);
       expect(() => assertCommandRunsInEnvironment('cloud', command), path).toThrow(RemoteOnlyCommandError);
       expect(() => assertCommandRunsInEnvironment('local', command), path).not.toThrow();
       expect(() => assertCommandRunsInEnvironment(null, command), path).not.toThrow();
     }
-    for (const path of ['board merge', 'board post', 'board read', 'review publish', 'worktrees start', 'install', 'doctor', 'security scan']) {
+    for (const path of ['board merge', 'board read', 'review publish', 'worktrees start', 'install', 'doctor', 'security scan']) {
       expect(() => assertCommandRunsInEnvironment('cloud', resolveCommand(path)), path).not.toThrow();
     }
     writePath(installStateFixturePath(env), `${JSON.stringify({ ...seededState(['architecture', 'product'], ['architecture', 'product']), profile: 'cloud' })}\n`);

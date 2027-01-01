@@ -17,9 +17,7 @@ export function prHoldThreads(board: BoardV1, pr: BoardPullRequestV1, items: rea
   const parentLabel = formatIssueRef({ repository: board.parent.repository ?? null, number: board.parent.number });
   return [
     { where: `parent ${parentLabel}`, hold: parent, records: parent.status === 'held' ? parent.holds.filter(record =>
-      record.issues === null
-        ? board.autopilot === undefined || record.park === undefined
-        : holdRecordMatchesIssues(record, items, holdContext)) : [] },
+      record.issues === null ? true : holdRecordMatchesIssues(record, items, holdContext)) : [] },
     ...board.items.filter(item => items.includes(item.number)).map(item => ({ where: `issue #${item.number}`, hold: item.merge_hold,
       records: item.merge_hold.status === 'held' ? item.merge_hold.holds : [] })),
     { where: `PR #${pr.number}`, hold: pr.merge_hold, records: pr.merge_hold.status === 'held' ? pr.merge_hold.holds : [] },
@@ -95,63 +93,8 @@ export function mergeOrderRefusal(
     const spanned = new Set(open.map(unitOf));
     if (spanned.size > 1) return { reason: 'merge_order', detail: `${open.map(number => `#${number}`).join(' ')} span ${spanned.size} plan units; split the PR` };
     const prUnit = open.length > 0 ? unitOf(open[0]!) : Math.max(...items.map(unitOf));
-    const external = new Map(board.autopilot_external_blockers?.map(blocker => [deps.blockerKey(blocker), blocker] as const));
-    const local = (ref: BoardBlockerRefV1): BoardItemV1 | undefined => ref.repository.toLowerCase() === board.repository.toLowerCase()
-      ? onBoard.get(ref.number) : undefined;
-    const lookup = (ref: BoardBlockerRefV1) => local(ref) ?? external.get(deps.blockerKey(ref));
-    const blockerSeeds = open.length > 0 ? open : items;
-    const blockers = board.autopilot === undefined ? null : deps.reachableOpenBlockers(board.repository, blockerSeeds, lookup);
-    const parkOnly = new Map<string, boolean>();
-    const waitsOnlyOnPark = (ref: BoardBlockerRefV1): boolean => {
-      const pending: { ref: BoardBlockerRefV1; childrenChecked: boolean }[] = [{ ref, childrenChecked: false }];
-      while (pending.length > 0) {
-        const { ref, childrenChecked } = pending.pop()!;
-        const key = deps.blockerKey(ref);
-        if (childrenChecked) {
-          parkOnly.set(key, true);
-          continue;
-        }
-        const known = parkOnly.get(key);
-        if (known === true) continue;
-        if (known === false) return false;
-        // Revisiting an unfinished path means it has a cycle without an intervening park.
-        parkOnly.set(key, false);
-        const item = local(ref);
-        // External blocker records show a park but do not show regular holds.
-        if (item?.state !== 'open') return false;
-        const hold = issueHoldState(board, item, deps.planRefusal);
-        if (hold === 'held') return false;
-        if (hold === 'parked') {
-          parkOnly.set(key, true);
-          continue;
-        }
-        const next = item.blocked_by.filter(edge => edge.state === 'open')
-          .map(edge => ({ repository: edge.repository ?? ref.repository, number: edge.number }))
-          .filter(blocker => lookup(blocker)?.state !== 'closed');
-        if (next.length === 0) return false;
-        pending.push({ ref, childrenChecked: true });
-        for (const blocker of next) pending.push({ ref: blocker, childrenChecked: false });
-      }
-      return true;
-    };
-    const earlier = units.slice(0, prUnit).flatMap(unit => {
-      const pending = unit.filter(number => onBoard.get(number)?.state !== 'closed');
-      if (blockers === null || pending.length === 0) return pending;
-      const stacks = board.pull_requests.some(other => other.state === 'open' && other.head_ref === pr.base_ref
-        && pending.some(number => onBoard.get(number)?.pull_requests.includes(other.number)));
-      // The blocker check below still refuses PRs that depend on a parked issue.
-      return !stacks && pending.every(number => onBoard.has(number) && waitsOnlyOnPark({ repository: board.repository, number })) ? [] : pending;
-    });
+    const earlier = units.slice(0, prUnit).flatMap(unit => unit.filter(number => onBoard.get(number)?.state !== 'closed'));
     if (earlier.length > 0) return { reason: 'merge_order', detail: `earlier in merge_order and not closed: ${earlier.map(number => `#${number}`).join(' ')}` };
-    for (const [key, ref] of blockers ?? []) {
-      const item = local(ref);
-      const observed = external.get(key);
-      if (item === undefined && observed === undefined) return { reason: 'merge_order', detail: `no park state for blocker ${ref.repository}#${ref.number}` };
-      if (item === undefined ? observed?.parked : issueHoldState(board, item, deps.planRefusal) === 'parked') {
-        const name = item === undefined ? `${ref.repository}#${ref.number}` : `#${ref.number}`;
-        return { reason: 'merge_order', detail: `blocked by parked issue ${name}` };
-      }
-    }
     return null;
   }
   // A parent without a plan merges in blocked-by order: every blocker of each linked item must be closed.

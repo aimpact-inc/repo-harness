@@ -18,7 +18,6 @@ import {
 } from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
-import { evaluateReapSeat } from '../../src/core/board/attention-inbox/reap';
 import { REVIEW_SEATS } from '../../src/core/board/seats-dispatch/desk';
 
 const roots: string[] = [];

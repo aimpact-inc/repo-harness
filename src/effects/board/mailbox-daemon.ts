@@ -5,9 +5,8 @@ import { startPmProcessing, type SupervisorPmExecutor } from './pm-processing';
 import { startMailboxService, type MailboxServiceOptions, type StartedMailboxService } from './mailbox-service';
 import type { MailboxWakeDispatcherOptions } from './mailbox-wake-dispatcher';
 import {
-  createBoardSupervisor, type SupervisorParentObservation, type SupervisorCapacity, type SupervisorWatch, type SupervisorWindow,
+  createBoardSupervisor, type SupervisorParentObservation, type SupervisorWatch, type SupervisorWindow,
 } from './supervisor';
-import type { SupervisorClock } from './supervisor-clock';
 import { assertSupervisorLauncher } from './supervisor-start';
 import { admitAttentionWatch, selectSupervisorWatch, supervisorEnvironment, type WatchSelection } from './supervisor-watch';
 
@@ -36,12 +35,10 @@ function daemonOptions(argv: readonly string[]): MailboxServiceOptions<BbsCache>
 
 export interface SupervisorBoardOptions {
   readonly initial?: WatchSelection;
-  readonly compose: {
-    (watch: SupervisorWatch, service: StartedMailboxService, env: NodeJS.ProcessEnv, signal: AbortSignal,
-      slots: ExecutionSlotReader, observe: (entry: SupervisorParentObservation) => void): SupervisorWindow;
-    createCapacity?(input: { env: NodeJS.ProcessEnv; service: StartedMailboxService }): SupervisorCapacity;
-    createClock?(input: { env: NodeJS.ProcessEnv }): SupervisorClock;
-  };
+  readonly compose: (
+    watch: SupervisorWatch, service: StartedMailboxService, env: NodeJS.ProcessEnv, signal: AbortSignal,
+    slots: ExecutionSlotReader, observe: (entry: SupervisorParentObservation) => void,
+  ) => SupervisorWindow;
 }
 
 /** The composition root supplies the actual optional PM executor, never a fake default. */
@@ -115,7 +112,6 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
       (scope, signal, slots, observe) => board.compose(scope, service, { ...local }, signal, slots, observe),
       {
         env: local, cache, readBbsCounts: id => service.readBbsCounts(id),
-        capacity: board.compose.createCapacity?.({ env: local, service }), clock: board.compose.createClock?.({ env: local }),
         observePmWork:pmBackground?.wakeBoard?async(...args)=>{const claims=await service.newPmWorkClaims(...args);if(claims.length)pmBackground?.wakeBoard?.(args[0],claims);}:undefined,
         legacyPmAutomationAllowed: service.legacyPmAutomationAllowed,
       },

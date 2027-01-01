@@ -53,7 +53,7 @@ export function decodeBoard(value: unknown): BoardV1 {
   if (board.execution?.status === 'observed') checkSeatTerminals(board.execution.terminals);
   validateBoardEnvelope(board);
   validateBoardItems(board.items ?? []);
-  validateBoardPullRequests(board.pull_requests ?? [], board.autopilot !== undefined);
+  validateBoardPullRequests(board.pull_requests ?? []);
   return board as BoardV1;
 }
 
@@ -91,7 +91,7 @@ export function linkedPullRequests(parent: BoardParentReadV1, reads: readonly Bo
 
 export function projectBoard(input: BoardInputV1): BoardV1 {
   const repository = input.parent.repository.name_with_owner;
-  const { autopilot, pullRequests, items, daily } = projectBoardCollections(
+  const { pullRequests, items, daily } = projectBoardCollections(
     input, linkedPullRequests(input.parent, input.pull_requests), read => bodyLinks(repository, read.body),
   );
   const parent = input.parent.parent;
@@ -118,8 +118,6 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
     seat_liveness: input.seat_liveness,
     daily_run: daily,
     tooling: input.tooling,
-    ...(autopilot === undefined ? {} : { autopilot }),
-    ...(input.autopilot_external_blockers === undefined ? {} : { autopilot_external_blockers: input.autopilot_external_blockers }),
     ...(decisions.length === 0 ? {} : { decisions }),
     ...(input.review_i3_paths === undefined ? {} : { review_i3_paths: input.review_i3_paths }),
     ...(input.generated_artifact_paths === undefined || input.generated_artifact_paths.length === 0 ? {} : { generated_artifact_paths: input.generated_artifact_paths }),

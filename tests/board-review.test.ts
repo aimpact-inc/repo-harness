@@ -107,19 +107,16 @@ test('a Medium head prefers another family when available but unknown writer fam
   expect(medium('deepseek')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper' }] });
   expect(medium('openai')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'reviewer' }] });
   expect(medium(null)[0]).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper' }] });
-  const autopilot = { low_tier_skip: true };
   const mediumAuto = (writer_family: BoardPullRequestV1['writer_family'], comments = page(), head = SHA) =>
-    planReview({ board: { ...board([pr(1, { tier: 'medium', writer_family, head_sha: head })]), autopilot }, comments: new Map([[1, comments]]), gatekeeper: GATEKEEPER });
+    planReview({ board: board([pr(1, { tier: 'medium', writer_family, head_sha: head })]), comments: new Map([[1, comments]]), gatekeeper: GATEKEEPER });
   expect(mediumAuto('anthropic')[0]).toMatchObject({ action: 'start', tier: 'medium', round: 1, seats: [{ seat: 'gatekeeper', delta_from: null }] });
   expect(mediumAuto('openai')[0]).toMatchObject({ action: 'start', tier: 'medium', round: 1, seats: [{ seat: 'reviewer', delta_from: null }] });
-  // Medium fix and conflict heads under auto-pilot start one cross-family seat with delta_from on the earlier reviewed head.
   expect(mediumAuto('anthropic', page(marker(OLD), record(OLD, undefined, 'FAIL', 'gatekeeper')))[0])
     .toMatchObject({ action: 'start', tier: 'medium', round: 2, seats: [{ seat: 'gatekeeper', delta_from: OLD }] });
   expect(mediumAuto('anthropic', page(marker(OLD), record(OLD, undefined, 'PASS', 'gatekeeper')))[0])
     .toMatchObject({ action: 'start', tier: 'medium', round: 2, seats: [{ seat: 'gatekeeper', delta_from: OLD }] });
-  // Under auto-pilot only a dual head takes both seats; an unknown tier takes one cross-family seat.
-  expect(seatsOf(planReview({ board: { ...board([pr(1, { tier: 'high', writer_family: 'anthropic', second_review: 'pending' })]), autopilot }, comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
-  expect(seatsOf(planReview({ board: { ...board([pr(1, { tier: null, writer_family: 'anthropic' })]), autopilot }, comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper']);
+  expect(seatsOf(planReview({ board: board([pr(1, { tier: 'high', writer_family: 'anthropic', second_review: 'pending' })]), comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
+  expect(seatsOf(planReview({ board: board([pr(1, { tier: null, writer_family: 'anthropic' })]), comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper']);
 });
 
 test('a pull request that links a plan-held issue is skipped; the others still start', () => {
@@ -644,12 +641,12 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(view(FIX, [...failThenPass, ['claude', FIX, 2, 'PASS']], { fixDelta: ['src/a.ts', 'src/other.ts'] })).toEqual(['pass', 'recorded', 'accepted']);
   expect(view(FIX, [...failThenPass, ['claude', FIX, 2, 'PASS']], { fixDelta: ['src/a.ts', 'src/effects/board/closeout.ts'] })).toEqual(['none', 'recorded', 'not_accepted']);
   const fixed = read(FIX, [...failThenPass, ['claude', FIX, 2, 'PASS']]);
-  const dual = reviewRule(fixed, 'high', true, { low_tier_skip: true });
+  const dual = reviewRule(fixed, 'high', true);
   expect(dual).toBe('dual');
   expect(acceptance(reviewForRule(fixed, dual), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
   const highCarryPending = read(FIX, passThenFail);
   const highDualPr = pr(1, { head_sha: FIX, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(highCarryPending, false), second_review: secondReview(reviewForRule(highCarryPending, 'dual')) });
-  expect(seatsOf(planReview({ board: { ...board([highDualPr]), autopilot: { low_tier_skip: true } }, comments: new Map([[1, highCarryPending.comments]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
+  expect(seatsOf(planReview({ board: board([highDualPr]), comments: new Map([[1, highCarryPending.comments]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
   // Under auto-pilot, Medium keeps rule 'medium' and carries round-1 PASS only when the fix delta is observed and touches no I1/I2 path.
   const mediumRead = (rows: readonly Row[], failFindings: ReviewPublishReceipt['findings'] = [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run it.', evidence: 'Broken.', fix: 'Fix it.' }]) => {
     const comments = rows.flatMap(([harness, subject, round, verdict, claimed = true, model_relation = 'different-family'], at) => {
@@ -663,7 +660,7 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
     return { state: 'open', head_sha: FIX, comments: page(...comments) } as unknown as BoardPullRequestReadV1;
   };
   const mediumFixed = mediumRead([['claude', OLD, 1, 'FAIL', true, 'same-family'], ['pi', OLD, 1, 'PASS', true, 'different-family'], ['claude', FIX, 2, 'PASS', true, 'same-family']]);
-  const mediumRule = reviewRule(mediumFixed, 'medium', false, { low_tier_skip: true });
+  const mediumRule = reviewRule(mediumFixed, 'medium', false);
   expect(mediumRule).toBe('medium');
   expect(reviewForRule(mediumFixed, 'medium')).toMatchObject({ rule: 'medium', singleReviewInsufficient: true });
   expect(secondReview(reviewForRule(mediumFixed, 'medium', ['src/a.ts']))).toBe('not_required');
@@ -673,11 +670,9 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts', 'src/effects/evidence/secret-env.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(mediumFixed, mediumRule, null), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(mediumFixed, mediumRule), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
-  expect(reviewRule(fixed, 'low', false, { low_tier_skip: true })).toBe('none');
   expect(reviewRule(fixed, 'low', false)).toBe('none');
-  // Two reviews only on a dual head (#3885): High and unknown tiers, and Low with low_tier_skip explicitly disabled, take the Medium rule.
-  expect(reviewRule(fixed, 'low', false, { low_tier_skip: false })).toBe('medium');
-  expect([reviewRule(fixed, 'high', false), reviewRule(fixed, null, false), reviewRule(fixed, 'high', false, { low_tier_skip: true })]).toEqual(['medium', 'medium', 'medium']);
+  // Two reviews only on a dual head (#3885): High and unknown tiers take the Medium rule.
+  expect([reviewRule(fixed, 'high', false), reviewRule(fixed, null, false)]).toEqual(['medium', 'medium']);
   expect(reviewRule(fixed, 'low', true)).toBe('dual');
   // Low acceptance accepts on green CI without verified prose or explicit tier:low, and never accepts on unresolved FAIL or truncated comments.
   const greenLowCheck = { status: 'success' as const, completed_at: '2026-11-18T12:00:00Z', contexts: [{ name: 'Required / CI', status: 'success' as const }] };
@@ -690,14 +685,12 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(acceptance(reviewForRule(truncatedLowRead, 'none'), greenLowCheck, ['low'])).toMatchObject({ status: 'unknown', reason: 'comments_truncated' });
   // reviewGateSkip and planReview never short-circuit tier_low when review_fail !== null, dual_review === true, or low_tier_skip === false.
   const tierLowAccepted = { status: 'accepted' as const, via: 'tier_low' as const, accepted_at: '2026-11-18T12:00:00Z', evidence_url: 'https://github.com/example/repo/pull/1' };
-  for (const [override, autopilotCfg] of [
-    [{ tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted, review_fail: { url: 'https://example.test/fail', recorded_at: '2026-11-18T12:01:00Z' } }, undefined],
-    [{ tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted, review_fail: { url: 'https://example.test/fail', recorded_at: '2026-11-18T12:01:00Z' } }, { low_tier_skip: true }],
-    [{ tier: 'low' as const, dual_review: true, second_review: 'pending' as const, writer_family: 'anthropic' as const, acceptance: tierLowAccepted }, { low_tier_skip: true }],
-    [{ tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted }, { low_tier_skip: false }],
+  for (const override of [
+    { tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted, review_fail: { url: 'https://example.test/fail', recorded_at: '2026-11-18T12:01:00Z' } },
+    { tier: 'low' as const, dual_review: true, second_review: 'pending' as const, writer_family: 'anthropic' as const, acceptance: tierLowAccepted },
   ] as const) {
     const candidate = pr(1, override);
-    const b = { ...board([candidate]), ...(autopilotCfg === undefined ? {} : { autopilot: autopilotCfg }) };
+    const b = board([candidate]);
     expect(reviewGateSkip(b, candidate)).toBeNull();
     expect(planReview({ board: b, comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0]).toMatchObject({ action: 'start' });
   }
@@ -733,10 +726,10 @@ test('Medium carry needs an observed delta off I1/I2 paths and routes carried fi
     ...makePair('gatekeeper', 'codex', models.codex, OLD, 1, 'PASS', 'different-family', [], 1),
     ...makePair('reviewer', 'claude', models.claude, OLD, 1, 'FAIL', 'same-family', p1AndP2, 2),
   );
-  // Confined fix routes to reviewer (even though reviewer === writer_family) with delta_from: OLD, both with auto-pilot ON and OFF.
-  for (const autopilot of [undefined, { low_tier_skip: true }] as const) {
+  // Confined fix routes to reviewer (even though reviewer === writer_family) with delta_from: OLD.
+  {
     const [confinedStart] = planReview({
-      board: { ...board([pr(1, { tier: 'medium', writer_family: 'anthropic', gatekeeper_review: 'pass', carried_fix_confined: true })]), ...(autopilot ? { autopilot } : {}) },
+      board: board([pr(1, { tier: 'medium', writer_family: 'anthropic', gatekeeper_review: 'pass', carried_fix_confined: true })]),
       comments: new Map([[1, orientAPending]]),
       gatekeeper: gkConfig,
       reviewer: claudeReviewer,
@@ -747,7 +740,7 @@ test('Medium carry needs an observed delta off I1/I2 paths and routes carried fi
     });
     // Unconfined fix falls back to standard cross-family gatekeeper delta review.
     const [unconfinedStart] = planReview({
-      board: { ...board([pr(1, { tier: 'medium', writer_family: 'anthropic', gatekeeper_review: 'none', carried_fix_confined: false })]), ...(autopilot ? { autopilot } : {}) },
+      board: board([pr(1, { tier: 'medium', writer_family: 'anthropic', gatekeeper_review: 'none', carried_fix_confined: false })]),
       comments: new Map([[1, orientAPending]]),
       gatekeeper: gkConfig,
       reviewer: claudeReviewer,
@@ -774,7 +767,7 @@ test('Medium carry needs an observed delta off I1/I2 paths and routes carried fi
     ...makePair('gatekeeper', 'codex', models.codex, OLD, 1, 'FAIL', 'same-family', [p1AndP2[0]!], 21),
   );
   const [orientBConfined] = planReview({
-    board: { ...board([pr(1, { tier: 'medium', writer_family: 'openai', carried_fix_confined: true })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { tier: 'medium', writer_family: 'openai', carried_fix_confined: true })]),
     comments: new Map([[1, orientBPending]]),
     gatekeeper: gkConfig,
     reviewer: deepseekReviewer,
@@ -784,7 +777,7 @@ test('Medium carry needs an observed delta off I1/I2 paths and routes carried fi
     seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }],
   });
   const [orientBUnconfined] = planReview({
-    board: { ...board([pr(1, { tier: 'medium', writer_family: 'openai', carried_fix_confined: false })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { tier: 'medium', writer_family: 'openai', carried_fix_confined: false })]),
     comments: new Map([[1, orientBPending]]),
     gatekeeper: gkConfig,
     reviewer: deepseekReviewer,
@@ -2067,7 +2060,7 @@ else if (args[0] === 'app-server') for await (const line of console) {
     const ready = board([pr(1, { head_ref: 'feat/1', head_sha: head, base_sha: head, tier: 'medium', dual_review: false, writer_family: 'anthropic', closes: [10] })]);
     const source = (path: string) => JSON.stringify(join(import.meta.dir, '../src', path));
     const supervisor = Bun.spawn([process.execPath, '-e', `
-const { reviewRunner } = await import(${source('cli/commands/board/attention-inbox.ts')});
+const { reviewRunner } = await import(${source('cli/commands/board/supervisor.ts')});
 const { withReviewLock } = await import(${source('effects/board/acceptance-gate/review.ts')});
 const { startMailboxService } = await import(${source('effects/board/mailbox-service.ts')});
 const { supervisorEnvironment } = await import(${source('effects/board/supervisor-watch.ts')});
@@ -2152,7 +2145,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   expect(secondReview(reviewForRule(directReadPending, 'dual', ['src/b.ts', 'tests/b.test.ts']))).toBe('pending');
   expect(gatekeeperReview(directReadPending, confinedCarriedPasses(carriedPassContext(directReadPending), ['src/b.ts', 'tests/b.test.ts']))).toBe('pass');
   const [directStart] = planReview({
-    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'pass', second_review: 'pending', carried_fix_confined: true, round3_fix_confined: true })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'pass', second_review: 'pending', carried_fix_confined: true, round3_fix_confined: true })]),
     comments: new Map([[1, directR2Pending]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
@@ -2236,7 +2229,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   expect(acceptance(reviewForRule(i1Read, 'dual', ['src/effects/evidence/secret-env.ts']), check, ['high']).status).toBe('not_accepted');
   expect(secondReview(reviewForRule(i1Read, 'dual', ['src/effects/evidence/secret-env.ts']))).toBe('recorded'); // reviewer recorded R2, gatekeeper missing
   const [i1Start] = planReview({
-    board: { ...board([pr(1, { head_sha: SHA2, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { head_sha: SHA2, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false })]),
     comments: new Map([[1, page(...mkPair('gatekeeper', 'codex', models.codex, SHA1, 1, 'PASS', 'different-family', [], 23), ...mkPair('reviewer', 'claude', models.claude, SHA1, 1, 'FAIL', 'same-family', fI1, 24))]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
@@ -2296,14 +2289,14 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   expect(acceptance(reviewForRule(manualBothR3Pass, 'medium', ['src/b.ts', 'src/effects/evidence/secret-env.ts']), check, ['high']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(manualBothR3Pass, 'medium', null), check, ['high']).status).toBe('not_accepted');
   const [unconfinedR3Skip] = planReview({
-    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_dual_eligible: false })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_dual_eligible: false })]),
     comments: new Map([[1, directR2Pending]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
   });
   expect(unconfinedR3Skip).toMatchObject({ pr: 1, action: 'skip', reason: 'review_round_cap' });
   const [dualR3Start] = planReview({
-    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'openai', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_fix_confined: false, round3_dual_eligible: true })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'openai', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_fix_confined: false, round3_dual_eligible: true })]),
     comments: new Map([[1, directR2Pending]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
@@ -2553,7 +2546,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   expect(round3FixCheckContext(r3ComplexRead)).toMatchObject({ source_sha: SHA2, target_sha: SHA3 });
   expect(isRound3FixCheckConfined(round3FixCheckContext(r3ComplexRead), ['src/b.ts'])).toBe(true);
   expect(planReview({
-    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'pass', second_review: 'pending', carried_fix_confined: true, round3_fix_confined: true })]), autopilot: { low_tier_skip: true } },
+    board: board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'pass', second_review: 'pending', carried_fix_confined: true, round3_fix_confined: true })]),
     comments: new Map([[1, r2ComplexFailComments]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
