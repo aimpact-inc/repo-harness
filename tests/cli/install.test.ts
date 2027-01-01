@@ -190,16 +190,15 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
   });
 }, 30_000);
 
-test.skipIf(process.platform === 'win32')('Antigravity fresh install leaves user-owned Waza skills untouched and rh update --target antigravity releases recorded Waza skill ownership without deleting links', () => {
-  withTempHome('rh-antigravity-waza-release', (home) => {
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: path.join(home, '.bun') };
+test.skipIf(process.platform === 'win32')('Antigravity fresh install leaves user-owned skills untouched', () => {
+  withTempHome('rh-antigravity-user-skills', (home) => {
     const config = path.join(home, '.gemini', 'config');
     const skills = path.join(config, 'skills');
     const userThink = path.join(skills, 'think');
     fs.mkdirSync(userThink, { recursive: true });
     fs.writeFileSync(path.join(userThink, 'SKILL.md'), '# User think skill\n');
 
-    // Fresh install succeeds without colliding with or modifying user-managed Waza skills.
+    // Fresh install succeeds without colliding with or modifying user-managed skills.
     const install = antigravityCli(home, ['install', '--target', 'antigravity']);
     expect(install.status, install.stdout + install.stderr).toBe(0);
     expect(fs.readFileSync(path.join(userThink, 'SKILL.md'), 'utf8')).toBe('# User think skill\n');
@@ -209,33 +208,6 @@ test.skipIf(process.platform === 'win32')('Antigravity fresh install leaves user
     for (const skill of ['hunt', 'check', 'health']) {
       expect(fs.lstatSync(path.join(skills, skill), { throwIfNoEntry: false })).toBeUndefined();
     }
-
-    // Seed rh-recorded Antigravity Waza skill symlinks, preview with --dry-run, then release via rh update --target antigravity.
-    const stagedHunt = path.join(home, '.agents', 'skills', 'hunt');
-    fs.mkdirSync(stagedHunt, { recursive: true });
-    fs.writeFileSync(path.join(stagedHunt, 'SKILL.md'), '# Staged hunt\n');
-    const agyHunt = path.join(skills, 'hunt');
-    openHostConfigGate({ env }).writePaths([{ path: agyHunt, owner: 'core', entry: { type: 'symlink', target: stagedHunt } }]);
-    expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeDefined();
-
-    const dryRun = antigravityCli(home, ['update', '--target', 'antigravity', '--dry-run', '--json']);
-    expect(dryRun.status, dryRun.stdout + dryRun.stderr).toBe(0);
-    const preview = JSON.parse(dryRun.stdout).host_config;
-    expect(preview.items.filter((item: { path: string }) => item.path === agyHunt)).toEqual([{ path: agyHunt, selector: 'waza-skill', action: 'record' }]);
-    expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeDefined();
-
-    const update = antigravityCli(home, ['update', '--target', 'antigravity']);
-    expect(update.status, update.stdout + update.stderr).toBe(0);
-    expect(update.stdout).toContain(`[antigravity] released ${agyHunt}`);
-    expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeUndefined();
-    expect(fs.readlinkSync(agyHunt)).toBe(stagedHunt);
-    expect(fs.readFileSync(path.join(stagedHunt, 'SKILL.md'), 'utf8')).toBe('# Staged hunt\n');
-
-    // Second update is a no-op for Waza and keeps the user's symlink intact.
-    const second = antigravityCli(home, ['update', '--target', 'antigravity']);
-    expect(second.status, second.stdout + second.stderr).toBe(0);
-    expect(second.stdout).not.toContain(`released ${agyHunt}`);
-    expect(fs.readlinkSync(agyHunt)).toBe(stagedHunt);
   });
 }, 30_000);
 
@@ -302,28 +274,14 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
     // Agent records alone must not trigger Antigravity opt-in or false antigravity-skills doctor failures.
     expect(hasRecordedAntigravityState(env)).toBe(false);
     expect(checkAntigravitySkills(env)).toMatchObject({ id: 'antigravity-skills', status: 'na' });
-    // Unmarked recorded Antigravity host fails closed on both --dry-run and apply before writing anything.
-    for (const args of [[...targeted, '--dry-run', '--json'], targeted] as const) {
-      const gated = antigravityCli(home, args);
-      expect(gated.status, gated.stdout + gated.stderr).not.toBe(0);
-      expect(gated.stdout + gated.stderr).toContain('fresh install in a clean host environment is required');
-      expect(gated.stdout + gated.stderr).not.toContain('repo-harness@0.40.2');
-      expect(fs.readFileSync(agentFile, 'utf8')).toBe(agentContent);
-      expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toEqual(recordedAgent);
-    }
-
   });
 
   withTempHome('rh-antigravity-supported-seat-agents', (home) => {
-    // Get a current retirement marker from the real fresh install path.
     // Uninstall adapters first so the legacy seat record alone is in scope.
     const installed = antigravityCli(home, ['install', '--target', 'antigravity']);
     expect(installed.status, installed.stdout + installed.stderr).toBe(0);
-    const marker = readLedger(hostConfigPaths({ HOME: home })).codegraph_retired?.antigravity;
-    expect(marker?.release).toBe(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version);
     const uninstalled = antigravityCli(home, ['uninstall', '--target', 'antigravity']);
     expect(uninstalled.status, uninstalled.stdout + uninstalled.stderr).toBe(0);
-    expect(readLedger(hostConfigPaths({ HOME: home })).codegraph_retired?.antigravity).toEqual(marker);
 
     const configRoot = path.join(home, '.gemini', 'config');
     // Uninstall may retain a now-unmanaged host config file. It must not be
@@ -978,11 +936,10 @@ describe('install command (Phase 1B)', () => {
         const run = (...extra: string[]) => spawnSync(process.execPath, [CLI, ...args, '--dry-run', ...extra], { cwd: home, encoding: 'utf-8', env });
         const json = run('--json');
         expect(json.status, json.stderr).toBe(0);
-        expect(JSON.parse(json.stdout)).toMatchObject({ removed_plugin_skills: [liveKey], released_pi_packages: [{ source: provider, command: `pi remove ${provider}` }] });
+        expect(JSON.parse(json.stdout)).toMatchObject({ removed_plugin_skills: [liveKey] });
         const text = run();
         expect(text.status, text.stderr).toBe(0);
         expect(text.stdout).toContain(`would remove the skill of a removed plugin: ${liveKey}`);
-        expect(text.stdout).toContain(`run: pi remove ${provider}`);
         for (const link of [edited, absent]) expect(text.stdout).not.toContain(path.basename(link));
         expect(fs.readlinkSync(live)).toBe(path.join(home, 'packages', names[0]));
         expect(fs.readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);
@@ -994,10 +951,9 @@ describe('install command (Phase 1B)', () => {
         if (action === 'edited') fs.writeFileSync(settings, JSON.stringify({ packages: [provider] }).replace('npm:', 'npm\\u003a'));
         const json = preview('--json');
         expect(json.status, json.stderr).toBe(0);
-        expect(JSON.parse(json.stdout)).toMatchObject({ released_pi_packages: [], switched_pi_packages: [{ source: provider, action }] });
+        expect(JSON.parse(json.stdout)).toMatchObject({ switched_pi_packages: [{ source: provider, action }] });
         const text = preview();
         expect(text.stdout).toContain(line);
-        expect(text.stdout).not.toContain('pi remove');
       }
     });
   }, 30_000);

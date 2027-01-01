@@ -7,9 +7,8 @@ import { randomBytes } from 'crypto';
 import { existsSync, lstatSync } from 'fs';
 import { createInterface } from 'readline/promises';
 import { assertOverridesCarried, formatHostConfigPreview, previewHostConfig, previewRuntimeBlocks, resolveOverrides } from './commands/install';
-import { formatRetiredPiProviderPreview, planPiPackage, planRetiredPiProvider } from './installer/pi-package';
+import { planPiPackage } from './installer/pi-package';
 import { retireClaudeHookAdapters } from './installer/install-profile';
-import { assertCodegraphRetirementGate, freshCodegraphHosts, recordFreshHostCodegraphMarkers, recordMarkersBeforeSetup, recordedCodegraphRetirementHosts, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
 import { prepareHostState, withHostStateLock } from './installer/host-state';
 import { adoptReleasedHooks } from './installer/released-hook-adoption';
 import { requireHome } from '../effects/repo-harness-home';
@@ -22,9 +21,7 @@ import { sha256Prefixed } from '../core/evidence/sha256';
 import { windowsProtectedHelperConfigPath } from '../effects/runtime/protected-helper-platform';
 import { providerSkillLock } from '../effects/host-skill-roots';
 import { withHostConfigFileTransaction } from '../effects/host-config/transaction-files';
-import type { CodegraphRetirementHost } from '../core/host-config/types';
-import { hostConfigPaths, readLedger } from '../effects/host-config/store';
-import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, formatPiPackageSwitchPreview, formatRetiredPluginSkillPreview, planPiPackageSwitch, planSkillSync, previewRetiredPluginSkills, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, withHostConfigTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
+import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, formatPiPackageSwitchPreview, formatRetiredPluginSkillPreview, planPiPackageSwitch, planSkillSync, previewRetiredPluginSkills, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, parseInstallProfile, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
@@ -117,17 +114,6 @@ interface TransactionSelection {
   readonly record: readonly PluginId[];
 }
 
-/**
- * The hook adoption commits on its own, so its records stay after a rollback. Commit the CodeGraph markers of the fresh
- * hosts that it recorded: the gate of the next run refuses a recorded host without a marker.
- */
-function adoptHooksOfFreshHosts(env: NodeJS.ProcessEnv, freshHosts: readonly CodegraphRetirementHost[], runtimeLock: RuntimeTransactionContext): void {
-  adoptReleasedHooks(env);
-  const paths = hostConfigPaths(env);
-  if (recordedCodegraphRetirementHosts(env, paths, readLedger(paths), freshHosts).length === 0) return;
-  withHostConfigTransaction(env, undefined, () => recordFreshHostCodegraphMarkers(env, freshHosts), undefined, { runtimeLock, snapshotPaths: [paths.ledger] });
-}
-
 export function runTransactionalSelectionProjection(
   selected: TransactionSelection,
   options: GlobalRuntimeOptions,
@@ -141,17 +127,13 @@ export function runTransactionalSelectionProjection(
     const profile = options.profile ?? readInstallState(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The preparation and the hook adoption commit on their own before the snapshot, so a rollback keeps them.
-    const gateHosts = runtimeCodegraphGateHosts(options.target ?? 'both');
-    assertCodegraphRetirementGate(transactionEnv, gateHosts, { profile });
-    const freshHosts = freshCodegraphHosts(transactionEnv, gateHosts);
     prepareHostState(transactionEnv);
-    if (profile === 'local' && options.hostAdapters !== false) adoptHooksOfFreshHosts(transactionEnv, freshHosts, lock);
+    if (profile === 'local' && options.hostAdapters !== false) adoptReleasedHooks(transactionEnv);
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
     const rollback = (cause: unknown) => rollbackRuntimeTransaction(transaction, cause);
     let result: GlobalRuntimeResult;
     try {
       withHostConfigFileTransaction(transaction.backup_root, () => {
-        recordMarkersBeforeSetup(transactionEnv, freshHosts);
         prepareInstallSelectionSwitch(selected.record, transactionEnv, transaction.backup_root, profile);
       });
       if (plugins.includes('architecture')) registerArchitecturePlugin();
@@ -244,9 +226,6 @@ export function runTransactionalRuntimeRefresh(
     const profile = options.profile ?? readInstallState(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The preparation and the hook adoption commit on their own before the snapshot, so a rollback keeps them.
-    const gateHosts = runtimeCodegraphGateHosts(options.target ?? 'both');
-    assertCodegraphRetirementGate(transactionEnv, gateHosts, { profile });
-    const freshHosts = freshCodegraphHosts(transactionEnv, gateHosts);
     prepareHostState(transactionEnv);
     let plugins: readonly PluginId[];
     // Null when the caller passes its own plugin set; then the recorded state does not change.
@@ -262,7 +241,7 @@ export function runTransactionalRuntimeRefresh(
     }
     assertArchitecturePolicySelection(options.cwd ?? process.cwd(), plugins, transactionEnv);
     preflight?.(transactionEnv, plugins);
-    if (profile === 'local' && options.hostAdapters !== false) adoptHooksOfFreshHosts(transactionEnv, freshHosts, lock);
+    if (profile === 'local' && options.hostAdapters !== false) adoptReleasedHooks(transactionEnv);
     if (plugins.includes('architecture')) registerArchitecturePlugin();
     const retirement = options.updateMode ? planAntigravitySeatAgentUpdate(options.target ?? 'both', transactionEnv) : undefined;
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
@@ -270,10 +249,9 @@ export function runTransactionalRuntimeRefresh(
     let cleanup: (() => void) | undefined;
     try {
       cleanup = retirement && applyAntigravitySeatAgentRetirement(retirement, transactionEnv, transaction.backup_root);
-      result = withHostConfigFileTransaction(transaction.backup_root, () => {
-        recordMarkersBeforeSetup(transactionEnv, freshHosts);
-        return setup({ ...options, profile, plugins, runtimeLock: lock, transaction: transaction.backup_root, candidateHandoff: candidateHandoffContext(transaction, lock) });
-      });
+      result = withHostConfigFileTransaction(transaction.backup_root, () => (
+        setup({ ...options, profile, plugins, runtimeLock: lock, transaction: transaction.backup_root, candidateHandoff: candidateHandoffContext(transaction, lock) })
+      ));
     } catch (error) {
       rollbackRuntimeTransaction(transaction, error);
       throw error;
@@ -349,7 +327,6 @@ export async function runGlobalRuntimeBootstrap(
   const target = assertTarget(rawOpts.target, 'install');
   const current = readInstallState(process.env);
   const profile = rawOpts.profile === undefined ? current?.profile ?? 'local' : parseInstallProfile(rawOpts.profile);
-  assertCodegraphRetirementGate(process.env, runtimeCodegraphGateHosts(target), { profile });
   const hostAdapters = profile === 'cloud' || rawOpts.hooks === false ? null : target;
   const overrides = resolveOverrides(rawOpts.override ?? [], process.env);
   assertOverridesCarried(hostAdapters, overrides, process.env);
@@ -368,14 +345,13 @@ export async function runGlobalRuntimeBootstrap(
     const retiredPluginSkills = previewRetiredPluginSkills(process.env);
     // On an installed host the plugin switch runs first, so it decides on the recorded Pi entries, not the retirement.
     const piSwitch = current === null ? [] : planPiPackageSwitch(record, process.env);
-    const retiredPiProvider = piSwitch.length ? [] : planRetiredPiProvider(process.env);
     const removedDanglingSkillLinks = [...new Set([...fromSync, ...retiredPluginSkills])]
       .filter(path => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && !existsSync(path));
     const adapters = previewHostConfig(hostAdapters, overrides, process.env);
     const blocks = previewRuntimeBlocks(target, plugins.includes('pi'), process.env, false,
       rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage));
     const hostConfig = { ...adapters, items: [...(cloudRetirement?.items ?? adapters.items), ...blocks] };
-    if (rawOpts.json === true) console.log(JSON.stringify({ ...plan, profile, removedDanglingSkillLinks, removed_plugin_skills: retiredPluginSkills, released_pi_packages: retiredPiProvider, switched_pi_packages: piSwitch.map(({ source, action }) => ({ source, action })), host_config: hostConfig }, null, 2));
+    if (rawOpts.json === true) console.log(JSON.stringify({ ...plan, profile, removedDanglingSkillLinks, removed_plugin_skills: retiredPluginSkills, switched_pi_packages: piSwitch.map(({ source, action }) => ({ source, action })), host_config: hostConfig }, null, 2));
     else {
       console.log(`[profile] ${profile}`);
       console.log(`[plugins] selection=${selectionLabel(selection)}`);
@@ -386,7 +362,7 @@ export async function runGlobalRuntimeBootstrap(
       for (const line of selectionLines(resolved)) console.log(line);
       for (const link of removedDanglingSkillLinks) console.log(`[sync-installed] would remove dangling skill symlink: ${link}`);
       for (const line of formatRetiredPluginSkillPreview(retiredPluginSkills.filter(path => !removedDanglingSkillLinks.includes(path)))) console.log(line);
-      for (const line of [...formatPiPackageSwitchPreview(piSwitch), ...formatRetiredPiProviderPreview(retiredPiProvider)]) console.log(line);
+      for (const line of formatPiPackageSwitchPreview(piSwitch)) console.log(line);
       for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
     }
     process.exit(0);
