@@ -89,6 +89,26 @@ async function startService(site: string, root: string, home: string, path = pro
   return child;
 }
 
+/** READY means the service is running, not that an async slot waiter has spawned its child.
+ * Wait for the actual live child and persisted registry before taking the SIGKILL snapshot. */
+async function waitForRegisteredGroup(service: ChildProcess, home: string, groups: Set<number>): Promise<ProcessRow[]> {
+  const deadline = Date.now() + 5_000;
+  while (true) {
+    const rows = processTable();
+    for (const row of rows) {
+      if (row.ppid === service.pid && row.pgid === row.pid) groups.add(row.pgid);
+    }
+    if (groups.size > 1 || (groups.size === 1 && [...groups].every(pgid =>
+      rows.some(row => row.pid === pgid && row.ppid === service.pid && row.pgid === pgid)
+      && existsSync(join(home, 'process-groups', `${service.pid}-${pgid}.json`))
+    ))) return rows;
+    if (Date.now() >= deadline || service.exitCode !== null || service.signalCode !== null) {
+      throw new Error(`Service ${service.pid} never registered one live detached child before SIGKILL\n${formatRows(rows.filter(row => row.pid === service.pid || row.ppid === service.pid))}`);
+    }
+    await Bun.sleep(20);
+  }
+}
+
 async function killService(child: ChildProcess): Promise<void> {
   const exit = exited(child);
   child.kill('SIGKILL');
@@ -171,11 +191,11 @@ describe('detached process group registry', () => {
       const fixture = registerFixture(root, site);
       const groups = new Set<number>();
       let restarted: ChildProcess | null = null;
+      let started: ChildProcess | null = null;
       try {
-        const service = await startService(site, root, fixture.home);
+        const service = started = await startService(site, root, fixture.home);
         if (fixture.opened) await fixture.opened;
-        const before = processTable();
-        for (const row of before) if (row.ppid === service.pid && row.pgid === row.pid) groups.add(row.pgid);
+        const before = await waitForRegisteredGroup(service, fixture.home, groups);
         expect(groups.size).toBe(1);
         const [pgid] = [...groups];
         const owned = (rows: readonly ProcessRow[]) => rows.filter((row) => row.pgid === pgid || row.pid === service.pid);
@@ -197,6 +217,7 @@ describe('detached process group registry', () => {
         expect(existsSync(record)).toBe(false);
       } finally {
         if (restarted) await killService(restarted);
+        if (started) await killService(started);
         for (const pgid of groups) try { process.kill(-pgid, 'SIGKILL'); } catch { /* reaped */ }
         fixture.writer?.kill('SIGKILL');
         rmSync(root, { recursive: true, force: true });

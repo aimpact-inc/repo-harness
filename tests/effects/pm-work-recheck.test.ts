@@ -2,19 +2,20 @@ import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MailboxStore, type PmInputScope } from '../../src/effects/board/mailbox-store';
 import { runOperatorWrite } from '../../src/effects/operator/write-run';
-import { pmToolTarget } from '../../src/effects/operator/pm-tool-audit';
+import { pmToolTarget, priorDispatchIssueCandidates, readPmToolEffects } from '../../src/effects/operator/pm-tool-audit';
 import { readPmCanonicalWork } from '../../src/effects/operator/pm-work-source';
 import type { VerifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
 import { comparePmWorkFact, recheckPmWorkFact, readCurrentPmWorkFacts } from '../../src/effects/operator/pm-work-recheck';
 import { pmCheckEvidence } from '../../src/core/board/pm-work-observation';
 import type { PmWorkInput } from '../../src/core/board/mailbox';
 import type { BoardPullRequestReadV1 } from '../../src/core/board/source';
-import { readFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { boardRestPullFixture } from '../helpers/board-rest-fixture';
 import { installProfileStatePath } from '../../src/effects/host-config/install-state';
 import { readPullRequestsWithRunner } from '../../src/effects/board/board-snapshot/collect-pull-requests';
+import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { requiredCheck } from '../../src/core/board/acceptance-gate/review-rules';
 
 const at = '2027-01-01T00:00:00.000Z';
@@ -159,7 +160,12 @@ test('durable source cycle recovers an actual typed dispatch and logical binding
       const number=route===`repos/${repo}/issues/${issue}`?issue:route===`repos/${repo}/issues/${parent}`?parent:null;
       return number===null?null:{number,title:'Fixture',state:world.closed?'closed':'open',html_url:`https://github.com/${repo}/issues/${number}`,repository_url:`https://api.github.com/repos/${repo}`,labels:[],milestone:null,body:'',comments:2,issue_dependencies_summary:{total_blocked_by:0},sub_issues_summary:{total:0},parent_issue_url:number===issue?`https://api.github.com/repos/${world.parentRepo}/issues/${parent}`:null};
     };
-    const scan=()=>readPmCanonicalWork({project,env,get,gh,workers:store.listPmSourceWorkers(rid),verifyPrior:proofs=>store.verifiedPriorPmDispatchClaims(scope,proofs)},new AbortController().signal);
+    const scanRaw=()=>readPmCanonicalWork({project,env,get,gh,workers:store.listPmSourceWorkers(rid),verifyPrior:proofs=>store.verifiedPriorPmDispatchClaims(scope,proofs)},new AbortController().signal);
+    const scan=async()=>{
+      const result=await scanRaw();expect(result.state).toBe('observed');
+      if(result.state!=='observed')throw Error('work source unavailable');
+      return result.observations;
+    };
     world.parentRepo='other/project';expect(await scan()).toEqual([]);world.parentRepo=repo;
     world.claimEdited=true;expect(await scan()).toEqual([]);world.claimEdited=false;
     world.moved=true;expect(await scan()).toEqual([]);world.moved=false;
@@ -177,5 +183,11 @@ test('durable source cycle recovers an actual typed dispatch and logical binding
     expect(store.acceptPmCanonicalWork(scope,[{...extra,work:{...extra.work,evidence:{...extra.work.evidence,completed_at:'2027-01-01T00:01:00.000Z'}}}])).toBe(false);
     expect(await scan()).toEqual([]);
     world.closed=true;expect(await scan()).toEqual([]);
+    appendFileSync(operatorAuditPath(env),'{malformed}\n');
+    const readsBefore=world.listReads+world.historicalReads;
+    expect(await scanRaw()).toEqual({state:'unavailable',reason:'audit_unavailable'});
+    expect(world.listReads+world.historicalReads).toBe(readsBefore);
+    expect(priorDispatchIssueCandidates(registration,repo,env)).toBeNull();
+    expect(readPmToolEffects(registration,admitted.attempt_id!,env)).toEqual({kind:'unknown',references:[]});
   }finally{store.close();rmSync(root,{recursive:true,force:true});}
 });
