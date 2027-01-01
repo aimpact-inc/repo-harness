@@ -1,5 +1,5 @@
 import { describe, expect, open, test, type OpenOptions, type StubResponse } from "nsh/test";
-import { projectBoardDay, type BoardDayV1, type DayPullRequestV1 } from "@rh/core/board/day";
+import { projectBoardDay, type BoardDayV1, type DayLaunchV1, type DayPullRequestV1 } from "@rh/core/board/day";
 import { translate } from "../../i18n";
 
 const DAY = "http://127.0.0.1:43123/api/v1/repositories/repo_0123456789abcdef/board/day?date=2027-01-01";
@@ -13,8 +13,8 @@ const FAILED = pull(1, { commits: [{ oid: HEAD, authored_at: at(8), observed_at:
   { id: "1", name: "Required / CI", started_at: at(9), completed_at: at(10), result: "failed" },
 ] }] });
 const MERGED = pull(2, { merged_at: at(11), closed_at: at(11) });
-const day = (until: string, pulls: readonly DayPullRequestV1[] = [FAILED, MERGED]): BoardDayV1 => projectBoardDay({
-  repository: "o/r", from: at(0), to: until, observed_at: until, pulls, pulls_truncated: false, launches: [], merged: null, day_finished: false,
+const day = (until: string, pulls: readonly DayPullRequestV1[] = [FAILED, MERGED], launches: readonly DayLaunchV1[] = []): BoardDayV1 => projectBoardDay({
+  repository: "o/r", from: at(0), to: until, observed_at: until, pulls, pulls_truncated: false, launches, merged: null, day_finished: false,
 });
 const ok = (value: BoardDayV1): StubResponse => ({ headers: { etag: `"${value.to}"` }, body: value });
 const refused = (code: string): StubResponse => ({ status: 503, body: { error: { code, message: "private detail", next_action: "private" } } });
@@ -58,10 +58,30 @@ describe("the Line on Progress", () => {
     expect(app.texts("id:line-count-build")).toEqual(["1"]);
     expect(app.texts("id:line-count-test")).toEqual(["1"]);
     expect(app.texts("id:line-count-merged")).toEqual(["0"]);
-    await app.wait(8_000);
+    expect(app.shows("id:line-rocket-2")).toBe(false);
+    await app.wait(4_500);
+    expect(app.shows("id:line-rocket-2")).toBe(true);
+    await app.press("id:line-play");
+    await app.wait(2_100);
+    expect(app.shows("id:line-rocket-2")).toBe(true);
+    await app.press("id:line-play");
+    await app.wait(3_500);
+    expect(app.shows("id:line-rocket-2")).toBe(false);
     expect(app.texts("id:line-clock")).toEqual(["12:00"]);
     expect(app.texts("id:line-count-merged")).toEqual(["1"]);
     expect(app.texts("id:line-play").join("")).toContain(translate("en", "line.play"));
+  });
+
+  test("Claude wears a headset only when the record names Claude as reviewer", async () => {
+    const launch = { runtime: "claude", issues: [], model: null, seat: "A" };
+    const { app } = await openLine(() => ok(day(at(12), [pull(3), pull(4)], [
+      { ...launch, kind: "worker", receipt: "build", at: at(9), pull_request: 3 },
+      { ...launch, kind: "review", receipt: "review", at: at(10), pull_request: 4 },
+    ])));
+    await app.press("id:board-view-line");
+    await app.waitFor("id:line-card-3");
+    expect(app.shows("id:line-art-3-claude")).toBe(true);
+    expect(app.shows("id:line-art-4-claudeReview")).toBe(true);
   });
 
   test("a new read moves the latest time forward and leaves a chosen time alone", async () => {

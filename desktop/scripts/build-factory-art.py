@@ -12,7 +12,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "app" / "theme" / "factory-art.ts"
-NAMES = ["claude", "codex", "pi", "cat", "bug"]
+NAMES = ["claude", "codex", "pi", "cat", "bug", "claudeReview"]
 
 
 def rects(image: Image.Image, palette: dict) -> list:

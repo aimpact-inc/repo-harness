@@ -121,6 +121,7 @@ The Line is the second view of Progress: one repository, one day, one card for e
 | Card hover, press and focus | `hover:bg-accent/30`, `active:bg-accent/50` with `motion.color`; `focus-visible:ring-2` | `motion-reduce:transition-none` |
 | Play and pause | `Button` `motion.press`; the icon and the word change together | Scale clamps to `1` |
 | The time moves | The slider thumb, the clock and the belt follow the time (20 steps a second). No easing: the value changes all the time | The belt rests. The thumb and the clock still move, because they are the time |
+| A card enters Merged | A pixel rocket fires and lifts off in the card over 48 playback minutes (2 seconds at 1×). Pause and seek use the same clock as the belt. | The rocket stays on the pad |
 | The user drags the time | The thumb follows the pointer 1:1, and the cards cut to their places | Identical |
 | First read of a day, and a new read | `Spinner` until the first read ends. A later read replaces the day without motion | The spinner stops turning |
 | The log | Instant re-render of the rows | Identical |

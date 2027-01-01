@@ -6,6 +6,7 @@ import { t, type OperatorMessageKey } from "../../i18n";
 import { Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Icon, motion, Slider, Spinner, StatusIcon, Tabs, TabsList, TabsTrigger, type StatusTone } from "../../ui";
 import { createDayFeed, localDay } from "./day-api";
 import type { FactoryArtName } from "../../theme/factory-art";
+import { FLIGHT_MS, MergeRocket } from "./MergeRocket";
 import { PixelArt } from "./PixelArt";
 import { createPlayback, SPEEDS, type Speed } from "./playback";
 
@@ -89,16 +90,24 @@ function Marks(props: { readonly events: readonly DayEventV1[]; readonly from: n
 function LineCardView(props: {
   readonly card: LineCard;
   readonly now: number;
+  readonly at: number;
   readonly followed: number | null;
   readonly onPress: () => void;
 }) {
   let card: ViewRef | undefined;
   const agent = () => agentOf(props.card.agent);
-  const art = (): FactoryArtName | null => (props.card.blocked !== null ? "bug" : agent()?.art ?? null);
+  const art = (): FactoryArtName | null => {
+    if (props.card.blocked !== null) return "bug";
+    const name = agent()?.art ?? null;
+    return name === "claude" && props.card.stage === "review" ? "claudeReview" : name;
+  };
+  const elapsed = () => props.at - Date.parse(props.card.since);
+  const launching = computed(() => props.card.stage === "merged" && elapsed() >= 0 && elapsed() < FLIGHT_MS);
   const reason = () =>
     props.card.blocked === "check_failed" ? t("line.blocked.check", { checks: props.card.checks ?? "" })
     : props.card.blocked === "review_returned" ? t("line.blocked.review") : null;
   const who = () => {
+    if (props.card.stage === "merged") return t("line.stage.merged");
     const name = agent()?.name;
     if (name === undefined) return t("line.agent.unknown");
     return props.card.stage === "review" ? t("line.agent.review", { name }) : name;
@@ -122,21 +131,26 @@ function LineCardView(props: {
         props.card.blocked !== null ? "border-destructive" : props.followed === props.card.pull_request ? "border-primary" : "border-hairline"
       } ${props.followed !== null && props.followed !== props.card.pull_request ? "opacity-30" : "opacity-100"} transition-opacity duration-200 motion-reduce:transition-none`}
     >
-      <View class={`flex-1 justify-between gap-1 p-2 hover:bg-accent/30 active:bg-accent/50 ${motion.color}`}>
-        <View class="gap-1">
-          <View class="flex-row items-center justify-between gap-1">
-            <Text class="font-mono text-xs text-muted-foreground">{`#${props.card.pull_request}`}</Text>
-            <Text class="shrink-0 text-xs text-muted-foreground tabular-nums">{age()}</Text>
+      <View class={`flex-1 flex-row items-center gap-1 p-2 hover:bg-accent/30 active:bg-accent/50 ${motion.color}`}>
+        <View class="h-full min-w-0 flex-1 justify-between gap-1">
+          <View class="gap-1">
+            <View class="flex-row items-center justify-between gap-1">
+              <Text class="font-mono text-xs text-muted-foreground">{`#${props.card.pull_request}`}</Text>
+              <Text class="shrink-0 text-xs text-muted-foreground tabular-nums">{age()}</Text>
+            </View>
+            <Text class="text-sm font-medium text-foreground line-clamp-2">{props.card.title}</Text>
           </View>
-          <Text class="text-sm font-medium text-foreground line-clamp-2">{props.card.title}</Text>
-        </View>
-        <View class="min-h-8 flex-row items-end gap-2">
-          <If when={art()}>{(name) => <PixelArt name={name()} testID={`line-art-${props.card.pull_request}-${name()}`} />}</If>
-          <View class="min-w-0 flex-1">
-            <If when={reason()}>{(words) => <Text class="text-xs text-danger-text line-clamp-2">{words()}</Text>}</If>
-            <Text class="text-xs text-muted-foreground line-clamp-1">{who()}</Text>
+          <View class="min-h-8 flex-row items-end gap-2">
+            <If when={art()}>{(name) => <PixelArt name={name()} testID={`line-art-${props.card.pull_request}-${name()}`} />}</If>
+            <View class="min-w-0 flex-1">
+              <If when={reason()}>{(words) => <Text class="text-xs text-danger-text line-clamp-2">{words()}</Text>}</If>
+              <Text class="text-xs text-muted-foreground line-clamp-1">{who()}</Text>
+            </View>
           </View>
         </View>
+        <If when={launching()}>
+          <MergeRocket elapsed={elapsed()} testID={`line-rocket-${props.card.pull_request}`} />
+        </If>
       </View>
     </View>
   );
@@ -318,6 +332,7 @@ export function FactoryLine(props: { readonly origin: string | null; readonly re
                       <LineCardView
                         card={place().card}
                         now={ageNow()}
+                        at={play.at()}
                         followed={followed()}
                         onPress={() => followed.update((now) => (now === place().card.pull_request ? null : place().card.pull_request))}
                       />
