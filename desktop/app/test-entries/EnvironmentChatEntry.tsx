@@ -59,7 +59,7 @@ const SETUP: SetupSnapshotV2 = {
   ],
   skills: [],
   skill_roots: [],
-  native_tools: { claude_plugins: null, codex_mcp: null },
+  native_tools: { claude_plugins: null, codex_mcp: null, pi_mcp: null },
   install_selection: "all",
   hooks: [],
   hook_usage: null,

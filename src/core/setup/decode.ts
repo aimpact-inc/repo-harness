@@ -152,7 +152,7 @@ export function decodeSetupSnapshot(value: unknown): SetupSnapshotV2 {
     });
   });
   const nativeTools = decodeSetupNativeTools(v.native_tools);
-  if (nativeTools === null || (!hasData && (nativeTools.claude_plugins !== null || nativeTools.codex_mcp !== null))) fail('native tools');
+  if (nativeTools === null || (!hasData && (nativeTools.claude_plugins !== null || nativeTools.codex_mcp !== null || nativeTools.pi_mcp !== null))) fail('native tools');
   nullable(v.install_selection, x => (x === 'all' ? x : array(x, 'install selection').map(plugin => packageScalar(plugin, 'install selection plugin'))));
   if (!hasData && v.install_selection !== null) fail('unavailable snapshot carries data');
 
