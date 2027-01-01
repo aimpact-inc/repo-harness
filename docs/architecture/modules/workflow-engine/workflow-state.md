@@ -1,6 +1,6 @@
 # workflow-engine/workflow-state 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:d340ec06ab8e821e21e8a5018cb9dc521b8134ba681b22c2c7bb3f8a019501bf" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:0bf4571faaae87213cca039ff9506df538582ae8e9537e593d5e60d9f682b6d5" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.workflow-state`(kind `capability`)
 > **Matched Prefixes**:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/project-profile.ts`
@@ -73,7 +73,6 @@ flowchart LR
 - `reads` ← `component.architecture.archctx-closure` — Read the capability ownership type for archctx resolve results
 - `calls` ← `component.global-runtime-reconciliation.cli-diagnostics` — Read the workflow policy and the capability registry authority for the doctor report
 - `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the state command
-- `calls` ← `component.hook-adapters.edit-guards` — Resolve failure log and canonical repository paths
 - `calls` ← `component.hook-adapters.primary` — Resolve capability ownership for SessionStart architecture notices
 - `reads` ← `component.inspection-migration.primary` — Read the canonical workflow policy path constant during read-only repository inspection
 - `depends-on` ← `component.operator.console-collectors` — Reuse inspectWorktree and the sweep merge predicates for the read-only worktree inventory.
