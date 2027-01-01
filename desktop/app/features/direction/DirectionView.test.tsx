@@ -534,6 +534,27 @@ describe("Desktop direction board", () => {
     await app.waitUntil(()=>diagnostic().includes("项目队列暂停"));
   });
 
+  test("Owner reconciliation preserves the original unknown and checks a lost decision receipt without replay",async()=>{
+    const app=await open("./Direction.fixture.tsx",OPEN);
+    await app.waitFor("id:pm-input");
+    await app.type("id:pm-input","effect unknown");await app.press("id:pm-send");
+    await app.waitFor("id:pm-disposition-preview");
+    await app.press("id:pm-disposition-preview");await app.waitFor("id:pm-disposition-form");
+    expect(app.texts("id:pm-disposition-form").join("\n")).toContain("original settlement confirms cleanup");
+    await app.type("id:pm-disposition-evidence","https://github.com/owner/repo/issues/41");
+    await app.type("id:pm-disposition-recommendation","Reviewed evidence; abandon original attempt.");
+    await app.press("id:pm-disposition-attest");await app.press("id:pm-disposition-confirm");
+    await app.waitFor("id:pm-disposition-pending");
+    expect(app.shows("id:pm-disposition-form")).toBe(false);
+    await app.press("id:pm-disposition-check");
+    await app.waitFor("id:pm-disposition-recorded");
+    await app.waitUntil(()=>!app.shows("id:pm-disposition-pending"));
+    expect(app.texts("id:pm-disposition-recorded").join("\n")).toContain("original outcome remains unknown");
+    expect(app.shows("id:pm-unknown-parked")).toBe(false);
+    await app.type("id:pm-input","later request");await app.press("id:pm-send");
+    await app.waitFor("id:pm-turn-2");
+  });
+
   test("changes the goal in place, and hides the conversation until a box is pressed", async () => {
     const app = await open("./Direction.fixture.tsx", OPEN);
     await app.waitFor("id:direction-canvas-node-G");

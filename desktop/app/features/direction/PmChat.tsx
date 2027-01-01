@@ -1,7 +1,7 @@
 import type { PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
 import { PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
-import { cleanup, List, Scroll, openUrl, platform, Text, View } from "nsh";
-import type { PmInputReceipt, PmThreadEntry, PmInputEffects, PmInputDistillation, PmInputSettlement } from "@rh/core/board/pm-input-result";
+import { cleanup, signal, List, Scroll, openUrl, platform, Text, View } from "nsh";
+import { decodePmUnknownDispositionTarget, PM_UNKNOWN_DISPOSITION, type PmInputReceipt, type PmThreadEntry, type PmInputEffects, type PmInputDistillation, type PmInputSettlement, type PmUnknownDispositionPreview } from "@rh/core/board/pm-input-result";
 import { boardContext } from "@rh/core/operator/pm-chat";
 import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
 import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
@@ -30,7 +30,7 @@ import { pmChatText, pmChatTooLong, type PmChat } from "./pm-chat-api";
 
 const OWN_REFUSALS = [
   "pm_input_private", "pm_project_unverified", "pm_input_conflict", "supervisor_unavailable_before_request", "reconcile_required",
-  "pm_approval_refused", "pm_approval_unavailable", "pm_input_disposition_refused", "goal_changed", "goal_same", "goal_invalid", "goal_private",
+  "pm_approval_refused", "pm_approval_unavailable", "pm_input_disposition_refused", "pm_unknown_disposition_refused", "goal_changed", "goal_same", "goal_invalid", "goal_private",
 ] as const;
 const REFUSALS: Readonly<Record<string, OperatorMessageKey>> = {
   ...Object.fromEntries(OWN_REFUSALS.map((code) => [code, `pm.refused.${code}` as OperatorMessageKey])),
@@ -97,7 +97,26 @@ function ReceiptStatus(props: { readonly receipt: PmInputReceipt }) {
 }
 
 /** Read-only diagnostic for the pinned, current identity's earliest unknown outcome. */
-function ParkedUnknown(props: { readonly receipt: PmInputReceipt; readonly settlement: Extract<PmInputSettlement, {state:"unknown"}> }) {
+function ParkedUnknown(props: { readonly receipt: PmInputReceipt; readonly settlement: Extract<PmInputSettlement, {state:"unknown"}>; readonly chat:PmChat }) {
+  const review=signal<{receipt:string;preview:PmUnknownDispositionPreview|null}|null>(null),loading=signal(false),evidence=signal(''),recommendation=signal(''),attested=signal(false);
+  const current=()=>{const item=review();return item?.receipt===JSON.stringify(props.receipt)?item.preview:null;};
+  const ready=()=>{const item=current();return item?.state==='ready'?item:null;};
+  const refs=()=>evidence().split(/\r?\n/u).map(line=>line.trim()).filter(Boolean);
+  const formValid=()=>{const preview=ready(),receipt=props.receipt;return preview!==null&&decodePmUnknownDispositionTarget({
+    target_request_id:receipt.request_id,expected_seq:receipt.seq,expected_config_revision:receipt.config_revision,expected_attempt_id:receipt.attempt_id,
+    expected_sha256:preview.expected_sha256,kind:PM_UNKNOWN_DISPOSITION,effects_reconciled:true,evidence:refs(),recommendation:recommendation().trim()})!==null;};
+
+  let visible=true;cleanup(()=>{visible=false;});
+  const read=async()=>{
+    const receipt=props.receipt;review.set(null);attested.set(false);evidence.set('');recommendation.set('');loading.set(true);
+    const preview=await props.chat.previewUnknown(receipt);if(!visible)return;
+    loading.set(false);review.set({receipt:JSON.stringify(receipt),preview});
+  };
+  const submit=async()=>{
+    const preview=ready();if(!preview)return;
+    const saved=await props.chat.disposeUnknown(props.receipt,preview,refs(),recommendation().trim(),attested());
+    if(visible&&(saved||props.chat.pendingDisposition())){review.set(null);attested.set(false);}
+  };
   const investigation = ():OperatorMessageKey => {
     const result=props.settlement;
     if(result.cleanup==="unknown")return "pm.thread.parked.cleanup";
@@ -118,6 +137,21 @@ function ParkedUnknown(props: { readonly receipt: PmInputReceipt; readonly settl
     <Text class="text-xs text-muted-foreground">{t("pm.thread.parked.body")}</Text>
     <Text testID="pm-unknown-investigation" class="text-xs text-foreground">{t(investigation())}</Text>
     <Text class="text-xs text-muted-foreground">{t("pm.thread.parked.refresh")}</Text>
+    <If when={!props.chat.pendingDisposition()}>
+      <Button testID="pm-disposition-preview" size="sm" variant="outline" disabled={props.chat.busy()||props.chat.unread()||loading()} onPress={()=>void read()}>{t("pm.disposition.review")}</Button>
+      <If when={review()?.receipt===JSON.stringify(props.receipt)&&current()?.state!=='ready'}><Text testID="pm-disposition-unavailable" class="text-xs text-warning-text">{t("pm.disposition.unavailable")}</Text></If>
+      <If when={ready()}>{item=><Card testID="pm-disposition-form" size="xs" class="gap-2">
+        <Text class="text-xs text-foreground">{t(item().cleanup_source==='native_completion'?"pm.disposition.nativeCleanup":"pm.disposition.settlementCleanup")}</Text>
+        <Text class="text-xs text-warning-text">{t("pm.disposition.boundary")}</Text>
+        <Text class="text-xs text-muted-foreground">{t("pm.disposition.evidence")}</Text>
+        <InputGroup disabled={props.chat.busy()}><InputGroupTextarea testID="pm-disposition-evidence" accessibilityLabel={t("pm.disposition.evidence")} value={evidence()} onChange={event=>{evidence.set(event.value);attested.set(false);}} /></InputGroup>
+        <Text class="text-xs text-muted-foreground">{t("pm.disposition.recommendation")}</Text>
+        <InputGroup disabled={props.chat.busy()}><InputGroupTextarea testID="pm-disposition-recommendation" accessibilityLabel={t("pm.disposition.recommendation")} value={recommendation()} onChange={event=>{recommendation.set(event.value);attested.set(false);}} /></InputGroup>
+        <Button testID="pm-disposition-attest" size="sm" variant={attested()?"secondary":"outline"} disabled={props.chat.busy()||!formValid()} onPress={()=>attested.set(!attested())}>{t(attested()?"pm.disposition.attested":"pm.disposition.attest")}</Button>
+        <View class="flex-row gap-2"><Button testID="pm-disposition-cancel" size="sm" variant="ghost" disabled={props.chat.busy()} onPress={()=>{review.set(null);attested.set(false);}}>{t("pm.goal.cancel")}</Button>
+        <Button testID="pm-disposition-confirm" size="sm" variant="outline" disabled={!attested()||!formValid()||props.chat.busy()||props.chat.unread()} onPress={()=>void submit()}>{t("pm.disposition.confirm")}</Button></View>
+      </Card>}</If>
+    </If>
     <Text class="text-xs text-muted-foreground">{t("pm.thread.parked.request",{id:props.receipt.request_id})}</Text>
     <Text class="text-xs text-muted-foreground">{t("pm.thread.parked.attempt",{id:props.receipt.attempt_id??""})}</Text>
     <Text class="text-xs text-muted-foreground">{t("pm.thread.parked.recorded",{time:props.receipt.settled_at??""})}</Text>
@@ -134,6 +168,12 @@ function SettlementEvidence(props: { readonly receipt: PmInputReceipt }) {
   const fallback = () => { const own = result(); return own && "brain_fallback" in own ? own.brain_fallback : undefined; };
   return (
     <View class="gap-1">
+      <If when={props.receipt.disposition}>{decision=><View testID="pm-disposition-recorded" class="gap-1">
+        <Text class="text-xs text-warning-text">{t("pm.disposition.recorded")}</Text>
+        <Text class="text-xs text-muted-foreground">{decision().recommendation}</Text>
+        <Evidence title={t("pm.disposition.evidence")} references={decision().evidence}/>
+        <Text class="text-xs text-muted-foreground">{decision().recorded_at}</Text>
+      </View>}</If>
       <If when={fallback()}>{(fallback)=><Text testID="pm-brain-fallback" class="text-xs text-muted-foreground">{t("pm.thread.brainFallback",{from:`${fallback().from.harness}/${fallback().from.model}`,to:`${fallback().to.harness}/${fallback().to.model}`})}</Text>}</If>
       <If when={completed()}>
         {(own) => (
@@ -185,6 +225,7 @@ function Turn(props: { readonly entry: PmThreadEntry; readonly onSelect?: (id: s
         <Button testID={`pm-cancel-${props.entry.receipt.seq}`} size="sm" variant="outline" class="self-start"
           disabled={props.chat.busy() || props.chat.unread()} onPress={() => void props.chat.stop(props.entry.receipt)}>{t("pm.thread.cancelInput")}</Button>
       </If>
+      <If when={props.entry.source==='mail'&&props.entry.receipt.disposition!==undefined}><Text testID="pm-disposition-unprocessed-mail" class="text-xs text-warning-text">{t("pm.disposition.mailUnprocessed")}</Text></If>
       <SettlementEvidence receipt={props.entry.receipt} />
     </View>
   );
@@ -434,13 +475,18 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
       <If when={chat.view()?.blocked_by_other_identity}>
         <Text testID="pm-other-identity" class="text-xs text-warning-text">{t("pm.thread.otherIdentity")}</Text>
       </If>
+      <If when={chat.pendingDisposition()}>{pending=><Card testID="pm-disposition-pending" size="xs" class="gap-2">
+        <Text class="text-xs text-warning-text">{t("pm.disposition.pending")}</Text>
+        <Text class="text-xs text-muted-foreground">{pending().target.target_request_id}</Text>
+        <Button testID="pm-disposition-check" size="sm" variant="outline" disabled={chat.busy()||chat.unread()} onPress={()=>void chat.checkDisposition()}>{t("pm.disposition.check")}</Button>
+      </Card>}</If>
       <If when={chat.view()?.first_unresolved}>
         {(receipt) => (
           <View testID="pm-first-unresolved" class="gap-1 border-b border-border pb-2">
             <Text class="text-xs text-muted-foreground">{t("pm.thread.earliest")}</Text>
             <ReceiptStatus receipt={receipt()} />
             <If when={parked()}>
-              {(result) => <ParkedUnknown receipt={receipt()} settlement={result()} />}
+              {(result) => <ParkedUnknown receipt={receipt()} settlement={result()} chat={chat} />}
             </If>
             <If when={!chat.view()?.entries.some(({ receipt: row }) => row.seq === receipt().seq)}>
               <SettlementEvidence receipt={receipt()} />

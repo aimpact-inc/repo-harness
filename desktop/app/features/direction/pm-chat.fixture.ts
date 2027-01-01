@@ -1,7 +1,7 @@
 import { sha256Prefixed } from "@rh/core/evidence/sha256";
 import { matchesPmApprovalTarget, type PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
 import type { Signal } from "nsh";
-import { matchesPmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmBrainFallback, type PmThreadEntry, type PmThreadView, type PmMailboxRouteStatus } from "@rh/core/board/pm-input-result";
+import { PM_UNKNOWN_DISPOSITION, type PmUnknownDispositionTarget, matchesPmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmBrainFallback, type PmThreadEntry, type PmThreadView, type PmMailboxRouteStatus } from "@rh/core/board/pm-input-result";
 import { PM_CHAT_ACCEPTED_KIND, PM_CHAT_PROTOCOL, WHITEBOARD_GOAL_KIND } from "@rh/core/operator/pm-chat";
 import { readBoardText } from "@rh/core/operator/whiteboard";
 import { pinNote } from "@rh/core/operator/whiteboard-edit";
@@ -21,7 +21,7 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
   let requestCount = 0;
   let approvals: PmApprovalReceipt[]=[];
   const lostOnce = new Set<string>();
-  const first = () => rows.find(({ receipt }) => receipt.state !== "completed" && receipt.state !== "cancelled") ?? null;
+  const first = () => rows.find(({ receipt }) => receipt.state !== "completed" && receipt.state !== "cancelled" && !receipt.disposition) ?? null;
   const update = (row: PmThreadEntry, change: Partial<PmInputReceipt>) => {
     rows = rows.map((each) => each.receipt.seq === row.receipt.seq ? { ...each, receipt: { ...each.receipt, ...change } } : each);
   };
@@ -37,8 +37,25 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
       effects: references.length > 0 ? { kind: "resolved", references } : { kind: "none" }, distillation: { kind: "no_change" },...(fallback?{brain_fallback:fallback}:{}) };
     update(row, { state: "completed", settlement, settled_at: TIME });
   };
+  const decisions=new Map<string,{target:PmUnknownDispositionTarget;receipt:PmInputReceipt}>();
+  const digest=(row:PmThreadEntry)=>sha256Prefixed(JSON.stringify(row.receipt));
   return {
     requestId: () => id(++requestCount),
+    unknownPreview:async target=>{
+      const row=first();if(!row||!matchesPmStopTarget(row.receipt,target)||row.receipt.state!=='unknown')return {state:'unavailable',reason:'not_exact_head'};
+      if(!['typed','note','work','goal'].includes(row.source??''))return {state:'unavailable',reason:'source_unverified'};
+      if(row.receipt.settlement?.state!=='unknown'||row.receipt.settlement.cleanup!=='confirmed')return {state:'unavailable',reason:'cleanup_unverified'};
+      return {state:'ready',expected_sha256:digest(row),cleanup_source:'settlement_confirmed'};
+    },
+    unknownDispose:async(operationId,target)=>{
+      const row=first();if(!row||!matchesPmStopTarget(row.receipt,target)||row.receipt.state!=='unknown'||target.expected_sha256!==digest(row)||!target.effects_reconciled)return refused('pm_unknown_disposition_refused');
+      update(row,{blocked_reason:null,disposition:{kind:PM_UNKNOWN_DISPOSITION,operation_id:operationId,effects_reconciled:true,evidence:target.evidence,recommendation:target.recommendation,recorded_at:TIME,cleanup_source:'settlement_confirmed'}});
+      const receipt=rows.find(item=>item.receipt.seq===row.receipt.seq)!.receipt;
+      decisions.set(operationId,{target,receipt});
+      // Real commit followed by a lost response; the UI must use status only.
+      return {state:'unreachable'};
+    },
+    unknownStatus:async(operationId,target)=>{const result=decisions.get(operationId);return result&&JSON.stringify(result.target)===JSON.stringify(target)?result.receipt:null;},
     decideApproval: async(_operation,target)=>{
       const receipt=approvals.find(each=>matchesPmApprovalTarget(each,target));
       if(!receipt||receipt.state!=="pending")return refused("pm_approval_refused");
