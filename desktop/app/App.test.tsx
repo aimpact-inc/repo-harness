@@ -877,6 +877,32 @@ describe("Environment chat headless UI", () => {
     expect(app.texts()).toContain(translate("en", "environment.chat.tool.refused", { code: "outside_whitelist" }));
   });
 
+  test("Environment recorded history opens read-only without Send, Abort, or draft carryover", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
+    await app.press("id:environment-chat-open");
+    await app.press("id:environment-chat-history");
+    await app.waitFor("id:environment-chat-history-list");
+    await app.waitFor("id:environment-chat-history-11111111-1111-4111-8111-111111111111");
+    expect(app.shows("id:environment-chat-input")).toBe(true);
+    await app.press("id:environment-chat-history-11111111-1111-4111-8111-111111111111");
+    await app.waitFor("id:environment-chat-history-readonly");
+    expect(app.shows("id:environment-chat-turn-22222222-2222-4222-8222-222222222222")).toBe(true);
+    expect(app.accessibility("id:environment-chat-send")?.disabled).toBe(true);
+    expect(app.shows("id:environment-chat-abort")).toBe(false);
+    expect(app.shows("id:environment-chat-model")).toBe(false);
+    expect(app.texts()).toContain(translate("en","console.env.toFix",{fix:2}));
+    expect(app.texts()).not.toContain(translate("en","console.env.summary",{fix:2,handed:1}));
+    expect(app.texts()).toContain("posts:0");
+    expect(app.texts()).toContain("aborts:0");
+    // A repair click explicitly exits the recorded view into a fresh draft.
+    await app.press("id:check-repair-status.adapter.claude");
+    expect(app.shows("id:environment-chat-history-readonly")).toBe(false);
+    expect(app.shows("id:environment-chat-repair")).toBe(true);
+    expect(app.shows("id:environment-chat-restart")).toBe(false);
+    expect(app.accessibility("id:environment-chat-history")?.disabled).toBe(true);
+    expect(app.texts()).toContain("posts:0");
+  });
+
   test("Abort ends the turn, the check shows Still not fixed, and a refused Send keeps the message without sending it again", async () => {
     const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     await app.press("id:check-repair-status.adapter.claude");

@@ -13,6 +13,10 @@ import type { SetupSnapshotV2 } from '../../core/setup/types';
 import { EnvironmentChatHostError, type EnvironmentChatHost, type EnvironmentChatHostFailure } from './environment-chat-host';
 import type { OperatorWriteRoute } from './write-channel';
 import { OperatorWriteRefusal } from './write-run';
+import { errorBody, rejectQuery, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
+import { admitOperatorBody } from './write-channel';
+import type { OperatorErrorResponseV1 } from './server';
+import { isEnvironmentChatSessionId } from '../../core/operator/environment-chat';
 
 /**
  * The environment chat routes (G40): send a message, abort the running turn,
@@ -20,6 +24,7 @@ import { OperatorWriteRefusal } from './write-run';
  * channel, so each one has an intent and a result record in the audit log.
  */
 const SESSION_ID = '([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})';
+export const OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH = "/api/v1/environment/chat/history";
 export const OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE = /^\/api\/v1\/environment\/chat\/messages$/u;
 export const OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE = new RegExp(`^\\/api\\/v1\\/environment\\/chat\\/${SESSION_ID}\\/abort$`, 'u');
 export const OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE = new RegExp(`^\\/api\\/v1\\/environment\\/chat\\/${SESSION_ID}$`, 'u');
@@ -126,4 +131,38 @@ export function environmentChatAbortWriteRoute(input: Pick<EnvironmentChatRouteI
       };
     },
   };
+}
+
+
+/** Explicit native-only read; no write request ID, no process admission and no new store. */
+export async function readEnvironmentChatHistory(input: OperatorRead, token: string, host: () => EnvironmentChatHost, isClosed: () => boolean): Promise<void> {
+  const { request, response } = input;
+  if (request.headers.origin !== undefined || request.headers['sec-fetch-site'] !== undefined) {
+    sendRefusal(request,response,403,errorBody('origin_not_allowed','Only the native desktop channel can read Environment history.','Use the desktop app.'));
+    return;
+  }
+  if (rejectQuery(input,'Environment history takes no query parameters.','Remove query parameters.')) return;
+  const admission = await admitOperatorBody({request,token});
+  if (!admission.ok) {
+    const {status,body,close}=admission.reply;
+    sendRefusal(request,response,status,body as unknown as OperatorErrorResponseV1,false,close?{Connection:'close'}:{});
+    return;
+  }
+  const keys = Object.keys(admission.fields);
+  const sid = admission.fields.session_id;
+  if (keys.length !== 0 && (keys.length !== 1 || keys[0] !== 'session_id' || !isEnvironmentChatSessionId(sid))) {
+    sendRefusal(request,response,400,errorBody('invalid_body','Environment history expects an empty object or one session ID.','Read the selected session again.'));
+    return;
+  }
+  if (response.destroyed) return;
+  if (isClosed()) {
+    sendRefusal(request,response,503,errorBody('runtime_unavailable','Environment history is unavailable.','Try again.'));
+    return;
+  }
+  const value = keys.length === 0 ? host().history() : host().historyView(sid as string);
+  if (value === null) {
+    sendRefusal(request,response,404,errorBody('session_not_found','The recorded session is not available.','Refresh Environment history.'));
+    return;
+  }
+  sendJson(response,200,value as unknown as JsonValue);
 }

@@ -299,6 +299,7 @@ describe('operator serve command and HTTP boundary', () => {
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
       ['environment_chat_messages', 'POST', true],
       ['environment_chat_abort', 'POST', true],
+      ['environment_chat_history', 'POST', false],
       ['environment_chat', 'GET', false],
     ]);
   });
