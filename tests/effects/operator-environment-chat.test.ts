@@ -1,7 +1,7 @@
 import { publicEnvironmentChatText, localEnvironmentChatText } from '../../src/core/security/chat-text';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -13,6 +13,7 @@ import {
   decodeEnvironmentChatMessageRequest,
   decodeEnvironmentChatView,
   decodeEnvironmentChatHistory,
+  decodeEnvironmentChatDraftScope,
   ENVIRONMENT_CHAT_RUNTIME_IDS,
   ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
   ENVIRONMENT_DOC_ZONES,
@@ -1044,6 +1045,13 @@ describe('environment chat routes', () => {
     expect(await errorCode(await post({path:'/external'}))).toEqual([400,'invalid_body']);
     expect(decodeEnvironmentChatHistory(await (await post({})).json())).toMatchObject({ complete:true,sessions:[] });
     expect(existsSync(root)).toBe(false);
+    const scopeBody = (session_id: string | null) => ({draft_scope:true,session_id});
+    const fresh = decodeEnvironmentChatDraftScope(await (await post(scopeBody(null))).json());
+    expect(fresh).toMatchObject({session_id:null,thread:null});
+    expect(existsSync(root)).toBe(false);
+    expect(await errorCode(await post({...scopeBody(null),extra:true}))).toEqual([400,'invalid_body']);
+    expect(await errorCode(await post(scopeBody(null), {'X-Repo-Harness-Write-Token':'wrong'}))).toEqual([403,'write_token_invalid']);
+    expect(await errorCode(await post(scopeBody(null), {Origin:h.server.url}))).toEqual([403,'origin_not_allowed']);
 
     const seed = (base: string, sid: string) => {
       const dir=join(base,sid);
@@ -1071,16 +1079,49 @@ describe('environment chat routes', () => {
     expect(read.status).toBe(200);
     expect(decodeEnvironmentChatView(await read.json())).toMatchObject({session_id:sid,active_turn:null,pending_seat_tiers_turn:null,
       turns:[{turn_id:seeded.turns[0]!.turn_id,state:'failed',cleanup:'unknown',launch:'unknown',prompt:'Historical synthetic prompt'}]});
+    const identity = decodeEnvironmentChatDraftScope(await (await post(scopeBody(sid))).json());
+    expect(identity).toMatchObject({profile:fresh.profile,session_id:sid});
+    expect(identity.thread).not.toBeNull();
+    expect(decodeEnvironmentChatDraftScope(await (await post(scopeBody(sid))).json())).toEqual(identity);
+    for (const unknown of [foreign,linked,malformed]) expect(await errorCode(await post(scopeBody(unknown)))).toEqual([404,'session_not_found']);
     expect(await errorCode(await post({session_id:foreign}))).toEqual([404,'session_not_found']);
     expect(await errorCode(await post({session_id:linked}))).toEqual([404,'session_not_found']);
     expect(await errorCode(await post({session_id:malformed}))).toEqual([404,'session_not_found']);
     expect(await errorCode(await post({session_id:sid,extra:true}))).toEqual([400,'invalid_body']);
     expect(readFileSync(join(seeded.dir,'turns.json'),'utf8')).toBe(bytes);
+    renameSync(seeded.dir, join(root,'old-session'));
+    seed(root,sid);
+    const replaced = decodeEnvironmentChatDraftScope(await (await post(scopeBody(sid))).json());
+    expect(replaced.profile).toBe(identity.profile);
+    expect(replaced.thread).not.toBe(identity.thread);
     expect(h.opened).toHaveLength(0);
     expect(h.ran).toHaveLength(0);
     expect(existsSync(operatorAuditPath({HOME:h.home,REPO_HARNESS_HOME:h.harnessHome}))).toBe(false);
     expect(()=>decodeEnvironmentChatHistory({protocol:1,kind:'repo-harness.environment-chat-history',complete:true,
       sessions:[{session_id:sid,runtime:'claude',prompt:'not allowed'}]})).toThrow('environment_chat_invalid');
+  });
+
+  test('draft scope is stable across fresh hosts and distinguishes profile copies', async () => {
+    const a = directChat(() => {});
+    const b = directChat(() => {});
+    const first = a.host(), restarted = a.host(), copied = b.host();
+    const fresh = first.draftScope(null);
+    expect(fresh).not.toBeNull();
+    expect(restarted.draftScope(null)).toEqual(fresh);
+    expect(copied.draftScope(null)?.profile).not.toBe(fresh?.profile);
+    const sid = randomUUID();
+    for (const {home} of [a,b]) {
+      const dir = join(home,'operator','environment-chat',sid);
+      mkdirSync(dir,{recursive:true});
+      writeFileSync(join(dir,'session.json'),JSON.stringify({protocol:1,session_id:sid,runtime:'claude',model:null,native_session_id:null}));
+      writeFileSync(join(dir,'turns.json'),'[]');
+    }
+    const identity = first.draftScope(sid);
+    expect(identity?.thread).not.toBeNull();
+    expect(restarted.draftScope(sid)).toEqual(identity);
+    expect(copied.draftScope(sid)?.thread).not.toBe(identity?.thread);
+    expect(a.opened).toHaveLength(0);
+    expect(b.opened).toHaveLength(0);
   });
 
   test('the chat routes are POST-only writes and the view is GET-only', async () => {

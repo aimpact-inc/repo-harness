@@ -2,7 +2,7 @@ import { decodePmApprovalList, decodePmApprovalReceipt, matchesPmApprovalTarget,
 import { PM_CHAT_MAX_QUOTES, PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
 import { batch, signal, untracked, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
-import { decodePmInputReceipt, decodePmThreadView, matchesPmStopTarget, type PmStopTarget, type PmInputReceipt, type PmThreadView } from "@rh/core/board/pm-input-result";
+import { decodePmUnknownDispositionPreview, decodePmUnknownDispositionTarget, PM_UNKNOWN_DISPOSITION, type PmUnknownDispositionPreview, type PmUnknownDispositionTarget, decodePmInputReceipt, decodePmThreadView, matchesPmStopTarget, type PmStopTarget, type PmInputReceipt, type PmThreadView } from "@rh/core/board/pm-input-result";
 import {
   decodePmChatAccepted,
   decodeWhiteboardGoal,
@@ -21,6 +21,9 @@ import { nextPmDisplayPoll, type PmDisplayPoll } from "./pm-chat-poll";
 export interface PmChatPorts {
   /** Null when the conversation cannot be read now. */
   readonly read: (before: number | null, signal: AbortSignal, pending: PendingAdmission | null) => Promise<{thread:PmThreadView;approvals:readonly PmApprovalReceipt[];pending_receipt?:PmInputReceipt|null} | null>;
+  readonly unknownPreview:(target:PmStopTarget)=>Promise<PmUnknownDispositionPreview|null>;
+  readonly unknownDispose:(operationId:string,target:PmUnknownDispositionTarget)=>Promise<OperatorWriteAnswer<PmInputReceipt>>;
+  readonly unknownStatus:(operationId:string,target:PmUnknownDispositionTarget)=>Promise<PmInputReceipt|null>;
   readonly decideApproval: (operationId: string, target: PmApprovalTarget) => Promise<OperatorWriteAnswer<PmApprovalReceipt>>;
   readonly requestId: () => string;
   readonly send: (requestId: string, text: string, quotes: readonly string[]) => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
@@ -45,6 +48,18 @@ export function pmChatPorts(_origin: string, repositoryId: string): PmChatPorts 
       if(raw.pending_receipt!==null&&(!receipt||receipt.request_id!==pending.id||receipt.repository_id!==thread.repository_id||receipt.pm_id!==thread.pm_id))return null;
       return {thread,approvals,pending_receipt:receipt};
     },
+    unknownPreview:async target=>{
+      const reply=await OperatorHost.postWrite(`${path}/disposition-preview`,JSON.stringify({target}));
+      return reply.status===200?decodePmUnknownDispositionPreview(JSON.parse(reply.body)):null;
+    },
+    unknownDispose:(id,target)=>postDecodedWrite(`${path}/disposition`,{...target},raw=>{
+      const receipt=decodePmInputReceipt(raw);if(!receipt||!matchesUnknownDecision(receipt,id,target))throw Error('pm_unknown_disposition_unverified');return receipt;
+    },id),
+    unknownStatus:async(id,target)=>{
+      const reply=await OperatorHost.postWrite(`${path}/disposition-status`,JSON.stringify({operation_id:id,target}));
+      if(reply.status!==200)return null;
+      const receipt=decodePmInputReceipt(JSON.parse(reply.body));return receipt&&matchesUnknownDecision(receipt,id,target)?receipt:null;
+    },
     decideApproval: (operationId,target)=>postDecodedWrite(`${path}/approval`,{...target},raw=>{
       const receipt=decodePmApprovalReceipt(raw);
       if(!receipt||!matchesPmApprovalTarget(receipt,target)||receipt.decision!==target.decision)throw new Error('pm_approval_unverified');
@@ -61,6 +76,18 @@ export function pmChatPorts(_origin: string, repositoryId: string): PmChatPorts 
   };
 }
 
+interface PendingDisposition {
+  readonly id:string;
+  readonly target:PmUnknownDispositionTarget;
+  readonly repository_id:string;
+  readonly pm_id:string;
+}
+function matchesUnknownDecision(receipt:PmInputReceipt,id:string,target:PmUnknownDispositionTarget):boolean {
+  const decision=receipt.disposition;
+  return receipt.state==='unknown'&&matchesPmStopTarget(receipt,target)&&decision?.operation_id===id&&decision.kind===target.kind
+    &&decision.recommendation===target.recommendation&&decision.effects_reconciled===true&&JSON.stringify(decision.evidence)===JSON.stringify(target.evidence);
+}
+const stopTarget=(receipt:PmInputReceipt):PmStopTarget=>({target_request_id:receipt.request_id,expected_seq:receipt.seq,expected_config_revision:receipt.config_revision,expected_attempt_id:receipt.attempt_id});
 export interface GoalDraft {
   readonly from: string;
   readonly text: string;
@@ -95,6 +122,10 @@ export interface PmChat {
   readonly unquote: (id: string) => void;
   readonly clearQuotes: () => void;
   readonly send: () => Promise<boolean>;
+  readonly pendingDisposition:Accessor<PendingDisposition|null>;
+  readonly previewUnknown:(receipt:PmInputReceipt)=>Promise<PmUnknownDispositionPreview|null>;
+  readonly disposeUnknown:(receipt:PmInputReceipt,preview:Extract<PmUnknownDispositionPreview,{state:'ready'}>,evidence:readonly string[],recommendation:string,attested:boolean)=>Promise<boolean>;
+  readonly checkDisposition:()=>Promise<boolean>;
   readonly stop: (receipt: PmInputReceipt) => Promise<boolean>;
   readonly older: () => void;
   readonly latest: () => void;
@@ -106,7 +137,7 @@ export interface PmChat {
 }
 
 /** What the reader wrote stays when they look at another page and come back. */
-const drafts = new Map<string, { readonly draft: string; readonly quotes: readonly string[]; readonly goal: GoalDraft | null; readonly goalFollowUp: boolean | null; readonly pending: PendingAdmission | null }>();
+const drafts = new Map<string, { readonly draft: string; readonly quotes: readonly string[]; readonly goal: GoalDraft | null; readonly goalFollowUp: boolean | null; readonly pending: PendingAdmission | null; readonly disposition:PendingDisposition|null }>();
 
 const reportsOf = (view: PmThreadView) => view.entries.flatMap(({ receipt }) => {
   const result = receipt.settlement;
@@ -120,6 +151,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const view = signal<PmThreadView | null>(null);
   const before = signal<number | null>(null);
   const pending = signal<PendingAdmission | null>(kept?.pending ?? null);
+  const pendingDisposition=signal<PendingDisposition|null>(kept?.disposition??null);
   const unread = signal(false);
   const approvals = signal<readonly PmApprovalReceipt[]>([]);
   const approvalsUnread = signal(true);
@@ -140,7 +172,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
   const stopIds = new Map<string, string>();
   let failedStop: PmStopTarget | null = null;
 
-  const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), goal: goalDraft(), goalFollowUp: goalFollowUp(), pending: pending() }))); };
+  const keep = () => { if (!ended) drafts.set(key, untracked(() => ({ draft: draft(), quotes: quotes(), goal: goalDraft(), goalFollowUp: goalFollowUp(), pending: pending(), disposition:pendingDisposition() }))); };
   const acknowledge = () => {
     pending.set(null);
     draft.set("");
@@ -224,6 +256,12 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
     keep();
   };
 
+  const currentUnknown=(receipt:PmInputReceipt)=>{
+    const current=untracked(()=>view()),head=current?.first_unresolved;
+    return !ended&&!untracked(()=>unread()||approvalsUnread())&&!!head&&!current?.blocked_by_other_identity&&head.state==='unknown'&&!head.disposition
+      &&head.repository_id===receipt.repository_id&&head.pm_id===receipt.pm_id&&matchesPmStopTarget(head,stopTarget(receipt));
+  };
+  const proveDisposition=(receipt:PmInputReceipt,own:PendingDisposition)=>receipt.repository_id===own.repository_id&&receipt.pm_id===own.pm_id&&matchesUnknownDecision(receipt,own.id,own.target);
   return {
     view, approvals, approvalsUnread, observedAt, refresh: () => { poll = null; void read(); }, pendingApproval, before, pending, unread, draft, quotes, busy, failure, goalDraft, goalFollowUp,
     setDraft: (text) => { if (!untracked(() => pending() || busy())) set(() => draft.set(text)); },
@@ -274,6 +312,31 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       return write(()=>ports.decideApproval(own.operationId,own.target),receipt=>{approvals.set(untracked(()=>approvals()).map(each=>each.relay_id===receipt.relay_id?receipt:each));clearApproval(target.relay_id);},why=>{
         if(!admissionUncertain(why)||why.state==="refused"&&why.error.code==="pm_approval_refused")clearApproval(target.relay_id);
       });
+    },
+    pendingDisposition,
+    previewUnknown:async receipt=>{
+      if(!currentUnknown(receipt)||receipt.attempt_id===null||untracked(()=>busy()||pendingDisposition()))return null;
+      const preview=await ports.unknownPreview(stopTarget(receipt)).catch(()=>null);
+      return currentUnknown(receipt)?preview:null;
+    },
+    disposeUnknown:async(receipt,preview,evidence,recommendation,attested)=>{
+      if(!attested||!currentUnknown(receipt)||untracked(()=>busy()||pendingDisposition()))return false;
+      const target=decodePmUnknownDispositionTarget({...stopTarget(receipt),expected_sha256:preview.expected_sha256,
+        kind:PM_UNKNOWN_DISPOSITION,effects_reconciled:true,evidence,recommendation});
+      if(!target)return false;
+      let id:string;try{id=ports.requestId();}catch{failure.set({state:'unreachable'});return false;}
+      const own:PendingDisposition={id,target,repository_id:receipt.repository_id,pm_id:receipt.pm_id};
+      set(()=>pendingDisposition.set(own));
+      return write(async()=>{const answer=await ports.unknownDispose(id,target);return answer.state==='ok'&&!proveDisposition(answer.value,own)?{state:'unreadable'} as const:answer;},()=>pendingDisposition.set(null),why=>{
+        // Only an explicit refusal known not to have applied the decision can reopen the form.
+        if(!admissionUncertain(why)||why.state==='refused'&&why.error.code==='pm_unknown_disposition_refused')pendingDisposition.set(null);
+      });
+    },
+    checkDisposition:async()=>{
+      const own=untracked(()=>pendingDisposition()),current=untracked(()=>view());
+      if(!own||!current||untracked(()=>busy()||unread())||current.repository_id!==own.repository_id||current.pm_id!==own.pm_id)return false;
+      // This is a read, not a retry. Null is still unknown and preserves the original UUID.
+      return write(async()=>{const receipt=await ports.unknownStatus(own.id,own.target);return receipt&&proveDisposition(receipt,own)?{state:'ok',value:receipt}:{state:'unreadable'};},()=>pendingDisposition.set(null));
     },
     stop: async (receipt) => {
       if (untracked(() => busy() || unread()) || receipt.stop_requested_at !== null

@@ -44,8 +44,8 @@ import { PROJECT_TOOLS_ROUTE } from '../../core/setup/project-tools';
 import { createProjectToolsRead } from './project-tools-route';
 import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
-import { OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_PM_APPROVALS_READ_ROUTE, OPERATOR_PM_APPROVAL_DECIDE_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
-import { pmChatWriteRoutes, readPmThread, readPmApprovals, admitPmApprovalChannel } from './pm-chat-route';
+import { OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE,OPERATOR_PM_UNKNOWN_STATUS_ROUTE,OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE, OPERATOR_PM_CHAT_ABORT_ROUTE, OPERATOR_PM_CHAT_MESSAGES_ROUTE, OPERATOR_PM_THREAD_READ_ROUTE, OPERATOR_PM_INPUT_STATUS_ROUTE, OPERATOR_PM_APPROVALS_READ_ROUTE, OPERATOR_PM_APPROVAL_DECIDE_ROUTE, OPERATOR_WHITEBOARD_GOAL_ROUTE } from '../../core/operator/pm-chat';
+import { pmChatWriteRoutes, readPmThread, readPmApprovals, readPmUnknownDisposition, admitPmApprovalChannel } from './pm-chat-route';
 import type { PmSupervisorClient } from './pm-supervisor-client';
 import { createWhiteboardStore } from './whiteboard-store';
 import { OPERATOR_ENVIRONMENT_CHAT_HISTORY_PATH, readEnvironmentChatHistory, OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
@@ -124,10 +124,13 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'pm_thread_read', method: 'POST', pattern: OPERATOR_PM_THREAD_READ_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_input_status', method: 'POST', pattern: OPERATOR_PM_INPUT_STATUS_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_approvals_read', method: 'POST', pattern: OPERATOR_PM_APPROVALS_READ_ROUTE.source, write: false }),
+  Object.freeze({ id: 'pm_unknown_preview', method: 'POST', pattern: OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE.source, write: false }),
+  Object.freeze({ id: 'pm_unknown_status', method: 'POST', pattern: OPERATOR_PM_UNKNOWN_STATUS_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_configuration_read', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_READ_ROUTE.source, write: false }),
   Object.freeze({ id: 'pm_configuration_apply', method: 'POST', pattern: OPERATOR_PM_CONFIGURATION_APPLY_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_messages', method: 'POST', pattern: OPERATOR_PM_CHAT_MESSAGES_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_chat_abort', method: 'POST', pattern: OPERATOR_PM_CHAT_ABORT_ROUTE.source, write: true }),
+  Object.freeze({ id: 'pm_unknown_dispose', method: 'POST', pattern: OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE.source, write: true }),
   Object.freeze({ id: 'pm_approval_decide', method: 'POST', pattern: OPERATOR_PM_APPROVAL_DECIDE_ROUTE.source, write: true }),
   Object.freeze({ id: 'whiteboard_goal', method: 'POST', pattern: OPERATOR_WHITEBOARD_GOAL_ROUTE.source, write: true }),
   Object.freeze({ id: 'pages_list', method: 'GET', pattern: OPERATOR_PAGES_ROUTE.source, write: false }),
@@ -546,7 +549,12 @@ export async function startOperatorServer(
       else sendRefusal(request,response,405,errorBody('method_not_allowed','Only POST is supported.'),headOnly,{Allow:OPERATOR_WRITE_ALLOWED_METHODS});
       return;
     }
-    if (OPERATOR_PM_APPROVAL_DECIDE_ROUTE.test(pathname) && !admitPmApprovalChannel({request,response,url,headOnly}))return;
+    if(OPERATOR_PM_UNKNOWN_PREVIEW_ROUTE.test(pathname)||OPERATOR_PM_UNKNOWN_STATUS_ROUTE.test(pathname)){
+      if(write)await readPmUnknownDisposition({request,response,url,headOnly},options.pm_queue,writeToken);
+      else sendRefusal(request,response,405,errorBody('method_not_allowed','Only POST is supported.'),headOnly,{Allow:OPERATOR_WRITE_ALLOWED_METHODS});
+      return;
+    }
+    if ((OPERATOR_PM_APPROVAL_DECIDE_ROUTE.test(pathname)||OPERATOR_PM_UNKNOWN_DISPOSE_ROUTE.test(pathname)) && !admitPmApprovalChannel({request,response,url,headOnly}))return;
     if (OPERATOR_PM_CONFIGURATION_READ_ROUTE.test(pathname)) {
       if (write) await readPmConfiguration({ request, response, url, headOnly }, writeToken, options.env);
       else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, { Allow: OPERATOR_WRITE_ALLOWED_METHODS });
