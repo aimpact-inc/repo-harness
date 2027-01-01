@@ -89,6 +89,7 @@ needs:
         cancelled:
           reason: "PR 里没写原因"
           removed_by: 4646
+          look_again: "有工具只能靠 MCP 接入时再看"
   - id: choose-agent-tools
     name: "找到并选用合适的 agent 工具"
     journey:
@@ -197,6 +198,20 @@ needs:
     features:
       - id: whiteboard
         name: "白板"
+      - id: edit-goal
+        name: "自己改目标"
+        story: "负责人想换产品方向时，自己写目标，或者让 PM 写。"
+        scenarios:
+          - name: "直接改目标"
+            given: "目标写着服务谁、做什么、达到什么效果"
+            when: "用户在图上改目标并保存"
+            then: "目标框显示新内容，PM 在聊天里列出不再符合的条目"
+          - name: "让 PM 写目标"
+            given: "用户在聊天里说了想把目标改成什么意思"
+            when: "用户让 PM 写进目标"
+            then: "目标框显示 PM 写的新内容，聊天里能看到原来的内容，PM 列出不再符合的条目"
+      - id: pinned-notes
+        name: "钉便签，条件到了再处理"
       - id: feature-tree
         name: "功能树"
       - id: project-docs
@@ -312,20 +327,6 @@ needs:
             excludes:
               - "PM 自己写代码、发布、碰密钥"
               - "派没有决定要做的事"
-          - id: edit-goal
-            name: "自己改目标"
-            story: "负责人想换产品方向时，自己写目标，或者让 PM 写。"
-            scenarios:
-              - name: "直接改目标"
-                given: "目标写着服务谁、做什么、达到什么效果"
-                when: "用户在图上改目标并保存"
-                then: "目标框显示新内容，PM 在聊天里列出不再符合的条目"
-              - name: "让 PM 写目标"
-                given: "用户在聊天里说了想把目标改成什么意思"
-                when: "用户让 PM 写进目标"
-                then: "目标框显示 PM 写的新内容，聊天里能看到原来的内容，PM 列出不再符合的条目"
-          - id: pinned-notes
-            name: "钉便签，条件到了再处理"
           - id: project-pm-bot
             name: "每个项目有自己的常驻 PM Bot"
             story: "负责人为项目配一个持久 PM Bot 和主 Thread；常驻的是身份和状态，不是空闲大脑进程。"
@@ -475,6 +476,7 @@ needs:
         cancelled:
           reason: "试验没过线：40 个 PR 里看出 9 个有问题，要求是 10 个"
           removed_by: 4603
+          look_again: "有更严的提醒筛选办法时再看"
   - id: see-agents
     name: "看清工作进展，必要时接手"
     package: repo-harness-desktop
