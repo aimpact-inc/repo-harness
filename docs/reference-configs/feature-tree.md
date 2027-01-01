@@ -1,6 +1,6 @@
 # Feature tree
 
-The feature tree shows what a product does for its users and how far each feature is. Its readers are the owner and the PM. The architecture map shows how the product is built. Its readers are the architect and the agents. Together they describe the product as it is. An ADR says why a lasting decision was made. The [whiteboard](whiteboard.md) holds what nobody has settled yet.
+The feature tree shows what a product does for its users and how far each feature is. The owner and PM read the overview. Workers read the relevant feature branch before user-visible work; they propose changes rather than writing the tree. The architecture map shows how the product is built. Its readers are the architect and the agents. Together they describe the product as it is. An ADR says why a lasting decision was made. The [whiteboard](whiteboard.md) holds what nobody has settled yet.
 
 A project can work without a feature tree. Then this document does not apply.
 

@@ -44,8 +44,13 @@ has it, and cite the decision in the pull request.
 
 1. Write one test for each scenario. Name the feature id and the scenario in
    the test or in the pull request.
-2. A different agent checks each scenario in the real application. The agent
-   that wrote the code does not accept its own work.
+2. Check each scenario in the real application and record the evidence. For
+   a configured logical PM, the PM decides from evidence and risk whether a
+   separate agent is needed to verify a scenario or review the change. Follow
+   `rh docs show agentic-development-flow`, Bot and worker. Do not claim
+   independent verification when none ran. The remaining legacy seat workflow
+   still requires a different agent to check each scenario; the writer does
+   not accept its own work.
 3. When a module boundary changed, update the architecture model.
 4. Do not write a state. It follows from the merge and the release.
 

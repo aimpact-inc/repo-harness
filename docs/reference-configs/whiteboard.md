@@ -150,4 +150,6 @@ gh issue comment <n> --body-file <file>
 gh issue edit <n> --body-file <file>
 ```
 
-In repo-harness seats, wake the PM or a worker with `rh mail send` as [Herdr Dispatch](herdr-notify.md#herdr-dispatch) shows, and put only the comment URL in the body. A worker without GitHub access sends the text to the PM through its report route, and the PM posts it under the worker's name. A runtime without a mailbox relies on the checks before the start and the hand-in.
+For a configured logical PM, the authenticated worker posts its proposal directly to the whiteboard issue, then sends only the comment URL through the existing PM inbox: `rh mail send-pm --repository-id <repository_id> --purpose report --body '<comment URL>' --message-id <id>`. A successful send is mailbox admission, not a decision or approval.
+
+For a worker recipient or the remaining legacy PM seat, use `rh mail send` as [Herdr Dispatch](herdr-notify.md#herdr-dispatch) shows, and put only the comment URL in the body. A worker without GitHub access sends the text to the PM through its report route, and the PM posts it under the worker's name. A runtime without a mailbox relies on the checks before the start and the hand-in.
