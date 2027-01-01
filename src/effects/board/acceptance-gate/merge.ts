@@ -1,4 +1,3 @@
-import { Worker } from 'node:worker_threads';
 import type { BoardPullRequestV1, BoardV1 } from '../../../core/board/board-contract';
 import { boardMergeDecisions, type BoardMergeDecisionV1 } from '../../../core/board/acceptance-gate/merge';
 import { BoardSourceError } from '../../../core/board/source';
@@ -21,7 +20,7 @@ export interface BoardMergeInput extends BoardCollectInput {
   readonly all?: boolean;
   /** Decide only: no merge request. */
   readonly dry_run: boolean;
-  /** Optional freshly collected board snapshot from the same attention engine tick (#3901). */
+  /** Optional freshly collected board snapshot supplied by the caller. */
   readonly board?: BoardV1;
   /** Optional GitHub numeric repository id when already resolved by the caller. */
   readonly repository_id?: number;
@@ -217,38 +216,5 @@ export async function runBoardMerge(input: BoardMergeInput): Promise<BoardMergeR
   if (pr === null) return { repository: board.repository, decisions, target: null, merge: null, exit_code: 4 };
   if (input.dry_run) return { repository: board.repository, decisions, target: pr.number, merge: null, exit_code: 0 };
   const result = (input.merge ?? executePublicationMerge)(mergeRequest(input, board, pr, String(input.repository_id ?? readRepositoryId(input))));
-  return { repository: board.repository, decisions, target: pr.number, merge: result.document, exit_code: result.exit_code };
-}
-
-/**
- * The executor waits on gh and git synchronously, so a caller with a shared event loop runs it in a worker thread.
- * A thread that ends without a result proves nothing about the merge request: the outcome is unknown, never a
- * refusal that a caller may retry.
- */
-function executeMergeOffThread(request: PublicationMergeRequest): Promise<PublicationMergeResult> {
-  return new Promise((resolve) => {
-    const unknown = () => resolve({
-      exit_code: 5,
-      document: { ok: false, exit_code: 5, error: 'merge_outcome_unknown', message: 'the merge worker ended without a result; check the PR on GitHub' },
-    });
-    try {
-      const worker = new Worker(new URL('./merge-thread.ts', import.meta.url), { workerData: request });
-      worker.once('message', resolve);
-      worker.once('error', unknown);
-      worker.once('exit', unknown);
-    } catch {
-      unknown();
-    }
-  });
-}
-
-/** `runBoardMerge` of one pull request on a board that the caller already read, with the executor off the caller's event loop. */
-export async function runBoardMergeOffThread(
-  input: Pick<BoardMergeInput, 'repo_root' | 'gh_bin'> & { readonly board: BoardV1; readonly repository_id: number; readonly pr: number },
-): Promise<BoardMergeResultV1> {
-  const { board } = input;
-  const { decisions, pr } = selectBoardMerge(board, input.pr);
-  if (pr === null) return { repository: board.repository, decisions, target: null, merge: null, exit_code: 4 };
-  const result = await executeMergeOffThread(mergeRequest(input, board, pr, String(input.repository_id)));
   return { repository: board.repository, decisions, target: pr.number, merge: result.document, exit_code: result.exit_code };
 }
