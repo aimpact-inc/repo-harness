@@ -1,5 +1,6 @@
 export const en = {
   'setup.nativeTools.title': "Native tool metadata",
+  'tools.scope': 'Skills and standard global tool metadata; project scope and connected accounts are not verified.',
   'setup.nativeTools.note': "Observed in standard global provider files. This does not verify native configuration validity, enablement, connections, or project availability. Other providers and profiles are not inspected.",
   'setup.nativeTools.claude': "Claude user-scope installed plugins",
   'setup.nativeTools.pi': "Pi globally configured MCP servers",
@@ -38,6 +39,7 @@ export const en = {
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
   'setup.nativeTools.title': "原生工具元数据",
+  'tools.scope': '技能和标准全局工具元数据；项目范围及连接账号尚未验证。',
   'setup.nativeTools.note': "来自标准全局配置文件。尚未确认原生配置有效性、启用、连接或项目可用性。其他提供方及自定义配置未检查。",
   'setup.nativeTools.claude': "Claude 用户范围已安装插件",
   'setup.nativeTools.pi': "Pi 全局配置的 MCP 服务",

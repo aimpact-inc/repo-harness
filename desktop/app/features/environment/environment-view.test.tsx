@@ -62,7 +62,7 @@ describe("Environment overview values", () => {
       snapshot: {
         notify: { state: "unavailable", reason },
       } as unknown as BotAccessSnapshotV1,
-    }).slice(2).map((row) => [row.tone, row.value]);
+    }).filter((row) => row.id === "notify").map((row) => [row.tone, row.value]);
     expect(rows("relay_stopped")).toEqual([
       ["warning", translate("en", "console.env.notify.paused")],
     ]);

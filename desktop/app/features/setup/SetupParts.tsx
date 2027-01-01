@@ -130,7 +130,7 @@ export function checkWords(id: string): string {
   return t(isOperatorMessageKey(key) ? key : "setup.check.unnamed");
 }
 
-export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: CheckRepair }) {
+export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: CheckRepair; readonly onViewTools?: () => void }) {
   const open = signal(false);
   const recheck = () => props.repair?.recheck(props.check.id) ?? null;
   const fixed = () => props.repair?.fixed(props.check.id) ?? false;
@@ -175,6 +175,11 @@ export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: 
                     {t("environment.chat.repair")}
                   </Button>
                 )}
+              </If>
+              <If when={props.onViewTools}>
+                <Button testID={`check-tools-${props.check.id}`} size="sm" variant="ghost" onPress={props.onViewTools}>
+                  {t("nav.tools")}
+                </Button>
               </If>
               <Button
                 testID={`check-details-${props.check.id}`}

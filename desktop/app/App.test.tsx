@@ -147,6 +147,9 @@ describe("workspace location round-trip and validation", () => {
       expect(workspaceHash(parsed)).toBe(`#${entry.id}`);
     }
 
+    expect(parseWorkspaceLocation("#tools")).toEqual({workspace:"tools",module:null,item:null});
+    expect(workspaceHash(parseWorkspaceLocation("#tools"))).toBe("#tools");
+    expect(parseWorkspaceLocation("#tools/unknown")).toEqual(DEFAULT_LOCATION);
     const office = parseWorkspaceLocation("#board/office");
     expect(office).toEqual({ workspace: "board", module: null, item: "office" });
     expect(workspaceHash(office)).toBe("#board/office");
@@ -188,11 +191,10 @@ describe("workspace location round-trip and validation", () => {
     expect(parseWorkspaceLocation(`#chat/${REPO_ID}`)).toEqual(DEFAULT_LOCATION);
   });
 
-  test("falls back to DEFAULT_LOCATION for the removed CLI, Tools and Rules workspaces", () => {
+  test("rejects removed CLI and Rules workspaces and unsupported legacy Tools detail addresses", () => {
     const firstTool = TOOL_CATALOG.tools[0]!;
     for (const fragment of [
       "#cli",
-      "#tools",
       `#tools/${firstTool.id}`,
       "#rules",
       "#rules/ledger",
@@ -563,7 +565,7 @@ describe("Batch 3B pure helpers", () => {
 describe("Batch 3B workspaces headless UI", () => {
   test("EnvironmentPage shows one overview, opens one settings area at a time and shows the setup wait only where the setup is read", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx", { width: 920, height: 620 });
-    const blocks = ["overview", "seats", "skills", "hooks", "notify", "repository"];
+    const blocks = ["overview", "seats", "hooks", "notify", "repository"];
     const wait = "Reading configuration (about 20 s)";
     const shownBlocks = () => blocks.filter((id) => app.shows(`id:environment-block-${id}`));
     expect(app.shows("id:environment-page")).toBe(true);
@@ -576,12 +578,17 @@ describe("Batch 3B workspaces headless UI", () => {
     for (const id of blocks.slice(1)) {
       await app.press(`id:environment-open-${id}`);
       expect(shownBlocks()).toEqual([id]);
-      expect(app.texts().includes(wait)).toBe(id === "skills" || id === "hooks");
+      expect(app.texts().includes(wait)).toBe(id === "hooks");
       if (id === "repository") expect(app.texts()).toContain(translate("en", "language.report.title"));
       await app.press("id:environment-back");
       expect(shownBlocks()).toEqual(["overview"]);
     }
 
+    await app.press("id:environment-open-tools");
+    expect(app.shows("id:tools-page")).toBe(true);
+    expect(app.shows("id:environment-page")).toBe(false);
+    expect(app.texts()).toContain(wait);
+    await app.press("id:tools-open-environment");
     await app.press("id:toggle-setup-state");
     expect(app.texts()).not.toContain(wait);
     expect(app.texts()).toContain(translate("en", "setup.checkTitle.doctor.skill-projection"));
@@ -592,7 +599,11 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts().some((text) => text.startsWith("Today's share: 12% of 17% left"))).toBe(true);
     await app.press("id:environment-back");
 
-    await app.press("id:environment-open-skills");
+    expect(app.count("id:check-details-doctor.skill-projection")).toBe(1);
+    await app.press("id:check-tools-doctor.skill-projection");
+    expect(app.shows("id:tools-page")).toBe(true);
+    expect(app.shows("id:environment-page")).toBe(false);
+    expect(app.shows("id:check-details-doctor.skill-projection")).toBe(false);
     expect(app.texts()).not.toContain(wait);
     expect(app.shows("id:skill-row-think")).toBe(true);
     expect(app.shows("id:native-tools-metadata")).toBe(true);
@@ -609,7 +620,8 @@ describe("Batch 3B workspaces headless UI", () => {
       expect(app.shows(`id:tool-row-${skill.id}`)).toBe(true);
       expect(app.texts()).toContain(skill.name);
     }
-    await app.press("id:environment-back");
+    await app.press("id:tools-open-environment");
+    expect(app.count("id:check-details-doctor.skill-projection")).toBe(1);
 
     await app.press("id:environment-open-hooks");
     expect(app.texts()).toContain("session-start-context");
@@ -618,6 +630,20 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:environment-open-notify");
     expect(app.shows("id:notify-section")).toBe(true);
     expect(app.shows("id:hc-section")).toBe(true);
+  });
+
+  test("Tools navigation keeps the live Environment controller and its unsent draft", async () => {
+    const app = await open("./test-entries/Batch3BEntry.tsx", { width: 1280, height: 860 });
+    await app.press("id:environment-chat-open");
+    await app.type("id:environment-chat-input", "Keep the unsent repair draft");
+    const draft = () => app.value("id:environment-chat-input");
+    expect(draft()).toBe("Keep the unsent repair draft");
+    await app.press("id:environment-open-tools");
+    expect(app.shows("id:tools-page")).toBe(true);
+    expect(app.shows("id:environment-chat-input")).toBe(false);
+    await app.press("id:tools-open-environment");
+    expect(app.shows("id:environment-chat-input")).toBe(true);
+    expect(draft()).toBe("Keep the unsent repair draft");
   });
 
   test("EnvironmentPage holds the documentation language of the current repository and the stale registrations", async () => {

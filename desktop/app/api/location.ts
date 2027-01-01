@@ -13,11 +13,11 @@ export const WORKSPACES = [
 
 export type SidebarWorkspace = (typeof WORKSPACES)[number]["id"];
 
-/** Pages has an address but no sidebar entry: it opens from the conversation. */
-export type Workspace = SidebarWorkspace | "pages";
+/** Pages opens from a conversation; Tools temporarily opens from Environment until Bot navigation replaces Chat. */
+export type Workspace = SidebarWorkspace | "pages" | "tools";
 
 export function sidebarWorkspace(workspace: Workspace): SidebarWorkspace {
-  return workspace === "pages" ? "chat" : workspace;
+  return workspace === "pages" ? "chat" : workspace === "tools" ? "environment" : workspace;
 }
 
 export interface WorkspaceLocation {
@@ -149,6 +149,8 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
       ? DEFAULT_LOCATION
       : { workspace: "docs", module: null, item: segments.join("/") };
   }
+  if (name === "tools") return parameter === undefined && rest.length === 0
+    ? { workspace: "tools", module: null, item: null } : DEFAULT_LOCATION;
   if (name === "pages") {
     if (parameter === undefined) return { workspace: "pages", module: null, item: null };
     if (rest.length > 0) return DEFAULT_LOCATION;
