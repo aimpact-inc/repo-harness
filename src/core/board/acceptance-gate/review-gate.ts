@@ -7,7 +7,7 @@ import { protectedPathMatches } from '../../publication/required-check-coverage'
 import type { CosignReceiptV1, CosignSubjectV1 } from '../../review/cosign';
 import { commentId } from '../protocol-comments';
 
-export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_failed' | 'ci_unavailable' | 'accepted' | 'acceptance_unknown' | 'scope_growth' | 'evidence_unavailable' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
+export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_failed' | 'ci_unavailable' | 'accepted' | 'acceptance_unknown' | 'scope_growth' | 'evidence_unavailable' | 'started' | 'launch_circuit_broken' | 'review_seat_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
 
 type ScopeViolation = { readonly path: string; readonly signals: readonly string[] };
 

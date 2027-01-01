@@ -502,7 +502,7 @@ test('Low tier covers ordinary changes of any size even without tier: labels; Hi
   ]).toEqual(['medium', 'medium', 'medium']);
 });
 
-test('High acceptance: PASS rows of the head from two distinct claims, one recorded different-family; second_review and A10 project the same rule', async () => {
+test('High acceptance: PASS rows of the head from two distinct claims and seats; second_review and A10 project the same rule', async () => {
   const claim = (model: string, branch: string) => comment(`repo-harness issue claim\nStatus: active\nRole: writer\nBranch: ${branch}\nRuntime: pi${model === '' ? '' : `\nModel: ${model}`}`, '2026-11-02T10:00:00Z');
   // The claim and the record are the `review publish` wire format. Claim n is an `acceptance claim` comment whose id comes from its time.
   const defaultFailFindings: ReviewPublishReceipt['findings'] = [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run a.', evidence: 'Broken a.', fix: 'Fix a.' }];
@@ -574,20 +574,22 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
   const gatekeeper: Row = ['pi', claimUrl(1)];
   const cases: readonly (readonly [readonly Row[], string, string])[] = [
     [[gatekeeper, ['claude', claimUrl(2), 'same-family']], 'accepted', 'recorded'],
-    [[gatekeeper, ['codex', claimUrl(2)]], 'accepted', 'not_required'],
+    [[gatekeeper, ['codex', claimUrl(2)]], 'not_accepted', 'pending'],
+    [[gatekeeper, ['codex', claimUrl(2), 'same-family', 'PASS', undefined, 1, undefined, 'reviewer']], 'accepted', 'recorded'],
     // A High head past round 3 never accepts (#3862 caps acceptance at round 3).
     [[['pi', claimUrl(7), 'different-family', 'PASS', undefined, 4], ['claude', claimUrl(8), 'same-family', 'PASS', undefined, 4]], 'not_accepted', 'recorded'],
     // The Claude writer's gatekeeper alone waits for the Claude reviewer.
     [[gatekeeper], 'not_accepted', 'pending'],
-    // One record comment ID reached via its pull and its issues URL is one review.
+    // One record comment ID reached via its pull and its issues URL is one review, even across roles.
     [[gatekeeper, ['codex', claimUrl(1, 'issues/1491')]], 'not_accepted', 'pending'],
+    [[gatekeeper, ['claude', claimUrl(1, 'issues/1491')]], 'not_accepted', 'recorded'],
     // Missing Tier:, missing Findings:, non-comment URL, or multi-row table yields an unclaimed row.
     [[gatekeeper, ['codex', undefined, 'different-family', 'PASS', undefined, 1, undefined, undefined, noTier]], 'not_accepted', 'pending'],
     [[gatekeeper, ['codex', undefined, 'different-family', 'PASS', undefined, 1, undefined, undefined, noFindings]], 'not_accepted', 'pending'],
     [[gatekeeper, ['codex', 'see above']], 'not_accepted', 'pending'],
     [[gatekeeper, ['codex', undefined, 'different-family', 'PASS', undefined, 1, undefined, undefined, twoRows]], 'not_accepted', 'pending'],
     // No row recorded different-family: `unknown` (an unknown writer family) or no relation line.
-    [[['pi', claimUrl(1), 'unknown'], ['claude', claimUrl(2), 'same-family']], 'not_accepted', 'recorded'],
+    [[['pi', claimUrl(1), 'unknown'], ['claude', claimUrl(2), 'same-family']], 'accepted', 'recorded'],
     [[['pi', claimUrl(1), null], ['codex', claimUrl(2), null]], 'not_accepted', 'pending'],
     // A FAIL row of the head withholds the rule from both projections.
     [[gatekeeper, ['codex', claimUrl(2)], ['codex', claimUrl(3), 'same-family', 'FAIL']], 'not_accepted', 'pending'],
@@ -620,15 +622,15 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
     unconfinedCompare,
   ));
   expect([unconfinedWithR2Pass.acceptance.status, unconfinedWithR2Pass.carried_fix_confined]).toEqual(['not_accepted', false]);
-  expect(evaluateBoardAttention(projected[1]!).findings.filter(finding => finding.rule === 'A10')).toEqual([]);
+  expect(evaluateBoardAttention(projected[2]!).findings.filter(finding => finding.rule === 'A10')).toEqual([]);
   // Explicit Seat: header attributes a non-Anthropic reviewer without reading local seats config.
   const reviewed = await head([gatekeeper, ['pi', claimUrl(2), 'different-family', 'PASS', undefined, 1, 'magpie/cursor/deepseek-v41-flash-1017', 'reviewer']]);
   expect([pr1491(reviewed).acceptance.status, pr1491(reviewed).second_review]).toEqual(['accepted', 'recorded']);
   const waiting = await head([gatekeeper]);
   expect(pr1491(waiting).second_review).toBe('pending');
   expect(evaluateBoardAttention(waiting).findings.find(finding => finding.rule === 'A10')?.message).toContain('no review of that head from the reviewer seat; start the reviewer seat');
-  // Medium needs one claimed PASS row recorded different-family; a same-family PASS alone, or an unclaimed one, does not accept (#2084).
-  expect(await Promise.all(([[gatekeeper], [['claude', claimUrl(1), 'same-family']], [['pi', undefined, 'different-family', 'PASS', undefined, 1, undefined, undefined, noTier]]] as const).map(async rows => pr1491(await head(rows, 'tier:medium')).acceptance.status))).toEqual(['accepted', 'not_accepted', 'not_accepted']);
+  // Medium needs one claimed PASS row; the model relation is provenance, but an unclaimed one still does not accept.
+  expect(await Promise.all(([[gatekeeper], [['claude', claimUrl(1), 'same-family']], [['pi', undefined, 'different-family', 'PASS', undefined, 1, undefined, undefined, noTier]]] as const).map(async rows => pr1491(await head(rows, 'tier:medium')).acceptance.status))).toEqual(['accepted', 'accepted', 'not_accepted']);
   // The writer claim bound to the head branch gives the family that the Medium review seat differs from; #1494 links an issue outside the board.
   expect(board.pull_requests.map(pr => pr.writer_family)).toEqual(['anthropic', null, 'openai']);
   // A claim without a Model line names no family (Runtime is not read), a Pi writer takes the family of its model, and linked issues whose claims of the branch disagree give none; agreeing issues keep it.
@@ -1907,7 +1909,7 @@ function secondPass(data: Json): void {
     subject_sha: pr1491.headRefOid, risk_tier: 'high', reviewer: { harness: 'claude', actual_model: null },
     verdict: 'PASS', model_relation: 'same-family', summary: 'Reviewed.', findings: [],
   };
-  pr1491.comments.nodes.push(comment(renderAcceptanceRecord(receipt), '2026-11-02T21:04:00Z'));
+  pr1491.comments.nodes.push(comment(renderAcceptanceRecord(receipt, undefined, 'reviewer'), '2026-11-02T21:04:00Z'));
 }
 
 test.each([
@@ -1948,7 +1950,7 @@ test('parked dependency of an earlier unit lets an independent PR merge', async 
   });
 });
 
-test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed cross-family PASS (with round-1 carry) while a dual head requires two current-head claims', async () => {
+test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed independent PASS (with round-1 carry) while a dual head requires two current-head claims', async () => {
   expect(await mergeReason()).toBe('eligible');
   expect(await mergeReason({}, AUTOPILOT_ON)).toBe('eligible');
   const setTier = (tierLabel: 'tier:medium' | 'tier:high') => (data: Json) => {
@@ -1956,7 +1958,7 @@ test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed c
     labels[labels.length - 1] = { name: tierLabel };
   };
   const highParent = setTier('tier:high');
-  // A `tier:high` label off I1/I2 paths takes one cross-family review (#3885); an I1/I2 path takes two.
+  // A `tier:high` label off I1/I2 paths takes one independent-seat review (#3885); an I1/I2 path takes two.
   expect(await mergeReason({ parent: highParent }, AUTOPILOT_ON)).toBe('eligible');
   expect(await mergeReason({ parent: highParent, dual: true }, AUTOPILOT_ON)).toBe('not_accepted');
   expect(await mergeReason({ parent: highParent, dual: true, pulls: secondPass }, AUTOPILOT_ON)).toBe('eligible');
@@ -2035,7 +2037,7 @@ test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed c
   expect(await mergeReason(carryFix('tier:medium', { orientation: 'reviewer_pass' }), { ...AUTOPILOT_ON, compare: insideCompare })).toBe('eligible');
 
   expect(await mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: outsideCompare })).toBe('eligible');
-  // A fix delta on an I1/I2 path blocks same-family R2 PASS from accepting Medium in both seat orientations.
+  // A fix delta on an I1/I2 path requires both independent roles, in either seat orientation.
   for (const orientation of ['gatekeeper_pass', 'reviewer_pass'] as const) {
     const unconfinedBoard = await replay(mergeReplay(carryFix('tier:medium', { orientation }), { ...AUTOPILOT_ON, compare: i2Compare }));
     expect(unconfinedBoard.pull_requests.find(pr => pr.number === 1491)).toMatchObject({
@@ -6052,10 +6054,8 @@ test('Supervisor schedules active parents independently and refuses a board from
   const env = { REPO_HARNESS_HOME: hc.root };
   const calls: string[] = [];
   const wakes = new Map<string, (item: HcStreamItem) => void>();
-  const checks: number[] = [];
   const capacityChecks: string[] = [];
   const clock: string[] = [];
-  const stopping = Promise.withResolvers<void>();
   const supervisor = createBoardSupervisor(({ repositoryId, parent, review }) => {
     const key = `${repositoryId}/${parent}`;
     const log_path = attentionLogPath(repositoryId, parent, env);
@@ -6068,11 +6068,13 @@ test('Supervisor schedules active parents independently and refuses a board from
           autopilot: parent === 2 ? undefined : base.autopilot, execution: { status: 'observed', terminals: [] } as const,
         };
       },
+      review_enabled: () => repositoryId !== 30,
       review: review ? async (_observe, locked) => {
         locked.lock.assertOwned();
         calls.push(`review ${key} ${locked.board.parent.number}`);
       } : undefined,
       run_engine: async () => {
+        if (repositoryId === 30) return { acts: [], notices: [], suppressed_finding_keys: new Set<string>() };
         calls.push(`engine ${key}`);
         return { acts: [], notices: [], suppressed_finding_keys: new Set<string>() };
       },
@@ -6084,15 +6086,7 @@ test('Supervisor schedules active parents independently and refuses a board from
       },
     };
   }, {
-    env, cache: null, readBbsCounts: () => null,
-    restart: {
-      async check(id) {
-        checks.push(id);
-        await stopping.promise;
-        return { status: 'held', reason: 'supervisor_stopping' };
-      },
-      async close() { stopping.resolve(); },
-    },
+    env, cache: null, readBbsCounts: () => null, legacyPmAutomationAllowed: id => id !== '30',
     capacity: { async check(id, repoRoot) { capacityChecks.push(`${id} ${repoRoot}`); return null; } },
     clock: { serve: (id, repoRoot) => { clock.push(`${id} ${repoRoot}`); }, close: () => { clock.push('close'); } },
   });
@@ -6105,30 +6099,25 @@ test('Supervisor schedules active parents independently and refuses a board from
     const a = watch(10, 1, true, true, first);
     const b = watch(10, 2, true, true);
     const c = watch(20, 1, false, false);
+    const pm = watch(30, 1, true, true);
     await expect(watch(10, 3, true, true)).rejects.toThrow('parent mismatch');
     expect(calls.filter(call => call.startsWith('review'))).toEqual(['review 10/1 1', 'review 10/2 2']);
     expect(calls.filter(call => call.startsWith('engine'))).toEqual(['engine 10/1']);
     expect(() => watch(10, 1, false, false)).toThrow('already active');
     expect(supervisor.latest(10, 1)?.repository).toBe('example/r10');
     expect(supervisor.latest(20, 1)?.repository).toBe('example/r20');
+    expect(supervisor.latest(30, 1)?.repository).toBe('example/r30');
     expect(supervisor.latest(10, 3)).toBeNull();
     first.abort();
     await a;
     expect(supervisor.latest(10, 1)).toBeNull();
     expect(supervisor.latest(10, 2)?.parent.number).toBe(2);
-    expect([...wakes.keys()].sort()).toEqual(['10/2', '20/1']);
-    expect(checks.length).toBeGreaterThan(0);
-    expect(new Set(checks)).toEqual(new Set([10]));
+    expect([...wakes.keys()].sort()).toEqual(['10/2', '20/1', '30/1']);
     expect(new Set(capacityChecks)).toEqual(new Set(['10 /repo-10']));
-    expect(new Set(clock)).toEqual(new Set(['10 /repo-10']));
-    const before = checks.length;
-    supervisor.checkRestarts();
-    expect(checks.slice(before)).toEqual([10]);
+    expect(new Set(clock)).toEqual(new Set(['10 /repo-10', '30 /repo-30']));
     await supervisor.close();
-    await Promise.all([b, c]);
+    await Promise.all([b, c, pm]);
     expect(clock.filter(entry => entry === 'close')).toHaveLength(1);
-    supervisor.checkRestarts();
-    expect(checks).toHaveLength(before + 1);
     expect(wakes.size).toBe(0);
   } finally { await supervisor.close(); }
 });

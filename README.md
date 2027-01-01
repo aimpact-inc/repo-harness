@@ -320,7 +320,6 @@ assigned steps.
 | `repo-harness-feature-tree` | Worker | Use and change the feature tree `docs/feature-tree.yaml`, next to the architecture map |
 | `repo-harness-issue-flow` | Bot | Issue and PR driven multi-agent development: split, dispatch, follow CI |
 | `repo-harness-orchestrator` | Bot | Start the orchestrator seat (Claude, Antigravity) |
-| `repo-harness-seat-handoff` | Bot | Write the handoff of the current orchestrator seat (Claude, Antigravity) |
 | `repo-harness-cloud-bridge` | Bot | Cloud profile: map available and `remote_only` commands, hand off to the local machine (Claude) |
 | `repo-harness-autopilot` | Bot | Explicit-only local auto-pilot start, stop, status and watcher check |
 | `repo-harness-cross-review` | Bot | Persistent deep-reasoner acceptance review in Herdr |

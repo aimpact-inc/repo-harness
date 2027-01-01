@@ -174,6 +174,7 @@ export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'pare
   readonly dry_run: boolean;
   /** Review this pull request only. */
   readonly pr?: number;
+  readonly expected_head_sha?:string;
   /** Select the light seat for the gatekeeper row. */
   readonly gatekeeper_light?: boolean;
   /** Called at each start and refusal as it happens, so a caller keeps the completed ones when a later step throws. */
@@ -859,11 +860,11 @@ function planPoolReview(
   const routes = new Map<number, ReviewRoutes>();
   const plan = (pr: BoardPullRequestV1, { gatekeeper, reviewer }: ReviewRoutes) => planReview({
     ...input, board: { ...input.board, pull_requests: [pr] }, gatekeeper,
-    reviewer: reviewer.id === null ? { ...input.reviewer!, model: null } : reviewer.seat,
+    reviewer: reviewer.id === null ? input.reviewer : reviewer.seat, reviewer_available: reviewer.id !== null,
   })[0]!;
   const decisions = input.board.pull_requests.map(pr => {
     const original = plan(pr, initial);
-    if (original.action === 'skip' && original.reason !== 'review_family_unavailable') return original;
+    if (original.action === 'skip' && original.reason !== 'review_seat_unavailable') return original;
     for (const gatekeeper of gatekeepers) {
       for (const reviewer of reviewers) {
         const candidate = { gatekeeper, reviewer };
@@ -951,6 +952,9 @@ async function runReviewLocked(
   board: BoardV1,
   env: NodeJS.ProcessEnv,
 ): Promise<ReviewResultV1> {
+  if(input.expected_head_sha!==undefined&&(input.pr===undefined||!/^[0-9a-f]{40}$/u.test(input.expected_head_sha)
+    ||board.pull_requests.find(pr=>pr.number===input.pr)?.head_sha!==input.expected_head_sha))
+    throw new BoardCollectError('The exact requested PR head changed; nothing was started.');
   if (input.pr !== undefined && !board.pull_requests.some(pr => pr.number === input.pr)) {
     throw new BoardCollectError(`#${input.pr} is not a pull request of ${formatIssueRef({ repository: input.parent_repository ?? null, number: input.parent })}`);
   }

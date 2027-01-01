@@ -16,6 +16,7 @@ responsibilities:
   - "List the registered repositories from the registry as the one repository source of the console; per-repository health and counts stay with Dev Activity."
 source:
   include:
+    - dist/oar-process.js
     - desktop/**
     - docs/kanban-runtime-status.md
     - docs/design/operator-console/design-system/**

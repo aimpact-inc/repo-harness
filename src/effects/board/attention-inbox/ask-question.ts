@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { sha256Hex } from '../../../core/evidence/sha256';
 import { isRecord } from '../../../core/evidence/is-record';
 import {
   ASK_DELIVERY_PENDING_REASONS,
@@ -10,6 +11,10 @@ import {
   ASK_QUESTION_STORE_PROTOCOL,
   AskQuestionError,
   answerQuestionFromCard,
+  answerLogicalQuestion,
+  questionFingerprint,
+  questionCard,
+  type LogicalQuestionDecision,
   answerQuestionInPane,
   answeredReportNeedsClose,
   createAskQuestion,
@@ -103,7 +108,7 @@ const MESSAGE_STATES: readonly MailboxMessageState[] = ['queued', 'acknowledged'
 const WAKE_STATES: readonly MailboxWakeState[] = ['pending', 'sent', 'held', 'unavailable'];
 const ACTION_STATES: readonly MailboxActionState[] = ['pending', 'running', 'completed', 'outcome_unknown'];
 const ACTION_KINDS: readonly AskQuestionActionKindV1[] = ['send_question', 'void_request'];
-const ANSWER_SOURCES: readonly AskQuestionAnswerSource[] = ['pane', 'card'];
+const ANSWER_SOURCES: readonly AskQuestionAnswerSource[] = ['pane', 'card', 'pm', 'owner'];
 
 function decodeChoice(value: unknown): QuestionChoiceV1 {
   if (!isRecord(value) || !isQuestionIdentifier(value.id) || typeof value.label !== 'string') {
@@ -162,6 +167,7 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
     || value.protocol !== ASK_QUESTION_PROTOCOL
     || value.kind !== ASK_QUESTION_KIND
     || !isQuestionIdentifier(value.question_id)
+    || (value.delivery !== undefined && value.delivery !== 'pm_inbox')
     || typeof value.repository_id !== 'string'
     || typeof value.thread_id !== 'string'
     || (value.issue !== null && !Number.isSafeInteger(value.issue))
@@ -180,6 +186,9 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
       || !ANSWER_SOURCES.includes(value.answer.source as AskQuestionAnswerSource)
       || typeof value.answer.value !== 'string'
       || typeof value.answer.answered_at !== 'string'
+      || (value.answer.choice_id !== undefined && (typeof value.answer.choice_id !== 'string' || !choices.some(choice=>choice.id===(value.answer as Record<string,unknown>).choice_id)))
+      || ((value.answer.source==='pm'||value.answer.source==='owner') && value.delivery!=='pm_inbox')
+      || (value.answer.source==='pm' && value.boundary!=='ordinary')
       || (value.answer.inbox_claimed !== undefined && (value.answer.source !== 'card' || value.answer.inbox_claimed !== true))) {
       throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid answer');
     }
@@ -191,6 +200,7 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
       source: value.answer.source as AskQuestionAnswerSource,
       value: value.answer.value,
       answered_at: value.answer.answered_at,
+      ...(typeof value.answer.choice_id==='string' && {choice_id:value.answer.choice_id}),
       ...(value.answer.inbox_claimed && { inbox_claimed: true as const }),
     });
   }
@@ -201,6 +211,7 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
     protocol: ASK_QUESTION_PROTOCOL,
     kind: ASK_QUESTION_KIND,
     question_id: value.question_id,
+    ...(value.delivery === 'pm_inbox' && { delivery: value.delivery }),
     repository_id: value.repository_id,
     thread_id: value.thread_id,
     issue: value.issue as number | null,
@@ -293,6 +304,11 @@ function withQuestionStore<T>(
   } finally {
     lock.release();
   }
+}
+
+/** Read existing questions under their writer lock; the callback must be synchronous and read-only on this store. */
+export function withAskQuestionSnapshot<T>(env:NodeJS.ProcessEnv,read:(store:AskQuestionStoreV1)=>T):T {
+  return withQuestionStore(env,store=>({store,value:read(store)}),1);
 }
 
 /** Claim the entire thread's pending choices under the same lock as first-answer settlement. */
@@ -509,6 +525,7 @@ export interface AskQuestionAnswerOutcomeV1 {
 
 export interface OpenAskQuestionInputV1 {
   readonly question: string;
+  readonly delivery?: 'pm_inbox';
   readonly boundary: QuestionBoundaryV1;
   readonly choices?: readonly QuestionChoiceV1[];
   readonly issue?: number | null;
@@ -529,7 +546,7 @@ function shortQuestionId(): string {
 }
 
 /**
- * Record an open question durably, then mail the orchestrator once.
+ * Record an open question durably, then mail its designated recipient once.
  * A crash before or during the send leaves the open question for recovery; the message id is deterministic.
  */
 export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
@@ -538,6 +555,9 @@ export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
   const caller = input.mailbox.callerThread();
   if (caller.status !== 'ok') {
     throw new AskQuestionError('ask_mailbox_failed', `question thread unavailable: ${caller.error}`);
+  }
+  if (input.delivery === 'pm_inbox' && caller.role !== 'worker') {
+    throw new AskQuestionError('ask_question_invalid', 'logical PM questions require a current worker assignment');
   }
   if (caller.repository_id !== input.repository_id) {
     throw new AskQuestionError('ask_question_invalid', `repository ${input.repository_id} does not match the caller assignment`);
@@ -551,6 +571,7 @@ export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
     }
     const created = createAskQuestion({
       question_id: questionId,
+      ...(input.delivery && { delivery: input.delivery }),
       repository_id: caller.repository_id,
       thread_id: caller.thread_id,
       issue: input.issue ?? null,
@@ -576,7 +597,7 @@ export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
   if (finalSend?.state !== 'completed') {
     throw new AskQuestionError(
       'ask_mailbox_failed',
-      `question ${question.question_id} is recorded, but mailing the orchestrator failed (${finalSend?.state ?? 'unknown'})`,
+      `question ${question.question_id} is recorded, but mail delivery failed (${finalSend?.state ?? 'unknown'})`,
     );
   }
   return sent;
@@ -603,6 +624,9 @@ export function answerAskQuestionInPane(input: AnswerAskQuestionInPaneInputV1): 
   const now = input.now ?? (() => new Date().toISOString());
   const transition = withQuestionStore(env, (store) => {
     const current = findQuestion(store, input.question_id);
+    if (current.delivery === 'pm_inbox' && input.seat_role === 'orchestrator') {
+      throw new AskQuestionError('ask_orchestrator_pane_required', 'logical PM questions require an authenticated owner decision; an orchestrator seat is not the owner');
+    }
     if (input.seat_role === 'worker' && current.thread_id !== input.thread_id) {
       throw new AskQuestionError('ask_question_not_found', `question ${input.question_id} belongs to another seat`);
     }
@@ -662,6 +686,18 @@ export function answerAskQuestionFromCard(input: AnswerAskQuestionFromCardInputV
     outcome: transition.outcome,
     question: afterVoid,
     voided: voidAction?.state === 'completed',
+  });
+}
+
+/** Single first-answer CAS, scoped to the exact immutable displayed question. The caller supplies verified authority. */
+export function settleLogicalQuestion(input: {env:NodeJS.ProcessEnv,repository_id:string,question_id:string,expected_sha256:string,
+  source:'owner'|'pm',decision:LogicalQuestionDecision,now?:()=>string}): AskQuestionAnswerResultV1 | null {
+  return withQuestionStore(input.env,store=>{
+    const question=store.questions.find(each=>each.question_id===input.question_id&&each.repository_id===input.repository_id);
+    if(!question||question.delivery!=='pm_inbox'||questionFingerprint(questionCard(question))!==input.expected_sha256)
+      return {store,value:null};
+    const settled=answerLogicalQuestion(question,input.source,input.decision,(input.now??(()=>new Date().toISOString()))());
+    return {store:settled.outcome==='answered'?replaceQuestion(store,settled.question):store,value:settled};
   });
 }
 
@@ -824,7 +860,7 @@ function confirmedReport(question: AskQuestionV1, messageId: string): boolean {
     && question.layers.actions.some(action => action.kind === 'send_question' && action.state === 'completed');
 }
 
-/** The bound worker reports to the repository's orchestrator. */
+/** Bound worker reports to the logical inbox; historical unmarked records use their original native route. */
 export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.env, options: { readonly timeoutMs?: number } = {}): AskQuestionMailboxPortV1 {
   const key = seatMailboxKey() ?? '';
   const requestOptions = options.timeoutMs === undefined ? undefined : { timeoutMs: options.timeoutMs };
@@ -846,6 +882,19 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
   };
   return {
     send({ question, message_id, body }) {
+      if (question.delivery === 'pm_inbox') {
+        if (key === '') return { status: 'explicit_failure', error: 'mail_caller_unbound' };
+        const response = mailboxClientRequest(env, key, { op: 'send_pm', repository_id: question.repository_id, message_id,
+          purpose:'report',question_id:question.question_id,body },requestOptions);
+        if (!response.ok) return ['mailbox_daemon_unavailable','mailbox_client_timeout','mailbox_client_failed'].includes(response.error)
+          ? { status: 'unknown', error: response.error } : { status: 'explicit_failure', error: response.error };
+        const result = response.result;
+        return isRecord(result) && result.message_id === message_id && result.sender_role === 'worker'
+          && result.sender_thread_id===question.thread_id&&result.purpose==='report'&&result.question_id===question.question_id&&result.body===body
+          && isRecord(result.recipient) && result.recipient.kind === 'pm_inbox' && result.recipient.repository_id === question.repository_id
+          && (result.state === 'queued' || result.state === 'processed')
+          ? { status: 'ok', message_state: result.state } : { status: 'unknown', error: 'mail_response_invalid' };
+      }
       return call({
         op: 'send',
         message_id,
@@ -859,10 +908,12 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
       });
     },
     voidRequest({ question, message_id }) {
+      if (question.delivery === 'pm_inbox') return { status: 'explicit_failure', error: 'mail_scope_denied' };
       if (!confirmedReport(question, message_id)) return { status: 'explicit_failure', error: 'pending_report_match' };
       return call({ op: 'supersede_message', message_id });
     },
     acknowledgeRequest({ question, message_id }) {
+      if (question.delivery === 'pm_inbox') return { status: 'explicit_failure', error: 'mail_scope_denied' };
       if (!confirmedReport(question, message_id)) return { status: 'explicit_failure', error: 'pending_report_match' };
       const read = call({ op: 'read', message_id });
       return read.status === 'ok' && read.message_state === 'queued' ? call({ op: 'acknowledge', message_id }) : read;
@@ -884,6 +935,16 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
     },
     inspect({ question, message_id }) {
       if (key === '') return { status: 'unknown' };
+      if (question.delivery === 'pm_inbox') {
+        const body = renderAskQuestionMailBody({ ...question, state: 'open', answer: null });
+        const response = mailboxClientRequest(env, key, { op: 'inspect_pm_question', message_id,
+          repository_id:question.repository_id,thread_id:question.thread_id,question_id:question.question_id,body_sha256:sha256Hex(body) }, requestOptions);
+        if (!response.ok || !isRecord(response.result)) return { status: 'unknown' };
+        const result = response.result;
+        if (result.exists === false && result.state === null) return { status: 'absent' };
+        return result.exists === true && (result.state === 'queued' || result.state === 'processed')
+          ? { status: 'observed', state: result.state } : { status: 'unknown' };
+      }
       const response = mailboxClientRequest(env, key, { op: 'inspect_message', message_id }, requestOptions);
       if (!response.ok) {
         if (response.error === 'mail_scope_denied' && question.state === 'open' && !question.layers.wake.submission_unknown) {

@@ -1,12 +1,13 @@
+import { questionFingerprint, type LogicalQuestionDecision, type LogicalQuestionDelivery } from '@rh/core/board/attention-inbox/ask-question';
 import { batch, computed, effect, signal, Text, View } from "nsh";
 import type { DecisionPromptCardV1 } from "@rh/core/board/cards";
 import type { OperatorWriteFailure } from "../../api/write-result";
 import { refusalText } from "../../api/refusal-text";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { Alert, AlertDescription, AlertTitle, Card, CardHeader, CardTitle } from "../../ui";
+import { Alert, AlertDescription, AlertTitle, Card, CardHeader, CardTitle, Input, Button } from "../../ui";
 import { pollBoardCache } from "../board/board-api";
 import { CardView } from "../cards/CardView";
-import { answerQuestion, fetchQuestions } from "./questions-api";
+import { answerQuestion, answerLogicalQuestion, fetchQuestions } from "./questions-api";
 
 export interface QuestionsSectionProps {
   readonly origin: string | null;
@@ -20,6 +21,7 @@ export interface QuestionsSectionProps {
 interface SettledCard {
   readonly card: DecisionPromptCardV1;
   readonly already: boolean;
+  readonly delivery?:LogicalQuestionDelivery;
 }
 
 interface QuestionFailure {
@@ -90,14 +92,17 @@ export function QuestionsSection(props: QuestionsSectionProps) {
     ];
   });
 
-  const submit = async (questionId: string, choiceId: string) => {
+  const submit = async (card:DecisionPromptCardV1, decision:LogicalQuestionDecision) => {
+    const questionId=card.question_id;
     const repositoryId = props.repositoryId;
     if (repositoryId === null) return;
-    const answer = await answerQuestion(repositoryId, questionId, choiceId);
+    const answer=card.delivery==='pm_inbox'?await answerLogicalQuestion(repositoryId,questionId,questionFingerprint(card),decision)
+      :'choice_id' in decision?await answerQuestion(repositoryId,questionId,decision.choice_id):null;
+    if(answer===null)return;
     if (repositoryId !== shownRepositoryId) return;
     if (answer.state === "ok") {
-      const { card, outcome } = answer.value;
-      settled.update((current) => ({ ...current, [questionId]: { card, already: outcome === "already_answered" } }));
+      const { card, outcome, delivery } = answer.value;
+      settled.update((current) => ({ ...current, [questionId]: { card, already: outcome === "already_answered", delivery } }));
       return;
     }
     batch(() => {
@@ -127,9 +132,17 @@ export function QuestionsSection(props: QuestionsSectionProps) {
         >
           {(card) => {
             const id = card().question_id;
+            const decisionText=signal('');
             return (
               <View testID={`question-${id}`} class="gap-2">
-                <CardView card={card()} onAnswer={(choiceId) => void submit(id, choiceId)} />
+                <CardView card={card()} onAnswer={(choiceId) => void submit(card(), {choice_id:choiceId})} />
+                <If when={card().delivery==='pm_inbox'&&card().status==='open'&&!card().answerable_by_card}>
+                  <Input testID={`question-decision-${id}`} value={decisionText()} onChange={event=>decisionText.set(event.value)} placeholder={t('questions.ownerDecision')} />
+                  <Button testID={`question-owner-submit-${id}`} size="sm" disabled={decisionText().trim()===''} onPress={()=>void submit(card(),{text:decisionText()})}>{t('questions.recordDecision')}</Button>
+                </If>
+                <If when={settled()[id]?.delivery}>
+                  {delivery=><Text class="text-sm text-muted-foreground">{t(delivery()==='acknowledged'?'questions.deliveryAcknowledged':delivery()==='queued'?'questions.deliveryQueued':'questions.deliveryPending')}</Text>}
+                </If>
                 <If when={settled()[id]?.already}>
                   <Text class="text-sm text-muted-foreground">{t("questions.firstAnswerStays")}</Text>
                 </If>

@@ -1,3 +1,4 @@
+import type { LogicalQuestionDecision } from '@rh/core/board/attention-inbox/ask-question';
 import {
   decodeOperatorQuestionAnswer,
   decodeOperatorQuestions,
@@ -21,10 +22,15 @@ export function answerQuestion(
   repositoryId: string,
   questionId: string,
   choiceId: string,
+  expected?: string,
 ): Promise<OperatorWriteAnswer<OperatorQuestionAnswerV1>> {
   return postDecodedWrite(
     questionAnswersRoutePath(repositoryId),
-    { question_id: questionId, choice_id: choiceId },
+    expected?{question_id:questionId,expected_sha256:expected,decision:{choice_id:choiceId}}:{ question_id: questionId, choice_id: choiceId },
     decodeOperatorQuestionAnswer,
   );
+}
+
+export function answerLogicalQuestion(repositoryId:string,questionId:string,expected:string,decision:LogicalQuestionDecision):Promise<OperatorWriteAnswer<OperatorQuestionAnswerV1>> {
+  return postDecodedWrite(questionAnswersRoutePath(repositoryId),{question_id:questionId,expected_sha256:expected,decision},decodeOperatorQuestionAnswer);
 }

@@ -1,6 +1,6 @@
 import { Diagram, type Connection, type DiagramNode } from "dev-ui";
 import { computed, Scroll, signal, Text, View } from "nsh";
-import { FEATURE_STATES, findFeature, sumStates, type FeatureNeedNode, type FeatureState } from "@rh/core/operator/feature-tree-view";
+import { FEATURE_STATES, findFeature, sumStates, type FeatureNeedNode, type FeatureState, type FoundFeature } from "@rh/core/operator/feature-tree-view";
 import { CodeText } from "../../components/CodeText";
 import { t, type OperatorMessageKey } from "../../i18n";
 import {
@@ -38,6 +38,7 @@ interface StatePart {
 }
 /** The state of a lowest feature, or how many features below a box are in each state. A cancelled one is not part of the product. */
 export function stateParts(node: TreeNode): readonly StatePart[] {
+  if (node.cancelled !== null) return [{ state: "cancelled", text: stateName("cancelled") }];
   if ("state" in node && node.state !== null) return [{ state: node.state, text: node.released === true && node.state !== "shipped" ? t("features.released-iteration", { state: stateName(node.state) }) : stateName(node.state) }];
   const sums = sumStates(node.features);
   return FEATURE_STATES.filter((state) => state !== "cancelled" && sums[state] > 0).map((state) => ({ state, text: `${stateName(state)} ${sums[state]}` }));
@@ -61,11 +62,11 @@ interface TreeBox extends DiagramNode {
   readonly box: Box;
 }
 
-function BoxView(props: { readonly own: TreeBox; readonly quoted: boolean }) {
+function BoxView(props: { readonly own: TreeBox; readonly quoted: boolean; readonly selected: boolean }) {
   const node = () => (props.own.box.kind === "node" ? props.own.box : null);
   const gone = () => {
     const own = node()?.node;
-    return own !== undefined && "state" in own && own.state === "cancelled";
+    return own !== undefined && own.cancelled !== null;
   };
   const open = () => "open" in props.own.box && props.own.box.open;
   return (
@@ -79,7 +80,7 @@ function BoxView(props: { readonly own: TreeBox; readonly quoted: boolean }) {
               class={cn(
                 "flex-1 justify-center rounded-md px-3",
                 (node()?.node.features.length ?? 0) > 0 ? "bg-recessed" : "bg-card",
-                props.quoted || open() || node() === null ? "border-2 border-primary" : "border border-border",
+                props.quoted || props.selected || open() || node() === null ? "border-2 border-primary" : "border border-border",
                 props.quoted && "bg-rh-accent-tint",
                 gone() && !props.quoted && "border-dashed",
                 node()?.controlLeft && "pl-6",
@@ -142,11 +143,12 @@ function Unavailable(props: { readonly reason: string }) {
 
 interface TreeProps {
   readonly needs: readonly FeatureNeedNode[];
+  readonly repositoryId: string;
   /** The goal of the product stands on the whiteboard. Null without one. */
   readonly goal: string | null;
   /** The features and the goal box that the next message to the PM points at. */
   readonly quoted: readonly string[];
-  readonly onQuote: (id: string) => void;
+  readonly onQuote?: (id: string) => void;
 }
 
 function Tree(props: TreeProps) {
@@ -154,6 +156,29 @@ function Tree(props: TreeProps) {
   const levels = signal<1 | 2>(1);
   const cancelled = signal<ReadonlySet<string>>(new Set());
   const room = signal(0);
+  const selected = signal<{ repositoryId: string; id: string } | null>(null);
+  const specification = signal(false);
+  const selection = () => selected()?.repositoryId === props.repositoryId ? selected()?.id ?? null : null;
+  const inspected = () => {
+    const id = selection();
+    return id === null || id === GOAL_BOX ? null : findFeature(props.needs, id);
+  };
+  const inspectedFeature = () => {
+    const node = inspected()?.node;
+    return node && "state" in node ? node : null;
+  };
+  const select = (id: string) => {
+    if (id !== GOAL_BOX && findFeature(props.needs, id) === null) return;
+    specification.set(false);
+    selected.set({ repositoryId: props.repositoryId, id });
+  };
+  const jump = (id: string) => {
+    const found = findFeature(props.needs, id);
+    if (!found) return;
+    const above = found.above.map(node => node.id);
+    path.set(above);
+    select(id);
+  };
   const goal = () => props.goal ?? t("features.product");
   const open = computed(() => keptPath(props.needs, path()));
   const placed = computed((): PlacedTree | null =>
@@ -198,7 +223,7 @@ function Tree(props: TreeProps) {
       const next = new Set(cancelled());
       if (!next.delete(own)) next.add(own);
       cancelled.set(next);
-    } else props.onQuote(id);
+    } else select(id);
   };
   return (
     <View class="min-h-0 flex-1 gap-2">
@@ -223,9 +248,19 @@ function Tree(props: TreeProps) {
         </View>
       </If>
       <If when={journey().length > 0}>
-        <Text testID="features-journey" class="text-xs text-muted-foreground line-clamp-3">
-          {`${t("features.journey")}: ${journey().map((step, index) => `${index + 1}. ${step.step}`).join("  ")}`}
-        </Text>
+        <Scroll testID="features-journey" class="max-h-32 shrink-0" contentClass="gap-1">
+          <Text class="text-xs text-muted-foreground">{t("features.journey")}</Text>
+          <Each of={[...journey()]} key={step => step.id}>{(step, index) =>
+            <View class="flex-row flex-wrap items-center gap-1">
+              <Text class="text-xs text-muted-foreground">{`${index() + 1}. ${step().step}`}</Text>
+              <Each of={[...step().features]} key={id => id}>{id =>
+                <Button testID={`features-journey-jump-${step().id}-${id()}`} size="sm" variant="link" onPress={() => jump(id())}>
+                  {findFeature(props.needs, id())?.node.name ?? id()}
+                </Button>
+              }</Each>
+            </View>
+          }</Each>
+        </Scroll>
       </If>
       <View
         testID="features-canvas-region"
@@ -241,7 +276,7 @@ function Tree(props: TreeProps) {
           fitKey={JSON.stringify([open(), levels(), [...cancelled()], room()])}
           wheel="pan"
           labels={{ zoomIn: t("architecture.map.zoomIn"), zoomOut: t("architecture.map.zoomOut"), fit: t("architecture.map.fitLabel") }}
-          renderNode={(own) => <BoxView own={own()} quoted={props.quoted.includes(own().id)} />}
+          renderNode={(own) => <BoxView own={own()} quoted={props.quoted.includes(own().id)} selected={selection() === own().id} />}
         />
         <View class="absolute left-2 top-2">
           <If when={open().length === 0}>
@@ -254,12 +289,44 @@ function Tree(props: TreeProps) {
           </If>
         </View>
       </View>
+      <If when={selection() === GOAL_BOX || inspected() !== null}>
+        <Card testID="features-inspector" size="xs" class="gap-2">
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Text class="min-w-0 flex-1 text-sm font-medium text-strong">{selection() === GOAL_BOX ? goal() : inspected()?.node.name ?? ""}</Text>
+            <If when={props.onQuote !== undefined && (selection() !== GOAL_BOX || props.goal !== null)}>
+              <Button testID="features-inspector-quote" size="sm" variant="outline" onPress={() => {
+                const id = selection();
+                if (id !== null && (id === GOAL_BOX || inspected() !== null)) props.onQuote?.(id);
+              }}>{props.quoted.includes(selection() ?? "") ? t("pm.quote.remove", {id: inspected()?.node.name ?? goal()}) : t("features.inspector.quote")}</Button>
+            </If>
+            <If when={inspected() !== null}>
+              <Button testID="features-inspector-spec" size="sm" variant="ghost" onPress={() => specification.set(!specification())}>
+                {t(specification() ? "features.inspector.hide" : "features.inspector.spec")}
+              </Button>
+            </If>
+            <Button testID="features-inspector-close" size="icon-sm" variant="ghost" accessibilityLabel={t("features.inspector.close")} onPress={() => selected.set(null)}><Icon name="x" class="text-muted-foreground" /></Button>
+          </View>
+          <If when={inspected()}>{own => <View class="gap-1">
+            <FeatureOverview found={own()} />
+            <If when={!specification()}>
+              <If when={own().node.cancelled}>{why => <Text class="text-sm text-foreground">{why().reason}</Text>}</If>
+              <If when={inspectedFeature()}>{feature =>
+                <View class="gap-1">
+                  <Each of={[...feature().scenarios]} key={scenario => scenario.id}>{scenario => <Text class="text-xs text-foreground">{scenario().name}</Text>}</Each>
+                  <If when={feature().excludes.length > 0}><Text class="text-xs text-muted-foreground">{`${t("features.excludes")}: ${feature().excludes.join("; ")}`}</Text></If>
+                </View>
+              }</If>
+            </If>
+            <If when={specification()}><FeatureSpecification found={own()} testID="features-inspector-detail" overview={false} /></If>
+          </View>}</If>
+        </Card>
+      </If>
     </View>
   );
 }
 
-/** What the product does for its users and how far each part is. A press on a box points at it, and its control opens it. */
-export function FeatureTreeView(props: Omit<TreeProps, "needs"> & { readonly tree: FeatureTreeRead | null }) {
+/** What the product does for its users and how far each part is. Selecting a box inspects it; quoting is a separate action. */
+export function FeatureTreeView(props: Omit<TreeProps, "needs" | "repositoryId"> & { readonly tree: FeatureTreeRead | null }) {
   const needs = () => (props.tree?.state === "ok" ? props.tree.value.needs : null);
   const reason = () => (props.tree?.state === "unavailable" ? props.tree.reason : null);
   const loading = () => props.tree === null || reason() === "direction_pending";
@@ -270,7 +337,9 @@ export function FeatureTreeView(props: Omit<TreeProps, "needs"> & { readonly tre
           <Unavailable reason={reason() ?? ""} />
         </If>
       }>
-        {(own) => <Tree needs={own()} goal={props.goal} quoted={props.quoted} onQuote={props.onQuote} />}
+        {(own) => <Each of={[props.tree?.state === "ok" ? props.tree.value.repository_id : ""]} key={id => id}>{id =>
+          <Tree needs={own()} repositoryId={id()} goal={props.goal} quoted={props.quoted} onQuote={props.onQuote} />
+        }</Each>}
       </If>
     </View>
   );
@@ -278,7 +347,7 @@ export function FeatureTreeView(props: Omit<TreeProps, "needs"> & { readonly tre
 
 /** The totals of the product, for the row above the tree. */
 export function FeatureTotals(props: { readonly tree: FeatureTreeRead | null }) {
-  const sums = () => (props.tree?.state === "ok" ? sumStates(props.tree.value.needs.flatMap((need) => need.features)) : null);
+  const sums = () => (props.tree?.state === "ok" ? sumStates(props.tree.value.needs) : null);
   return (
     <If when={sums()}>
       {(own) => (
@@ -295,10 +364,6 @@ export function FeatureTotals(props: { readonly tree: FeatureTreeRead | null }) 
 /** A feature that the owner points at: what counts as done, and what is not included. */
 export function FeatureQuote(props: { readonly id: string; readonly tree: FeatureTreeRead | null; readonly open: boolean; readonly onRemove: () => void }) {
   const found = () => (props.tree?.state === "ok" ? findFeature(props.tree.value.needs, props.id) : null);
-  const feature = () => {
-    const node = found()?.node;
-    return node && "state" in node ? node : null;
-  };
   return (
     <Card testID={`pm-quote-${props.id}`} size="xs" class="gap-1.5 border-primary">
       <View class="flex-row items-center gap-2">
@@ -309,7 +374,21 @@ export function FeatureQuote(props: { readonly id: string; readonly tree: Featur
       </View>
       <If when={props.open ? found() : null}>
         {(own) => (
-          <Scroll testID="features-detail" class="max-h-72" contentClass="gap-2">
+          <FeatureSpecification found={own()} testID="features-detail" overview={true} />
+        )}
+      </If>
+    </Card>
+  );
+}
+
+
+function FeatureOverview(props: { readonly found: FoundFeature }) {
+  const own = () => props.found;
+  const feature = () => {
+    const node = own().node;
+    return "state" in node ? node : null;
+  };
+  return <View class="gap-1">
             <If when={own().above.length > 0}>
               <Text class="text-xs text-muted-foreground">{own().above.map((node) => node.name).join(" › ")}</Text>
             </If>
@@ -318,18 +397,38 @@ export function FeatureQuote(props: { readonly id: string; readonly tree: Featur
                 {(part) => <Text class={cn("text-xs", STATE_TEXT[part().state])}>{part().text}</Text>}
               </Each>
             </View>
-            <If when={feature()?.cancelled}>
+            <If when={feature()?.story}>{story => <Text class="text-sm text-foreground">{story()}</Text>}</If>
+
+  </View>;
+}
+
+function FeatureSpecification(props: { readonly found: FoundFeature; readonly testID: string; readonly overview: boolean }) {
+  const own = () => props.found;
+  const feature = () => {
+    const node = own().node;
+    return "state" in node ? node : null;
+  };
+  return (
+          <Scroll testID={props.testID} class="max-h-72" contentClass="gap-2">
+            <If when={props.overview}><FeatureOverview found={own()} /></If>
+            <If when={own().node.cancelled}>
               {(why) => (
-                <Text class="text-sm text-foreground">
-                  {[why().reason, ...(why().removed_by === null ? [] : [t("features.removed-by", { pr: String(why().removed_by) })]), ...(why().look_again === null ? [] : [t("features.again", { text: why().look_again! })])].join(" ")}
-                </Text>
+                <View class="gap-0.5">
+                  <Text class="text-sm text-foreground">
+                    {[why().reason, ...(why().removed_by === null ? [] : [t("features.removed-by", { pr: String(why().removed_by) })]), ...(why().look_again === null ? [] : [t("features.again", { text: why().look_again! })])].join(" ")}
+                  </Text>
+                  <If when={why().disposition}>{value => <Text class="text-xs text-muted-foreground">{t("features.disposition", {value:value()})}</Text>}</If>
+                  <If when={why().source}>{value => <Text class="text-xs text-muted-foreground">{t("features.source", {value:value()})}</Text>}</If>
+                </View>
               )}
             </If>
-            <If when={feature()?.story}>{(story) => <Text class="text-sm text-foreground">{story()}</Text>}</If>
+            <Each of={[...(own().node.replaces)]} key={ref => ref.id}>
+              {ref => <Text class="text-xs text-muted-foreground">{t("features.replaces", {id:ref().id, at:ref().at})}</Text>}
+            </Each>
             <If when={(feature()?.scenarios.length ?? 0) > 0}>
               <Text class="text-xs font-semibold text-strong">{t("features.done")}</Text>
             </If>
-            <Each of={[...(feature()?.scenarios ?? [])]} key={(scenario) => scenario.name}>
+            <Each of={[...(feature()?.scenarios ?? [])]} key={(scenario) => scenario.id}>
               {(scenario) => (
                 <View class="gap-0.5">
                   <Text class="text-sm font-medium text-strong">{scenario().name}</Text>
@@ -339,12 +438,17 @@ export function FeatureQuote(props: { readonly id: string; readonly tree: Featur
                 </View>
               )}
             </Each>
+            <Each of={[...(feature()?.evidence ?? [])]} key={ref => JSON.stringify(ref)}>
+              {ref => <View class="gap-0.5">
+                <Text class="text-xs text-muted-foreground">{t("features.evidence.ref", {scenario:ref().scenario, kind:ref().kind, revision:t(ref().definition_matches ? "features.evidence.match" : "features.evidence.historical")})}</Text>
+                <Text class="text-xs text-muted-foreground">{t("features.evidence.tree", {value:ref().tree_commit})}</Text>
+                <Text class="text-xs text-muted-foreground">{t("features.evidence.tested", {value:ref().tested_commit})}</Text>
+                <Text class="text-xs text-muted-foreground">{t("features.evidence.record", {value:ref().record_commit + ":" + ref().record_path})}</Text>
+              </View>}
+            </Each>
             <If when={(feature()?.excludes.length ?? 0) > 0}>
               <Text class="text-xs text-muted-foreground">{`${t("features.excludes")}: ${feature()!.excludes.join("; ")}`}</Text>
             </If>
           </Scroll>
-        )}
-      </If>
-    </Card>
   );
 }

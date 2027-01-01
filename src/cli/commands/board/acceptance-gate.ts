@@ -61,7 +61,7 @@ function mergeText(result: BoardMergeResultV1, requested: number | null, dryRun:
   return `${lines.join('\n')}\n`;
 }
 
-const REVIEW_FRICTION: ReadonlySet<ReviewSkipReason> = new Set(['acceptance_unknown', 'evidence_unavailable', 'writer_family_unknown', 'review_family_unavailable', 'plan_unavailable', 'launch_circuit_broken']);
+const REVIEW_FRICTION: ReadonlySet<ReviewSkipReason> = new Set(['acceptance_unknown', 'evidence_unavailable', 'review_seat_unavailable', 'plan_unavailable', 'launch_circuit_broken']);
 
 function reviewEvents(result: ReviewResultV1): LifecycleEvent[] {
   return [...result.started.map(entry => seatEvent('launch', entry.seat, { pr: entry.pr })),
@@ -74,20 +74,25 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
   declareCommandEnvironment(board.command('review'), 'local')
     .description('Start the review seat of each ready, green pull request with no start marker for its head (takes --parent): marker comment and review tab in the writer worktree')
     .option('--pr <number>', 'Review this pull request only')
+    .option('--expected-head <sha>', 'Require this exact PR head (single --pr only)')
     .option('--gatekeeper-light', 'Use gatekeeper-light for the gatekeeper review row')
     .option('--dry-run', 'Print the decision for each pull request and start nothing')
-    .action(async (options: { pr?: string; gatekeeperLight?: boolean; dryRun?: boolean }, command: Command) => {
+    .action(async (options: { pr?: string; expectedHead?:string; gatekeeperLight?: boolean; dryRun?: boolean }, command: Command) => {
       try {
         if (options.pr !== undefined && !/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
+        if(options.expectedHead!==undefined&&(options.pr===undefined||!/^[0-9a-f]{40}$/u.test(options.expectedHead)))throw new BoardCollectError('--expected-head requires one --pr and a full head SHA');
         const parent = parentRef(command.optsWithGlobals<BoardOptions>());
         const result = await runReview({
           readScopeCosign,
           repo_root: process.cwd(), parent: parent.number, ...(parent.repository === null ? {} : { parent_repository: parent.repository }),
           host, dry_run: options.dryRun === true,
-          ...(options.pr === undefined ? {} : { pr: Number(options.pr) }), gatekeeper_light: options.gatekeeperLight === true,
+          ...(options.pr === undefined ? {} : { pr: Number(options.pr) }), ...(options.expectedHead===undefined?{}:{expected_head_sha:options.expectedHead}), gatekeeper_light: options.gatekeeperLight === true,
           launch: (seat, labels, cwd, route, probes) => seatLaunch(seat, labels, process.env, cwd, route, { probes }),
         });
-        process.stdout.write(reviewText(result));
+        const display = reviewText(result);
+        if (command.optsWithGlobals<BoardOptions>().json === true) {
+          process.stdout.write(JSON.stringify({ kind: 'repo-harness.review-result', text: display, started: result.started.map(({ pr, seat, marker_url }) => ({ pr, seat, marker_url })), refused: result.refused }) + '\n');
+        } else process.stdout.write(display);
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), reviewEvents(result), process.env);
       } catch (error) {
         if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof SeatProviderUnavailableError || error instanceof AutopilotError || error instanceof HerdrSpaceMissingError)) throw error;
@@ -99,16 +104,18 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
   declareCommandEnvironment(board.command('merge'), 'both')
     .description('Merge one eligible pull request of the parent (or every eligible pull request in plan merge order with --all) with publication merge (takes --parent): PASS record for the head, Required / CI, readiness, plan order and no hold. Start it from the orchestrator seat; exit codes follow publication merge, 4 when none is eligible')
     .option('--pr <number>', 'The pull request to merge; default: the first eligible one in plan merge order')
+    .option('--expected-head <sha>', 'Require this exact PR head (single --pr only)')
     .option('--all', 'Merge every eligible pull request in plan merge order after one board read; stop at the first executor refusal')
     .option('--dry-run', 'Print the decision for each pull request and merge nothing')
-    .action(async (options: { pr?: string; all?: boolean; dryRun?: boolean }, command: Command) => {
+    .action(async (options: { pr?: string; expectedHead?:string; all?: boolean; dryRun?: boolean }, command: Command) => {
       try {
         if (options.pr !== undefined && !/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
         const all = options.all === true;
+        if(options.expectedHead!==undefined&&(all||options.pr===undefined||!/^[0-9a-f]{40}$/u.test(options.expectedHead)))throw new BoardCollectError('--expected-head requires one --pr and a full head SHA');
         if (all && options.pr !== undefined) throw new BoardCollectError('--all cannot be combined with --pr');
         const pr = options.pr === undefined ? null : Number(options.pr);
         const parent = parentNumber(command.optsWithGlobals<BoardOptions>());
-        const result = await runBoardMerge({ repo_root: process.cwd(), parent, host, pr, all, dry_run: options.dryRun === true });
+        const result = await runBoardMerge({ repo_root: process.cwd(), parent, host, pr, all, ...(options.expectedHead===undefined?{}:{expected_head_sha:options.expectedHead}), dry_run: options.dryRun === true });
         process.stdout.write(mergeText(result, pr, options.dryRun === true, all));
         if (result.exit_code === 5 && notify !== undefined && result.target !== null) {
           const message = result.merge !== null && 'message' in result.merge ? result.merge.message : 'merge outcome unknown';

@@ -345,10 +345,10 @@ reviewed-through: d47f585bea3e428479eb82c250e5e94e9207a7f1
 - Date: 2026-11-19
 - Name: Refuse untracked seat waits
 - Mistake pattern: refuse-reset-wait-for-untracked-seat
-- Prevention rule: Check that Herdr tracks the requester before waiting during seat reset. Report the untracked requester at once.
-- Enforced by: src/effects/board/seats-dispatch/seat-reset.ts
+- Prevention rule: Do not restore automatic seat-reset waits. When reconciling old seat state, require positive evidence of the current tracked requester before waiting; missing or unknown status is not proof of tracking or cleanup.
+- Enforced by: judgment
 - Missed by: unknown
-- Why: Reset waited 600 seconds on a requester whose Herdr status was null. The original verification record does not show that input reaching the wait step.
+- Why: Reset waited 600 seconds on a requester whose Herdr status was null. The original verification record does not show that input reaching the wait step. The 0.47 PM replacement retires the reset writer and wait mechanism. The historical Stop fixture in tests/stop-handler.test.ts verifies that Stop neither creates a reset request nor overwrites an unsettled one; it does not verify tracking for every future manual reconciliation.
 - Triggered by correction: #3310
 - Seen: 1×
 

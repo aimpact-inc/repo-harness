@@ -17,7 +17,7 @@ export interface HomePageProps {
 
 async function answerWait(wait: HomeWait, choiceId: string): Promise<HomeAnswer> {
   if (wait.kind !== "question" || wait.question_id === null) return { state: "open", reason: t("home.answer.refused") };
-  const answer = await answerQuestion(wait.repository, wait.question_id, choiceId);
+  const answer = await answerQuestion(wait.repository, wait.question_id, choiceId,wait.expected_sha256);
   if (answer.state !== "ok") {
     return { state: "open", reason: t(answer.state === "refused" ? "home.answer.refused" : "home.answer.unknown") };
   }
@@ -37,7 +37,7 @@ export function HomePage(props: HomePageProps) {
         onOpenRepository={board}
         onOpenSeats={() => props.onNavigate({ workspace: "board", module: null, item: null })}
         onOpenWait={wait => board(wait.repository)}
-        onOpenPane={wait => openOrchestrator(wait.repository, registeredLabel(props.repositories, wait.repository))}
+        onOpenPane={wait => {if(wait.kind==='authorization'&&wait.logical_question){board(wait.repository);return Promise.resolve(null);}return openOrchestrator(wait.repository, registeredLabel(props.repositories, wait.repository));}}
         onAnswer={answerWait}
       />
     </Scroll>

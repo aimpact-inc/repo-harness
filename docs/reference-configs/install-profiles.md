@@ -396,6 +396,60 @@ global package.
 | `command_environment_undeclared` | A command has no declared environment (`local`, `cloud`, or `both`). | Declare the command environment at its Commander registration site. |
 | `candidate_request_protocol_retired` | An older parent sent a protocol 1 candidate request. | `bun add -g repo-harness@<version> --no-cache && rh update` |
 
+## Project PM cutover from a native orchestrator
+
+The logical project PM replaces the old native coordinator; it does not resume
+that coordinator's session. A clean project with no active legacy assignment or
+outstanding mail can activate its PM inbox automatically once configured. An
+existing project may need reconciliation before activation.
+
+Before changing the project PM, the owner should pause new coordinator dispatch
+and check actual open issues, PR heads, ongoing workers and unresolved effects.
+Keep the old private mailbox, worktrees and uncommitted changes intact. In a
+still-current, bound legacy orchestrator seat, inspect its own messages with
+`rh mail read --all --json` or `rh mail read <message-id>`. Receipt, processing
+and completion are separate: acknowledge only actual receipt, and mark processed
+only after the action or its outcome has genuinely been handled and verified.
+Do not replay an uncertain effect or copy old messages into the new inbox.
+If the old seat is no longer bound, a worker question or approval is unresolved,
+or the actual outcome cannot be reconciled, stop and retain the evidence.
+
+Verify independently that the exact legacy owning-machine process has exited;
+an empty mailbox or a changed seat configuration does not prove process
+reclamation. Configure the logical PM in the project's settings and observe the
+mailbox route. A `legacy_reconciliation_pending` route reports the active legacy
+assignments, queued or acknowledged-but-unprocessed messages, execution slots,
+unresolved wakes, and unresolved relaunch actions (including replaced legacy
+assignments). A
+`identity_mismatch` means the existing route belongs to a different registered
+checkout. Neither status is a successful transition.
+
+After independently verifying the exact old process exited and resolving its
+unread messages, pending owner inputs, questions, execution slots, wakes and
+relaunch outcomes, use `rh operator pm cutover-preview` from the registered
+project. A ready preview supplies an exact SHA-256 token. Only the owner may
+use `rh operator pm cutover --preview-sha256 <digest> --attest-exited-and-cleared`.
+This is a manual attestation, not a machine proof of process reclamation.
+The Supervisor rechecks the exact project, configuration, binding and pending
+records and refuses if they changed or a restart is in flight. The transaction
+revokes only that old assignment and activates the logical inbox; it does not
+delete mail, histories, or old execution evidence. If the response is lost,
+reuse the printed operation ID with `--operation-id <uuid>` and the exact same
+preview token. An unknown result or refused preview requires reconciliation,
+not replacing the old seat, editing the database, manufacturing acknowledgements,
+or reinstalling to erase it. No automatic replay or bulk migration is performed.
+
+The logical inbox retains only a bounded, project-scoped digest of the old
+history and hashes of attempted note IDs and their original short titles for
+note suppression. A verified absent history is recorded distinctly from an
+unreadable or unresolved history. A previously attempted note is not a
+completed PM input. After this transfer, the note cycle uses the durable
+hashes, not the old transcript; an edited short title can be observed as a new
+note. This transfers deduplication facts only. It does not claim the PM has
+distilled the old conversation into canonical sources or authorize deleting
+the raw transcript. Leave that history intact until verified distillation and
+a separate exact retirement operation are available.
+
 ## Oldest Direct Upgrade
 
 0.46.0 is the oldest installation supported by the current install/update
@@ -463,3 +517,7 @@ At runtime, Codex uses native `spawn_agent` with the exact installed
 evidence fails closed without an App-thread, `codex-exec`, or main-thread fleet
 fallback. Existing `delegation.mode` keys in user config are inert because the
 runtime no longer reads them; no compatibility parser or migration shim is kept.
+
+### One-time legacy PM recovery after attested cutover
+
+After verifying the old native process exited and all old pending records are reconciled, send the new project PM: `Run the one-time legacy PM recovery for this project.` It loads `rh docs show legacy-pm-recovery` only for that request and distills enduring facts through the existing project tools. A pending or unknown extraction does not release the old-note hold. Fresh projects with no prior resident history need no recovery turn. No automatic file deletion or historical row migration takes place.

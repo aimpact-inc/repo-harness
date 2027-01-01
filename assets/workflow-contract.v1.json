@@ -478,6 +478,8 @@
     "scripts/",
     "src/",
     "docs/",
-    "dist/hook-entry.js"
+    "dist/hook-entry.js",
+    "dist/oar-process.js",
+    "dist/oar-process-NOTICE.txt"
   ]
 }

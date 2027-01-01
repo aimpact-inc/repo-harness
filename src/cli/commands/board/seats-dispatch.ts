@@ -72,7 +72,11 @@ export function registerDispatch(board: Command, host: BoardReapHostPortsV1): vo
           ...(options.seat === undefined ? {} : { choice: seatChoice(options.seat, options.reason!) }), earlyStart: options.earlyStart,
           launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, process.env, cwd, undefined, preflight),
         });
-        process.stdout.write(dispatchText(result));
+        const display = dispatchText(result);
+        if (command.optsWithGlobals<BoardOptions>().json === true) {
+          // The existing result owns these operational receipts; do not expose local worktree paths.
+          process.stdout.write(JSON.stringify({ kind: 'repo-harness.dispatch-result', text: display, started: result.started.map(({ issue, seat, claim_url }) => ({ issue, seat, claim_url })) }) + '\n');
+        } else process.stdout.write(display);
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), dispatchEvents(result), process.env);
       } catch (error) {
         if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof DispatchError || error instanceof SeatProviderUnavailableError)) throw error;

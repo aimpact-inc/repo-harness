@@ -1543,10 +1543,10 @@ test('publish is idempotent for the same receipt, rejects conflicting verdicts, 
 });
 
 test.each([
-  ['the same family', 'openai', ['codex/gpt-6.2-sol'], 'same-family', false],
+  ['the same family', 'openai', ['codex/gpt-6.2-sol'], 'same-family', true],
   ['a different family', 'anthropic', ['codex/gpt-6.2-sol'], 'different-family', true],
-  ['no single log model', 'anthropic', ['codex/gpt-6.2-sol', 'group/deepseek-v4.1-flash'], 'unknown', false],
-  ['an unknown writer family', 'unknown', ['codex/gpt-6.2-sol'], 'unknown', false],
+  ['no single log model', 'anthropic', ['codex/gpt-6.2-sol', 'group/deepseek-v4.1-flash'], 'unknown', true],
+  ['an unknown writer family', 'unknown', ['codex/gpt-6.2-sol'], 'unknown', true],
 ] as const)('collect derives the model relation from the packet writer and the log model: %s', async (_label, writer, models, relation, meetsMedium) => {
   const fixture = seatFixture(null);
   fixture.gh.setScenario(publishScenario({ stateful: true }));
@@ -1574,7 +1574,7 @@ test.each([
   expect(mediumRuleMet(read, parseAcceptanceRecord(record) ?? [])).toBe(meetsMedium);
 });
 
-test('collect posts distinct rows for gatekeeper and gatekeeper-light on the same round and head, stays idempotent per receipt, and meets the dual board merge bar (#4038)', async () => {
+test('collect posts distinct rows for gatekeeper and gatekeeper-light on the same round and head, stays idempotent per receipt, but requires the other review role for dual acceptance (#4038)', async () => {
   const fixture = seatFixture(null);
   fixture.gh.setScenario(publishScenario({ stateful: true }));
   mkdirSync(fixture.directory, { recursive: true });
@@ -1631,7 +1631,7 @@ test('collect posts distinct rows for gatekeeper and gatekeeper-light on the sam
   });
   expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 2, records: 2 });
 
-  // Both posted comments parse cleanly and satisfy the board dual-review merge bar as two distinct claimed rows.
+  // Both posted comments parse cleanly as distinct claims, but both represent the gatekeeper role.
   const persistedComments: BoardCommentV1[] = readFileSync(join(fixture.root, 'fake-gh-state.jsonl'), 'utf8')
     .split('\n')
     .filter(Boolean)
@@ -1653,10 +1653,9 @@ test('collect posts distinct rows for gatekeeper and gatekeeper-light on the sam
   expect(claimed).toHaveLength(2);
   expect(new Set(claimed.map((row) => row.claim)).size).toBe(2);
   expect(acceptance(reviewForRule(prRead, 'dual'), { status: 'success', completed_at: '2026-12-06T05:00:00Z', contexts: [] }, ['high'])).toMatchObject({
-    status: 'accepted',
-    via: 'record',
+    status: 'not_accepted',
   });
-  expect(secondReview(reviewForRule(prRead, 'dual'))).toBe('not_required');
+  expect(secondReview(reviewForRule(prRead, 'dual'))).toBe('pending');
   expect(reviewRecords(prRead)).toMatchObject({
     status: 'observed',
     head: { gatekeeper: true, reviewer: false },

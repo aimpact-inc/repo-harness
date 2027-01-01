@@ -41,7 +41,8 @@ import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
 import { MemoPaper } from "./MemoPaper";
 import { PmChatPanel, PmChatToggle } from "./PmChat";
-import { createPmChat, pmChatPorts, pmChatText, type PmChatPorts } from "./pm-chat-api";
+import { pmChatText, type PmChat, type PmChatPorts } from "./pm-chat-api";
+import { ProjectPmScope, type ProjectPmConversation } from "./PmChatScope";
 
 const REFRESH_MS = 60_000;
 const PENDING_RETRY_MS = 4_000;
@@ -589,10 +590,7 @@ function Board(props: {
   readonly entry: string | null;
   readonly onEntry: (id: string | null) => void;
   readonly onPlan?: (plan: EntryPlan) => void;
-  readonly chatKey: string;
-  readonly ports: PmChatPorts;
-  /** The text on GitHub changed, so the page reads it now. */
-  readonly onChanged: () => void;
+  readonly chat: PmChat;
 }) {
   const shown = signal<Shown>("graph");
   const folded = signal(false);
@@ -605,8 +603,7 @@ function Board(props: {
   };
   const chatWidth = signal(CHAT_WIDTH);
   void readChatWidth().then((width) => chatWidth.set(width));
-  const chat = createPmChat(props.chatKey, props.ports, props.onChanged);
-  effect(() => chat.start());
+  const chat = props.chat;
   // The sides that the modules had on this computer. Null until they are read, so that no module moves after the first view.
   const sides = signal<{ readonly url: string; readonly kept: Sides } | null>(null);
   effect(() => {
@@ -898,7 +895,7 @@ function Board(props: {
  * standings; a press points at an entry with its sentence and its source. The owner changes the goal here, and the PM
  * changes everything else.
  */
-export function DirectionView(props: {
+interface DirectionViewProps {
   readonly origin: string | null;
   readonly repositoryId: string;
   readonly refreshGeneration: number;
@@ -910,17 +907,27 @@ export function DirectionView(props: {
   readonly onEntry: (id: string | null) => void;
   /** Shows the places of an entry on the architecture map. */
   readonly onPlan?: (plan: EntryPlan) => void;
-}) {
+}
+export function DirectionView(props: DirectionViewProps) {
   const page = signal<Page>("board");
+  return <If when={props.origin}>
+    {(origin)=><ProjectPmScope origin={origin()} repositoryId={props.repositoryId} ports={props.chatPorts}
+      render={pm=><DirectionProject origin={pm.origin} repositoryId={pm.repositoryId} pm={pm}
+        page={page} onPage={(next) => page.set(next)}
+        refreshGeneration={props.refreshGeneration} read={props.read} readTree={props.readTree}
+        entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan}/>}/>}
+  </If>;
+}
+
+function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConversation; readonly page: () => Page; readonly onPage: (page: Page) => void}) {
   const tree = createFeatureTree(() => ({
     origin: props.origin, repositoryId: props.repositoryId, refreshGeneration: props.refreshGeneration, read: props.readTree ?? fetchFeatureTree,
   }));
   const result = signal<{ readonly key: string; readonly read: DirectionRead } | null>(null);
   const key = () => JSON.stringify([props.origin, props.repositoryId]);
-  const changedAgain = signal(0);
   effect(() => {
     void props.refreshGeneration;
-    void changedAgain();
+    void props.pm.revision();
     const origin = props.origin;
     if (origin === null) return;
     const [own, repositoryId, read] = [key(), props.repositoryId, props.read ?? fetchDirection];
@@ -960,7 +967,7 @@ export function DirectionView(props: {
       <If
         when={snapshot()}
         else={
-          <If
+          <View class="min-h-0 flex-1 gap-3"><If
             when={reason()}
             else={
               <View class="flex-row items-center gap-2">
@@ -972,13 +979,13 @@ export function DirectionView(props: {
             {(why) => (
               // Without a whiteboard there is no conversation, and the tree still shows what the product does.
               <View class="min-h-0 flex-1 gap-3">
-                <PageSwitch page={page()} onPage={(next) => page.set(next)} />
-                <If when={page() === "board"} else={<FeatureTreeView tree={tree()} goal={null} quoted={[]} onQuote={() => {}} />}>
+                <PageSwitch page={props.page()} onPage={props.onPage} />
+                <If when={props.page() === "board"} else={<FeatureTreeView tree={tree()} goal={null} quoted={[]} />}>
                   <Unavailable reason={why()} />
                 </If>
               </View>
             )}
-          </If>
+          </If><PmChatPanel chat={props.pm.chat} board={null} tree={tree()} selected={null} /></View>
         }
       >
         {(now) => (
@@ -986,16 +993,14 @@ export function DirectionView(props: {
           <Each of={[key()]} key={(own) => own}>
             {(own) => (
               <Board
-                page={page()}
-                onPage={(next) => page.set(next)}
+                page={props.page()}
+                onPage={props.onPage}
                 tree={tree()}
                 snapshot={now()}
                 entry={props.entry}
                 onEntry={props.onEntry}
                 onPlan={props.onPlan}
-                chatKey={own()}
-                ports={(props.chatPorts ?? pmChatPorts)(props.origin!, props.repositoryId)}
-                onChanged={() => changedAgain.set(untracked(() => changedAgain()) + 1)}
+                chat={props.pm.chat}
               />
             )}
           </Each>

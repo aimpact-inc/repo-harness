@@ -28,7 +28,7 @@ describe('the Line of one day', () => {
   test('a card that fails its check keeps the name of the check while a review runs, and shows the reviewer', () => {
     const value = projectBoardDay({
       repository: 'o/r', from: at(0), to: at(18), observed_at: at(18), pulls_truncated: false, merged: null, day_finished: false,
-      launches: [{ at: at(12), seat: 'worker-1', model: 'claude', pull_request: 1, issues: [] }],
+      launches: [{ kind: 'review', receipt: 'r1', runtime: 'claude', at: at(12), seat: 'worker-1', model: null, pull_request: 1, issues: [] }],
       pulls: [pull(1, { commits: [{ oid: A, authored_at: at(9), observed_at: at(9), checks: [
         { id: '1', name: 'Required / CI', started_at: at(10), completed_at: at(11), result: 'failed' },
       ] }] })],

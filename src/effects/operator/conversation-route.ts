@@ -1,3 +1,4 @@
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { operatorId } from '../../core/board/bbs/contract';
 import { MAILBOX_FEEDBACK_MAX_BYTES } from '../../core/board/mailbox';
 import { decodeReaders } from '../../core/evidence/decode-readers';
@@ -6,7 +7,7 @@ import { CONVERSATION_READ_MODES, createOperatorConversation, type ConversationP
 import { errorBody, rejectQuery, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
 import type { OperatorErrorResponseV1 } from './server';
 import { admitOperatorBody, type OperatorWriteRoute } from './write-channel';
-import { OperatorWriteRefusal, parseOperatorRequestId, runOperatorWrite } from './write-run';
+import { OperatorWriteRefusal, runOperatorWrite } from './write-run';
 
 export const OPERATOR_CONVERSATION_READ_PATH = '/api/v1/conversation/read';
 export const OPERATOR_CONVERSATION_CLOSE_PATH = '/api/v1/conversation/close';

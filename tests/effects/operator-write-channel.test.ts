@@ -240,6 +240,39 @@ describe('operator write channel', () => {
     expect(harness.executions).toEqual(['v1']);
   });
 
+  test('read-only exact receipt reconciliation closes a lost admission without executing again', async () => {
+    const harness = await startHarness();
+    const id = randomUUID();
+    let invocations = 0, lookups = 0, durable = false;
+    const operation = {
+      operation: 'test_echo', target: 'pm_chat:alpha', input: { text: 'message' },
+      execute: async (requestId: string) => {
+        expect(requestId).toBe(id);
+        invocations++;
+        // The response is lost; exact admission is verified only by a later read.
+        throw new Error('response_lost');
+      },
+      reconcile: async (requestId: string) => {
+        expect(requestId).toBe(id);
+        lookups++;
+        return durable ? { status: 202, body: { turn_id: requestId } } : null;
+      },
+    };
+    expect((await runOperatorWrite(id, operation, harness.env)).status).toBe(409);
+    expect((await runOperatorWrite(id, { ...operation, input: { text: 'other' } }, harness.env)).status).toBe(409);
+    expect(lookups).toBe(0);
+    expect((await runOperatorWrite(id, operation, harness.env)).status).toBe(409);
+    expect(invocations).toBe(1);
+    expect(lookups).toBe(1);
+    durable = true;
+    const resolved = await runOperatorWrite(id, operation, harness.env);
+    expect(resolved).toEqual({ status: 202, body: { turn_id: id } });
+    expect(await runOperatorWrite(id, operation, harness.env)).toEqual(resolved);
+    expect(invocations).toBe(1);
+    expect(lookups).toBe(2);
+    expect(auditRecords(harness).map(record => record.phase)).toEqual(['intent', 'result']);
+  });
+
   test('an unwritable intent record stops the action before it runs', async () => {
     const harness = await startHarness();
     mkdirSync(operatorAuditPath(harness.env), { recursive: true });

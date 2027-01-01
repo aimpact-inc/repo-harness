@@ -91,7 +91,7 @@ test('a review starts while Required / CI still runs', () => {
 
 const seatsOf = (decision: ReviewDecisionV1 | undefined) => decision?.action === 'start' ? decision.seats.map(entry => entry.seat) : [];
 
-test('an unknown tier and a High head off I1/I2 take one cross-family seat; a dual head that no seat reviewed starts both seats, and the reviewer alone after a gatekeeper PASS (#3885)', () => {
+test('an unknown tier and a High head off I1/I2 take one independent seat; a dual head that no seat reviewed starts both seats, and the reviewer alone after a gatekeeper PASS (#3885)', () => {
   for (const tier of [null, 'high'] as const) {
     expect(plan([pr(1, { tier, dual_review: false, writer_family: 'anthropic' })])[0]).toMatchObject({ action: 'start', tier: 'medium', seats: [{ seat: 'gatekeeper' }] });
   }
@@ -105,14 +105,14 @@ test('an unknown tier and a High head off I1/I2 take one cross-family seat; a du
   expect(seatsOf(plan([pr(1, { tier: 'high', second_review: 'recorded', gatekeeper_review: 'pass' })])[0])).toEqual(['gatekeeper']);
 });
 
-test('a Medium head prefers the gatekeeper unless the writer shares its family; an unknown writer family starts none', () => {
+test('a Medium head prefers another family when available but unknown writer family does not block', () => {
   const medium = (writer_family: BoardPullRequestV1['writer_family']) => plan([pr(1, { tier: 'medium', writer_family })]);
   expect(medium('anthropic')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper' }] });
   expect(medium('google')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper' }] });
   expect(medium('zhipu')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper' }] });
   expect(medium('deepseek')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper' }] });
   expect(medium('openai')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'reviewer' }] });
-  expect(label(medium(null))).toEqual(['1:writer_family_unknown']);
+  expect(medium(null)[0]).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper' }] });
   const autopilot = { low_tier_skip: true };
   const mediumAuto = (writer_family: BoardPullRequestV1['writer_family'], comments = page(), head = SHA) =>
     planReview({ board: { ...board([pr(1, { tier: 'medium', writer_family, head_sha: head })]), autopilot }, comments: new Map([[1, comments]]), gatekeeper: GATEKEEPER });
@@ -266,17 +266,17 @@ test('missing Pi gatekeeper provider starts native Codex and records the substit
   expect(p.comments[0]).toContain('Seat substitution: gatekeeper | pi google-ai-ultra/gemini-4-neon high | codex gpt-6.3-astra | seat_provider_unavailable');
 });
 
-test('review refuses an empty pool, unknown availability, and two rows in the writer family', () => {
+test('review refuses unavailable routes but accepts same-family eligible routes', () => {
   for (const probes of [[poolPi], [poolPi, { ...nativePoolCodex, models: 'unknown' as const }]]) {
     expect(poolReview([pr(1)], probes).decisions).toMatchObject([{
-      action: 'skip', reason: 'review_family_unavailable', detail: expect.stringContaining('gatekeeper: none ('),
+      action: 'skip', reason: 'review_seat_unavailable', detail: expect.stringContaining('gatekeeper: none ('),
     }]);
   }
   const writer = pr(1, { tier: 'medium', writer_family: 'openai' });
-  expect(poolReview([writer], [poolPi, nativePoolCodex]).decisions).toMatchObject([{ action: 'skip', reason: 'review_family_unavailable' }]);
+  expect(poolReview([writer], [poolPi, nativePoolCodex]).decisions).toMatchObject([{ action: 'start', seats: [{ seat: 'gatekeeper' }] }]);
   const twoRows = pr(2, { second_review: 'pending', writer_family: 'anthropic' });
   const claude: SeatPoolProbe = { ...emptySeatPoolProbe('claude', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] };
-  expect(poolReview([twoRows], [poolPi, claude]).decisions).toMatchObject([{ action: 'skip', reason: 'review_family_unavailable' }]);
+  expect(poolReview([twoRows], [poolPi, claude]).decisions).toMatchObject([{ action: 'start', seats: [{ seat: 'gatekeeper' }, { seat: 'reviewer' }] }]);
 });
 
 test('a Pi unknown-provider exit releases its review marker and retries the next available route', async () => {
@@ -497,57 +497,25 @@ test('a reviewer seat on Pi starts after its marker and gets a packet for its ow
   expect((p.tabs[1]!.argv as string[]).at(-1)).not.toBe(packet);
 });
 
-test('the gatekeeper starts only when the effective gatekeeper is of another known family than the writer, and not Claude where the head needs that', () => {
+test('actual review routes may share the writer family or have unknown attribution, without weakening seat availability', () => {
   const route = (seat: SeatConfigV1, id: SeatRouteV1['id'] = 'gatekeeper-fallback'): SeatRouteV1 => (id === null ? { id, line: 'gatekeeper: none (chatgpt exhausted)' } : { id, seat, line: `gatekeeper: ${id}` });
-  const seatConfig = (model: string | null): SeatConfigV1 => ({ ...DEFAULT_SEATS_CONFIG.reviewer, runtime: model === null || model.startsWith('claude') || model === 'opus' ? 'claude' : 'pi', model });
-  const pi = route({ ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi', model: 'magpie/cursor/deepseek-v41-flash-1017', effort: null });
-  const claude = route({ ...DEFAULT_SEATS_CONFIG.reviewer });
-  const medium = pr(1, { tier: 'medium', writer_family: 'anthropic' });
-  expect(label(plan([medium], page(), [], pi))).toEqual(['1:start']);
-  // When the effective gatekeeper matches the writer family, Medium routing falls back to the reviewer seat; it skips only if the reviewer also matches or has no known family.
-  expect(plan([medium], page(), [], claude)[0]).toMatchObject({ action: 'skip', reason: 'review_family_unavailable', detail: 'the reviewer family anthropic is the writer family' });
-  expect(label(plan([medium], page(), [], claude, seatConfig('gpt-6.1-terra')))).toEqual(['1:start']);
-  // A High head with a pending Claude review needs a non-Claude gatekeeper; one with no second review takes a Claude gatekeeper.
-  expect(label(plan([pr(1, { second_review: 'pending' }), pr(2)], page(), [], claude))).toEqual(['1:review_family_unavailable', '2:start']);
-  // There the Claude reviewer gives the different-family row, so a gatekeeper of the writer family still starts.
-  expect(label(plan([pr(1, { writer_family: 'openai', second_review: 'pending' })]))).toEqual(['1:start']);
-  expect(label(plan([pr(1, { tier: 'high', writer_family: 'openai' })], page(), [], route({ ...DEFAULT_SEATS_CONFIG.gatekeeper, model: null })))).toEqual(['1:review_family_unavailable']);
-  // A gatekeeper model with no known family is named by its field; the route line that holds the value stays out of the skip.
-  const pasted = { id: 'gatekeeper', seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, model: 'sk-live-0123456789' }, line: 'gatekeeper: gatekeeper (codex sk-live-0123456789 high; chatgpt ok)' } as const;
-  expect(plan([pr(1, { tier: 'high', writer_family: 'openai' })], page(), [], pasted)[0])
-    .toMatchObject({ detail: 'the model of seats.gatekeeper.model has no known family; gatekeeper: gatekeeper' });
-  expect(plan([pr(1)], page(), [], route(DEFAULT_SEATS_CONFIG.gatekeeper, null))[0]).toMatchObject({ reason: 'review_family_unavailable', detail: 'no gatekeeper seat can launch; gatekeeper: none (chatgpt exhausted)' });
-  // The reviewer and the gatekeeper of one family are not independent; an unknown reviewer family starts no reviewer.
-  const sameFamily = plan([pr(1, { second_review: 'pending' })], page(), [], GATEKEEPER, seatConfig('gpt-6.1-terra'))[0];
-  expect(sameFamily).toMatchObject({ action: 'skip', reason: 'review_family_unavailable' });
-  // After the gatekeeper PASS the reviewer is the seat of the head, so its own family check applies.
-  const passedPage = page(marker(SHA), record(SHA, undefined, 'PASS', 'gatekeeper'));
-  const passed = (reviewerModel: string | null) => label(plan([pr(1, { second_review: 'pending', gatekeeper_review: 'pass' })], passedPage, [], GATEKEEPER, seatConfig(reviewerModel)));
-  expect(passed('gpt-6.1-terra')).toEqual(['1:review_family_unavailable']);
-  expect(passed(null)).toEqual(['1:review_family_unavailable']);
-  // The skip names the field, never the value: a credential pasted as the model stays out of the output.
-  const unknownReviewer = plan([pr(1, { second_review: 'pending', gatekeeper_review: 'pass' })], passedPage, [], GATEKEEPER, seatConfig('sk-live-secret'))[0];
-  expect(unknownReviewer).toMatchObject({ detail: 'the model of seats.reviewer.model has no known family, so its row cannot count as another family' });
-  expect(passed('magpie/cursor/deepseek-v41-flash-1017')).toEqual(['1:start']);
-  // A started gatekeeper counts by its recorded row, not by the current route: a fallback gatekeeper of another family than the reviewer opens the relay; a gatekeeper of the reviewer family does not.
-  const fallback = route({ ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi', model: 'magpie/cursor/deepseek-v41-flash-1017', effort: null });
+  const seatConfig = (model: string | null): SeatConfigV1 => ({ ...DEFAULT_SEATS_CONFIG.reviewer, model });
+  const same = route(DEFAULT_SEATS_CONFIG.reviewer);
+  expect(seatsOf(plan([pr(1, { tier: 'medium', writer_family: 'anthropic' })], page(), [], same)[0])).toEqual(['gatekeeper']);
+  expect(seatsOf(plan([pr(1, { second_review: 'pending' })], page(), [], same)[0])).toEqual(['gatekeeper', 'reviewer']);
+  expect(seatsOf(plan([pr(1, { second_review: 'pending' })], page(), [], GATEKEEPER, seatConfig('gpt-6.1-terra'))[0])).toEqual(['gatekeeper', 'reviewer']);
+  expect(seatsOf(plan([pr(1)], page(), [], route({ ...DEFAULT_SEATS_CONFIG.gatekeeper, model: null }))[0])).toEqual(['gatekeeper']);
   const pending = pr(1, { second_review: 'pending', gatekeeper_review: 'pass' });
-  expect(label(plan([pending], page(marker(SHA), record(SHA, 'pi (gpt-6.1-sol)', 'PASS', 'gatekeeper')), [], fallback, seatConfig('magpie/cursor/deepseek-v41-flash-1017')))).toEqual(['1:start']);
-  expect(label(plan([pending], page(marker(SHA), record(SHA, 'pi (magpie/cursor/deepseek-v41-flash-1017)', 'PASS', 'gatekeeper')), [], fallback, seatConfig('magpie/cursor/deepseek-v41-flash-1017')))).toEqual(['1:review_family_unavailable']);
-  expect(plan([pending], page(marker(SHA), record(SHA, 'pi', 'PASS', 'gatekeeper')))[0]).toMatchObject({
-    action: 'skip', reason: 'review_family_unavailable', detail: 'the gatekeeper PASS has no recorded model family',
-  });
-  // A Medium head written by OpenAI selects the reviewer even if no gatekeeper can launch, and fails closed if reviewer matches writer family.
-  expect(label(plan([pr(1, { tier: 'medium', writer_family: 'openai' })], page(), [], route(DEFAULT_SEATS_CONFIG.gatekeeper, null)))).toEqual(['1:start']);
-  expect(plan([pr(1, { tier: 'medium', writer_family: 'openai' })], page(), [], GATEKEEPER, seatConfig('gpt-6.1-terra'))[0]).toMatchObject({
-    action: 'skip', reason: 'review_family_unavailable', detail: 'the reviewer family openai is the writer family',
-  });
-  expect(plan([pr(1, { tier: 'medium', writer_family: 'anthropic' })], page(), [], route(DEFAULT_SEATS_CONFIG.gatekeeper, null))[0]).toMatchObject({
-    action: 'skip', reason: 'review_family_unavailable', detail: 'no gatekeeper seat can launch; gatekeeper: none (chatgpt exhausted)',
-  });
+  for (const model of ['gpt-6.1-terra', null, 'custom-model'] as const) {
+    expect(seatsOf(plan([pending], page(marker(SHA), record(SHA, 'pi', 'PASS', 'gatekeeper')), [], GATEKEEPER, seatConfig(model))[0])).toEqual(['reviewer']);
+  }
+  const unavailable = route(DEFAULT_SEATS_CONFIG.gatekeeper, null);
+  expect(plan([pr(1)], page(), [], unavailable)[0]).toMatchObject({ reason: 'review_seat_unavailable', detail: 'no gatekeeper seat can launch; gatekeeper: none (chatgpt exhausted)' });
+  expect(seatsOf(plan([pr(1, { tier: 'medium', writer_family: 'anthropic' })], page(), [], unavailable)[0])).toEqual(['reviewer']);
+  expect(planReview({ board: board([pending]), comments: new Map([[1, page(marker(SHA), record(SHA, 'pi', 'PASS', 'gatekeeper'))]]), gatekeeper: GATEKEEPER, reviewer_available: false })[0]).toMatchObject({ action: 'skip', reason: 'review_seat_unavailable' });
 });
 
-test('a disposed gatekeeper FAIL supplies no family to a model-less gatekeeper PASS', () => {
+test('a disposed gatekeeper FAIL does not stop a model-less gatekeeper PASS relay', () => {
   const url = 'https://github.com/example/repo/pull/1#issuecomment-10';
   const fail = comment(`${record(SHA).body}\n\nFindings:\n\n- P1 resolved-finding at src/review.ts:1: Resolved.`, url);
   const disposition = comment(renderAcceptanceDispositionComment({
@@ -556,9 +524,7 @@ test('a disposed gatekeeper FAIL supplies no family to a model-less gatekeeper P
   const comments = page(fail, disposition, record(SHA, 'pi', 'PASS', 'gatekeeper'));
   const verdict = gatekeeperReview({ head_sha: SHA, comments } as BoardPullRequestReadV1);
   expect(verdict).toBe('pass');
-  expect(plan([pr(1, { second_review: 'pending', gatekeeper_review: verdict })], comments)[0]).toMatchObject({
-    action: 'skip', reason: 'review_family_unavailable', detail: 'the gatekeeper PASS has no recorded model family',
-  });
+  expect(seatsOf(plan([pr(1, { second_review: 'pending', gatekeeper_review: verdict })], comments)[0])).toEqual(['reviewer']);
 });
 
 test('a reviewer that sent nothing releases its own marker and leaves the started gatekeeper alone', async () => {
@@ -705,7 +671,8 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   const mediumFixed = mediumRead([['claude', OLD, 1, 'FAIL', true, 'same-family'], ['pi', OLD, 1, 'PASS', true, 'different-family'], ['claude', FIX, 2, 'PASS', true, 'same-family']]);
   const mediumRule = reviewRule(mediumFixed, 'medium', false, { low_tier_skip: true });
   expect(mediumRule).toBe('medium');
-  expect(secondReview(reviewForRule(mediumFixed, 'medium'))).toBe('not_required');
+  expect(reviewForRule(mediumFixed, 'medium')).toMatchObject({ rule: 'medium', singleReviewInsufficient: true });
+  expect(secondReview(reviewForRule(mediumFixed, 'medium', ['src/a.ts']))).toBe('not_required');
   expect(gatekeeperReview(mediumFixed, reviewForRule(mediumFixed, 'medium', ['src/a.ts']).carried.length > 0)).toBe('pass');
   expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('accepted');
   expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts', 'src/b.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('accepted');
@@ -744,9 +711,10 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(view(LATER, [...passThenFail, ['claude', FIX, 2, 'PASS']])).toEqual(['none', 'pending', 'not_accepted']);
   // Unclaimed rows carry nothing.
   expect(view(FIX, passThenFail.map(([harness, subject, round, verdict]) => [harness, subject, round, verdict, false] as const))).toEqual(['none', 'pending', 'not_accepted']);
-  // An unknown family is never the other family: its FAIL carries no PASS, and its PASS of the head does not open the relay.
+  // Unknown family does not erase an explicit seat. A same-seat FAIL still cannot carry a PASS.
   expect(view(FIX, [['pi', OLD, 1, 'PASS'], ['custom', OLD, 1, 'FAIL']])).toEqual(['none', 'pending', 'not_accepted']);
-  expect(view(FIX, [['custom', FIX, 1, 'PASS']])).toEqual(['none', 'pending', 'not_accepted']);
+  expect(view(FIX, [['custom', FIX, 1, 'PASS']])).toEqual(['pass', 'pending', 'not_accepted']);
+  expect(view(FIX, [['custom', OLD, 1, 'PASS', true, 'unknown'], ['claude', OLD, 1, 'FAIL', true, 'same-family'], ['claude', FIX, 2, 'PASS', true, 'same-family']])).toEqual(['pass', 'recorded', 'accepted']);
 });
 
 test('Medium carry needs an observed delta off I1/I2 paths and routes carried fix checks to the round-1 failing seat (#3884)', () => {

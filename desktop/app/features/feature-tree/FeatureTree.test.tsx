@@ -55,6 +55,16 @@ describe("the layout of the feature tree", () => {
     expect(place(view(DEEP), 640).boxes.has(GOAL_BOX)).toBe(false);
   });
 
+  test("a cancelled need is one inactive box without descendant or active count", () => {
+    const retired = {...needs[0]!,cancelled:{reason:"Reframed",disposition:"superseded" as const,source:null,removed_by:null,look_again:null},journey:[],features:[]};
+    const only = [retired,...needs.slice(1)];
+    const rendered = place(view([],{levels:2}),5000,only);
+    expect(rendered.nodes.has(retired.id)).toBe(true);
+    expect(rendered.nodes.has("dispatch")).toBe(false);
+    expect(rendered.boxes.has(toggleOf(retired.id))).toBe(false);
+    expect(sumStates([retired])).toEqual({shipped:0,waiting:0,doing:0,planned:0,unknown:0,cancelled:1});
+  });
+
   test("a cancelled feature is one line until the reader opens it", () => {
     const closed = place(view(["many-agents"]));
     expect(closed.nodes.has("advisor")).toBe(false);
@@ -102,26 +112,51 @@ describe("the feature tree on the Direction page", () => {
     expect(app.shows("id:features-canvas-node-pm-chat")).toBe(false);
     await app.press("id:features-canvas-node-cancelled:many-agents");
     await app.waitFor("id:features-canvas-node-advisor");
+    await app.press("id:features-canvas-node-advisor");
+    await app.waitFor("id:features-inspector");
+    expect(app.texts("id:features-inspector").join("\n")).toContain("Nobody asked it.");
+    expect(app.shows("id:pm-quote-advisor")).toBe(false);
   });
 
-  test("a press on a feature points at it for the PM, with what counts as done, and sends nothing", async () => {
+  test("selection opens an independent inspector; only explicit quoting changes the PM draft", async () => {
     const app = await tree();
     await app.press("id:features-canvas-node-open:see-direction");
     await app.press("id:features-canvas-node-pm-chat");
+    await app.waitFor("id:features-inspector");
+    expect(app.shows("id:pm-quote-pm-chat")).toBe(false);
+    expect(app.shows("id:features-inspector-detail")).toBe(false);
+    expect(app.shows("id:pm-turn-1")).toBe(false);
+    await app.press("id:features-inspector-spec");
+    const spec = app.texts("id:features-inspector-detail").join("\n");
+    for (const expected of ["An explicit action quotes", "Unverified evidence", "matching definition", "historical definition"]) expect(spec).toContain(expected);
+    await app.press("id:features-inspector-quote");
     await app.waitFor("id:pm-quote-pm-chat");
     const detail = app.texts("id:features-detail").join("\n");
-    for (const text of ["See where the project goes", "In work", "A press quotes", "Then its title stands above the input", "Not included: Releases"]) expect(detail).toContain(text);
-    expect(app.shows("id:pm-turn-turn-1")).toBe(false);
+    for (const text of ["See where the project goes", "In work", "An explicit action quotes", "Then its title stands above the input", "Not included: Releases"]) expect(detail).toContain(text);
+    expect(app.shows("id:pm-turn-1")).toBe(false);
     await app.type("id:pm-input", "This is wrong");
     await app.press("id:pm-send");
-    await app.waitFor("id:pm-turn-turn-1");
+    await app.waitFor("id:pm-turn-1");
     expect(app.shows("id:pm-quote-pm-chat")).toBe(false);
+  });
+
+  test("a cross-need journey jumps to the actual target without quoting", async () => {
+    const app = await tree();
+    await app.press("id:features-canvas-node-open:see-direction");
+    await app.press("id:features-journey-jump-guard-check-guard");
+    await app.waitFor("id:features-canvas-node-guard");
+    await app.waitFor("id:features-inspector");
+    expect(app.texts("id:features-inspector").join(" ")).toContain("Stop a deleted file");
+    expect(app.shows("id:pm-quote-guard")).toBe(false);
   });
 
   test("the tree needs no whiteboard, and a failed read is no empty tree", async () => {
     const app = await tree();
     await app.press("id:fixture-missing");
     await app.waitFor("id:features-canvas-node-see-direction");
+    await app.press("id:features-canvas-node-see-direction");
+    await app.waitFor("id:features-inspector");
+    expect(app.shows("id:features-inspector-quote")).toBe(false);
     await app.press("id:fixture-github");
     await app.waitFor("id:features-unavailable");
     expect(app.texts().join("\n")).toContain("The feature tree cannot be read");

@@ -13,13 +13,13 @@ import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-const TREE = `schema: repo-harness.feature-tree/v1
+const TREE = `schema: repo-harness.feature-tree/v2
 needs:
   - id: direction
     name: See where it goes
     features:
       - { id: map, name: The map }
-      - { id: chat, name: Talk with the PM, story: The PM corrects it., scenarios: [{ name: Quote, given: a page, when: a press, then: a quote }], excludes: [releases] }
+      - { id: chat, name: Talk with the PM, story: The PM corrects it., scenarios: [{ id: quote, name: Quote, given: a page, when: a press, then: a quote }], excludes: [releases] }
       - { id: notes, name: Notes }
       - { id: idea, name: An idea }
       - { id: later, name: Later }
@@ -166,6 +166,37 @@ test('reads the matching package asset beyond the first hundred and refuses a mo
   expect(await read({ ...state, moveTag: true })).toEqual({ state: 'unavailable', reason: 'github_unavailable' });
 });
 
+test('a cancelled need consumes no nested work-read budget; active delivery is still resolved', async () => {
+  const state = hub();
+  state.file = {isTruncated:false,text:TREE + [
+    '  - id: old-need', '    name: Retired outcome',
+    '    cancelled: {reason: Owner redirected the product, disposition: superseded}',
+    '    features:', '      - {id: obsolete, name: Old work}', '',
+  ].join('\n')};
+  const retired = label('obsolete', {merged:[pull('retired-0')]});
+  state.pages[0]!.unshift({...retired, merged:page(retired.merged.nodes, 55, 'r1')});
+  const active = label('map', {open:1,merged:[pull('new1')]});
+  state.pages[0]![1] = {...active, merged:page(active.merged.nodes,2,'active2')};
+  state.nested = {
+    'label-map:active2':{id:'label-map',__typename:'Label',page:page([pull('old')],2)},
+    ...Object.fromEntries(Array.from({length:54},(_,i)=>[
+      'label-obsolete:r'+(i+1),
+      {id:'label-obsolete',__typename:'Label',page:page([pull('retired-'+(i+1))],55,i===53?null:'r'+(i+2))},
+    ])),
+  };
+  const calls:string[][]=[];
+  const result=await read(state,calls);
+  expect(result.state).toBe('ready');
+  if(result.state!=='ready')return;
+  const tree=decodeFeatureTree(result.snapshot);
+  expect(findFeature(tree.needs,'old-need')?.node).toMatchObject({cancelled:{reason:'Owner redirected the product'},features:[]});
+  expect(findFeature(tree.needs,'obsolete')).toBeNull();
+  expect(findFeature(tree.needs,'map')?.node).toMatchObject({state:'doing',released:true});
+  expect(calls.filter(args=>args.includes('id=label-map'))).toHaveLength(1);
+  expect(calls.some(args=>args.includes('id=label-obsolete'))).toBe(false);
+  expect(calls.some(args=>args[1]?.includes(oid('retired-0')))).toBe(false);
+});
+
 test('one old positive ancestry is sufficient for the released baseline; cancelled work is ignored', async () => {
   const state = hub();
   const merges = [pull('old'), ...Array.from({ length: 59 }, (_, i) => pull(`old-${i}`))];
@@ -205,7 +236,7 @@ test('gives the PM a quoted feature with its place, its state and what counts as
   const { needs } = await ready(hub());
   expect(featureText(findFeature(needs, 'chat')!)).toBe([
     'On the feature tree: See where it goes > Talk with the PM (feature:chat, merged, waits for a release)',
-    'Story: The PM corrects it.', 'Done when: Quote. Given a page, when a press, then a quote', 'Out of scope: releases',
+    'Story: The PM corrects it.', 'Done when: Quote. Given a page, when a press, then a quote (scenario quote)', 'Out of scope: releases',
   ].join('\n'));
   expect(featureText(findFeature(needs, 'app')!)).toContain('- The window (feature:window, merged, waits for a release)');
 });

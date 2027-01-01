@@ -58,6 +58,9 @@ export interface DayPullRequestV1 {
 
 /** A seat that `rh` started, from the lifecycle index of this machine. */
 export interface DayLaunchV1 {
+  readonly kind: 'worker' | 'review';
+  readonly receipt: string;
+  readonly runtime: string | null;
   readonly at: string;
   readonly issues: readonly number[];
   readonly pull_request: number | null;
@@ -110,18 +113,19 @@ function reviewEvents(pr: DayPullRequestV1): DayEventV1[] {
 }
 
 /**
- * The launches that belong to exactly one pull request: a review seat names it, and a worker names an issue that only
- * this pull request closes. A launch that fits two pull requests proves neither.
+ * A start belongs to the explicitly named pull request. An issue-only receipt
+ * proves local work began, but a day-filtered list cannot establish its PR.
+ * Keep it out of PR coverage until actual linkage is observed.
  */
 function launchEvents(pulls: readonly DayPullRequestV1[], launches: readonly DayLaunchV1[]): DayEventV1[] {
   return launches.flatMap((launch) => {
-    const matches = launch.pull_request !== null
-      ? pulls.filter(pr => pr.number === launch.pull_request)
-      : pulls.filter(pr => pr.issues.some(issue => launch.issues.includes(issue)));
+    if (launch.pull_request === null) return [];
+    const matches = pulls.filter(pr => pr.number === launch.pull_request
+      && (launch.kind === 'review' || launch.issues.length === 0 || pr.issues.some(issue => launch.issues.includes(issue))));
     const pr = matches.length === 1 ? matches[0]! : null;
     const end = pr?.merged_at ?? pr?.closed_at ?? null;
     if (pr === null || (end !== null && time(launch.at) > time(end))) return [];
-    return [makeEvent(pr.number, launch.pull_request === null ? 'work_started' : 'review_started', launch.at, `launch:${launch.at}:${launch.seat}`, { detail: launch.model })];
+    return [makeEvent(pr.number, launch.kind === 'worker' ? 'work_started' : 'review_started', launch.at, launch.receipt, { detail: launch.model ?? launch.runtime })];
   });
 }
 
@@ -146,37 +150,40 @@ export function dayEvents(pulls: readonly DayPullRequestV1[], launches: readonly
  * marks the card in its place; only a new worker or a new commit moves it back to build.
  */
 export function dayCards(events: readonly DayEventV1[], at: string): DayCardV1[] {
-  const cards = new Map<number, DayCardV1 & { readonly head: string | null; readonly heads: readonly string[] }>();
+  const cards = new Map<number, DayCardV1 & { readonly head: string | null; readonly heads: readonly string[]; readonly checkFailed: string | null; readonly reviewReturned: string | null }>();
   for (const event of [...events].sort(byTime)) {
     if (time(event.at) > time(at)) break;
     const card = cards.get(event.pull_request);
     if (card?.stage === 'merged' || card?.stage === 'closed') continue;
-    const put = (stage: DayStage, blocked: DayCardV1['blocked'] = null, head = card?.head ?? null, by = event.id): void => {
+    const head = card?.head ?? null;
+    const replaced = event.head_sha !== null && event.head_sha !== head && (card?.heads.includes(event.head_sha) ?? false);
+    const named = event.head_sha ?? head;
+    const same = named === head;
+    const failed = same ? card?.checkFailed ?? null : null;
+    const returned = same ? card?.reviewReturned ?? null : null;
+    const put = (stage: DayStage, nextHead = head, checkFailed = failed, reviewReturned = returned): void => {
       cards.set(event.pull_request, {
-        pull_request: event.pull_request, stage, blocked, blocked_by: blocked === null ? null : by, head, heads: head === null || card?.heads.includes(head) ? card?.heads ?? [] : [...card?.heads ?? [], head], since: card?.stage === stage ? card.since : event.at,
+        pull_request: event.pull_request, stage, blocked: reviewReturned !== null ? 'review_returned' : checkFailed !== null ? 'check_failed' : null, blocked_by: reviewReturned ?? checkFailed,
+        head: nextHead, heads: nextHead === null || card?.heads.includes(nextHead) ? card?.heads ?? [] : [...card?.heads ?? [], nextHead],
+        checkFailed, reviewReturned, since: card?.stage === stage ? card.since : event.at,
       });
     };
-    // A result for a commit that later work replaced says nothing about the present work.
-    // A head that no event named yet is unknown, not replaced.
-    const head = card?.head ?? null;
-    const current = event.head_sha === null || head === null || head === event.head_sha;
-    const replaced = event.head_sha !== null && event.head_sha !== head && (card?.heads.includes(event.head_sha) ?? false);
-    // A review result does not repair a failed check.
-    const failedCheck = card?.blocked === 'check_failed' ? card.blocked : null;
+    // Only a previously observed, replaced head is known to be old.
+    // Results on a previously unnamed head are actual observations, not fabricated commits.
     switch (event.kind) {
       case 'opened': if (card === undefined) put('build'); break;
-      case 'work_started': put('build'); break;
-      case 'commit_observed': put('build', null, event.head_sha); break;
-      case 'check_started': if (!replaced) put('test', null, event.head_sha); break;
-      case 'check_failed': if (current) put(card?.stage ?? 'test', 'check_failed'); break;
-      case 'check_passed': if (current && card?.stage === 'test') put('test'); break;
-      case 'review_started': if (current) put('review', failedCheck, head, card?.blocked_by ?? event.id); break;
-      case 'review_returned': if (current) put('review', 'review_returned'); break;
-      case 'review_passed': if (current) put('review', failedCheck, head, card?.blocked_by ?? event.id); break;
-      case 'merged': case 'closed': put(event.kind); break;
+      case 'work_started': put('build', head, null, null); break;
+      case 'commit_observed': if (!replaced && (!same || !card)) put('build', named, null, null); break;
+      case 'check_started': if (!replaced) put(same && card?.stage === 'review' ? 'review' : 'test', named); break;
+      case 'check_failed': if (!replaced) put(same ? card?.stage ?? 'test' : 'test', named, event.id, returned); break;
+      case 'check_passed': if (!replaced) put(same ? card?.stage ?? 'test' : 'test', named, null, returned); break;
+      case 'review_started': if (!replaced) put('review', named); break;
+      case 'review_returned': if (!replaced) put('review', named, failed, event.id); break;
+      case 'review_passed': if (!replaced) put('review', named, failed, null); break;
+      case 'merged': case 'closed': put(event.kind, head, null, null); break;
     }
   }
-  return [...cards.values()].map(({ head: _head, heads: _heads, ...card }) => card).sort((a, b) => a.pull_request - b.pull_request);
+  return [...cards.values()].map(({ head: _head, heads: _heads, checkFailed: _failed, reviewReturned: _returned, ...card }) => card).sort((a, b) => a.pull_request - b.pull_request);
 }
 
 /**
@@ -247,7 +254,7 @@ export function projectBoardDay(input: {
     coverage: coverage(),
     missing: [
       { source: 'owner_waits', pull_request: null, reason: 'not_read' }, 
-      ...(input.launches.some(launch => time(launch.at) >= from && time(launch.at) <= to) ? [] : [{ source: 'writers', pull_request: null, reason: 'no_record' } as const]),
+      ...(events.some(event => event.kind === 'work_started') ? [] : [{ source: 'writers', pull_request: null, reason: 'no_record' } as const]),
       ...(input.pulls_truncated ? [{ source: 'pull_requests', pull_request: null, reason: 'truncated' } as const] : []),
       ...pulls.flatMap(pr => pr.truncated.map(source => ({ source, pull_request: pr.number, reason: 'truncated' } as const))),
     ],

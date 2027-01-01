@@ -1,5 +1,7 @@
+import { decodePmStopTarget, type PmStopTarget } from '../../core/board/pm-input-result';
 import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderPassResult } from '../../effects/operator/diagram-readback';
 import { hostConfigurationRoot } from '../installer/configuration-ownership';
 import { SETUP_HOSTS } from '../../core/setup/types';
@@ -8,7 +10,15 @@ import { readRecordedInstallState } from '../../effects/host-config/install-stat
 import { PACKAGE_ROOT } from '../installer/package-root';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
 import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects/host-config/gate';
-import { OperatorWriteRefusal } from '../../effects/operator/write-run';
+import { OperatorWriteRefusal, runOperatorWrite } from '../../effects/operator/write-run';
+import { decodePmChatMessage, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
+import { decodeProjectPmSettingsRequest } from '../../core/board/pm-configuration';
+import { hasUniqueJsonMembers } from '../../core/evidence/json-object-update';
+import { applyProjectPmSettings, readProjectPmSettings, PmConfigurationError } from '../../effects/board/pm-configuration';
+import { createPmSupervisorClient, type PmSupervisorClient } from '../../effects/operator/pm-supervisor-client';
+import { canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot, repoHarnessRepoIdFor } from '../../effects/repo-registry';
+import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../../effects/git/runner';
 import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../effects/locking/runtime-transaction-lock';
 import { ExclusiveLockContentionError } from '../../effects/locking/exclusive-directory-lock';
 import { OPERATOR_SERVER_PROTOCOL, OperatorServerError, startOperatorServer, type OperatorLanguageSettingsAdapter, type OperatorServerOptions } from '../../effects/operator/server';
@@ -144,6 +154,7 @@ function withOperatorRuntimeLock<T>(env: NodeJS.ProcessEnv, nextAction: string, 
 export async function runOperatorServe(options: OperatorServeOptions): Promise<void> {
   const server = await startOperatorServer({
     ...options,
+    pm_queue: options.pm_queue ?? createPmSupervisorClient({ env: options.env ?? process.env, cliArgv: [process.execPath, process.argv[1]!] }),
     language_settings: createOperatorLanguageSettings(options.env),
     runtime_collector: true,
     dev_activity_collector: true,
@@ -220,3 +231,124 @@ export async function diagram(file: string, deps: { readonly env?: NodeJS.Proces
     for (const name of READBACK_SIGNALS) process.off(name, abort);
   }
 }
+
+interface Common { readonly project?: string }
+type CliPorts = { readonly env: NodeJS.ProcessEnv; readonly cwd: string; readonly client: PmSupervisorClient };
+
+/** Select the exact registered local checkout, never a guessed GitHub name or another clone. */
+function registration(project: string | undefined, ports: CliPorts): string {
+  const cwd = resolve(ports.cwd, project ?? '.');
+  const root = canonicalRepoPath(gitExecFileSync(['-C', cwd, 'rev-parse', '--show-toplevel'], {
+    env: withoutRepositorySelectingGitEnv(ports.env), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim());
+  const id = repoHarnessRepoIdFor(root);
+  const entries = readRepoHarnessRegistryStrictSnapshot({ env: ports.env }).repos.filter(repo => repo.id === id && repo.path === root);
+  if (entries.length !== 1) throw new Error('pm_project_not_registered');
+  return id;
+}
+
+export type OperatorPmCommand =
+  | { readonly action: 'send'; readonly project?: string; readonly text: string; readonly quotes: readonly string[]; readonly requestId: string }
+  | { readonly action: 'status'; readonly project?: string; readonly requestId: string }
+  | { readonly action: 'stop'; readonly project?: string; readonly target: PmStopTarget; readonly operationId: string }
+  | {readonly action:'cutover-preview';readonly project?:string}
+  | {readonly action:'cutover';readonly project?:string;readonly previewSha256:string;readonly operationId:string;readonly attest:boolean}
+  | { readonly action: 'history'; readonly project?: string; readonly beforeSeq: number | null };
+
+export async function performOperatorPm(command: OperatorPmCommand, ports: CliPorts) {
+  const id = registration(command.project, ports);
+  if(command.action==='cutover-preview')return {status:200,body:await ports.client.cutoverPreview(id)};
+  if(command.action==='cutover'){
+    if(command.attest!==true||!parseOperatorRequestId(command.operationId)||!/^sha256:[0-9a-f]{64}$/u.test(command.previewSha256))throw new Error('pm_cutover_attestation_invalid');
+    return runOperatorWrite(command.operationId,ports.client.cutoverOperation(id,command.previewSha256),ports.env);
+  }
+  if (command.action === 'send') {
+    if (!parseOperatorRequestId(command.requestId)) throw new Error('pm_request_id_invalid');
+    const message = decodePmChatMessage({ text: command.text, quotes: command.quotes });
+    if ([...message.text].length > PM_CHAT_TEXT_MAX_CHARS) throw new Error('pm_input_too_long');
+    return runOperatorWrite(command.requestId, ports.client.inputOperation(id, message), ports.env);
+  }
+  if (command.action === 'stop') {
+    if (!parseOperatorRequestId(command.operationId) || !decodePmStopTarget(command.target)) throw new Error('pm_stop_target_invalid');
+    return runOperatorWrite(command.operationId, ports.client.stopOperation(id, command.target), ports.env);
+  }
+  if (command.action === 'status') {
+    if (!parseOperatorRequestId(command.requestId)) throw new Error('pm_request_id_invalid');
+    return { status: 200, body: await ports.client.status(id, command.requestId) };
+  }
+  if (command.beforeSeq !== null && (!Number.isSafeInteger(command.beforeSeq) || command.beforeSeq < 1)) throw new Error('pm_cursor_invalid');
+  return { status: 200, body: await ports.client.thread(id, command.beforeSeq) };
+}
+
+function actualPorts(): CliPorts {
+  const env = process.env;
+  return { env, cwd: process.cwd(), client: createPmSupervisorClient({ env, cliArgv: [process.execPath, process.argv[1]!] }) };
+}
+
+async function run(command: OperatorPmCommand) {
+  const result = await performOperatorPm(command, actualPorts());
+  console.log(JSON.stringify(result.body));
+  if (result.status >= 400) process.exitCode = 1;
+}
+
+export async function pmSend(file: string, raw: Common & { readonly requestId?: string }) {
+  const requestId = raw.requestId ?? randomUUID();
+  if (!parseOperatorRequestId(requestId)) throw new Error('pm_request_id_invalid');
+  // The caller has the exact retry ID even if the response is lost. Content is stdin/file, not shell argv.
+  process.stderr.write(`PM request: ${requestId}\n`);
+  const text = readFileSync(file === '-' ? 0 : file, 'utf8');
+  await run({ action: 'send', text, quotes: [], project: raw.project, requestId });
+}
+export async function pmStatus(requestId: string, raw: Common) {
+  await run({ action: 'status', project: raw.project, requestId });
+}
+export async function pmStop(requestId: string, raw: Common & { readonly seq: string; readonly revision: string; readonly attemptId?: string; readonly operationId?: string }) {
+  const operationId = raw.operationId ?? randomUUID();
+  const target = decodePmStopTarget({ target_request_id: requestId, expected_seq: Number(raw.seq),
+    expected_config_revision: raw.revision, expected_attempt_id: raw.attemptId ?? null });
+  if (!target || !parseOperatorRequestId(operationId)) throw new Error('pm_stop_target_invalid');
+  process.stderr.write(`PM stop operation: ${operationId}\n`);
+  await run({ action: 'stop', project: raw.project, target, operationId });
+}
+export async function pmCutoverPreview(raw:Common){
+  await run({action:'cutover-preview',project:raw.project});
+}
+export async function pmCutover(raw:Common & {previewSha256:string;operationId?:string;attestExitedAndCleared?:boolean}){
+  const operationId=raw.operationId??randomUUID();
+  if(raw.attestExitedAndCleared!==true)throw new Error('pm_cutover_attestation_required');
+  process.stderr.write(`PM owner cutover operation: ${operationId}
+`);
+  await run({action:'cutover',project:raw.project,previewSha256:raw.previewSha256,operationId,attest:true});
+}
+export async function pmHistory(raw: Common & { readonly beforeSeq?: string }) {
+  const beforeSeq = raw.beforeSeq === undefined ? null : Number(raw.beforeSeq);
+  await run({ action: 'history', project: raw.project, beforeSeq });
+}
+
+/** Explicit owner configuration; use the read token on the same registered clone. */
+async function runPmConfig(raw:Common,file?:string) {
+  const ports=actualPorts();
+  const controller=new AbortController();
+  const abort=()=>controller.abort();
+  process.once('SIGINT',abort);process.once('SIGTERM',abort);
+  try {
+    const id=registration(raw.project,ports);
+    if(file===undefined){
+      console.log(JSON.stringify(await readProjectPmSettings(id,ports.env,controller.signal)));
+      return;
+    }
+    let request:ReturnType<typeof decodeProjectPmSettingsRequest>=null;
+    try{
+      const text=readFileSync(file==='-'?0:file,'utf8');
+      if(hasUniqueJsonMembers(text))request=decodeProjectPmSettingsRequest(JSON.parse(text));
+    }catch{/* Do not disclose malformed input or file contents. */}
+    if(request===null)throw new PmConfigurationError('invalid_request','Provide settings JSON with the expected revision and ordered Brain choices.');
+    console.log(JSON.stringify(await applyProjectPmSettings(id,request,ports.env,controller.signal)));
+  }catch(error){
+    const refusal=error instanceof PmConfigurationError?error:new PmConfigurationError('project_unverified','Project settings could not be verified.');
+    process.stderr.write(JSON.stringify({ok:false,error:refusal.code,message:refusal.message})+'\n');
+    process.exitCode=refusal.code==='invalid_request'?2:1;
+  }finally{process.off('SIGINT',abort);process.off('SIGTERM',abort);}
+}
+export const pmConfigRead=(raw:Common)=>runPmConfig(raw);
+export const pmConfigApply=(file:string,raw:Common)=>runPmConfig(raw,file);

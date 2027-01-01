@@ -1,7 +1,5 @@
-import { execFile } from 'node:child_process';
 import { existsSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { promisify } from 'node:util';
 import { join } from 'path';
 import {
   decodeEffectiveSeats,
@@ -34,14 +32,11 @@ import { type QuotaAccount } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../../effects/board/quota';
 import { readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { bunGlobalPackageRoot } from '../installer/skill-projection';
-import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
-import { isRecord } from '../../core/evidence/is-record';
 import { type CouncilMember } from '../../core/board/seats-dispatch/planner-consult';
 import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, probeAgySeat, SeatsConfigurationError, type SeatsConfiguration } from '../../effects/board/seats-dispatch/seats-configuration';
 import { checkAntigravityHooks } from '../installer/targets/antigravity';
 import { resolveAntigravityRepository } from '../hook/host-adapter';
-import { WORKTREE_SECTION } from '../hook/session-context';
 import { SeatsCommandError } from './seats-labels';
 
 export function plannedGatekeeper(route: SeatRouteV1): Exclude<SeatRouteV1, { id: null }> {
@@ -94,47 +89,6 @@ export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, c
     throw new SeatsCommandError('owner_exception_invalid', `The ${id} launch has no quota reservation to lift. Launch it without --owner-exception.`);
   }
   return { id: launchedId, seat, modeKnown: account === null || quota[account].remaining !== null, claudeSaving: !isCouncilSeat(id) && quota.claude.mode === 'saving' };
-}
-
-const runStartupProbe = promisify(execFile);
-// Claude gives each startup hook up to 30 seconds, then still has to close the stream.
-const STARTUP_PROBE_TIMEOUT_MS = 45_000;
-
-function claudeStartupHookConfirmed(stdout: string): boolean {
-  return stdout.split('\n').some(line => {
-    try {
-      const event: unknown = JSON.parse(line);
-      if (!isRecord(event) || event.type !== 'system' || event.subtype !== 'hook_response' || event.hook_event !== 'SessionStart'
-        || event.hook_name !== 'SessionStart:startup' || event.outcome !== 'success' || event.exit_code !== 0 || typeof event.stdout !== 'string') return false;
-      const response: unknown = JSON.parse(event.stdout);
-      if (!isRecord(response) || !isRecord(response.hookSpecificOutput)) return false;
-      const { hookEventName, additionalContext } = response.hookSpecificOutput;
-      return hookEventName === 'SessionStart' && typeof additionalContext === 'string'
-        && additionalContext.split('\n').includes(WORKTREE_SECTION.content);
-    } catch { return false; }
-  });
-}
-
-export async function probeClaudeResetStartup(argv: readonly string[], env: NodeJS.ProcessEnv, cwd: string): Promise<string[]> {
-  // Use the same executable, CLI flags, settings roots, and tool PATH in the probe and replacement.
-  const names = ['HOME', 'PATH',
-    'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SAFE_MODE', 'CLAUDE_CODE_SIMPLE', 'CLAUDE_CODE_PERSONAL_HOOKS_OFF',
-    'CLAUDE_CODE_MANAGED_SETTINGS_PATH', 'CLAUDE_CODE_REMOTE_SETTINGS_PATH',
-  ];
-  const binding = [
-    ...names.flatMap(name => ['-u', name]), '-u', 'CLAUDECODE',
-    ...names.flatMap(name => env[name] === undefined ? [] : [`${name}=${env[name]}`]),
-  ];
-  const probe = [...argv.filter(arg => !arg.startsWith(`${SEAT_ENV}=`) && !arg.startsWith(`${SEAT_REPOSITORY_ENV}=`)),
-    '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-hook-events', '--no-session-persistence'];
-  const unavailable = new Error('claude did not confirm the repo-harness SessionStart integration');
-  const execution = runStartupProbe('/usr/bin/env', [...binding, ...probe], {
-    cwd, env, timeout: STARTUP_PROBE_TIMEOUT_MS, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL',
-  });
-  execution.child.stdin?.end();
-  const { stdout } = await execution.catch(() => { throw unavailable; });
-  if (!claudeStartupHookConfirmed(stdout)) throw unavailable;
-  return ['/usr/bin/env', ...binding, ...argv];
 }
 
 /** The rh Pi extension of the installed package. A Pi review seat without it would run with no hook, so a missing file stops the launch. */

@@ -287,9 +287,14 @@ _ci_run_bun_test_pool() {
   return "$pool_error"
 }
 
-_ci_build_hook_bundle_if_selected() {
-  grep -qsE 'hook-entry\.js|seedGlobalPackageFixture' -- "$@" || return 0
-  (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && bun run build:hook-bundle) || return $?
+_ci_build_runtime_bundles_if_selected() {
+  if grep -qsE 'hook-entry\.js|seedGlobalPackageFixture' -- "$@"; then
+    (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && bun run build:hook-bundle) || return $?
+  fi
+  if grep -qsE 'loadOarProcessBundle|operator/oar-pm-brain|runOarPmBrain|oar-process\.js|oar-process-NOTICE\.txt' -- "$@"; then
+    (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && bun run build:oar-process-bundle) || return $?
+  fi
+  return 0
 }
 
 # A positional argument with the test file name form must be a file or a directory.
@@ -325,7 +330,7 @@ run_bun_tests() {
     local argument
     for argument in "$@"; do
       if [[ "$argument" == --coverage || "$argument" == --coverage=* ]]; then
-        _ci_build_hook_bundle_if_selected "$@" || return $?
+        _ci_build_runtime_bundles_if_selected "$@" || return $?
         _ci_run_bun_tests_in_temporary_home "$@"
         return
       fi
@@ -373,7 +378,7 @@ run_bun_tests() {
       seen+="$argument"$'\n'
       unique[${#unique[@]}]="$argument"
     done
-    _ci_build_hook_bundle_if_selected "${unique[@]}" || return $?
+    _ci_build_runtime_bundles_if_selected "${unique[@]}" || return $?
     _ci_run_bun_tests_in_temporary_home --harness-file-list "${unique[@]}" --harness-options ${options[@]+"${options[@]}"}
     return
   fi
@@ -425,7 +430,7 @@ run_bun_tests() {
 
   # Isolate mode keeps running every selected file after a failure so one early
   # red file cannot hide the rest of the suite from the gate's log.
-  _ci_build_hook_bundle_if_selected ${files[@]+"${files[@]}"} ${serial_files[@]+"${serial_files[@]}"} || return $?
+  _ci_build_runtime_bundles_if_selected ${files[@]+"${files[@]}"} ${serial_files[@]+"${serial_files[@]}"} || return $?
   echo "[ci] parallel files=${#files[@]} jobs=$jobs; serial tail=${#serial_files[@]}"
   if [[ "$jobs" -eq 1 ]]; then
     for file in ${files[@]+"${files[@]}"}; do

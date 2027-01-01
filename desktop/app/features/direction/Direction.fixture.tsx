@@ -42,9 +42,12 @@ const reads: Readonly<Record<string, DirectionRead>> = {
   github: { state: "unavailable", reason: "github_unavailable" },
 };
 
-const names = ["board", ...Object.keys(reads)];
-const pms = new Map(names.map((name) => [name, fixturePm(live)]));
+const names = ["board", "goal-accepted", "legacy-mail", "new-mail", ...Object.keys(reads)];
+const pms = new Map(names.map(name=>[name,fixturePm(live,name==="goal-accepted",
+  name==="legacy-mail"?{state:"legacy_reconciliation_pending",legacy_active:1,legacy_queued:2,legacy_acknowledged:3,legacy_slots:4,legacy_wakes:5,legacy_relaunches:6}
+  :name==="new-mail"?{state:"logical_not_activated",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}:undefined)]));
 const shown = signal("board");
+let pmAvailable = true;
 const entry = signal<string | null>(null);
 
 mount(() => (
@@ -59,7 +62,10 @@ mount(() => (
           onEntry={(id) => entry.set(id)}
           read={async (_origin, repositoryId) => reads[repositoryId] ?? board(live())}
           readTree={async (_origin, repositoryId) => (repositoryId === "github" ? { state: "unavailable", reason: "github_unavailable" } : { state: "ok", value: FEATURE_TREE })}
-          chatPorts={(_origin, repositoryId) => pms.get(repositoryId)!}
+          chatPorts={(_origin, repositoryId) => {
+            const ports = pms.get(repositoryId)!;
+            return {...ports, read: (before, signal) => pmAvailable ? ports.read(before, signal) : Promise.resolve(null)};
+          }}
         />
       </View>
       <View class="flex-row gap-2 p-2">
@@ -70,6 +76,8 @@ mount(() => (
             </Button>
           )}
         </Each>
+        <Button testID="fixture-pm-offline" size="sm" variant="outline" onPress={() => {pmAvailable = false;}}>Offline PM</Button>
+        <Button testID="fixture-pm-online" size="sm" variant="outline" onPress={() => {pmAvailable = true;}}>Online PM</Button>
         <Button testID="fixture-zh" size="sm" variant="outline" onPress={() => setOperatorLocale("zh")}>zh</Button>
       </View>
     </View>

@@ -34,23 +34,21 @@ import {
 } from '../../core/board/seats-settings';
 import { workerSeatId } from '../../core/board/worker-seat-id';
 import { seatRouteLabel, shownModel, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
-import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrSpaceMissingError, resolveRepositorySpace, seatLoginShell } from '../../effects/terminal/herdr-app';
 import { HerdrCoreError } from '../../effects/terminal/herdr-core';
-import { SeatResetAckError, ackSeatReset, readSeatSession, readTranscriptBytes, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetTarget, type SeatSessionRecord } from '../../effects/board/seats-dispatch/seat-reset';
-import { seatHandoffPath, seatHandoffSteps, seatResetIdentity, type SeatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
+import { SeatResetAckError, ackSeatReset } from '../../effects/board/seats-dispatch/seat-reset-store';
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/seats-dispatch/planner-consult';
 import { runCouncilConsult } from '../../effects/board/seats-dispatch/planner-consult';
-import { formatSeatPool, unavailableDefaultSeatReason, usableWorkerModels } from '../../core/board/seats-dispatch/seat-pool';
+import { formatSeatPool, usableWorkerModels } from '../../core/board/seats-dispatch/seat-pool';
 import { SeatTiersInvalidError, decodeSeatTiers, seatTiers, withSeatTiers, type SeatTierRoute, type SeatTiersV1 } from '../../core/board/seats-dispatch/seat-tiers';
 import { applySeatsSettings, readSeatPoolCache, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-dispatch/seats-configuration';
 import { storeTierModels } from '../../effects/board/seats-dispatch/seats-pool-store';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect-gh';
 import { withSeatLine } from '../../core/board/seats-dispatch/seat-line';
-import { configuredSeats, probeClaudeResetStartup, quotaCheckedSeat, resolveCouncilMemberSeat } from './seats-runtime';
+import { configuredSeats, resolveCouncilMemberSeat } from './seats-runtime';
 import { registerSeatsInputCommand } from './seats-input';
 import { effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 
@@ -81,73 +79,6 @@ export async function seatLaunch(
   preflight?: SeatLaunchPreflight,
 ): Promise<SeatLaunchResult> {
   return (await effectiveSeatLaunch(seat, labels, env, cwd, { planned, preflight, checkAvailability: true, providerUnavailable })).launch;
-}
-
-export function seatResetTarget(identity: SeatResetIdentity, env: NodeJS.ProcessEnv): SeatResetTarget {
-  const resolvedSeats = configuredSeats(env);
-  const { seats, overrides, unavailable_defaults } = resolvedSeats;
-  const unavailableReason = unavailableDefaultSeatReason(identity.seat, unavailable_defaults, overrides);
-  if (unavailableReason !== null) throw providerUnavailable(unavailableReason);
-  const configured = seats[identity.seat];
-  return {
-    runtime: configured.runtime,
-    model: async () => {
-      const { seat, modeKnown } = await quotaCheckedSeat(identity.seat, seats, configured, env, undefined, overrides, undefined, resolvedSeats);
-      return { model: seat.model, effort: seat.effort, modeKnown };
-    },
-  };
-}
-
-/** Prepare the relaunch only when reset will start a new process. */
-export async function seatResetLaunch(identity: SeatResetIdentity, env: NodeJS.ProcessEnv, checkout: string, crossRuntime: boolean): Promise<SeatRelaunch> {
-  // The terminal already has a waiting shell. Run only the agent command to keep one shell across resets.
-  const labels = { repositoryId: identity.repository };
-  const { launch, agentArgv, effective, modeKnown } = await effectiveSeatLaunch(identity.seat, labels, env, checkout,
-    { terminal: 'existing', checkAvailability: true, providerUnavailable });
-  let argv = launch.argv;
-  if (crossRuntime) {
-    if (launch.runtime !== 'claude') throw new Error('The prepared runtime provides no pre-exit SessionStart readiness evidence');
-    const bound = await probeClaudeResetStartup(agentArgv, env, checkout);
-    argv = labeledSeatArgv(identity.seat, labels, bound, env, 'existing');
-  }
-  return { argv, runtime: launch.runtime, model: effective.model, effort: effective.effort, modeKnown };
-}
-
-/**
- * `seats handoff`: an on-demand handoff. It records a reset request for the current session at any transcript size and
- * returns the steps of the seat. Only the Supervisor restarts the orchestrator, at its own size thresholds.
- */
-export function seatHandoff(env: NodeJS.ProcessEnv = process.env, now = new Date(), markdown?: Buffer): string {
-  const identity = seatResetIdentity(env);
-  if (identity === null) {
-    throw new SeatsCommandError('seat_identity_missing', 'REPO_HARNESS_SEAT and REPO_HARNESS_SEAT_REPOSITORY name no orchestrator seat: start the seat with rh seats argv <seat> --repository-id <id>.');
-  }
-  const session = readSeatSession(identity);
-  if (session === null) throw new SeatsCommandError('seat_session_unknown', `The SessionStart record of the ${identity.seat} seat is missing or not valid, so the session transcript is unknown.`);
-  const { host, sessionId, transcriptPath: transcript } = session;
-  if (host === 'codex') {
-    throw new SeatsCommandError('seat_context_unknown', 'Codex seats have no in-pane reset; continue without a reset.');
-  }
-  if (markdown !== undefined) {
-    if (seatResetRequestState(identity, transcript, session).state !== 'open') {
-      throw new SeatsCommandError('seat_handoff_request_unavailable', 'This session has no open reset request. Run rh seats handoff to record a request.');
-    }
-    try {
-      return `HANDOFF-WRITTEN ${seatHandoffPath(identity)} ${writeSeatHandoff(identity, markdown)}`;
-    } catch (error) {
-      throw new SeatsCommandError('seat_handoff_write_failed', (error as Error).message);
-    }
-  }
-  let bytes: number | null = null;
-  try {
-    if (host !== 'antigravity') bytes = readTranscriptBytes(transcript);
-    else if (sessionId !== null) bytes = readAntigravityTranscriptBytes(sessionId, transcript, env);
-  } catch (error) {
-    throw new SeatsCommandError('seat_context_unknown', `The transcript ${transcript} cannot be read: ${(error as Error).message}`);
-  }
-  if (bytes === null) throw new SeatsCommandError('seat_context_unknown', `The transcript ${transcript} is not a valid session transcript.`);
-  writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host });
-  return seatHandoffSteps(identity, host);
 }
 
 function formatOwnerOverrideLine(override: SeatLaunchOverrideV1): string {
@@ -390,13 +321,6 @@ function writeSeatMutationOutput(output: SeatMutationOutput, json: boolean): voi
     `revision: ${output.config_revision}${output.dry_run ? ' (unchanged)' : ''}`,
   ];
   process.stdout.write(`${lines.join('\n')}\n`);
-}
-
-/** Index one finished reset. `ending` is the session record from before the reset. */
-export function recordSeatReset(identity: SeatResetIdentity, ending: SeatSessionRecord | null, terminal: string, env: NodeJS.ProcessEnv): void {
-  recordLifecycleEvents(() => Number(identity.repository), [{ kind: 'seat.lifecycle', phase: 'reset', seat: identity.seat, terminal: terminal || null,
-    issues: [], pr: null, model: ending?.model ?? null, duration_ms: ending === null ? null : Date.now() - Date.parse(ending.startedAt),
-    transcript_path: ending?.transcriptPath ?? null }], env);
 }
 
 export function buildSeatsCommand(): Command {
@@ -689,20 +613,6 @@ export function buildSeatsCommand(): Command {
         process.stdout.write(`${JSON.stringify({ ok: true, ...result }, null, 2)}\n`);
       } catch (error) {
         process.stderr.write(`${JSON.stringify({ ok: false, error: 'pane_prefix_failed', message: (error as Error).message })}\n`);
-        process.exitCode = 1;
-      }
-    });
-  seats
-    .command('handoff')
-    .description('Record a reset request and print its steps, or write the handoff for an open request')
-    .option('--write', 'Read Markdown from stdin, write this seat’s handoff and print its path and SHA-256')
-    .action((options: { write?: boolean }) => {
-      try {
-        const markdown = options.write ? readFileSync(0) : undefined;
-        process.stdout.write(`${seatHandoff(process.env, new Date(), markdown)}\n`);
-      } catch (error) {
-        if (!(error instanceof SeatsCommandError)) throw error;
-        process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);
         process.exitCode = 1;
       }
     });
