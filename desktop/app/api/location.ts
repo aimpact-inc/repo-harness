@@ -24,44 +24,32 @@ export interface WorkspaceLocation {
   readonly workspace: Workspace;
   /** `#architecture/<cap>` selects a module. */
   readonly module: string | null;
-  /** Page subject (`#board/office/...`, `#docs/<path>`, `#whiteboard/<entry>`). */
+  /** Page subject (`#board/<repository>/...`, `#docs/<path>`, `#whiteboard/<entry>`). */
   readonly item: string | null;
 }
 
-const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const ISSUE_NUMBER = /^[1-9][0-9]{0,9}$/u;
 const REGISTERED_REPOSITORY_ID = /^repo_[0-9a-f]{16}$/u;
-
-export type BoardLayout = "list" | "office";
-const OFFICE_SEGMENT = "office";
 
 export const DEFAULT_LOCATION: WorkspaceLocation = {
   workspace: "board",
   module: null,
-  item: OFFICE_SEGMENT,
+  item: null,
 };
 
 export interface BoardPlace {
   readonly repository_id: string;
   readonly parent: number;
   readonly issue: number | null;
-  readonly layout: BoardLayout;
-}
-
-export function boardLayout(item: string | null): BoardLayout {
-  return item !== null && item.split("/")[0] === OFFICE_SEGMENT ? "office" : "list";
 }
 
 export function boardPlace(item: string | null): BoardPlace | null {
   if (item === null) return null;
-  const layout = boardLayout(item);
-  const [repository, parent, issue, ...rest] = item
-    .split("/")
-    .slice(layout === "office" ? 1 : 0);
+  const [repository, parent, issue, ...rest] = item.split("/");
   if (
     rest.length > 0 ||
     repository === undefined ||
-    !REPOSITORY_ID.test(repository) ||
+    !REGISTERED_REPOSITORY_ID.test(repository) ||
     parent === undefined ||
     !ISSUE_NUMBER.test(parent)
   ) {
@@ -72,32 +60,17 @@ export function boardPlace(item: string | null): BoardPlace | null {
     repository_id: repository,
     parent: Number(parent),
     issue: issue === undefined ? null : Number(issue),
-    layout,
   };
 }
 
-/** `office/<repo>/loose`: the room for the work of a repository that names no parent. */
-const LOOSE_SEGMENT = "loose";
-
-export function boardRoom(item: string | null): string | null {
+/** A board page may select a repository alone or a parent/issue within it. */
+export function boardRepository(item: string | null): string | null {
   if (item === null) return null;
-  const [office, repository, loose, ...rest] = item.split("/");
-  return office === OFFICE_SEGMENT &&
-    repository !== undefined &&
-    (loose === undefined || loose === LOOSE_SEGMENT) &&
-    rest.length === 0 &&
-    REGISTERED_REPOSITORY_ID.test(repository)
-    ? repository
-    : null;
+  return REGISTERED_REPOSITORY_ID.test(item) ? item : boardPlace(item)?.repository_id ?? null;
 }
 
-/** Whether the address names the room for work without a parent, also while a parent of the repository has work. */
-export const boardRoomIsLoose = (item: string | null): boolean =>
-  boardRoom(item) !== null && item!.split("/")[2] === LOOSE_SEGMENT;
-
-export function boardRoomLocation(repository_id: string, room?: "loose"): WorkspaceLocation {
-  const item = [OFFICE_SEGMENT, repository_id, ...(room === "loose" ? [LOOSE_SEGMENT] : [])].join("/");
-  return { workspace: "board", module: null, item };
+export function boardRepositoryLocation(repository_id: string): WorkspaceLocation {
+  return { workspace: "board", module: null, item: repository_id };
 }
 
 export function boardLocation(place: BoardPlace): WorkspaceLocation {
@@ -109,15 +82,7 @@ export function boardLocation(place: BoardPlace): WorkspaceLocation {
   return {
     workspace: "board",
     module: null,
-    item: (place.layout === "office" ? [OFFICE_SEGMENT, ...subject] : subject).join("/"),
-  };
-}
-
-export function boardHomeLocation(layout: BoardLayout): WorkspaceLocation {
-  return {
-    workspace: "board",
-    module: null,
-    item: layout === "office" ? OFFICE_SEGMENT : null,
+    item: subject.join("/"),
   };
 }
 
@@ -158,11 +123,9 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
     return item === null ? DEFAULT_LOCATION : { workspace: "pages", module: null, item };
   }
   if (name === "board") {
-    if (parameter === undefined) return boardHomeLocation("list");
-    if (parameter === OFFICE_SEGMENT && rest.length === 0) return boardHomeLocation("office");
+    if (parameter === undefined) return DEFAULT_LOCATION;
+    if (rest.length === 0 && REGISTERED_REPOSITORY_ID.test(parameter)) return boardRepositoryLocation(parameter);
     const item = [parameter, ...rest].join("/");
-    const room = boardRoom(item);
-    if (room !== null) return boardRoomLocation(room, boardRoomIsLoose(item) ? "loose" : undefined);
     const place = boardPlace(item);
     return place === null ? DEFAULT_LOCATION : boardLocation(place);
   }

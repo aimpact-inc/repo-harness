@@ -130,13 +130,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           locationItem={loc().item}
           repositories={props.store.repositories()}
           selectedRepoId={props.store.selectedRepoId()}
-          devActivity={props.store.devActivity()}
-          devActivityError={props.store.devActivityError()}
-          repositoriesError={props.store.repositoriesError()}
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
           onOpen={props.store.navigate}
-          onOpenConversation={props.store.openConversation}
         />
       </If>
 

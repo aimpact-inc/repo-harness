@@ -94,21 +94,17 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
 | Language and theme switch | Instant re-render of the copy and tokens | Identical |
 
-### Progress motion inventory (`app/features/board/`: `BoardPage`, `OfficeLive`, `OfficeScenes`, `TaskDrawer`, `OfficeSetupChecklist`)
+### Progress motion inventory (`app/features/board/`: `BoardPage`, `TaskDrawer`)
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Office / List switch, board stage tabs | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
+| Board stage tabs | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
 | Parent, finding and in-flight row hover and press | `Item` `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | Show more in flight, shipped today disclosure | Instant re-render of the rows; the chevron swaps `chevron-right` / `chevron-down` | Identical |
 | Reads in flight (parents, board) | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
 | Task drawer open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
 | Prev / Next in the drawer | Instant swap of the drawer content | Identical |
 | Copy (branch, SHA, command) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
-| Office building and room pictures | `PixelScene` and `PixelArt` redraw on the next read: rooms light, workers sit down or leave. The red lamps, the 「?」 signs and the ringing phone blink on one 600 ms clock | No clock: the signs stay on |
-| Room badges over the building | `Badge` `overPicture` (`warning` while the room waits on the user) | Identical |
-| Scene hit area hover, focus and pick | `Button` `overlay`: `motion.color` on the ring (hover: a `foreground` border in a `card` halo; `primary` selected); no fill, no press scale | `motion-reduce:transition-none` |
-| Boss command buttons, `Open conversation`, `All repositories` | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Seat meter | `Progress`: instant value change | Identical |
 
 ### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ThreadsPane`, `ConversationThread`)

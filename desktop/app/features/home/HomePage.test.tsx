@@ -58,9 +58,9 @@ describe("Home on live reads", () => {
     await app.hover(card);
     expect(app.viewStyle(card)?.backgroundColor).not.toBe(resting.backgroundColor);
     await app.press(answer);
-    await app.waitFor(`text:#board/office/${SECOND}`);
+    await app.waitFor(`text:#board/${SECOND}`);
     await app.press(card);
-    await app.waitFor(`text:#board/office/${FIRST}`);
+    await app.waitFor(`text:#board/${FIRST}`);
   });
 
   test("shows the oldest wait of all repositories first with its age, and a stale or failed read shows no age", async () => {
@@ -110,7 +110,7 @@ describe("Home on live reads", () => {
       expect([id, ringed(id)]).toEqual([id, true]);
     }
     await app.keyboard.press("enter");
-    await app.waitFor(`text:#board/office/${SECOND}`);
+    await app.waitFor(`text:#board/${SECOND}`);
   });
 
   test("repository cards of one row have one width", async () => {
@@ -225,7 +225,7 @@ describe("Home on live reads", () => {
     expect(app.texts()).not.toContain("0");
     expect(app.texts()).not.toContain(translate("en", "home.unreported"));
     await app.press("id:home-repo-open-repo_0000000000000015");
-    await app.waitFor("text:#board/office/repo_0000000000000015");
+    await app.waitFor("text:#board/repo_0000000000000015");
   });
 
   test("a board that no repository reported to says so one time with the command that starts a report", async () => {

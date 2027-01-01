@@ -11,9 +11,6 @@ mount(() => (
       locationItem={null}
       repositories={[{ repository_id: repositoryId, display_name: "repo-harness", access_mode: "read_write" }]}
       selectedRepoId={repositoryId}
-      devActivity={null}
-      devActivityError={null}
-      repositoriesError={null}
       origin="http://127.0.0.1:1"
       refreshTick={0}
       onOpen={() => {}}

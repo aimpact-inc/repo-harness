@@ -3,7 +3,7 @@ import type { BbsFreshness, BbsHomeV1, BbsWaitV1 } from "@rh/core/board/bbs";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { registeredLabel } from "../../api/reads";
 
-/** The coding agent family of one worker. The office and the worker tiles draw it. */
+/** The coding agent family of one worker. Worker tiles identify it. */
 export type WorkerFamily = "claude" | "codex" | "pi" | "agy";
 
 export interface HomeStat {
