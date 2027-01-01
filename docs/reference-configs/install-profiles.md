@@ -444,6 +444,17 @@ preview token. An unknown result or refused preview requires reconciliation,
 not replacing the old seat, editing the database, manufacturing acknowledgements,
 or reinstalling to erase it. No automatic replay or bulk migration is performed.
 
+The logical inbox retains only a bounded, project-scoped digest of the old
+history and hashes of attempted note IDs and their original short titles for
+note suppression. A verified absent history is recorded distinctly from an
+unreadable or unresolved history. A previously attempted note is not a
+completed PM input. After this transfer, the note cycle uses the durable
+hashes, not the old transcript; an edited short title can be observed as a new
+note. This transfers deduplication facts only. It does not claim the PM has
+distilled the old conversation into canonical sources or authorize deleting
+the raw transcript. Leave that history intact until verified distillation and
+a separate exact retirement operation are available.
+
 ## Oldest Direct Upgrade
 
 0.38.0 is the oldest installation that this package upgrades directly. An

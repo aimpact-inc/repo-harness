@@ -1,3 +1,4 @@
+import { decodePmLegacyNoteSnapshot,isLegacyDigest,type PmLegacyNoteSnapshot } from '../../core/board/pm-legacy-note-snapshot';
 import { askQuestionMessageId, isQuestionIdentifier } from '../../core/board/attention-inbox/ask-question';
 import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
 import { decodePmApprovalOffer, decodePmApprovalReceipt, matchesPmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt, type PmApprovalTarget } from '../../core/board/pm-native-approval';
@@ -339,7 +340,8 @@ CREATE TABLE IF NOT EXISTS pm_inboxes (
   repository_id TEXT PRIMARY KEY,
   repo_key TEXT NOT NULL,
   activated_at TEXT NOT NULL,
-  cutover_receipt TEXT
+  cutover_receipt TEXT,
+  legacy_note_snapshot TEXT
 );
 CREATE TABLE IF NOT EXISTS wakes (
   wake_id TEXT PRIMARY KEY,
@@ -688,7 +690,7 @@ export class MailboxStore {
     // earlier development draft cannot masquerade as one with settled evidence.
     const pmColumns = this.db.query<{ name: string }, []>('PRAGMA table_info(pm_inputs)').all();
     const inboxColumns=this.db.query<{name:string},[]>('PRAGMA table_info(pm_inboxes)').all();
-    if(!inboxColumns.some(column=>column.name==='cutover_receipt'))throw new Error('pm_cutover_schema_unsupported');
+    if(!['cutover_receipt','legacy_note_snapshot'].every(name=>inboxColumns.some(column=>column.name===name)))throw new Error('pm_cutover_schema_unsupported');
     const mailColumns=this.db.query<{name:string},[]>('PRAGMA table_info(messages)').all();
     if(!['body_retired_at','retired_binding_sha256','retired_metadata_sha256','pm_question_id'].every(name=>mailColumns.some(column=>column.name===name)))
       throw new Error('pm_mail_retirement_schema_unsupported');
@@ -818,7 +820,7 @@ export class MailboxStore {
     return receipt.repository_id===scope.repository_id&&receipt.request_id===requestId&&receipt.preview_sha256===previewSha256?receipt:null;
   }
   attestPmCutover(scope:PmInputScope,requestId:string,previewSha256:string,quiescent:()=>boolean,
-    evidence:(binding:{repository_id:string;session_id:string;hc_address:string|null})=>string|null,now=new Date().toISOString()):PmCutoverReceipt|null {
+    evidence:(binding:{repository_id:string;session_id:string;hc_address:string|null})=>string|null,now=new Date().toISOString(),legacyNoteSnapshot?:PmLegacyNoteSnapshot):PmCutoverReceipt|null {
     return this.db.transaction(()=>{
       const replay=this.readPmCutover(scope,requestId,previewSha256);
       if(replay)return replay;
@@ -826,11 +828,41 @@ export class MailboxStore {
       if(!candidate.binding||candidate.preview.preview_sha256!==previewSha256)return null;
       const receipt:PmCutoverReceipt={state:'owner_attested',repository_id:scope.repository_id,request_id:requestId,preview_sha256:previewSha256,attested_at:now};
       if(!decodePmCutoverReceipt(receipt))return null;
+      const snapshot=legacyNoteSnapshot===undefined?null:decodePmLegacyNoteSnapshot(legacyNoteSnapshot);
+      if(legacyNoteSnapshot!==undefined&&(!snapshot||snapshot.repository_id!==scope.repository_id||snapshot.repo_key!==scope.repo_key))return null;
       const result=this.db.query<null,[string]>("UPDATE assignments SET status='replaced',binding_key_digest=NULL WHERE assignment_id=? AND status='active'").run(candidate.binding.assignment_id);
       if(result.changes!==1)throw new Error('pm_cutover_binding_changed');
-      this.db.query<null,[string,string,string,string]>('INSERT INTO pm_inboxes(repository_id,repo_key,activated_at,cutover_receipt) VALUES(?,?,?,?)')
-        .run(scope.repository_id,scope.repo_key,now,canonicalize(receipt));
+      this.db.query<null,[string,string,string,string,string|null]>('INSERT INTO pm_inboxes(repository_id,repo_key,activated_at,cutover_receipt,legacy_note_snapshot) VALUES(?,?,?,?,?)')
+        .run(scope.repository_id,scope.repo_key,now,canonicalize(receipt),snapshot===null?null:canonicalize(snapshot));
       return receipt;
+    })();
+  }
+  /** Once transferred, the existing logical inbox owns note suppression, not the legacy file. */
+  readLegacyNoteSnapshot(scope:Pick<PmInputScope,'repository_id'|'repo_key'>):PmLegacyNoteSnapshot|null {
+    const row=this.db.query<{legacy_note_snapshot:string|null},[string,string]>('SELECT legacy_note_snapshot FROM pm_inboxes WHERE repository_id=? AND repo_key=?').get(scope.repository_id,scope.repo_key);
+    if(!row||row.legacy_note_snapshot===null)return null;
+    const snapshot=decodePmLegacyNoteSnapshot(JSON.parse(row.legacy_note_snapshot));
+    if(!snapshot||snapshot.repository_id!==scope.repository_id||snapshot.repo_key!==scope.repo_key)throw new Error('legacy_note_snapshot_invalid');
+    return snapshot;
+  }
+  prepareLegacyNoteSnapshot(scope:PmInputScope,read:()=>PmLegacyNoteSnapshot|null):PmLegacyNoteSnapshot|null{
+    return this.db.transaction(()=>{
+      if(this.readPmMailboxRoute(scope).state!=='logical_active')return null;
+      const existing=this.readLegacyNoteSnapshot(scope);
+      if(existing)return existing; // no source re-read, even after old raw data is removed
+      const snapshot=decodePmLegacyNoteSnapshot(read());
+      if(!snapshot||snapshot.repository_id!==scope.repository_id||snapshot.repo_key!==scope.repo_key)return null;
+      this.db.query<null,[string,string,string]>('UPDATE pm_inboxes SET legacy_note_snapshot=? WHERE repository_id=? AND repo_key=? AND legacy_note_snapshot IS NULL')
+        .run(canonicalize(snapshot),scope.repository_id,scope.repo_key);
+      return this.readLegacyNoteSnapshot(scope);
+    })();
+  }
+  acceptPmCanonicalNote(scope:PmInputScope,note:PmNoteInput,legacyQuoteSha256:string,now:string):PmInputReceipt|null{
+    return this.db.transaction(()=>{
+      if(decodePmNoteInput(note)===null||!isLegacyDigest(legacyQuoteSha256)||this.readPmMailboxRoute(scope).state!=='logical_active')return null;
+      const snapshot=this.readLegacyNoteSnapshot(scope);
+      if(!snapshot||snapshot.attempted_note_sha256.includes(legacyQuoteSha256))return null;
+      return this.acceptPmInput(scope,pmNoteRequestId(scope.repository_id,note),canonicalize(note),now);
     })();
   }
   private legacyPmCounts(repositoryId: string): Omit<PmMailboxRouteStatus,'state'> {

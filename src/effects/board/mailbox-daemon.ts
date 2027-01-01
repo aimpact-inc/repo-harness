@@ -66,10 +66,11 @@ export type SupervisorPmFactory = (input: {
 export type SupervisorPmBackgroundFactory = (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly hasPmNote: StartedMailboxService['hasPmNote'];
+  readonly prepareLegacyNoteSnapshot:StartedMailboxService['prepareLegacyNoteSnapshot'];
   readonly acceptPmNote: StartedMailboxService['acceptPmNote'];
   readonly activatePmInbox: StartedMailboxService['activatePmInbox'];
   readonly pmSources: StartedMailboxService['pmSources'];
-}) => { readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void; readonly legacyPmHistoryEvidence?:MailboxServiceOptions['legacyPmHistoryEvidence'] } | Promise<{ readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void; readonly legacyPmHistoryEvidence?:MailboxServiceOptions['legacyPmHistoryEvidence'] }>;
+}) => { readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void; readonly readLegacyPmNoteSnapshot?:MailboxServiceOptions['readLegacyPmNoteSnapshot'] } | Promise<{ readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void; readonly readLegacyPmNoteSnapshot?:MailboxServiceOptions['readLegacyPmNoteSnapshot'] }>;
 
 /** The mailbox owns admission. Stop all windows before closing their delivery service. */
 export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache>, board?: SupervisorBoardOptions, createPm?: SupervisorPmFactory, createPmBackground?: SupervisorPmBackgroundFactory) {
@@ -81,7 +82,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   let scheduler: ReturnType<typeof createBoardSupervisor> | undefined;
   let refreshing: Promise<void> | undefined;
   let processing: ReturnType<typeof startPmProcessing> | undefined;
-  let pmBackground: { readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void; readonly legacyPmHistoryEvidence?:MailboxServiceOptions['legacyPmHistoryEvidence'] } | undefined;
+  let pmBackground: { readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void; readonly readLegacyPmNoteSnapshot?:MailboxServiceOptions['readLegacyPmNoteSnapshot'] } | undefined;
   function refresh() {
     if (shutdown.signal.aborted || !service.bbsCache) return;
     return refreshing ??= service.bbsCache.refresh(shutdown.signal).catch(() => {
@@ -91,7 +92,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   const service: StartedMailboxService<BbsCache> = await startMailboxService(env, {
     ...options,
     legacyPmRestartQuiescent:id=>!shutdown.signal.aborted&&restartQuiescent?.(id)===true,
-    legacyPmHistoryEvidence:(project,env)=>pmBackground?.legacyPmHistoryEvidence?.(project,env)??null,
+    readLegacyPmNoteSnapshot:(project,env)=>pmBackground?.readLegacyPmNoteSnapshot?.(project,env)??null,
     onPmInputChanged: id => { processing?.wake(id); options.onPmInputChanged?.(id); },
     onPmSourceChanged:()=>{pmBackground?.wake?.();options.onPmSourceChanged?.();},
     openBbsCache: options.bbs === undefined ? options.openBbsCache ?? openBbsCache : undefined,
@@ -112,7 +113,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
     if (!service.bbsCache && options.bbs === undefined) process.stderr.write('supervisor_bbs_unavailable\n');
     await refresh();
     if (createPm) processing = startPmProcessing(service, local, await createPm({ env: local, readExecutionSlots:service.readExecutionSlots, readPmHistory: service.readPmHistory, readPmMail: service.readPmMail, answerPmQuestion:service.answerPmQuestion,noticePmWorker:service.noticePmWorker,verifyPmDispatchClaims:service.verifyPmDispatchClaims, holdPmApproval: service.holdPmApproval, activatePmInbox: service.activatePmInbox }));
-    if (createPm && createPmBackground) pmBackground = await createPmBackground({ env: local, hasPmNote: service.hasPmNote, acceptPmNote: service.acceptPmNote, activatePmInbox: service.activatePmInbox,pmSources:service.pmSources });
+    if (createPm && createPmBackground) pmBackground = await createPmBackground({ env: local, hasPmNote: service.hasPmNote,prepareLegacyNoteSnapshot:service.prepareLegacyNoteSnapshot, acceptPmNote: service.acceptPmNote, activatePmInbox: service.activatePmInbox,pmSources:service.pmSources });
     if (!board) return;
     const cache = service.bbsCache;
     const restart = await board.compose.createRestart?.({

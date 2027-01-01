@@ -13,7 +13,7 @@ import {resolveGitCommonDirectory} from '../../src/effects/git/common-directory'
 import {registerRepoHarnessRepo,repoHarnessRepoIdFor,setRepoHarnessAccessMode} from '../../src/effects/repo-registry';
 import {repoHarnessHome} from '../../src/effects/repo-harness-home';
 import {operatorStateDir} from '../../src/effects/operator/write-audit';
-import {legacyPmHistoryEvidence} from '../../src/effects/operator/legacy-pm-history';
+import {readLegacyPmNoteSnapshot} from '../../src/effects/operator/legacy-pm-history';
 import {orchestratorInputPath} from '../../src/effects/board/seats-dispatch/orchestrator-input';
 import {askQuestionStorePath} from '../../src/effects/board/attention-inbox/ask-question';
 import {createAskQuestion,renderAskQuestionMailBody,ASK_QUESTION_STORE_PROTOCOL,ASK_QUESTION_STORE_KIND} from '../../src/core/board/attention-inbox/ask-question';
@@ -59,7 +59,7 @@ async function fixture(){
     store.insertMessage({message_id:'old-history',sender_assignment_id:worker.assignment_id,sender_session_id:worker.session_id!,recipient:{...old,session_id:old.session_id!},purpose:'report',body:'retained report',created_at:at});
     store.setMessageState('old-history','processed');
     let quiet=true;
-    const context={store,project,env:runtimeEnv,quiescent:()=>quiet,historyEvidence:()=>legacyPmHistoryEvidence(project,runtimeEnv)};
+    const context={store,project,env:runtimeEnv,quiescent:()=>quiet,historyEvidence:()=>readLegacyPmNoteSnapshot(project,runtimeEnv)};
     const historyPath=join(operatorStateDir(runtimeEnv),'pm-chat',registration,'example__pm','turns.json');
     mkdirSync(dirname(historyPath),{recursive:true});
     return {context,store,project,verify,env:runtimeEnv,repo,registration,repository_id,database,old,worker,ownerPath,historyPath,config,pm,
@@ -138,8 +138,12 @@ test.skipIf(process.platform==='win32')('exact owner cutover refuses changed sco
     const turn={turn_id:randomUUID(),at,source:'typed',quotes:[],prompt:'old owner request',state:'running',reply:'',tool:null,changes:[]};
     writeFileSync(f.historyPath,JSON.stringify([turn]));expect(read().reason).toBe('legacy_input_pending_or_unknown');
     writeFileSync(f.historyPath,JSON.stringify([{...turn,state:'failed',effect_status:'unknown'}]));expect(read().reason).toBe('legacy_input_pending_or_unknown');
-    const historyBytes=JSON.stringify([{...turn,state:'completed'}]);writeFileSync(f.historyPath,historyBytes);
+    const historyBytes=JSON.stringify([{...turn,state:'completed'}, {...turn,turn_id:randomUUID(),source:'note',quotes:[{id:'N1',title:'Old attempted note'}],state:'failed'}]);writeFileSync(f.historyPath,historyBytes);
     const ready=read();expect(ready.reason).toBe('ready');
+    writeFileSync(f.historyPath,JSON.stringify([{...turn,state:'completed'}]));
+    expect(apply(ready.preview_sha256!)).toBeNull();
+    expect(f.store.readLegacyNoteSnapshot(f.project.scope)).toBeNull();
+    writeFileSync(f.historyPath,historyBytes);
     writeFileSync(f.config,JSON.stringify({pm:{...f.pm,brains:[{harness:'pi',model:'fixture/second'}]}}));expect(apply(ready.preview_sha256!)).toBeNull();
     const project=await f.verify(),context={...f.context,project};
     const changed=previewLegacyPmCutover(context)!;expect(changed.preview_sha256).not.toBe(ready.preview_sha256);
@@ -165,6 +169,12 @@ test.skipIf(process.platform==='win32')('exact owner cutover refuses changed sco
     expect(()=>f.store.registerAssignment({repository_id:f.repository_id,thread_id:'orchestrator',role:'orchestrator',assignment_id:randomUUID(),session_id:'stale',host:null,native_session_id:null,hc_address:null,created_at:at},'new-key')).toThrow('mail_pm_route_conflict');
     expect(readFileSync(f.historyPath,'utf8')).toBe(historyBytes);
     expect(readFileSync(questionPath,'utf8')).toBe(answeredBytes);
+    const snapshot=f.store.readLegacyNoteSnapshot(project.scope);
+    expect(snapshot).toEqual(readLegacyPmNoteSnapshot(project,f.env));
+    expect(snapshot?.attempted_note_sha256).toHaveLength(1);
+    rmSync(f.historyPath);
+    expect(f.store.prepareLegacyNoteSnapshot(project.scope,()=>{throw new Error('legacy history reread');})).toEqual(snapshot);
+    expect(f.store.readPmCutover(project.scope,operation,current.preview_sha256!)).toEqual(receipt);
   }finally{f.close();}
 });
 
@@ -203,7 +213,7 @@ test.skipIf(process.platform==='win32')('actual operator CLI, authenticated Supe
   const f=await fixture();let service:Awaited<ReturnType<typeof startMailboxService>>|undefined;
   try{
     f.store.close();
-    service=await startMailboxService(f.env,{legacyPmRestartQuiescent:()=>true,legacyPmHistoryEvidence});
+    service=await startMailboxService(f.env,{legacyPmRestartQuiescent:()=>true,readLegacyPmNoteSnapshot});
     const key=readSupervisorKey(f.env)!;expect(key).not.toBeNull();
     let attests=0;
     const client=createPmSupervisorClient({env:f.env,cliArgv:[],async request(request){

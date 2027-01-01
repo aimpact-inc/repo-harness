@@ -1,4 +1,5 @@
-import { readOperatorAuditRecords,operatorAuditPath } from '../../src/effects/operator/write-audit';
+import { readLegacyPmNoteSnapshot } from '../../src/effects/operator/legacy-pm-history';
+import { readOperatorAuditRecords,operatorAuditPath,operatorStateDir } from '../../src/effects/operator/write-audit';
 import { runOperatorWrite } from '../../src/effects/operator/write-run';
 import { pmToolTarget } from '../../src/effects/operator/pm-tool-audit';
 import { openAskQuestion } from '../../src/effects/board/attention-inbox/ask-question';
@@ -385,20 +386,35 @@ test.skipIf(process.platform === 'win32')('actual source observation loop admits
   const f = await fixture();
   try {
     f.world.body = pinNote(BOARD_TEXT, { on: 'P14', text: 'Ask two users.', when: '#12 merged' });
-    let admissions = 0;
+    const path=join(operatorStateDir(f.env),'pm-chat',f.registration,'example__pm','turns.json');
+    mkdirSync(join(path,'..'),{recursive:true});
+    const turn={turn_id:randomUUID(),at,source:'note',quotes:[{id:'N1',title:'Ask two users.'}],prompt:'Ask two users.',state:'failed',reply:'',tool:null,changes:[]};
+    writeFileSync(path,'{broken before transfer');
+    let admissions = 0, legacyReads=0;
     const options = { env: f.env, run_process: f.run, interval_ms: 60_000,
+      activatePmInbox:async()=>f.store.activatePmInbox(f.scope),
+      prepareLegacyNoteSnapshot:(project:Parameters<typeof readLegacyPmNoteSnapshot>[0])=>f.store.prepareLegacyNoteSnapshot(project.scope,()=>{legacyReads++;return readLegacyPmNoteSnapshot(project,f.env);}),
       hasPmNote: (scope: typeof f.scope, note: PmNoteInput) => f.store.hasPmNote(scope, note),
-      acceptPmNote: async (registration: string, scope: typeof f.scope, note: PmNoteInput) => {
+      acceptPmNote: async (registration: string, scope: typeof f.scope, note: PmNoteInput,legacyQuoteSha256:string) => {
         expect(registration).toBe(f.registration);
         admissions++;
-        return f.store.acceptPmInput(scope, pmNoteRequestId(scope.repository_id, note), canonicalize(note), at);
+        return f.store.acceptPmCanonicalNote(scope,note,legacyQuoteSha256,at);
       },
     };
+    const first=startPmNoteWake(options);try{await first.settled();}finally{await first.close();}
+    expect(admissions).toBe(0);expect(legacyReads).toBe(1);expect(f.store.readLegacyNoteSnapshot(f.scope)).toBeNull();
+    writeFileSync(path,JSON.stringify([turn]));
+    const verified=startPmNoteWake(options);try{await verified.settled();}finally{await verified.close();}
+    expect(admissions).toBe(0);expect(legacyReads).toBe(2);
+    writeFileSync(path,'{broken after durable transfer');
+    const second=startPmNoteWake(options);try{await second.settled();}finally{await second.close();}
+    expect(admissions).toBe(0);expect(legacyReads).toBe(2);
+    f.world.body=f.world.body.replace('Ask two users.','Ask five users.');
     for (let cycle = 0; cycle < 2; cycle++) {
       const producer = startPmNoteWake(options);
       try { await producer.settled(); } finally { await producer.close(); }
     }
-    expect(admissions).toBe(1);
+    expect(admissions).toBe(1);expect(legacyReads).toBe(2);
     const note = f.store.readPmThread(f.scope, null).entries.find(entry => entry.source === 'note');
     expect(note).toMatchObject({ prompt: 'Whiteboard note N1 condition observed', receipt: { state: 'queued' } });
     expect(f.store.readPmThread(f.scope, null).first_unresolved?.request_id).toBe(f.row.request_id);
@@ -416,10 +432,11 @@ test.skipIf(process.platform === 'win32')('real legacy slot blocks both the proj
     let admissions=0,scans=0,starts=0,activationChecks=0;
     const options={env:f.env,run_process:f.run,interval_ms:60_000,
       activatePmInbox:async()=>{activationChecks++;return f.store.activatePmInbox(f.scope);},
+      prepareLegacyNoteSnapshot:(project:Parameters<typeof readLegacyPmNoteSnapshot>[0])=>f.store.prepareLegacyNoteSnapshot(project.scope,()=>readLegacyPmNoteSnapshot(project,f.env)),
       hasPmNote:(scope:typeof f.scope,note:PmNoteInput)=>f.store.hasPmNote(scope,note),
-      acceptPmNote:async(registration:string,scope:typeof f.scope,note:PmNoteInput)=>{
+      acceptPmNote:async(registration:string,scope:typeof f.scope,note:PmNoteInput,legacyQuoteSha256:string)=>{
         expect(registration).toBe(f.registration);admissions++;
-        return f.store.acceptPmInput(scope,pmNoteRequestId(scope.repository_id,note),canonicalize(note),at);},
+        return f.store.acceptPmCanonicalNote(scope,note,legacyQuoteSha256,at);},
       pmSources:{workers:()=>{scans++;return [];},verifyPrior:()=>false,admit:()=>false}};
     const cycle=async()=>{const producer=startPmNoteWake(options);try{await producer.settled();}finally{await producer.close();}};
     await cycle();
@@ -442,7 +459,7 @@ test.skipIf(process.platform === 'win32')('existing project source cycle wakes a
   const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
   let scans=0;
   const producer=startPmNoteWake({env:f.env,run_process:f.run,interval_ms:60_000,
-    hasPmNote:(scope,note)=>f.store.hasPmNote(scope,note),acceptPmNote:async()=>null,
+    hasPmNote:(scope,note)=>f.store.hasPmNote(scope,note),prepareLegacyNoteSnapshot:project=>f.store.prepareLegacyNoteSnapshot(project.scope,()=>readLegacyPmNoteSnapshot(project,f.env)),acceptPmNote:async()=>null,
     activatePmInbox:async()=>{if(scans===0){entered.resolve();await release.promise;}return true;},pmSources:{workers:project=>{
       expect(project.registration_id).toBe(f.registration);scans++;return [];
     },verifyPrior:()=>false,admit:()=>false}});

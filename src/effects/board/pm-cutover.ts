@@ -1,3 +1,4 @@
+import type { PmLegacyNoteSnapshot } from '../../core/board/pm-legacy-note-snapshot';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import {renderAskQuestionMailBody,type AskQuestionStoreV1} from '../../core/board/attention-inbox/ask-question';
@@ -11,11 +12,11 @@ export interface PmCutoverContext {
   readonly project:VerifiedPmInputScope;
   readonly env:NodeJS.ProcessEnv;
   readonly quiescent:()=>boolean;
-  readonly historyEvidence:()=>string|null;
+  readonly historyEvidence:()=>PmLegacyNoteSnapshot|null;
 }
 
 /** Current exact old facts, hashed only; no body, session or path is returned. */
-function legacyFacts(context:PmCutoverContext,questions:AskQuestionStoreV1,binding:OrchestratorInputBinding):string|null {
+function legacyFacts(context:PmCutoverContext,questions:AskQuestionStoreV1,binding:OrchestratorInputBinding,history:PmLegacyNoteSnapshot|null):string|null {
   try{
     const oldQuestions=questions.questions.filter(q=>q.repository_id===binding.repository_id&&q.delivery!=='pm_inbox');
     const refusedClosures=[];
@@ -33,17 +34,16 @@ function legacyFacts(context:PmCutoverContext,questions:AskQuestionStoreV1,bindi
         refusedClosures.push(message);
       }else if(['queued','acknowledged'].includes(q.layers.message.state))return null;
     }
-    const history=context.historyEvidence();
-    if(history===null)return null;
+    if(history===null||history.repository_id!==context.project.scope.repository_id||history.repo_key!==context.project.scope.repo_key)return null;
     const input=readLegacyOwnerCutover(binding);
     if(input===null)return null;
-    return sha256Prefixed(canonicalize({input,oldQuestions,refusedClosures,history,registration:context.project.registration_id,github:context.project.github}));
+    return sha256Prefixed(canonicalize({input,oldQuestions,refusedClosures,history:history.source_sha256,registration:context.project.registration_id,github:context.project.github}));
   }catch{return null;}
 }
 
 export function previewLegacyPmCutover(context:PmCutoverContext) {
   return context.project.withCurrent(scope=>context.store.previewPmCutover(scope,context.quiescent,binding=>{
-    try{return legacyFacts(context,readAskQuestionStore(context.env).store,binding);}catch{return null;}
+    try{return legacyFacts(context,readAskQuestionStore(context.env).store,binding,context.historyEvidence());}catch{return null;}
   }));
 }
 
@@ -52,6 +52,10 @@ export function attestLegacyPmCutover(context:PmCutoverContext,requestId:string,
   return context.project.withCurrent(scope=>{
     const replay=context.store.readPmCutover(scope,requestId,digest);
     if(replay)return replay;
-    return withAskQuestionSnapshot(context.env,questions=>withLegacyOwnerInputSnapshot(scope.repository_id,()=>context.store.attestPmCutover(scope,requestId,digest,context.quiescent,binding=>legacyFacts(context,questions,binding))));
+    return withAskQuestionSnapshot(context.env,questions=>withLegacyOwnerInputSnapshot(scope.repository_id,()=>{
+      const snapshot=context.historyEvidence();
+      if(!snapshot)return null;
+      return context.store.attestPmCutover(scope,requestId,digest,context.quiescent,binding=>legacyFacts(context,questions,binding,snapshot),undefined,snapshot);
+    }));
   });
 }

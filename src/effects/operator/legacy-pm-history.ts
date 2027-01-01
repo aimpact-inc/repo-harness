@@ -1,3 +1,4 @@
+import { decodePmLegacyNoteSnapshot,legacyNoteQuoteDigest,PM_LEGACY_NOTE_SNAPSHOT_MAX,type PmLegacyNoteSnapshot } from '../../core/board/pm-legacy-note-snapshot';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { join } from 'node:path';
@@ -19,11 +20,21 @@ export function readLegacyPmHistory(project:Pick<VerifiedPmInputScope,'registrat
     active_turn:isRecord(active)?active.turn_id:null,turns:raw});
 }
 
-/** A digest of the old history or null when it cannot be reconciled. */
-export function legacyPmHistoryEvidence(project:Pick<VerifiedPmInputScope,'registration_id'|'github'>,env:NodeJS.ProcessEnv):string|null {
+/** Exact settled historical source, no copied raw text or synthetic PM receipt. */
+export function readLegacyPmNoteSnapshot(project:VerifiedPmInputScope,env:NodeJS.ProcessEnv):PmLegacyNoteSnapshot|null {
   try{
     const history=readLegacyPmHistory(project,env);
     if(history?.turns.some(turn=>turn.state==='running'||turn.effect_status==='unknown'))return null;
-    return sha256Prefixed(canonicalize(history));
+    const attempts=new Set<string>();
+    for(const turn of history?.turns??[]){
+      if(turn.source!=='note')continue;
+      for(const quote of turn.quotes){
+        // The stored quote already has exactly the legacy shortQuote title.
+        attempts.add(legacyNoteQuoteDigest(quote));
+        if(attempts.size>PM_LEGACY_NOTE_SNAPSHOT_MAX)return null;
+      }
+    }
+    return decodePmLegacyNoteSnapshot({source:'legacy_pm_history',repository_id:project.scope.repository_id,repo_key:project.scope.repo_key,source_state:history===null?'absent':'present',
+      source_sha256:sha256Prefixed(canonicalize(history)),attempted_note_sha256:[...attempts].sort()});
   }catch{return null;}
 }

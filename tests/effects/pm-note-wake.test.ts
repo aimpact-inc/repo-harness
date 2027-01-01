@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -12,7 +12,10 @@ import { canonicalize } from '../../src/core/evidence/canonical-json';
 import { MailboxStore, type PmInputScope } from '../../src/effects/board/mailbox-store';
 import type { VerifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
 import type { DevActivityProcessRunner } from '../../src/effects/dev-activity/collector';
-import { legacyNoteUnattempted, noteCandidates, noteFingerprint, verifiedDuePmNote } from '../../src/effects/operator/pm-note-wake';
+import { noteCandidates, noteFingerprint, verifiedDuePmNote } from '../../src/effects/operator/pm-note-wake';
+import { readLegacyPmNoteSnapshot } from '../../src/effects/operator/legacy-pm-history';
+import { legacyNoteQuoteDigest } from '../../src/core/board/pm-legacy-note-snapshot';
+import { shortQuote } from '../../src/core/operator/pm-chat';
 import { operatorStateDir } from '../../src/effects/operator/write-audit';
 
 const now = '2027-01-01T00:00:00.000Z';
@@ -90,21 +93,51 @@ test('same source is one durable note receipt across retry/restart/config and cl
   } finally { store.close(); rmSync(f.home, { recursive: true, force: true }); }
 });
 
-test('existing legacy note attempts are never silently replayed at cutover; corrupt history does not look empty', () => {
-  const f = fixture();
-  try {
-    const note = readBoardText(original).notes[0]!;
-    expect(legacyNoteUnattempted(f.project, note, f.env)).toBe(true);
-    const directory = join(operatorStateDir(f.env), 'pm-chat', 'repo_fixture', 'owner__repo');
-    mkdirSync(directory, { recursive: true });
-    const file = join(directory, 'turns.json');
-    writeFileSync(file, '[]');
-    expect(legacyNoteUnattempted(f.project, note, f.env)).toBe(true);
-    writeFileSync(file, '{not json');
-    expect(legacyNoteUnattempted(f.project, note, f.env)).toBe(false);
-    writeFileSync(file, JSON.stringify([{ turn_id: randomUUID(), at: now, source: 'note', quotes: [{ id: note.id, title: note.text }],
-      prompt: note.text, state: 'failed', reply: '', tool: null, changes: [] }]));
-    expect(legacyNoteUnattempted(f.project, note, f.env)).toBe(false);
-    expect(legacyNoteUnattempted(f.project, { ...note, text: 'Edited reminder' }, f.env)).toBe(true);
-  } finally { rmSync(f.home, { recursive: true, force: true }); }
+test('exact legacy snapshot transfers once into scoped inbox; suppressed attempt remains after old file disappears or changes',()=>{
+  const f=fixture(),db=join(f.home,'mail.sqlite');
+  let store=new MailboxStore(db);
+  try{
+    const note=readBoardText(original).notes[0]!;
+    const oldQuote=legacyNoteQuoteDigest(shortQuote({id:note.id,title:note.text}));
+    const newQuote=legacyNoteQuoteDigest(shortQuote({id:note.id,title:'Edited reminder'}));
+    const source={source:'note' as const,board_issue:41,note_id:note.id,note_sha256:noteFingerprint(note)};
+    const directory=join(operatorStateDir(f.env),'pm-chat','repo_fixture','owner__repo');
+    mkdirSync(directory,{recursive:true});const file=join(directory,'turns.json');
+    const read=()=>readLegacyPmNoteSnapshot(f.project,f.env);
+    const absent=read()!;expect(absent.source_state).toBe('absent');
+    expect(absent.attempted_note_sha256).toEqual([]);
+    expect(store.prepareLegacyNoteSnapshot(f.scope,read)).toBeNull(); // no active route
+    expect(store.activatePmInbox(f.scope)).toBe(true);
+    expect(store.acceptPmCanonicalNote(f.scope,source,oldQuote,now)).toBeNull(); // missing proof
+    writeFileSync(file,'{not json');expect(store.prepareLegacyNoteSnapshot(f.scope,read)).toBeNull();
+    const turn={turn_id:randomUUID(),at:now,source:'note',quotes:[shortQuote({id:note.id,title:note.text})],
+      prompt:note.text,state:'running',reply:'',tool:null,changes:[]};
+    writeFileSync(file,JSON.stringify([turn]));expect(store.prepareLegacyNoteSnapshot(f.scope,read)).toBeNull();
+    writeFileSync(file,JSON.stringify([{...turn,state:'failed',effect_status:'unknown'}]));expect(store.prepareLegacyNoteSnapshot(f.scope,read)).toBeNull();
+    const originalBytes=JSON.stringify([{...turn,state:'failed'}]);writeFileSync(file,originalBytes);
+    const exact=read()!;expect(exact.source_state).toBe('present');
+    expect(exact.attempted_note_sha256).toEqual([oldQuote]);
+    expect(JSON.stringify(exact)).not.toContain(note.text);
+    expect(store.prepareLegacyNoteSnapshot(f.scope,()=>({...exact,repository_id:'202'}))).toBeNull();
+    expect(store.prepareLegacyNoteSnapshot(f.scope,()=>({...exact,repo_key:'foreign'}))).toBeNull();
+    expect(store.prepareLegacyNoteSnapshot({...f.scope,repo_key:'foreign'},read)).toBeNull();
+    expect(store.prepareLegacyNoteSnapshot(f.scope,read)).toEqual(exact);
+    expect(readFileSync(file,'utf8')).toBe(originalBytes); // no raw retirement
+    expect(store.hasPmNote(f.scope,source)).toBe(false); // history not fake receipt
+    expect(store.acceptPmCanonicalNote(f.scope,source,oldQuote,now)).toBeNull();
+    store.close();store=new MailboxStore(db);
+    rmSync(file);expect(store.prepareLegacyNoteSnapshot(f.scope,()=>{throw new Error('old file must not be read');})).toEqual(exact);
+    writeFileSync(file,'{broken after transfer');expect(store.prepareLegacyNoteSnapshot(f.scope,()=>{throw new Error('old file must not be read');})).toEqual(exact);
+    expect(store.acceptPmCanonicalNote(f.scope,source,oldQuote,now)).toBeNull();
+    const edited={...source,note_sha256:noteFingerprint({...note,text:'Edited reminder'})};
+    const receipt=store.acceptPmCanonicalNote(f.scope,edited,newQuote,now);
+    expect(receipt?.state).toBe('queued');
+    expect(store.acceptPmCanonicalNote(f.scope,edited,newQuote,now)).toEqual(receipt);
+    expect(store.readPmThread(f.scope,null).entries).toHaveLength(1);
+    expect(store.readLegacyNoteSnapshot(f.scope)).toEqual(exact);
+    const nextPM={...f.scope,pm_id:'replacement',config_revision:'sha256:'+'f'.repeat(64)};
+    expect(store.prepareLegacyNoteSnapshot(nextPM,()=>{throw new Error('old source read across PM replacement');})).toEqual(exact);
+    expect(store.acceptPmCanonicalNote(nextPM,source,oldQuote,now)).toBeNull();
+    expect(store.readLegacyNoteSnapshot({...f.scope,repo_key:'foreign'})).toBeNull();
+  }finally{store.close();rmSync(f.home,{recursive:true,force:true});}
 });

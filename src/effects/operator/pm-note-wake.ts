@@ -1,6 +1,7 @@
 // The whiteboard remains the authority. A met note is an observation, not an owner instruction.
 import { shortQuote } from '../../core/operator/pm-chat';
-import { readLegacyPmHistory,legacyPmHistoryEvidence } from './legacy-pm-history';
+import { readLegacyPmNoteSnapshot } from './legacy-pm-history';
+import { legacyNoteQuoteDigest } from '../../core/board/pm-legacy-note-snapshot';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { decodePmNoteInput, type PmNoteInput } from '../../core/board/mailbox';
@@ -83,25 +84,11 @@ export async function noteCandidates(project: VerifiedPmInputScope, env: NodeJS.
   });
 }
 
-/**
- * Seed cutover only: do not re-execute existing legacy note attempts. No old
- * history is imported, rewritten or made an authority for new decisions.
- * Unreadable records require explicit reconciliation before background intake.
- */
-export function legacyNoteUnattempted(project: VerifiedPmInputScope, note: BoardNote, env: NodeJS.ProcessEnv): boolean {
-  try {
-    const view = readLegacyPmHistory(project,env);
-    if(view===null)return true;
-    // Any attempted note may have effects. Do not use the previous retry counter.
-    const quote = shortQuote({ id: note.id, title: note.text });
-    return !view.turns.some(turn => turn.source === 'note' && turn.quotes.some(each => each.id === quote.id && each.title === quote.title));
-  } catch { return false; }
-}
-
 /** This producer is owned by the existing Supervisor and only admits verified canonical observations. */
 export function startPmNoteWake(options: {
   readonly env: NodeJS.ProcessEnv;
   readonly hasPmNote: StartedMailboxService['hasPmNote'];
+  readonly prepareLegacyNoteSnapshot:StartedMailboxService['prepareLegacyNoteSnapshot'];
   readonly acceptPmNote: StartedMailboxService['acceptPmNote'];
   readonly activatePmInbox?: StartedMailboxService['activatePmInbox'];
   readonly pmSources?: StartedMailboxService['pmSources'];
@@ -135,12 +122,17 @@ export function startPmNoteWake(options: {
               }
             }catch{/* Unavailable work facts do not block independent note facts. */}
           }
+          const legacy=options.prepareLegacyNoteSnapshot(project);
+          if(legacy===null)continue; // only note intake waits on unreadable history; ordinary work already observed
           for (const note of await noteCandidates(project, env, run, signal)) {
             if (signal.aborted) break;
             const exists = project.withCurrent(scope => options.hasPmNote(scope, note));
             if (exists !== false) continue;
             const due = await verifiedDuePmNote(project, note, env, run, signal);
-            if (due.state === 'due' && !signal.aborted && legacyNoteUnattempted(project, due.note, env)) await options.acceptPmNote(entry.id, project.scope, note, signal);
+            if (due.state === 'due' && !signal.aborted) {
+              const legacyQuote=legacyNoteQuoteDigest(shortQuote({id:due.note.id,title:due.note.text}));
+              if(!legacy.attempted_note_sha256.includes(legacyQuote))await options.acceptPmNote(entry.id,project.scope,note,legacyQuote,signal);
+            }
           }
         } catch { /* No stale source or cross-repository fallback. */ }
       }
@@ -155,5 +147,5 @@ export function startPmNoteWake(options: {
     pendingWake=true;
     void loop.settled().then(()=>{pendingWake=false;if(!closed)loop.wake();});
   };
-  return { legacyPmHistoryEvidence,settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.some(claim=>priorDispatchClaimProofs(registrationId,[claim],options.env)!==null))wake();},close:()=>{closed=true;return loop.close();} };
+  return { readLegacyPmNoteSnapshot,settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.some(claim=>priorDispatchClaimProofs(registrationId,[claim],options.env)!==null))wake();},close:()=>{closed=true;return loop.close();} };
 }

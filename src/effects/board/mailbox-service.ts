@@ -1,3 +1,4 @@
+import type { PmLegacyNoteSnapshot } from '../../core/board/pm-legacy-note-snapshot';
 import { previewLegacyPmCutover, attestLegacyPmCutover } from './pm-cutover';
 import type { PmDispatchClaimProof } from '../../core/board/mailbox';
 import { changeNotice, workerNoticeMessageId, workerNoticeMessagePrefix, type PmWorkerNotice, type PmWorkerNoticeReceipt } from '../../core/board/pm-worker-notice';
@@ -21,7 +22,7 @@ import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/atte
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { decodePmGoalInput, goalSourceMatchesProject } from '../../core/board/pm-goal-input';
-import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId, pmWorkRequestId, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
+import { decodePmChatMessage, decodePmNoteInput, pmWorkRequestId, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import { askQuestionMessageId, askQuestionSendActionId, isQuestionIdentifier, questionCard, questionFingerprint, questionAnswerMessageId, questionAnswerMessagePrefix, renderAskQuestionMailBody, renderLogicalQuestionAnswer,
   AskQuestionError, type AskQuestionV1, type LogicalQuestionAnswerReceipt, type LogicalQuestionDecision } from '../../core/board/attention-inbox/ask-question';
 import { readAskQuestionStore, settleLogicalQuestion } from './attention-inbox/ask-question';
@@ -183,9 +184,10 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readonly bbsCache: T | null;
   /** Supervisor-internal observations only; no public socket accepts a source envelope. */
   hasPmNote(scope: PmInputScope, note: PmNoteInput): boolean;
+  prepareLegacyNoteSnapshot(project:VerifiedPmInputScope):PmLegacyNoteSnapshot|null;
   /** Fresh existing Board evidence can wake the single canonical source cycle, never enqueue work itself. */
   newPmWorkClaims(registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal): Promise<readonly string[]>;
-  acceptPmNote(registrationId: string, expected: PmInputScope, note: PmNoteInput, signal: AbortSignal): Promise<PmInputReceipt | null>;
+  acceptPmNote(registrationId: string, expected: PmInputScope, note: PmNoteInput, legacyQuoteSha256:string, signal: AbortSignal): Promise<PmInputReceipt | null>;
   /** Explicit cutover action is in-process only; no CLI/RPC may manufacture a logical PM route. */
   activatePmInbox(registrationId: string, signal: AbortSignal): Promise<boolean>;
   /** Logical routing is durable. An unreadable store must not start the retired native automation. */
@@ -1206,7 +1208,7 @@ async function desktopRequest(
 
 function executeRequest(
   store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>, signal: AbortSignal,
-  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign: MailboxCosignPort | undefined, env: NodeJS.ProcessEnv, approvals: ReturnType<typeof createPmApprovalRelay>, legacyPmRestartQuiescent: ((id:string)=>boolean)|undefined,legacyPmHistoryEvidence:MailboxServiceOptions['legacyPmHistoryEvidence'],
+  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign: MailboxCosignPort | undefined, env: NodeJS.ProcessEnv, approvals: ReturnType<typeof createPmApprovalRelay>, legacyPmRestartQuiescent: ((id:string)=>boolean)|undefined,readLegacyPmNoteSnapshot:MailboxServiceOptions['readLegacyPmNoteSnapshot'],
 ): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
   if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal, readTargets);
@@ -1264,7 +1266,7 @@ function executeRequest(
       return (async()=>{
         const project=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
         if(!project||signal.aborted)throw new MailboxServiceError('pm_project_unverified');
-        const context={store,project,env,quiescent:()=>legacyPmRestartQuiescent?.(project.scope.repository_id)===true,historyEvidence:()=>legacyPmHistoryEvidence?.(project,env)??null};
+        const context={store,project,env,quiescent:()=>legacyPmRestartQuiescent?.(project.scope.repository_id)===true,historyEvidence:()=>readLegacyPmNoteSnapshot?.(project,env)??null};
         if(op==='pm_cutover_preview'){
           const preview=previewLegacyPmCutover(context);
           if(!preview)throw new MailboxServiceError('pm_project_unverified');
@@ -1474,7 +1476,7 @@ function attachConnection(
   supervisorDigest: string,
   sockets: Set<Socket>,
   notify: (op: string, result: unknown) => void,
-  { watchAttention, cosign,legacyPmRestartQuiescent,legacyPmHistoryEvidence }: Pick<MailboxServiceOptions, 'watchAttention' | 'cosign' | 'legacyPmRestartQuiescent' | 'legacyPmHistoryEvidence'>,
+  { watchAttention, cosign,legacyPmRestartQuiescent,readLegacyPmNoteSnapshot }: Pick<MailboxServiceOptions, 'watchAttention' | 'cosign' | 'legacyPmRestartQuiescent' | 'readLegacyPmNoteSnapshot'>,
   readExecutionSlots: ExecutionSlotReader,
   serviceClosing: AbortSignal,
   readTargets: ConversationReader,
@@ -1557,7 +1559,7 @@ function attachConnection(
           continue;
         }
         if (parsed.op === 'board_cosign' && Buffer.byteLength(line) > 1024) throw new MailboxServiceError('mail_request_invalid');
-        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env, approvals,legacyPmRestartQuiescent,legacyPmHistoryEvidence);
+        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env, approvals,legacyPmRestartQuiescent,readLegacyPmNoteSnapshot);
         if (result instanceof Promise) {
           void result.then(
             value => {
@@ -1587,7 +1589,7 @@ export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort
   /** Local restart runner includes its pre-reservation observation; absent is unknown. */
   readonly legacyPmRestartQuiescent?: (repositoryId:string)=>boolean;
   /** Existing Operator legacy-history reader, supplied only by the composition root. */
-  readonly legacyPmHistoryEvidence?: (project:VerifiedPmInputScope,env:NodeJS.ProcessEnv)=>string|null;
+  readonly readLegacyPmNoteSnapshot?: (project:VerifiedPmInputScope,env:NodeJS.ProcessEnv)=>PmLegacyNoteSnapshot|null;
   /** Only the local Supervisor supplies this port. Disconnect and service close abort the call without waiting for it. */
   readonly cosign?: MailboxCosignPort;
   /** The explicit read port skips cache creation. Otherwise the daemon supplies its cache factory. */
@@ -1745,6 +1747,9 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     paths,
     get bbsCache() { return closed ? null : bbsCache; },
     hasPmNote(scope, note) { return closed || openStore.hasPmNote(scope, note); },
+    prepareLegacyNoteSnapshot(project){
+      return closed?null:project.withCurrent(scope=>openStore.prepareLegacyNoteSnapshot(scope,()=>options.readLegacyPmNoteSnapshot?.(project,env)??null));
+    },
     async newPmWorkClaims(registrationId,repositoryId,repoRoot,board,signal) {
       if(closed||signal.aborted)return [];
       const project=await verifiedPmInputScope(registrationId,env,signal);
@@ -1767,13 +1772,13 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         return changed;
       },
     },
-    async acceptPmNote(registrationId, expected, note, signal) {
+    async acceptPmNote(registrationId, expected, note, legacyQuoteSha256, signal) {
       if (closed || signal.aborted || decodePmNoteInput(note) === null) return null;
       const verified = await verifiedPmInputScope(registrationId, env, signal);
       if (closed || signal.aborted || !verified) return null;
       const receipt = verified.withCurrent(scope => scope.repository_id !== expected.repository_id || scope.pm_id !== expected.pm_id
         || scope.repo_key !== expected.repo_key || scope.config_revision !== expected.config_revision ? null
-        : openStore.acceptPmInput(scope, pmNoteRequestId(scope.repository_id, note), canonicalize(note), new Date().toISOString()));
+        : openStore.acceptPmCanonicalNote(scope,note,legacyQuoteSha256,new Date().toISOString()));
       if (receipt) try { options.onPmInputChanged?.(receipt.repository_id); } catch { /* durable receipt already committed */ }
       return receipt;
     },
