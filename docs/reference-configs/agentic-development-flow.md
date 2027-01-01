@@ -84,7 +84,7 @@ Manual probe: a PR runs no macOS or Windows job in the repo-harness source repos
   - Name each PR, branch, task and agent by a name that the human knows. Leave out hashes, paths, commands and test counts unless the human needs one to act.
   - Give each thread exactly one status tag. The tags are `[merged #N]`, `[open PR #N]`, `[in flight <branch>]`, `[verified, uncommitted]`, `[reverted #N]`, `[planned, not started]` and `[blocked: <reason>]`. A thread with no tag is not done.
   - Say what changed for the human, not how the Bot did it. Give the source of each fact or mark it as an inference. Keep planned, dispatched, implemented, verified, merged and released states distinct.
-  - When the work ran unattended, end the reply with an `Attention` section. Name the reviewer model on the first line. The reviewer must be a different model from the one that did the work. List decisions with weak or missing evidence, verification that the work claims without proof, and choices that look risky in hindsight. "No flags" is a valid value.
+  - When the work ran unattended, end the reply with an `Attention` section. Name the reviewer model if an independent read-only review ran; a different family is useful, not required. List decisions with weak or missing evidence, verification that the work claims without proof, and choices that look risky in hindsight. If independent review was unavailable, say so. "No flags" is valid only after an actual check.
   - Adapted from the pstack ketchup and recall skills (cursor/plugins, MIT, Lauren Tan).
 
 ## Lessons Retro
@@ -164,7 +164,7 @@ PRs and CI. It edits no product code. It may call the read-only role
 gatekeeper review and the Codex cross-review never run as its sub-agents: they
 run in Herdr seats, for worktree isolation and one writer per file.
 
-The bot selects scope, worker and verification by risk. Use independent gatekeeper/cross-model review for large changes, I1/I2 paths or model uncertainty; do not rerun a passing check or require multiple re-gates.
+The bot selects scope, worker and verification by risk. Use independent review for large changes, I1/I2 paths or model uncertainty; do not rerun a passing check or require multiple re-gates.
 
 ### Change hazards
 
@@ -204,16 +204,17 @@ The board rule R5 reads only the rows with `path_visible: true`: a changed path 
 
 Review depth, seats, rounds, carry and the finding bar live in [references/acceptor.md §1](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#1-who-accepts), [§2.2](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#22-rounds) and [§3](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#3-findings). The Acceptor SOP owns the round, findings and publish steps.
 
-Low accept-seat skip: a Low PR (ordinary features, refactors, fixes, tests, and docs of any line count outside High/Spec/ADR/I1/I2/I3) whose `Required / CI` is SUCCESS on the PR head takes no accept seat and no acceptance record — both inside and outside auto-pilot (unless `low_tier_skip` is explicitly set to `false`). Do not dispatch a Codex or Herdr accept seat for it. `Required / CI`, author checks, and answered review-bot comments are the proof surface (`Rollback:` defaults to `git revert --no-edit <squash-commit>`). Medium and High keep the Acceptor SOP (1 cross-family review off I1/I2/I3; 2 parallel reviews for I1/I2/I3 dual heads).
+Low accept-seat skip: a Low PR (ordinary features, refactors, fixes, tests, and docs of any line count outside High/Spec/ADR/I1/I2/I3) whose `Required / CI` is SUCCESS on the PR head takes no accept seat and no acceptance record — both inside and outside auto-pilot (unless `low_tier_skip` is explicitly set to `false`). Do not dispatch a Codex or Herdr accept seat for it. `Required / CI`, author checks, and answered review-bot comments are the proof surface (`Rollback:` defaults to `git revert --no-edit <squash-commit>`). Medium and High keep the Acceptor SOP (1 independent review off I1/I2/I3; 2 parallel reviews for I1/I2/I3 dual heads).
 
 Worked example (docs-only Low path): the PR edits `docs/bot-onboarding.md` only. The author runs one check command and records the command and its outcome (exit 0) in the PR body. `Required / CI` is SUCCESS on the PR head. The PR needs no reviewer, and it is eligible to merge with no accept seat and no acceptance record.
 
 Rules for every tier:
+- A model family is not a per-PR merge condition (owner decision [M9/P30](https://github.com/aimpact-inc/repo-harness/issues/4636)). Use a different family when it adds value. Optional read-only milestone review (for example Neon or Carbon if available) can identify recurring issues; it neither substitutes for required PR evidence nor blocks individual PRs.
 - Start cross-model consultations (for example, `repo-harness-cross-review`) and peer-pane plan consultations only on explicit invocation or an unambiguous review request. Ordinary requests to check or improve code do not authorize a dispatch. Consult a peer mid-plan only for a design choice that remains open.
 - Follow the active workflow profile. Lite work goes from brief to edit to targeted verification without plan or contract files. Work-package planning uses the repository's file-backed plan flow.
 - Run one review per boundary. Reuse the verdict of a passing gate unless the user explicitly requests a second pass.
 - The reviewer grades only the lines that the diff changes. A defect that main already has is a non-blocking note, never a `FAIL`. P2 and P3 findings stay in the review record; only a P0 or P1 defect or an owner-named item opens an issue.
-- Outside issue-flow acceptance, use one reviewer by default. If the diff touches I1 (credentials or secrets), I2 (irreversible deletion of user files or production data), or a repository-configured I3 path, run a second, cross-model review in parallel on the same head. Allow up to two rounds. Round 2 covers only the round-1 fixes. Carry a round-1 pass unless the fix leaves the failing reviewer's files. In that case, the passing reviewer checks only that delta.
+- Outside issue-flow acceptance, use one reviewer by default. If the diff touches I1 (credentials or secrets), I2 (irreversible deletion of user files or production data), or a repository-configured I3 path, run a second independent review in parallel on the same head. Allow up to two rounds. Round 2 covers only the round-1 fixes. Carry a round-1 pass unless the fix leaves the failing reviewer's files. In that case, the passing reviewer checks only that delta.
 - Issue-flow review depth and dual-review triggers follow [references/acceptor.md §1](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#1-who-accepts). Its review rounds follow [references/acceptor.md §2.2](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#22-rounds). The reviewer reads CI on the exact head and the recorded evidence, and does not rerun a passing check ([references/acceptor.md §2.1](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#21-evidence)).
 - When an independent review ran, the PR description lists each finding with its disposition: fixed, or closed with the reason.
 - The security bar is I1 (no user key, token or credential leaks) and I2 (no deletion or overwrite of a user file without authorization). The P0–P3 finding and trigger bar lives in [references/acceptor.md §3](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#3-findings).

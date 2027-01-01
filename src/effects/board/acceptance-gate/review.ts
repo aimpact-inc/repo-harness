@@ -859,11 +859,11 @@ function planPoolReview(
   const routes = new Map<number, ReviewRoutes>();
   const plan = (pr: BoardPullRequestV1, { gatekeeper, reviewer }: ReviewRoutes) => planReview({
     ...input, board: { ...input.board, pull_requests: [pr] }, gatekeeper,
-    reviewer: reviewer.id === null ? { ...input.reviewer!, model: null } : reviewer.seat,
+    reviewer: reviewer.id === null ? input.reviewer : reviewer.seat, reviewer_available: reviewer.id !== null,
   })[0]!;
   const decisions = input.board.pull_requests.map(pr => {
     const original = plan(pr, initial);
-    if (original.action === 'skip' && original.reason !== 'review_family_unavailable') return original;
+    if (original.action === 'skip' && original.reason !== 'review_seat_unavailable') return original;
     for (const gatekeeper of gatekeepers) {
       for (const reviewer of reviewers) {
         const candidate = { gatekeeper, reviewer };
