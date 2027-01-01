@@ -5,7 +5,7 @@
 // see tasks/notes/20260715-1140-skill-surface-discovery-convergence.notes.md,
 // "## SSD-01" for the rationale. No provider is invoked here; SSD-07 owns the
 // one frozen provider-routing run.
-import { readdirSync, readFileSync, readlinkSync, writeFileSync } from "fs";
+import { readFileSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
 import { dirname, join, relative } from "path";
 import { fileURLToPath } from "url";
@@ -219,7 +219,6 @@ export function schemaDriftIssues(canonicalRoutes: readonly string[]): string[] 
 // skill discovery. See AGGREGATE_ADVISORY_REASON.
 // ============================================================================
 
-import { spawnSync } from "child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "fs";
 import { tmpdir } from "os";
 import { resolve } from "path";
@@ -231,7 +230,7 @@ import {
   type SkillSurfaceCatalog,
   type SkillSurfaceHost,
 } from "../src/core/skill-surface/catalog";
-import { PLUGIN_IDS, type PluginId } from "../src/core/skill-surface/plugin-manifest";
+import { type PluginId } from "../src/core/skill-surface/plugin-manifest";
 import {
   parseClaudeStructuredOutput,
   type ProviderStructuredEvidence,
@@ -1042,168 +1041,11 @@ export function runProviderEval(options: RunOptions): RoutingRunReport {
   return report;
 }
 
-// ============================================================================
-// Subject freeze (SSD-07 phase A / D3): evals/skill-routing/final-subject-
-// freeze.json binds every commit-INDEPENDENT piece of evidence now (manifest
-// sha256, corpus sha256, per-canonical-package tree hashes, discovered-set
-// projections per profile/host) and records head_sha as null-with-note,
-// since the commit that will carry phase A's own changes does not exist yet.
-// The orchestrator re-runs `freeze --write` after committing to stamp
-// head_sha and refresh changed_files_since_base (which is git-history-based
-// and will then include this phase's own commit).
-// ============================================================================
-
-const WORK_PACKAGE_BASE_SHA = "314ee1a7b630e9016b4e184030129fbc9e00a9ef";
-export const DEFAULT_FREEZE_PATH = join(SKILL_ROUTING_DIR, "final-subject-freeze.json");
-
-/** Reproduces install-profile.ts's internal hashManagedTree algorithm
- * (sorted relative paths, "F\0<path>\0"+content+"\0" for files,
- * "L\0<path>\0<target>\0" for symlinks) exactly -- that function is not
- * exported, so this is a deliberate, faithful re-implementation of the same
- * pattern for freeze evidence, not an import. */
-export function hashPackageTree(root: string): string {
-  const entries: Array<{ path: string; type: "file" | "symlink" }> = [];
-  const visit = (directory: string, prefix: string): void => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
-      const absolute = join(directory, entry.name);
-      if (entry.isDirectory()) visit(absolute, relativePath);
-      else if (entry.isFile()) entries.push({ path: relativePath, type: "file" });
-      else if (entry.isSymbolicLink()) entries.push({ path: relativePath, type: "symlink" });
-    }
-  };
-  visit(root, "");
-  entries.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
-  const hash = createHash("sha256");
-  for (const entry of entries) {
-    const absolute = join(root, entry.path);
-    if (entry.type === "symlink") {
-      hash.update(`L\0${entry.path}\0${readlinkSync(absolute)}\0`);
-    } else {
-      hash.update(`F\0${entry.path}\0`);
-      hash.update(readFileSync(absolute));
-      hash.update("\0");
-    }
-  }
-  return `sha256:${hash.digest("hex")}`;
-}
-
-function runGit(args: string[]): { status: number | null; stdout: string; stderr: string } {
-  const result = spawnSync("git", args, { cwd: REPO_ROOT, encoding: "utf-8" });
-  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
-}
-
-export interface SubjectFreeze {
-  readonly protocol: 1;
-  readonly generated_at: string;
-  readonly slice: "SSD-07 phase A";
-  readonly work_package_base_sha: string;
-  readonly head_sha: string | null;
-  readonly head_sha_note: string;
-  readonly manifest_sha256: string;
-  readonly corpus_sha256: string;
-  readonly package_tree_hashes: Record<string, string>;
-  readonly discovered_set_projections: Record<string, ReadonlyArray<{ readonly name: string; readonly reason: string }>>;
-  readonly changed_files_since_base: readonly string[];
-  readonly changed_files_note: string;
-  readonly uncommitted_changes_at_freeze_time: {
-    readonly modified: readonly string[];
-    readonly added_or_untracked: readonly string[];
-  };
-}
-
-/** Keep only paths that still exist at HEAD. A work-package diff also names
- * every path deleted between the base and HEAD, including retired plan and
- * sprint files; those paths are not part of the live subject the freeze
- * binds. Membership is exact: no prefix or glob inference. */
-export function filterPathsPresentAtHead(
-  changedPaths: readonly string[],
-  headPaths: ReadonlySet<string>,
-): string[] {
-  return changedPaths.filter((path) => headPaths.has(path));
-}
-
-export function buildSubjectFreeze(): SubjectFreeze {
-  const catalog = loadLiveCatalog();
-
-  const packageTreeHashes: Record<string, string> = {};
-  for (const pkg of catalog.packages) {
-    if (pkg.source === null) continue; // merge-gate (kind:"judge") and any future no-source entry: nothing to hash
-    const absolute = pkg.source === "." ? REPO_ROOT : resolve(REPO_ROOT, pkg.source);
-    if (pkg.source === ".") continue; // the root router's "source" is the whole repo tree, not a bounded package directory; SKILL.md itself is covered by the manifest_sha256/corpus_sha256 freeze fields instead
-    packageTreeHashes[pkg.name] = hashPackageTree(absolute);
-  }
-
-  const discoveredSetProjections: SubjectFreeze["discovered_set_projections"] = {};
-  for (const [label, plugins] of [["core", []], ["all", PLUGIN_IDS]] as const) {
-    for (const host of ROUTING_EVAL_HOSTS) {
-      const key = `${label}/${host}`;
-      discoveredSetProjections[key] = buildDiscoveredSkillSurface(catalog, plugins, host).map((e) => ({ name: e.name, reason: e.reason }));
-    }
-  }
-
-  const diffResult = runGit(["diff", "--name-only", `${WORK_PACKAGE_BASE_SHA}..HEAD`]);
-  if (diffResult.status !== 0) {
-    throw new CliError(`freeze: git diff --name-only ${WORK_PACKAGE_BASE_SHA}..HEAD failed: ${diffResult.stderr.trim()}`);
-  }
-  const headTree = runGit(["ls-tree", "-r", "--name-only", "-z", "HEAD"]);
-  if (headTree.status !== 0) {
-    throw new CliError(`freeze: git ls-tree -r --name-only HEAD failed: ${headTree.stderr.trim()}`);
-  }
-  const headPaths = new Set(headTree.stdout.split("\0").filter(Boolean));
-  const changedFilesSinceBase = filterPathsPresentAtHead(
-    diffResult.stdout.split("\n").map((l) => l.trim()).filter(Boolean),
-    headPaths,
-  ).sort();
-
-  const statusResult = runGit(["status", "--porcelain", "--untracked-files=all"]);
-  const modified: string[] = [];
-  const addedOrUntracked: string[] = [];
-  for (const line of statusResult.stdout.split("\n")) {
-    if (!line.trim()) continue;
-    const code = line.slice(0, 2);
-    const filePath = line.slice(3).trim();
-    if (code.includes("?") || code.includes("A")) addedOrUntracked.push(filePath);
-    else modified.push(filePath);
-  }
-  modified.sort();
-  addedOrUntracked.sort();
-
-  return {
-    protocol: 1,
-    generated_at: new Date().toISOString(),
-    slice: "SSD-07 phase A",
-    work_package_base_sha: WORK_PACKAGE_BASE_SHA,
-    head_sha: null,
-    head_sha_note:
-      "Null by design: the commit that will carry this phase's own changes " +
-      "does not exist yet (Phase A does not commit). Every other field in " +
-      "this freeze is commit-independent (file/tree bytes on disk right " +
-      "now); the orchestrator stamps head_sha with `git rev-parse HEAD` " +
-      "immediately after committing this phase's work, and should re-run " +
-      "`bun scripts/run-skill-routing-eval.ts freeze --write` at that point " +
-      "so changed_files_since_base also picks up the new commit.",
-    manifest_sha256: sha256Hex(readFileSync(MANIFEST_PATH)),
-    corpus_sha256: sha256Hex(readFileSync(CORPUS_PATH)),
-    package_tree_hashes: packageTreeHashes,
-    discovered_set_projections: discoveredSetProjections,
-    changed_files_since_base: changedFilesSinceBase,
-    changed_files_note:
-      `git diff --name-only ${WORK_PACKAGE_BASE_SHA}..HEAD at freeze-generation time, filtered to paths ` +
-      "that still exist at HEAD: deleted plan and sprint paths from earlier work packages are not part of " +
-      "the live subject. The list reflects committed history only, NOT this phase's own still-uncommitted " +
-      "changes (see uncommitted_changes_at_freeze_time below for those). Re-running the identical command " +
-      "after the orchestrator commits phase A will include this phase's files too.",
-    uncommitted_changes_at_freeze_time: { modified, added_or_untracked: addedOrUntracked },
-  };
-}
-
 export function runCli(argv: string[]): number {
   return executeSkillRoutingCli(argv, {
     repoRoot: REPO_ROOT,
     corpusPath: CORPUS_PATH,
     baselinePath: BASELINE_PATH,
-    defaultFreezePath: DEFAULT_FREEZE_PATH,
     routingEvalHosts: ROUTING_EVAL_HOSTS,
     cliError: (message, exitCode) => new CliError(message, exitCode),
     loadJson,
@@ -1216,7 +1058,6 @@ export function runCli(argv: string[]): number {
     schemaDriftIssues,
     runProviderEval,
     buildAggregateReport,
-    buildSubjectFreeze,
   });
 }
 
