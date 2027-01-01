@@ -453,6 +453,18 @@ describe("run-skill-evals execution", () => {
     }
   }, 30_000);
 
+  test("refuses a live run without the disposable boundary that its config requires", () => {
+    const dir = tempPath("benchmark-required-boundary");
+    const configPath = join(dir, "benchmark.config.json");
+    try {
+      writeFileSync(configPath, JSON.stringify({ requireDisposableBoundaryForLiveRuns: true }), "utf-8");
+      expect(() => runSkillEvals({ configPath, agent: "codex", profile: "with_skill" }))
+        .toThrow("requires requireDisposableBoundary: true");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("blocks disposable mode against the source checkout before writing", () => {
     const disposableHome = tempPath("benchmark-disposable-home");
     try {
