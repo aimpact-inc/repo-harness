@@ -5,9 +5,9 @@ name: Attention and Inbox (core)
 status: active
 parent: capability.organization.board
 layer: core
-summary: Deterministic attention and notification decisions.
+summary: Deterministic owner-question state and evidence.
 responsibilities:
-  - Model owner questions, their answer and delivery recovery from observed state. Retain current attention delivery primitives until their callers are retired.
+  - Model owner questions, their answer and delivery recovery from observed state.
 source:
   include:
     - src/core/board/attention-inbox/**
