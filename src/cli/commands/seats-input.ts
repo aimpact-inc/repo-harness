@@ -9,11 +9,11 @@ function inputSequence(value: string): number {
   return sequence;
 }
 
-/** `seats input-checked`: the orchestrator confirms the newest prompt submission after it checked its own pane. */
+/** `seats input-checked`: one-time cutover drain from an existing exactly bound historical pane. */
 export function registerSeatsInputCommand(seats: Command): void {
   seats
     .command('input-checked')
-    .description('Confirm, from the working orchestrator pane, that its newest input sequence is checked')
+    .description('Drain the newest checked input from an existing historical Orchestrator pane before PM cutover')
     .argument('<sequence>', 'Input sequence from the prompt context', inputSequence)
     .addOption(new Option('--pending-input <state>', 'Unsent owner text in the pane').choices(OWNER_CHECK_VALUES))
     .addOption(new Option('--open-interaction <state>', 'Open question or dialog in the pane').choices(OWNER_CHECK_VALUES))
