@@ -40,6 +40,7 @@ const WORKSPACE_LABEL_KEY: Readonly<Record<SidebarWorkspace, OperatorMessageKey>
   board: "nav.board",
   docs: "nav.docs",
   environment: "nav.environment",
+  tools: "nav.tools",
   architecture: "nav.architecture",
   whiteboard: "nav.whiteboard",
 };
@@ -50,6 +51,7 @@ const WORKSPACE_ICON: Readonly<Record<SidebarWorkspace, IconName>> = {
   board: "square-kanban",
   docs: "book-open",
   environment: "wrench",
+  tools: "sparkles",
   architecture: "network",
   whiteboard: "waypoints",
 };

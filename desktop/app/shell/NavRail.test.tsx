@@ -261,12 +261,17 @@ describe("Sidebar", () => {
       [`repositories/${FIRST}/tool-declarations`]:project(FIRST,"first-only-skill"),
       [`repositories/${SECOND}/tool-declarations`]:project(SECOND,"second-only-skill"),
     }});
-    await app.press("id:nav-item-environment");
-    await app.press("id:environment-open-tools");
+    await app.press("id:nav-item-tools");
+    expect(app.shows("id:environment-page")).toBe(false);
+    await app.press("id:tools-scope-project");
     await chooseRepository(app,FIRST);
     await app.waitFor("text:first-only-skill");
     expect(app.shows("id:tools-page")).toBe(true);
     expect(breadcrumb(app)).toEqual(["repo-harness",zh("nav.tools")]);
+    await app.press("id:tools-tab-mcp");
+    expect(app.shows("text:first-only-skill")).toBe(false);
+    await app.press("id:tools-tab-skills");
+    await app.waitFor("text:first-only-skill");
     await chooseRepository(app,SECOND);
     await app.waitFor("text:second-only-skill");
     expect(app.shows("id:tools-page")).toBe(true);
