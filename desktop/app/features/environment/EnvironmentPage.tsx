@@ -8,7 +8,7 @@ import type { ProjectProfileState } from "@rh/core/workflow/project-profile";
 import type { SetupCheck, SetupSnapshotV3 } from "@rh/core/setup/types";
 import { StatusMark } from "../../components/StatusMark";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY } from "../../theme/fonts";
+import { PageHeader } from "../../components/PageHeader";
 import {
   Button,
   Icon,
@@ -306,26 +306,22 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
 
       <View class="flex-1 min-w-0">
         <View class="px-8 pt-5 pb-4 gap-3">
-          <View class="flex-row items-start gap-3">
-            <View class="flex-1 min-w-0 gap-1">
-              <Text role="header" class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-                {area() === "overview" ? headline() : t(AREA[area()].title)}
-              </Text>
-              <If when={subtitle()}>
-                {(words) => <Text class="text-xs text-muted-foreground">{words()}</Text>}
-              </If>
-            </View>
-            <Button
-              testID="environment-chat-open"
-              variant="outline"
-              size="sm"
-              expanded={chat.open()}
-              onPress={() => chat.setOpen(!chat.open())}
-            >
-              <Icon name="bot" />
-              {t(chat.open() ? "console.env.chatClose" : "console.env.chatOpen")}
-            </Button>
-          </View>
+          <PageHeader
+            title={area() === "overview" ? headline() : t(AREA[area()].title)}
+            subtitle={subtitle()}
+            actions={
+              <Button
+                testID="environment-chat-open"
+                variant="outline"
+                size="sm"
+                expanded={chat.open()}
+                onPress={() => chat.setOpen(!chat.open())}
+              >
+                <Icon name="bot" />
+                {t(chat.open() ? "console.env.chatClose" : "console.env.chatOpen")}
+              </Button>
+            }
+          />
           <SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} />
         </View>
 

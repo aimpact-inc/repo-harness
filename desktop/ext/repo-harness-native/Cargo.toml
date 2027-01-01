@@ -15,11 +15,12 @@ sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
 ureq = { version = "3", default-features = false }
 
+herdr-client = { git = "https://github.com/aimpact-inc/herdr-rs", rev = "662c292bb373be0a9649408570bae211467c0097" }
+nsh-herdr-terminal = { git = "https://github.com/aimpact-inc/herdr-rs", rev = "662c292bb373be0a9649408570bae211467c0097" }
+tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread", "sync", "time"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-herdr-client = { git = "https://github.com/aimpact-inc/herdr-rs", rev = "cbd475e71a325f7b8a92f76a882ad785ee0068fb" }
-nsh-herdr-terminal = { git = "https://github.com/aimpact-inc/herdr-rs", rev = "cbd475e71a325f7b8a92f76a882ad785ee0068fb" }
-tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

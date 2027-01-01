@@ -81,6 +81,23 @@ describe("desktop check-ui layering gate", () => {
     ).toEqual([]);
   });
 
+  test("rejects a Text without a color, except a span in a colored Text", async () => {
+    const rule = "writes a Text without a text color";
+    expect(await checkUi.ruleViolations(`const a = <Text class="text-sm font-medium">repo</Text>;`)).toContain(rule);
+    expect(await checkUi.ruleViolations(`const a = <Text>repo</Text>;`)).toContain(rule);
+    expect(await checkUi.ruleViolations(`const a = <Text class="text-sm text-foreground">at <Text class="font-mono">main</Text></Text>;`)).toEqual([]);
+    expect(await checkUi.ruleViolations(`const a = <Text class="text-sm" style={{ color: tone }}>repo</Text>;`)).toEqual([]);
+    expect(await checkUi.ruleViolations("const a = <Text class={`text-sm ${INK[tone]}`}>repo</Text>;")).toEqual([]);
+  });
+
+  test("rejects a hand-built segmented control and a page title outside PageHeader", async () => {
+    expect(await checkUi.ruleViolations(`const a = <View class="flex-row items-center rounded-lg bg-muted p-1" />;`))
+      .toContain("builds its own segmented control (use SegmentedControl or Tabs)");
+    const title = `export const Title = () => <Text role="header" class="text-xl text-strong">Docs</Text>;`;
+    expect(await checkUi.layeringFailures({ "app/features/demo/Page.tsx": title, "app/components/PageHeader.tsx": title }))
+      .toEqual(["app/features/demo/Page.tsx: writes its own page title (use PageHeader) (compose app/ui instead)"]);
+  });
+
   describe("legacy taint over the import graph", () => {
     const HELPER = "app/api/demo-panel.tsx";
     const helper = `import { RhCard } from "../legacy-ui";\nexport const Panel = () => <RhCard />;`;

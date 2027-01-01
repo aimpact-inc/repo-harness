@@ -1,12 +1,11 @@
 //! Debug-only launcher. Only the host chooses the existing hc instance.
-use herdr_client::{
-    Client, Fault, Input, InputSender, InteractiveStream, ObserverStream, Output, Viewer,
-};
+use crate::observer::{Session, attach, runtime};
+use herdr_client::{Fault, Input, InputSender};
 use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 use nsh_herdr_terminal::Surface;
-use std::{path::PathBuf, sync::OnceLock};
-use tokio::{runtime::Runtime, sync::watch};
+use std::path::PathBuf;
+use tokio::sync::watch;
 
 #[derive(serde::Deserialize)]
 struct Target {
@@ -17,58 +16,13 @@ struct Target {
     observe: bool,
 }
 
-enum View {
-    Watch(ObserverStream),
-    Control(InteractiveStream),
-}
-impl View {
-    async fn next(&mut self) -> Option<Output> {
-        match self {
-            Self::Watch(s) => s.recv().await,
-            Self::Control(s) => s.recv().await,
-        }
-    }
-}
-
-async fn open(t: Target, (cols, rows): (u16, u16)) -> Result<View, Fault> {
-    let pin: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../src/core/terminal/herdr-core-pin.json"
-    ))
-    .map_err(|_| Fault::Outdated)?;
-    let minimum = pin["min_version"].as_str().ok_or(Fault::Outdated)?;
+async fn open(t: Target, (cols, rows): (u16, u16)) -> Result<Session, Fault> {
     let id = herdr_client::Target {
         core: t.core,
         address: t.address,
         created_ms: t.created_ms,
     };
-    let client = Client::connect_existing(&t.socket, id, Some(minimum)).await?;
-    if t.observe {
-        Ok(View::Watch(client.observe(cols, rows).await?))
-    } else {
-        Ok(View::Control(
-            client
-                .interactive(Viewer {
-                    cols,
-                    rows,
-                    foreground: None,
-                    background: None,
-                    again: false,
-                })
-                .await?,
-        ))
-    }
-}
-
-fn runtime() -> Result<&'static Runtime, Fault> {
-    static HOST: OnceLock<std::io::Result<Runtime>> = OnceLock::new();
-    HOST.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-    })
-    .as_ref()
-    .map_err(|_| Fault::Down)
+    attach(&t.socket, id, (cols, rows), !t.observe).await
 }
 
 #[derive(Clone, PartialEq, Props)]
@@ -133,7 +87,7 @@ pub fn HerdrTerminal(props: HerdrTerminalProps) -> impl IntoElement {
             if !painted && n != 0 {
                 painted = true;
                 status.set(if observe { "Observe" } else { "Interactive" });
-                if let View::Control(control) = &session {
+                if let Session::Control(control) = &session {
                     input.replace(Some(control.input.clone()));
                     if let Some((c, r)) = (*size.borrow_and_update()).filter(|s| *s != first) {
                         send(Input::Size(c, r));
@@ -176,6 +130,7 @@ pub fn HerdrTerminal(props: HerdrTerminalProps) -> impl IntoElement {
 }
 #[cfg(test)]
 mod tests {
+    use herdr_client::Output;
     use super::*;
 
     async fn attempt(target: Target) -> Result<Output, Fault> {

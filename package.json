@@ -23,8 +23,6 @@
     "dist/hook-entry.js",
     "dist/oar-process.js",
     "dist/oar-process-NOTICE.txt",
-    "docs/images/repo-harness-hook-carrot.png",
-    "docs/images/operator-console/console-home.png",
     "docs/reference-configs/agentic-development-flow.md",
     "docs/reference-configs/ai-workflows.md",
     "docs/reference-configs/change-assessment.md",

@@ -345,17 +345,11 @@ export function FleetCard(props: { readonly setup: SetupSnapshotV3 | null }) {
                   <Each of={setup().fleet} key={(role) => role.name}>
                     {(role) => {
                       const purpose = () => FLEET_PURPOSE[role().name];
-                      const missing = () => hosts().filter((host) => role().hosts[host] === "missing");
                       return (
                         <HostMatrixRow
                           name={role().name}
                           tag={`${role().model ?? t("setup.unknown")} · ${role().effort ?? t("setup.unknown")}`}
                           detail={purpose() ? t(purpose()!) : (role().description ?? t("setup.fleet.noDescription"))}
-                          problems={
-                            missing().length > 0
-                              ? [`${missing().map(hostName).join(", ")}: ${t("setup.fleet.missing")}`]
-                              : []
-                          }
                           hosts={hosts()}
                           cell={(host) => {
                             const state = role().hosts[host];

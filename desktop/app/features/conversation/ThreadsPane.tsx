@@ -1,3 +1,5 @@
+import type { CodeSelection } from "../../api/client";
+import { WorkerTerminal } from "repo-harness-native";
 import { computed, type JSX, signal, Text, View } from "nsh";
 import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import type { OperatorConversationV1 } from "@rh/core/operator/conversation";
@@ -31,12 +33,14 @@ const SEARCH_FROM = 6;
 const RECENT_PAGES = 3;
 
 export interface ThreadsPaneProps {
+  readonly onCode: (selection: CodeSelection) => void;
   readonly conversation: OperatorConversationV1 | null;
   readonly facts: ThreadFacts;
   readonly activity: DevActivitySnapshotV2 | null;
   /** The open thread. Null, or a thread that left the conversation: the list shows. */
   readonly workerId: string | null;
   readonly workerFocus: ActionState;
+  readonly canObserveWorker: boolean;
   readonly canFocusWorker: boolean;
   readonly departedWorkerFocus: DepartedWorkerFocus | null;
   /** The open questions of one issue, answered in place. */
@@ -204,6 +208,9 @@ function ThreadList(props: ThreadsPaneProps & { readonly rows: readonly ThreadRo
 }
 
 function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
+  const observer = signal<string | null>(null);
+  // Once mounted, only the native lease determines whether output remains visible.
+  const observing = () => observer() === props.row.thread.binding;
   const state = () =>
     [props.row.host, t(`conversation.state.${props.row.stuck ? "stuck" : props.row.group}`), props.row.age]
       .filter(Boolean).join(" · ");
@@ -232,16 +239,31 @@ function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
             <Text class={`text-xs line-clamp-1 ${props.row.stuck ? "text-danger-text" : "text-muted-foreground"}`}>{state()}</Text>
           </View>
         </View>
-        <View class="flex-row flex-wrap items-center gap-2">
-          <PullBadge row={props.row} />
-          <OpenPaneButton
-            testID="conversation-worker-open-pane"
-            label="conversation.worker.pane"
-            focus={props.workerFocus}
-            canFocus={props.canFocusWorker}
-            onPress={props.onOpenWorkerPane}
-          />
-        </View>
+        <PullBadge row={props.row} />
+      </View>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Button
+          testID="conversation-worker-observe"
+          size="sm"
+          variant="outline"
+          disabled={!observing() && !props.canObserveWorker}
+          onPress={() => observer.set(observing() ? null : props.row.thread.binding)}
+        >
+          {t(observing() ? "conversation.worker.messages" : "conversation.worker.observe")}
+        </Button>
+        <Button testID="worker-to-code" size="sm" variant="outline" disabled={!props.canObserveWorker}
+          onPress={() => {
+            if (props.conversation && props.canObserveWorker) {
+              props.onCode({ repositoryId: props.conversation.repository_id, binding: props.row.thread.binding });
+            }
+          }}>{t("code.open")}</Button>
+        <OpenPaneButton
+          testID="conversation-worker-open-pane"
+          label="conversation.worker.pane"
+          focus={props.workerFocus}
+          canFocus={props.canFocusWorker}
+          onPress={props.onOpenWorkerPane}
+        />
       </View>
       <FocusNote
         testID="conversation-worker-focus-note"
@@ -253,14 +275,25 @@ function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
           <ScrollArea testID="conversation-questions" class="max-h-72 shrink-0">{props.questions(asker())}</ScrollArea>
         )}
       </If>
-      <ConversationThread
-        testID="conversation-worker-thread"
-        thread={props.row.thread}
-        workers={props.conversation?.workers ?? []}
-        titles={props.facts.titles}
-        onOpenThread={props.onPickWorker}
-        onQuote={(text) => props.onQuote(props.row.name, text)}
-      />
+      <If when={observing()} else={
+        <ConversationThread
+          testID="conversation-worker-thread"
+          thread={props.row.thread}
+          workers={props.conversation?.workers ?? []}
+          titles={props.facts.titles}
+          onOpenThread={props.onPickWorker}
+          onQuote={(text) => props.onQuote(props.row.name, text)}
+        />
+      }>
+        <WorkerTerminal
+          repositoryId={props.conversation!.repository_id}
+          threadId={props.row.thread.thread_id}
+          binding={props.row.thread.binding}
+          connecting={t("conversation.worker.connecting")}
+          watching={t("conversation.worker.watching")}
+          ended={t("conversation.worker.ended")}
+        />
+      </If>
     </View>
   );
 }

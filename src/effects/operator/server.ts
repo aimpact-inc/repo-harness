@@ -72,7 +72,7 @@ import { createOperatorQuestions } from './question-cards';
 import { createOperatorBbsHome, OPERATOR_HOME_BBS_PATH } from './bbs-home';
 import {
   createOperatorConversationRoute, OPERATOR_CONVERSATION_CLOSE_PATH, OPERATOR_CONVERSATION_FEEDBACK_ROUTE,
-  OPERATOR_CONVERSATION_FOCUS_ROUTE, OPERATOR_CONVERSATION_READ_PATH,
+  OPERATOR_CONVERSATION_FOCUS_ROUTE, OPERATOR_CONVERSATION_READ_PATH, OPERATOR_CONVERSATION_OBSERVE_PATH,
 } from './conversation-route';
 import { OPERATOR_QUESTION_ANSWERS_ROUTE, OPERATOR_QUESTIONS_ROUTE } from '../../core/operator/questions';
 export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
@@ -102,6 +102,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   // A read on POST: the native write token proves the caller, and the body is exactly {}.
   Object.freeze({ id: 'home_bbs', method: 'POST', pattern: OPERATOR_HOME_BBS_PATH, write: false }),
   Object.freeze({ id: 'conversation_read', method: 'POST', pattern: OPERATOR_CONVERSATION_READ_PATH, write: false }),
+  Object.freeze({ id: 'conversation_observe', method: 'POST', pattern: OPERATOR_CONVERSATION_OBSERVE_PATH, write: false }),
   Object.freeze({ id: 'conversation_close', method: 'POST', pattern: OPERATOR_CONVERSATION_CLOSE_PATH, write: false }),
   Object.freeze({ id: 'conversation_feedback', method: 'POST', pattern: OPERATOR_CONVERSATION_FEEDBACK_ROUTE.source, write: true }),
   Object.freeze({ id: 'conversation_focus', method: 'POST', pattern: OPERATOR_CONVERSATION_FOCUS_ROUTE.source, write: true }),
@@ -568,7 +569,7 @@ export async function startOperatorServer(
       sendRefusal(request,response,403,errorBody('origin_not_allowed','Only the native desktop channel can answer questions.','Use the desktop app.'),headOnly);return;
     }
     const writeMatch = matchWriteRoute(pathname);
-    if (pathname === OPERATOR_CONVERSATION_READ_PATH || pathname === OPERATOR_CONVERSATION_CLOSE_PATH
+    if (pathname === OPERATOR_CONVERSATION_READ_PATH || pathname === OPERATOR_CONVERSATION_OBSERVE_PATH || pathname === OPERATOR_CONVERSATION_CLOSE_PATH
       || (writeMatch && conversation.writeRoutes.includes(writeMatch.route))) {
       if (write) await conversation.handle({ request, response, url, headOnly }, writeMatch?.route);
       else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, {

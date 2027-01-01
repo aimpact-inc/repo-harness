@@ -62,7 +62,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
   const root = join(home, 'private-checkout');
   mkdirSync(join(root, '.git'), { recursive: true });
   const state = {
-    registration: { root, generation: 'one' } as ReturnType<ConversationPorts['registration']>,
+    registration: { root, generation: 'one', writable: false } as ReturnType<ConversationPorts['registration']>,
     targets: [target], keyReads: 0, sessions: 0, terminalReads: 0, grantTtlMs: 60_000,
     async roster(): Promise<MailboxAssignmentTarget[]> { return this.targets; },
     calls: [] as { key: string; request: Readonly<Record<string, unknown>> }[],
@@ -77,6 +77,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
       state.calls.push({ key: auth, request });
       switch (request.op) {
         case 'grant_conversation': return grant(state.grantTtlMs);
+        case 'conversation_observe': return ok({ targets: (await state.roster()).filter(t => t.hc_address === request.address) });
         case 'conversation_roster': return ok({ targets: await state.roster() });
         case 'revoke_conversation': return ok(null);
         case 'conversation_feedback': return ok({ message_id: request.message_id, state: 'queued' });
@@ -957,4 +958,49 @@ test('private literals of a departed worker stay masked in remaining threads for
   expect(refreshed.content).toContain('[private]');
   for (const literal of departedLiterals) expect(refreshed.content).not.toContain(literal);
   expect(calls('revoke_conversation')).toEqual([]);
+});
+
+test('a native observer follows only the displayed worker instance while its exact grant is live', async () => {
+  const { post, state, calls } = fixture();
+  state.targets = [target, worker];
+  const page = decodeOperatorConversation((await post('read', openRead)).data);
+  const { binding, thread_id } = page.workers[0]!;
+  const request = { ...selected, thread_id, binding, interactive: false, proof: null };
+  expect((await post('observe', request, { origin: 'https://example.invalid' })).status).toBe(403);
+  expect((await post('observe', { ...request, address: 't1' })).status).toBe(400);
+  expect((await post('observe', { ...request, thread_id: page.orchestrator!.thread_id })).status).toBe(403);
+  expect((await post('observe', { ...request, interactive: true })).status).toBe(403);
+  expect((await post('observe', request)).data).toEqual({ address: 't5' });
+  const terminal = {
+    address: 't5', state: 'live', turn: 1, pid: 33,
+    labels: { [RH_LABEL.seat]: 'worker-neon-high', [RH_LABEL.repository]: '92341', [RH_LABEL.issue]: '4358' },
+    foreground: { pid: 34, name: 'agy', argv: ['/opt/bin/agy'], cwd: state.registration!.root },
+    status: { state: 'working', app: 'antigravity' },
+  };
+  const proof = { core: 'core-a', created_ms: 12, terminal };
+  const renew = (change = {}) => post('observe', { ...request, proof: { ...proof, ...change } });
+  expect((await renew()).data).toEqual({ expires_at: expect.any(Number), interactive: false });
+  for (const change of [{ core: 'core-b' }, { created_ms: 13 }, { terminal: { ...terminal, pid: 55 } },
+    { terminal: { ...terminal, address: 't1' } }, { terminal: { ...terminal, foreground: null } }]) {
+    expect((await renew(change)).status).toBe(409);
+  }
+  state.targets = [target, { ...worker, seat: { ...worker.seat, assignment_id: 'replacement' } }];
+  expect((await renew()).status).toBe(403);
+  await post('close');
+  expect((await renew()).status).toBe(403);
+  expect(calls('grant_conversation')).toHaveLength(1);
+  expect(state.focus).toHaveLength(0);
+});
+
+test('interactive approval requires the displayed instance and ends on access downgrade', async () => {
+  const { state, ports, post, display } = fixture();
+  state.registration = { ...state.registration!, writable: true };
+  const binding = await display();
+  const { orchestrator } = decodeOperatorConversation((await post('read', refreshRead)).data);
+  const input = { ...selected, binding, thread_id: orchestrator!.thread_id, interactive: true,
+    proof: { core: 'local', created_ms: 45, terminal: await ports.terminal('t7k') } };
+  expect((await post('observe', input)).data).toEqual({ expires_at: expect.any(Number), interactive: true });
+  expect((await post('observe', { ...input, proof: { ...input.proof, created_ms: 46 } })).status).toBe(409);
+  state.registration = { ...state.registration!, writable: false };
+  expect((await post('observe', input)).status).toBe(403);
 });

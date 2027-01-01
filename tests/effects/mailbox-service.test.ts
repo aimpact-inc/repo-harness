@@ -2488,8 +2488,14 @@ console.log(JSON.stringify({ id: 100 }));
       expect(fixture.probes).toEqual([['100'], ['100'], ['100']]);
       expect(fixture.reads).toEqual([]);
       const home = await rpcOk<Grant>(socketPath, supervisor, { op: 'grant_bbs_home' });
+      const observe = { op: 'conversation_observe', address: 't2', pid: 21, role: 'worker' };
+      expect(await rpcOk(socketPath, key, observe)).toMatchObject({ targets: [{ seat: bound.assignment }] });
+      expect(await rpcOk(socketPath, key, { ...observe, pid: 22 })).toEqual({ targets: [] });
+      expect(await rpcOk(socketPath, key, { ...observe, address: 't1', pid: 11 })).toEqual({ targets: [] });
+      expect(await rpcOk(socketPath, key, { ...observe, address: 't1', pid: 11, role: 'orchestrator' }))
+        .toMatchObject({ targets: [{ seat: orch.assignment }] });
       for (const caller of [orch.key, launch.key, home.key, supervisor]) {
-        for (const request of [roster, revoke, feedback(orch), ...(caller === supervisor ? [] : [grant])]) {
+        for (const request of [roster, observe, revoke, feedback(orch), ...(caller === supervisor ? [] : [grant])]) {
           expect(await rpc(socketPath, caller, request)).toMatchObject(denied);
         }
       }
@@ -2503,6 +2509,7 @@ console.log(JSON.stringify({ id: 100 }));
       }
       expect(await rpc(socketPath, key, { ...revoke, key: home.key })).toMatchObject(invalid);
       await rpcOk(socketPath, launch.key, { op: 'bind_session', source: 'clear', session_id: 'changed' });
+      expect(await rpc(socketPath, key, observe)).toMatchObject(unbound);
       expect(await rpc(socketPath, key, roster)).toMatchObject(unbound);
       await rpcOk(socketPath, home.key, { op: 'bbs_home' });
     });

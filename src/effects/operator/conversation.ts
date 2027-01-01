@@ -15,7 +15,7 @@ import type { MailboxAssignmentTarget } from '../board/mailbox-store';
 import { isSeatContext, readSupervisorKey } from '../board/supervisor-start';
 import { requireHome } from '../repo-harness-home';
 import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable } from '../repo-registry';
-import { hcGetAsync, invokeHerdrApp } from '../terminal/herdr-core';
+import { decodeLocalTerminal, hcGetAsync, invokeHerdrApp } from '../terminal/herdr-core';
 import { isHcAddress } from '../terminal/herdr-labels';
 import { CONVERSATION_SESSION_READS, isConversationCheckout, readConversationSession } from './conversation-session';
 import { OperatorWriteRefusal } from './write-run';
@@ -34,6 +34,7 @@ const unavailable = () => new OperatorWriteRefusal(503, 'conversation_unavailabl
 const d = decodeReaders(() => { throw unavailable(); });
 
 interface Registration {
+  readonly writable: boolean;
   readonly root: string;
   readonly generation: string;
 }
@@ -42,7 +43,7 @@ function registration(env: NodeJS.ProcessEnv, id: string): Registration | null {
   const { repos, authorizationRevision } = readRepoHarnessRegistryStrictSnapshot({ env });
   const entry = repos.find(repo => repo.id === id);
   if (!entry || !registeredRootReadable(entry)) return null;
-  return { root: entry.path, generation: canonicalize([authorizationRevision, entry.registeredAt, entry.accessMode]) };
+  return { root: entry.path, writable: entry.accessMode === 'read_write', generation: canonicalize([authorizationRevision, entry.registeredAt, entry.accessMode]) };
 }
 
 export interface ConversationPorts {
@@ -84,6 +85,7 @@ interface View {
   targets?: readonly Target[];
   pinnedLiterals?: readonly string[];
   displayed?: ReadonlyMap<string, Target>;
+  observed?: Map<string, string>;
 }
 
 type Target = MailboxAssignmentTarget & {
@@ -237,7 +239,7 @@ export function createOperatorConversation(options: {
     if (closed || current !== view || view.controller.signal.aborted || isSeatContext(env)
       || (view.grant && view.grant.expires_at <= Date.now())) throw noAccess();
     const entry = ports.registration(env, view.id);
-    if (!entry || entry.root !== view.registration.root || entry.generation !== view.registration.generation) throw noAccess();
+    if (!entry || entry.root !== view.registration.root || entry.generation !== view.registration.generation || entry.writable !== view.registration.writable) throw noAccess();
   }
 
   async function acquire(view: View): Promise<Grant> {
@@ -408,6 +410,40 @@ export function createOperatorConversation(options: {
     }
   }
 
+  // The native observer resolves the address from this view, then returns only hc
+  // identity facts. Never issue a new grant or use a previous roster on renewal.
+  async function observe(id: string, thread: string, binding: string, interactive: boolean, proof: unknown, signal: AbortSignal) {
+    const view = current;
+    const grant = view?.grant;
+    const target = view?.displayed?.get(binding);
+    if (!view || view.id !== id || !grant || !target || (interactive && !view.registration.writable)
+      || mailboxThreadRef(id, target.seat.thread_id).thread_id !== thread) throw noAccess();
+    if (!bound(target) || !target.hc_address) throw workerPaneUnavailable();
+    check(view);
+    if (proof === null) return { address: target.hc_address };
+    const row = d.obj(proof, ['core', 'created_ms', 'terminal'], 'observation');
+    const core = d.match(row.core, /^\S+$/u, 'core');
+    const created = d.count(row.created_ms, 'created');
+    const terminal = decodeLocalTerminal(row.terminal);
+    if (!created || !terminal.pid || !terminal.foreground || !isConversationCheckout(target, terminal, view.registration.root)) {
+      throw workerPaneUnavailable();
+    }
+    const response = await ports.request(env, grant.key, {
+      op: 'conversation_observe', address: target.hc_address, pid: terminal.foreground.pid, role: target.seat.role,
+    });
+    check(view);
+    const shown = view.displayed?.get(binding);
+    if (signal.aborted || !response.ok || !shown || !sameTarget(shown, target)) throw noAccess();
+    const live = decodeRoster(response.result, grant.repository_id);
+    if (live.length !== 1 || !sameTarget(live[0]!, target)) throw noAccess();
+    const identity = canonicalize([core, target.hc_address, created, terminal.pid, terminal.foreground.pid]);
+    const pinned = view.observed?.get(binding);
+    if (pinned && pinned !== identity) throw workerPaneUnavailable();
+    check(view);
+    (view.observed ??= new Map()).set(binding, identity);
+    return { expires_at: grant.expires_at, interactive };
+  }
+
   function prepare(id: string, binding: string, body?: string): () => Promise<void> {
     const view = current;
     const grant = view?.grant;
@@ -484,6 +520,7 @@ export function createOperatorConversation(options: {
   return {
     read: (id: string, mode: ReadMode, signal: AbortSignal) => track(read(id, mode, signal)),
     prepare,
+    observe: (...args: Parameters<typeof observe>) => track(observe(...args)),
     dismiss: async (id: string) => {
       if (current && current.id !== id) throw noAccess();
       if (current) await retire(current);

@@ -102,6 +102,7 @@ export interface ConversationController {
   readonly canFocus: Accessor<boolean>;
   readonly openPane: () => void;
   readonly workerFocus: Accessor<ActionState>;
+  readonly canObserveWorker: Accessor<boolean>;
   readonly canFocusWorker: Accessor<boolean>;
   readonly openWorkerPane: () => void;
   readonly departedWorkerFocus: Accessor<DepartedWorkerFocus | null>;
@@ -267,7 +268,8 @@ export function createConversation(selected: Accessor<string | null>, open: Open
     if (id === null || worker === null) return IDLE;
     return workerFocused()[`${id}:${worker.binding}`]?.action ?? IDLE;
   });
-  const canFocusWorker = computed(() => workerTarget() !== null && !stale() && workerFocus().state !== "running");
+  const canObserveWorker = computed(() => workerTarget() !== null && !stale());
+  const canFocusWorker = computed(() => canObserveWorker() && workerFocus().state !== "running");
   const departedWorkerFocus = computed<DepartedWorkerFocus | null>(() => {
     const notice = workerNotice();
     const page = conversation();
@@ -338,6 +340,7 @@ export function createConversation(selected: Accessor<string | null>, open: Open
       });
     },
     workerFocus,
+    canObserveWorker,
     canFocusWorker,
     openWorkerPane: () => {
       const now = workerTarget();

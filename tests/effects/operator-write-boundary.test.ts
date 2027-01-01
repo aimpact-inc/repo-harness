@@ -29,6 +29,7 @@ import {
 import { OPERATOR_HOME_BBS_PATH } from '../../src/effects/operator/bbs-home';
 import {
   OPERATOR_CONVERSATION_CLOSE_PATH,
+  OPERATOR_CONVERSATION_OBSERVE_PATH,
   OPERATOR_CONVERSATION_FEEDBACK_ROUTE,
   OPERATOR_CONVERSATION_FOCUS_ROUTE,
   OPERATOR_CONVERSATION_READ_PATH,
@@ -70,7 +71,7 @@ describe('operator structural write boundary', () => {
       'architecture_repairs',
       'architecture_docs_runs',
     ];
-    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_close', ...admittedWrites.slice(0, 4), 'environment_chat_history',
+    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_observe', 'conversation_close', ...admittedWrites.slice(0, 4), 'environment_chat_history',
       'pm_thread_read', 'pm_input_status', 'pm_approvals_read', 'pm_unknown_preview','pm_unknown_status','pm_configuration_read', ...admittedWrites.slice(4)];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
@@ -93,7 +94,7 @@ describe('operator structural write boundary', () => {
     expect(source.match(/bbsHome\.handle\(/gu)).toHaveLength(1);
     expect(source).toMatch(/if \(pathname === OPERATOR_HOME_BBS_PATH\) \{\n\s+if \(write\) await bbsHome\.handle\(/u);
     expect(source.match(/conversation\.handle\(/gu)).toHaveLength(1);
-    expect(source).toMatch(/if \(pathname === OPERATOR_CONVERSATION_READ_PATH \|\| pathname === OPERATOR_CONVERSATION_CLOSE_PATH\s+\|\| \(writeMatch && conversation\.writeRoutes\.includes\(writeMatch\.route\)\)\) \{\s+if \(write\) await conversation\.handle\(/u);
+    expect(source).toMatch(/if \(pathname === OPERATOR_CONVERSATION_READ_PATH \|\| pathname === OPERATOR_CONVERSATION_OBSERVE_PATH \|\| pathname === OPERATOR_CONVERSATION_CLOSE_PATH\s+\|\| \(writeMatch && conversation\.writeRoutes\.includes\(writeMatch\.route\)\)\) \{\s+if \(write\) await conversation\.handle\(/u);
     expect(source.match(/handleOperatorWrite\(/gu)).toHaveLength(1);
     expect(source).toMatch(/if \(write\) \{\n\s+if \(writeMatch === null\) \{/u);
   });
@@ -108,6 +109,7 @@ describe('operator structural write boundary', () => {
       'repositories',
       'home_bbs',
       'conversation_read',
+      'conversation_observe',
       'conversation_close',
       'conversation_feedback',
       'conversation_focus',
@@ -183,6 +185,7 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_CONVERSATION_FOCUS_ROUTE).toEqual(/^\/api\/v1\/conversation\/focus$/u);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('conversation_'))).toEqual([
       { id: 'conversation_read', method: 'POST', pattern: OPERATOR_CONVERSATION_READ_PATH, write: false },
+      { id: 'conversation_observe', method: 'POST', pattern: OPERATOR_CONVERSATION_OBSERVE_PATH, write: false },
       { id: 'conversation_close', method: 'POST', pattern: OPERATOR_CONVERSATION_CLOSE_PATH, write: false },
       { id: 'conversation_feedback', method: 'POST', pattern: OPERATOR_CONVERSATION_FEEDBACK_ROUTE.source, write: true },
       { id: 'conversation_focus', method: 'POST', pattern: OPERATOR_CONVERSATION_FOCUS_ROUTE.source, write: true },
