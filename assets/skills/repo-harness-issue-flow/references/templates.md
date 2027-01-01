@@ -139,7 +139,7 @@ Risk: <what could break first>. Rollback: `git revert --no-edit <squash-commit>`
 
 ## Comments
 
-Do not wrap posted comments in an outer fence: start with `repo-harness <kind>` on line 1. End hand-posted Herdr seat comments with `Seat: <seat id> <hc address>` (omit outside Herdr). Use `rh board post` for the supported kinds (`plan`, `decision`, `hold`, `release`, `disposition`, `question`, `release-set-go`, `cosign-proposal`):
+Do not wrap posted comments in an outer fence: start with `repo-harness <kind>` on line 1. End hand-posted Herdr seat comments with `Seat: <seat id> <hc address>` (omit outside Herdr). Use `rh board post` for the supported kinds (`plan`, `decision`, `hold`, `release`, `disposition`, `question`, `release-set-go`):
 
 ```bash
 rh board post <kind> --target <number> --fields-file <path> [--dry-run] [--json]

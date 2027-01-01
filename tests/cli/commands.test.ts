@@ -482,7 +482,6 @@ describe("rh commands", () => {
       "board attention",
       "board closeout",
       "board context",
-      "board cosign",
       "board dispatch",
       "board next",
       "board reap",

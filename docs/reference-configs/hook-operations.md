@@ -184,17 +184,8 @@ null. The hook creates missing directories with mode 0700. It refuses a linked
 path, a relative transcript path and a path with control characters. A failure
 prints one fixed line without a path.
 
-`rh board cosign` uses the record to find the current orchestrator session. The
-record alone proves nothing. The command also checks the mailbox assignment, the
-live terminal, the session ID of the calling shell and the Codex session log. It
-refuses when they disagree.
-
-The record opens no reset request. Codex still has no automatic restart. A session
-that started before this hook was installed has no record, so the cosign is
-refused. rh does not restart that session.
-
-Claude and Pi use their existing session record. An Antigravity orchestrator
-cannot start a cosign because its log does not confirm the session ID.
+The record opens no reset request. Codex still has no automatic restart.
+Claude and Pi use their existing session record.
 
 ### Worker question answers
 

@@ -14,7 +14,6 @@ import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError
 import { TriageApplyValidationError } from '../../../core/board/attention-inbox/triage-apply';
 import { readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../../effects/board/attention-inbox/triage-apply';
 import { delegateLockedReview, runReview, type ReviewInput, type ReviewLaunch, type ReviewObserver, type ReviewResultV1 } from '../../../effects/board/acceptance-gate/review';
-import { readScopeCosign } from '../../../effects/review/cosign-scope';
 import { seatLaunch } from '../seats';
 import { withOsc7577WatchLifecycle } from '../../../effects/terminal/osc7577';
 import { type BoardOptions, parentNumber } from './board-snapshot';
@@ -192,7 +191,6 @@ export function reviewRunner(
   }
   return (observe, lockedBoard) => runReview({
     ...overrides,
-    readScopeCosign,
     parent,
     host,
     dry_run: false,
