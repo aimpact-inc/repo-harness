@@ -1283,8 +1283,13 @@ describe('architecture lanes', () => {
     schemaVersion: 'archcontext.dependency-constraint-evaluation/v1', status: 'violated', coverage: 'complete', reasonCodes: [], warnings: [],
     constraintIds: [LAYER_DIRECTION, PLUGIN_INTERNALS], importEdgeCount: 5521, unresolvedImports: [], violations: [constraintViolation(LAYER_DIRECTION)], ...fields } });
 
+  const generatedDigest = 'sha256:' + 'a'.repeat(64);
+  const generatedObservation = { schemaVersion: 'archcontext.generated-module-build/v1', output: 'dist/oar-process.js',
+    producer: 'scripts/build-oar-process-bundle.ts', sourceDigest: generatedDigest, outputDigest: 'sha256:' + 'b'.repeat(64) };
+  const generatedEnvelope = (data: unknown) => JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'constraints.generated-build', data });
+
   // Run the real lane with fixture CLI results, or route its debt command to a real checkout.
-  function runLane(args: string[], fixture: { debt?: string; debtCheckout?: { root: string; env: NodeJS.ProcessEnv }; debtExit?: number; check?: string; checkExit?: number; indexSeedExit?: number; constraints?: string; summary?: boolean; history?: Array<{ manifest: boolean; hoursAgo: number }>; clockStart?: number; shallow?: boolean; gitFails?: string; changelog?: string; changelogExit?: number; links?: { dead: string[]; missing: string[] } }) {
+  function runLane(args: string[], fixture: { debt?: string; debtCheckout?: { root: string; env: NodeJS.ProcessEnv }; debtExit?: number; check?: string; checkExit?: number; indexSeedExit?: number; constraints?: string; generated?: { capture?: string; captureExit?: number; buildExit?: number; observe?: string; observeExit?: number }; summary?: boolean; history?: Array<{ manifest: boolean; hoursAgo: number }>; clockStart?: number; shallow?: boolean; gitFails?: string; changelog?: string; changelogExit?: number; links?: { dead: string[]; missing: string[] } }) {
     const root = mkdtempSync(join(tmpdir(), 'rh-ci-architecture-'));
     const bin = join(root, 'bin');
     try {
@@ -1297,6 +1302,13 @@ describe('architecture lanes', () => {
       writeFileSync(join(root, 'debt.json'), fixture.debt ?? '');
       writeFileSync(join(root, 'check.json'), fixture.check ?? '');
       writeFileSync(join(root, 'constraints.json'), fixture.constraints ?? constraints());
+      // Fixture does not purport to be real ArchContext or a real OAR artifact.
+      // Exercise the real lane's capture/build/observe ordering and strict receipt parser.
+      writeFileSync(join(root, 'capture.json'), fixture.generated?.capture ?? generatedEnvelope({ sourceDigest: generatedDigest }));
+      writeFileSync(join(root, 'observe.json'), fixture.generated?.observe ?? generatedEnvelope(generatedObservation));
+      mkdirSync(join(root, 'repo/dist'), { recursive: true });
+      writeFileSync(join(root, 'repo/dist/oar-process.js.archctx-build.json'), 'stale receipt');
+
       // First-parent main history for the daily freshness input: each commit changes the projection manifest or a product file.
       if (fixture.history) {
         const git = (gitArgs: string[], date?: string) => spawnSync('git', gitArgs, { cwd: join(root, 'repo'), encoding: 'utf8',
@@ -1332,7 +1344,10 @@ describe('architecture lanes', () => {
         '  if [[ -n "$RH_TEST_DEBT_STATE_DIR" ]]; then ARCHCONTEXT_STATE_DIR="$RH_TEST_DEBT_STATE_DIR" "$RH_TEST_DEBT_BUN" "$RH_TEST_DEBT_CLI" "${@:2}" | tee "$RH_TEST_DEBT_JSON"; else env -u ARCHCONTEXT_STATE_DIR "$RH_TEST_DEBT_BUN" "$RH_TEST_DEBT_CLI" "${@:2}" | tee "$RH_TEST_DEBT_JSON"; fi',
         '  exit $?',
         'fi',
-        `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == constraints ]]; then cat ${JSON.stringify(join(root, 'constraints.json'))}; exit 0; fi`,
+        `if [[ "$1" == run && "$2" == build:oar-process-bundle ]]; then echo build >> ${JSON.stringify(join(root, 'generated-steps'))}; printf 'fixture output' > dist/oar-process.js; exit ${fixture.generated?.buildExit ?? 0}; fi`,
+        `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == constraints && "$4" == generated-build && "$5" == --json ]]; then echo capture >> ${JSON.stringify(join(root, 'generated-steps'))}; cat ${JSON.stringify(join(root, 'capture.json'))}; exit ${fixture.generated?.captureExit ?? 0}; fi`,
+        `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == constraints && "$4" == generated-build && "$5" == --output && "$6" == dist/oar-process.js && "$7" == --source-digest && "$8" == ${generatedDigest} && "$9" == --json ]]; then echo observe >> ${JSON.stringify(join(root, 'generated-steps'))}; cat ${JSON.stringify(join(root, 'observe.json'))}; exit ${fixture.generated?.observeExit ?? 0}; fi`,
+        `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == constraints && "$4" == check ]]; then echo check >> ${JSON.stringify(join(root, 'generated-steps'))}; cat ${JSON.stringify(join(root, 'constraints.json'))}; exit 0; fi`,
         `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == debt ]]; then echo "$*" > ${JSON.stringify(join(root, 'debt-args'))}; cat ${JSON.stringify(join(root, 'debt.json'))}; if [[ ${fixture.debtExit ?? 0} -ne 0 ]]; then echo "$6 does not resolve to a commit" >&2; fi; exit ${fixture.debtExit ?? 0}; fi`,
         // The fixture has no architecture model; the clock rule is covered by the provider test.
         ...(fixture.clockStart === undefined ? [] : [`if [[ "$1" == -e && "$2" == *readRenderClockStart* ]]; then git rev-list --first-parent --reverse HEAD | sed -n ${fixture.clockStart + 1}p; exit 0; fi`]),
@@ -1373,6 +1388,8 @@ describe('architecture lanes', () => {
       const indexSeedCallsPath = join(root, 'index-seed-calls');
       return {
         status: result.status, stdout: result.stdout, stderr: result.stderr,
+        generatedSteps: existsSync(join(root, 'generated-steps')) ? readFileSync(join(root, 'generated-steps'), 'utf8').trim().split('\n') : [],
+        generatedReceipt: existsSync(join(root, 'repo/dist/oar-process.js.archctx-build.json')) ? readFileSync(join(root, 'repo/dist/oar-process.js.archctx-build.json'), 'utf8') : null,
         checked: existsSync(join(root, 'checked')),
         indexSeedCalls: existsSync(indexSeedCallsPath) ? readFileSync(indexSeedCallsPath, 'utf8').trim().split('\n').filter(Boolean) : [],
         debtOutput: existsSync(debtOutput) ? readFileSync(debtOutput, 'utf8') : null,
@@ -1607,6 +1624,27 @@ describe('architecture lanes', () => {
     expect(errors(result.stdout)).toEqual(failures.map(failure => `::error title=Plugin internals constraint::${failure}. ${RULE}`));
     if (failures.length === 0) expect(result.stdout).toContain(`[ci] ${PLUGIN_INTERNALS}: 0 violations, coverage complete.`);
     // The warning steps still run after a gate failure.
+    expect(result.checked).toBe(true);
+  });
+
+  test('the existing PR constraint check follows one actual build receipt sequence', () => {
+    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), check: noop, checkExit: 0 });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.generatedSteps).toEqual(['capture', 'build', 'observe', 'check']);
+    expect(JSON.parse(result.generatedReceipt!)).toEqual(generatedObservation);
+  });
+
+  test.each([
+    ['capture refused', { captureExit: 1 }, ['capture']],
+    ['invalid capture', { capture: generatedEnvelope({ sourceDigest: 'invalid' }) }, ['capture']],
+    ['build refused', { buildExit: 1 }, ['capture', 'build']],
+    ['observe refused', { observeExit: 1 }, ['capture', 'build', 'observe']],
+    ['mismatched observation', { observe: generatedEnvelope({ ...generatedObservation, sourceDigest: 'sha256:' + 'c'.repeat(64) }) }, ['capture', 'build', 'observe']],
+  ] as const)('invalid generated build evidence cannot make the real constraint gate pass: %s', (_name, generated, steps) => {
+    const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), check: noop, checkExit: 0, generated });
+    expect(result.status).toBe(1);
+    expect(result.generatedSteps).toEqual([...steps]);
+    expect(result.generatedReceipt).toBeNull();
     expect(result.checked).toBe(true);
   });
 

@@ -13,7 +13,7 @@ import { waitForPiSeatStartup } from '../../src/effects/board/seats-dispatch/pi-
 import { HERDR_CORE_TIMEOUT_MS, HerdrCoreError, type HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
 import { seatTabLaunch } from '../../src/cli/commands/seats-launch';
-import { SeatProviderUnavailableError, seatLaunch, seatResetLaunch } from '../../src/cli/commands/seats';
+import { SeatProviderUnavailableError, seatLaunch } from '../../src/cli/commands/seats';
 import { commitAll, initGitRepo } from '../helpers/repo-fixture';
 import { FIXED_SEATS, routeList, workerSeats } from '../helpers/seat-config-fixture';
 import {
@@ -1592,16 +1592,6 @@ ${options.hcScript}
     expect(claudeLaunch.status, claudeLaunch.stderr).toBe(0);
     expect(f.readLog(f.hcLog).filter(call => call[0] === 'get')).toEqual([]);
 
-    // Reset in an existing terminal: no hc check and zero Pi calls.
-    writeFileSync(f.hcLog, '');
-    writeFileSync(f.env.SEAT_POOL_LOG, '');
-    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
-      seats: { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi', model: 'magpie/codex/gpt-6-astra', effort: 'high' } },
-    }));
-    const resetLaunch = await seatResetLaunch({ seat: 'orchestrator', repository: '1' }, f.env, f.repo, false);
-    expect(resetLaunch.runtime).toBe('pi');
-    expect(f.readLog(f.hcLog)).toEqual([]);
-    expect(piCalls()).toEqual([]);
   });
 
   test('waitForPiSeatStartup and seatTabLaunch handle unowned retries, first shell, -lic, wrong labels, hc errors, remote/missing addresses and 10 s limit with zero real wait', async () => {

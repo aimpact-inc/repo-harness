@@ -147,6 +147,20 @@ function standardText({ name, version, license, source, authors }, ids, shipped)
   ].join("\n");
 }
 
+// The process bundle carries OAR's actual bundled dependency licenses, not the
+// SDK's development dependency tree. Keep the same notice in both archives.
+function oarBundle(runtime) {
+  const manifest = JSON.parse(readFileSync(join(runtime, "package.json"), "utf8"));
+  const version = manifest.devDependencies?.["@botiverse/oar"];
+  if (!version) return null;
+  const source = join(runtime, "dist/oar-process-NOTICE.txt");
+  const artifact = join(runtime, "dist/oar-process.js");
+  if (!existsSync(artifact) || !statSync(artifact).size || !existsSync(source)
+      || !readFileSync(source, "utf8").includes(`=== @botiverse/oar@${version} (`))
+    throw new Error("The archive has no OAR process bundle or notice");
+  return { kind: "file", name: "OAR process bundle", version, source, files: ["OAR-PROCESS-NOTICE.txt"] };
+}
+
 /** `runtime` is the directory of the packaged CLI. Its packages are not those of the app. */
 export function writeLicenses(out, runtime, packages = [...cargoPackages(workspace), ...npmPackages(desktop), ...npmPackages(runtime)]) {
   mkdirSync(out);
@@ -175,6 +189,12 @@ export function writeLicenses(out, runtime, packages = [...cargoPackages(workspa
       ].join("\n"));
     }
     index.push({ kind: "file", ...material, files: Object.keys(materialFiles({ ...material, files, standard })) });
+  }
+  const oar = oarBundle(runtime);
+  if (oar) {
+    const { source, ...entry } = oar;
+    copyFileSync(source, join(out, entry.files[0]));
+    index.push(entry);
   }
   writeFileSync(join(out, "index.json"), JSON.stringify(index, null, 1) + "\n");
 }
@@ -208,6 +228,9 @@ export function checkLicenses(out, runtime) {
       if (!existsSync(join(out, file)) || !text.test(readFileSync(join(out, file), "utf8"))) missing.push(file);
     }
   }
+  const oar = oarBundle(runtime);
+  if (oar && (!index.some(pkg => pkg.kind === oar.kind && pkg.name === oar.name && pkg.version === oar.version && pkg.files.includes(oar.files[0]))
+      || !existsSync(join(out, oar.files[0])) || !readFileSync(join(out, oar.files[0])).equals(readFileSync(oar.source)))) missing.push(oar.files[0]);
   if (missing.length) throw new Error(`The archive has no license file: ${[...new Set(missing)].join(", ")}`);
   console.log(`Verified the licenses of ${index.length} bundled packages`);
 }

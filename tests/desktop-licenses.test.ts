@@ -114,3 +114,20 @@ test('a license with AND needs each text, and a choice needs one', () => {
   write();
   expect(() => checkLicenses(out, root)).toThrow('a license text for bare 1.0.0 (ISC)');
 });
+
+test('the pinned OAR runtime artifact carries its exact bundled dependency notice', () => {
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  manifest.devDependencies = { '@botiverse/oar': '0.161.0' };
+  writeFileSync(join(root, 'package.json'), JSON.stringify(manifest));
+  mkdirSync(join(root, 'dist'));
+  writeFileSync(join(root, 'dist/oar-process.js'), 'export {};');
+  expect(write).toThrow('OAR process bundle or notice');
+  rmSync(out, { recursive: true });
+  const notice = '=== @botiverse/oar@0.161.0 (MIT) ===\n--- LICENSE ---\nlicense text\n';
+  writeFileSync(join(root, 'dist/oar-process-NOTICE.txt'), notice);
+  write();
+  expect(readFileSync(join(out, 'OAR-PROCESS-NOTICE.txt'), 'utf8')).toBe(notice);
+  expect(() => checkLicenses(out, root)).not.toThrow();
+  writeFileSync(join(out, 'OAR-PROCESS-NOTICE.txt'), 'wrong');
+  expect(() => checkLicenses(out, root)).toThrow('OAR-PROCESS-NOTICE.txt');
+});

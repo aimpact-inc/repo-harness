@@ -113,6 +113,8 @@ const required = [
   "src/pi/hook-bridge.ts",
   "src/pi/compat.ts",
   "dist/hook-entry.js",
+  "dist/oar-process.js",
+  "dist/oar-process-NOTICE.txt",
   "src/cli/hook/handler-registry.ts",
   "src/cli/hook/route-registry.ts",
   "src/cli/hook/runtime.ts",
@@ -351,6 +353,21 @@ git -C "$TARGET_REPO" commit -qm "initialize smoke repository"
 # installed CLI validates the upstream request and writes the real protected
 # approval; installed verification then reobserves it through its default loader.
 INSTALLED_ROOT="$APP_DIR/node_modules/$PACKAGE_NAME"
+(
+  cd "$INSTALLED_ROOT"
+  bun --no-install -e '
+    const { loadOarProcessBundle } = await import("./src/effects/operator/oar-pm-brain.ts");
+    const sdk = await loadOarProcessBundle();
+    const adapters = sdk.defaultRuntimes.list();
+    if (!adapters.length || !sdk.defaultRuntimes.get("codex") || adapters.some(runtime => runtime.execution !== "process" || runtime.id === "pi" || runtime.brand?.icon)) throw Error("invalid packaged OAR process registry");
+    if (await Bun.file("dist/oar-process-NOTICE.txt").size === 0) throw Error("missing OAR bundle notice");
+    for (const name of ["@botiverse/oar", "@cursor/sdk"]) {
+      let installed = false;
+      try { Bun.resolveSync(name, process.cwd()); installed = true; } catch {}
+      if (installed) throw Error("unexpected OAR SDK dependency: " + name);
+    }
+  '
+)
 ADMISSION_FIXTURE="$TMP_DIR/admission-fixture"
 mkdir -p "$TARGET_REPO/.smoke" "$ADMISSION_FIXTURE"
 bun "$ROOT/tests/fixtures/tarball-review-admission.ts" "$INSTALLED_ROOT" "$TARGET_REPO" "$SMOKE_HOME" "$ADMISSION_FIXTURE"
@@ -897,8 +914,7 @@ JS_EOF
 if [[ "$(bun -p 'process.platform')" == linux ]]; then
   (
     export HOME="$SMOKE_HOME/cloud" BUN_INSTALL="$TMP_DIR/cloud-bun" TMPDIR="$TMP_DIR/cloud-tmp"
-    # OAR can hoist an older optional Pi into the tarball app. Expose only
-    # the checkout's locked Pi host ahead of it. Keep rh and hooks in the app.
+    # Expose the checkout's locked Pi host for the cloud doctor fixture.
     mkdir -p "$HOME" "$TMPDIR" "$BUN_INSTALL/install/global/node_modules" "$TMP_DIR/cloud-pi-bin"
     test -x "$ROOT/node_modules/.bin/pi"
     ln -s "$ROOT/node_modules/.bin/pi" "$TMP_DIR/cloud-pi-bin/pi"

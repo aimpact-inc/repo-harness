@@ -8,11 +8,12 @@ import type { BbsCache, BbsObserver } from './bbs-cache';
 import type { BoardObservationV1 } from './collect';
 import { createConcurrencyLimiter, type ConcurrencyLimiter } from './collect-gh';
 import type { createCapacityReadyNotices } from './seats-dispatch/capacity-ready';
-import type { createOrchestratorRestart } from './seats-dispatch/orchestrator-restart';
 import type { SupervisorClock } from './supervisor-clock';
 
 export interface SupervisorWatch {
   readonly repositoryId: number;
+  /** Registration verified at Supervisor admission; never taken from a user-provided selector. */
+  readonly registrationId?: string;
   readonly repoRoot: string;
   readonly parent: number;
   readonly deliver: boolean;
@@ -22,16 +23,16 @@ export interface SupervisorWatch {
 export type SupervisorWindow = Omit<AttentionWindowInput,
   'parent' | 'repo_root' | 'repository_id' | 'deliver' | 'sent' | 'previous' | 'schedule' | 'signal' | 'on_deadline'>;
 
-export type SupervisorRestart = ReturnType<typeof createOrchestratorRestart>;
 export type SupervisorCapacity = ReturnType<typeof createCapacityReadyNotices>;
 
 interface SupervisorRuntime {
   readonly env: NodeJS.ProcessEnv;
   readonly cache: BbsCache | null;
   readonly readBbsCounts: (repositoryId: string) => BbsCountsV1 | null;
-  readonly restart?: SupervisorRestart;
   readonly capacity?: SupervisorCapacity;
   readonly clock?: Pick<SupervisorClock, 'serve' | 'close'>;
+  readonly legacyPmAutomationAllowed?: (repositoryId: string) => boolean;
+  readonly observePmWork?: (registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal) => Promise<void>;
 }
 
 /** `unavailable` reports a failed read: the prior observation of this parent is stale. */
@@ -81,7 +82,6 @@ export function supervisorObservationCollector(
 
 interface ParentWatch {
   latest: BoardV1 | null;
-  readonly delivering: () => boolean;
   readonly done: Promise<void>;
 }
 
@@ -106,24 +106,15 @@ function repositoryQuestions(env: NodeJS.ProcessEnv, id: string): BbsObservation
 /** One FIFO per repository. Each parent joins the queue again only when its window wakes. */
 export function createBoardSupervisor(compose: (
   watch: SupervisorWatch, signal: AbortSignal, slots: ExecutionSlotReader,
-  observe: (entry: SupervisorParentObservation) => void, checkRestart: () => void,
+  observe: (entry: SupervisorParentObservation) => void,
 ) => SupervisorWindow, runtime?: SupervisorRuntime) {
   const repositories = new Map<number, RepositorySchedule>();
   const shutdown = new AbortController();
   let closing: Promise<void> | undefined;
 
-  function checkRestart(repositoryId: number) {
-    const repository = repositories.get(repositoryId);
-    if (!runtime?.restart || shutdown.signal.aborted || !repository
-      || ![...repository.parents.values()].some(parent => parent.delivering())) return;
-    const failed = () => process.stderr.write(`${JSON.stringify({ ok: false, error: 'supervisor_restart_failed', repositoryId })}\n`);
-    void runtime.restart.check(repositoryId).then(result => {
-      if (result.status === 'failed') failed();
-    }, failed);
-  }
-
   /** Each window of the repository asks after its board read, so a seat transition prompts a check without a timer. */
   function checkCapacity(repositoryId: number, repoRoot: string) {
+    if (runtime?.legacyPmAutomationAllowed?.(String(repositoryId)) === false) return;
     const failed = (reason: string) => {
       if (!shutdown.signal.aborted) process.stderr.write(`${JSON.stringify({ ok: false, error: 'supervisor_capacity_notice_failed', repositoryId, reason })}\n`);
     };
@@ -144,12 +135,11 @@ export function createBoardSupervisor(compose: (
     let observer: BbsObserver | undefined;
     let pending: Extract<SupervisorParentObservation, { status: 'observed' }> | undefined;
     const delivering = () => deliver && !signal.aborted;
-    const check = () => { if (delivering()) checkRestart(repositoryId); };
     const window = compose(scope, signal, slots, entry => {
       if (entry.status === 'observed') pending = entry;
       else observer?.markStale();
-    }, check);
-    const state: ParentWatch = { latest: null, delivering, done: Promise.resolve().then(run) };
+    });
+    const state: ParentWatch = { latest: null, done: Promise.resolve().then(run) };
     repositories.set(repositoryId, repository);
     repository.parents.set(parent, state);
     if (deliver) runtime?.clock?.serve(repositoryId, repoRoot);
@@ -166,28 +156,35 @@ export function createBoardSupervisor(compose: (
     // A sibling window can finish its notifications first. Serialize the local snapshot and commit together.
     const onDeadline = async (nextCheckMs: number | null) => {
       const entry = pending;
-      if (observer && runtime) {
+      if (runtime && (observer || (scope.registrationId && runtime.observePmWork))) {
         await repository.publish(async () => {
-          if (signal.aborted || !observer) return;
+          if (signal.aborted) return;
           if (!entry || entry.board !== state.latest) {
-            observer.markStale();
+            observer?.markStale();
             report('supervisor_observation_missing');
             return;
           }
-          try {
-            const { repository_id, board, facts } = entry;
-            await observer.publish({
-              repository_id, operator_repository_id: observer.operator_repository_id, parent, board, facts,
-              freshness: 'fresh', next_check_at: nextCheckMs === null ? null : new Date(nextCheckMs).toISOString(),
-              counts: runtime.readBbsCounts(repository_id), questions: repositoryQuestions(runtime.env, repository_id),
-            });
-          } catch {
-            observer.markStale();
-            report('supervisor_observation_publish_failed');
+          const { repository_id, board, facts } = entry;
+          if (observer) {
+            try {
+              await observer.publish({
+                repository_id, operator_repository_id: observer.operator_repository_id, parent, board, facts,
+                freshness: 'fresh', next_check_at: nextCheckMs === null ? null : new Date(nextCheckMs).toISOString(),
+                counts: runtime.readBbsCounts(repository_id), questions: repositoryQuestions(runtime.env, repository_id),
+              });
+            } catch {
+              observer.markStale();
+              report('supervisor_observation_publish_failed');
+            }
+          }
+          // BBS is a display projection, not the PM source of truth. The mailbox independently revalidates registration and current assignment.
+          const registration = scope.registrationId ?? observer?.operator_repository_id;
+          if (!signal.aborted && registration && runtime.observePmWork) {
+            try { await runtime.observePmWork(registration, repository_id, repoRoot, board, signal); }
+            catch { report('supervisor_pm_work_observation_failed'); }
           }
         });
       }
-      check();
       if (delivering()) checkCapacity(repositoryId, repoRoot);
     };
     async function run() {
@@ -220,17 +217,11 @@ export function createBoardSupervisor(compose: (
   async function stop() {
     shutdown.abort();
     runtime?.clock?.close();
-    await Promise.all([
-      runtime?.restart?.close(),
-      Promise.allSettled([...repositories.values()].flatMap(repo => [...repo.parents.values()].map(state => state.done))),
-    ]);
+    await Promise.allSettled([...repositories.values()].flatMap(repo => [...repo.parents.values()].map(state => state.done)));
   }
 
   return {
     watch,
-    checkRestarts() {
-      for (const repositoryId of repositories.keys()) checkRestart(repositoryId);
-    },
     latest(repositoryId: number, parent: number): BoardV1 | null {
       const board = repositories.get(repositoryId)?.parents.get(parent)?.latest;
       return board == null ? null : structuredClone(board);

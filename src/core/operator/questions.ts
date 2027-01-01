@@ -10,6 +10,9 @@ import {
   isQuestionBoundary,
   type AskQuestionAnswerResultV1,
   type QuestionCardV1,
+  type LogicalQuestionAnswerReceipt,
+  type LogicalQuestionDecision,
+  type LogicalQuestionDelivery,
 } from '../board/attention-inbox/ask-question';
 
 export const OPERATOR_QUESTIONS_PROTOCOL = 1 as const;
@@ -27,10 +30,8 @@ export interface OperatorQuestionsV1 {
   readonly questions: readonly QuestionCardV1[];
 }
 
-export interface OperatorQuestionAnswerRequestV1 {
-  readonly question_id: string;
-  readonly choice_id: string;
-}
+export type OperatorQuestionAnswerRequestV1 = {readonly question_id:string;readonly choice_id:string}
+  | {readonly question_id:string;readonly expected_sha256:string;readonly decision:LogicalQuestionDecision};
 
 export interface OperatorQuestionAnswerV1 {
   readonly protocol: typeof OPERATOR_QUESTIONS_PROTOCOL;
@@ -39,6 +40,7 @@ export interface OperatorQuestionAnswerV1 {
   /** `already_answered` returns the card of the first answer. */
   readonly outcome: AskQuestionAnswerResultV1['outcome'];
   readonly card: QuestionCardV1;
+  readonly delivery?: LogicalQuestionDelivery;
 }
 
 function fail(what: string): never {
@@ -60,7 +62,9 @@ function decodeQuestionCard(value: unknown): QuestionCardV1 {
   const card = record(value, [
     'protocol', 'kind', 'component', 'question_id', 'repository_id', 'issue', 'question',
     'boundary', 'choices', 'answerable_by_card', 'status', 'selected_choice_id',
+    ...(typeof value==='object'&&value!==null&&'delivery' in value?['delivery']:[]),
   ], 'card');
+  if('delivery' in card&&card.delivery!=='pm_inbox')fail('card delivery');
   if (card.protocol !== QUESTION_CARD_PROTOCOL || card.kind !== QUESTION_CARD_KIND || card.component !== QUESTION_CARD_COMPONENT) fail('card identity');
   for (const key of ['question_id', 'repository_id', 'question'] as const) text(card[key], `card ${key}`);
   if (card.issue !== null && !Number.isSafeInteger(card.issue)) fail('card issue');
@@ -86,17 +90,36 @@ export function decodeOperatorQuestions(value: unknown): OperatorQuestionsV1 {
 }
 
 export function decodeOperatorQuestionAnswer(value: unknown): OperatorQuestionAnswerV1 {
-  const envelope = record(value, ['protocol', 'kind', 'repository_id', 'outcome', 'card'], 'answer envelope');
+  const envelope = record(value, typeof value==='object'&&value!==null&&'delivery' in value
+    ?['protocol','kind','repository_id','outcome','card','delivery']:['protocol','kind','repository_id','outcome','card'],'answer envelope');
   if (envelope.protocol !== OPERATOR_QUESTIONS_PROTOCOL || envelope.kind !== OPERATOR_QUESTION_ANSWER_KIND) fail('answer identity');
   text(envelope.repository_id, 'repository_id');
   if (envelope.outcome !== 'answered' && envelope.outcome !== 'already_answered') fail('answer outcome');
   if (decodeQuestionCard(envelope.card).status !== 'answered') fail('answer card');
+  if ('delivery' in envelope && !validDelivery(envelope.delivery)) fail('answer delivery');
   return value as OperatorQuestionAnswerV1;
 }
 
 export function decodeOperatorQuestionAnswerRequest(value: unknown): OperatorQuestionAnswerRequestV1 {
+  if(typeof value==='object'&&value!==null&&'decision' in value){
+    const request=record(value,['question_id','expected_sha256','decision'],'answer request');
+    const expected=text(request.expected_sha256,'expected_sha256');
+    if(!/^[a-f0-9]{64}$/u.test(expected))fail('question fingerprint');
+    const decision=typeof request.decision==='object'&&request.decision!==null&&'choice_id' in request.decision
+      ?{choice_id:text(record(request.decision,['choice_id'],'decision').choice_id,'choice_id')}
+      :{text:text(record(request.decision,['text'],'decision').text,'answer')};
+    return {question_id:text(request.question_id,'question_id'),expected_sha256:expected,decision};
+  }
   const request = record(value, ['question_id', 'choice_id'], 'answer request');
   return { question_id: text(request.question_id, 'question_id'), choice_id: text(request.choice_id, 'choice_id') };
+}
+
+function validDelivery(value:unknown):boolean {return value==='pending'||value==='queued'||value==='acknowledged'||value==='unknown';}
+export function decodeLogicalQuestionAnswerReceipt(value:unknown):LogicalQuestionAnswerReceipt {
+  const receipt=record(value,['outcome','card','delivery'],'logical answer');
+  if((receipt.outcome!=='answered'&&receipt.outcome!=='already_answered')||!validDelivery(receipt.delivery)
+    ||decodeQuestionCard(receipt.card).status!=='answered')fail('logical receipt');
+  return value as LogicalQuestionAnswerReceipt;
 }
 
 /** `GET /api/v1/repositories/<id>/questions`. */

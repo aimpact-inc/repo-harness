@@ -583,6 +583,14 @@ export function buildProgram(): Command {
     undefined,
     peerRuntimeNotify,
     supervisorHost,
+    pluginSelected(recordedSelection, 'operator') ? async input => {
+      const { createProjectPmExecutor } = await import('../effects/operator/project-pm-executor');
+      return createProjectPmExecutor(input);
+    } : undefined,
+    pluginSelected(recordedSelection, 'operator') ? async input => {
+      const { startPmNoteWake } = await import('../effects/operator/pm-note-wake');
+      return startPmNoteWake(input);
+    } : undefined,
   ));
   program.addCommand(buildAskCommand());
   program.addCommand(buildPageCommand());

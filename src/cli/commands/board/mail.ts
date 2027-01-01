@@ -145,6 +145,21 @@ export function buildMailCommand(): Command {
       });
     });
 
+  declareCommandEnvironment(mail.command('send-pm'), 'local')
+    .description('Send a report to the activated logical PM inbox (no seat/session required)')
+    .requiredOption('--repository-id <id>', 'Recipient project repository ID')
+    .requiredOption('--purpose <purpose>', 'report (worker) or review_result (gatekeeper)', parseChoice(['report','review_result'] as const, 'purpose'))
+    .requiredOption('--body <text>', 'Message body')
+    .option('--message-id <id>', 'Idempotency message ID; defaults to a fresh UUID')
+    .option('--json', 'Print the service result as one JSON line')
+    .action((options: { repositoryId: string; purpose: string; body: string; messageId?: string; json?: boolean }) => {
+      respond(request(process.env, { op: 'send_pm', repository_id: options.repositoryId, message_id: options.messageId ?? randomUUID(),
+        purpose: options.purpose, body: options.body }), options.json, value => {
+        const result = isRecord(value) ? value : null;
+        return result && typeof result.message_id === 'string' ? `${result.message_id} ${String(result.state)} to PM inbox` : JSON.stringify(value);
+      });
+    });
+
   declareCommandEnvironment(mail.command('ack'), 'local')
     .description('Acknowledge receipt of one mailbox message')
     .argument('<message-id>', 'Message ID to acknowledge')

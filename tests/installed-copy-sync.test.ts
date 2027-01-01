@@ -1171,8 +1171,12 @@ describe('installed copy file projection', () => {
       symlinkSync('space and\nnewline.md', join(source, 'references/link.md'));
       put(join(facade, 'SKILL.md'), 'facade\n');
       put(join(facade, 'references/guide.md'), 'guide\n');
-      for (const path of ['dist/hook-entry.js']) {
-        put(join(source, path), `shipped runtime ${path}\n`);
+      const runtimeArtifacts = ['dist/hook-entry.js', 'dist/oar-process.js', 'dist/oar-process-NOTICE.txt'];
+      for (const path of runtimeArtifacts) {
+        const target = join(source, path);
+        mkdirSync(dirname(target), { recursive: true });
+        cpSync(join(ROOT, path), target);
+        expect(readFileSync(target).length).toBeGreaterThan(0);
       }
       const residues = ['.ai/harness/state/effective.json', '.ai/harness/security/scan.json',
         'dist/operator-ui/index.html',
@@ -1213,9 +1217,21 @@ describe('installed copy file projection', () => {
       for (const path of residues) expect(existsSync(join(tmp, 'codex/repo-harness', path))).toBe(false);
       expect(readFileSync(join(tmp, 'codex/repo-harness/LICENSE'))).toEqual(readFileSync(join(ROOT, 'LICENSE')));
       expect(existsSync(join(tmp, 'codex/repo-harness/references/link.md'))).toBe(true);
-      for (const path of ['dist/hook-entry.js']) {
-        expect(existsSync(join(tmp, 'codex/repo-harness', path))).toBe(true);
+      for (const path of runtimeArtifacts) {
+        for (const host of ['codex', 'claude']) {
+          expect(readFileSync(join(tmp, host, 'repo-harness', path))).toEqual(readFileSync(join(ROOT, path)));
+          expect(existsSync(join(tmp, host, 'repo-harness-check', path))).toBe(false);
+        }
       }
+      for (const host of ['codex', 'claude']) {
+        const copy = join(tmp, host, 'repo-harness');
+        const probe = spawnSync(process.execPath, ['--no-install', '-e',
+          'import { defaultRuntimes } from "./dist/oar-process.js"; const list = defaultRuntimes.list(); if (!list.length || list.some(r => r.execution !== "process")) process.exit(1); console.log(list.map(r => r.id).join(","));'],
+          { cwd: copy, env: { HOME: tmp, PATH: process.env.PATH }, encoding: 'utf8' });
+        expect(probe.status, probe.stderr).toBe(0);
+        expect(probe.stdout.trim().split(',')).toContain('codex');
+      }
+      expect(readFileSync(join(tmp, 'codex/repo-harness/dist/oar-process-NOTICE.txt'), 'utf8')).toContain('@botiverse/oar@0.161.0');
       expect(() => installedCopyTreeOptions('canonical-skill', { installedCopyExcludes: [] })).toThrow('includes');
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }, 60000);

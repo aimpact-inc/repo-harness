@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { dayCards, type BoardDayV1 } from '../src/core/board/day';
+import { dayCards, type BoardDayV1, type DayEventV1 } from '../src/core/board/day';
 import { dayWindow, readBoardDay } from '../src/effects/board/day-read';
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40);
@@ -20,13 +20,19 @@ const pull = (number: number, fields: Record<string, unknown> = {}) => ({
 
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
-const launch = (when: string, fields: { issues?: number[]; pr?: number }) => ({
-  protocol: 'repo-harness.lifecycle-event/v1', at: when, repository_id: 42, kind: 'seat.lifecycle', phase: 'launch', seat: 'worker',
-  terminal: null, issues: fields.issues ?? [], pr: fields.pr ?? null, model: 'opus', duration_ms: null, transcript_path: null,
-});
+const launch = (when: string, fields: { issues?: number[]; pr?: number; kind?: 'worker'|'review'|'placement'; receipt?: string }) => {
+  const kind=fields.kind ?? (fields.pr === undefined ? 'worker' : 'review');
+  return {
+    protocol: 'repo-harness.lifecycle-event/v1', at: when, repository_id: 42, kind: 'seat.lifecycle',
+    phase: kind === 'worker' ? 'started' : 'launch', seat: kind === 'review' ? 'reviewer' : 'worker-1',
+    terminal: null, issues: fields.issues ?? [], pr: fields.pr ?? null, model: kind === 'worker' ? null : 'opus',
+    duration_ms: null, transcript_path: null,
+    ...(kind==='worker'?{start_receipt:{id:fields.receipt ?? 'sha256:'+'c'.repeat(64),runtime:'codex'}}:{}),
+  };
+};
 
 /** `merged` is the separate search: its count and the pull requests that it returned. */
-async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: [number, number[]]; date?: string; more?: boolean } = {}): Promise<BoardDayV1> {
+async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: [number, number[]]; date?: string; more?: boolean; openPulls?: unknown[]; openMore?: boolean } = {}): Promise<BoardDayV1> {
   const home = mkdtempSync(join(tmpdir(), 'rh-board-day-'));
   homes.push(home);
   mkdirSync(join(home, 'lifecycle'));
@@ -37,7 +43,7 @@ async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: 
     gh_runner: (args) => {
       const answer = args.includes('graphql') ? { data: { search: args.some(arg => arg.includes('merged:'))
           ? { issueCount, nodes: numbers.map(number => ({ number })) }
-          : { pageInfo: { hasNextPage: options.more ?? false, endCursor: 'next' }, nodes: pulls } } }
+          : { pageInfo: { hasNextPage: args.some(arg => arg.includes('is:open')) ? options.openMore ?? false : options.more ?? false, endCursor: 'next' }, nodes: args.some(arg => arg.includes('is:open')) ? options.openPulls ?? [] : pulls } } }
           : { id: 42, full_name: 'o/r' };
       return { status: 0, stdout: JSON.stringify(answer) };
     },
@@ -46,6 +52,39 @@ async function read(pulls: unknown[], options: { launches?: unknown[]; merged?: 
 const card = (day: BoardDayV1, number: number, when: string) => dayCards(day.events, when).find(entry => entry.pull_request === number);
 
 describe('rh board day', () => {
+  test('stale still-open work remains visible and searches deduplicate', async () => {
+    const stale = pull(2, { createdAt: new Date(2026, 11, 30).toISOString() });
+    const day = await read([pull(1)], { openPulls: [pull(1), stale] });
+    expect(day.cards.map(card => card.pull_request)).toEqual([1, 2]);
+    const partial = await read([pull(1)], { openPulls: [stale], openMore: true });
+    expect(partial.missing).toContainEqual({source: 'pull_requests', pull_request: null, reason:'truncated'});
+  });
+
+  test('review on a new head lacking CI is observed without inventing a commit', async () => {
+    const day = await read([pull(1, {
+      commits: connection([commit(A, at(9), [run(1, 'FAILURE', at(10), at(10, 30))]),
+        {commit:{oid:B,authoredDate:at(10,40),checkSuites:{nodes:[]},statusCheckRollup:null}}]),
+      reviews: connection([
+        {id:'b1',state:'CHANGES_REQUESTED',submittedAt:at(11),commit:{oid:B}},
+        {id:'a2',state:'APPROVED',submittedAt:at(12),commit:{oid:A}},
+        {id:'b2',state:'APPROVED',submittedAt:at(13),commit:{oid:B}},
+      ]),
+    })]);
+    expect(card(day,1,at(11,30))).toMatchObject({stage:'review',blocked:'review_returned'});
+    expect(card(day,1,at(12,30))).toMatchObject({stage:'review',blocked:'review_returned'});
+    expect(card(day,1,at(13,30))).toMatchObject({stage:'review',blocked:null});
+    expect(day.events.some(e=>e.kind==='commit_observed'&&e.head_sha===B)).toBe(false);
+  });
+
+  test('checks and reviews clear only their own blocker', () => {
+    const event = (kind:DayEventV1['kind'], h:number):DayEventV1 => ({id:kind+h,at:at(h),kind,pull_request:1,head_sha:A,source_ref:kind+h,commit_time:null,detail:null});
+    const basics=[event('check_started',9),event('check_failed',10),event('review_returned',11)];
+    expect(dayCards([...basics,event('review_passed',12)],at(13))[0]).toMatchObject({stage:'review',blocked:'check_failed'});
+    const rerun=[...basics,event('check_started',12),event('check_passed',13)];
+    expect(dayCards(rerun,at(14))[0]).toMatchObject({stage:'review',blocked:'review_returned',since:at(11)});
+    expect(dayCards([...rerun,event('review_passed',14)],at(15))[0]).toMatchObject({stage:'review',blocked:null});
+  });
+
   test('a failed check keeps the card in test until a new commit arrives', async () => {
     const day = await read([pull(1, {
       mergedAt: at(13), closedAt: at(13),
@@ -69,14 +108,47 @@ describe('rh board day', () => {
     expect(day.events.some(event => event.kind === 'work_started')).toBe(false);
   });
 
-  test('a worker start counts only for the one pull request that closes its issue', async () => {
-    const launches = [launch(at(8), { issues: [7] }), launch(at(11), { pr: 1 })];
+  test('a worker start counts only for its explicitly bound pull request', async () => {
+    const launches = [launch(at(8), { kind: 'worker', issues: [7], pr: 1 }), launch(at(11), { pr: 1 })];
     const one = await read([pull(1)], { launches });
-    expect(one.events.filter(event => event.source_ref.startsWith('launch:')).map(event => [event.kind, event.at, event.detail]))
-      .toEqual([['work_started', at(8), 'opus'], ['review_started', at(11), 'opus']]);
+    expect(one.events.filter(event => event.kind === 'work_started' || event.kind === 'review_started').map(event => [event.kind, event.at, event.detail]))
+      .toEqual([['work_started', at(8), 'codex'], ['review_started', at(11), 'opus']]);
     expect(card(one, 1, at(8, 30))).toMatchObject({ stage: 'build', since: at(8) });
     const two = await read([pull(1), pull(2)], { launches });
-    expect(two.events.some(event => event.kind === 'work_started')).toBe(false);
+    expect(two.events.filter(event => event.kind === 'work_started').map(event => event.pull_request)).toEqual([1]);
+    const unlinked = await read([pull(2)], { launches: [launch(at(8), { kind: 'worker', issues: [7] })] });
+    // Another PR closing issue 7 may be outside this day. A unique visible
+    // PR is not proof the local start belongs to it.
+    expect(unlinked.events.some(event => event.kind === 'work_started')).toBe(false);
+  });
+
+  test('only usable worker evidence clears the missing writer indication', async () => {
+    const absent = await read([pull(1)], {launches:[launch(at(8),{kind:'worker',issues:[7]}),launch(at(9),{pr:1})]});
+    expect(absent.missing).toContainEqual({source:'writers',pull_request:null,reason:'no_record'});
+    const previous = new Date(2026,11,31,23,0).toISOString();
+    const earlier = await read([pull(1,{createdAt:previous})], {launches:[launch(previous,{kind:'worker',issues:[7],pr:1})]});
+    expect(earlier.events.some(event=>event.kind==='work_started')).toBe(true);
+    expect(earlier.missing).not.toContainEqual({source:'writers',pull_request:null,reason:'no_record'});
+  });
+
+  test('placement, duplicate receipts and ambiguous explicit PRs never fabricate worker starts', async () => {
+    const starts=[
+      launch(at(8),{kind:'placement',issues:[7,8]}),
+      launch(at(8,5),{kind:'worker',issues:[7],pr:1}),
+      launch(at(8,5),{kind:'worker',issues:[7],pr:1}),
+      launch(at(8,6),{kind:'worker',issues:[8],pr:1,receipt:'sha256:'+'d'.repeat(64)}),
+    ];
+    const day=await read([pull(1),pull(2,{closingIssuesReferences:{nodes:[{number:8}]}})],{launches:starts});
+    expect(day.events.filter(event=>event.kind==='work_started').map(event=>event.pull_request)).toEqual([1]);
+    expect(day.events.some(event=>event.kind==='review_started')).toBe(false);
+    const placement=await read([pull(1)],{launches:[starts[0]]});
+    expect(placement.events.some(event=>event.kind==='work_started')).toBe(false);
+    expect(placement.missing).toContainEqual({source:'writers',pull_request:null,reason:'no_record'});
+    const conflict=await read([pull(1)],{launches:[starts[1],launch(at(8,7),{kind:'worker',issues:[7],pr:1})]});
+    expect(conflict.events.some(event=>event.kind==='work_started')).toBe(false);
+    const conflictingRuntime={...starts[1],start_receipt:{id:starts[1]!.start_receipt!.id,runtime:'pi'}};
+    const runtimeConflict=await read([pull(1)],{launches:[starts[1],conflictingRuntime]});
+    expect(runtimeConflict.events.some(event=>event.kind==='work_started')).toBe(false);
   });
 
   test('coverage counts the separate list of merges and needs a recorded start', async () => {
@@ -85,7 +157,7 @@ describe('rh board day', () => {
       commits: connection([commit(oid, at(10), [run(number, 'SUCCESS', at(10), at(11))])]),
     });
     const pulls = [done(1, 7, A), done(2, 8, B)];
-    const launches = [launch(at(8), { issues: [7] })];
+    const launches = [launch(at(8), { kind: 'worker', issues: [7], pr: 1 })];
     expect((await read(pulls, { launches, merged: [3, [1, 2, 3]] })).coverage)
       .toEqual({ status: 'measured', merged: 3, github_facts: 2, work_start: 1, complete: 1 });
     expect((await read(pulls, { merged: [101, [1, 2]] })).coverage).toEqual({ status: 'unmeasurable', reason: 'truncated' });

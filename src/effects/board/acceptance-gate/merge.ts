@@ -16,6 +16,7 @@ import { readRepositoryId } from '../github-reads';
 export interface BoardMergeInput extends BoardCollectInput {
   /** The pull request to merge; null takes the first eligible one in plan merge order. */
   readonly pr: number | null;
+  readonly expected_head_sha?:string;
   /** Merge every eligible pull request in plan merge order after one board read. */
   readonly all?: boolean;
   /** Decide only: no merge request. */
@@ -208,6 +209,9 @@ function runBoardMergeAll(input: BoardMergeInput, board: BoardV1): BoardMergeRes
 export async function runBoardMerge(input: BoardMergeInput): Promise<BoardMergeResultV1> {
   if (input.all === true && input.pr !== null) throw new BoardCollectError('--all cannot be combined with --pr');
   const board = input.board ?? await collectBoard(input);
+  if(input.expected_head_sha!==undefined&&(input.pr===null||input.all===true||!/^[0-9a-f]{40}$/u.test(input.expected_head_sha)
+    ||board.pull_requests.find(pr=>pr.number===input.pr)?.head_sha!==input.expected_head_sha))
+    throw new BoardCollectError('The exact requested PR head changed; nothing was merged.');
   if (input.all === true) return runBoardMergeAll(input, board);
   const { decisions, pr } = selectBoardMerge(board, input.pr);
   if (pr === null) return { repository: board.repository, decisions, target: null, merge: null, exit_code: 4 };

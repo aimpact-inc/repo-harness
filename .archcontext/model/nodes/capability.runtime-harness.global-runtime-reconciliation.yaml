@@ -16,6 +16,7 @@ responsibilities:
   - "Own the release gates, the package manifest and the runtime evidence receipt."
 source:
   include:
+    - scripts/build-oar-process-bundle.ts
     - package.json
     - bun.lock
     - scripts/check-managed-runtime.ts

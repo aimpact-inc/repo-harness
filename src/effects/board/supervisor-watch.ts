@@ -60,7 +60,7 @@ export async function selectSupervisorWatch(
   if (deliver) readAutopilotStateIfGitRepo(repoRoot);
   const repositoryId = await readLocalRepositoryIdAsync({ repo_root: repoRoot, env, signal }, url => githubRemoteRepository(url) !== null);
   if (repositoryId === null) throw new AttentionWatchError('Supervisor checkout has no GitHub remote');
-  return { repoRoot, repositoryId, parent, deliver, review };
+  return { repoRoot, repositoryId, registrationId:entry.id, parent, deliver, review };
 }
 
 /** The local terminal checks before key access. The daemon checks again before scheduling. */

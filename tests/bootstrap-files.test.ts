@@ -73,6 +73,11 @@ describe("Bootstrap Script Contracts", () => {
     expect(evaluator).toContain("disposable clone/worktree");
     expect(evaluator).toContain("Workspace-write is disposable-only");
     const routing = read("docs/reference-configs/agentic-development-flow.md");
+    expect(routing).toContain("For a configured logical PM in normal mode, evidence and risk determine whether to request independent review and what to propose to the owner.");
+    expect(routing).toContain("The owner explicitly decides whether to merge the exact head through native publication; neither a typed turn nor an observed continuation grants a PM merge tool.");
+    expect(routing).toContain("Native acceptance evidence, required checks, holds, permissions and outstanding review findings still apply. Never fabricate an independent PASS or infer worker reclamation from a merge.");
+    expect(routing).toContain("Night Shift is off by default and not yet implemented:");
+    expect(routing).toContain("The security bar is I1 (no user key, token or credential leaks) and I2 (no deletion or overwrite of a user file without authorization).");
     expect(routing).toContain("Use independent review for large changes, I1/I2 paths or model uncertainty");
     expect(routing).toContain("A model family is not a per-PR merge condition");
   });
@@ -148,7 +153,8 @@ describe("Bootstrap Script Contracts", () => {
     expect(pkg.bin.rh).toBe("src/cli/index.ts");
     expect(pkg.bin["repo-harness-hook"]).toBe("dist/hook-entry.js");
     expect(pkg.files).toContain("assets/");
-    expect(pkg.files.filter((file: string) => file.startsWith("docs/reference-configs/"))).toHaveLength(24);
+    expect(pkg.files.filter((file: string) => file.startsWith("docs/reference-configs/"))).toHaveLength(25);
+    expect(pkg.files).toContain("docs/reference-configs/legacy-pm-recovery.md");
     const version = spawnSync(process.execPath, [pkg.bin.rh, "--version"], { cwd: ROOT, encoding: "utf8" });
     expect(version.status, version.stderr).toBe(0);
     expect(version.stdout.trim()).toBe(pkg.version);

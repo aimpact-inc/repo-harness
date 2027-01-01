@@ -1,4 +1,4 @@
-/** Stop reports notices and seat reset advisories; it never grants publication permission. */
+/** Stop reports WorkerMeter advisories; it never grants publication permission. */
 import { createHash } from 'crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { join, relative } from 'path';
@@ -8,22 +8,16 @@ import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
 import { A12_NO_PR_MS } from '../../core/board/attention-constants';
 import {
-  isSeatResetRequestExpired, seatResetDirectory, seatResetIdentity, workerMeterDirectory, workerMeterIdentity,
-  seatResetTranscriptBytes, type InteractiveResetHost, type ResetSeat, type SeatResetIdentity, type WorkerMeterIdentity,
+  workerMeterDirectory, workerMeterIdentity,
+  seatResetTranscriptBytes, type WorkerMeterIdentity,
 } from '../../core/board/seats-dispatch/seat-reset';
 import type { WorkerSeatId } from '../../core/board/seats-settings';
-import {
-  readSeatSession, readTranscriptBytes, seatResetRequestState, writeSeatResetRequest,
-  type SeatSessionRecord,
-} from '../../effects/board/seats-dispatch/seat-reset';
-import { hasLiveSeatResetClaimLock, readRequest } from '../../effects/board/seats-dispatch/seat-reset-store';
+import { readTranscriptBytes } from "../../effects/board/seats-dispatch/seat-reset-store";
 
 const MIB = 1024 * 1024;
 
-/** Soft watermark for one non-blocking context-meter advisory: half the host reset bound (16 MiB, 2 MiB on Antigravity). */
-export const seatResetSoftWarnBytes = (host: InteractiveResetHost): number => Math.floor(seatResetTranscriptBytes(host) / 2);
-/** The WorkerMeter transcript watermark (16 MiB); worker seats do not reset. */
-export const SEAT_RESET_SOFT_WARN_BYTES = seatResetSoftWarnBytes('claude');
+/** WorkerMeter transcript watermark (16 MiB); workers do not reset. */
+export const SEAT_RESET_SOFT_WARN_BYTES = Math.floor(seatResetTranscriptBytes("claude") / 2);
 
 /** Single-authority WorkerMeter soft elapsed threshold (half of the A12 no-PR ceiling = 60 min). */
 export const WORKER_METER_ELAPSED_MS = Math.floor(A12_NO_PR_MS / 2);
@@ -57,7 +51,7 @@ export function isAntigravityChildConversation(payload: HookPayload, sessionId =
 }
 
 /**
- * Stop reports seat reset and worker meter notices.
+ * Stop reports worker meter notices.
  */
 export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
   const env = opts.env ?? process.env;
@@ -78,9 +72,6 @@ export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
   const { handoff } = HOST_ADAPTERS[opts.identity.host].capabilities;
   if (!handoff) return { exitCode: 0, stdout: '', stderr: '' };
   const relaunch = handoff === 'relaunch';
-  if (seatResetIdentity(env) !== null) {
-    return renderNotices(seatReset(opts.payload, env, now, relaunch, opts.identity.host, opts.identity.sessionId));
-  }
   const worker = workerMeterIdentity(env);
   if (worker !== null) {
     const meter = workerMeter(worker, opts.payload, env, now, relaunch, opts.identity.sessionId);
@@ -167,45 +158,6 @@ function readSoftWarnMarkerAt(directory: string, path: string): SoftWarnMarker |
   return parseSoftWarnMarker(path);
 }
 
-/** Match session.json only when it belongs to this Stop's own transcript and session. */
-function matchingSegmentSession(
-  identity: SeatResetIdentity,
-  transcript: string,
-  sessionId: string | null,
-): SeatSessionRecord | null {
-  const session = readSeatSession(identity);
-  if (session === null || session.transcriptPath !== transcript) return null;
-  if (sessionId !== null && sessionId !== '' && session.sessionId !== null && session.sessionId !== '' && session.sessionId !== sessionId) {
-    return null;
-  }
-  return session;
-}
-
-function isMarkerActiveForSegment(
-  identity: SeatResetIdentity,
-  marker: SoftWarnMarker,
-  transcript: string,
-  sessionId: string | null,
-): boolean {
-  if (marker.transcript_path !== transcript) return false;
-  if (sessionId !== null && sessionId !== '' && marker.session_id !== null && marker.session_id !== '' && marker.session_id !== sessionId) {
-    return false;
-  }
-  const session = matchingSegmentSession(identity, transcript, sessionId);
-  if (session !== null) {
-    const reference = marker.session_started_at ?? marker.warned_at;
-    if (Date.parse(session.startedAt) > Date.parse(reference)) return false;
-  }
-  return true;
-}
-
-/** True when the soft-watermark advisory was already recorded in the active segment for this transcript and session. */
-function softWarnRecordedForSegment(identity: SeatResetIdentity, transcript: string, sessionId: string | null): boolean {
-  const directory = seatResetDirectory(identity);
-  const marker = readSoftWarnMarkerAt(directory, softWarnMarkerPath(directory, transcript, sessionId));
-  return marker !== null && isMarkerActiveForSegment(identity, marker, transcript, sessionId);
-}
-
 function validWorkerStartedAtMs(startedAtMs: number | null): number | null {
   if (startedAtMs === null) return null;
   return Number.isFinite(new Date(startedAtMs).getTime()) ? startedAtMs : null;
@@ -245,27 +197,6 @@ function writeSoftWarnMarkerAt(directory: string, path: string, record: SoftWarn
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
-}
-
-function recordSoftWarnMarker(
-  identity: SeatResetIdentity,
-  transcript: string,
-  sessionId: string | null,
-  now: Date,
-  options: { readonly pendingAdvisory: string | null },
-): void {
-  const session = matchingSegmentSession(identity, transcript, sessionId);
-  const directory = seatResetDirectory(identity);
-  const path = softWarnMarkerPath(directory, transcript, sessionId);
-  const record: SoftWarnMarker = {
-    transcript_path: transcript,
-    warned_at: now.toISOString(),
-    session_started_at: session?.startedAt ?? null,
-    session_id: sessionId || null,
-    delivered_at: options.pendingAdvisory === null ? now.toISOString() : null,
-    pending_advisory: options.pendingAdvisory,
-  };
-  writeSoftWarnMarkerAt(directory, path, record);
 }
 
 function findPendingAntigravityMarkerInDirectory(
@@ -324,26 +255,6 @@ export function consumeAntigravitySoftWarnAdvisory(
   if (isAntigravityChildConversation(context.payload, sessionId ?? '')) return { exitCode: 0 };
   try {
     const transcript = payloadString(context.payload, 'transcript_path');
-    const resetIdentity = seatResetIdentity(context.env);
-    if (resetIdentity !== null) {
-      const directory = seatResetDirectory(resetIdentity);
-      const found = findPendingAntigravityMarkerInDirectory(
-        directory,
-        transcript,
-        sessionId,
-        (marker, scope) => isMarkerActiveForSegment(resetIdentity, marker, scope, sessionId),
-      );
-      if (found === null) return { exitCode: 0 };
-      const { state } = seatResetRequestState(resetIdentity, found.marker.transcript_path);
-      if (state !== 'closed') return { exitCode: 0 };
-      const advisory = found.marker.pending_advisory!;
-      writeSoftWarnMarkerAt(directory, found.path, {
-        ...found.marker,
-        delivered_at: context.now.toISOString(),
-        pending_advisory: null,
-      });
-      return { exitCode: 0, additionalContext: advisory };
-    }
     const workerIdentity = workerMeterIdentity(context.env);
     if (workerIdentity === null) return { exitCode: 0 };
     const directory = workerMeterDirectory(workerIdentity.seat, workerIdentity.repository);
@@ -368,14 +279,6 @@ export function consumeAntigravitySoftWarnAdvisory(
     // Advisory delivery on PreInvocation must never block a turn.
     return { exitCode: 0 };
   }
-}
-
-function formatContextMeterAdvisory(seat: ResetSeat, transcriptBytes: number, host: InteractiveResetHost): string {
-  const hardResetMib = seatResetTranscriptBytes(host) / MIB;
-  const before = host === 'antigravity' ? 'Antigravity compacts it into a lossy summary' : 'prefix cache expires';
-  const roundedMib = Number((transcriptBytes / MIB).toFixed(1));
-  const transcriptMib = (roundedMib >= hardResetMib ? hardResetMib - 0.1 : roundedMib).toFixed(1);
-  return `[ContextMeter] seat=${seat} transcript_mib=${transcriptMib} hard_reset_mib=${hardResetMib.toFixed(1)} — consider a clean handoff reset at the next wave boundary before ${before}.`;
 }
 
 function workerMarkerScope(transcript: string, sessionId: string | null, startedAtMs: number | null): string | null {
@@ -455,53 +358,6 @@ function workerMeter(
     return { notices: [{ content: advisory }] };
   } catch {
     return { notices: [] };
-  }
-}
-
-/** True when the open request is past its lifetime and no live run holds it. A held restart can outlive its request. */
-function isOpenRequestExpired(identity: SeatResetIdentity, now: Date): boolean {
-  const request = readRequest(identity);
-  return request !== null && isSeatResetRequestExpired(Date.parse(request.requestedAt), now.getTime())
-    && !hasLiveSeatResetClaimLock(identity, request.requestedAt);
-}
-
-/**
- * At the host size bound, the orchestrator only records a restart request and its turn ends. A program outside the
- * hook restarts it.
- * From half the bound up to the bound, it emits one non-blocking ContextMeter advisory per session segment without
- * writing request.json. Claude and Pi deliver at Stop; Antigravity queues a pending advisory at Stop and
- * delivers it on the next foreground PreInvocation.
- */
-function seatReset(
-  payload: HookPayload,
-  env: NodeJS.ProcessEnv,
-  now: Date,
-  relaunch: boolean,
-  host: HookIdentity['host'],
-  identitySessionId: string | null,
-): readonly StopNotice[] {
-  const resetHost = host === 'codex' ? 'claude' : host;
-  try {
-    const identity = seatResetIdentity(env);
-    const transcript = payloadString(payload, 'transcript_path');
-    if (identity === null || transcript === '') return [];
-    const { state } = seatResetRequestState(identity, transcript);
-    if (state === 'open' && !isOpenRequestExpired(identity, now)) return [];
-    const sessionId = payloadString(payload, 'session_id') || identitySessionId || null;
-    const bytes = relaunch
-      ? readAntigravityTranscriptBytes(sessionId ?? '', transcript, env)
-      : readTranscriptBytes(transcript);
-    if (bytes === null) return [];
-    if (bytes >= seatResetTranscriptBytes(resetHost)) {
-      writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host: resetHost });
-      return [];
-    }
-    if (bytes < seatResetSoftWarnBytes(resetHost) || state !== 'closed' || softWarnRecordedForSegment(identity, transcript, sessionId)) return [];
-    const advisory = formatContextMeterAdvisory(identity.seat, bytes, resetHost);
-    recordSoftWarnMarker(identity, transcript, sessionId, now, { pendingAdvisory: relaunch ? advisory : null });
-    return [{ content: advisory }];
-  } catch (error) {
-    return relaunch ? [] : [{ systemMessage: `repo-harness: seat reset skipped: ${(error as Error).message}` }];
   }
 }
 

@@ -342,6 +342,8 @@ export interface AttentionWindowInput {
   readonly deliver: boolean;
   /** The same review path as `board review --parent <n>`, using the tick's locked board snapshot. */
   readonly review?: AttentionWindowReview;
+  /** A logical PM route owns new review decisions; existing review receipts can still be collected. */
+  readonly review_enabled?: () => boolean;
   /** The local receipt collector, retained across windows when --review is on. */
   readonly review_collect?: (board?: Pick<BoardV1, 'pull_requests'> | null) => AttentionReviewTick;
   /** Optional runtime executor for expired `owner_question` defaults (#3820), invoked only when `deliver` is true. */
@@ -499,7 +501,7 @@ async function collectWindowBoardAndReview(
     memory.failure = undefined;
     return collected;
   };
-  if (input.review === undefined) {
+  if (input.review === undefined || input.review_enabled?.() === false) {
     try {
       return { board: await collectOnce(), review_notices: [] };
     } catch (error) {
@@ -523,7 +525,7 @@ async function collectWindowBoardAndReview(
         collectError = error;
         throw error;
       }
-      const review_notices = await reviewWindow(observe => input.review!(observe, { board, lock }), log);
+      const review_notices = input.review_enabled?.() === false ? [] : await reviewWindow(observe => input.review!(observe, { board, lock }), log);
       return { board, review_notices };
     }, env);
   } catch (error) {

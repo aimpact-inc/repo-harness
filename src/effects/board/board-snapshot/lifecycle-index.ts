@@ -12,10 +12,12 @@ import { appendLineDurably } from '../../atomic-append';
 import { repoHarnessHome } from '../../repo-harness-home';
 import { readSegmentedLog } from '../../segmented-log';
 import { BoardCollectError } from '../collect-gh';
+import { isWorkerSeat, SEAT_RUNTIMES, type SeatRuntime } from '../../../core/board/seats-settings';
+import { canonicalize } from '../../../core/evidence/canonical-json';
 
 export const LIFECYCLE_EVENT_PROTOCOL = 'repo-harness.lifecycle-event/v1' as const;
 
-export type SeatLifecyclePhase = 'launch' | 'reset' | 'close';
+export type SeatLifecyclePhase = 'launch' | 'reset' | 'close' | 'started';
 export type FrictionCommand = 'publication_merge' | 'board_dispatch' | 'board_review';
 
 export interface SeatLifecycleEvent {
@@ -31,6 +33,8 @@ export interface SeatLifecycleEvent {
   readonly duration_ms: number | null;
   /** The local transcript of the session that the event ends. */
   readonly transcript_path: string | null;
+  /** Local factual receipt from one first native worker binding, never the session or terminal. */
+  readonly start_receipt?: { readonly id: string; readonly runtime: SeatRuntime };
 }
 
 export interface CliFrictionEvent {
@@ -73,7 +77,14 @@ function transcriptPath(value: string | null): boolean {
 export function sanitized(event: LifecycleEvent): boolean {
   switch (event.kind) {
     case 'seat.lifecycle':
-      return ['launch', 'reset', 'close'].includes(event.phase) && TOKEN.test(event.seat) && token(event.terminal) && event.issues.every(id) && id(event.pr)
+      if (event.phase === 'started') return event.start_receipt !== undefined
+        && /^sha256:[0-9a-f]{64}$/u.test(event.start_receipt.id) && SEAT_RUNTIMES.includes(event.start_receipt.runtime)
+        && isWorkerSeat(event.seat) && event.terminal === null && event.model === null
+        && event.duration_ms === null && event.transcript_path === null && event.issues.length <= 1
+        && event.issues.every(issue => id(issue) && issue !== null) && id(event.pr) && (event.issues.length === 1 || event.pr !== null)
+        && Object.keys(event.start_receipt).sort().join() === 'id,runtime'
+        && Object.keys(event).every(key=>['kind','phase','seat','terminal','issues','pr','model','duration_ms','transcript_path','start_receipt','protocol','repository_id','at'].includes(key));
+      return event.start_receipt === undefined && ['launch', 'reset', 'close'].includes(event.phase) && TOKEN.test(event.seat) && token(event.terminal) && event.issues.every(id) && id(event.pr)
         && token(event.model) && count(event.duration_ms) && transcriptPath(event.transcript_path);
     case 'cli.friction':
       return ['publication_merge', 'board_dispatch', 'board_review'].includes(event.command) && id(event.issue) && id(event.pr)
@@ -108,6 +119,33 @@ export function recordLifecycleEvents(repositoryId: () => number, events: readon
   } catch {
     // Telemetry never fails the primary command.
   }
+}
+
+/** The Supervisor calls this synchronously only after an exact first binding
+ * and its same foreground observation. A conflicting, malformed or uncertain
+ * receipt is not a second append; the original operation never replays. */
+export function recordVerifiedWorkerStart(repositoryId: number, event: SeatLifecycleEvent, env: NodeJS.ProcessEnv, now: Date): 'recorded' | 'existing' | 'unknown' {
+  if (!Number.isSafeInteger(repositoryId) || repositoryId < 1 || event.phase !== 'started' || !event.start_receipt) return 'unknown';
+  const matches = () => (readLifecycleIndex(repositoryId, env) ?? []).filter((candidate): candidate is IndexedEvent & SeatLifecycleEvent =>
+    candidate.kind === 'seat.lifecycle' && candidate.phase === 'started' && candidate.start_receipt?.id === event.start_receipt!.id);
+  // The old receipt time is authoritative. Never synthesize a replacement time on retry.
+  const same = (stored: IndexedEvent & SeatLifecycleEvent) => {
+    const { at: _at, ...value } = stored as IndexedEvent & SeatLifecycleEvent & { protocol?: string; repository_id?: number };
+    const { protocol: _protocol, repository_id: _repository, ...content } = value;
+    return canonicalize(content) === canonicalize(event);
+  };
+  try {
+    if (!sanitized(event)) return 'unknown';
+    const before = matches();
+    if (before.length > 0) return before.length === 1 && same(before[0]!) ? 'existing' : 'unknown';
+    const path = lifecycleIndexPath(repositoryId, env);
+    mkdirSync(join(repoHarnessHome(env),'lifecycle'),{recursive:true,mode:0o700});
+    // Do not use the advisory append wrapper here: failing fsync is an unknown outcome,
+    // not a durable positive start even if bytes can still be read in this process.
+    appendLineDurably(path,JSON.stringify({protocol:LIFECYCLE_EVENT_PROTOCOL,at:now.toISOString(),repository_id:repositoryId,...event}),0o600);
+    const after = matches();
+    return after.length === 1 && after[0]!.at === now.toISOString() && same(after[0]!) ? 'recorded' : 'unknown';
+  } catch { return 'unknown'; }
 }
 
 export type IndexedEvent = LifecycleEvent & { readonly at: string };

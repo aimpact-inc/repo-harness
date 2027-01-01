@@ -181,7 +181,9 @@ describe('hook-entry single-file bundle', () => {
     expect(pkg.files).toContain('dist/hook-entry.js');
     // All redirects are load-bearing: `npm pack --json` parses prepack's stdout
     // as part of its own JSON, so any build's chatter would break release tooling.
-    expect(pkg.scripts.prepack).toBe('bun run build:hook-bundle 1>&2');
+    expect(pkg.files).toContain('dist/oar-process.js');
+    expect(pkg.files).toContain('dist/oar-process-NOTICE.txt');
+    expect(pkg.scripts.prepack).toBe('bun run build:hook-bundle 1>&2 && bun run build:oar-process-bundle 1>&2');
     expect(pkg.scripts['build:hook-bundle']).toContain('--define REPO_HARNESS_SINGLE_FILE_BUNDLE=true');
     expect(readFileSync(join(ROOT, '.gitignore'), 'utf-8')).toMatch(/^dist\/$/m);
   });

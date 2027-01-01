@@ -1,6 +1,7 @@
+import { mailboxThreadId } from '../src/core/board/mailbox';
 import { describe, expect, test } from 'bun:test';
 import {
-  beginConversationRequest, buildOperatorConversation, conversationBinding, conversationReport, conversationSeatRef, conversationThreadId, createConversationView,
+  beginConversationRequest, buildOperatorConversation, conversationBinding, conversationReport, conversationSeatRef, createConversationView,
   CONVERSATION_MAX_BYTES, CONVERSATION_MAX_MESSAGES, decodeOperatorConversation, projectConversationMessages,
   selectConversationRepository, settleConversationRequest,
   type ConversationLogMessage, type ConversationMessageV1, type ConversationProjectionV1, type ConversationThreadV1, type OperatorConversationV1,
@@ -21,7 +22,7 @@ const said = (text: string) => project('claude', [{ type: 'assistant', message: 
 const partsOf = (projection: ConversationProjectionV1) => projection.messages.flatMap(message => 'parts' in message ? message.parts : []);
 
 const thread = (projection: ConversationProjectionV1, id = 'orchestrator', source: 'log' | 'pane' = 'log'): ConversationThreadV1 => ({
-  thread_id: conversationThreadId(REPOSITORY, id),
+  thread_id: mailboxThreadId(REPOSITORY, id),
   binding: conversationBinding({ repository_id: REPOSITORY, registration: 'r1', assignment_id: `assignment-${id}`, session_id: 'session' }),
   seat_ref: null, issue: id === 'orchestrator' ? null : 4358,
   host: 'claude', availability: { state: 'available', source }, ...projection,
@@ -349,8 +350,8 @@ describe('conversation page', () => {
     const order = (projection: ConversationProjectionV1) => projection.messages.map(message =>
       message.role === 'report' ? [message.thread_id, message.issue] : message.id);
     const [late, done, early] = [
-      [conversationThreadId(REPOSITORY, 'pr:9'), null], [conversationThreadId(REPOSITORY, 'issue:4352:docs'), 4352],
-      [conversationThreadId(REPOSITORY, 'issue:7'), 7],
+      [mailboxThreadId(REPOSITORY, 'pr:9'), null], [mailboxThreadId(REPOSITORY, 'issue:4352:docs'), 4352],
+      [mailboxThreadId(REPOSITORY, 'issue:7'), 7],
     ];
     const rows = [say(10, '#4352 is done, see issue:4352 and thread #7'), say(20, 'Next.'), say(25, 'Wait.')];
     const out = read(rows);

@@ -167,7 +167,7 @@ Dispatch reading: <per account> # orchestrator.md §7.1
 Prior claim: <comment URL>      # required on a handoff
 ```
 
-`issue claim` is seat-only. The coordinator posts it, including the claim of each dispatched worker (`author_association` is `OWNER`, `MEMBER`, or `COLLABORATOR`; anyone else's claim is a request). Missing required fields (`Status`, `Role`, `Agent`, `Branch`, `Scope`, `Not in scope`, plus `Runtime`/`Coordinator` for writers and `Prior claim` for handoffs) make a claim invalid: release with `Status: released` and repost cleanly.
+`issue claim` is for seat work and the configured logical project PM coordinator. The PM coordinator uses `Agent: project-pm, logical Bot (PM chat (rh app))` as a display marker instead of claiming a native session or Brain; current project registration and exact dispatch receipts still decide its authority. Worker claims retain the native seat/session fields. The coordinator posts each dispatched worker claim (`author_association` is `OWNER`, `MEMBER`, or `COLLABORATOR`; anyone else's claim is a request). Missing required fields (`Status`, `Role`, `Agent`, `Branch`, `Scope`, `Not in scope`, plus `Runtime`/`Coordinator` for writers and `Prior claim` for handoffs) make a claim invalid: release with `Status: released` and repost cleanly.
 
 ### issue claim status
 
@@ -399,11 +399,11 @@ Rounds: review rounds follow acceptor.md §2.2 (up to 3, round 3 is a focused fi
 Stop: <unlisted I1/I2/high-risk path, another worker's active files, genuine contract ambiguity, release>
 Worktree: /tmp/<repo>-wt-<issue>-<slug> on <type>/<issue>-<slug> from origin/main
 Model: <model>
-Report: rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body 'DONE <PR> <head>' --message-id <id> (omit --thread-id); questions: rh ask "<question>" --boundary <kind> --issue <n> (owner-only boundaries stay with the owner in the orchestrator pane)
+Report: rh mail send-pm --repository-id <repository_id> --purpose report --body 'DONE <PR> <head>' --message-id <id>; questions: rh ask "<question>" --boundary <kind> --issue <n> (owner-only boundaries stay with the owner in the orchestrator pane)
 Authority: implement, push the PR branch as soon as checks pass, open the PR, run your own fix rounds. No merge, no deletion outside the issue, no credentials.
 ```
 
-Choose `Report:` `--message-id <id>` before the first send and keep it. A `mail_recipient_relaunching` refusal stores no content. Keep the error and retry only that proved non-admission with the same ID, never an uncertain action. A timeout or unconfirmed failure can have stored the message: keep the explicit ID and error evidence, report the unknown outcome for reconciliation, do not resend it (also not under a new ID), and do not replay the action. A sender cannot query a sent message with `rh mail read`, even with the ID, because read is recipient only. The bound recipient orchestrator can use `rh mail read <message-id>` to verify uncertain ACK or `processed` and must not repeat the underlying work. A native `codex` worker reports only its local result's relative path and SHA-256 digest.
+Choose the `--message-id` before sending and keep it. A successful `send-pm` response is durable admission, not acceptance or completion; an unknown outcome retains its exact ID and evidence for reconciliation, never automatic replay. The assigned worker owns the authorized branch and PR, independent of the selected Brain or harness.
 
 Optional concise reminder when not in the issue:
 
