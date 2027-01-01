@@ -6,7 +6,7 @@ import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupSnapshotV3 } from "@rh/core/setup/types";
 import type { AgentsSettingsV2 } from "@rh/core/board/seats-dispatch/agents-settings";
-import { DEFAULT_SEATS_CONFIG, ROLE_SEAT_IDS, newWorkerSeat, type SeatsConfigV1, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
+import { DEFAULT_SEATS_CONFIG, CURRENT_ROLE_SEAT_IDS, currentSeatsConfig, newWorkerSeat, type SeatsConfigV1, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { SeatOverridesResponseV1 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import type { QuotaReport } from "@rh/core/board/seats-dispatch/quota";
 import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
@@ -182,7 +182,7 @@ const SAMPLE_AGENTS_SETTINGS: AgentsSettingsV2 = {
 };
 
 const ALL_SEAT_RANGES = Object.fromEntries(
-  ROLE_SEAT_IDS.map((id) => [
+  CURRENT_ROLE_SEAT_IDS.map((id) => [
     id,
     {
       models: [{ runtime: "claude" as const, model: "opus" }],
@@ -212,8 +212,8 @@ const SAMPLE_SEATS: SeatsConfigV1 = {
 const SAMPLE_SEATS_SETTINGS: SeatsSettingsV1 = {
   protocol: 1,
   kind: "operator_seats_settings",
-  config: { ...SAMPLE_SEATS, revision: "absent" },
-  defaults: DEFAULT_SEATS_CONFIG,
+  config: { ...currentSeatsConfig(SAMPLE_SEATS), revision: "absent" },
+  defaults: currentSeatsConfig(DEFAULT_SEATS_CONFIG),
   ranges: {
     runtimes: [
       { id: "claude", enabled: true, effort: true, fleet: true },
@@ -239,12 +239,7 @@ const SAMPLE_OVERRIDES: SeatOverridesResponseV1 = {
   config_revision: "absent",
   overrides: {
     reviewer: {runtime:"claude",model:"opus",effort:"high",authorized_at:"2026-12-04T09:00:00.000Z"},
-    orchestrator: {
-      runtime: "claude",
-      model: "opus",
-      effort: "high",
-      authorized_at: "2026-12-04T09:00:00.000Z",
-    },
+
   },
 };
 

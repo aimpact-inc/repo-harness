@@ -30,17 +30,17 @@ import {
   withSeatConfig,
   withWorkerHarness,
   type OptionalSeatId,
-  type RoleSeatId,
+  type CurrentRoleSeatId,
   type RouteEntryV1,
   type RoutingClass,
   type SeatConfigV1,
-  type SeatId,
+  type CurrentSeatId,
   type SeatModelV1,
   type SeatRoutingV1,
   type SeatRuntime,
   type SeatScaffoldSubAgent,
   type SeatTool,
-  type SeatsConfigV1,
+  type CurrentSeatsConfigV1,
   type SeatsSettingsRequestV1,
   type SeatsSettingsV1,
   type WorkerHarness,
@@ -65,7 +65,7 @@ const SEAT_OVERRIDES_REVOKE_PATH = "/api/v1/settings/seats/overrides/revoke";
 export type SeatsSettingsForm = SettingsForm<
   SeatsSettingsV1,
   SeatsSettingsV1["config"],
-  SeatsConfigV1,
+  CurrentSeatsConfigV1,
   SeatsSettingsRequestV1
 >;
 
@@ -144,8 +144,8 @@ export const postSeatOverrideRevoke = (
 
 const OVERRIDE_RETRY_SAME_REQUEST = new Set(["busy", "audit_unavailable"]);
 
-function withoutOverride(overrides: SeatOverridesV1, seat: RoleSeatId): SeatOverridesV1 {
-  const next: Partial<Record<RoleSeatId, NonNullable<SeatOverridesV1[RoleSeatId]>>> = {};
+function withoutOverride(overrides: SeatOverridesV1, seat: string): SeatOverridesV1 {
+  const next: Partial<Record<CurrentRoleSeatId, NonNullable<SeatOverridesV1[CurrentRoleSeatId]>>> = {};
   for (const id of seatOverrideIds(overrides)) {
     if (id !== seat && overrides[id] !== undefined) next[id] = overrides[id];
   }
@@ -274,12 +274,12 @@ export function createSeatOverridesController(
   return { view, saves, needsReload, authorize, revoke, reload };
 }
 
-export function seatsDraftOf(config: SeatsSettingsV1["config"]): SeatsConfigV1 {
+export function seatsDraftOf(config: SeatsSettingsV1["config"]): CurrentSeatsConfigV1 {
   const { revision: _revision, ...seats } = config;
   return seats;
 }
 
-const changedSectionFields = (base: SeatsConfigV1, draft: SeatsConfigV1): number =>
+const changedSectionFields = (base: CurrentSeatsConfigV1, draft: CurrentSeatsConfigV1): number =>
   ROUTING_KEYS.filter(
     (field) => JSON.stringify(base.routing[field]) !== JSON.stringify(draft.routing[field]),
   ).length +
@@ -288,14 +288,14 @@ const changedSectionFields = (base: SeatsConfigV1, draft: SeatsConfigV1): number
   ).length;
 
 /** The seats of both sections, so a worker seat that only one side has counts as a change. */
-export const seatIdsOf = (left: SeatsConfigV1, right: SeatsConfigV1): readonly SeatId[] => [
+export const seatIdsOf = (left: CurrentSeatsConfigV1, right: CurrentSeatsConfigV1): readonly CurrentSeatId[] => [
   ...new Set([...allSeatIds(left), ...allSeatIds(right)]),
 ];
 
-export const sameSeats = (left: SeatsConfigV1, right: SeatsConfigV1): boolean =>
+export const sameSeats = (left: CurrentSeatsConfigV1, right: CurrentSeatsConfigV1): boolean =>
   seatChanges(left, right) === 0;
 
-export function seatChanges(base: SeatsConfigV1, draft: SeatsConfigV1): number {
+export function seatChanges(base: CurrentSeatsConfigV1, draft: CurrentSeatsConfigV1): number {
   return seatIdsOf(base, draft).reduce((count, id) => {
     const before = getSeatConfig(base, id);
     const after = getSeatConfig(draft, id);
@@ -311,7 +311,7 @@ export function seatChanges(base: SeatsConfigV1, draft: SeatsConfigV1): number {
 const SEATS_SECTION: SettingsSection<
   SeatsSettingsV1,
   SeatsSettingsV1["config"],
-  SeatsConfigV1,
+  CurrentSeatsConfigV1,
   SeatsSettingsRequestV1
 > = {
   config: (settings) => settings.config,
@@ -343,17 +343,17 @@ const toggled = <T extends string>(items: readonly T[], item: T, on: boolean): r
   on ? (items.includes(item) ? items : [...items, item].sort()) : items.filter((v) => v !== item);
 
 const patch = (
-  draft: SeatsConfigV1,
-  seat: SeatId,
+  draft: CurrentSeatsConfigV1,
+  seat: CurrentSeatId,
   change: Partial<SeatConfigV1>,
-): SeatsConfigV1 => withSeatConfig(draft, seat, { ...getSeatConfig(draft, seat)!, ...change });
+): CurrentSeatsConfigV1 => withSeatConfig(draft, seat, { ...getSeatConfig(draft, seat)!, ...change });
 
 export function setSeatRuntime(
-  draft: SeatsConfigV1,
-  seat: RoleSeatId,
+  draft: CurrentSeatsConfigV1,
+  seat: CurrentRoleSeatId,
   runtime: SeatRuntime,
   ranges: SeatsSettingsV1["ranges"],
-): SeatsConfigV1 {
+): CurrentSeatsConfigV1 {
   const range = ranges.runtimes.find((entry) => entry.id === runtime)!;
   const current = getSeatConfig(draft, seat)!;
   if (current.runtime === runtime) return draft;
@@ -396,12 +396,12 @@ export function agyEffortMenu(
 }
 
 export function setSeatModel(
-  draft: SeatsConfigV1,
-  seat: RoleSeatId,
+  draft: CurrentSeatsConfigV1,
+  seat: CurrentRoleSeatId,
   model: string | null,
   agyModels: SeatsSettingsV1["ranges"]["agy_models"],
   recommendedEffort?: string,
-): SeatsConfigV1 {
+): CurrentSeatsConfigV1 {
   if (recommendedEffort !== undefined) return patch(draft, seat, { model, effort: recommendedEffort });
   const current = getSeatConfig(draft, seat)!;
   if (current.runtime !== "agy" || current.effort === null || current.model === model) {
@@ -414,32 +414,32 @@ export function setSeatModel(
 }
 
 export const setSeatAdvisorModel = (
-  draft: SeatsConfigV1,
-  seat: SeatId,
+  draft: CurrentSeatsConfigV1,
+  seat: CurrentSeatId,
   advisor_model: string | null,
-): SeatsConfigV1 => patch(draft, seat, { advisor_model });
+): CurrentSeatsConfigV1 => patch(draft, seat, { advisor_model });
 
 export const setSeatEffort = (
-  draft: SeatsConfigV1,
-  seat: RoleSeatId,
+  draft: CurrentSeatsConfigV1,
+  seat: CurrentRoleSeatId,
   effort: string | null,
-): SeatsConfigV1 => patch(draft, seat, { effort });
+): CurrentSeatsConfigV1 => patch(draft, seat, { effort });
 
 export const setSeatHarness = (
-  draft: SeatsConfigV1,
+  draft: CurrentSeatsConfigV1,
   seat: WorkerSeatId,
   harness: WorkerHarness | null,
-): SeatsConfigV1 => withSeatConfig(draft, seat, withWorkerHarness(draft.workers[seat]!, harness));
+): CurrentSeatsConfigV1 => withSeatConfig(draft, seat, withWorkerHarness(draft.workers[seat]!, harness));
 
 export const setSeatTool = (
-  draft: SeatsConfigV1,
-  seat: SeatId,
+  draft: CurrentSeatsConfigV1,
+  seat: CurrentSeatId,
   tool: SeatTool,
   on: boolean,
-): SeatsConfigV1 => patch(draft, seat, { tools: toggled(getSeatConfig(draft, seat)!.tools, tool, on) });
+): CurrentSeatsConfigV1 => patch(draft, seat, { tools: toggled(getSeatConfig(draft, seat)!.tools, tool, on) });
 
 export function agyToolLocked(
-  seat: SeatId,
+  seat: CurrentSeatId,
   tools: readonly SeatTool[],
   tool: SeatTool,
 ): boolean {
@@ -448,17 +448,17 @@ export function agyToolLocked(
 }
 
 export const setSeatRole = (
-  draft: SeatsConfigV1,
-  seat: SeatId,
+  draft: CurrentSeatsConfigV1,
+  seat: CurrentSeatId,
   role: string,
   on: boolean,
-): SeatsConfigV1 => patch(draft, seat, { fleet: toggled(getSeatConfig(draft, seat)!.fleet, role, on) });
+): CurrentSeatsConfigV1 => patch(draft, seat, { fleet: toggled(getSeatConfig(draft, seat)!.fleet, role, on) });
 
 export function setPiSubAgentModel(
-  draft: SeatsConfigV1,
+  draft: CurrentSeatsConfigV1,
   role: SeatScaffoldSubAgent,
   model: string,
-): SeatsConfigV1 {
+): CurrentSeatsConfigV1 {
   const { pi_sub_agent_models, ...seats } = draft;
   const models = { ...pi_sub_agent_models };
   if (model === "") delete models[role];
@@ -470,10 +470,10 @@ export const GATEKEEPER_FALLBACK_STARTER: SeatConfigV1 = DEFAULT_SEATS_CONFIG["g
 
 /** Turn an optional role seat or a worker seat on or off. A worker seat that is off leaves each list. */
 export function setOptionalSeat(
-  draft: SeatsConfigV1,
-  id: OptionalSeatId | WorkerSeatId,
+  draft: CurrentSeatsConfigV1,
+  id: Exclude<OptionalSeatId, "council"> | WorkerSeatId,
   seat: SeatConfigV1 | null,
-): SeatsConfigV1 {
+): CurrentSeatsConfigV1 {
   if (seat !== null) return withSeatConfig(draft, id, seat);
   const lists = Object.fromEntries(
     ROUTING_CLASSES.map((task) => [task, draft.routing[task].filter((entry) => entry.seat !== id)]),
@@ -487,11 +487,11 @@ export const byPriority = (entries: readonly RouteEntryV1[]): readonly RouteEntr
 
 /** Put a worker seat in a list at this priority, or take it out with null. */
 export function setPriority(
-  draft: SeatsConfigV1,
+  draft: CurrentSeatsConfigV1,
   task: RoutingClass,
   seat: WorkerSeatId,
   priority: number | null,
-): SeatsConfigV1 {
+): CurrentSeatsConfigV1 {
   const list = draft.routing[task];
   const next =
     priority === null
@@ -510,18 +510,18 @@ type RoutingValueField =
   | "codex_credit_floor";
 
 export const setRoutingValue = <Field extends RoutingValueField>(
-  draft: SeatsConfigV1,
+  draft: CurrentSeatsConfigV1,
   field: Field,
   value: SeatRoutingV1[Field],
-): SeatsConfigV1 => ({
+): CurrentSeatsConfigV1 => ({
   ...draft,
   routing: { ...draft.routing, [field]: value },
 });
 
 export const setExplorer = (
-  draft: SeatsConfigV1,
+  draft: CurrentSeatsConfigV1,
   change: Partial<SeatModelV1>,
-): SeatsConfigV1 => ({
+): CurrentSeatsConfigV1 => ({
   ...draft,
   routing: {
     ...draft.routing,

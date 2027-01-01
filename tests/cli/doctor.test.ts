@@ -664,8 +664,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 
       const refusedSeats = {
         ...DEFAULT_SEATS_CONFIG,
-        orchestrator: {
-          ...DEFAULT_SEATS_CONFIG.orchestrator,
+        gatekeeper: {
+          ...DEFAULT_SEATS_CONFIG.gatekeeper,
           runtime: 'pi' as const,
           model: 'magpie/auto/claude-opus-5-5',
         },
@@ -675,13 +675,13 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       const seatsResult = checkSeats(env);
       expect(seatsResult).toMatchObject({ id: 'seats', status: 'fail' });
       expect(seatsResult.detail).toContain('seats_config_invalid');
-      expect(seatsResult.detail).toContain('seats.orchestrator.model');
-      expect(seatsResult.detail).toContain('rh seats set orchestrator --runtime <runtime> --model <model>');
+      expect(seatsResult.detail).toContain('seats.gatekeeper.model');
+      expect(seatsResult.detail).toContain('rh seats set gatekeeper --runtime <runtime> --model <model>');
 
       const magpieResult = checkMagpie(1, env);
       expect(magpieResult).toMatchObject({ id: 'magpie', status: 'warn' });
       expect(magpieResult.detail).toContain('seats_config_invalid');
-      expect(magpieResult.detail).toContain('seats.orchestrator.model');
+      expect(magpieResult.detail).toContain('seats.gatekeeper.model');
       expect(magpieResult.detail).toContain('seats check');
       expect(magpieResult.detail).not.toContain('Cannot determine');
 
@@ -694,23 +694,13 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         expect(reportMagpie?.detail).not.toContain('Cannot determine');
       });
 
-      // Retained Pi orchestrator override on DEFAULT_SEATS_CONFIG passes the owner model check but its overlay omits edit: offer remove only.
-      fs.writeFileSync(configPath, JSON.stringify({
-        seats: DEFAULT_SEATS_CONFIG,
-        seat_overrides: {
-          orchestrator: {
-            runtime: 'pi',
-            model: 'magpie/auto/claude-opus-5-5',
-            effort: 'high',
-            authorized_at: '2026-12-07T00:00:00.000Z',
-          },
-        },
-      }));
-      const overrideResult = checkSeats(env);
-      expect(overrideResult).toMatchObject({ id: 'seats', status: 'fail' });
-      expect(overrideResult.detail).toContain('seat_tool_not_allowed');
-      expect(overrideResult.detail).toContain('remove seat_overrides.orchestrator from ~/.repo-harness/config.json');
-      expect(overrideResult.detail).not.toContain('Revoke the orchestrator override in Settings');
+      // Retired control grants no longer participate in active diagnostics or provider choice.
+      const historical = JSON.stringify({ seats: DEFAULT_SEATS_CONFIG, seat_overrides: {
+        orchestrator: { runtime: 'pi', model: 'magpie/auto/claude-opus-5-5', effort: 'high', authorized_at: '2026-12-07T00:00:00.000Z' },
+      } });
+      fs.writeFileSync(configPath, historical);
+      expect(checkSeats(env)).toMatchObject({ id: 'seats', status: 'ok' });
+      expect(fs.readFileSync(configPath, 'utf8')).toBe(historical);
 
       // A stored override of a worker seat needs the one-shot migration.
       fs.writeFileSync(configPath, JSON.stringify({
@@ -740,7 +730,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       fs.writeFileSync(configPath, JSON.stringify({
         seats: DEFAULT_SEATS_CONFIG,
         seat_overrides: {
-          orchestrator: {
+          gatekeeper: {
             runtime: 'agy',
             model: 'BAD MODEL',
             effort: null,
@@ -751,10 +741,10 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       const badAgyOverride = checkSeats(env);
       expect(badAgyOverride).toMatchObject({ id: 'seats', status: 'fail' });
       expect(badAgyOverride.detail).toContain('seat_model_invalid');
-      expect(badAgyOverride.detail).toContain('seat_overrides.orchestrator.model');
-      expect(badAgyOverride.detail).toContain('remove seat_overrides.orchestrator from ~/.repo-harness/config.json');
-      expect(badAgyOverride.detail).not.toContain('seats.orchestrator.model');
-      expect(badAgyOverride.detail).not.toContain('Revoke the orchestrator override in Settings');
+      expect(badAgyOverride.detail).toContain('seat_overrides.gatekeeper.model');
+      expect(badAgyOverride.detail).toContain('remove seat_overrides.gatekeeper from ~/.repo-harness/config.json');
+      expect(badAgyOverride.detail).not.toContain('seats.gatekeeper.model');
+      expect(badAgyOverride.detail).not.toContain('Revoke the gatekeeper override in Settings');
 
       // A seats entry that the editing decoder also rejects does not offer `rh seats set`.
       const badRoute = { runtime: 'agy', model: 'BAD MODEL', effort: null } as const;
