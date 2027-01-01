@@ -30,7 +30,7 @@ export function measureBoard(board: DirectionBoard, path: readonly string[]): Bo
   const parents = new Set(board.entries.map((entry) => entry.parent));
   return {
     box: (id, depth) => {
-      if (id === GOAL && path.length >= DEEP) return { width: SMALL_GOAL, height: 2 * PADDING_Y + LINE };
+      if (id === GOAL && path.length >= DEEP) return { width: SMALL_GOAL, height: 2 * PADDING_Y + SMALL_LINE + LINE };
       const width = WIDTHS[Math.min(depth, WIDTHS.length - 1)]!;
       if (id === GOAL) return { width, height: 2 * PADDING_Y + SMALL_LINE + linesOf(board.goal.sentence, width) * LINE };
       const entry = entries.get(id)!;

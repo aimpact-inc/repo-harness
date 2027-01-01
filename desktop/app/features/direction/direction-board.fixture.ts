@@ -64,3 +64,10 @@ export const STEERED_TEXT = [
   ["- **P8** [Decided · Owner]", "- **P8** [Decided · PM]"],
   ["then reports.", "then reports; replaces the owner's choice: Ask first."],
 ].reduce((text, [from, to]) => text.replace(from!, to!), BOARD_TEXT);
+
+/** The same board with the work and the replaced choice in M2, on the other side of the goal than the deep branch of M1. */
+export const AWAY_TEXT = [
+  ["## Open & Disputed v2", "**Now** P14\n\n## Open & Disputed v2"],
+  ["- **P13** [Decided · Owner]", "- **P13** [Decided · PM]"],
+  ["queues notices.", "queues notices; replaces the owner's choice: Send at once."],
+].reduce((text, [from, to]) => text.replace(from!, to!), BOARD_TEXT);

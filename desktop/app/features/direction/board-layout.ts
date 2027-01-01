@@ -83,6 +83,10 @@ export function shownAt(board: DirectionBoard, open: readonly string[], ids: Ite
   }));
 }
 
+/** As `shownAt`, among the boxes in view. The goal leads back to the side that is away, so it carries the marks of that side. */
+export const markedBoxes = ({ board, boxes, open }: Pick<PlacedBoard, "boxes"> & { readonly board: DirectionBoard; readonly open: readonly string[] }, ids: Iterable<string>): ReadonlySet<string> =>
+  new Set([...shownAt(board, open, ids)].map((id) => (boxes.has(id) ? id : GOAL)));
+
 /** The entries that the owner has to judge: first the own choices that the PM replaced, then what nobody has proven. */
 export const entriesToCheck = ({ entries }: DirectionBoard): readonly BoardEntry[] =>
   [...entries.filter((entry) => entry.replacesOwner), ...entries.filter((entry) => entry.standing === "assumed")];

@@ -148,6 +148,9 @@ describe("direction board text", () => {
       ["P14", "Manual trial", null],
     ]);
     expect(boardChanges(now, old).order).toBe("");
+    const moved = read(["## Open & Disputed v2", "**Now** M1, P14\n\n## Open & Disputed v2"]);
+    expect([boardChanges(old, moved).now, boardChanges(moved, old).now, boardChanges(moved, moved).now]).toEqual(["", "M1, P14", null]);
+    expect(hasChanges(boardChanges(old, moved))).toBe(true);
   });
 
   test("names where the board's own graph differs from the text", () => {
@@ -281,6 +284,22 @@ describe("Desktop direction board", () => {
     expect(app.shows("id:direction-mark-M1")).toBe(false);
     expect(app.texts().join("\n")).toContain("Now · P8 · Decided · PM");
     await app.waitFor("id:pm-quote-P8");
+  });
+
+  test("keeps the marks of the side that a deep branch hides on the goal, which leads back to them", async () => {
+    const app = await openBoard();
+    await app.press("id:fixture-away");
+    await app.waitFor("id:direction-mark-M2");
+    expect(app.shows("id:direction-mark-G")).toBe(false);
+    await app.press("id:direction-canvas-node-M1");
+    await app.press("id:direction-canvas-node-P2");
+    await app.waitFor("id:direction-mark-G");
+    expect(app.shows("id:direction-canvas-node-M2")).toBe(false);
+    expect(app.texts()).toContain("Now");
+    await app.press("id:direction-canvas-node-G");
+    await app.waitFor("id:direction-mark-M2");
+    expect(app.shows("id:direction-mark-G")).toBe(false);
+    expect(app.texts()).toContain("Now");
   });
 
   test("keeps the text readable when the graph cannot be drawn, and reports a graph that differs", async () => {

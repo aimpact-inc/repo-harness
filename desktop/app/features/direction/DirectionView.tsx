@@ -35,7 +35,7 @@ import { createFeatureTree, fetchFeatureTree, type FeatureTreeRead, type Feature
 import { FeatureTotals, FeatureTreeView } from "../feature-tree/FeatureTreeView";
 import { GOAL_BOX } from "../feature-tree/tree-layout";
 import { boardChanges, hasChanges, readSeen, writeSeen, type BoardChanges, type EntryChange } from "./board-changes";
-import { entriesToCheck, layoutBoard, looseEntries, openedAt, pathTo, shownAt, type PlacedBoard, type Sides } from "./board-layout";
+import { entriesToCheck, layoutBoard, looseEntries, markedBoxes, openedAt, pathTo, type PlacedBoard, type Sides } from "./board-layout";
 import { DOT_LINE, dotSize, hasHead, measureBoard } from "./board-measure";
 import { CHAT_WIDTH, readChatWidth, readSides, writeChatWidth, writeSides } from "./board-sides";
 import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
@@ -103,7 +103,7 @@ function NodeBox(props: {
   const mark = () => props.replaced || props.changedBelow || (props.changed && first());
   const head = () => {
     const own = entry();
-    if (own === null) return props.small ? null : t("direction.goal");
+    if (own === null) return !props.small ? t("direction.goal") : props.now ? t("direction.now") : null;
     if (!hasHead(own, props.node.depth, props.now)) return null;
     const words = first() && own.standing === "decided" ? [] : [headOf(own, props.changed)];
     return [...(props.now ? [t("direction.now")] : []), ...words].join(" · ");
@@ -197,14 +197,17 @@ function BoardCanvas(props: {
     ];
   });
   const marks = computed(() => {
-    const { board, open } = props.drawing;
+    const { board } = props.drawing;
     return {
-      now: shownAt(board, open, board.now),
-      replaced: shownAt(board, open, board.entries.flatMap((entry) => (entry.replacesOwner ? [entry.id] : []))),
+      now: markedBoxes(props.drawing, board.now),
+      replaced: markedBoxes(props.drawing, board.entries.flatMap((entry) => (entry.replacesOwner ? [entry.id] : []))),
     };
   });
   /** The boxes above a change, so that a closed branch still says that something in it changed. */
-  const hidden = computed(() => new Set([...props.changed].flatMap((id) => pathTo(props.drawing.board, id).slice(0, -1))));
+  const hidden = computed(() => new Set([
+    ...[...props.changed].flatMap((id) => pathTo(props.drawing.board, id).slice(0, -1)),
+    ...(markedBoxes(props.drawing, props.changed).has(GOAL) ? [GOAL] : []),
+  ]));
   const edges = computed(() => {
     const assumed = new Set(props.drawing.board.entries.filter((entry) => entry.standing === "assumed").map((entry) => entry.id));
     return props.drawing.edges.map((edge): Connection => ({
@@ -293,7 +296,7 @@ function Changes(props: {
   const known = () => (props.changes === "unknown" ? null : props.changes);
   const count = () => {
     const own = known();
-    return own === null ? 0 : own.entries.length + (own.goal === null ? 0 : 1) + (own.order === null ? 0 : 1);
+    return own === null ? 0 : own.entries.length + (own.goal === null ? 0 : 1) + (own.order === null ? 0 : 1) + (own.now === null ? 0 : 1);
   };
   const seen = () => {
     open.set(false);
@@ -333,6 +336,10 @@ function Changes(props: {
               <If when={own().order !== null}>
                 <Text class="text-sm text-foreground">{t("direction.changes.order")}</Text>
                 <Before text={own().order!} />
+              </If>
+              <If when={own().now !== null}>
+                <Text class="text-sm text-foreground">{t("direction.changes.now")}</Text>
+                <Before text={own().now!} />
               </If>
               <Each of={own().entries} key={(change) => change.id}>
                 {(change) => (
