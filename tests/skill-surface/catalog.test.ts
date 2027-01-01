@@ -377,19 +377,9 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
   });
 });
 
-// SSD-06 migration note (per plan Ruling R5): evals/skill-routing/discovery-baseline.json
-// is untouchable historical pre-cutover evidence -- it intentionally continues
-// to describe the PRE-cutover 19-facade/2-provider-skill world. The live
-// manifest.json now describes the POST-cutover target world, so comparing
-// live selector output against that frozen baseline would fail by design
-// (the whole point of the cutover is that they diverge). This describe block
-// therefore no longer reads discovery-baseline.json at all; every assertion
-// below pins the plan's target discovery matrix directly
-// (plans/plan-20260715-1140-skill-surface-discovery-convergence.md, "Target
-// discovery matrix"). discovery-baseline.json's own historical parity is
-// separately preserved as an internal-consistency check in
-// tests/skill-routing-eval.test.ts (baseline vs. its own recorded inventory,
-// not the live filesystem).
+// The live post-cutover manifest is authoritative. Historical SSD-01 routing and
+// discovery evidence remain in Git at eeb3a3ecdd6ce96a635db84942cdbca6a0591099.
+// Historical provider results are not current acceptance evidence.
 describe("skill-surface catalog: target post-cutover discovery matrix", () => {
   const catalogSource = readFileSync(MANIFEST_PATH, "utf-8");
   const resolution = parseSkillSurfaceCatalog(catalogSource, { declared: true });

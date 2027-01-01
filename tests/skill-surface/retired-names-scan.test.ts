@@ -60,14 +60,6 @@ const FILE_ALLOWLIST: Record<string, string> = {
   // every retired package and its replacement (plan-required content).
   "assets/skill-commands/manifest.json":
     "retiredPackages[] migration-diagnostics array (plan-required)",
-  // R5: untouchable historical pre-cutover evidence.
-  "evals/skill-routing/discovery-baseline.json":
-    "frozen pre-cutover discovery baseline (plan Ruling R5)",
-  // Frozen SSD-01 routing evaluation corpus and schema.
-  "evals/skill-routing/routing-corpus.json":
-    "frozen SSD-01 routing corpus referencing pre-retirement canonical routes",
-  "evals/skill-routing/routing-corpus.schema.json":
-    "frozen SSD-01 routing corpus schema matching discovery-baseline.json",
   // This module doc's own migration-metadata paragraph, documenting the
   // retiredPackages[] mapping for human readers (same justification as the
   // manifest entry above).
