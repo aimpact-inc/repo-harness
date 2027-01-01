@@ -1,4 +1,3 @@
-import { readFileSync } from 'fs';
 import { basename } from 'path';
 import { parseIssueRef, type IssueRefV1 } from '../../../core/board/github-repository';
 import { type BoardV1, bodyLinks } from '../../../core/board/board-contract';
@@ -8,7 +7,7 @@ import { readRepositoryId } from '../../../effects/board/github-reads';
 import { readParent } from '../../../effects/board/collect-parent';
 import { readPullRequests } from '../../../effects/board/board-snapshot/collect-pull-requests';
 import type { DependencyMigrationResultV1 } from '../../../effects/board/board-snapshot/dependency-migration';
-import { LIFECYCLE_EVENT_PROTOCOL, lifecycleIndexPath, sanitized, type CliFrictionEvent, type LifecycleEvent } from '../../../effects/board/board-snapshot/lifecycle-index';
+import { lifecycleIndexPath, readLifecycleIndex, type CliFrictionEvent, type IndexedEvent, type LifecycleEvent } from '../../../effects/board/board-snapshot/lifecycle-index';
 import { linkedPullRequests } from '../../../core/board/board-snapshot/board';
 import { projectBoardRetro, type RetroEventV1, type RetroPullRequestInputV1 } from '../../../core/board/acceptance-gate/retro';
 import type { BoardPullRequestReadV1 } from '../../../core/board/source';
@@ -56,31 +55,6 @@ export function closeoutEvents(result: BoardCloseoutV1): LifecycleEvent[] {
   return [...closed, ...hooks];
 }
 
-type IndexedEvent = LifecycleEvent & { readonly at: string };
-
-/** One record of the lifecycle index of `repositoryId` that the writer's own I1 shape gate accepts. */
-function indexedEvent(record: unknown, repositoryId: number): record is IndexedEvent {
-  if (typeof record !== 'object' || record === null) return false;
-  const { protocol, repository_id: repository, at } = record as Record<string, unknown>;
-  if (protocol !== LIFECYCLE_EVENT_PROTOCOL || repository !== repositoryId || typeof at !== 'string' || Number.isNaN(Date.parse(at))) return false;
-  // A record with a missing list throws inside the gate; it is refused like any other shape.
-  try { return sanitized(record as LifecycleEvent); } catch { return false; }
-}
-
-/** The events of the lifecycle index. The file is user-writable input: a missing file or any line that the gate refuses ends the retro. */
-function readLifecycleIndex(repositoryId: number, env: NodeJS.ProcessEnv): IndexedEvent[] {
-  const path = lifecycleIndexPath(repositoryId, env);
-  let text: string;
-  try { text = readFileSync(path, 'utf8'); } catch { throw new BoardCollectError(`the lifecycle index ${path} cannot be read; run rh board commands that record events first`); }
-  return text.split('\n').flatMap((line, at) => {
-    if (line === '') return [];
-    let record: unknown = null;
-    try { record = JSON.parse(line); } catch { /* refused below */ }
-    if (!indexedEvent(record, repositoryId)) throw new BoardCollectError(`the lifecycle index ${path} line ${at + 1} is not a lifecycle event of repository ${repositoryId}`);
-    return [record];
-  });
-}
-
 /** The most merged pull requests or closed issues of one `--since` window. */
 const RETRO_LIST_LIMIT = 500;
 
@@ -109,6 +83,7 @@ export async function collectRetro(options: BoardOptions & { readonly since?: st
   const now = new Date();
   const repositoryId = readRepositoryId({ repo_root });
   const events = readLifecycleIndex(repositoryId, env);
+  if (events === null) throw new BoardCollectError(`the lifecycle index ${lifecycleIndexPath(repositoryId, env)} cannot be read; run rh board commands that record events first`);
   const pullRequests = (
     repository: string,
     reads: readonly BoardPullRequestReadV1[],

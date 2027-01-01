@@ -12,6 +12,7 @@ import type { BoardReapHostPortsV1 } from '../../core/board/board-contract';
 import { BoardSourceError } from '../../core/board/source';
 import { collectBoard } from '../../effects/board/collect';
 import { BoardCollectError } from '../../effects/board/collect-gh';
+import { readBoardDay } from '../../effects/board/day-read';
 import { readRepositoryId } from '../../effects/board/github-reads';
 import { renderDependencyMigrationPlan } from '../../core/board/board-snapshot/dependency-migration';
 import { DependencyMigrationError, runDependencyMigration } from '../../effects/board/board-snapshot/dependency-migration';
@@ -195,6 +196,14 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .action((_options: { since?: string }, command: Command) => guarded(async (options: BoardOptions & { since?: string }) => {
       if (options.json !== true) throw new BoardCollectError('board retro prints JSON only; pass --json');
       process.stdout.write(`${JSON.stringify(await collectRetro(options, process.env))}\n`);
+    })(command.optsWithGlobals()));
+  declareCommandEnvironment(board.command('day'), 'both')
+    .description('Read one day of pull request work from GitHub once: work, checks, reviews and merges in time order, and where each pull request stands; stores nothing and prints JSON')
+    .option('--date <day>', 'A local calendar day in the last 7 days, such as 2027-01-01 (default: today until now)')
+    .action((_options: { date?: string }, command: Command) => guarded(async (options: BoardOptions & { date?: string }) => {
+      if (options.json !== true) throw new BoardCollectError('board day prints JSON only; pass --json');
+      if (options.parent !== undefined) throw new BoardCollectError('board day reads the whole repository; remove --parent');
+      process.stdout.write(`${JSON.stringify(await readBoardDay({ repo_root: process.cwd(), date: options.date, now: new Date() }))}\n`);
     })(command.optsWithGlobals()));
   declareCommandEnvironment(board.command('closeout'), 'local')
     .description('After a merge, in the primary checkout: close each seat terminal of the pull request whose checkout is clean and pushed, then remove its merged worktree; prints JSON, exit 1 when anything is kept')

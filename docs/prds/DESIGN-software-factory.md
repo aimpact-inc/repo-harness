@@ -24,7 +24,7 @@
 
 - Audience / role for this surface: owner.
 - Allowed visible concepts: repository, PM, agent name, issue and pull request number, stage, time, "needs you", merged, no data.
-- Required outcome/recovery concepts that must stay visible: which repository has no data, since when, and how to start the Supervisor.
+- Required outcome/recovery concepts that must stay visible: which repository has no data, since when, and how to read again.
 - Backstage-only concepts that must never appear as user-visible: assignment, session or thread ids, hc addresses, event ids, lease, observer, claim, seat.
 - Role-gated exceptions, or `none`: none.
 - Authority for each exception, or `N/A`: N/A.
@@ -33,10 +33,10 @@
 
 | Responsibility / datum | Existing authority or reuse target | Decision (reuse / extend / new) | New-surface justification |
 |------------------------|------------------------------------|---------------------------------|---------------------------|
-| Event store | Supervisor SQLite, `src/effects/board/mailbox-store.ts` | extend | No store has the history |
+| Events of a day | `readBoardDay`, `src/effects/board/day-read.ts` | reuse | |
 | Owner waits | `BbsWaitV1`, `src/core/board/bbs/contract.ts` | reuse | |
 | Merges and pull request state | `src/effects/dev-activity/collector.ts` | reuse | |
-| State at time `t` | none | new, in `src/core/` | Two views and live need the same rule |
+| State at time `t` | `dayCards`, `src/core/board/day.ts` | reuse | |
 | Page place | Progress, `desktop/app/features/board/BoardPage.tsx` | extend | |
 | Selected repository | `desktop/app/shell/repository.ts` | reuse | |
 | Agent names and colors | `WorkerTile`, `desktop/app/components/WorkerTile.tsx` | reuse | |
@@ -46,8 +46,8 @@
 ### Observable & Copy Contract
 
 - Happy/loading/empty states that can actually occur: work moves; first read not complete; no event today; repository registered but idle.
-- Invalid/unavailable state: the factory or the line is dark, says 「这段时间没有数据」, and names the interval, only when all its sources are missing. When one source is missing, the known facts stay and only that state says 「测试状态未知」 or the same for its source. With no Supervisor, the page says so and shows `rh board supervisor`.
-- Machine-readable output contract, if any: the read-only event route and command of the PRD.
+- Invalid/unavailable state: the factory or the line is dark, says 「这段时间没有数据」, and names the interval, only when all its sources are missing. When one source is missing, the known facts stay and only that state says 「测试状态未知」 or the same for its source.
+- Machine-readable output contract, if any: `rh board day --json`.
 - Canonical copy source / sync sites: `desktop/app/i18n/`, in Chinese and English.
 - Fail-loud rule: a failed event read shows its reason. The page does not build events from other state.
 

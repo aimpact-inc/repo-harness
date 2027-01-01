@@ -16,14 +16,14 @@ The owner approved the design on 2027-01-01 in a local session. This PRD does no
 - Problem: the owner cannot see work in several repositories at the same time, and cannot see how the work got to its present state.
 - Users: the owner of a machine that runs several project PMs and workers.
 - Platform: Repo Harness Desktop. No mobile version.
-- P0 surface: one event stream, and the Line view of one repository with a timeline.
+- P0 surface: one day read, and the Line view of one repository with a timeline.
 - P1 surface: the Campus view of all repositories.
-- Core metric: the view adds zero periodic GitHub requests.
+- Core metric: the view adds zero periodic GitHub requests. It reads one day when the owner opens it.
 - Hard constraint: playback only. The page starts, answers and merges nothing.
-- Key risk: RH stores the present state, not the history.
-- Unknowns: how much of the work the present Supervisor reads cover; NSH canvas speed.
+- Key risk: GitHub shows pull request work. It does not show who works on it or what happens between two events.
+- Unknowns: the source of agent names and of closed owner waits; NSH canvas speed.
 - Acceptance scenarios: 14, of which 8 are negative.
-- Suggested next step: slice 1, the event stream for one repository.
+- Suggested next step: get a recorded work start from the PM runtime, then measure one complete day again.
 
 ## Problem
 
@@ -52,8 +52,8 @@ Its functions have other homes now:
 - Recommended Defaults: the page opens on today. Playback stops at now and continues live.
 - Freedoms: building details, particles, easing, sample data.
 - **What not to do:** do not show percent complete, and do not guess a worker's activity between two events.
-- **First proof point:** record one full day of one repository, and compare each merge, failed check and owner wait with its source record. The day starts after the recorder starts. RH cannot restore an earlier day.
-- **Falsifier:** take all pull requests that merged in the repository on that day, by any author, from one separate GitHub read. If fewer than 90% of them have a work start, a check result and a merge in the stream, stop before the Line and the Campus. The picture would then be mostly invented.
+- **First proof point (not passed on 2027-01-01):** GitHub gives the facts of the pull requests, but almost no work has a recorded start. See Measured results.
+- **Falsifier:** take all pull requests that merged in the repository on one complete day, by any author, from a separate GitHub search. If fewer than 90% of them have a recorded work start, an observed commit, a check result and a merge, do not draw the Line or the Campus. If the list is cut, the day is not finished or nothing merged, the result is `unmeasurable`, and the work also stops.
 
 ### Feasibility Boundary
 
@@ -67,8 +67,30 @@ Its functions have other homes now:
   - A BBS journal event has a sequence number and no time. The journal keeps the last 2,048 events (`src/core/board/bbs/`). It is not a timeline.
   - The check read has no check run id and no attempt number (`ROLLUP_CONTEXT_NODES` in `src/effects/board/collect-graphql.ts`).
   - The mailbox holds an execution slot while a seat runs a turn (`execution_slots` in `src/effects/board/mailbox-store.ts`). The slot has no time.
-- [UNKNOWN]: which pull requests the Supervisor reads when no parent issue exists.
+- [UNKNOWN]: which local source can name the agent of a task. See Measured results.
 - [UNVERIFIED]: 30 frames per second for 12 repositories on the NSH canvas. The browser mockup does not prove it.
+
+### Measured results
+
+Read on 2027-01-01 from this repository. A separate search by merge time, by any author, gives the number of merges. A start is a worker launch in the lifecycle index of this machine, for an issue that the pull request closes.
+
+| Day | Merged | With a recorded worker start | Share |
+| --- | ---: | ---: | ---: |
+| 2026-12-26 | 13 | 5 | 38% |
+| 2026-12-27 | 19 | 5 | 26% |
+| 2026-12-28 | 3 | 0 | 0% |
+| 2026-12-29 | 11 | 0 | 0% |
+| 2026-12-30 | 26 | 0 | 0% |
+| 2026-12-31 | 41 | 0 | 0% |
+
+- **The 90% rule fails.** The cause is the work start. No worker launch with an issue is in the index after 2026-12-27.
+- **The GitHub part is sufficient.** In a sample of 78 merged pull requests from 2026-12-29 to 2026-12-31, all have a commit, a check result and a merge. A commit is not a start, so this does not satisfy the rule.
+- GitHub keeps this history with times. One search page of 20 pull requests costs about 4 of the 5,000 points for one hour. A recorder is not necessary for this part.
+- In the same sample, 30 pull requests had a failed `Required / CI`. Each failure was on an older commit, so a read of the newest commit does not show it after the merge.
+- The mailbox of this machine has 6 wakes in its whole life and no execution slot, and there is no BBS cache file. A slot belongs to a wake, so the first run of a worker has none.
+- The claim and the record of a review are often published together, seconds apart. A claim does not prove when a review started.
+- One read took 15 to 32 seconds for 13 to 82 pull requests.
+- The shared GraphQL budget was exhausted two times on this day, also by other tools. The command then fails and prints no day.
 
 ## Users
 
@@ -89,7 +111,7 @@ Its functions have other homes now:
 | Metric | Target | Measurement Method | Degradation Threshold |
 |---|---:|---|---:|
 | Periodic GitHub requests added | 0 | Count `gh` and API calls for 10 minutes with the page closed, then open | 0 |
-| Merged pull requests of one recorded day with a work start, check result and merge | 90% | One separate, bounded GitHub read of all merges of the day gives the denominator. Report complete, missing and unsupported items | 90% |
+| Merged pull requests of one complete day with a recorded work start, an observed commit, a check result and a merge | 90% | `coverage` of `rh board day`. The denominator is a separate search. `unmeasurable` is not a pass | 90% |
 | Events shown with a wrong time or repository | 0 | The same comparison | 0 |
 | Time to name the repositories that wait for the owner, with 6 repositories | 5 s | Owner test on the real page | 10 s |
 
@@ -107,14 +129,14 @@ Its functions have other homes now:
 - Given: a pull request failed a required check and passed later.
 - When: the owner plays that day.
 - Then: the card stays in Test and turns red at the time of the failure. It goes to Build only at the time of new work, and then to Test again.
-- Machine-checkable evidence: `factoryAt` for a fixed event list, at times before and after each event.
+- Machine-checkable evidence: `dayCards` for a fixed event list, at times before and after each event.
 
 ### Scenario 3: a review returns the work
 
 - Given: a review records a blocking finding.
 - When: playback passes that time.
 - Then: the card stays in Review, turns red and names the review as the reason. It goes to Build when new work starts.
-- Machine-checkable evidence: `factoryAt` with a `review_returned` event, before and after a `work_started` event.
+- Machine-checkable evidence: `dayCards` with a `review_returned` event, before and after a `commit_observed` event.
 
 ### Scenario 4: an item waits for the owner
 
@@ -139,10 +161,10 @@ Its functions have other homes now:
 
 ### Scenario 7 (negative): no data is not idle
 
-- Given: the Supervisor was off from 12:10 to 13:10.
-- When: playback passes this interval.
+- Given: the read of the day failed for one repository.
+- When: the owner plays that day.
 - Then (must NOT): the factory must not look idle or busy. All its sources are missing, so it goes dark and says that there is no data.
-- Machine-checkable evidence: `factoryAt` returns `unknown` for each source in the gap.
+- Machine-checkable evidence: the command exits with an error and prints no day.
 
 ### Scenario 8 (negative): no action on the page
 
@@ -167,17 +189,17 @@ Its functions have other homes now:
 
 ### Scenario 11 (negative): the same fact is not two events
 
-- Given: two reads report the same merge, and the Supervisor restarts between them.
+- Given: two reads report the same merge.
 - When: the owner plays the day.
 - Then (must NOT): the count of merged items must not increase twice.
-- Machine-checkable evidence: record the same source fact twice and read one event.
+- Machine-checkable evidence: both reads give the same event id.
 
 ### Scenario 12 (negative): a second run of a check is not rework
 
 - Given: a check failed, and the same commit ran again and passed.
 - When: the owner plays that day.
 - Then (must NOT): the card must not go to Build, and no character may work on it.
-- Machine-checkable evidence: `factoryAt` with two results for one commit and no `work_started` event.
+- Machine-checkable evidence: `dayCards` with two results for one commit and no `work_started` or `commit_observed` event.
 
 ### Scenario 13 (negative): one merge does not finish the issue
 
@@ -191,7 +213,7 @@ Its functions have other homes now:
 - Given: the check reads of a repository fail, and its mailbox and BBS reads succeed.
 - When: the page updates.
 - Then (must NOT): the factory must not go dark, and known work and waits must not disappear. Only the check state says unknown.
-- Machine-checkable evidence: a gap for the source `checks` only.
+- Machine-checkable evidence: `missing` names the source `checks` only.
 
 ## Non-goals
 
@@ -203,61 +225,49 @@ Its functions have other homes now:
 - A mobile version.
 - Lines between tasks of different repositories.
 - Remote machines, the persona tester and external chat channels. The [PM PRD](20261231-2110-pm-replaces-orchestrator.prd.md) keeps them for later.
-- A history longer than 7 days, and a backfill from GitHub.
+- A history longer than 7 days.
 
 ## Module Behaviors
 
-### Module 1 (P0): event stream
+### Module 1 (P0): the day read
 
-- Purpose: keep the times of the facts that RH already reads.
+- Purpose: give the events of one repository for one local day.
+- Command: `rh board day --date <day> --json`. It reads GitHub and the lifecycle index once, stores nothing and does not poll.
 - Hard Constraints:
-  - Reuse first. The BBS journal supplies changes in waits and merges, the mailbox supplies assignments and execution slots, and the shared GitHub reads supply pull requests, checks and reviews.
-  - Slice 1 first lists which events these sources can supply and which are missing. Only then does it add storage.
-  - Storage, if it is necessary, is one bounded derived table in the existing SQLite store of the Supervisor.
-  - The stream is a derived view. It closes no task, proves no receipt and authorizes nothing. RH can delete it without loss of a project fact.
-  - Each event has a repository from the first version, so the Campus needs no format change.
-  - The store has no title, message text, prompt or path. The page joins the title from the present reads.
-- Time rules:
-  - `source`: the time in the source record. Use it when it exists.
-  - `observed`: the time at which RH first saw the change. The page marks it with "about".
+  - No recorder, no table and no second observer. GitHub is the source, and each read is complete in itself.
+  - The output names the sources that it did not read (`owner_waits`) or that have no record of the day (`writers`) and each source that GitHub cut (`truncated`).
+  - A malformed or failed answer is an error. The command does not print a partial day.
+- Time: each event has the time at which its source recorded it. A commit has the time at which GitHub received it (its first check suite). The author time is only the field `commit_time`, because an old commit can arrive today. A commit without a received time gives no event.
 - Event kinds:
 
-| Kind | Source | Time |
-| --- | --- | --- |
-| `request_opened` | The issue, or the PM input record when the PM runtime of [#4760](https://github.com/aimpact-inc/repo-harness/issues/4760) has one | source |
-| `assigned` | Worker assignment, or the claim comment | source |
-| `work_started` | The worker's thread takes an execution slot, or a new commit appears on the pull request | observed for a slot, source for a commit |
-| `check_started`, `check_failed`, `check_passed` | Required check of one exact commit | source when the read has it, else observed |
-| `review_assigned` | Reviewer assignment | source |
-| `review_started` | The reviewer's thread takes an execution slot | observed |
-| `review_returned`, `review_passed` | Review record | source |
-| `wait_opened` | Owner wait | source |
-| `wait_closed` | The wait with this exact id is absent from a complete read of the same scope (`waits_complete`) | observed |
-| `merged` | `merged_at` | source |
-| `closed` | Pull request closed without a merge | source |
+| Kind | Source |
+| --- | --- |
+| `opened` | The pull request |
+| `work_started` | A worker launch in the lifecycle index. The launch names an issue that exactly one pull request closes |
+| `commit_observed` | A commit that GitHub received |
+| `check_started`, `check_failed`, `check_passed` | All checks of one exact commit, as one round |
+| `review_started` | A review seat launch that names the pull request |
+| `review_returned`, `review_passed` | The acceptance record comment, or a GitHub review |
+| `merged`, `closed` | The pull request |
 
-- Identity:
-  - The key of an event is the repository, the pull request or issue, the exact commit, the check and its run id, the thread or assignment, and the kind. Parts that do not apply are empty.
-  - To tell two runs of one check apart, add the run id to the existing GitHub query. Do not add a request. Measure the query cost before and after.
-  - When the source has no run id, the page shows the last result as an observation. It does not count attempts.
-- Normal path: a read settles, the recorder compares it with the last facts, and it writes the new events in one transaction.
-- Failure path 1: a read fails or is incomplete. The recorder writes no event from it and opens a gap for that repository and that source. The other sources continue.
-- Failure path 2: the Supervisor was off. At the start it records a gap for each source from its last successful read to now. A fact with a source time in this interval can still appear, but the gap stays.
-- States: Empty (no event today), Loading (no read yet), Ready, Error (the Supervisor is not available; say how to start it).
-- Dependencies: the Supervisor. PM input records wait for the PM runtime on main. Do not depend on the draft [#4770](https://github.com/aimpact-inc/repo-harness/pull/4770).
-- Retention: 7 days, the same as the Dev Activity window.
+- Identity: the key has the pull request, the kind and `source_ref`, the id of the source record: commit, check runs, review, comment or launch. An owner wait will use its own id, so two waits of one issue stay two events.
+- Coverage: `measured` with the numbers, or `unmeasurable` with the reason `day_not_finished`, `truncated` or `no_merges`. A missing fact of a cut source makes the day unmeasurable.
+- Limits: commits that a force push removed are not in the answer. A failed check that the repository does not require also turns the card red, and the event names it. `truncated` shows when one pull request has more than 15 commits, 40 checks on a commit or 50 comments.
+- Live: the page reads today when it opens. It reads again only when the present Dev Activity snapshot shows a change, and not more than once in two minutes.
+- Later sources, each with its own times: owner waits from the BBS cache, and the agent and the PM input from the PM runtime of [#4760](https://github.com/aimpact-inc/repo-harness/issues/4760). Until then the page says that they are unknown.
+- States: Empty (no event today), Loading (a read can take half a minute; show the last day that was read, with its time), Ready, Error.
 
 ### Module 2 (P0): Line view and timeline
 
 - Purpose: show where each item of one repository is at time `t`.
 - Columns: Request, Build, Test, Review, Needs you, Merged.
 - Hard Constraints:
-  - One pure function in `src/core/` computes the state: `factoryAt(events, gaps, t)`. Replay and live use the same function.
+  - One pure function in `src/core/` computes the state: `dayCards(events, t)` in `src/core/board/day.ts`. Replay and live use the same function.
   - One card is one pull request. An issue without a pull request has its own card. Cards of one issue show the same issue number.
   - A card shows its repository color, number, title, agent and the time in this stage.
   - The state has a stage and a list of open waits. They are separate. A card with an open wait stands in the Needs you column and names the stage in which it stopped. When the wait closes, the card goes to its present stage.
-  - An assigned card stays in Request and says "assigned" until work starts.
-  - A failed check or a returned review marks the card red in its present column. The card goes to Build only on a later `work_started`.
+  - Request and the word "assigned" need the PM runtime. Until then the Request column says that it has no source.
+  - A failed check or a returned review marks the card red in its present column. The card goes to Build only on a later `work_started` or `commit_observed` event.
   - A second run on the same commit stays in Test.
   - Cards of one issue finish separately.
 - Live activity: for `t` equal to now only, a character can show the Herdr state of its seat. An unknown state shows a still character.
@@ -292,57 +302,20 @@ Bot mode ([#4775](https://github.com/aimpact-inc/repo-harness/issues/4775)) and 
 
 ## Data Model
 
-```jsonc
-{
-  "version": "1",
-  "entities": [
-    {
-      "id": "factory_event",
-      "owner": "supervisor", // derived; not an authority
-      "fields": {
-        "event_id": "string", // digest of the identity in Module 1
-        "repository_id": "string", // GitHub numeric id, as in the mailbox and BBS
-        "issue": "number | null",
-        "pull_request": "number | null",
-        "head_sha": "string | null",
-        "check_run": "string | null", // null when the source has no run id
-        "thread": "string | null", // thread or assignment
-        "kind": "string", // closed list of Module 1
-        "at": "datetime",
-        "time": "source | observed",
-        "agent": "string | null", // id from the agent registry; null when unknown
-        "source_ref": "string" // check run, comment, assignment or question id
-      }
-    },
-    {
-      "id": "factory_gap",
-      "owner": "supervisor",
-      "fields": {
-        "repository_id": "string",
-        "source": "bbs | mailbox | pull_requests | checks | reviews",
-        "from": "datetime",
-        "to": "datetime | null" // null while the gap is open
-      }
-    }
-  ],
-  "relationships": [
-    "One card is one pull request, or one issue without a pull request. An issue can have several cards."
-  ]
-}
-```
+`BoardDayV1` in `src/core/board/day.ts` is the contract. RH stores none of it.
 
 ## Delivery
 
 | Slice | Result | Ready when | Waits for |
 | --- | --- | --- | --- |
-| 1. Event stream | A list of the events that present sources can supply, then a read-only command that prints one recorded day of one repository | The first proof point passes, and the coverage is 90% or more. No drawing work starts before this | Stable source hooks in the PM runtime work of #4760 |
+| 1. Day read | `rh board day` prints one day of one repository | The command is done. The 90% rule is not passed: the work start is missing | A recorded work start from the PM runtime of #4760 |
 | 2. Line view | The Line view and timeline on Progress, beside the list | Scenarios 2–5 and 7–14 pass in the real app | Slice 1 |
 | 3. Campus | All repositories, zoom, drag, full screen | Scenarios 1 and 6 pass; frame rate measured on the owner's Mac | Slice 2 |
 | 4. PM state | PM queue and turn state on the PM character. A lamp says that the PM talks or plans before an issue exists | The page shows a queued and a running input | The PM runtime of #4760 on main |
 
 Progress keeps its list. The factory is a second view of the page, and the list stays the first view until the owner changes this.
 
-Each slice is one pull request that `git revert` can undo. If slice 1 adds a table, drop the table to undo it; no project fact is lost.
+Each slice is one pull request that `git revert` can undo. No slice stores data.
 
 ### Art
 
@@ -401,17 +374,17 @@ We build the picture ourselves. The cast is ours, and the layout depends on RH d
 
 | Item | Impact | Resolution Path | Owner |
 |---|---|---|---|
-| [UNKNOWN] Coverage of Supervisor reads without a parent issue | The stream can miss ad hoc pull requests | Slice 1 measures it. If coverage is low, send the Dev Activity facts to the Supervisor through its existing service. Do not add a GitHub loop | Implementer of slice 1 |
-| [UNKNOWN] Cost of the check run id in the GitHub query | A higher cost uses the shared budget | Measure one query before and after the change | Implementer of slice 1 |
-| [UNKNOWN] Results of checks on older commits | A failure can be lost when two commits come between two reads | Count the cases in the proof day. Accept and mark them | Implementer of slice 1 |
+| Work start and agent name | The 90% rule cannot pass, and the Campus cannot put work on a platform | The PM runtime records for each worker run: the time, the repository, the issue or pull request, and the agent. Do not guess them from a commit or a branch name | The owner of #4760 |
+| [UNKNOWN] Source of closed owner waits | Replay cannot show when the owner answered | Show open waits for now only, until a source has the time | Implementer of slice 2 |
+| Time of one read | 15 to 32 seconds is slow for a page | Keep the finished days in memory, and show the last read while a new one runs | Implementer of slice 2 |
 | [UNVERIFIED] Cached layers and frame rate of the NSH canvas | The Campus can be slow | A short test at the start of slice 3 | Implementer of slice 3 |
-| The PM work on #4760 changes the Supervisor store and observers | Conflicts in the same files | Read the state of #4760 before slice 1, and agree the order with its owner | PM |
+| The PM work on #4760 changes the Supervisor, the mailbox and Dev Activity | Conflicts in the same files | Slices 1 and 2 do not change those files | PM |
 
 ## Developer Handoff
 
 You are implementing this PRD.
 
-- Build first: slice 1, for one repository, with the command that prints one day.
-- Do not reinterpret: playback only; no new GitHub polling; a gap is not idle; assigned is not started; a failed check is not rework; merged is not released; one pure state function.
+- Build first: the recorded work start, in the PM runtime. Then measure one complete day. Do not start slice 2 before it passes.
+- Do not reinterpret: playback only; no new GitHub polling; no stored copy; missing data is not idle; assigned is not started; a failed check is not rework; merged is not released; one pure state function.
 - You may improve: event compaction, drawing, motion, and the speed of the replay.
 - Verify with: `bun run check:type`, `bun run check:state-boundaries`, `bun run check:cli-manifest`, the affected test files with `bun run test:files`, and a comparison of one real day with GitHub.
