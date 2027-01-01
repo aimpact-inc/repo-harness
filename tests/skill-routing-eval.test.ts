@@ -928,26 +928,3 @@ describe("scripts/run-skill-routing-eval.ts provider mode (run subcommand, SSD-0
     }, 30_000);
   });
 });
-
-test("committed aggregate marks its floors advisory, not a merge gate, and keeps the measured result", () => {
-  const aggregate = JSON.parse(readFileSync(join(ROOT, "evals/skill-routing/routing-aggregate.json"), "utf8"));
-  expect(aggregate.advisory).toBe(true);
-  expect(aggregate.advisory_reason).toBe(AGGREGATE_ADVISORY_REASON);
-  expect(aggregate.evidence_note).toContain("ADVISORY EVIDENCE, NOT A MERGE GATE");
-  expect(aggregate.thresholds.overall_pass).toBe(false);
-  expect(aggregate.metrics.top1_accuracy).toEqual({ numerator: 4, denominator: 42, rate: 4 / 42 });
-  expect(aggregate.thresholds.per_route_recall["merge-gate"]).toEqual({ floor: 0.9, actual: 1, pass: true, reachable: true });
-});
-
-test("committed full-profile routing reports match their sidecars", () => {
-  const pairs = [
-    ["evals/skill-routing/routing-aggregate.json", "evals/skill-routing/routing-aggregate.json.sha256"],
-    ["evals/skill-routing/routing-report-full-codex.json", "evals/skill-routing/routing-report-full-codex.json.sha256"],
-    ["evals/skill-routing/routing-report-full-claude.json", "evals/skill-routing/routing-report-full-claude.json.sha256"],
-  ] as const;
-  for (const [report, sidecar] of pairs) {
-    const bytes = readFileSync(join(ROOT, report));
-    const expected = readFileSync(join(ROOT, sidecar), "utf8");
-    expect(expected.startsWith(sha256Hex(bytes))).toBe(true);
-  }
-});

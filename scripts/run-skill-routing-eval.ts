@@ -870,8 +870,8 @@ export function buildAggregateReport(
   // version sorted inputs lexicographically by path, which silently
   // discarded correct records whenever a report's path happened to sort
   // after another report covering the same case (found during SSD-07 Phase
-  // B: "routing-report-full-claude.json" < "...-full-codex.json" meant every
-  // case reachable on both hosts was always sourced from Claude, even when
+  // B: Claude’s report sorted first, so every
+  // case reachable on both hosts was sourced from Claude, even when
   // Codex's own record was correct and Claude's was not). Preserving input
   // order makes the
   // precedence a deliberate choice the operator states on the command line,
