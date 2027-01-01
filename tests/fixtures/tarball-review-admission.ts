@@ -28,7 +28,7 @@ const runner = (args: readonly string[]) => {
 const goal = observeReviewIssueGoal({ policy: parseExternalSourcesPolicy(external_sources), repository_id: '1001', issue_id: '2001', runner });
 const admission = { issue_number: 1, execution_mode: 'contract', repository_id: '1001', issue_id: '2001', campaign_id: 'tarball-smoke', actor_id: 'synthetic-execution-actor', goal,
   policy: { reviewer: 'Codex', user_waiver: 'forbidden', policy_sha256: digest('synthetic-tarball-smoke-policy') },
-  allowed_paths: ['*'], benchmark: 'not_required', oracles: [{ id: 'single-count', kind: 'deterministic_test', paths: ['*'] }],
+  allowed_paths: ['*'], oracles: [{ id: 'single-count', kind: 'deterministic_test', paths: ['*'] }],
   verification_plan: { protocol: 1, checks: [{ id: 'single-count', kind: 'command',
     command: "mkdir -p .smoke && printf 'executed\\n' >> .smoke/execution-count", cwd: '.', phase: 'verification', cost: 'normal',
     evidence_policy: 'current_exact', necessity: 'prove packaged verification execution and exact-context reuse', inputs: { env: [] } }] } };
@@ -38,7 +38,7 @@ const approval = { protocol: 1, kind: 'repo-harness-upstream-control-approval', 
   bot_id: 'synthetic-smoke-bot', action: 'admit', repository_id: admission.repository_id, issue_id: admission.issue_id,
   campaign_id: admission.campaign_id, execution_actor: admission.actor_id,
   parent_scope: { issue_ids: [admission.issue_id], allowed_paths: admission.allowed_paths, policy: admission.policy,
-    benchmark: admission.benchmark, not_before: now - 1000, expires_at: now + 3_600_000 },
+    not_before: now - 1000, expires_at: now + 3_600_000 },
   admission_sha256: approved.admission_sha256, repository_root: repo, expected_revision: 0, expires_at: now + 3_599_000 };
 mkdirSync(join(fixtureDir!, 'bin'), { recursive: true });
 writeFileSync(join(fixtureDir!, 'request.json'), JSON.stringify({ admission, approval, expectedRevision: 0 }));

@@ -14,7 +14,7 @@ function input(): ReviewAuthorityInput {
     goal: { revision: '2026-10-25T18:00:00Z', content: 'Preserve behavior while removing the retired authority.' },
     authorization: { actor_id: 'U_owner', grant_sha256: digest('a') },
     policy: { reviewer: 'Codex', user_waiver: 'forbidden', policy_sha256: digest('b') },
-    allowed_paths: ['src/review/**', 'tests/review/**'], benchmark: 'required',
+    allowed_paths: ['src/review/**', 'tests/review/**'],
     verification: { plan_sha256: digest('c'), source_sha256: digest('d'), evidence_sha256: digest('e'), tree_sha256: digest('f') },
     subject: { status: 'ok', scope: 'normalized-final-content', target_ref: 'main', target_rev: '1'.repeat(40), head_rev: '2'.repeat(40), review_subject_sha256: digest('0') },
   };
@@ -27,7 +27,6 @@ test('a changed round retains campaign identity but invalidates acceptance, incl
     (v: ReviewAuthorityInput) => { v.goal.content += ' with a different goal'; },
     (v: ReviewAuthorityInput) => { v.verification.evidence_sha256 = digest('2'); },
     (v: ReviewAuthorityInput) => { v.allowed_paths.push('other/**'); },
-    (v: ReviewAuthorityInput) => { v.benchmark = 'not_required'; },
     (v: ReviewAuthorityInput) => { v.policy.user_waiver = 'allowed'; },
     (v: ReviewAuthorityInput) => { v.authorization.actor_id = 'U_other'; },
   ]) {
