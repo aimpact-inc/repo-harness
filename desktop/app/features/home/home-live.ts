@@ -35,7 +35,6 @@ const COMMAND: Partial<Record<Problem, string>> = {
   none: "rh init",
   service: "rh board supervisor",
   key: "rh board supervisor",
-  unreported: "rh board attention start --parent <n>",
 };
 
 const REFUSAL: Readonly<Record<string, Problem>> = {
@@ -58,7 +57,7 @@ function gapOf(source: HomeSources): HomeGap | null {
     body: t(`home.problem.${id}.body`), command: COMMAND[id] ?? null,
   });
   if (!source.online) return problem("offline");
-  if (source.registry === null) return problem("registry");
+  if (source.registry === null) return source.registryRead ? problem("registry") : { kind: "loading" };
   if (!source.registry.length) return source.registryRead ? problem("none") : { kind: "loading" };
   if (source.read.state === "loading") return { kind: "loading" };
   return source.read.state === "refused" ? problem(REFUSAL[source.read.code] ?? "failed") : null;
@@ -121,9 +120,9 @@ export function liveHomeView(source: HomeSources): HomeView {
   const operatorIds = new Map(home.repositories.map(card => [card.repository_id, card.operator_repository_id]));
   // The board names a question by the hash of its id, so that a private id never crosses it.
   const cards = new Map([...questions].flatMap(([id, rows]) =>
-    rows.map(card => [`${id}:${sha256Hex(card.question_id)}`, card] as const)));
+    rows.map(card => [`${id}:${card.repository_id}:${sha256Hex(card.question_id)}`, card] as const)));
   const question = (wait: BbsWaitV1) =>
-    wait.target_kind === "question" ? cards.get(`${operatorIds.get(wait.repository_id)}:${wait.id}`) ?? null : null;
+    wait.target_kind === "question" ? cards.get(`${operatorIds.get(wait.repository_id)}:${wait.repository_id}:${wait.id}`) ?? null : null;
   const view = homeViewFromBbs(home, registry, {
     question,
     time,

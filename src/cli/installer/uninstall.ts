@@ -341,8 +341,8 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   let hookAdoption: ReturnType<typeof planReleasedHookAdoption>;
   try {
     if (!opts.dryRun) {
-      prepareHostState(env);
       assertNoResidualHistoricalOwnershipClaims(env, 'uninstall');
+      prepareHostState(env);
       adoptReleasedHooks(env, hostConfigFiles(home, opts.target).json);
     }
     ({ state, records, piPackages, lock, files, hookAdoption } = readUninstallState(opts));

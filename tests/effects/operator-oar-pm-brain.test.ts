@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AvailableInstallation, Runtime, Session, RawEvent, Event, PromptRun } from '@botiverse/oar';
 import { eligibleOarPmRuntime, loadOarProcessBundle, oarCleanupConfirmed, runOarPmBrain } from '../../src/effects/operator/oar-pm-brain';
+import { eligiblePmBrainChoices, runPmBrain, type PmBrainInput } from '../../src/effects/operator/pm-brain';
 import type { HostTool } from '../../src/effects/operator/host-tools';
 
 const { defaultRuntimes, installedSessionCapabilities } = await loadOarProcessBundle();
@@ -109,7 +110,7 @@ test('actual pinned OAR registry has dynamic installed adapters; no provider ope
 test('actual adapter invokes only fresh exact isolated session with authenticated tool handshake and exact cleanup', async () => {
   const f = fixture();
   let before = 0;
-  const result = await runOarPmBrain({ ...input(), before_submit: () => { before++; return true; } }, f.ports);
+  const result = await runPmBrain({ ...input(), before_submit: () => { before++; return true; } }, { pi: async () => { throw Error('wrong Brain route'); }, oar: selected => runOarPmBrain(selected, f.ports) });
   expect(before).toBe(1);
   expect(result).toEqual({ outcome: 'completed', cleanup: 'confirmed', reason: 'native_settled', reply: 'Fixture reply.' });
   expect(f.world.opts).toMatchObject({ cwd: '/fixture', model: 'fixture-model', appendSystemPrompt: 'fixture system',
@@ -179,4 +180,29 @@ test('host ask never opens when the owner relay or native approval option is una
   f.ports.registry.get=()=>({...f.runtime,sessionCapabilities:()=>({mcpTransports:['http'],refusedSessionOptions:{approvals:'fixture'}})});
   expect(await runOarPmBrain({...input(),approvals:'host',holdApproval:async()=>null},f.ports)).toMatchObject({outcome:'not_submitted',reason:'oar_required_option_refused'});
   expect(f.world.open).toBe(0);expect(f.world.answerCalls).toEqual([]);
+});
+
+
+test('neutral Brain selection preserves configured order, exact approval policy and one adapter per attempt', async () => {
+  const choices = [ { harness: 'pi', model: 'invalid' }, { harness: 'pi', model: 'fixture/model', approvals: 'host' as const },
+    { harness: 'claude', model: 'fixture-model', approvals: 'host' as const }, { harness: 'codex', model: 'fixture-model' } ];
+  expect(eligiblePmBrainChoices(choices, false)).toEqual({ choices: [choices[3]!] });
+  expect(eligiblePmBrainChoices(choices, true)).toEqual({ choices: [choices[2]!, choices[3]!] });
+  expect(eligiblePmBrainChoices([choices[0]!], true)).toEqual({ choices: [], reason: 'brain_unavailable' });
+  expect(eligiblePmBrainChoices([choices[1]!], true)).toEqual({ choices: [], reason: 'native_approval_relay_unavailable' });
+  const calls: {route:'pi'|'oar';input:PmBrainInput}[] = [];
+  const nope = { outcome: 'unknown' as const, cleanup: 'unknown' as const, reply: '', reason: 'fixture_unknown' };
+  const ports = { pi: async (selected: PmBrainInput) => { calls.push({route:'pi',input:selected}); return nope; }, oar: async (selected: PmBrainInput) => { calls.push({route:'oar',input:selected}); return nope; } };
+  const holdApproval = async () => null;
+  expect(await runPmBrain({ ...input(), ...choices[1]!, holdApproval }, ports)).toMatchObject({ outcome: 'not_submitted', reason: 'native_approval_relay_unavailable' });
+  expect(await runPmBrain({ ...input(), ...choices[2]! }, ports)).toMatchObject({ outcome: 'not_submitted', reason: 'native_approval_relay_unavailable' });
+  expect(calls).toEqual([]);
+  const exact={ ...input(), ...choices[2]!, holdApproval, before_submit: () => true };
+  expect(await runPmBrain(exact, ports)).toEqual(nope);
+  expect(calls).toEqual([{route:'oar',input:exact}]);
+  expect(calls[0]!.input.holdApproval).toBe(holdApproval);
+  expect(calls[0]!.input.before_submit).toBe(exact.before_submit);
+  const pi={ ...input(), harness:'pi', model:'fixture/model' };
+  expect(await runPmBrain(pi, ports)).toEqual(nope);
+  expect(calls).toEqual([{route:'oar',input:exact},{route:'pi',input:pi}]);
 });
