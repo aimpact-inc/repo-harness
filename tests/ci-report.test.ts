@@ -7,19 +7,28 @@ import { isCiRepairIssueBody } from '../src/core/ci/test-report';
 import { archimapLinkDrift } from '../scripts/check-archimap-links';
 import { ARCHITECTURE_EVIDENCE, ARCHITECTURE_JOB, CIReportError, architectureActionRow, junitFiles, parseArchitectureSummary, reportCI, renderReport, watchDailyCI, type GitHubAPI } from '../scripts/report-ci';
 
-function fixture(run: (f: { api: GitHubAPI; git: (...args: string[]) => string; before: string; after: string; prCommits: number; root: string; issues: any[]; comments: { issue: number; body: string }[]; calls: { path: string; method: string }[]; setConclusion: (value: string) => void; setRun: (id: number, attempt: number) => void; denyIssues: () => void }) => Promise<void>, candidateCommits = 1) {
+function fixture(run: (f: { api: GitHubAPI; git: (...args: string[]) => string; before: string; after: string; candidateHead: string; prCommits: number; root: string; issues: any[]; comments: { issue: number; body: string }[]; calls: { path: string; method: string }[]; setConclusion: (value: string) => void; setRun: (id: number, attempt: number) => void; denyIssues: () => void }) => Promise<void>, candidateCommits = 1, mergeMode: 'squash' | 'merge' = 'squash') {
   const root = mkdtempSync(join(tmpdir(), 'ci-report-fixture-'));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   return (async () => {
     try {
       git('init', '-qb', 'main'); git('config', 'user.name', 'CI report fixture'); git('config', 'user.email', 'ci@example.invalid'); git('config', 'commit.gpgsign', 'false');
-      writeFileSync(join(root, 'feature.txt'), 'before\n'); git('add', '.'); git('commit', '-qm', 'base'); const before = git('rev-parse', 'HEAD');
+      writeFileSync(join(root, 'feature.txt'), 'before\n'); git('add', '.'); git('commit', '-qm', 'base'); let before = git('rev-parse', 'HEAD');
       git('checkout', '-qb', 'candidate'); writeFileSync(join(root, 'feature.txt'), 'after\n'); git('add', '.'); git('commit', '-qm', 'candidate');
       for (let i = 1; i < candidateCommits; i++) {
         writeFileSync(join(root, `candidate-${i}.txt`), `change ${i}\n`); git('add', '.'); git('commit', '-qm', `candidate change ${i}`);
       }
       const prCommits = Number(git('rev-list', '--count', `${before}..candidate`));
-      git('checkout', '-q', 'main'); git('merge', '--squash', 'candidate'); git('commit', '-qm', 'squashed PR'); const after = git('rev-parse', 'HEAD');
+      const candidateHead = git('rev-parse', 'HEAD');
+      git('checkout', '-q', 'main');
+      if (mergeMode === 'merge') {
+        writeFileSync(join(root, 'main-only.txt'), 'main\n'); git('add', '.'); git('commit', '-qm', 'main advanced');
+        before = git('rev-parse', 'HEAD');
+        git('merge', '--no-ff', '-m', 'merged PR', 'candidate');
+      } else {
+        git('merge', '--squash', 'candidate'); git('commit', '-qm', 'squashed PR');
+      }
+      const after = git('rev-parse', 'HEAD');
       const now = new Date().toISOString(); const issues: any[] = []; const comments: { issue: number; body: string }[] = []; const calls: { path: string; method: string }[] = []; let conclusion = 'success'; let denied = false; let runId = 12; let runAttempt = 1;
       const api: GitHubAPI = async (path, method = 'GET', raw) => {
         calls.push({ path, method });
@@ -38,16 +47,16 @@ function fixture(run: (f: { api: GitHubAPI; git: (...args: string[]) => string; 
           issues.push(issue); writeFileSync(join(root, 'repair-issues.json'), JSON.stringify(issues)); return issue;
         }
         if (path.startsWith('/repos/test/repo/pulls?')) return [{ number: 7, merged_at: now, merge_commit_sha: after, base: { ref: 'main' } }];
-        if (path.endsWith('/pulls/7')) return { number: 7, merged: true, merge_commit_sha: after, base: { ref: 'main' }, commits: prCommits };
+        if (path.endsWith('/pulls/7')) return { number: 7, merged: true, merge_commit_sha: after, base: { ref: 'main' }, head: { sha: candidateHead }, commits: prCommits };
         if (path === `/repos/test/repo/commits/${before}/pulls?per_page=100`) return [];
-        if (path.endsWith(`/git/commits/${after}`)) return { sha: after, parents: [{ sha: before }] };
+        if (path.endsWith(`/git/commits/${after}`)) return { sha: after, parents: git('show','-s','--format=%P',after).split(' ').map(sha => ({ sha })) };
         if (path.includes('/compare/')) {
           const [base, head] = path.split('/compare/')[1]!.split('...');
           return { status: base === head ? 'identical' : spawnSync('git', ['merge-base', '--is-ancestor', base!, head!], { cwd: root }).status === 0 ? 'ahead' : 'diverged' };
         }
         throw Error(`Unexpected API operation ${method} ${path}`);
       };
-      await run({ api, git, root, before, after, prCommits, issues, comments, calls, setConclusion: value => { conclusion = value; }, setRun: (id, attempt) => { runId = id; runAttempt = attempt; }, denyIssues: () => { denied = true; } });
+      await run({ api, git, root, before, after, candidateHead, prCommits, issues, comments, calls, setConclusion: value => { conclusion = value; }, setRun: (id, attempt) => { runId = id; runAttempt = attempt; }, denyIssues: () => { denied = true; } });
     } finally { rmSync(root, { recursive: true, force: true }); }
   })();
 }
@@ -76,6 +85,41 @@ test('multi-commit squash accepts one main boundary and its reported revert rest
   f.git(...report.merges[0]!.rollback.split(' ').slice(1));
   expect(f.git('rev-parse', 'HEAD^{tree}')).toBe(f.git('rev-parse', `${f.before}^{tree}`));
 }, 2));
+
+test('daily report proves a real two-parent GitHub merge and its mainline revert restores the first-parent tree', () => fixture(async f => {
+  const refs = f.git('show-ref');
+  const report = await reportCI('test/repo', 12, f.api);
+  expect(f.prCommits).toBe(2);
+  expect(f.git('show','-s','--format=%P',f.after)).toBe(`${f.before} ${f.candidateHead}`);
+  expect(report.errors).toEqual([]);
+  expect(report.repairs).toEqual([]);
+  expect(report.merges).toEqual([{ pr: 7, before: f.before, after: f.after, rollback: `git revert --no-edit -m 1 ${f.after}` }]);
+  expect(f.git('show-ref')).toBe(refs);
+  expect(f.calls.every(c=>c.method==='GET')).toBe(true);
+  f.git(...report.merges[0]!.rollback.split(' ').slice(1));
+  expect(f.git('rev-parse','HEAD^{tree}')).toBe(f.git('rev-parse',`${f.before}^{tree}`));
+  expect(readFileSync(join(f.root,'main-only.txt'),'utf8')).toBe('main\n');
+},2,'merge'));
+
+test.each(['missing head','wrong head','reversed parents','duplicate parents','zero second parent','octopus','first parent same PR'])('unverifiable normal merge remains a repair: %s', scenario => fixture(async f => {
+  const api: GitHubAPI = async (path, method, body) => {
+    if (path.endsWith('/pulls/7') && (scenario === 'missing head' || scenario === 'wrong head')) {
+      const detail = await f.api(path, method, body) as Record<string, unknown>;
+      return { ...detail, head: scenario === 'missing head' ? undefined : { sha: 'b'.repeat(40) } };
+    }
+    if (path.endsWith(`/git/commits/${f.after}`)) {
+      const parents = scenario === 'reversed parents' ? [f.candidateHead, f.before] : scenario === 'duplicate parents' ? [f.before, f.before]
+        : scenario === 'zero second parent' ? [f.before, '0'.repeat(40)] : scenario === 'octopus' ? [f.before, f.candidateHead, 'b'.repeat(40)] : [f.before, f.candidateHead];
+      return { sha: f.after, parents: parents.map(sha => ({ sha })) };
+    }
+    if (path === `/repos/test/repo/commits/${f.before}/pulls?per_page=100` && scenario === 'first parent same PR') return [{ number: 7 }];
+    return f.api(path, method, body);
+  };
+  const report = await reportCI('test/repo', 12, api);
+  expect(report.merges).toEqual([]);
+  expect(report.repairs).toHaveLength(1);
+  expect(f.git('rev-parse','main')).toBe(f.after);
+},2,'merge'));
 
 test('a failed Desktop run on main opens a repair issue; a run of another workflow is refused', () => fixture(async f => {
   f.setConclusion('failure');
