@@ -1,3 +1,4 @@
+import { previewLegacyPmCutover, attestLegacyPmCutover } from './pm-cutover';
 import type { PmDispatchClaimProof } from '../../core/board/mailbox';
 import { changeNotice, workerNoticeMessageId, workerNoticeMessagePrefix, type PmWorkerNotice, type PmWorkerNoticeReceipt } from '../../core/board/pm-worker-notice';
 import { decodePmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt } from '../../core/board/pm-native-approval';
@@ -115,6 +116,7 @@ export type MailboxServiceErrorCode =
   | 'pm_input_conflict'
   | 'pm_input_private'
   | 'pm_input_disposition_refused'
+  | 'pm_cutover_refused'
   | 'pm_approval_refused'
   | 'pm_question_refused'
   | 'mail_request_invalid'
@@ -1204,7 +1206,7 @@ async function desktopRequest(
 
 function executeRequest(
   store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>, signal: AbortSignal,
-  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign: MailboxCosignPort | undefined, env: NodeJS.ProcessEnv, approvals: ReturnType<typeof createPmApprovalRelay>,
+  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign: MailboxCosignPort | undefined, env: NodeJS.ProcessEnv, approvals: ReturnType<typeof createPmApprovalRelay>, legacyPmRestartQuiescent: ((id:string)=>boolean)|undefined,legacyPmHistoryEvidence:MailboxServiceOptions['legacyPmHistoryEvidence'],
 ): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
   if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal, readTargets);
@@ -1248,6 +1250,30 @@ function executeRequest(
         const result=verified.withCurrent(scope=>({value:relayId===null?store.listPmApprovals(scope):store.readPmApproval(scope,relayId)}));
         if(!result)throw new MailboxServiceError('pm_project_unverified');
         return result.value;
+      })();
+    }
+    case 'pm_cutover_preview':
+    case 'pm_cutover_status':
+    case 'pm_cutover_attest': {
+      authorize(store,binding,{kind:'manage_pm_inputs'});
+      assertExactFields(request,'registration_id',...(op==='pm_cutover_preview'?[]:['request_id','preview_sha256',...(op==='pm_cutover_attest'?['attest_exited_and_cleared']:[])]));
+      const registrationId=stringField(request,'registration_id');
+      const requestId=parseOperatorRequestId(request.request_id),digest=request.preview_sha256;
+      if(op!=='pm_cutover_preview'&&(!requestId||typeof digest!=='string'||!/^sha256:[0-9a-f]{64}$/u.test(digest)
+        ||op==='pm_cutover_attest'&&request.attest_exited_and_cleared!==true))throw new MailboxServiceError('mail_request_invalid');
+      return (async()=>{
+        const project=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+        if(!project||signal.aborted)throw new MailboxServiceError('pm_project_unverified');
+        const context={store,project,env,quiescent:()=>legacyPmRestartQuiescent?.(project.scope.repository_id)===true,historyEvidence:()=>legacyPmHistoryEvidence?.(project,env)??null};
+        if(op==='pm_cutover_preview'){
+          const preview=previewLegacyPmCutover(context);
+          if(!preview)throw new MailboxServiceError('pm_project_unverified');
+          return preview;
+        }
+        if(op==='pm_cutover_status')return project.withCurrent(scope=>store.readPmCutover(scope,requestId!,digest as string));
+        const receipt=attestLegacyPmCutover(context,requestId!,digest as string);
+        if(!receipt)throw new MailboxServiceError('pm_cutover_refused');
+        return receipt;
       })();
     }
     case 'pm_thread_view': {
@@ -1448,7 +1474,7 @@ function attachConnection(
   supervisorDigest: string,
   sockets: Set<Socket>,
   notify: (op: string, result: unknown) => void,
-  { watchAttention, cosign }: Pick<MailboxServiceOptions, 'watchAttention' | 'cosign'>,
+  { watchAttention, cosign,legacyPmRestartQuiescent,legacyPmHistoryEvidence }: Pick<MailboxServiceOptions, 'watchAttention' | 'cosign' | 'legacyPmRestartQuiescent' | 'legacyPmHistoryEvidence'>,
   readExecutionSlots: ExecutionSlotReader,
   serviceClosing: AbortSignal,
   readTargets: ConversationReader,
@@ -1531,7 +1557,7 @@ function attachConnection(
           continue;
         }
         if (parsed.op === 'board_cosign' && Buffer.byteLength(line) > 1024) throw new MailboxServiceError('mail_request_invalid');
-        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env, approvals);
+        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign, env, approvals,legacyPmRestartQuiescent,legacyPmHistoryEvidence);
         if (result instanceof Promise) {
           void result.then(
             value => {
@@ -1558,6 +1584,10 @@ export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort
   /** Advisory wake only after a durable PM request mutation has succeeded. */
   readonly onPmInputChanged?: (repositoryId: string) => void;
   readonly onPmSourceChanged?: () => void;
+  /** Local restart runner includes its pre-reservation observation; absent is unknown. */
+  readonly legacyPmRestartQuiescent?: (repositoryId:string)=>boolean;
+  /** Existing Operator legacy-history reader, supplied only by the composition root. */
+  readonly legacyPmHistoryEvidence?: (project:VerifiedPmInputScope,env:NodeJS.ProcessEnv)=>string|null;
   /** Only the local Supervisor supplies this port. Disconnect and service close abort the call without waiting for it. */
   readonly cosign?: MailboxCosignPort;
   /** The explicit read port skips cache creation. Otherwise the daemon supplies its cache factory. */
@@ -1661,10 +1691,11 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
         if ((op==='register_assignment'||op==='bind_session')&&isRecord(result)&&isRecord(result.assignment)&&result.assignment.role==='worker')
           try{options.onPmSourceChanged?.();}catch{/* Durable assignment already committed. */}
+        if (op==='pm_cutover_attest')try{options.onPmSourceChanged?.();}catch{/* durable */}
         if (op === 'send_pm' && isRecord(result) && isRecord(result.recipient) && typeof result.recipient.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.recipient.repository_id); } catch { /* Logical mail is already durable. */ }
         }
-        if ((op === 'pm_input_accept' || op === 'pm_goal_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop') && isRecord(result) && typeof result.repository_id === 'string') {
+        if ((op === 'pm_input_accept' || op === 'pm_goal_accept' || op === 'pm_input_cancel_stale' || op === 'pm_input_stop' || op==='pm_cutover_attest') && isRecord(result) && typeof result.repository_id === 'string') {
           try { options.onPmInputChanged?.(result.repository_id); } catch { /* Committed receipt is still successful. */ }
         }
       }, options, readExecutionSlots, closing.signal, readTargets, env, approvalRelay!);

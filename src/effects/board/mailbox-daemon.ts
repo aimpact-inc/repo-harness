@@ -69,7 +69,7 @@ export type SupervisorPmBackgroundFactory = (input: {
   readonly acceptPmNote: StartedMailboxService['acceptPmNote'];
   readonly activatePmInbox: StartedMailboxService['activatePmInbox'];
   readonly pmSources: StartedMailboxService['pmSources'];
-}) => { readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void } | Promise<{ readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void }>;
+}) => { readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void; readonly legacyPmHistoryEvidence?:MailboxServiceOptions['legacyPmHistoryEvidence'] } | Promise<{ readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void; readonly legacyPmHistoryEvidence?:MailboxServiceOptions['legacyPmHistoryEvidence'] }>;
 
 /** The mailbox owns admission. Stop all windows before closing their delivery service. */
 export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache>, board?: SupervisorBoardOptions, createPm?: SupervisorPmFactory, createPmBackground?: SupervisorPmBackgroundFactory) {
@@ -77,10 +77,11 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   const local = supervisorEnvironment(env);
   const shutdown = new AbortController();
   const initial = board?.initial === undefined ? undefined : await selectSupervisorWatch(board.initial, local, shutdown.signal);
+  let restartQuiescent: ((repositoryId:string)=>boolean)|undefined;
   let scheduler: ReturnType<typeof createBoardSupervisor> | undefined;
   let refreshing: Promise<void> | undefined;
   let processing: ReturnType<typeof startPmProcessing> | undefined;
-  let pmBackground: { readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void } | undefined;
+  let pmBackground: { readonly close: () => Promise<void>; readonly wake?:()=>void; readonly wakeBoard?:(registrationId:string,claims:readonly string[])=>void; readonly legacyPmHistoryEvidence?:MailboxServiceOptions['legacyPmHistoryEvidence'] } | undefined;
   function refresh() {
     if (shutdown.signal.aborted || !service.bbsCache) return;
     return refreshing ??= service.bbsCache.refresh(shutdown.signal).catch(() => {
@@ -89,6 +90,8 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
   }
   const service: StartedMailboxService<BbsCache> = await startMailboxService(env, {
     ...options,
+    legacyPmRestartQuiescent:id=>!shutdown.signal.aborted&&restartQuiescent?.(id)===true,
+    legacyPmHistoryEvidence:(project,env)=>pmBackground?.legacyPmHistoryEvidence?.(project,env)??null,
     onPmInputChanged: id => { processing?.wake(id); options.onPmInputChanged?.(id); },
     onPmSourceChanged:()=>{pmBackground?.wake?.();options.onPmSourceChanged?.();},
     openBbsCache: options.bbs === undefined ? options.openBbsCache ?? openBbsCache : undefined,
@@ -122,6 +125,7 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
         return cache.context(repositoryId, since);
       },
     });
+    restartQuiescent=restart?.isQuiescent;
     scheduler = createBoardSupervisor(
       (scope, signal, slots, observe, check) => board.compose(scope, service, { ...local }, signal, slots, observe, check),
       {

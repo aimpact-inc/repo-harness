@@ -6,7 +6,7 @@ import { sha256Prefixed } from '../../core/evidence/sha256';
 import type { JsonValue } from '../../core/evidence/types';
 import { decodePmGoalInput, type PmGoalInput } from '../../core/board/pm-goal-input';
 import type { PmChatMessage } from '../../core/board/mailbox';
-import { decodePmInputReceipt, decodePmThreadView, matchesPmStopTarget, type PmStopTarget, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
+import { decodePmInputReceipt, decodePmThreadView, decodePmCutoverPreview, decodePmCutoverReceipt, matchesPmStopTarget, type PmStopTarget, type PmInputReceipt, type PmThreadView } from '../../core/board/pm-input-result';
 import { PM_CHAT_PROTOCOL, PM_CHAT_ACCEPTED_KIND } from '../../core/operator/pm-chat';
 import { mailboxClientRequestAsync, type MailboxClientResponse } from '../board/mailbox-client';
 import { ensureSupervisor, readSupervisorKey } from '../board/supervisor-start';
@@ -21,6 +21,7 @@ const refusal = (error: string): OperatorWriteRefusal | null => {
     case 'pm_input_private': return new OperatorWriteRefusal(422, error, 'The durable request contains a recognized credential.', 'Remove the credential and send the intended request.');
     case 'pm_project_unverified': return new OperatorWriteRefusal(503, error, 'The registered project or PM could not be verified.', 'Verify the project configuration.');
     case 'pm_approval_refused': return new OperatorWriteRefusal(409,error,'This exact native approval is no longer pending.','Read the current approval receipt before making a new decision.');
+    case 'pm_cutover_refused': return new OperatorWriteRefusal(409,error,'The exact legacy PM cutover is not ready or changed.','Read a fresh preview. No native process was reclaimed.');
     case 'pm_input_disposition_refused': return new OperatorWriteRefusal(409, error, 'The exact PM input or attempt no longer permits this stop.', 'Read its current receipt before deciding.');
     case 'pm_input_conflict': return new OperatorWriteRefusal(409, error, 'This request identity already belongs to a different input.', 'Inspect the existing request; do not replay it automatically.');
     case 'supervisor_unavailable_before_request': return new OperatorWriteRefusal(503, error, 'The Supervisor could not be reached before submitting the input.', 'Check the Supervisor and send again.');
@@ -171,7 +172,31 @@ export function createPmSupervisorClient(options: {
     if(receipt.card.question_id!==questionId)throw new Error('question_answer_unverified');
     return receipt;
   }
-  return { status, thread, answerQuestion, inputOperation, goalOperation, stopOperation, approvals, approvalStatus, approvalOperation };
+  async function cutoverPreview(registration:string) {
+    const response=await request({op:'pm_cutover_preview',registration_id:registration});
+    const preview=response.ok?decodePmCutoverPreview(response.result):null;
+    if(!preview)throw new Error('pm_cutover_preview_unavailable');
+    return preview;
+  }
+  function cutoverOperation(registration:string,preview_sha256:string):OperatorWriteOperation {
+    const proof=(response:unknown,id:string)=>{
+      const receipt=decodePmCutoverReceipt(response);
+      return receipt&&receipt.request_id===id&&receipt.preview_sha256===preview_sha256?{status:200,body:receipt as unknown as JsonValue}:null;
+    };
+    const fields={registration_id:registration,preview_sha256};
+    return {operation:'pm_legacy_cutover',target:`pm_cutover:${registration}`,input:{preview_sha256,attest_exited_and_cleared:true},
+      async execute(id){
+        const response=await request({op:'pm_cutover_attest',...fields,request_id:id,attest_exited_and_cleared:true});
+        if(!response.ok){const denied=refusal(response.error);if(denied)throw denied;throw new Error('pm_cutover_unknown');}
+        const receipt=proof(response.result,id);if(!receipt)throw new Error('pm_cutover_unverified');return receipt;
+      },
+      async reconcile(id){
+        const response=await request({op:'pm_cutover_status',...fields,request_id:id});
+        if(!response.ok)throw new Error('pm_cutover_status_unavailable');
+        return proof(response.result,id);
+      }};
+  }
+  return { status, thread, answerQuestion, inputOperation, goalOperation, stopOperation, approvals, approvalStatus, approvalOperation,cutoverPreview,cutoverOperation };
 
 }
 export type PmSupervisorClient = ReturnType<typeof createPmSupervisorClient>;

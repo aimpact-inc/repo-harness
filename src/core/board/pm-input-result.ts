@@ -197,6 +197,31 @@ export function decodePmMailboxRouteStatus(value: unknown): PmMailboxRouteStatus
   if (value.state !== 'identity_mismatch' && (value.state === 'legacy_reconciliation_pending') !== legacy) return null;
   return { state:value.state as PmMailboxRouteStatus['state'], ...counts };
 }
+export interface PmCutoverPreview {
+  readonly route: PmMailboxRouteStatus;
+  readonly preview_sha256: string | null;
+  readonly reason: 'ready' | 'legacy_route_not_exact' | 'legacy_records_pending' | 'restart_in_flight' | 'legacy_input_pending_or_unknown';
+}
+export interface PmCutoverReceipt {
+  readonly state: 'owner_attested';
+  readonly repository_id: string;
+  readonly request_id: string;
+  readonly preview_sha256: string;
+  readonly attested_at: string;
+}
+export function decodePmCutoverPreview(value:unknown):PmCutoverPreview|null {
+  if(!isRecord(value)||!keys(value,'preview_sha256,reason,route'))return null;
+  const route=decodePmMailboxRouteStatus(value.route);
+  if(!route||!['ready','legacy_route_not_exact','legacy_records_pending','restart_in_flight','legacy_input_pending_or_unknown'].includes(value.reason as string)
+    ||(value.reason==='ready'?!revision(value.preview_sha256)||route.state!=='legacy_reconciliation_pending'||route.legacy_active!==1||legacyPmPending({...route,legacy_active:0}):value.preview_sha256!==null))return null;
+  return {route,preview_sha256:value.preview_sha256 as string|null,reason:value.reason as PmCutoverPreview['reason']};
+}
+export function decodePmCutoverReceipt(value:unknown):PmCutoverReceipt|null {
+  if(!isRecord(value)||!keys(value,'attested_at,preview_sha256,repository_id,request_id,state')||value.state!=='owner_attested'
+    ||!repositoryId(value.repository_id)||!parseOperatorRequestId(value.request_id)||!revision(value.preview_sha256)
+    ||typeof value.attested_at!=='string'||!Number.isFinite(Date.parse(value.attested_at)))return null;
+  return value as unknown as PmCutoverReceipt;
+}
 /** Only existing mailbox registrations, not native execution or archived history. */
 export interface PmRegisteredWorkerDirectory {
   readonly threads: readonly { readonly thread_id:string; readonly issue:number|null }[];

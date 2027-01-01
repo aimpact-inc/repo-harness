@@ -306,6 +306,11 @@ function withQuestionStore<T>(
   }
 }
 
+/** Read existing questions under their writer lock; the callback must be synchronous and read-only on this store. */
+export function withAskQuestionSnapshot<T>(env:NodeJS.ProcessEnv,read:(store:AskQuestionStoreV1)=>T):T {
+  return withQuestionStore(env,store=>({store,value:read(store)}),1);
+}
+
 /** Claim the entire thread's pending choices under the same lock as first-answer settlement. */
 export function claimWorkerCardAnswers(
   env: NodeJS.ProcessEnv,

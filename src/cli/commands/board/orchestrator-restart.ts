@@ -18,6 +18,7 @@ export interface SupervisorRestartOptions {
 }
 
 export interface SupervisorRestart {
+  isQuiescent(repositoryId:string):boolean;
   check(repositoryId: number): Promise<OrchestratorRestartResult>;
   close(): Promise<void>;
 }
@@ -68,6 +69,7 @@ export function createSupervisorRestart({ env, service, verifyContext, readConte
       if (result.status === 'restarted') recordSeatReset(identity, ending, result.terminal, env);
       return result;
     },
+    isQuiescent: restart.isQuiescent,
     close: restart.close,
   };
 }

@@ -205,6 +205,7 @@ export function createOrchestratorRestart(ports: OrchestratorRestartPorts) {
   }
 
   return {
+    isQuiescent: (repositoryId:string) => !stopping && !running.has(repositoryId),
     /** A missing fact is a `held` result. A failed local write rejects. */
     async check(repositoryId: number): Promise<OrchestratorRestartResult> {
       const repository = String(repositoryId);

@@ -250,10 +250,17 @@ export type OperatorPmCommand =
   | { readonly action: 'send'; readonly project?: string; readonly text: string; readonly quotes: readonly string[]; readonly requestId: string }
   | { readonly action: 'status'; readonly project?: string; readonly requestId: string }
   | { readonly action: 'stop'; readonly project?: string; readonly target: PmStopTarget; readonly operationId: string }
+  | {readonly action:'cutover-preview';readonly project?:string}
+  | {readonly action:'cutover';readonly project?:string;readonly previewSha256:string;readonly operationId:string;readonly attest:boolean}
   | { readonly action: 'history'; readonly project?: string; readonly beforeSeq: number | null };
 
 export async function performOperatorPm(command: OperatorPmCommand, ports: CliPorts) {
   const id = registration(command.project, ports);
+  if(command.action==='cutover-preview')return {status:200,body:await ports.client.cutoverPreview(id)};
+  if(command.action==='cutover'){
+    if(command.attest!==true||!parseOperatorRequestId(command.operationId)||!/^sha256:[0-9a-f]{64}$/u.test(command.previewSha256))throw new Error('pm_cutover_attestation_invalid');
+    return runOperatorWrite(command.operationId,ports.client.cutoverOperation(id,command.previewSha256),ports.env);
+  }
   if (command.action === 'send') {
     if (!parseOperatorRequestId(command.requestId)) throw new Error('pm_request_id_invalid');
     const message = decodePmChatMessage({ text: command.text, quotes: command.quotes });
@@ -301,6 +308,16 @@ export async function pmStop(requestId: string, raw: Common & { readonly seq: st
   if (!target || !parseOperatorRequestId(operationId)) throw new Error('pm_stop_target_invalid');
   process.stderr.write(`PM stop operation: ${operationId}\n`);
   await run({ action: 'stop', project: raw.project, target, operationId });
+}
+export async function pmCutoverPreview(raw:Common){
+  await run({action:'cutover-preview',project:raw.project});
+}
+export async function pmCutover(raw:Common & {previewSha256:string;operationId?:string;attestExitedAndCleared?:boolean}){
+  const operationId=raw.operationId??randomUUID();
+  if(raw.attestExitedAndCleared!==true)throw new Error('pm_cutover_attestation_required');
+  process.stderr.write(`PM owner cutover operation: ${operationId}
+`);
+  await run({action:'cutover',project:raw.project,previewSha256:raw.previewSha256,operationId,attest:true});
 }
 export async function pmHistory(raw: Common & { readonly beforeSeq?: string }) {
   const beforeSeq = raw.beforeSeq === undefined ? null : Number(raw.beforeSeq);

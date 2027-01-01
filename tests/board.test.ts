@@ -6088,6 +6088,7 @@ test('Supervisor schedules active parents independently and refuses a board from
   }, {
     env, cache: null, readBbsCounts: () => null, legacyPmAutomationAllowed: id => id !== '30',
     restart: {
+      isQuiescent:()=>false,
       async check(id) {
         checks.push(id);
         await stopping.promise;

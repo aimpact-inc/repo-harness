@@ -4,7 +4,7 @@ import { decodePmApprovalOffer, decodePmApprovalReceipt, matchesPmApprovalTarget
 import { Database } from 'bun:sqlite';
 import { decodePmGoalInput } from '../../core/board/pm-goal-input';
 import { canonicalize } from '../../core/evidence/canonical-json';
-import { cancelledPmInput, decodePmInputSettlement, decodePmReceiptSettlement, matchesPmStopTarget, unknownPmInput, legacyPmPending, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView, type PmMailboxRouteStatus, type PmRegisteredWorkerDirectory } from '../../core/board/pm-input-result';
+import { cancelledPmInput, decodePmInputSettlement, decodePmReceiptSettlement, matchesPmStopTarget, unknownPmInput, legacyPmPending, decodePmCutoverReceipt, type PmCutoverPreview, type PmCutoverReceipt, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView, type PmMailboxRouteStatus, type PmRegisteredWorkerDirectory } from '../../core/board/pm-input-result';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { isRecord } from '../../core/evidence/is-record';
 import { publicPmText } from '../../core/security/public-board-text';
@@ -338,7 +338,8 @@ ${MESSAGES_SCHEMA}
 CREATE TABLE IF NOT EXISTS pm_inboxes (
   repository_id TEXT PRIMARY KEY,
   repo_key TEXT NOT NULL,
-  activated_at TEXT NOT NULL
+  activated_at TEXT NOT NULL,
+  cutover_receipt TEXT
 );
 CREATE TABLE IF NOT EXISTS wakes (
   wake_id TEXT PRIMARY KEY,
@@ -686,6 +687,8 @@ export class MailboxStore {
     // The released mailbox schema did not have pm_inputs. A database from an
     // earlier development draft cannot masquerade as one with settled evidence.
     const pmColumns = this.db.query<{ name: string }, []>('PRAGMA table_info(pm_inputs)').all();
+    const inboxColumns=this.db.query<{name:string},[]>('PRAGMA table_info(pm_inboxes)').all();
+    if(!inboxColumns.some(column=>column.name==='cutover_receipt'))throw new Error('pm_cutover_schema_unsupported');
     const mailColumns=this.db.query<{name:string},[]>('PRAGMA table_info(messages)').all();
     if(!['body_retired_at','retired_binding_sha256','retired_metadata_sha256','pm_question_id'].every(name=>mailColumns.some(column=>column.name===name)))
       throw new Error('pm_mail_retirement_schema_unsupported');
@@ -786,6 +789,48 @@ export class MailboxStore {
       this.db.query<null, [string, string, string]>('INSERT INTO pm_inboxes(repository_id,repo_key,activated_at) VALUES(?,?,?)')
         .run(scope.repository_id, scope.repo_key, now);
       return true;
+    })();
+  }
+  /** One exact owner-attested transition; no native process claim, no retirement of other facts. */
+  private cutoverCandidate(scope:PmInputScope,quiescent:()=>boolean,
+    evidence:(binding:{repository_id:string;session_id:string;hc_address:string|null})=>string|null) {
+    const route=this.readPmMailboxRoute(scope);
+    const refused=(reason:PmCutoverPreview['reason'])=>({preview:{route,reason,preview_sha256:null} satisfies PmCutoverPreview,binding:null});
+    if(this.pmInbox(scope.repository_id)!==null||route.legacy_active!==1)return refused('legacy_route_not_exact');
+    if(legacyPmPending({...route,legacy_active:0}))return refused('legacy_records_pending');
+    const binding=this.db.query<AssignmentRow & {binding_key_digest:string|null},[string]>(
+      "SELECT assignment_id,repository_id,thread_id,role,session_id,status,host,native_session_id,hc_address,binding_key_digest FROM assignments WHERE repository_id=? AND role='orchestrator' AND status='active'").get(scope.repository_id);
+    if(!binding||binding.thread_id!=='orchestrator'||!binding.binding_key_digest)return refused('legacy_route_not_exact');
+    if(!quiescent())return refused('restart_in_flight');
+    const facts=evidence(binding);
+    if(facts===null)return refused('legacy_input_pending_or_unknown');
+    return {preview:{route,reason:'ready',preview_sha256:sha256Prefixed(canonicalize({scope,binding,route,facts}))} satisfies PmCutoverPreview,binding};
+  }
+  previewPmCutover(scope:PmInputScope,quiescent:()=>boolean,evidence:(binding:{repository_id:string;session_id:string;hc_address:string|null})=>string|null):PmCutoverPreview {
+    return this.cutoverCandidate(scope,quiescent,evidence).preview;
+  }
+  readPmCutover(scope:PmInputScope,requestId:string,previewSha256:string):PmCutoverReceipt|null {
+    const row=this.db.query<{cutover_receipt:string|null},[string,string]>(
+      'SELECT cutover_receipt FROM pm_inboxes WHERE repository_id=? AND repo_key=?').get(scope.repository_id,scope.repo_key);
+    if(!row?.cutover_receipt)return null;
+    const receipt=decodePmCutoverReceipt(JSON.parse(row.cutover_receipt));
+    if(!receipt)throw new Error('pm_cutover_receipt_invalid');
+    return receipt.repository_id===scope.repository_id&&receipt.request_id===requestId&&receipt.preview_sha256===previewSha256?receipt:null;
+  }
+  attestPmCutover(scope:PmInputScope,requestId:string,previewSha256:string,quiescent:()=>boolean,
+    evidence:(binding:{repository_id:string;session_id:string;hc_address:string|null})=>string|null,now=new Date().toISOString()):PmCutoverReceipt|null {
+    return this.db.transaction(()=>{
+      const replay=this.readPmCutover(scope,requestId,previewSha256);
+      if(replay)return replay;
+      const candidate=this.cutoverCandidate(scope,quiescent,evidence);
+      if(!candidate.binding||candidate.preview.preview_sha256!==previewSha256)return null;
+      const receipt:PmCutoverReceipt={state:'owner_attested',repository_id:scope.repository_id,request_id:requestId,preview_sha256:previewSha256,attested_at:now};
+      if(!decodePmCutoverReceipt(receipt))return null;
+      const result=this.db.query<null,[string]>("UPDATE assignments SET status='replaced',binding_key_digest=NULL WHERE assignment_id=? AND status='active'").run(candidate.binding.assignment_id);
+      if(result.changes!==1)throw new Error('pm_cutover_binding_changed');
+      this.db.query<null,[string,string,string,string]>('INSERT INTO pm_inboxes(repository_id,repo_key,activated_at,cutover_receipt) VALUES(?,?,?,?)')
+        .run(scope.repository_id,scope.repo_key,now,canonicalize(receipt));
+      return receipt;
     })();
   }
   private legacyPmCounts(repositoryId: string): Omit<PmMailboxRouteStatus,'state'> {

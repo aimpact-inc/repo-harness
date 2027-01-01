@@ -337,6 +337,29 @@ describe('orchestrator restart runner', () => {
     expect(action()).toBe('completed');
   });
 
+  test('exact restart quiescence covers pre-reservation observation before an owner cutover',async()=>{
+    const fixture=seat('claude',20*MIB);
+    const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+    const restart=createOrchestratorRestart({...fixture.ports,composeHandoff:async()=>{entered.resolve();await release.promise;return null;}});
+    const scope={repository_id:String(fixture.repositoryId),pm_id:'pm',repo_key:'fixture',config_revision:'sha256:'+'a'.repeat(64)};
+    const quiet=()=>restart.isQuiescent(scope.repository_id);
+    const facts=()=> 'synthetic-cleared';
+    const preview=fixture.store.previewPmCutover(scope,quiet,facts);
+    expect(preview.reason).toBe('ready');
+    const run=restart.check(fixture.repositoryId);
+    try{
+      await entered.promise;
+      expect(fixture.store.isRelaunchReserved(fixture.bound.assignment_id)).toBe(false);
+      expect(quiet()).toBe(false);
+      expect(fixture.store.previewPmCutover(scope,quiet,facts).reason).toBe('restart_in_flight');
+      expect(fixture.store.attestPmCutover(scope,randomUUID(),preview.preview_sha256!,quiet,facts)).toBeNull();
+      expect(fixture.store.pmInbox(scope.repository_id)).toBeNull();expect(fixture.keys()).toEqual([]);
+    }finally{release.resolve();await run;}
+    expect(quiet()).toBe(true);
+    expect(fixture.store.attestPmCutover(scope,randomUUID(),preview.preview_sha256!,quiet,facts)?.state).toBe('owner_attested');
+    expect(fixture.keys()).toEqual([]);await restart.close();
+  });
+
   test('an early restart records its own request and the composed handoff, and waits for an open rh ask question', async () => {
     const fixture = seat('claude', 20 * MIB);
     const restart = createOrchestratorRestart(fixture.ports);

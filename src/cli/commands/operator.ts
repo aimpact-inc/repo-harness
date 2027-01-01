@@ -48,6 +48,17 @@ export function buildOperatorCommand(): Command {
     .option('--project <root>', 'Registered project checkout (defaults to the current checkout)')
     .option('--before-seq <sequence>', 'Read the page before a returned cursor')
     .action(async (raw: { project?: string; beforeSeq?: string }) => (await actions()).pmHistory(raw));
+  declareCommandEnvironment(pm.command('cutover-preview'),'local')
+    .description('Read whether one old PM binding is eligible for manual owner-attested cutover; no process probe or write')
+    .option('--project <root>','Registered project checkout (defaults to the current checkout)')
+    .action(async(raw:{project?:string})=>(await actions()).pmCutoverPreview(raw));
+  declareCommandEnvironment(pm.command('cutover'),'local')
+    .description('Owner attests the exact old PM has exited and all its input/processing is cleared; revoke its binding and activate logical PM')
+    .requiredOption('--preview-sha256 <digest>','Exact ready preview digest')
+    .requiredOption('--attest-exited-and-cleared','Owner independently verified old process exit and all old pending input/processing cleared')
+    .option('--operation-id <uuid>','Reuse the exact cutover UUID to read back a lost result')
+    .option('--project <root>','Registered project checkout (defaults to the current checkout)')
+    .action(async(raw:{project?:string;previewSha256:string;operationId?:string;attestExitedAndCleared?:boolean})=>(await actions()).pmCutover(raw));
   const config = pm.command('config').description('Inspect and explicitly update the project PM Brain choices');
   declareCommandEnvironment(config.command('read'), 'local')
     .description('Read the stable project PM settings and exact edit token')

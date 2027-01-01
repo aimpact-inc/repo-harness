@@ -118,6 +118,7 @@ test('Supervisor composition publishes scoped questions and service counts, then
     compose.createRestart = async ({ service, readContext }) => {
       context = readContext;
       return {
+        isQuiescent:()=>true,
         async check(id) { checks.push(id); return { status: 'held', reason: 'binding_unknown' }; },
         async close() { closes.push(service.readExecutionSlots('4').status); },
       };

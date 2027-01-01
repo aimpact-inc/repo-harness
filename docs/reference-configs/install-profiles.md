@@ -429,14 +429,20 @@ assignments). A
 `identity_mismatch` means the existing route belongs to a different registered
 checkout. Neither status is a successful transition.
 
-This build has no supported final retirement operation for a remaining active
-legacy orchestrator assignment. Stopping its process alone may leave that
-record active. If it or any unreconciled legacy record remains, the existing project
-cutover is blocked; retain the records and bring the exact status to the
-maintainer. Do not replace the old seat just to clear the record, edit the
-database, manufacture acknowledgements, or reinstall to erase it. There is no
-bulk history migration or automatic replay. The pending existing-project
-acceptance is separate from new-project activation.
+After independently verifying the exact old process exited and resolving its
+unread messages, pending owner inputs, questions, execution slots, wakes and
+relaunch outcomes, use `rh operator pm cutover-preview` from the registered
+project. A ready preview supplies an exact SHA-256 token. Only the owner may
+use `rh operator pm cutover --preview-sha256 <digest> --attest-exited-and-cleared`.
+This is a manual attestation, not a machine proof of process reclamation.
+The Supervisor rechecks the exact project, configuration, binding and pending
+records and refuses if they changed or a restart is in flight. The transaction
+revokes only that old assignment and activates the logical inbox; it does not
+delete mail, histories, or old execution evidence. If the response is lost,
+reuse the printed operation ID with `--operation-id <uuid>` and the exact same
+preview token. An unknown result or refused preview requires reconciliation,
+not replacing the old seat, editing the database, manufacturing acknowledgements,
+or reinstalling to erase it. No automatic replay or bulk migration is performed.
 
 ## Oldest Direct Upgrade
 

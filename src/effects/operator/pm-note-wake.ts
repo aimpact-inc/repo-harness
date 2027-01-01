@@ -1,9 +1,6 @@
 // The whiteboard remains the authority. A met note is an observation, not an owner instruction.
-import { join } from 'node:path';
-import { isRecord } from '../../core/evidence/is-record';
-import { decodePmChatView, PM_CHAT_PROTOCOL, PM_CHAT_VIEW_KIND, shortQuote } from '../../core/operator/pm-chat';
-import { readPrivateFile } from '../terminal/notify-read';
-import { operatorStateDir } from './write-audit';
+import { shortQuote } from '../../core/operator/pm-chat';
+import { readLegacyPmHistory,legacyPmHistoryEvidence } from './legacy-pm-history';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { decodePmNoteInput, type PmNoteInput } from '../../core/board/mailbox';
@@ -93,14 +90,8 @@ export async function noteCandidates(project: VerifiedPmInputScope, env: NodeJS.
  */
 export function legacyNoteUnattempted(project: VerifiedPmInputScope, note: BoardNote, env: NodeJS.ProcessEnv): boolean {
   try {
-    const key = join(project.registration_id, project.github.toLowerCase().replace('/', '__'));
-    const text = readPrivateFile(join(operatorStateDir(env), 'pm-chat', key, 'turns.json'), 8 * 1024 * 1024);
-    if (text === null) return true;
-    const raw: unknown = JSON.parse(text);
-    if (!Array.isArray(raw)) return false;
-    const active = raw.find(turn => isRecord(turn) && turn.state === 'running');
-    const view = decodePmChatView({ protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_VIEW_KIND,
-      repository_id: project.registration_id, active_turn: isRecord(active) ? active.turn_id : null, turns: raw });
+    const view = readLegacyPmHistory(project,env);
+    if(view===null)return true;
     // Any attempted note may have effects. Do not use the previous retry counter.
     const quote = shortQuote({ id: note.id, title: note.text });
     return !view.turns.some(turn => turn.source === 'note' && turn.quotes.some(each => each.id === quote.id && each.title === quote.title));
@@ -164,5 +155,5 @@ export function startPmNoteWake(options: {
     pendingWake=true;
     void loop.settled().then(()=>{pendingWake=false;if(!closed)loop.wake();});
   };
-  return { settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.some(claim=>priorDispatchClaimProofs(registrationId,[claim],options.env)!==null))wake();},close:()=>{closed=true;return loop.close();} };
+  return { legacyPmHistoryEvidence,settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.some(claim=>priorDispatchClaimProofs(registrationId,[claim],options.env)!==null))wake();},close:()=>{closed=true;return loop.close();} };
 }
