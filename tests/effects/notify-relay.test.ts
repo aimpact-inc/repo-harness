@@ -687,6 +687,13 @@ describe('notify relay', () => {
         expect(replaceSecrets(`https://svc.example/?${query}`)).toBe('[ENDPOINT REDACTED]');
       }
 
+      const fragment = 'https://svc.example/callback#access_token=synthetic-fragment';
+      expect(containsSecret(fragment)).toBe(true);
+      expect(replaceSecrets(fragment)).toBe('[ENDPOINT REDACTED]');
+      const ordinary = 'https://svc.example/guide?view=diff#overview';
+      expect(containsSecret(ordinary)).toBe(false);
+      expect(replaceSecrets(ordinary)).toBe(ordinary);
+
       // Pre-entropy structured credential scrubbing (long-username postgres URLs, long-hostname ?token= URLs,
       // JSON/lowercase YAML/markdown/Authorization/.npmrc assignments, escaped `#`, and >31-char GitHub permalinks).
       const longPgUser = 'very_long_postgres_service_username_12345';
