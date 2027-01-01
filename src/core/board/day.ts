@@ -144,32 +144,37 @@ export function dayEvents(pulls: readonly DayPullRequestV1[], launches: readonly
  * marks the card in its place; only a new worker or a new commit moves it back to build.
  */
 export function dayCards(events: readonly DayEventV1[], at: string): DayCardV1[] {
-  const cards = new Map<number, DayCardV1 & { readonly head: string | null }>();
+  const cards = new Map<number, DayCardV1 & { readonly head: string | null; readonly heads: readonly string[] }>();
   for (const event of [...events].sort(byTime)) {
     if (time(event.at) > time(at)) break;
     const card = cards.get(event.pull_request);
     if (card?.stage === 'merged' || card?.stage === 'closed') continue;
     const put = (stage: DayStage, blocked: DayCardV1['blocked'] = null, head = card?.head ?? null): void => {
       cards.set(event.pull_request, {
-        pull_request: event.pull_request, stage, blocked, head, since: card?.stage === stage ? card.since : event.at,
+        pull_request: event.pull_request, stage, blocked, head, heads: head === null || card?.heads.includes(head) ? card?.heads ?? [] : [...card?.heads ?? [], head], since: card?.stage === stage ? card.since : event.at,
       });
     };
     // A result for a commit that later work replaced says nothing about the present work.
-    const current = event.head_sha === null || card?.head === event.head_sha;
+    // A head that no event named yet is unknown, not replaced.
+    const head = card?.head ?? null;
+    const current = event.head_sha === null || head === null || head === event.head_sha;
+    const replaced = event.head_sha !== null && event.head_sha !== head && (card?.heads.includes(event.head_sha) ?? false);
+    // A review result does not repair a failed check.
+    const failedCheck = card?.blocked === 'check_failed' ? card.blocked : null;
     switch (event.kind) {
       case 'opened': if (card === undefined) put('build'); break;
       case 'work_started': put('build'); break;
       case 'commit_observed': put('build', null, event.head_sha); break;
-      case 'check_started': put('test', null, event.head_sha); break;
-      case 'check_failed': if (current) put('test', 'check_failed'); break;
+      case 'check_started': if (!replaced) put('test', null, event.head_sha); break;
+      case 'check_failed': if (current) put(card?.stage ?? 'test', 'check_failed'); break;
       case 'check_passed': if (current && card?.stage === 'test') put('test'); break;
-      case 'review_started': if (current) put('review'); break;
+      case 'review_started': if (current) put('review', failedCheck); break;
       case 'review_returned': if (current) put('review', 'review_returned'); break;
-      case 'review_passed': if (current) put('review'); break;
+      case 'review_passed': if (current) put('review', failedCheck); break;
       case 'merged': case 'closed': put(event.kind); break;
     }
   }
-  return [...cards.values()].map(({ head: _head, ...card }) => card).sort((a, b) => a.pull_request - b.pull_request);
+  return [...cards.values()].map(({ head: _head, heads: _heads, ...card }) => card).sort((a, b) => a.pull_request - b.pull_request);
 }
 
 /**
