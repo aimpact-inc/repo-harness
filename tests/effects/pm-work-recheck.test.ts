@@ -107,7 +107,7 @@ test('durable source cycle recovers an actual typed dispatch and logical binding
     const scope:PmInputScope={repository_id:rid,pm_id:'pm',repo_key:'clone',config_revision:'sha256:'+'a'.repeat(64)};
     const project:VerifiedPmInputScope={registration_id:registration,checkout:root,github:repo,default_branch:'main',brains:[],scope,withCurrent:fn=>fn(scope)};
     const pulls=JSON.parse(readFileSync(join(import.meta.dir,'../fixtures/board/pull-requests-1474.graphql.json'),'utf8')).data.repository;
-    const world={parentRepo:repo,claimEdited:false,moved:false,closed:false,changeClaimAfterFact:false,changedClaim:false};
+    const world={parentRepo:repo,claimEdited:false,moved:false,closed:false,changeClaimAfterFact:false,changedClaim:false,listUnavailable:false,listReads:0,historicalReads:0};
     let available='CI / Check';
     const gh=async(args:readonly string[])=>{
       if(args[3]?.includes('/protection'))return {status:0,stdout:JSON.stringify({required_status_checks:{contexts:[available]}})};
@@ -126,15 +126,31 @@ test('durable source cycle recovers an actual typed dispatch and logical binding
     await runOperatorWrite(randomUUID(),{operation:'pm_dispatch_issue',target:pmToolTarget(registration,admitted.attempt_id!),input:{number:issue},execute:async()=>({status:200,body:{effect:'resolved',references:[claim]}})},env);
     store.settlePmInput(scope,before.request_id,admitted.attempt_id!,{state:'completed',cleanup:'confirmed',reply:'Started',effects:{kind:'resolved',references:[claim]},distillation:{kind:'no_change'}});
     expect(store.activatePmInbox(scope)).toBe(true);
-    const register=()=>{const row=store.registerAssignment({repository_id:rid,thread_id:`issue:${issue}`,role:'worker',assignment_id:randomUUID(),session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:at},randomUUID());
+    const register=(number=issue)=>{const row=store.registerAssignment({repository_id:rid,thread_id:`issue:${number}`,role:'worker',assignment_id:randomUUID(),session_id:randomUUID(),host:null,native_session_id:null,hc_address:null,created_at:at},randomUUID());
       if(!row.session_id)throw Error('fixture assignment');return {...row,session_id:row.session_id};};
     const worker=register();store.close();store=new MailboxStore(path);
     expect(store.listPmSourceWorkers(rid)).toEqual([worker]);expect(store.listPmWorkerBindings(rid)).toEqual([]);
+    // A single typed turn has nine legitimate older dispatch receipts. Their logical assignment rows survive, but a complete open list excludes those closed issues.
+    const past=store.acceptPmInput(scope,randomUUID(),JSON.stringify({text:'Earlier approved work',quotes:[]}),at)!;
+    const pastRow=store.claimPmInput(scope,randomUUID())!;
+    const historicalClaims:string[]=[];
+    for(let old=10;old<19;old++){
+      const ref=`https://github.com/${repo}/issues/${old}#issuecomment-1`;historicalClaims.push(ref);register(old);
+      await runOperatorWrite(randomUUID(),{operation:'pm_dispatch_issue',target:pmToolTarget(registration,pastRow.attempt_id!),input:{number:old},execute:async()=>({status:200,body:{effect:'resolved',references:[ref]}})},env);
+    }
+    store.settlePmInput(scope,past.request_id,pastRow.attempt_id!,{state:'completed',cleanup:'confirmed',reply:'Started earlier work',effects:{kind:'resolved',references:historicalClaims},distillation:{kind:'no_change'}});
+    register(99); // A legacy/unproven assignment must not cause any source read.
+
     const claimBody=`repo-harness issue claim\nRole: writer\nBranch: ${pr!.head_ref}\nCoordinator: https://github.com/${repo}/issues/${parent}#issuecomment-2`;
     const comments=[{url:claim,created_at:at,author_association:'OWNER',body:claimBody},
       {url:`https://github.com/${repo}/issues/${issue}#issuecomment-2`,created_at:'2027-01-01T00:00:01.000Z',author_association:'OWNER',body:`repo-harness issue claim status\nClaim: ${claim}\nStatus: ready for review; claim remains active\nPR: #1491 head ${pr!.head_sha}`}];
     const get=async(args:readonly string[])=>{
       const route=args[0];
+      if(route?.startsWith(`repos/${repo}/issues?state=open`)){
+        world.listReads++;
+        return world.listUnavailable?null:[[{number:issue,title:'Fixture',state:'open',html_url:`https://github.com/${repo}/issues/${issue}`,repository_url:`https://api.github.com/repos/${repo}`,labels:[],milestone:null,body:'',created_at:at,updated_at:at,user:{login:'owner'},comments:2,issue_dependencies_summary:{total_blocked_by:0},sub_issues_summary:{total:0,completed:0},parent_issue_url:`https://api.github.com/repos/${repo}/issues/${parent}`}]];
+      }
+      if(/^repos\/Ancienttwo\/repo-harness\/issues\/(?:1[0-8]|99)$/u.test(route??'')){world.historicalReads++;return null;}
       if(route===`repos/${repo}/pulls/1491`)return {number:1491,state:'open',draft:false,url:pr!.url,body:`Closes #${issue}`,head_sha:pr!.head_sha,head_ref:pr!.head_ref,head_repo_id:Number(rid),base_repo_id:Number(rid)};
       if(route?.startsWith(`repos/${repo}/issues/${issue}/comments`))return world.changedClaim?[...comments,{url:`https://github.com/${repo}/issues/${issue}#issuecomment-4`,created_at:'2027-01-01T00:00:02.000Z',author_association:'OWNER',body:claimBody}]:comments;
       if(route===`repos/${repo}/issues/comments/1`)return {url:claim,body:claimBody,created_at:at,updated_at:world.claimEdited?'2027-01-01T00:00:02.000Z':at};
@@ -149,6 +165,8 @@ test('durable source cycle recovers an actual typed dispatch and logical binding
     world.moved=true;expect(await scan()).toEqual([]);world.moved=false;
     world.changeClaimAfterFact=true;expect(await scan()).toEqual([]);world.changeClaimAfterFact=false;world.changedClaim=false;
     const observed=await scan();expect(observed.length).toBeGreaterThan(0);expect(observed[0]?.worker).toEqual(worker);
+    expect(world.listReads).toBeGreaterThan(0);expect(world.historicalReads).toBe(0);
+    world.listUnavailable=true;expect(await scan()).toEqual(observed);expect(world.historicalReads).toBe(9);world.listUnavailable=false;
     const newer=register();expect(store.acceptPmCanonicalWork(scope,observed)).toBe(false);
     const current=await scan();expect(current[0]?.worker).toEqual(newer);
     expect(store.acceptPmCanonicalWork(scope,current)).toBe(true);expect(store.acceptPmCanonicalWork(scope,current)).toBe(false);

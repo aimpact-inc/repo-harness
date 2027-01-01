@@ -1,4 +1,4 @@
-import { decodeRestIssue, issueClaim, writerCompletion } from '../../core/board/source';
+import { decodeOpenIssuesRead, decodeRestIssue, issueClaim, writerCompletion } from '../../core/board/source';
 import type { MailboxSeatBinding, PmDispatchClaimProof } from '../../core/board/mailbox';
 import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
 import { DIRECTION_BOARD_LABEL } from '../../core/operator/direction';
@@ -7,6 +7,7 @@ import type { LeafGhAsync } from '../board/collect-gh';
 import { newestComments, type GithubGet } from './github-read';
 import { verifyPmContinuation } from './pm-continuation';
 import { readCurrentPmWorkFacts } from './pm-work-recheck';
+import { priorDispatchIssueCandidates } from './pm-tool-audit';
 
 /** One project-cycle read of canonical work. A logical assignment and completed typed dispatch prove the source identity, not the native process. */
 export async function readPmCanonicalWork(options:{
@@ -18,14 +19,24 @@ export async function readPmCanonicalWork(options:{
   readonly verifyPrior:(proofs:readonly PmDispatchClaimProof[])=>boolean;
 },signal:AbortSignal):Promise<readonly PmCanonicalWorkObservation[]> {
   const {project,workers,env,get,gh}=options;
+  const eligible=priorDispatchIssueCandidates(project.registration_id,project.github,env);
   const groups=new Map<number,MailboxSeatBinding[]>();
   for(const worker of workers){
     if(worker.repository_id!==project.scope.repository_id||worker.role!=='worker')continue;
     const match=/^issue:([1-9][0-9]*)(?::|$)/u.exec(worker.thread_id);
     if(!match)continue;
     const number=Number(match[1]);
-    if(!Number.isSafeInteger(number))continue;
+    if(!Number.isSafeInteger(number)||!eligible.has(number))continue;
     groups.set(number,[...(groups.get(number)??[]),worker]);
+  }
+  // Historical assignment rows can outlive their closed issues. One complete current open-issue read is cheaper than reopening many known candidates; a failed list never suppresses the exact per-issue reads.
+  if(groups.size>8&&!signal.aborted){
+    try{
+      const pages=await get([`repos/${project.github}/issues?state=open&sort=updated&direction=desc&per_page=100`,'--paginate','--slurp'],signal);
+      const open=decodeOpenIssuesRead({database_id:Number(project.scope.repository_id),name_with_owner:project.github,default_branch:project.default_branch},pages);
+      const ids=new Set(open.issues.map(issue=>issue.number));
+      for(const number of groups.keys())if(!ids.has(number))groups.delete(number);
+    }catch{/* Unavailable or malformed list: keep the exact child reads. */}
   }
   const observations:PmCanonicalWorkObservation[]=[];
   for(const [issue,bound] of groups){

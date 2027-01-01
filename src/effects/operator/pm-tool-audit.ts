@@ -49,9 +49,8 @@ export function readPmToolEffects(repositoryId: string, attemptId: string, env: 
   }
 }
 
-/** The original dispatch tool operation, exact audit intent/result, and actual claim URL. */
-export function priorDispatchClaimProofs(registrationId:string,claims:readonly string[],env:NodeJS.ProcessEnv):readonly PmDispatchClaimProof[]|null {
-  if(claims.length===0||claims.length>40||new Set(claims).size!==claims.length)return null;
+/** Existing exact dispatch operation receipts, indexed once per source scan. Duplicate evidence is ambiguous. */
+function dispatchProofIndex(registrationId:string,env:NodeJS.ProcessEnv):ReadonlyMap<string,PmDispatchClaimProof|null>|null {
   try{
     const records=readOperatorAuditRecords(operatorAuditPath(env));
     const prefix=`pm_tool:${registrationId}:`;
@@ -60,7 +59,7 @@ export function priorDispatchClaimProofs(registrationId:string,claims:readonly s
       if(record.phase==='intent')intents.set(record.request_id,[...(intents.get(record.request_id)??[]),record]);
       else results.set(record.request_id,[...(results.get(record.request_id)??[]),record]);
     }
-    const wanted=new Set(claims),matches=new Map<string,PmDispatchClaimProof>();
+    const matches=new Map<string,PmDispatchClaimProof|null>();
     for(const [id,each] of intents){
       const [intent]=each;
       if(each.length!==1||!intent||intent.operation!=='pm_dispatch_issue'||!intent.target.startsWith(prefix))continue;
@@ -69,11 +68,31 @@ export function priorDispatchClaimProofs(registrationId:string,claims:readonly s
       const candidate=results.get(id),result=candidate?.[0];
       if(candidate?.length!==1||!result||result.binding_sha256!==intent.binding_sha256||result.status!==200
         ||!isRecord(result.body)||result.body.effect!=='resolved'||!Array.isArray(result.body.references))continue;
-      for(const claim_url of new Set(result.body.references.filter((ref):ref is string=>typeof ref==='string'&&wanted.has(ref)))){
-        if(matches.has(claim_url))return null;
-        matches.set(claim_url,{claim_url,attempt_id});
+      for(const claim_url of new Set(result.body.references.filter((ref):ref is string=>typeof ref==='string'))){
+        matches.set(claim_url,matches.has(claim_url)?null:{claim_url,attempt_id});
       }
     }
-    return claims.every(claim=>matches.has(claim))?claims.map(claim=>matches.get(claim)!):null;
+    return matches;
   }catch{return null;}
+}
+
+/** Candidate issue numbers only; an audit reference is not proof of a current writer claim or process. */
+export function priorDispatchIssueCandidates(registrationId:string,github:string,env:NodeJS.ProcessEnv):ReadonlySet<number> {
+  const candidates=new Set<number>();
+  const prefix=`https://github.com/${github.toLowerCase()}/issues/`;
+  for(const [ref,proof] of dispatchProofIndex(registrationId,env)??[]){
+    if(!proof||!ref.toLowerCase().startsWith(prefix))continue;
+    const match=/^([1-9][0-9]*)#issuecomment-[1-9][0-9]*$/u.exec(ref.slice(prefix.length));
+    if(match&&Number.isSafeInteger(Number(match[1])))candidates.add(Number(match[1]));
+  }
+  return candidates;
+}
+
+/** The original dispatch tool operation, exact audit intent/result, and actual claim URL. */
+export function priorDispatchClaimProofs(registrationId:string,claims:readonly string[],env:NodeJS.ProcessEnv):readonly PmDispatchClaimProof[]|null {
+  if(claims.length===0||claims.length>40||new Set(claims).size!==claims.length)return null;
+  const matches=dispatchProofIndex(registrationId,env);
+  if(!matches)return null;
+  const proofs=claims.map(claim=>matches.get(claim));
+  return proofs.every(proof=>proof!=null)?proofs as PmDispatchClaimProof[]:null;
 }
