@@ -19,8 +19,7 @@ const PROCESS_GROUP_LAUNCHER_PREFIX_ARGS = IS_SINGLE_FILE_HOOK_BUNDLE
   : [];
 
 // Set when an exception interrupts TERM/grace/KILL cleanup before the target
-// process group's absence can be confirmed. Mirrors PRESERVE_EXPENSIVE_RUN_LOCK
-// in run-harness-profile-benchmark.ts: `supervise()` must never release the
+// process group's absence can be confirmed: `supervise()` must never release the
 // expensive-run lock while this is true, or a still-live group could overlap
 // a new contender's work.
 let preserveExpensiveRunLock = false;

@@ -5,10 +5,9 @@ import { readReviewAdmissionSource, type ReviewAdmissionSource } from '../admiss
 import { gitSpawnSync } from '../git/runner';
 import { currentReadonlyObservation, rejectObservation, observationReadFileSync as readFileSync } from '../readonly-observation';
 import { existsSync, lstatSync, realpathSync, unlinkSync, writeFileSync } from 'fs';
-import { join, relative, resolve } from 'path';
+import { join, resolve } from 'path';
 import {
   PACKAGE_ROOT,
-  readRegular,
   repositoryRoot,
   requireFromHelper,
   unsafeRepoRelativePath,
@@ -150,11 +149,6 @@ type Options = {
   now?: () => Date;
 };
 
-type ProfileBenchmarkValidator = {
-  validateHarnessBenchmarkReport(reportPath: string, requireAuthoritative?: boolean): { authoritative: boolean };
-  reportByteBindingPath(reportPath: string): string;
-};
-
 function currentSubject(root: string, targetRef?: string, targetRevision?: string): ReviewSubject {
   const module = requireFromHelper(join(PACKAGE_ROOT, 'src/effects/review/diff-fingerprint.ts')) as typeof import('./diff-fingerprint');
   const reviewBase = module.resolvePolicyReviewBase(root);
@@ -191,7 +185,7 @@ export function inspectAcceptanceEvidence(args: {
   const allowed = admission.allowed_paths;
   if (subject.status !== 'ok') fail('current normalized review subject is unavailable');
   for (const path of subject.paths) if (!reviewAdmissionAllowsPath(allowed, path)) fail('admission Allowed Paths refuse reviewed path: ' + path);
-  if (currentReadonlyObservation()) rejectObservation('Bounded acceptance assessment and benchmark adapters are not available');
+  if (currentReadonlyObservation()) rejectObservation('Bounded acceptance assessment adapter is not available');
   const records = requireFromHelper(join(PACKAGE_ROOT, 'src/core/review/check-records.ts')) as typeof import('../../core/review/check-records');
   const core = requireFromHelper(join(PACKAGE_ROOT, 'src/core/review/change-assessment.ts')) as typeof import('../../core/review/change-assessment');
   const effects = requireFromHelper(join(PACKAGE_ROOT, 'src/effects/review/change-assessment.ts')) as typeof import('./change-assessment');
@@ -214,14 +208,9 @@ export function inspectAcceptanceEvidence(args: {
     packet = core.validateReviewSelectionPacketAgainstAssessment(evidence.selection_packet, recomputed.assessment);
   } catch (error) { fail('verification evidence change assessment is invalid: ' + (error as Error).message); }
   if (packet.status !== 'ready') fail('verification evidence change assessment packet is blocked');
-  let benchmark = 'not-applicable';
+  const benchmark = 'not-applicable';
   if (admission.benchmark === 'required') {
-    const validator = requireFromHelper(join(PACKAGE_ROOT, 'scripts/run-harness-profile-benchmark.ts')) as ProfileBenchmarkValidator;
-    const reportPath = readRegular(root, 'evals/harness/reports/profile-comparison.json', 'required benchmark report').path;
-    const validated = validator.validateHarnessBenchmarkReport(join(root, reportPath), true);
-    const binding = readRegular(root, relative(root, validator.reportByteBindingPath(join(root, reportPath))), 'benchmark byte binding');
-    benchmark = sha256Prefixed(binding.content);
-    if (!validated.authoritative) fail('required benchmark report is not authoritative');
+    fail('required benchmark profile is retired and cannot be satisfied by this runtime; reconcile the requirement with the project PM');
   }
   const results = report.results.map(result => ({ ...result, execution: result.execution === 'reused' ? 'executed' : result.execution }));
   const target = { campaign_sha256: report.target.campaign_sha256, admission_sha256: report.target.admission_sha256, grant_sha256: report.target.grant_sha256, plan_hash: report.target.plan_hash, snapshot_hash: report.target.snapshot_hash, tree_hash: report.target.tree_hash };

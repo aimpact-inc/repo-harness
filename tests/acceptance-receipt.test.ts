@@ -834,7 +834,7 @@ test('semantic admission retains scope and required benchmark refusal', async ()
     const { root, home } = makeFixture();
     approveFixture(root, home, change === 'scope' ? { allowedPaths: ['outside.txt', 'plans/', 'tasks/'] } : { benchmark: 'required' });
     writePassingChecks(root);
-    await expect(externalPass(root, home)).rejects.toThrow(change === 'scope' ? 'Allowed Paths refuse reviewed path: feature.txt' : 'required benchmark report is missing');
+    await expect(externalPass(root, home)).rejects.toThrow(change === 'scope' ? 'Allowed Paths refuse reviewed path: feature.txt' : 'required benchmark profile is retired');
     expect(existsSync(acceptanceReceiptPath(root, home))).toBe(false);
   }
 }, 30000);

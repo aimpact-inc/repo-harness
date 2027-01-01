@@ -18,8 +18,6 @@ source:
     - tests/**
     - evals/**
     - scripts/run-skill-evals.ts
-    - scripts/run-harness-profile-benchmark.ts
-    - scripts/validate-harness-profile-benchmark.ts
     - scripts/verify-sprint.sh
     - scripts/check-agent-tooling.sh
     - bunfig.toml

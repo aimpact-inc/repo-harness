@@ -90,13 +90,12 @@ if ([...files].some(path => path.startsWith('dist/operator-ui/') || path.startsW
 }
 console.log(`[tarball-smoke] core unpacked size: ${entry.unpackedSize} bytes`);
 // The helper contract covers public and internal commands. The other scripts support
-// source detection, installation, shell helpers and benchmark validation.
+// source detection, installation, and shell helpers.
 const scripts = new Set([
   ...listHelperFiles({}).map(name => `scripts/${name}`),
   "scripts/check-managed-runtime.ts",
   "scripts/lib/architecture-plugin.sh",
   "scripts/lib/project-init-lib.sh",
-  "scripts/run-harness-profile-benchmark.ts",
   "scripts/skill-surface-select.ts",
   "scripts/sync-codex-installed-copies.sh",
 ]);

@@ -26,9 +26,6 @@ import {
   PROCESS_GROUP_CALL_TIMEOUT_OVERHEAD_MS,
   runProcess,
 } from '../../src/effects/process-runner';
-import {
-  withHarnessBenchmarkExecutionLock,
-} from '../../scripts/run-harness-profile-benchmark';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const temporaryRoots: string[] = [];
@@ -709,128 +706,6 @@ describe('closeout runner guardrails', () => {
     expect(() => acquireExpensiveRunLock(root)).toThrow('timed out waiting for exclusive lock');
     expect(existsSync(ownerPath)).toBe(true);
   }, 7_000);
-
-  test('benchmark execution lock spans await and releases on success and failure', async () => {
-    const root = temporaryRoot('repo-harness-benchmark-lock-');
-    initializeGitRepository(root);
-    const contenderAttempting = join(root, 'contender-attempting');
-    const contenderEntered = join(root, 'contender-entered');
-    const worker = join(root, 'benchmark-lock-contender.ts');
-    writeFileSync(worker, [
-      `import { acquireExpensiveRunLock } from ${JSON.stringify(join(ROOT, 'src/effects/expensive-run-lock.ts'))};`,
-      "import { writeFileSync } from 'fs';",
-      `writeFileSync(${JSON.stringify(contenderAttempting)}, 'attempting\\n');`,
-      `const lock = acquireExpensiveRunLock(${JSON.stringify(root)});`,
-      `writeFileSync(${JSON.stringify(contenderEntered)}, 'entered\\n');`,
-      'lock.release();',
-      '',
-    ].join('\n'));
-    let contender: ReturnType<typeof Bun.spawn> | undefined;
-    const execution = withHarnessBenchmarkExecutionLock(true, root, async () => {
-      contender = Bun.spawn([process.execPath, worker], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
-      await waitForPath(contenderAttempting);
-      await Bun.sleep(50);
-      expect(existsSync(contenderEntered)).toBe(false);
-      return 'done';
-    });
-    expect(await execution).toBe('done');
-    expect(await contender!.exited).toBe(0);
-    expect(existsSync(contenderEntered)).toBe(true);
-
-    await expect(withHarnessBenchmarkExecutionLock(true, root, async () => {
-      throw new Error('fixture failure');
-    })).rejects.toThrow('fixture failure');
-    const nextOwner = acquireExpensiveRunLock(root);
-    nextOwner.release();
-  }, 10_000);
-
-  test('benchmark async signal cleanup releases its token without running the matrix', async () => {
-    if (process.platform === 'win32') return;
-    const root = temporaryRoot('repo-harness-benchmark-signal-');
-    initializeGitRepository(root);
-    const started = join(root, 'benchmark-started');
-    const worker = join(root, 'benchmark-signal-worker.ts');
-    writeFileSync(worker, [
-      `import { installProducerSignalCleanup, withHarnessBenchmarkExecutionLock } from ${JSON.stringify(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'))};`,
-      "import { writeFileSync } from 'fs';",
-      'installProducerSignalCleanup();',
-      `await withHarnessBenchmarkExecutionLock(true, ${JSON.stringify(root)}, async () => {`,
-      `  writeFileSync(${JSON.stringify(started)}, 'started\\n');`,
-      '  await Bun.sleep(60_000);',
-      '});',
-      '',
-    ].join('\n'));
-    const producer = Bun.spawn([process.execPath, worker], {
-      cwd: ROOT, detached: true, stdout: 'pipe', stderr: 'pipe',
-    });
-    await waitForPath(started);
-    process.kill(producer.pid, 'SIGTERM');
-    expect(await producer.exited).toBe(143);
-    const nextOwner = acquireExpensiveRunLock(root);
-    nextOwner.release();
-  }, 10_000);
-
-  test('benchmark signal cleanup retains its token until a leaderless provider group is drained', async () => {
-    if (process.platform === 'win32') return;
-    const root = temporaryRoot('repo-harness-benchmark-provider-group-');
-    initializeGitRepository(root);
-    const providerStarted = join(root, 'provider-started');
-    const providerGroupPid = join(root, 'provider-group-pid');
-    const descendantSentinel = join(root, 'descendant-survived');
-    const contenderAttempting = join(root, 'contender-attempting');
-    const contenderEntered = join(root, 'contender-entered');
-    const producerWorker = join(root, 'benchmark-provider-group-worker.ts');
-    const contenderWorker = join(root, 'benchmark-provider-group-contender.ts');
-    const providerCommand = [
-      "trap 'exit 0' TERM",
-      `printf '%s\\n' "$$" > ${JSON.stringify(providerGroupPid)}`,
-      `(trap '' TERM; sleep 1; touch ${JSON.stringify(descendantSentinel)}) >/dev/null 2>&1 &`,
-      `touch ${JSON.stringify(providerStarted)}`,
-      'wait',
-    ].join('\n');
-    writeFileSync(producerWorker, [
-      `import { installProducerSignalCleanup, runBoundedProviderProcess, withHarnessBenchmarkExecutionLock } from ${JSON.stringify(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'))};`,
-      'installProducerSignalCleanup();',
-      `await withHarnessBenchmarkExecutionLock(true, ${JSON.stringify(root)}, async () => {`,
-      `  await runBoundedProviderProcess(['bash', '-c', ${JSON.stringify(providerCommand)}], ${JSON.stringify(root)}, process.env, Date.now() + 5_000);`,
-      '});',
-      '',
-    ].join('\n'));
-    writeFileSync(contenderWorker, [
-      `import { acquireExpensiveRunLock } from ${JSON.stringify(join(ROOT, 'src/effects/expensive-run-lock.ts'))};`,
-      "import { readFileSync, writeFileSync } from 'fs';",
-      `writeFileSync(${JSON.stringify(contenderAttempting)}, 'attempting\\n');`,
-      `const lock = acquireExpensiveRunLock(${JSON.stringify(root)});`,
-      `const providerGroupPid = Number(readFileSync(${JSON.stringify(providerGroupPid)}, 'utf8').trim());`,
-      'let providerGroupAlive = true;',
-      "try { process.kill(-providerGroupPid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') providerGroupAlive = false; else throw error; }",
-      `writeFileSync(${JSON.stringify(contenderEntered)}, providerGroupAlive ? 'alive\\n' : 'drained\\n');`,
-      'lock.release();',
-      '',
-    ].join('\n'));
-
-    const producer = Bun.spawn([process.execPath, producerWorker], {
-      cwd: ROOT, detached: true, stdout: 'pipe', stderr: 'pipe',
-    });
-    await waitForPath(providerStarted);
-    await waitForPath(providerGroupPid);
-    process.kill(producer.pid, 'SIGTERM');
-    const contender = Bun.spawn([process.execPath, contenderWorker], {
-      cwd: ROOT, stdout: 'pipe', stderr: 'pipe',
-    });
-    await waitForPath(contenderAttempting);
-    // The token is released only after terminateActiveProviderGroups() drains
-    // the leaderless group. Process exit follows that release, but scheduler
-    // order may let the contender run first, so observe the real invariant at
-    // lock acquisition: the recorded provider process group must already be
-    // absent. This is the same observable production uses before releasing.
-    await waitForPath(contenderEntered, 5_000);
-    expect(await contender.exited).toBe(0);
-    expect(readFileSync(contenderEntered, 'utf8')).toBe('drained\n');
-    expect(await producer.exited).toBe(143);
-    await Bun.sleep(600);
-    expect(existsSync(descendantSentinel)).toBe(false);
-  }, 10_000);
 
   test('ship scans the frozen candidate without rerunning local verification', () => {
     const ship = readFileSync(join(ROOT, 'scripts/ship-worktrees.sh'), 'utf-8');
