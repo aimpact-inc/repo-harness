@@ -209,6 +209,10 @@ export interface OperatorStore {
   readonly repositories: Accessor<readonly OperatorRepositoryV1[]>;
   readonly staleRegistrations: Accessor<number>;
   readonly repositoriesError: Accessor<string | null>;
+  /** Last verified registry reply of one exact host epoch; null while registry is reading or unreadable. */
+  readonly registryObservation: Accessor<{readonly origin:string;readonly hostEpoch:object|undefined;readonly repositories:readonly OperatorRepositoryV1[]}|null>;
+  /** The current registry attempt settled, independently of Dev Activity. */
+  readonly registryRead: Accessor<boolean>;
   readonly devActivity: Accessor<DevActivitySnapshotV2 | null>;
   readonly devActivityError: Accessor<string | null>;
   readonly refreshing: Accessor<boolean>;
@@ -223,7 +227,8 @@ export interface OperatorStore {
   /** For a user action only. Without a registered repository it shows the page and opens nothing. */
   readonly openConversation: (repoId: string | null, thread?: ThreadPick) => void;
   readonly closeConversation: () => void;
-  readonly refresh: (origin: string) => Promise<void>;
+  readonly refresh: (origin: string, hostEpoch?:object) => Promise<void>;
+  readonly invalidateRegistry: () => void;
   /** Reads Dev Activity in the background. A failed or malformed read keeps the last good snapshot. */
   readonly readDevActivity: (origin: string, signalAbort: AbortSignal) => Promise<void>;
 }
@@ -244,6 +249,10 @@ export function createOperatorStore(): OperatorStore {
   const repositories = signal<readonly OperatorRepositoryV1[]>([]);
   const staleRegistrations = signal<number>(0);
   const repositoriesError = signal<string | null>(null);
+  const registryObservation = signal<{readonly origin:string;readonly hostEpoch:object|undefined;readonly repositories:readonly OperatorRepositoryV1[]}|null>(null);
+  const registryRead = signal(false);
+  let refreshGeneration = 0;
+  let activeRefresh:AbortController|null=null;
   const devActivity = signal<DevActivitySnapshotV2 | null>(null);
   const devActivityError = signal<string | null>(null);
   const refreshing = signal<boolean>(false);
@@ -308,59 +317,70 @@ export function createOperatorStore(): OperatorStore {
     });
   };
 
-  const refresh = async (origin: string) => {
-    refreshing.set(true);
+  const invalidateRegistry = () => {
+    ++refreshGeneration;activeRefresh?.abort();activeRefresh=null;
+    batch(()=>{registryObservation.set(null);registryRead.set(false);refreshing.set(false);});
+  };
+  const refresh = async (origin: string, hostEpoch?:object) => {
+    const generation=++refreshGeneration;
+    activeRefresh?.abort();const controller=new AbortController();activeRefresh=controller;
+    batch(()=>{refreshing.set(true);registryObservation.set(null);registryRead.set(false);});
+    const current = () => generation===refreshGeneration && !controller.signal.aborted;
     try {
-      const [reposResult, activityResult] = await Promise.all([
-        getJson<OperatorRepositoriesV1>(
-          origin,
-          "/api/v1/repositories",
-          decodeOperatorRepositories,
-        ),
-        getJson<DevActivitySnapshotV2>(
-          origin,
-          "/api/v1/dev-activity",
-          decodeDevActivitySnapshot,
-        ),
-      ]);
-
-      batch(() => {
-        if (reposResult.ok) {
-          const active = code();
-          if (active && !reposResult.data.repositories.some(r => r.repository_id === active.repositoryId)) code.set(null);
-          repositories.set(reposResult.data.repositories);
-          staleRegistrations.set(reposResult.data.stale_registrations);
-          repositoriesError.set(null);
-          const currentSelected = selectedRepoId();
-          if (
-            currentSelected !== null &&
-            !reposResult.data.repositories.some((r) => r.repository_id === currentSelected)
-          ) {
-            // The next selection is not the user's choice, so it opens no conversation.
-            closeConversation();
-            selectedRepoId.set(reposResult.data.repositories[0]?.repository_id ?? null);
-          } else if (
-            currentSelected === null &&
-            reposResult.data.repositories.length > 0
-          ) {
-            selectedRepoId.set(reposResult.data.repositories[0]!.repository_id);
+      const readRegistry = async () => {
+        const reposResult = await getJson<OperatorRepositoriesV1>(
+          origin, "/api/v1/repositories", decodeOperatorRepositories, controller.signal,
+        );
+        if (!current()) return;
+        batch(() => {
+          if (reposResult.ok) {
+            const active = code();
+            if (active && !reposResult.data.repositories.some(r => r.repository_id === active.repositoryId)) code.set(null);
+            repositories.set(reposResult.data.repositories);
+            registryObservation.set({origin,hostEpoch,repositories:reposResult.data.repositories});
+            staleRegistrations.set(reposResult.data.stale_registrations);
+            repositoriesError.set(null);
+            const currentSelected = selectedRepoId();
+            if (
+              currentSelected !== null &&
+              !reposResult.data.repositories.some((r) => r.repository_id === currentSelected)
+            ) {
+              // The next selection is not the user's choice, so it opens no conversation.
+              closeConversation();
+              selectedRepoId.set(reposResult.data.repositories[0]?.repository_id ?? null);
+            } else if (
+              currentSelected === null &&
+              reposResult.data.repositories.length > 0
+            ) {
+              selectedRepoId.set(reposResult.data.repositories[0]!.repository_id);
+            }
+          } else {
+            repositoriesError.set(`${reposResult.code}: ${reposResult.message}`);
           }
-        } else {
-          repositoriesError.set(`${reposResult.code}: ${reposResult.message}`);
-        }
 
-        if (activityResult.ok) {
-          devActivity.set(activityResult.data);
-          devActivityError.set(null);
-        } else {
-          devActivityError.set(`${activityResult.code}: ${activityResult.message}`);
-        }
-
-        lastRefreshedAt.set(new Date().toISOString());
-        refreshTick.update((n) => n + 1);
-      });
+          registryRead.set(true);
+          lastRefreshedAt.set(new Date().toISOString());
+          refreshTick.update((n) => n + 1);
+        });
+      };
+      const readActivity = async () => {
+        const activityResult = await getJson<DevActivitySnapshotV2>(
+          origin, "/api/v1/dev-activity", decodeDevActivitySnapshot, controller.signal,
+        );
+        if (!current()) return;
+        batch(() => {
+          if (activityResult.ok) {
+            devActivity.set(activityResult.data);
+            devActivityError.set(null);
+          } else {
+            devActivityError.set(`${activityResult.code}: ${activityResult.message}`);
+          }
+        });
+      };
+      // A slow activity collection must not hide a completed, verified registry reply.
+      await Promise.all([readRegistry(), readActivity()]);
     } finally {
-      refreshing.set(false);
+      if(generation===refreshGeneration){activeRefresh=null;refreshing.set(false);}
     }
   };
 
@@ -375,6 +395,8 @@ export function createOperatorStore(): OperatorStore {
     repositories,
     staleRegistrations,
     repositoriesError,
+    registryObservation,
+    registryRead,
     devActivity,
     devActivityError,
     refreshing,
@@ -387,6 +409,7 @@ export function createOperatorStore(): OperatorStore {
     openConversation,
     closeConversation,
     refresh,
+    invalidateRegistry,
     readDevActivity,
   };
 }

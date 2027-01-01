@@ -83,9 +83,14 @@ async fn inspect(
     }
     let created_ms = t["created_ms"].as_u64().ok_or(Fault::Refused)?;
     let fg = &t["foreground"];
+    // A shell reports no status, and the service takes null for that.
+    let status = match &t["status"] {
+        Value::Null => Value::Null,
+        status => json!({"state":status["state"],"app":status["app"]}),
+    };
     let facts = json!({"core":core,"created_ms":created_ms,"terminal":{
         "address":address,"state":t["state"],"turn":t["turn"],"pid":t["pid"],"labels":t["labels"],
-        "status":{"state":t["status"]["state"],"app":t["status"]["app"]},
+        "status":status,
         "foreground":{"pid":fg["pid"],"name":fg["name"],"cwd":fg["cwd"],"argv":[fg["argv"][0]]}
     }});
     Ok((

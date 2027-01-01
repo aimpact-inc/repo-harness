@@ -73,6 +73,10 @@
   "tailwind": {
     "fontFamily": {
       "cjk": "Microsoft YaHei UI"
+    },
+    "fontSize": {
+      "sm": [13, 1.4],
+      "body": [14, 1.5]
     }
   },
   "theme": {

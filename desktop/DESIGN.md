@@ -43,25 +43,29 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 | `title` | display | `18` | `600`, `-0.01em` | Drawer, dialog, panel and empty-state titles |
 | page title | display | `20` | `600` | Page heading under the breadcrumb, always `PageHeader` |
 | `heading` | display | `15` | `600` | Card names, group titles, buttons |
-| `body` | sans | `14` | `400` / `500` | Row titles, controls, table cells, nav items |
-| `small` | sans | `13` | `400` | Segmented tabs, row detail, collapsible rows |
+| `body` (`text-body`) | sans | `14` | `400` | The messages of a conversation |
+| `small` (`text-sm`) | sans | `13` | `400` / `500` | Row titles, controls, table cells, nav items, segmented tabs, row detail |
 | `caption` | sans | `12` | `400` | Metadata, times, group names (sentence case) |
 | `code` | mono | `12.5` | `400` | Commands, branches, SHAs, paths |
 | `eyebrow` | mono | `11` | `500`, `+0.12em`, uppercase | English or protocol words only, brand text color |
 | `badge` | mono | `11.5` | `500`, `+0.02em` | Status and event tags |
 
+`nsh.json` (`tailwind.fontSize`) sets `text-sm` and `text-body`, so the kit and every screen take them from one place.
+
+The user changes the text size with `mod+plus`, `mod+minus` and `mod+0`, or in the `View` menu: `80`, `90`, `100`, `110` or `125` percent (`app/theme/zoom.ts`). It scales the text and the terminals, not the spacing and the icons, and the device keeps the choice. At `100` percent the text follows the text size of the system. The footer wraps when the quota has no room beside the two buttons.
+
 ## 3. Spacing, Layout & Density
 
 - Base spacing step: `4pt` (Tailwind scale `p-1` = 4pt, `p-2` = 8pt, `p-3` = 12pt, `p-4` = 16pt, `p-6` = 24pt).
 - Window minimum size: `920 x 620` pt; default size: `1440 x 900` pt with macOS hidden title bar (`TitleBar` 44pt height clearing traffic lights).
-- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Whiteboard and Architecture start collapsed; each scope's choice is kept on the device). From the top: the carrot mark and the `repo-harness` wordmark (Space Grotesk 700); six pages without groups (`Home`, `Progress`, `Architecture`, `Docs`, `Conversation`, `Environment`) as 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed; the chat list; and a footer with one status line, language and theme. The number of open owner waits is a `SidebarMenuBadge` on `Conversation`, because the owner answers there. `+` after the number says that a repository did not report.
+- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Whiteboard and Architecture start collapsed; each scope's choice is kept on the device). From the top: the carrot mark and the `repo-harness` wordmark (Space Grotesk 700); six pages without groups (`Home`, `Progress`, `Architecture`, `Docs`, `Conversation`, `Environment`) as 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed; the chat list; and a one-row footer: language and theme as icon buttons, then the quota. The number of open owner waits is a `SidebarMenuBadge` on `Conversation`, because the owner answers there. `+` after the number says that a repository did not report.
 - Repository switch (`app/shell/OperatorHeader.tsx`, `RepositoryList.tsx`): the console's one repository switch is the repository name in the title bar. It opens a `Popover` with the list. Each row has the name and its state in words (`2 waiting`, `1 running`, `Idle`); a repository without a report has no words. The ones that wait on the owner come first. The list scrolls on its own, and from nine repositories on a search field takes the place of its heading. `+` opens the new project dialog. A press opens the repository on the page that shows, or on `Progress` from a page without a repository.
 - Chat list (`app/shell/ChatList.tsx`): the live seats, grouped by project. Each registered repository is one heading that opens and closes (`SidebarGroupTrigger`), in the registry order. The repository in the title bar opens when it changes; the others keep the owner's choice until the app closes. A closed project shows its state in words when it waits, is stuck or runs. In an open project the orchestrator comes first, then the workers that wait, run and idle. Each row has the agent tile, the issue and the state in words. An idle chat shows no word, so the chats that wait, are stuck or run stand out; its accessible name still says it. Two seats on one issue also show their terminal. A press opens that chat in its own repository. The list asks for no conversation grant, and only open projects are read. The collapsed rail does not show it.
 - Code sidebar (`CodeRail` in `app/shell/ChatList.tsx`): two equal halves with a `hairline` rule between them, and each scrolls on its own. The top half lists every registered repository with its state in words, in the registry order; the shown one is selected, and a press shows its terminals. The bottom half, `Current tasks`, has the number of live chats of the shown repository and the same rows as the chat list. Idle chats fold into one group with their number, closed at first.
-- Footer status line: the first problem in words, or that all is well. A press opens the page that has the way out.
+- Footer quota (`app/shell/QuotaMeter.tsx`): the percentage left of this week for Claude Code, Codex and Antigravity, each after its one-color mark (`app/components/AgentMark.tsx`). Tight is `warning-text` and exhausted is `danger-text`, and the tooltip says the state in words. `–` means no reading. A press opens the quota area of `Environment`. The sidebar has no status line and no version: `Home` and `Environment` name a problem and its repair.
 - `Conversation` page. The sidebar label is `Conversation` in English and `对话` in Chinese. The `#chat` route is only for this view, and it replaces the `Pages` entry in the rail. A deliberate click on `Conversation` opens the conversation of the selected registered repository. A board room can open the conversation for its registered repository. A restored or typed `#chat` location by itself does not obtain a grant. The view offers a connect action where needed. When deregistration changes the selection implicitly, the old view closes and no different repository opens automatically.
 - `Open Pages` button. The `Open Pages` button in `Conversation` opens the existing `#pages` route. Existing `#pages/<name>` links remain valid.
-- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it. The sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line. Then comes the breadcrumb, aligned with the page's left edge while the rail is expanded: the repository switch and the page name. In Code the open terminals take the place of the breadcrumb, because its sidebar lists the repositories and marks the shown one. At the right are the pane arrangement (Code only), the `Bot` / `Code` switch and `Refresh`, an icon button with a tooltip.
+- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it. The sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line. Then comes the breadcrumb, aligned with the page's left edge while the rail is expanded: the repository switch and the page name. In Code the open terminals take the place of the breadcrumb, because its sidebar lists the repositories and marks the shown one. `+` (`app/shell/NewTerminal.tsx`) stands after the tabs and stays in view while they scroll. At the right are the pane arrangement (Code only), the `Bot` / `Code` switch and `Refresh`, an icon button with a tooltip.
 - Radii: `3px` (`xs`, micro tags), `5px` (`sm`, buttons/inputs), `8px` (`md`, nav rows/banners), `12px` (`lg`, cards/dialogs), `18px` (`xl`, hero containers), `full` (status dots/pills).
 
 ## 4. Components (`app/ui/`)
@@ -93,7 +97,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Repository switch open and closed | `Popover` `motion.popup` fade and scale from its button | `motion-reduce:transition-none` |
 | Repository and chat row hover, press and selection | `SidebarMenuButton` `motion.color` on `bg-sidebar-accent`; the shown repository and the open chat are `accessibilityState.selected` | `motion-reduce:transition-none` |
 | Project heading open and close | `Collapsible` height reveal; the chevron turns | No reveal and no turn |
-| Repository and chat states, waiting badge and footer status line | Instant re-render on the next read | Identical |
+| Repository and chat states, waiting badge and footer quota | Instant re-render on the next read | Identical |
 | Repository search | Instant filter of the rows | Identical |
 | Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
 | Language and theme switch | Instant re-render of the copy and tokens | Identical |
@@ -322,6 +326,13 @@ terminal of the shown repository. With more than one pane, each pane has a
 `36pt` header with the terminal it shows, a zoom button and a menu with the
 actions of the pane; drag the header to move the terminal. A right click on a
 tab, header, terminal or chat opens the same actions. The terminal stands `8pt` from the edges.
+
+`+` opens a shell in the checkout of the shown repository, also when no agent
+runs there. It shows only for a repository with write access. The shell opens as
+a tab beside the terminal that has the keyboard, takes the keyboard, and has a
+terminal icon and a number in place of the agent tile and the issue. It is no
+task, so the sidebar does not list it. Its menu has `End terminal` in place of
+`Close pane`. A change of the terminals keeps the arrangement of the user.
 
 One terminal has the keyboard, and every mark shows the same one: its tab and its
 row in the chat list are selected, and its pane header has the accent line. A press on a chat, a tab, an

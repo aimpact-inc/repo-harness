@@ -13,6 +13,7 @@ import {
   Icon,
 } from "../../ui";
 import { QuestionsSection } from "../questions/QuestionsSection";
+import type { QuestionFeedView } from "../questions/question-feed";
 import { createConversation, type OpenThread } from "./conversation-state";
 import { ConversationView } from "./ConversationView";
 import type { ThreadFacts } from "./thread-facts";
@@ -24,8 +25,7 @@ export interface ConversationPageProps {
   readonly onCode: (selection: CodeSelection) => void;
   /** The repository that the user opened. Null: the page reads nothing. */
   readonly openedRepositoryId: string | null;
-  readonly origin: string | null;
-  readonly refreshTick: number;
+  readonly questions: QuestionFeedView;
   readonly activity: DevActivitySnapshotV2 | null;
   /** The seats, questions, titles and pages of the opened repository. The sidebar shows the same read. */
   readonly facts: ThreadFacts;
@@ -52,10 +52,9 @@ function OpenConversation(props: ConversationPageProps) {
         activity={props.activity}
         questions={(issue) => (
           <QuestionsSection
-            origin={props.origin}
             repositoryId={props.openedRepositoryId}
             issue={issue}
-            refreshTick={props.refreshTick}
+            questions={props.questions}
           />
         )}
         composer={chat.composer()}

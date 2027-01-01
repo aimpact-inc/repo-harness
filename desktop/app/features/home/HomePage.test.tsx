@@ -121,6 +121,21 @@ describe("Home on live reads", () => {
     expect(first!.y).toBe(second!.y);
   });
 
+  test("a card with the same question hash but a different numeric repository is never joined",async()=>{
+    const id="wrong-repository-card";
+    const card=questionCard(createAskQuestion({question_id:id,repository_id:"42",thread_id:"fixture",issue:213,
+      question:"Foreign card must stay hidden",boundary:"ordinary",choices:[{id:"yes",label:"Yes"}],created_at:"2026-12-20T03:15:00Z"}));
+    const board={...HOME_BOARD,owner_waits:[HOME_BOARD.owner_waits[0]!,{...HOME_BOARD.owner_waits[1]!,id:sha256Hex(id)}]};
+    const app=await openHome(()=>ok(board),{network:{[`http://127.0.0.1:43123/api/v1/repositories/${SECOND}/questions`]:{
+      body:{protocol:1,kind:"operator_questions",repository_id:SECOND,questions:[card]},
+    }}});
+    const row=`77-0-${sha256Hex(id)}`;
+    await app.waitFor(`id:home-wait-${row}`);
+    await app.waitUntil(()=>app.requests().some(request=>request.url.endsWith(`/repositories/${SECOND}/questions`)));
+    expect(app.shows("text:Foreign card must stay hidden")).toBe(false);
+    expect(app.shows(`id:home-wait-choice-${row}-yes`)).toBe(false);
+  });
+
   test("an ordinary question shows its choices and says answered only after the service records the answer", async () => {
     const id = "ask-213";
     const card = questionCard(createAskQuestion({
@@ -173,7 +188,7 @@ describe("Home on live reads", () => {
       if (path === "/api/v1/home/bbs") return ok(HOME_BOARD);
       calls.push(`${path.split("/").at(-1)}:${(JSON.parse(body) as { binding?: string }).binding ?? ""}`);
       if (path.endsWith("/read")) {
-        return ok({ protocol: 2, kind: "operator_conversation", repository_id: FIRST, orchestrator, workers: [] });
+        return ok({ protocol: 3, kind: "operator_conversation", repository_id: FIRST, orchestrator, workers: [], shells: [] });
       }
       return path.endsWith("/focus") ? ok({ status: "focused" }) : ok({ status: "closed" });
     });
@@ -228,12 +243,13 @@ describe("Home on live reads", () => {
     await app.waitFor("text:#board/repo_0000000000000015");
   });
 
-  test("a board that no repository reported to says so one time with the command that starts a report", async () => {
+  test("a board that no repository reported to says so once without a retired attention command", async () => {
     const app = await openHome(() => refused(403, "home_access_denied"));
     await app.press("id:many");
     await app.waitFor("text:0 of 16 repositories reported");
     expect(app.texts().filter(text => text.includes("0 of 16")).length).toBe(1);
-    expect(app.texts()).toContain("rh board attention start --parent <n>");
+    expect(app.texts()).not.toContain("rh board attention start --parent <n>");
+    expect(said(app)).toContain(translate("en", "home.problem.unreported.body"));
     expect(app.texts()).toContain(translate("en", "home.unread"));
     expect(app.texts()).not.toContain("0");
     expect(app.texts()).not.toContain(translate("en", "home.unreported"));

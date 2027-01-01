@@ -55,7 +55,7 @@ async function openShell(
       [`${ORIGIN}/api/v1/runtime/status`]: { body: TERMINALS },
       ...Object.fromEntries(Object.entries(replies).map(([path, body]) => [`${ORIGIN}/api/v1/${path}`, { body }])),
       // Longer than the poll of Home.
-      ...(slow ? { [`${ORIGIN}/api/v1/${slow}`]: { delay: 40_000, body: {} } } : {}),
+      ...(slow ? { [`${ORIGIN}/api/v1/${slow}`]: { delay: 40_000, body: slow === "dev-activity" ? activity() : {} } } : {}),
     },
     modules: {
       "repo-harness-native": {
@@ -157,6 +157,25 @@ describe("Open repository", () => {
 });
 
 describe("Sidebar", () => {
+  test("the zoom shortcuts change the text size between its limits, and back to normal", async () => {
+    const app = await openShell(HOME_BOARD);
+    const height = () => app.layout(`id:header-repository >> text:${app.texts()[0]!}`)!.height;
+    const normal = height();
+    await app.keyboard.press("mod+minus");
+    await app.waitUntil(() => height() < normal);
+    await app.keyboard.press("mod+0");
+    await app.waitUntil(() => height() === normal);
+    await app.keyboard.press("mod+plus");
+    await app.waitUntil(() => height() > normal);
+    const larger = height();
+    await app.keyboard.press("mod+shift+plus");
+    await app.waitUntil(() => height() > larger);
+    for (let press = 0; press < 4; press += 1) await app.keyboard.press("mod+plus");
+    await app.waitUntil(() => Math.abs(height() / normal - 1.25) < 0.05);
+    await app.keyboard.press("mod+0");
+    await app.waitUntil(() => height() === normal);
+  });
+
   test("lists each repository with one short state, the waiting one first, and counts the waits on the conversation and the Dock", async () => {
     const dock: string[] = [];
     const app = await openShell(HOME_BOARD, { dock });
@@ -168,7 +187,6 @@ describe("Sidebar", () => {
     expect(says(app, "nav-item-chat", "2+")).toBe(true);
     expect(app.texts().filter((text) => text === "2+").length).toBe(1);
     expect(dock.at(-1)).toBe("2+");
-    expect(says(app, "rail-status", zh("rail.status.stale", { count: 1 }))).toBe(true);
     await app.keyboard.press("escape");
     await app.waitUntil(() => !app.shows("id:repository-list"));
     await app.press("id:nav-item-home");
@@ -184,34 +202,34 @@ describe("Sidebar", () => {
     expect(says(partial, "nav-item-chat", "1+")).toBe(true);
   });
 
-  test("a stopped service is one line in the footer that opens Home, and no repository or badge reads zero", async () => {
+  test("a stopped service shows its repair on Home, and no repository or badge reads zero", async () => {
     const dock: string[] = [];
     const app = await openShell("supervisor_not_running", { dock });
-    await app.waitFor(`id:rail-status >> text:${zh("home.problem.service")}`);
+    await app.waitUntil(() => dock.length > 0);
     for (const text of ["0", zh("console.repo.idle"), "private"]) expect(app.texts()).not.toContain(text);
     expect([...new Set(dock)]).toEqual(["?"]);
     expect(app.shows("id:home-page")).toBe(false);
-    await app.press("id:rail-status");
+    await app.press("id:nav-item-home");
     await app.waitFor("text:rh board supervisor");
   });
 
-  test("the footer says that all is well, and lost terminals lead to the hc repair in Environment", async () => {
+  test("the background read brings late pull requests, and Environment has the hc repair of lost terminals", async () => {
     const quiet: BbsHomeV1 = {
       status: "1 repositories, 0 owner waits", next_check_at: null, owner_waits: [], recent_merges: [],
       repositories: [{ ...HOME_BOARD.repositories[0]!, owner_waits: 0, next_check_at: null }],
     };
     const dock: string[] = [];
     let collected = false;
+    let late = 0;
     const well = await openShell(quiet, {
-      repositories: REPOSITORIES.slice(1), dock, options: STILL_CLOCK, activity: () => (collected ? homeActivity(Date.now()) : unavailableDevActivitySnapshot()),
+      repositories: REPOSITORIES.slice(1), dock, options: STILL_CLOCK, activity: () => (collected ? (late++, homeActivity(Date.now())) : unavailableDevActivitySnapshot()),
     });
     await well.waitUntil(() => dock.at(-1) === "");
-    expect(says(well, "rail-status", zh("rail.status.loading"))).toBe(true);
     // The service had collected nothing at the first read. The background read brings the rest without a press.
     await well.press("id:nav-item-docs");
     collected = true;
     await well.clock!.runFor(61_000);
-    await well.waitFor(`id:rail-status >> text:${zh("rail.status.ready")}`);
+    await well.waitUntil(() => late > 0);
 
     const versions = { expected: { min_version: "0.9.1" }, actual: { version: "0.8.0" } };
     const partial: string[] = [];
@@ -231,13 +249,116 @@ describe("Sidebar", () => {
         },
       },
     });
-    await app.waitFor(`id:rail-status >> text:${zh("rail.status.terminals")}`);
     // The second repository has no report, so zero known waits are not zero.
+    await app.waitUntil(() => partial.length > 0);
     expect([...new Set(partial)]).toEqual(["?"]);
-    await app.press("id:rail-status");
+    await app.press("id:nav-item-environment");
     await app.press("id:environment-open-notify");
     await app.waitFor("text:hc update --version 0.9.1");
     expect(app.texts()).toContain("hc server restart");
+  });
+
+  test("Home and current project share one question read before the delayed Dev Activity reply; a later poll is not a duplicate",async()=>{
+    const id="shared-question";
+    const card=questionCard(createAskQuestion({question_id:id,repository_id:"77",thread_id:"fixture",issue:213,
+      question:"Shared observed question",boundary:"ordinary",choices:[{id:"yes",label:"Yes"}],created_at:"2026-12-20T03:15:00Z"}));
+    const board={...HOME_BOARD,owner_waits:[HOME_BOARD.owner_waits[0]!,{...HOME_BOARD.owner_waits[1]!,id:sha256Hex(id)}]};
+    const app=await openShell(board,{options:STILL_CLOCK,slow:"dev-activity",replies:{[`repositories/${SECOND}/questions`]:{protocol:1,kind:"operator_questions",repository_id:SECOND,questions:[card]}}});
+    const reads=()=>app.requests().filter(request=>request.url.endsWith(`/repositories/${SECOND}/questions`)).length;
+    // Default Progress also renders answer cards; it must consume the same app-owned read.
+    await app.waitFor(`id:question-${id}`);expect(reads()).toBe(1);
+    await app.press("id:nav-item-home");await app.waitFor("text:Shared observed question");
+    expect(reads()).toBe(1);
+    await app.clock!.runFor(3_001);await app.waitUntil(()=>reads()===2);expect(reads()).toBe(2);
+  });
+
+  test("an old host registry response cannot replace a newer host observation",async()=>{
+    const replaced="http://127.0.0.1:43211";
+    const registry=(repositories:readonly object[])=>({protocol:1,kind:"operator_repositories",repositories,stale_registrations:0});
+    const app=await open("../test-entries/RegistryRefreshEntry.tsx",{
+      ...STILL_CLOCK,platform:"macos",width:800,height:600,
+      network:{
+        [`${ORIGIN}/api/v1/repositories`]:{delay:40_000,body:registry([REPOSITORIES[1]!])},
+        [`${ORIGIN}/api/v1/dev-activity`]:{body:homeActivity(Date.now())},
+        [`${replaced}/api/v1/repositories`]:{body:registry([REPOSITORIES[0]!])},
+        [`${replaced}/api/v1/dev-activity`]:{delay:40_000,body:homeActivity(Date.now())},
+      },
+    });
+    await app.press("id:registry-old");
+    await app.waitUntil(()=>app.requests().some(request=>request.url===`${ORIGIN}/api/v1/repositories`));
+    await app.press("id:registry-new");
+    await app.waitFor(`text:new:${SECOND}`);
+    expect(app.texts()).toContain("registry settled");
+    await app.clock!.runFor(40_001);
+    await app.waitFor("text:refresh settled");
+    expect(app.texts()).toContain(`new:${SECOND}`);
+    expect(app.texts()).not.toContain(`old:${FIRST}`);
+  });
+
+  test("the footer shows what is left of the week at each maker, and a press opens the quota area", async () => {
+    const weekly = (used: number, state: string) => ({
+      window: "weekly", window_minutes: 10080, used_percent: used, resets_at: "2026-12-24T00:00:00.000Z",
+      elapsed_percent: 50, pace: 0, state, reason: null,
+    });
+    const account = (id: string, source: string, state: string, windows: object[]) =>
+      ({ account: id, source, observed_at: "2026-12-20T03:15:00.000Z", state, reason: null, windows });
+    const app = await openShell(HOME_BOARD, {
+      replies: {
+        quota: {
+          protocol: "repo-harness.quota.v1", read_at: "2026-12-20T03:15:00.000Z",
+          accounts: [
+            account("claude", "claude_capture_file", "exhausted", [weekly(98, "exhausted")]),
+            account("chatgpt", "codex_app_server", "normal", [weekly(45, "normal")]),
+            account("agy_gemini", "agy_usage", "unknown", []),
+          ],
+        },
+      },
+    });
+    await app.waitFor("id:rail-quota-claude >> text:2%");
+    expect(says(app, "rail-quota-codex", "55%")).toBe(true);
+    // No reading is not zero.
+    expect(says(app, "rail-quota-antigravity", "–")).toBe(true);
+    await app.press("id:rail-quota-codex");
+    await app.waitFor("id:environment-block-quota");
+  });
+
+  test("a stale weekly balance is an upper bound, and the Antigravity label identifies only Gemini", async () => {
+    const observedAt = "2026-12-20T02:15:00.000Z";
+    const app = await openShell(HOME_BOARD, {
+      replies: {
+        quota: {
+          protocol: "repo-harness.quota.v1", read_at: "2026-12-20T03:15:00.000Z",
+          accounts: [{
+            account: "agy_gemini", source: "agy_usage", observed_at: observedAt,
+            state: "unknown", reason: "reading older than 30 min",
+            windows: [{
+              window: "weekly", window_minutes: 10080, used_percent: 45.7, resets_at: "2026-12-24T00:00:00.000Z",
+              elapsed_percent: null, pace: null, state: "unknown", reason: "reading older than 30 min",
+            }],
+          }],
+        },
+      },
+    });
+    await app.waitFor("id:rail-quota-antigravity >> text:≤55%");
+    const bound = zh("rail.quota.atMost", { account: zh("setup.quota.account.agy_gemini"), percent: 55 });
+    await app.waitFor(`label:${bound} · ${zh("rail.quota.observedAt", { time: observedAt })}`);
+    expect(says(app, "rail-quota-claude", "–")).toBe(true);
+    expect(says(app, "rail-quota-codex", "–")).toBe(true);
+  });
+
+  test("the widest quota numbers stay inside the sidebar at each text size", async () => {
+    const weekly = { window: "weekly", window_minutes: 10080, used_percent: 0, resets_at: "2026-12-24T00:00:00.000Z", elapsed_percent: null, pace: null, state: "unknown", reason: "reading older than 30 min" };
+    const app = await openShell(HOME_BOARD, { replies: { quota: {
+      protocol: "repo-harness.quota.v1", read_at: "2026-12-20T03:15:00.000Z",
+      accounts: [["claude", "claude_capture_file"], ["chatgpt", "codex_app_server"], ["agy_gemini", "agy_usage"]].map(([account, source]) =>
+        ({ account, source, observed_at: "2026-12-20T02:15:00.000Z", state: "unknown", reason: "reading older than 30 min", windows: [weekly] })),
+    } } });
+    const edge = () => { const box = app.layout("id:rail-quota-antigravity")!; return box.x + box.width; };
+    await app.waitFor("id:rail-quota-antigravity >> text:≤100%");
+    expect(edge()).toBeLessThanOrEqual(256);
+    for (let press = 0; press < 3; press += 1) await app.keyboard.press("mod+plus");
+    await app.waitUntil(() => app.layout("id:rail-quota-antigravity")!.width > 60);
+    expect(edge()).toBeLessThanOrEqual(256);
   });
 
   test("a new wait is announced one time, and what waited at the first report of a repository is not", async () => {

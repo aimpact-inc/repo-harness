@@ -1,18 +1,11 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'child_process';
 import { dlopen, ptr } from 'bun:ffi';
-import type {
-  AttentionHostFailureV1,
-  AttentionHostPortsV1,
-  AttentionWatcherV1,
-} from '../../core/board/attention-inbox/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board-contract';
 import type { CapacityHerdrObservationInput } from '../../core/board/seats-dispatch/capacity';
 import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
 import {
   HERDR_APP_LABEL,
-  RH_ATTENTION_SERVICE_LABELS,
   RH_LABEL,
-  type HcLabels,
 } from './herdr-labels';
 import {
   HERDR_CORE_MAX_OUTPUT_BYTES,
@@ -25,10 +18,8 @@ import {
   hcReadCapacityObservation,
   hcReadLiveChildParents,
   hcRm,
-  hcRun,
   hcTimeoutMs,
   hcVersion,
-  hcWait,
   type HcTerminal,
   type HerdrCoreOptions,
 } from './herdr-core';
@@ -261,74 +252,5 @@ export function boardHostPorts(options: HerdrCoreOptions = {}, processes: BoardP
         return unavailable(error);
       }
     },
-  };
-}
-
-const noticeSenderUnbound: AttentionHostPortsV1['send'] = () => ({
-  status: 'failed', reason: 'mailbox_service_required', detail: 'Board notices go through the mailbox service of the Supervisor',
-});
-
-/**
- * The attention watcher host port (#1509): watcher terminals by the service label, and state and wait on seat terminals.
- * The Supervisor replaces `send` with its notice routes. Without them a notice fails; no notice text enters a pane.
- */
-export function attentionHostPorts(options: HerdrCoreOptions = {}, send: AttentionHostPortsV1['send'] = noticeSenderUnbound): AttentionHostPortsV1 {
-  const failed = (error: unknown): AttentionHostFailureV1 => {
-    if (error instanceof HerdrCoreError) return { status: 'failed', reason: `hc_${error.reason}`, detail: error.message };
-    throw error;
-  };
-  const scoped = (scope: { readonly repository: number; readonly parent: number }): HcLabels =>
-    ({ ...RH_ATTENTION_SERVICE_LABELS, [RH_LABEL.repository]: String(scope.repository), [RH_LABEL.parent]: String(scope.parent) });
-  const watcher = (terminal: HcTerminal): AttentionWatcherV1 => ({
-    address: terminal.address, state: terminal.state,
-    repository: terminal.labels[RH_LABEL.repository] ?? null, parent: terminal.labels[RH_LABEL.parent] ?? null,
-  });
-  return {
-    ownTerminal: () => {
-      const address = (options.env ?? process.env).HC_TERMINAL_ID;
-      if (address === undefined || address === '') return { status: 'failed', reason: 'not_watcher', detail: 'HC_TERMINAL_ID is not set' };
-      try {
-        const terminal = hcGet(address, options);
-        if (terminal.labels[RH_LABEL.service] !== RH_ATTENTION_SERVICE_LABELS[RH_LABEL.service]) {
-          return { status: 'failed', reason: 'not_watcher', detail: `terminal ${terminal.address} has no attention service label` };
-        }
-        return { status: 'observed', ...watcher(terminal) };
-      } catch (error) { return failed(error); }
-    },
-    watchers: (scope) => {
-      try {
-        const terminals = hcListTerminals(scope === undefined ? RH_ATTENTION_SERVICE_LABELS : scoped(scope), { ...options, all: true });
-        return { status: 'observed', watchers: terminals.map(watcher) };
-      } catch (error) { return failed(error); }
-    },
-    startWatcher: (scope, cwd, argv) => {
-      // The live orchestrator seat of the repository is the hc parent: hc types a note about the watcher into it when the watcher exits.
-      // Without exactly one live orchestrator terminal the watcher has no parent.
-      const seats = readRepositorySeats(String(scope.repository), false, options);
-      if (seats.status === 'unavailable') return { status: 'failed', reason: seats.reason, detail: 'hc did not list the seat terminals' };
-      const orchestrators = seats.terminals.filter(terminal => terminal.labels.seat === 'orchestrator' && terminal.state === 'live');
-      const parent = orchestrators.length === 1 ? orchestrators[0]!.address : undefined;
-      try {
-        const run = parent === undefined ? { noParent: true } : { parent, outliveParent: true };
-        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(scope), cwd, ...run, keep: true }, options).address };
-      } catch (error) { return failed(error); }
-    },
-    send,
-    state: (terminal) => {
-      try {
-        const current = hcGet(terminal, options);
-        return { status: 'observed', ended: current.state !== 'live', state: current.status?.state ?? null };
-      } catch (error) { return failed(error); }
-    },
-    wait: (terminal, seconds) => {
-      try {
-        const result = hcWait(terminal, seconds, options);
-        // hc reports `ended: true` for a live terminal that stopped working (reason `status`) as well as for an exit;
-        // the program ended only when the terminal is no longer live.
-        const ended = result.ended && hcGet(terminal, options).state !== 'live';
-        return { status: 'observed', ended, reason: result.reason, state: result.status?.state ?? null };
-      } catch (error) { return failed(error); }
-    },
-    seatTerminals: (repositoryId) => readRepositorySeats(repositoryId, false, options),
   };
 }

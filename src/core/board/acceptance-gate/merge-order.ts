@@ -2,13 +2,7 @@ import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from '../board-contract
 import { formatIssueRef } from '../github-repository';
 import { planOrderUnits } from '../plan-block';
 import type { planRefusal } from './merge';
-import { holdRecordMatchesIssues, type BoardBlockerRefV1, type blockerKey, type reachableOpenBlockers } from '../merge-hold';
-
-export interface MergeOrderDeps {
-  readonly planRefusal: typeof planRefusal;
-  readonly blockerKey: typeof blockerKey;
-  readonly reachableOpenBlockers: typeof reachableOpenBlockers;
-}
+import { holdRecordMatchesIssues } from '../merge-hold';
 
 /** All threads whose hold can cover the pull request. A direct park on the parent covers the parent itself. */
 export function prHoldThreads(board: BoardV1, pr: BoardPullRequestV1, items: readonly number[]) {
@@ -38,28 +32,6 @@ function bundledItems(pr: BoardPullRequestV1, onBoard: ReadonlyMap<number, Board
   }));
 }
 
-function issueHoldState(board: BoardV1, item: BoardItemV1, checkPlanRefusal: typeof planRefusal): 'clear' | 'held' | 'parked' {
-  if (item.merge_hold.status === 'unknown' || board.merge_hold.status === 'unknown') return 'held';
-  if (board.plan.status === 'observed' && board.plan.block.holds.some(hold => hold.issue === item.number)) return 'held';
-  const own = item.merge_hold.status === 'held' ? item.merge_hold.holds : [];
-  const holdContext = { parentRepository: board.parent.repository ?? board.repository, boardRepository: board.repository };
-  const parent = board.merge_hold.status === 'held' ? board.merge_hold.holds.filter(record => record.park === undefined
-    && (record.issues === null || holdRecordMatchesIssues(record, [item.number], holdContext))) : [];
-  if (parent.length > 0 || own.some(record => record.park === undefined)) return 'held';
-  const prs = board.pull_requests.filter(pr => pr.state === 'open' && item.pull_requests.includes(pr.number));
-  if (prs.length === 0) return own.length > 0 ? 'parked' : 'clear';
-  let allParked = true;
-  for (const pr of prs) {
-    if (checkPlanRefusal(board, pr) !== null) return 'held';
-    const threads = prHoldThreads(board, pr, [...pr.closes, ...pr.refs]);
-    if (threads.some(thread => thread.hold.status === 'unknown')) return 'held';
-    const records = threads.flatMap(thread => thread.records);
-    if (records.some(record => record.park === undefined)) return 'held';
-    allParked &&= records.length > 0;
-  }
-  return allParked ? 'parked' : 'clear';
-}
-
 export function commentHoldRefusal(board: BoardV1, pr: BoardPullRequestV1, items: readonly number[]): {
   readonly reason: 'held' | 'hold_unknown'; readonly detail: string;
 } | null {
@@ -77,11 +49,11 @@ export function mergeOrderRefusal(
   pr: BoardPullRequestV1,
   items: readonly number[],
   onBoard: ReadonlyMap<number, BoardItemV1>,
-  deps: MergeOrderDeps,
+  checkPlanRefusal: typeof planRefusal,
 ): { readonly reason: 'plan_unavailable' | 'plan_hold' | 'not_in_merge_order' | 'merge_order'; readonly detail: string } | null {
   if (board.plan.status === 'observed') {
     const plan = board.plan.block;
-    const planHold = deps.planRefusal(board, pr);
+    const planHold = checkPlanRefusal(board, pr);
     if (planHold !== null) return planHold;
     const units = planOrderUnits(plan);
     const unitOf = (number: number): number => units.findIndex(unit => unit.includes(number));

@@ -7,6 +7,7 @@ import { environmentRepairPrefill } from "@rh/core/operator/environment-chat";
 import type { ProjectProfileState } from "@rh/core/workflow/project-profile";
 import type { SetupCheck, SetupSnapshotV3 } from "@rh/core/setup/types";
 import { StatusMark } from "../../components/StatusMark";
+import type { WorkspaceLocation } from "../../api/location";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { PageHeader } from "../../components/PageHeader";
 import {
@@ -78,6 +79,8 @@ export interface EnvironmentPageProps {
   readonly seatsForm?: SeatsSettingsForm;
   readonly seatOverrides?: SeatOverridesController;
   readonly quota?: QuotaController;
+  /** The address of the page. Its `item` names the area to open. */
+  readonly place?: WorkspaceLocation;
   readonly machines?: MachinesController;
   readonly initialReportingHosts?: readonly ReportingHost[];
   readonly initialBotAccess?: BotAccessSnapshotV1;
@@ -121,6 +124,10 @@ function EnvironmentPanel(props: {
  */
 export function EnvironmentPage(props: EnvironmentPageProps) {
   const area = signal<EnvironmentArea>("overview");
+  effect(() => {
+    const wanted = ENVIRONMENT_AREAS.flat().find((id) => id === props.place?.item);
+    if (wanted) area.set(wanted);
+  });
   const sharedSaves = signal(0);
   const pendingReads = signal(0);
   const pendingTick = () => props.refreshTick + pendingReads();

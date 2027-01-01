@@ -13,7 +13,6 @@ import { cycleThemePreference, themePreference, type ThemePreference } from "../
 import { FONT_DISPLAY_BOLD } from "../theme/fonts";
 import { LAYOUT } from "../theme/tokens";
 import { BrandMark } from "../components/BrandMark";
-import { StatusMark, type StatusTone } from "../components/StatusMark";
 import type { ChatFacts } from "../features/conversation/thread-facts";
 import { waitingLabel, type HomeView } from "../features/home/home-view";
 import {
@@ -30,6 +29,8 @@ import {
   Tooltip,
   type IconName,
 } from "../ui";
+import type { QuotaController } from "../features/board/quota-api";
+import { QuotaMeter } from "./QuotaMeter";
 import { ChatList, CodeRail, type OpenProjects } from "./ChatList";
 
 export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
@@ -124,30 +125,12 @@ export interface NavRailProps {
   readonly home: HomeView;
   readonly projects: OpenProjects;
   readonly chats: (repositoryId: string) => ChatFacts;
-  readonly terminalsLost: boolean;
-  readonly version: string | null;
+  readonly quota: QuotaController;
 }
 
 export function NavRail(props: NavRailProps) {
   const code = () => props.store.code() !== null;
   const isCollapsed = computed(() => props.rail.collapsed(code() ? "code" : props.store.location().workspace));
-
-  /** The first problem in words and the page that has the way out of it, or that all is well. */
-  const status = computed((): { readonly tone: StatusTone; readonly text: string; readonly page: SidebarWorkspace } => {
-    const { gap, repositories } = props.home;
-    const activity = props.store.devActivity();
-    const problem = (text: string, page: SidebarWorkspace = "home") => ({ tone: "warning", text, page }) as const;
-    if (gap?.kind === "problem") return problem(gap.title);
-    if (props.terminalsLost) return problem(t("rail.status.terminals"), "environment");
-    if (props.store.devActivityError() !== null || (activity?.status === "unavailable" && activity.collected_at !== null)) {
-      return problem(t("rail.status.activity"));
-    }
-    const stale = repositories.filter((repo) => repo.state === "stale").length;
-    if (stale > 0) return problem(t("rail.status.stale", { count: stale }));
-    // The service answers at once and collects the pull requests after that.
-    if (gap !== null || !activity?.collected_at) return { tone: "muted", text: t("rail.status.loading"), page: "home" };
-    return { tone: "success", text: t("rail.status.ready"), page: "home" };
-  });
 
   const selectWorkspace = (ws: SidebarWorkspace) => {
     if (ws === "chat") {
@@ -238,46 +221,18 @@ export function NavRail(props: NavRailProps) {
 
         <SidebarSeparator />
         <SidebarFooter class={isCollapsed() ? "items-center px-2 py-3" : "px-3 py-3"}>
-          <Tooltip content={status().text} placement={isCollapsed() ? "right" : "top"}>
-            <SidebarMenuButton
-              testID="rail-status"
-              size="sm"
-              accessibilityLabel={status().text}
-              class={isCollapsed() ? "justify-center" : "px-1"}
-              onPress={() => selectWorkspace(status().page)}
-            >
-              <StatusMark tone={status().tone} />
-              <If when={!isCollapsed()}>
-                <Text class="flex-1 min-w-0 line-clamp-1 text-xs text-muted-foreground">
-                  {status().text}
-                </Text>
-                <If when={props.version}>
-                  {(version) => <Text class="font-mono text-xs text-muted-foreground">{`v${version()}`}</Text>}
-                </If>
-              </If>
-            </SidebarMenuButton>
-          </Tooltip>
-
-          <View class={`items-center gap-1 ${isCollapsed() ? "flex-col" : "flex-row"}`}>
+          <View class={`items-center gap-1 ${isCollapsed() ? "flex-col-reverse" : "flex-row flex-wrap"}`}>
             <Tooltip content={t("status.language")} placement={isCollapsed() ? "right" : "top"}>
               <Button
                 testID="locale-toggle"
                 variant="ghost"
-                size={isCollapsed() ? "icon-sm" : "sm"}
+                size="icon-sm"
                 accessibilityLabel={t("status.language")}
                 onPress={() => toggleOperatorLocale()}
               >
                 <Icon name="languages" class="text-muted-foreground" />
-                <If when={!isCollapsed()}>
-                  <Text class="text-sm text-muted-foreground">
-                    {operatorLocale() === "en" ? t("status.languageEnglish") : t("status.languageChinese")}
-                  </Text>
-                </If>
               </Button>
             </Tooltip>
-            <If when={!isCollapsed()}>
-              <View class="flex-1" />
-            </If>
             <Tooltip content={t(`theme.${themePreference()}`)} placement={isCollapsed() ? "right" : "top"}>
               <Button
                 testID="theme-toggle"
@@ -289,6 +244,8 @@ export function NavRail(props: NavRailProps) {
                 <Icon name={THEME_ICON[themePreference()]} class="text-muted-foreground" />
               </Button>
             </Tooltip>
+            <QuotaMeter quota={props.quota} vertical={isCollapsed()}
+              onOpen={() => props.store.navigate({ workspace: "environment", module: null, item: "quota" })} />
           </View>
         </SidebarFooter>
       </Sidebar>

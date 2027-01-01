@@ -8,7 +8,7 @@ summary: "Runs repository verification, contract gates, benchmarks, and evaluati
 responsibilities:
   - "Own machine-verifiable checks, bounded verifier execution, and evaluation evidence."
   - "Own the test suite, CI coverage selection and the CI report."
-  - "Own the rule registry, TestBudget evaluation and its Actions result annotation and human summary; read rule parameters only from the base policy."
+  - "Own the current rule registry and result summaries; read rule parameters only from the base policy."
   - "Run the CodeBoundaries and StateBoundaries rules through rh rules check; bun run check:state-boundaries runs StateBoundaries."
   - "Run LedgerEnforcement on every PR, including documentation-only changes, and feed its result to Required / CI."
   - "Project ledger themes, candidate actions and explicitly requested rule proposals without filing issues."

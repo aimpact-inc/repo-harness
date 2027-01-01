@@ -8,31 +8,15 @@ import { isRecord } from '../../core/evidence/is-record';
 import { publicPmText } from '../../core/security/public-board-text';
 import { resolvePiPathTarget } from '../pi-executable';
 import { processGroupExists, terminateProcessGroup } from '../process-group-termination';
-import { serveHostTools, type HostTool } from './host-tools';
+import { serveHostTools } from './host-tools';
+import type { PmBrainInput, PmBrainResult } from './pm-brain';
 
-/** The turn outcome is not the status of its effects or the process cleanup. */
-export interface PiPmBrainResult {
-  readonly outcome: 'completed' | 'not_submitted' | 'unknown';
-  readonly cleanup: 'confirmed' | 'unknown';
-  readonly reply: string;
-  readonly reason: string;
+/** Pi RPC diagnostics are specific to this path; the executor consumes the neutral outcome. */
+interface PiPmResult extends PmBrainResult {
   /** Native ask was observed; no relay is attached, and the stopped attempt must be reconciled. */
   readonly pending_permission?: { readonly request_id: string; readonly method: 'confirm' | 'select' | 'input' | 'editor' };
 }
-export interface PiPmBrainInput {
-  readonly cwd: string;
-  /** Native provider/id; no fuzzy model selection can establish the configured identity. */
-  readonly model: string;
-  readonly context: string;
-  readonly system_prompt: string;
-  readonly attempt_id: string;
-  readonly tools: readonly HostTool[];
-  readonly signal: AbortSignal;
-  readonly env?: NodeJS.ProcessEnv;
-  readonly timeout_ms?: number;
-  /** RH-owned action scope is admitted only immediately before this exact input. */
-  readonly before_submit?: () => boolean;
-}
+export const isPiPmModel = (model: string): boolean => /^[A-Za-z0-9][A-Za-z0-9._+-]*\/[A-Za-z0-9][A-Za-z0-9._:/+-]*$/u.test(model);
 
 const MAX_LINE = 4 * 1024 * 1024;
 const OPEN_MS = 30_000;
@@ -107,11 +91,13 @@ const modelMatches = (data: unknown, model: string): boolean => isRecord(data) &
   && isRecord(data.model) && typeof data.model.provider === 'string' && typeof data.model.id === 'string' && `${data.model.provider}/${data.model.id}` === model;
 
 /** Starts exactly one user's native Pi process, with its own settings and native permissions intact. */
-export async function runPiPmBrain(input: PiPmBrainInput): Promise<PiPmBrainResult> {
-  const prior = (reason: string): PiPmBrainResult => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason });
+export async function runPiPmBrain(input: PmBrainInput): Promise<PiPmResult> {
+  const prior = (reason: string): PiPmResult => ({ outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason });
+  if (input.harness !== 'pi') return prior('pi_runtime_mismatch');
+  if (input.approvals === 'host') return prior('native_approval_relay_unavailable');
   // Windows requires a verified job-owned process tree, not merely observing a child exit.
   if (process.platform === 'win32') return prior('windows_cleanup_unverified');
-  if (!/^[A-Za-z0-9][A-Za-z0-9._+-]*\/[A-Za-z0-9][A-Za-z0-9._:/+-]*$/u.test(input.model)) return prior('model_identity_unavailable');
+  if (!isPiPmModel(input.model)) return prior('model_identity_unavailable');
   if (input.signal.aborted) return prior('cancelled_before_launch');
   if (input.tools.length === 0) return prior('tool_binding_unconfigured');
   const env = input.env ?? process.env;
@@ -122,10 +108,10 @@ export async function runPiPmBrain(input: PiPmBrainInput): Promise<PiPmBrainResu
   let served: Awaited<ReturnType<typeof serveHostTools>> | null = null;
   let child: ReturnType<typeof spawn> | null = null;
   let invoked = false;
-  let result: PiPmBrainResult = prior('startup_unavailable');
+  let result: PiPmResult = prior('startup_unavailable');
   let processMayHaveRun = false;
   let unexpected = false;
-  let permissionPending: PiPmBrainResult['pending_permission'];
+  let permissionPending: PiPmResult['pending_permission'];
   let nativeAsk = false;
   try {
     directory = await mkdtemp(join(tmpdir(), 'rh-pm-brain-'));

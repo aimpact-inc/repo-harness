@@ -13,7 +13,7 @@ const validId = (value: unknown): value is string => typeof value === 'string' &
 export interface PmConfiguredBrain {
   readonly harness: string;
   readonly model: string;
-  /** Explicit owner opt-in; omission preserves the native OAR default. */
+  /** Explicit owner opt-in; omission preserves the selected native adapter default. */
   readonly approvals?: 'host';
 }
 

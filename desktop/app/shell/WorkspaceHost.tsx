@@ -6,6 +6,7 @@ import { registeredLabel } from "../api/reads";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import type { EntryPlan } from "../features/architecture/architecture-plan";
 import { BoardPage } from "../features/board/BoardPage";
+import type { QuotaController } from "../features/board/quota-api";
 import type { CodeLayouts } from "../features/conversation/CodeArea";
 import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DirectionProjectView } from "../features/direction/DirectionView";
@@ -19,6 +20,7 @@ import { selectedProjectTools } from "../features/tools/project-tools-api";
 import { HomePage } from "../features/home/HomePage";
 import type { ThreadFacts } from "../features/conversation/thread-facts";
 import type { HomeView } from "../features/home/home-view";
+import type { QuestionFeedView } from "../features/questions/question-feed";
 import { PagesPage } from "../features/pages/PagesPage";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
 import { t } from "../i18n";
@@ -29,6 +31,8 @@ export interface WorkspaceHostProps {
   readonly origin: string | null;
   readonly home: HomeView;
   readonly threads: ThreadFacts;
+  readonly questions: QuestionFeedView;
+  readonly quota: QuotaController;
   readonly onChooseEditor: () => void;
   readonly onRefresh: () => void;
 }
@@ -131,8 +135,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           onCode={props.store.setCode}
           selection={selectedRepository()}
           onConnect={props.store.openConversation}
-          origin={props.origin}
-          refreshTick={props.store.refreshTick()}
+          questions={props.questions}
           activity={props.store.devActivity()}
           facts={props.threads}
           thread={{ current: props.store.openThread, pick: props.store.pickThread }}
@@ -157,6 +160,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             selectedRepoId={props.store.selectedRepoId()}
             origin={props.origin}
             refreshTick={props.store.refreshTick()}
+            questions={props.questions}
             onOpen={props.store.navigate}
           />
         </If>
@@ -164,6 +168,8 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         <Each of={[props.origin ?? ""]} key={origin => origin}>
           {(origin) => <EnvironmentWorkspace
             active={workspace() === "environment"}
+            quota={props.quota}
+            place={loc()}
             snapshot={setupLoader.data()}
             loading={setupPending()}
             failedReason={setupFailedReason()}
