@@ -142,7 +142,7 @@ export function buildProgram(): Command {
   const { buildPageCommand } = require('./commands/page') as typeof import('./commands/page');
   const { recordLifecycleEvents } = require('../effects/board/board-snapshot/lifecycle-index') as typeof import('../effects/board/board-snapshot/lifecycle-index');
   const { buildMergeOutcomeUnknownNotifyEvent } = require('../core/board/notify-policy') as typeof import('../core/board/notify-policy');
-  const { attentionHostPorts, boardHostPorts } = require('../effects/terminal/herdr-board-ports') as typeof import('../effects/terminal/herdr-board-ports');
+  const { boardHostPorts } = require('../effects/terminal/herdr-board-ports') as typeof import('../effects/terminal/herdr-board-ports');
   const { buildFleetCommand } = require('./commands/fleet') as typeof import('./commands/fleet');
   const { buildBotsCommand } = require('./commands/bots') as typeof import('./commands/bots');
   const { buildOperatorCommand } = require('./commands/operator') as typeof import('./commands/operator');
@@ -577,7 +577,6 @@ export function buildProgram(): Command {
   }));
   program.addCommand(buildBoardCommand(
     boardHost,
-    attentionHostPorts(),
     peerRuntimeNotify,
     supervisorHost,
     pluginSelected(recordedSelection, 'operator') ? async input => {

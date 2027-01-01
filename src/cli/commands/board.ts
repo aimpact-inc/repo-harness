@@ -5,7 +5,6 @@ import { fileURLToPath } from 'url';
 import { AttentionWatchError } from '../../effects/board/supervisor-loop';
 import { assertSupervisorLauncher, SupervisorStartError } from '../../effects/board/supervisor-start';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
-import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
 import type { BoardReapHostPortsV1 } from '../../core/board/board-contract';
 import { BoardSourceError } from '../../core/board/source';
 import { collectBoard } from '../../effects/board/collect';
@@ -59,7 +58,7 @@ function guarded<T extends BoardOptions>(action: (options: T) => void | Promise<
 }
 
 // Commander binds --parent and --json to the board command even when they follow a subcommand.
-export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: AttentionHostPortsV1,
+export function buildBoardCommand(host: BoardReapHostPortsV1,
   notify?: OwnerDigestNotify,
   supervisorHost: BoardReapHostPortsV1 = host, createPm?: SupervisorPmFactory, createPmBackground?: SupervisorPmBackgroundFactory): Command {
   const board = declareCommandEnvironment(new Command('board'), 'both', { inherit: false })
@@ -166,7 +165,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       const { runMailboxDaemon } = await import('../../effects/board/mailbox-daemon');
       const { supervisorComposition } = await import('./board/supervisor');
       await runMailboxDaemon(process.env, {}, {
-        initial, compose: supervisorComposition(supervisorHost, attentionHost),
+        initial, compose: supervisorComposition(supervisorHost),
       }, createPm, createPmBackground);
     })(command.optsWithGlobals<SupervisorOptions>()));
   declareCommandEnvironment(board.command('migrate-dependencies'), 'both')
