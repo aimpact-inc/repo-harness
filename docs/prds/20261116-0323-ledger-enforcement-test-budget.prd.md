@@ -361,7 +361,7 @@ A rule result at write time is a trial, not part of this contract.
 
 ### Cross-repository productization
 
-The [rules review PRD](20261117-0000-rules-review.prd.md) owns cross-repository rule productization.
+The [historical rules review PRD](https://github.com/aimpact-inc/repo-harness/blob/0611b9376ca851d38505bcfa67953dd61cf91ff0/docs/prds/20261117-0000-rules-review.prd.md) proposed cross-repository rule productization. That old workspace design is retired; current LedgerEnforcement and the Rules CLI remain in their current contracts.
 
 A rule that adopted repositories can switch on needs a distribution path.
 - No ledger entry is proved to meet a cross-repository condition.
