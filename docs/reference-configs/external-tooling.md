@@ -138,36 +138,12 @@ The detector intentionally avoids side-effecting commands. It does not run:
 
 ## Install
 
-### Waza
-
-[Waza](https://github.com/tw93/Waza) v3.43 and later provides eight optional
-skills: `think`, `ui` (formerly `design`), `hunt`, `check`, `health`, `read`,
-`learn`, and `write`. Users manage Waza installation, host projection,
-detection, and updates outside `repo-harness`.
-
-For Claude Code and Codex, prefer the native `waza@waza` plugin. It uses
-namespaced commands such as `/waza:check` to avoid collisions with bare
-skill names.
-
-- **Claude Code** — Run `/plugin marketplace add tw93/Waza`, then install the `waza@waza` plugin from that marketplace.
-- **Codex** — Run `codex plugin marketplace add tw93/Waza` and then `codex plugin add waza@waza`.
-- **Skills CLI** — Run `npx skills add tw93/Waza -g -y`.
-- **Pi** — Run `pi install npm:@tw93/waza`.
-
-Keep Waza's optional `rules/chinese.md`, `rules/english.md`, and
-`rules/anti-patterns.md` out of global rules on machines that run `rh` seats.
-They conflict with structured Board comments and the Global Working Rules.
-
-In IPDD repositories that adopt `rh`, use Waza skills only for work within an
-agent session. `rh` is the sole authority for GitHub Board state, risk tiers,
-the Acceptor SOP, `rh publication merge`, `tasks/lessons.md`, and `rh doctor`.
-Record lessons in `tasks/lessons.md`. Never create `docs/incidents.md`.
-
-During the one-shot transition, `rh update` removes unchanged Waza rule files
-that `rh` wrote and recorded for the selected hosts. It preserves user-edited
-rule files. It leaves existing skill directories, symlinks, and
-`.skill-lock.json` entries on disk and releases their `rh` ledger claims.
-Shared lock entries are released with the default `--target both`.
+External skills (such as optional workflow skills) are installed and updated
+by the user outside `repo-harness`. `rh install` and `rh update` do not
+install, upgrade, or auto-delete third-party skill packages or rule files. If
+`rh update` observes unsettled historical v0.46.0 ownership claims (for
+example, legacy Waza or Pi-ACP ledger entries), it fails closed before any
+mutation and reports the manual reconciliation steps; it preserves user files.
 
 ### Runtime Ownership Boundary
 

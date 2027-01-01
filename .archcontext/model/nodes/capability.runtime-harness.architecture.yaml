@@ -31,7 +31,6 @@ source:
     - scripts/sync-helper-sources.ts
     - assets/skills/repo-harness-archimap/**
     - assets/skill-commands/repo-harness-architecture/**
-    - docs/verification/**
   exclude:
     - src/effects/architecture/capability-resolver.ts
   entrypoints:

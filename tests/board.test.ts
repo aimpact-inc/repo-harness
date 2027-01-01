@@ -51,8 +51,6 @@ import { writeNodeModulesInstallReceipt } from '../src/effects/state/coordinatio
 import { runBoardCloseout } from '../src/effects/board/closeout';
 import type { RunArchctxProcess } from '../src/core/architecture/contracts';
 import { githubRemoteRepository, parseDecisionComment, parseRecordFindingEntries, parseRecordFindings, parseRefs } from '../src/core/board/source';
-import { renderDependencyMigrationPlan } from '../src/core/board/board-snapshot/dependency-migration';
-import { applyDependencyMigration, planDependencyMigration, runDependencyMigration } from '../src/effects/board/board-snapshot/dependency-migration';
 import { boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
 import { type HcEventStream, type HcStreamItem } from '../src/effects/terminal/herdr-core';
 import type { HcLabels } from '../src/effects/terminal/herdr-labels';
@@ -4268,200 +4266,17 @@ test('board seats: the issue or pr label of a board item selects a seat with no 
   expect(supervisorObservationWindowMs(board)).toBe(15 * 60_000);
 });
 
-// One-shot dependency migration (#1504): a stateful gh stub answers the reads and records every write.
-// The fixture keeps issue numbers and database IDs distinct across repositories.
-interface MigrationSubIssue {
-  readonly number: number;
-  readonly state: 'OPEN' | 'CLOSED';
-  readonly body: string;
-  readonly repository?: string;
-  readonly blocked_by?: readonly string[];
-}
-
-function migrationStub(initial: readonly MigrationSubIssue[], missing: readonly number[] = []) {
-  const subIssues = [...initial];
-  const labels = new Set<string>();
-  let blockerReads = 0;
-  let calls = 0;
-  const edges = new Set(subIssues.flatMap(node => (node.blocked_by ?? []).map(blocker => `${node.number}:${Number(blocker.replace('FOREIGN', '9'))}`)));
-  const writes: string[] = [];
-  const answer = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
-  const repo = 'Ancienttwo/repo-harness';
-  const issueJson = (node: MigrationSubIssue, id = node.number + 10000) => ({
-    id, number: node.number, title: `Issue #${node.number}`, state: node.state.toLowerCase(), body: node.body,
-    html_url: `https://github.com/${node.repository ?? repo}/issues/${node.number}`, repository_url: `https://api.github.com/repos/${node.repository ?? repo}`,
-    labels: [], comments: 0, milestone: null, sub_issues_summary: { total: node.number === 1503 ? subIssues.length : 0 },
-    issue_dependencies_summary: { total_blocked_by: [...edges].filter(edge => edge.startsWith(`${node.number}:`)).length },
-  });
-  const runner = (args: readonly string[]) => {
-    calls += 1;
-    const path = args[args.includes('POST') ? 5 : 3]!;
-    if (path === 'repos/{owner}/{repo}') return answer({ id: 1, full_name: repo, default_branch: 'main' });
-    if (path.endsWith('/labels') && args.includes('POST')) {
-      const name = args.find(arg => arg.startsWith('name='))!.slice(5);
-      labels.add(name); writes.push(`label ${name}`);
-      return answer({ name });
-    }
-    if (path.endsWith('/labels?per_page=100')) return answer([[...labels].map(name => ({ name }))]);
-    if (path.endsWith('/sub_issues?per_page=100')) return answer(subIssues.map(node => issueJson(node)));
-    const number = Number(/issues\/(\d+)/u.exec(path)?.[1]);
-    if (path.endsWith('/dependencies/blocked_by') && args.includes('POST')) {
-      const id = Number(args.find(arg => arg.startsWith('issue_id='))!.slice(9));
-      edges.add(`${number}:${id}`); writes.push(`#${number} blocked by #${id - 10000}`);
-      return answer(issueJson({ number: id - 10000, state: 'OPEN', body: '' }, id));
-    }
-    if (path.includes('/dependencies/blocked_by?')) return answer([...edges].flatMap(edge => {
-      const [target, id] = edge.split(':').map(Number);
-      return target === number ? [{ id }] : [];
-    }));
-    if (number !== 1503) blockerReads++;
-    return missing.includes(number) ? { status: 1, stdout: '', stderr: 'HTTP 404' }
-      : answer(issueJson({ number, state: 'OPEN', body: '' }));
-  };
-  const input = { repo_root: '/nonexistent', parent: 1503, gh_runner: runner };
-  // `plan` is the run without --apply. `migrate` is `--apply --plan <digest>`: a fresh plan, the digest check, then exactly its writes;
-  // without a digest it uses the fresh plan's own, as a person who checked that same list would.
-  return {
-    runner, writes, blockerReads: () => blockerReads, calls: () => calls, plan: () => planDependencyMigration(input),
-    command: (flags: { readonly write: boolean; readonly plan: string | undefined }) => runDependencyMigration(input, flags),
-    edit: (number: number, body: string) => { subIssues.splice(subIssues.findIndex(node => node.number === number), 1, { ...subIssues.find(node => node.number === number)!, body }); },
-    migrate: (digest?: string) => { const plan = planDependencyMigration(input); return applyDependencyMigration(input, plan, digest ?? plan.digest); },
-    apply: (digest: string | undefined) => applyDependencyMigration(input, planDependencyMigration(input), digest),
-  };
-}
-
-const MIGRATION_SUB_ISSUES: readonly MigrationSubIssue[] = [
-  { number: 1508, state: 'OPEN', body: '## Goal\nConsole board.\n\n## Depends on\nDepends on #1505 board core\nEarly start: not allowed\n\n## Out of scope\n- #1507 owns the deletion' },
-  { number: 1509, state: 'OPEN', body: '## 依赖\n#1505；#1473（启动时写席位标签）、#1476 合入后再做。\n风险：High（验收链路）。\n---\n_Generated in #9_' },
-  { number: 1510, state: 'OPEN', body: 'Watcher.\n依赖：#1505\n' },
-  // An existing link to #1505 of another repository is not the local #1505 link.
-  { number: 1512, state: 'OPEN', body: 'Depends on #1505\n', blocked_by: ['FOREIGN1505'] },
-  { number: 1490, state: 'CLOSED', body: '## Depends on\nDepends on #1505\n' },
-];
-
-test('migrate-dependencies turns the dependency lines of open sub-issues into blocked-by links and creates the tier labels', () => {
-  const stub = migrationStub(MIGRATION_SUB_ISSUES);
-  const result = stub.migrate();
-  expect(result.edges.map(edge => [edge.issue, edge.blocker, edge.line_number, edge.result])).toEqual([
-    [1508, 1505, 5, 'created'],
-    [1509, 1505, 2, 'created'], [1509, 1473, 2, 'created'], [1509, 1476, 2, 'created'],
-    [1510, 1505, 2, 'created'],
-    [1512, 1505, 1, 'created'],
-  ]);
-  expect(result.skipped).toEqual([{ issue: 1509, line_number: 3, line: '风险：High（验收链路）。' }]);
-  expect(result.labels).toEqual([
-    { name: 'tier:low', result: 'created' }, { name: 'tier:medium', result: 'created' }, { name: 'tier:high', result: 'created' }]);
-  // Lines after a heading or `---` and the closed sub-issue #1490 give no link.
-  expect(stub.writes).toEqual(['label tier:low', 'label tier:medium', 'label tier:high', '#1508 blocked by #1505',
-    '#1509 blocked by #1505', '#1509 blocked by #1473', '#1509 blocked by #1476', '#1510 blocked by #1505', '#1512 blocked by #1505']);
-});
-
-test('migrate-dependencies without --apply prints the whole plan and writes nothing', () => {
-  const stub = migrationStub(MIGRATION_SUB_ISSUES);
-  const text = renderDependencyMigrationPlan(stub.plan());
-  expect(stub.writes).toEqual([]);
-  for (const line of ['create label tier:low', 'create #1508 blocked by #1505 (line 5: Depends on #1505 board core)',
-    'create #1512 blocked by #1505 (line 1: Depends on #1505)', 'skip #1509 line 3: 风险：High（验收链路）。', '--apply makes 9 writes',
-    `plan digest: ${stub.plan().digest} (apply with --apply --plan ${stub.plan().digest})`]) {
-    expect(text).toContain(line);
-  }
-  const refused = migrationStub([...MIGRATION_SUB_ISSUES, { number: 1505, state: 'OPEN', body: '- Example:\n\n      Depends on #7\n' }]);
-  const stopped = renderDependencyMigrationPlan(refused.plan());
-  expect(refused.writes).toEqual([]);
-  expect(stopped).toContain('refuse #1505 line 3: Depends on #7');
-  expect(stopped).toContain('--apply stops before any write: dependency_line_ambiguous');
-});
-
-test('a second migrate-dependencies run writes nothing and reports every link and label as existing', () => {
-  const stub = migrationStub(MIGRATION_SUB_ISSUES);
-  stub.migrate();
-  const writes = stub.writes.length;
-  const second = stub.migrate();
-  expect(stub.writes.length).toBe(writes);
-  expect([...second.edges, ...second.labels].every(entry => entry.result === 'exists')).toBe(true);
-  expect(second.edges).toHaveLength(6);
-});
-
-test('migrate-dependencies stops before any write on an unparsable line, a declaration in a possible code position, another heading form or a sub-issue of another repository', () => {
-  const open = (number: number, body: string): MigrationSubIssue => ({ number, state: 'OPEN', body });
-  // [added sub-issues, error code, the lines the message names]; an ambiguous stop names exactly those lines.
-  const stops: readonly [readonly MigrationSubIssue[], string, readonly string[]][] = [
-    [[open(1505, '## 依赖\n\n无。席位标签来自 #1473 和 #1476；合入前执行轴为 unavailable。\n')], 'dependency_line_unparsed', ['#1505 line 3']],
-    [[open(1505, 'Depends on other/repo#7\n')], 'dependency_line_unparsed', ['#1505 line 1']],
-    [[open(1505, '#### 依赖\n#1473\n')], 'dependency_line_unparsed', ['#1505 line 1']],
-    // Refusals (owner rule M24): a code or HTML marker anywhere in the body, leading whitespace, or a wide list marker.
-    [[open(1505, '- Example:\n\n    ```\n    Depends on #7\n    ```\n')], 'dependency_line_ambiguous', ['#1505 line 4: Depends on #7']],
-    [[open(1505, '- Example:\n\n      Depends on #7\n')], 'dependency_line_ambiguous', ['#1505 line 3: Depends on #7']],
-    [[open(1505, '````markdown\n```\nDepends on #7\n````\n')], 'dependency_line_ambiguous', ['#1505 line 3: Depends on #7']],
-    [[open(1505, '```\n    ```\nDepends on #7\n```\n')], 'dependency_line_ambiguous', ['#1505 line 3: Depends on #7']],
-    [[open(1505, '- Step:\n  ```\n  code\n```\nDepends on #7\n')], 'dependency_line_ambiguous', ['#1505 line 5: Depends on #7']],
-    [[open(1505, ' \tDepends on #7\n')], 'dependency_line_ambiguous', ['#1505 line 1: Depends on #7']],
-    [[open(1505, '- Example:\n\n    ## 依赖\n')], 'dependency_line_ambiguous', ['#1505 line 3: ## 依赖']],
-    [[open(1505, '## 依赖\n- #1476 core\n    and #1473\n')], 'dependency_line_ambiguous', ['#1505 line 3: and #1473']],
-    [[open(1505, '- ```\nDepends on #7\n- ```\n')], 'dependency_line_ambiguous', ['#1505 line 2: Depends on #7']],
-    [[open(1505, '1. ```\n   Depends on #7\n')], 'dependency_line_ambiguous', ['#1505 line 2: Depends on #7']],
-    [[open(1505, '-     Depends on #7\n')], 'dependency_line_ambiguous', ['#1505 line 1: -     Depends on #7']],
-    [[open(1505, '-\t\tDepends on #7\n')], 'dependency_line_ambiguous', ['#1505 line 1: -\t\tDepends on #7']],
-    [[open(1505, '## 依赖\n-     #7\n')], 'dependency_line_ambiguous', ['#1505 line 2: -     #7']],
-    [[open(1505, '## 依赖\n```\n~~~ #1473\n')], 'dependency_line_ambiguous', ['#1505 line 1: ## 依赖', '#1505 line 3: ~~~ #1473']],
-    [[open(1505, '<pre>\nDepends on #7\n</pre>\n')], 'dependency_line_ambiguous', ['#1505 line 2: Depends on #7']],
-    [[open(1505, '<!--\nDepends on #7\n-->\n')], 'dependency_line_ambiguous', ['#1505 line 2: Depends on #7']],
-    // Only `- #n` in a section is a template list form (owner rule M24 item 5); every other list form refuses.
-    [[open(1505, '1. Depends on #7\n+ 依赖：#7\n* Depends on #7\n- Depends on #7\n')], 'dependency_line_ambiguous',
-      ['#1505 line 1: 1. Depends on #7', '#1505 line 2: + 依赖：#7', '#1505 line 3: * Depends on #7', '#1505 line 4: - Depends on #7']],
-    [[open(1505, '## 依赖\n1. #7\n+ #7\n* #7\n')], 'dependency_line_ambiguous', ['#1505 line 2: 1. #7', '#1505 line 3: + #7', '#1505 line 4: * #7']],
-    // The marker may come after the declaration: the whole body refuses.
-    [[open(1505, 'Depends on #7\n\n```\nexample\n```\n')], 'dependency_line_ambiguous', ['#1505 line 1: Depends on #7']],
-    // One scan over all bodies: both refusals are named, and the parse error of #10 does not hide them.
-    [[open(10, '    Depends on #7\nDepends on other/repo#8\n'), open(11, '    Depends on #9\n')], 'dependency_line_ambiguous',
-      ['#10 line 1: Depends on #7', '#11 line 1: Depends on #9']],
-    [[{ number: 10, state: 'OPEN', body: 'Depends on #20\n', repository: 'other/repo' }], 'foreign_sub_issue', ['#10 of other/repo']],
-  ];
-  for (const [added, code, lines] of stops) {
-    const stub = migrationStub([...MIGRATION_SUB_ISSUES, ...added]);
-    let error: unknown;
-    try { stub.migrate(); } catch (caught) { error = caught; }
-    expect(error).toMatchObject({ code });
-    for (const line of lines) expect((error as Error).message).toContain(line);
-    if (code === 'dependency_line_ambiguous') expect((error as Error).message.match(/#[0-9]+ line [0-9]+/gu)).toHaveLength(lines.length);
-    expect(stub.writes).toEqual([]);
-  }
-  const stopOf = (run: () => unknown): unknown => {
-    try { run(); } catch (caught) { return caught; }
-    return undefined;
-  };
-  // A refusal stops the plan before any blocker read, so the missing blocker #999 cannot hide it.
-  const missing = migrationStub([...MIGRATION_SUB_ISSUES, open(1505, '-     Depends on #7\n'), open(1506, 'Depends on #999\n')], [999]);
-  expect(stopOf(() => missing.migrate())).toMatchObject({ code: 'dependency_line_ambiguous' });
-  expect([missing.blockerReads(), missing.writes]).toEqual([0, []]);
-  // --apply applies only the checked list: a body edited after the dry run changes the digest.
-  const drift = migrationStub(MIGRATION_SUB_ISSUES);
-  const checked = drift.plan();
-  drift.edit(1510, 'Watcher.\n依赖：#1473\n');
-  expect(stopOf(() => drift.migrate(checked.digest))).toMatchObject({ code: 'dependency_plan_changed' });
-  expect(drift.writes).toEqual([]);
-  // --apply without --plan <digest> is refused, and the command refuses it before any GitHub call.
-  expect(stopOf(() => drift.apply(undefined))).toMatchObject({ code: 'plan_digest_required' });
-  expect(drift.writes).toEqual([]);
-  const flags = migrationStub(MIGRATION_SUB_ISSUES);
-  expect(stopOf(() => flags.command({ write: true, plan: undefined }))).toMatchObject({ code: 'plan_digest_required' });
-  // --plan <digest> without --apply is refused too.
-  expect(stopOf(() => flags.command({ write: false, plan: checked.digest }))).toMatchObject({ code: 'plan_without_write' });
-  expect([flags.calls(), flags.writes]).toEqual([0, []]);
-});
-
-test('migrate-dependencies takes --apply, and the removed --write is an unknown option that runs nothing', () => {
-  const root = tmpWorkspace('board-migrate-apply');
+test('the retired one-shot dependency migration is absent from the CLI', () => {
+  const root = tmpWorkspace('board-migration-retired');
   const cli = join(import.meta.dir, '../src/cli/index.ts');
-  // The retired option is refused by the CLI parser, before any repository or GitHub read.
-  const retired = run(process.execPath, [cli, 'board', 'migrate-dependencies', '--parent', '1', '--write'], root);
+  const help = run(process.execPath, [cli, 'board', '--help'], root);
+  expect(help.status).toBe(0);
+  expect(help.stdout).not.toContain('migrate-dependencies');
+  const retired = run(process.execPath, [cli, 'board', 'migrate-dependencies', '--parent', '1', '--json'], root);
   expect(retired.status).toBe(1);
   expect(retired.stdout).toBe('');
-  expect(retired.stderr).toContain("unknown option '--write'");
-  const help = run(process.execPath, [cli, 'board', 'migrate-dependencies', '--help'], root);
-  expect(help.status).toBe(0);
-  expect(help.stdout).toContain('--apply');
-  expect(help.stdout).not.toContain('--write');
+  expect(retired.stderr).toContain("too many arguments for 'board'");
+  expect(retired.stderr).toContain('migrate-dependencies');
 });
 
 test('the seat text redaction withholds whole and cut private key blocks and a line over the limit', () => {

@@ -23,8 +23,7 @@ through `ownerForInstallPath`.
 | `platform` | `windows-python-first`. |
 | `product` | `repo-harness-product` and `repo-harness-feature-tree`. |
 
-Every hook route is core. `src/cli/hook/route-registry.ts` is the authority:
-the current registry has six route entries: Claude installs five, Pi three, Codex four and Antigravity three. Consult the packaged skill manifest for the current owner of each facade.
+Every hook route is core. `src/cli/hook/route-registry.ts` is the authority. See the single current [hook route inventory](hook-operations.md#hook-authority-map) and packaged skill manifest for each facade owner.
 
 A plugin is unavailable on this host in three cases:
 
