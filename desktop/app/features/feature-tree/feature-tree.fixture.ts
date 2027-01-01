@@ -21,6 +21,7 @@ export const FEATURE_TREE: FeatureTreeV1 = {
     { id: "see-direction", name: "See where the project goes", cancelled: null, replaces: [], journey: [
       { id:"find", step: "Find the wrong entry", features: ["maps"] },
       { id:"tell", step: "Tell the PM", features: ["pm-chat"] },
+      { id:"guard-check", step: "Check the authorization boundary", features: ["guard"] },
     ], features: [
       group("maps", "Maps", [
         group("modules", "Modules", [
@@ -31,8 +32,14 @@ export const FEATURE_TREE: FeatureTreeV1 = {
       ]),
       leaf("pm-chat", "Talk with the PM", "doing", {
         story: "The owner says what is wrong, and the PM corrects it.",
-        scenarios: [{ id:"quote", name: "A press quotes", given: "the page is open", when: "the owner presses a box", then: "its title stands above the input" }],
+        scenarios: [{ id:"quote", name: "An explicit action quotes", given: "the inspector is open", when: "the owner chooses Quote to PM", then: "its title stands above the input" }],
         excludes: ["Releases"],
+        evidence: [true, false].map((matches, index) => ({
+          scenario: "quote", revision: "sha256:" + String(index + 1).repeat(64),
+          tree_commit: "a".repeat(40), tested_commit: "b".repeat(40),
+          record_commit: "c".repeat(40), record_path: "docs/verification/fixture.json",
+          kind: "paper", definition_matches: matches,
+        })),
       }),
       leaf("notes", "Pin a note", "planned"),
     ] },
