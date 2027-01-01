@@ -4,7 +4,7 @@ import { MailboxStore } from '../../src/effects/board/mailbox-store';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createPmDisplayScopeReader, verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
+import { createPmDisplayScopeReader, createPmWakeScopeReader, verifiedPmInputScope } from '../../src/effects/board/pm-input-scope';
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { hostConfigRepositoryKey } from '../../src/effects/git/repository-identity';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
@@ -289,6 +289,92 @@ process.exit(r.status??1);
     expect(await claims()).toEqual([claim]);
     const freshAfter=await verifiedPmInputScope(a.id,env,signal());
     expect(freshAfter?.withCurrent(scope=>store.readPmThread(scope,null).entries.map(entry=>entry.receipt.request_id))).toEqual([idA]);
+
+    // An already independently verified strict scope can observe local facts
+    // without another provider read and without waiting for Git under the
+    // mutation lock. The final authority still uses its original strict path.
+    const beforeStrictRead=calls().length;
+    expect(await freshAfter?.readObservationCurrent(scope=>store.readPmThread(scope,null).entries.map(entry=>entry.receipt.request_id))).toEqual([idA]);
+    expect(calls().length).toBe(beforeStrictRead);
+    // Obtain the strict scope with the fixture Git binary already configured;
+    // then hold its next async read, not its initial provider verification.
+    env.REPO_HARNESS_GIT_BIN=join(home,'git');
+    for(const path of [probeArm,probeStarted,probeRelease])if(existsSync(path))rmSync(path);
+    const strict=await verifiedPmInputScope(a.id,env,signal());
+    expect(strict).not.toBeNull();
+    const strictCalls=calls().length;
+    writeFileSync(probeArm,'armed');
+    let strictObserved=false;
+    const strictRead=strict!.readObservationCurrent(()=>{strictObserved=true;return true;});
+    outstanding.push(strictRead);
+    try{
+      await waitFor(()=>existsSync(probeStarted));
+      const pid=Number(readFileSync(probeStarted,'utf8'));
+      expect(process.kill(pid,0)).toBe(true);
+      expect(setRepoHarnessAccessMode(b.path,'read_only',{env}).registered).toBe(true);
+      expect(process.kill(pid,0)).toBe(true);
+    }finally{writeFileSync(probeRelease,'release');}
+    expect(await strictRead).toBeNull();
+    expect(strictObserved).toBe(false);
+    expect(calls().length).toBe(strictCalls);
+    delete env.REPO_HARNESS_GIT_BIN;
+    expect(strict?.withCurrent(()=>true)).toBeNull();
+    expect(setRepoHarnessAccessMode(b.path,'read_write',{env}).registered).toBe(true);
+    const exact=await verifiedPmInputScope(a.id,env,signal());
+    expect(exact).not.toBeNull();
+    const beforeConfig=readFileSync(a.config,'utf8');
+    writeFileSync(a.config,beforeConfig+' ');
+    expect(await exact?.readObservationCurrent(()=>true)).toBeNull();
+    writeFileSync(a.config,beforeConfig);
+    expect(await exact?.readObservationCurrent(()=>true)).toBe(true);
+    gitExecFileSync(['-C',a.path,'remote','set-url','origin','file:///not-github'],{env});
+    expect(await exact?.readObservationCurrent(()=>true)).toBeNull();
+    gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/alpha/same-name.git'],{env});
+    const directoryBackup=join(home,'strict-read-original-git');
+    renameSync(join(a.path,'.git'),directoryBackup);
+    cpSync(directoryBackup,join(a.path,'.git'),{recursive:true});
+    expect(await exact?.readObservationCurrent(()=>true)).toBeNull();
+
+    // Only wake hints may reuse a successful identity observation. A separate
+    // display or admission must still perform the actual provider read.
+    let clock=0;
+    const wake=createPmWakeScopeReader(env,()=>clock);
+    const hint=(id:string)=>wake(id,signal(),scope=>scope.repository_id);
+    const beforeCache=calls().length;
+    expect(await Promise.all([hint(a.id),hint(a.id),hint(b.id)])).toEqual(['101','101','202']);
+    expect(calls().length).toBe(beforeCache+2);
+    expect(await hint(a.id)).toBe('101');
+    expect(await hint(b.id)).toBe('202');
+    expect(calls().length).toBe(beforeCache+2);
+    writeFileSync(fail,'denied');
+    expect(await verifiedPmInputScope(a.id,env,signal())).toBeNull();
+    expect(await read(a.id,signal())).toBeNull();
+    expect(calls().length).toBe(beforeCache+4);
+    expect(await hint(a.id)).toBe('101'); // observation only, no write callback
+    clock=15_001;
+    expect(await hint(a.id)).toBeNull();
+    expect(await hint(a.id)).toBeNull();
+    expect(calls().length).toBe(beforeCache+6); // errors are never retained
+    rmSync(fail);
+    expect(await hint(a.id)).toBe('101');
+    writeFileSync(a.config,JSON.stringify({pm:{...a.pm,brains:[{harness:'pi',model:'example/another-model'}]}}));
+    expect(await hint(a.id)).toBe('101');
+    expect(calls().length).toBe(beforeCache+8);
+    const backup=join(home,'wake-cache-original');
+    renameSync(a.path,backup);
+    cpSync(backup,a.path,{recursive:true});
+    expect(await hint(a.id)).toBe('101');
+    expect(calls().length).toBe(beforeCache+9);
+    expect(setRepoHarnessAccessMode(a.path,'read_only',{env}).registered).toBe(true);
+    expect(await hint(a.id)).toBeNull();
+    expect(calls().length).toBe(beforeCache+9);
+    expect(setRepoHarnessAccessMode(a.path,'read_write',{env}).registered).toBe(true);
+    expect(await hint(a.id)).toBe('101');
+    expect(calls().length).toBe(beforeCache+10);
+    gitExecFileSync(['-C',a.path,'remote','set-url','origin','https://github.com/example/different.git'],{env});
+    expect(await hint(a.id)).toBeNull();
+    expect(calls().length).toBe(beforeCache+10);
+
 
   } finally {
     // Release every synthetic provider if an assertion fails before the barrier.

@@ -20,9 +20,7 @@ import { nextPmDisplayPoll, type PmDisplayPoll } from "./pm-chat-poll";
 /** The calls of the chat; tests give their own. */
 export interface PmChatPorts {
   /** Null when the conversation cannot be read now. */
-  readonly read: (before: number | null, signal: AbortSignal) => Promise<{thread:PmThreadView;approvals:readonly PmApprovalReceipt[]} | null>;
-  /** Verifies the exact immutable pending payload; a Thread row UUID alone cannot establish this. */
-  readonly verifyPending: (request: PendingAdmission, signal: AbortSignal) => Promise<PmInputReceipt | null>;
+  readonly read: (before: number | null, signal: AbortSignal, pending: PendingAdmission | null) => Promise<{thread:PmThreadView;approvals:readonly PmApprovalReceipt[];pending_receipt?:PmInputReceipt|null} | null>;
   readonly decideApproval: (operationId: string, target: PmApprovalTarget) => Promise<OperatorWriteAnswer<PmApprovalReceipt>>;
   readonly requestId: () => string;
   readonly send: (requestId: string, text: string, quotes: readonly string[]) => Promise<OperatorWriteAnswer<PmChatAcceptedV1>>;
@@ -33,21 +31,19 @@ export interface PmChatPorts {
 export function pmChatPorts(_origin: string, repositoryId: string): PmChatPorts {
   const path = pmChatPath(repositoryId);
   return {
-    read: async (before, abort) => {
+    read: async (before, abort, pending) => {
       // The native token stays in Rust. This read is not a write admission and carries no request UUID.
       if (abort.aborted) return null;
-      const reply = await OperatorHost.postWrite(`${path}/read`, JSON.stringify({include_approvals:true,...(before===null?{}:{before_seq:before})}));
+      const reply = await OperatorHost.postWrite(`${path}/read`, JSON.stringify({include_approvals:true,...(before===null?{}:{before_seq:before}),...(pending?{pending:{request_id:pending.id,text:pending.text,quotes:pending.quotes}}:{})}));
       if(reply.status!==200||abort.aborted)return null;
       const raw=JSON.parse(reply.body);
-      if(typeof raw!=='object'||raw===null||Object.keys(raw).sort().join()!=='approvals,thread')return null;
+      if(typeof raw!=='object'||raw===null||Object.keys(raw).sort().join()!==(pending?'approvals,pending_receipt,thread':'approvals,thread'))return null;
       const thread=decodePmThreadView(raw.thread), approvals=decodePmApprovalList(raw.approvals);
-      return thread&&approvals&&approvals.every(item=>item.repository_id===thread.repository_id&&item.pm_id===thread.pm_id)?{thread,approvals}:null;
-    },
-    verifyPending: async (request, abort) => {
-      if (abort.aborted) return null;
-      const reply = await OperatorHost.postWrite(`${path}/status`, JSON.stringify({ request_id: request.id, text: request.text, quotes: request.quotes }));
-      const receipt = reply.status === 200 && !abort.aborted ? decodePmInputReceipt(JSON.parse(reply.body)) : null;
-      return receipt?.request_id === request.id ? receipt : null;
+      if(!thread||!approvals||approvals.some(item=>item.repository_id!==thread.repository_id||item.pm_id!==thread.pm_id))return null;
+      if(!pending)return {thread,approvals};
+      const receipt=raw.pending_receipt===null?null:decodePmInputReceipt(raw.pending_receipt);
+      if(raw.pending_receipt!==null&&(!receipt||receipt.request_id!==pending.id||receipt.repository_id!==thread.repository_id||receipt.pm_id!==thread.pm_id))return null;
+      return {thread,approvals,pending_receipt:receipt};
     },
     decideApproval: (operationId,target)=>postDecodedWrite(`${path}/approval`,{...target},raw=>{
       const receipt=decodePmApprovalReceipt(raw);
@@ -158,8 +154,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
     const own = new AbortController();
     reading = own;
     const waiting = untracked(() => pending());
-    const verification = waiting === null ? Promise.resolve(null) : ports.verifyPending(waiting, own.signal).catch(() => null);
-    const joined = await ports.read(untracked(() => before()), own.signal).catch(() => null);
+    const joined = await ports.read(untracked(() => before()), own.signal, waiting).catch(() => null);
     const next=joined?.thread??null;
     const requests=joined?.approvals??null;
     if (own.signal.aborted || ended) return;
@@ -191,17 +186,16 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       if (hasObservation && (known === null || reportsOf(next).some(report => !known.has(report)))) onBoardChanged();
       hasObservation = true;
     }
-    const confirmed = await verification;
+    const confirmed = joined?.pending_receipt??null;
     if (own.signal.aborted || ended) return;
-    // The status route verifies both UUID and canonical request digest. A Thread row (even the earliest) can be a collision.
+    // The joined read verifies both UUID and canonical request digest. A Thread row (even the earliest) can be a collision.
     if (waiting !== null && confirmed?.request_id === waiting.id && untracked(() => pending()) === waiting) {
       batch(acknowledge);
       keep();
     }
-    const active = next !== null && (next.first_unresolved?.state === "running" || next.first_unresolved?.state === "queued"
-      || requests?.some(approval => approval.state === "pending" || approval.state === "deciding")
-      || untracked(() => pending()) !== null);
-    poll = nextPmDisplayPoll(poll, next === null ? "unavailable" : active ? "active" : "quiet", next !== null && changed);
+    const urgent = untracked(() => pending()) !== null || requests?.some(approval=>approval.state==="pending"||approval.state==="deciding");
+    const active = next !== null && (next.first_unresolved?.state === "running" || next.first_unresolved?.state === "queued");
+    poll = nextPmDisplayPoll(poll, urgent ? "urgent" : next === null ? "unavailable" : active ? "active" : "quiet", next !== null && changed);
     timer = setTimeout(() => void read(), poll.delay);
   };
 
@@ -221,7 +215,7 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
       else { failure.set(answer); refused?.(answer); }
     });
     keep();
-    if (!ended) void read();
+    if (!ended) {poll=null;void read();}
     return answer.state === "ok";
   };
 
@@ -304,9 +298,9 @@ export function createPmChat(key: string, ports: PmChatPorts, onBoardChanged: ()
     },
     older: () => {
       const cursor = untracked(() => view()?.next_before_seq ?? null);
-      if (cursor !== null) { before.set(cursor); void read(); }
+      if (cursor !== null) { before.set(cursor); poll=null; void read(); }
     },
-    latest: () => { before.set(null); void read(); },
+    latest: () => { before.set(null); poll=null; void read(); },
     editGoal: (next) => set(() => {
       if (next !== null && untracked(() => goalDraft()) === null) goalFollowUp.set(null);
       goalDraft.set(next);

@@ -66,9 +66,18 @@ export function readPmToolEffects(repositoryId: string, attemptId: string, env: 
 }
 
 /** Existing exact dispatch operation receipts, indexed once per source scan. Duplicate evidence is ambiguous. */
-function dispatchProofIndex(registrationId:string,env:NodeJS.ProcessEnv):ReadonlyMap<string,PmDispatchClaimProof|null>|null {
+export interface DispatchProofSnapshot {
+  readonly registration_id: string;
+  issueCandidates(github: string): ReadonlySet<number>;
+  claimProofs(claims: readonly string[]): readonly PmDispatchClaimProof[] | null;
+  hasAnyClaim(claims: readonly string[]): boolean;
+}
+
+/** One strict account-wide log scan, then a project-scoped immutable observation.
+ * The caller must still verify current claims in SQLite before admission. */
+export function readDispatchProofSnapshot(registrationId:string,env:NodeJS.ProcessEnv,read=readOperatorAuditRecords):DispatchProofSnapshot|null {
   try{
-    const records=readOperatorAuditRecords(operatorAuditPath(env));
+    const records=read(operatorAuditPath(env));
     const prefix=`pm_tool:${registrationId}:`;
     const requested=new Set(records.flatMap(record=>record.phase==='intent'&&record.operation==='pm_dispatch_issue'&&record.target.startsWith(prefix)?[record.request_id]:[]));
     const matches=new Map<string,PmDispatchClaimProof|null>();
@@ -80,17 +89,20 @@ function dispatchProofIndex(registrationId:string,env:NodeJS.ProcessEnv):Readonl
       if(!result||result.binding_sha256!==intent.binding_sha256||result.status!==200
         ||!isRecord(result.body)||result.body.effect!=='resolved'||!Array.isArray(result.body.references))continue;
       for(const claim_url of new Set(result.body.references.filter((ref):ref is string=>typeof ref==='string'))){
-        matches.set(claim_url,matches.has(claim_url)?null:{claim_url,attempt_id});
+        matches.set(claim_url,matches.has(claim_url)?null:Object.freeze({claim_url,attempt_id}));
       }
     }
-    return matches;
+    return Object.freeze({
+      registration_id:registrationId,
+      issueCandidates:(github:string)=>dispatchCandidates(matches,github),
+      claimProofs:(claims:readonly string[])=>dispatchClaims(matches,claims),
+      hasAnyClaim:(claims:readonly string[])=>claims.some(claim=>matches.get(claim)!=null),
+    });
   }catch{return null;}
 }
 
 /** Candidate issue numbers only; an audit reference is not proof of a current writer claim or process. */
-export function priorDispatchIssueCandidates(registrationId:string,github:string,env:NodeJS.ProcessEnv):ReadonlySet<number>|null {
-  const index=dispatchProofIndex(registrationId,env);
-  if(!index)return null;
+function dispatchCandidates(index:ReadonlyMap<string,PmDispatchClaimProof|null>,github:string):ReadonlySet<number> {
   const candidates=new Set<number>();
   const prefix=`https://github.com/${github.toLowerCase()}/issues/`;
   for(const [ref,proof] of index){
@@ -102,10 +114,17 @@ export function priorDispatchIssueCandidates(registrationId:string,github:string
 }
 
 /** The original dispatch tool operation, exact audit intent/result, and actual claim URL. */
+function dispatchClaims(matches:ReadonlyMap<string,PmDispatchClaimProof|null>,claims:readonly string[]):readonly PmDispatchClaimProof[]|null {
+  if(claims.length===0||claims.length>40||new Set(claims).size!==claims.length)return null;
+  const proofs=claims.map(claim=>matches.get(claim));
+  return proofs.every(proof=>proof!=null)?Object.freeze(proofs as PmDispatchClaimProof[]):null;
+}
+
+export function priorDispatchIssueCandidates(registrationId:string,github:string,env:NodeJS.ProcessEnv):ReadonlySet<number>|null {
+  return readDispatchProofSnapshot(registrationId,env)?.issueCandidates(github)??null;
+}
+
 export function priorDispatchClaimProofs(registrationId:string,claims:readonly string[],env:NodeJS.ProcessEnv):readonly PmDispatchClaimProof[]|null {
   if(claims.length===0||claims.length>40||new Set(claims).size!==claims.length)return null;
-  const matches=dispatchProofIndex(registrationId,env);
-  if(!matches)return null;
-  const proofs=claims.map(claim=>matches.get(claim));
-  return proofs.every(proof=>proof!=null)?proofs as PmDispatchClaimProof[]:null;
+  return readDispatchProofSnapshot(registrationId,env)?.claimProofs(claims)??null;
 }

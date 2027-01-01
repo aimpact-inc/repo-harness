@@ -22,12 +22,12 @@ export interface VerifiedPmProject extends PmLocalProject {
   readonly default_branch: string;
   /** Same registry authorization lock as input admission; provider reads happen before it. */
   withCurrent<T>(action: (stillCurrent: () => boolean) => T): T | null;
-  /** Display only: no asynchronous action and no write authority. */
-  readDisplayCurrent<T>(read: () => T): Promise<T | null>;
+  /** Read-only observation of this already verified scope; no write authority. */
+  readObservationCurrent<T>(read: () => T): Promise<T | null>;
 }
 
-/** A display reader may join only a provider observation that is still in flight. */
-export type PmProviderRead = (local: PmLocalProject, authorizationRevision: number, read: () => Promise<unknown>) => Promise<unknown>;
+/** Read-only provider observation; local directory generation is never public data. */
+export type PmProviderRead = (local: PmLocalProject, authorizationRevision: number, directoryGeneration: string, read: () => Promise<unknown>) => Promise<unknown>;
 
 /** Directory identity is an observation, not a lock on external Git writers.
  * Include inode/device, not just pathname, to detect same-path replacement. */
@@ -63,20 +63,19 @@ export async function verifiedPmProject(registrationId: string, env: NodeJS.Proc
   const entry = registry.repos.find(row => row.id === registrationId);
   if (!entry || entry.accessMode !== 'read_write' || !registeredRootReadable(entry) || (displayRead === undefined && repoHarnessCheckoutRejection(entry.path, clean) !== null)) return null;
   const configHome = realpathSync(repoHarnessHome(env));
-  const checkout = displayRead === undefined ? null : directoryIdentity(entry.path);
-  const homeIdentity = displayRead === undefined ? null : directoryIdentity(configHome);
+  const checkout = directoryIdentity(entry.path);
+  const homeIdentity = directoryIdentity(configHome);
   const common = displayRead === undefined
     ? await resolveGitCommonDirectoryAsync(entry.path, undefined, undefined, clean)
     : await displayCommon(entry.path, clean, signal);
   if (common === null) return null;
-  const commonIdentity = displayRead === undefined ? null : directoryIdentity(common);
-  const displayDirectoriesMatch = () => checkout !== null && homeIdentity !== null && commonIdentity !== null
-    && sameDirectory(entry.path, checkout) && sameDirectory(repoHarnessHome(env), homeIdentity)
+  const commonIdentity = directoryIdentity(common);
+  const displayDirectoriesMatch = () => sameDirectory(entry.path, checkout) && sameDirectory(repoHarnessHome(env), homeIdentity)
     && sameDirectory(common, commonIdentity);
-  if (displayRead !== undefined && !displayDirectoriesMatch()) return null;
+  if (!displayDirectoriesMatch()) return null;
   const repoKey = hostConfigRepositoryKey(common);
   const origin = githubRemoteRepository(await gitExecFile(['remote', 'get-url', 'origin'], { cwd: entry.path, env: clean, signal }));
-  if (origin === null || displayRead !== undefined && !displayDirectoriesMatch()) return null;
+  if (origin === null || !displayDirectoriesMatch()) return null;
   const local: PmLocalProject = { registration_id: entry.id, checkout: entry.path, github: origin,
     repo_key: repoKey, config_home: configHome };
   if (beforeProvider !== undefined && !beforeProvider(local)) return null;
@@ -84,7 +83,7 @@ export async function verifiedPmProject(registrationId: string, env: NodeJS.Proc
     { repo_root: entry.path, env: { ...clean, GH_HOST: 'github.com' } },
     ['api', '--hostname', 'github.com', `repos/${origin}`],
   );
-  const found = decodeRestRepository(await (displayRead ? displayRead(local, registry.authorizationRevision, readProvider) : readProvider()));
+  const found = decodeRestRepository(await (displayRead ? displayRead(local, registry.authorizationRevision, JSON.stringify([checkout, homeIdentity, commonIdentity], (_, value) => typeof value === 'bigint' ? String(value) : value), readProvider) : readProvider()));
   if (found.database_id < 1 || !Number.isSafeInteger(found.database_id) || found.name_with_owner.toLowerCase() !== origin) return null;
   signal.throwIfAborted();
   const registryMatches = (current: ReturnType<typeof readRepoHarnessRegistryStrictSnapshot>) =>
@@ -93,8 +92,8 @@ export async function verifiedPmProject(registrationId: string, env: NodeJS.Proc
     && registeredRootReadable(entry) && displayDirectoriesMatch();
   return {
     ...local, repository_database_id: found.database_id, default_branch: found.default_branch,
-    async readDisplayCurrent(read) {
-      if (displayRead === undefined || signal.aborted || !displayDirectoriesMatch()) return null;
+    async readObservationCurrent(read) {
+      if (signal.aborted || !displayDirectoriesMatch()) return null;
       // The provider observation may have taken seconds. Re-observe the local
       // Git identity asynchronously before the final synchronous display read.
       const currentCommon = await displayCommon(entry.path, clean, signal);

@@ -46,7 +46,7 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
       approvals=approvals.map(each=>each.relay_id===receipt.relay_id?answered:each);
       return {state:"ok",value:answered};
     },
-    read: async (before) => {
+    read: async (before, _signal, pending) => {
       // Simulate the ready worker before observing its durable state. These
       // synchronous fixture outcomes do not need two real five-second polls;
       // "wait" and an unanswered native approval still remain running.
@@ -83,11 +83,9 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
         board.set(board().replace("P2 · [PM discretion]", "P2 · [PM asks first]"));
         finish(row, "**P8** now says that the PM asks first.", [REPORT]);
       }
-      return {thread:view(before),approvals:[...approvals]};
-    },
-    verifyPending: async (request) => {
-      const row = rows.find(({ receipt }) => receipt.request_id === request.id);
-      return row?.prompt === request.text && JSON.stringify(row.quotes) === JSON.stringify(request.quotes) ? row.receipt : null;
+      const exact=pending?rows.find(({receipt})=>receipt.request_id===pending.id):null;
+      const pending_receipt=exact&&pending&&exact.prompt===pending.text&&JSON.stringify(exact.quotes)===JSON.stringify(pending.quotes)?exact.receipt:null;
+      return {thread:view(before),approvals:[...approvals],...(pending?{pending_receipt}:{})};
     },
     send: async (requestId, text, quotes) => {
       if(beforeSend)await beforeSend(text);

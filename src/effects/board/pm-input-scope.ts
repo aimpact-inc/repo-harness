@@ -1,3 +1,4 @@
+import { decodeRestRepository } from '../../core/board/source';
 import type { PmConfiguredBrain } from '../../core/board/pm-configuration';
 import type { PmInputScope } from './mailbox-store';
 import { pmDocumentMatches, readPmDocument } from './pm-configuration';
@@ -13,6 +14,8 @@ export interface VerifiedPmInputScope {
   readonly scope: PmInputScope;
   /** Final short registry lock; never hold it during the provider lookup. */
   withCurrent<T>(action: (scope: PmInputScope) => T): T | null;
+  /** Fresh local readback of the same verified scope. No action admission. */
+  readObservationCurrent<T>(read: (scope: PmInputScope) => T): Promise<T | null>;
 }
 
 /** The same verified project/configuration authority as the owner configuration port. */
@@ -32,20 +35,50 @@ type DisplayJoin = (revision: string, ...args: Parameters<PmProviderRead>) => Pr
  * local revocation/identity epoch. Every non-overlapping view is a fresh read,
  * and each caller independently rechecks its registry and PM configuration. */
 export function createPmDisplayScopeReader(env: NodeJS.ProcessEnv) {
+  return createObservationReader(env, null);
+}
+
+/** Wake hints alone may reuse successful identity observations for a brief interval.
+ * Hints are not permissions: canonical PM admission separately performs fresh verification. */
+export function createPmWakeScopeReader(env: NodeJS.ProcessEnv, now = () => performance.now()) {
+  return createObservationReader(env, now);
+}
+
+function createObservationReader(env: NodeJS.ProcessEnv, now: (() => number) | null) {
   const flights = new Map<string, Promise<unknown>>();
-  const join: DisplayJoin = (revision, local, authorizationRevision, read) => {
+  const recent = new Map<string, { expires: number; value: unknown }>();
+  const join: DisplayJoin = (revision, local, authorizationRevision, directoryGeneration, read) => {
     const key = JSON.stringify([authorizationRevision, local.registration_id, local.checkout,
-      local.github, local.repo_key, local.config_home, revision]);
+      local.github, local.repo_key, local.config_home, revision, directoryGeneration]);
+    if (now !== null) {
+      const time = now();
+      for (const [oldKey, entry] of recent) if (entry.expires <= time) recent.delete(oldKey);
+      const cached = recent.get(key);
+      if (cached) return Promise.resolve(cached.value);
+    }
     const running = flights.get(key);
     if (running) return running;
-    const next = read().finally(() => { if (flights.get(key) === next) flights.delete(key); });
+    const next = read().then(value => {
+      if (now !== null) {
+        // Cache only a decoded positive response matching the exact current PM document.
+        const repo = decodeRestRepository(value);
+        const doc = readPmDocument(local);
+        if (doc.bytes_revision === revision && doc.pm !== null && doc.pm.repository === local.github
+          && repo.name_with_owner.toLowerCase() === local.github && repo.database_id === doc.pm.repository_database_id
+          && Number.isSafeInteger(repo.database_id) && repo.database_id > 0) {
+          if (recent.size >= 128) recent.delete(recent.keys().next().value!);
+          recent.set(key, { expires: now() + 15_000, value });
+        }
+      }
+      return value;
+    }).finally(() => { if (flights.get(key) === next) flights.delete(key); });
     flights.set(key, next);
     return next;
   };
   return async <T>(registrationId: string, signal: AbortSignal, read: (scope: PmInputScope, project: PmObservedProject) => T): Promise<T | null> => {
     try {
       const observed = await verifyScope(registrationId, env, signal, join);
-      return observed === null ? null : await observed.readDisplayCurrent(scope => read(scope, {
+      return observed === null ? null : await observed.readObservationCurrent(scope => read(scope, {
         registration_id: observed.registration_id, checkout: observed.checkout, github: observed.github,
       }));
     } catch { return null; }
@@ -54,7 +87,7 @@ export function createPmDisplayScopeReader(env: NodeJS.ProcessEnv) {
 
 async function verifyScope(
   registrationId: string, env: NodeJS.ProcessEnv, signal: AbortSignal, displayJoin?: DisplayJoin,
-): Promise<(VerifiedPmInputScope & { readDisplayCurrent<T>(read: (scope: PmInputScope) => T): Promise<T | null> }) | null> {
+): Promise<VerifiedPmInputScope | null> {
   const observed: { document: ReturnType<typeof readPmDocument> | null } = { document: null };
   const project = await verifiedPmProject(registrationId, env, signal, local => {
     try {
@@ -63,9 +96,9 @@ async function verifyScope(
       // A repurposed origin is not permission to query a different repository.
       return existing !== null && existing.repository === local.github;
     } catch { return false; }
-  }, displayJoin === undefined ? undefined : (local, revision, read) => {
+  }, displayJoin === undefined ? undefined : (local, revision, generation, read) => {
     if (observed.document === null || signal.aborted) throw new Error('pm_project_unverified');
-    return displayJoin(observed.document.bytes_revision, local, revision, read);
+    return displayJoin(observed.document.bytes_revision, local, revision, generation, read);
   }).catch(() => null);
   if (project === null) return null;
   // Atomic config reads may precede final admission. The short shared registry
@@ -80,13 +113,15 @@ async function verifyScope(
   return {
     scope, brains: pm.brains, registration_id: project.registration_id, checkout: project.checkout,
     github: project.github, default_branch: project.default_branch,
-    readDisplayCurrent(read) {
-      return project.readDisplayCurrent(() => {
-        const current = readPmDocument(project);
-        if (current.bytes_revision !== doc.bytes_revision || current.config_revision !== scope.config_revision
-          || !pmDocumentMatches(project, current.pm)) return null;
-        return read(scope);
-      });
+    async readObservationCurrent(read) {
+      try {
+        return await project.readObservationCurrent(() => {
+          const current = readPmDocument(project);
+          if (current.bytes_revision !== doc.bytes_revision || current.config_revision !== scope.config_revision
+            || !pmDocumentMatches(project, current.pm)) return null;
+          return read(scope);
+        });
+      } catch { return null; }
     },
     withCurrent(action) {
       return project.withCurrent(() => {

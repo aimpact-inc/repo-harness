@@ -72,13 +72,16 @@ test('the actual operator native read route requires token and never audits/star
   const id = randomUUID();
   store.acceptPmInput(scope, id, canonicalize({ text: 'owner request', quotes: [] }), '2027-01-01T00:00:00Z');
   const requests: string[] = [];
+  let foreignReceipt=false;
   const queue = createPmSupervisorClient({ env, cliArgv: [],
     async request(request) {
       requests.push(String(request.op));
       if (request.registration_id !== 'repo_abc') return { ok: false, error: 'mail_request_invalid' };
       if (request.op === 'pm_thread_view') {
         const thread=store.readPmThread(scope,request.before_seq as number|null,request.registration_id as string);
-        return {ok:true,result:request.include_approvals===true?{thread,approvals:store.listPmApprovals(scope)}:thread};
+        const pending=request.pending_status as {request_id:string;expected_payload_sha256:string}|undefined;
+        const receipt=pending?store.readPmInput(scope,pending.request_id,pending.expected_payload_sha256):null;
+        return {ok:true,result:request.include_approvals===true?{thread,approvals:store.listPmApprovals(scope),...(pending?{pending_receipt:receipt&&foreignReceipt?{...receipt,repository_id:'202'}:receipt}:{})}:thread};
       }
       if (request.op === 'pm_input_stop') { const target = decodePmStopTarget({ target_request_id: request.target_request_id, expected_seq: request.expected_seq, expected_config_revision: request.expected_config_revision, expected_attempt_id: request.expected_attempt_id })!; return { ok: true, result: store.requestPmStop(scope, target) }; }
       if (request.op === 'pm_input_status') return { ok: true, result: store.readPmInput(scope, request.request_id as string, request.expected_payload_sha256 as string) };
@@ -104,6 +107,17 @@ test('the actual operator native read route requires token and never audits/star
     expect(await joined.json()).toMatchObject({thread:{thread_id:'main',entries:[{receipt:{request_id:id}}]},approvals:[]});
     expect(requests).toEqual(['pm_thread_view','pm_thread_view']);
 
+    const readPending=(text:string,extra:Record<string,unknown>={})=>fetch(url,{method:'POST',
+      headers:{'Content-Type':'application/json',[OPERATOR_WRITE_TOKEN_HEADER]:server.write_token},
+      body:JSON.stringify({include_approvals:true,pending:{request_id:id,text,quotes:[]},...extra})});
+    expect(await (await readPending('owner request')).json()).toMatchObject({thread:{thread_id:'main'},approvals:[],pending_receipt:{request_id:id,state:'queued'}});
+    expect(await (await readPending('wrong input')).json()).toMatchObject({thread:{thread_id:'main'},pending_receipt:null});
+    expect((await readPending('owner request',{include_approvals:false})).status).toBe(400);
+    expect(requests).toEqual(['pm_thread_view','pm_thread_view','pm_thread_view','pm_thread_view']);
+    foreignReceipt=true;
+    expect((await readPending('owner request')).status).toBe(503);
+    foreignReceipt=false;
+
     const statusUrl = server.url + '/api/v1/repositories/repo_abc/pm-chat/status';
     const status = (text: string, token = true) => fetch(statusUrl, { method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(token ? { [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token } : {}) },
@@ -114,7 +128,7 @@ test('the actual operator native read route requires token and never audits/star
     const matching = await status('owner request');
     expect(matching.status).toBe(200);
     expect(await matching.json()).toMatchObject({ request_id: id, state: 'queued' });
-    expect(requests).toEqual(['pm_thread_view','pm_thread_view', 'pm_input_status', 'pm_input_status']);
+    expect(requests).toEqual(['pm_thread_view','pm_thread_view','pm_thread_view','pm_thread_view','pm_thread_view','pm_input_status','pm_input_status']);
     expect(existsSync(operatorAuditPath(env))).toBe(false);
     const queued = store.readPmInput(scope, id)!;
     const stopUrl = server.url + '/api/v1/repositories/repo_abc/pm-chat/abort';

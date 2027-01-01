@@ -28,7 +28,7 @@ import { readAskQuestionStore, settleLogicalQuestion } from './attention-inbox/a
 import { holdsSecret } from '../../core/security/secret-patterns';
 import { observedPmWork } from '../../core/board/pm-work-observation';
 import type { BoardV1 } from '../../core/board/board-contract';
-import { createPmDisplayScopeReader, verifiedPmInputScope, type VerifiedPmInputScope } from './pm-input-scope';
+import { createPmDisplayScopeReader, createPmWakeScopeReader, verifiedPmInputScope, type VerifiedPmInputScope } from './pm-input-scope';
 import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
 import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
 import { MAX_TAGS, operatorId } from '../../core/board/bbs/contract';
@@ -195,8 +195,8 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   verifyPmDispatchClaims(row:PmInputRow,registrationId:string,proofs:readonly PmDispatchClaimProof[],signal:AbortSignal):Promise<boolean>;
   /** Current logical project-cycle facts; no native device or process control. */
   readonly pmSources: {
-    workers(project:VerifiedPmInputScope):readonly MailboxSeatBinding[];
-    verifyPrior(project:VerifiedPmInputScope,proofs:readonly PmDispatchClaimProof[]):boolean;
+    workers(project:VerifiedPmInputScope):Promise<readonly MailboxSeatBinding[]>;
+    verifyPrior(project:VerifiedPmInputScope,proofs:readonly PmDispatchClaimProof[]):Promise<boolean>;
     admit(project:VerifiedPmInputScope,observations:readonly PmCanonicalWorkObservation[]):boolean;
   };
   noticePmWorker(row:PmInputRow,registrationId:string,target:PmWorkerNotice,signal:AbortSignal):Promise<PmWorkerNoticeReceipt>;
@@ -1287,9 +1287,18 @@ function executeRequest(
     }
     case 'pm_thread_view': {
       authorize(store, binding, { kind: 'manage_pm_inputs' });
-      assertExactFields(request, 'registration_id', 'before_seq', 'include_approvals');
+      assertExactFields(request, 'registration_id', 'before_seq', 'include_approvals', 'pending_status');
       const registrationId = stringField(request, 'registration_id');
       const before = request.before_seq ?? null;
+      let pending: {id:string;digest:string}|null=null;
+      if(request.pending_status!==undefined){
+        const raw=request.pending_status;
+        if(request.include_approvals!==true||!isRecord(raw))throw new MailboxServiceError('mail_request_invalid');
+        if(Object.keys(raw).sort().join()!=='expected_payload_sha256,request_id')throw new MailboxServiceError('mail_request_invalid');
+        const id=parseOperatorRequestId(raw.request_id),digest=raw.expected_payload_sha256;
+        if(!id||typeof digest!=='string'||!/^sha256:[0-9a-f]{64}$/u.test(digest))throw new MailboxServiceError('mail_request_invalid');
+        pending={id,digest};
+      }
       if (request.include_approvals !== undefined && request.include_approvals !== true
         || before !== null && (typeof before !== 'number' || !Number.isSafeInteger(before) || before < 1)) {
         throw new MailboxServiceError('mail_request_invalid');
@@ -1301,6 +1310,7 @@ function executeRequest(
           ? await readPmDisplayScope(registrationId, signal, scope => ({
               thread: store.readPmThread(scope, before as number | null, registrationId),
               approvals: store.listPmApprovals(scope),
+              ...(pending?{pending_receipt:store.readPmInput(scope,pending.id,pending.digest)}:{}),
             }))
           : await (async () => {
               const verified = await verifiedPmInputScope(registrationId, env, signal);
@@ -1671,6 +1681,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
   const closing = new AbortController();
   let readExecutionSlots: ExecutionSlotReader;
   const readPmDisplayScope = createPmDisplayScopeReader(env);
+  const readPmWakeScope = createPmWakeScopeReader(env);
   let nextPmRetention = 0;
   const retirePmConversation = (active: MailboxStore) => {
     if (Date.now() < nextPmRetention) return;
@@ -1786,11 +1797,11 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     get bbsCache() { return closed ? null : bbsCache; },
     hasPmNote(scope, note) { return closed || openStore.hasPmNote(scope, note); },
     newPmWorkClaims(registrationId,repositoryId,repoRoot,board,signal) {
-      return readPmWorkWakeClaims(openStore,readPmDisplayScope,registrationId,repositoryId,repoRoot,board,signal,()=>closed);
+      return readPmWorkWakeClaims(openStore,readPmWakeScope,registrationId,repositoryId,repoRoot,board,signal,()=>closed);
     },
     pmSources:{
-      workers:project=>closed?[]:project.withCurrent(scope=>openStore.readPmMailboxRoute(scope).state==='logical_active'?openStore.listPmSourceWorkers(scope.repository_id):[])??[],
-      verifyPrior:(project,proofs)=>!closed&&project.withCurrent(scope=>openStore.readPmMailboxRoute(scope).state==='logical_active'&&openStore.verifiedPriorPmDispatchClaims(scope,proofs))===true,
+      workers:async project=>closed?[]:await project.readObservationCurrent(scope=>!closed&&openStore.readPmMailboxRoute(scope).state==='logical_active'?openStore.listPmSourceWorkers(scope.repository_id):[])??[],
+      verifyPrior:async(project,proofs)=>!closed&&await project.readObservationCurrent(scope=>!closed&&openStore.readPmMailboxRoute(scope).state==='logical_active'&&openStore.verifiedPriorPmDispatchClaims(scope,proofs))===true,
       admit:(project,observations)=>{
         const changed=!closed&&project.withCurrent(scope=>openStore.acceptPmCanonicalWork(scope,observations))===true;
         if(changed)try{options.onPmInputChanged?.(project.scope.repository_id);}catch{/* Durable observation already committed. */}

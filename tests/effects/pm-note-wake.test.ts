@@ -25,7 +25,8 @@ function fixture() {
   const scope: PmInputScope = { repository_id: '101', pm_id: 'pm', repo_key: 'clone', config_revision: 'sha256:' + 'a'.repeat(64) };
   const world = { body: original, issue: 41, current: true, fact: 'true', unavailable: false, change: null as (() => void) | null };
   const project: VerifiedPmInputScope = { registration_id: 'repo_fixture', github: 'owner/repo', default_branch: 'main', checkout: '/fixture', brains: [], scope,
-    withCurrent(action) { return world.current ? action(scope) : null; } };
+    withCurrent(action) { return world.current ? action(scope) : null; },
+    async readObservationCurrent(read) { return world.current ? read(scope) : null; } };
   const run: DevActivityProcessRunner = async (_command, argv, options) => {
     expect(options.env.GH_REPO).toBeUndefined();
     expect(options.env.GH_HOST).toBe('github.com');

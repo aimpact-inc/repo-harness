@@ -3844,7 +3844,7 @@ describe('persistent project PM input queue', () => {
     const config = { pm: { repository_database_id: 101, repository: 'example/pm', pm_id: 'pm', bot_id: null, brains: [{ harness: 'pi', model: 'test-model' }] } };
     writeFileSync(join(dir, 'config.json'), JSON.stringify(config));
     env.REPO_HARNESS_GH_BIN = join(daemon.home, 'gh');
-    writeFileSync(env.REPO_HARNESS_GH_BIN, `#!${process.execPath}\nif(process.argv.slice(2).join(' ')!=='api --hostname github.com repos/example/pm'|| process.env.GH_REPO)process.exit(1); console.log(JSON.stringify({id:101,full_name:'example/pm',default_branch:'main'}));\n`, { mode: 0o755 });
+    writeFileSync(env.REPO_HARNESS_GH_BIN, `#!${process.execPath}\nif(process.argv.slice(2).join(' ')!=='api --hostname github.com repos/example/pm'|| process.env.GH_REPO)process.exit(1); require('node:fs').appendFileSync(${JSON.stringify(join(daemon.home, "pm-provider-calls"))},'read\\n'); console.log(JSON.stringify({id:101,full_name:'example/pm',default_branch:'main'}));\n`, { mode: 0o755 });
     env.GH_REPO = 'example/foreign';
     return { registration_id, dir, config, path };
   }
@@ -3947,10 +3947,20 @@ describe('persistent project PM input queue', () => {
       const view = { op: 'pm_thread_view', registration_id };
       expect(await rpcOk(socket, key, view)).toMatchObject({ entries: [{ receipt: { request_id: request.request_id }, prompt: 'owner request' }] });
       expect(await rpcOk(socket,key,{...view,include_approvals:true})).toMatchObject({thread:{entries:[{receipt:{request_id:request.request_id}}]},approvals:[]});
+      const pending_status={request_id:request.request_id,expected_payload_sha256:sha256Prefixed(canonicalize({text:request.text,quotes:[]}))};
+      const providerCalls=()=>readFileSync(join(daemon.home,'pm-provider-calls'),'utf8').trim().split('\n').length;
+      const beforeJoined=providerCalls();
+      expect(await rpcOk(socket,key,{...view,include_approvals:true,pending_status})).toMatchObject({thread:{entries:[{receipt:{request_id:request.request_id}}]},approvals:[],pending_receipt:receipt});
+      expect(providerCalls()).toBe(beforeJoined+1);
+      expect(await rpcOk(socket,key,{...view,include_approvals:true,pending_status:{...pending_status,expected_payload_sha256:sha256Prefixed('wrong')}})).toMatchObject({pending_receipt:null});
+      expect(await rpc(socket,key,{...view,pending_status})).toMatchObject({ok:false,error:'mail_request_invalid'});
+      expect(await rpc(socket,key,{...view,include_approvals:true,pending_status:{...pending_status,id:1}})).toMatchObject({ok:false,error:'mail_request_invalid'});
+
       expect(await rpc(socket,key,{...view,include_approvals:false})).toMatchObject({ok:false,error:'mail_request_invalid'});
       expect(await rpc(socket, key, { ...view, before_seq: 0 })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
       const worker = await register(socket, key, { repository_id: '101', thread_id: 'issue:1', role: 'worker', session_id: 's1' });
       expect(await rpc(socket, worker.key, view)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(socket,worker.key,{...view,include_approvals:true,pending_status})).toMatchObject({ok:false,error:'mail_scope_denied'});
       const next = { ...request, request_id: randomUUID(), text: 'cancel this queued input' };
       const nextReceipt = await rpcOk<PmInputReceipt>(socket, key, next);
       const stop = { op: 'pm_input_stop', registration_id, target_request_id: next.request_id,
@@ -3963,6 +3973,7 @@ describe('persistent project PM input queue', () => {
       writeFileSync(join(dir, 'config.json'), JSON.stringify({ pm: { ...config.pm, pm_id: 'different-pm' } }));
       expect(await rpcOk(socket, key, view)).toMatchObject({ entries: [], blocked_by_other_identity: true });
       expect(await rpcOk(socket, key, status)).toBeNull();
+      expect(await rpcOk(socket,key,{...view,include_approvals:true,pending_status})).toMatchObject({pending_receipt:null});
     });
   }, 30_000);
 

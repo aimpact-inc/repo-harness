@@ -3,7 +3,7 @@ import { CLAIM_HEADER, field, issueClaim, protocolComments } from '../../core/bo
 import type { PmWorkInput, PmDispatchClaimProof } from '../../core/board/mailbox';
 import { parseClosingReferences } from '../../core/publication/closing-references';
 import { newestComments, type GithubGet } from './github-read';
-import { priorDispatchClaimProofs } from './pm-tool-audit';
+import { priorDispatchClaimProofs, type DispatchProofSnapshot } from './pm-tool-audit';
 
 /** Only the same current PR and original writer claim unit, not the message text. */
 export interface PmContinuation {
@@ -20,6 +20,7 @@ export async function verifyPmContinuation(options: {
   readonly work:Pick<PmWorkInput,'pr'|'parent'|'issue'|'head_sha'>;
   readonly env:NodeJS.ProcessEnv;
   readonly get:GithubGet;
+  readonly dispatchProofs?: DispatchProofSnapshot;
   readonly verifyPrior:(proofs:readonly PmDispatchClaimProof[],signal:AbortSignal)=>Promise<boolean>;
 },signal:AbortSignal):Promise<PmContinuation|null> {
   const {work,github,get}=options;
@@ -58,7 +59,9 @@ export async function verifyPmContinuation(options: {
         ||exact.updated_at!==exact.created_at)return null;
       claims.push(claim.url);
     }
-    const proofs=priorDispatchClaimProofs(options.registrationId,claims,options.env);
+    const proofs=options.dispatchProofs===undefined
+      ?priorDispatchClaimProofs(options.registrationId,claims,options.env)
+      :options.dispatchProofs.registration_id===options.registrationId?options.dispatchProofs.claimProofs(claims):null;
     if(!proofs||signal.aborted||!await options.verifyPrior(proofs,signal))return null;
     return {pr:work.pr,parent:work.parent,head_sha:work.head_sha,claim_urls:claims};
   }catch{return null;}

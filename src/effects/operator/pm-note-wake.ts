@@ -14,7 +14,7 @@ import { replaceObservation, startObservationLoop } from '../observation-loop';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 import { githubGet } from './github-read';
 import { readPmCanonicalWork } from './pm-work-source';
-import { priorDispatchClaimProofs } from './pm-tool-audit';
+import { readDispatchProofSnapshot } from './pm-tool-audit';
 import type { StartedMailboxService } from '../board/mailbox-service';
 
 export const noteFingerprint = (note: BoardNote) => sha256Prefixed(canonicalize({ id: note.id, on: note.on, text: note.text, when: note.when }));
@@ -50,9 +50,20 @@ function matchingNote(current: Awaited<ReturnType<typeof board>>, input: PmNoteI
 }
 
 /** Check exact current source before and after the GitHub observations. No cached board fallback. */
-export async function verifiedDuePmNote(project: VerifiedPmInputScope, input: PmNoteInput, env: NodeJS.ProcessEnv, run: DevActivityProcessRunner, signal: AbortSignal): Promise<DueNote> {
+export function verifiedDuePmNote(project: VerifiedPmInputScope, input: PmNoteInput, env: NodeJS.ProcessEnv, run: DevActivityProcessRunner, signal: AbortSignal): Promise<DueNote> {
+  return duePmNote(project,input,env,run,signal,()=>project.withCurrent(()=>true)===true);
+}
+
+/** Background observations use the asynchronous local read path only. */
+function observedDuePmNote(project:VerifiedPmInputScope,input:PmNoteInput,env:NodeJS.ProcessEnv,run:DevActivityProcessRunner,signal:AbortSignal):Promise<DueNote>{
+  return duePmNote(project,input,env,run,signal,async()=>await project.readObservationCurrent(()=>true)===true);
+}
+
+async function duePmNote(project:VerifiedPmInputScope,input:PmNoteInput,env:NodeJS.ProcessEnv,run:DevActivityProcessRunner,signal:AbortSignal,current:()=>boolean|Promise<boolean>):Promise<DueNote>{
   try {
-    if (signal.aborted || project.withCurrent(() => true) !== true) return { state: 'unavailable' };
+    if (signal.aborted) return { state: 'unavailable' };
+    const initial=current();
+    if (!(typeof initial==='boolean'?initial:await initial) || signal.aborted) return {state:'unavailable'};
     const before = await board(project, env, run, signal);
     if (!before || signal.aborted) return { state: 'unavailable' };
     const note = matchingNote(before, input);
@@ -66,7 +77,9 @@ export async function verifiedDuePmNote(project: VerifiedPmInputScope, input: Pm
       if (!result) return { state: 'not_due' };
     }
     const after = await board(project, env, run, signal);
-    if (!after || signal.aborted || project.withCurrent(() => true) !== true) return { state: 'unavailable' };
+    if (!after || signal.aborted) return {state:'unavailable'};
+    const final=current();
+    if (!(typeof final==='boolean'?final:await final) || signal.aborted) return {state:'unavailable'};
     const exact = matchingNote(after, input);
     return exact ? { state: 'due', note: exact } : { state: 'obsolete' };
   } catch { return { state: 'unavailable' }; }
@@ -109,12 +122,12 @@ export function startPmNoteWake(options: {
           if (options.activatePmInbox && !(await options.activatePmInbox(entry.id, signal))) continue;
           if(options.pmSources){
             try{
-              const workers=options.pmSources.workers(project);
+              const workers=await options.pmSources.workers(project);
               if(workers.length){
                 const facts=await readPmCanonicalWork({project,workers,env,get:githubGet(env,run),verifyPrior:proofs=>options.pmSources!.verifyPrior(project,proofs),gh:async argv=>{
-                  if(signal.aborted||project.withCurrent(()=>true)!==true)return {status:null,stdout:''};
+                  if(signal.aborted||await project.readObservationCurrent(()=>true)!==true)return {status:null,stdout:''};
                   const result=await run('gh',argv,{cwd:project.checkout,env,timeout_ms:GH_TIMEOUT_MS,signal});
-                  return {status:result.ok&&!signal.aborted&&project.withCurrent(()=>true)===true?0:null,stdout:result.ok?result.stdout:''};
+                  return {status:result.ok&&!signal.aborted&&await project.readObservationCurrent(()=>true)===true?0:null,stdout:result.ok?result.stdout:''};
                 }},signal);
                 if(facts.state==='unavailable')auditUnavailable=true;
                 else if(!signal.aborted)options.pmSources.admit(project,facts.observations);
@@ -123,9 +136,9 @@ export function startPmNoteWake(options: {
           }
           for (const note of await noteCandidates(project, env, run, signal)) {
             if (signal.aborted) break;
-            const exists = project.withCurrent(scope => options.hasPmNote(scope, note));
+            const exists = await project.readObservationCurrent(scope => options.hasPmNote(scope, note));
             if (exists !== false) continue;
-            const due = await verifiedDuePmNote(project, note, env, run, signal);
+            const due = await observedDuePmNote(project, note, env, run, signal);
             if (due.state === 'due' && !signal.aborted) {
               await options.acceptPmNote(entry.id,project.scope,note,signal);
             }
@@ -143,5 +156,5 @@ export function startPmNoteWake(options: {
     pendingWake=true;
     void loop.settled().then(()=>{pendingWake=false;if(!closed)loop.wake();});
   };
-  return { readLegacyPmHistoryEvidence,read:loop.read,settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.some(claim=>priorDispatchClaimProofs(registrationId,[claim],options.env)!==null))wake();},close:()=>{closed=true;return loop.close();} };
+  return { readLegacyPmHistoryEvidence,read:loop.read,settled:loop.settled,wake,wakeBoard:(registrationId:string,claims:readonly string[])=>{if(claims.length>0&&readDispatchProofSnapshot(registrationId,options.env)?.hasAnyClaim(claims))wake();},close:()=>{closed=true;return loop.close();} };
 }
