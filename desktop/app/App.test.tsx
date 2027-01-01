@@ -640,7 +640,7 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:toggle-setup-state");
     await app.press("id:switch-tools");
     expect(app.count("id:skill-staged-shared-fixture")).toBe(1);
-    expect(app.texts("id:skill-staged-shared-fixture")).toContain("Claude Code, Codex");
+    expect(app.texts("id:skill-staged-shared-fixture").join(" ")).toContain("Claude Code, Codex");
     await app.press("id:other-skills-pi");
     expect(app.texts("id:other-skill-pi-shared-fixture").join(" ")).toContain(translate("en", "setup.skills.hostDirectory"));
     await app.press("id:other-skills-claude");
