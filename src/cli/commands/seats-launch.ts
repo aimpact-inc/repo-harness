@@ -107,6 +107,8 @@ async function installedPiSubagentsExtension(env: NodeJS.ProcessEnv, cwd: string
   return undefined;
 }
 
+export const ORCHESTRATOR_SEAT_RETIRED_MESSAGE = 'The orchestrator seat is retired and cannot be launched. Use the project PM Bot instead; for existing projects with historical orchestrator state, run rh operator pm cutover.';
+
 /** The launch and the effective seat config that it starts. */
 export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, env: NodeJS.ProcessEnv, cwd: string,
   { planned, preflight, terminal = 'new', prepareFleet = true, checkAvailability = false, configuredOverride, providerUnavailable, platform = process.platform, startedAtMs }: {
@@ -119,6 +121,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   readonly effective: SeatConfigV1; readonly effectiveId: SeatId; readonly modeKnown: boolean;
 }> {
   const id = seatId(seat);
+  if (id === 'orchestrator') throw new SeatsCommandError('seat_retired', ORCHESTRATOR_SEAT_RETIRED_MESSAGE);
   const resolvedSeats = configuredSeats(env, preflight?.probes, preflight?.agyProbe);
   const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes, agy_probe: resolvedAgyProbe } = resolvedSeats;
   const configured = configuredOverride ?? getSeatConfig(seats, id);

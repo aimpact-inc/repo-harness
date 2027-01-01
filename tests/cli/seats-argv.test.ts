@@ -10,7 +10,7 @@ import { GITHUB_WRITE_COMMANDS } from "../../src/core/board/seats-dispatch/seat-
 import { agySeatLimits, buildSeatLaunch } from "../../src/core/board/seats-dispatch/seat-launch";
 import { seatPaneName, seatTabName } from "../../src/core/board/seats-dispatch/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-migration";
-import { effectiveSeatLaunch } from "../../src/cli/commands/seats-launch";
+import { effectiveSeatLaunch, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, seatTabLaunch } from "../../src/cli/commands/seats-launch";
 import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
@@ -3434,6 +3434,37 @@ describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
       expect(liveDispatch.launch.argv.some(arg => /^REPO_HARNESS_SEAT_STARTED_AT=[1-9][0-9]*$/u.test(arg))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("retired orchestrator seat launch refusal", () => {
+  test("refuses rh seats argv, rh seats launch, effectiveSeatLaunch, and seatTabLaunch for orchestrator", async () => {
+    const home = mkdtempSync(join(tmpdir(), "rh-retired-orch-"));
+    try {
+      const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, ".repo-harness") };
+      const providerUnavailable = (message: string) => new Error(message);
+
+      for (const args of [
+        ["argv", "orchestrator", "--json"],
+        ["launch", "orchestrator", "--cwd", home, "--task", "Retired launch", "--json"],
+      ]) {
+        const result = spawnSync(process.execPath, [CLI, "seats", ...args], { env, encoding: "utf8" });
+        expect(result.status, args.join(" ")).toBe(1);
+        expect(result.stdout, args.join(" ")).toBe("");
+        expect(childJson(result, "stderr")).toEqual({
+          ok: false,
+          error: "seat_retired",
+          message: ORCHESTRATOR_SEAT_RETIRED_MESSAGE,
+        });
+      }
+
+      await expect(effectiveSeatLaunch("orchestrator", {}, env, home, { providerUnavailable }))
+        .rejects.toMatchObject({ code: "seat_retired", message: ORCHESTRATOR_SEAT_RETIRED_MESSAGE });
+      await expect(seatTabLaunch("orchestrator", {}, { cwd: home, task: "Retired launch", focus: false }, providerUnavailable, env))
+        .rejects.toMatchObject({ code: "seat_retired", message: ORCHESTRATOR_SEAT_RETIRED_MESSAGE });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });
