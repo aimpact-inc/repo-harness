@@ -1,3 +1,4 @@
+import type { PmContinuation } from './pm-continuation';
 import { holdsSecret } from '../../core/security/secret-patterns';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
@@ -44,6 +45,8 @@ export interface PmDispatchContext {
   readonly write: GithubWrite;
   readonly ports: PmWorkPorts;
   readonly source: () => PmChatSource | null;
+  readonly continuation?: PmContinuation;
+  readonly verify_continuation?: (signal:AbortSignal)=>Promise<PmContinuation|null>;
   readonly turns: () => readonly PmChatTurnV1[];
   readonly acted: (action: PmChatAction) => void;
   /** One actual runtime call may be reconciled by its existing durable source receipt. */
@@ -340,7 +343,7 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     const number = id(input.number);
     const url = itemUrl('pull', number);
     const { parent } = await openPullRequest(number, signal);
-    const reviewers = (await seats(signal)).filter(each => each.seat_status === 'observed' && isReviewSeat(each.seat) && each.pr === number);
+    const reviewers = context.continuation ? [] : (await seats(signal)).filter(each => each.seat_status === 'observed' && isReviewSeat(each.seat) && each.pr === number);
     const collected: string[] = [];
     for (const { address } of reviewers.filter(each => seatTurnState(each.status) === 'over')) {
       const result = await ports.run_rh(['review', 'collect', '--seat', address, '--pr', String(number), '--json'], signal);
@@ -354,7 +357,20 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     }
     if (reviewers.some(each => seatTurnState(each.status) !== 'over')) return { review: 'A reviewer still works. You get the end as news.', collected };
     // rh knows whether the head still needs a review, and who may give it.
-    const run = await ports.run_rh(['board', 'review', '--parent', String(parent), '--pr', String(number), '--json'], signal);
+    const reviewCommand=['board','review','--parent',String(parent),'--pr',String(number),'--json',
+      ...(context.continuation?['--expected-head',context.continuation.head_sha]:[])];
+    if(context.continuation){
+      if(parent!==context.continuation.parent)return {review:'pending: parent changed',collected};
+      const check=await ports.run_rh([...reviewCommand,'--dry-run'],signal);
+      if(!check.ok)return {review:'pending: native review refused',detail:said(check),collected};
+      // A dry run can itself prove there is no eligible review to start.
+      let planned:unknown;try{planned=JSON.parse(check.stdout);}catch{planned=null;}
+      if(!isRecord(planned)||typeof planned.text!=='string'||!new RegExp(`^PR #${number} .*ready`, 'mu').test(planned.text))
+        return {review:'pending: native review has no eligible current-head work',detail:said(check),collected};
+    }
+    if(context.continuation&&JSON.stringify(await context.verify_continuation?.(signal))!==JSON.stringify(context.continuation))
+      return {review:'pending: exact continuation changed before start',collected};
+    const run = await ports.run_rh(reviewCommand, signal);
     let receipt: unknown;
     try { receipt = JSON.parse(run.stdout); } catch { receipt = null; }
     const decoded = isRecord(receipt) && receipt.kind === 'repo-harness.review-result' && typeof receipt.text === 'string'
@@ -390,8 +406,19 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     const number = id(input.number);
     const { parent, issues, head } = await openPullRequest(number, signal);
     // rh reads the acceptance record and the checks of the head from GitHub now, and it pins the head that it merges.
-    const run = await ports.run_rh(['board', 'merge', '--parent', String(parent), '--pr', String(number)], signal);
+    const mergeCommand=['board','merge','--parent',String(parent),'--pr',String(number),
+      ...(context.continuation?['--expected-head',context.continuation.head_sha]:[])];
+    if(context.continuation){
+      if(parent!==context.continuation.parent||head!==context.continuation.head_sha)return {merge:'pending: current target changed'};
+      const check=await ports.run_rh([...mergeCommand,'--dry-run'],signal);
+      if(!check.ok)return {merge:'pending: native merge refused',detail:said(check)};
+    }
+    if(context.continuation&&JSON.stringify(await context.verify_continuation?.(signal))!==JSON.stringify(context.continuation))
+      return {merge:'pending: exact continuation changed before merge'};
+    const run = await ports.run_rh(mergeCommand, signal);
     const after = await get([`repos/${name()}/pulls/${number}`, '--jq', '{merged, head: .head.sha}'], signal);
+    if(context.continuation&&(!isRecord(after)||after.head!==context.continuation.head_sha))
+      throw new Refusal('merge_receipt_unverified','The exact requested head was not confirmed; preserve the result and reconcile before retrying.');
     // rh answers yes only after its own readback, so a failed read here does not hide a merge.
     if (isRecord(after) ? after.merged !== true : !run.ok) throw new Refusal('not_merged', said(run));
     if (isRecord(after) && after.merged === true) context.runtime_observed(itemUrl('pull', number));
@@ -415,7 +442,12 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     name: own, description, inputSchema,
     handler: async (input, { signal }) => {
       const source = context.source();
-      if (source !== 'typed' && source !== 'work') return refused('no_change_in_this_turn');
+      if(source==='work'){
+        if((own!=='review_pull_request'&&own!=='merge_pull_request')||!context.continuation||input.number!==context.continuation.pr
+          ||!context.verify_continuation)return refused('continuation_unverified');
+        const fresh=await context.verify_continuation(signal);
+        if(!fresh||JSON.stringify(fresh)!==JSON.stringify(context.continuation))return refused('continuation_unverified');
+      }else if(source!=='typed')return refused('no_change_in_this_turn');
       try {
         return answer(await run(input, signal));
       } catch (error) {

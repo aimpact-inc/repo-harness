@@ -174,6 +174,7 @@ export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'pare
   readonly dry_run: boolean;
   /** Review this pull request only. */
   readonly pr?: number;
+  readonly expected_head_sha?:string;
   /** Select the light seat for the gatekeeper row. */
   readonly gatekeeper_light?: boolean;
   /** Called at each start and refusal as it happens, so a caller keeps the completed ones when a later step throws. */
@@ -951,6 +952,9 @@ async function runReviewLocked(
   board: BoardV1,
   env: NodeJS.ProcessEnv,
 ): Promise<ReviewResultV1> {
+  if(input.expected_head_sha!==undefined&&(input.pr===undefined||!/^[0-9a-f]{40}$/u.test(input.expected_head_sha)
+    ||board.pull_requests.find(pr=>pr.number===input.pr)?.head_sha!==input.expected_head_sha))
+    throw new BoardCollectError('The exact requested PR head changed; nothing was started.');
   if (input.pr !== undefined && !board.pull_requests.some(pr => pr.number === input.pr)) {
     throw new BoardCollectError(`#${input.pr} is not a pull request of ${formatIssueRef({ repository: input.parent_repository ?? null, number: input.parent })}`);
   }

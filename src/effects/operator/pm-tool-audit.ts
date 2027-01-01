@@ -1,6 +1,7 @@
+import type { PmDispatchClaimProof } from '../../core/board/mailbox';
 import { isRecord } from '../../core/evidence/is-record';
 import { isPrivateBoardText, isPublicPmText } from '../../core/security/public-board-text';
-import { operatorAuditPath, readOperatorAuditRecords } from './write-audit';
+import { operatorAuditPath, readOperatorAuditRecords, type OperatorWriteIntentRecordV1, type OperatorWriteResultRecordV1 } from './write-audit';
 
 /** Existing operator audit receipts, scoped to the exact PM attempt. No second ledger. */
 export type PmToolEffects =
@@ -46,4 +47,33 @@ export function readPmToolEffects(repositoryId: string, attemptId: string, env: 
   } catch {
     return { kind: 'unknown', references: [...references].slice(0, 32) };
   }
+}
+
+/** The original dispatch tool operation, exact audit intent/result, and actual claim URL. */
+export function priorDispatchClaimProofs(registrationId:string,claims:readonly string[],env:NodeJS.ProcessEnv):readonly PmDispatchClaimProof[]|null {
+  if(claims.length===0||claims.length>40||new Set(claims).size!==claims.length)return null;
+  try{
+    const records=readOperatorAuditRecords(operatorAuditPath(env));
+    const prefix=`pm_tool:${registrationId}:`;
+    const intents=new Map<string,OperatorWriteIntentRecordV1[]>(),results=new Map<string,OperatorWriteResultRecordV1[]>();
+    for(const record of records){
+      if(record.phase==='intent')intents.set(record.request_id,[...(intents.get(record.request_id)??[]),record]);
+      else results.set(record.request_id,[...(results.get(record.request_id)??[]),record]);
+    }
+    const wanted=new Set(claims),matches=new Map<string,PmDispatchClaimProof>();
+    for(const [id,each] of intents){
+      const [intent]=each;
+      if(each.length!==1||!intent||intent.operation!=='pm_dispatch_issue'||!intent.target.startsWith(prefix))continue;
+      const attempt_id=intent.target.slice(prefix.length);
+      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(attempt_id))continue;
+      const candidate=results.get(id),result=candidate?.[0];
+      if(candidate?.length!==1||!result||result.binding_sha256!==intent.binding_sha256||result.status!==200
+        ||!isRecord(result.body)||result.body.effect!=='resolved'||!Array.isArray(result.body.references))continue;
+      for(const claim_url of new Set(result.body.references.filter((ref):ref is string=>typeof ref==='string'&&wanted.has(ref)))){
+        if(matches.has(claim_url))return null;
+        matches.set(claim_url,{claim_url,attempt_id});
+      }
+    }
+    return claims.every(claim=>matches.has(claim))?claims.map(claim=>matches.get(claim)!):null;
+  }catch{return null;}
 }

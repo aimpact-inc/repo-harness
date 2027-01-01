@@ -1,3 +1,4 @@
+import type { PmContinuation } from '../../src/effects/operator/pm-continuation';
 import { MailboxStore } from '../../src/effects/board/mailbox-store';
 import { queuePmWorkerNotice } from '../../src/effects/board/mailbox-service';
 import type { PmWorkerNotice } from '../../src/core/board/pm-worker-notice';
@@ -40,7 +41,7 @@ async function start() {
   const issues = new Map<number, Item>([item(5), item(7, { parent: 5, body: 'Goal: notes.\r\nThe note stays.', labels: ['bug', 'tier:low'] }), item(8, { parent: 5 }), item(41, { labels: ['whiteboard'] }), item(12)]);
   const pulls = new Map<number, Pull>([[12, { state: 'open', merged: false, head: HEAD, body: 'Closes #7' }]]);
   const mailbox=new MailboxStore(':memory:');cleanups.push(()=>mailbox.close());
-  const world = { issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as PmWorkerNotice[], ended: new Set<string>(), stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
+  const world = { continuation:null as PmContinuation|null,continuationCurrent:true,issues, pulls, seats: [] as { seat: string; issue: number | null; pr: number | null; address: string; status: string | null }[], argv: [] as string[][], sent: [] as PmWorkerNotice[], ended: new Set<string>(), stopped: [] as string[], rh: (_argv: readonly string[]): Rh | Promise<Rh> => no('not scripted'), refuse: null as string | null, clock: 0 };
   const post = (number: number, body: string, association = 'OWNER') => {
     const own = issues.get(number)!;
     const url = `${REPO}/issues/${number}#issuecomment-${number}${own.comments.length + 1}`;
@@ -95,7 +96,7 @@ async function start() {
   };
   const turn = async (script:(call:Call)=>Promise<string>, source:PmChatSource='typed', text='Go.', _seen?:number) => {
     const direct=directPmTools({repository_id:id,env,github:()=> 'owner/repo',store,docs:()=>({state:'unavailable',reason:'docs_pending'}),
-      run_process:run,home,ports},BOARD_TEXT,source,turns);
+      run_process:run,home,ports,...(world.continuation&&{continuation:world.continuation,verify_continuation:async()=>world.continuationCurrent?world.continuation:null})},BOARD_TEXT,source,turns);
     const reply=await script(async(name,input)=>(await direct.call(name,input)).text);
     const observed:PmChatTurnV1={turn_id:direct.attempt,at:new Date().toISOString(),source,quotes:[],prompt:text,reply,
       state:direct.unknown?'failed':'completed',...(direct.unknown?{effect_status:'unknown' as const}:{}),tool:null,changes:direct.changes,actions:direct.actions};
@@ -364,4 +365,26 @@ test('a bundle notice is routed to its exact lead worker, while a mismatched mem
   const failed=await h.use('change_issue',{number:7,comment:'Later clarification'});
   expect(JSON.parse(failed.said)).toMatchObject({notices:[{issue:7,status:'pending'}]});
   expect(h.mailbox.listAllMessages()).toHaveLength(2);
+});
+
+test('a work observation cannot operate arbitrary PRs; exact continuation uses native head-pinned review and respects red/merge refusal',async()=>{
+  const h=await start();
+  h.world.continuation={pr:12,parent:5,head_sha:HEAD,claim_urls:[`${REPO}/issues/7#issuecomment-44`]};
+  expect((await h.use('review_pull_request',{number:13},'work')).said).toContain('continuation_unverified');
+  expect((await h.use('dispatch_issue',order,'work')).said).toContain('continuation_unverified');
+  h.world.continuationCurrent=false;
+  expect((await h.use('merge_pull_request',{number:12},'work')).said).toContain('continuation_unverified');
+  expect(h.world.argv).toEqual([]);
+  h.world.continuationCurrent=true;
+  h.world.rh=()=>no('required checks are red');
+  const pending=await h.use('merge_pull_request',{number:12},'work');
+  expect(JSON.parse(pending.said)).toMatchObject({merge:'pending: native merge refused'});
+  expect(h.world.argv).toEqual([['board','merge','--parent','5','--pr','12','--expected-head',HEAD,'--dry-run']]);
+  h.world.argv.length=0;
+  h.world.rh=argv=>ok(JSON.stringify({kind:'repo-harness.review-result',text:argv.includes('--dry-run')?'PR #12 ready on gatekeeper (full review)':'PR #12 started on gatekeeper (full review)',
+    started:argv.includes('--dry-run')?[]:[{pr:12,seat:'gatekeeper',marker_url:`${REPO}/pull/12#issuecomment-9`}],refused:[]}));
+  const reviewed=await h.use('review_pull_request',{number:12},'work');
+  expect(JSON.parse(reviewed.said).review).toContain('started on gatekeeper');
+  expect(h.world.argv).toEqual([['board','review','--parent','5','--pr','12','--json','--expected-head',HEAD,'--dry-run'],
+    ['board','review','--parent','5','--pr','12','--json','--expected-head',HEAD]]);
 });

@@ -328,6 +328,12 @@ export function pmWorkLabel(work: PmWorkInput): string {
     ? 'required checks observed failed' : 'required checks observed green';
 }
 
+/** Exact prior dispatch audit receipt reference; not a second authorization store. */
+export interface PmDispatchClaimProof {
+  readonly claim_url:string;
+  readonly attempt_id:string;
+}
+
 /** Logical mail is an existing durable data source, not a copied user prompt. */
 export interface PmMailInput {
   readonly source: 'mail';

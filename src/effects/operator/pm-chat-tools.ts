@@ -36,7 +36,7 @@ const SEARCH_RESULTS = 20;
 /** An entry whose only source is this conversation links to the public report of its change. */
 const REPORT_LINK = '{report}';
 
-export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'ports' | 'turns' | 'acted'> {
+export interface PmChatToolContext extends Pick<PmDispatchContext, 'home' | 'ports' | 'turns' | 'acted' | 'continuation' | 'verify_continuation'> {
   readonly repository_id: string;
   readonly repository_database_id?: string;
   readonly env?: NodeJS.ProcessEnv;

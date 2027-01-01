@@ -989,6 +989,26 @@ export class MailboxStore {
     };
   }
 
+  /** A prior completed typed PM turn retains exact effect evidence after conversation retirement. */
+  verifiedPmDispatchClaims(scope:PmInputScope,current:PmInputRow,proofs:readonly {claim_url:string,attempt_id:string}[]):boolean {
+    if(current.attempt_id===null||!samePmScope(scope,current)||proofs.length===0||proofs.length>40||this.pmStopRequested(current))return false;
+    const exact=this.readPmRunningThread(scope,current.request_id,current.attempt_id,current.payload_sha256);
+    if(exact?.first_unresolved?.seq!==current.seq||exact.first_unresolved.attempt_id!==current.attempt_id)return false;
+    for(const proof of proofs){
+      const rows=this.db.query<PmInputRow,[string,string,string,string]>(
+        'SELECT * FROM pm_inputs WHERE repository_id=? AND pm_id=? AND repo_key=? AND attempt_id=? LIMIT 2')
+        .all(scope.repository_id,scope.pm_id,scope.repo_key,proof.attempt_id);
+      const prior=rows[0];
+      if(rows.length!==1||!prior||prior.seq>=current.seq||prior.state!=='completed'||prior.settlement_json===null)return false;
+      try{
+        const typed=prior.retired_typed_quotes_json!==null||(prior.payload!==null&&decodePmChatMessage(JSON.parse(prior.payload))!==null);
+        const receipt=decodePmReceiptSettlement(JSON.parse(prior.settlement_json));
+        if(!typed||receipt?.state!=='completed'||receipt.effects.kind!=='resolved'||!receipt.effects.references.includes(proof.claim_url))return false;
+      }catch{return false;}
+    }
+    return true;
+  }
+
   /** Prior conversation for an exact live claim; not another conversation store or queue. */
   readPmRunningThread(scope: PmInputScope, requestId: string, attemptId: string, payloadSha256: string): PmThreadView | null {
     const row = this.pmInput(scope.repository_id, requestId);

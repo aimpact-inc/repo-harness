@@ -1,3 +1,4 @@
+import type { PmDispatchClaimProof } from '../../core/board/mailbox';
 import { changeNotice, workerNoticeMessageId, workerNoticeMessagePrefix, type PmWorkerNotice, type PmWorkerNoticeReceipt } from '../../core/board/pm-worker-notice';
 import { decodePmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt } from '../../core/board/pm-native-approval';
 import { createPmApprovalRelay, type PmApprovalLive } from './pm-approval-relay';
@@ -186,6 +187,7 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   legacyPmAutomationAllowed(repositoryId: string): boolean;
   holdPmApproval(row: PmInputRow, registrationId: string, offer: PmApprovalOffer, live: PmApprovalLive, signal: AbortSignal): Promise<PmApprovalReceipt | null>;
   readPmMail(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<MailboxPmMessageRecord | null>;
+  verifyPmDispatchClaims(row:PmInputRow,registrationId:string,proofs:readonly PmDispatchClaimProof[],signal:AbortSignal):Promise<boolean>;
   noticePmWorker(row:PmInputRow,registrationId:string,target:PmWorkerNotice,signal:AbortSignal):Promise<PmWorkerNoticeReceipt>;
   answerPmQuestion(row: PmInputRow, registrationId: string, decision: LogicalQuestionDecision, signal: AbortSignal): Promise<LogicalQuestionAnswerReceipt|null>;
   pendingPmInputHeads(): readonly Pick<PmInputScope, 'repository_id' | 'repo_key'>[];
@@ -1721,6 +1723,12 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       if(closed||signal.aborted||!verified||!verified.brains.some(brain=>brain.harness===offer.harness&&brain.model===offer.model&&brain.approvals==='host'))return null;
       return verified.withCurrent(scope=>scope.repository_id!==row.repository_id||scope.pm_id!==row.pm_id||scope.repo_key!==row.repo_key||scope.config_revision!==row.config_revision
         ?null:liveApprovals.hold(row,offer,live,AbortSignal.any([signal,closing.signal])));
+    },
+    async verifyPmDispatchClaims(row,registrationId,proofs,signal) {
+      if(closed||signal.aborted||row.attempt_id===null)return false;
+      const verified=await verifiedPmInputScope(registrationId,env,signal).catch(()=>null);
+      if(closed||signal.aborted||!verified)return false;
+      return verified.withCurrent(scope=>openStore.verifiedPmDispatchClaims(scope,row,proofs))===true;
     },
     async noticePmWorker(row,registrationId,target,signal) {
       const pending={status:'pending' as const,reason:'Current PM project or running attempt is not verified.'};

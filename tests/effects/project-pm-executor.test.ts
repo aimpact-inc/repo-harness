@@ -1,3 +1,5 @@
+import { runOperatorWrite } from '../../src/effects/operator/write-run';
+import { pmToolTarget } from '../../src/effects/operator/pm-tool-audit';
 import { openAskQuestion } from '../../src/effects/board/attention-inbox/ask-question';
 import { answerPmMailQuestion, sendPmMessage } from '../../src/effects/board/mailbox-service';
 import { expect, test } from 'bun:test';
@@ -35,7 +37,7 @@ const nativeDone: PiPmBrainResult = { outcome: 'completed', cleanup: 'confirmed'
 const nativeUnavailable: PiPmBrainResult = { outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'pi_unavailable' };
 const signal = () => new AbortController().signal;
 
-async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release') {
+async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -74,7 +76,11 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     const prior = randomUUID();
     store.acceptPmInput(scope, prior, canonicalize({ text: 'Earlier confirmed owner words', quotes: [] }), at);
     const earlier = store.claimPmInput(scope, randomUUID())!;
-    store.settlePmInput(scope, prior, earlier.attempt_id!, { state: 'completed', reply: 'Earlier answer', cleanup: 'confirmed', effects: { kind: 'none' }, distillation: { kind: 'no_change' } });
+    const claim=`${repo}/issues/7#issuecomment-1`;
+    if(continuationMode)await runOperatorWrite(randomUUID(),{operation:'pm_dispatch_issue',target:pmToolTarget(registration,earlier.attempt_id!),input:{number:7},
+      execute:async()=>({status:200,body:{effect:'resolved',references:[claim]}})},env);
+    store.settlePmInput(scope, prior, earlier.attempt_id!, { state: 'completed', reply: 'Earlier answer', cleanup: 'confirmed',
+      effects: continuationMode?{kind:'resolved',references:[claim]}:{ kind: 'none' }, distillation: { kind: 'no_change' } });
     const noteBoard = pinNote(BOARD_TEXT, { on: 'P14', text: 'Ask two users.', when: '#12 merged' });
     const source: PmNoteInput = { source: 'note', board_issue: 41, note_id: 'N1', note_sha256: noteFingerprint(readBoardText(noteBoard).notes[0]!) };
     const work: PmWorkInput = { source: 'work', parent: 40, issue: 7, pr: 12, head_sha: 'a'.repeat(40), fact: 'checks_green', evidence: pmCheckEvidence({ status: 'success', completed_at: at, contexts: [{ name: 'Verify', status: 'success' }] }) };
@@ -95,7 +101,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: 'Change the board now.', quotes: [] }), at);
     const row = store.claimPmInput(scope, randomUUID())!;
     store.acceptPmInput(scope, randomUUID(), canonicalize({ text: 'Future input must stay queued', quotes: [] }), at);
-    const world = { body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, capacityBody: null as string | null, capacityReads: 0, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
+    const world = { currentClaim:claim,commands:[] as string[][],body: noteMode ? noteBoard : goalMode ? goalBoard : BOARD_TEXT, noteFact: 'true', workHead: 'a'.repeat(40), workState: 'open', workFact: 'same' as PmWorkRecheck, mailReadable: true, activateInbox: true, capacityBody: null as string | null, capacityReads: 0, comments: [] as string[], waitForReport: null as null | (() => Promise<void>), visited: [] as string[] };
     const issue = () => ({ number: 41, title: 'Direction', url: `${repo}/issues/41`, updated_at: at, body: world.body });
     const run: DevActivityProcessRunner = async (command, argv, options) => {
       world.visited.push(options.cwd ?? '');
@@ -107,6 +113,18 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
           world.capacityReads++;
           expect(argv).toEqual(['api', '--hostname', 'github.com', 'repos/fixture/private/issues/4242']);
           return world.capacityBody === null ? { ok: false, code: 'failed' } : ok({ number: 4242, state: 'open', body: world.capacityBody });
+        }
+        if(continuationMode&&argv[1]==='--method'&&argv[2]==='GET'){
+          const route=argv[3]!;
+          if(route==='repos/example/pm/pulls/12')return ok({number:12,state:'open',draft:false,url:`${repo}/pull/12`,body:'Closes #7',
+            head:world.workHead,merged:false,head_sha:world.workHead,head_ref:'branch',head_repo_id:101,base_repo_id:101});
+          if(route==='repos/example/pm/issues/7'&&argv.at(-1)==='{comments}')return ok({comments:1});
+          if(route.startsWith('repos/example/pm/issues/7/comments'))return ok([{url:world.currentClaim,created_at:at,author_association:'OWNER',
+            body:`repo-harness issue claim\nRole: writer\nBranch: branch\nCoordinator: ${repo}/issues/40#issuecomment-2`}]);
+          if(route.startsWith('repos/example/pm/issues/comments/'))return ok({url:world.currentClaim,created_at:at,updated_at:at,
+            body:`repo-harness issue claim\nRole: writer\nBranch: branch\nCoordinator: ${repo}/issues/40#issuecomment-2`});
+          if(route==='repos/example/pm/issues/7')return ok({id:1007,body:'Issue body',labels:[],number:7,state:'open',pull_request:false,url:`${repo}/issues/7`,
+            parent_url:'https://api.github.com/repos/example/pm/issues/40'});
         }
         if (argv.includes('repos/example/pm/pulls/12')) return workMode
           ? ok({ number: 12, state: world.workState, draft: false, head: world.workHead, url: `${repo}/pull/12` })
@@ -129,6 +147,11 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     const executor = (run_brain: (input: PiPmBrainInput) => Promise<PiPmBrainResult>) => createProjectPmExecutor({
       env, run_process: run, run_brain,
       recheck_work: async () => world.workFact,
+      ...(continuationMode&&{
+        verifyPmDispatchClaims:async(accepted,requested,proofs)=>requested===registration&&store.verifiedPmDispatchClaims(scope,accepted,proofs),
+        work_ports:()=>({run_rh:async argv=>{world.commands.push([...argv]);return {ok:false,stdout:'',stderr:'Native policy: pending checks'};},
+          notice:async()=>({status:'pending' as const,reason:'unused'})})
+      }),
       async activatePmInbox(requested) { return requested === registration && world.activateInbox && store.activatePmInbox(scope); },
       async answerPmQuestion(accepted,requested,decision) {
         const mail=requested===registration?store.readPmMailForClaim(scope,accepted.request_id,accepted.attempt_id!,accepted.payload_sha256):null;
@@ -541,4 +564,25 @@ test.skipIf(process.platform==='win32')('only exact ordinary question has an aud
     expect(result).toMatchObject({state:'completed',effects:{kind:'none'}});
     expect(r.store.listAllMessages()).toHaveLength(0);
   }finally{r.close();}
+});
+
+test.skipIf(process.platform==='win32')('actual PM executor exposes exact continuation only after durable typed dispatch evidence; red native policy stays pending',async()=>{
+  const f=await fixture(false,true,false,false,undefined,true);
+  try{
+    const result=await f.executor(async brain=>{
+      expect(brain.before_submit?.()).toBe(true);
+      expect(brain.tools.some(tool=>tool.name==='review_pull_request')).toBe(true);
+      expect(brain.tools.some(tool=>tool.name==='merge_pull_request')).toBe(true);
+      expect(brain.tools.some(tool=>tool.name==='dispatch_issue')).toBe(false);
+      expect(JSON.stringify(await call(brain,'merge_pull_request',{number:13}))).toContain('continuation_unverified');
+      expect(await call(brain,'merge_pull_request',{number:12})).toContain('pending: native merge refused');
+      expect(f.world.commands).toEqual([['board','merge','--parent','40','--pr','12','--expected-head','a'.repeat(40),'--dry-run']]);
+      f.world.currentClaim=`${repo}/issues/7#issuecomment-99`;
+      expect(JSON.stringify(await call(brain,'review_pull_request',{number:12}))).toContain('continuation_unverified');
+      expect(f.world.commands).toHaveLength(1);
+      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');
+      return nativeDone;
+    })(f.row,signal(),f.registration);
+    expect(result).toMatchObject({state:'completed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+  }finally{f.close();}
 });
