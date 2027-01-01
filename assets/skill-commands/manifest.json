@@ -526,6 +526,21 @@
       "name": "repo-harness-ship",
       "replacement": null,
       "note": "Retired prompt-facade skill with no replacement. Use git and gh directly."
+    },
+    {
+      "name": "repo-harness-seat-handoff",
+      "replacement": null,
+      "note": "The seat-handoff skill was removed in 0.47.0 (#4760) with no replacement.",
+      "cleanup": [
+        {
+          "actionId": "retired-skill-facades",
+          "historicalFingerprints": [
+            "sha256:a689e47d274714d7aa74b3e0b61e198c640a80467912a6080e59e043a7b2e174",
+            "sha256:d8814a75d59c0cb5db2d93f19d8892da942c2384ff808b82422a003fc310d609",
+            "sha256:eeeca6964eec8af2a31d986f70fbd0265b4606b3968d84134da2bc1fb6ce1a32"
+          ]
+        }
+      ]
     }
   ]
 }

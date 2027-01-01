@@ -83,7 +83,8 @@ seat binding. On Linux, `bwrap` binds only the socket literal after hiding the
 mailbox directory with a tmpfs, including when `REPO_HARNESS_HOME` is outside
 `HOME`. On macOS, Seatbelt denies reading the mailbox directory and grants no
 file-write rule on the socket: a measured live probe connects without one.
-[A0](../verification/seat-mailbox-a0.md) measured socket reach under macOS
+A0 (removed `docs/verification/seat-mailbox-a0.md`; see git history at
+`abda102bc`) measured socket reach under macOS
 Seatbelt for all four hosts, with profile measurements for Claude and agy.
 Linux `bwrap` reach remains open. Standalone Codex `workspace-write` with
 network access off returned `EPERM`.

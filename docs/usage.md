@@ -501,7 +501,7 @@ you run in a terminal. The console does not stop coding sessions or dispatch
 work. Dispatch stays Bot → CLI → herdr. The native Desktop app can send ordinary
 feedback through the [Desktop conversation](#desktop-conversation). Browser
 payloads do not contain secrets or absolute paths. Product scope:
-[`docs/prds/20261026-2310-operator-console-uiux.prd.md`](prds/20261026-2310-operator-console-uiux.prd.md);
+`docs/prds/20261026-2310-operator-console-uiux.prd.md` (removed; see git history at `abda102bc`);
 UX: [`docs/prds/DESIGN-operator-console-uiux.md`](prds/DESIGN-operator-console-uiux.md).
 
 Read committed architecture facts or export a module review prompt:

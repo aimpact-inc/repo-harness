@@ -360,10 +360,10 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
     }
   });
 
-  test("retiredPackages records all 30 retired names with a live or null replacement", () => {
+  test("retiredPackages records all 31 retired names with a live or null replacement", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
     const catalog = resolution.catalog;
-    expect(catalog.retiredPackages.length).toBe(30);
+    expect(catalog.retiredPackages.length).toBe(31);
     const liveNames = new Set(catalog.packages.map((p) => p.name));
     for (const entry of catalog.retiredPackages) {
       expect(entry.note.length).toBeGreaterThan(0);
@@ -377,19 +377,9 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
   });
 });
 
-// SSD-06 migration note (per plan Ruling R5): evals/skill-routing/discovery-baseline.json
-// is untouchable historical pre-cutover evidence -- it intentionally continues
-// to describe the PRE-cutover 19-facade/2-provider-skill world. The live
-// manifest.json now describes the POST-cutover target world, so comparing
-// live selector output against that frozen baseline would fail by design
-// (the whole point of the cutover is that they diverge). This describe block
-// therefore no longer reads discovery-baseline.json at all; every assertion
-// below pins the plan's target discovery matrix directly
-// (plans/plan-20260715-1140-skill-surface-discovery-convergence.md, "Target
-// discovery matrix"). discovery-baseline.json's own historical parity is
-// separately preserved as an internal-consistency check in
-// tests/skill-routing-eval.test.ts (baseline vs. its own recorded inventory,
-// not the live filesystem).
+// The live manifest.json describes the post-cutover target world; every
+// assertion below pins the target discovery matrix directly. The frozen
+// pre-cutover discovery-baseline.json and routing-eval suite were retired.
 describe("skill-surface catalog: target post-cutover discovery matrix", () => {
   const catalogSource = readFileSync(MANIFEST_PATH, "utf-8");
   const resolution = parseSkillSurfaceCatalog(catalogSource, { declared: true });

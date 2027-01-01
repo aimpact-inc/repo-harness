@@ -17,7 +17,7 @@ The PRD and the owner's decisions are above this brief. This brief makes them co
 | Design canvas | https://claude.ai/artifact/JVJiUztNTXwx1wvmFwdcyw, version `1797751256-47dd` | Layout, copy and sample data. Pages `V3 控制台` and `进度 · 像素办公室` are final. Page `旧稿` is history only |
 | Desktop subtraction plan | https://claude.ai/artifact/7XrqepB1P4TpgouDZDCfxE, 2026-12-10 | Page cuts (D13–D18 in §3) |
 | rh-app PRD | https://claude.ai/artifact/6nK8dssBnBGMEB74CnvZHa | Focus: local agent environment configuration and architecture tracking |
-| Operator console PRD | [`20261026-2310-operator-console-uiux.prd.md`](20261026-2310-operator-console-uiux.prd.md) | Write API, privacy rules, architecture and docs pages |
+| Operator console PRD | `20261026-2310-operator-console-uiux.prd.md` (removed; see git history at `abda102bc`) | Write API, privacy rules, architecture and docs pages |
 | Design system | [`docs/design/operator-console/design-system/`](../design/operator-console/design-system/README.md); Desktop roles in [`desktop/DESIGN.md`](../../desktop/DESIGN.md) | Tokens, type, radii, Paper and Ink themes |
 | Code baseline | `main@6bc1aa6` | B1 #4354 and B2 #4355 are merged. Home reads `BbsHomeV1`. Cards render through `desktop/app/features/cards/CardView.tsx` |
 
