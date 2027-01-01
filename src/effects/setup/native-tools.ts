@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import { parseJsonText, parseTomlText } from '../../core/evidence/file-syntax';
 import { isRecord } from '../../core/evidence/is-record';
 import { hasUniqueJsonMembers } from '../../core/evidence/json-object-update';
-import type { ProjectToolsV1 } from '../../core/setup/project-tools';
+import { unknownProjectToolDeclarations, type ProjectToolDeclarations, type ProjectToolsV1 } from '../../core/setup/project-tools';
 import { MAX_NATIVE_TOOLS, safeClaudePluginId, safeMcpServerId, safeNativeToolHostname, safeNativeToolVersion, unknownNativeTools, type SetupNativeTools } from '../../core/setup/native-tools';
 
 const MAX_CONFIG_BYTES = 1024 * 1024;
@@ -187,24 +187,33 @@ function directoryCurrent(observed: DirectoryObservation): boolean {
   const current = observeDirectory(observed.path, observed.canonical);
   return current !== null && current.dev === observed.dev && current.ino === observed.ino;
 }
-interface ProjectSkillObservation {
-  readonly rows: readonly string[];
+interface ProjectObservation<T> {
+  readonly rows: T;
   readonly directories: readonly DirectoryObservation[];
 }
 
-/** Project skill declarations: folder identity only; never open SKILL.md contents or follow links. */
-function projectSkillFolders(root: DirectoryObservation): ProjectSkillObservation | null {
-  try {
-    const parents = [root];
-    for (const part of ['.claude', 'skills']) {
-      const parent = parents.at(-1)!;
-      if (!parents.every(directoryCurrent)) return null;
-      const observed = observeDirectory(join(parent.path, part), join(parent.canonical, part));
-      if (observed === null) return null;
-      parents.push(observed);
-    }
-    const directory = parents.at(-1)!;
+/** The fixed provider source's actual parent chain, never a custom profile or resolved arbitrary path. */
+function observeProjectParents(root: DirectoryObservation, parts: readonly string[]): readonly DirectoryObservation[] | null {
+  const parents = [root];
+  for (const part of parts) {
+    const parent = parents.at(-1)!;
     if (!parents.every(directoryCurrent)) return null;
+    const observed = observeDirectory(join(parent.path, part), join(parent.canonical, part));
+    if (observed === null) return null;
+    parents.push(observed);
+  }
+  return parents.every(directoryCurrent) ? parents : null;
+}
+function currentRows<T>(observed: ProjectObservation<T> | null): T | null {
+  return observed !== null && observed.directories.every(directoryCurrent) ? observed.rows : null;
+}
+
+/** Project skill declarations: folder identity only; never open SKILL.md contents or follow links. */
+function projectSkillFolders(root: DirectoryObservation, parts: readonly string[]): ProjectObservation<readonly string[]> | null {
+  try {
+    const parents = observeProjectParents(root, parts);
+    if (parents === null) return null;
+    const directory = parents.at(-1)!;
     const entries = opendirSync(directory.path);
     try {
       const rows: string[] = [];
@@ -228,24 +237,34 @@ function projectSkillFolders(root: DirectoryObservation): ProjectSkillObservatio
   } catch { return null; }
 }
 
-/** Read exactly the registered checkout's standard declarations. This is stable-metadata observation, not race-proof native validation. */
-export function readProjectToolDeclarations(root: string): Pick<ProjectToolsV1, 'claude_skill_folders' | 'claude_mcp'> {
-  const unknown = { claude_skill_folders: null, claude_mcp: null };
+function claudeProjectMcp(text: string | null): ProjectToolsV1['claude_mcp'] {
+  if (text === null) return null;
+  try {
+    const raw = parseJsonText(text, null);
+    return hasUniqueJsonMembers(text) && isRecord(raw) ? (Object.hasOwn(raw, 'mcpServers') ? mcpRows(raw.mcpServers, 'claude') : []) : null;
+  } catch { return null; }
+}
+function projectMcp(root: DirectoryObservation, parts: readonly string[], parse: (text: string | null) => ProjectToolsV1['claude_mcp']): ProjectObservation<ProjectToolsV1['claude_mcp']> | null {
+  const directories = observeProjectParents(root, parts.slice(0,-1));
+  if (directories === null) return null;
+  const text = readToolMetadata(root.path, parts);
+  if (!directories.every(directoryCurrent)) return null;
+  return { rows: parse(text), directories };
+}
+
+/** Read exactly registered checkout's standard declarations; not race-proof native validation, trust, or enablement. */
+export function readProjectToolDeclarations(root: string): ProjectToolDeclarations {
+  const unknown = unknownProjectToolDeclarations();
   if (!isAbsolute(root)) return unknown;
   const observedRoot = observeDirectory(root);
   if (observedRoot === null) return unknown;
-  const skills = projectSkillFolders(observedRoot);
-  let claude_mcp: ProjectToolsV1['claude_mcp'] = null;
-  // The project root is the only parent of the fixed MCP path. Reject detected root drift before and after reading.
-  if (!directoryCurrent(observedRoot)) return unknown;
-  const text = readToolMetadata(root, ['.mcp.json']);
-  if (!directoryCurrent(observedRoot)) return unknown;
-  if (text !== null) {
-    try {
-      const raw = parseJsonText(text, null);
-      if (hasUniqueJsonMembers(text) && isRecord(raw)) claude_mcp = Object.hasOwn(raw, 'mcpServers') ? mcpRows(raw.mcpServers, 'claude') : [];
-    } catch { /* unreadable source stays unknown */ }
-  }
-  const claude_skill_folders = skills !== null && skills.directories.every(directoryCurrent) ? skills.rows : null;
-  return directoryCurrent(observedRoot) ? { claude_skill_folders, claude_mcp } : unknown;
+  const claudeSkills = projectSkillFolders(observedRoot, ['.claude','skills']);
+  const claudeMcp = projectMcp(observedRoot, ['.mcp.json'], claudeProjectMcp);
+  const codexSkills = projectSkillFolders(observedRoot, ['.agents','skills']);
+  const codexConfiguredMcp = projectMcp(observedRoot, ['.codex','config.toml'], codexMcp);
+  const declarations = {
+    claude_skill_folders: currentRows(claudeSkills), claude_mcp: currentRows(claudeMcp),
+    codex_skill_folders: currentRows(codexSkills), codex_mcp: currentRows(codexConfiguredMcp),
+  };
+  return directoryCurrent(observedRoot) ? declarations : unknown;
 }

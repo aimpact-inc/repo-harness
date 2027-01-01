@@ -615,6 +615,9 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain("project-only-skill");
     expect(app.texts()).toContain("project-mcp");
     expect(app.texts()).toContain("project.example.com");
+    expect(app.texts()).toContain("codex-project-skill");
+    expect(app.texts()).toContain("codex-project-mcp");
+    expect(app.texts()).toContain("codex.example.com");
     expect(app.texts()).toContain("fixture@market");
     expect(app.texts()).toContain("1.2.3");
     expect(app.texts()).toContain("docs.example.com");
@@ -647,6 +650,8 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:tools-select-b"); // A response is still retained in the fixture.
     expect(app.texts()).not.toContain("project-only-skill");
     expect(app.texts()).not.toContain("project-mcp");
+    expect(app.texts()).not.toContain("codex-project-skill");
+    expect(app.texts()).not.toContain("codex-project-mcp");
     expect(app.texts()).toContain(translate("en", "setup.nativeTools.unknown"));
     await app.press("id:tools-read-b");
     expect(app.texts()).toContain(translate("en", "setup.nativeTools.empty"));
