@@ -32,16 +32,22 @@ test('only known non-submission and confirmed cleanup can schedule deferral', ()
 });
 
 test('mailbox route projection rejects contradictory, missing and malformed counts', () => {
-  const active = {state:'logical_active',legacy_active:0,legacy_queued:0,legacy_acknowledged:0} as const;
+  const active = {state:'logical_active',legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0} as const;
   expect(decodePmMailboxRouteStatus(active)).toEqual(active);
   expect(decodePmMailboxRouteStatus({...active,legacy_queued:1})).toBeNull();
   expect(decodePmMailboxRouteStatus({...active,state:'legacy_reconciliation_pending'})).toBeNull();
-  expect(decodePmMailboxRouteStatus({...active,state:'legacy_reconciliation_pending',legacy_acknowledged:2})).not.toBeNull();
+  expect(decodePmMailboxRouteStatus({...active,state:'legacy_reconciliation_pending',legacy_acknowledged:2,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0})).not.toBeNull();
   expect(decodePmMailboxRouteStatus({...active,state:'identity_mismatch',legacy_active:2})).not.toBeNull();
   expect(decodePmMailboxRouteStatus({...active,legacy_active:-1})).toBeNull();
   expect(decodePmMailboxRouteStatus({...active,legacy_active:0.5})).toBeNull();
   expect(decodePmMailboxRouteStatus({...active,legacy_queued:undefined})).toBeNull();
   expect(decodePmMailboxRouteStatus({...active,state:'unknown'})).toBeNull();
+  for(const key of ['legacy_slots','legacy_wakes','legacy_relaunches'] as const){
+    expect(decodePmMailboxRouteStatus({...active,[key]:1})).toBeNull();
+    expect(decodePmMailboxRouteStatus({...active,state:'legacy_reconciliation_pending',[key]:1})).not.toBeNull();
+    expect(decodePmMailboxRouteStatus({...active,[key]:undefined})).toBeNull();
+    expect(decodePmMailboxRouteStatus({...active,[key]:-1})).toBeNull();
+  }
 });
 
 

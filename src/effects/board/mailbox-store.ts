@@ -4,7 +4,7 @@ import { decodePmApprovalOffer, decodePmApprovalReceipt, matchesPmApprovalTarget
 import { Database } from 'bun:sqlite';
 import { decodePmGoalInput } from '../../core/board/pm-goal-input';
 import { canonicalize } from '../../core/evidence/canonical-json';
-import { cancelledPmInput, decodePmInputSettlement, decodePmReceiptSettlement, matchesPmStopTarget, unknownPmInput, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView, type PmMailboxRouteStatus, type PmRegisteredWorkerDirectory } from '../../core/board/pm-input-result';
+import { cancelledPmInput, decodePmInputSettlement, decodePmReceiptSettlement, matchesPmStopTarget, unknownPmInput, legacyPmPending, type PmStopTarget, type PmInputSettlement, type PmInputState, type PmInputBlockedReason, type PmInputReceipt, type PmThreadView, type PmMailboxRouteStatus, type PmRegisteredWorkerDirectory } from '../../core/board/pm-input-result';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { isRecord } from '../../core/evidence/is-record';
 import { publicPmText } from '../../core/security/public-board-text';
@@ -789,26 +789,28 @@ export class MailboxStore {
     })();
   }
   private legacyPmCounts(repositoryId: string): Omit<PmMailboxRouteStatus,'state'> {
-    const counts = this.db.query<Omit<PmMailboxRouteStatus,'state'>,[string]>(`SELECT
+    const counts = this.db.query<Omit<PmMailboxRouteStatus,'state'>,[string,string]>(`SELECT
       (SELECT COUNT(*) FROM assignments WHERE repository_id=?1 AND role='orchestrator' AND status='active') AS legacy_active,
       COUNT(CASE WHEN state='queued' THEN 1 END) AS legacy_queued,
-      COUNT(CASE WHEN state='acknowledged' THEN 1 END) AS legacy_acknowledged
-      FROM messages WHERE recipient_repository_id=?1 AND recipient_kind='seat' AND recipient_role='orchestrator'`).get(repositoryId);
+      COUNT(CASE WHEN state='acknowledged' THEN 1 END) AS legacy_acknowledged,
+      (SELECT COUNT(*) FROM execution_slots WHERE repository_id=?1 AND role='orchestrator') AS legacy_slots,
+      (SELECT COUNT(*) FROM wakes WHERE repository_id=?1 AND role='orchestrator'
+        AND (state!='closed' OR submission IN ('submitting','unknown'))) AS legacy_wakes,
+      (SELECT COUNT(*) FROM business_actions b JOIN assignments a ON b.action_id=?2||a.assignment_id
+        WHERE a.repository_id=?1 AND a.role='orchestrator' AND b.state IN ('running','outcome_unknown')) AS legacy_relaunches
+      FROM messages WHERE recipient_repository_id=?1 AND recipient_kind='seat' AND recipient_role='orchestrator'`).get(repositoryId,relaunchActionId(''));
     if (counts === null) throw new Error('pm_mailbox_route_unreadable');
     return counts;
   }
-  private legacyPmPending(counts: Omit<PmMailboxRouteStatus,'state'>): boolean {
-    return counts.legacy_active > 0 || counts.legacy_queued > 0 || counts.legacy_acknowledged > 0;
-  }
   private hasLegacyPmRecipient(repositoryId: string): boolean {
-    return this.legacyPmPending(this.legacyPmCounts(repositoryId));
+    return legacyPmPending(this.legacyPmCounts(repositoryId));
   }
   /** This is the current durable route, not proof that a former native process stopped. */
   readPmMailboxRoute(scope: Pick<PmInputScope,'repository_id'|'repo_key'>): PmMailboxRouteStatus {
     const counts = this.legacyPmCounts(scope.repository_id);
     const current = this.pmInbox(scope.repository_id);
     const state = current !== null && current.repo_key !== scope.repo_key ? 'identity_mismatch'
-      : this.legacyPmPending(counts) ? 'legacy_reconciliation_pending'
+      : legacyPmPending(counts) ? 'legacy_reconciliation_pending'
       : current !== null ? 'logical_active' : 'logical_not_activated';
     return {...counts,state};
   }

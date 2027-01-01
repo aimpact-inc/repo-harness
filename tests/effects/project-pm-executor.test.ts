@@ -406,6 +406,37 @@ test.skipIf(process.platform === 'win32')('actual source observation loop admits
 });
 
 
+test.skipIf(process.platform === 'win32')('real legacy slot blocks both the project source cycle and typed Brain activation',async()=>{
+  const f=await fixture();
+  try{
+    f.world.body=pinNote(BOARD_TEXT,{on:'P14',text:'Ask two users.',when:'#12 merged'});
+    const slot={repository_id:f.scope.repository_id,thread_id:'orchestrator',role:'orchestrator' as const,
+      assignment_id:'retired-pm',session_id:'old-session',wake_id:'old-wake'};
+    f.store.writeSlot(slot);
+    let admissions=0,scans=0,starts=0,activationChecks=0;
+    const options={env:f.env,run_process:f.run,interval_ms:60_000,
+      activatePmInbox:async()=>{activationChecks++;return f.store.activatePmInbox(f.scope);},
+      hasPmNote:(scope:typeof f.scope,note:PmNoteInput)=>f.store.hasPmNote(scope,note),
+      acceptPmNote:async(registration:string,scope:typeof f.scope,note:PmNoteInput)=>{
+        expect(registration).toBe(f.registration);admissions++;
+        return f.store.acceptPmInput(scope,pmNoteRequestId(scope.repository_id,note),canonicalize(note),at);},
+      pmSources:{workers:()=>{scans++;return [];},verifyPrior:()=>false,admit:()=>false}};
+    const cycle=async()=>{const producer=startPmNoteWake(options);try{await producer.settled();}finally{await producer.close();}};
+    await cycle();
+    expect(activationChecks).toBe(1);expect(admissions).toBe(0);expect(scans).toBe(0);
+    const run=()=>f.executor(async brain=>{starts++;expect(brain.before_submit?.()).toBe(true);expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');return nativeDone;})(f.row,signal(),f.registration);
+    expect(await run()).toMatchObject({state:'deferred',reason:'pm_logical_inbox_unavailable',cleanup:'confirmed'});
+    expect(starts).toBe(0);expect(f.store.pmInbox(f.scope.repository_id)).toBeNull();
+    expect(f.store.listSlots()).toEqual([slot]);
+    // Clean control uses the existing synthetic slot deletion, never changes a live machine.
+    f.store.deleteSlot(slot.assignment_id,slot.session_id);
+    await cycle();
+    expect(activationChecks).toBe(2);expect(admissions).toBe(1);expect(scans).toBe(1);
+    expect(await run()).toMatchObject({state:'completed',cleanup:'confirmed'});
+    expect(starts).toBe(1);
+  }finally{f.close();}
+});
+
 test.skipIf(process.platform === 'win32')('existing project source cycle wakes after an in-flight binding or completed dispatch without adding another timer',async()=>{
   const f=await fixture();
   const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();

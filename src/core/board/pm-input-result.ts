@@ -177,16 +177,25 @@ export interface PmMailboxRouteStatus {
   readonly legacy_active: number;
   readonly legacy_queued: number;
   readonly legacy_acknowledged: number;
+  readonly legacy_slots: number;
+  readonly legacy_wakes: number;
+  readonly legacy_relaunches: number;
+}
+export function legacyPmPending(counts: Omit<PmMailboxRouteStatus,'state'>): boolean {
+  return counts.legacy_active > 0 || counts.legacy_queued > 0 || counts.legacy_acknowledged > 0
+    || counts.legacy_slots > 0 || counts.legacy_wakes > 0 || counts.legacy_relaunches > 0;
 }
 export function decodePmMailboxRouteStatus(value: unknown): PmMailboxRouteStatus | null {
-  if (!isRecord(value) || !keys(value, 'legacy_acknowledged,legacy_active,legacy_queued,state')
+  if (!isRecord(value) || !keys(value, 'legacy_acknowledged,legacy_active,legacy_queued,legacy_relaunches,legacy_slots,legacy_wakes,state')
     || !['logical_active','logical_not_activated','legacy_reconciliation_pending','identity_mismatch'].includes(value.state as string)) return null;
   const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-  if (!count(value.legacy_active) || !count(value.legacy_queued) || !count(value.legacy_acknowledged)) return null;
-  const legacy = value.legacy_active > 0 || value.legacy_queued > 0 || value.legacy_acknowledged > 0;
+  if (!count(value.legacy_active) || !count(value.legacy_queued) || !count(value.legacy_acknowledged)
+    || !count(value.legacy_slots) || !count(value.legacy_wakes) || !count(value.legacy_relaunches)) return null;
+  const counts = { legacy_active:value.legacy_active, legacy_queued:value.legacy_queued, legacy_acknowledged:value.legacy_acknowledged,
+    legacy_slots:value.legacy_slots,legacy_wakes:value.legacy_wakes,legacy_relaunches:value.legacy_relaunches };
+  const legacy = legacyPmPending(counts);
   if (value.state !== 'identity_mismatch' && (value.state === 'legacy_reconciliation_pending') !== legacy) return null;
-  return { state:value.state as PmMailboxRouteStatus['state'], legacy_active:value.legacy_active,
-    legacy_queued:value.legacy_queued, legacy_acknowledged:value.legacy_acknowledged };
+  return { state:value.state as PmMailboxRouteStatus['state'], ...counts };
 }
 /** Only existing mailbox registrations, not native execution or archived history. */
 export interface PmRegisteredWorkerDirectory {

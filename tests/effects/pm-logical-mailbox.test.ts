@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { authorizeMailboxOperation, decodePmMailInput, type MailboxSeatRole } from '../../src/core/board/mailbox';
-import { decodePmThreadView, type PmInputSettlement } from '../../src/core/board/pm-input-result';
+import { decodePmThreadView, type PmInputSettlement, type PmMailboxRouteStatus } from '../../src/core/board/pm-input-result';
 import { buildAskCommand } from '../../src/cli/commands/board/ask';
 import { sha256Hex } from '../../src/core/evidence/sha256';
 import { mailboxThreadRef } from '../../src/core/board/mailbox';
@@ -62,6 +62,48 @@ test('exact released 0.46 v1 schema migration preserves seat rows, other tables,
     expect(reopened.insertMessage({message_id:'m4',sender_assignment_id:'worker-a',sender_session_id:'worker-session',recipient:target,purpose:'report',body:'next',created_at:at}).seq).toBe(20);
     reopened.close();
   } finally { try {old.close();} catch {} rmSync(home,{recursive:true,force:true}); }
+});
+
+test('migrated replaced PM independently blocks activation on outstanding slot, wake or exact relaunch; clean records remain', () => {
+  const cases = [
+    {sql:"INSERT INTO execution_slots VALUES ('pm-a','pm-session','101','orchestrator','orchestrator','w1');",key:'legacy_slots'},
+    ...(['pending','sent','held','unavailable','closed'] as const).flatMap(state=>
+      (state==='closed'?['submitting','unknown']:['not_attempted']).map(submission=>({
+        sql:`INSERT INTO wakes VALUES ('w1','m1',1,'101','orchestrator','orchestrator','pm-a','pm-session','${state}','native',NULL,'${submission}',0,NULL,NULL,'${at}');`,key:'legacy_wakes'}))),
+    ...(['running','outcome_unknown'] as const).map(state=>({sql:`INSERT INTO business_actions VALUES ('relaunch:pm-a','${state}');`,key:'legacy_relaunches'})),
+    {sql:`INSERT INTO business_actions VALUES ('relaunch:pm-a','completed');
+      INSERT INTO wakes VALUES ('w1','m1',1,'101','orchestrator','orchestrator','pm-a','pm-session','closed','native',NULL,'submitted',0,NULL,NULL,'${at}');`,key:null}
+  ] as const;
+  for(const scenario of cases){
+    const home=mkdtempSync(join(tmpdir(),'rh-pm-legacy-route-')),path=join(home,'old.sqlite');
+    try{
+      const raw=new Database(path);
+      raw.exec(readFileSync(new URL('../fixtures/mailbox-v1.sql',import.meta.url),'utf8'));
+      raw.exec(`INSERT INTO assignments VALUES ('worker-a','101','issue:1','worker','worker-session','active','worker-key',NULL,NULL,NULL,'${at}');
+        INSERT INTO assignments VALUES ('pm-a','101','orchestrator','orchestrator','pm-session','replaced',NULL,NULL,NULL,NULL,'${at}');
+        INSERT INTO assignments VALUES ('pm-other','202','orchestrator','orchestrator','other-session','replaced',NULL,NULL,NULL,NULL,'${at}');
+        INSERT INTO messages VALUES (1,'m1','worker-a','worker-session','101','orchestrator','orchestrator','pm-a','pm-session','report','historical content','processed','${at}');
+        INSERT INTO execution_slots VALUES ('worker-a','worker-session','101','issue:1','worker','wk');
+        INSERT INTO execution_slots VALUES ('pm-other','other-session','202','orchestrator','orchestrator','other-w');
+        INSERT INTO wakes VALUES ('other','m1',1,'202','orchestrator','orchestrator','pm-other','other-session','pending','native',NULL,'unknown',0,NULL,NULL,'${at}');
+        INSERT INTO wakes VALUES ('worker-w','m1',1,'101','issue:1','worker','worker-a','worker-session','pending','native',NULL,'unknown',0,NULL,NULL,'${at}');
+        INSERT INTO business_actions VALUES ('relaunch:worker-a','running'),('relaunch:pm-other','running'),('relaunch:pm-a-unrelated','running'),('unrelated:pm-a','outcome_unknown');`);
+      raw.exec(scenario.sql);
+      const tables=['assignments','execution_slots','wakes','business_actions'];
+      const before=tables.map(table=>raw.query(`SELECT * FROM ${table}`).all());raw.close();
+      const store=new MailboxStore(path);
+      const expected:PmMailboxRouteStatus={state:scenario.key?'legacy_reconciliation_pending':'logical_not_activated',legacy_active:0,legacy_queued:0,legacy_acknowledged:0,
+        legacy_slots:0,legacy_wakes:0,legacy_relaunches:0,...(scenario.key?{[scenario.key]:1}:{})};
+      expect(decodePmThreadView(store.readPmThread(scope,null))?.mailbox_route).toEqual(expected);
+      expect(store.activatePmInbox(scope)).toBe(!scenario.key);
+      expect(store.activatePmInbox(scope)).toBe(!scenario.key);
+      expect(store.pmInbox(scope.repository_id)===null).toBe(Boolean(scenario.key));
+      expect(store.listAllMessages()).toMatchObject([{message_id:'m1',state:'processed',body:'historical content'}]);
+      store.close();
+      const after=new Database(path);
+      expect(tables.map(table=>after.query(`SELECT * FROM ${table}`).all())).toEqual(before);after.close();
+    }finally{rmSync(home,{recursive:true,force:true});}
+  }
 });
 
 test('unrecognized v1 messages table refuses atomically without dropping data', () => {
@@ -151,7 +193,7 @@ test('cancelled linked mail stays unread without automatic re-intake; explicit a
 test('logical route status counts exact old PM records without altering them or activating a route', () => {
   const store = new MailboxStore(':memory:');
   try {
-    const normal = {state:'logical_not_activated',legacy_active:0,legacy_queued:0,legacy_acknowledged:0} as const;
+    const normal = {state:'logical_not_activated',legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0} as const;
     expect(decodePmThreadView(store.readPmThread(scope,null))?.mailbox_route).toEqual(normal);
     expect(store.pmInbox(scope.repository_id)).toBeNull();
     const legacy=assignment(store,'orchestrator','orchestrator'), worker=assignment(store,'worker');
@@ -162,7 +204,7 @@ test('logical route status counts exact old PM records without altering them or 
     store.setMessageState('old-processed','processed');
     assignment(store,'orchestrator','orchestrator','202');
     const before = store.listAllMessages();
-    const status = {state:'legacy_reconciliation_pending',legacy_active:1,legacy_queued:1,legacy_acknowledged:1} as const;
+    const status = {state:'legacy_reconciliation_pending',legacy_active:1,legacy_queued:1,legacy_acknowledged:1,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0} as const;
     expect(decodePmThreadView(store.readPmThread(scope,null))?.mailbox_route).toEqual(status);
     expect(store.activatePmInbox(scope)).toBe(false);
     expect(store.pmInbox(scope.repository_id)).toBeNull();

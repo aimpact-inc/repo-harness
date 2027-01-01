@@ -51,8 +51,8 @@ const beforeSend=async(text:string)=>{
 };
 const names = ["board", "goal-accepted", "legacy-mail", "new-mail", ...Object.keys(reads)];
 const pms = new Map(names.map((name) => [name, fixturePm(live, name === "goal-accepted",
-  name === "legacy-mail" ? {state:"legacy_reconciliation_pending",legacy_active:1,legacy_queued:2,legacy_acknowledged:3}
-    : name === "new-mail" ? {state:"logical_not_activated",legacy_active:0,legacy_queued:0,legacy_acknowledged:0} : undefined,beforeSend)]));
+  name === "legacy-mail" ? {state:"legacy_reconciliation_pending",legacy_active:1,legacy_queued:2,legacy_acknowledged:3,legacy_slots:4,legacy_wakes:5,legacy_relaunches:6}
+    : name === "new-mail" ? {state:"logical_not_activated",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0} : undefined,beforeSend)]));
 const shown = signal("board");
 const entry = signal<string | null>(null);
 const mode = signal<"whiteboard"|"pm">("whiteboard");

@@ -363,7 +363,7 @@ export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => 
           <View testID="pm-mailbox-route" class="gap-1">
             <Text class={`text-xs ${route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch" ? "text-warning-text" : "text-muted-foreground"}`}>{t(`pm.mailbox.route.${route().state}`)}</Text>
             <If when={route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch"}>
-              <Text class="text-xs text-muted-foreground">{t("pm.mailbox.legacyCounts", { active: route().legacy_active, queued: route().legacy_queued, acknowledged: route().legacy_acknowledged })}</Text>
+              <Text class="text-xs text-muted-foreground">{t("pm.mailbox.legacyCounts", { active: route().legacy_active, queued: route().legacy_queued, acknowledged: route().legacy_acknowledged, slots: route().legacy_slots, wakes: route().legacy_wakes, relaunches: route().legacy_relaunches })}</Text>
               <Text class="text-xs text-muted-foreground">{t("pm.mailbox.manualReconciliation")}</Text>
             </If>
           </View>

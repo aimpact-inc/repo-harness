@@ -296,7 +296,7 @@ describe("Sidebar", () => {
       paths.push(path);
       const project=path.includes(FIRST)?"1":path.includes(SECOND)?"2":null;
       if(!project||!path.includes("/pm-chat/"))return undefined;
-      if(path.endsWith("/read")) return response({repository_id:project,pm_id:"pm",thread_id:"main",mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0},
+      if(path.endsWith("/read")) return response({repository_id:project,pm_id:"pm",thread_id:"main",mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0},
         registered_workers:{threads:project==="1"?[{thread_id:A,issue:42},{thread_id:B,issue:42}]:[],truncated:false}, entries:project==="1"?[report(1,A),report(2,B)]:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null});
       if(path.endsWith("/approvals"))return response([]);
       if(path.endsWith("/messages"))return response({protocol:1,kind:"operator_pm_chat_accepted",turn_id:requestId});

@@ -423,13 +423,15 @@ Verify independently that the exact legacy owning-machine process has exited;
 an empty mailbox or a changed seat configuration does not prove process
 reclamation. Configure the logical PM in the project's settings and observe the
 mailbox route. A `legacy_reconciliation_pending` route reports the active legacy
-assignment, queued messages or acknowledged-but-unprocessed messages. A
+assignments, queued or acknowledged-but-unprocessed messages, execution slots,
+unresolved wakes, and unresolved relaunch actions (including replaced legacy
+assignments). A
 `identity_mismatch` means the existing route belongs to a different registered
 checkout. Neither status is a successful transition.
 
 This build has no supported final retirement operation for a remaining active
 legacy orchestrator assignment. Stopping its process alone may leave that
-record active. If it or any unreconciled message remains, the existing project
+record active. If it or any unreconciled legacy record remains, the existing project
 cutover is blocked; retain the records and bring the exact status to the
 maintainer. Do not replace the old seat just to clear the record, edit the
 database, manufacture acknowledgements, or reinstall to erase it. There is no
