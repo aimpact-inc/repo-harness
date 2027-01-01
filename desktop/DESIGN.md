@@ -41,7 +41,7 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 |---|---|---|---|---|
 | `display` | display | `28` | `600`, `-0.02em` | Home greeting, one per page |
 | `title` | display | `18` | `600`, `-0.01em` | Drawer, dialog, panel and empty-state titles |
-| page title | display | `20` | `600` | Page heading under the breadcrumb |
+| page title | display | `20` | `600` | Page heading under the breadcrumb, always `PageHeader` |
 | `heading` | display | `15` | `600` | Card names, group titles, buttons |
 | `body` | sans | `14` | `400` / `500` | Row titles, controls, table cells, nav items |
 | `small` | sans | `13` | `400` | Segmented tabs, row detail, collapsible rows |
@@ -56,11 +56,12 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 - Window minimum size: `920 x 620` pt; default size: `1440 x 900` pt with macOS hidden title bar (`TitleBar` 44pt height clearing traffic lights).
 - Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Whiteboard and Architecture start collapsed; each scope's choice is kept on the device). From the top: the carrot mark and the `repo-harness` wordmark (Space Grotesk 700); six pages without groups (`Home`, `Progress`, `Architecture`, `Docs`, `Conversation`, `Environment`) as 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed; the chat list; and a footer with one status line, language and theme. The number of open owner waits is a `SidebarMenuBadge` on `Conversation`, because the owner answers there. `+` after the number says that a repository did not report.
 - Repository switch (`app/shell/OperatorHeader.tsx`, `RepositoryList.tsx`): the console's one repository switch is the repository name in the title bar. It opens a `Popover` with the list. Each row has the name and its state in words (`2 waiting`, `1 running`, `Idle`); a repository without a report has no words. The ones that wait on the owner come first. The list scrolls on its own, and from nine repositories on a search field takes the place of its heading. `+` opens the new project dialog. A press opens the repository on the page that shows, or on `Progress` from a page without a repository.
-- Chat list (`app/shell/ChatList.tsx`): the live seats, grouped by project. Each registered repository is one heading that opens and closes (`SidebarGroupTrigger`), in the registry order. The repository in the title bar opens when it changes; the others keep the owner's choice until the app closes. A closed project shows its state in words when it waits, is stuck or runs. In an open project the orchestrator comes first, then the workers that wait, run and idle. Each row has the issue and the state in words; two seats on one issue also show their terminal. A press opens that chat in its own repository. The list asks for no conversation grant, and only open projects are read. The collapsed rail does not show it.
+- Chat list (`app/shell/ChatList.tsx`): the live seats, grouped by project. Each registered repository is one heading that opens and closes (`SidebarGroupTrigger`), in the registry order. The repository in the title bar opens when it changes; the others keep the owner's choice until the app closes. A closed project shows its state in words when it waits, is stuck or runs. In an open project the orchestrator comes first, then the workers that wait, run and idle. Each row has the agent tile, the issue and the state in words. An idle chat shows no word, so the chats that wait, are stuck or run stand out; its accessible name still says it. Two seats on one issue also show their terminal. A press opens that chat in its own repository. The list asks for no conversation grant, and only open projects are read. The collapsed rail does not show it.
+- Code sidebar (`CodeRail` in `app/shell/ChatList.tsx`): two equal halves with a `hairline` rule between them, and each scrolls on its own. The top half lists every registered repository with its state in words, in the registry order; the shown one is selected, and a press shows its terminals. The bottom half, `Current tasks`, has the number of live chats of the shown repository and the same rows as the chat list. Idle chats fold into one group with their number, closed at first.
 - Footer status line: the first problem in words, or that all is well. A press opens the page that has the way out.
 - `Conversation` page. The sidebar label is `Conversation` in English and `对话` in Chinese. The `#chat` route is only for this view, and it replaces the `Pages` entry in the rail. A deliberate click on `Conversation` opens the conversation of the selected registered repository. A board room can open the conversation for its registered repository. A restored or typed `#chat` location by itself does not obtain a grant. The view offers a connect action where needed. When deregistration changes the selection implicitly, the old view closes and no different repository opens automatically.
 - `Open Pages` button. The `Open Pages` button in `Conversation` opens the existing `#pages` route. Existing `#pages/<name>` links remain valid.
-- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it. The sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line. Then comes the breadcrumb, aligned with the page's left edge while the rail is expanded: the repository switch and the page name. `Refresh` sits at the right.
+- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it. The sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line. Then comes the breadcrumb, aligned with the page's left edge while the rail is expanded: the repository switch and the page name. In Code the open terminals take the place of the breadcrumb, because its sidebar lists the repositories and marks the shown one. At the right are the pane arrangement (Code only), the `Bot` / `Code` switch and `Refresh`, an icon button with a tooltip.
 - Radii: `3px` (`xs`, micro tags), `5px` (`sm`, buttons/inputs), `8px` (`md`, nav rows/banners), `12px` (`lg`, cards/dialogs), `18px` (`xl`, hero containers), `full` (status dots/pills).
 
 ## 4. Components (`app/ui/`)
@@ -70,7 +71,10 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 - `Icon` takes a Lucide name and draws the Kubai line icon for it, tinted like the text beside it. An icon in a button, tab, toggle, menu row or sidebar row plays its motion while that control is hovered. The carrot mark is a brand image (`app/components/BrandMark`), not an icon.
 - Status never rests on color alone: an icon or dot sits beside its words.
 - Lists inside a card are rows separated by `hairline` rules, not nested bordered sub-cards.
-- Every screen reaches NSH Design through `app/ui`. A look the kit lacks becomes a kit variant first. `scripts/check-ui.mjs` strict-scans every string and template literal (including string literal types) in every `.ts`/`.tsx` source file under `app/` except the kit (`app/ui/`) and `*.d.ts` (screens, `app/App.tsx`, `app/theme/`, shared modules, fixtures, `app/test-entries/` and `*.test.*` included) for arbitrary `-[…]` / `[prop:value]` class tokens (a non-class literal that matches one requires a standalone `// check-ui-allow-arbitrary: <reason>` comment on the line immediately above it, covering that one literal only), scans screens for hex literals and `rgb()` colors, and fails a screen that imports `app/legacy-ui` or reaches it through the app modules it imports (the walk stops at the kit).
+- Every screen reaches NSH Design through `app/ui`. A look the kit lacks becomes a kit variant first. `scripts/check-ui.mjs` strict-scans every string and template literal (including string literal types) in every `.ts`/`.tsx` source file under `app/` except the kit (`app/ui/`) and `*.d.ts` (screens, `app/App.tsx`, `app/theme/`, shared modules, fixtures, `app/test-entries/` and `*.test.*` included) for arbitrary `-[…]` / `[prop:value]` class tokens (a non-class literal that matches one requires a standalone `// check-ui-allow-arbitrary: <reason>` comment on the line immediately above it, covering that one literal only), scans screens for hex literals and `rgb()` colors, and fails a screen that imports `app/legacy-ui` or reaches it through the app modules it imports (the walk stops at the kit). It also fails a screen that:
+  - writes a `Text` without a text color. NSH text does not inherit one, so it draws black in both appearances;
+  - builds its own segmented control. Use `Tabs` when the choice swaps a panel, and `SegmentedControl` for any other choice;
+  - writes its own page title. Use `PageHeader` (`app/components/PageHeader.tsx`).
 
 ## 5. Motion & Reduced Motion Policy
 
@@ -307,10 +311,32 @@ A switch at the start of the control row of the whiteboard page changes between 
 
 ## Terminal workspace
 
-In Code, the title bar holds the access state and three layout choices beside
-the mode switch. The project and process list starts at the top of the rail.
-Right-click a tab, terminal or process to operate on its pane. Closing a pane
-detaches its viewer. The process stays in the list. Mode changes keep the
-project selected and switch content immediately. DockArea owns tab dragging,
-the drop indicator and split-handle movement. No extra resize animation runs
-while a PTY is drawing. A detached or expired terminal clears immediately.
+In Code, the title bar holds three pane arrangements, drawn as the panes
+themselves, beside the mode switch. A `Read only` badge shows only when the
+terminals take no input. The rail has the repositories in its
+top half and the current tasks of the shown one in its bottom half.
+
+Panes are flat: one background, `hairline` rules and a `border` split handle.
+The title bar has one tab, with the agent tile and the issue, for each open
+terminal of the shown repository. With more than one pane, each pane has a
+`36pt` header with the terminal it shows, a zoom button and a menu with the
+actions of the pane; drag the header to move the terminal. A right click on a
+tab, header, terminal or chat opens the same actions. The terminal stands `8pt` from the edges.
+
+One terminal has the keyboard, and every mark shows the same one: its tab and its
+row in the chat list are selected, and its pane header has the accent line. A press on a chat, a tab, an
+arrangement or a pane action gives the keyboard to that terminal. While a pane is
+still on its way in, no other pane takes the keyboard. Chats without a visible
+pane are muted.
+
+Closing a pane detaches its viewer. The process stays in the list. Mode changes
+keep the project selected. A detached or expired terminal clears immediately.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Mode and pane arrangement | `SegmentedControl`: `motion.color` on the segment; the content swaps at once | `motion-reduce:transition-none` |
+| Keyboard moves to another pane | Instant: the tab, the accent line and the selected row change together | Identical |
+| Tab hover, press and selection | `SidebarMenuButton` `motion.color` on `bg-sidebar-accent`, as a row of the rail | `motion-reduce:transition-none` |
+| Pane actions menu | `DropdownMenu` `motion.popup` | `motion-reduce:transition-none` |
+| Zoom, split, merge, close | Instant. No resize animation runs while a PTY is drawing | Identical |
+| Tab drag, drop indicator, split handle | `DockArea` follows the pointer 1:1 | Identical |

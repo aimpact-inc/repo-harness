@@ -240,9 +240,9 @@ pub struct WorkerTerminalProps {
     /// The native service must also grant input for this repository.
     #[prop(default = false)]
     pub interactive: Prop<bool>,
-    /// Give the initial keyboard focus to the requested panel only.
-    #[prop(default = false)]
-    pub autofocus: Prop<bool>,
+    /// Takes the keyboard once live, and again on each new number; 0 leaves it.
+    #[prop(default = 0)]
+    pub focus_request: Prop<u32>,
     /// Registration in the displayed conversation.
     pub repository_id: Prop<SharedString>,
     /// Public thread reference.
@@ -311,9 +311,6 @@ pub fn WorkerTerminal(
                 for frame in update.frames {
                     if renderer.render(&api, frame) > 0 && !ready.get_untracked() {
                         ready.set(true);
-                        if interactive && props.autofocus.get_untracked() {
-                            api.focus();
-                        }
                         state.set(props.watching.get_untracked());
                     }
                 }
@@ -324,6 +321,16 @@ pub fn WorkerTerminal(
             api.reset();
         }
         state.set(props.ended.get_untracked());
+    });
+    effect(move || {
+        let wanted = props.focus_request.get() != 0;
+        if interactive
+            && wanted
+            && ready.get()
+            && let Some(api) = screen.api::<TerminalApi>()
+        {
+            api.focus();
+        }
     });
     view()
         .flex_1()

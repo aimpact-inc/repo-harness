@@ -1,9 +1,10 @@
 export const en = {
-  'code.terminals': 'Terminals',
   'code.open': 'Open in Code',
   'code.show': 'Open terminal',
   'code.splitRight': 'Split right',
   'code.splitDown': 'Split down',
+  'code.actions': 'Pane actions',
+  'code.layout': 'Pane layout',
   'code.zoom': 'Zoom pane',
   'code.restore': 'Restore panes',
   'code.mergeTabs': 'Merge into tabs',
@@ -13,7 +14,6 @@ export const en = {
   'code.rows': 'Stack',
   'code.empty': 'No verified terminal for this project.',
   'code.gone': 'This terminal is no longer available.',
-  'code.interactive': 'Interactive',
   'code.readOnly': 'Read only',
   'code.retry': 'Reconnect',
   'code.resize': 'Resize terminals',
@@ -139,11 +139,12 @@ export const en = {
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
-  'code.terminals': '终端',
   'code.open': '在 Code 中打开',
   'code.show': '打开终端',
   'code.splitRight': '向右分屏',
   'code.splitDown': '向下分屏',
+  'code.actions': '窗格操作',
+  'code.layout': '窗格布局',
   'code.zoom': '放大窗格',
   'code.restore': '还原窗格',
   'code.mergeTabs': '合并为标签页',
@@ -153,7 +154,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'code.rows': '上下分屏',
   'code.empty': '当前项目没有已核实的终端。',
   'code.gone': '这个终端已不可用。',
-  'code.interactive': '可交互',
   'code.readOnly': '只读',
   'code.retry': '重新连接',
   'code.resize': '调整终端大小',
