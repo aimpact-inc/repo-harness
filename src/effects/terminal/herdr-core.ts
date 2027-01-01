@@ -8,7 +8,8 @@ import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { isRemoteHcAddress } from '../../core/terminal/hc-address';
 import { withoutOsc7577Token } from './osc7577';
 import { HERDR_APP_LABEL, RH_LABEL, hasRepoHarnessLabel, isHcAddress, validateRepoHarnessLabels, type HcLabels } from './herdr-labels';
-import { runHcConnectRpc } from './herdr-connect';
+import { runHcConnectRpc, runHcConnectRpcAsync, type HcConnectRpcInput, type HcConnectRpcOutcome } from './herdr-connect';
+import { HERDR_MACHINE_STATES, type HerdrMachineState } from '../../core/terminal/herdr-machine-state';
 
 /**
  * herdr-core transport: typed `hc` CLI calls with `--json` and its event stream.
@@ -204,13 +205,14 @@ function hc(subcommand: string, args: readonly string[], options: HerdrCoreOptio
 
 /** One JSON-RPC 2.0 request over `hc connect` stdin/stdout; stays private beside `hc()` to keep repo-harness scope. */
 function hcConnect(method: string, params: Readonly<Record<string, unknown>>, options: HerdrCoreOptions): Record<string, unknown> {
-  const outcome = runHcConnectRpc({
-    env: environment('hc', options),
-    timeoutMs: timeoutOf(options),
-    maxBuffer: HERDR_CORE_MAX_OUTPUT_BYTES,
-    method,
-    params,
-  });
+  return connectResult(runHcConnectRpc(connectInput(method, params, options)));
+}
+
+function connectInput(method: string, params: Readonly<Record<string, unknown>>, options: HerdrCoreOptions): HcConnectRpcInput {
+  return { env: environment('hc', options), timeoutMs: timeoutOf(options), maxBuffer: HERDR_CORE_MAX_OUTPUT_BYTES, method, params };
+}
+
+function connectResult(outcome: HcConnectRpcOutcome): Record<string, unknown> {
   if (outcome.ok) return outcome.result;
   if (outcome.kind === 'spawn') throw spawnError('hc', outcome.error);
   if (outcome.kind === 'signal') throw new HerdrCoreError('hc', 'failed', undefined, undefined, `ended by ${outcome.signal}`);
@@ -778,4 +780,44 @@ export function hcReadCapacityObservation(
   }
 
   return { machines, workers, local_inventory_complete: localInventoryComplete };
+}
+
+/** One machine that this core has added, and the live repo-harness seats on it. */
+export interface HcMachine {
+  readonly name: string; readonly host: string; readonly state: HerdrMachineState; readonly version: string;
+  /** Since when it is not connected, ms since the epoch. */
+  readonly since_ms: number | null; readonly seats: number;
+}
+export interface HcMachines { readonly local_seats: number; readonly machines: readonly HcMachine[] }
+
+/** A machine name of hc. It has no space or shell character, so a printed command can hold it. */
+const HC_MACHINE_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/u;
+
+/**
+ * The machines of this core with the count of live seats on each, from one `hc connect` `terminal.list`. It leaves out
+ * the machines that the owner added as hidden, and never returns how a machine is reached: a custom command can hold a secret.
+ */
+export async function hcMachinesAsync(options: HerdrCoreOptions = {}): Promise<HcMachines> {
+  const list = connectResult(await runHcConnectRpcAsync(connectInput('terminal.list', { all: false }, options)));
+  if (!Array.isArray(list.terminals) || !Array.isArray(list.machines)) throw invalidResponse('terminal.list has no terminals or machines array');
+  const seats = new Map<string | null, number>();
+  for (const row of list.terminals) {
+    if (!isRecord(row) || !isString(row.address) || !isRecord(row.labels)) throw invalidResponse('terminal.list row is missing an address or labels');
+    if (row.state !== 'live' || row.labels[RH_LABEL.seat] === undefined || row.labels[RH_LABEL.service] !== undefined) continue;
+    const separator = row.address.indexOf('/');
+    const machine = separator === -1 ? null : row.address.slice(0, separator);
+    seats.set(machine, (seats.get(machine) ?? 0) + 1);
+  }
+  const machines = list.machines.flatMap((row: unknown): HcMachine[] => {
+    if (!isRecord(row) || !isString(row.name) || !HC_MACHINE_NAME.test(row.name) || !isString(row.host) || !isString(row.version)) {
+      throw invalidResponse('terminal.list machine is missing a valid name, host or version');
+    }
+    const where = `machine ${row.name}`;
+    const state = HERDR_MACHINE_STATES.find(known => known === row.state);
+    if (state === undefined) throw invalidResponse(`${where} has an invalid state`);
+    if (optional(row, 'temporary', (value): value is boolean => typeof value === 'boolean', where) === true) return [];
+    return [{ name: row.name, host: row.host, state, version: row.version,
+      since_ms: optional(row, 'since_ms', orNull(isMs), where) ?? null, seats: seats.get(row.name) ?? 0 }];
+  });
+  return { local_seats: seats.get(null) ?? 0, machines };
 }

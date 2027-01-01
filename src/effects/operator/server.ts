@@ -27,6 +27,7 @@ import { architectureRepairsWriteRoute, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERA
 import type { ArchitectureDocsHost, ArchitectureDocsHostOptions, ArchitectureDocsRuntimePort } from './architecture-docs-host';
 import { architectureDocsRunsWriteRoute, OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE } from './architecture-docs-route';
 import { OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
+import { OPERATOR_MACHINES_PATH, type MachinesReport } from '../../core/operator/machines';
 import { startBoardObserver, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
 import { startNotifyCollector, type NotifyCacheV1 } from './notify-collector';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -150,6 +151,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'settings_seats', method: 'GET', pattern: OPERATOR_SETTINGS_SEATS_PATH, write: false }),
   Object.freeze({ id: 'settings_seat_overrides', method: 'GET', pattern: OPERATOR_SETTINGS_SEAT_OVERRIDES_PATH, write: false }),
   Object.freeze({ id: 'quota', method: 'GET', pattern: OPERATOR_QUOTA_PATH, write: false }),
+  Object.freeze({ id: 'machines', method: 'GET', pattern: OPERATOR_MACHINES_PATH, write: false }),
   // It changes only the host config's `seats` section; running panes keep their launch arguments.
   Object.freeze({ id: 'settings_seats_write', method: 'POST', pattern: OPERATOR_SETTINGS_SEATS_ROUTE.source, write: true }),
   // Owner-authorized route overrides in `seat_overrides`; running panes keep their launch arguments.
@@ -214,6 +216,7 @@ export interface OperatorServerOptions {
   /** Keep heavy background collectors on-demand with leases and idle worker retirement (used by `operator serve`). */
   readonly on_demand_collectors?: boolean;
   readonly read_quota?: () => Promise<unknown>;
+  readonly read_machines?: () => Promise<MachinesReport>;
   /** The board, parents and seats GETs read only memory. Tests inject the cache reads or the observer ports; production starts the observer. */
   readonly board_cache?: BoardObserverReads;
   readonly board_observer?: BoardObserverOptions;

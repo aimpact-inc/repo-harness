@@ -1,47 +1,23 @@
 import { computed, signal, Text, View } from "nsh";
-import type { SetupCheck, SetupHostFacts, SetupSnapshotV3 } from "@rh/core/setup/types";
+import type { SetupCheck, SetupSnapshotV3 } from "@rh/core/setup/types";
 import { CommandLine } from "../../components/CommandLine";
-import { StatusMark } from "../../components/StatusMark";
-import { WorkerTile } from "../../components/WorkerTile";
 import { t } from "../../i18n";
 import {
-  Badge,
   Button,
   Card,
-  CardHeader,
   CardTitle,
+  Collapsible,
   Icon,
   Item,
   ItemActions,
   ItemContent,
   ItemDescription,
-  ItemMedia,
   ItemTitle,
   Separator,
-  type BadgeVariant,
 } from "../../ui";
 import { orderChecks } from "../setup/setup-api";
-import { CheckRow, hostSentenceText, type CheckRepair } from "../setup/SetupParts";
-import type { AgentsSettingsForm } from "../settings/settings-api";
-import { AgentSettings, HostRuntimeControls, installedRuntime } from "./AgentSettings";
-import {
-  HOST_FAMILY,
-  hostState,
-  isReminder,
-  type EnvironmentDetail,
-  type EnvironmentHostState,
-  type EnvironmentRow,
-} from "./environment-view";
-
-const RUNTIMES = { gridTemplateColumns: "repeat(auto-fit, minmax(15rem, 1fr))" } as const;
-
-const HOST_BADGE: Readonly<Record<EnvironmentHostState, BadgeVariant>> = {
-  ok: "success",
-  attention: "warning",
-  unused: "ghost",
-  missing: "ghost",
-  unknown: "ghost",
-};
+import { CheckRow, type CheckRepair } from "../setup/SetupParts";
+import { isReminder } from "./environment-view";
 
 /** One group of checks: the first `preview` rows, and a button for the rest. */
 function CheckCard(props: {
@@ -105,41 +81,32 @@ function Checks(props: { readonly setup: SetupSnapshotV3; readonly repair: Check
   );
 }
 
-function RuntimeCard(props: { readonly facts: SetupHostFacts; readonly agentsForm: AgentsSettingsForm }) {
-  const name = () => t(`setup.host.${props.facts.host}`);
-  const installed = () => installedRuntime(props.agentsForm, props.facts.host);
-  const state = () => hostState(props.facts, installed() !== null);
-  const version = () => props.facts.cli_version ?? installed()?.version ?? null;
-  const fact = (label: string, value: () => string) => (
-    <View class="flex-row gap-2">
-      <Text class="w-16 text-xs text-muted-foreground">{label}</Text>
-      <Text class="min-w-0 flex-1 text-xs text-foreground">{value()}</Text>
-    </View>
-  );
+/** Registry rows whose paths no longer exist, and the two `rh fleet prune` commands that remove them. */
+function StaleRegistrations(props: { readonly count: number }) {
+  const open = signal(false);
   return (
-    <Card size="sm" class="gap-3" testID={`env-runtime-${props.facts.host}`}>
-      <View class="flex-row items-center gap-2">
-        <WorkerTile family={HOST_FAMILY[props.facts.host]} label={name()} />
-        <View class="min-w-0 flex-1"><CardTitle>{name()}</CardTitle></View>
-        <View>
-          <Badge variant={HOST_BADGE[state()]}>{t(`console.env.host.${state()}`)}</Badge>
-        </View>
+    <Collapsible
+      open={open()}
+      class="gap-2"
+      trigger={
+        <Item testID="stale-registrations" size="sm" expanded={open()} onPress={() => open.set(!open())}>
+          <ItemContent class="gap-0.5">
+            <ItemTitle>{t("repositories.stale", { count: props.count })}</ItemTitle>
+            <ItemDescription class="text-xs">{t("repositories.staleReason")}</ItemDescription>
+          </ItemContent>
+          <ItemActions>
+            <Icon name={open() ? "chevron-down" : "chevron-right"} class="size-3.5 text-muted-foreground" />
+          </ItemActions>
+        </Item>
+      }
+    >
+      <View class="gap-2 px-4 pb-3">
+        <Text class="text-xs text-muted-foreground">{t("repositories.staleBody")}</Text>
+        <CommandLine command="rh fleet prune" />
+        <Text class="text-sm text-danger-text">{t("repositories.staleApply")}</Text>
+        <CommandLine command="rh fleet prune --apply --expected-revision <digest>" />
       </View>
-      <View class="flex-1 gap-1.5">
-        {fact(t("console.env.version"), () => version() ?? t("setup.unknown"))}
-        {fact(t("console.env.hooks"), () => (state() === "unused" ? t("console.env.hooks.none") : hostSentenceText(props.facts)))}
-      </View>
-      <HostRuntimeControls form={props.agentsForm} id={props.facts.host} />
-    </Card>
-  );
-}
-
-function RowText(props: { readonly row: EnvironmentRow }) {
-  return (
-    <ItemContent class="flex-row items-center gap-3">
-      <Text class="w-24 shrink-0 text-sm font-medium text-strong">{props.row.label}</Text>
-      <Text class="min-w-0 flex-1 text-sm text-foreground">{props.row.value}</Text>
-    </ItemContent>
+    </Collapsible>
   );
 }
 
@@ -147,125 +114,31 @@ export interface EnvironmentOverviewProps {
   /** The readable setup snapshot; null while the first check runs and after it failed. */
   readonly setup: SetupSnapshotV3 | null;
   readonly repair: CheckRepair;
-  readonly agentsForm: AgentsSettingsForm;
-  /** Null when the seat settings are not read. */
-  readonly seats: readonly EnvironmentRow[] | null;
-  readonly extras: readonly EnvironmentRow[];
-  /** The repository of the settings row and its registrations that no longer exist. */
-  readonly repositoryLabel: string | null;
+  /** Registry rows whose paths no longer exist. */
   readonly staleRegistrations: number;
-  readonly onOpen: (detail: EnvironmentDetail) => void;
   readonly onOpenTools?: () => void;
 }
 
 /**
- * The environment in one column: what to fix, the runtimes, the seats, then hooks and notifications. A row opens
- * its settings area. The size of the worktrees is not known here: `rh worktrees list` prints each size and the
- * `rh worktrees clean` command of its green worktrees.
+ * What needs work on this machine: what to fix, the reminders, then what to clean up. The size of the worktrees is not
+ * known here: `rh worktrees list` prints each size and the `rh worktrees clean` command of its green worktrees.
  */
 export function EnvironmentOverview(props: EnvironmentOverviewProps) {
   return (
-    <View testID="environment-overview" class="gap-5">
+    <View testID="environment-overview" class="gap-4">
       <If when={props.setup}>{(setup) => <Checks setup={setup()} repair={props.repair} onOpenTools={props.onOpenTools} />}</If>
-
-      <View class="gap-3">
-        <View class="gap-1">
-          <Text role="header" accessibilityLevel={2} class="text-base font-semibold text-strong">
-            {t("console.env.runtimes")}
-          </Text>
-          <Text class="text-xs text-muted-foreground">{t("console.env.runtimesUnread")}</Text>
+      <Card class="gap-0 overflow-hidden p-0" testID="reclaimable-space">
+        <View class="gap-2 px-4 py-3">
+          <Text class="text-sm font-medium text-strong">{t("environment.reclaimableSpace")}</Text>
+          <Text class="text-xs text-muted-foreground">{t("console.env.reclaimHint")}</Text>
+          <CommandLine command="rh worktrees list" />
         </View>
-        <If when={props.setup}>
-          {(setup) => (
-            <View class="grid gap-3" style={RUNTIMES}>
-              <Each of={setup().hosts} key={(facts) => facts.host}>
-                {(facts) => <RuntimeCard facts={facts()} agentsForm={props.agentsForm} />}
-              </Each>
-            </View>
-          )}
+        <If when={props.staleRegistrations > 0}>
+          <View>
+            <Separator />
+            <StaleRegistrations count={props.staleRegistrations} />
+          </View>
         </If>
-        <AgentSettings form={props.agentsForm} hostRows={props.setup?.hosts.map((facts) => facts.host) ?? []} />
-      </View>
-
-      <Card size="sm" class="gap-2" testID="env-seats">
-        <CardHeader
-          action={
-            <Button testID="environment-open-seats" size="sm" variant="outline" onPress={() => props.onOpen("seats")}>
-              {t("console.env.change")}
-            </Button>
-          }
-        >
-          <CardTitle>{t("console.env.seats")}</CardTitle>
-        </CardHeader>
-        <If when={props.seats} else={<Text class="text-sm text-muted-foreground">{t("console.env.notRead")}</Text>}>
-          {(rows) => (
-            <View>
-              <Each of={rows()} key={(row) => row.id}>
-                {(row) => (
-                  <View>
-                    <Separator />
-                    <Item size="sm" class="px-0 py-2"><RowText row={row()} /></Item>
-                  </View>
-                )}
-              </Each>
-            </View>
-          )}
-        </If>
-      </Card>
-
-      <Card size="sm" class="gap-2" testID="env-extras">
-        <CardTitle>{t("console.env.extras")}</CardTitle>
-        <View>
-          <Each of={props.extras} key={(row) => row.id}>
-            {(row) => (
-              <View>
-                <Separator />
-                <Item
-                  testID={`environment-open-${row().id}`}
-                  size="sm"
-                  class="px-1 py-2"
-                  accessibilityLabel={`${row().label}, ${row().value}`}
-                  onPress={() => props.onOpen(row().detail)}
-                >
-                  <StatusMark tone={row().tone ?? "muted"} />
-                  <RowText row={row()} />
-                  <ItemActions>
-                    <Icon name="chevron-right" class="size-3.5 text-muted-foreground" />
-                  </ItemActions>
-                </Item>
-              </View>
-            )}
-          </Each>
-        </View>
-      </Card>
-
-      <Item
-        testID="environment-open-repository"
-        variant="outline"
-        class="bg-card"
-        onPress={() => props.onOpen("repository")}
-      >
-        <ItemMedia variant="icon">
-          <Icon name="folder-git-2" class="size-4 text-muted-foreground" />
-        </ItemMedia>
-        <ItemContent class="gap-0.5">
-          <ItemTitle>{t("environment.repository")}</ItemTitle>
-          <ItemDescription class="text-xs">
-            {[
-              props.repositoryLabel,
-              props.staleRegistrations > 0 ? t("repositories.stale", { count: props.staleRegistrations }) : null,
-            ].filter(Boolean).join(" · ")}
-          </ItemDescription>
-        </ItemContent>
-        <ItemActions>
-          <Icon name="chevron-right" class="size-3.5 text-muted-foreground" />
-        </ItemActions>
-      </Item>
-
-      <Card size="sm" class="gap-2" testID="reclaimable-space">
-        <CardTitle>{t("environment.reclaimableSpace")}</CardTitle>
-        <Text class="text-sm text-muted-foreground">{t("console.env.reclaimHint")}</Text>
-        <CommandLine command="rh worktrees list" />
       </Card>
     </View>
   );

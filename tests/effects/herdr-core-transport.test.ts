@@ -14,7 +14,7 @@ import {
 } from '../../src/effects/terminal/herdr-board-ports';
 import {
   HerdrCoreError, hcEvents, hcGet, hcKill, hcKillAsync, hcLabel, hcList, hcListAsync, hcListTerminals,
-  hcRead, hcReadCapacityObservation, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcSendAsync, hcServerStatusAsync, hcWait, type HcStreamItem,
+  hcRead, hcMachinesAsync, hcReadCapacityObservation, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcSendAsync, hcServerStatusAsync, hcWait, type HcStreamItem,
 } from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
@@ -2122,4 +2122,39 @@ posixTest('events: snapshot, heartbeat, missed and event; close resolves, and a 
   const consumerError = new Error('consumer failed');
   const throwing = hcEvents(RH_NOTIFY_LABELS, () => { throw consumerError; }, { env: fake('stream', lines).env });
   expect(await throwing.done.then(() => null, (error: unknown) => error)).toBe(consumerError);
+});
+
+posixTest('machines: one terminal.list gives the state and the seats of each machine, and no way to reach it', async () => {
+  const row = { target: 'ssh -i /secret/key user@box', via: true, id: 'c-2', version: '0.1.23' };
+  const seat = { [RH_LABEL.seat]: 'worker-sol' };
+  const list = {
+    hidden_finished: 0,
+    terminals: [
+      { address: 't1', state: 'live', labels: seat },
+      { address: 't2', state: 'live', labels: {} },
+      { address: 't3', state: 'live', labels: { ...seat, [RH_LABEL.service]: 'attention' } },
+      { address: 'mini/t1', state: 'live', labels: seat },
+      { address: 'mini/t2', state: 'finished', labels: seat },
+    ],
+    machines: [
+      { ...row, name: 'mini', host: 'mac-mini', state: 'connected' },
+      { ...row, name: 'box', host: 'build-box', state: 'unreachable', since_ms: 5, why: 'ssh: no route' },
+      { ...row, name: 'sandbox', host: 'tmp', state: 'connected', temporary: true },
+    ],
+  };
+  const reply = (result: unknown) => ({ jsonrpc: '2.0', id: 1, result });
+  const ok = fake('ok', reply(list));
+  expect(await hcMachinesAsync({ env: ok.env })).toEqual({ local_seats: 1, machines: [
+    { name: 'mini', host: 'mac-mini', state: 'connected', version: '0.1.23', since_ms: null, seats: 1 },
+    { name: 'box', host: 'build-box', state: 'unreachable', version: '0.1.23', since_ms: 5, seats: 0 },
+  ] });
+  expect(ok.argv()).toEqual(['connect']);
+  // The page prints the name inside a command.
+  for (const change of [{ name: 'box; rm' }, { state: 'asleep' }]) {
+    const invalid = fake('ok', reply({ ...list, machines: [{ ...list.machines[0], ...change }] }));
+    expect((await asyncFailure(() => hcMachinesAsync({ env: invalid.env }))).reason).toBe('invalid_response');
+  }
+  expect((await asyncFailure(() => hcMachinesAsync({ env: fake('hc-error').env }))).kind).toBe('not_found');
+  expect((await asyncFailure(() => hcMachinesAsync({ env: fake('hang').env, timeoutMs: 200 }))).reason).toBe('timeout');
+  expect((await asyncFailure(() => hcMachinesAsync({ env: { PATH: '/nonexistent' } }))).reason).toBe('missing');
 });

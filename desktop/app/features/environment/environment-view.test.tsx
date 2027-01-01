@@ -1,10 +1,9 @@
 import { environmentFixedChecks } from "@rh/core/operator/environment-chat";
 import { describe, expect, test } from "nsh/test";
-import type { SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupCheck, SetupHostFacts } from "@rh/core/setup/types";
 import { translate } from "../../i18n";
-import { environmentHeadline, extraRows, hostState, seatRows } from "./environment-view";
+import { environmentHeadline, hostState, notifyState } from "./environment-view";
 
 const NONE: ReadonlySet<string> = new Set();
 const check = (id: string, status: SetupCheck["status"]): SetupCheck => ({ id, status, title: id, detail: "", command: null });
@@ -43,33 +42,12 @@ describe("Environment overview values", () => {
     expect(hostState(claude({ adapter_check: null }))).toBe("unknown");
   });
 
-  test("a seat row shows the temporary route, and the worker row counts the seats and names an empty tier", () => {
-    const seat = (runtime: string, model: string | null) => ({ runtime, model, effort: "high" });
-    const routing = Object.fromEntries(["deep", "normal", "fast", "frontend"].map((task) => [task, [{ seat: "worker-opus-high", priority: 1 }]]));
-    const rows = (workers: object, lists: object) => seatRows({
-      config: { orchestrator: seat("claude", "opus"), gatekeeper: null, workers, routing: lists },
-    } as unknown as SeatsSettingsV1, { orchestrator: { runtime: "codex", model: "astra", effort: null } }).map((row) => row.value);
-    const workers = { "worker-opus-high": seat("claude", "opus"), "worker-astra-high": seat("codex", "gpt-6.3-astra") };
-    const none = translate("en", "console.env.seat.none");
-    expect(rows(workers, routing)).toEqual(["Codex · astra", translate("en", "console.env.seat.workers", { count: 2 }), none]);
-    expect(rows(workers, { ...routing, fast: [] })[1]).toBe(
-      translate("en", "console.env.seat.workersMissing", { count: 2, tiers: translate("en", "seats.routing.fast") }),
-    );
-    expect(rows({}, { deep: [], normal: [], fast: [], frontend: [] })[1]).toBe(none);
-  });
-
   test("a paused relay is not a missing one", () => {
-    const rows = (reason: string) => extraRows(null, {
+    const state = (reason: string) => notifyState({
       kind: "ready", refreshFailed: false,
-      snapshot: {
-        notify: { state: "unavailable", reason },
-      } as unknown as BotAccessSnapshotV1,
-    }).filter((row) => row.id === "notify").map((row) => [row.tone, row.value]);
-    expect(rows("relay_stopped")).toEqual([
-      ["warning", translate("en", "console.env.notify.paused")],
-    ]);
-    expect(rows("notify_session_missing")).toEqual([
-      ["muted", translate("en", "console.env.notify.off")],
-    ]);
+      snapshot: { notify: { state: "unavailable", reason } } as unknown as BotAccessSnapshotV1,
+    });
+    expect(state("relay_stopped")).toEqual({ tone: "warning", value: translate("en", "console.env.notify.paused") });
+    expect(state("notify_session_missing")).toEqual({ tone: "muted", value: translate("en", "console.env.notify.off") });
   });
 });

@@ -153,6 +153,7 @@ describe('operator structural write boundary', () => {
       'settings_seats',
       'settings_seat_overrides',
       'quota',
+      'machines',
       'settings_seats_write',
       'settings_seat_overrides_write',
       'settings_seat_overrides_revoke',

@@ -1,15 +1,15 @@
-import { effect, signal, Text, View } from "nsh";
+import { effect, signal } from "nsh";
 import { PROJECT_USERS, type ProjectProfileState, type ProjectUsers } from "@rh/core/workflow/project-profile";
 import { fetchProjectProfile, writeProjectProfile } from "../../api/reads";
 import { settingRefusalText } from "../../api/refusal-text";
+import { SettingRow } from "../../components/SettingRow";
 import { SegmentedButtons } from "../../components/SegmentedButtons";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { Alert, AlertDescription, AlertTitle, Badge, Card, CardHeader, CardTitle } from "../../ui";
+import { Alert, AlertDescription, AlertTitle, Badge, Card } from "../../ui";
 
 export interface ProjectProfileControlProps {
   readonly origin: string | null;
   readonly repositoryId: string;
-  readonly repositoryLabel: string;
   readonly refreshTick: number;
   readonly initialProfile?: ProjectProfileState;
 }
@@ -70,15 +70,28 @@ export function ProjectProfileControl(props: ProjectProfileControlProps) {
     const current = state();
     return current?.status === "set" ? current : null;
   };
+  const hint = () => {
+    const profile = saved()?.profile;
+    return profile
+      ? `${t(`projectProfile.rule.${profile.users}`)} ${t("projectProfile.confirmed", { date: profile.confirmed_on })}`
+      : null;
+  };
   return (
     <Card testID="project-profile-card" size="sm">
-      <CardHeader class="flex-row items-center justify-between gap-3">
-        <View class="flex-1 min-w-0">
-          <CardTitle>{t("projectProfile.title")}</CardTitle>
-        </View>
-        <Badge variant="outline">{props.repositoryLabel}</Badge>
-      </CardHeader>
-      <View class="flex-row flex-wrap items-center gap-3">
+      <SettingRow
+        title={t("projectProfile.title")}
+        hint={hint()}
+        mark={
+          <>
+            <If when={state()?.status === "unset"}>
+              <Badge variant="secondary">{t("language.option.unset")}</Badge>
+            </If>
+            <If when={saved()?.due}>
+              <Badge variant="warning">{t("projectProfile.due")}</Badge>
+            </If>
+          </>
+        }
+      >
         <SegmentedButtons
           testID="project-profile"
           accessibilityLabel={t("projectProfile.title")}
@@ -89,20 +102,7 @@ export function ProjectProfileControl(props: ProjectProfileControlProps) {
             if (users !== null) void choose(users);
           }}
         />
-        <If when={state()?.status === "unset"}>
-          <Badge variant="secondary" class="self-center">{t("language.option.unset")}</Badge>
-        </If>
-        <If when={saved()?.due}>
-          <Badge variant="warning" class="self-center">{t("projectProfile.due")}</Badge>
-        </If>
-      </View>
-      <If when={saved()}>
-        {(current) => (
-          <Text class="text-sm text-muted-foreground">
-            {`${t(`projectProfile.rule.${current().profile.users}`)} ${t("projectProfile.confirmed", { date: current().profile.confirmed_on })}`}
-          </Text>
-        )}
-      </If>
+      </SettingRow>
       <If when={state()?.status === "invalid"}>
         <Alert variant="warning">
           <AlertTitle>{t("projectProfile.invalid")}</AlertTitle>
