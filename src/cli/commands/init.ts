@@ -35,7 +35,7 @@ import { readSkillSurfaceCatalog } from "../../effects/skill-catalog";
 import { assertArchitecturePolicySelection, hostPathReplacementRefused, withHostConfigTransaction } from "../installer/install-profile";
 import { runProcess as runBoundedProcess } from "../../effects/process-runner";
 import { validateRepoAdoptionTarget } from "../repo-adoption/target";
-import { runAdoptionApply, runAdoptionPlan } from "./adoption-plan";
+import { runAdoptionApply, runAdoptionPlan, type AdoptionApplyReport } from "./adoption-plan";
 import type { AdoptionMode } from "../../core/adoption/modes";
 
 /**
@@ -106,6 +106,16 @@ function runProcess(command: string, args: string[], cwd: string, env?: NodeJS.P
 
 function withStepName(step: InitStep, name: string, detail?: string): InitStep {
   return { ...step, step: name, detail: detail ?? step.detail };
+}
+
+/** Why the apply failed: a refused plan, each failed operation, or a refused registration. */
+function adoptionFailure(report: AdoptionApplyReport | undefined): string {
+  if (!report) return "";
+  return [
+    ...(report.errors ?? []).map((error) => error.message),
+    ...(report.apply?.results ?? []).filter((result) => result.status === "failed").map((result) => result.error ?? result.id),
+    ...(report.registration?.registered === false && report.registration.reason ? [report.registration.reason] : []),
+  ].join("\n");
 }
 
 function renderStep(step: InitStep): string[] {
@@ -299,6 +309,7 @@ export function runInit(
     status: adoption.exitCode === 0 ? "ok" : "failed",
     detail: repoRoot,
     stdout: adoption.output,
+    ...(adoption.exitCode === 0 ? {} : { stderr: adoptionFailure(adoptionApply?.report) || adoption.output.trim() }),
   };
   steps.push(migrate);
 

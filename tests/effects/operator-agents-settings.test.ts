@@ -192,6 +192,37 @@ describe('repository setup route', () => {
     expect(repositories).toEqual([{ repository_id: id, display_name: 'plain', access_mode: 'read_only' }]);
   });
 
+  test('POST reports the cause of a failed setup, and a retry runs the failed check again', async () => {
+    const h = await startHarness();
+    const home = canonicalRepoPath(h.home);
+    const blocked = join(home, 'blocked');
+    mkdirSync(blocked);
+    git(blocked, 'init', '-q');
+    writeFileSync(join(blocked, '.ai'), 'a file');
+    const early = await setup(h, blocked);
+    expect([early.status, early.body.error.code]).toEqual([422, 'repository_setup_failed']);
+    expect(early.body.error.message).toContain('.ai/harness/policy.json');
+
+    // A detached checkout without a remote names no review base, so the adoption plan is refused.
+    const detached = join(home, 'detached');
+    mkdirSync(detached);
+    git(detached, 'init', '-q');
+    git(detached, 'commit', '-q', '--allow-empty', '-m', 'first');
+    git(detached, 'checkout', '-q', '--detach');
+    const refused = await setup(h, detached);
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.message).not.toBe(detached);
+    expect(refused.body.error.message).toMatch(/base|branch/iu);
+
+    // A folder whose policy file is present, but whose setup cannot finish, is not reported as set up.
+    const partial = join(home, 'partial');
+    mkdirSync(partial);
+    git(partial, 'init', '-q');
+    expect((await setup(h, partial)).status).toBe(200);
+    writeFileSync(join(partial, '.ai', 'harness', 'policy.json'), '{ damaged');
+    for (let attempt = 0; attempt < 2; attempt++) expect((await setup(h, partial)).status).toBe(422);
+  });
+
   test('POST refuses a linked worktree before it writes, and reports why the home folder fails', async () => {
     const h = await startHarness();
     const home = canonicalRepoPath(h.home);

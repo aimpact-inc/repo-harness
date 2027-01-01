@@ -72,13 +72,12 @@ export function repositoryOpenWriteRoute(env: NodeJS.ProcessEnv | undefined, reg
   };
 }
 
-/** The reason in the JSON report of `rh init`. */
-function setupFailure(stdout: string | undefined): string {
-  try {
-    const { steps } = JSON.parse(stdout ?? '') as { steps: readonly { status: string; detail?: string; stderr?: string }[] };
-    const failed = steps.find(step => step.status === 'failed');
-    return failed?.stderr?.trim() || failed?.detail || 'rh init failed.';
-  } catch { return 'rh init failed without a report.'; }
+/** The reason in the JSON report of `rh init`, or its error text when it stopped before the report. */
+function setupFailure(stdout = '', stderr = ''): string {
+  if (stdout.trim() === '') return stderr.trim() || 'rh init failed without a report.';
+  const { steps } = JSON.parse(stdout) as { steps: readonly { status: string; detail?: string; stdout?: string; stderr?: string }[] };
+  const failed = steps.find(step => step.status === 'failed');
+  return failed?.stderr?.trim() || failed?.stdout?.trim() || failed?.detail || 'rh init failed.';
 }
 
 /** Runs `rh init` in the folder that the user confirmed, then registers it. */
@@ -90,11 +89,9 @@ export function repositorySetupWriteRoute(env: NodeJS.ProcessEnv | undefined, re
       return {
         operation: 'repository_setup', target: 'repository_registry', input: { path },
         execute: async () => {
-          const existing = register(path, env);
-          if (existing !== null) {
-            registered(existing);
-            return { status: 200, body: { repository_id: existing } };
-          }
+          // It refuses a damaged registry and an invalid folder before the setup. A folder with a policy file still
+          // runs the setup: an earlier attempt can have failed after it wrote that file, and `rh init` can run again.
+          register(path, env);
           const root = canonicalRepoPath(path);
           // The registry refuses a linked worktree only after the setup, so this check must come before any write.
           const rejection = repoHarnessCheckoutRejection(root, env);
@@ -105,7 +102,7 @@ export function repositorySetupWriteRoute(env: NodeJS.ProcessEnv | undefined, re
           });
           if (!result.ok && result.code !== 'failed') throw new Error(`rh init ended with ${result.code}`);
           if (!result.ok) {
-            return { status: 422, body: operatorWriteError('repository_setup_failed', setupFailure(result.stdout),
+            return { status: 422, body: operatorWriteError('repository_setup_failed', setupFailure(result.stdout, result.stderr),
               'Correct the cause, then set up the folder again.') as unknown as JsonValue };
           }
           const id = register(root, env);
