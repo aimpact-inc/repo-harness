@@ -23,10 +23,10 @@ import {
 } from '../../../core/board/seats-dispatch/seat-overrides';
 import {
   AgySeatSettingsError, DEFAULT_SEATS_CONFIG, SEAT_RUNTIMES, SEAT_SCAFFOLD_SUB_AGENTS,
-  agyEffortValid, allSeatIds, changedSeatFields, decodeSeatsConfig, getSeatConfig, isRoleSeatId,
+  agyEffortValid, allSeatIds, changedSeatFields, decodeSeatsConfig, getSeatConfig, isRoleSeatId, isCurrentRoleSeatId, isCurrentSeatId, currentSeatsConfig,
   retiredSeatModelField, seatConfigField, seatHostId, seatModelShapeValid, seatRequiresEnabledHost, seatTakesFleet, seatsConfigInvalidMessage, withSeatConfig, workerSeatIds,
   type AgyCatalogModel, type RoleSeatId, type SeatConfigV1, type SeatId, type SeatModelV1, type SeatRoutingV1, type SeatRuntime,
-  type SeatsConfigV1, type SeatsRangesV1, type SeatsSettingsResultV1,
+  type SeatsConfigV1, type CurrentSeatsConfigV1, type SeatsRangesV1, type SeatsSettingsResultV1,
 } from '../../../core/board/seats-settings';
 import { isRetiredSeatModel } from '../../../core/board/seat-model-ids';
 import { SeatsConfigMigrationRequiredError } from '../../../core/board/seats-dispatch/seats-settings-migration';
@@ -127,6 +127,12 @@ function decodeSeatsSection(value: unknown, forEditing = false): SeatsConfigV1 {
     if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError) throw new SeatsConfigurationError(error.code, error.message);
     throw new SeatsConfigurationError('config_invalid', seatsConfigInvalidMessage(error));
   }
+}
+
+/** Active edits never retire historical control grants or convert them into PM grants. */
+function preserveHistoricalOverrides(value: unknown, current: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const raw = isRecord(value) ? value : {};
+  return { ...current, ...Object.fromEntries(Object.entries(raw).filter(([id]) => id === 'orchestrator' || id === 'council' || id === 'planner')) };
 }
 
 function decodeSeatOverridesForEditing(value: unknown): SeatOverridesV1 {
@@ -546,7 +552,7 @@ if (import.meta.main) {
 
 function assertNoActiveOverrideCleared(next: SeatsConfigV1, overrides: SeatOverridesV1): void {
   const blocked = (Object.keys(overrides) as RoleSeatId[]).find(
-    id => getSeatConfig(next, id) === null && overrides[id] !== undefined && overrides[id]?.active !== false,
+    id => isCurrentRoleSeatId(id) && getSeatConfig(next, id) === null && overrides[id] !== undefined && overrides[id]?.active !== false,
   );
   if (blocked !== undefined) {
     throw new SeatsConfigurationError('seat_override_active', `Revoke the active owner override on ${blocked} before turning the seat off.`);
@@ -615,35 +621,39 @@ function selectPoolSettings(selection: SeatPoolSelectionRequest, current: SeatsC
 
 /** Replaces the `seats` section or selects one owner-whitelisted route through the same revision-checked writer. */
 export async function applySeatsSettings(
-  request: { readonly expected_revision: string } & ({ readonly seats: SeatsConfigV1 } | { readonly selection: SeatPoolSelectionRequest }),
+  request: { readonly expected_revision: string } & ({ readonly seats: CurrentSeatsConfigV1 } | { readonly selection: SeatPoolSelectionRequest }),
   env: NodeJS.ProcessEnv = process.env,
   options: ApplySeatsSettingsOptions = {},
 ): Promise<SeatsSettingsResultV1> {
   const requireCatalog = new Set<SeatId>(options.require_catalog_models ?? []);
   try {
     const selection = 'selection' in request ? request.selection : undefined;
+    if ((options.edit_seat !== undefined && !isCurrentSeatId(options.edit_seat)) || (selection !== undefined && !isCurrentRoleSeatId(selection.seat))) {
+      throw new SeatsConfigurationError('seat_not_found', 'Retired control seats cannot be edited or selected. Use the project PM Bot.');
+    }
+    const snapshot = readGlobalConfiguration(env);
+    if (snapshot.revision !== request.expected_revision) throw new SeatsConfigurationError('revision_conflict', 'The configuration file changed since it was last read.');
+    const stored = decodeSeatsSection(snapshot.config.seats, true);
     const current = selection === undefined ? undefined : readSeatsConfiguration(env);
     const pool = selection === undefined ? undefined : selectPoolSettings(selection, current!, options.platform ?? process.platform, hasInheritedZaiKey(env));
-    const requested = 'seats' in request ? request.seats : pool!.seats;
-    const retired = retiredSeatModelField(requested);
-    if (retired !== null) throw new SeatsConfigurationError('seat_model_retired', `The model at ${retired} is retired. Choose another model.`);
-    // Pre-lock reads (agy catalog, live terminals) run only when the expected revision matches so a stale revision
-    // fails fast with revision_conflict and never triggers external probes unnecessarily.
-    const seatIds = allSeatIds(requested);
-    const snapshot = readGlobalConfiguration(env);
-    const stored = snapshot.revision === request.expected_revision ? decodeSeatsSection(snapshot.config.seats, true) : null;
-    if (stored !== null && selection === undefined) {
-      for (const id of workerSeatIds(stored).filter(id => getSeatConfig(requested, id) === null)) {
-        const live = (options.live_seat_terminals ?? (seat => liveSeatTerminals(seat, env)))(id);
-        if (live.length > 0) {
-          throw new SeatsConfigurationError(
-            'seat_in_use',
-            `Cannot remove ${id}: live terminal(s) still use it (${live.join(', ')}). Close them first.`,
-          );
-        }
+    const active = 'seats' in request ? request.seats : pool!.seats;
+    // CLI callers may still carry the historical stored fields. They are never an active write.
+    for (const id of ['orchestrator', 'council'] as const) {
+      if (Object.hasOwn(active, id) && JSON.stringify((active as Partial<SeatsConfigV1>)[id]) !== JSON.stringify(stored[id])) {
+        throw new SeatsConfigurationError('seat_not_found', 'Retired control seats cannot be edited. Use the project PM Bot.');
       }
     }
-    const agyChecks = stored === null ? [] : seatIds.flatMap((id) => {
+    const requested: SeatsConfigV1 = { ...active, orchestrator: stored.orchestrator, council: stored.council };
+    const retired = retiredSeatModelField(requested);
+    if (retired !== null) throw new SeatsConfigurationError('seat_model_retired', `The model at ${retired} is retired. Choose another model.`);
+    const seatIds = allSeatIds(requested);
+    if (selection === undefined) {
+      for (const id of workerSeatIds(stored).filter(id => getSeatConfig(requested, id) === null)) {
+        const live = (options.live_seat_terminals ?? (seat => liveSeatTerminals(seat, env)))(id);
+        if (live.length > 0) throw new SeatsConfigurationError('seat_in_use', `Cannot remove ${id}: live terminal(s) still use it (${live.join(', ')}). Close them first.`);
+      }
+    }
+    const agyChecks = seatIds.flatMap((id) => {
       const seat = getSeatConfig(requested, id);
       if (!agyEffortChanged(getSeatConfig(stored, id), seat)) return [];
       if (requireCatalog.has(id) && !seatModelInCatalog(id, seat)) return [];
@@ -659,13 +669,8 @@ export async function applySeatsSettings(
       } else {
         for (const id of options.edit_seat === undefined ? options.check_seats ?? seatIds : [options.edit_seat]) {
           const seat = getSeatConfig(requested, id);
-          const prior = getSeatConfig(previous, id);
-          // Retired control seats remain exact historical settings. An unrelated active-seat
-          // update must not require their disabled host to be re-enabled. A deliberate edit
-          // is still subject to the same validation, as is every current Worker/Review seat.
-          const unchangedRetired = (id === 'orchestrator' || id === 'council') && options.edit_seat === undefined
-            && (prior === null || seat === null ? prior === seat : changedSeatFields(prior, seat).length === 0);
-          if (!unchangedRetired && seat !== null) checkSeat(id, seat, enabled, requireCatalog.has(id));
+          if (!isCurrentSeatId(id)) throw new SeatsConfigurationError('seat_not_found', 'Retired control seats cannot be edited.');
+          if (seat !== null) checkSeat(id, seat, enabled, requireCatalog.has(id));
         }
       }
       if (catalog !== null) for (const { id, seat } of agyChecks) checkAgyEffort(id, seat, catalog);
@@ -696,11 +701,16 @@ export async function applySeatsSettings(
     }
     const result = mutateGlobalConfiguration(env, (config) => {
       const { next, changed, overrides } = prepareWrite(config);
+      const raw = isRecord(config.seats) ? config.seats : {};
+      const persisted = { ...currentSeatsConfig(next),
+        ...(Object.hasOwn(raw, 'orchestrator') ? { orchestrator: raw.orchestrator } : {}),
+        ...(Object.hasOwn(raw, 'council') ? { council: raw.council } : {}),
+        ...(Object.hasOwn(raw, 'planner') ? { planner: raw.planner } : {}) };
       if (pool !== undefined && selection !== undefined) {
         selection.audit(pool.previous, pool.next);
-        return { config: { ...config, seats: next, ...(pool.overrides === current?.pool_overrides ? {} : { seat_overrides: overrides }) }, value: changed };
+        return { config: { ...config, seats: persisted, ...(pool.overrides === current?.pool_overrides ? {} : { seat_overrides: preserveHistoricalOverrides(config.seat_overrides, overrides) }) }, value: changed };
       }
-      return { config: { ...config, seats: next }, value: changed };
+      return { config: { ...config, seats: persisted }, value: changed };
     }, { expectedRevision: request.expected_revision, ...(selection === undefined ? {} : { render: renderJsonObjectUpdate }) });
     return { config_revision: result.revision, changed_keys: result.value };
   } catch (error) {
@@ -712,8 +722,8 @@ export async function applySeatsSettings(
 }
 
 function validateOverrideRouteInput(request: SeatOverrideSetRequestV1): void {
-  if (!isRoleSeatId(request.seat)) {
-    throw new SeatsConfigurationError('config_invalid', 'The seat_overrides seat is not valid.');
+  if (!isCurrentRoleSeatId(request.seat)) {
+    throw new SeatsConfigurationError('seat_not_found', 'The retired or unknown seat has no current override.');
   }
   if (!(SEAT_RUNTIMES as readonly string[]).includes(request.runtime)) {
     throw new SeatsConfigurationError(
@@ -780,7 +790,7 @@ export async function applySeatOverride(
       };
       const nextOverrides = decodeSeatOverridesForEditing({ ...currentOverrides, [request.seat]: override });
       decodeEffectiveSeatsWithBase({ ...config, seat_overrides: nextOverrides }, base);
-      return { config: { ...config, seat_overrides: nextOverrides }, value: override.authorized_at };
+      return { config: { ...config, seat_overrides: preserveHistoricalOverrides(config.seat_overrides, nextOverrides) }, value: override.authorized_at };
     }, { expectedRevision: request.expected_revision, render: renderJsonObjectUpdate });
     return decodeSeatOverrideResult({
       config_revision: result.revision,
@@ -801,8 +811,8 @@ export function revokeSeatOverride(
   request: SeatOverrideRevokeRequestV1,
   env: NodeJS.ProcessEnv = process.env,
 ): SeatOverrideResultV1 {
-  if (!isRoleSeatId(request.seat)) {
-    throw new SeatsConfigurationError('config_invalid', 'The seat_overrides seat is not valid.');
+  if (!isCurrentRoleSeatId(request.seat)) {
+    throw new SeatsConfigurationError('seat_not_found', 'The retired or unknown seat has no current override.');
   }
   if (request.owner_approved !== true) {
     throw new SeatsConfigurationError('owner_approval_required', 'Explicit owner approval is required to revoke a seat route override.');
@@ -814,7 +824,7 @@ export function revokeSeatOverride(
       if (currentOverrides[request.seat] === undefined) {
         throw new SeatsConfigurationError('seat_override_not_found', `No active owner override exists for the ${request.seat} seat.`);
       }
-      const remainingEntries = Object.entries(currentOverrides).filter(([id]) => id !== request.seat);
+      const remainingEntries = Object.entries(preserveHistoricalOverrides(config.seat_overrides, Object.fromEntries(Object.entries(currentOverrides).filter(([id]) => id !== request.seat))));
       if (remainingEntries.length === 0) {
         const { seat_overrides: _removed, ...rest } = config;
         return { config: rest, value: true };

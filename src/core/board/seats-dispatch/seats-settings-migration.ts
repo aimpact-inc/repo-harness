@@ -3,7 +3,7 @@
 import { isRecord } from '../../evidence/is-record';
 import { modelFamily } from '../../review/model-family';
 import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX, PI_GOOGLE_AI_ULTRA_PROVIDER } from '../google-ai-ultra-models';
-import { EFFORT_LEVELS, ASTRA_MODEL, PI_ASTRA_MODEL, RETIRED_SEAT_MODELS } from '../seat-model-ids';
+import { EFFORT_LEVELS, RETIRED_SEAT_MODELS } from '../seat-model-ids';
 import { workerSeatId } from '../worker-seat-id';
 import type { RouteEntryV1, SeatConfigV1, SeatsConfigV1 } from '../seats-settings';
 
@@ -74,6 +74,7 @@ export const requireCurrentRoute: ReplaceRoute = (model, field) => {
 export const RETIRED_SEAT_FLEET_ROLES = Object.freeze(['deep-worker', 'fast-worker', 'gatekeeper', 'root-cause-prover'] as const);
 
 export const isWorkerKey = (id: string): boolean => id === 'worker' || id.startsWith('worker-');
+export const isHistoricalControlSeat = (id: string): boolean => id === 'orchestrator' || id === 'council' || id === 'planner';
 const isReviewKey = (id: string): boolean => id === 'reviewer' || id.startsWith('gatekeeper');
 
 /** A sub-agent that a stored seat can still name and that its seat can no longer call. */
@@ -95,10 +96,10 @@ const RETIRED_ROUTES = Object.freeze({
 } as const satisfies Record<string, readonly typeof RETIRED_WORKER_IDS[number][]>);
 type RetiredRoute = keyof typeof RETIRED_ROUTES;
 const TIER_SOURCES = { deep: ['important_deep', 'simple_deep'], normal: ['important_fast'], fast: ['simple_fast'], frontend: ['frontend'] } as const satisfies Record<string, readonly RetiredRoute[]>;
-const RETIRED_SEAT_RENAMES = { planner: 'council', 'worker-important': 'worker-opus', 'worker-important-fast': 'worker-neon' } as const;
+const RETIRED_SEAT_RENAMES = { 'worker-important': 'worker-opus', 'worker-important-fast': 'worker-neon' } as const;
 const RETIRED_ROUTING_KEYS = ['codex_hyper_at_or_above_remaining', 'agy_saving_below_remaining'] as const;
 /** The keys that a stored section can hold and a current one cannot. */
-export const RETIRED_SECTION_KEYS: readonly string[] = [...RETIRED_WORKER_IDS, ...Object.keys(RETIRED_SEAT_RENAMES), 'custom', 'gatekeeper-deep', 'advisor'];
+export const RETIRED_SECTION_KEYS: readonly string[] = [...RETIRED_WORKER_IDS, ...Object.keys(RETIRED_SEAT_RENAMES), 'planner', 'custom', 'gatekeeper-deep', 'advisor'];
 
 const refuse = (field: string): never => { throw new Error(`seats_config_invalid: ${field}`); };
 
@@ -133,17 +134,8 @@ function replaceSeatRoute(seat: Record<string, unknown>, field: string, replace:
   return model === seat.model ? seat : { ...seat, model };
 }
 
-/** The orchestrator seat cannot run Astra, so a retired model there gets the default route. */
-function replaceOrchestratorRoute(seat: Record<string, unknown>, field: string, replace: ReplaceRoute, note: NoteChange, { runtime, model, effort }: SeatConfigV1): Record<string, unknown> {
-  if (typeof seat.model !== 'string' || !RETIRED_SEAT_MODELS.has(seat.model)) return replaceSeatRoute(seat, field, replace);
-  const next = { ...seat, runtime, model: replace(seat.model, `${field}.model`, model), effort };
-  if (seat.runtime !== runtime) note(`${field}.runtime: ${seat.runtime} is now ${runtime}.`);
-  if (seat.effort !== effort) note(`${field}.effort: ${seat.effort ?? 'the model default'} is now ${effort ?? 'the model default'}.`);
-  return next;
-}
-
-function replaceRoutes(section: Record<string, unknown>, replace: ReplaceRoute, note: NoteChange, defaults: SeatsConfigV1): Record<string, unknown> {
-  let next = mapSectionSeats(section, (seat, id, field) => id === 'orchestrator' ? replaceOrchestratorRoute(seat, field, replace, note, defaults.orchestrator) : replaceSeatRoute(seat, field, replace));
+function replaceRoutes(section: Record<string, unknown>, replace: ReplaceRoute, defaults: SeatsConfigV1): Record<string, unknown> {
+  let next = mapSectionSeats(section, (seat, id, field) => isHistoricalControlSeat(id) ? seat : replaceSeatRoute(seat, field, replace));
   if (isRecord(next.pi_sub_agent_models)) {
     const entries = Object.entries(next.pi_sub_agent_models);
     const mapped = entries.map(([role, model]) => [role, typeof model !== 'string' || model === RETIRED_AGY_PI_PROVIDER ? model
@@ -166,23 +158,13 @@ function replaceRoutes(section: Record<string, unknown>, replace: ReplaceRoute, 
   return next;
 }
 
-/** The council model of a stored `planner` seat, which could run a model that the council does not have. */
-function councilSeat(planner: unknown): unknown {
-  if (planner === null) return null;
-  if (!isRecord(planner)) return refuse('seats.planner');
-  const models: Readonly<Record<string, readonly string[]>> = { claude: ['fable'], pi: [PI_GOOGLE_AI_ULTRA_MODELS.carbon, PI_ASTRA_MODEL], agy: ['gemini-4-carbon-high'], codex: [ASTRA_MODEL] };
-  const allowed = models[String(planner.runtime)] ?? refuse('seats.planner.runtime');
-  if (planner.model !== null && typeof planner.model !== 'string') return refuse('seats.planner.model');
-  return planner.model !== null && allowed.includes(planner.model) ? planner : { ...planner, model: allowed[0]! };
-}
-
 function renameRetiredSeats(section: Record<string, unknown>): Record<string, unknown> {
   if (!['advisor', 'gatekeeper-deep', ...Object.keys(RETIRED_SEAT_RENAMES)].some(id => Object.hasOwn(section, id))) return section;
   const { advisor: _advisor, 'gatekeeper-deep': _gatekeeperDeep, ...next } = section;
   for (const [id, current] of Object.entries(RETIRED_SEAT_RENAMES)) {
     if (!Object.hasOwn(next, id)) continue;
     if (Object.hasOwn(next, current)) refuse(`seats.${id}`);
-    next[current] = id === 'planner' ? councilSeat(next[id]) : next[id];
+    next[current] = next[id];
     delete next[id];
   }
   return next;
@@ -264,7 +246,7 @@ function migrateWorkers(section: Record<string, unknown>, overrides: Record<stri
   const routes = Object.fromEntries(Object.entries(RETIRED_ROUTES).map(([task, fallback]) => {
     const list = Object.keys(RETIRED_ROUTES).some(key => Object.hasOwn(routing, key)) ? routing[task] : fallback.filter(id => ids.has(id));
     if (!Array.isArray(list)) return refuse(`seats.routing.${task}`);
-    return [task, list.map(id => ids.get(String(Object.hasOwn(stored, id) || !Object.hasOwn(RETIRED_SEAT_RENAMES, id) ? id : RETIRED_SEAT_RENAMES[id as 'planner'])) ?? refuse(`seats.routing.${task}`))];
+    return [task, list.map(id => ids.get(String(Object.hasOwn(stored, id) || !Object.hasOwn(RETIRED_SEAT_RENAMES, id) ? id : RETIRED_SEAT_RENAMES[id as keyof typeof RETIRED_SEAT_RENAMES])) ?? refuse(`seats.routing.${task}`))];
   })) as Record<RetiredRoute, string[]>;
   // The retired ranking used a GLM seat only after every other seat of its list. The priority keeps that order.
   const isLast = (id: string): boolean => typeof workers[id]!.model === 'string' && modelFamily(workers[id]!.model as string) === 'zhipu';
@@ -310,11 +292,12 @@ function renameReplacedWorkers(section: Record<string, unknown>, stored: Record<
  * caller must decode it before use. A role seat that the section does not name gets its default.
  */
 export function migrateStoredSeats(stored: Record<string, unknown>, overrides: Record<string, unknown>, defaults: SeatsConfigV1, replace: ReplaceRoute, note: NoteChange = () => {}): { section: Record<string, unknown>; renames: readonly WorkerSeatRename[] } {
-  const { section: renamed, renames } = renameReplacedWorkers(replaceRoutes(stored, replace, note, defaults), stored, note);
+  const { section: renamed, renames } = renameReplacedWorkers(replaceRoutes(stored, replace, defaults), stored, note);
   const routed = renameRetiredSeats(renamed);
-  const cleaned = mapSectionSeats(routed, (seat, id) => Array.isArray(seat.fleet) && seat.fleet.some(role => isRetiredFleetRole(id, role))
+  const cleaned = mapSectionSeats(routed, (seat, id) => !isHistoricalControlSeat(id) && Array.isArray(seat.fleet) && seat.fleet.some(role => isRetiredFleetRole(id, role))
     ? { ...seat, fleet: seat.fleet.filter(role => !isRetiredFleetRole(id, role)) } : seat);
-  const { workers: _workers, routing: _routing, orchestrator: _orchestrator, ...roles } = defaults;
+  const { workers: _workers, routing: _routing, orchestrator: _orchestrator, council: _council, ...currentRoles } = defaults;
+  const roles = currentRoles;
   const complete = Object.keys(roles).every(id => Object.hasOwn(cleaned, id)) ? cleaned : { ...roles, ...cleaned };
   const workerOverrides = Object.fromEntries(Object.entries(overrides).filter(([id]) => isWorkerKey(id))
     .map(([id, override]) => [id, isRecord(override) ? replaceSeatRoute(override, `seat_overrides.${id}`, replace) : override]));
@@ -331,7 +314,7 @@ export function hasRetiredOverrideNote(override: unknown): override is Record<st
 export function migrateStoredOverrides(overrides: Record<string, unknown>, replace: ReplaceRoute): Record<string, unknown> {
   const kept = Object.entries(overrides).filter(([id]) => id !== 'advisor' && !isWorkerKey(id));
   const next = kept.map(([id, override]) => {
-    if (!isRecord(override)) return [id, override] as const;
+    if (isHistoricalControlSeat(id) || !isRecord(override)) return [id, override] as const;
     const { instruction, ...route } = override;
     return [id, replaceSeatRoute(instruction === undefined ? override : route, `seat_overrides.${id}`, replace)] as const;
   });

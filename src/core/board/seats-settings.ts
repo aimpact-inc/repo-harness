@@ -14,6 +14,7 @@ import {
   isRetiredGeminiPiProvider,
   migrateStoredSeats,
   isRetiredFleetRole,
+  isHistoricalControlSeat,
   requireCurrentRoute,
   RETIRED_SECTION_KEYS,
   SeatsConfigMigrationBlockedError,
@@ -27,9 +28,16 @@ export type RoutingClass = typeof ROUTING_CLASSES[number];
 /** The seats with a fixed role. A worker seat has a derived id instead; see `workerSeatId`. */
 export const ROLE_SEAT_IDS = ['orchestrator', 'council', 'gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const;
 export type RoleSeatId = typeof ROLE_SEAT_IDS[number];
+/** Only these roles participate in current configuration, routing and operator settings. */
+export const CURRENT_ROLE_SEAT_IDS = ['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const;
+export type CurrentRoleSeatId = typeof CURRENT_ROLE_SEAT_IDS[number];
+export const isCurrentRoleSeatId = (id: string): id is CurrentRoleSeatId => (CURRENT_ROLE_SEAT_IDS as readonly string[]).includes(id);
+
 export const WORKER_SEAT_ID = /^worker-[a-z0-9][a-z0-9-]{0,87}$/u;
 export type WorkerSeatId = `worker-${string}`;
 export type SeatId = RoleSeatId | WorkerSeatId;
+export type CurrentSeatId = CurrentRoleSeatId | WorkerSeatId;
+export const isCurrentSeatId = (id: string): id is CurrentSeatId => isCurrentRoleSeatId(id) || isWorkerSeat(id);
 /** Retired role IDs remain readable in historical configuration, but cannot launch. The fallback launches as gatekeeper. */
 export const LAUNCH_ROLE_SEAT_IDS = ['gatekeeper','gatekeeper-light','reviewer'] as const;
 export type LaunchSeatId = typeof LAUNCH_ROLE_SEAT_IDS[number] | WorkerSeatId;
@@ -177,23 +185,36 @@ export type SeatsConfigV1 = { readonly [seat in Exclude<RoleSeatId, OptionalSeat
   readonly pi_sub_agent_models?: PiSubAgentModels;
 };
 
+export type CurrentSeatsConfigV1 = Omit<SeatsConfigV1, 'orchestrator' | 'council'>;
+
+/** The only current settings projection. Historical values stay on disk until explicit cutover. */
+export function currentSeatsConfig(seats: SeatsConfigV1): CurrentSeatsConfigV1 {
+  const { orchestrator: _orchestrator, council: _council, ...current } = seats;
+  return current;
+}
+
 export function workerSeatIds(seats: Pick<SeatsConfigV1, 'workers'>): readonly WorkerSeatId[] {
   return (Object.keys(seats.workers) as WorkerSeatId[]).sort();
 }
 
-export function allSeatIds(seats: Pick<SeatsConfigV1, 'workers'>): readonly SeatId[] {
-  return [...ROLE_SEAT_IDS, ...workerSeatIds(seats)];
+export function allSeatIds(seats: Pick<SeatsConfigV1, 'workers'>): readonly CurrentSeatId[] {
+  return [...CURRENT_ROLE_SEAT_IDS, ...workerSeatIds(seats)];
 }
 
+export function getSeatConfig<Id extends Exclude<CurrentRoleSeatId, OptionalSeatId>>(seats: CurrentSeatsConfigV1, id: Id): SeatConfigV1;
+export function getSeatConfig(seats: CurrentSeatsConfigV1, id: CurrentSeatId): SeatConfigV1 | null;
 export function getSeatConfig<Id extends Exclude<RoleSeatId, OptionalSeatId>>(seats: SeatsConfigV1, id: Id): SeatConfigV1;
 export function getSeatConfig(seats: SeatsConfigV1, id: SeatId): SeatConfigV1 | null;
-export function getSeatConfig(seats: SeatsConfigV1, id: SeatId): SeatConfigV1 | null {
-  if (isRoleSeatId(id)) return seats[id];
+export function getSeatConfig(seats: CurrentSeatsConfigV1 | SeatsConfigV1, id: SeatId): SeatConfigV1 | null {
+  if (isCurrentRoleSeatId(id)) return seats[id];
+  if (isRoleSeatId(id)) return (seats as Partial<SeatsConfigV1>)[id] ?? null;
   return Object.hasOwn(seats.workers, id) ? seats.workers[id]! : null;
 }
 
 /** The same section with this seat. A null worker seat leaves the map. */
-export function withSeatConfig(seats: SeatsConfigV1, id: SeatId, seat: SeatConfigV1 | null): SeatsConfigV1 {
+export function withSeatConfig<S extends CurrentSeatsConfigV1>(seats: S, id: CurrentSeatId, seat: SeatConfigV1 | null): S;
+export function withSeatConfig(seats: SeatsConfigV1, id: SeatId, seat: SeatConfigV1 | null): SeatsConfigV1;
+export function withSeatConfig(seats: CurrentSeatsConfigV1 | SeatsConfigV1, id: SeatId, seat: SeatConfigV1 | null): CurrentSeatsConfigV1 {
   if (isRoleSeatId(id)) return { ...seats, [id]: seat };
   const { [id]: _previous, ...others } = seats.workers;
   return { ...seats, workers: seat === null ? others : { ...others, [id]: seat } };
@@ -389,7 +410,7 @@ export interface SeatsRangesV1 {
   /** The agy catalog with each model's effort menu, or null when Antigravity is off or its catalog cannot be read. */
   readonly agy_models: readonly AgyCatalogModel[] | null;
   readonly roles: readonly SeatRoleV1[];
-  readonly seats: { readonly [seat in RoleSeatId]: SeatRangeV1 };
+  readonly seats: { readonly [seat in CurrentRoleSeatId]: SeatRangeV1 };
   /** The range of each worker seat. */
   readonly worker: SeatRangeV1;
 }
@@ -398,9 +419,9 @@ export interface SeatsRangesV1 {
 export interface SeatsSettingsV1 {
   readonly protocol: 1;
   readonly kind: 'operator_seats_settings';
-  readonly config: SeatsConfigV1 & { readonly revision: string };
+  readonly config: CurrentSeatsConfigV1 & { readonly revision: string };
   /** The section an absent `seats` key reads as; the form shows it as the recommendation. */
-  readonly defaults: SeatsConfigV1;
+  readonly defaults: CurrentSeatsConfigV1;
   readonly ranges: SeatsRangesV1;
   readonly model_pool?: SeatPoolCacheV1;
 }
@@ -408,7 +429,7 @@ export interface SeatsSettingsV1 {
 /** POST /api/v1/settings/seats without `request_id`. `seats` replaces the whole section. */
 export interface SeatsSettingsRequestV1 {
   readonly expected_revision: string;
-  readonly seats: SeatsConfigV1;
+  readonly seats: CurrentSeatsConfigV1;
 }
 
 /** POST success. `changed_keys` names the seat fields whose value changed, such as `seats.worker.fleet`. */
@@ -572,6 +593,8 @@ function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsReques
 
 const REQUIRED_SECTION_KEYS = [...ROLE_SEAT_IDS, 'workers', 'routing'];
 const SECTION_KEYS = [...REQUIRED_SECTION_KEYS, 'pi_sub_agent_models'];
+const CURRENT_REQUIRED_SECTION_KEYS = [...CURRENT_ROLE_SEAT_IDS, 'workers', 'routing'];
+const CURRENT_SECTION_KEYS = [...CURRENT_REQUIRED_SECTION_KEYS, 'pi_sub_agent_models'];
 
 function decodePiSubAgentModels(value: unknown, code: string, forEditing: boolean): PiSubAgentModels {
   const record = object(value, SEAT_SCAFFOLD_SUB_AGENTS, code, []);
@@ -633,9 +656,9 @@ function decodeRouting(value: unknown, code: string, workers: Readonly<Record<st
     unavailable_pi_providers: ascending(record.unavailable_pi_providers, (value): value is string => isPiProvider(value) && !isRetiredGeminiPiProvider(value), code) };
 }
 
-function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSettingsRequest = false, forEditing = false): SeatsConfigV1 {
-  const roles = Object.fromEntries(ROLE_SEAT_IDS.map(id => [id, isOptionalSeat(id) && record[id] === null ? null
-    : decodeSeat(id, record[id], code, fromSettingsRequest, forEditing)])) as Pick<SeatsConfigV1, RoleSeatId>;
+function decodeCurrentSeatsRecord(record: Record<string, unknown>, code: string, fromSettingsRequest = false, forEditing = false): CurrentSeatsConfigV1 {
+  const roles = Object.fromEntries(CURRENT_ROLE_SEAT_IDS.map(id => [id, isOptionalSeat(id) && record[id] === null ? null
+    : decodeSeat(id, record[id], code, fromSettingsRequest, forEditing)])) as Pick<CurrentSeatsConfigV1, CurrentRoleSeatId>;
   const workers = decodeWorkers(record.workers, code, fromSettingsRequest, forEditing);
   const routing = decodeRouting(record.routing, code, workers);
   if (!fromSettingsRequest && routing.low_quota_explorer.model === null) invalid(code);
@@ -643,8 +666,19 @@ function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSe
   return { ...roles, workers, routing, ...(piModels === undefined || Object.keys(piModels).length === 0 ? {} : { pi_sub_agent_models: piModels }) };
 }
 
-function decodeSeats(value: unknown, code: string): SeatsConfigV1 {
-  return decodeSeatsRecord(object(value, SECTION_KEYS, code, REQUIRED_SECTION_KEYS), code);
+/** Read the active configuration independently of retired control values. Their raw records are
+ * preserved by settings and update until the Owner/PM explicitly archives them. */
+function decodeSeatsRecord(record: Record<string, unknown>, code: string, forEditing = false): SeatsConfigV1 {
+  const active = Object.fromEntries(Object.entries(record).filter(([id]) => !isHistoricalControlSeat(id)));
+  // Historical typed readers can still inspect a valid stored seat. Invalid historical records
+  // remain available verbatim in the underlying config, never as a selectable route.
+  const retiredSeat = (id: 'orchestrator' | 'council') => {
+    if (record[id] === undefined || record[id] === null) return DEFAULT_SEATS_CONFIG[id];
+    try { return decodeSeat(id, record[id], code, false, forEditing); }
+    catch { return DEFAULT_SEATS_CONFIG[id]; }
+  };
+  return { ...decodeCurrentSeatsRecord(object(active, CURRENT_SECTION_KEYS, code, CURRENT_REQUIRED_SECTION_KEYS), code, false, forEditing),
+    orchestrator: retiredSeat('orchestrator') ?? DEFAULT_SEATS_CONFIG.orchestrator, council: retiredSeat('council') };
 }
 
 /** Find a retired model in a section submitted for save. */
@@ -660,7 +694,7 @@ export function retiredSeatModelField(seats: SeatsConfigV1): string | null {
 export function decodeSeatsConfig(value: unknown, forEditing = false): SeatsConfigV1 {
   if (value === undefined) return DEFAULT_SEATS_CONFIG;
   const code = 'seats_config_invalid';
-  const stored = object(value, [...SECTION_KEYS, ...RETIRED_SECTION_KEYS], code, ['orchestrator']);
+  const stored = object(value, [...SECTION_KEYS, ...RETIRED_SECTION_KEYS], code, []);
   let section: Record<string, unknown>;
   try {
     ({ section } = migrateStoredSeats(stored, {}, DEFAULT_SEATS_CONFIG, requireCurrentRoute));
@@ -669,7 +703,7 @@ export function decodeSeatsConfig(value: unknown, forEditing = false): SeatsConf
     if (error instanceof Error && error.message.startsWith(`${code}: `)) invalid(code, error.message.slice(code.length + 2));
     throw error;
   }
-  const seats = decodeSeatsRecord(object(section, SECTION_KEYS, code, REQUIRED_SECTION_KEYS), code, false, forEditing);
+  const seats = decodeSeatsRecord(section, code, forEditing);
   if (section !== stored) throw new SeatsConfigMigrationRequiredError();
   return seats;
 }
@@ -698,7 +732,7 @@ function decodeRanges(value: unknown, code: string): SeatsRangesV1 {
     if (!isRole(role.name) || typeof role.writable !== 'boolean') invalid(code);
     return { name: role.name, writable: role.writable };
   });
-  const seats = object(record.seats, ROLE_SEAT_IDS, code);
+  const seats = object(record.seats, CURRENT_ROLE_SEAT_IDS, code);
   const seat = (value: unknown): SeatRangeV1 => {
     const range = object(value, ['models', 'fleet', 'tools'], code);
     if (!Array.isArray(range.models) || !Array.isArray(range.fleet) || !Array.isArray(range.tools)) invalid(code);
@@ -716,7 +750,7 @@ function decodeRanges(value: unknown, code: string): SeatsRangesV1 {
     efforts: record.efforts.map(effort => text(effort, code)),
     agy_models: record.agy_models === null ? null : decodeAgyModels(record.agy_models, code),
     roles,
-    seats: Object.fromEntries(ROLE_SEAT_IDS.map(id => [id, seat(seats[id])])) as SeatsRangesV1['seats'],
+    seats: Object.fromEntries(CURRENT_ROLE_SEAT_IDS.map(id => [id, seat(seats[id])])) as SeatsRangesV1['seats'],
     worker: seat(record.worker),
   };
 }
@@ -725,13 +759,13 @@ export function decodeSeatsSettings(value: unknown): SeatsSettingsV1 {
   const code = 'seats_settings_invalid';
   const record = object(value, ['protocol', 'kind', 'config', 'defaults', 'ranges'], code);
   if (record.protocol !== 1 || record.kind !== 'operator_seats_settings') invalid(code);
-  const config = object(record.config, ['revision', ...SECTION_KEYS], code, ['revision', ...REQUIRED_SECTION_KEYS]);
+  const config = object(record.config, ['revision', ...CURRENT_SECTION_KEYS], code, ['revision', ...CURRENT_REQUIRED_SECTION_KEYS]);
   const revision = text(config.revision, code);
   if (!REVISION.test(revision)) invalid(code);
   const { revision: _revision, ...section } = config;
   return {
-    protocol: 1, kind: 'operator_seats_settings', config: { revision, ...decodeSeatsRecord(section, code, false, true) },
-    defaults: decodeSeats(record.defaults, code), ranges: decodeRanges(record.ranges, code),
+    protocol: 1, kind: 'operator_seats_settings', config: { revision, ...decodeCurrentSeatsRecord(section, code, false, true) },
+    defaults: decodeCurrentSeatsRecord(object(record.defaults, CURRENT_SECTION_KEYS, code, CURRENT_REQUIRED_SECTION_KEYS), code), ranges: decodeRanges(record.ranges, code),
   };
 }
 
@@ -742,7 +776,7 @@ export function decodeSeatsSettingsRequest(fields: Readonly<Record<string, unkno
   const expected = text(record.expected_revision, code);
   if (!REVISION.test(expected)) invalid(code);
   // The save checks fleet access and the explorer model so it can return structured 422 errors.
-  return { expected_revision: expected, seats: decodeSeatsRecord(object(record.seats, SECTION_KEYS, code, REQUIRED_SECTION_KEYS), code, true) };
+  return { expected_revision: expected, seats: decodeCurrentSeatsRecord(object(record.seats, CURRENT_SECTION_KEYS, code, CURRENT_REQUIRED_SECTION_KEYS), code, true) };
 }
 
 export function decodeSeatsSettingsResult(value: unknown): SeatsSettingsResultV1 {

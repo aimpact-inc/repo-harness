@@ -330,8 +330,9 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     const migrated = readFileSync(path, 'utf8');
     const parsed = JSON.parse(migrated);
     expect(parsed.agents).toEqual(agents);
-    for (const retired of ['planner', 'worker-important', 'worker-important-fast', 'gatekeeper-deep', 'worker', 'worker-light']) expect(retired in parsed.seats).toBe(false);
-    expect(parsed.seats.council).toEqual({ runtime: 'claude', model: 'fable', advisor_model: null, effort: 'high', tools: ['net', 'read', 'shell'], fleet: ['explorer'] });
+    for (const retired of ['worker-important', 'worker-important-fast', 'gatekeeper-deep', 'worker', 'worker-light']) expect(retired in parsed.seats).toBe(false);
+    expect(parsed.seats.council).toBeUndefined();
+    expect(parsed.seats.planner).toEqual(legacySeats.planner);
     // A stored seat keeps its allowed sub-agent, also the Google AI Ultra seat, which gets none when it is new.
     expect(parsed.seats.workers).toEqual({ ...workerSeats(ASTRA_MEDIUM, ASTRA_XHIGH, OPUS_HIGH, PI_GLM_FLASH),
       'worker-pi-neon-high': { ...newWorkerSeat(PI_NEON_HIGH), fleet: ['explorer'] } });
@@ -387,8 +388,6 @@ test('update replaces each retired seat model with the current one at the same e
     expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS, change => changes.push(change))).toBe(true);
     const migrated = JSON.parse(readFileSync(path, 'utf8'));
     expect(migrated.seats).toEqual({ ...seats,
-      // The orchestrator seat refuses Astra, so it gets the default route and keeps its tools.
-      orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, tools: ['read', 'shell'] },
       gatekeeper: { ...seats.gatekeeper, model: 'magpie/codex/gpt-6.3-astra' },
       // The Astra worker that the user already had keeps its own tools, and takes the routes of its Sol twin.
       workers: { ...workerSeats(custom), 'worker-astra-high': { ...newWorkerSeat(sol), model: 'gpt-6.3-astra', tools, harness: 'lean' }, 'worker-astra-medium': { ...newWorkerSeat(ASTRA_MEDIUM), tools },
@@ -397,11 +396,10 @@ test('update replaces each retired seat model with the current one at the same e
       routing: { ...seats.routing, low_quota_explorer: { model: 'haiku', effort: 'low' }, deep: routeList('worker-astra-high', customId),
         normal: [{ seat: 'worker-astra-medium', priority: 1 }, { seat: 'worker-pi-astra-medium', priority: 3 }], fast: routeList('worker-astra-medium'),
         frontend: [{ seat: customId, priority: 2 }, { seat: 'worker-astra-medium', priority: 1 }] } });
-    expect(migrated.seat_overrides).toEqual({ 'gatekeeper-light': { ...override, model: 'gpt-6.3-astra' }, orchestrator: { ...override, model: 'gpt-6.3-astra' } });
+    expect(migrated.seat_overrides).toEqual({ 'gatekeeper-light': { ...override, model: 'gpt-6.3-astra' }, orchestrator: override });
     expect(changes).toContain('seats.gatekeeper.model: magpie/codex/gpt-6.2-sol is now magpie/codex/gpt-6.3-astra.');
-    expect(changes).toEqual(expect.arrayContaining(['seats.orchestrator.model: magpie/codex/gpt-6.2-sol is now opus.',
-      'seats.orchestrator.runtime: pi is now claude.', 'seats.orchestrator.effort: medium is now high.',
-      `Worker seat ${solTwinId} had other settings than worker-astra-medium. worker-astra-medium keeps its own tools and sub-agents.`]));
+    expect(changes).toContain(`Worker seat ${solTwinId} had other settings than worker-astra-medium. worker-astra-medium keeps its own tools and sub-agents.`);
+    expect(changes.some(change => change.includes('orchestrator'))).toBe(false);
     expect(changes).toContain('seat_overrides.gatekeeper-light.model: gpt-6.1-terra is now gpt-6.3-astra.');
     expect(changes).toContain(`Worker seat ${solTwinId} is now worker-astra-medium, also in its routes.`);
     expect(changes.join()).not.toContain('private-model');
@@ -423,37 +421,21 @@ test('update names each retired worker whose settings the merged worker does not
   });
 });
 
-test.each([
-  { name: 'Claude is on', enabled: ['claude', 'codex', 'pi'], fleet: ['explorer'], override: 'codex', seat: 'claude', left: ['explorer'], kept: true },
-  { name: 'only Pi can lead', enabled: ['codex', 'pi'], fleet: ['explorer'], zai: 'test-key', override: null, seat: 'pi', left: ['explorer'], kept: true },
-  { name: 'Pi cannot start the explorer without a key', enabled: ['codex', 'pi'], fleet: ['explorer'], override: null, seat: 'pi', left: [], kept: true, note: 'seats.orchestrator.fleet: explorer is removed.' },
-  { name: 'Pi cannot start the explorer on another model', enabled: ['codex', 'pi'], fleet: ['explorer'], zai: 'test-key', explorer: 'magpie/other/model', override: null, seat: 'pi', left: [], kept: true, note: 'seats.orchestrator.fleet: explorer is removed.' },
-  { name: 'the owner route fits only the Pi seat', enabled: ['claude', 'codex', 'pi'], fleet: [], override: 'codex', seat: 'pi', left: [], kept: true },
-  { name: 'the active owner route can start the explorer', enabled: ['codex', 'pi'], fleet: ['explorer'], override: 'codex', seat: 'pi', left: ['explorer'], kept: true },
-  { name: 'only a retired sub-agent is stored', enabled: ['claude', 'codex', 'pi'], fleet: ['gatekeeper'], override: 'codex', seat: 'pi', left: [], kept: true },
-  { name: 'the owner route fits no seat', enabled: ['claude', 'codex'], fleet: ['gatekeeper'], override: 'codex', seat: 'claude', left: [], kept: false, note: 'seat_overrides.orchestrator is removed' },
-  { name: 'no host that is on can lead, and the owner route fits only the Pi seat', enabled: ['codex'], fleet: [], override: 'codex', seat: 'pi', left: [], kept: true, note: 'Its saved route now uses pi, which is off.' },
-  { name: 'native Pi on Windows', enabled: ['codex', 'pi'], fleet: ['explorer'], zai: 'test-key', platform: 'win32', override: null, seat: 'pi', left: ['explorer'], kept: true },
-  { name: 'the Pi provider is marked unavailable', enabled: ['codex', 'pi'], fleet: ['explorer'], unavailable: ['google-ai-ultra'], override: null, seat: 'pi', left: ['explorer'], kept: true, note: 'The orchestrator seat cannot start: pi provider google-ai-ultra unavailable.' },
-  { name: 'the Pi provider is marked unavailable by its retired name', enabled: ['codex', 'pi'], fleet: ['explorer'], unavailable: ['antigravity-acp'], override: null, seat: 'pi', left: ['explorer'], kept: true, note: 'The orchestrator seat cannot start: pi provider google-ai-ultra unavailable.' },
-  { name: 'no host that is on can lead', enabled: ['codex'], fleet: ['explorer'], override: null, seat: 'claude', left: ['explorer'], kept: true, note: 'No host that is on has a default route for the orchestrator seat. Its saved route now uses claude, which is off.' },
-])('update moves a retired orchestrator seat to a route that can start: $name', ({ enabled, fleet, zai, platform = 'linux', unavailable = [], explorer, override, seat, left, kept, note }) => {
-  const target = DEFAULT_SEAT_CANDIDATES.orchestrator.find(({ runtime }) => runtime === seat)!;
-  const orchestrator = { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'codex', model: 'gpt-6.2-sol', fleet };
-  const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator, routing: { ...DEFAULT_SEATS_CONFIG.routing, unavailable_pi_providers: unavailable }, ...(explorer === undefined ? {} : { pi_sub_agent_models: { explorer } }) };
-  const seat_overrides = override === null ? {} : { orchestrator: { runtime: override, model: 'private-model', effort: 'high', authorized_at: '2026-12-01T00:00:00.000Z' } };
-  withSeatsHome({ agents: { enabled, uses: { review: [] } }, seats, seat_overrides }, (path, home) => {
-    const env = { ...home, ...(zai === undefined ? {} : { ZAI_API_KEY: zai }) };
-    const changes: string[] = [];
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS, change => changes.push(change), platform)).toBe(true);
-    const migrated = JSON.parse(readFileSync(path, 'utf8'));
-    expect(migrated.seats.orchestrator).toEqual({ ...target, fleet: left });
-    expect(migrated.seat_overrides).toEqual(kept ? seat_overrides : {});
-    const special = changes.filter(change => /^(seat_overrides\.orchestrator is|seats\.orchestrator\.fleet|No host|The orchestrator seat)/u.test(change));
-    expect(special).toEqual(note === undefined ? [] : [expect.stringContaining(note)]);
-    const { seats: read } = readSeatsConfiguration(env);
-    if (!note?.startsWith('The orchestrator seat cannot start')) expect(piUltraSeatRestriction(read.orchestrator, { zaiEnvAuth: zai !== undefined, piSubAgentModels: read.pi_sub_agent_models })).toBeNull();
+test('update and current settings leave retired control values unchanged for explicit Owner/PM disposition', () => {
+  const orchestrator = { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'codex', model: 'gpt-6.2-sol', fleet: ['gatekeeper', 'explorer'], custom: 'preserve-me' };
+  const council = { foreign: 'preserve-me' };
+  const planner = { runtime: 'future-host', model: 'custom-model' };
+  const seat_overrides = { orchestrator: { runtime: 'codex', model: 'gpt-6.1-terra', instruction: 'preserve-me' }, council: { unknown: true } };
+  const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator, council, planner };
+  withSeatsHome({ seats, seat_overrides }, (path, env) => {
+    const before = readFileSync(path, 'utf8');
     expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    const resolved = readSeatsConfiguration(env);
+    expect(resolved.overrides).toEqual({});
+    expect(resolved.pool_overrides).toEqual({});
+    expect(resolved.seats.gatekeeper).toEqual(DEFAULT_SEATS_CONFIG.gatekeeper);
+    expect(JSON.parse(before).seats).toMatchObject({ orchestrator, council, planner });
   });
 });
 
@@ -540,7 +522,7 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
     const solId = workerSeatId(movedPi);
     const piId = workerSeatId(PI_NEON_HIGH);
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, custom: 'keep me', seats: { ...ROLE_SEATS,
-      orchestrator: { ...ROLE_SEATS.orchestrator, fleet: [] },
+      orchestrator: seats.orchestrator,
       workers: { ...workerSeats(codex, claude, movedPi), [piId]: { ...newWorkerSeat(PI_NEON_HIGH), fleet: ['explorer'] } },
       routing: { ...ROUTING_LIMITS, claude_saving_below_remaining: 35, deep: routeList(claudeId), normal: routeList(codexId, piId),
         fast: routeList(solId, codexId), frontend: routeList(piId, claudeId) },

@@ -11,7 +11,8 @@ import { writeFailureFromResult } from "./api/write-result";
 import type { BoardV1 } from "@rh/core/board/board-contract";
 import {
   DEFAULT_SEATS_CONFIG,
-  ROLE_SEAT_IDS,
+  CURRENT_ROLE_SEAT_IDS,
+  currentSeatsConfig,
   newWorkerSeat,
   type SeatsConfigV1,
   type SeatsSettingsV1,
@@ -481,18 +482,18 @@ describe("Batch 3B pure helpers", () => {
       agy_models: null,
       roles: [{ name: "explorer", writable: false }],
       seats: Object.fromEntries(
-        ROLE_SEAT_IDS.map((id) => [
+        CURRENT_ROLE_SEAT_IDS.map((id) => [
           id,
           { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
         ]),
       ) as unknown as SeatsSettingsV1["ranges"]["seats"],
       worker: { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
     };
-    const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "reviewer", "codex", ranges);
+    const next = setSeatRuntime(currentSeatsConfig(DEFAULT_SEATS_CONFIG), "reviewer", "codex", ranges);
     expect(next.reviewer.runtime).toBe("codex");
     expect(next.reviewer.tools).toContain("shell");
-    expect(next.orchestrator).toEqual(DEFAULT_SEATS_CONFIG.orchestrator);
-    expect(next.council).toEqual(DEFAULT_SEATS_CONFIG.council);
+    expect(next).not.toHaveProperty("orchestrator");
+    expect(next).not.toHaveProperty("council");
   });
 
   test("a worker seat changes its tools, its priority in each tier and its place in the section", () => {

@@ -15,7 +15,7 @@ import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
 import { WORKTREE_SECTION } from "../../src/cli/hook/session-context";
-import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, COUNCIL_SEAT_RETIRED_MESSAGE, isLaunchSeatId, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
+import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, CURRENT_ROLE_SEAT_IDS, ORCHESTRATOR_SEAT_RETIRED_MESSAGE, COUNCIL_SEAT_RETIRED_MESSAGE, isLaunchSeatId, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, seatModelBlock, type SeatPoolProbe } from "../../src/core/board/seats-dispatch/seat-pool";
 import { applySeatsSettings, collectSeatPoolSnapshot, readSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-configuration";
 import { repoHarnessRepoIdFor } from "../../src/effects/repo-registry";
@@ -1962,12 +1962,12 @@ process.stdout.write(${JSON.stringify(list)});
     expect(()=>seatTabName("council" as never)).toThrow(expect.objectContaining({code:"pane_name_invalid"}));
   });
 
-  test("a Claude council keeps its configuration in saving and hyper modes", () => {
+  test("historical council never selects a model in saving and hyper modes", () => {
     const council = { ...DEFAULT_SEATS_CONFIG.reviewer, model: "fable", advisor_model: null, effort: "medium" };
     const seats = { ...DEFAULT_SEATS_CONFIG, council };
     const quota = seatAccountQuotas([], seats.routing);
     for (const mode of ["saving", "hyper"] as const) {
-      expect(effectiveSeatConfig("council", seats, { ...quota, claude: { ...quota.claude, mode } })).toEqual(council);
+      expect(effectiveSeatConfig("council", seats, { ...quota, claude: { ...quota.claude, mode } })).toBeNull();
     }
   });
 
@@ -2814,8 +2814,8 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
       emptySeatPoolProbe("agy", "not_installed"),
       emptySeatPoolProbe("pi", "not_installed"),
     ], { enabledRuntimes: [] });
-    for (const id of ROLE_SEAT_IDS) {
-      if (id === "council" || id === "gatekeeper-fallback") {
+    for (const id of CURRENT_ROLE_SEAT_IDS) {
+      if (id === "gatekeeper-fallback") {
         expect(none.resolved[id]).toEqual({ status: "optional_off", seat: null });
       } else {
         expect(none.resolved[id].status, id).toBe("unavailable");

@@ -3,14 +3,13 @@ import {
   AGY_HELIUM_VARIANTS,
   AGY_NEON_VARIANTS,
   CATALOG_AGENT_TARGET_OVERRIDES,
-  COUNCIL_ASTRA_PRESETS,
   catalogEntry,
   catalogModelIds,
   catalogRoutes,
   type AgentTargetOverride,
 } from './model-catalog';
 import { PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS } from './seat-model-ids';
-import { DEFAULT_SEATS_CONFIG, ROLE_SEAT_IDS, isRoleSeatId, type RoleSeatId, type SeatConfigV1, type SeatId, type SeatModelEntryV1 } from './seats-settings';
+import { DEFAULT_SEATS_CONFIG, CURRENT_ROLE_SEAT_IDS, isCurrentRoleSeatId, isRoleSeatId, type CurrentRoleSeatId, type SeatConfigV1, type SeatId, type SeatModelEntryV1 } from './seats-settings';
 
 // Per-agent Codex target overrides — the only model/effort remaps in the fleet.
 // Every role carries an explicit target so Codex model/effort never drift with
@@ -18,21 +17,17 @@ import { DEFAULT_SEATS_CONFIG, ROLE_SEAT_IDS, isRoleSeatId, type RoleSeatId, typ
 export const AGENT_TARGET_OVERRIDES: Record<string, AgentTargetOverride> = { ...CATALOG_AGENT_TARGET_OVERRIDES };
 
 const OPUS = catalogEntry('opus', 'native');
-const FABLE = catalogEntry('fable', 'native');
-const NEON = catalogEntry('neon', 'google-ai-ultra');
-const CARBON = catalogEntry('carbon', 'google-ai-ultra');
 const PI_HELIUM = catalogEntry('helium', 'google-ai-ultra');
 const ASTRA = catalogEntry('astra', 'native');
 const PI_ASTRA = catalogEntry('astra', 'magpie');
 const AGY_NEON_HIGH_ENTRY = catalogEntry('neon', 'native');
-export const AGY_COUNCIL_STARTER = catalogEntry('carbon', 'native');
+const AGY_CARBON_ENTRY = catalogEntry('carbon', 'native');
 const GLM_FLASH = catalogEntry('glm-5.3-flash', 'magpie');
 const GLM_5_4 = catalogEntry('glm-5.4', 'magpie');
 const DEEPSEEK_FLASH = catalogEntry('deepseek-v4.1-flash', 'magpie');
 
-export function agySeatStarter(seat: RoleSeatId): SeatModelEntryV1 {
-  if (seat === 'council') return AGY_COUNCIL_STARTER;
-  return seat === 'orchestrator' || seat === 'gatekeeper' ? AGY_NEON_HIGH_ENTRY : AGY_HELIUM_ENTRY;
+export function agySeatStarter(seat: CurrentRoleSeatId): SeatModelEntryV1 {
+  return seat === 'gatekeeper' ? AGY_NEON_HIGH_ENTRY : AGY_HELIUM_ENTRY;
 }
 
 // The order is the order in which a blocked review seat tries the pool (`seatPoolRoutes`), so GLM stays last in each list.
@@ -45,10 +40,8 @@ const REVIEW = Object.freeze([...REVIEW_LEAD, ...FLASH, GLM_FLASH]);
  * The settings page offers them; the user can set any other id (#3250). A release that moves a model
  * line changes its entry in `model-catalog.ts`. `rh update` rewrites a stored value only when `RETIRED_SEAT_MODELS` names it.
  */
-export const SEAT_RECOMMENDED_MODELS: Readonly<Record<RoleSeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
-  orchestrator: Object.freeze([OPUS, NEON]),
-  council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, ...COUNCIL_ASTRA_PRESETS.map(preset => catalogEntry('astra', preset))]),
-  gatekeeper: Object.freeze([...REVIEW_LEAD, AGY_COUNCIL_STARTER, ...FLASH, GLM_FLASH]),
+export const SEAT_RECOMMENDED_MODELS: Readonly<Record<CurrentRoleSeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
+  gatekeeper: Object.freeze([...REVIEW_LEAD, AGY_CARBON_ENTRY, ...FLASH, GLM_FLASH]),
   'gatekeeper-fallback': REVIEW,
   'gatekeeper-light': REVIEW,
   reviewer: Object.freeze([...REVIEW, GLM_5_4]),
@@ -67,11 +60,11 @@ export const isWorkerModel = (seat: Pick<SeatConfigV1, 'runtime' | 'model'>): bo
 
 /** The models whose status the host probes check for this seat. */
 export function checkedModelsForSeat(id: SeatId): readonly SeatModelEntryV1[] {
-  return isRoleSeatId(id) ? SEAT_RECOMMENDED_MODELS[id] : WORKER_MODELS;
+  return isCurrentRoleSeatId(id) ? SEAT_RECOMMENDED_MODELS[id] : isRoleSeatId(id) ? [] : WORKER_MODELS;
 }
 
 const recommended = Object.values(SEAT_RECOMMENDED_MODELS).flat();
-const defaults = [...ROLE_SEAT_IDS.map(id => DEFAULT_SEATS_CONFIG[id]?.model), DEFAULT_SEATS_CONFIG.routing.low_quota_explorer.model]
+const defaults = [...CURRENT_ROLE_SEAT_IDS.map(id => DEFAULT_SEATS_CONFIG[id]?.model), DEFAULT_SEATS_CONFIG.routing.low_quota_explorer.model]
   .filter((model): model is string => typeof model === 'string');
 
 /**

@@ -6,7 +6,7 @@ import { EFFORT_LEVELS, splitAgyModel } from '../seat-model-ids';
 import { applySeatOverrideToConfig, SeatOverrideValidationError, type SeatOverridesV1 } from './seat-overrides';
 import { disabledAgySeat, EMPTY_UNAVAILABLE_DEFAULTS, seatAccount, seatRoutingBlocked, unavailableDefaultSeatReason, type SeatAccountQuotas, type UnavailableDefaultSeats } from './seat-routing';
 import { isRetiredSeatModel } from '../seat-model-ids';
-import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, SEAT_RUNTIMES, getSeatConfig, isSeatScaffoldSubAgent, isWorkerSeat, piSubAgentModel, seatConfigField, seatHostId, seatModelShapeValid, unavailablePiSeat, workerSeatIds, type PiSubAgentModels, type RoleSeatId, type SeatConfigV1, type SeatId, type SeatModelEntryV1, type SeatRoutingV1, type SeatRuntime, type SeatsConfigV1, type WorkerSeatId } from '../seats-settings';
+import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, PI_SUB_AGENT_DEFAULTS, CURRENT_ROLE_SEAT_IDS, isCurrentRoleSeatId, SEAT_RUNTIMES, getSeatConfig, isSeatScaffoldSubAgent, isWorkerSeat, piSubAgentModel, seatConfigField, seatHostId, seatModelShapeValid, unavailablePiSeat, workerSeatIds, type PiSubAgentModels, type CurrentRoleSeatId, type RoleSeatId, type SeatConfigV1, type SeatId, type SeatModelEntryV1, type SeatRoutingV1, type SeatRuntime, type SeatsConfigV1, type WorkerSeatId } from '../seats-settings';
 
 export { EMPTY_UNAVAILABLE_DEFAULTS, unavailableDefaultSeatReason, type UnavailableDefaultSeats };
 
@@ -210,6 +210,7 @@ function checkedEntries(id: SeatId, base: SeatConfigV1 | null, seats: SeatsConfi
 }
 
 export function seatPoolSelection(id: RoleSeatId, selector: string, overrides: SeatOverridesV1) {
+  if (!isCurrentRoleSeatId(id)) return undefined;
   return selector === 'owner' ? overrides[id]
     : checkedModelsForSeat(id).find(entry => `${entry.runtime}/${entry.model}` === selector);
 }
@@ -218,6 +219,7 @@ export function seatPoolRoutes(id: RoleSeatId, configured: SeatConfigV1, { seats
   readonly seats: SeatsConfigV1; readonly base_seats: SeatsConfigV1; readonly pool_overrides: SeatOverridesV1;
   readonly enabled_runtimes: readonly string[];
 }, probes: readonly SeatPoolProbe[], quota: SeatAccountQuotas): SeatConfigV1[] {
+  if (!isCurrentRoleSeatId(id)) return [];
   const owner = pool_overrides[id];
   const recommended = checkedModelsForSeat(id);
   const entries = owner === undefined ? recommended : [...recommended, owner];
@@ -281,7 +283,7 @@ export type DefaultSeatResolution =
   | { readonly status: 'unavailable'; readonly seat: null; readonly reason: string };
 
 export interface ResolvedDefaultSeatsV1 {
-  readonly resolved: Readonly<Record<RoleSeatId, DefaultSeatResolution>>;
+  readonly resolved: Readonly<Record<CurrentRoleSeatId, DefaultSeatResolution>>;
   readonly seats: SeatsConfigV1;
   readonly unavailable: UnavailableDefaultSeats;
 }
@@ -353,6 +355,7 @@ export function resolveDefaultSeatRoute(
   probes: readonly SeatPoolProbe[],
   options: DefaultSeatResolutionOptions = {},
 ): DefaultSeatResolution {
+  if (!isCurrentRoleSeatId(id)) return { status: "unavailable", seat: null, reason: "Retired control seat" };
   return resolveDefaultCandidates(id, DEFAULT_SEAT_CANDIDATES[id], probes, options);
 }
 
@@ -360,15 +363,15 @@ export function resolveDefaultSeatRoute(
 function assembleDefaultSeats(resolve: (id: RoleSeatId, candidates: readonly SeatConfigV1[]) => DefaultSeatResolution, routing: SeatRoutingV1): ResolvedDefaultSeatsV1 {
   const unavailable: Partial<Record<RoleSeatId, string>> = {};
   const resolved = Object.freeze(Object.fromEntries(
-    ROLE_SEAT_IDS.map(id => [id, resolve(id, DEFAULT_SEAT_CANDIDATES[id])]),
-  ) as Record<RoleSeatId, DefaultSeatResolution>);
-  const roles = Object.fromEntries(ROLE_SEAT_IDS.map(id => {
+    CURRENT_ROLE_SEAT_IDS.map(id => [id, resolve(id, DEFAULT_SEAT_CANDIDATES[id])]),
+  ) as Record<CurrentRoleSeatId, DefaultSeatResolution>);
+  const roles = Object.fromEntries(CURRENT_ROLE_SEAT_IDS.map(id => {
     const outcome = resolved[id];
     if (outcome.status !== 'unavailable') return [id, outcome.seat];
     unavailable[id] = outcome.reason;
     // Preserve structural shape for SeatsConfigV1; every consumer checks `unavailable` first and fails closed.
     return [id, DEFAULT_SEATS_CONFIG[id]];
-  })) as Pick<SeatsConfigV1, RoleSeatId>;
+  })) as Pick<SeatsConfigV1, CurrentRoleSeatId>;
   return Object.freeze({ resolved, seats: Object.freeze({ ...DEFAULT_SEATS_CONFIG, ...roles, routing }), unavailable: Object.freeze(unavailable) });
 }
 
@@ -443,7 +446,7 @@ export function buildSeatPool(
   return {
     protocol: 2, kind: SEAT_POOL_KIND, collected_at: collectedAt, runtimes: SEAT_RUNTIMES.map(id => publicRuntime(runtimeProbe(probes, id))),
     models: [...known, ...unknown],
-    seats: ROLE_SEAT_IDS.map(id => {
+    seats: CURRENT_ROLE_SEAT_IDS.map(id => {
       const seat = unavailableDefaultSeatReason(id, unavailable, overrides) !== null ? null : getSeatConfig(seats, id);
       const base = getSeatConfig(baseSeats, id);
       const entries = checkedEntries(id, base, seats, probes);
@@ -538,13 +541,13 @@ function decodePoolRow(seat: RoleSeatId, value: unknown): SeatPoolRow {
 export function decodeSeatPool(value: unknown): SeatPoolV1 {
   if (!isRecord(value) || value.protocol !== 2 || value.kind !== SEAT_POOL_KIND || typeof value.collected_at !== 'string'
     || !Array.isArray(value.runtimes) || value.runtimes.length !== SEAT_RUNTIMES.length
-    || !Array.isArray(value.seats) || value.seats.length !== ROLE_SEAT_IDS.length || !Array.isArray(value.workers)) throw new Error('seat_pool_invalid');
+    || !Array.isArray(value.seats) || value.seats.length !== CURRENT_ROLE_SEAT_IDS.length || !Array.isArray(value.workers)) throw new Error('seat_pool_invalid');
   const stamp = new Date(value.collected_at);
   if (Number.isNaN(stamp.getTime()) || stamp.toISOString() !== value.collected_at) throw new Error('seat_pool_invalid');
   const { runtimes, seats } = value;
   return {
     protocol: 2, kind: SEAT_POOL_KIND, collected_at: value.collected_at, runtimes: SEAT_RUNTIMES.map((id, index) => decodeRuntime(id, runtimes[index])),
-    models: decodeWorkerModels(value.models), seats: ROLE_SEAT_IDS.map((id, index) => decodePoolRow(id, seats[index])),
+    models: decodeWorkerModels(value.models), seats: CURRENT_ROLE_SEAT_IDS.map((id, index) => decodePoolRow(id, seats[index])),
     workers: value.workers.map(decodeWorkerRow), quota_hint: SEAT_POOL_QUOTA_HINT,
   };
 }
