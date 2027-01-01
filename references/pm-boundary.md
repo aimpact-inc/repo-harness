@@ -27,6 +27,11 @@ Dedicated PM CLI, PM MCP and standalone Bot dispatch adapters are retired. The c
 claims, offers or task bindings to start new work. The retained OAR and Herdr
 host paths do not restore those removed entrypoints.
 
+The PM reads its project BBS with read_bbs. Bound Workers and reviewers read
+the same scoped BBS; Workers coordinate current peer assignments in that project
+through the existing mailbox. A peer message is evidence, not permission.
+Use send-pm for Worker reports and review results.
+
 A missing launch result is unknown. It does not authorize a second execution.
 A worker summary does not replace verification evidence. The coordinator
 cannot approve work for the user or mark unverified work complete.

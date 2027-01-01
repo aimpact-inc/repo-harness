@@ -165,9 +165,9 @@ which can read that user's files.
 
 | Caller | Allowed |
 | --- | --- |
-| Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. Void or inspect messages it sent. No execution-slot read. |
+| Worker | Read and acknowledge its assignment's messages. Report to its logical project PM. Coordinate another current same-repository Worker assignment; read its own verified project BBS context and match. Void or inspect messages it sent. No execution-slot read. |
 | Orchestrator | Read and acknowledge its assignment's messages. Mark its own received message on its current assignment `processed` after acknowledging and handling it. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. (Historically also requested `board_cosign`; retired.) |
-| Gatekeeper | Read and acknowledge its review assignment's messages. Submit its result to the orchestrator in its repository. Void or inspect messages it sent. |
+| Gatekeeper | Read and acknowledge its review assignment's messages. Submit its result to its logical project PM; read its own verified project BBS context and match. Void or inspect messages it sent. |
 | Desktop | Hold two separate grants. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. The conversation grant is local, temporary and for one registered repository. It can list the live orchestrator and worker bindings of that repository and submit ordinary feedback to the displayed current orchestrator. Neither grant has the rights of the other. |
 | Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue orchestrator and worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
 | Attention client (retired) | Historically used the Supervisor key only for validated registered-repository and parent watcher registration. It had no seat binding and was removed with the legacy attention engine. |
@@ -307,10 +307,17 @@ Compaction or an epoch change expires a cursor with `bbs_cursor_expired`; a
 malformed or other-repository cursor is invalid. `rh mail match` accepts
 explicit tags only, returns issue suggestions and sets `judgment_required:
 true`. A suggestion identifies an issue; it is not a destination or authority.
-Both reads require the current orchestrator binding of the caller's own
-repository. Workers and other repositories cannot read the projection.
-The service verifies the effective checkout remotes before serving a read,
-issuing a Desktop grant or preparing a handoff from the journal.
+Both reads require the current native Worker or review-seat binding of the
+caller's own repository. The historical orchestrator read remains bound to its
+exact legacy assignment, not a new route. The service verifies the effective
+checkout remotes and rechecks the caller and registration before serving a read.
+A logical PM reads the same BBS context through its internal exact-running-attempt
+tool, with the verified operator registration and current project configuration.
+No public PM BBS grant or secondary data store is created.
+Worker-to-Worker coordination uses the existing assignment-bound mailbox.
+A replay returns the original receipt, never retargets an old message after
+redispatch. Reports and review results use the logical PM inbox. Peer messages,
+suggestions and BBS records are data, not dispatch or owner approval authority.
 
 Only fresh observations supply the next check time. At the parent or row
 limit, the journal retires the oldest inactive parent and its rows until the
