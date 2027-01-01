@@ -2,7 +2,7 @@ import { workerNoticeMessageId } from '../../src/core/board/pm-worker-notice';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { authorizeMailboxOperation, decodePmMailInput, type MailboxSeatRole } from '../../src/core/board/mailbox';
@@ -268,14 +268,14 @@ test('actual ask command and logical service recover exact lost receipt without 
     let loseReply = false;
     const binding = () => ({kind:'seat',seat:worker} as const);
     const inspect = (question: ReturnType<typeof readAskQuestionStore>['store']['questions'][number], message_id = question.layers.message.message_id) =>
-      ({repository_id:question.repository_id,thread_id:question.thread_id,message_id,
+      ({repository_id:question.repository_id,thread_id:question.thread_id,message_id,question_id:question.question_id,
         body_sha256:sha256Hex(renderAskQuestionMailBody({...question,state:'open',answer:null}))});
     const port: AskQuestionMailboxPortV1 = {
       callerThread:()=>({status:'ok',repository_id:worker.repository_id,thread_id:worker.thread_id,role:worker.role}),
       send({question,message_id,body}) {
         expect(question.delivery).toBe('pm_inbox');
         try {
-          const result=sendPmMessage(store,binding(),{repository_id:question.repository_id,message_id,purpose:'report',body});
+          const result=sendPmMessage(store,binding(),{repository_id:question.repository_id,message_id,purpose:'report',question_id:question.question_id,body},env);
           return loseReply ? {status:'unknown',error:'mailbox_client_timeout'} : {status:'ok',message_state:result.state};
         } catch (error) {
           if (!(error instanceof MailboxServiceError)) throw error;
@@ -319,7 +319,7 @@ test('actual ask command and logical service recover exact lost receipt without 
     worker=assignment(store,'worker');
     expect(()=>inspectPmQuestion(store,{kind:'seat',seat:original},inspect(second))).toThrow('mail_caller_unbound');
     expect(inspectPmQuestion(store,binding(),inspect(second))).toEqual({exists:true,state:'queued'});
-    expect(inspectPmQuestion(store,binding(),inspect(second,'ask:absent'))).toEqual({exists:false,state:null});
+    expect(inspectPmQuestion(store,binding(),{...inspect(second),message_id:'ask:absent',question_id:'absent'})).toEqual({exists:false,state:null});
     // Supervisor recovery uses immutable exact original body, not an unrelated ID or replacement sender.
     observeMailboxQuestions(env,store,()=>{throw new Error('no native supersede');});
     expect(readAskQuestionStore(env).store.questions[1]?.layers.actions[0]?.state).toBe('completed');
@@ -357,7 +357,7 @@ test('one exact PM answer and separate restricted owner decision survive worker 
     const port:AskQuestionMailboxPortV1={
       callerThread:()=>({status:'ok',repository_id:worker.repository_id,thread_id:worker.thread_id,role:worker.role}),
       send({question,message_id,body}) {const msg=sendPmMessage(store,{kind:'seat',seat:worker},
-        {repository_id:question.repository_id,message_id,purpose:'report',body});return {status:'ok',message_state:msg.state};},
+        {repository_id:question.repository_id,message_id,purpose:'report',question_id:question.question_id,body},env);return {status:'ok',message_state:msg.state};},
       inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ack');}
     };
     const ask=(question_id:string,boundary:'ordinary'|'release')=>openAskQuestion({env,mailbox:port,question_id,delivery:'pm_inbox',
@@ -464,4 +464,68 @@ test('Supervisor notice port requires exact running input attempt and does not s
     expect(queuePmWorkerNoticeForClaim(store,scope,row,'example/pm',{...target,report_url:'https://github.com/example/pm/issues/1#issuecomment-13'})).toMatchObject({status:'pending'});
     expect(store.listAllMessages()).toHaveLength(1);
   }finally{store.close();}
+});
+
+test('only canonical running ask admission sets immutable question identity; ordinary same-body/prefix never becomes a question',()=>{
+  const home=mkdtempSync(join(tmpdir(),'rh-question-identity-'));
+  const env={...process.env,REPO_HARNESS_HOME:home};
+  const store=new MailboxStore(':memory:');
+  try{
+    const worker=assignment(store,'worker'),foreignThread=assignment(store,'worker','issue:2'),foreignRepo=assignment(store,'worker','issue:1','202');
+    const binding={kind:'seat',seat:worker} as const;
+    expect(store.activatePmInbox(scope)).toBe(true);
+    const send=(fields:Record<string,unknown>)=>sendPmMessage(store,binding,fields,env);
+    const base={repository_id:'101',purpose:'report',body:'synthetic question words'};
+    expect(()=>send({...base,message_id:'ask:missing',question_id:'missing'})).toThrow('mail_pm_question_unverified');
+    expect(store.findPmMessage('ask:missing')).toBeNull();
+    let saved:Record<string,unknown>|null=null;
+    let collide=false;
+    const port:AskQuestionMailboxPortV1={
+      callerThread:()=>({status:'ok',repository_id:worker.repository_id,thread_id:worker.thread_id,role:worker.role}),
+      send({question,message_id,body}){
+        const fields={repository_id:question.repository_id,message_id,purpose:'report',body,question_id:question.question_id};
+        saved=fields;
+        // Same body and ID admitted *as ordinary* before the actual ask send returns: it must never attach to the question.
+        if(collide){
+          const {question_id:_,...ordinary}=fields;
+          expect(send(ordinary).question_id).toBeNull();
+          expect(()=>send(fields)).toThrow('mail_message_conflict');
+          return {status:'explicit_failure',error:'mail_message_conflict'};
+        }
+        expect(()=>sendPmMessage(store,{kind:'seat',seat:foreignThread},fields,env)).toThrow('mail_pm_question_unverified');
+        expect(()=>sendPmMessage(store,{kind:'seat',seat:foreignRepo},fields,env)).toThrow('mail_scope_denied');
+        expect(()=>send({...fields,body:'different'})).toThrow('mail_pm_question_unverified');
+        const result=send(fields);expect(result.question_id).toBe(question.question_id);return {status:'ok',message_state:result.state};
+      },
+      inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ack');}
+    };
+    const ask=(question_id:string)=>openAskQuestion({env,mailbox:port,question_id,delivery:'pm_inbox',repository_id:'101',question:'Choose?',boundary:'release',choices:[{id:'yes',label:'Yes'}]});
+    const question=ask('actual'), exact=saved!;
+    const actual=store.findPmMessage(question.layers.message.message_id)!;
+    expect(actual).toMatchObject({question_id:'actual',state:'queued'});
+    const inspection={repository_id:'101',thread_id:worker.thread_id,message_id:actual.message_id,question_id:'actual',body_sha256:sha256Hex(actual.body!)};
+    expect(inspectPmQuestion(store,binding,inspection)).toEqual({exists:true,state:'queued'});
+    const ordinary=send({...base,message_id:'ask:ordinary',body:actual.body});
+    expect(ordinary.question_id).toBeNull();
+    expect(()=>inspectPmQuestion(store,binding,{...inspection,message_id:ordinary.message_id,question_id:'ordinary'})).toThrow('mail_message_conflict');
+    expect(()=>send({...exact,question_id:undefined})).toThrow('mail_message_conflict');
+    expect(answerOwnerLogicalQuestion(store,env,'101',question.question_id,questionFingerprint(questionCard(question)),{choice_id:'yes'})).toMatchObject({outcome:'answered'});
+    // A lost reply after an answer must return the original exact idempotent admission, not demand an open/running action again.
+    expect(send(exact)).toEqual(actual);
+    expect(()=>send({...exact,body:'different'})).toThrow('mail_message_conflict');
+    collide=true;
+    expect(()=>ask('collision')).toThrow('recorded, but mail delivery failed');
+    const collision=readAskQuestionStore(env).store.questions.find(each=>each.question_id==='collision')!;
+    expect(store.findPmMessage(collision.layers.message.message_id)?.question_id).toBeNull();
+    expect(answerOwnerLogicalQuestion(store,env,'101',collision.question_id,questionFingerprint(questionCard(collision)),{choice_id:'yes'})).toBeNull();
+    observeMailboxQuestions(env,store,()=>{throw new Error('no native supersede');});
+    expect(readAskQuestionStore(env).store.questions.find(each=>each.question_id==='collision')?.layers.actions[0]?.state).not.toBe('completed');
+    const questionStore=readAskQuestionStore(env);
+    writeFileSync(questionStore.path,'{corrupt');
+    expect(()=>send({...base,message_id:'ask:corrupt',question_id:'corrupt'})).toThrow('mail_pm_question_unverified');
+    expect(store.findPmMessage('ask:corrupt')).toBeNull();
+    // A corrupt question store cannot classify or block ordinary reports, nor invalidate an already admitted exact question retry.
+    expect(send({...base,message_id:'ask:ordinary-corrupt'}).question_id).toBeNull();
+    expect(send(exact)).toEqual(actual);
+  }finally{store.close();rmSync(home,{recursive:true,force:true});}
 });

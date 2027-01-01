@@ -39,6 +39,15 @@ settlement commits processing in the same database transaction. Unknown,
 deferred or cancelled attempts leave the source unread and never entail a replay.
 An owner can reconcile a genuinely unclaimed source explicitly.
 
+The logical question identity is recorded at admission from the exact current
+`rh board ask` send. A report without that identity is ordinary mail; its ID or
+text cannot turn it into a question. After 90 days, processed ordinary reports
+and review results may lose their body only with a confirmed completed PM
+settlement, verified canonical distillation, and no outstanding approval, wake
+or sender lease. Retain the original message identity, source binding, metadata
+and exact replay receipt. Question bodies and unprocessed mail are not eligible
+for this retirement. This removes active database text, not filesystem backups.
+
 The old native orchestrator route is not a second active PM inbox. The 0.47
 cutover requires verified native exit and explicit reconciliation of its pending
 mail; a normal native redispatch is not the cutover mechanism. Existing

@@ -97,7 +97,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
       if(questionBoundary)openAskQuestion({env,repository_id:scope.repository_id,question_id:'q-fixture',delivery:'pm_inbox',question:'Choose a path?',boundary:questionBoundary,
         choices:[{id:'left',label:'Left'}],mailbox:{callerThread:()=>({status:'ok',repository_id:scope.repository_id,thread_id:worker.thread_id,role:worker.role}),
           send({question,message_id,body}){const message=sendPmMessage(store,{kind:'seat',seat:{...worker,session_id:worker.session_id!}},
-            {message_id,repository_id:question.repository_id,purpose:'report',body});return {status:'ok',message_state:message.state};},
+            {message_id,repository_id:question.repository_id,purpose:'report',question_id:question.question_id,body},env);return {status:'ok',message_state:message.state};},
           inspect(){return {status:'unknown'};},voidRequest(){throw new Error('no void');},acknowledgeRequest(){throw new Error('no ACK');}}});
       else expect(store.insertPmMessage({ message_id: 'worker-report-7', sender: { ...worker, session_id: worker.session_id! }, repository_id: scope.repository_id, purpose: 'report', body: 'Fixture verified worker report, PR #12.', created_at: at })).not.toBeNull();
     } else store.acceptPmInput(scope, request, canonicalize(noteMode ? source : workMode ? work : goalMode ? goalSource : { text: 'Change the board now.', quotes: [] }), at);

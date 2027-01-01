@@ -151,7 +151,7 @@ describe('operator question cards', () => {
     const question=openAskQuestion({env:f.env,repository_id:'42',question_id:'q-owner',question:'May this release proceed?',boundary:'release',delivery:'pm_inbox',
       mailbox:{...seatMailbox('42'),callerThread:()=>({status:'ok',repository_id:'42',thread_id:'issue:9',role:'worker'}),
         send({question,message_id,body}){const msg=sendPmMessage(mailboxStore,{kind:'seat',seat:{...worker,session_id:worker.session_id!}},
-          {repository_id:question.repository_id,message_id,purpose:'report',body});return {status:'ok',message_state:msg.state};}}});
+          {repository_id:question.repository_id,message_id,purpose:'report',question_id:question.question_id,body},f.env);return {status:'ok',message_state:msg.state};}}});
     const fields={question_id:question.question_id,expected_sha256:questionFingerprint(questionCard(question)),decision:{text:'Do not release'}};
     expect((await post(f.server,f.id,fields,'wrong')).status).toBe(403);
     const browser=await fetch(f.server.url+questionAnswersRoutePath(f.id),{method:'POST',headers:{'Content-Type':'application/json',

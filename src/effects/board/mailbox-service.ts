@@ -21,7 +21,7 @@ import { canonicalize } from '../../core/evidence/canonical-json';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { decodePmGoalInput, goalSourceMatchesProject } from '../../core/board/pm-goal-input';
 import { decodePmChatMessage, decodePmNoteInput, pmNoteRequestId, pmWorkRequestId, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
-import { questionCard, questionFingerprint, questionAnswerMessageId, questionAnswerMessagePrefix, renderAskQuestionMailBody, renderLogicalQuestionAnswer,
+import { askQuestionMessageId, askQuestionSendActionId, isQuestionIdentifier, questionCard, questionFingerprint, questionAnswerMessageId, questionAnswerMessagePrefix, renderAskQuestionMailBody, renderLogicalQuestionAnswer,
   AskQuestionError, type AskQuestionV1, type LogicalQuestionAnswerReceipt, type LogicalQuestionDecision } from '../../core/board/attention-inbox/ask-question';
 import { readAskQuestionStore, settleLogicalQuestion } from './attention-inbox/ask-question';
 import { holdsSecret } from '../../core/security/secret-patterns';
@@ -121,6 +121,7 @@ export type MailboxServiceErrorCode =
   | 'mail_message_id_invalid'
   | 'mail_thread_id_invalid'
   | 'mail_pm_route_unavailable'
+  | 'mail_pm_question_unverified'
   | 'mail_pm_route_conflict'
   | 'mail_message_conflict'
   | 'mail_message_not_found'
@@ -533,13 +534,15 @@ export function answerOwnerLogicalQuestion(store:MailboxStore,env:NodeJS.Process
   if(!question||questionFingerprint(questionCard(question))!==expected)return null;
   const mail=store.findPmMessage(question.layers.message.message_id);
   if(!mail||mail.recipient.repository_id!==repositoryId||mail.sender_thread_id!==question.thread_id||mail.sender_role!=='worker'
-    ||mail.purpose!=='report'||mail.body!==renderAskQuestionMailBody({...question,state:'open',answer:null}))return null;
+    ||mail.purpose!=='report'||mail.question_id!==question.question_id||mail.body!==renderAskQuestionMailBody({...question,state:'open',answer:null}))return null;
   return settleQuestionDecision(store,env,question,'owner',decision);
 }
 export function answerPmMailQuestion(store:MailboxStore,env:NodeJS.ProcessEnv,mail:MailboxPmMessageRecord,decision:LogicalQuestionDecision): LogicalQuestionAnswerReceipt|null {
-  if(mail.state!=='queued'||mail.purpose!=='report'||mail.sender_role!=='worker')return null;
+  if(mail.state!=='queued'||mail.purpose!=='report'||mail.sender_role!=='worker'||mail.question_id===null)return null;
+  const stored=store.findPmMessage(mail.message_id);
+  if(stored===null||canonicalize(stored)!==canonicalize(mail))return null;
   const question=readAskQuestionStore(env).store.questions.find(each=>each.delivery==='pm_inbox'&&each.repository_id===mail.recipient.repository_id
-    &&each.thread_id===mail.sender_thread_id&&each.layers.message.message_id===mail.message_id
+    &&each.thread_id===mail.sender_thread_id&&each.question_id===mail.question_id&&each.layers.message.message_id===mail.message_id
     &&renderAskQuestionMailBody({...each,state:'open',answer:null})===mail.body);
   if(!question||question.boundary!=='ordinary')return null;
   return settleQuestionDecision(store,env,question,'pm',decision);
@@ -619,8 +622,8 @@ function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request
 }
 
 /** Same-project current seat may send to a stable logical PM inbox, never to a native address. */
-export function sendPmMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxPmMessageRecord {
-  assertExactFields(request, 'repository_id', 'message_id', 'purpose', 'body');
+export function sendPmMessage(store:MailboxStore,binding:MailboxCallerBinding,request:Record<string,unknown>,env:NodeJS.ProcessEnv=process.env):MailboxPmMessageRecord {
+  assertExactFields(request,'repository_id','message_id','purpose','body','question_id');
   const repositoryId = stringField(request, 'repository_id');
   const messageId = messageIdField(request);
   const purpose = enumField(request, 'purpose', ['report','review_result'] as const);
@@ -629,8 +632,25 @@ export function sendPmMessage(store: MailboxStore, binding: MailboxCallerBinding
   if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
   if (holdsSecret(body)) throw new MailboxServiceError('pm_input_private');
   if (store.pmInbox(repositoryId) === null) throw new MailboxServiceError('mail_pm_route_unavailable');
-  const message = store.insertPmMessage({ message_id: messageId, sender: binding.seat, repository_id: repositoryId, purpose, body,
-    created_at: new Date().toISOString() });
+  const questionId=request.question_id===undefined?null:request.question_id;
+  if(questionId!==null){
+    if(!isQuestionIdentifier(questionId)||purpose!=='report'||binding.seat.role!=='worker'||askQuestionMessageId(questionId)!==messageId)
+      throw new MailboxServiceError('mail_request_invalid');
+    // A lost reply to an existing exact admission is resolved by the immutable message, even if the question has since been answered.
+    const prior=store.findPmMessage(messageId);
+    if(prior===null){
+      let question:AskQuestionV1|undefined;
+      try{question=readAskQuestionStore(env).store.questions.find(each=>each.question_id===questionId);}
+      catch{throw new MailboxServiceError('mail_pm_question_unverified');}
+      const sends=question?.layers.actions.filter(action=>action.kind==='send_question')??[];
+      if(!question||question.delivery!=='pm_inbox'||question.repository_id!==repositoryId||question.thread_id!==binding.seat.thread_id
+        ||question.state!=='open'||question.layers.message.message_id!==messageId
+        ||sends.length!==1||sends[0]?.action_id!==askQuestionSendActionId(questionId)||sends[0]?.state!=='running'
+        ||renderAskQuestionMailBody(question)!==body)throw new MailboxServiceError('mail_pm_question_unverified');
+    }
+  }
+  const message=store.insertPmMessage({message_id:messageId,sender:binding.seat,repository_id:repositoryId,purpose,body,question_id:questionId,
+    created_at:new Date().toISOString()});
   if (message === null) throw new MailboxServiceError('mail_message_conflict');
   return message;
 }
@@ -756,12 +776,13 @@ function inspectMessage(store: MailboxStore, binding: MailboxCallerBinding, requ
 
 /** Exact logical question receipt; redispatch can observe its own thread, never the original sender's authority or body. */
 export function inspectPmQuestion(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
-  assertExactFields(request, 'repository_id', 'thread_id', 'message_id', 'body_sha256');
+  assertExactFields(request,'repository_id','thread_id','message_id','body_sha256','question_id');
   const repositoryId = stringField(request, 'repository_id');
   const threadId = stringField(request, 'thread_id');
   const messageId = messageIdField(request);
   const bodyDigest = stringField(request, 'body_sha256');
-  if (!/^ask(?:-long)?:[A-Za-z0-9._:-]+$/u.test(messageId) || !/^[a-f0-9]{64}$/u.test(bodyDigest))
+  const questionId=request.question_id;
+  if (!isQuestionIdentifier(questionId)||askQuestionMessageId(questionId)!==messageId||!/^[a-f0-9]{64}$/u.test(bodyDigest))
     throw new MailboxServiceError('mail_request_invalid');
   authorize(store, binding, { kind: 'send_pm', repository_id: repositoryId, purpose: 'report' });
   if (binding.kind !== 'seat' || binding.seat.role !== 'worker' || binding.seat.thread_id !== threadId)
@@ -774,7 +795,7 @@ export function inspectPmQuestion(store: MailboxStore, binding: MailboxCallerBin
   if (message.recipient.repository_id !== repositoryId || message.sender_role !== 'worker'
     || message.sender_thread_id !== threadId || message.purpose !== 'report')
     throw new MailboxServiceError('mail_scope_denied');
-  if (digestKey(message.body) !== bodyDigest) throw new MailboxServiceError('mail_message_conflict');
+  if(message.question_id!==questionId||message.body===null||digestKey(message.body)!==bodyDigest)throw new MailboxServiceError('mail_message_conflict');
   return { exists: true, state: message.state };
 }
 
@@ -1359,7 +1380,7 @@ function executeRequest(
     case 'caller_assignment':
       return callerAssignment(store, binding);
     case 'send_pm':
-      return sendPmMessage(store, binding, request);
+      return sendPmMessage(store,binding,request,env);
     case 'send':
       return sendMessage(store, binding, request);
     case 'read':
@@ -1671,7 +1692,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
           if(question.delivery!=='pm_inbox'||!question.answer)continue;
           const mail=activeStore.findPmMessage(question.layers.message.message_id);
           if(!mail||mail.recipient.repository_id!==question.repository_id||mail.sender_thread_id!==question.thread_id
-            ||mail.sender_role!=='worker'||mail.purpose!=='report'||mail.body!==renderAskQuestionMailBody({...question,state:'open',answer:null}))continue;
+            ||mail.sender_role!=='worker'||mail.purpose!=='report'||mail.question_id!==question.question_id||mail.body!==renderAskQuestionMailBody({...question,state:'open',answer:null}))continue;
           if(queueLogicalQuestionAnswer(activeStore,question).inserted)dispatcher?.notify();
         }
       },

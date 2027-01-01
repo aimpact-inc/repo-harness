@@ -3986,7 +3986,7 @@ describe('persistent project PM input queue', () => {
       const recovered = await recover(worker.key, first.question_id);
       expect(recovered.code).toBe(0);
       expect(JSON.parse(recovered.output)[0]).toMatchObject({applied:['send_question'],question:{layers:{actions:[{state:'completed'}]}}});
-      const exact = {op:'inspect_pm_question',repository_id:'101',thread_id:'issue:1',message_id:first.layers.message.message_id,
+      const exact = {op:'inspect_pm_question',repository_id:'101',thread_id:'issue:1',message_id:first.layers.message.message_id,question_id:first.question_id,
         body_sha256:sha256Hex(renderAskQuestionMailBody(first))};
       expect(await rpcOk(socket,worker.key,exact)).toEqual({exists:true,state:'queued'});
       expect(await rpc(socket,worker.key,{...exact,body_sha256:'0'.repeat(64)})).toMatchObject({ok:false,error:'mail_message_conflict'});
@@ -3998,7 +3998,7 @@ describe('persistent project PM input queue', () => {
       const next = await registerWorker('101','issue:1','replacement');
       expect(await rpc(socket,worker.key,exact)).toMatchObject({ok:false});
       expect(await rpcOk(socket,next.key,exact)).toEqual({exists:true,state:'queued'});
-      expect(await rpcOk(socket,next.key,{...exact,message_id:'ask:absent'})).toEqual({exists:false,state:null});
+      expect(await rpcOk(socket,next.key,{...exact,message_id:'ask:absent',question_id:'absent'})).toEqual({exists:false,state:null});
       expect(service.readBbsCounts('101')?.unread).toBe(1);
       const answered = answerAskQuestionFromCard({env:daemon.env,question_id:first.question_id,choice_id:'yes',mailbox:null});
       expect(answered).toMatchObject({outcome:'answered',voided:false,question:{layers:{actions:[{state:'completed'}]}}});

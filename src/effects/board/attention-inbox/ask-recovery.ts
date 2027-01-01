@@ -90,7 +90,7 @@ export function observeMailboxQuestions(
       if (question.delivery !== 'pm_inbox') return observed(findReport(question, message_id));
       const report = delivery.findPmMessage(message_id);
       if (report === null || report.recipient.repository_id !== question.repository_id
-        || report.sender_role !== 'worker' || report.sender_thread_id !== question.thread_id || report.purpose !== 'report'
+        || report.sender_role !== 'worker' || report.sender_thread_id !== question.thread_id || report.purpose !== 'report' || report.question_id !== question.question_id
         || report.body !== renderAskQuestionMailBody({ ...question, state: 'open', answer: null }))
         return { status: 'unknown' };
       return { status: 'observed', state: report.state };

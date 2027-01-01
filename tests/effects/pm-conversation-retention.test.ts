@@ -143,7 +143,7 @@ test('resolved approval keeps its separate receipt while eligible duplicate type
   } finally {after.close();rmSync(directory,{recursive:true,force:true});}
 });
 
-test('linked mail must be processed; mail body and provenance stay intact', () => {
+test('ordinary linked mail must be processed before body retirement; unresolved data and provenance stay', () => {
   const store = new MailboxStore(':memory:');
   const s = scope('101');
   try {
@@ -157,13 +157,13 @@ test('linked mail must be processed; mail body and provenance stay intact', () =
     const second = store.claimPmInput(s,randomUUID(),old)!;
     expect(store.settlePmInput(s,second.request_id,second.attempt_id!,{state:'unknown',reason:'native_outcome_unknown',cleanup:'unknown'},old)).toBe(true);
     expect(store.retirePmConversation(now)).toBe(1);
-    expect(store.findPmMessage('message-1')).toMatchObject({state:'processed',body:'mail body remains',pm_input_request_id:first.request_id});
+    expect(store.findPmMessage('message-1')).toMatchObject({state:'processed',body:null,body_retired_at:now,question_id:null,pm_input_request_id:first.request_id});
     expect(store.findPmMessage('message-2')).toMatchObject({state:'queued',body:'mail body remains',pm_input_request_id:second.request_id});
     expect(decodePmThreadView(store.readPmThread(s,null))?.entries[0]).toMatchObject({source:'mail',receipt:{settlement:{reply:null,retired_at:now}}});
   } finally {store.close();}
 });
 
-test('old verified gatekeeper review body retires with exact immutable source and replay; no-change, held, report and pending bodies stay',()=>{
+test('old verified ordinary and review bodies retire with exact immutable source and replay; no-change, held, question and pending bodies stay',()=>{
   const directory=mkdtempSync(join(tmpdir(),'rh-review-mail-retention-')), path=join(directory,'mail.sqlite');
   const s=scope('101'), pendingScope=scope('202');
   const store=new MailboxStore(path);
@@ -175,7 +175,7 @@ test('old verified gatekeeper review body retires with exact immutable source an
   const gate=seat('gatekeeper','pr:1'), leased=seat('gatekeeper','pr:2'), worker=seat('worker','issue:1'), pendingGate=seat('gatekeeper','pr:3',pendingScope.repository_id);
   const input=(message_id:string,sender:typeof gate,purpose:'review_result'|'report',created_at=old)=>({message_id,sender,repository_id:sender.repository_id,purpose,body:'original '+message_id,created_at});
   const review=input('review-expire',gate,'review_result'),held=input('review-held',leased,'review_result'),noChange=input('review-no-change',gate,'review_result'),
-    recentReview=input('review-recent',gate,'review_result',recent),ask=input('ask:question',worker,'report'),pending=input('review-pending',pendingGate,'review_result');
+    recentReview=input('review-recent',gate,'review_result',recent),ask={...input('ask:question',worker,'report'),question_id:'question'},ordinary=input('ask:ordinary',worker,'report'),pending=input('review-pending',pendingGate,'review_result');
   const complete=(mail:typeof review,result:PmInputSettlement,at=old)=>{
     expect(store.insertPmMessage(mail)).not.toBeNull();
     const row=store.claimPmInput(scope(mail.repository_id),randomUUID(),at)!;
@@ -189,6 +189,7 @@ test('old verified gatekeeper review body retires with exact immutable source an
   complete(noChange,{...completed,distillation:{kind:'no_change'}});
   complete(recentReview,completed,recent);
   complete(ask,completed);
+  complete(ordinary,completed);
   expect(store.insertPmMessage(pending)).not.toBeNull();
   const heldInput=store.claimPmInput(pendingScope,randomUUID(),old)!;
   expect(store.settlePmInput(pendingScope,heldInput.request_id,heldInput.attempt_id!,{state:'unknown',reason:'native_outcome_unknown',cleanup:'unknown'},old)).toBe(true);
@@ -200,7 +201,7 @@ test('old verified gatekeeper review body retires with exact immutable source an
   raw.close();
   const reopened=new MailboxStore(path);
   try{
-    expect(reopened.retirePmConversation(now)).toBe(4);
+    expect(reopened.retirePmConversation(now)).toBe(5);
     const retired=reopened.findPmMessage(review.message_id)!;
     expect(retired).toMatchObject({state:'processed',body:null,body_retired_at:now,pm_input_request_id:first.request_id,seq:before.seq,
       sender_assignment_id:gate.assignment_id,sender_session_id:gate.session_id});
@@ -213,6 +214,8 @@ test('old verified gatekeeper review body retires with exact immutable source an
     expect(reopened.settlePmInput(s,first.request_id,first.attempt_id!,{...completed,reply:'different'},now)).toBe(false);
     expect(decodePmThreadView(reopened.readPmThread(s,null))?.entries[0]).toMatchObject({source:'mail',prompt:`Project mailbox message #${before.seq}`,receipt:{settlement:{reply:null,distillation:completed.distillation}}});
     expect(reopened.pendingPmInputHeads()).toEqual([]);
+    expect(reopened.findPmMessage(ordinary.message_id)).toMatchObject({body:null,body_retired_at:now,question_id:null});
+    expect(reopened.insertPmMessage(ordinary)?.body).toBeNull();
     for(const expected of [held,noChange,recentReview,ask,pending])expect(reopened.findPmMessage(expected.message_id)?.body).toBe(expected.body);
     expect(reopened.readPmMailForClaim(s,first.request_id,first.attempt_id!,first.payload_sha256)).toBeNull();
   }finally{reopened.close();}

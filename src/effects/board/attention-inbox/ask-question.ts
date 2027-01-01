@@ -880,12 +880,12 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
       if (question.delivery === 'pm_inbox') {
         if (key === '') return { status: 'explicit_failure', error: 'mail_caller_unbound' };
         const response = mailboxClientRequest(env, key, { op: 'send_pm', repository_id: question.repository_id, message_id,
-          purpose: 'report', body }, requestOptions);
+          purpose:'report',question_id:question.question_id,body },requestOptions);
         if (!response.ok) return ['mailbox_daemon_unavailable','mailbox_client_timeout','mailbox_client_failed'].includes(response.error)
           ? { status: 'unknown', error: response.error } : { status: 'explicit_failure', error: response.error };
         const result = response.result;
         return isRecord(result) && result.message_id === message_id && result.sender_role === 'worker'
-          && result.sender_thread_id === question.thread_id && result.purpose === 'report' && result.body === body
+          && result.sender_thread_id===question.thread_id&&result.purpose==='report'&&result.question_id===question.question_id&&result.body===body
           && isRecord(result.recipient) && result.recipient.kind === 'pm_inbox' && result.recipient.repository_id === question.repository_id
           && (result.state === 'queued' || result.state === 'processed')
           ? { status: 'ok', message_state: result.state } : { status: 'unknown', error: 'mail_response_invalid' };
@@ -933,7 +933,7 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
       if (question.delivery === 'pm_inbox') {
         const body = renderAskQuestionMailBody({ ...question, state: 'open', answer: null });
         const response = mailboxClientRequest(env, key, { op: 'inspect_pm_question', message_id,
-          repository_id: question.repository_id, thread_id: question.thread_id, body_sha256: sha256Hex(body) }, requestOptions);
+          repository_id:question.repository_id,thread_id:question.thread_id,question_id:question.question_id,body_sha256:sha256Hex(body) }, requestOptions);
         if (!response.ok || !isRecord(response.result)) return { status: 'unknown' };
         const result = response.result;
         if (result.exists === false && result.state === null) return { status: 'absent' };

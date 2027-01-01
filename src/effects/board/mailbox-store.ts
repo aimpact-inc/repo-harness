@@ -1,3 +1,4 @@
+import { askQuestionMessageId, isQuestionIdentifier } from '../../core/board/attention-inbox/ask-question';
 import type { PmCanonicalWorkObservation } from '../../core/board/pm-work-observation';
 import { decodePmApprovalOffer, decodePmApprovalReceipt, matchesPmApprovalTarget, type PmApprovalOffer, type PmApprovalReceipt, type PmApprovalTarget } from '../../core/board/pm-native-approval';
 import { Database } from 'bun:sqlite';
@@ -81,6 +82,8 @@ interface PmMessageMetadata {
   readonly sender_thread_id: string;
   readonly recipient: { readonly kind: 'pm_inbox'; readonly repository_id: string };
   readonly purpose: 'report' | 'review_result';
+  /** Immutable canonical question identity; null is an ordinary report or review result. */
+  readonly question_id:string|null;
   readonly state: 'queued' | 'processed';
   readonly created_at: string;
   readonly pm_input_request_id: string | null;
@@ -88,7 +91,7 @@ interface PmMessageMetadata {
 /** The retired receipt keeps identity but never presents an erased body as empty text. */
 export type MailboxPmMessageRecord = PmMessageMetadata & (
   { readonly body:string; readonly body_retired_at?:never }
-  | { readonly body:null; readonly body_retired_at:string; readonly purpose:'review_result'; readonly sender_role:'gatekeeper';
+  | { readonly body:null; readonly body_retired_at:string; readonly question_id:null;
       readonly state:'processed'; readonly pm_input_request_id:string }
 );
 type PmMessageWithBody = PmMessageMetadata & { readonly body:string };
@@ -106,6 +109,7 @@ export interface InsertPmMessageInput {
   readonly repository_id: string;
   readonly purpose: 'report' | 'review_result';
   readonly body: string;
+  readonly question_id?:string|null;
   readonly created_at: string;
 }
 
@@ -290,6 +294,7 @@ const MESSAGES_SCHEMA = `CREATE TABLE IF NOT EXISTS messages (
   recipient_assignment_id TEXT,
   recipient_session_id TEXT,
   pm_input_request_id TEXT,
+  pm_question_id TEXT,
   purpose TEXT NOT NULL CHECK (purpose IN ('report', 'coordinate', 'review_result', 'feedback')),
   body TEXT,
   body_retired_at TEXT,
@@ -302,8 +307,9 @@ const MESSAGES_SCHEMA = `CREATE TABLE IF NOT EXISTS messages (
     OR (recipient_kind='pm_inbox' AND recipient_thread_id IS NULL AND recipient_role IS NULL
     AND recipient_assignment_id IS NULL AND recipient_session_id IS NULL AND purpose IN ('report','review_result') AND state IN ('queued','processed'))),
   CHECK (recipient_kind='seat' OR state='queued' OR (state='processed' AND pm_input_request_id IS NOT NULL)),
+  CHECK (pm_question_id IS NULL OR (recipient_kind='pm_inbox' AND purpose='report' AND body IS NOT NULL)),
   CHECK ((body IS NOT NULL AND body_retired_at IS NULL AND retired_binding_sha256 IS NULL AND retired_metadata_sha256 IS NULL)
-    OR (body IS NULL AND recipient_kind='pm_inbox' AND purpose='review_result' AND state='processed' AND pm_input_request_id IS NOT NULL
+    OR (body IS NULL AND recipient_kind='pm_inbox' AND pm_question_id IS NULL AND purpose IN ('report','review_result') AND state='processed' AND pm_input_request_id IS NOT NULL
         AND body_retired_at IS NOT NULL AND retired_binding_sha256 IS NOT NULL AND retired_metadata_sha256 IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS messages_pm_inbox_pending ON messages(recipient_repository_id,seq)
@@ -505,27 +511,29 @@ function readMessageFromRow(row: ReadMessageRow): MailboxReadMessageRecord {
 }
 
 const PM_MESSAGE_READ = `SELECT m.seq,m.message_id,m.sender_assignment_id,m.sender_session_id,s.role AS sender_role,s.thread_id AS sender_thread_id,
-  m.recipient_repository_id,m.purpose,m.body,m.state,m.created_at,m.pm_input_request_id,m.body_retired_at,m.retired_binding_sha256,m.retired_metadata_sha256 FROM messages m
+  m.recipient_repository_id,m.purpose,m.pm_question_id AS question_id,m.body,m.state,m.created_at,m.pm_input_request_id,m.body_retired_at,m.retired_binding_sha256,m.retired_metadata_sha256 FROM messages m
   JOIN assignments s ON s.assignment_id=m.sender_assignment_id AND s.repository_id=m.recipient_repository_id`;
 /** Only the fields committed to the original source binding; mutable delivery status is not part of it. */
 function pmSourceMetadata(message:PmMessageMetadata) {
-  const {message_id,seq,sender_assignment_id,sender_session_id,sender_role,sender_thread_id,recipient,purpose,created_at}=message;
-  return {message_id,seq,sender_assignment_id,sender_session_id,sender_role,sender_thread_id,recipient,purpose,created_at};
+  const {message_id,seq,sender_assignment_id,sender_session_id,sender_role,sender_thread_id,recipient,purpose,question_id,created_at}=message;
+  return {message_id,seq,sender_assignment_id,sender_session_id,sender_role,sender_thread_id,recipient,purpose,question_id,created_at};
 }
 function pmMessageFromRow(row: PmInboxMessageRow): MailboxPmMessageRecord {
   const { recipient_repository_id,body,body_retired_at,retired_binding_sha256,retired_metadata_sha256,...rest } = row;
   if (!((rest.sender_role === 'worker' && rest.purpose === 'report') || (rest.sender_role === 'gatekeeper' && rest.purpose === 'review_result')))
     throw new Error('mail_pm_sender_unverified');
+  if(rest.question_id!==null&&(!isQuestionIdentifier(rest.question_id)||rest.sender_role!=='worker'||rest.purpose!=='report'
+    ||askQuestionMessageId(rest.question_id)!==rest.message_id||body===null))throw new Error('mail_pm_question_unverified');
   const metadata:PmMessageMetadata={...rest,recipient:{kind:'pm_inbox',repository_id:recipient_repository_id}};
   if(body!==null){
     if(body_retired_at!==null||retired_binding_sha256!==null||retired_metadata_sha256!==null)throw new Error('mail_pm_retirement_invalid');
     return {...metadata,body};
   }
-  if(rest.sender_role!=='gatekeeper'||rest.purpose!=='review_result'||rest.state!=='processed'||rest.pm_input_request_id===null
+  if(rest.question_id!==null||rest.state!=='processed'||rest.pm_input_request_id===null
     ||body_retired_at===null||!Number.isFinite(Date.parse(body_retired_at))||retired_binding_sha256===null
     ||!/^sha256:[0-9a-f]{64}$/u.test(retired_binding_sha256)
     ||retired_metadata_sha256!==sha256Prefixed(canonicalize(pmSourceMetadata(metadata))))throw new Error('mail_pm_retirement_invalid');
-  return {...metadata,body:null,body_retired_at,purpose:'review_result',sender_role:'gatekeeper',state:'processed',pm_input_request_id:rest.pm_input_request_id};
+  return {...metadata,body:null,body_retired_at,question_id:null,state:'processed',pm_input_request_id:rest.pm_input_request_id};
 }
 function pmMailInput(message: PmMessageWithBody): PmMailInput {
   return { source: 'mail', message_id:message.message_id, message_seq:message.seq,
@@ -679,7 +687,7 @@ export class MailboxStore {
     // earlier development draft cannot masquerade as one with settled evidence.
     const pmColumns = this.db.query<{ name: string }, []>('PRAGMA table_info(pm_inputs)').all();
     const mailColumns=this.db.query<{name:string},[]>('PRAGMA table_info(messages)').all();
-    if(!['body_retired_at','retired_binding_sha256','retired_metadata_sha256'].every(name=>mailColumns.some(column=>column.name===name)))
+    if(!['body_retired_at','retired_binding_sha256','retired_metadata_sha256','pm_question_id'].every(name=>mailColumns.some(column=>column.name===name)))
       throw new Error('pm_mail_retirement_schema_unsupported');
     const pmSchema = this.db.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE type='table' AND name='pm_inputs'").get()?.sql;
     if (!pmColumns.some(column => column.name === 'settlement_json') || !pmColumns.some(column => column.name === 'settled_at') || !pmColumns.some(column => column.name === 'stop_requested_at')
@@ -825,13 +833,15 @@ export class MailboxStore {
   insertPmMessage(input: InsertPmMessageInput): MailboxPmMessageRecord | null {
     return this.db.transaction(() => {
       const current = this.findActiveSeatByAssignmentId(input.sender.assignment_id);
+      const questionId=input.question_id??null;
+      if (questionId!==null&&(!isQuestionIdentifier(questionId)||input.purpose!=='report'||input.sender.role!=='worker'||input.message_id!==askQuestionMessageId(questionId)))return null;
       if (!isMailboxMessageId(input.message_id) || !current || current.repository_id !== input.repository_id
         || current.thread_id !== input.sender.thread_id || current.role !== input.sender.role || current.session_id !== input.sender.session_id
         || !((current.role === 'worker' && input.purpose === 'report') || (current.role === 'gatekeeper' && input.purpose === 'review_result'))
         || this.pmInbox(input.repository_id) === null || this.hasLegacyPmRecipient(input.repository_id)) return null;
       const prior = this.findPmMessage(input.message_id);
       if(prior!==null){
-        if(prior.sender_assignment_id!==input.sender.assignment_id||prior.recipient.repository_id!==input.repository_id||prior.purpose!==input.purpose)return null;
+        if(prior.sender_assignment_id!==input.sender.assignment_id||prior.recipient.repository_id!==input.repository_id||prior.purpose!==input.purpose||prior.question_id!==questionId)return null;
         if(prior.body!==null)return prior.body===input.body?prior:null;
         const linked=this.pmInput(input.repository_id,prior.pm_input_request_id);
         if(!linked||linked.state!=='completed'||this.linkedPmMail(linked)===null)return null;
@@ -839,10 +849,10 @@ export class MailboxStore {
         return raw?.retired_binding_sha256===pmMailInput({...prior,body:input.body}).binding_sha256?prior:null;
       }
       if (this.messageRecipientKind(input.message_id) !== null) return null;
-      this.db.query<null, [string, string, string, string, string, string, string]>(`INSERT INTO messages
-        (message_id,sender_assignment_id,sender_session_id,recipient_kind,recipient_repository_id,purpose,body,state,created_at)
-        VALUES (?,?,?,'pm_inbox',?,?,?,'queued',?)`).run(input.message_id, input.sender.assignment_id, input.sender.session_id,
-          input.repository_id, input.purpose, input.body, input.created_at);
+      this.db.query<null,[string,string,string,string,string,string|null,string,string]>(`INSERT INTO messages
+        (message_id,sender_assignment_id,sender_session_id,recipient_kind,recipient_repository_id,purpose,pm_question_id,body,state,created_at)
+        VALUES (?,?,?,'pm_inbox',?,?,?,?,'queued',?)`).run(input.message_id,input.sender.assignment_id,input.sender.session_id,
+          input.repository_id,input.purpose,questionId,input.body,input.created_at);
       return this.findPmMessage(input.message_id);
     })();
   }
@@ -1193,18 +1203,18 @@ export class MailboxStore {
             sha256Prefixed(row.settlement_json), row.seq).changes;
         retired += changes;
       }
-      this.retireReviewBodies(cutoff,now);
+      this.retireOrdinaryMailBodies(cutoff,now);
       return retired;
     })();
   }
 
-  /** One existing retention transaction. An old completed verified review report keeps its exact source receipt. */
-  private retireReviewBodies(cutoff:string,now:string):void {
+  /** One existing retention transaction. Only ordinary mail with verified completed evidence retires its body. */
+  private retireOrdinaryMailBodies(cutoff:string,now:string):void {
     const rows=this.db.query<PmInputRow,[string,string,string]>(`SELECT p.* FROM pm_inputs p JOIN messages m
       ON m.recipient_repository_id=p.repository_id AND m.pm_input_request_id=p.request_id
       WHERE p.state='completed' AND p.retired_settlement_sha256 IS NOT NULL AND p.payload IS NOT NULL
       AND p.created_at<? AND p.settled_at<? AND m.created_at<?
-      AND m.recipient_kind='pm_inbox' AND m.purpose='review_result' AND m.state='processed' AND m.body IS NOT NULL
+      AND m.recipient_kind='pm_inbox' AND m.pm_question_id IS NULL AND m.purpose IN ('report','review_result') AND m.state='processed' AND m.body IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM pm_native_approvals a WHERE a.repository_id=p.repository_id AND a.input_request_id=p.request_id)
       AND NOT EXISTS (SELECT 1 FROM execution_slots s WHERE s.assignment_id=m.sender_assignment_id)
       AND NOT EXISTS (SELECT 1 FROM wakes w WHERE w.message_id=m.message_id AND w.state!='closed')`).all(cutoff,cutoff,cutoff);
@@ -1216,12 +1226,12 @@ export class MailboxStore {
         const receipt=decodePmReceiptSettlement(JSON.parse(row.settlement_json));
         if(receipt?.state!=='completed'||receipt.reply!==null||receipt.distillation.kind!=='verified'||canonicalize(receipt)!==row.settlement_json)continue;
         const mail=this.linkedPmMail(row);
-        if(!mail||mail.body===null||mail.sender_role!=='gatekeeper'||mail.purpose!=='review_result'||mail.state!=='processed')continue;
+        if(!mail||mail.body===null||mail.question_id!==null||mail.state!=='processed')continue;
         const times=[mail.created_at,row.created_at,row.settled_at].map(value=>Date.parse(value));
         if(times.some(value=>!Number.isFinite(value)||value>=before)||times[0]!>times[1]!||times[1]!>times[2]!)continue;
         const binding=pmMailInput({...mail,body:mail.body}).binding_sha256;
         this.db.query<null,[string,string,string,number]>(`UPDATE messages SET body=NULL,body_retired_at=?,retired_binding_sha256=?,
-          retired_metadata_sha256=? WHERE seq=? AND recipient_kind='pm_inbox' AND purpose='review_result' AND state='processed' AND body IS NOT NULL`)
+          retired_metadata_sha256=? WHERE seq=? AND recipient_kind='pm_inbox' AND pm_question_id IS NULL AND purpose IN ('report','review_result') AND state='processed' AND body IS NOT NULL`)
           .run(now,binding,sha256Prefixed(canonicalize(pmSourceMetadata(mail))),mail.seq);
       }catch{/* An unverified source receipt retains its original body. */}
     }
