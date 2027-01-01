@@ -1,0 +1,142 @@
+import { projectBoardDay, type BoardDayV1, type DayCheckV1, type DayLaunchV1, type DayPullRequestV1 } from '../../core/board/day';
+import { decodeReaders } from '../../core/evidence/decode-readers';
+import { readLifecycleIndex } from './board-snapshot/lifecycle-index';
+import { BoardCollectError, readGhJsonAsync, runGhAsync, type GhAsyncInput } from './collect-gh';
+import { runGraphql } from './collect-graphql';
+
+const PAGE_LIMIT = 15;
+const DAY_MS = 86_400_000;
+/** An older day needs more pages, because GitHub can search only by the last update. */
+export const BOARD_DAY_MAX_AGE_DAYS = 7;
+
+const MERGED_QUERY = `query($search: String!) {
+  search(query: $search, type: ISSUE, first: 100) { issueCount nodes { ... on PullRequest { number } } }
+}`;
+
+const DAY_QUERY = `query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: 20, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number title createdAt mergedAt closedAt
+      closingIssuesReferences(first: 5) { nodes { number } }
+      reviews(last: 20, states: [APPROVED, CHANGES_REQUESTED]) { totalCount nodes { id state submittedAt commit { oid } } }
+      comments(last: 50) { totalCount nodes { url createdAt authorAssociation body } }
+      commits(last: 15) { totalCount nodes { commit { oid authoredDate checkSuites(first: 1) { nodes { createdAt } } statusCheckRollup { contexts(first: 40) { totalCount nodes {
+        __typename
+        ... on CheckRun { databaseId name conclusion startedAt completedAt }
+        ... on StatusContext { id context state createdAt }
+      } } } } } }
+    } }
+  }
+}`;
+
+const fail = (what: string): never => { throw new BoardCollectError(`GitHub returned an unexpected ${what} for the day read`); };
+const d = decodeReaders(fail);
+const record = (value: unknown, what: string): Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : fail(what);
+const text = (value: unknown, what: string): string => (typeof value === 'string' ? value : fail(what));
+const instant = (value: unknown, what: string): string => (typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : fail(what));
+const maybeInstant = (value: unknown, what: string): string | null => d.nullable(value, x => instant(x, what));
+const list = (value: unknown, what: string) => {
+  const connection = record(value, what);
+  const nodes = d.array(connection.nodes, what).map(node => record(node, what));
+  return { nodes, truncated: connection.totalCount !== undefined && d.count(connection.totalCount, what) > nodes.length };
+};
+
+const PASSED: ReadonlySet<unknown> = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
+const FAILED: ReadonlySet<unknown> = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED']);
+const result = (value: unknown): DayCheckV1['result'] => PASSED.has(value) ? 'passed' : FAILED.has(value) ? 'failed' : 'inconclusive';
+
+function check(node: Record<string, unknown>): DayCheckV1 {
+  if (node.__typename === 'StatusContext') {
+    const at = instant(node.createdAt, 'status');
+    const pending = node.state === 'PENDING' || node.state === 'EXPECTED';
+    return { id: text(node.id, 'status'), name: text(node.context, 'status'), started_at: at, completed_at: pending ? null : at, result: pending ? null : result(node.state) };
+  }
+  const completed_at = maybeInstant(node.completedAt, 'check');
+  return {
+    id: String(d.count(node.databaseId, 'check')), name: text(node.name, 'check'), started_at: maybeInstant(node.startedAt, 'check'),
+    completed_at, result: completed_at === null ? null : result(node.conclusion),
+  };
+}
+
+function pullRequest(node: Record<string, unknown>): DayPullRequestV1 {
+  const commits = list(node.commits, 'commits'), reviews = list(node.reviews, 'reviews'), comments = list(node.comments, 'comments');
+  let checksTruncated = false;
+  return {
+    number: d.count(node.number, 'pull request'), title: text(node.title, 'pull request'),
+    issues: list(node.closingIssuesReferences, 'issues').nodes.map(issue => d.count(issue.number, 'issue')),
+    created_at: instant(node.createdAt, 'pull request'), merged_at: maybeInstant(node.mergedAt, 'pull request'), closed_at: maybeInstant(node.closedAt, 'pull request'),
+    commits: commits.nodes.map((entry) => {
+      const commit = record(entry.commit, 'commit');
+      const contexts = commit.statusCheckRollup === null ? null : list(record(commit.statusCheckRollup, 'checks').contexts, 'checks');
+      checksTruncated ||= contexts?.truncated ?? false;
+      return { oid: text(commit.oid, 'commit'), authored_at: instant(commit.authoredDate, 'commit'),
+        observed_at: maybeInstant(list(d.nullable(commit.checkSuites, x => x) ?? { nodes: [] }, 'check suites').nodes[0]?.createdAt ?? null, 'check suite'), checks: contexts?.nodes.map(check) ?? [] };
+    }),
+    reviews: reviews.nodes.map(review => ({
+      id: text(review.id, 'review'), state: review.state === 'APPROVED' ? 'approved' as const : 'changes_requested' as const,
+      submitted_at: instant(review.submittedAt, 'review'), head_sha: d.nullable(review.commit, commit => text(record(commit, 'review').oid, 'review')),
+    })),
+    comments: {
+      truncated: comments.truncated,
+      comments: comments.nodes.map(comment => ({
+        url: text(comment.url, 'comment'), created_at: instant(comment.createdAt, 'comment'),
+        author_association: text(comment.authorAssociation, 'comment'), body: text(comment.body, 'comment'),
+      })),
+    },
+    truncated: [...(commits.truncated ? ['commits' as const] : []), ...(checksTruncated ? ['checks' as const] : []), ...(reviews.truncated || comments.truncated ? ['reviews' as const] : [])],
+  };
+}
+
+/** The local calendar day, or today. The end of today is now. */
+export function dayWindow(date: string | undefined, now: Date): { readonly from: Date; readonly to: Date; readonly finished: boolean } {
+  const parts = date === undefined ? null : /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
+  const [year, month, day] = parts === null ? [now.getFullYear(), now.getMonth(), now.getDate()] : [Number(parts[1]), Number(parts[2]) - 1, Number(parts[3])];
+  const from = new Date(year, month, day);
+  if ((date !== undefined && parts === null) || from.getMonth() !== month || from.getDate() !== day) throw new BoardCollectError('--date must be a calendar day such as 2027-01-01');
+  if (from > now) throw new BoardCollectError('--date is in the future');
+  if (now.getTime() - from.getTime() > (BOARD_DAY_MAX_AGE_DAYS + 1) * DAY_MS) throw new BoardCollectError(`--date must be in the last ${BOARD_DAY_MAX_AGE_DAYS} days`);
+  const end = new Date(new Date(year, month, day + 1).getTime() - 1);
+  return end < now ? { from, to: end, finished: true } : { from, to: now, finished: false };
+}
+
+/** The pull requests that merged in the window, by any author; null when GitHub did not return all of them. */
+async function mergedNumbers(input: GhAsyncInput, repository: string, from: Date, to: Date): Promise<number[] | null> {
+  const found = record(record(await runGraphql(args => runGhAsync(input, args), MERGED_QUERY, [
+    { key: 'search', value: `repo:${repository} is:pr is:merged merged:${from.toISOString()}..${to.toISOString()}` },
+  ]), 'answer').search, 'search');
+  const numbers = d.array(found.nodes, 'search').map(node => d.count(record(node, 'pull request').number, 'pull request'));
+  return d.count(found.issueCount, 'search') === numbers.length ? numbers : null;
+}
+
+/** One read of GitHub and of the lifecycle index for one day. It stores nothing and it does not poll. */
+export async function readBoardDay(input: GhAsyncInput & { readonly date?: string; readonly now: Date }): Promise<BoardDayV1> {
+  const { from, to, finished } = dayWindow(input.date, input.now);
+  const local = record(await readGhJsonAsync(input, ['api', '--hostname', 'github.com', 'repos/{owner}/{repo}']), 'repository');
+  const repository = local.full_name;
+  const repositoryId = d.count(local.id, 'repository');
+  if (typeof repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) throw new BoardCollectError('the local GitHub repository is unknown');
+  const search = `repo:${repository} is:pr updated:>=${from.toISOString()} created:<=${to.toISOString()}`;
+  const merged = await mergedNumbers(input, repository, from, to);
+  const launches: DayLaunchV1[] = (readLifecycleIndex(repositoryId, input.env ?? process.env) ?? []).flatMap(event => event.kind === 'seat.lifecycle' && event.phase === 'launch'
+    ? [{ at: event.at, issues: event.issues, pull_request: event.pr, seat: event.seat, model: event.model }] : []);
+  const pulls = new Map<number, DayPullRequestV1>();
+  let after: string | null = null;
+  for (let page = 1; ; page += 1) {
+    const data = record(await runGraphql(args => runGhAsync(input, args), DAY_QUERY, [
+      { key: 'search', value: search }, ...(after === null ? [] : [{ key: 'after', value: after }]),
+    ]), 'answer');
+    const found = record(data.search, 'search');
+    for (const node of d.array(found.nodes, 'search')) {
+      const pr = pullRequest(record(node, 'pull request'));
+      pulls.set(pr.number, pr);
+    }
+    const info = record(found.pageInfo, 'page');
+    const more = d.bool(info.hasNextPage, 'page');
+    if (!more || page === PAGE_LIMIT) {
+      return projectBoardDay({ repository, from: from.toISOString(), to: to.toISOString(), observed_at: input.now.toISOString(), pulls: [...pulls.values()], pulls_truncated: more, launches, merged, day_finished: finished });
+    }
+    after = text(info.endCursor, 'page');
+  }
+}
