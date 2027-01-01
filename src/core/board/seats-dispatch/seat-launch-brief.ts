@@ -30,7 +30,7 @@ function shellQuote(value: string): string {
  */
 export function seatReportCommand(purpose: SeatReportPurpose, repositoryId?: string): string {
   const repository = repositoryId === undefined ? '"$REPO_HARNESS_SEAT_REPOSITORY"' : shellQuote(repositoryId);
-  return `rh mail send --repository-id ${repository} --role orchestrator --purpose ${purpose} --body '<message>'`;
+  return `rh mail send-pm --repository-id ${repository} --purpose ${purpose} --body '<message>' --message-id '<stable-id>'`;
 }
 
 /**
@@ -68,7 +68,7 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
       ? ['You do not dispatch sub-agents (the Agent tool) for execution.', ...onCard('Dispatch work only to seats through Herdr.')]
       : [`You may call these read-only sub-agents: ${roleList(fleet, name)}. Call no other agent type. Writers and the Codex review run only in Herdr seats: dispatch them to seats through Herdr.`];
     return [
-      ...onCard(`You are the orchestrator seat. You hold the coordinator and integrator seats of repo-harness-issue-flow. You dispatch, accept and merge. You do not edit product code, tests or configuration. You do not review a PR that you dispatched; route that review to another seat. You push only the branch of a Codex worker seat handoff: commit its worktree diff with its message and explicit paths only, push the branch, open the PR, and push each fix round. On the owner's explicit word for one release you run the command list of \`bash scripts/release-owner-steps.sh plan <version>\` from the release worktree; the owner confirms the npm login. Without that word you do not tag or publish. You do not delete, or change credentials or permissions yourself.`),
+      ...onCard(`You are the orchestrator seat. You hold the coordinator and integrator seats of repo-harness-issue-flow. You dispatch, accept and merge. You do not edit product code, tests or configuration. You do not review a PR that you dispatched; route that review to another seat. The appointed writer owns its assigned branch and PR; do not take over another writer’s branch without an explicit handoff. On the owner's explicit word for one release you run the command list of \`bash scripts/release-owner-steps.sh plan <version>\` from the release worktree; the owner confirms the npm login. Without that word you do not tag or publish. You do not delete, or change credentials or permissions yourself.`),
       [
         ...dispatch,
         ...onCard(ORCHESTRATOR_MERGE_RULE),
@@ -96,7 +96,7 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
     // The coordinator publishes the round with `rh review collect` from the receipt the seat prints (#2838).
     const { task, reply, sendFailure } = REVIEW_TEXT[cosign ?? 'review'];
     const pointerRule = config.tools.includes('shell')
-      ? ` You may send a short pointer to the orchestrator with shell \`${seatReportCommand('review_result', repositoryId)}\`; it is optional and not a substitute for the verdict. Use \`--role orchestrator\` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, ${sendFailure}; do not fall back to a pane message.`
+      ? ` You may send a short pointer to the project PM with shell \`${seatReportCommand('review_result', repositoryId)}\`; it is optional and not a substitute for the verdict. Choose one message ID before sending and retain it for reconciliation. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, ${sendFailure}; do not fall back to a pane message.`
       : '';
     return [
       `You are the ${seat} seat. ${task} Do not edit files, commit, push, or write to GitHub. ${reply}${pointerRule}`,
@@ -109,26 +109,22 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
   const workerReport = config.tools.includes('shell')
     ? lean
       ? [
-        `Report via \`${reportCommand}\` (one shell-quoted body as data; never interpolate untrusted text; no thread arg). On failure keep error visible; no pane fallback.`,
+        `Report via \`${reportCommand}\` (one shell-quoted body as data; never interpolate untrusted text; select one stable message ID). On failure keep error visible; no pane fallback.`,
       ].join(' ')
       : [
-        `Report completion or a blocker to the orchestrator with shell \`${reportCommand}\`. Use \`--role orchestrator\` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.`,
+        `Report completion or a blocker to the project PM with shell \`${reportCommand}\`. Choose one message ID before sending and retain it for reconciliation. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.`,
       ].join(' ')
-    : 'Report completion or a blocker to the orchestrator.';
+    : 'Report completion or a blocker to the project PM.';
   const verifyRule = config.tools.includes('shell')
     ? lean
       ? 'Before push or handoff, run targeted local checks once (typecheck, build, affected tests; changed docs for prose). Leave full and host-sensitive suites to CI. Report commands, outcomes, and gaps.'
       : 'Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.'
-    : 'Report the checks that need a shell to the orchestrator. Never claim unrun checks passed.';
+    : 'Report the checks that need a shell to the project PM. Never claim unrun checks passed.';
   return [
     `You are a worker seat. ${lean ? '' : 'You deliver one issue or PR. '}${workerReport}`,
     verifyRule,
     fleet.length === 0 ? 'You have no sub-agents.' : `You may call these sub-agents: ${roleList(fleet, name)}. Call no other agent type.`,
-    ...(config.runtime === 'codex' ? [
-      lean
-        ? `Codex worker boundary (no-git, no-PR): edit files and run checks only; do not run \`git fetch\`, \`git commit\`, \`git push\`, or open a PR. Write one assignment-bound file under \`.repo-harness/\` with commit/PR drafts, explicit file list, and check evidence. Report only its relative path and SHA-256 digest via \`${reportCommand}\`; keep the file until the orchestrator confirms receipt, verifies the digest, commits explicit paths, pushes, opens the PR, and relays review threads.`
-        : `As a native Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run \`git fetch\`, \`git commit\` or \`git push\`, and do not open a PR. Write the result under \`.repo-harness/\` in this worktree as one local file, bound to this assignment and a file digest. The file holds the commit subject and body draft, the PR title and body draft, the explicit file list, and the check evidence. Report only the relative path and SHA-256 digest through the authenticated assignment-bound report \`${reportCommand}\`. The orchestrator verifies the digest and assignment before using the explicit paths, commits the worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator. Retain the local result until the orchestrator confirms receipt. Keep this no-git and no-PR boundary with no extra tool or authority.`,
-    ] : []),
+    'You own your assigned worktree, branch and PR. Commit, push and open the PR when your configured native capabilities permit; report the exact blocker if native permission or credentials refuse. Do not write on another writer’s branch without an explicit handoff.',
   ];
 }
 

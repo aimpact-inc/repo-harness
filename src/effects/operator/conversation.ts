@@ -1,3 +1,4 @@
+import { mailboxThreadRef } from '../../core/board/mailbox';
 import { randomUUID } from 'node:crypto';
 import { repository } from '../../core/board/bbs/contract';
 import { ORCHESTRATOR_THREAD_ID, sameMailboxSeatBinding } from '../../core/board/mailbox';
@@ -6,7 +7,7 @@ import { decodeReaders } from '../../core/evidence/decode-readers';
 import { isRecord } from '../../core/evidence/is-record';
 import {
   buildOperatorConversation, CONVERSATION_MAX_WORKERS, conversationBinding, conversationReport, conversationSeatRef,
-  conversationThreadBytes, conversationThreadRef, projectConversationMessages, type ConversationReportRecord, type ConversationThreadV1,
+  conversationThreadBytes, projectConversationMessages, type ConversationReportRecord, type ConversationThreadV1,
   type OperatorConversationV1,
 } from '../../core/operator/conversation';
 import { mailboxClientRequestAsync } from '../board/mailbox-client';
@@ -323,7 +324,7 @@ export function createOperatorConversation(options: {
     const readTarget = async (target: Target, isCurrent: () => Promise<boolean>): Promise<ConversationThreadV1> => {
       const { seat, host, hc_address } = target;
       const identity = {
-        ...conversationThreadRef(view.id, seat.thread_id),
+        ...mailboxThreadRef(view.id, seat.thread_id),
         binding: conversationBinding({
           repository_id: view.id, registration: canonicalize([view.registration.generation, view.nonce, target]),
           assignment_id: seat.assignment_id, session_id: seat.session_id,

@@ -602,10 +602,11 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:tools-tab-mcp");
     for (const name of ["project-mcp","project.example.com","codex-project-mcp","codex.example.com","pi-project-mcp","pi-project-override","agy-project-mcp"]) expect(app.texts()).toContain(name);
     expect(app.texts()).toContain(translate("en","tools.project.piOverride"));
+    expect(app.texts()).not.toContain("claude-user-docs");
     expect(app.texts()).not.toContain("project-only-skill");
     await app.press("id:tools-scope-machine");
     expect(app.shows("id:native-mcp-metadata")).toBe(true);
-    for (const name of ["docs.example.com","pi-docs","agy-docs","agy.example.com","pi.example.com"]) expect(app.texts()).toContain(name);
+    for (const name of ["claude-user-docs","claude.example.com","docs.example.com","pi-docs","agy-docs","agy.example.com","pi.example.com"]) expect(app.texts()).toContain(name);
     expect(app.texts()).not.toContain("project-mcp");
     await app.press("id:tools-tab-connectors");
     expect(app.texts()).toContain(translate("en","tools.connectors.unavailable"));

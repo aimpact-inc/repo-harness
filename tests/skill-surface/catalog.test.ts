@@ -328,13 +328,13 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
   });
 
   // Current closed catalog excludes retired skills (plan, advisor, colab, strategy-memory, and prompt facades).
-  test("covers all 17 repo-owned entries plus the 2 external skills (19 packages)", () => {
+  test("covers all 16 repo-owned entries plus the 2 external skills (18 packages)", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
-    expect(resolution.catalog.packages.length).toBe(19);
+    expect(resolution.catalog.packages.length).toBe(18);
     expect(resolution.catalog.packages.some((p) => p.provider === "tw93/Waza")).toBe(false);
     expect(existsSync(join(ROOT, "src/core/skill-surface/waza-shared-rules.json"))).toBe(false);
     const repoOwned = resolution.catalog.packages.filter((p) => p.kind !== "external");
-    expect(repoOwned.length).toBe(17);
+    expect(repoOwned.length).toBe(16);
     expect(repoOwned.map(p => p.name)).not.toContain("claude-plan");
     const external = resolution.catalog.packages.filter((p) => p.kind === "external");
     expect(external.map((p) => p.name).sort()).toEqual([
@@ -404,7 +404,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
       "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-feature-tree", "repo-harness-issue-flow",
       "repo-harness-autopilot",
       "repo-harness-architecture", "repo-harness-archimap", "windows-python-first",
-      "repo-harness-orchestrator", "repo-harness-seat-handoff",
+      "repo-harness-orchestrator",
     ]);
   });
 
@@ -413,7 +413,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
     expect(facadesForSelection(catalog, ["product"])).toEqual([...core.slice(0, 2), "repo-harness-product", "repo-harness-feature-tree", ...core.slice(2)]);
     expect(facadesForSelection(catalog, ["architecture"])).toEqual([...core, "repo-harness-architecture", "repo-harness-archimap"]);
     expect(facadesForSelection(catalog, ["platform"])).toEqual([...core, "windows-python-first"]);
-    expect(facadesForSelection(catalog, ["peer-runtime"])).toEqual([...core, "repo-harness-orchestrator", "repo-harness-seat-handoff"]);
+    expect(facadesForSelection(catalog, ["peer-runtime"])).toEqual([...core, "repo-harness-orchestrator"]);
   });
 
   test("repo-harness-cloud-bridge projects only on the cloud install profile for Claude", () => {
@@ -481,7 +481,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
       "repo-harness-cloud-bridge",
       "repo-harness-architecture", "repo-harness-archimap",
       "windows-python-first",
-      "repo-harness-orchestrator", "repo-harness-seat-handoff",
+      "repo-harness-orchestrator",
     ]);
     expect(externalSkills).toEqual([
       "repo-harness-cross-review", "repo-harness-herdr-portal", "herdr", "mermaid",
@@ -515,10 +515,10 @@ describe("skill-surface catalog: explicit-only projection onto host-native switc
     return existsSync(path) && /^\s*allow_implicit_invocation:\s*false\s*$/m.test(readFileSync(path, "utf-8"));
   }
 
-  test("the explicit-only set is exactly repo-harness-architecture, repo-harness-autopilot, repo-harness-test, and the two seat skills", () => {
+  test("the explicit-only set is exactly repo-harness-architecture, repo-harness-autopilot, repo-harness-test, and the orchestrator skill", () => {
     expect(facades.filter((pkg) => pkg.discoverability === "explicit-only").map((pkg) => pkg.name).sort()).toEqual([
       "repo-harness-architecture", "repo-harness-autopilot", "repo-harness-orchestrator",
-      "repo-harness-seat-handoff", "repo-harness-test",
+      "repo-harness-test",
     ]);
   });
 
@@ -591,7 +591,7 @@ test("audience source selection returns disjoint complete load groups and reject
     "repo-harness", "repo-harness-check", "repo-harness-product", "repo-harness-issue-flow",
     "repo-harness-autopilot", "repo-harness-cloud-bridge",
     "repo-harness-cross-review", "repo-harness-herdr-portal",
-    "repo-harness-orchestrator", "repo-harness-seat-handoff",
+    "repo-harness-orchestrator",
   ]);
   expect(lines(worker.stdout).map((line) => line.split("\t")[0])).toEqual([
     "repo-harness-setup", "repo-harness-test", "repo-harness-feature-tree", "repo-harness-architecture", "repo-harness-archimap", "windows-python-first",

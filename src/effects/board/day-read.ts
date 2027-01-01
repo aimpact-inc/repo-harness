@@ -119,24 +119,43 @@ export async function readBoardDay(input: GhAsyncInput & { readonly date?: strin
   if (typeof repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) throw new BoardCollectError('the local GitHub repository is unknown');
   const search = `repo:${repository} is:pr updated:>=${from.toISOString()} created:<=${to.toISOString()}`;
   const merged = await mergedNumbers(input, repository, from, to);
-  const launches: DayLaunchV1[] = (readLifecycleIndex(repositoryId, input.env ?? process.env) ?? []).flatMap(event => event.kind === 'seat.lifecycle' && event.phase === 'launch'
-    ? [{ at: event.at, issues: event.issues, pull_request: event.pr, seat: event.seat, model: event.model }] : []);
-  const pulls = new Map<number, DayPullRequestV1>();
-  let after: string | null = null;
-  for (let page = 1; ; page += 1) {
-    const data = record(await runGraphql(args => runGhAsync(input, args), DAY_QUERY, [
-      { key: 'search', value: search }, ...(after === null ? [] : [{ key: 'after', value: after }]),
-    ]), 'answer');
-    const found = record(data.search, 'search');
-    for (const node of d.array(found.nodes, 'search')) {
-      const pr = pullRequest(record(node, 'pull request'));
-      pulls.set(pr.number, pr);
+  const launches: DayLaunchV1[] = [];
+  const events = readLifecycleIndex(repositoryId, input.env ?? process.env) ?? [];
+  const receipts = new Map<string,DayLaunchV1 | null>();
+  for (const event of events) {
+    if (event.kind !== 'seat.lifecycle') continue;
+    if (event.phase === 'started' && event.start_receipt) {
+      const receipt = event.start_receipt.id;
+      const fact: DayLaunchV1 = {kind:'worker',receipt:'worker-start:' + receipt,runtime:event.start_receipt.runtime,at:event.at,issues:event.issues,pull_request:event.pr,seat:event.seat,model:null};
+      if (receipts.has(receipt)) {
+        const prior = receipts.get(receipt);
+        if (prior === null || JSON.stringify(prior) !== JSON.stringify(fact)) receipts.set(receipt,null);
+      } else receipts.set(receipt,fact);
+    } else if (event.phase === 'launch' && event.pr !== null && ['gatekeeper','gatekeeper-light','reviewer'].includes(event.seat)) {
+      launches.push({kind:'review',receipt:'launch:' + event.at + ':' + event.seat,runtime:null,at:event.at,issues:event.issues,pull_request:event.pr,seat:event.seat,model:event.model});
     }
-    const info = record(found.pageInfo, 'page');
-    const more = d.bool(info.hasNextPage, 'page');
-    if (!more || page === PAGE_LIMIT) {
-      return projectBoardDay({ repository, from: from.toISOString(), to: to.toISOString(), observed_at: input.now.toISOString(), pulls: [...pulls.values()], pulls_truncated: more, launches, merged, day_finished: finished });
-    }
-    after = text(info.endCursor, 'page');
   }
+  for (const fact of receipts.values()) if (fact !== null) launches.push(fact);
+  const pulls = new Map<number, DayPullRequestV1>();
+  const readSearch = async (query: string): Promise<boolean> => {
+    let after: string | null = null;
+    for (let page = 1; ; page += 1) {
+      const data = record(await runGraphql(args => runGhAsync(input, args), DAY_QUERY, [
+        { key: 'search', value: query }, ...(after === null ? [] : [{ key: 'after', value: after }]),
+      ]), 'answer');
+      const found = record(data.search, 'search');
+      for (const node of d.array(found.nodes, 'search')) {
+        const pr = pullRequest(record(node, 'pull request'));
+        pulls.set(pr.number, pr);
+      }
+      const info = record(found.pageInfo, 'page');
+      const more = d.bool(info.hasNextPage, 'page');
+      if (!more || page === PAGE_LIMIT) return more;
+      after = text(info.endCursor, 'page');
+    }
+  };
+  const changedTruncated = await readSearch(search);
+  // Open work does not disappear simply because it had no updates this day.
+  const openTruncated = await readSearch(`repo:${repository} is:pr is:open created:<=${to.toISOString()}`);
+  return projectBoardDay({ repository, from: from.toISOString(), to: to.toISOString(), observed_at: input.now.toISOString(), pulls: [...pulls.values()], pulls_truncated: changedTruncated || openTruncated, launches, merged, day_finished: finished });
 }

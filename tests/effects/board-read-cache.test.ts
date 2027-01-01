@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { dirname, join } from 'node:path';
 import { supervisorComposition } from '../../src/cli/commands/board/supervisor';
 import { ASK_QUESTION_STORE_KIND, ASK_QUESTION_STORE_PROTOCOL, createAskQuestion } from '../../src/core/board/attention-inbox/ask-question';
-import type { BbsContextV1 } from '../../src/core/board/bbs';
+import { activeScope } from '../../src/effects/board/mailbox-bbs-access';
+import type { StartedMailboxService } from '../../src/effects/board/mailbox-service';
 import type { BoardHostPortsV1 } from '../../src/core/board/board-contract';
 import { BoardSourceError } from '../../src/core/board/source';
 import { askQuestionStorePath } from '../../src/effects/board/attention-inbox/ask-question';
@@ -112,23 +113,22 @@ test('Supervisor composition publishes scoped questions and service counts, then
     }));
     writeFileSync(path, JSON.stringify({ protocol: ASK_QUESTION_STORE_PROTOCOL, kind: ASK_QUESTION_STORE_KIND, questions }));
     const compose = supervisorComposition({ ...host, liveChildParents: unavailable }, attentionHostPorts({ env }));
-    const checks: number[] = [];
-    const closes: string[] = [];
-    let context!: (repositoryId: string, since?: string) => BbsContextV1;
-    compose.createRestart = async ({ service, readContext }) => {
-      context = readContext;
-      return {
-        async check(id) { checks.push(id); return { status: 'held', reason: 'binding_unknown' }; },
-        async close() { closes.push(service.readExecutionSlots('4').status); },
-      };
+    // Read the actual published cache directly; no legacy restart reader is needed.
+    let service!: StartedMailboxService;
+    const createCapacity=compose.createCapacity!;
+    compose.createCapacity = input => {
+      service=input.service;
+      return createCapacity(input);
     };
+    const scopeContains=(id:string)=>activeScope(service.bbsCache!.readScope([id])).repositories.has(id);
     const initial = { parent: 11, repo_root: repo, deliver: false, review: false };
     supervisor = await startSupervisor(env, {}, { compose, initial });
     const file = join(supervisor.paths.directory, 'bbs.json');
     const limit = Date.now() + 5_000;
     while (!existsSync(file) && Date.now() < limit) await Bun.sleep(10);
     expect(supervisor.latest(4, 11)?.parent.title).toBe('private title');
-    const first = context('4');
+    expect(scopeContains('4')).toBe(true);
+    const first = service.bbsCache!.context('4');
     expect(first.freshness).toBe('fresh');
     const rows = first.records.map(line => JSON.parse(line).row);
     expect(rows.filter(row => row.kind === 'wait')).toMatchObject([{ target_kind: 'question', target_number: 4, created_at }]);
@@ -136,17 +136,16 @@ test('Supervisor composition publishes scoped questions and service counts, then
       unread: 0, active_assignments: 0, held_slots: 0, questions_observed: true });
     expect(rows.find(row => row.kind === 'watch')).toMatchObject({ parent: 11, next_check_at: null });
     expect(readFileSync(file, 'utf8')).not.toContain('private');
-    expect(() => context('5')).toThrow('bbs_identity_unverified');
+    expect(scopeContains('5')).toBe(false);
     await Promise.all([supervisor.close(), supervisor.close()]);
-    expect(closes).toEqual(['observed']);
-    expect(checks).toEqual([]);
-    expect(() => context('4')).toThrow('bbs_identity_unverified');
+    expect(await service.verifyBbsContext('4',new AbortController().signal)).toBe(false);
     supervisor = await startSupervisor(env, {}, { compose });
-    expect(context('4', first.cursor)).toMatchObject({ freshness: 'stale', cursor: first.cursor, records: [] });
+    expect(scopeContains('4')).toBe(true);
+    expect(service.bbsCache!.context('4', first.cursor)).toMatchObject({ freshness: 'stale', cursor: first.cursor, records: [] });
     await supervisor.close();
     remote('replaced');
     supervisor = await startSupervisor(env, {}, { compose });
-    expect(() => context('4')).toThrow('bbs_identity_unverified');
+    expect(scopeContains('4')).toBe(false);
     expect(readFileSync(join(repo, 'admissions'), 'utf8')).toBe('id\n');
     expect(readFileSync(join(repo, 'calls'), 'utf8').trim().split('\n')).toHaveLength(1);
   } finally {

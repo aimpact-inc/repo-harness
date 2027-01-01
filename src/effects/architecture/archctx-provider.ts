@@ -19,14 +19,6 @@ import type { ArchctxProcessResult, ArchctxProviderOptions, ResolvedArchctxPacka
 import { gitExecFileSync, gitSpawnSync } from '../git/runner';
 
 const ARCHCTX_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
-const ARCHCTX_NODE_HEAP_FLAGS = '--max-old-space-size=160 --max-semi-space-size=4';
-
-/** Cap V8 heap growth in archctx Node subprocesses unless the caller already configured it. */
-function withArchctxNodeMemoryLimit(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const existing = env.NODE_OPTIONS?.trim() ?? '';
-  if (/--max-old-space-size(?:=|\s|$)/u.test(existing)) return env;
-  return { ...env, NODE_OPTIONS: existing ? `${existing} ${ARCHCTX_NODE_HEAP_FLAGS}` : ARCHCTX_NODE_HEAP_FLAGS };
-}
 const DEFAULT_RUNNER = (binary: string, args: readonly string[], options: { cwd: string; timeoutMs?: number; deadlineMs?: number; env: NodeJS.ProcessEnv; input?: string }): ArchctxProcessResult => {
   const result = runProcess(binary, args, {
     cwd: options.cwd,
@@ -303,7 +295,7 @@ function runArchctxProcess(
     : Date.now() + timeoutMs;
   const nodeExecutable = resolveCompatibleNodeRuntime(env, options.trustedNodeCandidateSource, { deadlineMs });
   remainingTimeout({ deadlineMs }, timeoutMs, commandLabel(args));
-  return DEFAULT_RUNNER(nodeExecutable, [resolved.binaryPath, ...args], { cwd, deadlineMs, env: withArchctxNodeMemoryLimit(env), input });
+  return DEFAULT_RUNNER(nodeExecutable, [resolved.binaryPath, ...args], { cwd, deadlineMs, env, input });
 }
 
 /** One transport and envelope reader for projection, refactor and ownership. */
@@ -488,7 +480,7 @@ export function runArchctxPassThrough(cwd: string, args: readonly string[], opti
   }
   const { resolved } = archctxCapabilities(spawnCwd, { ...options, env });
   const nodeExecutable = resolveCompatibleNodeRuntime(env, options.trustedNodeCandidateSource);
-  const result = spawnSync(nodeExecutable, [resolved.binaryPath, ...args], { cwd: spawnCwd, env: withArchctxNodeMemoryLimit(env), stdio: 'inherit' });
+  const result = spawnSync(nodeExecutable, [resolved.binaryPath, ...args], { cwd: spawnCwd, env, stdio: 'inherit' });
   if (result.error) throw result.error;
   return result.status ?? 1;
 }

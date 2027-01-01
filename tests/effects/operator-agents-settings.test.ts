@@ -263,7 +263,7 @@ describe('language settings routes', () => {
 
   test('a missing reporting adapter refuses execution without rejecting a valid body', async () => {
     const operation = reportingLanguageWriteRoute().decode({ host: 'claude', preset: 'follow' }, []);
-    await expect(operation.execute()).rejects.toMatchObject({ status: 503, code: 'language_settings_unavailable' });
+    await expect(operation.execute(randomUUID())).rejects.toMatchObject({ status: 503, code: 'language_settings_unavailable' });
   });
 
   test('a held runtime transaction refuses reporting changes until install or update finishes', async () => {
@@ -639,10 +639,10 @@ describe('seat settings contract without transport', () => {
         seatsSettingsWriteRoute(older).decode({ expected_revision: revision, seats: next }, []),
         seatOverridesWriteRoute(older).decode({ ...target, runtime: 'codex', model: null, effort: null }, []),
         seatOverridesRevokeWriteRoute(older).decode(target, []),
-      ]) await expect(write.execute()).rejects.toMatchObject({ status: 409, code: 'global_cli_outdated' });
+      ]) await expect(write.execute(randomUUID())).rejects.toMatchObject({ status: 409, code: 'global_cli_outdated' });
       expect(readFileSync(join(home, '.repo-harness', 'config.json'), 'utf8')).toBe(before);
     }
-    const saved = await route.decode({ expected_revision: revision, seats: next }, []).execute();
+    const saved = await route.decode({ expected_revision: revision, seats: next }, []).execute(randomUUID());
     expect(saved).toMatchObject({ status: 200, body: { changed_keys: [`seats.workers.${id}.harness`] } });
     expect((await readSeatsSettings(env)).config).toMatchObject(next);
     for (const invalid of [
@@ -668,7 +668,7 @@ describe('seat settings contract without transport', () => {
     for (const advisor_model of [...Object.keys(MODEL_FAMILY_LABELS), null]) {
       const { revision, ...seats } = (await readSeatsSettings(env)).config;
       const saved = await route.decode({ expected_revision: revision, seats: { ...seats,
-        workers: { [OPUS]: { ...seats.workers[OPUS]!, advisor_model } } } }, []).execute();
+        workers: { [OPUS]: { ...seats.workers[OPUS]!, advisor_model } } } }, []).execute(randomUUID());
       expect(saved).toMatchObject({ status: 200, body: { changed_keys: [`seats.workers.${OPUS}.advisor_model`] } });
       expect((await readSeatsSettings(env)).config.workers[OPUS]!.advisor_model).toBe(advisor_model);
     }
@@ -705,22 +705,22 @@ describe('seat settings contract without transport', () => {
       { runtime: 'pi', model: 'magpie/zcode/GLM-5.4' }, { runtime: 'pi', model: 'zai/glm-5.3-flash' },
     ]);
     const { revision, ...section } = before.config;
-    const saved = await route.decode({ expected_revision: revision, seats: { ...section, orchestrator: { ...section.orchestrator, effort: 'medium' } } }, []).execute();
+    const saved = await route.decode({ expected_revision: revision, seats: { ...section, orchestrator: { ...section.orchestrator, effort: 'medium' } } }, []).execute(randomUUID());
     expect(saved.status).toBe(200);
     for (const addedModel of addedModels) {
       const next = { ...worker, model: addedModel };
-      const result = await route.decode({ expected_revision: (await readSeatsSettings(env)).config.revision, seats: { ...section, workers: only(next) } }, []).execute();
+      const result = await route.decode({ expected_revision: (await readSeatsSettings(env)).config.revision, seats: { ...section, workers: only(next) } }, []).execute(randomUUID());
       expect(result.status).toBe(200);
       expect((await readSeatsSettings(env)).config.workers[workerSeatId(next)]!.model).toBe(addedModel);
     }
     const gpt = { ...worker, model: 'magpie/codex/gpt-6.3-astra', effort: 'high', fleet: ['explorer'] };
-    expect((await route.decode({ expected_revision: (await readSeatsSettings(env)).config.revision, seats: { ...section, workers: only(gpt) } }, []).execute()).status).toBe(200);
+    expect((await route.decode({ expected_revision: (await readSeatsSettings(env)).config.revision, seats: { ...section, workers: only(gpt) } }, []).execute(randomUUID())).status).toBe(200);
     expect((await readSeatsSettings(env)).config.workers[workerSeatId(gpt)]).toMatchObject({ runtime: 'pi', model: gpt.model, effort: 'high', fleet: ['explorer'] });
-    expect((await route.decode({ expected_revision: (await readSeatsSettings(env)).config.revision, seats: { ...section, reviewer: { ...section.reviewer!, runtime: 'pi', model: 'zai/glm-5.3' } } }, []).execute()).status).toBe(200);
+    expect((await route.decode({ expected_revision: (await readSeatsSettings(env)).config.revision, seats: { ...section, reviewer: { ...section.reviewer!, runtime: 'pi', model: 'zai/glm-5.3' } } }, []).execute(randomUUID())).status).toBe(200);
     expect((await readSeatsSettings(env)).config.reviewer).toMatchObject({ runtime: 'pi', model: 'zai/glm-5.3' });
     // A well-shaped custom ID outside the recommendations still saves (#3250).
     const custom = { ...worker, model: 'magpie/other' };
-    expect((await route.decode({ expected_revision: (await readSeatsSettings(env)).config.revision, seats: { ...section, workers: only(custom) } }, []).execute()).status).toBe(200);
+    expect((await route.decode({ expected_revision: (await readSeatsSettings(env)).config.revision, seats: { ...section, workers: only(custom) } }, []).execute(randomUUID())).status).toBe(200);
     expect((await readSeatsSettings(env)).config.workers[workerSeatId(custom)]!.model).toBe('magpie/other');
     const current = (await readSeatsSettings(env)).config.revision;
     for (const forbidden of [
@@ -738,7 +738,7 @@ describe('seat settings contract without transport', () => {
         .toThrow(`seats_settings_request_invalid: seats.workers.${workerSeatId(refused)}.model`);
     }
     const ultra = { ...worker, model: 'google-ai-ultra/gemini-4-neon' };
-    expect((await route.decode({ expected_revision: current, seats: { ...section, workers: only(ultra) } }, []).execute()).status).toBe(200);
+    expect((await route.decode({ expected_revision: current, seats: { ...section, workers: only(ultra) } }, []).execute(randomUUID())).status).toBe(200);
   });
 
   test.each([
@@ -767,7 +767,7 @@ describe('seat settings contract without transport', () => {
     const env = { HOME: home }, before = (await readSeatsSettings(env)), route = seatsSettingsWriteRoute(env);
     const { revision, ...section } = before.config;
     const next = kind === 'worker' ? { ...section, workers: { ...section.workers, [seatId]: seatConfig } } : { ...section, council: seatConfig };
-    const saved = await route.decode({ expected_revision: revision, seats: next }, []).execute();
+    const saved = await route.decode({ expected_revision: revision, seats: next }, []).execute(randomUUID());
     expect(saved.status).toBe(200);
     const storedConfig = (await readSeatsSettings(env)).config;
     const stored = kind === 'worker' ? storedConfig.workers[seatId]! : storedConfig.council!;
@@ -811,12 +811,12 @@ describe('seat settings contract without transport', () => {
     const env = { HOME: home }, route = seatsSettingsWriteRoute(env);
     const { revision, ...section } = (await readSeatsSettings(env)).config;
     const models = { explorer: 'magpie/group/deepseek-v4.1-flash', 'deep-reasoner': 'zai/GLM-5.3' };
-    const saved = await route.decode({ expected_revision: revision, seats: { ...section, pi_sub_agent_models: models } }, []).execute();
+    const saved = await route.decode({ expected_revision: revision, seats: { ...section, pi_sub_agent_models: models } }, []).execute(randomUUID());
     expect(saved.status).toBe(200);
     expect(saved.body).toMatchObject({ changed_keys: ['seats.pi_sub_agent_models.deep-reasoner', 'seats.pi_sub_agent_models.explorer'] });
     const stored = (await readSeatsSettings(env)).config;
     expect(stored.pi_sub_agent_models).toEqual(models);
-    const cleared = await route.decode({ expected_revision: stored.revision, seats: { ...section, pi_sub_agent_models: { 'deep-reasoner': models['deep-reasoner'] } } }, []).execute();
+    const cleared = await route.decode({ expected_revision: stored.revision, seats: { ...section, pi_sub_agent_models: { 'deep-reasoner': models['deep-reasoner'] } } }, []).execute(randomUUID());
     expect(cleared.body).toMatchObject({ changed_keys: ['seats.pi_sub_agent_models.explorer'] });
     expect((await readSeatsSettings(env)).config.pi_sub_agent_models).toEqual({ 'deep-reasoner': models['deep-reasoner'] });
   });
@@ -915,7 +915,7 @@ describe('seat settings contract without transport', () => {
       workers: { [STORED]: storedSection.workers[STORED]!, ...workerSeats({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'high' }, { runtime: 'claude', model: 'opus', effort: 'high' }) },
       gatekeeper: { ...storedSection.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.3-astra' },
       routing };
-    const response = await seatsSettingsWriteRoute(env).decode({ expected_revision: before.config.revision, seats: section }, []).execute();
+    const response = await seatsSettingsWriteRoute(env).decode({ expected_revision: before.config.revision, seats: section }, []).execute(randomUUID());
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ config_revision: sha256(path), changed_keys: [
       `seats.workers.${HELIUM}`,
@@ -954,13 +954,13 @@ describe('seat settings contract without transport', () => {
     for (const [field, value, code] of [['model', null, 'seat_model_invalid'], ['effort', 'extreme', 'seat_effort_invalid']] as const) {
       const routing = { ...seats.routing, low_quota_explorer: { ...seats.routing.low_quota_explorer, [field]: value } };
       if (value === null) expect(() => decodeSeatsConfig({ ...seats, routing })).toThrow('seats_config_invalid');
-      await expect(seatsSettingsWriteRoute(env).decode({ expected_revision: revision, seats: { ...seats, routing } }, []).execute())
+      await expect(seatsSettingsWriteRoute(env).decode({ expected_revision: revision, seats: { ...seats, routing } }, []).execute(randomUUID()))
         .rejects.toMatchObject({ status: 422, code });
       expect(readFileSync(path, 'utf8')).toBe(original);
     }
     const explorer = (model: string) => ({ ...seats, routing: { ...seats.routing, low_quota_explorer: { ...seats.routing.low_quota_explorer, model } } });
     expect(() => seatsSettingsWriteRoute(env).decode({ expected_revision: revision, seats: explorer('Claude Opus') }, [])).toThrow('seats_settings_request_invalid');
-    expect((await seatsSettingsWriteRoute(env).decode({ expected_revision: revision, seats: explorer('claude-opus-5-5') }, []).execute()).status).toBe(200);
+    expect((await seatsSettingsWriteRoute(env).decode({ expected_revision: revision, seats: explorer('claude-opus-5-5') }, []).execute(randomUUID())).status).toBe(200);
     expect((await readSeatsSettings(env)).config.routing.low_quota_explorer.model).toBe('claude-opus-5-5');
   });
 
@@ -1050,7 +1050,7 @@ describe('seat settings routes', () => {
     const { revision, ...section } = (await readSeatsSettings(env)).config;
     const saved = await seatsSettingsWriteRoute(env).decode({
       expected_revision: revision, seats: { ...section, gatekeeper: DEFAULT_SEATS_CONFIG.gatekeeper },
-    }, []).execute();
+    }, []).execute(randomUUID());
     expect(saved.status).toBe(200);
     expect(readSeatsConfiguration(env).seats.gatekeeper.model).toBe(forbidden);
     const { config_revision } = readSeatOverridesSettings(env);

@@ -19,6 +19,7 @@ import type { InstallProfile } from '../effects/host-config/install-state';
 import type { RetentionPorts } from './commands/retention';
 import { pluginSelected, readRecordedSelection, recordedProfile } from './installer/architecture-selection';
 import { buildSetupCommand } from './commands/setup-check';
+import { MIN_BUN_VERSION, bunVersionIsSupported } from './commands/package-version';
 
 // The recorded selection, read once per process. Core reaches the architecture code only through the ports.
 const recordedSelection = readRecordedSelection();
@@ -616,6 +617,14 @@ export function buildProgram(): Command {
     undefined,
     peerRuntimeNotify,
     supervisorHost,
+    pluginSelected(recordedSelection, 'operator') ? async input => {
+      const { createProjectPmExecutor } = await import('../effects/operator/project-pm-executor');
+      return createProjectPmExecutor(input);
+    } : undefined,
+    pluginSelected(recordedSelection, 'operator') ? async input => {
+      const { startPmNoteWake } = await import('../effects/operator/pm-note-wake');
+      return startPmNoteWake(input);
+    } : undefined,
   ));
   program.addCommand(buildAskCommand());
   program.addCommand(buildPageCommand());
@@ -665,22 +674,9 @@ export function buildProgram(): Command {
   return program;
 }
 
-const MIN_BUN_SEMVER = '1.4.0';
-
-function bunRuntimeSupported(version: string | undefined): boolean {
-  if (!version) return false;
-  const parts = version.split('-')[0]!.split('.').map(Number);
-  const min = MIN_BUN_SEMVER.split('.').map(Number);
-  if (parts.length < 3 || parts.some(part => !Number.isFinite(part))) return false;
-  for (let i = 0; i < 3; i += 1) {
-    if (parts[i]! !== min[i]!) return parts[i]! > min[i]!;
-  }
-  return true;
-}
-
 /**
- * Resident long-lived commands (`mail mcp`, `board supervisor`) fast-path before
- * loading the 60+ CLI command modules so each process stays small (~10–30 MB RSS).
+ * The mailbox MCP command can start without loading the full command catalog.
+ * The Supervisor uses the one registered board command, which owns PM composition.
  */
 async function tryResidentFastPath(args: readonly string[]): Promise<boolean> {
   if (recordedProfile(recordedSelection) === 'cloud') return false;
@@ -689,52 +685,15 @@ async function tryResidentFastPath(args: readonly string[]): Promise<boolean> {
     await startMailboxMcpStdio(process.env);
     return true;
   }
-  if (args.length === 2 && args[0] === 'board' && args[1] === 'supervisor') {
-    ensureArchitectureSelection();
-    const { assertSupervisorLauncher, SupervisorStartError } = await import('../effects/board/supervisor-start');
-    const { attentionHostPorts, boardHostPorts } = await import('../effects/terminal/herdr-board-ports');
-    const { runMailboxDaemon } = await import('../effects/board/mailbox-daemon');
-    const { supervisorComposition } = await import('./commands/board/supervisor');
-    const { supervisorCosign } = await import('./commands/board/cosign-host');
-    const notify = pluginSelected(recordedSelection, 'peer-runtime')
-      ? async (
-          env: NodeJS.ProcessEnv,
-          event: {
-            readonly repository: string | null;
-            readonly kind: string;
-            readonly data: Record<string, unknown>;
-            readonly text: string;
-            readonly skip_channels?: readonly ('webhook' | 'slack' | 'discord' | 'telegram')[];
-            readonly skip_chunks?: Readonly<Partial<Record<'webhook' | 'slack' | 'discord' | 'telegram', number>>>;
-            readonly skip_channel_targets?: Readonly<Partial<Record<'webhook' | 'slack' | 'discord' | 'telegram', string>>>;
-            readonly skip_chunks_sha256?: Readonly<Partial<Record<'webhook' | 'slack' | 'discord' | 'telegram', string>>>;
-          },
-        ) => (await import('../effects/terminal/notify-relay')).postNotifyEventDetailed(env, event)
-      : undefined;
-    try {
-      assertSupervisorLauncher(process.env);
-      await runMailboxDaemon(process.env, { cosign: supervisorCosign(process.env) }, {
-        initial: undefined,
-        compose: supervisorComposition(boardHostPorts(), attentionHostPorts(), notify),
-      });
-    } catch (error) {
-      if (error instanceof SupervisorStartError) {
-        process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, code: error.code, message: error.message })}\n`);
-        process.exitCode = 1;
-        return true;
-      }
-      throw error;
-    }
-    return true;
-  }
+
   return false;
 }
 
 export async function runCli(argv: string[] = process.argv): Promise<void> {
   const bunVersion = process.versions.bun;
-  if (!bunRuntimeSupported(bunVersion)) {
+  if (!bunVersionIsSupported(bunVersion)) {
     throw new Error(
-      `repo-harness requires Bun >= ${MIN_BUN_SEMVER}; found ${bunVersion ?? 'unknown'}. Upgrade Bun and retry.`,
+      `repo-harness requires Bun >= ${MIN_BUN_VERSION}; found ${bunVersion ?? 'unknown'}. Upgrade Bun and retry.`,
     );
   }
   const args = argv.slice(2);

@@ -226,7 +226,7 @@ function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: read
   const inputPath = dispatchInputRelativePath(lead.issue);
   const modeLine = dispatchExecutionModeLine(lead.route_class);
   const report = seatReportCommand('report', repositoryId);
-  const authority = `Work as the writer of repo-harness-issue-flow and report to the orchestrator with \`${report}\` when done or blocked. Use \`--role orchestrator\` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message. Authority: ${WORKER_AUTHORITY}`;
+  const authority = `Work as the writer of repo-harness-issue-flow and report to the project PM with \`${report}\` when done or blocked. Choose one message ID before sending and retain it for reconciliation. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message. Authority: ${WORKER_AUTHORITY}`;
   if (unit.length === 1) {
     return `Task: issue #${lead.issue} (${lead.title}). Worktree: ${worktree}. Claim: ${claimUrls[0]}. Read ${inputPath} first (online fallback: gh issue view ${lead.issue} --comments). ${authority}\n${modeLine}`;
   }

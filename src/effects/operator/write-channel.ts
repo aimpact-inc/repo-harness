@@ -1,10 +1,10 @@
+import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 
 import type { JsonValue } from '../../core/evidence/types';
 import {
   operatorWriteError,
-  parseOperatorRequestId,
   runOperatorWrite,
   type OperatorWriteOperation,
   type OperatorWriteResponse,

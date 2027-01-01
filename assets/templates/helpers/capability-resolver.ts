@@ -1309,7 +1309,7 @@ import {
   type SpawnSyncOptionsWithStringEncoding,
   type SpawnSyncReturns,
 } from 'node:child_process';
-import * as fs from 'node:fs';
+import { existsSync as gitRunnerExistsSync } from 'node:fs';
 import * as path from 'node:path';
 
 
@@ -1564,7 +1564,7 @@ function materializeGitExecutable(bin: string, env: NodeJS.ProcessEnv | undefine
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 3_000,
       }).trim();
-      cachedMacosRealGit = found !== '' && found !== MACOS_GIT_SHIM && fs.existsSync(found) ? found : null;
+      cachedMacosRealGit = found !== '' && found !== MACOS_GIT_SHIM && gitRunnerExistsSync(found) ? found : null;
     } catch {
       cachedMacosRealGit = null;
     }

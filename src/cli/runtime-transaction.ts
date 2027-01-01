@@ -43,9 +43,8 @@ let architectureRegistered = false;
  */
 export function registerArchitecturePlugin(): void {
   if (architectureRegistered) return;
-  const { ARCHITECTURE_PROVIDERS } = require('../effects/architecture/providers') as typeof import('../effects/architecture/providers');
-  const { ARCHITECTURE_SETUP_PROVIDER } = require('./commands/architecture-setup') as typeof import('./commands/architecture-setup');
-  registerArchitecturePorts({ ...ARCHITECTURE_PROVIDERS, setup: ARCHITECTURE_SETUP_PROVIDER });
+  const { CLI_ARCHITECTURE_PROVIDERS } = require('./commands/architecture-setup') as typeof import('./commands/architecture-setup');
+  registerArchitecturePorts(CLI_ARCHITECTURE_PROVIDERS);
   architectureRegistered = true;
 }
 

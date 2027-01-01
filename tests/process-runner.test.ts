@@ -92,7 +92,18 @@ describe("process runner", () => {
           expect(noExecResult.ok).toBe(false);
           expect(noExecResult.timedOut).toBe(false);
           expect(noExecResult.launchFailed).toBe(true);
+          const invalidInterpreter = join(root, "invalid-interpreter");
+          writeFileSync(invalidInterpreter, `#!${join(root, "missing-interpreter")}\n`);
+          chmodSync(invalidInterpreter, 0o755);
+          const interpreterResult = runProcess(invalidInterpreter, [], { processGroup });
+          expect(interpreterResult.ok).toBe(false);
+          expect(interpreterResult.timedOut).toBe(false);
+          expect(interpreterResult.launchFailed).toBe(true);
+          expect(interpreterResult.error).not.toBe("");
         }
+        const nonzeroExit = runProcess(process.execPath, ["-e", "process.exit(127)"], { processGroup });
+        expect(nonzeroExit.status).toBe(127);
+        expect(nonzeroExit.launchFailed).toBe(false);
 
         const exitResult = runProcess(process.execPath, ["-e", "process.exit(1)"], { processGroup });
         expect(exitResult.ok).toBe(false);

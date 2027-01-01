@@ -282,10 +282,20 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('declares 55 routes with 17 writes, including the environment chat send, abort and view', () => {
-    expect(OPERATOR_ROUTES).toHaveLength(55);
+  test('declares unique operator routes, project metadata read, logical PM and environment chat methods', () => {
+    expect(new Set(OPERATOR_ROUTES.map(route => route.id)).size).toBe(OPERATOR_ROUTES.length);
+    expect(OPERATOR_ROUTES.filter(route => route.id === 'project_tool_declarations').map(route => [route.method, route.write])).toEqual([['GET', false]]);
     expect(OPERATOR_ROUTES.some(route => route.id === 'tests')).toBe(false);
-    expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(17);
+    expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('pm_')).map(route => [route.id, route.method, route.write])).toEqual([
+      ['pm_thread_read', 'POST', false],
+      ['pm_input_status', 'POST', false],
+      ['pm_approvals_read', 'POST', false],
+      ['pm_configuration_read', 'POST', false],
+      ['pm_configuration_apply', 'POST', true],
+      ['pm_chat_messages', 'POST', true],
+      ['pm_chat_abort', 'POST', true],
+      ['pm_approval_decide', 'POST', true],
+    ]);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
       ['environment_chat_messages', 'POST', true],
       ['environment_chat_abort', 'POST', true],
@@ -468,7 +478,7 @@ describe('operator serve command and HTTP boundary', () => {
     let reads = 0;
     const ready: SetupSnapshotV2 = projectSetupSnapshot({
       collected_at: '2026-10-10T00:00:00.000Z', setup_status: 'ok', summary: { ok: 1, warn: 0, fail: 0, na: 0, needs_agent: 0 },
-      checks: [], check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, skill_roots: [], native_tools: { claude_plugins: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
+      checks: [], check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, skill_roots: [], native_tools: { claude_plugins: null, claude_mcp: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
       routes: ROUTES, fleet_roles: [], fleet_hosts: null, hook_usage: null,
     });
     let current: unknown = ready;

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { closeoutEvents } from '../../src/cli/commands/board';
-import { lifecycleIndexPath, recordLifecycleEvents, summarizeWorktreeHooks, type LifecycleEvent } from '../../src/effects/board/board-snapshot/lifecycle-index';
+import { lifecycleIndexPath, recordLifecycleEvents, recordVerifiedWorkerStart, summarizeWorktreeHooks, type LifecycleEvent, type SeatLifecycleEvent } from '../../src/effects/board/board-snapshot/lifecycle-index';
 
 const scratch = mkdtempSync(join(tmpdir(), 'repo-harness-lifecycle-index-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -63,4 +63,22 @@ test('closeout records a closed seat pane, and the hook counts only when the che
     { kind: 'worktree.hook_summary', worktree_id: 'repo-harness-wt-3204-x', pr: 3210, branch: 'feat/3204-x', counts_by_code: { 'PreToolUse.bash.blocked': 2 } }]);
   // A kept checkout keeps its log, so a later closeout records the counts once.
   expect(closeoutEvents(result(true))).toEqual(closes);
+});
+
+test('worker start readback is unique, conflicting or unreadable prior receipt remains unknown', () => {
+  const env={...process.env,REPO_HARNESS_HOME:join(scratch,'worker-start')};
+  const started:SeatLifecycleEvent={kind:'seat.lifecycle',phase:'started',seat:'worker-1',issues:[11],pr:null,model:null,terminal:null,duration_ms:null,transcript_path:null,start_receipt:{id:'sha256:'+'b'.repeat(64),runtime:'codex'}};
+  const at=new Date('2027-01-01T01:00:00Z');
+  expect(recordVerifiedWorkerStart(77,started,env,at)).toBe('recorded');
+  const path=lifecycleIndexPath(77,env),original=readFileSync(path,'utf8');
+  expect(recordVerifiedWorkerStart(77,started,env,new Date('2027-01-01T02:00:00Z'))).toBe('existing');
+  expect(recordVerifiedWorkerStart(77,{...started,issues:[12]},env,at)).toBe('unknown');
+  expect(readFileSync(path,'utf8')).toBe(original);
+  const corrupt=original+'broken\n';
+  writeFileSync(path,corrupt);
+  expect(recordVerifiedWorkerStart(77,started,env,at)).toBe('unknown');
+  expect(readFileSync(path,'utf8')).toBe(corrupt);
+  const bad={...started,terminal:'t9'};
+  expect(recordVerifiedWorkerStart(88,bad,env,at)).toBe('unknown');
+  expect(existsSync(lifecycleIndexPath(88,env))).toBe(false);
 });

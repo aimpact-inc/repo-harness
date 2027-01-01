@@ -1,3 +1,4 @@
+import type { SupervisorPmFactory, SupervisorPmBackgroundFactory } from '../../effects/board/mailbox-daemon';
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { fileURLToPath } from 'url';
@@ -77,7 +78,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
   postPorts: (repo_root: string) => BoardPostPorts = gitHubPostPorts,
   triagePorts: (repo_root: string) => TriageApplyPorts = repoRoot => gitHubTriageApplyPorts(repoRoot),
   notify?: OwnerDigestNotify,
-  supervisorHost: BoardReapHostPortsV1 = host): Command {
+  supervisorHost: BoardReapHostPortsV1 = host, createPm?: SupervisorPmFactory, createPmBackground?: SupervisorPmBackgroundFactory): Command {
   const board = declareCommandEnvironment(new Command('board'), 'both', { inherit: false })
     .description('Read a parent issue board, or list the parents and seats of this repository')
     .option('--parent <number>', 'Parent issue number; board review and board cosign also accept <owner>/<repo>#<number>')
@@ -258,7 +259,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       const { supervisorCosign } = await import('./board/cosign-host');
       await runMailboxDaemon(process.env, { cosign: supervisorCosign(process.env) }, {
         initial, compose: supervisorComposition(supervisorHost, attentionHost, notify),
-      });
+      }, createPm, createPmBackground);
     })(command.optsWithGlobals<AttentionOptions>()));
   declareCommandEnvironment(board.command('post <kind>'), 'both')
     .description(`Write one protocol comment that the board parses (${BOARD_POST_KINDS.join(', ')}), checked with its parser before it is posted`)

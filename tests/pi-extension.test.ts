@@ -22,7 +22,7 @@ import { commitAll, initGitRepo, sandboxEnv, tmpWorkspace } from './helpers/repo
 import { writeNoticeRegistry } from './helpers/agent-notice';
 import { recordPluginSelection } from './helpers/install-ownership';
 import { SEAT_MAILBOX_KEY_ENV, seatResetDirectory, seatResetRequestPath } from '../src/core/board/seats-dispatch/seat-reset';
-import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset';
+import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset-store';
 import { formatMailboxInboxDelta, type MailboxMessageView } from '../src/cli/hook/mailbox-format';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
 import { startMailboxService } from '../src/effects/board/mailbox-service';
@@ -302,7 +302,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
     }
   });
 
-  test('the orchestrator records Pi SessionStart, and Stop at the threshold records one request and ends the turn', async () => {
+  test('historical orchestrator SessionStart remains observable but Stop never writes a retired reset request', async () => {
     const repository = String(9_300_000_000 + process.pid);
     const identity = { seat: 'orchestrator', repository } as const;
     const f = await fixture({
@@ -337,21 +337,13 @@ describe('Pi real SDK with scripted provider fixture', () => {
       const requestPath = seatResetRequestPath(identity);
       expect(existsSync(requestPath)).toBe(false);
 
-      // Grow the session transcript sparsely to 32 MiB; Stop records the request for the Supervisor.
+      // A large historical transcript remains observable; Stop must not revive the retired reset writer.
       truncateSync(sessionFile!, 32 * 1024 * 1024);
       f.script.push(assistant([{ type: 'text', text: 'at bound' }]));
 
       await f.session.prompt('Reach the transcript bound.', { expandPromptTemplates: false });
 
-      expect(existsSync(requestPath)).toBe(true);
-      const recordedRequest = JSON.parse(readFileSync(requestPath, 'utf8'));
-      expect(recordedRequest).toMatchObject({
-        host: 'pi',
-        action: 'reset',
-        transcript_path: sessionFile,
-      });
-      expect(recordedRequest.transcript_bytes).toBeGreaterThanOrEqual(32 * 1024 * 1024);
-      expect('context_tokens' in recordedRequest).toBe(false);
+      expect(existsSync(requestPath)).toBe(false);
 
       const stops = f.bridges.flatMap(bridge => bridge.requests).filter(request => request.event === 'Stop');
       expect(stops.map(request => request.payload.stop_hook_active)).toEqual([false, false]);

@@ -7,12 +7,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
 import { MAILBOX_FEEDBACK_SENDER } from '../../src/core/board/mailbox';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { mailboxClientRequest } from '../../src/effects/board/mailbox-client';
 import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
-import { handleMailboxMcpLine } from '../../src/cli/commands/board/mailbox-mcp';
 import { discoverMailboxSocketPath } from '../../src/cli/commands/seats-launch';
 import { formatMailboxInboxDelta, formatMailboxMessage } from '../../src/cli/hook/mailbox-format';
 import { runMailboxHint, runMailboxInbox } from '../../src/cli/hook/mailbox-inbox';
@@ -102,6 +102,37 @@ function register(env: NodeJS.ProcessEnv, role: 'worker' | 'orchestrator' | 'gat
 }
 
 describe('rh mail CLI and mailbox MCP server', () => {
+  test('the mailbox MCP CLI negotiates an SDK-supported protocol before mailbox access', async () => {
+    const offered = '2099-01-01';
+    const child = spawn(process.execPath, ['--smol', CLI, 'mail', 'mcp'], {
+      env: baseEnv(makeHome()), stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    const response = await new Promise<{ id: number; result?: { protocolVersion: string } }>((resolve, reject) => {
+      let text = '';
+      const timer = setTimeout(() => reject(new Error('MCP initialize timed out')), 5_000);
+      child.once('error', error => { clearTimeout(timer); reject(error); });
+      child.once('exit', code => { clearTimeout(timer); reject(new Error(`MCP exited before initialize (${code})`)); });
+      child.stdout!.setEncoding('utf8');
+      child.stdout!.on('data', (chunk: string) => {
+        text += chunk;
+        const newline = text.indexOf('\n');
+        if (newline === -1) return;
+        clearTimeout(timer);
+        try { resolve(JSON.parse(text.slice(0, newline))); } catch (error) { reject(error); }
+      });
+      child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+        protocolVersion: offered, capabilities: {}, clientInfo: { name: 'fixture', version: '1' },
+      } }) + '\n');
+    });
+    try {
+      expect(response.id).toBe(1);
+      expect(response.result?.protocolVersion).toBe(LATEST_PROTOCOL_VERSION);
+      expect(SUPPORTED_PROTOCOL_VERSIONS).toContain(response.result?.protocolVersion ?? '');
+      expect(response.result?.protocolVersion).not.toBe(offered);
+    } finally { child.stdin!.end(); }
+  });
+
   test('read, send and ack use the Supervisor service, and the orchestrator thread is refused when supplied', async () => {
     const home = makeHome();
     const env = baseEnv(home);
@@ -186,8 +217,11 @@ describe('rh mail CLI and mailbox MCP server', () => {
         await client.connect(transport);
         expect(client.getServerCapabilities()?.experimental).toBeUndefined();
         const listedTools = (await client.listTools()).tools;
-        expect(listedTools.map(tool => tool.name)).toEqual(['mail_read', 'mail_send', 'mail_ack']);
+        expect(listedTools.map(tool => tool.name)).toEqual(['mail_read', 'mail_send', 'mail_send_pm', 'mail_ack']);
         const sendSchema = listedTools.find(tool => tool.name === 'mail_send')!.inputSchema;
+        const logical = await client.callTool({ name: 'mail_send_pm', arguments: {repository_id:'repo-1',purpose:'report',body:'not migrated yet'} });
+        expect((logical as {isError?: boolean}).isError).toBe(true);
+        expect((logical as {content: Array<{text:string}>}).content[0]!.text).toContain('mail_pm_route_unavailable');
         expect(sendSchema.required).not.toContain('thread_id');
         const result = await client.callTool({ name: 'mail_read', arguments: {} });
         const payload = JSON.parse((result as { content: Array<{ text: string }> }).content[0]!.text) as { ok: boolean; result: { messages: Array<{ body: string }> } };
@@ -214,13 +248,6 @@ describe('rh mail CLI and mailbox MCP server', () => {
     } finally {
       await daemon.stop();
     }
-  });
-
-  test('handleMailboxMcpLine answers ping, ignores notifications, and returns JSON-RPC errors for invalid input', () => {
-    expect(handleMailboxMcpLine({}, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }))).toBe('{"jsonrpc":"2.0","id":1,"result":{}}');
-    expect(handleMailboxMcpLine({}, JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).toBeNull();
-    expect(JSON.parse(handleMailboxMcpLine({}, '{broken')!)).toMatchObject({ id: null, error: { code: -32700 } });
-    expect(JSON.parse(handleMailboxMcpLine({}, JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'resources/list' }))!)).toMatchObject({ id: 2, error: { code: -32601 } });
   });
 });
 

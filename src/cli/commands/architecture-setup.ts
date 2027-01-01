@@ -2,6 +2,7 @@ import { ARCHCONTEXT_NODE_RANGE, productVersionManifest } from 'archctx-contract
 import { ARCHITECTURE_CONTRACT_VERSION, type ArchitectureSetupPort, type ManagedArchctxReadback } from '../../core/architecture/contracts';
 import { archctxCapabilities, inspectArchitectureProjectionReadiness } from '../../effects/architecture/archctx-provider';
 import { architectureModelReady } from '../../effects/architecture/architecture-read';
+import { ARCHITECTURE_PROVIDERS } from '../../effects/architecture/providers';
 import { readGlobalArchitectureConfiguration } from '../../effects/architecture/projection-config';
 import { ARCHCTX_PACKAGES } from '../installer/install-profile';
 import { ensureGlobalArchitectureProjection } from './architecture-configuration';
@@ -72,3 +73,6 @@ export const ARCHITECTURE_SETUP_PROVIDER: ArchitectureSetupPort = {
     return { scope: 'global', path, initialized };
   },
 };
+
+/** The CLI and its setup child use the same selected architecture ports. */
+export const CLI_ARCHITECTURE_PROVIDERS = { ...ARCHITECTURE_PROVIDERS, setup: ARCHITECTURE_SETUP_PROVIDER };

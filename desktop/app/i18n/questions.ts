@@ -1,5 +1,10 @@
 export const en = {
   'questions.title': 'Open questions',
+  'questions.ownerDecision': 'Enter your explicit decision in Questions.',
+  'questions.recordDecision': 'Record owner decision',
+  'questions.deliveryAcknowledged': 'Worker acknowledged the answer.',
+  'questions.deliveryQueued': 'Decision recorded; answer queued for the worker.',
+  'questions.deliveryPending': 'Decision recorded; worker delivery is not confirmed.',
   'questions.submit': 'Send answer',
   'questions.sending': 'Sending the answer…',
   'questions.answer': 'Answer: {answer}',
@@ -18,6 +23,11 @@ export const en = {
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
   'questions.title': '待回答的问题',
+  'questions.ownerDecision': '请在问题卡输入你的明确决定。',
+  'questions.recordDecision': '记录用户决定',
+  'questions.deliveryAcknowledged': 'Worker 已确认收到回答。',
+  'questions.deliveryQueued': '决定已记录，回答正在等待 Worker 接收。',
+  'questions.deliveryPending': '决定已记录，Worker 送达尚未确认。',
   'questions.submit': '发送回答',
   'questions.sending': '正在发送回答…',
   'questions.answer': '回答：{answer}',

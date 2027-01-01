@@ -493,6 +493,7 @@ describe("rh commands", () => {
       "events",
       "herdr",
     "mail",
+      "operator pm",
       "operator serve",
       "page",
       "quota",

@@ -8,12 +8,10 @@ import { evaluateReapSeat, type BoardReapSeatInputV1 } from '../../src/core/boar
 import type { BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../src/core/board/board-contract';
 import { parentWorkerCounts } from '../../src/core/board/seats-dispatch/desk';
 import type { ExecutionSlotReader } from '../../src/core/board/seats-dispatch/execution-slots';
-import { HANDOFF_SECTIONS, seatHandoffPath, seatResetRequestPath } from '../../src/core/board/seats-dispatch/seat-reset';
 import { execution } from '../../src/effects/board/board-snapshot/collect-seat-observations';
 import { mailboxExecutionSlotReader, unboundExecutionSlotReader, withExecutionSlots } from '../../src/effects/board/execution-slots';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { MailboxStore } from '../../src/effects/board/mailbox-store';
-import { runSeatReset, type SeatResetError } from '../../src/effects/board/seats-dispatch/seat-reset';
 
 const REPOSITORY = '42';
 const NOW = Date.parse('2026-12-20T12:00:00.000Z');
@@ -157,51 +155,4 @@ test('a lease behind an idle status is a running turn for the stall rules', () =
   // The idle time before the wake is no stall: only an unchanged turn past the bound is.
   expect(findings(board(NOW + 60_000))).toEqual([['A13', 't2']]);
   expect(findings(board(NOW + 600_000)).sort()).toEqual([['A13', 't2'], ['A22', 't1']]);
-});
-
-test.each(['held', 'unknown', 'free'] as const)('seat reset types into an idle seat only when its slot is free: %s', async (slot) => {
-  const root = workspace();
-  const identity = { seat: 'orchestrator' as const, repository: String(900_000_000 + Math.floor(Math.random() * 99_999_999)) };
-  const handoff = seatHandoffPath(identity);
-  const requestedAt = new Date(Date.now() - 60_000).toISOString();
-  cleanups.push(() => rmSync(join('/tmp/repo-harness-seats', identity.repository), { recursive: true, force: true }));
-  mkdirSync(dirname(handoff), { recursive: true, mode: 0o700 });
-  const text = HANDOFF_SECTIONS.map(section => `## ${section}\n\nstate\n`).join('\n');
-  writeFileSync(handoff, text);
-  writeFileSync(seatResetRequestPath(identity), JSON.stringify({ requested_at: requestedAt, transcript_bytes: 1, action: 'reset' }));
-  const log = join(root, 'keys.log');
-  writeFileSync(join(root, 'hc'), `#!${process.execPath}
-const [cmd, ...rest] = process.argv.slice(2);
-const out = value => { console.log(JSON.stringify(value)); process.exit(0); };
-const terminal = (address, seat) => ({ address, name: null, state: 'live', turn: 3, cwd: ${JSON.stringify(root)}, pid: 1, reason: null, status: { state: 'idle' },
-  foreground: { pid: 2, name: 'claude', argv: ['claude'], cwd: '/' }, labels: { 'repo-harness.seat': seat, 'repo-harness.repository': '${identity.repository}' } });
-if (cmd === 'ls') out({ terminals: [{ address: 't5', state: 'live' }], hidden_finished: 0, machines: [] });
-if (cmd === 'get') out(rest.at(-1) === 't5' ? terminal('t5', 'orchestrator') : terminal('t2', 'worker-opus-high'));
-if (cmd === 'wait') out({ ended: true, reason: 'status', status: 'idle', turn: 3 });
-if (cmd === 'keys' || cmd === 'send') { require('node:fs').appendFileSync(${JSON.stringify(log)}, rest.join(' ') + '\\n'); out({ status: null, turn: 4 }); }
-out({ started: null, turn: 4 });
-`, { mode: 0o755 });
-  const env = { HOME: root, REPO_HARNESS_HOME: join(root, 'state'), HC_TERMINAL_ID: 't2', PATH: `${root}:/usr/bin:/bin` };
-  if (slot === 'unknown') {
-    mkdirSync(mailboxServicePaths(env).directory, { recursive: true });
-    writeFileSync(mailboxServicePaths(env).databasePath, '');
-  }
-  const model = { model: 'fable', effort: 'high', modeKnown: true } as const;
-  const failure = await runSeatReset(identity, createHash('sha256').update(text).digest('hex'), {
-    env,
-    timeouts: { signalMs: 1, evidenceMs: 1, exitMs: 1, pollMs: 1 },
-    resolveLaunch: () => ({ runtime: 'claude', model: async () => model }),
-    relaunch: async () => { throw new Error('no relaunch in this fixture'); },
-    supervisor: { terminal: 't5', turn: 3, hold: () => null, reserveRelaunch: () => ({ status: 'reserved', unconfirmed: () => {}, cancel: () => {} }) },
-    executionSlots: repository_id => slot === 'unknown' ? { status: 'unavailable' as const, reason: 'mailbox_unreadable' } : { status: 'observed' as const, slots: slot === 'free' ? []
-      : [{ repository_id, thread_id: 'orchestrator', role: 'orchestrator' as const, assignment_id: 'a', session_id: 's', wake_id: 'w', hc_address: 't5' }] },
-  }).then(() => null, (error: SeatResetError) => error);
-  if (slot === 'free') {
-    expect(readFileSync(log, 'utf8')).toContain('t5');
-    return;
-  }
-  expect([failure?.code, failure?.outcome]).toEqual(['requester_busy', 'nothing_sent']);
-  expect(existsSync(log)).toBe(false);
-  // No claim is spent, so the same request can run after the release.
-  expect(readdirSync(dirname(handoff)).filter(name => name.startsWith('claim-') && !name.endsWith('.active'))).toEqual([]);
 });

@@ -125,7 +125,7 @@ describe("the feature tree on the Direction page", () => {
     await app.waitFor("id:features-inspector");
     expect(app.shows("id:pm-quote-pm-chat")).toBe(false);
     expect(app.shows("id:features-inspector-detail")).toBe(false);
-    expect(app.shows("id:pm-turn-turn-1")).toBe(false);
+    expect(app.shows("id:pm-turn-1")).toBe(false);
     await app.press("id:features-inspector-spec");
     const spec = app.texts("id:features-inspector-detail").join("\n");
     for (const expected of ["An explicit action quotes", "Unverified evidence", "matching definition", "historical definition"]) expect(spec).toContain(expected);
@@ -133,10 +133,10 @@ describe("the feature tree on the Direction page", () => {
     await app.waitFor("id:pm-quote-pm-chat");
     const detail = app.texts("id:features-detail").join("\n");
     for (const text of ["See where the project goes", "In work", "An explicit action quotes", "Then its title stands above the input", "Not included: Releases"]) expect(detail).toContain(text);
-    expect(app.shows("id:pm-turn-turn-1")).toBe(false);
+    expect(app.shows("id:pm-turn-1")).toBe(false);
     await app.type("id:pm-input", "This is wrong");
     await app.press("id:pm-send");
-    await app.waitFor("id:pm-turn-turn-1");
+    await app.waitFor("id:pm-turn-1");
     expect(app.shows("id:pm-quote-pm-chat")).toBe(false);
   });
 

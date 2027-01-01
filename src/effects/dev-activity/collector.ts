@@ -416,6 +416,8 @@ async function collectRepository(repo: RepoHarnessRegisteredRepo, named: NamedRe
 /** One full collection cycle. Registry failure yields an unavailable snapshot. */
 export async function collectDevActivity(options: DevActivityCollectorOptions & {
   readonly signal?: AbortSignal;
+  /** A one-project consumer with an already verified origin reads only that registration. */
+  readonly repository_scope?: { readonly id: string; readonly github: string; readonly default_branch: string };
   /** Called with the registered repositories at the start of the cycle. */
   readonly on_registered?: (repositoryIds: ReadonlySet<string>) => void;
   /** Called for each repository when its name is read; null means that GitHub did not name it. */
@@ -434,6 +436,7 @@ Promise<DevActivitySnapshotV2> {
   let repos: readonly RepoHarnessRegisteredRepo[];
   try {
     repos = readRepoHarnessRegistryStrictSnapshot({ env, adoptedOnly: false }).repos;
+    if (options.repository_scope !== undefined) repos = repos.filter(repo => repo.id === options.repository_scope?.id);
   } catch {
     return { ...unavailableDevActivitySnapshot(), collected_at: new Date(now()).toISOString() };
   }
@@ -448,7 +451,8 @@ Promise<DevActivitySnapshotV2> {
   }
   const concurrency = options.max_concurrency ?? DEV_ACTIVITY_REPOSITORY_CONCURRENCY;
   const named = await boundedMap(readable, concurrency, async (repo) => {
-    const name = await nameRepository(repo, ctx);
+    const name: NamedRepository = options.repository_scope === undefined ? await nameRepository(repo, ctx)
+      : { github: options.repository_scope.github, default_branch: options.repository_scope.default_branch };
     options.on_named?.(repo.id, name.github);
     return { repo, name };
   });

@@ -17,7 +17,7 @@ export async function serveHostTools(
   name: string,
   tools: readonly HostTool[],
   instructions: string,
-): Promise<{ readonly server: ClaudeMcpServer; readonly close: () => Promise<void> }> {
+): Promise<{ readonly server: ClaudeMcpServer; readonly listed: () => boolean; readonly close: () => Promise<void> }> {
   // Load the MCP SDK only when a restricted chat session actually starts (~25 MB RSS saved at server boot).
   const [
     { Server },
@@ -33,9 +33,11 @@ export async function serveHostTools(
   const closing = new AbortController();
   const authorization = `Bearer ${randomBytes(32).toString('base64url')}`;
   const expected = Buffer.from(authorization);
-  mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: tools.map(({ handler: _handler, ...definition }) => definition),
-  }));
+  let listed = false;
+  mcp.setRequestHandler(ListToolsRequestSchema, async () => {
+    listed = true;
+    return { tools: tools.map(({ handler: _handler, ...definition }) => definition) };
+  });
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     const tool = tools.find(candidate => candidate.name === params.name);
     if (tool === undefined) return { content: [{ type: 'text', text: 'Unknown tool' }], isError: true };
@@ -61,6 +63,7 @@ export async function serveHostTools(
       },
     });
     return {
+      listed: () => listed,
       server: { name, type: 'http', url: new URL('/mcp', http.url).href, headers: { Authorization: authorization } },
       async close() {
         closing.abort();

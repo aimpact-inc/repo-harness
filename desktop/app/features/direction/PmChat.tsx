@@ -1,5 +1,8 @@
-import { List, openUrl, platform, Text, View } from "nsh";
-import { boardContext, PM_CHAT_TEXT_MAX_CHARS, type PmChatAction, type PmChatChange, type PmChatQuote, type PmChatTurnV1 } from "@rh/core/operator/pm-chat";
+import type { PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
+import { PM_CHAT_TEXT_MAX_CHARS } from "@rh/core/board/mailbox";
+import { cleanup, List, Scroll, openUrl, platform, Text, View } from "nsh";
+import type { PmInputReceipt, PmThreadEntry, PmInputEffects, PmInputDistillation } from "@rh/core/board/pm-input-result";
+import { boardContext } from "@rh/core/operator/pm-chat";
 import { FEATURE_LABEL_PREFIX } from "@rh/core/operator/feature-tree-view";
 import { GOAL, type BoardEntry, type BoardNote, type DirectionBoard } from "@rh/core/operator/whiteboard";
 import { refusalText } from "../../api/refusal-text";
@@ -18,7 +21,6 @@ import {
   InputGroupAddon,
   InputGroupTextarea,
   Markdown,
-  Spinner,
   Tooltip,
 } from "../../ui";
 import type { EntryPlan } from "../architecture/architecture-plan";
@@ -27,8 +29,8 @@ import { FeatureQuote } from "../feature-tree/FeatureTreeView";
 import { pmChatText, pmChatTooLong, type PmChat } from "./pm-chat-api";
 
 const OWN_REFUSALS = [
-  "turn_active", "no_active_turn", "runtime_unavailable", "runtime_not_enabled", "agents_config_unavailable", "quote_missing",
-  "history_unreadable", "goal_changed", "goal_same", "goal_invalid", "goal_private",
+  "pm_input_private", "pm_project_unverified", "pm_input_conflict", "supervisor_unavailable_before_request", "reconcile_required",
+  "pm_approval_refused", "pm_approval_unavailable", "pm_input_disposition_refused", "goal_changed", "goal_same", "goal_invalid", "goal_private",
 ] as const;
 const REFUSALS: Readonly<Record<string, OperatorMessageKey>> = {
   ...Object.fromEntries(OWN_REFUSALS.map((code) => [code, `pm.refused.${code}` as OperatorMessageKey])),
@@ -44,86 +46,115 @@ const openLink = (url: string) => {
   if (url.startsWith("https://")) void openUrl(url).catch(() => {});
 };
 
-const quoteText = ({ id, title }: PmChatQuote) =>
-  id === GOAL ? `${t("direction.goal")}: ${title}` : id.startsWith(FEATURE_LABEL_PREFIX) ? title : `${id} ${title}`;
-
-/** The board writes the standing in its own words, the page in the language of the reader. */
-const STANDINGS = { "Decided · Owner": "owner", "Decided · PM": "pm", Assumed: "assumed", Open: "open" } as const;
-const boardWords = (text: string) =>
-  text.replace(/^\[(Decided · (?:Owner|PM)|Assumed|Open)\] /u, (_all, own: keyof typeof STANDINGS) => `${t(`direction.standing.${STANDINGS[own]}`)} · `);
-
-function ChangeNote(props: { readonly change: PmChatChange; readonly onSelect: (id: string) => void }) {
+function Evidence(props: { readonly title: string; readonly references: readonly string[] }) {
   return (
-    <View class="items-start gap-0.5 border-l-2 border-success pl-2">
-      <Text class="text-xs text-success-text">{t("pm.changed")}</Text>
-      <Each of={props.change.entries} key={(entry) => entry.id}>
-        {(entry) => (
-          <View class="items-start gap-0.5">
-            <Button
-              testID={`pm-changed-${entry().id}`}
-              size="sm"
-              variant="link"
-              class="h-auto px-0"
-              onPress={() => props.onSelect(entry().id)}
-            >
-              {quoteText(entry())}
-            </Button>
-            <If when={entry().before}>
-              {(before) => <Text class="text-xs text-muted-foreground">{t("direction.changes.before", { text: boardWords(before()) })}</Text>}
+    <If when={props.references.length > 0}>
+      <View class="items-start gap-1 border-l-2 border-success pl-2">
+        <Text class="text-xs text-muted-foreground">{props.title}</Text>
+        <Each of={props.references} key={(reference) => reference}>
+          {(reference) => <Text class="text-xs text-foreground">{reference()}</Text>}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
+const effectRefs = (effects: PmInputEffects) => effects.kind === "resolved" ? effects.references : [];
+const distillationRefs = (distillation: PmInputDistillation) => distillation.kind !== "no_change" ? distillation.references : [];
+
+function ReceiptStatus(props: { readonly receipt: PmInputReceipt }) {
+  const receipt = () => props.receipt;
+  const settlement = () => receipt().settlement;
+  const deferred = () => { const own = settlement(); return own?.state === "deferred" ? own : null; };
+  const unknown = () => { const own = settlement(); return own?.state === "unknown" ? own : null; };
+  return (
+    <View class="gap-1">
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Badge variant="outline">{t(`pm.thread.state.${receipt().state}`)}</Badge>
+        <Text class="text-xs text-muted-foreground">{t("pm.thread.sequence", { seq: receipt().seq })}</Text>
+      </View>
+      <If when={receipt().stop_requested_at !== null}>
+        <Text testID={`pm-stop-requested-${receipt().seq}`} class="text-xs text-warning-text">{t(receipt().state === "running" ? "pm.thread.stopPending" : "pm.thread.stopRecorded")}</Text>
+      </If>
+      <If when={receipt().blocked_reason}>
+        {(reason) => <Text class="text-xs text-warning-text">{t(`pm.thread.block.${reason()}`)}</Text>}
+      </If>
+      <If when={settlement()}>
+        {(result) => (
+          <View class="gap-1">
+            <Text class="text-xs text-muted-foreground">{t(`pm.thread.cleanup.${result().cleanup}`)}</Text>
+            <If when={deferred()}>
+              {(own) => <Text class="text-xs text-muted-foreground">{t("pm.thread.retryAt", { time: new Date(own().retry_at).toLocaleString(), reason: own().reason })}</Text>}
+            </If>
+            <If when={unknown()}>
+              {(own) => <Text class="text-xs text-warning-text">{t("pm.thread.unknownReason", { reason: own().reason })}</Text>}
             </If>
           </View>
         )}
-      </Each>
-      <ExternalLink href={props.change.report} label={t("pm.report")} />
-    </View>
-  );
-}
-
-/** What the PM did outside the whiteboard, with the words that it wrote. */
-function ActionNote(props: { readonly action: PmChatAction }) {
-  return (
-    <View testID={`pm-action-${props.action.kind}-${props.action.number}`} class="items-start gap-0.5 border-l-2 border-success pl-2">
-      <ExternalLink href={props.action.url} label={t(`pm.action.${props.action.kind}` as OperatorMessageKey, { number: props.action.number })} />
-      <If when={props.action.kind === "merged"}>
-        <Text class="text-xs text-muted-foreground">{t(props.action.text === "" ? "pm.accepted.none" : "pm.accepted.by")}</Text>
-      </If>
-      <If when={props.action.text !== ""}>
-        <Markdown markdown={props.action.text} onLinkPress={openLink} />
       </If>
     </View>
   );
 }
 
-const SOURCE_TITLES = { goal: "pm.goal.changed", note: "pm.note.due", work: "pm.work.news" } as const;
-
-function Turn(props: { readonly turn: PmChatTurnV1; readonly onSelect: (id: string) => void }) {
-  const state = () => props.turn.state;
+function SettlementEvidence(props: { readonly receipt: PmInputReceipt }) {
+  const result = () => props.receipt.settlement;
+  const completed = () => { const own = result(); return own?.state === "completed" ? own : null; };
+  const pending = () => { const own = result(); return own?.state === "unknown" ? own.pending ?? null : null; };
+  const fallback = () => { const own = result(); return own && "brain_fallback" in own ? own.brain_fallback : undefined; };
   return (
-    <View testID={`pm-turn-${props.turn.turn_id}`} class="gap-2 pb-4">
-      <Card variant="muted" size="xs" class="max-w-xs self-end gap-1.5">
-        <If when={props.turn.source !== "typed"}>
-          <Text class="text-xs text-muted-foreground">{t(SOURCE_TITLES[props.turn.source as keyof typeof SOURCE_TITLES])}</Text>
+    <View class="gap-1">
+      <If when={fallback()}>{(fallback)=><Text testID="pm-brain-fallback" class="text-xs text-muted-foreground">{t("pm.thread.brainFallback",{from:`${fallback().from.harness}/${fallback().from.model}`,to:`${fallback().to.harness}/${fallback().to.model}`})}</Text>}</If>
+      <If when={completed()}>
+        {(own) => (
+          <View class="gap-2">
+            <If when={own().reply !== null}>
+              <Markdown markdown={own().reply ?? ""} onLinkPress={openLink} />
+            </If>
+            <If when={own().reply === null}>
+              <Text testID="pm-retired-conversation" class="text-xs text-muted-foreground">{t("pm.thread.historyRetired")}</Text>
+            </If>
+            <Evidence title={t("pm.thread.effects")} references={effectRefs(own().effects)} />
+            <If when={own().distillation.kind==="pending"}><Text testID="pm-distillation-pending" class="text-xs text-warning-text">{t("pm.thread.distillationPending")}</Text></If>
+            <Evidence title={t("pm.thread.distillation")} references={distillationRefs(own().distillation)} />
+          </View>
+        )}
+      </If>
+      <If when={pending()}>
+        {(own) => (
+          <View testID="pm-pending-evidence" class="gap-2">
+            <Text class="text-xs text-warning-text">{t("pm.thread.pendingEvidence")}</Text>
+            <Markdown markdown={own().reply} onLinkPress={openLink} />
+            <Evidence title={t("pm.thread.effects")} references={effectRefs(own().effects)} />
+            <Evidence title={t("pm.thread.distillation")} references={own().distillation_refs} />
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
+function Turn(props: { readonly entry: PmThreadEntry; readonly onSelect?: (id: string) => void; readonly canSelectQuote:(id:string)=>boolean; readonly chat: PmChat }) {
+  return (
+    <View testID={`pm-turn-${props.entry.receipt.seq}`} class="gap-2 pb-4">
+      <Card variant="muted" size="xs" class={`max-w-xs gap-1.5 ${props.entry.source === "typed" ? "self-end" : "self-start"}`}>
+        <If when={props.entry.source === "note" || props.entry.source === "work" || props.entry.source === "mail" || props.entry.source === "goal"}>
+          <Text class="text-xs text-muted-foreground">{t(props.entry.source === "note" ? "pm.thread.sourceNote" : props.entry.source === "mail" ? "pm.thread.sourceMail" : props.entry.source === "goal" ? "pm.thread.sourceGoal" : "pm.thread.sourceWork")}</Text>
         </If>
-        <Each of={props.turn.quotes} key={(quote) => quote.id}>
-          {(quote) => <Badge variant="outline" class="self-start">{quoteText(quote())}</Badge>}
+        <Each of={props.entry.quotes} key={(quote) => quote}>
+          {(quote) => (
+            <If when={props.onSelect !== undefined && props.canSelectQuote(quote())} else={<Text class="text-xs text-muted-foreground">{quote() === GOAL ? t("direction.goal") : quote()}</Text>}>
+              <Button size="sm" variant="link" class="h-auto self-start px-0" onPress={() => props.onSelect?.(quote())}>{quote() === GOAL ? t("direction.goal") : quote()}</Button>
+            </If>
+          )}
         </Each>
-        <Text class="text-sm text-foreground">{props.turn.prompt}</Text>
+        <Text class="text-sm text-foreground">{props.entry.prompt ?? (props.entry.receipt.settlement?.state === "completed" && props.entry.receipt.settlement.reply === null ? t("pm.thread.historyRetired") : t("pm.thread.promptUnavailable"))}</Text>
       </Card>
-      <If when={props.turn.reply !== ""}>
-        <Markdown markdown={props.turn.reply} onLinkPress={openLink} />
+      <ReceiptStatus receipt={props.entry.receipt} />
+      <If when={props.entry.receipt.stop_requested_at === null && (props.entry.receipt.state === "queued" || props.entry.receipt.state === "deferred")}>
+        <Button testID={`pm-cancel-${props.entry.receipt.seq}`} size="sm" variant="outline" class="self-start"
+          disabled={props.chat.busy() || props.chat.unread()} onPress={() => void props.chat.stop(props.entry.receipt)}>{t("pm.thread.cancelInput")}</Button>
       </If>
-      <Each of={props.turn.changes} key={(change) => change.report}>
-        {(change) => <ChangeNote change={change()} onSelect={props.onSelect} />}
-      </Each>
-      <Each of={props.turn.actions ?? []} key={(action) => `${action.kind} ${action.number} ${action.url} ${action.text}`}>
-        {(action) => <ActionNote action={action()} />}
-      </Each>
-      <If when={state() === "running"}>
-        <Spinner label={t(props.turn.tool === null ? "pm.state.running" : (`pm.tool.${props.turn.tool}` as OperatorMessageKey))} />
-      </If>
-      <If when={state() === "aborted" || state() === "failed"}>
-        <Text class="text-xs text-muted-foreground">{t(`pm.state.${state()}` as OperatorMessageKey)}</Text>
-      </If>
+      <SettlementEvidence receipt={props.entry.receipt} />
     </View>
   );
 }
@@ -176,8 +207,10 @@ function pinnedTo(board: DirectionBoard, on: string | null): string {
 }
 
 /** What the owner points at: the whole entry while it is the last pressed one, else one line. */
-function Quoted(props: Omit<PmChatPanelProps, "tree"> & { readonly id: string; readonly board: DirectionBoard }) {
+function Quoted(props: Omit<PmChatPanelProps, "tree" | "onSelect"> & { readonly id: string; readonly board: DirectionBoard; readonly onSelect: (id: string | null) => void }) {
   const chat = props.chat;
+  let visible = true;
+  cleanup(()=>{visible=false;});
   const entry = (): BoardEntry | null => props.board.entries.find((each) => each.id === props.id) ?? null;
   const below = (id: string): number =>
     props.board.entries.filter((each) => each.parent === id).reduce((sum, each) => sum + 1 + below(each.id), 0);
@@ -246,7 +279,7 @@ function Quoted(props: Omit<PmChatPanelProps, "tree"> & { readonly id: string; r
                       </Button>
                     )}
                   </If>
-                  <CopyButton testID="direction-copy-context" variant="ghost" label={t("pm.quote.copy")} value={boardContext(props.board, props.id)} />
+                  <CopyButton testID="direction-copy-context" variant="ghost" label={t("pm.quote.copy")} value={props.board===null?"":boardContext(props.board, props.id)} />
                   <If when={isGoal()}>
                     <Button
                       testID="pm-goal-edit"
@@ -265,6 +298,7 @@ function Quoted(props: Omit<PmChatPanelProps, "tree"> & { readonly id: string; r
               chat={chat}
               goal={props.board.goal.sentence}
               onSaved={() => {
+                if(!visible)return;
                 chat.unquote(GOAL);
                 props.onSelect(null);
               }}
@@ -276,13 +310,32 @@ function Quoted(props: Omit<PmChatPanelProps, "tree"> & { readonly id: string; r
   );
 }
 
+function NativeApproval(props:{readonly receipt:PmApprovalReceipt;readonly chat:PmChat}){
+  const receipt=()=>props.receipt;
+  return <Card testID={`pm-native-approval-${receipt().relay_id}`} size="xs" class="gap-2 border-warning">
+    <Text class="text-xs text-warning-text">{t(`pm.approval.${receipt().state}`)}</Text>
+    <Text class="text-xs text-muted-foreground">{receipt().harness} · {receipt().model}</Text>
+    <Text class="text-sm font-semibold">{receipt().title}</Text>
+    <Scroll class="max-h-48"><Text class="text-xs font-mono text-foreground">{receipt().details}</Text></Scroll>
+    <If when={receipt().state==="pending"}>
+      <View class="flex-row gap-2 justify-end">
+        <Each of={receipt().decisions} key={decision=>decision}>
+          {decision=><Button testID={`pm-native-decision-${decision()}`} size="sm" variant={decision()==="allow_once"?"outline":"secondary"}
+            disabled={props.chat.busy()||props.chat.approvalsUnread()||(props.chat.pendingApproval()[receipt().relay_id]!==undefined&&props.chat.pendingApproval()[receipt().relay_id]!.target.decision!==decision())}
+            onPress={()=>void props.chat.decideApproval(receipt(),decision())}>{t(`pm.approval.${decision()}`)}</Button>}
+        </Each>
+      </View>
+    </If>
+  </Card>;
+}
+
 export interface PmChatPanelProps {
   readonly chat: PmChat;
   /** Null while the text has a fault. The PM can repair it, and there is nothing to point at. */
   readonly board: DirectionBoard | null;
   readonly tree: FeatureTreeRead | null;
   readonly selected: string | null;
-  readonly onSelect: (id: string | null) => void;
+  readonly onSelect?: (id: string | null) => void;
   readonly onPlan?: (plan: EntryPlan) => void;
 }
 
@@ -298,27 +351,81 @@ export function PmChatToggle(props: { readonly onPress: () => void }) {
 }
 
 /**
- * The conversation with the PM beside the graph. A press on a box points at it here and sends nothing. A turn shows
- * which entries it changed, and the graph marks the same ones.
+ * The durable PM main Thread beside the graph. A press on a box points at it here and sends nothing.
+ * Receipt evidence triggers a fresh canonical board read; status never implies execution from admission alone.
  */
-export function PmChatPanel(props: PmChatPanelProps & {
-  /** Set while the panel lies over the page and covers the button there. */
-  readonly onFold?: () => void;
-}) {
+export function PmChatPanel(props: PmChatPanelProps & { readonly onFold?: () => void }) {
   const chat = props.chat;
-  const running = () => chat.view()?.active_turn != null;
+  let visible=true;
+  cleanup(()=>{visible=false;});
+  const canSelectQuote = (id:string) => props.board !== null && (id === GOAL || props.board.entries.some(entry=>entry.id===id) || props.board.notes.some(note=>note.id===id));
   const tooLong = () => pmChatTooLong(chat.draft());
-  const canSend = () => !chat.busy() && !running() && !tooLong() && pmChatText(chat.draft()) !== "";
-  const send = () => void chat.send().then((sent) => { if (sent) props.onSelect(null); });
+  const canSend = () => !chat.busy() && (chat.pending() !== null || (!chat.unread() && chat.view() !== null && !tooLong() && pmChatText(chat.draft()) !== ""));
+  const send = () => void chat.send().then((sent) => { if (sent && visible) props.onSelect?.(null); });
+  const approvalCards=()=>{
+    const all=chat.approvals();
+    const active=all.filter(item=>item.state==="pending"||item.state==="deciding");
+    const recent=all.find(item=>item.state!=="pending"&&item.state!=="deciding");
+    return recent?[...active,recent]:active;
+  };
   return (
     <View testID="pm-chat" role="region" accessibilityLabel={t("pm.title")} class="min-h-0 flex-1 gap-3">
       <View class="flex-row items-center justify-between">
         <Text role="header" class="text-base font-semibold text-strong">{t("pm.title")}</Text>
-        <If when={props.onFold !== undefined}><PmChatToggle onPress={() => props.onFold?.()} /></If>
+        <View class="flex-row items-center gap-2">
+          <If when={chat.observedAt()}>
+            {time => <Text class="text-xs text-muted-foreground">{t("pm.observedAt", {time: new Date(time()).toLocaleTimeString()})}</Text>}
+          </If>
+          <Button testID="pm-refresh" size="sm" variant="ghost" onPress={chat.refresh}>{t("pm.refresh")}</Button>
+          <If when={props.onFold !== undefined}><PmChatToggle onPress={() => props.onFold?.()} /></If>
+        </View>
+      </View>
+      <If when={chat.unread() ? null : (chat.view()?.mailbox_route ?? null)}>
+        {(route) => (
+          <View testID="pm-mailbox-route" class="gap-1">
+            <Text class={`text-xs ${route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch" ? "text-warning-text" : "text-muted-foreground"}`}>{t(`pm.mailbox.route.${route().state}`)}</Text>
+            <If when={route().legacy_recovery_pending===true}>
+              <Text testID="pm-legacy-recovery-pending" class="text-xs text-warning-text">{t("pm.mailbox.legacyRecoveryPending")}</Text>
+            </If>
+            <If when={route().state === "legacy_reconciliation_pending" || route().state === "identity_mismatch"}>
+              <Text class="text-xs text-muted-foreground">{t("pm.mailbox.legacyCounts", { active: route().legacy_active, queued: route().legacy_queued, acknowledged: route().legacy_acknowledged, slots: route().legacy_slots, wakes: route().legacy_wakes, relaunches: route().legacy_relaunches })}</Text>
+              <Text class="text-xs text-muted-foreground">{t("pm.mailbox.manualReconciliation")}</Text>
+            </If>
+          </View>
+        )}
+      </If>
+      <If when={chat.view()?.blocked_by_other_identity}>
+        <Text testID="pm-other-identity" class="text-xs text-warning-text">{t("pm.thread.otherIdentity")}</Text>
+      </If>
+      <If when={chat.view()?.first_unresolved}>
+        {(receipt) => (
+          <View testID="pm-first-unresolved" class="gap-1 border-b border-border pb-2">
+            <Text class="text-xs text-muted-foreground">{t("pm.thread.earliest")}</Text>
+            <ReceiptStatus receipt={receipt()} />
+            <If when={!chat.view()?.entries.some(({ receipt: row }) => row.seq === receipt().seq)}>
+              <SettlementEvidence receipt={receipt()} />
+            </If>
+            <If when={receipt().state === "running" && receipt().stop_requested_at === null}>
+              <Button testID="pm-stop" size="sm" variant="outline" class="self-start" disabled={chat.busy() || chat.unread()}
+                onPress={() => void chat.stop(receipt())}>{t("pm.thread.requestStop")}</Button>
+            </If>
+          </View>
+        )}
+      </If>
+      <Each of={approvalCards()} key={item=>item.relay_id}>
+        {item=><NativeApproval receipt={item()} chat={chat} />}
+      </Each>
+      <View class="flex-row justify-between">
+        <If when={chat.view()?.next_before_seq != null}>
+          <Button testID="pm-older" size="sm" variant="ghost" onPress={chat.older}>{t("pm.thread.older")}</Button>
+        </If>
+        <If when={chat.before() !== null}>
+          <Button testID="pm-latest" size="sm" variant="ghost" onPress={chat.latest}>{t("pm.thread.latest")}</Button>
+        </If>
       </View>
       <List
-        each={[...(chat.view()?.turns ?? [])]}
-        keyExtractor={(turn) => turn.turn_id}
+        each={[...(chat.view()?.entries ?? [])]}
+        keyExtractor={(entry) => `${entry.receipt.pm_id}:${entry.receipt.seq}`}
         estimatedItemSize={120}
         initialScrollAtEnd
         maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 48 }}
@@ -329,7 +436,7 @@ export function PmChatPanel(props: PmChatPanelProps & {
           </If>
         }
       >
-        {(turn) => <Turn turn={turn()} onSelect={props.onSelect} />}
+        {(entry) => <Turn entry={entry()} onSelect={props.onSelect} canSelectQuote={canSelectQuote} chat={chat} />}
       </List>
       <If when={chat.unread()}>
         <Text testID="pm-unread" class="text-xs text-warning-text">{t("pm.unread")}</Text>
@@ -339,9 +446,17 @@ export function PmChatPanel(props: PmChatPanelProps & {
           <If
             when={id().startsWith(FEATURE_LABEL_PREFIX)}
             else={
-              <If when={props.board}>
+              <If when={props.onSelect !== undefined && canSelectQuote(id()) ? props.board : null} else={
+                <Card testID={`pm-quote-${id()}`} size="xs" class="gap-1 border-primary">
+                  <View class="flex-row items-center gap-2">
+                    <Text class="min-w-0 flex-1 text-sm font-medium">{id() === GOAL ? t("direction.goal") : id()}</Text>
+                    <Button testID={`pm-unquote-${id()}`} size="icon-sm" variant="ghost" accessibilityLabel={t("pm.quote.remove", {id:id()})}
+                      disabled={chat.busy() || chat.pending() !== null} onPress={() => chat.unquote(id())}><Icon name="x" /></Button>
+                  </View>
+                </Card>
+              }>
                 {(board) => (
-                  <Quoted chat={chat} board={board()} selected={props.selected} onSelect={props.onSelect} onPlan={props.onPlan} id={id()} />
+                  <Quoted chat={chat} board={board()} selected={props.selected} onSelect={props.onSelect!} onPlan={props.onPlan} id={id()} />
                 )}
               </If>
             }
@@ -355,12 +470,20 @@ export function PmChatPanel(props: PmChatPanelProps & {
           </If>
         )}
       </Each>
+      <If when={chat.goalFollowUp() !== null}>
+        <Text testID="pm-goal-follow-up" class={`text-xs ${chat.goalFollowUp() ? "text-muted-foreground" : "text-warning-text"}`}>
+          {t(chat.goalFollowUp() ? "pm.goal.followUpAccepted" : "pm.goal.followUpUnconfirmed")}
+        </Text>
+      </If>
       <If when={chat.failure()}>
         {(failure) => (
           <Alert testID="pm-failure" variant="destructive" live>
             <AlertTitle>{failureText(failure())}</AlertTitle>
           </Alert>
         )}
+      </If>
+      <If when={chat.pending() !== null && !chat.busy()}>
+        <Text testID="pm-admission-unknown" class="text-xs text-warning-text">{t("pm.thread.admissionUnknown")}</Text>
       </If>
       <InputGroup invalid={tooLong()} disabled={chat.busy()}>
         <InputGroupTextarea
@@ -369,16 +492,13 @@ export function PmChatPanel(props: PmChatPanelProps & {
           value={chat.draft()}
           placeholder={t("pm.field")}
           accessibilityLabel={t("pm.field")}
-          disabled={chat.busy()}
+          disabled={chat.busy() || chat.pending() !== null}
           invalid={tooLong()}
           class="min-h-16 max-h-40"
           onChange={(event) => chat.setDraft(event.value)}
         />
         <InputGroupAddon align="block-end" class="justify-end">
-          <If when={running()}>
-            <Button testID="pm-stop" size="sm" variant="outline" disabled={chat.busy()} onPress={chat.stop}>{t("pm.stop")}</Button>
-          </If>
-          <Button testID="pm-send" size="sm" loading={chat.busy()} disabled={!canSend()} onPress={send}>{t("pm.send")}</Button>
+          <Button testID="pm-send" size="sm" loading={chat.busy()} disabled={!canSend()} onPress={send}>{t(chat.pending() !== null ? "pm.thread.retryAdmission" : "pm.send")}</Button>
         </InputGroupAddon>
       </InputGroup>
       <If when={tooLong()}>

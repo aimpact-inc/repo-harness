@@ -23,8 +23,12 @@ responsibilities:
   - Serve saved finalization journal progress through bounded HTTP and CLI reads after session identity and repository registration admission; preserve reads after worktree removal, omit private journal fields and make no inference about live write capability or audited completion.
 source:
   include:
+    - dist/oar-process.js
     - src/effects/operator/**
     - assets/operator/**
+  generatedModules:
+    - output: dist/oar-process.js
+      producer: scripts/build-oar-process-bundle.ts
   exclude:
     - src/effects/operator/herdr-runtime-transport.ts
     - src/effects/operator/board-observer.ts
