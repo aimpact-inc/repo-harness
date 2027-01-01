@@ -9,7 +9,7 @@
 
 import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'child_process';
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
 import * as os from 'os';
 import { basename, dirname, join, resolve } from 'path';
 import { Command } from 'commander';
@@ -19,7 +19,6 @@ import type { CheckStatus, DoctorPorts, DoctorReport, DoctorTarget } from './doc
 import type { StatusReport } from './status';
 import type { InstallTargetSpec } from './install';
 import { stripRepoHarnessManagedHooks } from '../../core/adoption/managed-hook-config';
-import type { AdoptionPlan } from '../../core/adoption/operations';
 import type { ProtectedHelperFileAccess } from '../../effects/runtime/protected-helper-platform';
 import type { GlobalContextInspection } from '../installer/global-context';
 

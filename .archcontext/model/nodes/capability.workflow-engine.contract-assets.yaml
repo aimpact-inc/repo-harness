@@ -37,7 +37,6 @@ source:
     - scripts/check-context-files.sh
     - scripts/sync-reference-configs.ts
     - scripts/contract-worktree-runtime.ts
-    - scripts/summarize-failures.sh
     - scripts/check-deploy-sql-order.sh
   exclude:
     - docs/reference-configs/external-tooling.md

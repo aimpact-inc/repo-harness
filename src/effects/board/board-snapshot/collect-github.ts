@@ -1,5 +1,5 @@
 import { bodyLinks, type BoardDailyRunInputV1, type BoardIssueBodyStateV1, type BoardRequiredContextsV1 } from '../../../core/board/board-contract';
-import { blockerKey, reachableOpenBlockers, readParkedItem, type BoardExternalBlockerV1 } from '../../../core/board/merge-hold';
+import { blockerKey, readParkedItem, type BoardExternalBlockerV1 } from '../../../core/board/merge-hold';
 import type { RetroRunV1 } from '../../../core/board/acceptance-gate/retro';
 import {
   type BoardParentReadV1,

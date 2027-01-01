@@ -93,7 +93,6 @@ console.log(`[tarball-smoke] core unpacked size: ${entry.unpackedSize} bytes`);
 // source detection, installation, shell helpers and benchmark validation.
 const scripts = new Set([
   ...listHelperFiles({}).map(name => `scripts/${name}`),
-  "scripts/check-ci.sh",
   "scripts/check-managed-runtime.ts",
   "scripts/lib/architecture-plugin.sh",
   "scripts/lib/project-init-lib.sh",

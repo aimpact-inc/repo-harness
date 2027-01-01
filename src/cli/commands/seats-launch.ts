@@ -26,7 +26,7 @@ import { piAgentDir } from '../../effects/pi-agent-dir';
 import { hasInheritedZaiKey, runPiAsync } from '../../effects/pi-host-probe';
 import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
 import { SupervisorStartError, ensureSupervisor } from '../../effects/board/supervisor-start';
-import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
+import { RepoHarnessRegistryStrictError } from '../../effects/repo-registry';
 import { HERDR_APP_NOT_SENT, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, recordPendingTabPlacement, resolveRepositorySpace, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-app';
 import { boardHostPorts } from '../../effects/terminal/herdr-board-ports';
 import { HerdrCoreError, hcLabelPairs } from '../../effects/terminal/herdr-core';

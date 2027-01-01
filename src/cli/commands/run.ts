@@ -19,7 +19,6 @@ export const RUN_HELP_GROUPS = [
       'change-assessment',
       'runtime-evidence-receipt',
       'merge-gate',
-      'harness-trace-grade',
     ],
   },
   {
@@ -34,7 +33,6 @@ export const RUN_HELP_GROUPS = [
     label: 'Verification & maintenance',
     helpers: [
       'validate-harness-profile-benchmark',
-      'summarize-failures',
       'check-deploy-sql-order',
       'check-agent-tooling',
       'check-context-files',

@@ -1,8 +1,10 @@
 import { activateFreshAuditFixture } from '../helpers/read-operator-audit';
 import { runBoardMerge } from '../../src/effects/board/acceptance-gate/merge';
-import { runReview,withReviewLock } from '../../src/effects/board/acceptance-gate/review';
+import { runReview } from '../../src/effects/board/acceptance-gate/review';
+import * as collectModule from '../../src/effects/board/collect';
+import * as githubReadsModule from '../../src/effects/board/github-reads';
 import type { BoardV1, BoardHostPortsV1 } from '../../src/core/board/board-contract';
-import { expect,test } from 'bun:test';
+import { expect,spyOn,test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -104,7 +106,14 @@ test('actual native merge and review boundary reject a different head before any
     expect((await runBoardMerge({repo_root:home,parent:5,host,repository_id:101,pr:12,expected_head_sha:head,dry_run:false,merge,
       board:{...green,acceptance_merge:'off'}})).exit_code).toBe(4);
     expect(calls).toEqual([]);
-    await expect(withReviewLock('101',lock=>runReview({repo_root:home,parent:5,host,locked_board:{board,lock},pr:12,expected_head_sha:base,
-      dry_run:false,env,launch:async()=>{throw new Error('must not start native reviewer');}}),env)).rejects.toThrow('exact requested PR head changed');
+    const repoSpy = spyOn(githubReadsModule, 'readRepositoryId').mockReturnValue(101);
+    const collectSpy = spyOn(collectModule, 'collectBoard').mockResolvedValue(board);
+    try {
+      await expect(runReview({repo_root:home,parent:5,host,pr:12,expected_head_sha:base,
+        dry_run:false,env,launch:async()=>{throw new Error('must not start native reviewer');}})).rejects.toThrow('exact requested PR head changed');
+    } finally {
+      collectSpy.mockRestore();
+      repoSpy.mockRestore();
+    }
   }finally{rmSync(home,{recursive:true,force:true});}
 });

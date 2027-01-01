@@ -31,10 +31,8 @@ export interface SupervisorWindowInput {
   readonly repo_root?: string;
   readonly repository_id?: number;
   readonly schedule?: ConcurrencyLimiter;
-  readonly deliver: boolean;
   readonly on_deadline?: (nextCheckMs: number | null) => void | Promise<void>;
   readonly collect: () => BoardV1 | Promise<BoardV1>;
-  readonly previous?: BoardV1 | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: () => Date;
   readonly sleep?: (ms: number) => Promise<void>;

@@ -81,7 +81,6 @@ const FILE_ALLOWLIST: Record<string, string> = {
 // than a runnable Skill reference.
 const R1_PROVENANCE_ENUM_FILES = [
   "scripts/acceptance-receipt.ts",
-  "scripts/harness-trace-grade.sh",
   "scripts/lib/project-init-lib.sh",
 ];
 

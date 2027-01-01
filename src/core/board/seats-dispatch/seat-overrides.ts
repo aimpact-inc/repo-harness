@@ -6,7 +6,6 @@ import { CLI_NAME } from '../../skill-surface/cli-name';
 import { hasRetiredOverrideNote, migrateStoredOverrides, requireCurrentRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
 import {
   AgySeatSettingsError,
-  DEFAULT_SEATS_CONFIG,
   ROLE_SEAT_IDS,
   SEAT_RUNTIMES,
   SeatsDecodeError,

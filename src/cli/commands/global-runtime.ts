@@ -29,7 +29,7 @@ import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
 import { configureArchitectureProjection, reconcileManagedRuntime } from './global-runtime/managed-runtime';
 import { findRetiredCliCalls, retireCliLink, retireFleet, retirePluginSkillsStep } from './global-runtime/retired-surfaces';
-import { commandEnv, finalizeRuntimeResult, homeDir, hostIds, packageVersion, withProcessEnv } from './global-runtime/shared';
+import { commandEnv, finalizeRuntimeResult, homeDir, packageVersion, withProcessEnv } from './global-runtime/shared';
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
 

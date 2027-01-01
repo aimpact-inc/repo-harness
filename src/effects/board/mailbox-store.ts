@@ -165,16 +165,6 @@ export interface MailboxActionRecord {
   readonly state: MailboxActionState;
 }
 
-/**
- * The relaunch of one assignment as a business action. An active record refuses new mail for the assignment, because the
- * registration of its successor would supersede that mail. `unconfirmed` records a relaunch that ended without proof of its
- * result. `cancel` needs proof that the exit command was not typed. It keeps a reservation of an earlier attempt and an
- * unknown outcome.
- */
-export type MailboxRelaunchReservation =
-  | { readonly status: 'reserved'; readonly unconfirmed: () => void; readonly cancel: () => void }
-  | { readonly status: 'refused'; readonly reason: string };
-
 const relaunchActionId = (assignmentId: string): string => `relaunch:${assignmentId}`;
 
 export interface MailboxDispatcherErrorRecord {
@@ -1027,10 +1017,6 @@ export class MailboxStore {
   pmInbox(repositoryId: string): PmInboxRoute | null {
     return this.db.query<PmInboxRoute, [string]>('SELECT repository_id,repo_key,activated_at,legacy_recovery_pending FROM pm_inboxes WHERE repository_id=?').get(repositoryId);
   }
-  /** The existing logical recipient is the routing authority, including while its Brain is unavailable. */
-  legacyPmAutomationAllowed(repositoryId: string): boolean {
-    return this.pmInbox(repositoryId) === null;
-  }
   messageRecipientKind(messageId: string): 'seat' | 'pm_inbox' | null {
     return this.db.query<{ recipient_kind: 'seat' | 'pm_inbox' }, [string]>('SELECT recipient_kind FROM messages WHERE message_id=?').get(messageId)?.recipient_kind ?? null;
   }
@@ -1550,22 +1536,6 @@ export class MailboxStore {
   isRelaunchReserved(assignmentId: string): boolean {
     const state = this.findAction(relaunchActionId(assignmentId))?.state;
     return state === 'running' || state === 'outcome_unknown';
-  }
-
-  /** The caller types the exit command in the same synchronous step. Only the service writes, so no mail can land in between. */
-  reserveRelaunch(assignmentId: string): MailboxRelaunchReservation {
-    if (this.findActiveSeatByAssignmentId(assignmentId) === null) return { status: 'refused', reason: 'mail_assignment_not_current' };
-    if (this.hasUnprocessedMail(assignmentId)) return { status: 'refused', reason: 'mail_queued' };
-    const earlier = this.isRelaunchReserved(assignmentId);
-    if (!earlier && !this.advanceRelaunch(assignmentId, ['start'])) return { status: 'refused', reason: 'mail_state_transition_refused' };
-    // A redispatch can register the successor while the exit command waits. No event moves that completed relaunch.
-    const unconfirmed = () => this.advanceRelaunch(assignmentId, ['unconfirmed']);
-    return {
-      status: 'reserved',
-      unconfirmed: () => { unconfirmed(); },
-      // Only a relaunch that still runs can be proven not run here. An outcome that is already unknown can belong to another attempt.
-      cancel: () => { if (!earlier && unconfirmed()) this.advanceRelaunch(assignmentId, ['verified_not_run']); },
-    };
   }
 
   /** Applies each event that the current state accepts, and reports whether the state changed. */

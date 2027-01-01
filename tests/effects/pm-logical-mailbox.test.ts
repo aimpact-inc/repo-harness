@@ -473,12 +473,8 @@ test('one exact PM answer and separate restricted owner decision survive worker 
 test('activated logical route never revives native automation across PM identity/config replacement; other projects unaffected', () => {
   const store = new MailboxStore(':memory:');
   try {
-    expect(store.legacyPmAutomationAllowed(scope.repository_id)).toBe(true);
     expect(store.activatePmInbox(scope, at)).toBe(true);
-    expect(store.legacyPmAutomationAllowed(scope.repository_id)).toBe(false);
     expect(store.activatePmInbox(replacement, at)).toBe(true);
-    expect(store.legacyPmAutomationAllowed(scope.repository_id)).toBe(false);
-    expect(store.legacyPmAutomationAllowed('102')).toBe(true);
     expect(() => assignment(store, 'orchestrator', 'orchestrator')).toThrow();
     expect(assignment(store, 'worker').role).toBe('worker');
     expect(assignment(store, 'gatekeeper', 'pr:1')).toMatchObject({ role: 'gatekeeper' });

@@ -1,16 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import {
   buildCapacitySnapshot,
-  CAPACITY_PUBLISH_INTERVAL_MS,
   capacitySnapshotContentDigest,
   classifyCapacitySnapshot,
   decodeCapacityConfig,
   decodeCapacitySnapshotBody,
   encodeCapacitySnapshotBody,
-  isValidIsoUtc,
   shouldSkipUnchangedCapacitySnapshot,
   CapacityError,
   type CapacityConfigV1,
@@ -25,10 +20,8 @@ import type { QuotaReport } from '../../../core/board/seats-dispatch/quota';
 import type { SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
 import { seatHostId, type SeatsConfigV1 } from '../../../core/board/seats-settings';
 import { isRecord } from '../../../core/evidence/is-record';
-import { publishFileByRename, retryWindowsSharingRace } from '../../atomic-append';
 import { GlobalConfigurationError, readGlobalConfiguration } from '../../configuration/global-configuration';
-import { acquireExclusiveDirectoryLock } from '../../locking/exclusive-directory-lock';
-import { repoHarnessHome, requireHome } from '../../repo-harness-home';
+import { repoHarnessHome } from '../../repo-harness-home';
 import { seatMailboxKey } from '../../seat-mailbox-key';
 import { readCapacityHerdrObservation } from '../../terminal/herdr-board-ports';
 import { GH_MAX_BUFFER_BYTES, type GhCallResult } from '../collect-gh';
@@ -38,10 +31,6 @@ import { readQuotaReport } from '../quota';
 import { collectSeatPoolProbes, readSeatsConfigurationWithProbes, type SeatsConfiguration } from './seats-configuration';
 
 const CAPACITY_GH_TIMEOUT_MS = 30_000;
-const CAPACITY_PUBLISH_STATE_PROTOCOL = 'repo-harness.capacity-publish-state.v1' as const;
-const CAPACITY_PUBLISH_STATE_PATH = ['.repo-harness', 'capacity', 'publish-state.json'] as const;
-const CAPACITY_PUBLISH_STATE_FILE_LIMIT = 16 * 1024;
-const CAPACITY_RETRY_BACKOFF_MS = 5 * 60_000;
 
 export type CapacityGhRunner = (args: readonly string[], stdin?: string) => GhCallResult | Promise<GhCallResult>;
 
@@ -85,28 +74,6 @@ export interface PublishCapacitySnapshotOptions extends CapacityGhInput, Capacit
   readonly dry_run?: boolean;
   readonly force?: boolean;
   readonly next_check_in_ms?: number;
-}
-
-export type ScheduledCapacitySnapshotOutcome =
-  | CapacityPublishResultV1
-  | { readonly outcome: 'not_configured' }
-  | { readonly outcome: 'skipped_not_due' };
-
-export interface ScheduledCapacitySnapshotRunnerOptions extends CapacityGhInput, CapacityCollectPorts {
-  readonly interval_ms?: number;
-  readonly retry_backoff_ms?: number;
-  readonly on_result?: (result: ScheduledCapacitySnapshotOutcome) => void;
-  /** Runs a due publish after the checks that need no lock and no GitHub call. The Supervisor gives a thread. */
-  readonly run_due?: (at: Date) => Promise<ScheduledCapacitySnapshotOutcome>;
-}
-
-interface CapacityPublishStateV1 {
-  readonly protocol: typeof CAPACITY_PUBLISH_STATE_PROTOCOL;
-  readonly repository: string;
-  readonly issue: number;
-  readonly last_checked_at: string;
-  readonly last_published_at: string | null;
-  readonly last_content_sha256: string | null;
 }
 
 /** Read and strictly validate the `capacity` section of `~/.repo-harness/config.json`. */
@@ -425,208 +392,4 @@ export async function publishCapacitySnapshot(
     content_sha256: contentSha256,
     snapshot,
   });
-}
-
-export function capacityPublishStatePath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(requireHome(env), ...CAPACITY_PUBLISH_STATE_PATH);
-}
-
-function checkPublishStateDirectories(path: string, create: boolean): void {
-  for (const directory of [dirname(dirname(path)), dirname(path)]) {
-    if (create) {
-      try { mkdirSync(directory, { mode: 0o700 }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    }
-    if (!lstatSync(directory).isDirectory()) throw new Error('capacity_state_invalid_path');
-  }
-}
-
-function decodePublishState(value: unknown): CapacityPublishStateV1 {
-  if (!isRecord(value) || value.protocol !== CAPACITY_PUBLISH_STATE_PROTOCOL) {
-    throw new Error('capacity_state_invalid');
-  }
-  if (typeof value.repository !== 'string' || !GITHUB_REPOSITORY.test(value.repository)) {
-    throw new Error('capacity_state_invalid');
-  }
-  if (typeof value.issue !== 'number' || !Number.isSafeInteger(value.issue) || value.issue < 1) {
-    throw new Error('capacity_state_invalid');
-  }
-  if (!isValidIsoUtc(value.last_checked_at)) {
-    throw new Error('capacity_state_invalid');
-  }
-  if (value.last_published_at !== null && !isValidIsoUtc(value.last_published_at)) {
-    throw new Error('capacity_state_invalid');
-  }
-  if (value.last_content_sha256 !== null && (typeof value.last_content_sha256 !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(value.last_content_sha256))) {
-    throw new Error('capacity_state_invalid');
-  }
-  return Object.freeze({
-    protocol: CAPACITY_PUBLISH_STATE_PROTOCOL,
-    repository: value.repository,
-    issue: value.issue,
-    last_checked_at: value.last_checked_at,
-    last_published_at: value.last_published_at,
-    last_content_sha256: value.last_content_sha256,
-  });
-}
-
-function readPublishStateFile(path: string): CapacityPublishStateV1 {
-  if (!lstatSync(path).isFile()) throw new Error('capacity_state_invalid_path');
-  const fd = retryWindowsSharingRace(() =>
-    openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)));
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > CAPACITY_PUBLISH_STATE_FILE_LIMIT) {
-      throw new Error('capacity_state_invalid_path');
-    }
-    return decodePublishState(JSON.parse(readFileSync(fd, 'utf8')));
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function readPublishState(env: NodeJS.ProcessEnv): CapacityPublishStateV1 | null {
-  try {
-    const path = capacityPublishStatePath(env);
-    checkPublishStateDirectories(path, false);
-    return readPublishStateFile(path);
-  } catch {
-    return null;
-  }
-}
-
-function writePublishState(state: CapacityPublishStateV1, path: string): void {
-  checkPublishStateDirectories(path, false);
-  try {
-    readPublishStateFile(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-  publishFileByRename(path, Buffer.from(`${JSON.stringify(state)}\n`), `${path}.tmp-${randomUUID()}`);
-}
-
-function isPublishDue(
-  state: CapacityPublishStateV1 | null,
-  repository: string,
-  issue: number,
-  nowMs: number,
-  intervalMs: number,
-): boolean {
-  if (state === null || state.repository !== repository || state.issue !== issue) return true;
-  const elapsed = nowMs - Date.parse(state.last_checked_at);
-  return !Number.isFinite(elapsed) || elapsed < 0 || elapsed >= intervalMs;
-}
-
-/** Publish under the owner-global lock, unless another process of this home published in the interval. */
-async function publishDueCapacitySnapshot(
-  options: ScheduledCapacitySnapshotRunnerOptions,
-  env: NodeJS.ProcessEnv,
-  { repository, issue }: { readonly repository: string; readonly issue: number },
-  nowMs: number,
-  intervalMs: number,
-): Promise<ScheduledCapacitySnapshotOutcome> {
-  const statePath = capacityPublishStatePath(env);
-  checkPublishStateDirectories(statePath, true);
-  const lock = acquireExclusiveDirectoryLock(
-    realpathSync(dirname(statePath)),
-    'publish.lock',
-    { reclaimStaleOwner: true },
-  );
-  try {
-    lock.assertOwned();
-    const current = readPublishState(env);
-    if (!isPublishDue(current, repository, issue, nowMs, intervalMs)) return { outcome: 'skipped_not_due' };
-    const published = await publishCapacitySnapshot({
-      ...options,
-      env,
-      now: () => nowMs,
-      dry_run: false,
-      next_check_in_ms: intervalMs,
-    });
-    const nextState: CapacityPublishStateV1 = {
-      protocol: CAPACITY_PUBLISH_STATE_PROTOCOL,
-      repository,
-      issue,
-      last_checked_at: new Date(nowMs).toISOString(),
-      last_published_at: published.outcome === 'published'
-        ? published.observed_at
-        : (current?.last_published_at ?? published.observed_at),
-      last_content_sha256: published.content_sha256,
-    };
-    try {
-      lock.assertOwned();
-      writePublishState(nextState, statePath);
-    } catch {
-      // Preserve unowned files/symlinks without failing a successful snapshot publish.
-    }
-    return published;
-  } finally {
-    lock.release();
-  }
-}
-
-/**
- * Hourly snapshot runner of this host for the Supervisor clock.
- * Coordinates through one owner-global state file and exclusive lock under `~/.repo-harness/capacity/`,
- * so the processes of one home publish at most once per hour.
- * Returns `{ outcome: 'not_configured' }` cleanly when `capacity.repository` / `capacity.issue` is unset.
- */
-export function createScheduledCapacitySnapshotRunner(
-  options: ScheduledCapacitySnapshotRunnerOptions = {},
-): (at: Date) => Promise<ScheduledCapacitySnapshotOutcome> {
-  const env = options.env ?? process.env;
-  const intervalMs = Math.max(1, options.interval_ms ?? CAPACITY_PUBLISH_INTERVAL_MS);
-  const retryBackoffMs = Math.max(0, options.retry_backoff_ms ?? CAPACITY_RETRY_BACKOFF_MS);
-  let retryAfterMs = 0;
-  let retryTarget: string | null = null;
-
-  return async (at: Date): Promise<ScheduledCapacitySnapshotOutcome> => {
-    const nowMs = at.getTime();
-    let config: CapacityConfigV1;
-    try {
-      config = readCapacityConfiguration(env);
-    } catch (error) {
-      retryTarget = null;
-      retryAfterMs = nowMs + intervalMs;
-      throw error;
-    }
-    if (config.repository === null || config.issue === null) {
-      retryTarget = null;
-      retryAfterMs = 0;
-      const result: ScheduledCapacitySnapshotOutcome = { outcome: 'not_configured' };
-      options.on_result?.(result);
-      return result;
-    }
-    const { repository, issue } = config;
-    const targetKey = `${repository}#${issue}`;
-    if (retryTarget === targetKey && nowMs < retryAfterMs) {
-      const result: ScheduledCapacitySnapshotOutcome = { outcome: 'skipped_not_due' };
-      options.on_result?.(result);
-      return result;
-    }
-    const precheck = readPublishState(env);
-    if (!isPublishDue(precheck, repository, issue, nowMs, intervalMs)) {
-      const result: ScheduledCapacitySnapshotOutcome = { outcome: 'skipped_not_due' };
-      options.on_result?.(result);
-      return result;
-    }
-
-    let lockedOutcome: ScheduledCapacitySnapshotOutcome;
-    try {
-      lockedOutcome = options.run_due !== undefined
-        ? await options.run_due(at)
-        : await publishDueCapacitySnapshot(options, env, { repository, issue }, nowMs, intervalMs);
-      retryTarget = null;
-      retryAfterMs = 0;
-    } catch (error) {
-      const permanent = error instanceof CapacityError
-        && (error.code === 'capacity_public_repo_refused' || error.code === 'capacity_config_invalid');
-      retryTarget = targetKey;
-      retryAfterMs = nowMs + (permanent ? intervalMs : retryBackoffMs);
-      throw error;
-    }
-
-    options.on_result?.(lockedOutcome);
-    return lockedOutcome;
-  };
 }

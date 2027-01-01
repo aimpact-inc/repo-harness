@@ -1,12 +1,11 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { resolve } from 'node:path';
-import { openHostConfigGate, planPathRevert, resolveUserConfigFile } from '../../effects/host-config/gate';
+import { openHostConfigGate, resolveUserConfigFile } from '../../effects/host-config/gate';
 import { repositoryConfigPaths, repositoryRestorePlan, resolveHostConfigRepository, revertRepositoryPaths } from '../../effects/host-config/repository';
 import { HostConfigError } from '../../core/host-config/types';
-import { isPathInside } from '../../effects/path-containment';
 import { collectRetired, configDiff, configStatus, type ConfigStatus, type FragmentDiff, type GcResult } from '../../effects/host-config/inspect';
-import { hostConfigPaths, hostPathKey, observeFile, readLedger } from '../../effects/host-config/store';
+import { hostConfigPaths, hostPathKey, readLedger } from '../../effects/host-config/store';
 import { assertDirectUpgrade, prepareHostState, withHostStateLock } from '../installer/host-state';
 import { exitCodeOf, revertItem, type UninstallItem } from '../installer/uninstall';
 

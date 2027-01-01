@@ -1,10 +1,8 @@
 import type { SupervisorPmFactory, SupervisorPmBackgroundFactory } from '../../effects/board/mailbox-daemon';
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
-import { fileURLToPath } from 'url';
 import { AttentionWatchError } from '../../effects/board/supervisor-loop';
 import { assertSupervisorLauncher, SupervisorStartError } from '../../effects/board/supervisor-start';
-import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
 import type { BoardReapHostPortsV1 } from '../../core/board/board-contract';
 import { BoardSourceError } from '../../core/board/source';
 import { collectBoard } from '../../effects/board/collect';
@@ -26,17 +24,11 @@ import { registerDispatch } from './board/seats-dispatch';
 import { registerReviewAndMerge, closeoutPullRequest } from './board/acceptance-gate';
 
 export { closeoutEvents } from './board/board-snapshot';
-export { reviewRunner } from './board/supervisor';
 
 interface ClusterOptions extends BoardOptions {
   readonly open?: boolean;
   readonly includeLoose?: boolean;
   readonly maxSize: string;
-}
-
-interface SupervisorOptions extends BoardOptions {
-  readonly deliver?: boolean;
-  readonly review?: boolean;
 }
 
 interface MigrateDependenciesOptions extends BoardOptions {
@@ -154,20 +146,17 @@ export function buildBoardCommand(host: BoardReapHostPortsV1,
     });
   declareCommandEnvironment(board.command('supervisor'), 'local')
     .description('Run the foreground mailbox Supervisor until SIGINT or SIGTERM. Pass --parent to watch this checkout.')
-    .option('--deliver', 'Enable watch delivery flag for --parent')
-    .option('--review', 'Enable watch review flag for --parent')
-    .action(async (_options: SupervisorOptions, command: Command) => guarded(async (options: SupervisorOptions) => {
+    .action(async (_options: BoardOptions, command: Command) => guarded(async (options: BoardOptions) => {
       assertSupervisorLauncher(process.env);
-      if (options.parent === undefined && (options.deliver || options.review)) throw new AttentionWatchError('Supervisor watch options need --parent');
       const initial = options.parent === undefined ? undefined : {
-        parent: parentNumber(options), repo_root: process.cwd(), deliver: options.deliver === true, review: options.review === true,
+        parent: parentNumber(options), repo_root: process.cwd(), deliver: false, review: false,
       };
       const { runMailboxDaemon } = await import('../../effects/board/mailbox-daemon');
       const { supervisorComposition } = await import('./board/supervisor');
       await runMailboxDaemon(process.env, {}, {
         initial, compose: supervisorComposition(supervisorHost),
       }, createPm, createPmBackground);
-    })(command.optsWithGlobals<SupervisorOptions>()));
+    })(command.optsWithGlobals<BoardOptions>()));
   declareCommandEnvironment(board.command('migrate-dependencies'), 'both')
     .description('One-shot operator migration: plan the blocked-by links for the Depends on / 依赖 lines of the open sub-issues of one parent and the tier labels, with no write; --apply applies the plan (takes --parent and --json)')
     .option('--apply', 'Apply the plan: create the planned labels and blocked-by links (requires --plan)')

@@ -10,7 +10,7 @@ import { PiHookBridge, type PiHookRequest } from './hook-bridge';
 import type { BridgeHookOutput } from '../cli/hook/hook-protocol';
 import { formatMailboxInboxDelta, type MailboxMessageView } from '../cli/hook/mailbox-format';
 import { isMailboxNonSeatSender } from '../core/board/mailbox';
-import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../core/board/seats-dispatch/seat-reset';
+import { SEAT_MAILBOX_KEY_ENV } from '../core/board/seats-dispatch/seat-reset';
 import { MAILBOX_WAKE_MESSAGE, wakeRetryDelayMs } from '../core/board/mailbox-wake';
 import { FORMER_OPT_IN_MARKER_PATH } from '../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../core/workflow/policy-schema';

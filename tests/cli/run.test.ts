@@ -581,7 +581,7 @@ describe('packaged state helpers', () => {
           mkdirSync(join(repo, '.ai/hooks/lib'), { recursive: true });
           writeFileSync(join(repo, '.ai/hooks/lib/workflow-state.sh'), 'exit 91\n');
         }
-        for (const [helper, args] of [['summarize-failures', []]] as const) {
+        for (const [helper, args] of [['check-deploy-sql-order', []]] as const) {
           const result = runHelper({ helper, args, cwd: repo, env: packageRuntimeEnv(), stdio: 'pipe' });
           expect(result.exitCode, `${helper}: ${result.stderr}`).toBe(0);
           expect(result.stdout).toBeTruthy();

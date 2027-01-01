@@ -28,7 +28,6 @@ import {
   acceptanceReviewContextDigest,
   assertReviewFields,
   assertUserWaiverGrant,
-  authorityFingerprint,
   fail,
   modelRelation,
   renderAcceptanceProjection,

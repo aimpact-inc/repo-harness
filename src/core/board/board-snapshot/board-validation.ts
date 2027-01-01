@@ -1,5 +1,5 @@
 import { GIT_OID_PREFIX_SOURCE } from '../../evidence/git-oid';
-import { GITHUB_REPOSITORY, parseIssueRef } from '../github-repository';
+import { parseIssueRef } from '../github-repository';
 import { isMergePark } from '../merge-hold';
 import { parseSeatSubstitution } from '../seats-dispatch/seat-routing';
 import type { BoardGatekeeperReviewV1, BoardSecondReviewV1 } from '../board-contract';
@@ -56,17 +56,6 @@ function isSeatLiveness(value: unknown): boolean {
     && (probe.screen_hash === null || (typeof probe.screen_hash === 'string' && SHA256_HEX.test(probe.screen_hash)))
     && (probe.child_pids_digest === null || (typeof probe.child_pids_digest === 'string' && SHA256_HEX.test(probe.child_pids_digest)))
     && (probe.transcript_bytes === null || (Number.isSafeInteger(probe.transcript_bytes) && (probe.transcript_bytes as number) >= 0)));
-}
-
-function isBlockerEdge(value: unknown): boolean {
-  return isBoardRecord(value) && typeof value.number === 'number' && Number.isSafeInteger(value.number) && value.number > 0
-    && (value.state === 'open' || value.state === 'closed')
-    && (value.repository === undefined || (typeof value.repository === 'string' && GITHUB_REPOSITORY.test(value.repository)));
-}
-
-function isExternalBlocker(value: unknown): boolean {
-  return isBoardRecord(value) && isBlockerEdge(value) && typeof value.repository === 'string' && typeof value.parked === 'boolean'
-    && Array.isArray(value.blocked_by) && value.blocked_by.every(isBlockerEdge);
 }
 
 function isDecisionComment(value: unknown): boolean {

@@ -2,7 +2,6 @@ import { sha256Hex } from '../../core/evidence/sha256';
 
 import type { JsonValue } from '../../core/evidence/types';
 import {
-  decodeWorktreeCleanupRequest,
   decodeWorktreeCleanupResult,
   selectionDigestInput,
   worktreeDigestRow,

@@ -4,7 +4,7 @@ import { PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL, PLAN_COMMENT_HEADER, PlanBlockErr
 import { activeCloudIssueClaim } from '../protocol-comments';
 import type { QuotaAccount } from './quota';
 import { tierOf, type BoardTier } from '../tier';
-import { effectiveSeatConfig, namedSeatBlock, seatAccount, selectSeatRoute, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatModelCheck, type SeatRouteOptions } from './seat-routing';
+import { effectiveSeatConfig, namedSeatBlock, seatAccount, selectSeatRoute, type SeatAccountQuotas, type SeatModelCheck, type SeatRouteOptions } from './seat-routing';
 import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatConfigV1, type SeatId, type SeatsConfigV1, type WorkerSeatId } from '../seats-settings';
 import { closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, protocolComments, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from '../source';
 
@@ -146,7 +146,7 @@ function routeClass(labels: readonly string[]): { readonly kind: RoutingClass } 
 }
 
 /** `--issues` that is not the member set of one plan unit: the plan block is the only authority for bundle membership. */
-const NOT_A_PLAN_UNIT = 'not a plan unit; post the plan again with rh board post plan';
+const NOT_A_PLAN_UNIT = 'not a plan unit; update the plan comment';
 
 const TIERS = ['deep', 'normal', 'fast'] as const satisfies readonly RoutingClass[];
 

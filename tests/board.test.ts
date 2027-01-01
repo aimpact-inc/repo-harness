@@ -44,7 +44,7 @@ import { buildProgram } from '../src/cli/index';
 import * as boardMergeModule from '../src/effects/board/acceptance-gate/merge';
 import { runBoardMerge } from '../src/effects/board/acceptance-gate/merge';
 import { boardMergeDecisions, planRefusal, prHasCommentHold } from '../src/core/board/acceptance-gate/merge';
-import { mergeHoldNeedsFullThread, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge-hold';
+import { mergeHoldNeedsFullThread, readMergeHold } from '../src/core/board/merge-hold';
 import { clusterIssues, type ClusterIssue } from '../src/core/board/seats-dispatch/cluster';
 import { projectBoardRetro, type RetroRunV1 } from '../src/core/board/acceptance-gate/retro';
 import { writeNodeModulesInstallReceipt } from '../src/effects/state/coordination-worktree-topology';
@@ -71,7 +71,6 @@ import { ReviewPublishError } from '../src/effects/review/review-publish';
 import { planReview, type ReviewDecisionV1 } from '../src/core/board/acceptance-gate/review';
 import { reviewGateSkip } from '../src/core/board/acceptance-gate/review-gate';
 import { runReview, withReviewLock, type ReviewLockHold, type ReviewObserver } from '../src/effects/board/acceptance-gate/review';
-import { reviewRunner } from '../src/cli/commands/board';
 import { GitExecError } from '../src/effects/git/runner';
 import type { ModelRelation } from '../src/core/review/acceptance-receipt';
 import boardParentsFixture from './fixtures/board/board-parents.json';
@@ -1297,7 +1296,6 @@ test('attention rules use worker seats and delivery windows also count review se
 });
 
 test('worker briefs batch read-only probes across runtimes', () => {
-  const native = DEFAULT_SEATS_CONFIG;
   const magpieWorker = { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: 'high' } as const;
   const workers = { ...FIXED_SEATS.workers, ...workerSeats(magpieWorker) };
   const instructions = 'Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.';
@@ -1424,8 +1422,8 @@ test('decoders refuse an unknown protocol or kind', () => {
   const units = decodePlanBlock(block({ ...valid, merge_order: [[101, 102], 103] }));
   expect([planOrderUnits(units), planOrderIssues(units)]).toEqual([[[101, 102], [103]], [101, 102, 103]]);
   // A protocol-1 block has a batches field; a protocol-2 block has no bundle units. Both are refused, never read.
-  expect(() => decodePlanBlock(block({ ...valid, protocol: 1, batches: [] }))).toThrow(new PlanBlockError('unsupported protocol 1; repost plan with rh board post plan'));
-  expect(() => decodePlanBlock(block({ ...valid, protocol: 2 }))).toThrow(new PlanBlockError('unsupported protocol 2; repost plan with rh board post plan'));
+  expect(() => decodePlanBlock(block({ ...valid, protocol: 1, batches: [] }))).toThrow(new PlanBlockError('unsupported protocol 1; update the plan comment'));
+  expect(() => decodePlanBlock(block({ ...valid, protocol: 2 }))).toThrow(new PlanBlockError('unsupported protocol 2; update the plan comment'));
   for (const merge_order of [[[]], [[101]], [[101, 102], 102], [[101, 0]], [[101, 1.5]]]) expect(() => decodePlanBlock(block({ ...valid, merge_order }))).toThrow(PlanBlockError);
   expect(() => decodePlanBlock(block({ ...valid, kind: 'plan' }))).toThrow(new PlanBlockError('unsupported kind "plan"'));
   expect(() => decodePlanBlock(block({ ...valid, waves: [] }))).toThrow(PlanBlockError);
@@ -1878,7 +1876,7 @@ test('board merge --all: stops at the first executor refusal or moved head, leav
 });
 
 const AUTOPILOT_ON = {};
-const PARK = renderMergeHoldComment({ issues: null, park: 'owner_question', reason: 'Approve the next step?' });
+const PARK = 'repo-harness merge hold\nCategory: owner_question\nNon-blocking: true\nReason: Approve the next step?';
 
 function secondPass(data: Json): void {
   const { pr1491 } = data.repository;
@@ -2332,8 +2330,8 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
         comment(`repo-harness review start\nSubject: ${SHA1}\nSeat: reviewer`, '2026-11-02T19:59:00Z'),
         comment(renderAcceptanceRecord(r1Pass, undefined, 'gatekeeper'), '2026-11-02T20:01:00Z'),
         comment(renderAcceptanceRecord(r1Fail, undefined, 'reviewer'), '2026-11-02T20:03:00Z'),
-        comment(renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', reason: 'Owner review' }), '2026-11-02T21:05:00Z'),
-        comment(renderMergeHoldReleaseComment({ category: 'high_security_uncertain', subject: SHA_HEAD, reason: 'Owner released auth helper fix' }), '2026-11-02T21:06:00Z'),
+        comment('repo-harness merge hold\nCategory: high_security_uncertain\nNon-blocking: true\nReason: Owner review', '2026-11-02T21:05:00Z'),
+        comment(`repo-harness merge hold released\nCategory: high_security_uncertain\nSubject: ${SHA_HEAD}\nReason: Owner released auth helper fix`, '2026-11-02T21:06:00Z'),
         ...(includeR2Pass ? [
           comment(`repo-harness review start\nSubject: ${SHA_HEAD}\nSeat: reviewer`, '2026-11-02T20:05:00Z'),
           comment(renderAcceptanceRecord(r2Pass, undefined, 'reviewer'), '2026-11-02T20:07:00Z'),
@@ -2926,7 +2924,7 @@ test('scoped merge hold on a cross-repo parent keys issues by repository + numbe
   };
 
   // Qualified hold for aimpact-inc/gen-ui#2 holds only gen-ui#2, not astrozi-ai/mingli-ui#2.
-  const holdGenUiBody = renderMergeHoldComment({ issues: [{ repository: genUiRepo, number: 2 }], reason: 'hold gen-ui only' });
+  const holdGenUiBody = `repo-harness merge hold\nIssues: ${genUiRepo}#2\nReason: hold gen-ui only`;
   expect(holdGenUiBody).toBe(`repo-harness merge hold\nIssues: ${genUiRepo}#2\nReason: hold gen-ui only`);
   const genUiBoard = await makeCrossBoard(genUiRepo, mingliRepo, holdGenUiBody);
   const mingliBoard = await makeCrossBoard(mingliRepo, genUiRepo, holdGenUiBody);
@@ -2939,14 +2937,14 @@ test('scoped merge hold on a cross-repo parent keys issues by repository + numbe
   expect(boardMergeDecisions(mingliBoard)[0]).toEqual({ pr: 31, eligible: true });
 
   // Qualified hold for astrozi-ai/mingli-ui#2 (matched case-insensitively) holds only mingli-ui#2.
-  const holdMingliBody = renderMergeHoldComment({ issues: [{ repository: 'Astrozi-AI/Mingli-UI', number: 2 }], reason: 'hold mingli-ui only' });
+  const holdMingliBody = 'repo-harness merge hold\nIssues: Astrozi-AI/Mingli-UI#2\nReason: hold mingli-ui only';
   const genUiUnhold = await makeCrossBoard(genUiRepo, mingliRepo, holdMingliBody);
   const mingliHeld = await makeCrossBoard(mingliRepo, genUiRepo, holdMingliBody);
   expect(prHasCommentHold(genUiUnhold, genUiUnhold.pull_requests[0]!)).toBe(false);
   expect(prHasCommentHold(mingliHeld, mingliHeld.pull_requests[0]!)).toBe(true);
 
   // Fail closed: bare #<n> on a cross-repository parent throws BoardSourceError during projection, collectBoard, matching, and decodeBoard.
-  const bareHoldBody = renderMergeHoldComment({ issues: [{ repository: null, number: 2 }], reason: 'unqualified ref' });
+  const bareHoldBody = 'repo-harness merge hold\nIssues: #2\nReason: unqualified ref';
   await expect((async () => makeCrossBoard(genUiRepo, mingliRepo, bareHoldBody))()).rejects.toThrow(BoardSourceError);
   await expect((async () => makeCrossBoard(genUiRepo, mingliRepo, bareHoldBody))()).rejects.toThrow(/cross-repository parent aimpact-inc\/byok-sdk.*#2.*aimpact-inc\/gen-ui/);
   await expect((async () => collectBoard(crossRepositoryInput({

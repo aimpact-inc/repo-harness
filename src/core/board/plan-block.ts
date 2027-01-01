@@ -11,7 +11,7 @@ export const PLAN_BLOCK_KIND = 'repo-harness.plan' as const;
 /** The first line of a plan comment; `board.ts` and `board dispatch` read the newest one (`templates.md`, plan). */
 export const PLAN_COMMENT_HEADER = 'repo-harness plan' as const;
 
-/** The fields of one `plan` comment, as `templates.md` names them. `rh board post plan` renders them. */
+/** The fields of one `plan` comment, as `templates.md` names them. */
 export interface PlanCommentFieldsV1 {
   /** The comment URL of the coordinator claim. */
   readonly coordinator: string;
@@ -82,7 +82,7 @@ function mergeOrder(value: unknown): PlanOrderEntryV3[] {
 /** Protocol and kind are checked first, so an unknown block is refused before any field is read. */
 export function decodePlanBlockValue(value: unknown): PlanBlockV3 {
   const head = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
-  if (head.protocol !== PLAN_BLOCK_PROTOCOL) fail(`unsupported protocol ${JSON.stringify(head.protocol)}; repost plan with rh board post plan`);
+  if (head.protocol !== PLAN_BLOCK_PROTOCOL) fail(`unsupported protocol ${JSON.stringify(head.protocol)}; update the plan comment`);
   if (head.kind !== PLAN_BLOCK_KIND) fail(`unsupported kind ${JSON.stringify(head.kind)}`);
   const block = record(value, ['protocol', 'kind', 'merge_order', 'holds', 'seat_limits'], 'plan block');
   const order = mergeOrder(block.merge_order);

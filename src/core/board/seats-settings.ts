@@ -8,7 +8,7 @@ import type { SeatPoolCacheV1 } from './seats-dispatch/seat-pool';
 import { isRecord } from '../evidence/is-record';
 import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX } from './google-ai-ultra-models';
 import { modelFamily } from '../review/model-family';
-import { EFFORT_LEVELS, AGY_HELIUM_XHIGH_MODEL, AGY_NEON_XHIGH_MODEL, ASTRA_MODEL, GLM_FLASH_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, isRetiredSeatModel, splitAgyModel } from './seat-model-ids';
+import { EFFORT_LEVELS, AGY_HELIUM_XHIGH_MODEL, ASTRA_MODEL, GLM_FLASH_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, isRetiredSeatModel, splitAgyModel } from './seat-model-ids';
 import {
   isRetiredGeminiPiModel,
   isRetiredGeminiPiProvider,
@@ -129,11 +129,6 @@ export const isPiCodexSeat = (seat: { readonly runtime: SeatRuntime; readonly mo
 
 /** Fleet access depends on the seat's role range, independent of the model that the runtime runs. */
 export const seatTakesFleet = (seat: { readonly runtime: SeatRuntime }): boolean => seat.runtime !== 'agy';
-
-/** The orchestrator models that start without the orchestrator instructions of issue-flow. */
-export const isClaudeOrNeonSeat = (seat: Pick<SeatConfigV1, 'runtime' | 'model'>): boolean =>
-  seat.runtime === 'claude' || (seat.runtime === 'pi' && seat.model === PI_GOOGLE_AI_ULTRA_MODELS.neon)
-  || (seat.runtime === 'agy' && seat.model !== null && splitAgyModel(seat.model).model === splitAgyModel(AGY_NEON_XHIGH_MODEL).model);
 
 export interface SeatModelV1 {
   readonly model: string | null;

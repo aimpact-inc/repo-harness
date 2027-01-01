@@ -166,7 +166,7 @@ describe("Bootstrap Script Contracts", () => {
     expect(pkg.bin.rh).toBe("src/cli/index.ts");
     expect(pkg.bin["repo-harness-hook"]).toBe("dist/hook-entry.js");
     expect(pkg.files).toContain("assets/");
-    expect(pkg.files.filter((file: string) => file.startsWith("docs/reference-configs/"))).toHaveLength(25);
+    expect(pkg.files.filter((file: string) => file.startsWith("docs/reference-configs/"))).toHaveLength(19);
     expect(pkg.files).toContain("docs/reference-configs/legacy-pm-recovery.md");
     const version = spawnSync(process.execPath, [pkg.bin.rh, "--version"], { cwd: ROOT, encoding: "utf8" });
     expect(version.status, version.stderr).toBe(0);
@@ -416,10 +416,10 @@ fi`;
       expect(plan.stdout).toContain(`6. RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh check tagged ${planVersion} ${third}`);
       // #3830: release prep records managed values from the prepared commit, so plan omits any post-tag record PR step.
       expect(plan.stdout).not.toContain("check-released-managed-values.ts --write");
-      expect(plan.stdout).toContain("Post-release steps, a joint decision of the orchestrator and a council member from a different model family after step 6 passes:");
+      expect(plan.stdout).toContain("Post-release steps after step 6 passes:");
       expect(plan.stdout).toContain(`7. cd ${worktree} && REPO_HARNESS_VERSION=${planVersion} sh install.sh && rh update --version ${planVersion}`);
       expect(plan.stdout).toContain(`Run step ${planVersion}.`);
-      expect(plan.stdout).toContain("--repository-id 42");
+      expect(plan.stdout).not.toContain("rh seats argv orchestrator");
       // Each npm call saw an empty scratch npmrc outside HOME, never the owner's.
       const npmConfigs = readFileSync(join(dir, "npm-config"), "utf8").trim().split("\n");
       expect(npmConfigs).toHaveLength(1);

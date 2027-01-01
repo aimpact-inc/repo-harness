@@ -22,7 +22,7 @@ interface HomeGrant {
 const SUPERVISOR_ACTION = 'Start rh board supervisor outside the seats, then retry.';
 const REFUSALS = {
   home_caller_forbidden: [403, 'A seat cannot read the home board.', 'Start the Operator outside the seats.'],
-  home_access_denied: [403, 'No registered repository has a board report that the Supervisor can verify.', 'Run rh board attention start --parent <n> in a registered repository, then reload.'],
+  home_access_denied: [403, 'No registered repository has a board report that the Supervisor can verify.', 'Start rh board supervisor for a registered repository, then reload.'],
   home_access_ended: [403, 'Access to the home board ended.', 'Reload the home board.'],
   supervisor_not_running: [503, 'The mailbox service is not running.', SUPERVISOR_ACTION],
   supervisor_key_unreadable: [503, 'The Supervisor key of this home is not readable.', SUPERVISOR_ACTION],

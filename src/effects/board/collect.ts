@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
-import { linkedPullRequests, planFromComments, projectBoard } from '../../core/board/board-snapshot/board';
+import { linkedPullRequests, projectBoard } from '../../core/board/board-snapshot/board';
 import { bodyLinks, isParentLink, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
 import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
 import type { BbsParentFactsV1 } from '../../core/board/bbs';
@@ -8,7 +8,6 @@ import { acceptance, carriedPassContext, dualReview, effectiveTier, parseReviewC
 import { type BoardPullRequestTierEvidenceV1, type BoardReadinessV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
 import { tierOf } from '../../core/board/tier';
 import {
-  decodeRestIssue,
   type BoardParentReadV1,
   type BoardPullRequestReadV1,
 } from '../../core/board/source';
@@ -26,7 +25,6 @@ import {
   createConcurrencyLimiter,
   isBufferLimitError,
   mapConcurrent,
-  readGhJsonWith,
   runGh,
   runGhAsync,
   type GhAsyncRunner,
