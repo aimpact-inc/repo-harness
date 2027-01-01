@@ -148,7 +148,7 @@ function EnvironmentChatTestRoot() {
   const recovered = signal(0);
   let current: EnvironmentChatViewV1 = chatView("running");
   let pendingFixture = false;
-  let draftScopeEnabled=false, rejectDraftRemoval=false;
+  let draftScopeEnabled=true, rejectDraftRemoval=false;
   const draftValues=new Map<string,string>();
   const draftCount=signal(0);
   const draftStorage={
@@ -249,6 +249,7 @@ function EnvironmentChatTestRoot() {
           <Button testID="probe-seed-draft" size="sm" variant="ghost" onPress={()=>{
             draftScopeEnabled=true;void createEnvironmentDraftStore(draftStorage).retain(scope(null),"Restorable owner draft");
           }}>seed saved draft</Button>
+          <Button testID="probe-toggle-draft-scope" size="sm" variant="ghost" onPress={()=>{draftScopeEnabled=!draftScopeEnabled;}}>toggle draft scope</Button>
           <Button testID="probe-toggle-draft-removal" size="sm" variant="ghost" onPress={()=>{rejectDraftRemoval=!rejectDraftRemoval;}}>toggle draft removal</Button>
           <Button testID="probe-drop-read" size="sm" variant="ghost" onPress={() => { dropNext = true; }}>
             drop-read

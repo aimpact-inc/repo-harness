@@ -467,8 +467,8 @@ export function createEnvironmentChat(
     const sendAfterRemoval = async () => {
       await persistence.catch(() => undefined);
       const scope = await currentScope(sid, gen);
-      if (knownScope && (!scope || !sameDraftScope(scope, knownScope))) {
-        draftRecoveryMessage.set("unavailable");
+      if ((ports.draftScope && !scope) || (knownScope && (!scope || !sameDraftScope(scope, knownScope)))) {
+        if (!disposed && generation === gen && sessionId() === sid) draftRecoveryMessage.set("unavailable");
         return null;
       }
       if (scope) {

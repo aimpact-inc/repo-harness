@@ -1,4 +1,4 @@
-import type { EnvironmentChatDraftScopeV1 } from "../../../../src/core/operator/environment-chat";
+import { decodeEnvironmentChatDraftScope, ENVIRONMENT_CHAT_TEXT_MAX_CHARS, type EnvironmentChatDraftScopeV1 } from "../../../../src/core/operator/environment-chat";
 
 export type StoredEnvironmentDraft = EnvironmentChatDraftScopeV1 & { readonly text: string };
 const key = (profile: string) => `environment-chat-unsent-v1:${profile}`;
@@ -10,15 +10,11 @@ export function sameDraftScope(a: EnvironmentChatDraftScopeV1, b: EnvironmentCha
 export function decodeStoredEnvironmentDraft(raw: string | null | undefined): StoredEnvironmentDraft | null {
   if (!raw || raw.length > 40_000) return null;
   try {
-    const data = JSON.parse(raw) as StoredEnvironmentDraft;
-    if (!data || Object.keys(data).sort().join() !== "kind,profile,protocol,session_id,text,thread"
-      || data.protocol !== 1 || data.kind !== "repo-harness.environment-chat-draft-scope"
-      || typeof data.profile !== "string" || !/^[a-f0-9]{64}$/u.test(data.profile)
-      || (data.session_id === null ? data.thread !== null : typeof data.session_id !== "string"
-        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(data.session_id)
-        || typeof data.thread !== "string" || !/^[a-f0-9]{64}$/u.test(data.thread))
-      || typeof data.text !== "string" || !data.text.trim() || [...data.text].length > 8000) return null;
-    return data;
+    const data:unknown = JSON.parse(raw);
+    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    const {text,...scope}=data as Record<string,unknown>;
+    if (typeof text!=="string" || !text.trim() || [...text].length>ENVIRONMENT_CHAT_TEXT_MAX_CHARS) return null;
+    return {...decodeEnvironmentChatDraftScope(scope),text};
   } catch { return null; }
 }
 
@@ -51,7 +47,7 @@ export function createEnvironmentDraftStore(storage: DraftStorage) {
         if (found) await storage.removeItem(key(scope.profile));
         return (await read(scope)) === null;
       }
-      if ([...text].length > 8000) return false;
+      if ([...text].length > ENVIRONMENT_CHAT_TEXT_MAX_CHARS) return false;
       const record = { ...scope, text };
       await storage.setItem(key(scope.profile), JSON.stringify(record));
       const confirmed = await read(scope);

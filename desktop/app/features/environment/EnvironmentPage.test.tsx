@@ -34,6 +34,25 @@ describe("Environment page", () => {
     expect(app.texts()).toContain("saved:0");
   });
 
+  test("unverified scope on a fresh controller with an existing draft cannot submit a duplicate",async()=>{
+    const app=await openPage();
+    await app.press("id:probe-seed-draft");
+    await app.waitUntil(()=>app.texts().includes("saved:1"));
+    await app.press("id:probe-toggle-draft-scope");
+    await app.press("id:environment-chat-open");
+    // Do not inspect or restore: the controller has never verified the stored scope.
+    await app.type("id:environment-chat-input","Explicit owner message");
+    await app.press("id:environment-chat-send");
+    await app.waitUntil(()=>app.texts().includes(translate("en","environment.chat.draft.unavailable")));
+    expect(app.texts()).toContain("posts:0");
+    expect(app.texts()).toContain("saved:1");
+    expect(draft(app)).toContain("Explicit owner message");
+    await app.press("id:probe-toggle-draft-scope");
+    await app.press("id:environment-chat-send");
+    await app.waitUntil(()=>app.texts().includes("posts:1"));
+    expect(app.texts()).toContain("saved:0");
+  });
+
   test("the headline counts what to fix and what the agent has, and an ended turn hands the check back", async () => {
     const app = await openPage();
     expect(app.texts()).toContain(translate("en", "console.env.toFix", { fix: 2 }));
