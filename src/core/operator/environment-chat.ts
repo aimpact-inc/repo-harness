@@ -658,6 +658,8 @@ export interface EnvironmentChatToolV1 {
 export interface EnvironmentChatRecheckV1 {
   readonly action_id: string;
   readonly state: EnvironmentChatRecheckState;
+  /** Timestamp of the ready setup observation, not when the UI first saw it. */
+  readonly collected_at: string | null;
 }
 
 export interface EnvironmentChatTurnV1 {
@@ -747,9 +749,14 @@ function decodeTurn(value: unknown): EnvironmentChatTurnV1 {
   let recheck: EnvironmentChatRecheckV1 | null = null;
   if (turn.recheck !== null) {
     const value = record(turn.recheck);
-    exactKeys(value, ['action_id', 'state']);
-    if (value.action_id !== turn.action_id) throw new Error('environment_chat_invalid');
-    recheck = Object.freeze({ action_id: value.action_id as string, state: oneOf(value.state, ENVIRONMENT_CHAT_RECHECK_STATES) });
+    // Old persisted receipts have no observation timestamp and cannot hide a current failure.
+    exactKeys(value, Object.hasOwn(value, 'collected_at') ? ['action_id', 'state', 'collected_at'] : ['action_id', 'state']);
+    if (value.action_id !== turn.action_id || typeof value.action_id !== 'string') throw new Error('environment_chat_invalid');
+    const state = oneOf(value.state, ENVIRONMENT_CHAT_RECHECK_STATES);
+    const collectedAt = Object.hasOwn(value, 'collected_at') ? value.collected_at : null;
+    if (collectedAt !== null && (typeof collectedAt !== 'string' || !Number.isFinite(Date.parse(collectedAt))
+      || state === 'running' || state === 'unavailable')) throw new Error('environment_chat_invalid');
+    recheck = Object.freeze({ action_id: value.action_id, state, collected_at: collectedAt });
   }
   return Object.freeze({
     turn_id: turn.turn_id,
@@ -794,6 +801,17 @@ export function decodeEnvironmentChatView(value: unknown): EnvironmentChatViewV1
 export function environmentRecheckState(actionId: string, snapshot: { readonly status: string; readonly checks: readonly { readonly id: string }[] } | null): Exclude<EnvironmentChatRecheckState, 'running'> {
   if (snapshot === null || snapshot.status !== 'ready') return 'unavailable';
   return snapshot.checks.some(check => check.id === actionId) ? 'still_failing' : 'passed';
+}
+
+/** Only a strictly newer, verified pass can suppress a failure from an earlier snapshot. */
+export function environmentFixedChecks(rechecks: ReadonlyMap<string, EnvironmentChatRecheckV1>, collectedAt: string | null): ReadonlySet<string> {
+  const out = new Set<string>();
+  const shown = collectedAt === null ? NaN : Date.parse(collectedAt);
+  if (!Number.isFinite(shown)) return out;
+  for (const [id, receipt] of rechecks) {
+    if (receipt.action_id === id && receipt.state === 'passed' && receipt.collected_at !== null && Date.parse(receipt.collected_at) > shown) out.add(id);
+  }
+  return out;
 }
 
 /** The prefill text of one repair action: the issue, the expected state and the suggested command. The user edits or sends it. */

@@ -127,7 +127,7 @@ function chatView(state: "running" | "aborted" | "pending"): EnvironmentChatView
             refusal: state === "aborted" ? null : "outside_whitelist",
           },
         ],
-        recheck: state !== "aborted" ? null : { action_id: REPAIR_CHECK_ID, state: "still_failing" },
+        recheck: state !== "aborted" ? null : { action_id: REPAIR_CHECK_ID, state: "still_failing", collected_at: "2026-12-10T10:00:00.000Z" },
       },
     ],
   };

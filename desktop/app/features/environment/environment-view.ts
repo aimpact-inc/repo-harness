@@ -1,4 +1,4 @@
-import type { EnvironmentChatRecheckState, EnvironmentChatViewV1 } from "@rh/core/operator/environment-chat";
+import type { EnvironmentChatViewV1 } from "@rh/core/operator/environment-chat";
 import {
   ROUTING_CLASSES,
   getSeatConfig,
@@ -34,29 +34,6 @@ export function handedChecks(view: EnvironmentChatViewV1 | null): ReadonlySet<st
     }
   }
   return out;
-}
-
-/**
- * The checks whose recheck passed after the shown snapshot was collected. A later snapshot is newer than the recheck,
- * so a check that it still lists is open again.
- */
-export function createFixedChecks(): (
-  rechecks: ReadonlyMap<string, EnvironmentChatRecheckState>,
-  collectedAt: string | null,
-) => ReadonlySet<string> {
-  const passedIn = new Map<string, string | null>();
-  return (rechecks, collectedAt) => {
-    const out = new Set<string>();
-    for (const [id, state] of rechecks) {
-      if (state !== "passed") {
-        passedIn.delete(id);
-        continue;
-      }
-      if (!passedIn.has(id)) passedIn.set(id, collectedAt);
-      if (passedIn.get(id) === collectedAt) out.add(id);
-    }
-    return out;
-  };
 }
 
 /** A warning is a reminder; a failed check or one that needs an agent is something to fix. */

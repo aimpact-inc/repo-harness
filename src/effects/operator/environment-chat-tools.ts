@@ -8,6 +8,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
   checkEnvironmentDocContent,
   ENVIRONMENT_DOC_CONTENT_MAX_BYTES,
+  ENVIRONMENT_SEAT_TIERS_ACTION,
   environmentRepairPlan,
   ENVIRONMENT_CHAT_WITHHELD,
   hasEnvironmentChatMask,
@@ -60,6 +61,8 @@ export interface EnvironmentChatTurnLedger {
   /** The one repair action that the user sent with this turn; null for a typed turn. */
   readonly action_id: string | null;
   readonly record: (entry: EnvironmentChatToolV1) => void;
+  /** Private receipt of the exact proposal consumed by this apply attempt. */
+  readonly consumeSeatTiersProposal?: (proposal: SeatTiersProposalIdentity) => void;
 }
 
 export interface EnvironmentChatToolContext {
@@ -147,7 +150,12 @@ function rhRefusal(stderr: string): { readonly error: string; readonly message: 
 }
 
 /** A previewed write: the input file of the rh command and the configuration revision that the preview read. */
-interface Proposal { readonly turn_id: string; readonly revision: string; readonly input: string }
+export interface SeatTiersProposalIdentity {
+  readonly turn_id: string;
+  /** Missing only on legacy proposals; null means no repair action owns this proposal. */
+  readonly repair_turn_id?: string | null;
+}
+interface Proposal extends SeatTiersProposalIdentity { readonly revision: string; readonly input: string }
 
 const SEAT_TIERS_PROPOSAL = 'seat-tiers.json';
 
@@ -159,7 +167,9 @@ function readProposal(path: string): Proposal | null {
     || !('revision' in proposal) || typeof proposal.revision !== 'string' || !('input' in proposal) || typeof proposal.input !== 'string') {
     throw new Error('environment_chat_proposal_invalid');
   }
-  return { turn_id: proposal.turn_id, revision: proposal.revision, input: proposal.input };
+  const origin = 'repair_turn_id' in proposal ? proposal.repair_turn_id : undefined;
+  if (origin !== undefined && origin !== null && !isEnvironmentChatSessionId(origin)) throw new Error('environment_chat_proposal_invalid');
+  return { turn_id: proposal.turn_id, revision: proposal.revision, input: proposal.input, ...(origin === undefined ? {} : {repair_turn_id:origin}) };
 }
 
 /** Only the identity of the existing preview is projected into the chat view. */
@@ -211,12 +221,20 @@ function confirmedCommand(context: EnvironmentChatToolContext, note: RecordTool,
     /** Checks the input with `--dry-run` and keeps it. Without a revision, the preview binds the one that the command read. */
     async preview(input: string, revision: string | null, signal: AbortSignal, answer: (result: Record<string, unknown>) => object): Promise<string | CallToolResult> {
       const turn = context.turn();
+      // A revised seat-table preview inherits the still-pending proposal's lineage, not transcript ancestry.
+      let previous: Proposal | null = null;
+      if (options.file === SEAT_TIERS_PROPOSAL) {
+        try { previous = readProposal(path); } catch { /* a damaged proposal supplies no origin */ }
+      }
       clear();
       if (turn === null) return refuse('read', options.preview, 'no_active_turn', 'No turn is running.');
       const result = await run(input, [...(revision === null ? [] : ['--expected-revision', revision]), '--dry-run'], signal);
       if (!result.ok) return failed('read', options.preview, result.stderr);
       const output = JSON.parse(result.stdout) as Record<string, unknown>;
-      const proposal: Proposal = { turn_id: turn.turn_id, revision: output.config_revision as string, input };
+      const repairOrigin = turn.action_id === ENVIRONMENT_SEAT_TIERS_ACTION ? turn.turn_id
+        : turn.action_id === null ? previous?.repair_turn_id ?? null : null;
+      const proposal: Proposal = { turn_id: turn.turn_id, revision: output.config_revision as string, input,
+        ...(options.file === SEAT_TIERS_PROPOSAL ? { repair_turn_id: repairOrigin } : {}) };
       publishFileByRename(path, Buffer.from(reply(proposal)), `${path}.tmp-${randomUUID()}`);
       note('read', options.preview, 'ok');
       return reply({ ...answer(output), next: `Ask the user to confirm this list. Then call ${options.apply} in the turn of the answer.` });
@@ -231,6 +249,9 @@ function confirmedCommand(context: EnvironmentChatToolContext, note: RecordTool,
       const blocked = await context.ports.shared_settings_refusal();
       if (blocked !== null) return refuse('repair', options.apply, blocked.code, `${blocked.message} Give the user this command: ${blocked.next_action}`);
       clear();
+      if (options.file === SEAT_TIERS_PROPOSAL) turn.consumeSeatTiersProposal?.({
+        turn_id: proposal.turn_id, ...(proposal.repair_turn_id === undefined ? {} : {repair_turn_id:proposal.repair_turn_id}),
+      });
       const result = await run(proposal.input, ['--expected-revision', proposal.revision], signal);
       if (!result.ok) return failed('repair', options.apply, result.stderr);
       note('repair', options.apply, 'ok');

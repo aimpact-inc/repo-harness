@@ -1,3 +1,4 @@
+import { environmentFixedChecks } from "@rh/core/operator/environment-chat";
 import { cleanup, computed, effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import { ageWords, type DocumentationLanguage, type ReportingHost } from "../../api/reads";
 import { PENDING_READ_MS } from "../../api/observation";
@@ -42,7 +43,6 @@ import {
   type EnvironmentChatController,
 } from "./environment-chat-api";
 import {
-  createFixedChecks,
   environmentHeadline,
   extraRows,
   handedChecks,
@@ -208,8 +208,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
     );
   if (!props.chat) cleanup(() => chat.dispose());
 
-  const fixedChecks = createFixedChecks();
-  const fixed = computed(() => fixedChecks(chat.rechecks(), setup()?.collected_at ?? null));
+  const fixed = computed(() => environmentFixedChecks(chat.rechecks(), setup()?.collected_at ?? null));
   const handed = computed(() => {
     const read = chat.view();
     return handedChecks(read?.state === "ok" ? read.view : null);
@@ -225,7 +224,10 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
         }),
         { action_id: check.id, title: checkWords(check.id) },
       ),
-    recheck: (checkId: string) => chat.rechecks().get(checkId) ?? null,
+    recheck: (checkId: string) => {
+      const state = chat.rechecks().get(checkId)?.state ?? null;
+      return state === "passed" && !fixed().has(checkId) ? null : state;
+    },
     fixed: (checkId: string) => fixed().has(checkId),
   };
 
