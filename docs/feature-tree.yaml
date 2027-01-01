@@ -256,6 +256,21 @@ needs:
             name: "架构历史"
           - id: arch-docs-update
             name: "一键更新架构文档"
+          - id: architecture-model-first-view
+            name: "在 APP 查阅现行架构，不维护重复的静态文档"
+            story: "负责人在 APP 理解当前产品架构和相关决策，PM 与 Worker 从同一架构事实读到所需信息，不再维护另一套人读生成文档。"
+            scenarios:
+              - name: "查看现行结构"
+                given: "项目架构模型已更新，不再有旧的模块 Markdown 或静态架构图"
+                when: "负责人在 APP 打开架构模块"
+                then: "仍可查看当前职责、依赖、变更影响和相关有效决定，缺失或过期的数据明确标明"
+              - name: "退休后不再生成旧档"
+                given: "PM 已提炼仍有价值的内容，并完成已确认归属的旧生成文档退休"
+                when: "重新执行正式架构更新或安装"
+                then: "APP 和 Agent 仍能读取当前架构，过时的人读生成文档不再出现，人工决定与有效规格不丢失"
+            excludes:
+              - "在当前仓库永久保存旧架构快照或重复的人读视图"
+              - "自动删除用户编辑或尚未确认归属的文件"
   - id: command-many
     name: "和 PM 协作，把目标变成实际工作"
     journey:
