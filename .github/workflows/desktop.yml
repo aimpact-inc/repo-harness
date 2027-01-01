@@ -14,6 +14,11 @@ on:
   schedule:
     - cron: '47 19 * * *'
   workflow_dispatch:
+    inputs:
+      windows_setup_preview:
+        description: Build an unsigned NSH Setup Windows installer for validation (not a release asset)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -130,12 +135,50 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
       - run: bun run build
+      - name: Download pinned NSH Setup compiler (preview only)
+        if: inputs.windows_setup_preview == true
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'nsh-setup-v0.1.2.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'nsh-setup-v0.1.2'
+          Invoke-WebRequest 'https://github.com/huacnlee/nsh-setup/releases/download/v0.1.2/nsh-setup-windows-x86_64.zip' -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -ne 'd1a3927b307cf85121dd42e883489afc6df56aaabc709069f11e05694c745b4d') {
+            throw 'NSH Setup compiler checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $compiler = Join-Path $dir 'nsh-setup/ISCC.exe'
+          if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'NSH Setup compiler missing' }
+          "RH_SETUP_COMPILER=$compiler" >> $env:GITHUB_ENV
       - name: Package Windows app
-        run: bun run package:windows --out "$env:RUNNER_TEMP/package"
+        shell: pwsh
+        run: |
+          $packageArgs = @('--out', "$env:RUNNER_TEMP/package")
+          if ('${{ inputs.windows_setup_preview }}' -eq 'true') {
+            if (!$env:RH_SETUP_COMPILER) { throw 'NSH Setup compiler missing' }
+            $packageArgs += @('--setup-compiler', $env:RH_SETUP_COMPILER)
+          }
+          bun run package:windows @packageArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Windows package failed' }
+          if ('${{ inputs.windows_setup_preview }}' -eq 'true') {
+            $notices = Join-Path $env:RUNNER_TEMP 'package/nsh-setup-notices'
+            New-Item -ItemType Directory -Path $notices | Out-Null
+            foreach ($file in @('LICENSE', 'LICENSES-CRATES.txt', 'THIRD_PARTY_NOTICES.md')) {
+              Copy-Item -LiteralPath (Join-Path (Split-Path $env:RH_SETUP_COMPILER) $file) -Destination $notices -ErrorAction Stop
+            }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: repo-harness-desktop-windows
           path: ${{ runner.temp }}/package/*.zip*
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: inputs.windows_setup_preview == true
+        with:
+          name: repo-harness-desktop-windows-setup-preview
+          path: |
+            ${{ runner.temp }}/package/*-setup.exe*
+            ${{ runner.temp }}/package/nsh-setup-notices/
           if-no-files-found: error
           retention-days: 7
 
