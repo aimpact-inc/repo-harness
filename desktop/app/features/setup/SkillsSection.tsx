@@ -133,6 +133,7 @@ function NativeTools(props: { readonly tools: SetupNativeTools }) {
       <If when={props.tools.claude_plugins === null}><Text class="text-xs text-muted-foreground">{t("setup.nativeTools.unknown")}</Text></If>
       <ConfiguredMcp title="setup.nativeTools.codex" rows={props.tools.codex_mcp} />
       <ConfiguredMcp title="setup.nativeTools.pi" rows={props.tools.pi_mcp} />
+      <ConfiguredMcp title="setup.nativeTools.antigravity" rows={props.tools.antigravity_mcp} />
     </Card>
   );
 }

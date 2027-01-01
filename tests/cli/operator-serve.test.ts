@@ -468,7 +468,7 @@ describe('operator serve command and HTTP boundary', () => {
     let reads = 0;
     const ready: SetupSnapshotV2 = projectSetupSnapshot({
       collected_at: '2026-10-10T00:00:00.000Z', setup_status: 'ok', summary: { ok: 1, warn: 0, fail: 0, na: 0, needs_agent: 0 },
-      checks: [], check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, skill_roots: [], native_tools: { claude_plugins: null, codex_mcp: null, pi_mcp: null }, install_selection: null,
+      checks: [], check_commands: new Map(), adapters: [], cli_versions: {}, skill_rows: [], skill_catalog: null, skill_roots: [], native_tools: { claude_plugins: null, codex_mcp: null, pi_mcp: null, antigravity_mcp: null }, install_selection: null,
       routes: ROUTES, fleet_roles: [], fleet_hosts: null, hook_usage: null,
     });
     let current: unknown = ready;
