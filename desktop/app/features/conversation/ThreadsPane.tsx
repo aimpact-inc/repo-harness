@@ -38,6 +38,7 @@ export interface ThreadsPaneProps {
   /** The open thread. Null, or a thread that left the conversation: the list shows. */
   readonly workerId: string | null;
   readonly workerFocus: ActionState;
+  readonly canObserveWorker: boolean;
   readonly canFocusWorker: boolean;
   readonly departedWorkerFocus: DepartedWorkerFocus | null;
   /** The open questions of one issue, answered in place. */
@@ -206,7 +207,8 @@ function ThreadList(props: ThreadsPaneProps & { readonly rows: readonly ThreadRo
 
 function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
   const observer = signal<string | null>(null);
-  const observing = () => observer() === props.row.thread.binding && props.canFocusWorker;
+  // Once mounted, only the native lease determines whether output remains visible.
+  const observing = () => observer() === props.row.thread.binding;
   const state = () =>
     [props.row.host, t(`conversation.state.${props.row.stuck ? "stuck" : props.row.group}`), props.row.age]
       .filter(Boolean).join(" · ");
@@ -241,7 +243,7 @@ function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
             testID="conversation-worker-observe"
             size="sm"
             variant="outline"
-            disabled={!props.canFocusWorker}
+            disabled={!observing() && !props.canObserveWorker}
             onPress={() => observer.set(observing() ? null : props.row.thread.binding)}
           >
             {t(observing() ? "conversation.worker.messages" : "conversation.worker.observe")}

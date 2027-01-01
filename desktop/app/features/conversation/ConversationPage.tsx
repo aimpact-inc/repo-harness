@@ -56,6 +56,7 @@ function OpenConversation(props: ConversationPageProps) {
       focus={chat.focus()}
       canFocus={chat.canFocus()}
       workerFocus={chat.workerFocus()}
+      canObserveWorker={chat.canObserveWorker()}
       canFocusWorker={chat.canFocusWorker()}
       departedWorkerFocus={chat.departedWorkerFocus()}
       onPickWorker={chat.pickWorker}
