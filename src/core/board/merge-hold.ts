@@ -21,7 +21,7 @@ export interface ParkedItemV1 {
 export const MERGE_HOLD_HEADER = 'repo-harness merge hold';
 export const MERGE_HOLD_RELEASED_HEADER = 'repo-harness merge hold released';
 
-/** The fields of one `merge hold` comment, as `templates.md` names them. `rh board post hold` renders them. */
+/** The fields of one `merge hold` comment. */
 export interface MergeHoldCommentFieldsV1 {
   /** The issues that the hold narrows to; null holds every item of the thread. Only a parent hold carries the line. */
   readonly issues: readonly IssueRefV1[] | null;
@@ -68,30 +68,7 @@ export function parseHoldDurationMs(raw: unknown): number | null {
   return match === null ? null : Number(match[1]) * HOLD_DURATION_MS[match[2] as keyof typeof HOLD_DURATION_MS];
 }
 
-function validateHoldDefaultPair(
-  park: OwnerParkCategory | null | undefined,
-  defaultAction: unknown,
-  after: unknown,
-): { readonly default_action: OwnerQuestionDefaultActionV1; readonly after: string } | null {
-  const hasDefault = defaultAction !== undefined && defaultAction !== null;
-  const hasAfter = after !== undefined && after !== null;
-  if (!hasDefault && !hasAfter) return null;
-  if (park !== 'owner_question') {
-    throw new Error('default_action and after are allowed only when park is owner_question');
-  }
-  if (!hasDefault || !hasAfter) {
-    throw new Error('default_action and after must be provided together');
-  }
-  if (!isOwnerQuestionDefaultAction(defaultAction)) {
-    throw new Error(`default_action must be one of ${OWNER_QUESTION_DEFAULT_ACTIONS.join(', ')}`);
-  }
-  if (typeof after !== 'string' || parseHoldDurationMs(after) === null) {
-    throw new Error('after must be a relative duration such as 30m, 24h or 7d');
-  }
-  return { default_action: defaultAction.trim() as OwnerQuestionDefaultActionV1, after: after.trim() };
-}
-
-/** The fields of one `merge hold released` comment. `rh board post release` renders them. */
+/** The fields of one `merge hold released` comment. */
 export interface MergeHoldReleaseCommentFieldsV1 {
   /** Optional park category cleared by this release; must be paired with `subject`. */
   readonly category?: OwnerParkCategory | null;
@@ -144,13 +121,6 @@ export function parseHoldIssueRef(text: string): IssueRefV1 | null {
 /** Canonical case-insensitive key for one hold issue ref. */
 export function holdIssueKey(ref: IssueRefV1): string {
   return ref.repository === null ? `#${ref.number}` : blockerKey({ repository: ref.repository, number: ref.number });
-}
-
-function validatedHoldIssueRef(ref: IssueRefV1): IssueRefV1 {
-  const text = ref.repository === null ? String(ref.number) : `${ref.repository}#${ref.number}`;
-  const parsed = parseIssueRef(text);
-  if (parsed === null) throw new Error(`invalid hold issue ref: ${JSON.stringify(ref)}`);
-  return Object.freeze(parsed);
 }
 
 /**
@@ -220,35 +190,6 @@ function parseHoldIssuesLine(rawValue: string, commentUrl: string): readonly Iss
     refs.push(parsed);
   }
   return Object.freeze(refs);
-}
-
-/** One `merge hold` comment: the header, optional `Issues:`, optional park lines, optional owner-question default/after lines, the reason, and optional owner inbox metadata. */
-export function renderMergeHoldComment(fields: MergeHoldCommentFieldsV1): string {
-  const defaultPair = validateHoldDefaultPair(fields.park, fields.default_action, fields.after);
-  let issuesLine: string | null = null;
-  if (fields.issues !== null) {
-    if (fields.issues.length === 0) throw new Error('issues must be non-empty when present');
-    issuesLine = `Issues: ${fields.issues.map(ref => formatIssueRef(validatedHoldIssueRef(ref))).join(' ')}`;
-  }
-  return [
-    MERGE_HOLD_HEADER,
-    ...(issuesLine === null ? [] : [issuesLine]),
-    ...(fields.park != null ? [`Category: ${fields.park}`, 'Non-blocking: true'] : []),
-    ...(defaultPair === null ? [] : [`Default: ${defaultPair.default_action}`, `After: ${defaultPair.after}`]),
-    `Reason: ${fields.reason}`,
-    ...(fields.recommendation != null ? [`Recommendation: ${fields.recommendation}`] : []),
-    ...(fields.deadline != null ? [`Deadline: ${fields.deadline}`] : []),
-  ].join('\n');
-}
-
-/** One `merge hold released` comment. It ends every older hold on the same thread that it is strictly newer than. */
-export function renderMergeHoldReleaseComment(fields: MergeHoldReleaseCommentFieldsV1): string {
-  return [
-    MERGE_HOLD_RELEASED_HEADER,
-    ...(fields.category != null ? [`Category: ${fields.category}`] : []),
-    ...(fields.subject != null ? [`Subject: ${fields.subject.toLowerCase()}`] : []),
-    `Reason: ${fields.reason}`,
-  ].join('\n');
 }
 
 /** Parse one `repo-harness merge hold released` body; returns null on header/field errors, duplicates, or half-bound category/subject. */

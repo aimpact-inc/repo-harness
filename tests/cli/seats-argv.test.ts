@@ -344,21 +344,10 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(f.agyInvocations()).toHaveLength(calls.length);
   }));
 
-  test("renders the native council argv and read-only edit scope", withAgySeat(f => {
+  test("refuses the retired native council argv", withAgySeat(f => {
     f.configure({ council: AGY_COUNCIL });
     const raw = f.run(["argv", "council", "--repository-id", "1186405141", "--issue", "42", "--json"]);
-    expect(raw.status, raw.stderr).toBe(0);
-    const launch = childJson(raw);
-    expect(launch).toMatchObject({ seat: "council", runtime: "agy" });
-    const argv = agent(launch);
-    expect(argv).toEqual(expect.arrayContaining([
-      "REPO_HARNESS_SEAT=council", "REPO_HARNESS_SEAT_TOOLS=net,read,shell",
-    ]));
-    expect(argv).not.toContain("--add-dir");
-    expect(argv).not.toContain("--agent");
-    expect(launch.brief).toContain("You are a council seat.");
-    const { permissions } = JSON.parse(argv[argv.indexOf("--settings") + 1]);
-    expect(permissions).toEqual({ deny: ["write_file(*)", "mcp(*)"] });
+    expect([raw.status, raw.stdout, childJson(raw, "stderr").error]).toEqual([1, "", "seat_retired"]);
   }));
 
   test.each(["missing", "unsupported", "signed out", "unknown", "model absent", "effort mismatch", "outside opt-in", "guard absent", "stale routes", "host disabled"])("agy refuses %s before any agent projection or tab", (branch) => withAgySeat(f => {
@@ -760,7 +749,7 @@ try {
   test("a Claude seat with shell denies the GitHub write commands only without gh", () => {
     const writes = GITHUB_WRITE_COMMANDS.map(command => `Bash(${command} *)`);
     for (const [seat, config, expected] of [
-      ["council", CLAUDE_READONLY, writes],
+      ["reviewer", CLAUDE_READONLY, writes],
       ["worker-opus-high", { ...FIXED_SEATS.workers["worker-opus-high"]!, fleet: [] }, []],
     ] as const) {
       expect(denied([...buildSeatLaunch(seat, config, "seats", []).argv]), seat).toEqual([...expected]);
@@ -784,7 +773,6 @@ try {
     const cwd = "/tmp/repo";
     for (const [seat, config, toolDenials] of [
       ...workerSeatIds(FIXED_SEATS).map(seat => [seat, AGY_WORKER, ["mcp(*)"]] as const),
-      ["council", AGY_COUNCIL, ["write_file(*)", "mcp(*)"]],
       ["gatekeeper", AGY_FALLBACK, ["write_file(*)", "mcp(*)"]],
     ] as const) {
       const result = buildSeatLaunch(seat, config, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd } });
@@ -1959,65 +1947,24 @@ process.stdout.write(${JSON.stringify(list)});
     });
   });
 
-  test("a council launch labels its issue and keeps the configured model on all three hosts", () => {
+  test("council launch is refused as retired", () => {
     expect([isWorkerSeat("council"), isReviewSeat("council"), isCouncilSeat("council")]).toEqual([false, false, true]);
-    for (const [runtime, model] of [["pi", "magpie/codex/gpt-6.3-astra"], ["codex", "gpt-6.3-astra"], ["claude", "fable"]] as const) {
-      const council = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime, model, fleet: ["explorer"] };
-      withHome({ ...DEFAULT_SEATS_CONFIG, council }, home => withRepository(home, "rh", (_repo, worktree) => {
-        writeFileSync(join(home, ".quota-bin", "agy"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
-        const councilPackage = join(worktree, ".pi", "npm", "node_modules", "pi-subagents");
-        if (runtime === "pi") {
-          mkdirSync(councilPackage, { recursive: true });
-          writeFileSync(join(councilPackage, "package.json"), JSON.stringify({ name: "pi-subagents" }));
-          const list = `Project packages:\n  npm:pi-subagents\n    ${councilPackage}\n`;
-          writeFileSync(join(home, ".quota-bin", "pi"), `#!${process.execPath}
-if (process.argv[2] !== 'list' || process.cwd() !== ${JSON.stringify(worktree)}) process.exit(1);
-process.stdout.write(${JSON.stringify(list)});
-`, { mode: 0o755 });
-        }
-        const result = run(registryEnv(home), ["council", "--repository-id", "1", "--issue", "42", "--parent", "5", "--qualifier", "fable", "--json"], worktree);
-        expect(result.status, result.stderr).toBe(0);
-        const value = childJson(result);
-        expect(value).toMatchObject({ seat: "council", runtime, name: "rh-cn-42-fable", tab: "council",
-          labels: ["repo-harness.seat=council", "repo-harness.repository=1", "repo-harness.issue=42", "repo-harness.parent=5", "repo-harness.notify=on"] });
-        expect(value.argv.some((arg: string) => arg.includes("seats label council --repository-id 1 --issue 42 --parent 5"))).toBe(true);
-        expect(value.brief).toContain("RECOMMENDATION: <one sentence> — confidence: HIGH|MEDIUM|LOW");
-        expect(value.brief).toContain("caller-provided scratch file outside every Git repository and worktree");
-        const args = bare(agent(value)) as string[];
-        if (runtime === "pi") {
-          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.3-astra"]);
-          expect(values(args, "--exclude-tools")).toEqual(["edit,write"]);
-          expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
-            "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
-            "-e", councilPackage, "--no-prompt-templates", "--no-mcp",
-          ]);
-          expect(value.brief).toContain("`rh-explorer` in parallel");
-          const directory = args[0]!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
-          expect(directory).not.toBe(args[0]);
-          expect(readdirSync(directory)).toEqual(["rh-explorer.md"]);
-        } else if (runtime === "codex") {
-          expect(args.slice(0, 3)).toEqual(["codex", "-m", model]);
-          expect(args).toContain(EXPECTED_CODEX_RO_SANDBOX);
-          expect(args.some(arg => arg.startsWith("projects="))).toBe(false);
-        } else {
-          const expectedPrefix = ["claude", "-n", "rh-cn-42-fable", "--model", model];
-          expect(args.slice(0, expectedPrefix.length)).toEqual(expectedPrefix);
-          expect(tools(args)).toContain("Agent");
-          expect(tools(args)).not.toContain("Write");
-        }
-      }));
-    }
+    const council = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.3-astra", fleet: ["explorer"] };
+    withHome({ ...DEFAULT_SEATS_CONFIG, council }, home => withRepository(home, "rh", (_repo, worktree) => {
+      const result = run(registryEnv(home), ["council", "--repository-id", "1", "--issue", "42", "--parent", "5", "--qualifier", "fable", "--json"], worktree);
+      expect([result.status, result.stdout, childJson(result, "stderr").error]).toEqual([1, "", "seat_retired"]);
+    }));
   });
 
-  test("a council seat requires an issue and a configured seat", () => {
+  test("a council seat is retired before config or pane name checks", () => {
     withHome(undefined, home => {
       const result = argv(home, "council", "--repository-id", "1", "--issue", "42", "--json");
-      expect([result.status, result.stdout, childJson(result, "stderr").error]).toEqual([1, "", "seat_not_configured"]);
+      expect([result.status, result.stdout, childJson(result, "stderr").error]).toEqual([1, "", "seat_retired"]);
     });
     withHome({ ...DEFAULT_SEATS_CONFIG, council: { ...DEFAULT_SEATS_CONFIG.reviewer, model: "fable" } }, home => {
       for (const flags of [[], ["--pr", "99"], ["--issue", "42", "--pr", "99"], ["--issue", "42", "--release", "0050"]]) {
         const result = argv(home, "council", "--repository-id", "1", "--json", ...flags);
-        expect([result.status, result.stdout, childJson(result, "stderr").error]).toEqual([1, "", "pane_name_invalid"]);
+        expect([result.status, result.stdout, childJson(result, "stderr").error]).toEqual([1, "", "seat_retired"]);
       }
     });
     expect(seatPaneName({ prefix: "rh", seat: "council", issue: "42", qualifier: "fable" })).toBe("rh-cn-42-fable");
@@ -2404,18 +2351,12 @@ if (cmd === 'tab.new') {
     });
   });
 
-  test("the council brief emits analogy-break and external-check rigor without changing tool limits or flags", () => {
+  test("the council launch command is refused as retired even with a configured council seat", () => {
     const councilRigor = "For any borrowed pattern from another system or field, state what carries over and where the analogy breaks, and name at least one external check beyond the writer and reviewer that proves the result.";
     const seats = { ...FIXED_SEATS, council: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.3-astra", fleet: [] } };
     withHome(seats, (home) => withRepository(home, "rh", (_repo, worktree) => {
-      writeFileSync(join(home, ".quota-bin", "agy"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
       const councilRes = run(registryEnv(home), ["council", "--repository-id", "1", "--issue", "42", "--json"], worktree);
-      expect(councilRes.status, councilRes.stderr).toBe(0);
-      const council = childJson(councilRes);
-      expect(council.brief).toContain(councilRigor);
-      expect(bare(agent(council))).toContain(EXPECTED_CODEX_RO_SANDBOX);
-      expect(bare(agent(council))).toContain(`developer_instructions=${JSON.stringify(council.brief)}`);
-      expect(council.limits).toContainEqual({ subject: "edit", level: "common_commands" });
+      expect([councilRes.status, councilRes.stdout, childJson(councilRes, "stderr").error]).toEqual([1, "", "seat_retired"]);
       expect(launch(home, "worker-astra-medium").brief).not.toContain(councilRigor);
     }));
   });
@@ -2606,7 +2547,7 @@ describe("rh seats overrides (#3641)", () => {
     });
   });
 
-  test("seats argv council honors the resolved council owner override (#3641)", () => {
+  test("seats argv council is refused as retired even with an owner override (#3641)", () => {
     const councilBase = {
       runtime: "claude" as const,
       model: "fable",
@@ -2633,16 +2574,12 @@ describe("rh seats overrides (#3641)", () => {
         },
       }));
 
-      // Launch argv carries runtime, model, and effort from the override.
       const argvRun = spawnSync(
         process.execPath,
         [CLI, "seats", "argv", "council", "--issue", "42", "--repository-id", "19", "--json"],
         { env, cwd: worktree, encoding: "utf8" },
       );
-      expect(argvRun.status, argvRun.stderr).toBe(0);
-      const args = childJson(argvRun).argv as string[];
-      expect(args.join(" ")).toContain("codex -m gpt-6.3-astra -c");
-      expect(args.join(" ")).toContain('model_reasoning_effort="low"');
+      expect([argvRun.status, argvRun.stdout, childJson(argvRun, "stderr").error]).toEqual([1, "", "seat_retired"]);
     }));
   });
 });
@@ -3215,7 +3152,6 @@ describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
     for (const [seat, config, extra] of [
       ["reviewer", CLAUDE_READONLY, {}],
       ["gatekeeper", { ...piWorker, tools: ["net", "read", "shell"] as const }, {}],
-      ["council", AGY_COUNCIL, agyOpts],
     ] as const) {
       const nonWorker = buildSeatLaunch(seat, config, "seats", [], { ...extra, repositoryId: "1186405141", startedAtMs });
       expect(nonWorker.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")), seat).toBe(false);

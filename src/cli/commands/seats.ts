@@ -1,7 +1,7 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'path';
+import { resolve } from 'path';
 import { SeatPaneNameError } from '../../core/board/seats-dispatch/seat-pane-name';
 import { SEAT_OVERRIDES_PROTOCOL, seatOverrideIds, type SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import {
@@ -45,9 +45,8 @@ import { storeTierModels } from '../../effects/board/seats-dispatch/seats-pool-s
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect-gh';
 import { withSeatLine } from '../../core/board/seats-dispatch/seat-line';
-import { configuredSeats } from './seats-runtime';
 import { registerSeatsInputCommand } from './seats-input';
-import { effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
+import { effectiveSeatLaunch, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 
 export type { SeatLabelInput } from './seats-labels';
 

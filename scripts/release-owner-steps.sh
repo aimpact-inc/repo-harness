@@ -384,16 +384,14 @@ preflight() {
 }
 
 plan_prepare() {
-  local version="$1" sha slug repository_id core_name upgrade worktree
+  local version="$1" sha core_name upgrade worktree
   sha="$(preflight "$version")"
   core_name="$(package_name "$sha")"
-  slug="$(repository_slug "$sha")" || exit 1
-  repository_id="$(gh api "repos/$slug" --jq .id)" || fail "gh api repos/$slug failed."
+  repository_slug "$sha" >/dev/null || exit 1
   upgrade="$(release_notes "$version" "$sha" | awk '/^### Upgrade/ { found = 1; next } /^### / { found = 0 } found { print }')"
   worktree="$(release_worktree "$version")"
   PLAN_SHA="$sha"
   PLAN_CORE_NAME="$core_name"
-  PLAN_REPOSITORY_ID="$repository_id"
   PLAN_UPGRADE="$upgrade"
   PLAN_WORKTREE="$worktree"
 }
@@ -403,7 +401,6 @@ print_plan() {
   local mode="${2:-go}"
   local sha="$PLAN_SHA"
   local core_name="$PLAN_CORE_NAME"
-  local repository_id="$PLAN_REPOSITORY_ID"
   local upgrade="$PLAN_UPGRADE"
   local worktree="$PLAN_WORKTREE"
   local heading launcher_script release_remote
@@ -433,12 +430,11 @@ A step whose result shows it is done (npm shows the version, the tag is at ${sha
 5. RELEASE_REMOTE=${release_remote} bash ${launcher_script} release ${version} ${sha}
 6. RELEASE_REMOTE=${release_remote} bash scripts/release-owner-steps.sh check tagged ${version} ${sha}
 
-Post-release steps, a joint decision of the orchestrator and a council member from a different model family after step 6 passes:
+Post-release steps after step 6 passes:
 7. cd ${worktree} && REPO_HARNESS_VERSION=${version} sh install.sh && rh update --version ${version}
 8. The upgrade steps of the release notes:
 ${upgrade:-   (the [${version}] section has no Upgrade part)}
-9. The orchestrator seat writes its handoff. Close its old pane, then start it again:
-   herdr-app do tab.new --name "\$(rh seats argv orchestrator --repository-id ${repository_id} --json | jq -r .tab)" --space <space> --folder <checkout> --argv "\$(rh seats argv orchestrator --repository-id ${repository_id})"
+9. Restart the operator or project PM host so it runs ${version}, then verify it starts cleanly.
 EOF
 }
 
@@ -649,7 +645,6 @@ run_release() {
   local version="$1" sha core_name worktree
   PLAN_SHA=""
   PLAN_CORE_NAME=""
-  PLAN_REPOSITORY_ID=""
   PLAN_UPGRADE=""
   PLAN_WORKTREE=""
 

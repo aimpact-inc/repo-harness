@@ -27,7 +27,7 @@ import { piAgentDir } from '../../effects/pi-agent-dir';
 import { hasInheritedZaiKey, runPiAsync } from '../../effects/pi-host-probe';
 import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
 import { SupervisorStartError, ensureSupervisor } from '../../effects/board/supervisor-start';
-import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
+import { RepoHarnessRegistryStrictError } from '../../effects/repo-registry';
 import { HERDR_APP_NOT_SENT, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, recordPendingTabPlacement, resolveRepositorySpace, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-app';
 import { boardHostPorts } from '../../effects/terminal/herdr-board-ports';
 import { HerdrCoreError, hcLabelPairs } from '../../effects/terminal/herdr-core';
@@ -108,6 +108,7 @@ async function installedPiSubagentsExtension(env: NodeJS.ProcessEnv, cwd: string
 }
 
 export const ORCHESTRATOR_SEAT_RETIRED_MESSAGE = 'The orchestrator seat is retired and cannot be launched. Use the project PM Bot instead; for existing projects with historical orchestrator state, run rh operator pm cutover.';
+export const COUNCIL_SEAT_RETIRED_MESSAGE = 'The council seat is retired and cannot be launched.';
 
 /** The launch and the effective seat config that it starts. */
 export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, env: NodeJS.ProcessEnv, cwd: string,
@@ -122,6 +123,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
 }> {
   const id = seatId(seat);
   if (id === 'orchestrator') throw new SeatsCommandError('seat_retired', ORCHESTRATOR_SEAT_RETIRED_MESSAGE);
+  if (id === 'council') throw new SeatsCommandError('seat_retired', COUNCIL_SEAT_RETIRED_MESSAGE);
   const resolvedSeats = configuredSeats(env, preflight?.probes, preflight?.agyProbe);
   const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes, agy_probe: resolvedAgyProbe } = resolvedSeats;
   const configured = configuredOverride ?? getSeatConfig(seats, id);

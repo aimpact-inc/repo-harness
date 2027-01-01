@@ -4,7 +4,7 @@
  * provenance hydration). Fail closed on any missing or malformed field.
  */
 
-import { commentNeedsAppProvenance, type BoardCommentPageV1, type BoardCommentV1 } from './protocol-comments';
+import { commentNeedsAppProvenance, type BoardCommentPageV1 } from './protocol-comments';
 import {
   BOARD_PAGE,
   BOARD_PARENT_COMMENT_LIMIT,

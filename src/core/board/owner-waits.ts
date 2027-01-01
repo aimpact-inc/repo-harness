@@ -170,16 +170,6 @@ export function parseOwnerInboxCommentFields(body: string, createdAt: string): O
   return Object.freeze({ question, recommendation, default_action, deadline });
 }
 
-export function renderReleaseSetGoComment(fields: ReleaseSetGoCommentFieldsV1): string {
-  return [
-    RELEASE_SET_GO_HEADER,
-    `Reason: ${fields.reason}`,
-    ...(fields.recommendation != null ? [`Recommendation: ${fields.recommendation}`] : []),
-    ...(fields.deadline != null ? [`Deadline: ${fields.deadline}`] : []),
-    ...(fields.after != null ? [`After: ${fields.after}`] : []),
-  ].join('\n');
-}
-
 export function parseReleaseSetGoComment(comment: BoardCommentV1): OwnerInboxCommentFieldsV1 | null {
   const header = comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]?.trim();
   if (header !== RELEASE_SET_GO_HEADER) return null;

@@ -113,7 +113,6 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
       {
         env: local, cache, readBbsCounts: id => service.readBbsCounts(id),
         observePmWork:pmBackground?.wakeBoard?async(...args)=>{const claims=await service.newPmWorkClaims(...args);if(claims.length)pmBackground?.wakeBoard?.(args[0],claims);}:undefined,
-        legacyPmAutomationAllowed: service.legacyPmAutomationAllowed,
       },
     );
     if (initial !== undefined) {

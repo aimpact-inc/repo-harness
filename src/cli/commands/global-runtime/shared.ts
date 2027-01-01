@@ -3,7 +3,6 @@ import { existsSync, lstatSync, readFileSync } from "fs";
 import { delimiter, join } from "path";
 import type { InstallTargetSpec } from "../install";
 import { runProcess as runBoundedProcess } from "../../../effects/process-runner";
-import type { PluginId } from "../../../core/skill-surface/plugin-manifest";
 import type { SkillSurfaceCatalog } from "../../../core/skill-surface/catalog";
 import type { GlobalRuntimeResult, GlobalRuntimeStep } from './types';
 

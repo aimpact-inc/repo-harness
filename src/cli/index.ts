@@ -15,7 +15,6 @@ import type { PluginId } from '../core/skill-surface/plugin-manifest';
 import type { DoctorPorts } from './commands/doctor';
 import type { GlobalRuntimeCommandOptions } from './runtime-transaction';
 import type { ReportLanguageFlag } from './installer/global-context';
-import type { InstallProfile } from '../effects/host-config/install-state';
 import type { RetentionPorts } from './commands/retention';
 import { pluginSelected, readRecordedSelection, recordedProfile } from './installer/architecture-selection';
 import { buildSetupCommand } from './commands/setup-check';

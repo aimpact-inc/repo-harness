@@ -794,10 +794,14 @@ describe('seat settings contract without transport', () => {
     const stored = kind === 'worker' ? storedConfig.workers[seatId]! : storedConfig.council!;
     expect(storedConfig['gatekeeper-fallback']?.model).toBe('gpt-6-astra');
     expect(stored).toMatchObject({ runtime, model, effort, fleet: [] });
-    const launch = buildSeatLaunch(seatId, stored, 'seats', []);
-    expect(launch.runtime).toBe(runtime);
-    const start = launch.argv.indexOf(runtime);
-    expect(launch.argv.slice(start, start + expectedArgv.length)).toEqual([...expectedArgv]);
+    if (kind === 'council') {
+      expect(() => buildSeatLaunch(seatId, stored, 'seats', [])).toThrow('council seat is retired');
+    } else {
+      const launch = buildSeatLaunch(seatId, stored, 'seats', []);
+      expect(launch.runtime).toBe(runtime);
+      const start = launch.argv.indexOf(runtime);
+      expect(launch.argv.slice(start, start + expectedArgv.length)).toEqual([...expectedArgv]);
+    }
   });
 
   test.each([

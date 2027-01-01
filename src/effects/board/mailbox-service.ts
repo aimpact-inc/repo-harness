@@ -20,7 +20,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { parseOperatorRequestId } from '../../core/evidence/idempotency';
 import { decodePmGoalInput, goalSourceMatchesProject } from '../../core/board/pm-goal-input';
-import { decodePmChatMessage, decodePmNoteInput, pmWorkRequestId, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
+import { decodePmChatMessage, decodePmNoteInput, type PmNoteInput, PM_CHAT_TEXT_MAX_CHARS } from '../../core/board/mailbox';
 import { askQuestionMessageId, askQuestionSendActionId, isQuestionIdentifier, questionCard, questionFingerprint, questionAnswerMessageId, questionAnswerMessagePrefix, renderAskQuestionMailBody, renderLogicalQuestionAnswer,
   AskQuestionError, type AskQuestionV1, type LogicalQuestionAnswerReceipt, type LogicalQuestionDecision } from '../../core/board/attention-inbox/ask-question';
 import { readAskQuestionStore, settleLogicalQuestion } from './attention-inbox/ask-question';
@@ -82,7 +82,6 @@ import {
   type MailboxMessageRecord,
   type MailboxPmMessageRecord,
   type MailboxReadMessageRecord,
-  type MailboxRelaunchReservation,
   type MailboxWakeRecord,
   type MailboxWorkerThread,
   type PmInputRow,
@@ -165,16 +164,6 @@ export interface BoardNoticeIntent {
   readonly thread_id?: string;
 }
 
-export interface MailboxOrchestratorBinding {
-  readonly repository_id: string;
-  readonly assignment_id: string;
-  readonly session_id: string;
-  readonly host: MailboxHost | null;
-  readonly hc_address: string | null;
-  /** Hold restart for unprocessed mail. Relaunch supersedes queued mail and revokes access to the old assignment. */
-  readonly queued_mail: boolean;
-}
-
 export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort> {
   readonly paths: MailboxServicePaths;
   /** The producer handle lives only in the Supervisor process while the service owns the lock. */
@@ -186,8 +175,6 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   acceptPmNote(registrationId: string, expected: PmInputScope, note: PmNoteInput, signal: AbortSignal): Promise<PmInputReceipt | null>;
   /** Explicit cutover action is in-process only; no CLI/RPC may manufacture a logical PM route. */
   activatePmInbox(registrationId: string, signal: AbortSignal): Promise<boolean>;
-  /** Logical routing is durable. An unreadable store must not start the retired native automation. */
-  legacyPmAutomationAllowed(repositoryId: string): boolean;
   holdPmApproval(row: PmInputRow, registrationId: string, offer: PmApprovalOffer, live: PmApprovalLive, signal: AbortSignal): Promise<PmApprovalReceipt | null>;
   readPmMail(row: PmInputRow, registrationId: string, signal: AbortSignal): Promise<MailboxPmMessageRecord | null>;
   verifyPmDispatchClaims(row:PmInputRow,registrationId:string,proofs:readonly PmDispatchClaimProof[],signal:AbortSignal):Promise<boolean>;
@@ -217,14 +204,6 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readWorkerThreads(repositoryId: string):
     | { readonly status: 'observed'; readonly threads: readonly MailboxWorkerThread[] }
     | { readonly status: 'unavailable'; readonly reason: string };
-  readOrchestratorBinding(repositoryId: string):
-    | { readonly status: 'observed'; readonly binding: MailboxOrchestratorBinding | null }
-    | { readonly status: 'unavailable'; readonly reason: string };
-  /**
-   * Refuse new mail for this assignment from now until its successor registers, or until `cancel`. The reservation is
-   * durable. Call it in the same synchronous step as the exit command. No socket request maps to it.
-   */
-  reserveOrchestratorRelaunch(assignmentId: string): MailboxRelaunchReservation;
   /** The unreleased execution slots of one repository. A synchronous store read, so the Supervisor never calls its own socket. */
   readonly readExecutionSlots: ExecutionSlotReader;
   close(): Promise<void>;
@@ -1900,10 +1879,6 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
       const scope = await access.verifiedScope(signal, [repositoryId]);
       return !closed && !signal.aborted && scope.repositories.has(repositoryId);
     },
-    legacyPmAutomationAllowed(repositoryId) {
-      if (closed) return false;
-      try { return openStore.legacyPmAutomationAllowed(repositoryId); } catch { return false; }
-    },
     readBbsCounts(repositoryId) {
       if (closed) return null;
       try {
@@ -1929,31 +1904,6 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         return { status: 'observed', threads: openStore.listWorkerThreads(repositoryId) };
       } catch (error) {
         return { status: 'unavailable', reason: serviceErrorCode(error) };
-      }
-    },
-    readOrchestratorBinding(repositoryId) {
-      if (closed) return { status: 'unavailable', reason: 'mail_service_closed' };
-      try {
-        const target = openStore.findActiveAssignmentTarget(repositoryId, ORCHESTRATOR_THREAD_ID, 'orchestrator');
-        if (!target) return { status: 'observed', binding: null };
-        const { repository_id, assignment_id, session_id } = target.seat;
-        return {
-          status: 'observed',
-          binding: {
-            repository_id, assignment_id, session_id, host: target.host, hc_address: target.hc_address,
-            queued_mail: openStore.hasUnprocessedMail(assignment_id),
-          },
-        };
-      } catch (error) {
-        return { status: 'unavailable', reason: serviceErrorCode(error) };
-      }
-    },
-    reserveOrchestratorRelaunch(assignmentId) {
-      if (closed) return { status: 'refused', reason: 'mail_service_closed' };
-      try {
-        return openStore.reserveRelaunch(assignmentId);
-      } catch (error) {
-        return { status: 'refused', reason: serviceErrorCode(error) };
       }
     },
     readExecutionSlots,

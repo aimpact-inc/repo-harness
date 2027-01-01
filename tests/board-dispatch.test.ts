@@ -516,7 +516,7 @@ test('plan-free dispatch runs unblocked sub-issues in blocked-by order, supports
   expect(reasons(single)).toEqual(['10:dispatch']);
   expect(single.plan_comment_url).toBeNull();
   expect(() => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], bundle: [10, 12], parent: planFree }))
-    .toThrow(new DispatchError('not a plan unit; post the plan again with rh board post plan'));
+    .toThrow(new DispatchError('not a plan unit; update the plan comment'));
 
   // Truncated parent comments without a plan fail closed because unread comments may hold a real plan with holds or tighter limits.
   const truncatedParent: BoardParentReadV1 = {
@@ -572,7 +572,7 @@ test('a bundle unit keeps its plan order, takes one seat and one route, and does
 test('--issues selects one declared plan unit by its member set or exact open-member set (including singletons); every other set is refused with one error', () => {
   const parent = read([101, 102, 103].map(medium('route:deep')), 4, [[101, 102], 103]);
   const dispatch = (bundle: number[]) => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], bundle, parent });
-  for (const bundle of [[101], [101, 101], [101, 103], [101, 102, 103], [101, 110]]) expect(() => dispatch(bundle)).toThrow(new DispatchError('not a plan unit; post the plan again with rh board post plan'));
+  for (const bundle of [[101], [101, 101], [101, 103], [101, 102, 103], [101, 110]]) expect(() => dispatch(bundle)).toThrow(new DispatchError('not a plan unit; update the plan comment'));
   expect(reasons(dispatch([102, 101]))).toEqual(['101:dispatch', '102:dispatch']);
   expect(reasons(dispatch([103]))).toEqual(['103:dispatch']);
 
@@ -592,7 +592,7 @@ test('--issues selects one declared plan unit by its member set or exact open-me
     medium('route:deep', { state: 'closed' })(102),
   ], 4, [[101, 102]]);
   expect(() => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], bundle: [101], parent: allClosedParent }))
-    .toThrow(new DispatchError('not a plan unit; post the plan again with rh board post plan'));
+    .toThrow(new DispatchError('not a plan unit; update the plan comment'));
 });
 
 test('rh board dispatch --issues accepts one singleton issue and still validates distinct positive issue lists', () => {
@@ -692,7 +692,7 @@ process.stdout.write(reply.stdout);
       PATH: `${binDir}:${process.env.PATH ?? '/bin:/usr/bin'}`,
     });
     expect(splitBundle.status).toBe(1);
-    expect(splitBundle.stderr).toContain('not a plan unit; post the plan again with rh board post plan');
+    expect(splitBundle.stderr).toContain('not a plan unit; update the plan comment');
 
     fixtureGraphql.data.repository.issue.comments.nodes[0]!.authorAssociation = 'NONE';
     writeFileSync(fixtureFile, JSON.stringify(fixtureGraphql));

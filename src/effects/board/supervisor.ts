@@ -18,13 +18,12 @@ export interface SupervisorWatch {
 }
 
 export type SupervisorWindow = Omit<SupervisorWindowInput,
-  'parent' | 'repo_root' | 'repository_id' | 'deliver' | 'previous' | 'schedule' | 'signal' | 'on_deadline'>;
+  'parent' | 'repo_root' | 'repository_id' | 'schedule' | 'signal' | 'on_deadline'>;
 
 interface SupervisorRuntime {
   readonly env: NodeJS.ProcessEnv;
   readonly cache: BbsCache | null;
   readonly readBbsCounts: (repositoryId: string) => BbsCountsV1 | null;
-  readonly legacyPmAutomationAllowed?: (repositoryId: string) => boolean;
   readonly observePmWork?: (registrationId: string, repositoryId: string, repoRoot: string, board: BoardV1, signal: AbortSignal) => Promise<void>;
 }
 
@@ -106,7 +105,7 @@ export function createBoardSupervisor(compose: (
   let closing: Promise<void> | undefined;
 
   function watch(scope: SupervisorWatch, client: AbortSignal, slots: ExecutionSlotReader): Promise<void> {
-    const { repositoryId, repoRoot, parent, deliver } = scope;
+    const { repositoryId, repoRoot, parent } = scope;
     const signal = AbortSignal.any([shutdown.signal, client]);
     signal.throwIfAborted();
     const repository = repositories.get(repositoryId) ?? {
@@ -178,8 +177,8 @@ export function createBoardSupervisor(compose: (
         }
         while (!signal.aborted) {
           failures = await runSupervisorWindow({
-            ...window, repo_root: repoRoot, repository_id: repositoryId, parent, deliver, collect, on_deadline: onDeadline,
-            previous: state.latest, signal, schedule: repository.schedule,
+            ...window, repo_root: repoRoot, repository_id: repositoryId, parent, collect, on_deadline: onDeadline,
+            signal, schedule: repository.schedule,
           }, failures);
         }
       } catch (error) {

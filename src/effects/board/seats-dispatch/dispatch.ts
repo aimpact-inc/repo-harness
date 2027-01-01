@@ -20,7 +20,7 @@ import { disabledAgySeat, effectiveSeatConfig, isSeatProviderUnavailable, seatAc
 import { seatModelBlock, type SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
 import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
 import { renderBundleLine, type BoardCommentPageV1, type BoardParentReadV1 } from '../../../core/board/source';
-import { seatConfigField, seatHostId, type RoutingClass, type SeatConfigV1, type SeatId, type WorkerSeatId } from '../../../core/board/seats-settings';
+import { seatConfigField, type RoutingClass, type SeatConfigV1, type SeatId, type WorkerSeatId } from '../../../core/board/seats-settings';
 import { isPathInside } from '../../path-containment';
 import {
   HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,

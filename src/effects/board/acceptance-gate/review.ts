@@ -46,7 +46,7 @@ import {
 } from '../../terminal/herdr-app';
 import { HerdrCoreError } from '../../terminal/herdr-core';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, prepareAgyReviewStartup, waitForAgyReviewBinding, type AgyReviewBinding } from '../agy-review-session';
-import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError, readExclusiveDirectoryLockOwner } from '../../locking/exclusive-directory-lock';
+import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../../repo-harness-home';
 import { disabledAgySeat, effectiveGatekeeper, formatSeatSubstitution, isSeatProviderUnavailable, reviewSeatRoute, seatAccountQuotas, seatRoutingBlocked, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../../../core/board/seats-dispatch/seat-routing';
 import { type SeatSubstitution } from '../../../core/board/board-contract';
@@ -88,28 +88,7 @@ export interface ReviewLockHold {
   readonly assertOwned: () => void;
 }
 
-/** A locked board for a thread of the holder's process. The hold stays with its owner; the token names it on disk. */
-export interface DelegatedReviewBoard {
-  readonly board: BoardV1;
-  readonly repository_id: string;
-  readonly owner_token: string;
-}
-
-/** A board read after acquiring `review-start-<repositoryId>.lock`, passed from the attention watcher into `runReview`. */
-export interface ReviewLockedBoardInput {
-  readonly board: BoardV1;
-  readonly lock: ReviewLockHold;
-}
-
 export const REVIEW_LOCK_CONTENTION_MESSAGE = 'another board review run holds the lock of this repository; nothing was started';
-
-function isReviewLockHold(value: unknown): value is ReviewLockHold {
-  return isRecord(value)
-    && (value as Record<PropertyKey, unknown>)[REVIEW_LOCK_BRAND] === true
-    && typeof value.repository_id === 'string'
-    && value.repository_id.length > 0
-    && typeof value.assertOwned === 'function';
-}
 
 export type ReviewPortOverrides = Partial<Pick<
   ReviewPorts,
@@ -138,8 +117,6 @@ export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'pare
   readonly gatekeeper_light?: boolean;
   /** Called at each start and refusal as it happens, so a caller keeps the completed ones when a later step throws. */
   readonly observe?: ReviewObserver;
-  /** A board already read inside `withReviewLock`; when omitted (`rh board review`), `runReview` acquires the lock and reads the board itself. */
-  readonly locked_board?: ReviewLockedBoardInput;
   /** Optional environment for lock directory, seats config, and quota reads; defaults to `process.env`. */
   readonly env?: NodeJS.ProcessEnv;
   /** Optional process-boundary port overrides for tests. */
@@ -921,40 +898,12 @@ async function runReviewLocked(
   };
 }
 
-/** Check the hold and the parent of a locked board. The caller keeps the hold until the delegated start settles. */
-export function delegateLockedReview({ board, lock }: ReviewLockedBoardInput, parent: number): DelegatedReviewBoard {
-  if (!isReviewLockHold(lock)) {
-    throw new BoardCollectError('review locked_board requires an active withReviewLock hold');
-  }
-  lock.assertOwned();
-  if (board.parent.number !== parent) {
-    throw new BoardCollectError(`locked board is for parent #${board.parent.number}, expected #${parent}`);
-  }
-  return { board, repository_id: lock.repository_id, owner_token: lock.owner_token };
-}
-
-/** Run a review start in a thread of the lock holder. The lock on disk must still name this process and the delegated hold. */
-export async function runDelegatedReview(input: Omit<ReviewInput, 'locked_board'>, delegated: DelegatedReviewBoard): Promise<ReviewResultV1> {
-  const env = input.env ?? process.env;
-  const owner = readExclusiveDirectoryLockOwner(realpathSync(reviewLockRoot(env)), reviewLockName(delegated.repository_id));
-  if (owner === null || owner.pid !== process.pid || owner.token !== delegated.owner_token) {
-    throw new BoardCollectError('the delegated review lock is not held; nothing was started');
-  }
-  return runReviewLocked(input, delegated.repository_id, delegated.board, env);
-}
-
 /**
  * Plan the review start of one parent's pull requests and, unless `dry_run`, execute it.
- * When `locked_board` is provided (from the attention watcher), the caller already holds `review-start-<repositoryId>.lock`
- * and read the board after taking it; `runReview` verifies the lock hold and reuses that board without a second read.
- * Otherwise (`rh board review`), `runReview` acquires the lock and reads the board inside it.
+ * `runReview` acquires `review-start-<repositoryId>.lock` and reads the board inside it.
  */
 export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
   const env = input.env ?? process.env;
-  if (input.locked_board !== undefined) {
-    const { board, repository_id } = delegateLockedReview(input.locked_board, input.parent);
-    return runReviewLocked(input, repository_id, board, env);
-  }
   const repositoryId = String(readRepositoryId(input));
   const result = await withReviewLock(repositoryId, async () => {
     const board = await collectBoard({

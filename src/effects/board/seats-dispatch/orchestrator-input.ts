@@ -167,7 +167,7 @@ function ownWorkingTerminal(identity: SeatResetIdentity, env: NodeJS.ProcessEnv)
 export function confirmOrchestratorInput(input: ConfirmOrchestratorInput, env: NodeJS.ProcessEnv = process.env): InputRecord {
   const identity = seatResetIdentity(env);
   if (identity?.seat !== 'orchestrator') {
-    throw new OrchestratorInputError('seat_not_orchestrator', 'Only the orchestrator seat started with rh seats argv orchestrator --repository-id <id> confirms its input.');
+    throw new OrchestratorInputError('seat_not_orchestrator', 'Only an existing legacy orchestrator seat confirms its input.');
   }
   try {
     const terminal = ownWorkingTerminal(identity, env);

@@ -26,7 +26,6 @@ import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPl
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, parseInstallProfile, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { type ExclusiveDirectoryLockHandle } from '../effects/locking/exclusive-directory-lock';
-import type { RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
 import { assertTarget } from './commands/validators';
 import type { InstallTargetSpec } from './commands/install';
 

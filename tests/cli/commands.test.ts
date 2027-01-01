@@ -402,7 +402,9 @@ describe("rh commands", () => {
     expect(flags.some(flag => flag.startsWith("--parent"))).toBe(true);
     const supervisor = commands.find(entry => entry.path.join(" ") === "board supervisor")!;
     expect(supervisor.environment).toBe("local");
-    expect(supervisor.options.map(option => option.flags)).toEqual(expect.arrayContaining(["--parent <number>", "--deliver", "--review"]));
+    expect(supervisor.options.map(option => option.flags)).toContain("--parent <number>");
+    expect(supervisor.options.map(option => option.flags)).not.toContain("--deliver");
+    expect(supervisor.options.map(option => option.flags)).not.toContain("--review");
   });
 
   test("every printed path passes the manifest gate", async () => {

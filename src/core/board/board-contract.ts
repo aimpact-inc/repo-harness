@@ -1,7 +1,7 @@
 import { parseClosingReferences } from '../publication/closing-references';
 import type { AcceptanceMergeSwitch } from '../publication/acceptance-merge-policy';
 import type { PullRequestReadinessV2, RequiredCheckBucketV1 } from '../publication/merge-readiness';
-import type { BoardExternalBlockerV1, BoardMergeHoldV1 } from './merge-hold';
+import type { BoardMergeHoldV1 } from './merge-hold';
 import type { PlanBlockV3 } from './plan-block';
 import type { BoardForeignSubIssueV1 } from './source';
 import type { ExecutionSlotState } from './seats-dispatch/execution-slots';

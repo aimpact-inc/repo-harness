@@ -2394,10 +2394,6 @@ console.log(JSON.stringify({ id: 100 }));
       for (const change of [{ expected_session_id: 'stale' }, { expected_assignment_id: other.assignment.assignment_id }]) {
         expect(await rpc(socketPath, key, { ...request, ...change })).toMatchObject(denied);
       }
-      const reservation = service.reserveOrchestratorRelaunch(orch.assignment.assignment_id);
-      expect(reservation.status).toBe('reserved');
-      expect(await rpc(socketPath, key, request)).toMatchObject({ error: 'mail_recipient_relaunching' });
-      if (reservation.status === 'reserved') reservation.cancel();
       const before = await rpcOk<DeliverySnapshot>(socketPath, supervisor, { op: 'read_delivery' });
       expect(await mailboxClientRequestAsync(daemon.env, key, request)).toEqual({ ok: true, result: { message_id, state: 'queued' } });
       const wake = await waitForValue(() => wakeSnapshot(daemon).wakes.find(w => w.message_id === message_id));
@@ -2969,53 +2965,6 @@ describe('mailbox Supervisor in-process ports', () => {
     expect(closed!.readBbsCounts('100')).toBeNull();
   });
 
-  test('readOrchestratorBinding guards unprocessed mail across sessions of the canonical assignment', async () => {
-    const daemon = makeDaemon();
-    const { socketPath } = daemon.paths;
-    let closed: StartedMailboxService | null = null;
-    const initialCheck = Promise.withResolvers<void>();
-    // The initial check ends before any mail exists and the debounce outlasts the test, so only the requests below
-    // acquire or release a slot.
-    await withService(daemon, { wake: { mailDebounceMs: 60_000 }, reconcileDelivery: () => initialCheck.resolve() }, async service => {
-      closed = service;
-      await initialCheck.promise;
-      const supervisor = daemon.supervisorKey();
-      expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: null });
-      const seat = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), {
-        ...bbsSeat, host: 'pi', hc_address: 'test-pane', native_session_id: 'private',
-      });
-      const binding = {
-        repository_id: '100', assignment_id: seat.assignment.assignment_id, session_id: 'first', host: 'pi', hc_address: 'test-pane',
-      } as const;
-      expect(service.readOrchestratorBinding('101')).toEqual({ status: 'observed', binding: null });
-      expect(await rpc(socketPath, supervisor, { op: 'read_orchestrator_binding', repository_id: '100' }))
-        .toMatchObject({ ok: false, error: 'mail_request_invalid' });
-      expect(service.sendBoardNotice('100', 'test-pane', 'private notice', { role: 'orchestrator' })).toEqual({ status: 'sent' });
-      expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: { ...binding, queued_mail: true } });
-      const { messages } = await rpcOk<MessageList>(socketPath, seat.key, { op: 'list_messages' });
-      const { message_id } = messages[0]!;
-      await rpcOk(socketPath, supervisor, { op: 'record_wake', wake_id: 'held', message_id });
-      const slot = await rpcOk<SlotRecord>(socketPath, supervisor, { op: 'acquire_slot', wake_id: 'held' });
-      await rpcOk(socketPath, seat.key, { op: 'acknowledge', message_id });
-      expect(service.readBbsCounts('100')).toEqual({ unread: 0, active_assignments: 1, held_slots: 1 });
-      await rpcOk(socketPath, supervisor, { op: 'release_slot', wake_id: 'held', assignment_id: slot.assignment_id, session_id: slot.session_id });
-      expect(service.readBbsCounts('100')).toEqual({ unread: 0, active_assignments: 1, held_slots: 0 });
-      expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: { ...binding, queued_mail: true } });
-      await rpcOk(socketPath, supervisor, { op: 'process_message', message_id });
-      expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: { ...binding, queued_mail: false } });
-      expect(service.sendBoardNotice('100', 'test-pane', 'more work', { role: 'orchestrator' })).toEqual({ status: 'sent' });
-      await rpcOk(socketPath, seat.key, { op: 'bind_session', session_id: 'cleared', source: 'clear' });
-      expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: {
-        ...binding, session_id: 'cleared', queued_mail: true,
-      } });
-      const next = await register(socketPath, supervisor, { ...bbsSeat, session_id: 'second' });
-      expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: {
-        repository_id: '100', assignment_id: next.assignment.assignment_id, session_id: 'second', host: null, hc_address: null, queued_mail: false,
-      } });
-    });
-    expect(closed!.readOrchestratorBinding('100')).toEqual({ status: 'unavailable', reason: 'mail_service_closed' });
-  });
-
   describe('process_message from the orchestrator', () => {
     // The debounce outlasts each test and no seat has a host, so only the requests change a wake or a slot.
     const passive = { wake: { mailDebounceMs: 60_000 } };
@@ -3041,15 +2990,10 @@ describe('mailbox Supervisor in-process ports', () => {
       };
     }
 
-    test('ends an ACK-only relaunch hold after the last message and keeps the held slot', async () => {
+    test('processes acknowledged mail after the last message and keeps the held slot', async () => {
       const daemon = makeDaemon();
-      await withService(daemon, passive, async service => {
+      await withService(daemon, passive, async () => {
         const { socketPath, supervisor, orchestrator, worker, acknowledge, send, state } = await seats(daemon);
-        const queuedMail = () => {
-          const read = service.readOrchestratorBinding('100');
-          return read.status === 'observed' ? read.binding?.queued_mail : read;
-        };
-        const reserve = () => service.reserveOrchestratorRelaunch(orchestrator.assignment.assignment_id);
         await send(worker, orchestrator, 'first');
         await send(worker, orchestrator, 'second');
         await rpcOk(socketPath, supervisor, { op: 'record_wake', wake_id: 'held', message_id: 'first' });
@@ -3062,19 +3006,14 @@ describe('mailbox Supervisor in-process ports', () => {
         const readDelivery = () => rpcOk<DeliverySnapshot & Pick<MessageList, 'messages'>>(socketPath, supervisor, { op: 'read_delivery' });
         const delivery = await readDelivery();
         expect(delivery.slots).toHaveLength(1);
-        expect(queuedMail()).toBe(true);
-        expect(reserve()).toEqual({ status: 'refused', reason: 'mail_queued' });
 
         expect(await rpc(socketPath, orchestrator.key, complete('first')))
           .toEqual({ id: 1, ok: true, result: { message_id: 'first', state: 'processed' } });
-        expect(queuedMail()).toBe(true);
         expect(await rpcOk<unknown>(socketPath, orchestrator.key, complete('second'))).toEqual({ message_id: 'second', state: 'processed' });
-        expect(queuedMail()).toBe(false);
         // Only the two message states differ: the wake, the slot and the actions stay as they were.
         expect(await readDelivery()).toEqual({
           ...delivery, messages: delivery.messages.map(message => ({ ...message, state: 'processed' })),
         });
-        expect(reserve()).toMatchObject({ status: 'reserved' });
       });
     });
 
@@ -3157,56 +3096,6 @@ describe('mailbox Supervisor in-process ports', () => {
           expect(await state('before-relaunch')).toBe('acknowledged');
         } finally { cleared.close(); }
       });
-    });
-  });
-
-  test('a relaunch reservation refuses new mail across a service restart until the successor registers', async () => {
-    const daemon = makeDaemon();
-    const { socketPath } = daemon.paths;
-    const options = { wake: { mailDebounceMs: 60_000 } };
-    const relaunching = { ok: false, error: 'mail_recipient_relaunching' };
-    const pane = { op: 'register_assignment', ...bbsSeat, hc_address: 'pane' };
-    const report = (message_id: string, body = 'report') => ({ op: 'send', message_id, purpose: 'report', body,
-      recipient: { repository_id: '100', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' } });
-    let worker!: Registered;
-    let old!: Registered;
-    await withService(daemon, options, async service => {
-      const supervisor = daemon.supervisorKey();
-      old = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, hc_address: 'pane' });
-      worker = await register(socketPath, supervisor, { ...bbsSeat, role: 'worker', thread_id: 'issue:4' });
-      const reserve = () => service.reserveOrchestratorRelaunch(old.assignment.assignment_id);
-      const connected = await connectedRpc(socketPath, worker.key);
-      try {
-        expect(await connected.request(report('before'))).toMatchObject({ ok: true });
-        expect(reserve()).toEqual({ status: 'refused', reason: 'mail_queued' });
-        await rpcOk(socketPath, old.key, { op: 'acknowledge', message_id: 'before' });
-        expect(reserve()).toEqual({ status: 'refused', reason: 'mail_queued' });
-        await rpcOk(socketPath, supervisor, { op: 'process_message', message_id: 'before' });
-
-        const cancelled = reserve();
-        expect(await connected.request(report('after'))).toMatchObject(relaunching);
-        if (cancelled.status === 'reserved') cancelled.cancel();
-        expect(await connected.request(report('cancelled'))).toMatchObject({ ok: true });
-        await rpcOk(socketPath, worker.key, { op: 'supersede_message', message_id: 'cancelled' });
-
-        expect(reserve()).toMatchObject({ status: 'reserved' });
-        expect(await connected.request(report('after'))).toMatchObject(relaunching);
-        expect(service.sendBoardNotice('100', 'pane', 'notice', { role: 'orchestrator' }))
-          .toMatchObject({ status: 'failed', reason: 'mail_recipient_relaunching' });
-        expect(await connected.request(report('before'))).toMatchObject({ ok: true, result: { state: 'processed' } });
-        expect(await connected.request(report('before', 'other'))).toMatchObject({ ok: false, error: 'mail_message_conflict' });
-        expect(await connected.request({ op: 'inspect_message', message_id: 'after' })).toMatchObject({ result: { exists: false } });
-      } finally {
-        connected.close();
-      }
-    });
-    await withService(daemon, options, async service => {
-      expect(await rpc(socketPath, worker.key, report('after'))).toMatchObject(relaunching);
-      const next = seedHistoricalAssignment(join(dirname(socketPath), 'mailbox.sqlite'), { ...bbsSeat, hc_address: 'pane', session_id: 'second' });
-      expect(service.reserveOrchestratorRelaunch(old.assignment.assignment_id)).toEqual({ status: 'refused', reason: 'mail_assignment_not_current' });
-      expect(await rpcOk<MessageRecord>(socketPath, worker.key, report('after')))
-        .toMatchObject({ state: 'queued', recipient: { assignment_id: next.assignment.assignment_id } });
-      expect(service.sendBoardNotice('100', 'pane', 'notice', { role: 'orchestrator' })).toEqual({ status: 'sent' });
     });
   });
 

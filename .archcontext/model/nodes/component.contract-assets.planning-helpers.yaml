@@ -13,5 +13,4 @@ responsibilities:
 source:
   include:
     - scripts/new-*.sh
-    - scripts/summarize-failures.sh
     - scripts/check-deploy-sql-order.sh

@@ -73,9 +73,6 @@ export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1, repositor
   return [
     brief(seat, config, [], limits, undefined, repositoryId),
     'Never read auth or credential files.',
-    ...(seat === 'orchestrator' ? [
-      'Write only your own scratch files under /tmp and outside every repository and worktree. Never edit repository files.',
-    ] : []),
   ].join('\n\n');
 }
 

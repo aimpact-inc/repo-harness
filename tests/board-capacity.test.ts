@@ -25,7 +25,6 @@ import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 import {
   assertPrivateCapacityRepository,
   collectLocalCapacitySnapshot,
-  createScheduledCapacitySnapshotRunner,
   publishCapacitySnapshot,
   readCapacitySnapshot,
   type CapacityGhRunner,
@@ -393,12 +392,6 @@ printf '%s\\n' "$FAKE_INVENTORY"
       expect(decodeCapacitySnapshotBody(body).machines[0]?.free_slots).toBe(1);
       for (const field of [address, repository, key]) expect(body + out.join('')).not.toContain(field);
 
-      const run = createScheduledCapacitySnapshotRunner(ports);
-      const scheduled = (tick: number) => run(new Date(now.getTime() + tick * CAPACITY_PUBLISH_INTERVAL_MS));
-      expect(await scheduled(0)).toMatchObject({ snapshot: { machines: [{ free_slots: 1 }] } });
-      request.mockReturnValue({ ok: true, result: { slots: [] } });
-      expect(await scheduled(1)).toMatchObject({ snapshot: { machines: [{ free_slots: 2 }] } });
-
       const collect = async () => (await publishCapacitySnapshot(ports)).snapshot.machines[0]?.free_slots;
       env.FAKE_INVENTORY = inventory();
       request.mockClear();
@@ -413,7 +406,7 @@ printf '%s\\n' "$FAKE_INVENTORY"
       expect(await collect()).toBeNull();
       takeSeatMailboxKey({});
       request.mockClear();
-      expect(await scheduled(2)).toMatchObject({ snapshot: { machines: [{ free_slots: null }] } });
+      expect(await collect()).toBeNull();
       expect(request).not.toHaveBeenCalled();
     } finally {
       request.mockRestore();
@@ -651,32 +644,20 @@ rl.createInterface({ input: process.stdin }).on('line', (line) => {
     expect(staleRead.snapshot.machines.every(machine => machine.online === false && machine.free_slots === null)).toBe(true);
   });
 
-  test('CLI command builder and scheduled runners share one owner-global hourly cadence', async () => {
+  test('CLI capacity show reads the published snapshot with --repo/--issue overrides and --json', async () => {
     const unset = scratchHome({});
-    const unsetRunner = createScheduledCapacitySnapshotRunner({
-      env: unset.env,
-      gh_runner: () => { throw new Error('must not call gh when unconfigured'); },
-    });
-    expect(await unsetRunner(new Date('2026-12-05T10:00:00.000Z'))).toEqual({ outcome: 'not_configured' });
-
     const { env } = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 3, machine_alias: 'studio' } });
     const gh = fakePrivateGitHub('');
     const t0 = new Date('2026-12-05T10:00:00.000Z');
-    const sharedPorts = {
+    const first = await publishCapacitySnapshot({
       env,
+      now: () => t0.getTime(),
       gh_runner: gh.runner,
       read_quota: async () => sampleQuotaReport('2026-12-05T10:00:00.000Z'),
       collect_runtime_probes: sampleProbes,
       read_herdr: () => null,
-    };
-    const firstRunner = createScheduledCapacitySnapshotRunner(sharedPorts);
-    const secondRunner = createScheduledCapacitySnapshotRunner(sharedPorts);
-
-    const first = await firstRunner(t0);
+    });
     expect(first.outcome).toBe('published');
-    // A second process sharing the same HOME skips inside the 1-hour cadence.
-    const deduped = await secondRunner(new Date(t0.getTime() + 30 * 60_000));
-    expect(deduped).toEqual({ outcome: 'skipped_not_due' });
 
     // CLI `capacity show` reads the published snapshot with --repo/--issue overrides and --json.
     const out: string[] = [];
@@ -693,10 +674,6 @@ rl.createInterface({ input: process.stdin }).on('line', (line) => {
     const parsed = JSON.parse(out.join('')) as { status: string; snapshot: CapacitySnapshotV1 };
     expect(parsed.status).toBe('fresh');
     expect(parsed.snapshot.machines[0]?.alias).toBe('studio');
-
-    const nextTick = t0.getTime() + CAPACITY_PUBLISH_INTERVAL_MS;
-    const refreshed = await secondRunner(new Date(nextTick));
-    expect(refreshed).toMatchObject({ outcome: 'published', observed_at: new Date(nextTick).toISOString() });
   });
 
   test('collects a remote worker and its machine-specific space without reading terminal text', async () => {

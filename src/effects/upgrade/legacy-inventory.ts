@@ -9,7 +9,6 @@ import { isRepoHarnessSourceCheckout } from '../source-checkout';
 import { loadWorkflowContractAsset } from '../../core/adoption/workflow-contract-asset';
 import { CLI_NAME, namesRetiredCli, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
-import { runGit } from '../git/run-git';
 import { isReleasedPackageScript, isReleasedPackageScriptKey, isReleasedReferenceConfig, withoutReleasedRootRules } from './released-values';
 import type { SkillSurfacePackage } from '../../core/skill-surface/catalog';
 import { readSkillSurfaceCatalog } from '../skill-catalog';

@@ -135,7 +135,6 @@ const fail = (what: string): never => { throw new Error(`pm chat invalid: ${what
 const { obj, array, match, oneOf, nullable, count } = decodeReaders(fail);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const ENTRY_ID = /^[A-Za-z][A-Za-z0-9-]{0,63}$/u;
 const TITLE = /^[^\x00-\x1f\x7f]{1,600}$/u;
 const TOOL = /^[a-z][a-z0-9_]{0,63}$/u;
 const REPORT = /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/issues\/\d{1,10}#issuecomment-\d{1,20}$/u;

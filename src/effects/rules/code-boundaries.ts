@@ -29,7 +29,7 @@ import {
 import { gitSpawnSync } from '../git/runner';
 import { readWorkflowPolicyFile } from '../state/policy-file';
 import { collectRuntimeUse } from './runtime-use';
-import { astImportSpecifier, callNameFromAst, collectAstModuleReferences, declarationNamesFromAst, visitAst, type AstModuleReferences, type AstSourceFile } from './source-ast';
+import { callNameFromAst, collectAstModuleReferences, declarationNamesFromAst, visitAst, type AstModuleReferences, type AstSourceFile } from './source-ast';
 import { SourceSyntaxError, parseSourceAst } from './source-parser';
 
 const SOURCE_FILE_PATTERN = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/u;

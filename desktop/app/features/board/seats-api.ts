@@ -13,8 +13,6 @@ import {
   type SeatOverridesV1,
 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import {
-  AGY_READONLY_SEAT_TOOLS,
-  COUNCIL_TOOLS,
   DEFAULT_SEATS_CONFIG,
   ROUTING_CLASSES,
   ROUTING_KEYS,
@@ -372,9 +370,7 @@ export function setSeatRuntime(
     (entry) => entry.runtime === runtime && entry.model === current.model,
   )
     ? current.model
-    : seat === "council"
-      ? (ranges.seats.council.models.find((entry) => entry.runtime === runtime)?.model ?? null)
-      : null;
+    : null;
   return patch(draft, seat, {
     runtime,
     model,
@@ -471,20 +467,6 @@ export function setPiSubAgentModel(
 }
 
 export const GATEKEEPER_FALLBACK_STARTER: SeatConfigV1 = DEFAULT_SEATS_CONFIG["gatekeeper-light"];
-
-export function councilStarter(ranges: SeatsSettingsV1["ranges"]): SeatConfigV1 | null {
-  const recommended = ranges.seats.council.models.find((entry) =>
-    ranges.runtimes.some((runtime) => runtime.id === entry.runtime && runtime.enabled),
-  );
-  if (recommended === undefined) return null;
-  return {
-    ...recommended,
-    advisor_model: null,
-    effort: null,
-    tools: recommended.runtime === "agy" ? AGY_READONLY_SEAT_TOOLS : COUNCIL_TOOLS,
-    fleet: seatTakesFleet(recommended) ? ["explorer"] : [],
-  };
-}
 
 /** Turn an optional role seat or a worker seat on or off. A worker seat that is off leaves each list. */
 export function setOptionalSeat(

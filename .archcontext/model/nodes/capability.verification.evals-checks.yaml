@@ -36,7 +36,6 @@ source:
     - scripts/check-feature-tree.ts
     - scripts/select-test-suite.ts
     - scripts/ci-documentation-consumers.ts
-    - scripts/harness-trace-grade.sh
     - src/cli/commands/rules.ts
     - src/cli/commands/verify.ts
   exclude:
