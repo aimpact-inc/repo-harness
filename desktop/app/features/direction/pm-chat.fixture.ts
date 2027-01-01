@@ -47,11 +47,15 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
       return {state:"ok",value:answered};
     },
     read: async (before) => {
-      const now = {thread:view(before),approvals:[...approvals]};
-      const row = first();
+      // Simulate the ready worker before observing its durable state. These
+      // synchronous fixture outcomes do not need two real five-second polls;
+      // "wait" and an unanswered native approval still remain running.
+      let row = first();
       if (row?.receipt.state === "queued") {
         update(row, { state: "running", attempt_id: id(100 + row.receipt.seq), blocked_reason: null });
-      } else if (row?.receipt.state === "running" && row.receipt.stop_requested_at !== null) {
+        row = first();
+      }
+      if (row?.receipt.state === "running" && row.receipt.stop_requested_at !== null) {
         update(row, { state: "unknown", blocked_reason: "outcome_unknown", settled_at: TIME,
           settlement: { state: "unknown", reason: "native_outcome_unknown", cleanup: "confirmed" } });
       } else if(row?.receipt.state==="running"&&row.prompt==="permission"){
@@ -76,7 +80,7 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
         board.set(board().replace("P2 · [PM discretion]", "P2 · [PM asks first]"));
         finish(row, "**P8** now says that the PM asks first.", [REPORT]);
       }
-      return now;
+      return {thread:view(before),approvals:[...approvals]};
     },
     verifyPending: async (request) => {
       const row = rows.find(({ receipt }) => receipt.request_id === request.id);
