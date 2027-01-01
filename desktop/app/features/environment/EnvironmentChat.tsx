@@ -432,7 +432,7 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
           <If when={chat.recoveredDraft()}>
             {(record) => <View class="gap-1 rounded border border-border p-2">
               <Text class="text-xs text-muted-foreground">{t("environment.chat.draft.explicit")}</Text>
-              <Scroll class="max-h-36"><Text testID="environment-draft-text" class="text-sm">{record().text}</Text></Scroll>
+              <Scroll class="max-h-36"><Text testID="environment-draft-text" class="text-sm text-foreground">{record().text}</Text></Scroll>
               <View class="flex-row gap-2">
                 <Button testID="environment-draft-copy" size="sm" variant="outline" onPress={() => chat.copyDraft()}>{t("environment.chat.draft.copy")}</Button>
                 <Button testID="environment-draft-discard" size="sm" variant="outline" disabled={chat.sending()} onPress={() => chat.discardDraft()}>{t("environment.chat.draft.discard")}</Button>

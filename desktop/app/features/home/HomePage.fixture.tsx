@@ -59,7 +59,7 @@ mount(() => {
           <Button size="sm" testID="dark" onPress={() => setColorScheme("dark")}>dark</Button>
         </View>
       </If>
-      <Text testID="route">{route()}</Text>
+      <Text testID="route" class="text-foreground">{route()}</Text>
       <HomePage
         view={home()}
         repositories={registry() ?? []}

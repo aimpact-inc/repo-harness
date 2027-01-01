@@ -13,12 +13,16 @@ export function shownRepository(store: OperatorStore): string | null {
 
 /** The repository in the title bar: the one that the page shows, else the selected one. */
 export function currentRepository(store: OperatorStore): string | null {
-  const id = shownRepository(store) ?? store.selectedRepoId();
+  const id = store.code()?.repositoryId ?? shownRepository(store) ?? store.selectedRepoId();
   return store.repositories().some((repo) => repo.repository_id === id) ? id : null;
 }
 
 /** Opens a repository on the page that is open, or in its Progress list from a page for all repositories. */
 export function openRepository(store: OperatorStore, id: string): void {
+  if (store.code()) {
+    store.setCode({ repositoryId: id, binding: null });
+    return;
+  }
   const { workspace } = store.location();
   if (workspace === "chat") {
     store.openConversation(id);

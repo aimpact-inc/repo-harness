@@ -5,7 +5,7 @@ import type { DocsFileV2, DocsTreeV1 } from "@rh/core/operator/docs";
 import { CodeText } from "../../components/CodeText";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { resolvedColorScheme } from "../../theme/theme";
-import { FONT_DISPLAY } from "../../theme/fonts";
+import { PageHeader } from "../../components/PageHeader";
 import {
   Alert,
   AlertDescription,
@@ -315,10 +315,8 @@ export function DocsPage(props: DocsPageProps) {
 
   return (
     <View testID="docs-page" class="flex-1 bg-background flex-col">
-      <View class="px-6 pt-5 pb-3 border-b border-border">
-        <Text class="text-xl font-semibold text-foreground" style={{ fontFamily: FONT_DISPLAY }}>
-          {t("nav.docs")}
-        </Text>
+      <View class="px-6 pt-5 pb-3 border-b border-hairline">
+        <PageHeader title={t("nav.docs")} />
       </View>
 
       <If
@@ -599,7 +597,7 @@ export function DocsPage(props: DocsPageProps) {
                                               >
                                                 <View class="flex-row items-center gap-1.5">
                                                   <Icon name="square-kanban" class="size-3.5" />
-                                                  <Text class="text-xs">
+                                                  <Text class="text-xs text-foreground">
                                                     {t("docs.intent.openProgress")}
                                                   </Text>
                                                 </View>
@@ -618,7 +616,7 @@ export function DocsPage(props: DocsPageProps) {
                                               >
                                                 <View class="flex-row items-center gap-1.5">
                                                   <Icon name="network" class="size-3.5" />
-                                                  <Text class="text-xs">
+                                                  <Text class="text-xs text-foreground">
                                                     {t("docs.intent.openArchitecture")}
                                                   </Text>
                                                 </View>
@@ -688,7 +686,7 @@ export function DocsPage(props: DocsPageProps) {
                                                       name="network"
                                                       class="size-3 text-muted-foreground"
                                                     />
-                                                    <Text class="font-mono text-xs">{cap()}</Text>
+                                                    <Text class="font-mono text-xs text-foreground">{cap()}</Text>
                                                   </View>
                                                 </Button>
                                               )}

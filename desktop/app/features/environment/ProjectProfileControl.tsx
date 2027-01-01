@@ -3,9 +3,8 @@ import { PROJECT_USERS, type ProjectProfileState, type ProjectUsers } from "@rh/
 import { fetchProjectProfile, writeProjectProfile } from "../../api/reads";
 import { settingRefusalText } from "../../api/refusal-text";
 import { SettingRow } from "../../components/SettingRow";
-import { SegmentedButtons } from "../../components/SegmentedButtons";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { Alert, AlertDescription, AlertTitle, Badge, Card } from "../../ui";
+import { Alert, AlertDescription, AlertTitle, Badge, Card, SegmentedControl } from "../../ui";
 
 export interface ProjectProfileControlProps {
   readonly origin: string | null;
@@ -92,7 +91,7 @@ export function ProjectProfileControl(props: ProjectProfileControlProps) {
           </>
         }
       >
-        <SegmentedButtons
+        <SegmentedControl
           testID="project-profile"
           accessibilityLabel={t("projectProfile.title")}
           options={PROJECT_USERS.map((users) => ({ value: users, label: t(`projectProfile.users.${users}`) }))}
