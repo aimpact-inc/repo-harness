@@ -10,9 +10,9 @@ Worker entrypoint. The archimap is the project's architecture map for people and
 orchestrator agent. It is one static HTML file,
 `docs/architecture/archimap.html`, made of fixed-size boards: the layered
 overview, the measured dependency directions, the runtime topology, the
-key sequences, the remarks and the behavior statecharts. The orchestrator of
-`repo-harness-issue-flow` splits work by its modules. Workers cite its
-module IDs. A stale map therefore sends issues to the wrong boundaries.
+key sequences, the remarks and the behavior statecharts. Work splits by its
+modules and workers cite its module IDs. A stale map therefore sends issues to
+the wrong boundaries.
 
 ## What the map is a projection of
 
@@ -136,6 +136,6 @@ model's own docs. The archimap is the one hand-composed HTML view.
   (`.ai/harness/policy.json#documentation.language`). Keep code
   identifiers, paths and IDs as written.
 - Remarks are observations, not tasks. A remark that needs work becomes a
-  GitHub issue through `repo-harness-issue-flow`, and the remark links it.
+  GitHub issue, and the remark links it.
 - Do not edit `.archcontext/model/`, generated architecture docs or Mermaid
   files from this skill.

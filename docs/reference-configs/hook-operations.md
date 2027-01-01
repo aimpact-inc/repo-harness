@@ -121,54 +121,15 @@ id that the host supplies.
 `UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). The runtime handles file edits and shell commands.
 The host handles questions, delegation and scheduling. Stop never starts a worker.
 
-### Orchestrator judgment card
+### SessionStart context
 
-`SessionStart.default` adds one `[OrchestratorCard]` section for an orchestrator
-seat. Every host gets the same text. The proof of the seat depends on the host.
-
-- Claude, Pi and Antigravity use the seat label. The label is
-  `REPO_HARNESS_SEAT=orchestrator` together with a positive integer in
-  `REPO_HARNESS_SEAT_REPOSITORY`. An Antigravity child conversation inherits the
-  label and gets no card.
-- Codex clears the launch labels, so it uses the result of the `bind_session`
-  request that SessionStart already sends to the mailbox service. The returned
-  assignment must name the orchestrator role, the orchestrator thread, a valid
-  repository id and the current session id. An absent, failed or stale binding
-  gives no card. This includes a nested startup that gets the session id of its
-  parent. Codex never falls back to the labels. A label that is present and does
-  not match the assignment also stops the card.
-
-Every other session gets no card. This covers a session without its proof and
-the worker, council, gatekeeper and reviewer seats.
-
-The worktree convention comes first and the card comes second. On Antigravity the
-seat brief follows and omits the text that the card states. The architecture
-notice comes last.
-
-The card is short and counts toward the one SessionStart budget. The mandatory
-sections count first, so the card never removes a mandatory notice.
-
-- On Claude, Codex and Pi the card is optional. If it does not fit, the session
-  gets `[ContextRef:orchestrator-card] repo-harness-issue-flow references/orchestrator.md`.
-  The launch arguments of these hosts already hold the full seat brief.
-- On Antigravity the card is mandatory and stays verbatim, because the launch
-  arguments hold no seat brief.
-
-The card names rules and commands. It computes no verdict and grants no
-authority. `rh board can-merge` answers for one PR and `rh board next` names the
-next unit of the approved plan. Section 8.2 of `references/orchestrator.md` in
-the `repo-harness-issue-flow` skill describes both reads.
-
-`ORCHESTRATOR_CARD` in `src/core/board/orchestrator-card.ts` is the only source of
-the card text. `ORCHESTRATOR_MERGE_RULE` in the same file is the merge rule that
-the card and every orchestrator launch brief show. Change the text there and do
-not copy it into a document.
+`SessionStart.default` emits the worktree convention first, the Antigravity
+seat brief when launched with `REPO_HARNESS_SEAT` and `REPO_HARNESS_SEAT_TOOLS`,
+and any architecture notice last. The legacy `[OrchestratorCard]` injection is
+retired.
 
 The legacy submit hook records the latest input sequence without a restart
 prompt for explicit PM cutover. This evidence is not owner authorization.
-
-The hook tests check the hook output. They do not prove that a live host shows the
-card to its model.
 
 ### Codex orchestrator session record
 

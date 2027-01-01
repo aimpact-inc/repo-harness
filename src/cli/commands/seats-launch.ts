@@ -35,7 +35,6 @@ import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/bo
 import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/seats-dispatch/pi-fleet-roles';
 import { PiShellError, assertPiShell } from '../../effects/board/seats-dispatch/pi-shell';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
-import { CouncilConsultError } from '../../core/board/seats-dispatch/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/seats-dispatch/pi-seat-startup';
 import { SEAT_POOL_REASONS, piUltraSeatRestriction, seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/seats-dispatch/pi-seat-startup';
@@ -412,7 +411,7 @@ export function openSeatTab(
 /** The structured error line of the seat launch commands. */
 export function writeLaunchError(error: unknown): void {
   const code = error instanceof SeatsCommandError || error instanceof ClaudeAgentTypesError || error instanceof PiFleetRolesError || error instanceof PiShellError || error instanceof SeatPaneNameError
-    || error instanceof RepoHarnessRegistryStrictError || error instanceof SeatsConfigMigrationRequiredError || error instanceof CouncilConsultError
+    || error instanceof RepoHarnessRegistryStrictError || error instanceof SeatsConfigMigrationRequiredError
     || error instanceof SeatsConfigurationError || error instanceof AgySeatSettingsError
     || error instanceof AntigravityHooksPathError || error instanceof HerdrSpaceMissingError ? error.code : 'seat_launch_failed';
   process.stderr.write(`${JSON.stringify({ ok: false, error: code, message: (error as Error).message,

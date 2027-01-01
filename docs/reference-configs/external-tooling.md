@@ -105,12 +105,9 @@ whiteboard, feature tree and ADRs before retiring obsolete data. Unknown or
 user-edited files stay. Global reconciliation does not bulk-write registered
 checkouts, sweep legacy worktrees, or open refresh PRs.
 
-The cross-review skill is **harness-owned**; its routing source lives in
-`assets/skills/repo-harness-cross-review/`. It routes to `rh board review` for
-a PR of an issue-flow parent, and to `rh review publish` or `rh review collect`
-for a review that a seat already did.
-The full profile installs this Skill on both hosts; the typed Receipt owns
-acceptance. The direct advisory runtime is retired.
+Independent review routes to `rh board review` for a parent PR, and to
+`rh review publish` or `rh review collect` for a review that a seat already did.
+The typed Receipt owns acceptance. The direct advisory runtime is retired.
 Plugin install/discovery/readiness is not a repo-harness runtime dependency;
 user-managed plugins remain untouched. Plan consultation uses persistent
 collaborator sessions in Herdr. Review Markdown remains projection only.

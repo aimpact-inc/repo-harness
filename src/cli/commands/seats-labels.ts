@@ -270,7 +270,7 @@ export function withSeatLabelOptions(command: Command): Command {
     .option('--pr <n>', 'PR number for the seat labels')
     .option('--parent <n>', 'Parent issue number for the seat labels and the tab name')
     .option('--release <digits>', 'Release item of a worker pane name, for example 0252 for rh-w-rel0252')
-    .option('--qualifier <word>', 'Slice word of a worker or council pane name')
+    .option('--qualifier <word>', 'Slice word of a worker pane name')
     .option('--owner-exception <url>', 'Owner decision URL on an issue or PR of this repository: lifts the quota reservation for this one launch; needs --repository-id');
 }
 

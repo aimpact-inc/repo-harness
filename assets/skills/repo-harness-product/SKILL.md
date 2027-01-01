@@ -11,7 +11,7 @@ Bot entrypoint. Confirm the product goal and source requirements.
 ## Mode Selection
 
 - A real new product needs a PRD: `references/prd.md`.
-- A requested backlog ordering, issue splitting or worker dispatch belongs to the `repo-harness-issue-flow` skill. Load that skill.
+- A requested backlog ordering, issue splitting or worker dispatch uses `rh board` and the project PM workflow.
 - A requested bounded Goal session needs preparation: `references/goal.md`.
 
 ## Task Authority

@@ -130,7 +130,7 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
       { path: rules, selector: 'harness-workflow', action: 'add' },
       { path: path.join(skillsDir, 'repo-harness'), selector: 'symlink', action: 'create' },
       { path: path.join(skillsDir, 'repo-harness-check'), selector: 'symlink', action: 'create' },
-      { path: path.join(skillsDir, 'repo-harness-issue-flow'), selector: 'symlink', action: 'create' },
+      { path: path.join(skillsDir, 'repo-harness-test'), selector: 'symlink', action: 'create' },
     ]));
     expect(preview.unplanned).toEqual([]);
     expect(preview.notListed).toEqual([]);
@@ -152,7 +152,8 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
     expect(rulesContent).toContain('下一刀');
     expect(fs.lstatSync(path.join(skillsDir, 'repo-harness')).isSymbolicLink()).toBe(true);
     expect(fs.lstatSync(path.join(skillsDir, 'repo-harness-check')).isSymbolicLink()).toBe(true);
-    expect(fs.lstatSync(path.join(skillsDir, 'repo-harness-issue-flow')).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(path.join(skillsDir, 'repo-harness-test')).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(skillsDir, 'repo-harness-issue-flow'))).toBe(false);
     expect(fs.existsSync(path.join(skillsDir, 'repo-harness-setup'))).toBe(false);
     expect(fs.existsSync(path.join(skillsDir, 'repo-harness-herdr-portal'))).toBe(false);
     expect(fs.existsSync(path.join(skillsDir, 'repo-harness-seat-handoff'))).toBe(false);

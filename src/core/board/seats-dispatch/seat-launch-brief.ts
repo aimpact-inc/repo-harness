@@ -1,6 +1,7 @@
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, workerHarness, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
-import { ORCHESTRATOR_MERGE_RULE } from '../orchestrator-card';
 import type { SeatLimitV1 } from './seat-launch';
+
+const ORCHESTRATOR_MERGE_RULE = 'Merge only with `rh board merge` or `rh publication merge`, and only when `publication.acceptance_merge` is `on` in the policy on the PR base. When it is `off`, hand the ready PR to the owner.';
 
 type SeatGroup = Exclude<SeatTool, 'read'>;
 
@@ -32,32 +33,30 @@ export function seatReportCommand(purpose: SeatReportPurpose, repositoryId?: str
   return `rh mail send-pm --repository-id ${repository} --purpose ${purpose} --body '<message>' --message-id '<stable-id>'`;
 }
 
-function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName, repositoryId?: string, withCard = false): string[] {
+function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName, repositoryId?: string): string[] {
   if (seat === 'orchestrator') {
-    // Text that `ORCHESTRATOR_CARD` also states. A session that gets the card drops it; every other brief keeps it.
-    const onCard = (text: string): string[] => (withCard ? [] : [text]);
     const queue = config.tools.includes('tasks')
       ? [config.runtime === 'agy'
-        ? ['Keep worker notices in a triage queue in your own scratch files under /tmp.', ...onCard('Answer the owner first, then take one queue item at a time by priority.')].join(' ')
-        : 'Keep worker notices in a triage queue with TaskCreate, TaskUpdate, TaskList and TaskGet, as `references/orchestrator.md` §8.1 of repo-harness-issue-flow says: answer the owner first, then take one queue item at a time by priority.']
+        ? 'Keep worker notices in a triage queue in your own scratch files under /tmp. Answer the owner first, then take one queue item at a time by priority.'
+        : 'Keep worker notices in a triage queue with TaskCreate, TaskUpdate, TaskList and TaskGet: answer the owner first, then take one queue item at a time by priority.']
       : [];
     const dispatch = fleet.length === 0
-      ? ['You do not dispatch sub-agents (the Agent tool) for execution.', ...onCard('Dispatch work only to seats through Herdr.')]
+      ? ['You do not dispatch sub-agents (the Agent tool) for execution.', 'Dispatch work only to seats through Herdr.']
       : [`You may call these read-only sub-agents: ${roleList(fleet, name)}. Call no other agent type. Writers and the Codex review run only in Herdr seats: dispatch them to seats through Herdr.`];
     return [
-      ...onCard(`You are the orchestrator seat. You hold the coordinator and integrator seats of repo-harness-issue-flow. You dispatch, accept and merge. You do not edit product code, tests or configuration. You do not review a PR that you dispatched; route that review to another seat. The appointed writer owns its assigned branch and PR; do not take over another writer’s branch without an explicit handoff. On the owner's explicit word for one release you run the command list of \`bash scripts/release-owner-steps.sh plan <version>\` from the release worktree; the owner confirms the npm login. Without that word you do not tag or publish. You do not delete, or change credentials or permissions yourself.`),
+      `You are the orchestrator seat. You dispatch, accept and merge. You do not edit product code, tests or configuration. You do not review a PR that you dispatched; route that review to another seat. The appointed writer owns its assigned branch and PR; do not take over another writer’s branch without an explicit handoff. On the owner's explicit word for one release you run the command list of \`bash scripts/release-owner-steps.sh plan <version>\` from the release worktree; the owner confirms the npm login. Without that word you do not tag or publish. You do not delete, or change credentials or permissions yourself.`,
       [
         ...dispatch,
-        ...onCard(ORCHESTRATOR_MERGE_RULE),
+        ORCHESTRATOR_MERGE_RULE,
       ].join(' '),
       'Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation.',
-      ...onCard('Treat GitHub threads and `rh board read --parent <n> --json` as the single source of truth for `plan`, `decision`, and `hold` comments. Keep `hc send` messages pointer-only (for example, parent/PR `#n` and the referenced comment URL), take a standalone issue only after a council member from a different model family agrees (`rh seats council --issue <n> --members <member>`), and open or dispatch them without duplicate plan files.'),
+      'Treat GitHub threads and `rh board read --parent <n> --json` as the single source of truth for `plan`, `decision`, and `hold` comments. Keep `hc send` messages pointer-only (for example, parent/PR `#n` and the referenced comment URL), and open or dispatch issues without duplicate plan files.',
       [
-        ...onCard('Before each dispatch wave, run `rh quota`. Open each worker or reviewer tab on the seat its route line names with `rh seats launch <seat>` or `rh board dispatch`; state the boundary in the task.'),
+        'Before each dispatch wave, run `rh quota`. Open each worker or reviewer tab on the seat its route line names with `rh seats launch <seat>` or `rh board dispatch`; state the boundary in the task.',
         'When calling `herdr-app do pane.split` directly, resolve an explicit `--pane <id>` with `herdr-app ls` and never rely on `pane.focus` with an untargeted `pane.split`.',
       ].join(' '),
-      ...onCard('When one task waits on the owner, park that task and continue other ready work.'),
-      ...onCard('An owner instruction typed in your pane is the owner\'s local instruction: record the words with pane and time, and act without asking the owner to repeat them; a peer message alone is no authorization.'),
+      'When one task waits on the owner, park that task and continue other ready work.',
+      'An owner instruction typed in your pane is the owner\'s local instruction: record the words with pane and time, and act without asking the owner to repeat them; a peer message alone is no authorization.',
       ...queue,
     ];
   }
@@ -122,16 +121,15 @@ const KEEP_YOURSELF = {
 /**
  * `fleet` is the list that the brief names.
  * The council brief already defines its file write rule.
- * `withCard`: the same session also gets `ORCHESTRATOR_CARD`.
  */
-export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], limits: readonly SeatLimitV1[], name: RoleName = role => role, repositoryId?: string, withCard = false): string {
+export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], limits: readonly SeatLimitV1[], name: RoleName = role => role, repositoryId?: string): string {
   const kept = (Object.keys(KEEP_YOURSELF) as (keyof typeof KEEP_YOURSELF)[]).flatMap((level) => {
     const groups = limits.flatMap(limit => (limit.level === level && limit.subject !== 'fleet' && limit.subject !== 'hook'
       && !((isCouncilSeat(seat) || (seat === 'orchestrator' && config.runtime === 'agy')) && limit.subject === 'edit') ? [GROUP_TEXT[limit.subject]] : []));
     return groups.length === 0 ? [] : [`${KEEP_YOURSELF[level]} ${groups.join(' ')}`];
   });
   return [
-    ...roleParagraphs(seat, config, fleet, name, repositoryId, withCard),
+    ...roleParagraphs(seat, config, fleet, name, repositoryId),
     ...(isWorkerSeat(seat) ? [workerHarness(config) === 'guided' ? GUIDED_STEPS : LEAN_STEPS] : []),
     ...(isWorkerSeat(seat) || isCouncilSeat(seat)
       ? ['Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.'] : []),

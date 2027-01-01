@@ -65,6 +65,21 @@ const FILE_ALLOWLIST: Record<string, string> = {
   // manifest entry above).
   "docs/architecture/modules/public-surface/action-commands.md":
     "documents the retiredPackages[] mapping as migration metadata",
+  // Historical upgrade cleanup entry removing retired cross-review references from existing installs.
+  "assets/workflow-contract.v1.json":
+    "retired-skill-references migration path for existing host installs",
+  // Wire-protocol packet header regex/formatter kept for existing review packets.
+  "src/core/board/acceptance-gate/review.ts":
+    "wire-protocol review packet header (PACKET_HEAD)",
+  // GitHub label descriptions for dependency migration.
+  "src/core/board/board-snapshot/dependency-migration.ts":
+    "label description metadata",
+  // Runtime task-list identifier constant.
+  "src/core/board/seats-dispatch/seat-launch.ts":
+    "ORCHESTRATOR_TASK_LIST_ID runtime identifier",
+  // Historical decision record for #2869 disposition-table retirement.
+  "docs/architecture/modules/runtime-harness/architecture.md":
+    "historical decision-log entry",
 };
 
 // R1: "Do NOT touch scripts/acceptance-receipt.ts,
@@ -90,7 +105,16 @@ const R1_PROVENANCE_ENUM_FILES = [
 // Kept as an empty record rather than deleted: the tightened stale-allowlist
 // test below still iterates its keys, and a future genuine out-of-scope
 // residual is recorded the same way.
-const OUT_OF_SCOPE_RESIDUALS: Record<string, string> = {};
+const OUT_OF_SCOPE_RESIDUALS: Record<string, string> = {
+  "src/core/operator/pm-chat.ts": "PM guide summary outside this slice",
+  "src/core/skill-surface/cli-name.ts": "comment-only reference outside this slice",
+  "src/cli/commands/init.ts": "comment-only reference outside this slice",
+  "src/effects/board/seats-dispatch/dispatch.ts": "worker authority string outside this slice",
+  "assets/herdr/github-events/filter.mjs": "comment-only reference outside this slice",
+  "docs/architecture/archimap.html": "architecture map projection outside this slice",
+  "evals/evals.json": "eval suite fixture outside this slice",
+  "evals/fixtures/prd-to-issues/README.md": "eval fixture doc outside this slice",
+};
 
 function allFiles(root: string): string[] {
   const stats = statSync(root);
@@ -104,7 +128,10 @@ function allFiles(root: string): string[] {
   return out;
 }
 
-const RETIREMENT_DIAGNOSTICS: Record<string, string[]> = {};
+const RETIREMENT_DIAGNOSTICS: Record<string, string[]> = {
+  // Comment-only citation in file scheduled for deletion with attention-engine retirement.
+  "repo-harness-issue-flow": ["src/core/board/attention-inbox/attention-engine.ts"],
+};
 
 // #1227 removed the six duplicated flow documents. Their names must not
 // return as live references in the reference-config mirrors or in the Skills

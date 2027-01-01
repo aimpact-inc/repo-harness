@@ -15,7 +15,6 @@ import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
 import { WORKTREE_SECTION } from "../../src/cli/hook/session-context";
-import { resolveCouncilMemberSeat } from "../../src/cli/commands/seats-runtime";
 import { DEFAULT_SEATS_CONFIG, LAUNCH_ROLE_SEAT_IDS, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, WORKER_TOOLS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat, workerSeatIds, type SeatConfigV1 } from "../../src/core/board/seats-settings";
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, seatModelBlock, type SeatPoolProbe } from "../../src/core/board/seats-dispatch/seat-pool";
 import { applySeatsSettings, collectSeatPoolSnapshot, readSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-configuration";
@@ -199,20 +198,8 @@ const PI_ASTRA_WORKER = { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", ad
 const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...PI_ULTRA_ORCHESTRATOR, fleet: [] },
   ...workerMap({ ...PI_ULTRA_WORKER_NEON, fleet: [] }, { ...PI_ULTRA_WORKER_NEON_DEEP, fleet: [] }, PI_WORKER_LIGHT) };
 const CLAUDE_READONLY = { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] } as const;
-/** A stored council seat whose runtime is `pi` selects the Pi route of each member that has one (#3644). */
 const PI_COUNCIL = { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
 const AGY_COUNCIL = { ...PI_COUNCIL, runtime: "agy", model: "gemini-4-carbon-high" } as const;
-
-test.each([
-  ["unset", null, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
-  ["agy", AGY_COUNCIL, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
-  ["Claude", { ...PI_COUNCIL, runtime: "claude", model: "fable", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
-  ["Codex", { ...PI_COUNCIL, runtime: "codex", model: "gpt-6.3-astra", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
-  ["Pi (matching Carbon)", { ...PI_COUNCIL, effort: "medium" }, { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "medium" }],
-  ["Pi (other model)", { ...PI_COUNCIL, model: "magpie/codex/gpt-6.3-astra", effort: "low" }, { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "high" }],
-] as const)("carbon resolves its catalog route with council runtime %s", (_runtime, council, route) => {
-  expect(resolveCouncilMemberSeat("carbon", { ...DEFAULT_SEATS_CONFIG, council }, {})).toMatchObject(route);
-});
 
 type AgyFixture = {
   home: string; cwd: string; agy: string; agyLog: string; hooks: string; tab: string; env: NodeJS.ProcessEnv;
@@ -648,107 +635,6 @@ try {
     expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
   })());
-
-  test("native agy council carries the read-only seat environment and passes the private task once", withAgySeat(f => {
-    f.configure({ council: AGY_COUNCIL });
-    const dry = f.run(["council", "--issue", "3377", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(dry.status, dry.stderr).toBe(0);
-    expect(childJson(dry).members[0]).toMatchObject({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" });
-    expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
-    expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
-
-    const res = f.run(["council", "--issue", "3377", "--members", "carbon", "--repository-id", "1186405141", "--question", "Secret focus?", "--json"]);
-    expect(res.status, res.stderr).toBe(0);
-    const out = childJson(res);
-    expect(out.members[0]).toMatchObject({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" });
-    const tabArg = JSON.parse(readFileSync(f.tab, "utf8").trim());
-    expect(tabArg.task).toBeUndefined();
-    expect(tabArg.argv.at(-2)).toBe("-i");
-    expect(tabArg.argv.at(-1)).toContain("Secret focus?");
-    expect(tabArg.argv).toEqual(expect.arrayContaining([
-      "REPO_HARNESS_SEAT=council", "REPO_HARNESS_SEAT_TOOLS=net,read,shell",
-    ]));
-    expect(tabArg.argv).not.toContain("--add-dir");
-    expect(tabArg.argv).not.toContain("--agent");
-    expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
-    const parsedSettings = JSON.parse(tabArg.argv[tabArg.argv.indexOf("--settings") + 1]);
-    expect(parsedSettings.permissions).toEqual({ deny: ["write_file(*)", "mcp(*)"] });
-
-    // Herdr failure redacts the private task in stderr.
-    const failed = f.run(["council", "--issue", "3377", "--members", "carbon", "--qualifier", "b", "--repository-id", "1186405141", "--question", "Secret focus?"], { AGY_HERDR_FAIL: "1" });
-    expect([failed.status, childJson(failed, "stderr").error]).toEqual([1, "seat_tab_unknown"]);
-    expect(failed.stderr).not.toContain("Secret focus?");
-    rmSync(dirname(out.members[0].out_path), { recursive: true, force: true });
-  }));
-
-  test("seats council prefers Pi Astra, keeps Carbon native and honors saved and per-call runtime choices", withAgySeat(f => {
-    mkdirSync(join(f.home, ".pi", "agent", "extensions"), { recursive: true });
-    writeFileSync(join(f.home, ".pi", "agent", "extensions", "magpie.ts"), "");
-    writeFileSync(join(f.home, "bin", "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-
-    const defaultDry = f.run(["council", "--issue", "3644", "--members", "fable,carbon,astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(defaultDry.status, defaultDry.stderr).toBe(0);
-    expect(childJson(defaultDry).members).toEqual([
-      expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
-      expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
-      expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" }),
-    ]);
-
-    // An explicit Pi runtime also selects Astra's Pi route.
-    f.configure({ council: PI_COUNCIL });
-    const piDry = f.run(["council", "--issue", "3644", "--members", "fable,carbon,astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(piDry.status, piDry.stderr).toBe(0);
-    expect(childJson(piDry).members).toEqual([
-      expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
-      expect.objectContaining({ member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon" }),
-      expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" }),
-    ]);
-
-    f.configure({ council: AGY_COUNCIL });
-    const agyDry = f.run(["council", "--issue", "3587", "--members", "fable,carbon,astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(agyDry.status, agyDry.stderr).toBe(0);
-    expect(childJson(agyDry).members).toEqual([
-      expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
-      expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
-      expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.3-astra" }),
-    ]);
-    const saved = readFileSync(join(f.home, ".repo-harness", "config.json"));
-    const pinned = f.run(["council", "--issue", "3587", "--members", "carbon,astra", "--repository-id", "1186405141", "--astra-runtime", "pi", "--dry-run"]);
-    expect(pinned.status, pinned.stderr).toBe(0);
-    expect(childJson(pinned).members).toEqual([
-      expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
-      expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" }),
-    ]);
-    expect(readFileSync(join(f.home, ".repo-harness", "config.json"))).toEqual(saved);
-
-    // With no stored seats section, Antigravity seats and council Carbon resolve from defaults to native agy without --agent.
-    f.catalog([
-      { id: "gemini-4-neon", efforts: ["high", "xhigh"] },
-      { id: "gemini-4-carbon", efforts: ["high"] },
-      { id: "gemini-helium", efforts: ["xhigh"] },
-    ]);
-    writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { review: [] } },
-    }));
-    const absentSeatsCouncil = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(absentSeatsCouncil.status, absentSeatsCouncil.stderr).toBe(0);
-    expect(childJson(absentSeatsCouncil).members[0]).toMatchObject({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" });
-
-    // With Antigravity disabled in Hosts, default Carbon fails closed even on --dry-run, while explicit Pi council stays allowed.
-    writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["claude", "codex", "pi"], uses: { review: [] } },
-    }));
-    const disabledDry = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect([disabledDry.status, childJson(disabledDry, "stderr").error]).toEqual([1, "seat_provider_unavailable"]);
-    expect(childJson(disabledDry, "stderr").message).toContain("Antigravity is disabled in Hosts");
-    writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["claude", "codex", "pi"], uses: { review: [] } },
-      seats: { ...DEFAULT_SEATS_CONFIG, council: PI_COUNCIL },
-    }));
-    const explicitPiDry = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(explicitPiDry.status, explicitPiDry.stderr).toBe(0);
-    expect(childJson(explicitPiDry).members[0]).toMatchObject({ member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon" });
-  }));
 
   test("an uncertain tab request stays uncertain and keeps the first task private", withAgySeat(f => {
     const task = "Private first turn";
@@ -2229,161 +2115,6 @@ process.stdout.write(${JSON.stringify(list)});
     expect(() => seatPaneName({ prefix: "rh", seat: "council", issue: "0" })).toThrow(expect.objectContaining({ code: "pane_name_invalid" }));
   });
 
-  test("seats council previews without writes and launches member panes via Herdr with auto herdr.space resolution", () => {
-    withHome({ ...DEFAULT_SEATS_CONFIG, council: PI_COUNCIL }, home => withRepository(home, "rh", (repo, worktree) => {
-      const bin = join(home, ".quota-bin");
-      const scratch = realpathSync(mkdirSync(join(home, "scratch"), { recursive: true })!);
-      const ghLog = join(home, "gh.log"), tabLog = join(home, "tab.log");
-      const gh = join(bin, "gh");
-      mkdirSync(join(home, ".pi", "agent", "extensions"), { recursive: true });
-      writeFileSync(join(home, ".pi", "agent", "extensions", "magpie.ts"), "");
-      writeFileSync(join(bin, "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      writeFileSync(join(bin, "agy"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
-      const stateFile = join(home, "herdr-state.json");
-      writeFileSync(stateFile, JSON.stringify({ spaces: [{ id: "sp-auto", name: "council-test", folder: worktree, machine: null, active: true, tabs: [] }], seq: 1 }));
-      writeFileSync(join(bin, "hc"), `#!${process.execPath}
-const fs = require('node:fs');
-const sub = process.argv[2];
-if (sub === 'connect') {
-  const req = JSON.parse(fs.readFileSync(0, 'utf8').trim());
-  console.log(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { hidden_finished: 0, machines: [], terminals: [] } }));
-  process.exit(0);
-}
-if (sub === 'run') {
-  const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
-  const args = process.argv.slice(3);
-  const sep = args.indexOf('--');
-  const flags = sep === -1 ? args : args.slice(0, sep);
-  const argv = sep === -1 ? [] : args.slice(sep + 1);
-  const labels = {};
-  let cwd = null;
-  for (let i = 0; i < flags.length; i += 1) {
-    if (flags[i] === '--cwd') cwd = flags[++i];
-    else if (flags[i] === '--label') {
-      const pair = flags[++i];
-      const eq = pair.indexOf('=');
-      labels[pair.slice(0, eq)] = pair.slice(eq + 1);
-    }
-  }
-  const id = state.seq++;
-  const pane = 'p' + id;
-  const terminal = 't' + (10 + id);
-  fs.appendFileSync(${JSON.stringify(tabLog)}, JSON.stringify(['hc.run', { cwd, space: labels['herdr.space'], tab: labels['herdr.tab'], keep: flags.includes('--keep'), noParent: flags.includes('--no-parent'), argv }]) + '\\n');
-  const space = state.spaces.find(s => s.id === labels['herdr.space']);
-  const tab = space?.tabs.find(t => t.id === labels['herdr.tab']);
-  if (tab) tab.terminals.push({ terminal, pane, status: null, app: null, name: null });
-  fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
-  console.log(JSON.stringify({ address: terminal, state: 'live', cwd }));
-  process.exit(0);
-}
-console.log(JSON.stringify({ address: 't5', state: 'live', turn: 0, labels: { 'herdr.space': 'sp-auto' } }));
-`, { mode: 0o755 });
-      writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${ghLog}"\n`
-        + `test -z "$GH_REPO" || exit 1\n`
-        + `case "$*" in\n`
-        + `  'api --hostname github.com repos/{owner}/{repo}') printf '{"id":19}' ;;\n`
-        + `  'issue view 42 --json title,body') printf '{"title":"Issue","body":"Premise"}' ;;\n`
-        + `  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
-      writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
-const fs = require('node:fs');
-const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
-if (process.argv[2] === 'ls') {
-  console.log(JSON.stringify({ spaces: state.spaces }));
-  process.exit(0);
-}
-const cmd = process.argv[3];
-const args = JSON.parse(process.argv[4]);
-fs.appendFileSync(${JSON.stringify(tabLog)}, JSON.stringify([cmd, args]) + '\\n');
-const id = state.seq++;
-const pane = 'p' + id;
-const terminal = 't' + (10 + id);
-if (cmd === 'tab.new') {
-  const space = state.spaces.find(s => s.id === args.space);
-  const tabId = 'tb' + id;
-  if (space) space.tabs.push({ id: tabId, name: args.name ?? null, active: true, terminals: [{ terminal, pane, status: null, app: null, name: null }] });
-  fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
-  console.log(JSON.stringify({ tab: tabId, pane, terminal }));
-}
-`, { mode: 0o755 });
-      const { CLAUDE_CONFIG_DIR: _claude, PI_CODING_AGENT_DIR: _pi, HC_TERMINAL_ID: _terminal, HERDR_ENV: _herdr, ...base } = process.env;
-      const env = { ...base, ...registryEnv(home), TMPDIR: scratch, GH_REPO: "another/repo", REPO_HARNESS_GH_BIN: gh, HC_TERMINAL_ID: "t5",
-        PATH: [bin, dirname(process.execPath), "/bin", "/usr/bin"].join(delimiter) };
-      const council = (...args: string[]) => spawnSync(process.execPath, [CLI, "seats", "council", "--issue", "42", "--members", "fable,carbon", ...args], { env, cwd: worktree, encoding: "utf8" });
-
-      git(repo, "remote", "add", "origin", "https://github.com/example/council-test.git");
-      const dry = council("--dry-run", "--json");
-      expect(dry.status, dry.stderr).toBe(0);
-      const preview = childJson(dry);
-      const councilDir = preview.out_dir;
-      expect(dirname(councilDir)).toBe(join(scratch, "rh-council", basename(repo)));
-      const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8" }).stdout.trim();
-      expect(preview).toEqual({
-        protocol: 2, kind: "repo-harness.seats.council", dry_run: true, seat: "council", issue: 42, parent: null,
-        head_sha: head, round: 1, out_dir: councilDir, round_one_inputs: [],
-        members: [
-          { member: "fable", runtime: "claude", model: "fable", pane_name: "rh-cn-42-fable", tab: "council", out_path: join(councilDir, "issue-42-fable.md") },
-          { member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", pane_name: "rh-cn-42-carbon", tab: "council", out_path: join(councilDir, "issue-42-carbon.md") },
-        ],
-      });
-      expect(existsSync(join(scratch, "rh-council"))).toBe(false);
-      expect(existsSync(join(home, ".repo-harness", "seats", "pi-fleet"))).toBe(false);
-      expect(existsSync(tabLog)).toBe(false);
-
-      const outDir = join(scratch, "out");
-      const applied = council("--repository-id", "20", "--parent", "7", "--qualifier", "api", "--out-dir", outDir);
-      expect(applied.status, applied.stderr).toBe(0);
-      expect(applied.stdout).toContain(`rh-cn-42-fableapi → ${join(outDir, "issue-42-fable-api.md")}`);
-      expect(applied.stdout).toContain(`rh-cn-42-carbonapi → ${join(outDir, "issue-42-carbon-api.md")}`);
-      const ops = readFileSync(tabLog, "utf8").trimEnd().split("\n").map(line => JSON.parse(line) as [string, Record<string, unknown>]);
-      expect(ops).toHaveLength(2);
-      const [cmd0, tab0] = ops[0]!;
-      const [cmd1, split1] = ops[1]!;
-      expect([cmd0, tab0]).toEqual(["tab.new", expect.objectContaining({ name: "council", space: "sp-auto", folder: worktree })]);
-      expect([cmd1, split1]).toEqual(["hc.run", expect.objectContaining({ cwd: worktree, space: "sp-auto", tab: "tb1", keep: true, noParent: true })]);
-      expect((tab0.argv as string[]).some((arg: string) => arg.includes("seats label council --repository-id 20 --issue 42 --parent 7"))).toBe(true);
-      expect(values(split1.argv as string[], "--exclude-tools")).toEqual(["edit,write"]);
-      expect((split1.argv as string[]).join(" ")).not.toContain("cd --");
-      expect(tab0.task).toContain(join(outDir, "issue-42-fable-api.md"));
-      expect((split1.argv as string[]).at(-2)).toBe("--");
-      expect((split1.argv as string[]).at(-1)).toContain(join(outDir, "issue-42-carbon-api.md"));
-      const roundOne = ["fable", "carbon"].map(member => ({ member, path: join(outDir, `issue-42-${member}-api.md`) }));
-      for (const peer of roundOne) writeFileSync(peer.path, peer.member);
-      const critique = council("--repository-id", "20", "--parent", "7", "--qualifier", "critique", "--out-dir", outDir, "--dry-run");
-      expect(critique.status, critique.stderr).toBe(0);
-      expect(childJson(critique)).toMatchObject({ head_sha: head, round: 2, round_one_inputs: roundOne });
-      expect(readFileSync(tabLog, "utf8").trimEnd().split("\n")).toHaveLength(2);
-      expect(readFileSync(ghLog, "utf8").trim().split("\n")).toEqual([
-        "api --hostname github.com repos/{owner}/{repo}",
-        "issue view 42 --json title,body",
-        "issue view 42 --json title,body",
-      ]);
-      for (const checkout of [repo, worktree]) {
-        const status = spawnSync("git", ["status", "--porcelain"], { cwd: checkout, env, encoding: "utf8" });
-        expect([status.status, status.stdout]).toEqual([0, ""]);
-      }
-    }));
-  });
-
-  test("seats council refuses missing launch inputs and invalid members", () => {
-    withHome(undefined, home => withRepository(home, "rh", (repo) => {
-      const { CLAUDE_CONFIG_DIR: _claude, PI_CODING_AGENT_DIR: _pi, HC_TERMINAL_ID: _terminal, ...base } = process.env;
-      const env = { ...base, ...registryEnv(home), PATH: [join(home, ".quota-bin"), dirname(process.execPath), "/bin", "/usr/bin"].join(delimiter) };
-      const councilError = (...args: string[]) => {
-        const result = spawnSync(process.execPath, [CLI, "seats", "council", ...args], { env, cwd: repo, encoding: "utf8" });
-        expect(result.status, result.stderr).toBe(1);
-        return childJson(result, "stderr").error;
-      };
-      expect(councilError("--issue", "42", "--members", "neon", "--dry-run")).toBe("council_member_invalid");
-      expect(councilError("--issue", "42", "--members", "fable,fable", "--dry-run")).toBe("council_member_invalid");
-      expect(councilError("--issue", "42", "--members", "astra", "--astra-runtime", "agy", "--dry-run")).toBe("seat_runtime_unsupported");
-      expect(councilError("--issue", "42", "--members", "carbon", "--astra-runtime", "pi", "--dry-run")).toBe("seat_runtime_unsupported");
-      expect(councilError("--issue", "42", "--members", "fable", "--dry-run")).toBe("repository_id_required");
-      const labels = ["--issue", "42", "--members", "fable", "--repository-id", "19"];
-      expect(councilError(...labels, "--parent", "0", "--dry-run")).toBe("label_value_invalid");
-      expect(councilError("--issue", "42", "--members", "fable,carbon", "--repository-id", "19", "--out", "/tmp/a.md", "--dry-run")).toBe("council_launch_invalid");
-    }));
-  });
-
   test("a Claude council keeps its configuration in saving and hyper modes", () => {
     const council = { ...DEFAULT_SEATS_CONFIG.reviewer, model: "fable", advisor_model: null, effort: "medium" };
     const seats = { ...DEFAULT_SEATS_CONFIG, council };
@@ -2976,7 +2707,7 @@ describe("rh seats overrides (#3641)", () => {
     });
   });
 
-  test("seats council uses the resolved council override and active override line, falling back to member catalog routing when absent (#3641)", () => {
+  test("seats argv council honors the resolved council owner override (#3641)", () => {
     const councilBase = {
       runtime: "claude" as const,
       model: "fable",
@@ -2990,11 +2721,6 @@ describe("rh seats overrides (#3641)", () => {
     withHome(seatsWithCouncil, home => withRepository(home, "rh", (_repo, worktree) => {
       const configPath = join(home, ".repo-harness", "config.json");
       const env = { ...process.env, ...registryEnv(home) };
-      const runCouncil = (...args: string[]) => spawnSync(
-        process.execPath,
-        [CLI, "seats", "council", "--issue", "42", "--members", "fable", "--dry-run", "--repository-id", "19", ...args],
-        { env, cwd: worktree, encoding: "utf8" },
-      );
 
       writeFileSync(configPath, JSON.stringify({
         seats: seatsWithCouncil,
@@ -3008,28 +2734,6 @@ describe("rh seats overrides (#3641)", () => {
         },
       }));
 
-      // Council dry-run honors all three authorized override fields and surfaces the active override line.
-      const overridden = runCouncil();
-      expect(overridden.status, overridden.stderr).toBe(0);
-      expect(childJson(overridden).members).toEqual([
-        expect.objectContaining({
-          member: "fable",
-          runtime: "codex",
-          model: "gpt-6.3-astra",
-          ownerOverride: {
-            seat: "council",
-            runtime: "codex",
-            model: "gpt-6.3-astra",
-            effort: "low",
-            authorized_at: authorizedAt,
-          },
-        }),
-      ]);
-      expect(overridden.stderr).toContain(`owner override: codex gpt-6.3-astra low (authorized ${authorizedAt})`);
-      const conflict = runCouncil("--members", "astra", "--astra-runtime", "pi");
-      expect(conflict.status).toBe(1);
-      expect(childJson(conflict, "stderr").error).toBe("seat_runtime_unsupported");
-
       // Launch argv carries runtime, model, and effort from the override.
       const argvRun = spawnSync(
         process.execPath,
@@ -3040,15 +2744,6 @@ describe("rh seats overrides (#3641)", () => {
       const args = childJson(argvRun).argv as string[];
       expect(args.join(" ")).toContain("codex -m gpt-6.3-astra -c");
       expect(args.join(" ")).toContain('model_reasoning_effort="low"');
-
-      // Without an active override, council uses member catalog routing and prints no override metadata.
-      writeFileSync(configPath, JSON.stringify({ seats: seatsWithCouncil }));
-      const restored = runCouncil();
-      expect(restored.status, restored.stderr).toBe(0);
-      const restoredMember = childJson(restored).members[0];
-      expect(restoredMember).toMatchObject({ member: "fable", runtime: "claude", model: "fable" });
-      expect(restoredMember.ownerOverride).toBeUndefined();
-      expect(restored.stderr).toBe("");
     }));
   });
 });
@@ -3102,7 +2797,7 @@ describe("advisor seat migration, cross-host edit scope, pointer handoff, and br
     const orchBrief = buildSeatLaunch("orchestrator", DEFAULT_SEATS_CONFIG.orchestrator, "seats", []).brief;
     expect(orchBrief).toContain("`rh board read --parent <n> --json`");
     expect(orchBrief).toContain("pointer-only");
-    expect(orchBrief).toContain("take a standalone issue only after a council member from a different model family agrees (`rh seats council --issue <n> --members <member>`)");
+    expect(orchBrief).not.toContain("rh seats council");
   });
 });
 
@@ -3264,15 +2959,8 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
       expect(pool.seats.find(row => row.seat === seat)!.pool.filter(entry => entry.account === "chatgpt")
         .map(entry => [entry.runtime, entry.model])).toEqual([["codex", nativeAstra.model], ["pi", piAstra.model]]);
     }
-    expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: both })).toMatchObject(piAstra);
-    expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: both, astraRuntime: "codex" })).toMatchObject(nativeAstra);
-    expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: [codexOk, piUltraOnly] })).toMatchObject(nativeAstra);
-    expect(() => resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: [codexOk, piUltraOnly], astraRuntime: "pi" }))
-      .toThrow(expect.objectContaining({ code: "seat_provider_unavailable" }));
-    expect(resolveCouncilMemberSeat("astra", { ...DEFAULT_SEATS_CONFIG, council: { ...PI_COUNCIL, ...nativeAstra } }, {}, { probes: both }))
-      .toMatchObject(nativeAstra);
 
-    // Council preference does not affect the review routes.
+    // Review routes stay independent of council configuration.
     const allHosts = resolveDefaultSeats([claudeOk, codexOk, agyOk, piMagpieOnly], {
       enabledRuntimes: ["antigravity", "claude", "codex", "pi"],
     });

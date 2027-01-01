@@ -17,8 +17,7 @@ bridge inputs `task-goal.md` and `chatgpt-plan.md`.
 5. To resume, read the issue with all comments, the latest claim status and
    the PR. Continue from the next command that the latest status gives.
 
-The comment shapes are in
-`assets/skills/repo-harness-issue-flow/references/templates.md`.
+Record the claim status and handoff fields directly on the GitHub issue comment.
 
 ## Boundaries
 
