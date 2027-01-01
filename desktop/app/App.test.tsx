@@ -140,6 +140,9 @@ describe("workspace location round-trip and validation", () => {
       expect(workspaceHash(parsed)).toBe(`#${entry.id}`);
     }
 
+    expect(parseWorkspaceLocation("#pm")).toEqual({workspace:"pm",module:null,item:null});
+    expect(workspaceHash(parseWorkspaceLocation("#pm"))).toBe("#pm");
+    expect(parseWorkspaceLocation(`#pm/${REPO_ID}`)).toEqual(DEFAULT_LOCATION);
     expect(parseWorkspaceLocation("#tools")).toEqual({workspace:"tools",module:null,item:null});
     expect(workspaceHash(parseWorkspaceLocation("#tools"))).toBe("#tools");
     expect(parseWorkspaceLocation("#tools/unknown")).toEqual(DEFAULT_LOCATION);

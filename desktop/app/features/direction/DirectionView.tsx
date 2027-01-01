@@ -912,11 +912,18 @@ export function DirectionView(props: DirectionViewProps) {
   const page = signal<Page>("board");
   return <If when={props.origin}>
     {(origin)=><ProjectPmScope origin={origin()} repositoryId={props.repositoryId} ports={props.chatPorts}
-      render={pm=><DirectionProject origin={pm.origin} repositoryId={pm.repositoryId} pm={pm}
-        page={page} onPage={(next) => page.set(next)}
+      render={pm=><DirectionProjectView origin={pm.origin} repositoryId={pm.repositoryId} pm={pm}
+        page={page} onPage={next=>page.set(next)}
         refreshGeneration={props.refreshGeneration} read={props.read} readTree={props.readTree}
         entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan}/>}/>}
   </If>;
+}
+
+/** Shared scope consumer. The shell owns the controller across PM and Whiteboard navigation. */
+export function DirectionProjectView(props: DirectionViewProps & {readonly pm:ProjectPmConversation; readonly page:()=>Page; readonly onPage:(page:Page)=>void}) {
+  return <DirectionProject origin={props.origin} repositoryId={props.repositoryId} pm={props.pm}
+    refreshGeneration={props.refreshGeneration} read={props.read} readTree={props.readTree}
+    entry={props.entry} onEntry={props.onEntry} onPlan={props.onPlan} page={props.page} onPage={props.onPage} />;
 }
 
 function DirectionProject(props: DirectionViewProps & {readonly pm:ProjectPmConversation; readonly page: () => Page; readonly onPage: (page: Page) => void}) {

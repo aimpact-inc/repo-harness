@@ -7,7 +7,9 @@ import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWork
 import type { EntryPlan } from "../features/architecture/architecture-plan";
 import { BoardPage } from "../features/board/BoardPage";
 import { ConversationPage } from "../features/conversation/ConversationPage";
-import { DirectionView } from "../features/direction/DirectionView";
+import { DirectionProjectView } from "../features/direction/DirectionView";
+import { ProjectPmScope } from "../features/direction/PmChatScope";
+import { PmChatPanel } from "../features/direction/PmChat";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentWorkspace } from "../features/environment/EnvironmentWorkspace";
 import { toolTab, toolsLocation } from "../api/location";
@@ -37,6 +39,7 @@ export interface WorkspaceHostProps {
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
+  const directionPage = signal<"board" | "features">("board");
   const setupWorkspace = computed(() => workspace() === "environment" || workspace() === "tools");
   const setupLoader = createSnapshotLoader((sig) => fetchSetupSnapshot(props.origin!, sig));
 
@@ -200,25 +203,41 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
-      <If when={workspace() === "whiteboard" ? props.store.selectedRepoId() : null}>
-        {(repositoryId) => (
-          <View testID="whiteboard-page" class="flex-1 min-h-0 p-4">
-            <DirectionView
-              origin={props.origin}
-              repositoryId={repositoryId()}
-              refreshGeneration={props.store.refreshTick()}
-              entry={loc().item}
-              onEntry={(id) => props.store.navigate({ workspace: "whiteboard", module: null, item: id })}
-              onPlan={(next) => {
-                planned.set({ repositoryId: repositoryId(), plan: next });
-                props.store.navigate({ workspace: "architecture", module: null, item: null });
-              }}
-            />
-          </View>
-        )}
+      <If when={(workspace()==="whiteboard"||workspace()==="pm")&&props.origin?selectedRepository():null}>
+        {(repository) => <ProjectPmScope origin={props.origin!} repositoryId={repository().id}
+          render={pm=>{
+            const current=()=>workspace()==="whiteboard"&&props.origin===pm.origin&&selectedRepository()?.id===pm.repositoryId;
+            return <>
+              <If when={workspace()==="pm"}>
+                <View testID="project-pm-page" class="flex-1 min-h-0 p-4">
+                  <PmChatPanel chat={pm.chat} board={null} tree={null} selected={null}/>
+                </View>
+              </If>
+              <If when={workspace()==="whiteboard"}>
+                <View testID="whiteboard-page" class="flex-1 min-h-0 p-4">
+                  <DirectionProjectView origin={pm.origin} repositoryId={pm.repositoryId} pm={pm}
+                    page={directionPage} onPage={next=>directionPage.set(next)}
+                    refreshGeneration={props.store.refreshTick()} entry={loc().item}
+                    onEntry={id=>{if(current())props.store.navigate({workspace:"whiteboard",module:null,item:id});}}
+                    onPlan={next=>{if(current()){
+                      planned.set({repositoryId:pm.repositoryId,plan:next});
+                      props.store.navigate({workspace:"architecture",module:null,item:null});
+                    }}}
+                  />
+                </View>
+              </If>
+            </>;
+          }}/>}
       </If>
 
-      <If when={workspace() === "whiteboard" && noRepository()}>
+      <If when={workspace() === "pm" && !noRepository() && (!props.origin || !selectedRepository())}>
+        <View testID="project-pm-unavailable" class="flex-1">
+          <Empty><EmptyHeader><EmptyTitle>{t("pm.title")}</EmptyTitle>
+            <EmptyDescription>{t("pm.unread")}</EmptyDescription></EmptyHeader></Empty>
+        </View>
+      </If>
+
+      <If when={(workspace() === "whiteboard" || workspace() === "pm") && noRepository()}>
         <View testID="whiteboard-no-repository" class="flex-1">
           <Empty>
             <EmptyHeader>

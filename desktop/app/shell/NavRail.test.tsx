@@ -39,6 +39,7 @@ async function openShell(
   {
     repositories = REPOSITORIES as readonly object[], replies = {} as Readonly<Record<string, object>>, slow = "",
     activity = (): object => homeActivity(Date.now()), dock = [] as string[], shown = [] as Shown[], options = {} as OpenOptions,
+    nativeWrite = (_path:string,_body:string):{status:number;body:string}|null => null, nativeUuid="request",
   } = {},
 ): Promise<App> {
   const app = await open("../test-entries/ReadyShell.tsx", {
@@ -55,13 +56,14 @@ async function openShell(
     },
     modules: {
       "repo-harness-native": {
-        "OperatorHost.postWrite": () => {
+        "OperatorHost.postWrite": (path:string,body:string) => {
+          const custom=nativeWrite(path,body);if(custom)return custom;
           const reply = typeof home === "function" ? home() : home;
           return typeof reply === "string"
             ? { status: 503, body: JSON.stringify({ error: { code: reply, message: "private", next_action: "private" } }) }
             : { status: 200, body: JSON.stringify(reply) };
         },
-        "OperatorHost.randomUuid": "request",
+        "OperatorHost.randomUuid": nativeUuid,
         "OperatorHost.setDockBadge": (label: string) => { dock.push(label); },
       },
       nsh: {
@@ -331,7 +333,8 @@ describe("Sidebar", () => {
     expect(app.shows("id:rail-chat-t1")).toBe(false);
     const before = breadcrumb(app);
     await app.press(`id:${project(FIRST)}-toggle`);
-    await app.waitFor("id:rail-chat-t1");
+    await app.waitFor("id:rail-chat-t2");
+    expect(app.shows("id:rail-chat-t1")).toBe(false);
     expect(breadcrumb(app)).toEqual(before);
     expect(says(app, project(FIRST), zh("console.repo.waits", { count: 1 }))).toBe(false);
     // The other project stays open until the owner closes it.
@@ -339,7 +342,6 @@ describe("Sidebar", () => {
     await app.press(`id:${project(SECOND)}-toggle`);
     await app.waitUntil(() => !app.shows(`text:${zh("rail.chats.none")}`));
     const top = (address: string) => app.layout(`id:rail-chat-${address}`)!.y;
-    expect(top("t1")).toBeLessThan(top("t4"));
     expect(top("t4")).toBeLessThan(top("t2"));
     expect(says(app, "rail-chat-t4", zh("conversation.state.stuck"))).toBe(true);
     // Two seats on one issue show their terminals.
@@ -354,4 +356,54 @@ describe("Sidebar", () => {
     expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.chat")]);
     expect(app.accessibility("id:rail-chat-t4")?.selected).toBe(true);
   });
+  test("project name opens logical PM and shares the selected scope with Whiteboard; arrow only changes workers",async()=>{
+    const writes:{path:string;body:Record<string,unknown>}[]=[];
+    const grantCalls:string[]=[];
+    const app=await openShell(HOME_BOARD,{options:STILL_CLOCK,nativeUuid:"00000000-0000-4000-8000-000000000001",nativeWrite:(path,body)=>{
+      if(path.startsWith("/api/v1/conversation/"))grantCalls.push(path);
+      if(!path.includes("/pm-chat/"))return null;
+      const request=JSON.parse(body);writes.push({path,body:request});
+      if(path.endsWith("/read"))return {status:200,body:JSON.stringify({thread:{
+        repository_id:path.includes(FIRST)?"101":"202",pm_id:"pm",thread_id:"main",registered_workers:null,
+        entries:[],first_unresolved:null,blocked_by_other_identity:false,next_before_seq:null,
+        mailbox_route:{state:"logical_active",legacy_active:0,legacy_queued:0,legacy_acknowledged:0,legacy_slots:0,legacy_wakes:0,legacy_relaunches:0}
+      },approvals:[]})};
+      if(path.endsWith("/messages"))return {status:200,body:JSON.stringify({protocol:1,kind:"operator_pm_chat_accepted",turn_id:request.request_id})};
+      return {status:503,body:"{}"};
+    }});
+    await app.press(`id:rail-project-${FIRST}-pm`);
+    await app.waitFor("id:project-pm-page");
+    await app.waitUntil(()=>writes.some(row=>row.path.includes(FIRST)&&row.path.endsWith("/read")));
+    expect(writes[0]?.body).toEqual({include_approvals:true});
+    expect(app.shows("id:conversation-page")).toBe(false);
+    await app.type("id:pm-input","Draft A");
+    const reads=()=>writes.filter(row=>row.path.endsWith("/read")).length;
+    const before=reads();
+    await app.press("id:nav-item-whiteboard");
+    await app.waitFor("id:whiteboard-page");
+    await app.waitFor("id:pm-input");
+    expect(app.value("id:pm-input")).toBe("Draft A");
+    expect(reads()).toBe(before);
+    // Whiteboard collapses the rail by default; expand it before returning.
+    if(!app.shows(`id:rail-project-${FIRST}-pm`))await app.press("id:nav-rail-toggle");
+    await app.press(`id:rail-project-${FIRST}-pm`);
+    await app.waitFor("id:project-pm-page");
+    expect(app.value("id:pm-input")).toBe("Draft A");
+    expect(reads()).toBe(before);
+    await app.press(`id:rail-project-${FIRST}-toggle`);
+    expect(app.shows("id:project-pm-page")).toBe(true);
+    await app.press(`id:rail-project-${SECOND}-pm`);
+    await app.waitFor("id:project-pm-page");
+    await app.waitUntil(()=>writes.some(row=>row.path.includes(SECOND)&&row.path.endsWith("/read")));
+    expect(app.value("id:pm-input")).toBe("");
+    await app.press(`id:rail-project-${FIRST}-pm`);
+    await app.waitUntil(()=>app.value("id:pm-input")==="Draft A");
+    expect(writes.filter(row=>row.path.endsWith("/messages"))).toHaveLength(0);
+    await app.press("id:pm-send");
+    await app.waitUntil(()=>writes.some(row=>row.path.endsWith("/messages")));
+    expect(grantCalls).toEqual([]);
+    expect(writes.filter(row=>row.path.endsWith("/messages"))).toEqual([{path:`/api/v1/repositories/${FIRST}/pm-chat/messages`,
+      body:{request_id:"00000000-0000-4000-8000-000000000001",text:"Draft A",quotes:[]}}]);
+  });
+
 });
