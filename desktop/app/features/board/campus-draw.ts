@@ -62,9 +62,9 @@ export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: 
     poly(right, [x, y + r - h], [x + 2 * r, y - h], [x + 2 * r, y], [x, y + r]);
     tile(x, y - h, r, top);
   }
-  function sprite(name: FactoryArtName, x: number, foot: number) {
+  function sprite(name: FactoryArtName, x: number, foot: number, size = 1) {
     const art = FACTORY_ART[name];
-    const step = Math.max(1, Math.round(density * scale)) / density;
+    const step = Math.max(1, Math.round(density * scale * size)) / density;
     const left = Math.round((tx + x * scale - (art.width * step) / 2) * density) / density;
     const top = Math.round((ty + foot * scale - art.height * step) * density) / density;
     cx.save();
@@ -228,14 +228,15 @@ export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: 
     block(x + 2, y - r + 8, 7, 12, c.warm, c.red, c.wall);
     rect(c.ink, x - 6, y - r - 18, 16, 12);
     rect(c.green, x - 4, y - r - 16, 12, 8);
-    if (!jobs.length && agent) sprite(agent.art, x, y + 14);
+    if (!jobs.length && agent) sprite(agent.art, x, y + 14, 1.5);
     const side = Math.ceil(Math.sqrt(jobs.length));
+    const solo = jobs.length === 1;
     jobs.forEach(({ repo, card }, j) => {
       const u = (Math.floor(j / side) - (side - 1) / 2) * 27,
         v = ((j % side) - (side - 1) / 2) * 27;
       const px = x + u - v,
         py = y + (u + v) / 2 + 6;
-      tile(px, py - 10, 13, repo.color);
+      tile(px, py - 10, solo ? 17 : 13, repo.color);
       if (card.blocked) sprite("bug", px, py);
       else if (agent) {
         const art =
@@ -244,10 +245,10 @@ export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: 
             : agent.art === "cat" && card.stage === "review"
               ? "catReview"
               : agent.art;
-        sprite(art, px + 4, py - (still ? 0 : ((tick + j) % 2) * 2));
+        sprite(art, px + (solo ? 8 : 4), py - (still ? 0 : ((tick + j) % 2) * 2), solo ? 1.5 : 1);
       }
-      crate(px - 11, py + 4, repo.color);
-      hit(px, py - 8, 18, repo.id, card.pull_request);
+      crate(px - (solo ? 19 : 11), py + 4, repo.color);
+      hit(px, py - (solo ? 16 : 8), solo ? 29 : 18, repo.id, card.pull_request);
     });
     plate(
       (name === "cat" ? "Antigravity" : (agent?.name ?? labels.other)) + (jobs.length ? " · " + jobs.length : ""),
