@@ -36,7 +36,7 @@ test('registered project declarations are isolated and omit skill content, MCP c
     const ar = readRoute(f.env,projectToolsPath(repoHarnessRepoIdFor(a)));
     const br = readRoute(f.env,projectToolsPath(repoHarnessRepoIdFor(b)));
     expect(ar.status).toBe(200); expect(br.status).toBe(200);
-    expect(decodeProjectTools(JSON.parse(ar.text))).toEqual({protocol:1,kind:'project_tool_declarations',repository_id:repoHarnessRepoIdFor(a),claude_skill_folders:['alpha'],claude_mcp:[{id:'alpha',hostname:null},{id:'docs',hostname:'docs.example.com'},{id:'private',hostname:null}],codex_skill_folders:null,codex_mcp:null});
+    expect(decodeProjectTools(JSON.parse(ar.text))).toEqual({protocol:1,kind:'project_tool_declarations',repository_id:repoHarnessRepoIdFor(a),claude_skill_folders:['alpha'],claude_mcp:[{id:'alpha',hostname:null},{id:'docs',hostname:'docs.example.com'},{id:'private',hostname:null}],agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null});
     expect(decodeProjectTools(JSON.parse(br.text))).toMatchObject({repository_id:repoHarnessRepoIdFor(b),claude_skill_folders:['beta'],claude_mcp:[]});
     for (const forbidden of [secret,privatePath,root,'private.example.com','Authorization','/mcp?']) expect(ar.text).not.toContain(forbidden);
     expect(readFileSync(join(a,'.mcp.json'),'utf8')).toBe(text);
@@ -50,12 +50,12 @@ test('registered project declarations are isolated and omit skill content, MCP c
 test('missing, malformed, ambiguous or oversize sources remain independently unknown; valid empty differs', () => {
   const root = mkdtempSync(join(tmpdir(),'rh-project-tools-'));
   try {
-    expect(readProjectToolDeclarations(root)).toEqual({claude_skill_folders:null,claude_mcp:null,codex_skill_folders:null,codex_mcp:null});
+    expect(readProjectToolDeclarations(root)).toEqual({claude_skill_folders:null,claude_mcp:null,agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null});
     mkdirSync(join(root,'.claude','skills'),{recursive:true}); writeFileSync(join(root,'.mcp.json'),'{}');
-    expect(readProjectToolDeclarations(root)).toEqual({claude_skill_folders:[],claude_mcp:[],codex_skill_folders:null,codex_mcp:null});
+    expect(readProjectToolDeclarations(root)).toEqual({claude_skill_folders:[],claude_mcp:[],agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null});
     for (const invalid of ['{"mcpServers":{},"mcpServers":{}}', JSON.stringify({mcpServers:{a:{type:'stdio',url:'https://example.com'}}}),JSON.stringify({mcpServers:{a:{command:'echo',url:'https://example.com'}}}),JSON.stringify({mcpServers:{[secret]:{command:'echo'}}}),JSON.stringify({mcpServers:{a:{url:'https://example.com',headers:{Authorization:false}}}})]) {
       writeFileSync(join(root,'.mcp.json'),invalid);
-      expect(readProjectToolDeclarations(root)).toEqual({claude_skill_folders:[],claude_mcp:null,codex_skill_folders:null,codex_mcp:null});
+      expect(readProjectToolDeclarations(root)).toEqual({claude_skill_folders:[],claude_mcp:null,agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null});
     }
     writeFileSync(join(root,'.mcp.json'),Buffer.alloc(1024*1024+1,32)); expect(readProjectToolDeclarations(root).claude_mcp).toBeNull();
     setup(root,secret); expect(readProjectToolDeclarations(root).claude_skill_folders).toBeNull();
@@ -68,7 +68,7 @@ test.skipIf(process.platform==='win32')('links in either project source are unkn
     const repo=join(root,'repo'), other=join(root,'outside');
     setup(other,'foreign'); mkdirSync(repo); writeFileSync(join(other,'.mcp.json'),'{}');
     symlinkSync(join(other,'.claude'),join(repo,'.claude'),'dir'); symlinkSync(join(other,'.mcp.json'),join(repo,'.mcp.json'));
-    expect(readProjectToolDeclarations(repo)).toEqual({claude_skill_folders:null,claude_mcp:null,codex_skill_folders:null,codex_mcp:null});
+    expect(readProjectToolDeclarations(repo)).toEqual({claude_skill_folders:null,claude_mcp:null,agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null});
     rmSync(join(repo,'.claude')); mkdirSync(join(repo,'.claude','skills'),{recursive:true});
     symlinkSync(join(other,'.claude','skills','foreign'),join(repo,'.claude','skills','foreign'),'dir');
     expect(readProjectToolDeclarations(repo).claude_skill_folders).toBeNull();
@@ -76,9 +76,9 @@ test.skipIf(process.platform==='win32')('links in either project source are unkn
 });
 
 test('closed public decoder refuses private fields, URLs, unsafe names and duplicate identities', () => {
-  const valid = {protocol:1 as const,kind:'project_tool_declarations' as const,repository_id:'repo_fixture',claude_skill_folders:['skill'],claude_mcp:[{id:'doc',hostname:'docs.example.com'}],codex_skill_folders:null,codex_mcp:null};
+  const valid = {protocol:1 as const,kind:'project_tool_declarations' as const,repository_id:'repo_fixture',claude_skill_folders:['skill'],claude_mcp:[{id:'doc',hostname:'docs.example.com'}],agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null};
   expect(decodeProjectTools(valid)).toEqual(valid);
-  for (const invalid of [{...valid,root:privatePath},{...valid,claude_skill_folders:[secret]},{...valid,claude_skill_folders:['skill','skill']},{...valid,claude_mcp:[{id:'doc',hostname:'https://docs.example.com/mcp'}]},{...valid,claude_mcp:[{id:'doc',hostname:null,headers:{Authorization:secret}}]},{...valid,codex_skill_folders:[secret]},{...valid,codex_skill_folders:['same','same']},{...valid,codex_mcp:[{id:'doc',hostname:'https://codex.example.com/mcp'}]},{...valid,codex_mcp:[{id:'doc',hostname:null,headers:{Authorization:secret}}]}]) expect(()=>decodeProjectTools(invalid)).toThrow();
+  for (const invalid of [{...valid,root:privatePath},{...valid,claude_skill_folders:[secret]},{...valid,claude_skill_folders:['skill','skill']},{...valid,claude_mcp:[{id:'doc',hostname:'https://docs.example.com/mcp'}]},{...valid,claude_mcp:[{id:'doc',hostname:null,headers:{Authorization:secret}}]},{...valid,agent_skill_folders:[secret]},{...valid,agent_skill_folders:['same','same']},{...valid,codex_mcp:[{id:'doc',hostname:'https://codex.example.com/mcp'}]},{...valid,codex_mcp:[{id:'doc',hostname:null,headers:{Authorization:secret}}]}]) expect(()=>decodeProjectTools(invalid)).toThrow();
 });
 
 
@@ -100,7 +100,7 @@ test.skipIf(process.platform==='win32')('detected replacement of a skill source 
       }
       return directory;
     });
-    expect(readProjectToolDeclarations(repo)).toEqual({claude_skill_folders:null,claude_mcp:[],codex_skill_folders:null,codex_mcp:null});
+    expect(readProjectToolDeclarations(repo)).toEqual({claude_skill_folders:null,claude_mcp:[],agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null});
     expect(replaced).toBe(true);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
@@ -122,7 +122,7 @@ test.skipIf(process.platform==='win32')('detected project root replacement durin
       }
       return openFile(path,flags,mode);
     });
-    expect(readProjectToolDeclarations(repo)).toEqual({claude_skill_folders:null,claude_mcp:null,codex_skill_folders:null,codex_mcp:null});
+    expect(readProjectToolDeclarations(repo)).toEqual({claude_skill_folders:null,claude_mcp:null,agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null});
     expect(replaced).toBe(true);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
@@ -145,8 +145,8 @@ test('Codex project declaration sources use only .agents/skills and .codex/confi
     writeFileSync(join(a,'.codex','config.toml'),config); writeFileSync(join(b,'.codex','config.toml'),'[mcp_servers]\n');
     const ar = readRoute(f.env,projectToolsPath(repoHarnessRepoIdFor(a))), br = readRoute(f.env,projectToolsPath(repoHarnessRepoIdFor(b)));
     expect(ar.status).toBe(200); expect(br.status).toBe(200);
-    expect(decodeProjectTools(JSON.parse(ar.text))).toMatchObject({repository_id:repoHarnessRepoIdFor(a),claude_skill_folders:null,claude_mcp:null,codex_skill_folders:['codex-a'],codex_mcp:[{id:'alpha',hostname:null},{id:'docs',hostname:'codex.example.com'},{id:'private',hostname:null}]});
-    expect(decodeProjectTools(JSON.parse(br.text))).toMatchObject({repository_id:repoHarnessRepoIdFor(b),codex_skill_folders:[],codex_mcp:[]});
+    expect(decodeProjectTools(JSON.parse(ar.text))).toMatchObject({repository_id:repoHarnessRepoIdFor(a),claude_skill_folders:null,claude_mcp:null,agent_skill_folders:['codex-a'],codex_mcp:[{id:'alpha',hostname:null},{id:'docs',hostname:'codex.example.com'},{id:'private',hostname:null}]});
+    expect(decodeProjectTools(JSON.parse(br.text))).toMatchObject({repository_id:repoHarnessRepoIdFor(b),agent_skill_folders:[],codex_mcp:[]});
     for(const forbidden of [secret,privatePath,root,'private.example.com','Authorization','/mcp?','wrong-root']) expect(ar.text).not.toContain(forbidden);
     expect(readFileSync(join(a,'.codex','config.toml'),'utf8')).toBe(config);
   } finally { rmSync(root,{recursive:true,force:true}); }
@@ -156,14 +156,14 @@ test('missing, malformed, duplicate or oversize Codex source stays unknown indep
   const root = mkdtempSync(join(tmpdir(),'rh-project-codex-tools-'));
   try {
     setup(root,'claude-skill'); writeFileSync(join(root,'.mcp.json'),'{}');
-    expect(readProjectToolDeclarations(root)).toMatchObject({claude_skill_folders:['claude-skill'],claude_mcp:[],codex_skill_folders:null,codex_mcp:null});
+    expect(readProjectToolDeclarations(root)).toMatchObject({claude_skill_folders:['claude-skill'],claude_mcp:[],agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null});
     mkdirSync(join(root,'.codex')); mkdirSync(join(root,'.agents','skills'),{recursive:true});
     for(const invalid of ['[mcp_servers.a]\ncommand = "fixture"\nurl = "https://example.com"', '[mcp_servers.a]\ncommand = "x"\n[mcp_servers.a]\ncommand = "y"','[mcp_servers.a]\nurl = "not-a-url"', `[mcp_servers."${secret}"]\ncommand = "fixture"`]) {
       writeFileSync(join(root,'.codex','config.toml'),invalid);
-      expect(readProjectToolDeclarations(root)).toMatchObject({claude_skill_folders:['claude-skill'],claude_mcp:[],codex_skill_folders:[],codex_mcp:null});
+      expect(readProjectToolDeclarations(root)).toMatchObject({claude_skill_folders:['claude-skill'],claude_mcp:[],agent_skill_folders:[],codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null});
     }
     writeFileSync(join(root,'.codex','config.toml'),Buffer.alloc(1024*1024+1,32)); expect(readProjectToolDeclarations(root).codex_mcp).toBeNull();
-    setupCodexSkill(root,secret); expect(readProjectToolDeclarations(root).codex_skill_folders).toBeNull();
+    setupCodexSkill(root,secret); expect(readProjectToolDeclarations(root).agent_skill_folders).toBeNull();
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
@@ -175,10 +175,10 @@ test.skipIf(process.platform==='win32')('Codex source links and detected .codex 
     setupCodexSkill(repo,'valid'); setupCodexSkill(other,'outside'); mkdirSync(join(other,'.codex')); mkdirSync(join(replacement,'.codex'),{recursive:true});
     writeFileSync(join(other,'.codex','config.toml'),'{}'); writeFileSync(join(replacement,'.codex','config.toml'),'[mcp_servers.foreign]\nurl="https://foreign.example.com"');
     symlinkSync(join(other,'.codex'),join(repo,'.codex'),'dir');
-    expect(readProjectToolDeclarations(repo)).toMatchObject({codex_skill_folders:['valid'],codex_mcp:null});
+    expect(readProjectToolDeclarations(repo)).toMatchObject({agent_skill_folders:['valid'],codex_mcp:null,pi_skill_folders:null,pi_mcp:null,antigravity_mcp:null});
     rmSync(join(repo,'.codex')); mkdirSync(join(repo,'.codex')); writeFileSync(join(repo,'.codex','config.toml'),'[mcp_servers]');
     symlinkSync(join(other,'.agents','skills','outside'),join(repo,'.agents','skills','outside'),'dir');
-    expect(readProjectToolDeclarations(repo)).toMatchObject({codex_skill_folders:null,codex_mcp:[]});
+    expect(readProjectToolDeclarations(repo)).toMatchObject({agent_skill_folders:null,codex_mcp:[]});
     let replaced = false;
     using mock = spyOn(fs,'openSync').mockImplementation((path,flags,mode) => {
       if(path === join(repo,'.codex','config.toml') && !replaced) {
@@ -190,4 +190,90 @@ test.skipIf(process.platform==='win32')('Codex source links and detected .codex 
     });
     expect(readProjectToolDeclarations(repo).codex_mcp).toBeNull(); expect(replaced).toBe(true);
   } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+function setupPiSkill(repo:string,name:string) {
+  const folder = join(repo,'.pi','skills',name);
+  mkdirSync(folder,{recursive:true}); writeFileSync(join(folder,'SKILL.md'),secret);
+}
+function piConfig(repo:string, servers:Record<string,unknown>) {
+  mkdirSync(join(repo,'.pi'),{recursive:true}); writeFileSync(join(repo,'.pi','mcp.json'),JSON.stringify({mcpServers:servers}));
+}
+function agyConfig(repo:string, servers:Record<string,unknown>) {
+  mkdirSync(join(repo,'.agents'),{recursive:true}); writeFileSync(join(repo,'.agents','mcp_config.json'),JSON.stringify({mcpServers:servers}));
+}
+
+test('Pi definitions and user-level overrides stay distinct, AGY metadata shares one .agents skill observation', () => {
+  const root = mkdtempSync(join(tmpdir(),'rh-project-pi-agy-'));
+  const openDirectory = fs.opendirSync, openFile = fs.openSync;
+  try {
+    const f = registeredReposFixture(root), a = join(root,'a'), b = join(root,'b');
+    setupPiSkill(a,'pi-only'); setupCodexSkill(a,'shared-agent');
+    piConfig(a,{base:{enabled:false,exposure:'codemode-deferred',toolExposure:{'*':'hidden'}},local:{command:privatePath,args:[secret],env:{TOKEN:secret}},remote:{url:`https://pi-project.example.com/hidden?token=${secret}`,headers:{Authorization:secret}}});
+    agyConfig(a,{local:{command:privatePath,args:[secret],env:{TOKEN:secret}},remote:{serverUrl:`https://agy-project.example.com/hidden?token=${secret}`,headers:{Authorization:secret}}});
+    mkdirSync(join(b,'.pi','skills'),{recursive:true}); mkdirSync(join(b,'.agents','skills'),{recursive:true}); piConfig(b,{}); agyConfig(b,{});
+    writeRegistry(f,[a,b]);
+    // Even an existing user-level definition cannot be read to supply an override's base/host.
+    const global = join(f.env.HOME!,'.pi','agent','mcp.json'); mkdirSync(join(f.env.HOME!,'.pi','agent'),{recursive:true});
+    writeFileSync(global,JSON.stringify({mcpServers:{base:{url:'https://never-read.example.com',headers:{Authorization:secret}}}}));
+    let sharedScans = 0, userReads = 0;
+    using directories = spyOn(fs,'opendirSync').mockImplementation((path,options)=>{
+      if(path === join(a,'.agents','skills')) sharedScans++;
+      return openDirectory(path,options);
+    });
+    using files = spyOn(fs,'openSync').mockImplementation((path,flags,mode)=>{
+      if(path === global) userReads++;
+      return openFile(path,flags,mode);
+    });
+    const ar=readRoute(f.env,projectToolsPath(repoHarnessRepoIdFor(a))), br=readRoute(f.env,projectToolsPath(repoHarnessRepoIdFor(b)));
+    expect(ar.status).toBe(200); expect(br.status).toBe(200);
+    expect(decodeProjectTools(JSON.parse(ar.text))).toMatchObject({agent_skill_folders:['shared-agent'],pi_skill_folders:['pi-only'],pi_mcp:[{id:'base',kind:'override',hostname:null},{id:'local',kind:'definition',hostname:null},{id:'remote',kind:'definition',hostname:'pi-project.example.com'}],antigravity_mcp:[{id:'local',hostname:null},{id:'remote',hostname:'agy-project.example.com'}]});
+    expect(decodeProjectTools(JSON.parse(br.text))).toMatchObject({agent_skill_folders:[],pi_skill_folders:[],pi_mcp:[],antigravity_mcp:[]});
+    expect(sharedScans).toBe(1); expect(userReads).toBe(0);
+    for(const forbidden of [secret,privatePath,root,'never-read.example.com','Authorization','/hidden?','toolExposure']) expect(ar.text).not.toContain(forbidden);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('Pi invalid override, namespace collision or project auth and malformed AGY config remain independently unknown', () => {
+  const root=mkdtempSync(join(tmpdir(),'rh-project-pi-agy-'));
+  try {
+    agyConfig(root,{});
+    for (const invalid of [{base:{enabled:'no'}},{base:{exposure:'made-up'}},{base:{toolExposure:{'*':true}}},{base:{env:{KEY:secret}}},{base:{type:'http'}},{'a-b':{enabled:false},a_b:{command:'fixture'}},{server:{url:'https://example.com/mcp',auth:{provider:'fixture'}}}]) {
+      piConfig(root,invalid); expect(readProjectToolDeclarations(root)).toMatchObject({pi_mcp:null,antigravity_mcp:[]});
+    }
+    piConfig(root,{base:{enabled:false}});
+    for (const invalid of [{a:{serverUrl:'https://example.com',url:'https://other.example.com'}},{a:{command:'fixture',serverUrl:'https://example.com'}},{a:{serverUrl:'https://example.com',headers:{Authorization:false}}},{[secret]:{command:'fixture'}}]) {
+      agyConfig(root,invalid); expect(readProjectToolDeclarations(root)).toMatchObject({pi_mcp:[{id:'base',kind:'override',hostname:null}],antigravity_mcp:null});
+    }
+    writeFileSync(join(root,'.pi','mcp.json'),' {"mcpServers":{},"mcpServers":{}} '); expect(readProjectToolDeclarations(root).pi_mcp).toBeNull();
+    writeFileSync(join(root,'.agents','mcp_config.json'),Buffer.alloc(1024*1024+1,32)); expect(readProjectToolDeclarations(root).antigravity_mcp).toBeNull();
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test.skipIf(process.platform==='win32')('Pi and AGY standard project readers reject linked source and detected directory drift', () => {
+  const root=mkdtempSync(join(tmpdir(),'rh-project-pi-agy-drift-'));
+  const openFile=fs.openSync;
+  try {
+    const repo=join(root,'repo'), other=join(root,'other'), replacement=join(root,'replacement');
+    setupPiSkill(other,'foreign'); piConfig(other,{foreign:{url:'https://foreign.example.com'}}); mkdirSync(repo);
+    symlinkSync(join(other,'.pi'),join(repo,'.pi'),'dir');
+    expect(readProjectToolDeclarations(repo)).toMatchObject({pi_skill_folders:null,pi_mcp:null});
+    rmSync(join(repo,'.pi')); setupPiSkill(repo,'pi-skill'); piConfig(repo,{}); agyConfig(repo,{}); agyConfig(replacement,{foreign:{url:'https://foreign.example.com'}});
+    symlinkSync(join(other,'.pi','skills'),join(repo,'.agents','skills'),'dir');
+    expect(readProjectToolDeclarations(repo)).toMatchObject({agent_skill_folders:null,pi_mcp:[],antigravity_mcp:[]});
+    let replaced=false;
+    using mock = spyOn(fs,'openSync').mockImplementation((path,flags,mode)=>{
+      if(path === join(repo,'.agents','mcp_config.json') && !replaced) {
+        replaced=true; renameSync(join(repo,'.agents'),join(root,'retired-agents')); renameSync(join(replacement,'.agents'),join(repo,'.agents'));
+      }
+      return openFile(path,flags,mode);
+    });
+    expect(readProjectToolDeclarations(repo)).toMatchObject({pi_skill_folders:['pi-skill'],pi_mcp:[],agent_skill_folders:null,antigravity_mcp:null}); expect(replaced).toBe(true);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test('Pi override public projection cannot claim an endpoint, namespace collision, private fields or unrecognized kind',()=>{
+  const valid={protocol:1 as const,kind:'project_tool_declarations' as const,repository_id:'repo_fixture',claude_skill_folders:null,claude_mcp:null,agent_skill_folders:null,codex_mcp:null,pi_skill_folders:null,pi_mcp:[{id:'base',kind:'override' as const,hostname:null}],antigravity_mcp:null};
+  expect(decodeProjectTools(valid)).toEqual(valid);
+  for(const malformed of [[{id:'base',kind:'override',hostname:'example.com'}],[{id:'base',kind:'mystery',hostname:null}],[{id:'base',kind:'override',hostname:null,enabled:false}],[{id:'a-b',kind:'override',hostname:null},{id:'a_b',kind:'definition',hostname:null}],[{id:'base',kind:'definition',hostname:'https://example.com'}]]) expect(()=>decodeProjectTools({...valid,pi_mcp:malformed})).toThrow();
 });
