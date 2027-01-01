@@ -1110,9 +1110,10 @@ export class MailboxStore {
           if (!isRecord(payload)) continue;
           try { typedQuotes = canonicalize(decodePmChatMessage(payload).quotes); } catch { continue; }
         }
+        const {brain_fallback: _operationalFallback, ...retained} = settlement;
         const changes = this.db.query<null, [string | null, string | null, string, string, number]>(`UPDATE pm_inputs SET payload=?,retired_typed_quotes_json=?,
           settlement_json=?,retired_settlement_sha256=? WHERE seq=? AND retired_settlement_sha256 IS NULL`)
-          .run(typedQuotes === null ? row.payload : null, typedQuotes, canonicalize({ ...settlement, reply: null, retired_at: now }),
+          .run(typedQuotes === null ? row.payload : null, typedQuotes, canonicalize({ ...retained, reply: null, retired_at: now }),
             sha256Prefixed(row.settlement_json), row.seq).changes;
         retired += changes;
       }

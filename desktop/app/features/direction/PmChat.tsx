@@ -97,8 +97,10 @@ function SettlementEvidence(props: { readonly receipt: PmInputReceipt }) {
   const result = () => props.receipt.settlement;
   const completed = () => { const own = result(); return own?.state === "completed" ? own : null; };
   const pending = () => { const own = result(); return own?.state === "unknown" ? own.pending ?? null : null; };
+  const fallback = () => { const own = result(); return own && "brain_fallback" in own ? own.brain_fallback : undefined; };
   return (
     <View class="gap-1">
+      <If when={fallback()}>{(fallback)=><Text testID="pm-brain-fallback" class="text-xs text-muted-foreground">{t("pm.thread.brainFallback",{from:`${fallback().from.harness}/${fallback().from.model}`,to:`${fallback().to.harness}/${fallback().to.model}`})}</Text>}</If>
       <If when={completed()}>
         {(own) => (
           <View class="gap-2">

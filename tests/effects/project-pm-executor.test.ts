@@ -36,9 +36,10 @@ const repo = 'https://github.com/example/pm';
 const input = { edits: [{ old_text: 'The mailbox queues notices.', new_text: 'The mailbox keeps notices.' }], why: 'Owner requested change.', decided_by: 'owner', affects: 'nothing' };
 const nativeDone: PiPmBrainResult = { outcome: 'completed', cleanup: 'confirmed', reply: 'Done.', reason: 'native_settled' };
 const nativeUnavailable: PiPmBrainResult = { outcome: 'not_submitted', cleanup: 'confirmed', reply: '', reason: 'pi_unavailable' };
+const fixtureFallback={from:{harness:'claude',model:'unsupported'},to:{harness:'pi',model:'fixture/first'},reason:'fixture_oar_unavailable'};
 const signal = () => new AbortController().signal;
 
-async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false) {
+async function fixture(noteMode = false, workMode = false, mailMode = false, goalMode = false, questionBoundary?:'ordinary'|'release', continuationMode=false,preferredPi=false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-project-pm-')));
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -65,7 +66,7 @@ async function fixture(noteMode = false, workMode = false, mailMode = false, goa
     const dir = join(repoHarnessHome(env), 'repos', key);
     mkdirSync(dir, { recursive: true });
     const pm = { repository_database_id: 101, repository: 'example/pm', pm_id: 'pm', bot_id: null,
-      brains: [{ harness: 'claude', model: 'unsupported' }, { harness: 'pi', model: 'fixture/first' }, { harness: 'pi', model: 'fixture/second' }] };
+      brains: [...(preferredPi?[]:[{harness:'claude',model:'unsupported'}]), { harness: 'pi', model: 'fixture/first' }, { harness: 'pi', model: 'fixture/second' }] };
     const config = join(dir, 'config.json');
     writeFileSync(config, JSON.stringify({ pm }));
     env.REPO_HARNESS_GH_BIN = join(home, 'gh');
@@ -206,7 +207,7 @@ test.skipIf(process.platform === 'win32')('actual one-project source readers, fr
       return nativeDone;
     })(f.row, signal(), f.registration);
     const ref = `${repo}/issues/41#issuecomment-1`;
-    expect(result).toEqual({ state: 'completed', reply: 'Done.', cleanup: 'confirmed', effects: { kind: 'resolved', references: [ref] }, distillation: { kind: 'verified', references: [ref] } });
+    expect(result).toEqual({ state: 'completed', reply: 'Done.', cleanup: 'confirmed', effects: { kind: 'resolved', references: [ref] }, distillation: { kind: 'verified', references: [ref] },brain_fallback:fixtureFallback });
     expect(f.world.body).toContain('The mailbox keeps notices.');
   } finally { f.close(); }
 });
@@ -250,7 +251,7 @@ test.skipIf(process.platform === 'win32')('confirmed cleanup and actual source w
     })(f.row, signal(), f.registration);
     const ref = `${repo}/issues/41#issuecomment-1`;
     expect(result).toEqual({ state: 'unknown', reason: 'distillation_pending', cleanup: 'confirmed',
-      pending: { reply: 'Done.', effects: { kind: 'resolved', references: [ref] }, distillation_refs: [ref] } });
+      pending: { reply: 'Done.', effects: { kind: 'resolved', references: [ref] }, distillation_refs: [ref] },brain_fallback:fixtureFallback });
     expect(result.state).toBe('unknown');
     if (result.state !== 'unknown') throw new Error('pending expected');
     expect(f.store.settlePmInput(f.row, f.row.request_id, f.row.attempt_id!, result)).toBe(true);
@@ -270,7 +271,7 @@ test.skipIf(process.platform === 'win32')('ordered eligible fallback only after 
       expect(await call(brain, 'record_distillation', { kind: 'no_change', references: [] })).toContain('Recorded');
       return nativeDone;
     });
-    expect(await exec(f.row, signal(), f.registration)).toMatchObject({ state: 'completed', distillation: { kind: 'no_change' }, effects: { kind: 'none' } });
+    expect(await exec(f.row, signal(), f.registration)).toMatchObject({ state: 'completed', distillation: { kind: 'no_change' }, effects: { kind: 'none' },brain_fallback:{...fixtureFallback,to:{harness:'pi',model:'fixture/second'}} });
     expect(tried).toEqual(['fixture/first', 'fixture/second']);
   } finally { f.close(); }
   const unavailableFixture = await fixture();
@@ -279,6 +280,17 @@ test.skipIf(process.platform === 'win32')('ordered eligible fallback only after 
     expect(unavailable).toMatchObject({ state: 'deferred', reason: 'brain_unavailable', cleanup: 'confirmed' });
     expect(unavailable.state === 'deferred' && Date.parse(unavailable.retry_at) > Date.now()).toBe(true);
   } finally { unavailableFixture.close(); }
+});
+
+test.skipIf(process.platform === 'win32')('a successful configured preferred Brain records no fallback',async()=>{
+  const f=await fixture(false,false,false,false,undefined,false,true);
+  try{
+    const result=await f.executor(async brain=>{
+      expect(brain.model).toBe('fixture/first');expect(brain.before_submit?.()).toBe(true);
+      expect(await call(brain,'record_distillation',{kind:'no_change',references:[]})).toContain('Recorded');return nativeDone;
+    })(f.row,signal(),f.registration);
+    expect(result).toEqual({state:'completed',reply:'Done.',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'}});
+  }finally{f.close();}
 });
 
 test.skipIf(process.platform === 'win32')('unknown possible submission never falls back, and changed configuration refuses RH action scope before submit', async () => {
@@ -311,7 +323,7 @@ test.skipIf(process.platform === 'win32')('lack of explicit extraction is pendin
   try {
     const result = await f.executor(async brain => { expect(brain.before_submit?.()).toBe(true); return nativeDone; })(f.row, signal(), f.registration);
     expect(result).toEqual({ state: 'unknown', reason: 'distillation_pending', cleanup: 'confirmed',
-      pending: { reply: 'Done.', effects: { kind: 'none' }, distillation_refs: [] } });
+      pending: { reply: 'Done.', effects: { kind: 'none' }, distillation_refs: [] },brain_fallback:fixtureFallback });
   } finally { f.close(); }
 });
 
@@ -325,7 +337,7 @@ test.skipIf(process.platform === 'win32')('a refused canonical write cannot be c
       return nativeDone;
     })(f.row, signal(), f.registration);
     expect(result).toEqual({ state: 'unknown', reason: 'distillation_pending', cleanup: 'confirmed',
-      pending: { reply: 'Done.', effects: { kind: 'none' }, distillation_refs: [] } });
+      pending: { reply: 'Done.', effects: { kind: 'none' }, distillation_refs: [] },brain_fallback:fixtureFallback });
     expect(f.world.comments).toHaveLength(0);
   } finally { f.close(); }
 });
@@ -648,6 +660,6 @@ test.skipIf(process.platform==='win32')('PM own exact-head merge judgment record
       expect(u.world.commands).toEqual([]);
       return nativeDone;
     })(u.row,signal(),u.registration);
-    expect(result).toMatchObject({state:'unknown'});
+    expect(result).toEqual({state:'unknown',reason:'project_effect_unknown',cleanup:'confirmed',brain_fallback:fixtureFallback});
   }finally{u.close();}
 });

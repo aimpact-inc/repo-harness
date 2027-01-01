@@ -243,6 +243,8 @@ test('a dispatch goes through rh with one issue number, and the instruction is o
   expect(h.world.argv).toEqual([[...plan, '--dry-run'], [...plan, '--dry-run'], [...plan, '--json']]);
   expect(h.comments(5)).toHaveLength(1);
   expect(h.comments(5)[0]).toStartWith('repo-harness issue claim\nStatus: active\nRole: coordinator\n');
+  expect(h.comments(5)[0]).toContain('Agent: project-pm, logical Bot (PM chat (rh app))');
+  expect(h.comments(5)[0]).not.toContain('Agent: claude, session');
   const instruction = `**Instruction from the PM**\n\nGoal: Keep a thought for later. ([source](${REPO}/issues/41))\n\nLimits:\n- P2: only the PM writes. ([source](${source}))\n\nDone when:\n- A pinned note is on the page after a restart. ([source](${source}))\n\nModules:\n- desktop.direction`;
   expect(h.comments(7)).toEqual([instruction]);
   expect(actions).toEqual([{ kind: 'dispatched', number: 7, url: `${REPO}/issues/7#issuecomment-71`, text: instruction, parent: 5, issues: [] }]);

@@ -1,7 +1,7 @@
 import { sha256Prefixed } from "@rh/core/evidence/sha256";
 import { matchesPmApprovalTarget, type PmApprovalReceipt } from "@rh/core/board/pm-native-approval";
 import type { Signal } from "nsh";
-import { matchesPmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmThreadEntry, type PmThreadView, type PmMailboxRouteStatus } from "@rh/core/board/pm-input-result";
+import { matchesPmStopTarget, type PmInputReceipt, type PmInputSettlement, type PmBrainFallback, type PmThreadEntry, type PmThreadView, type PmMailboxRouteStatus } from "@rh/core/board/pm-input-result";
 import { PM_CHAT_ACCEPTED_KIND, PM_CHAT_PROTOCOL, WHITEBOARD_GOAL_KIND } from "@rh/core/operator/pm-chat";
 import { readBoardText } from "@rh/core/operator/whiteboard";
 import { pinNote } from "@rh/core/operator/whiteboard-edit";
@@ -31,9 +31,9 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
       blocked_by_other_identity: false, next_before_seq: available.length > entries.length ? entries[0]!.receipt.seq : null };
   };
   const accepted = (requestId: string) => ({ state: "ok" as const, value: { protocol: PM_CHAT_PROTOCOL, kind: PM_CHAT_ACCEPTED_KIND, turn_id: requestId } });
-  const finish = (row: PmThreadEntry, reply: string, references: readonly string[]) => {
+  const finish = (row: PmThreadEntry, reply: string, references: readonly string[],fallback?:PmBrainFallback) => {
     const settlement: PmInputSettlement = { state: "completed", cleanup: "confirmed", reply,
-      effects: references.length > 0 ? { kind: "resolved", references } : { kind: "none" }, distillation: { kind: "no_change" } };
+      effects: references.length > 0 ? { kind: "resolved", references } : { kind: "none" }, distillation: { kind: "no_change" },...(fallback?{brain_fallback:fallback}:{}) };
     update(row, { state: "completed", settlement, settled_at: TIME });
   };
   return {
@@ -68,10 +68,10 @@ export function fixturePm(board: Signal<string>, goalAccepted = false,
             effects:{kind:"none"},distillation:{kind:"verified",references:[REPORT]}}};
         rows=rows.map(each=>each.receipt.seq===row.receipt.seq?{...each,prompt:null,receipt}:each);
       } else if (row?.receipt.state === "running" && row.prompt === "dispatch") {
-        finish(row, "An agent works on the pinned notes.", ["https://github.com/owner/repo/issues/7", "https://github.com/owner/repo/pull/12"]);
+        finish(row, "An agent works on the pinned notes.", ["https://github.com/owner/repo/issues/7", "https://github.com/owner/repo/pull/12"],{from:{harness:"claude",model:"haiku"},to:{harness:"pi",model:"fixture/model"},reason:"preferred_unavailable"});
       } else if (row?.receipt.state === "running" && row.prompt === "unknown") {
         update(row, { state: "unknown", blocked_reason: "outcome_unknown", settled_at: TIME,
-          settlement: { state: "unknown", reason: "distillation_unverified", cleanup: "confirmed", pending: { reply: "Partial answer.", effects: { kind: "resolved", references: [REPORT] }, distillation_refs: [] } } });
+          settlement: { state: "unknown", reason: "distillation_unverified", cleanup: "confirmed", brain_fallback:{from:{harness:"claude",model:"haiku"},to:{harness:"pi",model:"fixture/model"},reason:"preferred_unavailable"}, pending: { reply: "Partial answer.", effects: { kind: "resolved", references: [REPORT] }, distillation_refs: [] } } });
       } else if (row?.receipt.state === "running" && row.prompt !== "wait") {
         board.set(board().replace("P2 · [PM discretion]", "P2 · [PM asks first]"));
         finish(row, "**P8** now says that the PM asks first.", [REPORT]);

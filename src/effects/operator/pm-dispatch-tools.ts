@@ -364,7 +364,7 @@ export function pmDispatchTools(context: PmDispatchContext): readonly (HostTool 
     let plan = await ports.run_rh([...dispatch, '--dry-run'], signal);
     if (!plan.ok && plan.stderr.includes(NO_COORDINATOR_CLAIM)) {
       await comment(parent, [
-        CLAIM_HEADER, 'Status: active', 'Role: coordinator', `Agent: claude, session ${WHITEBOARD_PM}`, 'Branch: none',
+        CLAIM_HEADER, 'Status: active', 'Role: coordinator', `Agent: project-pm, logical Bot (${WHITEBOARD_PM})`, 'Branch: none',
         `Scope: coordination of the sub-issues of #${parent}`, 'Not in scope: code changes, releases, deployments and credentials',
       ].join('\n'), signal);
       plan = await ports.run_rh([...dispatch, '--dry-run'], signal);

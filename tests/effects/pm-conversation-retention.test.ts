@@ -17,7 +17,7 @@ const recent = '2027-02-01T00:00:00.000Z';
 const scope = (id: string): PmInputScope => ({ repository_id:id, pm_id:'pm', repo_key:'root-'+id, config_revision:'sha256:'+'a'.repeat(64) });
 const completed: PmInputSettlement = { state:'completed', reply:'old raw reply', cleanup:'confirmed',
   effects:{kind:'resolved',references:['https://github.com/owner/repo/pull/1']},
-  distillation:{kind:'verified',references:['https://github.com/owner/repo/issues/1#issuecomment-1']} };
+  distillation:{kind:'verified',references:['https://github.com/owner/repo/issues/1#issuecomment-1']},brain_fallback:{from:{harness:'claude',model:'haiku'},to:{harness:'pi',model:'fixture/model'},reason:'preferred_unavailable'} };
 const typed = canonicalize({text:'old raw prompt',quotes:['feature:example']});
 function claim(store: MailboxStore, s: PmInputScope, created = old, payload = typed, id: string = randomUUID()) {
   expect(store.acceptPmInput(s,id,payload,created)?.state).toBe('queued');
@@ -59,6 +59,7 @@ test('retains exact completed evidence and source while removing only eligible t
   expect(saved.payload_sha256).toBe(sha256Prefixed(typed));
   expect(saved.retired_settlement_sha256).toBe(sha256Prefixed(canonicalize(completed)));
   expect(saved.settlement_json).not.toContain('old raw reply');
+  expect(JSON.parse(saved.settlement_json).brain_fallback).toBeUndefined();
   expect(raw.query('SELECT payload FROM pm_inputs WHERE request_id=?').get(n.request_id)).toEqual({payload:canonicalize(note)});
   for (const id of [late.request_id,exactBoundary.request_id,blocked.request_id,queued,cancelled.request_id,deferred.request_id,running.request_id]) {
     expect(raw.query('SELECT payload,retired_settlement_sha256 FROM pm_inputs WHERE request_id=?').get(id)).toEqual({payload:typed,retired_settlement_sha256:null});
@@ -67,7 +68,8 @@ test('retains exact completed evidence and source while removing only eligible t
   const reopened = new MailboxStore(path);
   try {
     const view = decodePmThreadView(reopened.readPmThread(s,null))!;
-    expect(view.entries[0]).toMatchObject({source:'typed',prompt:null,quotes:['feature:example'],receipt:{settlement:{...completed,reply:null,retired_at:now}}});
+    const {brain_fallback:_,...retained}=completed;
+    expect(view.entries[0]).toMatchObject({source:'typed',prompt:null,quotes:['feature:example'],receipt:{settlement:{...retained,reply:null,retired_at:now}}});
     expect(view.entries[1]).toMatchObject({source:'note',quotes:['N1'],receipt:{settlement:{state:'completed',reply:null,retired_at:now}}});
     expect(view.first_unresolved?.request_id).toBe(blocked.request_id);
     expect(decodePmInputSettlement(view.entries[0]!.receipt.settlement)).toBeNull();
@@ -75,6 +77,7 @@ test('retains exact completed evidence and source while removing only eligible t
     expect(reopened.acceptPmInput(s,row.request_id,canonicalize({text:'different',quotes:[]}),recent)).toBeNull();
     expect(reopened.settlePmInput(s,row.request_id,row.attempt_id!,completed,recent)).toBe(true);
     expect(reopened.settlePmInput(s,row.request_id,row.attempt_id!,{...completed,reply:'different'},recent)).toBe(false);
+    expect(reopened.settlePmInput(s,row.request_id,row.attempt_id!,{...completed,brain_fallback:{...completed.brain_fallback!,reason:'different'}},recent)).toBe(false);
     expect(reopened.settlePmInput(s,row.request_id,randomUUID(),completed,recent)).toBe(false);
     expect(reopened.claimPmInput(s,randomUUID(),now)).toBeNull();
   } finally { reopened.close(); rmSync(directory,{recursive:true,force:true}); }

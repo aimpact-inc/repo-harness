@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { decodePmInputSettlement, decodePmMailboxRouteStatus } from '../../src/core/board/pm-input-result';
+import { decodePmInputSettlement, decodePmReceiptSettlement, decodePmMailboxRouteStatus } from '../../src/core/board/pm-input-result';
 
 test('reclaimed Brain with pending extraction retains reply and operational evidence without marking no-change', () => {
   const ref = 'https://github.com/example/pm/issues/41#issuecomment-8';
@@ -42,4 +42,21 @@ test('mailbox route projection rejects contradictory, missing and malformed coun
   expect(decodePmMailboxRouteStatus({...active,legacy_active:0.5})).toBeNull();
   expect(decodePmMailboxRouteStatus({...active,legacy_queued:undefined})).toBeNull();
   expect(decodePmMailboxRouteStatus({...active,state:'unknown'})).toBeNull();
+});
+
+
+test('actual fallback identities are strict operational evidence, temporary; no native session or permission metadata',()=>{
+  const fallback={from:{harness:'claude',model:'haiku'},to:{harness:'pi',model:'fixture/model'},reason:'preferred_unavailable'};
+  const completed={state:'completed',reply:'Done.',cleanup:'confirmed',effects:{kind:'none'},distillation:{kind:'no_change'},brain_fallback:fallback} as const;
+  expect(decodePmInputSettlement(completed)).toEqual(completed);
+  const unknown={state:'unknown',reason:'project_effect_unknown',cleanup:'confirmed',brain_fallback:fallback} as const;
+  expect(decodePmInputSettlement(unknown)).toEqual(unknown);
+  expect(decodePmInputSettlement({...unknown,cleanup:'unknown'})).toBeNull();
+  expect(decodePmReceiptSettlement({...completed,reply:null,retired_at:'2027-04-02T00:00:00.000Z'})).toBeNull();
+  const {brain_fallback:_,...retained}=completed;
+  expect(decodePmReceiptSettlement({...retained,reply:null,retired_at:'2027-04-02T00:00:00.000Z'})).toMatchObject({reply:null});
+  expect(decodePmInputSettlement({...completed,brain_fallback:{...fallback,to:fallback.from}})).toBeNull();
+  expect(decodePmInputSettlement({...completed,brain_fallback:{...fallback,to:{...fallback.to,session_id:'native'}}})).toBeNull();
+  expect(decodePmInputSettlement({...completed,brain_fallback:{...fallback,to:{harness:'pi',model:'ghp_FAKEFAKEFAKEFAKEFAKEFAKE0123'}}})).toBeNull();
+  expect(decodePmInputSettlement({...completed,brain_fallback:{...fallback,reason:'a path /private'}})).toBeNull();
 });

@@ -167,7 +167,7 @@ Dispatch reading: <per account> # orchestrator.md §7.1
 Prior claim: <comment URL>      # required on a handoff
 ```
 
-`issue claim` is seat-only. The coordinator posts it, including the claim of each dispatched worker (`author_association` is `OWNER`, `MEMBER`, or `COLLABORATOR`; anyone else's claim is a request). Missing required fields (`Status`, `Role`, `Agent`, `Branch`, `Scope`, `Not in scope`, plus `Runtime`/`Coordinator` for writers and `Prior claim` for handoffs) make a claim invalid: release with `Status: released` and repost cleanly.
+`issue claim` is for seat work and the configured logical project PM coordinator. The PM coordinator uses `Agent: project-pm, logical Bot (PM chat (rh app))` as a display marker instead of claiming a native session or Brain; current project registration and exact dispatch receipts still decide its authority. Worker claims retain the native seat/session fields. The coordinator posts each dispatched worker claim (`author_association` is `OWNER`, `MEMBER`, or `COLLABORATOR`; anyone else's claim is a request). Missing required fields (`Status`, `Role`, `Agent`, `Branch`, `Scope`, `Not in scope`, plus `Runtime`/`Coordinator` for writers and `Prior claim` for handoffs) make a claim invalid: release with `Status: released` and repost cleanly.
 
 ### issue claim status
 

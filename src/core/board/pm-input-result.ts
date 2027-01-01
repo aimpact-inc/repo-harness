@@ -1,6 +1,7 @@
 import { isRecord } from '../evidence/is-record';
 import { parseOperatorRequestId } from '../evidence/idempotency';
 import { PM_CHAT_MAX_QUOTES, PM_CHAT_QUOTE_ID } from './mailbox';
+import { decodePmBrainIdentity,type PmConfiguredBrain } from './pm-configuration';
 import { isPrivateBoardText, isPublicPmText, publicPmText } from '../security/public-board-text';
 
 /** The executor asserts readback, not the shape decoder. No new source of project truth. */
@@ -11,6 +12,13 @@ export type PmInputDistillation =
 export type PmInputEffects =
   | { readonly kind: 'none' }
   | { readonly kind: 'resolved'; readonly references: readonly string[] };
+
+/** Actual completed fallback identity, not a native SessionRef or permission grant. */
+export interface PmBrainFallback {
+  readonly from:Pick<PmConfiguredBrain,'harness'|'model'>;
+  readonly to:Pick<PmConfiguredBrain,'harness'|'model'>;
+  readonly reason:string;
+}
 
 export interface PmPendingEvidence {
   readonly reply: string;
@@ -28,6 +36,7 @@ export type PmInputSettlement =
     readonly cleanup: 'confirmed';
     readonly effects: PmInputEffects;
     readonly distillation: PmInputDistillation;
+    readonly brain_fallback?:PmBrainFallback;
   }
   | {
     /** All attempted candidates were proved not submitted and resources already reclaimed. */
@@ -41,10 +50,16 @@ export type PmInputSettlement =
     readonly reason: string;
     readonly cleanup: 'confirmed' | 'unknown';
     readonly pending?: PmPendingEvidence;
+    readonly brain_fallback?:PmBrainFallback;
   };
 
 const keys = (record: Record<string, unknown>, expected: string) => Object.keys(record).sort().join(',') === expected;
 const code = /^[a-z][a-z0-9_]{0,95}$/u;
+function decodeBrainFallback(value:unknown):PmBrainFallback|null {
+  if(!isRecord(value)||!keys(value,'from,reason,to')||typeof value.reason!=='string'||!code.test(value.reason)||!isPublicPmText(value.reason))return null;
+  const from=decodePmBrainIdentity(value.from),to=decodePmBrainIdentity(value.to);
+  return from&&to&&(from.harness!==to.harness||from.model!==to.model)?{from,to,reason:value.reason}:null;
+}
 function readReferences(value: unknown, allowEmpty = false): readonly string[] | null {
   if (!Array.isArray(value) || (!allowEmpty && value.length === 0) || value.length > 32
     || !value.every(ref => typeof ref === 'string' && ref.trim() === ref && ref.length > 0 && ref.length <= 512
@@ -77,24 +92,27 @@ export function decodePmInputSettlement(value: unknown): PmInputSettlement | nul
     return { state: 'deferred', reason: value.reason, cleanup: 'confirmed', retry_at: new Date(value.retry_at).toISOString() };
   }
   if (value.state === 'unknown') {
-    const hasPending = 'pending' in value;
-    if (!keys(value, hasPending ? 'cleanup,pending,reason,state' : 'cleanup,reason,state')
-      || typeof value.reason !== 'string' || !code.test(value.reason)
+    const hasPending = 'pending' in value, hasFallback = 'brain_fallback' in value;
+    const expected = (hasFallback ? 'brain_fallback,' : '') + (hasPending ? 'cleanup,pending,reason,state' : 'cleanup,reason,state');
+    if (!keys(value, expected) || typeof value.reason !== 'string' || !code.test(value.reason)
       || !isPublicPmText(value.reason) || (value.cleanup !== 'unknown' && value.cleanup !== 'confirmed')) return null;
-    if (!hasPending) return { state: 'unknown', reason: value.reason, cleanup: value.cleanup };
+    const fallback = hasFallback ? decodeBrainFallback(value.brain_fallback) : undefined;
+    if (fallback === null || (hasFallback && value.cleanup !== 'confirmed')) return null;
+    const base: Extract<PmInputSettlement, {state:'unknown'}> = { state: 'unknown', reason: value.reason, cleanup: value.cleanup, ...(fallback ? {brain_fallback:fallback} : {}) };
+    if (!hasPending) return base;
     if (value.cleanup !== 'confirmed' || !isRecord(value.pending) || !keys(value.pending, 'distillation_refs,effects,reply')
       || typeof value.pending.reply !== 'string') return null;
     const effects = decodeEffects(value.pending.effects);
     const refs = readReferences(value.pending.distillation_refs, true);
     if (effects === null || refs === null) return null;
-    return { state: 'unknown', reason: value.reason, cleanup: value.cleanup,
-      pending: { reply: publicPmText(value.pending.reply), effects, distillation_refs: refs } };
+    return { ...base, pending: { reply: publicPmText(value.pending.reply), effects, distillation_refs: refs } };
   }
-  if (value.state !== 'completed' || !keys(value, 'cleanup,distillation,effects,reply,state')
+  if (value.state !== 'completed' || !keys(value, 'brain_fallback' in value ? 'brain_fallback,cleanup,distillation,effects,reply,state' : 'cleanup,distillation,effects,reply,state')
     || typeof value.reply !== 'string' || value.cleanup !== 'confirmed'
     || !isRecord(value.distillation) || !isRecord(value.effects)) return null;
   const effects = decodeEffects(value.effects);
-  if (effects === null) return null;
+  const fallback='brain_fallback' in value?decodeBrainFallback(value.brain_fallback):undefined;
+  if (effects === null||fallback===null) return null;
   const item = value.distillation;
   let distillation: PmInputDistillation;
   if (item.kind === 'no_change' && keys(item, 'kind')) distillation = { kind: 'no_change' };
@@ -103,11 +121,11 @@ export function decodePmInputSettlement(value: unknown): PmInputSettlement | nul
     if (refs === null) return null;
     distillation = { kind: 'verified', references: refs };
   } else return null;
-  return { state: 'completed', reply: publicPmText(value.reply), cleanup: 'confirmed', effects, distillation };
+  return { state: 'completed', reply: publicPmText(value.reply), cleanup: 'confirmed', effects, distillation,...(fallback?{brain_fallback:fallback}:{}) };
 }
 
 /** A completed receipt with only the original evidence retained, never accepted as an executor settlement. */
-export type PmRetiredSettlement = Omit<Extract<PmInputSettlement, { state: 'completed' }>, 'reply'> & {
+export type PmRetiredSettlement = Omit<Extract<PmInputSettlement, { state: 'completed' }>, 'reply' | 'brain_fallback'> & {
   readonly reply: null;
   readonly retired_at: string;
 };

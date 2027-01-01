@@ -386,6 +386,7 @@ describe("Desktop direction board", () => {
     expect(shown).toContain("Attempt cleanup confirmed");
     expect(shown).toContain("Partial evidence only");
     expect(shown).toContain("Partial answer.");
+    expect(app.shows("id:pm-brain-fallback")).toBe(true);
   });
 
   test("changes the goal in place, and hides the conversation until a box is pressed", async () => {
@@ -433,6 +434,8 @@ describe("Desktop direction board", () => {
     expect(shown).toContain("Verified effects");
     expect(shown).toContain("https://github.com/owner/repo/issues/7");
     expect(shown).toContain("https://github.com/owner/repo/pull/12");
+    expect(app.shows("id:pm-brain-fallback")).toBe(true);
+    expect(shown).toContain("Preferred Brain claude/haiku unavailable; used pi/fixture/model.");
   });
 
   test("shows a note that the PM pinned, and a press points at it", async () => {

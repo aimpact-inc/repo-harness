@@ -48,6 +48,12 @@ export interface ProjectPmSettingsResult extends ProjectPmSettingsView {
   readonly changed: boolean;
 }
 
+/** A receipt exposes only the configured harness and model identity, never a native session. */
+export function decodePmBrainIdentity(value:unknown):Pick<PmConfiguredBrain,'harness'|'model'>|null {
+  return isRecord(value)&&Object.keys(value).sort().join()==='harness,model'&&isAgentRuntimeId(value.harness)&&!containsSecret(value.harness)
+    &&typeof value.model==='string'&&MODEL_ID.test(value.model)&&!containsSecret(value.model)?{harness:value.harness,model:value.model}:null;
+}
+
 /** Ordered choices are configuration, not a claim of actual installed/provider capability. */
 function decodeBrains(value: unknown): readonly PmConfiguredBrain[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > 32) return null;
@@ -55,13 +61,13 @@ function decodeBrains(value: unknown): readonly PmConfiguredBrain[] | null {
   const brains: PmConfiguredBrain[] = [];
   for (const brain of value) {
     if (!isRecord(brain) || !['harness,model','approvals,harness,model'].includes(Object.keys(brain).sort().join())
-      || (Object.hasOwn(brain,'approvals') && brain.approvals !== 'host')
-      || !isAgentRuntimeId(brain.harness) || containsSecret(brain.harness)
-      || typeof brain.model !== 'string' || !MODEL_ID.test(brain.model) || containsSecret(brain.model)) return null;
-    const key = canonicalize({ harness: brain.harness, model: brain.model });
+      || (Object.hasOwn(brain,'approvals') && brain.approvals !== 'host')) return null;
+    const identity=decodePmBrainIdentity({harness:brain.harness,model:brain.model});
+    if(!identity)return null;
+    const key = canonicalize(identity);
     if (keys.has(key)) return null;
     keys.add(key);
-    brains.push(Object.freeze({ harness: brain.harness, model: brain.model, ...(brain.approvals === 'host' ? { approvals: 'host' as const } : {}) }));
+    brains.push(Object.freeze({ ...identity, ...(brain.approvals === 'host' ? { approvals: 'host' as const } : {}) }));
   }
   return Object.freeze(brains);
 }
