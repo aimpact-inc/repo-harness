@@ -2034,9 +2034,9 @@ describe('skill projection ownership', () => {
   test('switching away from Pi removes the npm entry it records and leaves a user version', () => withHome(base => {
     const env = withPi(base);
     recordPluginSelection(env, ['pi']);
-    const recorded = 'npm:pi-antigravity-acp-provider@0.1.23';
+    const recorded = 'npm:current-example-pi-package@0.1.23';
     const settings = join(env.HOME!, '.pi/agent/settings.json');
-    const userSource = 'npm:pi-antigravity-acp-provider@0.0.1';
+    const userSource = 'npm:current-example-pi-package@0.0.1';
     writePath(settings, JSON.stringify({ packages: [recorded, userSource] }));
     recordPiEntry(recorded, env);
     const transaction = beginInstallHostTransaction(installProfileTransactionPaths(env), env);

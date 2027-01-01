@@ -431,7 +431,7 @@ describe('Pi package and skill installation', () => {
 
   test('filesystem rollback errors are reported with the reconciliation error', () => fixture(f => {
     recordPiSelection(f.env);
-    const codex = join(f.home, '.codex/rules/english.md');
+    const codex = join(f.home, '.codex/rules/current-example.md');
     const claude = join(f.home, '.claude/settings.json');
     const originalCodex = '{"theme":"missing snapshot fixture"}\n';
     writeOwnedHostFile(f.env, codex, originalCodex);
