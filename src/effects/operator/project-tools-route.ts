@@ -1,4 +1,4 @@
-import { PROJECT_TOOLS_ROUTE, decodeProjectTools } from '../../core/setup/project-tools';
+import { PROJECT_TOOLS_ROUTE, decodeProjectTools, unknownProjectToolDeclarations } from '../../core/setup/project-tools';
 import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable } from '../repo-registry';
 import { readProjectToolDeclarations } from '../setup/native-tools';
 import { errorBody, rejectQuery, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
@@ -17,7 +17,7 @@ export function createProjectToolsRead(env?: NodeJS.ProcessEnv) {
       sendRefusal(input.request, input.response, 404, errorBody('repository_not_found', 'The repository is not registered.'), input.headOnly);
       return true;
     }
-    const rows = registeredRootReadable(repository) ? readProjectToolDeclarations(repository.path) : { claude_skill_folders: null, claude_mcp: null };
+    const rows = registeredRootReadable(repository) ? readProjectToolDeclarations(repository.path) : unknownProjectToolDeclarations();
     sendJson(input.response, 200, decodeProjectTools({ protocol: 1, kind: 'project_tool_declarations', repository_id, ...rows }), input.headOnly);
     return true;
   };
