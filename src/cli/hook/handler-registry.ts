@@ -115,6 +115,9 @@ function antigravitySeatBrief(context: HookHandlerContext): SessionContextSectio
   const tools = parseAntigravitySeatTools(toolList);
   const section = { id: 'agy-seat-brief', priority: 1, mandatory: true, source: 'rh seats argv' };
   if (seat === undefined) return { ...section, content: '[SeatBrief] Invalid REPO_HARNESS_SEAT. Start the seat with rh seats launch.' };
+  if (seat === 'orchestrator') {
+    return { ...section, content: '[SeatBrief] The orchestrator seat is retired. Use the project PM Bot (or run rh operator pm cutover for existing projects).' };
+  }
   if (tools === null) {
     return { ...section, content: '[SeatBrief] Invalid REPO_HARNESS_SEAT_TOOLS. Start the seat with rh seats launch.' };
   }

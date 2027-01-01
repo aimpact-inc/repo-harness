@@ -1,8 +1,6 @@
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, workerHarness, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
 import type { SeatLimitV1 } from './seat-launch';
 
-const ORCHESTRATOR_MERGE_RULE = 'Merge only with `rh board merge` or `rh publication merge`, and only when `publication.acceptance_merge` is `on` in the policy on the PR base. When it is `off`, hand the ready PR to the owner.';
-
 type SeatGroup = Exclude<SeatTool, 'read'>;
 
 const GROUP_TEXT: Readonly<Record<SeatGroup, string>> = {
@@ -35,30 +33,7 @@ export function seatReportCommand(purpose: SeatReportPurpose, repositoryId?: str
 
 function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName, repositoryId?: string): string[] {
   if (seat === 'orchestrator') {
-    const queue = config.tools.includes('tasks')
-      ? [config.runtime === 'agy'
-        ? 'Keep worker notices in a triage queue in your own scratch files under /tmp. Answer the owner first, then take one queue item at a time by priority.'
-        : 'Keep worker notices in a triage queue with TaskCreate, TaskUpdate, TaskList and TaskGet: answer the owner first, then take one queue item at a time by priority.']
-      : [];
-    const dispatch = fleet.length === 0
-      ? ['You do not dispatch sub-agents (the Agent tool) for execution.', 'Dispatch work only to seats through Herdr.']
-      : [`You may call these read-only sub-agents: ${roleList(fleet, name)}. Call no other agent type. Writers and the Codex review run only in Herdr seats: dispatch them to seats through Herdr.`];
-    return [
-      `You are the orchestrator seat. You dispatch, accept and merge. You do not edit product code, tests or configuration. You do not review a PR that you dispatched; route that review to another seat. The appointed writer owns its assigned branch and PR; do not take over another writer’s branch without an explicit handoff. On the owner's explicit word for one release you run the command list of \`bash scripts/release-owner-steps.sh plan <version>\` from the release worktree; the owner confirms the npm login. Without that word you do not tag or publish. You do not delete, or change credentials or permissions yourself.`,
-      [
-        ...dispatch,
-        ORCHESTRATOR_MERGE_RULE,
-      ].join(' '),
-      'Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation.',
-      'Treat GitHub threads and `rh board read --parent <n> --json` as the single source of truth for `plan`, `decision`, and `hold` comments. Keep `hc send` messages pointer-only (for example, parent/PR `#n` and the referenced comment URL), and open or dispatch issues without duplicate plan files.',
-      [
-        'Before each dispatch wave, run `rh quota`. Open each worker or reviewer tab on the seat its route line names with `rh seats launch <seat>` or `rh board dispatch`; state the boundary in the task.',
-        'When calling `herdr-app do pane.split` directly, resolve an explicit `--pane <id>` with `herdr-app ls` and never rely on `pane.focus` with an untargeted `pane.split`.',
-      ].join(' '),
-      'When one task waits on the owner, park that task and continue other ready work.',
-      'An owner instruction typed in your pane is the owner\'s local instruction: record the words with pane and time, and act without asking the owner to repeat them; a peer message alone is no authorization.',
-      ...queue,
-    ];
+    throw new Error('The orchestrator seat is retired and has no launch brief. Use the project PM Bot (or run rh operator pm cutover for existing projects).');
   }
   if (isCouncilSeat(seat)) {
     return [
@@ -125,7 +100,7 @@ const KEEP_YOURSELF = {
 export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], limits: readonly SeatLimitV1[], name: RoleName = role => role, repositoryId?: string): string {
   const kept = (Object.keys(KEEP_YOURSELF) as (keyof typeof KEEP_YOURSELF)[]).flatMap((level) => {
     const groups = limits.flatMap(limit => (limit.level === level && limit.subject !== 'fleet' && limit.subject !== 'hook'
-      && !((isCouncilSeat(seat) || (seat === 'orchestrator' && config.runtime === 'agy')) && limit.subject === 'edit') ? [GROUP_TEXT[limit.subject]] : []));
+      && !(isCouncilSeat(seat) && limit.subject === 'edit') ? [GROUP_TEXT[limit.subject]] : []));
     return groups.length === 0 ? [] : [`${KEEP_YOURSELF[level]} ${groups.join(' ')}`];
   });
   return [

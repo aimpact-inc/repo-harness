@@ -267,13 +267,13 @@ describe('runtime ignore rules step', () => {
     const legacyBytes = JSON.stringify({ version: 1, entries: [{ repo_id: 'id', repo_path: listed, exclude_path: exclude(listed) }] });
     writeFileSync(legacyLedger, legacyBytes);
 
-    // A regular file at the skill root forces syncCrossReviewSkills to fail without short-circuiting ignore rules.
+    // A regular file at the skill root forces the retained Herdr skill step to fail after ignore rules.
     const codexSkills = join(f.env.HOME!, '.codex', 'skills');
     mkdirSync(dirname(codexSkills), { recursive: true });
     writeFileSync(codexSkills, 'not a directory\n');
     const result = update({}, ['cross-review']);
     expect(result.exitCode).toBe(1);
-    expect(result.steps.filter(entry => entry.status === 'failed').map(entry => entry.step)).toEqual(['cross-review skills']);
+    expect(result.steps.filter(entry => entry.status === 'failed').map(entry => entry.step)).toEqual(['configure required Herdr skill']);
     expect(step(result, 'write runtime ignore rules')?.status).toBe('ok');
     expect(step(result, RETIRE)?.status).toBe('ok');
     expect(readFileSync(userExcludes)).toEqual(userBytes);

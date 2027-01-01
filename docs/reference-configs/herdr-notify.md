@@ -33,8 +33,8 @@ core.
 - Implementation sub-agents may run scoped typecheck and affected tests in their own worktree. They commit early and return their check results. An evidence role whose task is a named check, such as a root-cause reproduction, still runs that check and does not commit.
 - The parent agent owns task management, conflict resolution, build and post-merge integration verification. Reuse checks that cover the integrated result. Run required checks and verify changed inputs or interactions once.
 - After integration, the parent removes each sub-agent worktree and branch whose commits are in the task branch and whose checkout is clean. It also removes the intermediate build output and temporary files that the work created. Other deletion still needs the user.
-- Follow the [orchestrator seat rules](agentic-development-flow.md#bot-and-worker) for issue-flow roles. Use the read-only roles `explorer` and `deep-reasoner` only where the active seat permits them.
-- Use in-process sub-agents for read-only concurrency and cost control, such as an `explorer` fan-out. Use `haiku` or `sonnet` on Claude and `gemini-4-carbon` or `gemini-4-neon` on agy. Codex runs `explorer` at medium effort and `deep-reasoner` at high effort, both on `gpt-6.3-astra`. Pi uses the configured role model and defaults to `magpie/codex/gpt-6.3-astra` for `deep-reasoner` at high effort. Run code writes, cross-family planning and formal acceptance reviews in Herdr seats.
+- Follow the [EDD role rules](agentic-development-flow.md#bot-and-worker) for project work. Use the read-only roles `explorer` and `deep-reasoner` only where the active seat permits them.
+- Use in-process sub-agents for read-only concurrency and cost control, such as an `explorer` fan-out. Use `haiku` or `sonnet` on Claude and `gemini-4-carbon` or `gemini-4-neon` on agy. Codex runs `explorer` at medium effort and `deep-reasoner` at high effort, both on `gpt-6.3-astra`. Pi uses the configured role model and defaults to `magpie/codex/gpt-6.3-astra` for `deep-reasoner` at high effort. Run parallel code writers and receipt-bearing acceptance reviews in isolated Herdr seats; model-family choice is optional.
 
 ## Herdr Dispatch
 
@@ -58,17 +58,16 @@ This topology applies to multi-seat work coordinated by the project PM on herdr-
 
 ### Runtime commands
 
-Start a worker or reviewer seat with `rh seats launch <seat> --cwd <path> --task <text>`, `rh board dispatch` or `rh board review`; each opens a Herdr.app tab. See `rh seats launch --help` for launch syntax. The orchestrator loads the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation. In an hc terminal, `HC_TERMINAL_ID` is your address.
+Start a worker or reviewer seat with `rh seats launch <seat> --cwd <path> --task <text>`, `rh board dispatch` or `rh board review`; each opens a Herdr.app tab. See `rh seats launch --help` for launch syntax. The coordinating session loads the `herdr` skill before collaboration before any `hc` or `herdr-app` read, send, or pane operation. In an hc terminal, `HC_TERMINAL_ID` is your address.
 
 Find every live seat of the repository with `rh board seats --json`, including seats without a parent issue. Wait with `hc wait <t>` or follow `hc events`. Never use `sleep` loops to wait for seats.
 
 Before any `herdr-app do pane.split`, resolve the target `<pane>` ID with `herdr-app ls` and pass `--pane <id>` explicitly. Never combine `pane.focus` with an untargeted `pane.split`: an untargeted split can place the pane in another Herdr space.
 
-Commands for the topology steps:
+Commands for retained worker and review topology steps. The historical `orchestrator` binding may still occur in existing board and mailbox records; reconcile these through their actual identity and receipt. Do not launch that role from the retired standalone Bot/orchestrator path. Old review launches must finish or reconcile under their existing binding before the launch packet changes; no alias grants a new launch.
 
 | Step | Command |
 |---|---|
-| Start the orchestrator | `rh seats launch orchestrator --repository-id <repository-id> --cwd <repository> --task <brief>` |
 | Dispatch a plan | `rh board dispatch --parent <n>` |
 | Start one worker | `rh seats launch <worker-seat> --repository-id <repository-id> --parent <n> --issue <n> --cwd <worktree> --task <packet>` |
 | Start a reviewer | `rh board review --parent <n>`, or `rh seats launch reviewer --repository-id <repository-id> --pr <n> --cwd <worktree> --task <brief>` for one pull request |

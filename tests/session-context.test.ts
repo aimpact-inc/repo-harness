@@ -11,7 +11,7 @@ import { SEAT_MAILBOX_KEY_ENV, seatSessionPath } from "../src/core/board/seats-d
 import { launchMailboxAddress } from "../src/cli/commands/seats-labels";
 import * as mailbox from "../src/effects/board/mailbox-client";
 import * as seatKey from "../src/effects/seat-mailbox-key";
-import { MailboxDaemon } from "./helpers/mailbox-service-fixture";
+import { MailboxDaemon, seedHistoricalAssignment } from "./helpers/mailbox-service-fixture";
 import { fixtureTaskId } from "./helpers/sprint-fixture";
 import { getHandlerForRoute } from '../src/cli/hook/handler-registry';
 import { ROUTES, getRoute } from '../src/cli/hook/route-registry';
@@ -348,20 +348,11 @@ describe("orchestrator card", () => {
     }).sessionContexts!;
   }
 
-  /** Use the launcher's registration and env prefix with the hook in place of the model. */
+  /** Use the historical SQLite assignment and Codex hook env in place of the retired orchestrator launch. */
   function codexHook(f: Fixture, daemon: MailboxDaemon) {
-    const registered = mailbox.mailboxClientRequest(daemon.env, daemon.supervisorKey(), {
-      op: "register_assignment", ...address, hc_address: "t1",
-    });
-    if (!registered.ok) throw new Error(registered.error);
-    const { key } = registered.result as { key: string };
-    const { argv } = buildSeatLaunch("orchestrator", { ...agyConfig, runtime: "codex" }, "seats", [], {
-      repositoryId: repository, unsetMailboxKey: false,
-    });
-    const codex = argv.indexOf("codex");
-    expect(codex).toBeGreaterThan(0);
-    return (session_id: string, source: string, transcript_path: string | null = null) => spawnSync(argv[0]!, [
-      ...argv.slice(1, codex), process.execPath, HOOK_ENTRY, "SessionStart", "--route", "default",
+    const { key } = seedHistoricalAssignment(daemon.paths.databasePath, { ...address, hc_address: "t1" });
+    return (session_id: string, source: string, transcript_path: string | null = null) => spawnSync(process.execPath, [
+      HOOK_ENTRY, "SessionStart", "--route", "default",
     ], {
       cwd: f.root, encoding: "utf8", input: JSON.stringify({ session_id, source, cwd: f.root, transcript_path,
         hook_event_name: "SessionStart", permission_mode: "default", model: "unverified-launch-model" }),
@@ -385,16 +376,13 @@ describe("orchestrator card", () => {
     }
   }
 
-  const RAW_MERGE = /gh api|gh pr merge|merge_method|does not gate/u;
-  const MERGE_RULE = 'Merge only with `rh board merge` or `rh publication merge`, and only when `publication.acceptance_merge` is `on` in the policy on the PR base. When it is `off`, hand the ready PR to the owner.';
+  const RETIRED_BRIEF_NOTICE = "[SeatBrief] The orchestrator seat is retired. Use the project PM Bot (or run rh operator pm cutover for existing projects).";
 
-  test("every orchestrator brief states the merge rule with no raw merge", () => {
-    const briefs = (["claude", "codex", "pi", "agy"] as const).map(runtime => buildSeatLaunch(
-      "orchestrator", { ...agyConfig, runtime, model: "opus" }, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } },
-    ).brief);
-    for (const text of briefs) {
-      expect(text.split(MERGE_RULE)).toHaveLength(2);
-      expect(text).not.toMatch(RAW_MERGE);
+  test("orchestrator brief generation fails closed across all runtimes", () => {
+    for (const runtime of ["claude", "codex", "pi", "agy"] as const) {
+      expect(() => buildSeatLaunch(
+        "orchestrator", { ...agyConfig, runtime, model: "opus" }, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } },
+      )).toThrow("The orchestrator seat is retired");
     }
   });
 
@@ -419,7 +407,7 @@ describe("orchestrator card", () => {
         const envelope = JSON.parse(result.stdout);
         const context: string = agy ? envelope.injectSteps[0].systemMessage.systemMessage
           : host === "pi" ? envelope.additional_context : envelope.hookSpecificOutput.additionalContext;
-        const rest = agy ? `\n${agySeatBrief("orchestrator", agyConfig)}` : "";
+        const rest = agy ? `\n${RETIRED_BRIEF_NOTICE}` : "";
         expect(context, host).toBe(`${WORKTREE}${rest}`);
         expect(context, host).not.toContain("[OrchestratorCard]");
       }
@@ -441,18 +429,13 @@ describe("orchestrator card", () => {
     }
   }, 30_000);
 
-  test("Antigravity keeps its full brief and host limits and fits the budget with the largest notice", () => {
+  test("Antigravity reports the retired orchestrator notice and fits the budget with the largest notice", () => {
     const f = fixture("session-orchestrator-agy");
     try {
       const context = budgetSessionContext([...sections(f, "antigravity", label), noticeSection(800)]);
       expect(Math.ceil(bytes(context) / 4)).toBeLessThanOrEqual(SESSION_CONTEXT_TOKEN_BUDGET);
-      for (const kept of [
-        "You are the orchestrator seat.", "You do not dispatch sub-agents", "Load the `herdr` skill", "resolve an explicit `--pane <id>`",
-        "triage queue in your own scratch files under /tmp", "Do not schedule recurring jobs.",
-        "Never read auth or credential files.", "Never edit repository files.",
-      ]) expect(context).toContain(kept);
-      expect(context).not.toMatch(RAW_MERGE);
-      expect(context).not.toContain("Do not call a blocking question tool");
+      expect(context).toContain(RETIRED_BRIEF_NOTICE);
+      expect(context).not.toContain("You are the orchestrator seat.");
     } finally { f.cleanup(); }
   });
 
@@ -471,7 +454,6 @@ describe("orchestrator card", () => {
           if (host !== "antigravity") expect(found).toHaveLength(1);
         }
       }
-      const full = agySeatBrief("orchestrator", agyConfig);
       for (const [seat, payload] of [
         [{ ...label, REPO_HARNESS_SEAT_REPOSITORY: undefined }, {}],
         [label, { parent_conversation_id: "parent" }],
@@ -479,7 +461,7 @@ describe("orchestrator card", () => {
       ] as const) {
         const found = sections(f, "antigravity", seat, payload);
         expect(found.map(({ id }) => id)).toEqual(["worktree", "agy-seat-brief"]);
-        expect(found[1]!.content).toBe(full);
+        expect(found[1]!.content).toBe(RETIRED_BRIEF_NOTICE);
       }
     } finally { f.cleanup(); }
   });

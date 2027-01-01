@@ -19,7 +19,7 @@ import { ensureSupervisor } from '../../src/effects/board/supervisor-start';
 import { processExists } from '../../src/effects/process-group-termination';
 import { exclusiveDirectoryLockOwnerLiveness } from '../../src/effects/locking/exclusive-directory-lock';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
-import { MailboxDaemon, mailboxFixtureEnv, mailboxServiceOwner, removeLaunchHomes } from '../helpers/mailbox-service-fixture';
+import { MailboxDaemon, mailboxFixtureEnv, mailboxServiceOwner, removeLaunchHomes, seedHistoricalAssignment } from '../helpers/mailbox-service-fixture';
 
 const ROOT = realpathSync(join(import.meta.dir, '../..'));
 const WORKER = 'worker-opus-high' satisfies LaunchSeatId;
@@ -358,12 +358,10 @@ setInterval(() => {}, 1000);
     const env = mailboxFixtureEnv(home);
     const repository = String(9_460_000_000 + process.pid);
     const worker = registerWorkerForHook(env, daemon.supervisorKey(), repository);
-    const orchestrator = mailboxClientRequest(env, daemon.supervisorKey(), {
-      op: 'register_assignment', repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orch-session',
+    const orchestrator = seedHistoricalAssignment(daemon.paths.databasePath, {
+      repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orch-session',
     });
-    expect(orchestrator.ok).toBe(true);
-    if (!orchestrator.ok) throw new Error('orchestrator registration failed');
-    const orchKey = (orchestrator.result as { key: string }).key;
+    const orchKey = orchestrator.key;
     const repo = prepareHookRepo(home);
     const hookEnv = hookEnvironment(home, repo, repository, worker.key);
     const first = runCodexSessionStart(repo, hookEnv, { session_id: 'seat-session-1', source: 'startup' });
@@ -569,12 +567,13 @@ setInterval(() => {}, 1000);
     const home = daemon.home;
     const env = mailboxFixtureEnv(home);
     const repository = String(9_450_000_000 + process.pid);
-    const registered = mailboxClientRequest(env, daemon.supervisorKey(), {
+    const refused = mailboxClientRequest(env, daemon.supervisorKey(), {
       op: 'register_assignment', repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator',
     });
-    expect(registered.ok).toBe(true);
-    if (!registered.ok) throw new Error('registration failed');
-    const reg = registered.result as { assignment: { assignment_id: string; session_id: string }; key: string };
+    expect(refused).toEqual({ ok: false, error: 'mail_pm_route_conflict' });
+    const reg = seedHistoricalAssignment(daemon.paths.databasePath, {
+      repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator',
+    });
     expect(reg.assignment.session_id.startsWith('launch:')).toBe(true);
     const threadId = `codex-thread-${process.pid}`;
     const repo = join(home, 'hook-repo');
@@ -632,5 +631,21 @@ setInterval(() => {}, 1000);
     } finally {
       database.close();
     }
+  });
+
+  test('refuses fresh orchestrator RPC registration even when no PM inbox exists yet', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const env = daemon.env;
+    const repository = String(9_470_000_000 + process.pid);
+    const database = new Database(daemon.paths.databasePath, { readonly: true });
+    try {
+      expect(database.query('SELECT COUNT(*) AS count FROM pm_inboxes WHERE repository_id = ?').get(repository)).toEqual({ count: 0 });
+    } finally {
+      database.close();
+    }
+    expect(mailboxClientRequest(env, daemon.supervisorKey(), {
+      op: 'register_assignment', repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'fresh-orch',
+    })).toEqual({ ok: false, error: 'mail_pm_route_conflict' });
   });
 });

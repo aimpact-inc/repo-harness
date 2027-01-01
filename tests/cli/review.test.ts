@@ -730,7 +730,7 @@ test('head movement between the review and the record stops before the record', 
 });
 
 
-const seatPacket = (seat = 'gatekeeper', head = PUBLISH_HEAD, round = 1) => `Task: review PR #${PUBLISH_PR} at head ${head} (tier high, round ${round}), as the ${seat} of repo-harness-issue-flow. Review.`;
+const seatPacket = (seat = 'gatekeeper', head = PUBLISH_HEAD, round = 1) => `Task: review PR #${PUBLISH_PR} at head ${head} (tier high, round ${round}), as the ${seat} for the project PM. Review.`;
 const seatLaunchPrompt = (seat?: string, head?: string) => `${seatPacket(seat, head)}\nReview launch: 92f69bad-a7d6-4f41-9e02-7d8825f7dbb0`;
 const piLaunchArgv = (head = PUBLISH_HEAD, seat = 'gatekeeper') => ['/bin/zsh', '-lic', 'exec "$@"', '--', 'pi', '--model', 'm', seatLaunchPrompt(seat, head)];
 const packetWriterLine = (family: string) => `\nWriter models from the head branch claims: ["neutral-writer"]. Writer model family: ${family}.`;

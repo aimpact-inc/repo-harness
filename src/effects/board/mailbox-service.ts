@@ -417,7 +417,7 @@ function registerAssignment(store: MailboxStore, access: MailboxBbsAccess, bindi
   const threadId = threadIdField(request, 'thread_id');
   const role = enumField(request, 'role', ROLES);
   assertRoleThread(threadId, role);
-  if (role === 'orchestrator' && store.pmInbox(repositoryId) !== null) throw new MailboxServiceError('mail_pm_route_conflict');
+  if (role === 'orchestrator') throw new MailboxServiceError('mail_pm_route_conflict');
   const sessionId = request.session_id === undefined ? `launch:${randomUUID()}` : stringField(request, 'session_id');
   const host = optionalEnumField(request, 'host', HOSTS);
   const hcAddress = optionalStringField(request, 'hc_address');

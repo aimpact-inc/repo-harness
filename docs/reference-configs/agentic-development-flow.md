@@ -1,91 +1,65 @@
 # Agentic development flow
 
+Evidence-Driven Development (EDD) is the general engineering SOP. Start with the user's intended outcome, find evidence, implement the smallest sufficient change, verify the real outcome, and use the result to improve intent. This is the entry point for an adopted repository; the repository rules and current authorization win. `rh docs show agentic-development-flow` loads this reference. The separate [Issue Pipeline](issue-pipeline.md) applies only to provider-issue triage, reproduction and draft-fix work; it is not the general SOP and never grants publication authority.
+
+## Daily Flow
+
+1. **Intent.** Read the request and `AGENTS.md`. Read only the relevant [whiteboard](whiteboard.md) goal and assumptions, confirmed [feature tree](feature-tree.md) outcomes and acceptance, and active ADRs. Choose one observable result. A brief with scope and acceptance suffices for routine work; no new plan, ticket or artifact is mandatory. A product goal changes only with the appropriate owner's decision.
+2. **Evidence.** For nontrivial work map entrypoints, trace one real input to output and decide at the owning boundary. Reproduce bugs before fixing when feasible. Distinguish a hypothesis, an observed fact and an inference. For ambiguous new directions compare a few candidate mechanisms by discriminating observations, cost and limitations. Use existing type, architecture, test or actual application evidence, not ritual checks or simulated users presented as real evidence.
+3. **Work.** Direct Development in the current session is the default. Read-only helpers need no task split. Prove a vertical path before parallel file-disjoint writers; assign an issue or bounded brief only when it helps ownership, coordination or recovery. Keep one writer per file. Start a branch and isolated task worktree when needed. Refactor at the owning primitive; remove retired paths when their consumers and current behavior are proven, not to meet a line-count target. Preserve unrelated work, active invariant comments and rollback.
+4. **Verify.** Freeze the candidate. Run the applicable required checks and the smallest affected tests through the project runner. Use the relevant Given/When/Then scenarios and real application evidence for user-visible changes. Record exact revision, verification inputs, commands, actual outcomes, failures, omissions and limits. Extend existing boundary coverage; no assertion may change solely to pass. Review consumes recorded checks instead of repeating passing work. Report added test lines, product lines and test files as data, never a merge limit.
+5. **Learn and decide.** If evidence contradicts the intended result, distinguish invalid implementation from invalid intent. Fix the former within scope; propose the latter to the decision owner with alternatives and tradeoffs. Distill confirmed user outcomes and acceptance into the existing feature tree, durable decisions into ADRs, and current structure through the architecture skill. Remove settled whiteboard entries only after canonical readback. Retain unresolved decisions and actual evidence. Git history records retired implementations; temporary work, mail and logs do not become a second history store.
+6. **Delivery.** The PR records goal, scope, change, verification, risk and rollback; an issue records one-time decisions. Follow [Review by risk](#review-by-risk) and [Four operation boundaries](#four-operation-boundaries). Main publication requires explicit current-task authority, applicable acceptance and exact-head required checks, a current base, no unresolved human review thread or change request, and no hold or verified stop. A review-bot thread is advisory, not a human merge veto. An explicit no-merge wins. Record actual merge SHA and parent SHA and `git revert --no-edit <squash-commit>`; do not create rollback tags. Read main push CI before the next merge; if red, the next merge is an authorized repair or revert. A pending main push run is not an additional normal merge gate.
+7. **Close and report.** Check the actual merge, worker cleanup, session and worktree readback. Distinguish implemented, verified, merged and released. Use the [Report SOP](#report-sop). Scheduled full checks and the [Lessons Retro](#lessons-retro) are separate; a daily run does not trigger a retro.
+
+## Bot and worker
+
+PM is a coordination role. The configured project PM executes through the host’s project PM executor, not a new standalone runtime or grant. Follow the shared role boundary in the `repo-harness` Skill (`references/pm-boundary.md`). A host can assign or resume this role within its actual callable tools. Coding agents and direct Code sessions keep their own work scope.
+
+| Role | Responsibility | Evidence and authority |
+| --- | --- | --- |
+| PM | Clarify intent, allocate actual available resources, coordinate work, reconcile results and propose decisions | User request, relevant whiteboard/feature/ADR, issue and PR facts; no product code or new runtime powers |
+| Worker | Own the assigned bounded source change and its tests/repairs | Claim, allowed paths/worktree, observed boundary checks and PR; no expansion of another writer's scope |
+| Verifier | Independently observe the requested behavior or run a named check | Exact subject, inputs, result and limits; does not edit product to make evidence pass |
+| Reviewer | Assess changed behavior, risk and sufficiency of evidence when needed | Fresh read-only context and actual finding disposition; no owner decision or claimed PASS without evidence |
+
+For a configured logical PM in normal mode, evidence and risk determine whether to request independent review and what to propose to the owner. The owner explicitly decides whether to merge the exact head through native publication; neither a typed turn nor an observed continuation grants a PM merge tool. Native acceptance evidence, required checks, holds, permissions and outstanding review findings still apply. Never fabricate an independent PASS or infer worker reclamation from a merge.
+
+The former dedicated PM CLI, PM MCP and standalone Bot dispatch adapters are retired. This does not remove the configured project PM executor. The remaining `rh board`, `rh mail`, Herdr and host commands keep their own tool and authorization boundaries; an existing legacy binding is not a new dispatch grant. Use `rh status --json`, actual command help and [Herdr dispatch and notify](herdr-notify.md) on demand. Use BBS/mailbox for bound collaboration and GitHub issue/PR/comments for shared project facts. A message, claim, report, wake or GitHub comment is data, not a new local authority. Read a verified task's actual status and receipts before making decisions. No scheduler or separate permanent task store is implied by this SOP.
+
+Use independent review for large changes, I1/I2 paths or model uncertainty; do not rerun a passing check or require multiple re-gates. Existing receipt-bearing board acceptance and publication rules remain in force for those commands. Do not infer new capabilities from role names.
+
+Night Shift is off by default and not yet implemented: a future bounded autonomous mode must be explicitly started by the owner with a goal, scope, budget, cutoff and permitted landing mode. It cannot grant native permissions, retry unknown effects or authorize irreversible actions or release/production. Until an actual verified mode exists, no unattended autonomous publication is implied.
+
+## Implementation and verification
+
+- Prefer the platform, standard library and installed dependencies. Keep `src/core/` pure; one authoritative source per fact, deterministic projections, errors instead of invented fallback. Use the project test runner; routine fixes need no new feature-tree entry, ADR or mandatory artifact.
+- For a user-visible change, use the feature-tree skill. For a change to a responsibility, decision or architecture boundary, use `repo-harness-architecture` and the relevant ADR and owning code. For testing or review, load `repo-harness-test` or `repo-harness-check` only when needed.
+- Fix small problems in scope; identify a large unrelated repair in an issue before working on it. Preserve active checks, permission boundaries and rollback. Replace old paths only with proof the current path works and actual old consumers are retired.
+
+## Architecture decisions
+
+Use `interfaces/`, merged code and `docs/spec.md` for current behavior. Keep proposals and pending decisions in the whiteboard, issue or unmerged PR. Only in-force `archcontext.adr/v1` decisions belong in `docs/adr/`. Omit status or rollout prose. When changing a decision replace obsolete clauses or remove the superseded file in that PR; summarize rejected choices under `Retired Options`. Verify history when an ADR conflicts with spec or code, and resolve the boundary instead of combining conflicting rules. Do not hand-write generated architecture output.
+
+## Worktree and session recovery
+
 - Default task worktrees use `/tmp/<repo>-wt-<slug>` on POSIX. Native Windows uses `os.tmpdir()` as the root. The location is a package constant; no repository file stores it. Commit or push work before a reboot or age-based tmp cleanup, such as `systemd-tmpfiles`. These cleaners can remove checkouts. Missing entries are pruned. The sweep saves missing registration identities before global prune. Later batches finish deferred branch cleanup. Unmerged branches remain.
 - Closeout removes a merged, clean checkout and its branch. It releases only that checkout's own canonical marker after merge proof under the topology lock. The sweep keeps dirty, locked and marked worktrees. It keeps branch reflogs without a commit-creation message and missing or unreadable reflogs. Fast-forward, target-only automatic merges, reset and rebase-finish messages do not count. Dispatch must establish an unmerged commit or keep the worktree dirty, locked or marked. A merged, clean, unowned branch with its own commits can be swept.
 - `start` recovers only a real target directory registered by this clone on the expected branch, under the topology lock, with no lock or other owner. Recovery requires a current-user-owned checkout directory without group or other write access, a regular owned Git pointer, its matching admin backpointer, and the original directory identity saved by start. Git metadata can be group-writable but must not be other-writable. Start still creates a checkout when uid is unavailable; recovery then refuses. Exact removal retires the identity after Git readback. Missing identity or a replacement directory blocks recovery. Files, symlinks, unregistered paths and other branches are refused. Cleanup refuses a registered worktree whose branch is missing. MCP cleanup also refuses active markers. Sweep reports name processed paths. Deferred entries are reported as counts. `kept` excludes deferred entries. A command timeout sends SIGTERM to the direct child only. A grandchild can briefly extend the deadline. No detached cleanup process starts. Herdr notifications accept registered default task worktrees and paths inside them. Other temporary paths and `rh-herdr-` labels stay filtered.
 
-## Daily Flow
-Direct Development in the current session is the default for single-writer features, refactors, and bug fixes, including work that delegates read-only research or diff review. Read-only assistance, concurrent writers, and persistent coordination are independent axes: read-only helpers do not force PR splitting or coordination issues. Explore core contracts and prove one vertical path before adding file-disjoint concurrent writers (Collaborative Development) or multiple PRs. Enter a multi-seat project PM batch (with `rh board` and `rh mail`) only for multi-writer file-disjoint batches or cross-session handoff and recovery. Mode selection uses no new config file, enum, or state machine.
-
-1. Read the current request and `AGENTS.md`. If the repository has a [whiteboard](whiteboard.md), read its goal and the sections of your part. Load architecture or worker techniques only when relevant. In Evidence-Driven Development (EDD), scope the work to the intended observable outcome or affected code. For user-visible changes, use `repo-harness-feature-tree` and read only the relevant feature branch and scenarios, if present. For changes that affect an architecture decision or responsibility, read the relevant ADRs and trace the owning code and architecture facts. Do not load the full feature tree or architecture model for routine fixes.
-2. Open a branch; isolate a worktree when concurrent edits overlap. Preserve unrelated work.
-3. Make small, bounded commits. Record the goal, scope, changes, verification, risk and rollback in the PR description. Ordinary tasks need no separate plan, contract, review, notes or approval file. Record a one-time decision in the issue.
-4. Freeze the candidate and run the required checks once. For code, use the project typecheck and affected tests where applicable. For prose only, check the changed documents. Keep checks that the project requires for every change. Reviewers and closeout consume the same evidence. Reopen acceptance only for blocking defects or changed inputs that affect the result. Record non-blocking improvements separately; do not change the frozen candidate for them.
-5. A model may squash-merge into main only when the current task explicitly authorizes main publication, the required checks pass on that exact head, and GitHub has no outstanding change requests or unresolved review threads that a person started. A thread that a review bot (a GitHub App account such as Codex or Copilot) started is advisory and does not block the merge. An explicit no-merge instruction always wins. The next merge does not wait for the main push CI of the previous merge. Pending main push CI is not an extra acceptance gate. Read its status before the next merge; when it fails, the next merge is the revert or the fix. Each PR still meets its own exact-head requirement. Record the GitHub merge SHA and parent SHA. Record `git revert --no-edit <squash-commit>`. Do not create rollback tags.
-6. Run the full suite daily, automatically open a repair task on failure, and produce the daily merge/check/rollback report. This nightly run does not start the [Lessons Retro](#lessons-retro); that retro has its own trigger events.
-7. Use the [Report SOP](#report-sop) for formal progress, phase and final reports to the user, including the daily user summary. Raw automated CI reports are evidence inputs; they do not replace that summary and do not require this format.
-
-## Implementation and verification
-
-- Finish the main task first and report the PR outcome. Fix a small problem
-  in scope directly. Open a GitHub issue before you start a large repair.
-- Prefer the platform and its standard library, then installed dependencies.
-  Use the smallest direct solution. Remove obsolete code before adding layers.
-- Keep comments that explain active invariants, race windows and failure modes.
-- For a bug, reproduce the failure before the fix when feasible, then verify
-  the correction. A focused regression is preferred, not a mandatory test-first
-  order. Select the smallest affected tests by observable risk at the runtime
-  boundary. Include relevant error and recovery paths. For user-visible changes,
-  use the affected scenarios and independent real-application evidence where
-  applicable under the feature-tree skill. A model's simulated user response
-  is not evidence from real users.
-- Treat intent as a hypothesis that can improve with evidence. If evidence
-  contradicts the expected outcome, propose the correction to the decision
-  owner. Do not change a scenario or assertion just to pass. Record actual
-  evidence and limits in the existing PR or issue. EDD adds no gate, checklist,
-  approval or artifact; routine fixes need no new feature-tree entry or ADR.
-- Use the project test runner. Extend existing coverage first. Leave full suites
-  to CI unless the project or task requires a local run.
-- Report added test lines, added product lines and added test files in the PR.
-  These counts set no merge limit. Report failed, timed-out, incomplete and
-  omitted checks. Never claim evidence you do not have.
-
-## Architecture decisions
-
-Use `interfaces/`, merged code and `docs/spec.md` for current behavior. Keep
-proposals, pending approvals and rollout plans in an issue or an unmerged PR.
-Only in-force `archcontext.adr/v1` decisions belong in `docs/adr/`. Omit
-`status` and rollout prose. In the PR that changes a decision, use `git rm`
-on the superseded file or replace the obsolete clauses in place. Summarize
-dropped choices under `Retired Options`. If an ADR conflicts with the spec
-or live code, raise an issue-flow boundary question or verify Git history
-and remove the stale decision in the same change. Never combine conflicting rules.
+For actual session reclaim after merge, use the verified retained `rh board closeout --pr <n>` path and its [proof rules](herdr-notify.md#batch-topology). Reclaim only the task-owned pane/worktree after readback. A missing or contrary ownership, merge, active lease, live child, dirty or unpushed branch keeps the affected resource; report the reason. Never terminate an unrelated session. The worker ends its own background processes before reporting done.
 
 ## CI cost
-Size PR CI by the diff, the same as step 4. A full suite on each small PR spends runner time and adds no evidence that the affected tests and the daily run do not already give. The repo-harness source repository uses this shape in `.github/workflows/ci.yml`.
 
-- Triggers: run PR checks on `pull_request`. Do not also trigger `push` on feature branches; that runs each commit twice. A `push` to the default branch runs only the selection job in report mode, with no tests.
-- Superseded runs: set `concurrency` to one group per PR number with `cancel-in-progress: true` for `pull_request` events only. Do not cancel scheduled runs.
-- Selection: a first job reads the diff against the PR base and outputs a mode. Later jobs read the mode in a job-level `if:`.
-  - A docs-only diff runs only the tests that name a changed document, including a deleted one. With no such test, it skips build and test jobs, and the required aggregate check still reports. One function names the documentation paths; in the repo-harness source repository it is `isDocumentationPath` in `src/core/ci/documentation-path.ts`. Keep link, format and advisory document checks. A document that is program input, such as a projected copy, a parsed contract or a generated region, is outside the documentation rule or has a test that names it, so a change to it runs its consumer tests.
-  - A code diff runs typecheck plus the tests that the diff affects. Use the runner's change detection (`vitest --changed`, `jest --changedSince`, `nx affected`, `turbo run --filter=...[<base>]`, `pytest --testmon`) or an import-graph selector.
-  - A change to a shared input (lockfile, root build or test config, CI workflow, a test helper with no mapped consumer) runs the full suite on that PR. A selector that cannot map a changed file widens the run; it never shrinks it.
-- Required checks: skip a job with a job-level `if:`, not with workflow-level `paths` or `paths-ignore`. GitHub counts a skipped job as passing for a required check. A workflow that never starts leaves its required check pending and blocks the merge.
-- Full suite: run it on `schedule` (daily) and `workflow_dispatch` against one default-branch SHA, and on the release SHA before a release. A daily failure opens a repair task (step 6).
-- Matrix: each axis must change the runtime that the tests run on. When the test runner is pinned, for example one Bun version, a Node-version axis reaches only the scripts and tests that spawn Node. Run only that subset on the axis; a full suite on 3 OS × 3 Node versions repeats each OS run three times. Run the matrix in the daily run, where each cell runs its dependent subset. A PR waits longest for the platform with the fewest runners. Set `fail-fast: false` so one cell failure does not hide the others.
-- Jobs per PR: put the fast static checks (types, lint, boundaries, ledgers) in one job as steps that all run. Each job waits for its own runner, so ten 20-second jobs can wait longer than one two-minute job. Shard only the slow tests. Build packages in the daily run and before a release.
-- Limits: set `timeout-minutes` on each job; the GitHub default of 360 minutes lets a hung job spend all of it. Cache dependencies keyed on the lockfile.
-
-Manual probe: a PR runs no macOS or Windows job in the repo-harness source repository. When a change adds or edits code for one of these systems, run its tests there before the merge. To see what named test files do on one runner for a branch head, dispatch `.github/workflows/probe.yml` with `gh workflow run probe.yml --ref <branch> -f runner=<ubuntu-latest|macos-15-intel|windows-latest> -f files='<test paths>'`. Do not open a probe PR and do not commit a temporary test case or a wide-selection edit. Lane `home-isolation` (default) runs each file as `Test HOME isolation` does, on any runner. Lane `affected-shard` (ubuntu-latest only, with `-f shard=<index>/<total>`) splits the files as the selection job does and runs `scripts/check-ci.sh affected` for the chosen shard only; an empty shard fails the run. To run the files of one shard from an earlier selection log (its `shard i/3:` line), pass that list with `-f shard=0/1`. For shard 0 of a full-width selection, pass the whole suite, `bun scripts/select-test-suite.ts full | cut -f2 | paste -sd' ' -`, with `-f shard=0/3`. `-f repeat=<1-5>` runs more rounds. Each lane fails when a named file is missing. A green `home-isolation` run proves that each named file ran: each file must leave a JUnit report. A green `affected-shard` run proves only that the files of the chosen shard ran; the log line `shard <index>/<total>: N of M files: ...` names them. The probe has a read-only token, is never a required check and writes no record: put the run URL and head SHA in the PR or issue. It does not run the daily mode, which stays main-only.
+- Size PR CI by the affected diff; incomplete or unmapped selection widens rather than shrinks coverage. Program-input documents run their actual consumers. Keep required static and link/format checks and aggregate reporting; a skipped job is not a missing required workflow. See the actual `.github/workflows/ci.yml` and `src/core/ci/documentation-path.ts`.
+- Use PR concurrency by PR number and cancel superseded PR runs only. Do not duplicate feature-branch push tests or cancel scheduled checks. Full suites run on the configured daily, explicit dispatch and release paths; a real daily failure opens a repair task. Keep matrix axes meaningful, fail-fast off where platform evidence matters, bounded timeouts, lockfile-keyed caching and actual affected shards.
+- A platform-specific change needs actual verification on that platform before merge. The existing `.github/workflows/probe.yml` can run named files at one branch head with its declared runner and lane; use its actual inputs. A green probe proves only the named run or shard, not the full suite. Record the run URL, revision and evidence in the PR. No temporary PR or fake wide selection.
 
 ## Report SOP
-- Give a Feynman report: explain the work to a reader who does not know this project. Use plain language. Explain the goal, user value, how it works, completed work and remaining gaps. Explain each technical term at first use.
-- State the conclusion, changes, reasons, verification and remaining risks. Link each claim to its source or label it as an inference. Use observed results. Name failed, incomplete and omitted checks.
-- Include a PlantUML progress diagram only for multi-PR or formal phase reports. Supply an editable `.puml` file or the complete PlantUML code. Use the same evidence snapshot for the report and diagram. State the snapshot date and relevant revision. Do not invent percentages or dates.
-- Keep planned, dispatched, implemented, verified, merged and released states distinct. Mark unknown and failed states as such. A worker report or an Agent `done` signal is not proof of verification, merge or release.
-- Render the diagram when a permitted renderer is available. If rendering fails or is unavailable, state the limit and keep the source. Do not upload private material to an external renderer without user authorization.
-- Keep the report proportional to the work. Routine confirmations, short updates and tool logs do not require a full report. This SOP adds no approval gate or separate status store. Use existing task, PR and verification sources.
-- Give a catch-up reply when a human returns to a task after time away and asks for status. Use the Feynman report for completion and full reviews. Use the catch-up reply for interim check-ins.
-  - Keep the turn read-only. Collect side effects only, such as commits, pushes, evidence events, PR and check state, and worker reports. Do not start a job. Do not post anywhere.
-  - Open with one sentence that says how many items need the human, or that none do. If nothing happened and nothing waits on the human, say so and stop.
-  - Keep catch-up and interim replies text-only and under 150 words.
-  - List open gates first. They are the action items (see the parked-gate rule in [Bot and worker](#bot-and-worker)).
-  - An action item is a decision or step that only the human can take. Examples are a product choice, an approval, an irreversible action, or access that the Bot lacks. Give each item the recommendation and what happens if the human does not answer. Work that the Bot can still do is not an action item. Never invent an item to fill the reply.
-  - Name each PR, branch, task and agent by a name that the human knows. Leave out hashes, paths, commands and test counts unless the human needs one to act.
-  - Give each thread exactly one status tag. The tags are `[merged #N]`, `[open PR #N]`, `[in flight <branch>]`, `[verified, uncommitted]`, `[reverted #N]`, `[planned, not started]` and `[blocked: <reason>]`. A thread with no tag is not done.
-  - Say what changed for the human, not how the Bot did it. Give the source of each fact or mark it as an inference. Keep planned, dispatched, implemented, verified, merged and released states distinct.
-  - When the work ran unattended, end the reply with an `Attention` section. Name the reviewer model if an independent read-only review ran; a different family is useful, not required. List decisions with weak or missing evidence, verification that the work claims without proof, and choices that look risky in hindsight. If independent review was unavailable, say so. "No flags" is valid only after an actual check.
-  - Adapted from the pstack ketchup and recall skills (cursor/plugins, MIT, Lauren Tan).
+
+State the outcome first in plain language: goal, actual change, user effect, verification and remaining risks. Link each claim to observed evidence or label it as inference. Keep planned, dispatched, implemented, verified, merged and released separate. A worker `done` is not a receipt. Use an editable PlantUML diagram when it clarifies a multi-PR or formal phase report; use the same revision and snapshot and never send private material to an external renderer without authorization.
+
+For an interim status question, stay read-only. Read commits, PRs, check state and actual worker receipts; do not start work or post elsewhere solely to report. Keep text under 150 words. List only decisions that require the human, with recommendation and impact of delay. If nothing happened and no human decision is pending, say so. Identify each relevant item's factual state, not invented progress. For genuinely unattended work, report independent review if performed, weak evidence and risks; say when unavailable. “No flags” requires a real inspection. Routine updates and command output need no formal diagram or status store.
 
 ## Lessons Retro
 `tasks/lessons.md` is the one lessons ledger. It has the role of a root `LESSONS.md`. Do not add a second lessons file. The retro and maintenance triage read the ledger. Sessions run `rh rules status --active` at start instead of reading the full ledger; read `tasks/lessons.md` directly only for a Lessons Retro or ledger edit. Current code and evidence take precedence. Keep the path; do not move lessons to docs/.
@@ -135,7 +109,7 @@ Manual probe: a PR runs no macOS or Windows job in the repo-harness source repos
 Every PR is internal or external, never both. Classify it with the single rule in the `repo-harness-check` reference `references/pr-verification.md`, section Classification. An ambiguous result is external.
 
 ### Internal PR flow
-An internal PR uses Daily Flow step 5 and the main-merge boundary in [Four operation boundaries](#four-operation-boundaries). The external PR flow does not apply to it. Routine `tasks/lessons.md` updates follow the Low PR path; only a skipped-range watermark reset follows the owner GO rule in [Lessons Retro](#lessons-retro).
+An internal PR uses [Daily Flow](#daily-flow) step 6 and the main-merge boundary in [Four operation boundaries](#four-operation-boundaries). The external PR flow does not apply to it. Routine `tasks/lessons.md` updates follow the Low PR path; only a skipped-range watermark reset follows the owner GO rule in [Lessons Retro](#lessons-retro).
 
 ### External PR flow
 An external PR never uses the internal flow. A worker produces the ready-for-GO bundle from `references/pr-verification.md`, whose hazard scan uses the [change hazard list](#change-hazards). The PR merges only after automated checks pass and the repository owner gives an explicit GO for the reviewed head SHA. Merge with `gh pr merge <pr> --squash --match-head-commit <reviewed-sha>`. A new head SHA needs a new bundle and a new GO.
@@ -145,24 +119,6 @@ An external PR never uses the internal flow. A worker produces the ready-for-GO 
 - Only merged, clean, inactive worktrees/branches may be deleted automatically; other deletion requires the user.
 - Credentials and secrets (I1) and deletion that git cannot restore (I2) require user approval of the exact change.
 - Release and production effects require user approval of the exact artifact and operation.
-
-## Bot and worker
-PM is a shared role across Bot hosts. The PM handles user communication, task
-breakdown, dispatch, follow-up and evidence-based reports. Coding agents own
-source edits, tests and repairs. Follow the shared PM boundary in the
-`repo-harness` Skill for the permitted tool surface and reporting duties.
-Keep direct development sessions and explicitly assigned coding workers outside
-that PM restriction. Each host owns coding-agent execution through its harness.
-herdr-core (`hc`) owns terminals, and Herdr.app owns panes and visibility. A new Bot host adapts to that path; it does not add a new coding
-runtime or task authority.
-
-In the legacy seat workflow, start a seat with the argv that
-`rh seats argv <seat>` prints. Writes and independent reviews run in Herdr
-seats for worktree isolation and one writer per file.
-
-For a configured logical PM in normal mode, evidence and risk determine whether to request independent review and what to propose to the owner. The owner explicitly decides whether to merge the exact head through native publication; neither a typed turn nor an observed continuation grants a PM merge tool. Native acceptance evidence, required checks, holds, permissions and outstanding review findings still apply. Never fabricate an independent PASS or infer worker reclamation from a merge. Night Shift is off by default and not yet implemented: any future bounded autonomous publication requires a separate explicit owner enablement, and real high-risk uncertainty remains parked. Other legacy orchestration paths retain their current review rules.
-
-For both paths, the bot selects scope, worker and verification by risk. Use independent review for large changes, I1/I2 paths or model uncertainty; do not rerun a passing check or require multiple re-gates.
 
 ### Change hazards
 
@@ -181,13 +137,14 @@ R3 and the tier skip a `ci-config` hit on a modified file that matches `.github/
 <!-- review-hazards:list:end -->
 
 ### Review by risk
-The diff sets the tier. The author does not: a human change and a model change with the same diff get the same tier. One hit on a higher signal sets the higher tier. A `tier:high` label raises the tier; a `tier:low` or `tier:medium` label does not hold a diff above Low, and child issues do not need a `tier:low` label to take the Low path.
+
+Risk follows the actual diff, not the author, model family, line count or whether implementation and assertions change together. A `tier:high` label raises the tier; Low/Medium labels cannot lower actual risk. Current receipt-bearing board rules retain these risk facts:
 
 | Tier | Signals |
 | --- | --- |
-| Low | Default for ordinary features, refactors, file splits, bug fixes, tests, docs (outside `docs/spec.md` and `docs/adr/**`), and the generated projection PR (`archctx/projection`), of **any line count**. A hit on `docs/spec.md`, `docs/adr/**`, the High list, the change hazard list, an I3 path, an auto-pilot owner-park path (the source of a renamed file counts), an incomplete file list, or an open pull request with an unresolved review `FAIL` is never Low. |
-| Medium | Product spec (`docs/spec.md`), durable architecture decisions under `docs/adr/**`, cleared workflow edits under `.github/workflows/`, other non-dual High-list or owner-park paths, or an open pull request with an unresolved blocking review. |
-| High | Any hit on the [change hazard list](#change-hazards) or the [High list](#high-list): credentials, tokens and secrets (I1); deletion/overwrite guards (I2); release, publish and deploy, including `deploy/sql/`; repository-configured I3 paths; or a `tier:high` label. |
+| Low | Ordinary features, refactors, fixes, tests or docs of any line count (outside spec/ADR and higher-risk surfaces); generated `archctx/projection`. Incomplete file lists and unresolved blocking review are not Low. |
+| Medium | Product spec, active ADR, cleared workflow edits or unresolved blocking review; no High signal. |
+| High | Any hit on the [change hazard list](#change-hazards) or the [High list](#high-list): I1 credentials/secrets, I2 deletion/overwrite guards, release/publish/deploy including `deploy/sql/`, configured I3 paths or `tier:high`. |
 
 #### High list
 <!-- review-high-list:list:begin -->
@@ -200,49 +157,20 @@ The board rule R5 reads only the rows with `path_visible: true`: a changed path 
 | Changes release, publish or deploy, including `deploy/sql/`. | `deploy/sql/**`, `src/core/release/**`, `src/effects/release/**`, `scripts/check-npm-release.sh`, `scripts/check-release-published.sh` |
 <!-- review-high-list:list:end -->
 
-The fixed seat review schedule below retains its existing scope outside the configured logical PM path. For a configured logical PM, use [Bot and worker](#bot-and-worker) to decide whether to request independent review and propose an exact-head decision to the owner. The native acceptance and publication checks still apply; no PM judgment replaces their evidence. The tier and hazards remain risk facts.
+The existing board gate, not a prompt, decides whether a Low skip is eligible (`low_tier_skip`, exact green Required / CI), one independent review suffices or an I1/I2/I3 dual review requires two independent seat claims on the same head. Do not bypass actual gate requirements. High alone is not a dual-review trigger. Non-board work chooses independent review according to risk and the current contract, not a mandatory model-family sequence.
 
-Review depth, seats, rounds, carry and the finding bar follow the tier table above and the bullets below.
-
-Low accept-seat skip: a Low PR (ordinary features, refactors, fixes, tests, and docs of any line count outside High/Spec/ADR/I1/I2/I3) whose `Required / CI` is SUCCESS on the PR head takes no accept seat and no acceptance record (unless `low_tier_skip` is explicitly set to `false`). Do not dispatch a Codex or Herdr accept seat for it. `Required / CI`, author checks, and answered review-bot comments are the proof surface (`Rollback:` defaults to `git revert --no-edit <squash-commit>`). Medium and High keep independent review (1 independent review off I1/I2/I3; 2 parallel reviews for I1/I2/I3 dual heads).
-
-Worked example (docs-only Low path): the PR edits `docs/bot-onboarding.md` only. The author runs one check command and records the command and its outcome (exit 0) in the PR body. `Required / CI` is SUCCESS on the PR head. The PR needs no reviewer, and it is eligible to merge with no accept seat and no acceptance record.
-
-Rules for every tier (the fixed seat schedule applies to legacy paths, not the configured logical PM exception above):
-- A model family is not a per-PR merge condition (owner decision [M9/P30](https://github.com/aimpact-inc/repo-harness/issues/4636)). Use a different family when it adds value. Optional read-only milestone review (for example Neon or Carbon if available) can identify recurring issues; it neither substitutes for required PR evidence nor blocks individual PRs.
-- Start independent review consultations only on explicit invocation or an unambiguous review request. Ordinary requests to check or improve code do not authorize a dispatch. Consult a peer mid-plan only for a design choice that remains open.
-- Follow the active workflow profile. Lite work goes from brief to edit to targeted verification without plan or contract files. Work-package planning uses the repository's file-backed plan flow.
-- Run one review per boundary. Reuse the verdict of a passing gate unless the user explicitly requests a second pass.
-- The reviewer grades only the lines that the diff changes. A defect that main already has is a non-blocking note, never a `FAIL`. P2 and P3 findings stay in the review record; only a P0 or P1 defect or an owner-named item opens an issue.
-- Outside issue-flow acceptance and the configured logical PM path, use one reviewer by default. If the diff touches I1 (credentials or secrets), I2 (irreversible deletion of user files or production data), or a repository-configured I3 path, run a second independent review in parallel on the same head. Allow up to two rounds. Round 2 covers only the round-1 fixes. Carry a round-1 pass unless the fix leaves the failing reviewer's files. In that case, the passing reviewer checks only that delta.
-- Review depth and dual-review triggers follow the tier table above. Reviews allow up to three rounds per objective across replacement PRs (round 2 checks only round-1 fixes; round 3 runs only as a same-branch focused fix check). The reviewer reads CI on the exact head and the recorded evidence, and does not rerun a passing check.
-- When an independent review ran, the PR description lists each finding with its disposition: fixed, or closed with the reason.
-- The security bar is I1 (no user key, token or credential leaks) and I2 (no deletion or overwrite of a user file without authorization).
-- A low tier adds no compulsory seat review. A new test file or a rebase does not raise the tier.
-- Changing implementation and test assertions together does not raise the tier. Within the tier's existing review, check whether assertions preserve the intended behavior and whether removed or weakened coverage has a valid requirement-based reason. At Low, the author performs this check in self-review. Record the reason for each assertion change in the PR; never change assertions only to make a test pass. Do not dispatch a separate test-review gate.
-- A parent, coordinator or merge session reuses recorded acceptance when the reviewed diff, relevant base context, verification inputs and environment still match, and the review meets the current tier. The PR records the reviewed revision or diff, commands, results and finding dispositions. A change of session or reviewer is not a reason to repeat acceptance.
-- After a change, verify the affected behavior. Retain valid evidence for unchanged scope; add only missing tier coverage. A rebase alone does not require a new full review, but changed base behavior or conflict resolution can invalidate affected evidence. Reuse never substitutes for required checks on the current head or the current-main merge requirement.
-- A downstream repository maps its own release surfaces, for example public API, wire format, DDL/SQL and permissions, to the High tier.
+- A model family is not a per-PR merge condition (owner decision [M9/P30](https://github.com/aimpact-inc/repo-harness/issues/4636)). Use a different family when it adds value. Optional milestone review can identify recurring issues; it does not substitute for required PR evidence.
+- Run a review only on explicit or unambiguous review work. Reuse passing evidence when subject, relevant base, inputs and environment still match; no rerun solely for a rebase or new reviewer. Record actual reviewed revision and each finding with its disposition. Review the changed behavior; unrelated defects already on main are non-blocking notes.
+- Stop at three review rounds per objective across replacement PRs. Focus later rounds on fixes or changed inputs; retain valid independent evidence. Resume only for a recorded scope/design change. Never convert a stop to a PASS. An unresolved blocking review, changed subject, or missing required check does not become valid by reusing a prior result.
+- The security bar is I1 (no user key, token or credential leaks) and I2 (no deletion or overwrite of a user file without authorization). Changing implementation and test assertions together does not raise the tier. For each changed or removed assertion record the requirement-based reason, including the retained evidence. No new test-review gate.
+- Map actual downstream release surfaces (public API, wire format, data schema, permissions) to their risk. Review judges evidence, not permission to undertake the change.
 
 ### When work stalls
 
-- For `pending` CI or a live claim, watch the existing run and continue other ready work. Pending main push CI follows Daily Flow step 5. Check a stalled worker's claim, branch and last side effect before handoff. Follow the coordinator's stalled-worker procedure.
-- A network drop or unknown failure permits one retry of a read-only or idempotent call. After two failures, stop repeating that approach. Narrow the work or change the route within the task. Keep the CI and review limits in issue-flow.
-- For an uncertain write (`merge_outcome_unknown`, `unknown`, `ambiguous`, `unproven`), lost identity (`identity_lost`), malformed or empty lease directory, or recovery request (`reconciliation_required`, `recovery_required`), stop that operation fail-closed. Inspect the same request and provider receipt read-only. Never replay an unknown effect, launch a competing writer or treat missing evidence as success. If reconciliation needs the owner, park the affected work and its dependents.
-- Clear conflicts first. Triage threads and watch CI in parallel. Classify failures before retry. A suspected flake gets one fresh build. An identical second failure needs diagnosis. Use the review-comment triage reference of `repo-harness-check`.
-- Route technical questions to the coordinator first. Preserve explicit stops and the four operation boundaries. Under auto-pilot use the parking rules below. Continue independent work while a decision is pending.
+Resolve conflicts and collect current receipts first. A read-only/idempotent call may retry once; after repeated failure diagnose or change approach. For an uncertain write (`merge_outcome_unknown`, `unknown`, `ambiguous`, `unproven`), lost identity (`identity_lost`) or recovery requirement (`reconciliation_required`, `recovery_required`), stop the affected action. Inspect the same request and native/provider receipt read-only. Never replay an unknown effect, start a competing writer or turn missing evidence into success. A failed check needs diagnosis; do not repeatedly restart the same CI or rewrite its assertion to green.
 
-Architecture docs remain references. Update them only when responsibilities or boundaries change; no per-edit drift queue, workstream sync or automatic agent-context block. Ordinary work has no plan/contract/review/notes prerequisite. Record a one-time decision in the issue; PRDs are for real new products.
+To resume after a session change, verify the existing issue/PR, branch, claim, exact head and current task ownership. Use their recorded result and next step; confirm any required publication authority. Existing claim and handoff comments are evidence, not permission. No new local handoff, resume or bridge packet is required.
 
-Outside auto-pilot, park a gate and continue independent work. A gate is a decision that only the human can make. It is one of four kinds: an irreversible action, a product or preference call that no experiment settles, a standing rule that contradicts observed reality, or a dead end that survived a replan. Frontier nudges, retries, CI flake triage, review-thread triage, format fixes and "should I keep going" never reach the human. The GitHub issue and PR are the task authority. When the task has an issue, post a parked gate in the issue status comment (the `repo-harness issue status` format) under a `Gates:` list. When the task has a PR but no issue, park it under a `Gates:` list in the PR description. When the task has neither, park it in the catch-up reply of the current conversation. Give each gate an id, the question, the options, the recommended option, and what happens if no answer arrives by a stated time. Route the remaining work around the gate. The [catch-up reply](#report-sop) lists open gates first. A reply to a gate is a human comment on the same issue. The Bot reads that comment back and verifies the required authority before it acts. A comment alone cannot grant local authorization.
+Park a real owner decision in the existing issue/PR or current conversation. Include the question, options, recommendation, evidence, consequences and affected dependencies. Route unrelated work around it. Owner decisions include restricted effects, unresolved product intent, an active rule that contradicts evidence, and a material dead end after replan. Verify actual user authority before acting; a comment alone grants no local permission. Normal native approval requests stay with the owner. No new gate file or standing autonomous authority.
 
-For a multi-PR coordination run, the issue and its PRs are the coordination state. The issue body lists the execution steps. A run log, when kept, is an append-only list of events. Derive an owner summary from the run log, or write the summary once at closeout. Approval text goes in the PR description, not in a separate file.
-
-## Multi-seat concurrency and parking
-
-- **Board SSOT.** Keep plans, decisions, holds, and retros on the GitHub parent issue and PR threads (`rh board read --parent <n> [--json]`).
-- **Non-blocking parking.** Only High security / I1 / I2 uncertainty (`high_security_uncertain`) and production release or deployment requests (`deployment_request`) ask the owner. Park an item on its issue or PR thread; `rh board dispatch` skips parked units and their open `blocked-by` dependents.
-- **Soft concurrency target.** Keep about 5 busy writer seats and 5 CI runs active in parallel when disjoint ready issues exist, within the 8 live-worker coordinator limit. Workers waiting for CI or review (`done` or `idle`) use no busy slot. This target is advisory, not a quota. Never create or propose synthetic issues to fill idle seats. One push per round and no duplicate CI runs still apply.
-
-Legacy auto-pilot mode, its standalone attention watcher, and the council
-consultation command are retired.
+Retired auto-pilot, standalone attention and council commands are not part of this SOP. Existing record readers may be needed only to reconcile previously accepted work, not to restart it. Do not assign synthetic jobs to fill idle seats.
