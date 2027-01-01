@@ -1,185 +1,187 @@
 # The feature tree. Rules: docs/reference-configs/feature-tree.md. Only the PM changes this file.
 schema: repo-harness.feature-tree/v1
 needs:
-  - id: command-many
-    name: "同时指挥很多 agent"
+  - id: install-once
+    name: "准备好工作环境，安装和升级不折腾"
+    journey:
+      - step: "按自己的环境选择安装方式"
+        features: [desktop-installer, cli, cloud]
+      - step: "需要升级时继续用原来的入口"
+        features: [desktop-installer, cli]
+      - step: "不再使用时安全卸载"
+        features: [clean-uninstall]
     features:
-      - id: dispatch-many
-        name: "一次派活给多个 agent"
-      - id: model-routing
-        name: "按难度挑模型，能换备选"
+      - id: desktop-installer
+        name: "桌面版安装包"
+        package: repo-harness-desktop
+        story: "负责人用同一个终端安装命令装好或升级桌面版和随包 CLI；rh update 只提示应重跑的安装命令。"
+        scenarios:
+          - name: "安装匹配版本"
+            given: "已发布当前平台的桌面安装包和匹配的校验文件"
+            when: "负责人按说明运行终端安装命令"
+            then: "应用和随包 rh 命令可以使用，版本一致"
+          - name: "重新运行安装命令升级"
+            given: "已经安装桌面版，新版本可用"
+            when: "负责人按提示重新运行终端安装命令"
+            then: "桌面版和随包 rh 命令更新到匹配版本，不开启应用自动升级"
+          - name: "中断后的恢复"
+            given: "一次安装中断，rh 命令暂时不可用"
+            when: "负责人重新运行安装命令"
+            then: "可以重新完成安装，或者清楚看到未完成的状态和可恢复的旧安装位置"
+          - name: "升级后只保留最新的受管备份"
+            given: "存在几个安装器自己记录的旧备份，也有负责人自己的其他备份"
+            when: "新版安装成功"
+            then: "保留安装器记录的最新备份和负责人的其他备份，说明各自位置"
+          - name: "安装包校验失败"
+            given: "下载的安装包与发布的校验信息不一致"
+            when: "负责人启动安装"
+            then: "在变更已有安装前停止，说明校验失败"
+        excludes:
+          - "桌面版自动升级"
+      - id: desktop-macos-notarized
+        name: "macOS 浏览器下载的桌面版也能正常打开"
+        package: repo-harness-desktop
+        story: "从浏览器下载桌面版的 macOS 用户，可以像打开其他已签名和公证的软件一样打开它。"
+        scenarios:
+          - name: "正常浏览器下载打开"
+            given: "一个使用受信任 Apple 证书签名并完成公证的 macOS 发布包"
+            when: "用户通过浏览器下载并按说明打开应用"
+            then: "系统验证签名及公证，应用无需额外绕过系统安全检查即可启动"
+          - name: "不合格的发布包"
+            given: "待发布的 macOS 包缺少有效签名或公证"
+            when: "负责人核对待发布包"
+            then: "明确说明尚不能作为已签名公证的成品交付，不把终端安装成功当作这项验证通过"
+          - name: "证书权限由负责人决定"
+            given: "打包需要使用负责人持有的 Apple 开发者证书但尚未获准"
+            when: "准备这一次发布"
+            then: "说明缺少授权，不擅自动用证书，不声称已完成签名或公证"
+        excludes:
+          - "修改用户的系统安全设置来让未公证的安装包打开"
+      - id: cli
+        name: "命令行版"
+        story: "只安装命令行版的电脑可以继续使用和升级 rh，不因升级被自动改装为桌面版。"
+        scenarios:
+          - name: "更新受支持的命令行安装"
+            given: "电脑只有已核实的 0.46 或更新版本命令行安装，没有桌面版"
+            when: "负责人使用当前 install 或 update 入口更新"
+            then: "命令行版继续可用，仍按已安装的方式和授权范围更新，不自动加装桌面版"
+          - name: "更早的安装需要干净重装"
+            given: "电脑还有早于 0.46 的历史安装，留有自己的项目和设置"
+            when: "负责人尝试使用现行入口直接更新"
+            then: "明确说明需要在干净环境重新安装，保留已有主机和项目数据，不自动迁移"
+          - name: "保护自己修改的文件"
+            given: "更新时发现已有文件由负责人修改，或者原来的归属无法核实"
+            when: "负责人运行更新"
+            then: "不当作可覆盖的旧生成物，给出具体原因和可安全处理的下一步"
+        excludes:
+          - "命令行版升级时自动安装桌面版；只提示用户可自行安装的入口"
+      - id: cloud
+        name: "云端也能用"
+      - id: clean-uninstall
+        name: "卸载后恢复原样"
+      - id: web-console
+        name: "网页版控制台"
+        cancelled:
+          reason: "换成桌面版"
+          removed_by: 3922
+      - id: mcp-server
+        name: "MCP 服务"
+        cancelled:
+          reason: "PR 里没写原因"
+          removed_by: 4646
+  - id: choose-agent-tools
+    name: "找到并选用合适的 agent 工具"
+    journey:
+      - step: "先看各 agent 已有的工具及来源"
+        features: [tools-page]
+      - step: "在需要的时候选择引用技能"
+        features: [skills-hub, chatbox-skills-attachments]
+    features:
+      - id: tools-page
+        name: "工具页：技能、MCP、连接器和插件一处看清"
+        package: repo-harness-desktop
+        story: "负责人想知道 agent 手上有什么能用，不用在环境页和各家的设置里来回找。"
+        scenarios:
+          - name: "一眼看出谁有谁没有"
+            given: "一个技能装在 Claude Code，没装在 Codex"
+            when: "用户打开工具页"
+            then: "这个技能占一行，各家 agent 各一栏，看得出谁有、谁没有、谁的版本不同"
+          - name: "知道是谁带来的"
+            given: "装了一个插件，它带来几个技能和一个 MCP"
+            when: "用户在工具页看这个插件"
+            then: "带来的东西列在它下面，不在别处重复出现；用户自己装的和 rh 自带的也各有标明"
+          - name: "只看当前项目"
+            given: "有的工具所有项目都能用，有的只在一个项目里生效"
+            when: "用户选“只看当前项目”"
+            then: "只列出在这个项目里能用的工具"
+          - name: "有问题从待修直接过去"
+            given: "一个工具坏了或者版本不对"
+            when: "用户在环境页的待修里点它"
+            then: "工具页停在这一项，说明哪里不对和怎么修；待修只有环境页那一份"
+          - name: "读不到就说未知"
+            given: "一个连接器的登录状态在本机读不到"
+            when: "用户查看它"
+            then: "显示“未知”和原因，不显示成没装或已登录"
+        excludes:
+          - "在页面上直接安装、删除或登录，第一版只给命令"
+          - "显示密钥、令牌或本机私人路径"
+      - id: skills-hub
+        name: "技能目录：选用现有技能，原版只有一处"
+        package: repo-harness-desktop
+  - id: shared-resource-use
+    name: "了解并合理使用机器、大脑和额度"
+    journey:
+      - step: "核对机器、大脑和账户的可见事实"
+        features: [shared-capacity-facts, four-harnesses, quota-view, cloud-quota]
+      - step: "按任务难度和授权选择资源"
+        features: [model-routing, shared-resource-allocation]
+    features:
+      - id: shared-capacity-facts
+        name: "几个项目同时用资源也算得准"
+        story: "负责人想知道共享机器和同一个订阅的真实余量，不用手算每个项目重复显示的额度。"
+        scenarios:
+          - name: "同一份额度只算一次"
+            given: "两个项目使用经核实属于同一个账户额度范围的大脑"
+            when: "负责人查看跨项目资源"
+            then: "显示一个共享额度范围和真实用量，不把同一额度当两份"
+          - name: "显示机器真实能力"
+            given: "有两台获准使用的机器，但其中一台的运行能力或空闲席位尚未知"
+            when: "负责人查看可用资源"
+            then: "显示观测到的机器和数据时间，未知能力或席位不显示为零或空闲"
+          - name: "旧信息不会覆盖新事实"
+            given: "共享额度或机器状态已经有新的可靠观测"
+            when: "收到一个较早的状态报告"
+            then: "当前显示仍以新事实为准，过时报告不会虚增可用资源"
+        excludes:
+          - "把账户或机器的未知状态当作已确认容量"
       - id: quota-view
         name: "看各家模型还剩多少额度"
-      - id: unattended
-        name: "没人看着也继续干"
-      - id: agent-mail
-        name: "agent 之间互相发消息"
-      - id: mail-while-busy
-        name: "忙的时候也收得到消息"
-      - id: council
-        name: "请几个模型一起出主意"
-      - id: resident-advisor
-        name: "常驻的顾问 agent"
-        cancelled:
-          reason: "汇总和额度提醒改由主管 agent 做"
-          removed_by: 4451
-      - id: shadow-advisor
-        name: "旁观提醒的 agent"
-        cancelled:
-          reason: "试验没过线：40 个 PR 里看出 9 个有问题，要求是 10 个"
-          removed_by: 4603
-  - id: fewer-interruptions
-    name: "少打断我"
-    features:
-      - id: home-inbox
-        name: "首页列出等我处理的事"
-        package: repo-harness-desktop
-      - id: question-cards
-        name: "agent 的提问，点一下就答"
-        package: repo-harness-desktop
-      - id: daily-digest
-        name: "早晚各发一次汇总"
-      - id: urgent-push
-        name: "急事推到 Slack 等聊天软件"
-      - id: evidence-backed-proposal
-        name: "有事要我决定时，把事实和选择讲清楚"
-        story: "负责人不用翻遍聊天和 PR，就能知道关键变化、建议和取舍。"
+      - id: cloud-quota
+        name: "云端看得到本机额度"
+      - id: four-harnesses
+        name: "可选接入 OAR 支持并验证合格的大脑"
+      - id: model-routing
+        name: "按难度挑模型，能换备选"
+      - id: shared-resource-allocation
+        name: "按允许的范围在项目间使用资源"
+        story: "项目 PM 根据任务和真实资源做选择，使用现有资源完成有价值的工作。"
         scenarios:
-          - name: "只报重要变化"
-            given: "几个项目都有工作在进行，普通进度没有改变决定"
-            when: "一个项目出现需要负责人处理的问题"
-            then: "负责人看到本项目的关键事实、证据和需要决定的事项，普通进度不打断他"
-          - name: "给出选择和取舍"
-            given: "有两个可行方案，交付时间或资源成本不同"
-            when: "PM 请负责人做决定"
-            then: "报告列出建议、可行替代方案、取舍和依据，不替负责人作未授权的决定"
-          - name: "说清哪部分还不知道"
-            given: "一项状态或额度来源暂时不可用"
-            when: "负责人查看报告"
-            then: "报告标示缺失或过时的事实，不把未知说成已完成或有空余资源"
+          - name: "容量不会被两个项目重复占用"
+            given: "两个项目都有任务，争用同一已知受限的机器或订阅资源"
+            when: "两个 PM 同时提出资源请求"
+            then: "分配结果符合负责人配置的范围和保留规则，不超出同一共享资源；无法分配的任务保留并说明原因"
+          - name: "没有空余就不乱换"
+            given: "候选大脑的额度、能力或授权无法核实"
+            when: "PM 选择任务资源"
+            then: "不把未知当免费额度，不绕过限制，说明可用选择或等待原因"
+          - name: "资源协调不替项目决定"
+            given: "两个项目有各自已确认的目标，共享资源发生变化"
+            when: "PM 提出调整资源的建议"
+            then: "建议给出真实限制和取舍，不改变任何项目目标或自行新增工作"
         excludes:
-          - "未核实的报告、替负责人决定"
-  - id: see-agents
-    name: "随时看到 agent 在做什么"
-    package: repo-harness-desktop
-    features:
-      - id: read-chats
-        name: "看对话，也能给反馈"
-      - id: jump-to-terminal
-        name: "一键跳到 agent 的终端"
-      - id: pixel-office
-        name: "像素办公室看谁在忙"
-      - id: pm-main-side-chat
-        name: "Bot 模式：点项目就和 PM 对话，worker 的对话开在旁边"
-        story: "每个项目有身份稳定的 PM Bot 和持久主 Thread；worker 的任务 Thread 开在旁边，Thread 不因一次 Herdr 或原生 Session 结束而换身份。原来的「对话」页并进这里。"
-        scenarios:
-          - name: "没有 agent 在跑也能聊"
-            given: "侧栏里的一个项目没有任何 agent 在跑"
-            when: "用户点这个项目的名字"
-            then: "主区打开同一 Bot 的持久主 Thread，可以直接发消息，不依赖之前的执行 Session"
-          - name: "worker 开在旁边"
-            given: "PM 的对话开着，这个项目有 worker 在跑"
-            when: "用户在侧栏点其中一个 worker"
-            then: "同一 worker Thread 在旁边打开，PM 的对话和没发出去的话都还在；关闭旁栏只关闭视图，不停止或归档 Thread"
-          - name: "从 PM 的汇报打开 worker"
-            given: "一个 worker 做完了或者卡住了，PM 在主对话里说了结果"
-            when: "用户点汇报里的这个 worker"
-            then: "同一 worker Thread 在旁边打开，能看到结果的来由；查看归档历史不启动执行 Session"
-          - name: "白板和侧栏是同一段对话"
-            given: "用户在白板页跟 PM 聊过几句"
-            when: "用户从侧栏点这个项目"
-            then: "看到同一 Bot 和主 Thread，接着聊，不依赖原生 Session"
-          - name: "PM 暂时用不了"
-            given: "PM 的对话读不到，或者 PM 现在不能回答"
-            when: "用户点这个项目的名字"
-            then: "主区说明已知或未知原因，写好的话不丢；worker Thread 仍可打开"
-        excludes:
-          - "另外保留一个「对话」页"
-          - "PM 的身份、排队和恢复，见 project-pm-bot、pm-input-lifecycle 和 pm-context-recovery"
-      - id: chatbox-skills-attachments
-        name: "对话输入可以选技能、附文档和图片"
-      - id: code-mode
-        name: "Code 模式：在桌面版里直接用 herdr 的终端"
-        story: "负责人切到 Code 模式查看和操作当前项目 Thread 关联的真实 Herdr Session，不用另开 Herdr。"
-        scenarios:
-          - name: "切过去还是同一个项目"
-            given: "Bot 模式里开着一个项目，它有 agent 在跑"
-            when: "用户切到 Code 模式"
-            then: "看到这个项目的终端和分栏，agent 没有重启；切回 Bot 模式，和 PM 的对话还在原处"
-          - name: "直接在终端里操作"
-            given: "Code 模式里开着一个 agent 的终端"
-            when: "用户在里面打字、回答它的提问或者按停止键"
-            then: "匹配的实际终端收到操作并更新；明确停止只作用于该执行，不等同于任务完成或归档"
-          - name: "从对话跳到它的终端"
-            given: "Bot 模式的旁边开着一个 worker 的对话"
-            when: "用户选择在 Code 模式里打开它"
-            then: "Code 模式定位该 Thread 当前已核实的终端；没有或未知时如实显示，不自动启动"
-          - name: "关掉应用，agent 继续跑"
-            given: "Code 模式里有 agent 正在干活"
-            when: "用户关掉桌面版再打开"
-            then: "agent 没有中断，终端里能看到关掉期间的输出"
-          - name: "终端服务连不上"
-            given: "这台电脑的 herdr-core 没有运行，或者版本太旧"
-            when: "用户切到 Code 模式"
-            then: "页面说明原因和怎么修，不把旧画面或不可读状态当作回收证明；Bot 模式已有 Thread 仍能看"
-        excludes:
-          - "另写一套管理终端的后台，终端仍由 herdr-core 管"
-          - "代码编辑器"
-          - "关闭终端视图或停止 Session 即归档 Thread"
-      - id: chat-history
-        name: "没完成的 Thread 找得回，做完并回收 Session 后归档"
-        story: "环境和 worker 的 Thread 不随执行进程消失；PM 主 Thread 持久保留。"
-        scenarios:
-          - name: "重开后接着聊"
-            given: "环境对话里 agent 正等用户确认，用户还写了半句话"
-            when: "用户关掉应用再打开"
-            then: "回到这段对话，内容和没发出去的话都在，直接回复就能继续"
-          - name: "等我确认的排在最前"
-            given: "有几段对话，其中一段在等用户确认"
-            when: "用户打开对话记录或者首页"
-            then: "等确认的那段排在最前，写明在等什么，点一下就打开"
-          - name: "做完并回收后归档"
-            given: "非主 Thread 的任务和结果已确认完成，所有关联 Session 实际回收或确认不存在"
-            when: "用户打开对话记录"
-            then: "这段 Thread 在“已归档”里，可搜到和查看；需要继续工作时由用户明确发起，才启动新进程；有效且受支持的 worker 续接引用可以续接，否则组合必要上下文，不因打开历史自动启动 Session"
-          - name: "没确认的不会消失"
-            given: "一段 Thread 等用户确认、结果或 Session 回收仍未知"
-            when: "用户再打开对话记录"
-            then: "它仍可查看和处理，不自动归档或清掉；手动归档也不能把未知说成已完成"
-          - name: "过期的提议不照写"
-            given: "agent 提议之后，相关的设置已经被别处改过"
-            when: "用户才点确认"
-            then: "什么都没有写入，页面说明设置变了，agent 按现在的设置重新提议"
-        excludes:
-          - "把 PM 的长期主 Thread 切成一段段归档"
-          - "以关闭视图或停止 Session 代替完成；另建任务、终端或历史权威源"
-  - id: safety
-    name: "守住安全底线"
-    features:
-      - id: guard-secrets-files
-        name: "rh 自己的操作不泄露密钥、不误删文件"
-      - id: agent-sandbox
-        name: "每个 agent 关在沙箱里"
-        cancelled:
-          reason: "运行时隔离由各原生工具负责；RH 不再提供外层沙箱"
-          removed_by: 4724
-      - id: chat-masking
-        name: "聊天里自动遮住密钥"
-        package: repo-harness-desktop
-        cancelled:
-          reason: "负责人决定 RH 不替 agent 遮盖它说的话，停止新增这项需求；已经合并的旧实现保留，不代表聊天显示方式已修改，RH 自己的命令和文件仍守住密钥边界"
-          look_again: "负责人重新提出时再看"
-  - id: verifiable
-    name: "结果能核对"
-    features:
-      - id: risk-review
-        name: "按风险安排独立审查"
-      - id: merge-gate
-        name: "审查和检查都过才合并"
-      - id: closeout
-        name: "合并后自动收拾干净"
+          - "自动开通付费订阅或扩大资源权限"
   - id: project-direction
-    name: "看懂项目往哪走"
+    name: "明确产品目标、需求与验收标准"
     package: repo-harness-desktop
     journey:
       - step: "打开白板，看到一条写错了"
@@ -193,8 +195,12 @@ needs:
       - step: "正在做的人改按新内容做"
         features: [pm-dispatch, progress]
     features:
-      - id: progress
-        name: "进度：每件事到了哪一步"
+      - id: whiteboard
+        name: "白板"
+      - id: feature-tree
+        name: "功能树"
+      - id: project-docs
+        name: "项目文档"
       - id: arch-map
         name: "架构图"
         features:
@@ -235,14 +241,21 @@ needs:
             name: "架构历史"
           - id: arch-docs-update
             name: "一键更新架构文档"
-      - id: project-docs
-        name: "项目文档"
-      - id: whiteboard
-        name: "白板"
-      - id: feature-tree
-        name: "功能树"
+  - id: command-many
+    name: "和 PM 协作，把目标变成实际工作"
+    journey:
+      - step: "打开项目，和所属 PM 对齐任务"
+        features: [project-pm-bot, pm-main-side-chat, pm-chat]
+      - step: "明确派给谁、做到什么才算完成"
+        features: [pm-dispatch, dispatch-many]
+      - step: "让 worker 交换真实发现并回报"
+        features: [agent-mail, mail-while-busy, unattended]
+      - step: "离开后回来仍能继续同一项目"
+        features: [pm-context-recovery, pm-input-lifecycle]
+    features:
       - id: pm-together
         name: "和 PM 一起调整"
+        package: repo-harness-desktop
         features:
           - id: pm-chat
             name: "在页面上和 PM 对话"
@@ -411,154 +424,205 @@ needs:
                 then: "显示不可用或未确认，不假定原生允许，也不绕过 RH 自身的安全和动作授权规则"
             excludes:
               - "替负责人扩大原生权限、批量授权或绕过安全规则"
-  - id: install-once
-    name: "装一次，到处能用"
-    features:
-      - id: desktop-installer
-        name: "桌面版安装包"
+      - id: pm-main-side-chat
+        name: "Bot 模式：点项目就和 PM 对话，worker 的对话开在旁边"
         package: repo-harness-desktop
-        story: "负责人用同一个终端安装命令装好或升级桌面版和随包 CLI；rh update 只提示应重跑的安装命令。"
+        story: "每个项目有身份稳定的 PM Bot 和持久主 Thread；worker 的任务 Thread 开在旁边，Thread 不因一次 Herdr 或原生 Session 结束而换身份。原来的「对话」页并进这里。"
         scenarios:
-          - name: "安装匹配版本"
-            given: "已发布当前平台的桌面安装包和匹配的校验文件"
-            when: "负责人按说明运行终端安装命令"
-            then: "应用和随包 rh 命令可以使用，版本一致"
-          - name: "重新运行安装命令升级"
-            given: "已经安装桌面版，新版本可用"
-            when: "负责人按提示重新运行终端安装命令"
-            then: "桌面版和随包 rh 命令更新到匹配版本，不开启应用自动升级"
-          - name: "中断后的恢复"
-            given: "一次安装中断，rh 命令暂时不可用"
-            when: "负责人重新运行安装命令"
-            then: "可以重新完成安装，或者清楚看到未完成的状态和可恢复的旧安装位置"
-          - name: "升级后只保留最新的受管备份"
-            given: "存在几个安装器自己记录的旧备份，也有负责人自己的其他备份"
-            when: "新版安装成功"
-            then: "保留安装器记录的最新备份和负责人的其他备份，说明各自位置"
-          - name: "安装包校验失败"
-            given: "下载的安装包与发布的校验信息不一致"
-            when: "负责人启动安装"
-            then: "在变更已有安装前停止，说明校验失败"
+          - name: "没有 agent 在跑也能聊"
+            given: "侧栏里的一个项目没有任何 agent 在跑"
+            when: "用户点这个项目的名字"
+            then: "主区打开同一 Bot 的持久主 Thread，可以直接发消息，不依赖之前的执行 Session"
+          - name: "worker 开在旁边"
+            given: "PM 的对话开着，这个项目有 worker 在跑"
+            when: "用户在侧栏点其中一个 worker"
+            then: "同一 worker Thread 在旁边打开，PM 的对话和没发出去的话都还在；关闭旁栏只关闭视图，不停止或归档 Thread"
+          - name: "从 PM 的汇报打开 worker"
+            given: "一个 worker 做完了或者卡住了，PM 在主对话里说了结果"
+            when: "用户点汇报里的这个 worker"
+            then: "同一 worker Thread 在旁边打开，能看到结果的来由；查看归档历史不启动执行 Session"
+          - name: "白板和侧栏是同一段对话"
+            given: "用户在白板页跟 PM 聊过几句"
+            when: "用户从侧栏点这个项目"
+            then: "看到同一 Bot 和主 Thread，接着聊，不依赖原生 Session"
+          - name: "PM 暂时用不了"
+            given: "PM 的对话读不到，或者 PM 现在不能回答"
+            when: "用户点这个项目的名字"
+            then: "主区说明已知或未知原因，写好的话不丢；worker Thread 仍可打开"
         excludes:
-          - "桌面版自动升级"
-      - id: desktop-macos-notarized
-        name: "macOS 浏览器下载的桌面版也能正常打开"
+          - "另外保留一个「对话」页"
+          - "PM 的身份、排队和恢复，见 project-pm-bot、pm-input-lifecycle 和 pm-context-recovery"
+      - id: chatbox-skills-attachments
+        name: "对话输入可以选技能、附文档和图片"
         package: repo-harness-desktop
-        story: "从浏览器下载桌面版的 macOS 用户，可以像打开其他已签名和公证的软件一样打开它。"
-        scenarios:
-          - name: "正常浏览器下载打开"
-            given: "一个使用受信任 Apple 证书签名并完成公证的 macOS 发布包"
-            when: "用户通过浏览器下载并按说明打开应用"
-            then: "系统验证签名及公证，应用无需额外绕过系统安全检查即可启动"
-          - name: "不合格的发布包"
-            given: "待发布的 macOS 包缺少有效签名或公证"
-            when: "负责人核对待发布包"
-            then: "明确说明尚不能作为已签名公证的成品交付，不把终端安装成功当作这项验证通过"
-          - name: "证书权限由负责人决定"
-            given: "打包需要使用负责人持有的 Apple 开发者证书但尚未获准"
-            when: "准备这一次发布"
-            then: "说明缺少授权，不擅自动用证书，不声称已完成签名或公证"
-        excludes:
-          - "修改用户的系统安全设置来让未公证的安装包打开"
-      - id: cli
-        name: "命令行版"
-        story: "只安装命令行版的电脑可以继续使用和升级 rh，不因升级被自动改装为桌面版。"
-        excludes:
-          - "命令行版升级时自动安装桌面版；只提示用户可自行安装的入口"
-      - id: four-harnesses
-        name: "可选接入 OAR 支持并验证合格的大脑"
-      - id: cloud
-        name: "云端也能用"
-      - id: cloud-quota
-        name: "云端看得到本机额度"
-      - id: clean-uninstall
-        name: "卸载后恢复原样"
-      - id: web-console
-        name: "网页版控制台"
+      - id: dispatch-many
+        name: "一次派活给多个 agent"
+      - id: agent-mail
+        name: "agent 之间互相发消息"
+      - id: mail-while-busy
+        name: "忙的时候也收得到消息"
+      - id: unattended
+        name: "没人看着也继续干"
+      - id: council
+        name: "请几个模型一起出主意"
+      - id: resident-advisor
+        name: "常驻的顾问 agent"
         cancelled:
-          reason: "换成桌面版"
-          removed_by: 3922
-      - id: mcp-server
-        name: "MCP 服务"
+          reason: "汇总和额度提醒改由主管 agent 做"
+          removed_by: 4451
+      - id: shadow-advisor
+        name: "旁观提醒的 agent"
         cancelled:
-          reason: "PR 里没写原因"
-          removed_by: 4646
-  - id: choose-agent-tools
-    name: "清楚选择 agent 能用的工具"
+          reason: "试验没过线：40 个 PR 里看出 9 个有问题，要求是 10 个"
+          removed_by: 4603
+  - id: see-agents
+    name: "看清工作进展，必要时接手"
+    package: repo-harness-desktop
+    journey:
+      - step: "先看每件事到了哪一步"
+        features: [progress]
+      - step: "检查对应 agent 的对话或终端"
+        features: [read-chats, jump-to-terminal, code-mode]
+      - step: "必要时给反馈，保留工作来由"
+        features: [read-chats, chat-history]
     features:
-      - id: tools-page
-        name: "工具页：技能、MCP、连接器和插件一处看清"
-        package: repo-harness-desktop
-        story: "负责人想知道 agent 手上有什么能用，不用在环境页和各家的设置里来回找。"
+      - id: progress
+        name: "进度：每件事到了哪一步"
+      - id: read-chats
+        name: "看对话，也能给反馈"
+      - id: jump-to-terminal
+        name: "一键跳到 agent 的终端"
+      - id: code-mode
+        name: "Code 模式：在桌面版里直接用 herdr 的终端"
+        story: "负责人切到 Code 模式查看和操作当前项目 Thread 关联的真实 Herdr Session，不用另开 Herdr。"
         scenarios:
-          - name: "一眼看出谁有谁没有"
-            given: "一个技能装在 Claude Code，没装在 Codex"
-            when: "用户打开工具页"
-            then: "这个技能占一行，各家 agent 各一栏，看得出谁有、谁没有、谁的版本不同"
-          - name: "知道是谁带来的"
-            given: "装了一个插件，它带来几个技能和一个 MCP"
-            when: "用户在工具页看这个插件"
-            then: "带来的东西列在它下面，不在别处重复出现；用户自己装的和 rh 自带的也各有标明"
-          - name: "只看当前项目"
-            given: "有的工具所有项目都能用，有的只在一个项目里生效"
-            when: "用户选“只看当前项目”"
-            then: "只列出在这个项目里能用的工具"
-          - name: "有问题从待修直接过去"
-            given: "一个工具坏了或者版本不对"
-            when: "用户在环境页的待修里点它"
-            then: "工具页停在这一项，说明哪里不对和怎么修；待修只有环境页那一份"
-          - name: "读不到就说未知"
-            given: "一个连接器的登录状态在本机读不到"
-            when: "用户查看它"
-            then: "显示“未知”和原因，不显示成没装或已登录"
+          - name: "切过去还是同一个项目"
+            given: "Bot 模式里开着一个项目，它有 agent 在跑"
+            when: "用户切到 Code 模式"
+            then: "看到这个项目的终端和分栏，agent 没有重启；切回 Bot 模式，和 PM 的对话还在原处"
+          - name: "直接在终端里操作"
+            given: "Code 模式里开着一个 agent 的终端"
+            when: "用户在里面打字、回答它的提问或者按停止键"
+            then: "匹配的实际终端收到操作并更新；明确停止只作用于该执行，不等同于任务完成或归档"
+          - name: "从对话跳到它的终端"
+            given: "Bot 模式的旁边开着一个 worker 的对话"
+            when: "用户选择在 Code 模式里打开它"
+            then: "Code 模式定位该 Thread 当前已核实的终端；没有或未知时如实显示，不自动启动"
+          - name: "关掉应用，agent 继续跑"
+            given: "Code 模式里有 agent 正在干活"
+            when: "用户关掉桌面版再打开"
+            then: "agent 没有中断，终端里能看到关掉期间的输出"
+          - name: "终端服务连不上"
+            given: "这台电脑的 herdr-core 没有运行，或者版本太旧"
+            when: "用户切到 Code 模式"
+            then: "页面说明原因和怎么修，不把旧画面或不可读状态当作回收证明；Bot 模式已有 Thread 仍能看"
         excludes:
-          - "在页面上直接安装、删除或登录，第一版只给命令"
-          - "显示密钥、令牌或本机私人路径"
-      - id: skills-hub
-        name: "技能目录：选用现有技能，原版只有一处"
-        package: repo-harness-desktop
-
-  - id: shared-resource-use
-    name: "把现有机器、订阅额度和算力用好"
+          - "另写一套管理终端的后台，终端仍由 herdr-core 管"
+          - "代码编辑器"
+          - "关闭终端视图或停止 Session 即归档 Thread"
+      - id: chat-history
+        name: "没完成的 Thread 找得回，做完并回收 Session 后归档"
+        story: "环境和 worker 的 Thread 不随执行进程消失；PM 主 Thread 持久保留。"
+        scenarios:
+          - name: "重开后接着聊"
+            given: "环境对话里 agent 正等用户确认，用户还写了半句话"
+            when: "用户关掉应用再打开"
+            then: "回到这段对话，内容和没发出去的话都在，直接回复就能继续"
+          - name: "等我确认的排在最前"
+            given: "有几段对话，其中一段在等用户确认"
+            when: "用户打开对话记录或者首页"
+            then: "等确认的那段排在最前，写明在等什么，点一下就打开"
+          - name: "做完并回收后归档"
+            given: "非主 Thread 的任务和结果已确认完成，所有关联 Session 实际回收或确认不存在"
+            when: "用户打开对话记录"
+            then: "这段 Thread 在“已归档”里，可搜到和查看；需要继续工作时由用户明确发起，才启动新进程；有效且受支持的 worker 续接引用可以续接，否则组合必要上下文，不因打开历史自动启动 Session"
+          - name: "没确认的不会消失"
+            given: "一段 Thread 等用户确认、结果或 Session 回收仍未知"
+            when: "用户再打开对话记录"
+            then: "它仍可查看和处理，不自动归档或清掉；手动归档也不能把未知说成已完成"
+          - name: "过期的提议不照写"
+            given: "agent 提议之后，相关的设置已经被别处改过"
+            when: "用户才点确认"
+            then: "什么都没有写入，页面说明设置变了，agent 按现在的设置重新提议"
+        excludes:
+          - "把 PM 的长期主 Thread 切成一段段归档"
+          - "以关闭视图或停止 Session 代替完成；另建任务、终端或历史权威源"
+      - id: pixel-office
+        name: "像素办公室看谁在忙"
+        cancelled:
+          reason: "旧版以 Orchestrator 房间及 SOP 为中心，与每项目 PM Bot 和 Worker Thread 的方向不符；旧实现已撤下，看到真实工作进展的用户目标仍成立（白板 P49）"
+          removed_by: 4815
+          look_again: "替代方案 #4824 的早期试验至多 5/19 有工作开始证据；单仓真实事件覆盖达到 90% 并验收后，再确定替代功能"
+  - id: fewer-interruptions
+    name: "集中处理需要我决定的事"
+    journey:
+      - step: "查看确实需要我处理的事情"
+        features: [home-inbox, daily-digest, urgent-push]
+      - step: "看清证据、建议和影响，再作决定"
+        features: [evidence-backed-proposal, question-cards, native-approval-relay]
     features:
-      - id: shared-capacity-facts
-        name: "几个项目同时用资源也算得准"
-        story: "负责人想知道共享机器和同一个订阅的真实余量，不用手算每个项目重复显示的额度。"
+      - id: home-inbox
+        name: "首页列出等我处理的事"
+        package: repo-harness-desktop
+      - id: daily-digest
+        name: "早晚各发一次汇总"
+      - id: urgent-push
+        name: "急事推到 Slack 等聊天软件"
+      - id: evidence-backed-proposal
+        name: "有事要我决定时，把事实和选择讲清楚"
+        story: "负责人不用翻遍聊天和 PR，就能知道关键变化、建议和取舍。"
         scenarios:
-          - name: "同一份额度只算一次"
-            given: "两个项目使用经核实属于同一个账户额度范围的大脑"
-            when: "负责人查看跨项目资源"
-            then: "显示一个共享额度范围和真实用量，不把同一额度当两份"
-          - name: "显示机器真实能力"
-            given: "有两台获准使用的机器，但其中一台的运行能力或空闲席位尚未知"
-            when: "负责人查看可用资源"
-            then: "显示观测到的机器和数据时间，未知能力或席位不显示为零或空闲"
-          - name: "旧信息不会覆盖新事实"
-            given: "共享额度或机器状态已经有新的可靠观测"
-            when: "收到一个较早的状态报告"
-            then: "当前显示仍以新事实为准，过时报告不会虚增可用资源"
+          - name: "只报重要变化"
+            given: "几个项目都有工作在进行，普通进度没有改变决定"
+            when: "一个项目出现需要负责人处理的问题"
+            then: "负责人看到本项目的关键事实、证据和需要决定的事项，普通进度不打断他"
+          - name: "给出选择和取舍"
+            given: "有两个可行方案，交付时间或资源成本不同"
+            when: "PM 请负责人做决定"
+            then: "报告列出建议、可行替代方案、取舍和依据，不替负责人作未授权的决定"
+          - name: "说清哪部分还不知道"
+            given: "一项状态或额度来源暂时不可用"
+            when: "负责人查看报告"
+            then: "报告标示缺失或过时的事实，不把未知说成已完成或有空余资源"
         excludes:
-          - "把账户或机器的未知状态当作已确认容量"
-      - id: shared-resource-allocation
-        name: "按允许的范围在项目间使用资源"
-        story: "项目 PM 根据任务和真实资源做选择，使用现有资源完成有价值的工作。"
-        scenarios:
-          - name: "容量不会被两个项目重复占用"
-            given: "两个项目都有任务，争用同一已知受限的机器或订阅资源"
-            when: "两个 PM 同时提出资源请求"
-            then: "分配结果符合负责人配置的范围和保留规则，不超出同一共享资源；无法分配的任务保留并说明原因"
-          - name: "没有空余就不乱换"
-            given: "候选大脑的额度、能力或授权无法核实"
-            when: "PM 选择任务资源"
-            then: "不把未知当免费额度，不绕过限制，说明可用选择或等待原因"
-          - name: "资源协调不替项目决定"
-            given: "两个项目有各自已确认的目标，共享资源发生变化"
-            when: "PM 提出调整资源的建议"
-            then: "建议给出真实限制和取舍，不改变任何项目目标或自行新增工作"
-        excludes:
-          - "自动开通付费订阅或扩大资源权限"
+          - "未核实的报告、替负责人决定"
+      - id: question-cards
+        name: "agent 的提问，点一下就答"
+        package: repo-harness-desktop
+  - id: verifiable
+    name: "核对结果，安全交付并收尾"
+    journey:
+      - step: "按风险核对实际结果和证据"
+        features: [risk-review]
+      - step: "符合授权和验收条件再合并"
+        features: [merge-gate]
+      - step: "确认完成，安全收尾"
+        features: [closeout]
+    features:
+      - id: risk-review
+        name: "按风险安排独立审查"
+      - id: merge-gate
+        name: "审查和检查都过才合并"
+      - id: closeout
+        name: "合并后自动收拾干净"
+  - id: safety
+    name: "工作过程中守住安全与授权边界"
+    features:
+      - id: guard-secrets-files
+        name: "rh 自己的操作不泄露密钥、不误删文件"
+      - id: agent-sandbox
+        name: "每个 agent 关在沙箱里"
+        cancelled:
+          reason: "运行时隔离由各原生工具负责；RH 不再提供外层沙箱"
+          removed_by: 4724
+      - id: chat-masking
+        name: "聊天里自动遮住密钥"
+        package: repo-harness-desktop
+        cancelled:
+          reason: "负责人决定 RH 不替 agent 遮盖它说的话，停止新增这项需求；已经合并的旧实现保留，不代表聊天显示方式已修改，RH 自己的命令和文件仍守住密钥边界"
+          look_again: "负责人重新提出时再看"
   - id: improve-user-journeys
-    name: "从不同用户的行为找出可以简化的产品流程"
+    name: "用用户旅程的证据持续改进产品"
     journey:
       - step: "选一个已确定的用户目标和旅程"
         features: [persona-journey-brief]
