@@ -1108,7 +1108,7 @@ describe('single affected verification and daily fallback', () => {
       writeSelectionFixture(write);
       git('init', '-q'); git('config', 'user.name', 'CI fixture'); git('config', 'user.email', 'ci@example.invalid'); git('config', 'commit.gpgsign', 'false');
       write('tsconfig.json', JSON.stringify({ compilerOptions: { noEmit: true }, include: ['src/**/*.ts', 'tests/**/*.ts'] }));
-      for (const document of ['docs/guide.md', 'docs/helper.md', 'docs/unread.md', 'docs/named.md', 'docs/area/page.md', 'docs/glob/one.md', 'tasks/lessons.md']) write(document, '# Document');
+      for (const document of ['docs/guide.md', 'docs/helper.md', 'docs/unread.md', 'docs/named.md', 'docs/area/page.md', 'docs/glob/one.md', 'references/guide.md', 'references/unread.md', 'tasks/lessons.md']) write(document, '# Document');
       // Targets: a module document, and a code path outside docs/architecture/ that the manifest must not turn into documentation.
       const manifest = (extra = {}) => JSON.stringify({ targets: { module: { path: 'docs/architecture/modules/x.md' }, outside: { path: 'src/manifest.ts' }, generated: { path: 'docs/architecture/generated.svg' } }, ...extra });
       write('docs/architecture/.projection-manifest.json', manifest());
@@ -1121,6 +1121,7 @@ describe('single affected verification and daily fallback', () => {
       write('tests/feature.test.ts', "import { targetDirectories } from '../src/feature';");
       write('tests/manifest.test.ts', "import { manifest } from '../src/manifest';");
       write('tests/guide.test.ts', "import { join } from 'node:path'; import { readFileSync } from 'node:fs'; const ROOT = join(import.meta.dir, '..'); readFileSync(join(ROOT, 'docs/guide.md'));");
+      write('tests/ref-guide.test.ts', "import { join } from 'node:path'; import { readFileSync } from 'node:fs'; const ROOT = join(import.meta.dir, '..'); readFileSync(join(ROOT, 'references/guide.md'));");
       write('tests/helpers/doc.ts', "import { join } from 'node:path'; import { readFileSync } from 'node:fs'; export const helper = () => readFileSync(join(import.meta.dir, '../..', 'docs/helper.md'));");
       write('tests/helper.test.ts', "import { helper } from './helpers/doc';");
       // The named-checkout rule: a fixture read of a tracked guide name in a test that resolves checkout code.
@@ -1138,7 +1139,7 @@ describe('single affected verification and daily fallback', () => {
         ['glob', ['docs/glob/one.md'], 'affected', ['tests/glob.test.ts']],
         // Deleted documents are matched as well: the base tree still names them.
         ['deleted document keeps its named reader', ['-docs/named.md'], 'affected', ['tests/named.test.ts']],
-        ['mixed diff keeps every documentation consumer', ['docs/unread.md', 'src/feature.ts'], 'affected', ['tests/directory.test.ts', 'tests/feature.test.ts', 'tests/glob.test.ts', 'tests/guide.test.ts', 'tests/helper.test.ts', 'tests/modules.test.ts', 'tests/named.test.ts', 'tests/root.test.ts']],
+        ['mixed diff keeps every documentation consumer', ['docs/unread.md', 'src/feature.ts'], 'affected', ['tests/directory.test.ts', 'tests/feature.test.ts', 'tests/glob.test.ts', 'tests/guide.test.ts', 'tests/helper.test.ts', 'tests/modules.test.ts', 'tests/named.test.ts', 'tests/ref-guide.test.ts', 'tests/root.test.ts']],
         ['projection output is documentation', ['docs/architecture/.projection-manifest.json'], 'documentation', null],
         ['projection output skips the reader of its directory', ['docs/architecture/.projection-manifest.json', 'docs/architecture/modules/x.md'], 'documentation', null],
         // A projection output adds no document reader to a mixed diff; src/feature.ts selects its own tests.
@@ -1152,6 +1153,8 @@ describe('single affected verification and daily fallback', () => {
         ...['', 'docs/architecture/../other.svg', 'docs/architecture//file.svg'].map((path): [string, string[], string, string[] | null, string, string] =>
           [`target path ${JSON.stringify(path)} stops the selection`, ['docs/architecture/.projection-manifest.json'], 'error', null, JSON.stringify({ targets: { bad: { path } } }), 'has a target with an invalid path']),
         ['no reader', ['tasks/lessons.md'], 'documentation', null],
+        ['unconsumed reference doc is documentation', ['references/unread.md'], 'documentation', null],
+        ['named reference doc read', ['references/guide.md'], 'affected', ['tests/ref-guide.test.ts']],
       ];
       for (const [name, changed, mode, tests, manifestText, message] of rows) {
         rmSync(selected, { force: true }); git('checkout', '-q', '-B', 'candidate', base);

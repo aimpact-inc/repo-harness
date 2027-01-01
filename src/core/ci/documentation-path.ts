@@ -4,6 +4,7 @@ export function isDocumentationPath(path: string): boolean {
   return path === 'README.md' || path === 'DEBUG.md'
     || (path.startsWith('examples/') && path.endsWith('.md'))
     || path === 'tasks/lessons.md'
+    || (path.startsWith('references/') && path.endsWith('.md'))
     || (path.startsWith('docs/') && path.endsWith('.md'));
 }
 /** A diff of documentation paths only selects just the tests that name a changed document. */

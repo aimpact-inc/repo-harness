@@ -56,7 +56,7 @@ export function documentationReads(source: SourceFile, repoRoot: string, file: s
     for (const call of calls) {
       if (!readers.has(op(call.expression)) || !call.arguments[0]) continue;
       walk(call.arguments[0], node => {
-        if (isStringLiteralLikeNode(node) && node.text.startsWith('docs/') && trackedDocuments.has(node.text) && !authoredGuides.has(node.text)) documents.add(node.text);
+        if (isStringLiteralLikeNode(node) && trackedDocuments.has(node.text) && !authoredGuides.has(node.text)) documents.add(node.text);
       });
     }
   }
