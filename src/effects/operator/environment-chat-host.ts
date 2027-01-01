@@ -1,5 +1,5 @@
 import { localEnvironmentChatText } from '../../core/security/chat-text';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, realpathSync, type BigIntStats } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -7,6 +7,8 @@ import { basename, dirname, join } from 'node:path';
 import {
   decodeEnvironmentChatView,
   decodeEnvironmentChatHistory,
+  ENVIRONMENT_CHAT_DRAFT_SCOPE_KIND,
+  type EnvironmentChatDraftScopeV1,
   ENVIRONMENT_CHAT_HISTORY_KIND,
   ENVIRONMENT_CHAT_HISTORY_LIMIT,
   type EnvironmentChatHistoryV1,
@@ -140,6 +142,7 @@ export interface EnvironmentChatHost {
   readonly view: (sessionId: string) => EnvironmentChatViewV1 | null;
   readonly history: () => EnvironmentChatHistoryV1;
   readonly historyView: (sessionId: string) => EnvironmentChatViewV1 | null;
+  readonly draftScope: (sessionId: string | null) => EnvironmentChatDraftScopeV1 | null;
   /** Resolves when every turn and recheck in flight has settled (tests). */
   readonly settled: () => Promise<void>;
   readonly close: () => Promise<void>;
@@ -177,6 +180,37 @@ function historyDirectoriesMatch(observed: readonly [string, BigIntStats][]): bo
     const current = historyDirectory(path);
     return current !== null && historyIdentity(current) === historyIdentity(prior);
   });
+}
+
+function draftDirectoryIdentity(path: string, stat: BigIntStats): string {
+  // A copied profile/session has a different path or filesystem object. Birth
+  // time distinguishes inode reuse; if the filesystem cannot attest it, refuse.
+  if (stat.ino === 0n || stat.birthtimeNs <= 0n) throw new Error('environment_chat_history_unavailable');
+  return JSON.stringify([realpathSync(path), String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]);
+}
+
+function draftScope(root: string, sessionId: string | null): EnvironmentChatDraftScopeV1 | null {
+  try {
+    const profilePath = dirname(dirname(root));
+    const directory = historyDirectory(profilePath);
+    if (directory === null) return null;
+    const identity = draftDirectoryIdentity(profilePath, directory);
+    const profile = createHash('sha256').update('environment-draft-profile-v1\0').update(identity).digest('hex');
+    let thread: string | null = null;
+    if (sessionId !== null) {
+      if (!isEnvironmentChatSessionId(sessionId)) return null;
+      const observed = historyDirectories(root, sessionId);
+      if (observed === null) return null;
+      historyRecord(root, sessionId);
+      historyFile(join(root, sessionId, 'turns.json'), HISTORY_TURNS_BYTES);
+      const [path, stat] = observed.at(-1)!;
+      thread = createHash('sha256').update('environment-draft-thread-v1\0').update(profile).update(draftDirectoryIdentity(path, stat)).digest('hex');
+      if (!historyDirectoriesMatch(observed)) return null;
+    }
+    const current = historyDirectory(profilePath);
+    if (current === null || draftDirectoryIdentity(profilePath, current) !== identity) return null;
+    return { protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: ENVIRONMENT_CHAT_DRAFT_SCOPE_KIND, profile, thread, session_id: sessionId };
+  } catch { return null; }
 }
 
 function historyFile(path: string, limit: number): BigIntStats {
@@ -511,6 +545,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
       return entry === null ? null : viewOf(entry);
     },
     history() { return historyList(root); },
+    draftScope(sessionId: string | null) { return closed ? null : draftScope(root, sessionId); },
     historyView(sessionId: string) {
       if (!isEnvironmentChatSessionId(sessionId) || closed) return null;
       try {

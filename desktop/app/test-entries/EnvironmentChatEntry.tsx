@@ -7,6 +7,7 @@ import {
   ENVIRONMENT_CHAT_PROTOCOL,
   ENVIRONMENT_CHAT_VIEW_KIND,
   type EnvironmentChatViewV1,
+  type EnvironmentChatDraftScopeV1,
 } from "@rh/core/operator/environment-chat";
 import type { SetupSnapshotV3 } from "@rh/core/setup/types";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
@@ -20,6 +21,7 @@ import {
 } from "../features/environment/environment-chat-api";
 import { createAgentsSettingsForm, type AgentsSettingsForm } from "../features/settings/settings-api";
 import { Button } from "../ui";
+import { createEnvironmentDraftStore } from "../features/environment/environment-draft-store";
 
 const CHAT_SESSION_ID = "11111111-1111-4111-8111-111111111111";
 const CHAT_TURN_ID = "22222222-2222-4222-8222-222222222222";
@@ -146,8 +148,19 @@ function EnvironmentChatTestRoot() {
   const recovered = signal(0);
   let current: EnvironmentChatViewV1 = chatView("running");
   let pendingFixture = false;
+  let draftScopeEnabled=false, rejectDraftRemoval=false;
+  const draftValues=new Map<string,string>();
+  const draftCount=signal(0);
+  const draftStorage={
+    getItem:async(key:string)=>draftValues.get(key)??null,
+    setItem:async(key:string,value:string)=>{draftValues.set(key,value);draftCount.set(draftValues.size);},
+    removeItem:async(key:string)=>{if(rejectDraftRemoval)throw new Error("fixture removal failure");draftValues.delete(key);draftCount.set(draftValues.size);},
+  };
+  const scope=(sessionId:string|null):EnvironmentChatDraftScopeV1=>({protocol:1,kind:"repo-harness.environment-chat-draft-scope",profile:"a".repeat(64),thread:sessionId===null?null:"b".repeat(64),session_id:sessionId});
+
 
   const ports: EnvironmentChatPorts = {
+    draftScope:async id=>draftScopeEnabled?scope(id):null,
     history: async () => ({ protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: 'repo-harness.environment-chat-history',
       complete: true, sessions: [{session_id: CHAT_SESSION_ID,runtime:"claude"}, ...Array.from({length:30},(_,index)=>({
         session_id:`22222222-2222-4222-8222-${String(index).padStart(12,"0")}`,runtime:"claude" as const,
@@ -211,7 +224,7 @@ function EnvironmentChatTestRoot() {
     ...readForm,
     view: () => (unreadable() ? { kind: "unavailable", reason: "settings_invalid" } : readForm.view()),
   };
-  const chat = createEnvironmentChat(ports, () => environmentChatRuntimes(agentsForm));
+  const chat = createEnvironmentChat(ports, () => environmentChatRuntimes(agentsForm), draftStorage);
   const showTools = signal(false);
   const toolTab = signal<ToolTab>("skills");
 
@@ -232,6 +245,11 @@ function EnvironmentChatTestRoot() {
           <Text testID="probe-last">{`last:${last()}`}</Text>
           <Text testID="probe-aborts">{`aborts:${aborts()}`}</Text>
           <Text testID="probe-draft">{`draft:${chat.draft().replaceAll("\n", " | ")}`}</Text>
+          <Text testID="probe-saved-drafts">{`saved:${draftCount()}`}</Text>
+          <Button testID="probe-seed-draft" size="sm" variant="ghost" onPress={()=>{
+            draftScopeEnabled=true;void createEnvironmentDraftStore(draftStorage).retain(scope(null),"Restorable owner draft");
+          }}>seed saved draft</Button>
+          <Button testID="probe-toggle-draft-removal" size="sm" variant="ghost" onPress={()=>{rejectDraftRemoval=!rejectDraftRemoval;}}>toggle draft removal</Button>
           <Button testID="probe-drop-read" size="sm" variant="ghost" onPress={() => { dropNext = true; }}>
             drop-read
           </Button>

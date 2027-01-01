@@ -9,6 +9,31 @@ const said = (app: App) => app.texts().join("\n");
 const draft = (app: App) => app.texts().find((line) => line.startsWith("draft:")) ?? "";
 
 describe("Environment page", () => {
+  test("saved draft is reviewed explicitly and removal is durable before the original Send", async()=>{
+    const app=await openPage();
+    await app.press("id:probe-seed-draft");
+    await app.waitUntil(()=>app.texts().includes("saved:1"));
+    await app.press("id:environment-chat-open");
+    expect(draft(app)).toBe("draft:");
+    expect(app.texts()).toContain("posts:0");
+    await app.press("id:environment-draft-review");
+    await app.waitFor("id:environment-draft-text");
+    expect(draft(app)).toBe("draft:");
+    await app.press("id:environment-draft-restore");
+    await app.waitUntil(()=>draft(app).includes("Restorable owner draft"));
+    expect(app.texts()).toContain("posts:0");
+    await app.press("id:probe-toggle-draft-removal");
+    await app.press("id:environment-chat-send");
+    await app.waitUntil(()=>app.texts().includes(translate("en", "environment.chat.draft.unavailable")));
+    expect(app.texts()).toContain("posts:0");
+    expect(app.texts()).toContain("saved:1");
+    expect(draft(app)).toContain("Restorable owner draft");
+    await app.press("id:probe-toggle-draft-removal");
+    await app.press("id:environment-chat-send");
+    await app.waitUntil(()=>app.texts().includes("posts:1"));
+    expect(app.texts()).toContain("saved:0");
+  });
+
   test("the headline counts what to fix and what the agent has, and an ended turn hands the check back", async () => {
     const app = await openPage();
     expect(app.texts()).toContain(translate("en", "console.env.toFix", { fix: 2 }));

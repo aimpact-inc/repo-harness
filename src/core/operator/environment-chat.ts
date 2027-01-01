@@ -476,6 +476,26 @@ export function decodeEnvironmentChatHistory(value: unknown): EnvironmentChatHis
     complete: data.complete, sessions: Object.freeze(sessions) });
 }
 
+export const ENVIRONMENT_CHAT_DRAFT_SCOPE_KIND = 'repo-harness.environment-chat-draft-scope' as const;
+export interface EnvironmentChatDraftScopeV1 {
+  readonly protocol: typeof ENVIRONMENT_CHAT_PROTOCOL;
+  readonly kind: typeof ENVIRONMENT_CHAT_DRAFT_SCOPE_KIND;
+  readonly profile: string;
+  readonly thread: string | null;
+  readonly session_id: string | null;
+}
+
+export function decodeEnvironmentChatDraftScope(value: unknown): EnvironmentChatDraftScopeV1 {
+  const data = record(value);
+  exactKeys(data, ['protocol', 'kind', 'profile', 'thread', 'session_id']);
+  const digest = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/u.test(v);
+  if (data.protocol !== ENVIRONMENT_CHAT_PROTOCOL || data.kind !== ENVIRONMENT_CHAT_DRAFT_SCOPE_KIND
+    || !digest(data.profile) || (data.session_id === null ? data.thread !== null
+      : !isEnvironmentChatSessionId(data.session_id) || !digest(data.thread))) throw new Error('environment_chat_invalid');
+  return Object.freeze({ protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: ENVIRONMENT_CHAT_DRAFT_SCOPE_KIND,
+    profile: data.profile, thread: data.thread as string | null, session_id: data.session_id as string | null });
+}
+
 /** The served rh tools by name, with their category. */
 export const ENVIRONMENT_CHAT_TOOLS: Readonly<Record<string, EnvironmentChatToolCategory>> = Object.freeze({
   setup_check: 'check',
