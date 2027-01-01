@@ -94,6 +94,25 @@ const breadcrumb = (app: App) => app.texts().slice(0, 2);
 const says = (app: App, id: string, text: string) => app.shows(`id:${id} >> text:${text}`);
 
 describe("Sidebar", () => {
+  test("the zoom shortcuts change the text size between its limits, and back to normal", async () => {
+    const app = await openShell(HOME_BOARD);
+    const height = () => app.layout(`id:header-repository >> text:${app.texts()[0]!}`)!.height;
+    const normal = height();
+    await app.keyboard.press("mod+minus");
+    await app.waitUntil(() => height() < normal);
+    await app.keyboard.press("mod+0");
+    await app.waitUntil(() => height() === normal);
+    await app.keyboard.press("mod+plus");
+    await app.waitUntil(() => height() > normal);
+    const larger = height();
+    await app.keyboard.press("mod+shift+plus");
+    await app.waitUntil(() => height() > larger);
+    for (let press = 0; press < 4; press += 1) await app.keyboard.press("mod+plus");
+    await app.waitUntil(() => Math.abs(height() / normal - 1.25) < 0.05);
+    await app.keyboard.press("mod+0");
+    await app.waitUntil(() => height() === normal);
+  });
+
   test("lists each repository with one short state, the waiting one first, and counts the waits on the conversation and the Dock", async () => {
     const dock: string[] = [];
     const app = await openShell(HOME_BOARD, { dock });
@@ -262,6 +281,21 @@ describe("Sidebar", () => {
     await app.waitFor(`label:${bound} · ${zh("rail.quota.observedAt", { time: observedAt })}`);
     expect(says(app, "rail-quota-claude", "–")).toBe(true);
     expect(says(app, "rail-quota-codex", "–")).toBe(true);
+  });
+
+  test("the widest quota numbers stay inside the sidebar at each text size", async () => {
+    const weekly = { window: "weekly", window_minutes: 10080, used_percent: 0, resets_at: "2026-12-24T00:00:00.000Z", elapsed_percent: null, pace: null, state: "unknown", reason: "reading older than 30 min" };
+    const app = await openShell(HOME_BOARD, { replies: { quota: {
+      protocol: "repo-harness.quota.v1", read_at: "2026-12-20T03:15:00.000Z",
+      accounts: [["claude", "claude_capture_file"], ["chatgpt", "codex_app_server"], ["agy_gemini", "agy_usage"]].map(([account, source]) =>
+        ({ account, source, observed_at: "2026-12-20T02:15:00.000Z", state: "unknown", reason: "reading older than 30 min", windows: [weekly] })),
+    } } });
+    const edge = () => { const box = app.layout("id:rail-quota-antigravity")!; return box.x + box.width; };
+    await app.waitFor("id:rail-quota-antigravity >> text:≤100%");
+    expect(edge()).toBeLessThanOrEqual(256);
+    for (let press = 0; press < 3; press += 1) await app.keyboard.press("mod+plus");
+    await app.waitUntil(() => app.layout("id:rail-quota-antigravity")!.width > 60);
+    expect(edge()).toBeLessThanOrEqual(256);
   });
 
   test("a new wait is announced one time, and what waited at the first report of a repository is not", async () => {

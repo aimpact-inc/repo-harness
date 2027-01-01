@@ -4,9 +4,9 @@ import { join } from 'path';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture, profileEnv } from './helpers/board-rest-fixture';
 import { FIXED_SEATS, workerSeats } from './helpers/seat-config-fixture';
-import { A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
+import { A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardRuleId } from '../src/core/board/attention';
 import { A12_NO_PR_MS, STALLED_WORKING_MS } from '../src/core/board/attention-constants';
-import { MAX_SENDS_PER_FINDING, OWNER_NOTICES_PER_DAY, OWNER_SENT_SLOT, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionFindingKey, planAttentionDeliveries, type AttentionHostPortsV1, type AttentionSentV1 } from '../src/core/board/attention-inbox/attention-delivery';
+import { supervisorObservationWindowMs } from '../src/effects/board/supervisor-loop';
 import { startSupervisor } from '../src/effects/board/mailbox-daemon';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
 import { startMailboxService } from '../src/effects/board/mailbox-service';
@@ -53,8 +53,8 @@ import type { RunArchctxProcess } from '../src/core/architecture/contracts';
 import { githubRemoteRepository, parseDecisionComment, parseRecordFindingEntries, parseRecordFindings, parseRefs } from '../src/core/board/source';
 import { renderDependencyMigrationPlan } from '../src/core/board/board-snapshot/dependency-migration';
 import { applyDependencyMigration, planDependencyMigration, runDependencyMigration } from '../src/effects/board/board-snapshot/dependency-migration';
-import { attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
-import { HerdrCoreError, hcSend, type HcEventStream, type HcStreamItem } from '../src/effects/terminal/herdr-core';
+import { boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
+import { type HcEventStream, type HcStreamItem } from '../src/effects/terminal/herdr-core';
 import type { HcLabels } from '../src/effects/terminal/herdr-labels';
 import { redactSeatTextLines, seatStatusMessage, SEAT_STATUS_MESSAGE_MAX_CHARS, SEAT_TEXT_LINE_WITHHELD } from '../src/core/board/seats-dispatch/seat-text-redaction';
 import { decodeBoardParents, decodeBoardSeats, projectBoardSeats, joinBoardParents, type BoardParentsV1 } from '../src/core/board/board-snapshot/parents';
@@ -1292,7 +1292,7 @@ test('attention rules use worker seats and delivery windows also count review se
     const worker = seat.startsWith('worker') && seat !== 'worker_invalid';
     const review = ['gatekeeper', 'gatekeeper-fallback', 'reviewer'].includes(seat);
     expect(attention.findings.filter(finding => finding.rule === 'A3' || finding.rule === 'A4').map(finding => finding.rule)).toEqual(worker ? ['A3', 'A4'] : review ? ['A3'] : []);
-    expect(planAttentionDeliveries(candidate, attention).window_ms).toBe(worker || review ? WINDOW_WITH_WORKERS_MS : WINDOW_WITHOUT_WORKERS_MS);
+    expect(supervisorObservationWindowMs(candidate)).toBe(worker || review ? 15 * 60_000 : 60 * 60_000);
   }
 });
 
@@ -1670,7 +1670,7 @@ test('board can-merge reports the regular single-PR verdict including required a
   const err = spyOn(process.stderr, 'write').mockImplementation(chunk => { stderr += String(chunk); return true; });
   const previous = process.exitCode;
   try {
-    const run = (...args: string[]) => buildBoardCommand(boardHostPorts(), attentionHostPorts())
+    const run = (...args: string[]) => buildBoardCommand(boardHostPorts())
       .parseAsync(['can-merge', ...args, '--json'], { from: 'user' });
     await run('--parent', '1474', '--pr', '1491');
     expect(process.exitCode).toBe(4);
@@ -1830,7 +1830,7 @@ test('board merge --all: stops at the first executor refusal or moved head, leav
   const prevExit = process.exitCode;
   try {
     const cli = new Command().name('rh');
-    cli.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts()));
+    cli.addCommand(buildBoardCommand(boardHostPorts()));
     process.exitCode = 0;
     await cli.parseAsync(['board', '--parent', '1474', 'merge', '--all'], { from: 'user' });
     expect(process.exitCode).toBe(4);
@@ -2719,7 +2719,7 @@ test('board read: an optional readiness read over the gh stdout limit fails the 
     .toMatchObject({ ready: false, blockers: [{ code: 'checks_failed' }] });
 });
 
-test('each attention finding names its priority, and a delivery sorts the entries by it', async () => {
+test('each attention finding names its priority', async () => {
   // The merge fixture: #1491 is accepted, ready and unmerged (A1, P2), t1 is blocked for 11 min (A3, P0) and #1491 is eligible (A11, P2).
   const board = await replay(mergeReplay());
   const attention = evaluateBoardAttention(board);
@@ -2734,17 +2734,6 @@ test('each attention finding names its priority, and a delivery sorts the entrie
   expect(attention.findings.map(finding => [finding.rule, finding.priority])).toContainEqual(['A11', 'P2']);
   expect(attention.findings.map(finding => finding.priority)).toEqual(attention.findings.map(finding => BOARD_RULE_PRIORITY[finding.rule]));
 
-  const delivery = planAttentionDeliveries(board, attention).deliveries.find(entry => entry.route === 'orchestrator')!;
-  const entries = delivery.text.slice('[rh-attention] #1474 '.length).split('; ');
-  // `evaluateBoardAttention` lists A1 before A3: the delivery puts P0 first.
-  expect(entries[0]).toBe('P0 A3: worker t1 is blocked for 11 min');
-  expect(entries.some(entry => entry.startsWith('P2 A1: #1491 is accepted and ready, unmerged for'))).toBe(true);
-  expect(entries.some(entry => entry.startsWith('P2 A11: eligible: run rh board merge --parent 1474 --pr 1491'))).toBe(true);
-  const ranks = entries.map(entry => BOARD_PRIORITY_ORDER.indexOf(entry.slice(0, 2) as BoardPriority));
-  expect(ranks).toEqual([...ranks].sort((left, right) => left - right));
-
-  // No entry and no `board attention` finding line is without a priority.
-  expect(delivery.text).toMatch(/^\[rh-attention\] #1474 (P[0-3] [AR][0-9]+: .+)(; P[0-3] [AR][0-9]+: .+)*$/u);
   const lines = renderAttentionText(attention).split('\n').filter(Boolean);
   for (const line of lines.slice(0, attention.findings.length)) expect(line).toMatch(/^P[0-3] [AR][0-9]+ orchestrator: /u);
   // The unevaluated rules keep their own line: an unread rule has no priority.
@@ -3826,13 +3815,13 @@ test('rules A12 to A18 fire past their threshold with their message, not at it, 
     expect([id, messages(board(threshold + MIN))]).toEqual([id, [`${id} ${message}`]]);
     expect([id, messages(board(threshold))]).toEqual([id, []]);
   }
-  // Each question on one thread is its own finding key; a finding with no comments keeps the key of rule and subjects.
+  // Each question on one thread has its own finding and comment reference; a blocked item has only its subjects.
   const second = 'https://github.com/Ancienttwo/repo-harness/issues/1477#issuecomment-2';
   const asked = item({ open_questions: { status: 'observed', questions: [{ url, created_at: at(A16_QUESTION_MS + MIN) }, { url: second, created_at: at(A16_QUESTION_MS + MIN) }] } });
-  expect(evaluateBoardAttention(asked).findings.filter(finding => finding.rule === 'A16').map(attentionFindingKey))
-    .toEqual([JSON.stringify(['A16', [1477], [], [], [url]]), JSON.stringify(['A16', [1477], [], [], [second]])]);
+  expect(evaluateBoardAttention(asked).findings.filter(finding => finding.rule === 'A16').map(finding => ({ issues: finding.issues, comments: finding.comments })))
+    .toEqual([{ issues: [1477], comments: [url] }, { issues: [1477], comments: [second] }]);
   const a17 = evaluateBoardAttention(cases[5]![1](A17_BLOCKED_MS + MIN)).findings.find(finding => finding.rule === 'A17')!;
-  expect(attentionFindingKey(a17)).toBe(JSON.stringify(['A17', [1477], [], []]));
+  expect(a17).toMatchObject({ rule: 'A17', issues: [1477], pull_requests: [], terminals: [], comments: [] });
   expect(messages(pr({ merge_readiness: readiness('not_mergeable') }))).toEqual(['A18 #1494 does not merge into feat/1475-hc-transport; the head owner merges main into the branch']);
   expect(messages(pr({ merge_readiness: readiness('checks_failed') }))).toEqual([]);
 
@@ -4260,14 +4249,7 @@ function watchHc(env: Json = {}) {
   writeFileSync(log, '');
   const options = { env: { PATH: `${join(root, 'bin')}:/bin:/usr/bin`, HC_LOG: log, FAKE_TERMINALS: '{}', FAKE_WAITS: '{}', FAKE_LS: '[]',
     ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])) } };
-  // The fake hc log records each notice, as the transport that the Supervisor binds would receive it.
-  const send: AttentionHostPortsV1['send'] = (terminal, text) => {
-    try { hcSend(terminal, text, options); return { status: 'sent' }; } catch (error) {
-      if (!(error instanceof HerdrCoreError)) throw error;
-      return { status: 'failed', reason: `hc_${error.reason}`, detail: error.message };
-    }
-  };
-  return { root, options, host: attentionHostPorts(options, send), calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]) };
+  return { root, options, calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]) };
 }
 
 test('board seats: the issue or pr label of a board item selects a seat with no parent label', async () => {
@@ -4285,7 +4267,7 @@ test('board seats: the issue or pr label of a board item selects a seat with no 
   const board = await replay({ host: boardHostPorts(hc.options) });
   expect(board.pull_requests.map(pr => pr.number)).not.toContain(1462);
   expect(board.execution.status === 'observed' && board.execution.terminals.map(terminal => terminal.address)).toEqual(['t1', 't2', 't5']);
-  expect(planAttentionDeliveries(board, evaluateBoardAttention(board)).window_ms).toBe(WINDOW_WITH_WORKERS_MS);
+  expect(supervisorObservationWindowMs(board)).toBe(15 * 60_000);
 });
 
 // One-shot dependency migration (#1504): a stateful gh stub answers the reads and records every write.

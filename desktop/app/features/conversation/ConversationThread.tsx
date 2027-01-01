@@ -309,7 +309,7 @@ function RunView(props: {
           <If
             when={props.role === "assistant"}
             else={
-              <Text class={`text-foreground ${props.role === "terminal" ? "font-mono text-xs" : "text-sm"}`}>
+              <Text class={`text-foreground ${props.role === "terminal" ? "font-mono text-xs" : "text-body"}`}>
                 {as("text").text}
               </Text>
             }

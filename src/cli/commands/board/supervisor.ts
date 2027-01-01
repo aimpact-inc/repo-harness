@@ -1,5 +1,4 @@
 import { Worker } from 'node:worker_threads';
-import type { AttentionHostPortsV1 } from '../../../core/board/attention-inbox/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1 } from '../../../core/board/board-contract';
 import { delegateLockedReview, runReview, type ReviewInput, type ReviewLaunch, type ReviewLockedBoardInput, type ReviewObserver, type ReviewResultV1 } from '../../../effects/board/acceptance-gate/review';
 import { collectBoardObservation } from '../../../effects/board/collect';
@@ -58,12 +57,11 @@ export function reviewRunner(
   });
 }
 
-/** Every effect of a Supervisor observation window uses this checkout, this slot reader and the local mailbox writer. */
+/** Every effect of a Supervisor observation window uses this checkout, this slot reader and the repository observer. */
 export function supervisorComposition(
   rawHost: BoardReapHostPortsV1,
-  attention: AttentionHostPortsV1,
 ): SupervisorBoardOptions['compose'] {
-  return (scope, service, env, signal, slots, observe) => {
+  return (scope, _service, env, signal, slots, observe) => {
     const { parent, repositoryId, repoRoot } = scope;
     const id = String(repositoryId);
     const scoped = (read: BoardReapHostPortsV1['seatTerminals']) => (repository: string) => {
@@ -75,18 +73,12 @@ export function supervisorComposition(
       seatTerminals: scoped(rawHost.seatTerminals),
       closeoutTerminals: scoped(rawHost.closeoutTerminals),
     }, slots);
-    const attentionHost: AttentionHostPortsV1 = {
-      ...attention,
-      seatTerminals: host.seatTerminals,
-      send: (terminal, text) => service.sendBoardNotice(id, terminal, text, { role: 'orchestrator' }),
-    };
     const sources = createKeyedSources();
     const read = supervisorObservationCollector(scope, signal,
       () => collectBoardObservation({ repo_root: repoRoot, parent, host, env }, sources), observe);
     return {
       collect: read,
       subscribe_events: (labels, onItem) => hcEvents(labels, onItem, { env, signal }),
-      host: attentionHost,
       env,
     };
   };

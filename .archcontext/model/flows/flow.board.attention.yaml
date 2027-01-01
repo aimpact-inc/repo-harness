@@ -20,16 +20,16 @@ steps:
 outcomes:
   - id: "success"
     kind: "success"
-    label: "Print the board or its attention findings"
+    label: "Print the board JSON or formatted text"
     steps:
       - id: "evaluate"
         from: "board"
         to: "command"
-        label: "Run the attention rules; list a rule without its input as unevaluated"
+        label: "Render the board read for terminal output"
         evidence:
           entrypointId: "entrypoint.board.command"
           sourceSymbol: "buildBoardCommand"
-          sinkId: "sink.board.attention"
+          sinkId: "sink.board.render"
     terminal:
       participant: "board"
       label: "Return the board or the findings and write nothing"

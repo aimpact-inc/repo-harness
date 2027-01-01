@@ -221,7 +221,7 @@ export function NavRail(props: NavRailProps) {
 
         <SidebarSeparator />
         <SidebarFooter class={isCollapsed() ? "items-center px-2 py-3" : "px-3 py-3"}>
-          <View class={`items-center gap-1 ${isCollapsed() ? "flex-col-reverse" : "flex-row"}`}>
+          <View class={`items-center gap-1 ${isCollapsed() ? "flex-col-reverse" : "flex-row flex-wrap"}`}>
             <Tooltip content={t("status.language")} placement={isCollapsed() ? "right" : "top"}>
               <Button
                 testID="locale-toggle"
