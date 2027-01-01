@@ -11,10 +11,12 @@ function fixture(){
  const home=mkdtempSync(join(tmpdir(),'setup-native-tools-'));
  mkdirSync(join(home,'.claude','plugins'),{recursive:true});
  mkdirSync(join(home,'.codex'));
+ mkdirSync(join(home,'.pi','agent'),{recursive:true});
  const claude=join(home,'.claude','plugins','installed_plugins.json');
  const codex=join(home,'.codex','config.toml');
+ const pi=join(home,'.pi','agent','mcp.json');
  const registry=(plugins:Record<string,unknown>)=>writeFileSync(claude,JSON.stringify({version:2,plugins}));
- return {home,claude,codex,registry,close:()=>rmSync(home,{recursive:true,force:true})};
+ return {home,claude,codex,pi,registry,close:()=>rmSync(home,{recursive:true,force:true})};
 }
 
 test('strict standard global scope returns only safe installed plugin IDs/SemVer and configured MCP IDs/hostname',()=>{
@@ -39,6 +41,7 @@ enabled = false
   expect(observed).toEqual({
    claude_plugins:[{id:'alpha@official',version:null},{id:'beta@market',version:'1.2.3-beta.1'}],
    codex_mcp:[{id:'alpha',hostname:'docs.example.com'},{id:'beta',hostname:null},{id:'zeta',hostname:null}],
+   pi_mcp:null,
   });
   expect(decodeSetupNativeTools(observed)).toEqual(observed);
   expect(JSON.stringify(observed)).not.toContain(fakeSecret);
@@ -49,25 +52,48 @@ enabled = false
  }finally{f.close();}
 });
 
+test('Pi standard configured descriptors expose only safe IDs and DNS metadata, never execute or read project configuration',()=>{
+ const f=fixture();try{
+  const text=JSON.stringify({mcpServers:{zeta:{type:'stdio',command:fakePath,args:[fakeSecret],env:{TOKEN:fakeSecret}},alpha:{type:'streamable-http',url:`https://pi.example.com/private?token=${fakeSecret}`,headers:{Authorization:fakeSecret},disabled:true},beta:{url:`https://user:${fakeSecret}@private.example.com/path`}},auth:{token:fakeSecret}});
+  writeFileSync(f.pi,text);mkdirSync(join(f.home,'.pi','project'),{recursive:true});writeFileSync(join(f.home,'.pi','project','mcp.json'),JSON.stringify({mcpServers:{[fakeSecret]:{command:'never'}}}));
+  const observed=readSetupNativeTools({HOME:f.home});
+  expect(observed.pi_mcp).toEqual([{id:'alpha',hostname:'pi.example.com'},{id:'beta',hostname:null},{id:'zeta',hostname:null}]);
+  expect(decodeSetupNativeTools(observed)).toEqual(observed);
+  expect(JSON.stringify(observed)).not.toContain(fakeSecret);expect(JSON.stringify(observed)).not.toContain(fakePath);
+  expect(JSON.stringify(observed)).not.toContain('private.example.com');expect(readFileSync(f.pi,'utf8')).toBe(text);
+  expect(readSetupNativeTools({HOME:f.home,PI_CODING_AGENT_DIR:''}).pi_mcp).toBeNull();
+  writeFileSync(f.pi,'{}');expect(readSetupNativeTools({HOME:f.home}).pi_mcp).toEqual([]);
+  for(const invalid of [
+    '{"mcpServers":{},"mcpServers":{}}',
+    JSON.stringify({mcpServers:{a:{type:'sse',url:'https://example.com'}}}),
+    JSON.stringify({mcpServers:{a:{type:'stdio',url:'https://example.com'}}}),
+    JSON.stringify({mcpServers:{a:{command:'echo',url:'https://example.com'}}}),
+    JSON.stringify({mcpServers:{'a-b':{command:'echo'},a_b:{command:'echo'}}}),
+    JSON.stringify({mcpServers:{[fakeSecret]:{command:'echo'}}}),
+  ]){writeFileSync(f.pi,invalid);expect(readSetupNativeTools({HOME:f.home}).pi_mcp).toBeNull();}
+  writeFileSync(f.pi,Buffer.alloc(1024*1024+1,32));expect(readSetupNativeTools({HOME:f.home}).pi_mcp).toBeNull();
+ }finally{f.close();}
+});
+
 test('unsupported overrides and invalid/missing provider files remain independently unknown; valid empty differs',()=>{
  const f=fixture();try{
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null});
   f.registry({});writeFileSync(f.codex,'[mcp_servers]\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:[]});
-  expect(readSetupNativeTools({HOME:f.home,CLAUDE_CONFIG_DIR:''})).toEqual({claude_plugins:null,codex_mcp:[]});
-  expect(readSetupNativeTools({HOME:f.home,CODEX_HOME:'/fake'})).toEqual({claude_plugins:[],codex_mcp:null});
-  expect(readSetupNativeTools({HOME:'relative'})).toEqual({claude_plugins:null,codex_mcp:null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:[], pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home,CLAUDE_CONFIG_DIR:''})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null});
+  expect(readSetupNativeTools({HOME:f.home,CODEX_HOME:'/fake'})).toEqual({claude_plugins:[],codex_mcp:null, pi_mcp: null});
+  expect(readSetupNativeTools({HOME:'relative'})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null});
   writeFileSync(f.claude,'{"version":1,"plugins":{}}');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[]});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null});
   writeFileSync(f.claude,'{"version":2,"plugins":{},"plugins":{}}');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[]});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null});
   f.registry({'a@market':[{scope:'user',version:'1.2.3'},{scope:'user',version:'2.0.0'}]});
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[]});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null});
   f.registry({});
   writeFileSync(f.codex,'[mcp_servers.a]\ncommand = ["bad"]\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:null, pi_mcp: null});
   writeFileSync(f.codex,'[mcp_servers.a]\nurl = "not-a-url"\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:[],codex_mcp:null, pi_mcp: null});
  }finally{f.close();}
 });
 
@@ -75,10 +101,10 @@ test('unsafe identifiers and oversized or malformed files do not become displaye
  const f=fixture();try{
   f.registry({[fakeSecret+'@market']:[{scope:'user',version:'1.0.0'}]});
   writeFileSync(f.codex,`[mcp_servers."${fakeSecret}"]\ncommand = "echo"\n`);
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null});
   writeFileSync(f.claude,Buffer.alloc(1024*1024+1,32));
   writeFileSync(f.codex,Buffer.from([0xff,0xfe]));
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null});
  }finally{f.close();}
 });
 
@@ -86,17 +112,17 @@ test.skipIf(process.platform==='win32')('symbolic links never extend metadata sc
  const f=fixture();try{
   const other=join(f.home,'private-config');
   writeFileSync(other,'{"version":2,"plugins":{}}');
-  symlinkSync(other,f.claude);writeFileSync(f.codex,'[mcp_servers]\n');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[]});
+  symlinkSync(other,f.claude);symlinkSync(other,f.pi);writeFileSync(f.codex,'[mcp_servers]\n');
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:[], pi_mcp: null});
   const old=join(f.home,'.codex');rmSync(old,{recursive:true});
   const dir=join(f.home,'foreign');mkdirSync(dir);writeFileSync(join(dir,'config.toml'),'[mcp_servers]\n');
   symlinkSync(dir,old,'dir');
-  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null});
+  expect(readSetupNativeTools({HOME:f.home})).toEqual({claude_plugins:null,codex_mcp:null, pi_mcp: null});
  }finally{f.close();}
 });
 
 test('decoder rejects any raw URL, path, secret, extra fields, invalid SemVer and duplicate or unsorted entries',()=>{
- const valid={claude_plugins:[{id:'a@market',version:'1.2.3'}],codex_mcp:[{id:'docs',hostname:'docs.example.com'}]};
+ const valid={claude_plugins:[{id:'a@market',version:'1.2.3'}],codex_mcp:[{id:'docs',hostname:'docs.example.com'}],pi_mcp:null};
  expect(decodeSetupNativeTools(valid)).toEqual(valid);
  for(const invalid of [
   {...valid,privatePath:fakePath},
@@ -107,5 +133,7 @@ test('decoder rejects any raw URL, path, secret, extra fields, invalid SemVer an
   {...valid,codex_mcp:[{id:fakeSecret,hostname:null}]},
   {...valid,codex_mcp:[{id:'docs',hostname:null},{id:'docs',hostname:null}]},
   {...valid,codex_mcp:[{id:'zeta',hostname:null},{id:'alpha',hostname:null}]},
+  {...valid,pi_mcp:[{id:'a-b',hostname:null},{id:'a_b',hostname:null}]},
+  {...valid,pi_mcp:[{id:'docs',hostname:'https://pi.example.com'}]},
  ]) expect(decodeSetupNativeTools(invalid)).toBeNull();
 });

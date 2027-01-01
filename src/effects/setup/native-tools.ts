@@ -65,27 +65,44 @@ function remoteHostname(value: string): { readonly hostname: string | null } | n
   } catch { return null; }
 }
 
-function codexMcp(text: string | null): SetupNativeTools['codex_mcp'] {
-  if (text === null) return null;
-  try {
-    const root = parseTomlText(text,null);
-    if (!isRecord(root)) return null;
-    if (!Object.hasOwn(root,'mcp_servers')) return [];
-    const servers = root.mcp_servers;
-    if (!isRecord(servers) || Object.keys(servers).length > MAX_NATIVE_TOOLS) return null;
-    const rows: NonNullable<SetupNativeTools['codex_mcp']>[number][] = [];
-    for (const id of Object.keys(servers).sort()) {
-      const server = servers[id];
-      if (!safeMcpServerId(id) || !isRecord(server)) return null;
-      const command = typeof server.command === 'string' && server.command.trim().length > 0;
-      const url = typeof server.url === 'string' && server.url.trim().length > 0;
-      if (command === url || (Object.hasOwn(server,'command') && !command) || (Object.hasOwn(server,'url') && !url)) return null;
-      const remote = url ? remoteHostname(server.url as string) : { hostname: null };
-      if (remote === null) return null;
-      rows.push({id,hostname:remote.hostname});
+function mcpRows(servers:unknown,pi=false):SetupNativeTools['codex_mcp'] {
+  if(!isRecord(servers)||Object.keys(servers).length>MAX_NATIVE_TOOLS)return null;
+  const rows:NonNullable<SetupNativeTools['codex_mcp']>[number][]=[];
+  const namespaces=new Set<string>();
+  for(const id of Object.keys(servers).sort()) {
+    const server=servers[id];
+    if(!safeMcpServerId(id)||!isRecord(server))return null;
+    const command=typeof server.command==='string'&&server.command.trim().length>0;
+    const url=typeof server.url==='string'&&server.url.trim().length>0;
+    if(command===url||(Object.hasOwn(server,'command')&&!command)||(Object.hasOwn(server,'url')&&!url))return null;
+    if(pi){
+      // Pi 1.9 normalizes hyphens to underscores in MCP namespaces; ambiguous IDs are not a reliable inventory.
+      const namespace=id.replace(/-/g,'_');
+      if(namespaces.has(namespace))return null;
+      namespaces.add(namespace);
+      if(server.type!==undefined&&(command?server.type!=='stdio':server.type!=='http'&&server.type!=='streamable-http'))return null;
     }
-    return rows;
-  } catch { return null; }
+    const remote=url?remoteHostname(server.url as string):{hostname:null};
+    if(remote===null)return null;
+    rows.push({id,hostname:remote.hostname});
+  }
+  return rows;
+}
+
+function codexMcp(text:string|null):SetupNativeTools['codex_mcp'] {
+  if(text===null)return null;
+  try{
+    const root=parseTomlText(text,null);
+    return !isRecord(root)?null:!Object.hasOwn(root,'mcp_servers')?[]:mcpRows(root.mcp_servers);
+  }catch{return null;}
+}
+
+function piMcp(text:string|null):SetupNativeTools['pi_mcp'] {
+  if(text===null)return null;
+  try{
+    const root=parseJsonText(text,null);
+    return !hasUniqueJsonMembers(text)||!isRecord(root)?null:!Object.hasOwn(root,'mcpServers')?[]:mcpRows(root.mcpServers,true);
+  }catch{return null;}
 }
 
 /** Standard global scope only. An explicit config override is not an invitation to inspect another profile. */
@@ -95,5 +112,6 @@ export function readSetupNativeTools(env: NodeJS.ProcessEnv): SetupNativeTools {
   return {
     claude_plugins: env.CLAUDE_CONFIG_DIR !== undefined ? null : claudePlugins(readGlobalMetadata(home,['.claude','plugins','installed_plugins.json'])),
     codex_mcp: env.CODEX_HOME !== undefined ? null : codexMcp(readGlobalMetadata(home,['.codex','config.toml'])),
+    pi_mcp: env.PI_CODING_AGENT_DIR !== undefined ? null : piMcp(readGlobalMetadata(home,['.pi','agent','mcp.json'])),
   };
 }

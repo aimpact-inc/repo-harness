@@ -1,13 +1,14 @@
 import { isRecord } from '../evidence/is-record';
 import { containsSecret } from '../security/secret-patterns';
 
-/** A bounded projection of two standard global provider files, not a live capability inventory. */
+/** A bounded projection of standard global provider files, not a live capability inventory. */
 export interface SetupNativeTools {
   readonly claude_plugins: readonly { readonly id: string; readonly version: string | null }[] | null;
   readonly codex_mcp: readonly { readonly id: string; readonly hostname: string | null }[] | null;
+  readonly pi_mcp: readonly { readonly id: string; readonly hostname: string | null }[] | null;
 }
 
-export const unknownNativeTools = (): SetupNativeTools => ({ claude_plugins: null, codex_mcp: null });
+export const unknownNativeTools = (): SetupNativeTools => ({ claude_plugins: null, codex_mcp: null, pi_mcp: null });
 export const MAX_NATIVE_TOOLS = 256;
 const safe = (value: unknown, pattern: RegExp): value is string =>
   typeof value === 'string' && value.length <= 160 && pattern.test(value) && !containsSecret(value);
@@ -40,10 +41,12 @@ function rows<T extends {readonly id: string}>(value: unknown, decode: (row: unk
 }
 
 export function decodeSetupNativeTools(value: unknown): SetupNativeTools | null {
-  if (!closed(value,'claude_plugins,codex_mcp')) return null;
+  if (!closed(value,'claude_plugins,codex_mcp,pi_mcp')) return null;
   const claude = rows(value.claude_plugins, raw => closed(raw,'id,version') && safeClaudePluginId(raw.id)
     && (raw.version === null || safeNativeToolVersion(raw.version)) ? {id:raw.id,version:raw.version} : null);
-  const codex = rows(value.codex_mcp, raw => closed(raw,'hostname,id') && safeMcpServerId(raw.id)
-    && (raw.hostname === null || safeNativeToolHostname(raw.hostname)) ? {id:raw.id,hostname:raw.hostname} : null);
-  return claude === undefined || codex === undefined ? null : {claude_plugins:claude,codex_mcp:codex};
+  const mcp = (raw:unknown) => closed(raw,'hostname,id') && safeMcpServerId(raw.id)
+    && (raw.hostname === null || safeNativeToolHostname(raw.hostname)) ? {id:raw.id,hostname:raw.hostname} : null;
+  const codex = rows(value.codex_mcp,mcp), pi = rows(value.pi_mcp,mcp);
+  if(pi&&new Set(pi.map(row=>row.id.replace(/-/g,'_'))).size!==pi.length)return null;
+  return claude === undefined || codex === undefined || pi === undefined ? null : {claude_plugins:claude,codex_mcp:codex,pi_mcp:pi};
 }
