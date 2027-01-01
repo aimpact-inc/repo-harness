@@ -1,8 +1,8 @@
 # Control Bot integration boundary
 
-## Grok / minimal Bot profile
+## External control integration
 
-Use the [GrokBot init auto-exec guide](bot-onboarding.md) on connect.
+Use the configured project PM or the current host setup. Follow [Evidence-Driven Development](reference-configs/agentic-development-flow.md) and the [PM role boundary](../references/pm-boundary.md). Do not infer authority from a host name, role label or a legacy room configuration.
 
 A minimal Bot host loads `repo-harness-check` and lite working rules: brief,
 edit, targeted verification, and review by risk. Exclude by default
