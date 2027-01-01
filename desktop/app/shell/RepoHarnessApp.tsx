@@ -1,5 +1,5 @@
 import { CodeDock, type DockCommands } from "../features/conversation/code-dock";
-import { cleanup, computed, effect, signal, untracked, View } from "nsh";
+import { cleanup, computed, effect, keymap, signal, untracked, View } from "nsh";
 import { Application } from "nsh/desktop";
 import { OperatorHost, type HostStatus } from "repo-harness-native";
 import { createOperatorStore, fetchBbsHome } from "../api/client";
@@ -16,6 +16,7 @@ import { fetchQuestions } from "../features/questions/questions-api";
 import { BOARD_CACHE_POLL_MS } from "../features/board/board-api";
 import { hydrateOperatorLocale, localeFromSystemLanguage, t } from "../i18n";
 import { hydrateThemePreference } from "../theme/theme";
+import { hydrateZoom, stepZoom } from "../theme/zoom";
 import { Card, CardContent, CardDescription, CardTitle, setUiStrings, Spinner } from "../ui";
 import { showNativeActionFailure } from "./native-action-failure";
 import { createRailCollapseController, NavRail } from "./NavRail";
@@ -162,6 +163,8 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     onChooseEditor: handleChooseEditor,
     onReload: refreshData,
   });
+  // `+` is typed with Shift on most keyboards, and a menu item has one shortcut.
+  keymap.bind("mod+shift+plus", () => stepZoom(1));
 
   effect(() => {
     const current = status();
@@ -214,6 +217,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
 
     void Promise.all([
       hydrateThemePreference(),
+      hydrateZoom(),
       hydrateOperatorLocale(),
       rail.hydrate(),
     ]);
