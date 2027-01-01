@@ -3,6 +3,8 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { temporaryPath } from '../../scripts/lib/test-home-isolation.mjs';
+import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
+import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import type { MailboxAssignment } from '../../src/core/board/mailbox';
 import { SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
@@ -44,6 +46,16 @@ export function seedHistoricalAssignment(
   } finally {
     store.close();
   }
+}
+
+/** Prior-release facts, not a way to generate a new launch or route. */
+export function historicalOrchestratorAddress(repository_id:string) {
+  return {repository_id,role:'orchestrator',thread_id:ORCHESTRATOR_THREAD_ID} as const;
+}
+export function historicalOrchestratorLabels({repositoryId,issue,pr,parent}:{repositoryId:string;issue?:string;pr?:string;parent?:string}) {
+  return {[RH_LABEL.seat]:'orchestrator',[RH_LABEL.repository]:repositoryId,
+    ...(issue===undefined?{}:{[RH_LABEL.issue]:issue}),...(pr===undefined?{}:{[RH_LABEL.pr]:pr}),...(parent===undefined?{}:{[RH_LABEL.parent]:parent}),
+    ...(issue===undefined&&pr===undefined&&parent===undefined?{}:{[RH_LABEL.notify]:'on'})};
 }
 
 /** The one state directory of a disposable home. The test preload exports its own REPO_HARNESS_HOME, so name this one. */

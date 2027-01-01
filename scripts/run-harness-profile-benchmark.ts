@@ -2007,7 +2007,7 @@ export function claudeBenchmarkCommand(
   else args.push(...PROVIDER_INVOCATION_SCHEMA.claude.harness, '--settings', join(hostRoot, '.claude/settings.json'));
   if (comparison) args.push(...PROVIDER_INVOCATION_SCHEMA.claude.comparison);
   if (profile === 'slim-worker') {
-    const { argv } = claudeLaunch(workerSeatId(OPUS_WORKER), OPUS_WORKER, [], undefined, undefined, false, '', '');
+    const { argv } = claudeLaunch(workerSeatId(OPUS_WORKER), OPUS_WORKER, [], undefined, undefined, false, '');
     args.push(...argv.slice(argv.indexOf('--tools'), argv.indexOf('--append-system-prompt')));
   }
   args.push(prompt);

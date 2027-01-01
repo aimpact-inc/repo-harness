@@ -30,15 +30,17 @@ export type RoleSeatId = typeof ROLE_SEAT_IDS[number];
 export const WORKER_SEAT_ID = /^worker-[a-z0-9][a-z0-9-]{0,87}$/u;
 export type WorkerSeatId = `worker-${string}`;
 export type SeatId = RoleSeatId | WorkerSeatId;
-/** The gatekeeper-fallback seat launches only as the effective gatekeeper (#2253), under the gatekeeper label and brief. */
-export type LaunchSeatId = Exclude<SeatId, 'gatekeeper-fallback'>;
-export const LAUNCH_ROLE_SEAT_IDS = ROLE_SEAT_IDS.filter((id): id is Exclude<RoleSeatId, 'gatekeeper-fallback'> => id !== 'gatekeeper-fallback');
+/** Retired role IDs remain readable in historical configuration, but cannot launch. The fallback launches as gatekeeper. */
+export const LAUNCH_ROLE_SEAT_IDS = ['gatekeeper','gatekeeper-light','reviewer'] as const;
+export type LaunchSeatId = typeof LAUNCH_ROLE_SEAT_IDS[number] | WorkerSeatId;
+export const ORCHESTRATOR_SEAT_RETIRED_MESSAGE = 'The orchestrator seat is retired and cannot be launched. Use the project PM Bot instead; for existing projects with historical orchestrator state, run rh operator pm cutover.';
+export const COUNCIL_SEAT_RETIRED_MESSAGE = 'The council seat is retired and cannot be launched. Use the configured project PM to coordinate independent judgment.';
 /** The seats that may be null in the section. */
 export type OptionalSeatId = 'gatekeeper-fallback' | 'council';
 export const isRoleSeatId = (id: string): id is RoleSeatId => (ROLE_SEAT_IDS as readonly string[]).includes(id);
 export const isWorkerSeat = (id: string): id is WorkerSeatId => WORKER_SEAT_ID.test(id);
 export const isSeatId = (id: string): id is SeatId => isRoleSeatId(id) || isWorkerSeat(id);
-export const isLaunchSeatId = (id: string): id is LaunchSeatId => id !== 'gatekeeper-fallback' && isSeatId(id);
+export const isLaunchSeatId = (id: string): id is LaunchSeatId => isWorkerSeat(id) || (LAUNCH_ROLE_SEAT_IDS as readonly string[]).includes(id);
 export const isCouncilSeat = (id: string): id is 'council' => id === 'council';
 export const isOptionalSeat = (id: string): id is OptionalSeatId => id === 'gatekeeper-fallback' || isCouncilSeat(id);
 export const isReviewSeat = (id: string): id is 'gatekeeper' | 'gatekeeper-fallback' | 'gatekeeper-light' | 'reviewer' =>

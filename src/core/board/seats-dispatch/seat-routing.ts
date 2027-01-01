@@ -131,7 +131,7 @@ const launchText = (id: SeatId, seat: SeatConfigV1, overrides?: SeatOverridesV1)
 function accountText(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas): string | null {
   const account = seatAccount(seat);
   const credits = seatOnCredits(id, seat, quota) ? ', on credits' : '';
-  const reserved = account === 'claude' && claudeReserved(quota) ? ', reserved for the orchestrator' : '';
+  const reserved = account === 'claude' && claudeReserved(quota) ? ', configured quota saving mode' : '';
   return account === null ? null : `${account} ${quota[account].state}${credits}${reserved}`;
 }
 

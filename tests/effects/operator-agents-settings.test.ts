@@ -794,7 +794,11 @@ describe('seat settings contract without transport', () => {
     const stored = kind === 'worker' ? storedConfig.workers[seatId]! : storedConfig.council!;
     expect(storedConfig['gatekeeper-fallback']?.model).toBe('gpt-6-astra');
     expect(stored).toMatchObject({ runtime, model, effort, fleet: [] });
-    const launch = buildSeatLaunch(seatId, stored, 'seats', []);
+    if(kind==='council'){
+      expect(()=>buildSeatLaunch('council' as never,stored,'seats',[])).toThrow('Retired or unknown seat cannot launch.');
+      return;
+    }
+    const launch = buildSeatLaunch(workerSeatId(stored), stored, 'seats', []);
     expect(launch.runtime).toBe(runtime);
     const start = launch.argv.indexOf(runtime);
     expect(launch.argv.slice(start, start + expectedArgv.length)).toEqual([...expectedArgv]);
