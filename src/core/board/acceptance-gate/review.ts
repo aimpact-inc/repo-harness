@@ -15,7 +15,6 @@ import {
   acceptanceRowSeat,
   boardPullRequestReviewRule,
   carriedPassContext,
-  gatekeeperReviewEvidence,
   parseReviewComments,
   releasedStartMarkerUrls,
   round3DualFixCheckContext,
@@ -44,14 +43,9 @@ export const REVIEW_LAUNCH_BREAKER_LIMIT = 3;
  * of the same role. A released marker permits a retry without restarting the other seat. Three releases for one head and seat stop
  * retries for that seat. Review records are attributed by
  * `acceptanceRowSeat` (explicit `Seat:` on record or claim, or an unambiguous single start marker) and `planReview` reads the
- * configured `reviewer` seat (`ReviewInputV1.reviewer`). A High head starts the gatekeeper, and the reviewer too while the board
- * reports `second_review: pending` (unless a carried seatless Round-1 PASS already covers one seat's family). A Medium head prefers
- * the gatekeeper when the effective gatekeeper's family differs from the writer's, and selects the reviewer when the writer shares
- * the gatekeeper's family or the gatekeeper cannot launch. An unknown writer family starts no seat, because no seat is sure to
- * record `different-family`. A gatekeeper starts only when the effective gatekeeper (#2253) has a known model family, is not of
- * the writer's family where it gives the different-family row (a Medium head, or a High head that takes no reviewer row), and is not
- * of the reviewer family where the head takes a reviewer row. The reviewer starts only with a known family that differs from the
- * gatekeeper's on a High head and from the writer's on a Medium head.
+ * configured `reviewer` seat. Both seats may use the same family or an unknown family.
+ * A dual head takes both independent seats; a Medium head prefers a different family when available,
+ * otherwise the gatekeeper or reviewer route that can launch.
  *
  * The two High seats of a head that no seat reviewed start in parallel on the same head (#3190 section 2.3). The reviewer alone starts
  * when the gatekeeper of the head is `pass` (`BoardPullRequestV1.gatekeeper_review`), and the gatekeeper alone after a gatekeeper FAIL.
@@ -88,29 +82,13 @@ export interface ReviewInputV1 {
   readonly gatekeeper: SeatRouteV1;
   /** Configured `reviewer` seat; defaults to `DEFAULT_SEATS_CONFIG.reviewer`. */
   readonly reviewer?: SeatConfigV1;
+  /** Effect-side route availability is independent of model attribution. */
+  readonly reviewer_available?: boolean;
 }
 
-/** Why the effective gatekeeper cannot give this head its different-family review, or null when it can. */
-function gatekeeperFamilyGap(gatekeeper: SeatRouteV1, writer: string | null, givesDifferentFamily: boolean, reviewer: string | null): string | null {
-  const family = gatekeeperFamily(gatekeeper);
-  if (gatekeeper.id === null) return 'no gatekeeper seat can launch';
-  if (family === null) return `the model of seats.${gatekeeper.id}.model has no known family`;
-  if (givesDifferentFamily && family === writer) return `the gatekeeper family ${family} is the writer family`;
-  return reviewer !== null && family === reviewer ? `this head takes a reviewer row, so the gatekeeper family ${family} must differ from the reviewer family` : null;
-}
-
-/** A user-set model id is free text that a pasted secret can fill (#3250): a refusal names the seat, and the route line only when it holds no model. */
+/** A refusal never includes a free-form user model identifier. */
 const routeWithoutModel = (gatekeeper: SeatRouteV1): string => (gatekeeper.id === null ? gatekeeper.line : `gatekeeper: ${gatekeeper.id}`);
-
 const gatekeeperFamily = (gatekeeper: SeatRouteV1): string | null => gatekeeper.id === null || gatekeeper.seat.model === null ? null : modelFamily(gatekeeper.seat.model);
-
-/** Why the configured reviewer cannot give this head an independent row, or null when it can. */
-function reviewerFamilyGap(reviewer: string | null, writer: string | null, gatekeepers: readonly (string | null)[], tier: 'medium' | 'high', allowWriterFamily = false): string | null {
-  // A user-set id is free text that a pasted secret can fill (#3250), so the skip names the field, not its value.
-  if (reviewer === null) return 'the model of seats.reviewer.model has no known family, so its row cannot count as another family';
-  if (!allowWriterFamily && tier === 'medium' && reviewer === writer) return `the reviewer family ${reviewer} is the writer family`;
-  return (tier === 'high' || allowWriterFamily) && gatekeepers.includes(reviewer) ? `the reviewer family ${reviewer} is the gatekeeper family, so the two rows are not independent` : null;
-}
 
 /** Resolve the unique seat that recorded the earlier blocking FAIL on a confined fix head. */
 function resolveSingleFailSeat(
@@ -290,7 +268,7 @@ export function reviewPacket(
     ...(decision.tier === 'high' ? [
       'For security or credential-redaction diffs, use clearly synthetic non-secret placeholders (such as "example_value" or "TEST_PLACEHOLDER") in probes and findings rather than realistic token prefixes or exploit payloads.',
     ] : []),
-    `Writer models from the head branch claims: ${JSON.stringify(decision.writer_models)}. ${reviewWriterFamilyText(decision)}`,
+    `Writer models from the head branch claims: ${JSON.stringify(decision.writer_models.filter(model => modelFamily(model) !== null))}. ${reviewWriterFamilyText(decision)}`,
     `Planned reviewer model family: ${start.reviewer_family ?? 'unknown'}. Set model_relation using the writer family above and the family of the model you actually used. When you ran as planned, use the planned reviewer family. Use same-family when both families are known and equal, different-family when both are known and differ, and unknown when either family is unknown.`,
     `Grade only the lines that the PR changes; a defect that ${decision.base_ref ?? 'main'} already has is a P3.`,
     REVIEW_SEVERITY_BAR,
@@ -325,11 +303,10 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const skip = (reason: ReviewSkipReason, detail: string): ReviewDecisionV1 => ({ pr: pr.number, action: 'skip', reason, detail });
     const gated = reviewGateSkip(board, pr);
     if (gated !== null) return skip(gated.reason, gated.detail);
-    // Dual sign-off uses both seats only for an I1/I2, I3 or incomplete-evidence head; every other non-Low head takes one cross-family seat.
+    // Dual sign-off uses both seats only for an I1/I2, I3 or incomplete-evidence head; every other non-Low head takes one independent seat.
     const rule = boardPullRequestReviewRule(pr, board.autopilot);
     if (rule === 'none') return skip('accepted', 'a Low pull request takes no review seat');
     const tier = rule === 'dual' ? 'high' : 'medium';
-    if (tier === 'medium' && pr.writer_family === null) return skip('writer_family_unknown', 'no writer claim of the head branch has a Model line with a known family, so no seat is sure to be the other family');
     const page = input.comments.get(pr.number);
     if (page === undefined) return skip('started', 'the comments of the pull request were not read');
     if (page.truncated) return skip('started', 'older comments were not read, so a start marker cannot be ruled out');
@@ -349,17 +326,14 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     if (scopeSkip !== null) return skip(scopeSkip.reason, scopeSkip.detail);
     const reviewerSeat = input.reviewer ?? DEFAULT_SEATS_CONFIG.reviewer;
     const reviewer = reviewerSeat.model === null ? null : modelFamily(reviewerSeat.model);
+    const reviewerAvailable = input.reviewer_available !== false;
     const gkFamily = gatekeeperFamily(input.gatekeeper);
     const relayOpen = pr.gatekeeper_review === 'pass';
     if (pr.review_fail !== null && pr.second_review === 'recorded' && relayOpen) {
       return skip('started', `${pr.head_sha} already has a recorded FAIL; fix or close before another round`);
     }
     const carryCtx = carriedPassContext(read, parsed);
-    const rawCarried = pr.carried_fix_confined !== true
-      ? []
-      : rule === 'medium'
-        ? carryCtx.rows.filter(row => row.different_family)
-        : carryCtx.rows;
+    const rawCarried = pr.carried_fix_confined === true ? carryCtx.rows : [];
     const r3DualCtx = round === 3 ? round3DualFixCheckContext(read, parsed) : null;
     const r3Ctx = round3FixCheckContext(read, r3DualCtx);
     const r3Seat = r3Ctx === null ? null : r3Ctx.fail_seat ?? resolveSingleFailSeat(r3Ctx.fail_rows, rawCarried, page, reviewer, gkFamily);
@@ -373,16 +347,13 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       return skip('review_round_cap', 'round 3 only runs as a confined single-seat fix check (non-I1/I2/I3 observed delta) or a dual-seat fix check on a dual head with an observed delta and zero PASS carry; stop and record the remaining risk before a scope or design decision');
     }
     const carried = r3DualUnconfined ? [] : rawCarried;
-    const carriedFamilies = carried.map(row => (row.model === null ? null : modelFamily(row.model))).filter((family): family is string => family !== null);
-    // When a High head carries an unattributed legacy carried PASS (`pr.gatekeeper_review === 'none'` and `pr.second_review === 'pending'`),
-    // match its model family against the configured seats so only the seat that failed re-runs.
     const carriedReviewerOnly = carried.length > 0 && pr.second_review === 'pending' && !relayOpen && pr.gatekeeper_review === 'none'
-      && reviewer !== null && reviewer !== gkFamily && carriedFamilies.includes(reviewer);
+      && carried.some(row => acceptanceRowSeat(row, page) === 'reviewer');
     const carriedGatekeeperOnly = carried.length > 0 && pr.second_review === 'pending' && !relayOpen && pr.gatekeeper_review === 'none'
-      && gkFamily !== null && gkFamily !== reviewer && carriedFamilies.includes(gkFamily);
-    const mediumUseReviewer = (gkFamily === null && input.gatekeeper.id === null && reviewer !== null && reviewer !== pr.writer_family)
-      || (gkFamily !== null && pr.writer_family === gkFamily);
-    // For a confined Medium fix head carrying a different-family PASS, route the fix check to the seat that raised the prior blocking FAIL.
+      && carried.some(row => acceptanceRowSeat(row, page) === 'gatekeeper');
+    const mediumUseReviewer = reviewerAvailable && (input.gatekeeper.id === null
+      || (gkFamily !== null && gkFamily === pr.writer_family && reviewer !== null && reviewer !== pr.writer_family));
+    // A confined Medium fix follows the seat that reported the blocking FAIL.
     const mediumFailSeat = round === 3
       ? r3Seat
       : rule === 'medium' && pr.carried_fix_confined === true && carried.length > 0
@@ -417,30 +388,11 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       const counts = attempts.map(({ seat, released }) => `${seat} (${released})`).join(', ');
       return skip('launch_circuit_broken', `${counts} reached the limit of ${REVIEW_LAUNCH_BREAKER_LIMIT} released review starts for ${pr.head_sha}. Inspect before retrying or push a new head.`);
     }
-    // A High head that takes a reviewer row needs a gatekeeper of another family than the reviewer's, or the two rows are one family.
-    const reviewerRow = tier === 'high' && pr.second_review !== 'not_required';
-    const hasCarriedDifferentFamily = carried.some(row => row.different_family);
-    // Where the reviewer takes part in a High head, or a valid carried different-family PASS covers Medium/R3, the active seat does not need to differ from the writer family.
-    const givesDifferentFamily = tier === 'medium'
-      ? !hasCarriedDifferentFamily
-      : round === 3 && r3SingleConfined
-        ? !hasCarriedDifferentFamily
-        : pr.second_review === 'not_required';
-    const gatekeeperGap = seats.some(entry => entry.seat === 'gatekeeper') ? gatekeeperFamilyGap(input.gatekeeper, pr.writer_family, givesDifferentFamily, reviewerRow ? reviewer : null) : null;
-    if (gatekeeperGap !== null) return skip('review_family_unavailable', `${gatekeeperGap}; ${routeWithoutModel(input.gatekeeper)}`);
-    if (seats.some(entry => entry.seat === 'reviewer')) {
-      const carriedGkFamilies = carried
-        .filter(row => acceptanceRowSeat(row, page) === 'gatekeeper' || (acceptanceRowSeat(row, page) === null && carriedGatekeeperOnly))
-        .map(row => (row.model === null ? null : modelFamily(row.model)))
-        .filter((family): family is string => family !== null);
-      const families = tier === 'high' && relayOpen
-        ? gatekeeperReviewEvidence(read, carried, parsed).passFamilies
-        : carriedGkFamilies.length > 0 || (tier === 'medium' && mediumFailSeat !== null && hasCarriedDifferentFamily)
-          ? (carriedGkFamilies.length > 0 ? carriedGkFamilies : carriedFamilies)
-          : [gkFamily];
-      if (families.length === 0) return skip('review_family_unavailable', 'the gatekeeper PASS has no recorded model family');
-      const gap = reviewerFamilyGap(reviewer, pr.writer_family, families, tier, tier === 'medium' && hasCarriedDifferentFamily);
-      if (gap !== null) return skip('review_family_unavailable', gap);
+    if (seats.some(entry => entry.seat === 'gatekeeper') && input.gatekeeper.id === null) {
+      return skip('review_seat_unavailable', `no gatekeeper seat can launch; ${routeWithoutModel(input.gatekeeper)}`);
+    }
+    if (seats.some(entry => entry.seat === 'reviewer') && !reviewerAvailable) {
+      return skip('review_seat_unavailable', 'no reviewer seat can launch');
     }
     return {
       pr: pr.number, action: 'start', head_ref: pr.head_ref, head_sha: pr.head_sha,

@@ -16,7 +16,7 @@ function bounds(placed: ReturnType<typeof place>) {
 describe("the layout of the feature tree", () => {
   test("the fixture is a tree that the page takes", () => {
     expect(decodeFeatureTree(structuredCopy(FEATURE_TREE)).needs.length).toBe(3);
-    expect(sumStates(needs.flatMap((need) => need.features))).toEqual({ shipped: 4, waiting: 2, doing: 2, planned: 1, cancelled: 1 });
+    expect(sumStates(needs.flatMap((need) => need.features))).toEqual({ shipped: 4, waiting: 2, doing: 2, planned: 1, unknown: 0, cancelled: 1 });
   });
 
   test("begins with the goal and the needs on both sides", () => {
@@ -53,6 +53,16 @@ describe("the layout of the feature tree", () => {
     }
     expect(place(view(DEEP)).nodes.has("many-agents")).toBe(true);
     expect(place(view(DEEP), 640).boxes.has(GOAL_BOX)).toBe(false);
+  });
+
+  test("a cancelled need is one inactive box without descendant or active count", () => {
+    const retired = {...needs[0]!,cancelled:{reason:"Reframed",disposition:"superseded" as const,source:null,removed_by:null,look_again:null},journey:[],features:[]};
+    const only = [retired,...needs.slice(1)];
+    const rendered = place(view([],{levels:2}),5000,only);
+    expect(rendered.nodes.has(retired.id)).toBe(true);
+    expect(rendered.nodes.has("dispatch")).toBe(false);
+    expect(rendered.boxes.has(toggleOf(retired.id))).toBe(false);
+    expect(sumStates([retired])).toEqual({shipped:0,waiting:0,doing:0,planned:0,unknown:0,cancelled:1});
   });
 
   test("a cancelled feature is one line until the reader opens it", () => {

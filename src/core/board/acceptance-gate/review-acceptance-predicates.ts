@@ -26,18 +26,17 @@ export function claimedRows(_read: Pick<BoardPullRequestReadV1, 'comments'>, hea
   return head.filter(row => row.claim !== null && row.seat !== null);
 }
 
-/**
- * The High rule (`acceptor.md` section 2.2), for High and unknown tiers: claimed PASS rows of the head from two distinct
- * `acceptance record` comments, and at least one of them recorded `Model relation: different-family` to the writer. An unknown
- * writer family records `unknown`, so it fails closed. A head with a `FAIL` row does not meet the rule.
+/** A dual review uses two distinct claims from the gatekeeper and reviewer seats.
+ * Model relation is provenance, not acceptance authority. An unresolved FAIL still blocks.
  */
 export function highRuleMet(read: BoardPullRequestReadV1, head: readonly AcceptanceRowV1[]): boolean {
   if (head.some(row => row.verdict === 'FAIL')) return false;
-  const passes = claimedRows(read, head);
-  return new Set(passes.map(row => row.claim)).size >= 2 && passes.some(row => row.different_family);
+  const passes = claimedRows(read, head).filter(row => row.verdict === 'PASS');
+  return passes.some(gatekeeper => gatekeeper.seat === 'gatekeeper'
+    && passes.some(reviewer => reviewer.seat === 'reviewer' && reviewer.claim !== gatekeeper.claim));
 }
 
-/** The Medium rule (`acceptor.md` section 2.2): one claimed PASS row of the head recorded `different-family`; `unknown` never counts. `acceptance` has ruled out a `FAIL` row. */
+/** A Medium review requires one claimed PASS from an explicit seat. */
 export function mediumRuleMet(read: BoardPullRequestReadV1, head: readonly AcceptanceRowV1[]): boolean {
-  return claimedRows(read, head).some(row => row.different_family);
+  return !head.some(row => row.verdict === 'FAIL') && claimedRows(read, head).some(row => row.verdict === 'PASS');
 }

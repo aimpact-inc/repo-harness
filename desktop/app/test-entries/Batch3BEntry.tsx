@@ -1,7 +1,7 @@
 import "../theme/fonts";
-import { mount, signal, View } from "nsh";
+import { cleanup, mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
-import type { WorkspaceLocation } from "../api/location";
+import type { ToolTab, WorkspaceLocation } from "../api/location";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
@@ -15,6 +15,7 @@ import { Button } from "../ui";
 import { BoardPage } from "../features/board/BoardPage";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
+import { createEnvironmentChat, environmentChatPorts, environmentChatRuntimes } from "../features/environment/environment-chat-api";
 import { createQuotaController } from "../features/board/quota-api";
 import {
   createSeatOverridesController,
@@ -405,6 +406,7 @@ type Tab = "environment" | "board" | "tools";
 function Batch3BTestRoot() {
   const tab = signal<Tab>("environment");
   const toolsProject = signal(REPO_ID);
+  const toolsTab = signal<ToolTab>("skills");
   const toolsReceipt = signal<"a" | "empty-b">("a");
   const setupReady = signal(false);
   const boardItem = signal<string | null>(null);
@@ -438,6 +440,9 @@ function Batch3BTestRoot() {
     SAMPLE_QUOTA,
   );
 
+  const chat = createEnvironmentChat(environmentChatPorts(() => null), () => environmentChatRuntimes(agentsForm));
+  cleanup(() => chat.dispose());
+
   const handleOpen = (next: WorkspaceLocation) => {
     if (next.workspace === "board") {
       boardItem.set(next.item);
@@ -449,6 +454,7 @@ function Batch3BTestRoot() {
       <View class="flex-1 bg-background">
         <View class="flex-row flex-wrap gap-2 p-2 border-b border-hairline">
           <Button testID="switch-environment" variant="outline" size="sm" onPress={() => tab.set("environment")}>Environment</Button>
+          <Button testID="switch-tools" variant="outline" size="sm" onPress={() => tab.set("tools")}>Tools</Button>
           <Button testID="switch-board" variant="outline" size="sm" onPress={() => tab.set("board")}>Board</Button>
           <Button
             testID="toggle-seats-unavailable"
@@ -469,9 +475,8 @@ function Batch3BTestRoot() {
         </View>
 
         <View class="flex-1">
-          <If when={tab() === "environment" || tab() === "tools"}>
+          <If when={tab() === "environment"}>
             <EnvironmentPage
-              visible={tab() === "environment"}
               snapshot={setupReady() ? SAMPLE_SETUP : null}
               loading={!setupReady()}
               failedReason={null}
@@ -480,7 +485,8 @@ function Batch3BTestRoot() {
               staleRegistrations={1}
               origin={null}
               refreshTick={0}
-              onOpenTools={() => tab.set("tools")}
+              onOpenTools={() => { toolsTab.set("skills"); tab.set("tools"); }}
+              chat={chat}
               agentsForm={agentsForm}
               seatsForm={seatsForm}
               seatOverrides={seatOverrides}
@@ -500,7 +506,7 @@ function Batch3BTestRoot() {
             <ToolsPage snapshot={setupReady() ? SAMPLE_SETUP : null} loading={!setupReady()} failedReason={null}
               refreshFailed={false} repository={{id:toolsProject(),label:"repo-harness"}}
               projectDeclarations={toolsReceipt() === "a" ? {protocol:1,kind:"project_tool_declarations",repository_id:REPO_ID,claude_plugin_declarations:[{id:"fixture@market",enabled:false},{id:"project-off@fixture-market",enabled:false},{id:"project-on@fixture-market",enabled:true}],claude_skill_folders:["project-only-skill"],claude_mcp:[{id:"project-mcp",hostname:"project.example.com"}],agent_skill_folders:["codex-project-skill"],codex_mcp:[{id:"codex-project-mcp",hostname:"codex.example.com"}],pi_skill_folders:["pi-project-skill"],pi_mcp:[{id:"pi-project-mcp",kind:"definition",hostname:"pi-project.example.com"},{id:"pi-project-override",kind:"override",hostname:null}],antigravity_mcp:[{id:"agy-project-mcp",hostname:"agy-project.example.com"}]} : {protocol:1,kind:"project_tool_declarations",repository_id:"repo_b",claude_plugin_declarations:[],claude_skill_folders:[],claude_mcp:[],agent_skill_folders:[],codex_mcp:[],pi_skill_folders:[],pi_mcp:[],antigravity_mcp:[]}}
-              onOpenEnvironment={() => tab.set("environment")} />
+              tab={toolsTab()} onTab={(next) => toolsTab.set(next)} />
           </If>
 
           <If when={tab() === "board"}>

@@ -1,6 +1,6 @@
 # Project whiteboard
 
-The whiteboard is one short text that shows where a project goes: its goal, main parts, decisions, assumptions and open choices. It keeps accurate automation moving with little owner attention. The PM decides and reports. The owner watches and corrects.
+The whiteboard is one short text that shows where a project goes now: its current goal, main parts, direction, assumptions and open choices. It is not a history of past decisions or finished work. It keeps accurate automation moving with little owner attention. The PM decides and reports. The owner watches and corrects.
 
 A project can work without a whiteboard. Then use its usual process.
 
@@ -8,15 +8,15 @@ A project can work without a whiteboard. Then use its usual process.
 
 | Level | Holds | Place |
 | --- | --- | --- |
-| BBS | The chain from an idea to a decision: proposal, evidence, objection, answer | Comments of the whiteboard issue |
-| Whiteboard | The goal, and what is not settled or not yet recorded in its final place. One sentence and one link for each entry | Body of the whiteboard issue |
+| BBS | The original proposal, evidence, objection, answer and change report | Existing comments of the whiteboard issue |
+| Whiteboard | The current goal, unsettled intent and assumptions, and decisions awaiting their final canonical place. One sentence and one link for each entry | Body of the whiteboard issue |
 | ADR | Decisions that outlive the work | `docs/adr/` |
 
 The whiteboard issue is the one open issue with the label `whiteboard`. Add the label `status:deferred`, so that automatic intake does not dispatch it. If more than one is open, rely on none of them. The PM closes the wrong one and reports it.
 
 The whiteboard only abstracts. Tasks, scope, acceptance, order and progress stay on their issues, PRs and plans. An entry grants no permission, moves no scope and releases no hold. The architecture model holds the code structure. Link to it; do not copy it.
 
-In a project with a [feature tree](feature-tree.md), the whiteboard leads to it: what the product does for its users ends in the tree, and the reason for a lasting choice ends in an ADR.
+In a project with a [feature tree](feature-tree.md), confirmed user outcomes and their acceptance belong in the tree. A lasting choice belongs in an active ADR, and current code structure belongs in the architecture model. The PM distills each result into its existing canonical place, checks the readback, then removes the settled entry from the whiteboard. Keep only an active directional reference if someone still needs it to understand the goal. Never keep a second copy of a settled decision or move it to a new history file.
 
 ## Roles
 
@@ -64,7 +64,7 @@ PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 - An entry has a stable ID, one standing, a parent, a linked title and one sentence. Link to something that does not move: an ADR, an issue, a comment, a PR or a file at a commit. In an issue body, use full `https` links.
 - An entry that changes code can name its places in the architecture model on one line under it: ``  Lands in `<node id>`; meets `<node id>`, `<node id>`.`` For a new module, write only ``  Meets `<node id>`.`` Give node ids only. The Desktop view shows these modules on the architecture map.
 - When the goal has several parts, keep one entry on `G` for each part in `Overall`, and put the modules in the expansion of the part that they serve. The Desktop view opens with these parts only.
-- Everybody reads `Overall`. Only the people and agents on a part read its expansion. Remove the expansion when the part is done and keep its result in `Overall`, until the feature tree or an ADR has it.
+- Everybody reads `Overall`. Only the people and agents on a part read its expansion. When the part is done, distill its result and verify its canonical destination before removing the expansion or any settled entry. Keep necessary unresolved entries and links; do not accumulate finished work in `Overall`.
 - Keep at most nine entries in a section. Do not add an entry if nobody would go wrong without it.
 
 | Standing | Meaning | Edge from the parent |
@@ -77,7 +77,7 @@ The text owns the standing. Draw the graph from the text. If they differ, the te
 
 ### Notes
 
-A note keeps a thought that is not yet part of the direction. The owner asks the PM for it, and the PM writes it. It stands beside the graph, in `Notes`, before `Earlier options`.
+A note keeps a thought that is not yet part of the direction. The owner asks the PM for it, and the PM writes it. It stands beside the graph, in `Notes`, before `Earlier options` if that section is needed.
 
 - One line: a stable ID, the entry that it is pinned to, the text, and after `When:` the condition that moves it into the graph. The entry and the condition are optional. The text has at most 280 characters and the condition at most 160.
 - A note is no decision and no task. Nobody acts on it or relies on it.
@@ -131,7 +131,7 @@ Affects: <work, and who was told>
 5. Send the link to the affected workers only. When the owner next speaks to the PM, give one short summary of the changes that the owner has not seen.
 
 - Put a changed owner decision first in the report. Mark the entry too: `[Decided · PM]`, with "replaces the owner's choice: <old title>" and the link to the report. Keep these words in English: the Desktop view puts the entry on the list of what the owner has to check. Remove this mark when the owner has answered. Never present a PM decision as the owner's. No reply from the owner is not approval.
-- The old text in the report is the only way back, so never edit or delete a report. When the owner corrects an entry, restore or change it, and correct the affected work.
+- The original text and evidence stay in the existing report and source records; never edit or delete a report. When the owner corrects an entry, restore or change it, and correct the affected work. Do not copy the discussion back into the current body just to preserve history.
 - Before you reverse an owner decision, open the evidence and check it yourself. If you cannot confirm it, keep the decision and put the doubt in `Open & Disputed`. Do not stop to ask.
 - Keep unresolved proposals, objections and pauses in `Open & Disputed` until they have an outcome. Link the proposal, the PM's answer and the hold record.
 
@@ -139,10 +139,11 @@ This freedom covers the whiteboard only. Credentials, deletion that Git cannot r
 
 ## Drop, recover and promote
 
-- **Drop:** post a report that also says what failed, what was still good and what would justify another look. Keep one line under `Earlier options`: ID, name, the reason, when to look again and the link to the report. Never give an old ID to a different factor.
-- **Recover:** compare the old assumptions with the new evidence. Choose reuse, change or replacement, and report it. The entry returns with its old ID.
-- **Promote:** a Decided entry is a candidate for an ADR. Promote it when it outlives the work, affects more than one module and is costly to reverse. Use the normal ADR process. Then keep only the link. Assumed and Open entries are not candidates.
-- **Move to the feature tree:** a Decided entry about what the product does for its users goes to the tree, if the project has one. Keep the entry until the tree change is merged. Then remove it and report the link. A PM session that cannot change the repository keeps the entry and names the feature in its report.
+- **Drop:** report the cancelled intent, why it no longer applies, the actual disproving evidence or changed premise, what remains valuable, and the source (issue, PR or commit). Do not claim a user need was disproven merely because its implementation was replaced. Keep one brief ID/reason/source/reconsideration line in `Earlier options` only while it matters to current direction or a genuine condition to revisit it. Otherwise the existing report or cancelled feature record suffices. Never reuse an ID for a different factor.
+- **Recover:** follow the original source and compare the old assumptions with new evidence. Choose reuse, change or replacement, and report it. The same entry returns with its old ID.
+- **Promote:** if a Decided entry outlives the work, affects more than one module and is costly to reverse, use the normal ADR process. Assumed and Open entries are not candidates.
+- **Move to the feature tree or architecture model:** a confirmed user outcome goes to the feature tree, if the project has one; facts about current code structure go to the model through its existing writer. An unsettled hypothesis stays here.
+- **Finish:** keep a settled entry until the relevant canonical amendment is merged or otherwise authoritative and read back. Then remove it and report the exact link. If the PM cannot change or verify the destination, keep the entry and name what is missing. Preserve unresolved decisions, holds, work and unknown effects regardless of age. Original discussion remains in existing comments; no permanent archive, duplicated history or automatic deletion of user material.
 
 ## Public repositories
 

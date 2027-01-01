@@ -25,57 +25,77 @@ An issue names its feature with the label `feature:<id>`. One issue has one feat
 ## Format
 
 ```yaml
-schema: repo-harness.feature-tree/v1
+schema: repo-harness.feature-tree/v2
 needs:
   - id: project-direction
     name: See where the project goes
     journey:
-      - step: Tell the PM what is wrong
+      - id: tell
+        step: Tell the PM what is wrong
         features: [pm-chat]
-      - step: The people at work follow the new text
+      - id: follow
+        step: The people at work follow the new text
         features: [pm-chat, progress]
     features:
       - id: pm-chat
         name: Talk with the PM on the page
         story: The owner sees a mistake on the whiteboard, says it, and the PM corrects it.
         scenarios:
-          - name: A press quotes the box
+          - id: quote
+            name: A press quotes the box
             given: the whiteboard is open beside the chat
             when: the user presses a box
             then: its title appears above the input, and no message is sent
         excludes:
           - editing the graph by dragging
+      - id: progress
+        name: See progress
 ```
 
 - **Level 1 is a user need:** what a person wants to do, in the words of that person. It is never a module, a page or a team.
-- **The levels below are features.** The tree has at most five levels. Split a feature only when each part can be accepted alone. Give a box at most eight open features; with more, group them first.
+- **The levels below are features.** Split when the parts have independent meaning. Use depth and grouping to keep the map understandable, not as numeric acceptance gates.
 - **An id never changes,** also when the feature gets a new name or another parent. Issues, tests and journeys point at it.
-- **Only a feature in work needs `story`, `scenarios` and `excludes`.** For a later feature the name is enough.
-- **Cancel, do not delete.** Write `cancelled` with a `reason`, the pull request that removed the code (`removed_by`) and, if there is one, the condition to `look_again`.
-- **`package` is the start of the name of the release file** that brings the feature to users, for example `my-app`. Write it on a need or a feature that has its own package. It counts for everything below. Without it, every release counts.
+- **A name is enough for an outcome that needs no more detail yet.** Optional story describes the behavior or context, not a duplicate title or summary. Optional scenarios and exclusions state the acceptance boundary. Scenario IDs and journey step IDs are stable within their feature or need.
+- **Cancel deliberately, including an entire need or branch.** Give a reason, optional verified source and disposition (disproved, superseded or out_of_scope), actual removal PR only when code was removed, and optional reconsideration condition. Descendants become inactive and are not shown as shipped. Prune obsolete subtrees after explicit decision and evidence; Git keeps the history. A distinct replacement may carry `replaces: [{id: old-id, at: full-commit-id}]`, resolved in the same repository at the exact historical feature-tree source. Never reuse IDs or transfer acceptance.
+- **`package` is the start of the name of the release file** that brings the feature to users, for example `my-app`. Write it on a need or a feature that has its own package. It counts for everything below. Use a distinguishing prefix followed by a filename separator (dash, underscore or dot); a checksum or signature alone is not a package. Without it, every release counts.
 - Write in the language of the owner, in plain words. The field names stay as shown.
 
 The parts come from known methods: the levels from the feature tree of requirements work, the first level and the journey from user story mapping, the sentence from the user story, and `given`, `when`, `then` from Gherkin.
 
 ### Scenarios
 
-Three to five scenarios say when the feature is done. Each one has one action and a result that a person can see. Include the case in which something fails. A scenario says nothing about code. If a feature needs many more, it is probably two features.
+Use as many scenarios as the behavior actually needs. Each has an action and an observable result. Include failure and edge behavior when relevant; avoid mandatory counts. A scenario says nothing about implementation. A feature does not need a story solely because it has a scenario.
 
 ### User journey
 
 A scenario checks one feature. A journey checks that several features work together for one need. Its last step is the result that the user wants, not an action on a page.
 
+### Evidence references
+
+An optional `evidence` list contains references, not written PASS states. Each entry names a scenario ID, its derived feature behavior `revision` (sha256), exact `tree_commit`, `tested_commit`, and immutable `record_commit` plus repo-relative `record_path`. `kind` is real-app, automated-test or paper. The behavior revision is computed from intent, scenario IDs and G/W/T, exclusions and inherited package; cosmetic feature and scenario labels and reordering do not change it when the behavior is defined by a story or scenarios. A name-only outcome has no other statement of intent; renaming it requires checking the owner's intended meaning. A changed story, G/W/T, exclusions or effective package changes the revision. Structural proposals retain existing evidence references; verified additions are allowed. An observation of the earlier definition remains historical. Matching a revision is not proof that the record exists, that the implementation is unchanged or that the scenario passed. Paper evidence cannot establish real-app acceptance. PM verifies the original source before accepting a claim.
+
+For an existing v2 tree proposal, optionally run `bun scripts/check-feature-tree.ts --base <exact-base-commit> --transition structural` (or `owner_direction` for an actual owner decision). Explicitly pruned subtree roots use repeated `--prune "<id>:<reason>"` with owner direction. The check resolves cited tree commits in the exact local base history; unavailable history must be resolved, not guessed. It checks the working proposal against that base, not ownership, actual evidence receipts or every uncited historical ID. It is not a new CI gate or an authorization.
+
+There is no automatic v1 rewrite: v2 replaces its contract. An older project tree needs an explicit reviewed edit; no compatibility store or history file.
+
 ## State
 
 | State | Condition |
 | --- | --- |
-| Shipped | Merged work is in the newest release, and the release has the `package` |
-| In work | Nothing is shipped, and an issue or a pull request is open. An issue with the label `status:deferred` does not count |
-| Waits for a release | The work is merged, and nothing is open or shipped |
+| Shipped | Named merged work is proven in the newest observed release and its declared package is present; no newer observed work waits |
+| In work | An issue or a pull request is open. An issue with the label `status:deferred` does not count |
+| Waits for a release | Merged work waits for the declared package or for commits to enter the newest observed release; no work is open |
 | Cancelled | The PM cancelled it |
-| Not started | None of these |
+| Not started | No observed open or merged work |
+| Unknown | Delivery evidence is incomplete |
 
-The Desktop app computes the states from the labels, and shows them with the tree on the Direction page. Only the lowest features have a state of their own. A box above them shows the sums. If a source cannot be read, the state is unknown, never zero.
+The Desktop computes the current delivery state from the labels. A previous
+merge proven in the latest observed release with its declared package
+present is a separate observation: a feature can be released and have
+new work in progress. This does not search every old release. Neither a merge nor a
+release proves that the current feature scenarios have passed. Only the
+lowest features have a state of their own. A box above them shows the sums.
+If a source cannot be read, its evidence is unknown, never zero.
 
 ## When a decision is settled
 

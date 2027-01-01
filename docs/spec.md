@@ -37,8 +37,8 @@ flowchart LR
 
 - **Not a hosted agent gateway or external state store.** `repo-harness` keeps no hosted database.
 - **No second editable task tracker outside GitHub.** No repo-local plan, sprint, todo, or shadow reconciliation file carries collaboration state (`ADR-0007`).
-- **No deterministic regex/path gates for semantic judgment.** Path rules own deterministic risk floors and module lookup; deciding whether a change overturns an architectural principle belongs to cross-family model review and retro reflection.
-- **No separate `DocsSession` write host (`#1149`).** Intent and ADR edits flow through standard worktree PRs and `Medium` cross-family review rather than an embedded console document-writer daemon.
+- **No deterministic regex/path gates for semantic judgment.** Path rules own deterministic risk floors and module lookup; deciding whether a change overturns an architectural principle belongs to independent model review and retro reflection.
+- **No separate `DocsSession` write host (`#1149`).** Intent and ADR edits flow through standard worktree PRs and `Medium` independent review rather than an embedded console document-writer daemon.
 - **No steady-state compatibility shims.** Replaced authorities and retired workflow artifacts are deleted cleanly rather than bridged indefinitely.
 
 ## Authority and Safety Boundaries
@@ -49,7 +49,7 @@ flowchart LR
    - **Disposable Local Scratch:** `/tmp/rh-council/`, `/tmp/rh-triage/`, `/tmp/repo-harness-seats/`, and rebuildable local telemetry logs.
 2. **Irreversible owner boundaries (`I1` / `I2` / Production).** Product code fails closed on `I1` (credential, token, or secret exposure) and `I2` (unauthorized file overwrite or unrecoverable deletion). Production deployments require per-run owner approval on a pinned artifact (`environment: production`) with administrator bypass disabled.
 3. **Worktree and writer isolation.** Task worktrees live at `/tmp/<repo>-wt-<slug>` with one active writer per claimed branch/worktree. Hooks act as fail-open context accelerators and observers; hooks never silently merge work, publish releases, or synthesize product authority.
-4. **Risk-tiered independent review.** Ready PRs merge on green `Required / CI` according to effective risk tier: `Low` skips review seats; `Medium` (including `docs/spec.md` and `docs/adr/**`) and `High` off `I1/I2/I3` require one cross-family independent review; `Dual High` on `I1/I2/I3` requires two parallel reviews (`gatekeeper` + `reviewer`).
+4. **Risk-tiered independent review.** Ready PRs merge on green `Required / CI` according to effective risk tier: `Low` skips review seats; `Medium` (including `docs/spec.md` and `docs/adr/**`) and `High` off `I1/I2/I3` require one independent review; `Dual High` on `I1/I2/I3` requires two parallel reviews (`gatekeeper` + `reviewer`).
 5. **Typed read-only surfaces (`ADR-0002`, `ADR-0003`).** `RH.app` (protocol 4) and CLI JSON projections decode versioned core snapshots without re-deriving business verdicts. Visual artifacts (`docs/architecture/archimap.html`, `RH.app` views) expose the commit SHA they were read from so stale projections remain immediately visible.
 6. **Global architecture projection.** `~/.repo-harness/config.json#architecture` is the sole user-level authority for `archctx` automatic projection preferences, while `.archcontext/model/` owns repository module boundaries and `docs/architecture/archimap.html` serves as the single human-facing architecture map.
 7. **Bounded acceptance review (`rh board review`, `rh review`).** Domain workflows start read-only review seats with `rh board review`; `rh review admit`, `publish`, `collect` and `revoke` bind policy-scoped admissions and publish receipts that validate policy-base-bound `Change Assessment` evidence before minting an immutable `AcceptanceReceipt`.
@@ -57,7 +57,7 @@ flowchart LR
 ## Canonical Terms
 
 - **Issue flow (IPDD)**: GitHub issues and PRs hold task identity, claims, dependencies, review records and merge proof. See [`assets/skills/repo-harness-issue-flow/SKILL.md`](../assets/skills/repo-harness-issue-flow/SKILL.md).
-- **Product Spec (`docs/spec.md`)**: The repository's concise product outcome, human interruption gates, and non-goals. Holds a `Medium` cross-family review floor.
+- **Product Spec (`docs/spec.md`)**: The repository's concise product outcome, human interruption gates, and non-goals. Holds a `Medium` independent review floor.
 - **ADR (`docs/adr/ADR-*.md`)**: In-force cross-module architectural contracts (`archcontext.adr/v1`) recording durable invariants and dated `## Retired Options` rather than duplicating mutable code config tables.
 - **Fact home**: The single authoritative location for each class of durable fact (`SKILL.md` § Where each fact lives).
 - **Capability**: A functional module owned by `.archcontext/model/nodes/` and resolved via `archctx resolve`.

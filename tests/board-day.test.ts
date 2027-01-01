@@ -108,6 +108,30 @@ describe('rh board day', () => {
     expect(card(day, 1, at(12))).toMatchObject({ stage: 'build', blocked: null });
   });
 
+  test('a check of a replaced commit that starts late changes nothing', async () => {
+    const day = await read([pull(1, { commits: connection([
+      commit(A, at(10), [run(1, 'FAILURE', at(12), at(12, 30))]), commit(B, at(11), null),
+    ]) })]);
+    expect(card(day, 1, at(13))).toMatchObject({ stage: 'build', since: at(9), blocked: null });
+  });
+
+  test('a review of a commit that GitHub gave no time for still counts', async () => {
+    const day = await read([pull(1, {
+      commits: connection([{ commit: { oid: A, authoredDate: at(9), checkSuites: { nodes: [] }, statusCheckRollup: null } }]),
+      reviews: connection([{ id: 'r1', state: 'CHANGES_REQUESTED', submittedAt: at(11), commit: { oid: A } }]),
+    })]);
+    expect(card(day, 1, at(12))).toMatchObject({ stage: 'review', blocked: 'review_returned' });
+  });
+
+  test('a check that fails during the review marks the card in review, and an approval does not clear it', async () => {
+    const day = await read([pull(1, {
+      commits: connection([commit(A, at(9), [run(1, 'FAILURE', at(10), at(12))])]),
+      reviews: connection([{ id: 'r1', state: 'APPROVED', submittedAt: at(13), commit: { oid: A } }]),
+    })], { launches: [launch(at(11), { pr: 1 })] });
+    expect(card(day, 1, at(12))).toMatchObject({ stage: 'review', since: at(11), blocked: 'check_failed' });
+    expect(card(day, 1, at(13))).toMatchObject({ stage: 'review', since: at(11), blocked: 'check_failed' });
+  });
+
   test('a returned review stays in review and names the reviewer', async () => {
     const day = await read([pull(1, {
       commits: connection([commit(A, at(9), null)]),

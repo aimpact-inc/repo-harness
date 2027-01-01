@@ -40,7 +40,7 @@ const ROW_GAP = 10;
 const NEED_GAP = 20;
 const CHIP = 30;
 
-const isCancelled = (node: TreeNode) => "state" in node && node.state === "cancelled";
+const isCancelled = (node: TreeNode) => node.cancelled !== null;
 export const cancelledIn = (node: TreeNode) => node.features.filter(isCancelled);
 
 /** The needs in the order of the file: the first half to the left. */
