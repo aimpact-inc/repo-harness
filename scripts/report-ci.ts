@@ -373,7 +373,7 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
   const dispatchDefects = async (): Promise<void> => {
     for (const { pr, error } of defects.splice(0)) {
       report.errors.push(`Rollback boundary pending for PR #${pr}: ${message(error)}`);
-      await repair(`merge-pr-${pr}`, 'Recover the exact GitHub merge commit, its single rollback parent and the parent PR associations in the fixed main snapshot. Automatic rollback cannot revert only the last commit of a multi-commit rebase PR. Never repeat the completed merge.', true);
+      await repair(`merge-pr-${pr}`, 'Recover the exact GitHub merge commit, its verified rollback boundary and the parent PR associations in the fixed main snapshot. A verified two-parent merge uses mainline parent 1; never revert only the last commit of a multi-commit rebase PR. Never repeat the completed merge.', true);
     }
   };
   try {
@@ -403,8 +403,17 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
         const detail = record(await api(`${root}/pulls/${pr.number}`), 'Merged PR detail');
         if (detail.number !== pr.number || detail.merged !== true || detail.merge_commit_sha !== after
           || record(detail.base, 'Merged PR detail base').ref !== 'main') throw new Error('Merged PR detail does not match the rollback boundary');
-        const before = rollbackParent(after, commit.parents);
-        if (before === null) throw new Error('Automatic rollback requires a single-parent commit boundary');
+        // A normal GitHub merge can be reverted at mainline parent 1 only when
+        // the second parent is independently identified as this merged PR's head.
+        const merge = commit.parents.length === 2;
+        const before = rollbackParent(after, merge ? [commit.parents[0]] : commit.parents);
+        if (before === null || !validSha(before)) throw new Error('Rollback requires a verified one-parent or two-parent merge boundary');
+        if (merge) {
+          const second = record(commit.parents[1], 'Merge second parent').sha;
+          const head = record(detail.head, 'Merged PR detail head').sha;
+          if (!validSha(second) || second === after || second === before || !validSha(head) || second !== head)
+            throw new Error('Merge second parent does not match the merged PR head');
+        }
         const parentAssociations = await api(`${root}/commits/${before}/pulls?per_page=100`);
         if (!Array.isArray(parentAssociations) || parentAssociations.length >= 100) throw new Error('Rollback parent PR associations incomplete');
         const parentPRs = parentAssociations.map(entry => {
@@ -412,8 +421,10 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
           if (!positive(pr.number)) throw new Error('Rollback parent PR number unavailable');
           return pr.number;
         });
-        if (parentPRs.includes(pr.number)) throw new Error(`Automatic rollback cannot revert only the last commit of multi-commit rebase PR #${pr.number}`);
-        report.merges.push({ pr: pr.number, before, after, rollback: `git revert --no-edit ${after}` });
+        if (parentPRs.includes(pr.number)) throw new Error(merge
+          ? `Verified merge first parent is also associated with PR #${pr.number}`
+          : `Automatic rollback cannot revert only the last commit of multi-commit rebase PR #${pr.number}`);
+        report.merges.push({ pr: pr.number, before, after, rollback: `git revert --no-edit ${merge ? '-m 1 ' : ''}${after}` });
       } catch (error) { pending(pr.number, error); }
     }
     await dispatchDefects();
