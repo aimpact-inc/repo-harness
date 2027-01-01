@@ -71,6 +71,7 @@ export interface CapacityCollectPorts {
   readonly read_herdr?: (env: NodeJS.ProcessEnv, allowedMachineAliases: readonly string[]) => CapacityHerdrObservationInput | null;
   /** The mailbox leases of one repository; a local worker that they cannot place leaves `free_slots` unknown. */
   readonly read_execution_slots?: ExecutionSlotReader;
+  /** Supplied only by a verified managed-machine cap; never default to the issue-flow window. */
   readonly worker_slot_limit?: number;
 }
 
