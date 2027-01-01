@@ -2287,7 +2287,7 @@ process.stdout.write(${JSON.stringify(list)});
     });
   });
 
-  test("seats launch and council enforce Option A tab naming (#<issue>, PR#<pr>, council) and 3-pane hc.run tab packing with worktree cwd (#3494)", () => {
+  test("seats launch enforces Option A tab naming (#<issue>, PR#<pr>) and 3-pane hc.run tab packing with worktree cwd (#3494)", () => {
     const seatsConfig = {
       ...defaultSeatsConfig("magpie"),
       ...workerMap(PI_ASTRA_WORKER),
@@ -2444,11 +2444,10 @@ if (cmd === 'tab.new') {
         const fb4 = childJson(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 4"]));
         expect([fb1.tab, fb2.tab, fb3.tab, fb4.tab]).toEqual(["PR#2485", "PR#2485", "PR#2485", "PR#2485 2"]);
 
-        // 4. Council packs 3 panes into 'council', then a subsequent council launch opens 'council 2'.
-        // Even with DELAY_ADOPTION=1 (simulating async Herdr.app adoption during a single council run), a 2-pane council tab only admits 1 more pane before overflowing to 'council 2'.
-        runSeats(["council", "--issue", "42", "--members", "fable,carbon,astra", "--repository-id", "1", "--out-dir", join(scratch, "c1")]);
-        runSeats(["council", "--issue", "43", "--members", "fable", "--repository-id", "1", "--out-dir", join(scratch, "c2")]);
-        runSeats(["council", "--issue", "44", "--members", "fable,carbon,astra", "--repository-id", "1", "--out-dir", join(scratch, "c3")], { DELAY_ADOPTION: "1" });
+        // A retired council command must not launch a pane.
+        const retiredCouncil = spawnSync(process.execPath, [CLI, "seats", "council", "--issue", "42", "--members", "fable", "--repository-id", "1"], { cwd: repo, env, encoding: "utf8" });
+        expect(retiredCouncil.status).not.toBe(0);
+        expect(retiredCouncil.stderr).toContain("unknown command");
 
         const ops = readOps();
         const reviewerLaunch = (ops[3]![1].argv as string[]).at(-1);
@@ -2465,14 +2464,6 @@ if (cmd === 'tab.new') {
           ["hc.run", "sp1", "tb5", worktree, true, true],
           ["hc.run", "sp1", "tb5", worktree, true, true],
           ["tab.new", "PR#2485 2"],
-          ["tab.new", "council"],
-          ["hc.run", "sp1", "tb9", repo, true, true],
-          ["hc.run", "sp1", "tb9", repo, true, true],
-          ["tab.new", "council 2"],
-          // Under DELAY_ADOPTION=1, 'council 2' (tb12) starts with 1 pane -> fable & carbon join tb12 (2nd & 3rd panes), astra overflows to 'council 3'.
-          ["hc.run", "sp1", "tb12", repo, true, true],
-          ["hc.run", "sp1", "tb12", repo, true, true],
-          ["tab.new", "council 3"],
         ]);
       });
     });
@@ -3029,7 +3020,7 @@ describe("seat defaults, detected hosts and native launch parameters", () => {
     }
   });
 
-  test("seats argv, launch, and council resolve absent seats from detected hosts, fail closed with no hosts, and keep saved seats (#4031)", () => {
+  test("seats argv and launch resolve absent seats from detected hosts, fail closed with no hosts, and keep saved seats (#4031)", () => {
     const home = mkdtempSync(join(tmpdir(), "seats-detected-hosts-"));
     const bin = join(home, "bin");
     try {
@@ -3172,13 +3163,6 @@ console.log(JSON.stringify({ terminals: [] }));
         expect(piLaunchOut).toMatchObject({ ok: true, launch: { seat: "gatekeeper", runtime: "pi", source: "defaults" } });
         expect(piLaunchOut.launch.argv).toContain("magpie");
         expect(piLaunchOut.launch.argv).toContain("codex/gpt-6.3-astra");
-
-        const astraDry = runIsolated(["council", "--issue", "4031", "--members", "astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
-        expect(astraDry.status, astraDry.stderr).toBe(0);
-        expect(childJson(astraDry).members[0]).toMatchObject({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" });
-
-        const fableDry = runIsolated(["council", "--issue", "4031", "--members", "fable", "--repository-id", "1186405141", "--dry-run", "--json"]);
-        expect([fableDry.status, childJson(fableDry, "stderr").error]).toEqual([1, "seat_provider_unavailable"]);
 
         // 3) Explicit saved config.seats stays unchanged even when its configured host is absent.
         mkdirSync(join(home, ".repo-harness"), { recursive: true });

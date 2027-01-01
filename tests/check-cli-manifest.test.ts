@@ -39,7 +39,7 @@ describe("check-cli-manifest", () => {
   });
 
   test("a parent option before a nested command is valid; a bad nested command after it fails", () => {
-    expect(run("`rh board --parent 2862 attention --watch`\n").status).toBe(0);
+    expect(run("`rh board --parent 2862 read --json`\n").status).toBe(0);
     expect(run("`rh board --parent 2862 attentionz`\n").stdout).toContain('unknown command "rh board attentionz"');
   });
 
@@ -76,7 +76,7 @@ describe("check-cli-manifest", () => {
   test("leading shell env assignments and no-value inline option arguments are validated with recurring shell edge cases", () => {
     const valid = [
       "`AGY_ACCOUNT=work rh status --json`",
-      "`A=pre'mid words'\" and \\\"esc\\\"\" B=2 rh board --parent=2862 attention --watch`",
+      "`A=pre'mid words'\" and \\\"esc\\\"\" B=2 rh board --parent=2862 read --json`",
       "`A=x\\ rh nosuch`",
       "`A=x;echo rh nosuch`",
       "`FOO=\"unclosed rh nosuch`",

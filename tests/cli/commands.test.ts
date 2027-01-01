@@ -450,7 +450,7 @@ describe("rh commands", () => {
     const entries = (await manifest()).commands;
     expect(entries.every(entry => entry.environment === "local" || entry.environment === "cloud" || entry.environment === "both")).toBe(true);
     const environments = new Map(entries.map(entry => [entry.path.join(" "), entry.environment]));
-    expect(environments.get("seats council")).toBe("local");
+    expect(environments.has("seats council")).toBe(false);
     expect(environments.get("board dispatch")).toBe("local");
     // No command starts, addresses or waits for an advisor seat.
     expect([...environments.keys()].filter(path => path.includes("advisor"))).toEqual([]);
