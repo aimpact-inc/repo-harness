@@ -1,28 +1,23 @@
 import type { EnvironmentChatViewV1 } from "@rh/core/operator/environment-chat";
-import {
-  ROUTING_CLASSES,
-  getSeatConfig,
-  workerSeatIds,
-  type RoleSeatId,
-  type SeatConfigV1,
-  type SeatsSettingsV1,
-} from "@rh/core/board/seats-settings";
 import type { SetupCheck, SetupHost, SetupHostFacts, SetupSnapshotV3 } from "@rh/core/setup/types";
 import type { StatusTone } from "../../components/StatusMark";
 import { t } from "../../i18n";
 import type { BotAccessState } from "../bots/bots-api";
 import type { WorkerFamily } from "../home/home-view";
 
-/** The settings areas that open from a row of the overview. */
-export type EnvironmentDetail = "seats" | "hooks" | "notify" | "repository";
+/** The areas of the page, in the groups of its list: the state of the machine, the agents, the open repository. */
+export const ENVIRONMENT_AREAS = [
+  ["overview"],
+  ["agents", "seats", "quota", "hooks", "notify"],
+  ["repository"],
+] as const;
 
-/** One line of the overview. A null `tone` has no state to show. */
-export interface EnvironmentRow {
-  readonly id: string;
-  readonly tone: StatusTone | null;
-  readonly label: string;
+export type EnvironmentArea = (typeof ENVIRONMENT_AREAS)[number][number];
+
+/** The state of one area in words. */
+export interface AreaState {
+  readonly tone: StatusTone;
   readonly value: string;
-  readonly detail: EnvironmentDetail;
 }
 
 /** The setup checks that an agent works on now: its turn or the recheck after it still runs. */
@@ -76,50 +71,8 @@ export function hostState(facts: SetupHostFacts, installed = false): Environment
   return check === "ok" ? "ok" : "attention";
 }
 
-type SeatRoute = Pick<SeatConfigV1, "runtime" | "model" | "effort">;
-
-function seatRoute(seat: SeatRoute | null): string {
-  if (seat === null) return t("console.env.seat.none");
-  return [
-    t(`seats.runtime.${seat.runtime}`),
-    seat.model ?? t("seats.model.hostDefault"),
-    ...(seat.effort === null ? [] : [seat.effort]),
-  ].join(" · ");
-}
-
-/** The orchestrator and the gatekeeper with their temporary change, and the number of worker seats. */
-export function seatRows(
-  settings: SeatsSettingsV1,
-  overrides: Readonly<Partial<Record<RoleSeatId, SeatRoute>>>,
-): readonly EnvironmentRow[] {
-  const seat = (id: RoleSeatId) => overrides[id] ?? getSeatConfig(settings.config, id);
-  const workers = workerSeatIds(settings.config).length;
-  const empty = ROUTING_CLASSES.filter((task) => settings.config.routing[task].length === 0);
-  const row = (id: string, label: string, value: string): EnvironmentRow => ({
-    id, tone: null, label, value, detail: "seats",
-  });
-  return [
-    row("orchestrator", t("console.env.seat.orchestrator"), seatRoute(seat("orchestrator"))),
-    row(
-      "worker",
-      t("console.env.seat.worker"),
-      workers === 0
-        ? t("console.env.seat.none")
-        : empty.length === 0
-          ? t("console.env.seat.workers", { count: workers })
-          : t("console.env.seat.workersMissing", {
-              count: workers,
-              tiers: empty.map((task) => t(`seats.routing.${task}`)).join(", "),
-            }),
-    ),
-    row("gatekeeper", t("console.env.seat.gatekeeper"), seatRoute(seat("gatekeeper"))),
-  ];
-}
-
-function hooksRow(setup: SetupSnapshotV3 | null): EnvironmentRow {
-  const row = (tone: StatusTone, value: string): EnvironmentRow => ({
-    id: "hooks", tone, label: t("console.env.hooks"), value, detail: "hooks",
-  });
+export function hooksState(setup: SetupSnapshotV3 | null): AreaState {
+  const row = (tone: StatusTone, value: string): AreaState => ({ tone, value });
   const hosts = setup?.hosts ?? [];
   const named = (state: EnvironmentHostState) =>
     hosts.filter((facts) => hostState(facts) === state).map((facts) => t(`setup.host.${facts.host}`));
@@ -131,28 +84,19 @@ function hooksRow(setup: SetupSnapshotV3 | null): EnvironmentRow {
   return ok === 0 ? row("muted", t("console.env.notRead")) : row("success", t("console.env.hooks.ok", { count: ok }));
 }
 
-function accessRows(access: BotAccessState): readonly EnvironmentRow[] {
-  const notify = (tone: StatusTone, value: string): EnvironmentRow => ({
-    id: "notify", tone, label: t("console.env.notify"), value, detail: "notify",
-  });
-  if (access.kind !== "ready") {
-    return [notify("muted", t("console.env.notRead"))];
+/** A value that no read gave says so. */
+export function notifyState(access: BotAccessState): AreaState {
+  if (access.kind !== "ready") return { tone: "muted", value: t("console.env.notRead") };
+  const { notify } = access.snapshot;
+  if (notify.state === "ok") return { tone: "success", value: t("console.env.notify.ok") };
+  switch (notify.reason) {
+    case "relay_stopped":
+      return { tone: "warning", value: t("console.env.notify.paused") };
+    case "notify_session_missing":
+      return { tone: "muted", value: t("console.env.notify.off") };
+    case "notify_status_pending":
+      return { tone: "muted", value: t("console.env.notRead") };
+    default:
+      return { tone: "warning", value: t("console.env.unreadable") };
   }
-  const { notify: relay } = access.snapshot;
-  return [
-    relay.state === "ok"
-      ? notify("success", t("console.env.notify.ok"))
-      : relay.reason === "relay_stopped"
-        ? notify("warning", t("console.env.notify.paused"))
-        : relay.reason === "notify_session_missing"
-          ? notify("muted", t("console.env.notify.off"))
-          : relay.reason === "notify_status_pending"
-            ? notify("muted", t("console.env.notRead"))
-            : notify("warning", t("console.env.unreadable")),
-  ];
-}
-
-/** Hooks and notifications, one line each. A value that no read gave says so. */
-export function extraRows(setup: SetupSnapshotV3 | null, access: BotAccessState): readonly EnvironmentRow[] {
-  return [hooksRow(setup), ...accessRows(access)];
 }

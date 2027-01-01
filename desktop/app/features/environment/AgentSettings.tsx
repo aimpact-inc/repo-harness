@@ -1,67 +1,46 @@
-import { computed, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
+import type { SetupHostFacts } from "@rh/core/setup/types";
+import type { AgentRuntimeSettingsEntryV1, AgentsSettingsV2 } from "@rh/core/board/seats-dispatch/agents-settings";
 import { ageWords } from "../../api/reads";
-import { settingRefusalText } from "../../api/refusal-text";
-import type {
-  AgentRuntimeSettingsEntryV1,
-  AgentsSettingsV2,
-} from "@rh/core/board/seats-dispatch/agents-settings";
+import { WorkerTile } from "../../components/WorkerTile";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_MONO } from "../../theme/fonts";
 import {
   Alert,
   AlertDescription,
   AlertTitle,
+  Badge,
   Button,
+  Card,
+  Collapsible,
   Icon,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemTitle,
   Separator,
   Spinner,
   Switch,
-  type IconName,
 } from "../../ui";
+import { SettingsSaveBar } from "../settings/SettingsSaveBar";
 import {
   formLocked,
   runtimeRowOf,
-  saveNeedsReload,
   setEnabled,
   setReview,
   type AgentsDraft,
   type AgentsSettingsForm,
   type Row,
-  type SettingsSaveState,
 } from "../settings/settings-api";
+import { hostSentenceText } from "../setup/SetupParts";
+import { HOST_FAMILY, hostState } from "./environment-view";
 
-interface StatusMark {
-  readonly icon: IconName;
-  readonly class: string;
-}
-
-const MUTED_MARK: StatusMark = { icon: "minus", class: "text-muted-foreground" };
-
-/** The mark before a runtime's install words: a Lucide icon in its status's text step. */
-const INSTALL_MARK: Readonly<Record<AgentRuntimeSettingsEntryV1["installation"]["kind"], StatusMark>> = {
-  available: { icon: "circle-check", class: "text-success-text" },
-  not_found: MUTED_MARK,
-  unsupported: MUTED_MARK,
-  probe_failed: { icon: "circle-x", class: "text-danger-text" },
-};
-
-function installMark(row: Row): StatusMark {
-  return row.entry ? INSTALL_MARK[row.entry.installation.kind] : MUTED_MARK;
-}
-
-/** The command of a runtime that the probe found, with its version when it read one. Null when it found none. */
-export function installedRuntime(form: AgentsSettingsForm, id: string): { readonly version: string | null } | null {
-  const installation = runtimeRowOf(form, id)?.entry?.installation;
-  return installation?.kind === "available" ? installation : null;
-}
+type Edit = (change: (draft: AgentsDraft) => AgentsDraft) => void;
 
 function installText(entry: AgentRuntimeSettingsEntryV1): string {
   const { installation } = entry;
   switch (installation.kind) {
-    case "available": {
-      const base = t("settings.install.executable");
-      return installation.version !== null ? `${base} · ${installation.version}` : base;
-    }
+    case "available":
+      return installation.version ?? t("settings.install.executable");
     case "unsupported":
       return t("settings.install.unsupported", { reason: installation.reason });
     default:
@@ -71,27 +50,22 @@ function installText(entry: AgentRuntimeSettingsEntryV1): string {
 
 function ReviewToggle(props: {
   readonly row: Row;
+  readonly name: string;
   readonly draft: AgentsDraft;
   readonly locked: boolean;
-  readonly onEdit: (change: (draft: AgentsDraft) => AgentsDraft) => void;
+  readonly onEdit: Edit;
 }) {
   const on = () => props.draft.review.includes(props.row.id);
   const enabled = () => props.draft.enabled.includes(props.row.id);
   const unsupported = () => props.row.entry !== null && !props.row.entry.review_supported;
-  const disabled = () =>
-    props.locked ||
-    props.row.entry === null ||
-    (!on() && (!enabled() || unsupported()));
-
   return (
     <Button
       size="sm"
       variant="outline"
-      disabled={disabled()}
+      accessibilityLabel={`${t("settings.use.review")}, ${props.name}`}
+      disabled={props.locked || props.row.entry === null || (!on() && (!enabled() || unsupported()))}
       selected={on()}
-      onPress={() =>
-        props.onEdit((current) => setReview(current, props.row.id, !on()))
-      }
+      onPress={() => props.onEdit((current) => setReview(current, props.row.id, !on()))}
     >
       {t("settings.use.review")}
     </Button>
@@ -102,7 +76,7 @@ export function EnableSwitch(props: {
   readonly row: Row;
   readonly draft: AgentsDraft;
   readonly locked: boolean;
-  readonly onEdit: (change: (draft: AgentsDraft) => AgentsDraft) => void;
+  readonly onEdit: Edit;
 }) {
   const enabled = () => props.draft.enabled.includes(props.row.id);
   const installed = () => props.row.entry?.installation.kind === "available";
@@ -112,229 +86,157 @@ export function EnableSwitch(props: {
         checked={enabled()}
         disabled={props.locked || (!enabled() && !installed())}
         accessibilityLabel={t("settings.enable", { runtime: props.row.id })}
-        onChange={(on) =>
-          props.onEdit((current) => setEnabled(current, props.row.id, on))
-        }
+        onChange={(on) => props.onEdit((current) => setEnabled(current, props.row.id, on))}
       />
     </If>
   );
 }
 
-/** The review choice and the switch of one runtime. A runtime that is neither installed nor enabled has none. */
-export function HostRuntimeControls(props: {
-  readonly form: AgentsSettingsForm;
+/** A runtime of the setup check, of the runtime probe, or both. */
+interface RuntimeEntry {
   readonly id: string;
-}) {
-  const row = computed(() => runtimeRowOf(props.form, props.id));
+  readonly facts: SetupHostFacts | null;
+  /** Null while the agent settings are not read. */
+  readonly row: Row | null;
+}
+
+const installedOf = (entry: RuntimeEntry) => {
+  const installation = entry.row?.entry?.installation;
+  return installation?.kind === "available" ? installation : null;
+};
+
+/** The state of a runtime that needs a badge. */
+const markOf = (entry: RuntimeEntry) => {
+  const state = stateOf(entry);
+  return state === "ok" ? null : state;
+};
+
+const stateOf = (entry: RuntimeEntry) =>
+  entry.facts === null ? null : hostState(entry.facts, installedOf(entry) !== null);
+
+/** Neither installed nor enabled, so there is nothing to set. A failed probe does not say that. */
+function isAbsent(entry: RuntimeEntry, enabled: readonly string[]): boolean {
+  if (enabled.includes(entry.id)) return false;
+  if (entry.facts !== null) return stateOf(entry) === "missing";
+  const kind = entry.row?.entry?.installation.kind;
+  return kind === "not_found" || kind === "unsupported";
+}
+
+function RuntimeRow(props: { readonly entry: RuntimeEntry; readonly form: AgentsSettingsForm }) {
+  const name = () => (props.entry.facts ? t(`setup.host.${props.entry.facts.host}`) : props.entry.id);
+  const state = () => stateOf(props.entry);
+  const detail = () => {
+    const { facts, row } = props.entry;
+    if (facts === null) return row?.entry ? installText(row.entry) : t("settings.install.missing");
+    return [
+      facts.cli_version ?? installedOf(props.entry)?.version ?? null,
+      state() === "unused" ? t("console.env.hooks.none") : hostSentenceText(facts),
+    ].filter(Boolean).join(" · ");
+  };
   const usable = () =>
-    row()?.entry?.installation.kind === "available" || (props.form.draft()?.enabled.includes(props.id) ?? false);
-
+    installedOf(props.entry) !== null || (props.form.draft()?.enabled.includes(props.entry.id) ?? false);
   return (
-    <If when={row() && props.form.draft() && usable()}>
-      <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <ReviewToggle
-          row={row()!}
-          draft={props.form.draft()!}
-          locked={formLocked(props.form)}
-          onEdit={props.form.edit}
-        />
-        <View class="flex-row items-center gap-2">
-          <Text class="text-xs text-muted-foreground">{t("console.env.enabled")}</Text>
-          <EnableSwitch
-            row={row()!}
-            draft={props.form.draft()!}
-            locked={formLocked(props.form)}
-            onEdit={props.form.edit}
-          />
-        </View>
-      </View>
-    </If>
-  );
-}
-
-export function SaveResult(props: {
-  readonly save: SettingsSaveState;
-  readonly reload: () => void;
-  readonly changedElsewhere: boolean;
-}) {
-  const reloadBtn = () => (
-    <Button size="sm" variant="secondary" class="self-start" onPress={props.reload}>
-      {t("settings.reload")}
-    </Button>
-  );
-
-  return (
-    <View>
-      <If when={props.save.kind === "reload_required"}>
-        <Alert variant="destructive">
-          <AlertTitle>{t("write.reload.title")}</AlertTitle>
-          <AlertDescription>{t("write.reload.body")}</AlertDescription>
-        </Alert>
-      </If>
-
+    <Item testID={`env-runtime-${props.entry.id}`} size="sm">
       <If
-        when={
-          props.save.kind === "refused" &&
-          props.save.error.code === "reconcile_required"
+        when={props.entry.facts}
+        else={
+          <View class="size-7 items-center justify-center rounded-md border border-hairline bg-secondary">
+            <Icon name="bot" class="size-4 text-secondary-foreground" />
+          </View>
         }
       >
-        <Alert variant="warning">
-          <AlertTitle>{t("settings.reconcile.title")}</AlertTitle>
-          <AlertDescription>
-            {t("settings.reconcile.body")}
-            {reloadBtn()}
-          </AlertDescription>
-        </Alert>
+        {(facts) => <WorkerTile family={HOST_FAMILY[facts().host]} label={name()} />}
       </If>
-
-      <If
-        when={
-          props.save.kind === "refused" &&
-          props.save.error.code !== "reconcile_required"
-        }
-      >
-        <Alert variant="destructive">
-          <AlertTitle>{t("settings.refused.title")}</AlertTitle>
-          <AlertDescription>
-            {props.save.kind === "refused" ? settingRefusalText(props.save.error.code) : ""}
-            <If when={saveNeedsReload(props.save)}>{reloadBtn()}</If>
-          </AlertDescription>
-        </Alert>
-      </If>
-
-      <If when={props.save.kind === "unreachable"}>
-        <Alert variant="destructive">
-          <AlertTitle>{t("settings.refused.title")}</AlertTitle>
-          <AlertDescription>{t("settings.unreachable")}</AlertDescription>
-        </Alert>
-      </If>
-
-      <If when={props.save.kind === "unreadable"}>
-        <Alert variant="warning">
-          <AlertTitle>{t("settings.refused.title")}</AlertTitle>
-          <AlertDescription>
-            {t("settings.unreadable")}
-            {reloadBtn()}
-          </AlertDescription>
-        </Alert>
-      </If>
-
-      <If when={props.changedElsewhere}>
-        <Alert variant="warning">
-          <AlertTitle>{t("settings.changedElsewhere")}</AlertTitle>
-          <AlertDescription>{reloadBtn()}</AlertDescription>
-        </Alert>
-      </If>
-
-      <If when={props.save.kind === "saved"}>
-        <Text class="text-sm font-medium text-success-text">
-          {props.save.kind === "saved"
-            ? props.save.changed === 0
-              ? t("settings.savedNone")
-              : t("settings.saved", { count: props.save.changed })
-            : ""}
-        </Text>
-      </If>
-    </View>
-  );
-}
-
-function RuntimeGroup(props: {
-  readonly title: string;
-  readonly rows: readonly Row[];
-  readonly draft: AgentsDraft;
-  readonly locked: boolean;
-  readonly onEdit: (change: (draft: AgentsDraft) => AgentsDraft) => void;
-}) {
-  return (
-    <If when={props.rows.length > 0}>
-      <View class="gap-2">
-        <Text class="text-xs font-medium text-muted-foreground">{props.title}</Text>
-        <View>
-          <Separator />
-          <Each of={props.rows} key={(row) => row.id}>
-            {(row) => (
-              <View>
-                <View class="px-3 py-3 flex-row flex-wrap items-center justify-between gap-3">
-                  <View class="flex-1 min-w-0 gap-1">
-                    <View class="flex-row items-center gap-2">
-                      <Text class="text-sm font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
-                        {row().id}
-                      </Text>
-                    </View>
-                    <View class="flex-row items-center gap-2">
-                      <Icon name={installMark(row()).icon} class={`size-3.5 ${installMark(row()).class}`} />
-                      <Text class="text-xs text-muted-foreground">
-                        {row().entry ? installText(row().entry!) : t("settings.install.missing")}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View class="flex-row flex-wrap items-center gap-2 shrink-0">
-                    <ReviewToggle
-                      row={row()}
-                      draft={props.draft}
-                      locked={props.locked}
-                      onEdit={props.onEdit}
-                    />
-                    <EnableSwitch
-                      row={row()}
-                      draft={props.draft}
-                      locked={props.locked}
-                      onEdit={props.onEdit}
-                    />
-                  </View>
-                </View>
-                <Separator />
-              </View>
+      <ItemContent class="gap-0.5">
+        <ItemTitle>
+          {name()}
+          {/* A runtime that works has no badge. */}
+          <If when={markOf(props.entry)}>
+            {(mark) => (
+              <Badge variant={mark() === "attention" ? "warning" : "outline"}>{t(`console.env.host.${mark()}`)}</Badge>
             )}
-          </Each>
-        </View>
-      </View>
-    </If>
+          </If>
+        </ItemTitle>
+        <Text class="text-xs text-muted-foreground">{detail()}</Text>
+      </ItemContent>
+      <If when={usable() && props.form.draft() ? props.entry.row : null}>
+        {(row) => (
+          <ItemActions>
+            <ReviewToggle
+              row={row()}
+              name={name()}
+              draft={props.form.draft()!}
+              locked={formLocked(props.form)}
+              onEdit={props.form.edit}
+            />
+            <EnableSwitch
+              row={row()}
+              draft={props.form.draft()!}
+              locked={formLocked(props.form)}
+              onEdit={props.form.edit}
+            />
+          </ItemActions>
+        )}
+      </If>
+    </Item>
   );
 }
 
+function RuntimeRows(props: { readonly entries: readonly RuntimeEntry[]; readonly form: AgentsSettingsForm }) {
+  return (
+    <Each of={props.entries} key={(entry) => entry.id}>
+      {(entry, index) => (
+        <View>
+          <If when={index() > 0}><Separator /></If>
+          <RuntimeRow entry={entry()} form={props.form} />
+        </View>
+      )}
+    </Each>
+  );
+}
+
+/** Every runtime in one list: its state, whether it is on and whether it reviews. What is not installed is folded. */
 export function AgentSettings(props: {
   readonly form: AgentsSettingsForm;
-  readonly hostRows: readonly string[];
+  /** Null while the setup check is not read. */
+  readonly hosts: readonly SetupHostFacts[] | null;
 }) {
-  const view = props.form.view;
-  const draft = props.form.draft;
-  const now = () => Date.now();
-
-  const readySettings = computed<AgentsSettingsV2 | null>(() => {
-    const v = view();
-    return v.kind === "ready" ? v.settings : null;
+  const absentOpen = signal(false);
+  const settings = computed<AgentsSettingsV2 | null>(() => {
+    const view = props.form.view();
+    return view.kind === "ready" ? view.settings : null;
   });
-
-  const unavailableReason = computed(() => {
-    const v = view();
-    return v.kind === "unavailable" ? v.reason : null;
+  const unavailableReason = () => {
+    const view = props.form.view();
+    return view.kind === "unavailable" ? view.reason : null;
+  };
+  /** Switches move a saved row only after Save, so a row does not jump into the fold under the pointer. */
+  const enabled = () => settings()?.config.enabled ?? [];
+  const entries = computed<readonly RuntimeEntry[]>(() => {
+    const hosts = props.hosts ?? [];
+    const hostIds = new Set<string>(hosts.map((facts) => facts.host));
+    const read = settings();
+    const probed = read !== null && read.runtimes.status !== "unavailable" ? read.runtimes.entries : null;
+    const listed = new Set(probed?.map((entry) => entry.id));
+    return [
+      ...hosts.map((facts) => ({ id: facts.host, facts, row: runtimeRowOf(props.form, facts.host) })),
+      ...(probed ?? [])
+        .filter((entry) => !hostIds.has(entry.id))
+        .map((entry) => ({ id: entry.id, facts: null, row: { id: entry.id, entry } })),
+      // Enabled in the settings, but the runtime list no longer has it.
+      ...(probed === null ? [] : enabled())
+        .filter((id) => !listed.has(id) && !hostIds.has(id))
+        .map((id) => ({ id, facts: null, row: { id, entry: null } })),
+    ];
   });
-
-  const rows = computed(() => {
-    const settings = readySettings();
-    if (!settings) return { main: [], missing: [] };
-    const shown = new Set(
-      props.hostRows.filter((id) => runtimeRowOf(props.form, id) !== null),
-    );
-    const entries = settings.runtimes.entries.filter((entry) => !shown.has(entry.id));
-    const listed = new Set(settings.runtimes.entries.map((entry) => entry.id));
-    return {
-      main: entries.map((entry) => ({ id: entry.id, entry })),
-      missing: settings.config.enabled
-        .filter((id) => !listed.has(id))
-        .map((id) => ({ id, entry: null })),
-    };
-  });
+  const present = () => entries().filter((entry) => !isAbsent(entry, enabled()));
+  const absent = () => entries().filter((entry) => isAbsent(entry, enabled()));
 
   return (
-    <View class="gap-4">
-      <If when={view().kind === "loading"}>
+    <View class="gap-3">
+      <If when={props.form.view().kind === "loading"}>
         <Spinner label={t("settings.pending.title")} />
       </If>
-
       <If when={unavailableReason()}>
         {(reason) => (
           <Alert variant="destructive">
@@ -343,91 +245,57 @@ export function AgentSettings(props: {
           </Alert>
         )}
       </If>
-
-      <If when={readySettings()}>
-        {(settings) => (
-          <View class="gap-4">
-            <If
-              when={
-                settings().runtimes.status === "unavailable" &&
-                settings().runtimes.reason !== null
-              }
-            >
-              <Alert variant={settings().runtimes.reason === "collection_pending" ? "default" : "destructive"}>
-                <AlertTitle>
-                  {t(`settings.runtimes.unavailable.${settings().runtimes.reason!}` as OperatorMessageKey)}
-                </AlertTitle>
-              </Alert>
-            </If>
-
-            <If
-              when={
-                settings().runtimes.status === "stale" &&
-                settings().runtimes.reason !== null &&
-                settings().runtimes.collected_at !== null
-              }
-            >
-              <Alert variant="warning">
-                <AlertTitle>
-                  {t("settings.runtimes.stale", {
-                    age: ageWords(settings().runtimes.collected_at!, now()),
-                    reason: t(`settings.runtimes.reason.${settings().runtimes.reason!}` as OperatorMessageKey),
-                  })}
-                </AlertTitle>
-              </Alert>
-            </If>
-
-            <If when={settings().runtimes.status !== "unavailable" && draft() !== null}>
-              <View class="gap-4">
-                <RuntimeGroup
-                  title={t("settings.group.default")}
-                  rows={rows().main}
-                  draft={draft()!}
-                  locked={formLocked(props.form)}
-                  onEdit={props.form.edit}
-                />
-                <RuntimeGroup
-                  title={t("settings.group.missing")}
-                  rows={rows().missing}
-                  draft={draft()!}
-                  locked={formLocked(props.form)}
-                  onEdit={props.form.edit}
-                />
-
-                <SaveResult
-                  save={props.form.save()}
-                  reload={props.form.reload}
-                  changedElsewhere={props.form.changedElsewhere()}
-                />
-
-                <View class="gap-4">
-                  <Separator />
-                  <View class="flex-row flex-wrap items-center gap-3">
-                    <Button
-                      testID="save-agents-settings"
-                      loading={props.form.save().kind === "saving"}
-                      disabled={props.form.request() === null || formLocked(props.form)}
-                      onPress={props.form.submit}
-                    >
-                      {props.form.save().kind === "saving" ? t("settings.saving") : t("settings.save")}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      disabled={props.form.request() === null || formLocked(props.form)}
-                      onPress={props.form.discard}
-                    >
-                      {t("settings.discard")}
-                    </Button>
-                    <If when={props.form.request() !== null && !formLocked(props.form)}>
-                      <Text class="text-xs text-muted-foreground">{t("settings.unsaved")}</Text>
-                    </If>
-                  </View>
-                </View>
-              </View>
-            </If>
-          </View>
+      <If when={settings()?.runtimes.status === "unavailable" ? settings()!.runtimes.reason : null}>
+        {(reason) => (
+          <Alert variant={reason() === "collection_pending" ? "default" : "destructive"}>
+            <AlertTitle>{t(`settings.runtimes.unavailable.${reason()}` as OperatorMessageKey)}</AlertTitle>
+          </Alert>
         )}
       </If>
+      <If when={settings()?.runtimes.status === "stale" && settings()!.runtimes.collected_at !== null ? settings()!.runtimes.reason : null}>
+        {(reason) => (
+          <Alert variant="warning">
+            <AlertTitle>
+              {t("settings.runtimes.stale", {
+                age: ageWords(settings()!.runtimes.collected_at!, Date.now()),
+                reason: t(`settings.runtimes.reason.${reason()}` as OperatorMessageKey),
+              })}
+            </AlertTitle>
+          </Alert>
+        )}
+      </If>
+
+      <If when={entries().length > 0}>
+        <Card testID="env-runtimes" class="gap-0 overflow-hidden p-0">
+          <RuntimeRows entries={present()} form={props.form} />
+          <If when={absent().length > 0}>
+            <View>
+              <If when={present().length > 0}><Separator /></If>
+              <Collapsible
+                open={absentOpen()}
+                trigger={
+                  <Item
+                    testID="env-runtimes-absent"
+                    size="sm"
+                    expanded={absentOpen()}
+                    onPress={() => absentOpen.set(!absentOpen())}
+                  >
+                    <Icon name={absentOpen() ? "chevron-down" : "chevron-right"} class="size-3.5 text-muted-foreground" />
+                    <Text class="text-sm text-muted-foreground">{t("console.env.absent", { count: absent().length })}</Text>
+                  </Item>
+                }
+              >
+                <RuntimeRows entries={absent()} form={props.form} />
+              </Collapsible>
+            </View>
+          </If>
+        </Card>
+      </If>
+      <Text class="px-1 text-xs text-muted-foreground">{t("console.env.runtimesUnread")}</Text>
     </View>
   );
+}
+
+export function AgentsSaveBar(props: { readonly form: AgentsSettingsForm }) {
+  return <SettingsSaveBar testID="save-agents-settings" form={props.form} summary={t("settings.unsaved")} />;
 }

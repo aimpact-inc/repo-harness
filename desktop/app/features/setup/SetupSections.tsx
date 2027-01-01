@@ -236,28 +236,23 @@ export function QuotaSectionCard(props: { readonly quota: QuotaController }) {
 
   return (
     <Card size="sm">
-      <SectionHeading
-        title={t("setup.quota.title")}
-        subtitle={
-          readyReport()
-            ? t("setup.quota.readAt", { age: ageWords(readyReport()!.read_at, now()) })
-            : undefined
-        }
-        right={
-          <Button
-            testID="quota-refresh-btn"
-            size="sm"
-            variant="secondary"
-            loading={props.quota.reading()}
-            onPress={props.quota.refresh}
-          >
-            <If when={!props.quota.reading()}>
-              <Icon name="refresh-cw" />
-            </If>
-            {t("setup.quota.refresh")}
-          </Button>
-        }
-      />
+      <View class="flex-row items-center justify-between gap-3">
+        <Text class="flex-1 min-w-0 text-xs text-muted-foreground">
+          {readyReport() ? t("setup.quota.readAt", { age: ageWords(readyReport()!.read_at, now()) }) : ""}
+        </Text>
+        <Button
+          testID="quota-refresh-btn"
+          size="sm"
+          variant="secondary"
+          loading={props.quota.reading()}
+          onPress={props.quota.refresh}
+        >
+          <If when={!props.quota.reading()}>
+            <Icon name="refresh-cw" />
+          </If>
+          {t("setup.quota.refresh")}
+        </Button>
+      </View>
 
       <If when={props.quota.view().kind === "loading"}>
         <Spinner label={t("setup.quota.reading")} />

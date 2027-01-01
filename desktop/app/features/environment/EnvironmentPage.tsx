@@ -6,19 +6,17 @@ import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import { environmentRepairPrefill } from "@rh/core/operator/environment-chat";
 import type { ProjectProfileState } from "@rh/core/workflow/project-profile";
 import type { SetupCheck, SetupSnapshotV3 } from "@rh/core/setup/types";
-import { CommandLine } from "../../components/CommandLine";
+import { StatusMark } from "../../components/StatusMark";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import {
   Button,
-  Collapsible,
   Icon,
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemMedia,
-  ItemTitle,
+  SidebarMenu,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarSeparator,
+  Tooltip,
   type IconName,
 } from "../../ui";
 import { createQuotaController, type QuotaController } from "../board/quota-api";
@@ -28,10 +26,11 @@ import {
   type SeatOverridesController,
   type SeatsSettingsForm,
 } from "../board/seats-api";
-import { SeatsSection } from "../board/SeatsPage";
+import { SeatsSaveBar, SeatsSection } from "../board/SeatsPage";
 import { BotAccessSection } from "../bots/BotAccessSection";
 import { createBotAccess } from "../bots/bots-api";
 import { createAgentsSettingsForm, type AgentsSettingsForm } from "../settings/settings-api";
+import { AgentSettings, AgentsSaveBar } from "./AgentSettings";
 import { DocumentationLanguageControl } from "./DocumentationLanguageControl";
 import { ProjectProfileControl } from "./ProjectProfileControl";
 import { EnvironmentChat } from "./EnvironmentChat";
@@ -43,11 +42,13 @@ import {
   type EnvironmentChatController,
 } from "./environment-chat-api";
 import {
+  ENVIRONMENT_AREAS,
   environmentHeadline,
-  extraRows,
   handedChecks,
-  seatRows,
-  type EnvironmentDetail,
+  hooksState,
+  isReminder,
+  notifyState,
+  type EnvironmentArea,
 } from "./environment-view";
 import { HooksSection } from "../setup/HooksSection";
 import { checkWords, type CheckRepair } from "../setup/SetupParts";
@@ -84,71 +85,39 @@ export interface EnvironmentPageProps {
   readonly chat?: EnvironmentChatController;
 }
 
-const DETAIL_TITLE: Readonly<Record<EnvironmentDetail, OperatorMessageKey>> = {
-  seats: "console.env.seats",
-  hooks: "console.env.hooks",
-  notify: "console.env.notify",
-  repository: "environment.repository",
+const AREA: Readonly<Record<EnvironmentArea, { readonly title: OperatorMessageKey; readonly icon: IconName }>> = {
+  overview: { title: "console.env.overview", icon: "wrench" },
+  agents: { title: "console.env.runtimes", icon: "bot" },
+  seats: { title: "console.env.seats", icon: "users-round" },
+  quota: { title: "setup.quota.title", icon: "gauge" },
+  hooks: { title: "console.env.hooks", icon: "plug" },
+  notify: { title: "console.env.notify", icon: "bell" },
+  repository: { title: "environment.repository", icon: "folder-git-2" },
 };
 
-/** The overview or one settings area. Each has its own `Scroll`, so it opens at its top. */
-function EnvironmentPanel(props: { readonly id: "overview" | EnvironmentDetail; readonly children?: JSX.Element }) {
+/** One area. It has its own `Scroll`, so it opens at its top; `foot` stays in view below it. */
+function EnvironmentPanel(props: {
+  readonly id: EnvironmentArea;
+  readonly foot?: JSX.Element;
+  readonly children?: JSX.Element;
+}) {
   return (
-    <Scroll
-      testID={`environment-block-${props.id}`}
-      class="flex-1 min-h-0"
-      contentClass="px-8 pt-2 pb-12 gap-4"
-    >
-      {props.children}
-    </Scroll>
-  );
-}
-
-/** Registry rows whose paths no longer exist, and the two `rh fleet prune` commands that remove them. */
-function StaleRegistrations(props: { readonly count: number }) {
-  const open = signal(false);
-  return (
-    <Collapsible
-      open={open()}
-      class="gap-2"
-      trigger={
-        <Item
-          testID="stale-registrations"
-          size="sm"
-          variant="muted"
-          expanded={open()}
-          onPress={() => open.set(!open())}
-        >
-          <ItemMedia variant="icon">
-            <Icon name="folder-git-2" class="size-4 text-muted-foreground" />
-          </ItemMedia>
-          <ItemContent class="gap-0.5">
-            <ItemTitle>{t("repositories.stale", { count: props.count })}</ItemTitle>
-            <ItemDescription class="text-xs">{t("repositories.staleReason")}</ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <Icon name={open() ? "chevron-down" : "chevron-right"} class="size-3.5 text-muted-foreground" />
-          </ItemActions>
-        </Item>
-      }
-    >
-      <View class="gap-2 pl-12 pr-4 pb-2">
-        <Text class="text-xs text-muted-foreground">{t("repositories.staleBody")}</Text>
-        <CommandLine command="rh fleet prune" />
-        <Text class="text-sm text-danger-text">{t("repositories.staleApply")}</Text>
-        <CommandLine command="rh fleet prune --apply --expected-revision <digest>" />
-      </View>
-    </Collapsible>
+    <View class="flex-1 min-h-0">
+      <Scroll testID={`environment-block-${props.id}`} class="flex-1 min-h-0" contentClass="px-8 pt-1 pb-10">
+        <View class="w-full max-w-3xl gap-4">{props.children}</View>
+      </Scroll>
+      {props.foot}
+    </View>
   );
 }
 
 /**
- * The local agent environment: one overview, the settings area that a row opens, and the environment chat on the right.
+ * The local agent environment: the list of areas at the left, the chosen area, and the environment chat on the right.
  * Each `needs_agent` check has an Ask agent to fix button that fills the chat input; only Send posts it. The settings
  * forms belong to the page, so an unsaved edit survives a visit to another area.
  */
 export function EnvironmentPage(props: EnvironmentPageProps) {
-  const detail = signal<EnvironmentDetail | null>(null);
+  const area = signal<EnvironmentArea>("overview");
   const sharedSaves = signal(0);
   const pendingReads = signal(0);
   const pendingTick = () => props.refreshTick + pendingReads();
@@ -240,144 +209,189 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
     const at = setup()?.collected_at;
     return at ? t("console.env.checked", { age: ageWords(at, Date.now()) }) : null;
   };
-  const seats = computed(() => {
-    const read = seatsForm.view();
-    if (read.kind !== "ready") return null;
-    const overrides = seatOverrides.view();
-    return seatRows(read.settings, overrides.kind === "ready" ? overrides.response.overrides : {});
-  });
+  const toFix = () => (setup()?.checks ?? []).filter((check) => !isReminder(check) && !fixed().has(check.id)).length;
+  const hooks = computed(() => hooksState(setup()));
+  const notify = computed(() => notifyState(botAccess()));
+  const unsaved = (id: EnvironmentArea) =>
+    (id === "agents" && agentsForm.request() !== null) || (id === "seats" && seatsForm.request() !== null);
+  /** The state in words of an area that needs the owner; null for the others. */
+  const attention = (id: EnvironmentArea): string | null => {
+    if (id === "hooks" || id === "notify") {
+      const state = id === "hooks" ? hooks() : notify();
+      return state.tone === "warning" ? state.value : null;
+    }
+    return unsaved(id) ? t("settings.unsaved") : null;
+  };
+  const subtitle = () => {
+    switch (area()) {
+      case "overview":
+        return [t("console.env.title"), checkedAt()].filter(Boolean).join(" · ");
+      case "agents":
+        return t("console.env.runtimesLead");
+      case "hooks":
+        return hooks().value;
+      case "notify":
+        return notify().value;
+      case "repository":
+        return props.repository?.label ?? t("console.env.noRepository");
+      default:
+        return null;
+    }
+  };
   const notice = (icon: IconName) => (
     <SetupNotice snapshot={props.snapshot} loading={props.loading} failedReason={props.failedReason} icon={icon} />
   );
 
+  const renderArea = (id: EnvironmentArea) => (
+    <SidebarMenuButton
+      testID={`environment-open-${id}`}
+      icon={AREA[id].icon}
+      isActive={area() === id}
+      accessibilityLabel={[
+        t(AREA[id].title),
+        id === "overview" && toFix() > 0 ? t("console.env.toFix", { fix: toFix() }) : attention(id),
+      ].filter(Boolean).join(", ")}
+      onPress={() => area.set(id)}
+    >
+      <Text
+        class={area() === id
+          ? "flex-1 min-w-0 line-clamp-1 text-sm font-medium text-sidebar-accent-foreground"
+          : "flex-1 min-w-0 line-clamp-1 text-sm text-sidebar-foreground"}
+      >
+        {t(AREA[id].title)}
+      </Text>
+      <If when={id === "overview" && toFix() > 0}>
+        <SidebarMenuBadge>{String(toFix())}</SidebarMenuBadge>
+      </If>
+      <If when={attention(id)}>
+        {(words) => (
+          <Tooltip content={words()} placement="right">
+            <View testID={`environment-mark-${id}`}>
+              <If when={unsaved(id)} else={<StatusMark tone="warning" />}>
+                <Icon name="pencil" class="size-3.5 text-muted-foreground" />
+              </If>
+            </View>
+          </Tooltip>
+        )}
+      </If>
+    </SidebarMenuButton>
+  );
+
   return (
-    <View testID="environment-page" class="flex-1 min-h-0">
-      <View class="px-8 pt-6 pb-4 gap-4">
-        <View class="flex-row flex-wrap items-center gap-3">
-          <If
-            when={detail()}
-            else={
-              <View class="flex-1 min-w-60 gap-1">
-                <Text class="text-xs font-medium text-muted-foreground">
-                  {[t("console.env.title"), checkedAt()].filter(Boolean).join(" · ")}
-                </Text>
-                <Text role="header" class="text-2xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-                  {headline()}
-                </Text>
-              </View>
-            }
-          >
-            {(id) => (
-              <View class="flex-1 min-w-60 items-start gap-1">
-                <Button testID="environment-back" size="sm" variant="ghost" class="-ml-2" onPress={() => detail.set(null)}>
-                  <Icon name="chevron-left" />
-                  {t("nav.environment")}
-                </Button>
-                <Text role="header" class="text-2xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-                  {t(DETAIL_TITLE[id()])}
-                </Text>
-              </View>
-            )}
-          </If>
-          <Button
-            testID="environment-chat-open"
-            variant="outline"
-            size="sm"
-            expanded={chat.open()}
-            onPress={() => chat.setOpen(!chat.open())}
-          >
-            <Icon name="bot" />
-            {t(chat.open() ? "console.env.chatClose" : "console.env.chatOpen")}
-          </Button>
-        </View>
-        <SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} />
+    <View testID="environment-page" class="flex-1 min-h-0 flex-row">
+      <View testID="environment-areas" class="w-44 shrink-0 border-r border-hairline px-2 py-4">
+        <Each of={ENVIRONMENT_AREAS} key={(group) => group[0]}>
+          {(group, index) => (
+            <View>
+              <If when={index() > 0}><SidebarSeparator class="my-2" /></If>
+              <SidebarMenu>{group().map((id) => renderArea(id))}</SidebarMenu>
+            </View>
+          )}
+        </Each>
       </View>
 
-      <View class="flex-1 min-h-0 flex-row">
-        <View class="flex-1 min-w-0">
-          <If when={detail() === null}>
-            <EnvironmentPanel id="overview">
-              {notice("wrench")}
-              <EnvironmentOverview
-                setup={setup()}
-                repair={repair}
-                agentsForm={agentsForm}
-                seats={seats()}
-                extras={extraRows(setup(), botAccess())}
-                repositoryLabel={props.repository?.label ?? null}
-                staleRegistrations={props.staleRegistrations}
-                onOpen={(next) => detail.set(next)}
-                onOpenTools={props.onOpenTools}
-              />
-            </EnvironmentPanel>
-          </If>
-
-          <If when={detail() === "seats"}>
-            <EnvironmentPanel id="seats">
-              <SeatsSection
-                form={seatsForm}
-                overrides={seatOverrides}
-                agents={agentsForm}
-                setup={setup()}
-                quota={quota}
-              />
-              <FleetCard setup={setup()} />
-              <QuotaSectionCard quota={quota} />
-            </EnvironmentPanel>
-          </If>
-
-          <If when={detail() === "hooks"}>
-            <EnvironmentPanel id="hooks">
-              {notice("wrench")}
-              <HooksSection setup={setup()} />
-            </EnvironmentPanel>
-          </If>
-
-          <If when={detail() === "notify"}>
-            <EnvironmentPanel id="notify">
-              <BotAccessSection access={botAccess()} />
-            </EnvironmentPanel>
-          </If>
-
-          <If when={detail() === "repository"}>
-            <EnvironmentPanel id="repository">
-              <If when={props.repository}>
-                {(repo) => (
-                  <ProjectProfileControl
-                    origin={props.origin}
-                    repositoryId={repo().id}
-                    repositoryLabel={repo().label}
-                    refreshTick={props.refreshTick}
-                    initialProfile={props.initialProjectProfile}
-                  />
-                )}
+      <View class="flex-1 min-w-0">
+        <View class="px-8 pt-5 pb-4 gap-3">
+          <View class="flex-row items-start gap-3">
+            <View class="flex-1 min-w-0 gap-1">
+              <Text role="header" class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+                {area() === "overview" ? headline() : t(AREA[area()].title)}
+              </Text>
+              <If when={subtitle()}>
+                {(words) => <Text class="text-xs text-muted-foreground">{words()}</Text>}
               </If>
-              <ReportingLanguageCard
-                origin={props.origin}
-                refreshTick={props.refreshTick}
-                initialHosts={props.initialReportingHosts}
-              />
-              <If when={props.repository}>
-                {(repo) => (
-                  <DocumentationLanguageControl
-                    origin={props.origin}
-                    repositoryId={repo().id}
-                    repositoryLabel={repo().label}
-                    refreshTick={props.refreshTick}
-                    initialLanguage={props.initialDocumentationLanguage}
-                  />
-                )}
-              </If>
-              <If when={props.staleRegistrations > 0}>
-                <StaleRegistrations count={props.staleRegistrations} />
-              </If>
-            </EnvironmentPanel>
-          </If>
+            </View>
+            <Button
+              testID="environment-chat-open"
+              variant="outline"
+              size="sm"
+              expanded={chat.open()}
+              onPress={() => chat.setOpen(!chat.open())}
+            >
+              <Icon name="bot" />
+              {t(chat.open() ? "console.env.chatClose" : "console.env.chatOpen")}
+            </Button>
+          </View>
+          <SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} />
         </View>
 
-        <If when={chat.open()}>
-          <EnvironmentChat chat={chat} agentsForm={agentsForm} />
-        </If>
+        <View class="flex-1 min-h-0 flex-row">
+          <View class="flex-1 min-w-0">
+            <If when={area() === "overview"}>
+              <EnvironmentPanel id="overview">
+                {notice("wrench")}
+                <EnvironmentOverview
+                  setup={setup()}
+                  repair={repair}
+                  staleRegistrations={props.staleRegistrations}
+                  onOpenTools={props.onOpenTools}
+                />
+              </EnvironmentPanel>
+            </If>
+
+            <If when={area() === "agents"}>
+              <EnvironmentPanel id="agents" foot={<AgentsSaveBar form={agentsForm} />}>
+                {notice("bot")}
+                <AgentSettings form={agentsForm} hosts={setup()?.hosts ?? null} />
+                <ReportingLanguageCard
+                  origin={props.origin}
+                  refreshTick={props.refreshTick}
+                  initialHosts={props.initialReportingHosts}
+                />
+              </EnvironmentPanel>
+            </If>
+
+            <If when={area() === "seats"}>
+              {/* A seat can turn on a runtime that is off, so the edits of the agents save here too. */}
+              <EnvironmentPanel id="seats" foot={<><AgentsSaveBar form={agentsForm} /><SeatsSaveBar form={seatsForm} /></>}>
+                <SeatsSection form={seatsForm} overrides={seatOverrides} agents={agentsForm} setup={setup()} quota={quota} />
+                <FleetCard setup={setup()} />
+              </EnvironmentPanel>
+            </If>
+
+            <If when={area() === "quota"}>
+              <EnvironmentPanel id="quota"><QuotaSectionCard quota={quota} /></EnvironmentPanel>
+            </If>
+
+            <If when={area() === "hooks"}>
+              <EnvironmentPanel id="hooks">
+                {notice("wrench")}
+                <HooksSection setup={setup()} />
+              </EnvironmentPanel>
+            </If>
+
+            <If when={area() === "notify"}>
+              <EnvironmentPanel id="notify"><BotAccessSection access={botAccess()} /></EnvironmentPanel>
+            </If>
+
+            <If when={area() === "repository"}>
+              <EnvironmentPanel id="repository">
+                <If when={props.repository}>
+                  {(repo) => (
+                    <>
+                      <ProjectProfileControl
+                        origin={props.origin}
+                        repositoryId={repo().id}
+                        refreshTick={props.refreshTick}
+                        initialProfile={props.initialProjectProfile}
+                      />
+                      <DocumentationLanguageControl
+                        origin={props.origin}
+                        repositoryId={repo().id}
+                        refreshTick={props.refreshTick}
+                        initialLanguage={props.initialDocumentationLanguage}
+                      />
+                    </>
+                  )}
+                </If>
+              </EnvironmentPanel>
+            </If>
+          </View>
+
+          <If when={chat.open()}>
+            <EnvironmentChat chat={chat} agentsForm={agentsForm} />
+          </If>
+        </View>
       </View>
     </View>
   );

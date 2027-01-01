@@ -78,7 +78,8 @@ import {
   Switch,
   type BadgeVariant,
 } from "../../ui";
-import { EnableSwitch, SaveResult } from "../environment/AgentSettings";
+import { EnableSwitch } from "../environment/AgentSettings";
+import { SettingsSaveBar } from "../settings/SettingsSaveBar";
 import {
   formLocked,
   runtimeRowOf,
@@ -1093,7 +1094,6 @@ export function SeatsSection(props: SeatsSectionProps) {
 
   const view = props.form.view;
   const draft = props.form.draft;
-  const base = props.form.base;
 
   const readySettings = computed<SeatsSettingsV1 | null>(() => {
     const v = view();
@@ -1114,39 +1114,6 @@ export function SeatsSection(props: SeatsSectionProps) {
       ? ov.response.config_revision
       : (readySettings()?.config.revision ?? "absent");
   });
-  const changes = computed(() => {
-    const b = base();
-    const d = draft();
-    return b && d ? seatChanges(b, d) : 0;
-  });
-  const refused = computed(() => {
-    const s = readySettings();
-    const d = draft();
-    if (!s || !d) return false;
-    try {
-      decodeSeatsSettingsRequest({ expected_revision: s.config.revision, seats: d });
-      return false;
-    } catch {
-      return true;
-    }
-  });
-  /** The runtimes that are off, each with the seats that still use it. */
-  const notEnabled = computed(() => {
-    const s = readySettings();
-    const d = draft();
-    if (!s || !d) return [];
-    return s.ranges.runtimes
-      .filter((entry) => !entry.enabled)
-      .map((entry) => ({
-        runtime: entry.id,
-        seats: allSeatIds(d).filter((id) => {
-          const cfg = getSeatConfig(d, id);
-          return cfg !== null && cfg.runtime === entry.id && seatRequiresEnabledHost(id, cfg);
-        }),
-      }))
-      .filter((entry) => entry.seats.length > 0);
-  });
-
   return (
     <View testID="seats-section" class="gap-4">
       <If when={view().kind === "loading"}>
@@ -1299,61 +1266,6 @@ export function SeatsSection(props: SeatsSectionProps) {
               </View>
             </If>
 
-            <SaveResult
-              save={props.form.save()}
-              reload={props.form.reload}
-              changedElsewhere={props.form.changedElsewhere()}
-            />
-
-            <If when={notEnabled().length > 0 || refused()}>
-              <Alert testID="seats-save-blocked" variant="warning" live>
-                <AlertTitle>
-                  {[
-                    ...notEnabled().map(({ seats, runtime }) =>
-                      t("seats.savebar.notEnabled", {
-                        seats: seats.map((id) => seatText(id, "short")).join(t("seats.savebar.separator")),
-                        runtime: t(`seats.runtime.${runtime}`),
-                      }),
-                    ),
-                    ...(refused() ? [t("seats.savebar.refused")] : []),
-                  ].join(" ")}
-                </AlertTitle>
-              </Alert>
-            </If>
-
-            <Card size="sm" class="flex-row flex-wrap items-center justify-between gap-3 py-3">
-              <Text class="text-xs text-muted-foreground">
-                {`${t("seats.savebar.target")} · ${
-                  changes() === 0
-                    ? t("seats.savebar.clean")
-                    : t("seats.savebar.dirty", { count: changes() })
-                }`}
-              </Text>
-              <View class="flex-row flex-wrap items-center gap-2">
-                <Button
-                  variant="ghost"
-                  disabled={props.form.request() === null || formLocked(props.form)}
-                  onPress={props.form.discard}
-                >
-                  {t("settings.discard")}
-                </Button>
-                <Button
-                  testID="save-seats-settings"
-                  loading={props.form.save().kind === "saving"}
-                  disabled={
-                    props.form.request() === null ||
-                    formLocked(props.form) ||
-                    notEnabled().length > 0 ||
-                    refused()
-                  }
-                  onPress={props.form.submit}
-                >
-                  {props.form.save().kind === "saving"
-                    ? t("settings.saving")
-                    : t("settings.save")}
-                </Button>
-              </View>
-            </Card>
             <Text class="text-xs text-muted-foreground">{t("seats.footnote")}</Text>
 
             <If when={overrideTarget() !== null && getSeatConfig(settings().config, overrideTarget()!) !== null}>
@@ -1371,5 +1283,74 @@ export function SeatsSection(props: SeatsSectionProps) {
         )}
       </If>
     </View>
+  );
+}
+
+/** The foot of the seats area. It also says which seats use a runtime that is off, because that blocks every save. */
+export function SeatsSaveBar(props: { readonly form: SeatsSettingsForm }) {
+  const { base, draft, view } = props.form;
+  const readySettings = computed<SeatsSettingsV1 | null>(() => {
+    const v = view();
+    return v.kind === "ready" ? v.settings : null;
+  });
+  const changes = computed(() => {
+    const b = base();
+    const d = draft();
+    return b && d ? seatChanges(b, d) : 0;
+  });
+  const refused = computed(() => {
+    const s = readySettings();
+    const d = draft();
+    if (!s || !d) return false;
+    try {
+      decodeSeatsSettingsRequest({ expected_revision: s.config.revision, seats: d });
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  /** The runtimes that are off, each with the seats that still use it. */
+  const notEnabled = computed(() => {
+    const s = readySettings();
+    const d = draft();
+    if (!s || !d) return [];
+    return s.ranges.runtimes
+      .filter((entry) => !entry.enabled)
+      .map((entry) => ({
+        runtime: entry.id,
+        seats: allSeatIds(d).filter((id) => {
+          const cfg = getSeatConfig(d, id);
+          return cfg !== null && cfg.runtime === entry.id && seatRequiresEnabledHost(id, cfg);
+        }),
+      }))
+      .filter((entry) => entry.seats.length > 0);
+  });
+
+  const blocked = () => notEnabled().length > 0 || refused();
+
+  return (
+    <SettingsSaveBar
+      testID="save-seats-settings"
+      form={props.form}
+      summary={`${t("seats.savebar.target")} · ${t("seats.savebar.dirty", { count: changes() })}`}
+      isBlocked={blocked()}
+      blocked={
+        <If when={blocked()}>
+          <Alert testID="seats-save-blocked" variant="warning" live>
+            <AlertTitle>
+              {[
+                ...notEnabled().map(({ seats, runtime }) =>
+                  t("seats.savebar.notEnabled", {
+                    seats: seats.map((id) => seatText(id, "short")).join(t("seats.savebar.separator")),
+                    runtime: t(`seats.runtime.${runtime}`),
+                  }),
+                ),
+                ...(refused() ? [t("seats.savebar.refused")] : []),
+              ].join(" ")}
+            </AlertTitle>
+          </Alert>
+        </If>
+      }
+    />
   );
 }

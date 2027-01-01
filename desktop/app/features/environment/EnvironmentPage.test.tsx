@@ -132,15 +132,29 @@ describe("Environment page", () => {
     expect(app.texts()).toContain("posts:0");
   });
 
-  test("a runtime card keeps version and hooks apart, and tells an installed runtime without hooks from a missing one", async () => {
+  test("one list tells an installed runtime without hooks from a missing one, and an edit shows the save bar", async () => {
     const app = await openPage();
-    const texts = app.texts();
-    expect(texts[texts.indexOf(translate("en", "console.env.version")) + 1]).toBe("2.1.0");
-    expect(texts).toContain(translate("en", "console.env.host.attention"));
+    await app.press("id:environment-open-agents");
+    const row = (id: string) => app.texts(`id:env-runtime-${id}`).join(" ");
+    expect(row("claude")).toContain("2.1.0");
+    expect(row("claude")).toContain(translate("en", "console.env.host.attention"));
     // The probe found the Antigravity command, but nobody set it up for repo-harness.
-    expect(texts).toContain(translate("en", "console.env.host.unused"));
-    expect(texts).not.toContain(translate("en", "setup.host.notDetected"));
-    expect(texts).toContain(translate("en", "console.env.runtimesUnread"));
+    expect(row("antigravity")).toContain(translate("en", "console.env.host.unused"));
+    expect(row("antigravity")).toContain(translate("en", "console.env.hooks.none"));
+    expect(app.texts()).not.toContain(translate("en", "setup.host.notDetected"));
+    expect(app.texts()).toContain(translate("en", "console.env.runtimesUnread"));
+
+    const enable = `role:switch[${translate("en", "settings.enable", { runtime: "antigravity" })}]`;
+    expect(app.shows("id:save-agents-settings")).toBe(false);
+    await app.press(enable);
+    expect(app.accessibility("id:save-agents-settings")?.disabled).toBe(false);
+    await app.press("id:environment-open-overview");
+    expect(app.shows("id:environment-mark-agents")).toBe(true);
+    await app.press("id:environment-open-agents");
+    await app.press(enable);
+    expect(app.shows("id:save-agents-settings")).toBe(false);
+    expect(app.shows("id:environment-mark-agents")).toBe(false);
+
     await app.press("id:environment-open-hooks");
     expect(app.texts()).toContain(translate("en", "console.env.hooks.none"));
     expect(app.texts()).not.toContain(translate("en", "setup.host.notDetected"));
@@ -148,10 +162,11 @@ describe("Environment page", () => {
 
   test("values that no read gave say so, and the page offers no delete command", async () => {
     const app = await openPage();
-    // Seats and notifications.
-    expect(app.texts().filter((line) => line === translate("en", "console.env.notRead")).length).toBe(2);
     expect(app.texts()).toContain("rh worktrees list");
     expect(said(app)).not.toContain("rh worktrees clean");
+    await app.press("id:environment-open-notify");
+    expect(app.texts()).toContain(translate("en", "console.env.notRead"));
+    expect(app.shows("id:environment-mark-notify")).toBe(false);
   });
 
   test("the tool calls of an ended turn fold", async () => {

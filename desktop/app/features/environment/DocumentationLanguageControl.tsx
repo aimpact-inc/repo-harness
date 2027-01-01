@@ -1,4 +1,4 @@
-import { effect, signal, Text, View } from "nsh";
+import { effect, signal } from "nsh";
 import {
   DOCUMENTATION_LANGUAGES,
   fetchDocumentationLanguage,
@@ -6,6 +6,7 @@ import {
   type DocumentationLanguage,
 } from "../../api/reads";
 import { settingRefusalText } from "../../api/refusal-text";
+import { SettingRow } from "../../components/SettingRow";
 import { t, type OperatorMessageKey } from "../../i18n";
 import {
   Alert,
@@ -13,8 +14,6 @@ import {
   AlertTitle,
   Badge,
   Card,
-  CardHeader,
-  CardTitle,
   Tabs,
   TabsList,
   TabsTrigger,
@@ -23,8 +22,6 @@ import {
 export interface DocumentationLanguageControlProps {
   readonly origin: string | null;
   readonly repositoryId: string;
-  /** The repository's name, as the title bar's switch shows it. */
-  readonly repositoryLabel: string;
   readonly refreshTick: number;
   readonly initialLanguage?: DocumentationLanguage | null;
 }
@@ -89,13 +86,15 @@ export function DocumentationLanguageControl(props: DocumentationLanguageControl
 
   return (
     <Card testID="documentation-language-card" size="sm">
-      <CardHeader class="flex-row items-center justify-between gap-3">
-        <View class="flex-1 min-w-0">
-          <CardTitle>{t("language.docs.title")}</CardTitle>
-        </View>
-        <Badge variant="outline">{props.repositoryLabel}</Badge>
-      </CardHeader>
-      <View class="flex-row flex-wrap items-center gap-3">
+      <SettingRow
+        title={t("language.docs.title")}
+        hint={saveState() === "saving" ? t("language.saving") : saveState() === "saved" ? t("language.saved") : null}
+        mark={
+          <If when={loaded() && value() === null}>
+            <Badge variant="secondary">{t("language.option.unset")}</Badge>
+          </If>
+        }
+      >
         <Tabs
           value={value() ?? "follow-user"}
           onValueChange={(next) => {
@@ -109,18 +108,7 @@ export function DocumentationLanguageControl(props: DocumentationLanguageControl
             </Each>
           </TabsList>
         </Tabs>
-        <If when={loaded() && value() === null}>
-          <View>
-            <Badge variant="secondary">{t("language.option.unset")}</Badge>
-          </View>
-        </If>
-        <If when={saveState() === "saving"}>
-          <Text class="text-xs text-muted-foreground">{t("language.saving")}</Text>
-        </If>
-        <If when={saveState() === "saved"}>
-          <Text class="text-xs font-medium text-success-text">{t("language.saved")}</Text>
-        </If>
-      </View>
+      </SettingRow>
       <If when={failure()}>
         {(shown) => (
           <Alert variant="destructive" live>
