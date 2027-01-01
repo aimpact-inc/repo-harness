@@ -72,7 +72,8 @@ import { createOperatorQuestions } from './question-cards';
 import { createOperatorBbsHome, OPERATOR_HOME_BBS_PATH } from './bbs-home';
 import {
   createOperatorConversationRoute, OPERATOR_CONVERSATION_CLOSE_PATH, OPERATOR_CONVERSATION_FEEDBACK_ROUTE,
-  OPERATOR_CONVERSATION_FOCUS_ROUTE, OPERATOR_CONVERSATION_READ_PATH, OPERATOR_CONVERSATION_OBSERVE_PATH,
+  OPERATOR_CONVERSATION_FOCUS_ROUTE, OPERATOR_CONVERSATION_SHELL_END_ROUTE, OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE,
+  OPERATOR_CONVERSATION_READ_PATH, OPERATOR_CONVERSATION_OBSERVE_PATH,
 } from './conversation-route';
 import { OPERATOR_QUESTION_ANSWERS_ROUTE, OPERATOR_QUESTIONS_ROUTE } from '../../core/operator/questions';
 export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
@@ -106,6 +107,8 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'conversation_close', method: 'POST', pattern: OPERATOR_CONVERSATION_CLOSE_PATH, write: false }),
   Object.freeze({ id: 'conversation_feedback', method: 'POST', pattern: OPERATOR_CONVERSATION_FEEDBACK_ROUTE.source, write: true }),
   Object.freeze({ id: 'conversation_focus', method: 'POST', pattern: OPERATOR_CONVERSATION_FOCUS_ROUTE.source, write: true }),
+  Object.freeze({ id: 'conversation_shell_open', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_OPEN_ROUTE.source, write: true }),
+  Object.freeze({ id: 'conversation_shell_end', method: 'POST', pattern: OPERATOR_CONVERSATION_SHELL_END_ROUTE.source, write: true }),
   Object.freeze({ id: 'setup', method: 'GET', pattern: OPERATOR_SETUP_PATH, write: false }),
   Object.freeze({ id: 'project_tool_declarations', method: 'GET', pattern: PROJECT_TOOLS_ROUTE.source, write: false }),
   // The environment chat (G40): one OAR session that repairs the local agent environment with the served rh tools only.

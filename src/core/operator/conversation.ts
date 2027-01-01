@@ -15,11 +15,12 @@ import {
   type PublicFieldResult,
 } from './conversation-text';
 
-export const OPERATOR_CONVERSATION_PROTOCOL = 2 as const;
+export const OPERATOR_CONVERSATION_PROTOCOL = 3 as const;
 export const OPERATOR_CONVERSATION_KIND = 'operator_conversation' as const;
 
 export const CONVERSATION_MAX_BYTES = 1024 * 1024;
 export const CONVERSATION_MAX_WORKERS = 32;
+export const CONVERSATION_MAX_SHELLS = 32;
 export const CONVERSATION_MAX_MESSAGES = 200;
 export const CONVERSATION_MAX_PARTS = 64;
 export const CONVERSATION_MAX_TEXT_CHARS = 12_000;
@@ -133,6 +134,13 @@ export interface ConversationThreadV1 extends ConversationProjectionV1, MailboxT
   readonly availability: ConversationAvailabilityV1;
 }
 
+/** A shell that a person opened in Code. It has no agent, no messages and no state. */
+export interface ConversationShellV1 {
+  /** Stable for the life of the terminal. */
+  readonly thread_id: string;
+  readonly binding: string;
+}
+
 export interface OperatorConversationV1 {
   readonly protocol: typeof OPERATOR_CONVERSATION_PROTOCOL;
   readonly kind: typeof OPERATOR_CONVERSATION_KIND;
@@ -140,6 +148,8 @@ export interface OperatorConversationV1 {
   readonly repository_id: string;
   readonly orchestrator: ConversationThreadV1 | null;
   readonly workers: readonly ConversationThreadV1[];
+  /** In the order in which they were opened. */
+  readonly shells: readonly ConversationShellV1[];
 }
 
 /** The text is fixed: an error never quotes the refused payload. */
@@ -174,6 +184,13 @@ export function conversationReport(
  */
 export function conversationSeatRef(repositoryId: string, address: string): string {
   return `seat_${sha256Hex(JSON.stringify(['seat', repositoryId, address])).slice(0, 32)}`;
+}
+
+export function conversationShell(repositoryId: string, registration: string, address: string): ConversationShellV1 {
+  return {
+    thread_id: `thread_${sha256Hex(JSON.stringify(['shell', repositoryId, address])).slice(0, 32)}`,
+    binding: `binding_${sha256Hex(JSON.stringify(['shell', repositoryId, registration, address]))}`,
+  };
 }
 
 /** Opaque. `registration` is the service's revision of the repository registration. */
@@ -545,7 +562,7 @@ export function projectConversationMessages(
 
 /** Share the page between the threads, then prove the page with the wire decoder. */
 export function buildOperatorConversation(
-  input: Pick<OperatorConversationV1, 'repository_id' | 'orchestrator' | 'workers'>,
+  input: Pick<OperatorConversationV1, 'repository_id' | 'orchestrator' | 'workers' | 'shells'>,
 ): OperatorConversationV1 {
   return decodeOperatorConversation({
     protocol: OPERATOR_CONVERSATION_PROTOCOL,
@@ -553,6 +570,7 @@ export function buildOperatorConversation(
     repository_id: input.repository_id,
     orchestrator: input.orchestrator && fit(input.orchestrator, conversationThreadBytes('orchestrator', 0)),
     workers: input.workers.map(thread => fit(thread, conversationThreadBytes('worker', input.workers.length))),
+    shells: input.shells,
   });
 }
 
@@ -574,6 +592,7 @@ const toolName = (value: unknown) => publicText(d.match(value, TOOL_NAME, 'tool'
 const fileName = (value: unknown) => d.nullable(value, name => publicText(d.match(name, FILE_NAME, 'file'), 128));
 
 const threadId = (value: unknown) => d.match(value, MAILBOX_THREAD_REF_PATTERN, 'thread id');
+const bindingId = (value: unknown) => d.match(value, /^binding_[0-9a-f]{64}$/u, 'binding');
 const checkIssue = (value: unknown): void => {
   if (value !== null && d.count(value, 'issue') === 0) invalid();
 };
@@ -638,7 +657,7 @@ function checkThread(value: unknown, worker: boolean): {
   const thread = d.obj(value, [
     'thread_id', 'binding', 'seat_ref', 'issue', 'host', 'availability', 'messages', 'source_truncated', 'omitted_messages', 'activity', 'plan',
   ], 'thread');
-  const binding = d.match(thread.binding, /^binding_[0-9a-f]{64}$/u, 'binding');
+  const binding = bindingId(thread.binding);
   const seat_ref = d.nullable(thread.seat_ref, ref => d.match(ref, /^seat_[0-9a-f]{32}$/u, 'seat ref'));
   checkIssue(thread.issue);
   if (!worker && thread.issue !== null) invalid();
@@ -703,14 +722,18 @@ function checkThread(value: unknown, worker: boolean): {
 
 /** Refuse a page with any other field, identity, unfiltered text or size. */
 export function decodeOperatorConversation(value: unknown): OperatorConversationV1 {
-  const page = d.obj(value, ['protocol', 'kind', 'repository_id', 'orchestrator', 'workers'], 'conversation');
+  const page = d.obj(value, ['protocol', 'kind', 'repository_id', 'orchestrator', 'workers', 'shells'], 'conversation');
   if (page.protocol !== OPERATOR_CONVERSATION_PROTOCOL || page.kind !== OPERATOR_CONVERSATION_KIND) invalid();
   d.match(page.repository_id, REPOSITORY_ID, 'repository');
   if (bytesOf(page) > CONVERSATION_MAX_BYTES) invalid();
   const threads = list(page.workers, CONVERSATION_MAX_WORKERS).map(thread => checkThread(thread, true));
   if (page.orchestrator !== null) threads.push(checkThread(page.orchestrator, false));
-  const ids = threads.map(thread => thread.thread_id);
-  const bindings = threads.map(thread => thread.binding);
+  const shells = list(page.shells, CONVERSATION_MAX_SHELLS).map(value => {
+    const shell = d.obj(value, ['thread_id', 'binding'], 'shell');
+    return { thread_id: threadId(shell.thread_id), binding: bindingId(shell.binding) };
+  });
+  const ids = [...threads, ...shells].map(thread => thread.thread_id);
+  const bindings = [...threads, ...shells].map(thread => thread.binding);
   const seats = threads.flatMap(thread => thread.seat_ref === null ? [] : [thread.seat_ref]);
   if (new Set(ids).size !== ids.length || new Set(bindings).size !== bindings.length || new Set(seats).size !== seats.length) invalid();
   return value as OperatorConversationV1;

@@ -61,7 +61,7 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 - Footer quota (`app/shell/QuotaMeter.tsx`): the percentage left of this week for Claude Code, Codex and Antigravity, each after its one-color mark (`app/components/AgentMark.tsx`). Tight is `warning-text` and exhausted is `danger-text`, and the tooltip says the state in words. `–` means no reading. A press opens the quota area of `Environment`. The sidebar has no status line and no version: `Home` and `Environment` name a problem and its repair.
 - `Conversation` page. The sidebar label is `Conversation` in English and `对话` in Chinese. The `#chat` route is only for this view, and it replaces the `Pages` entry in the rail. A deliberate click on `Conversation` opens the conversation of the selected registered repository. A board room can open the conversation for its registered repository. A restored or typed `#chat` location by itself does not obtain a grant. The view offers a connect action where needed. When deregistration changes the selection implicitly, the old view closes and no different repository opens automatically.
 - `Open Pages` button. The `Open Pages` button in `Conversation` opens the existing `#pages` route. Existing `#pages/<name>` links remain valid.
-- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it. The sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line. Then comes the breadcrumb, aligned with the page's left edge while the rail is expanded: the repository switch and the page name. In Code the open terminals take the place of the breadcrumb, because its sidebar lists the repositories and marks the shown one. At the right are the pane arrangement (Code only), the `Bot` / `Code` switch and `Refresh`, an icon button with a tooltip.
+- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it. The sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line. Then comes the breadcrumb, aligned with the page's left edge while the rail is expanded: the repository switch and the page name. In Code the open terminals take the place of the breadcrumb, because its sidebar lists the repositories and marks the shown one. `+` (`app/shell/NewTerminal.tsx`) stands after the tabs and stays in view while they scroll. At the right are the pane arrangement (Code only), the `Bot` / `Code` switch and `Refresh`, an icon button with a tooltip.
 - Radii: `3px` (`xs`, micro tags), `5px` (`sm`, buttons/inputs), `8px` (`md`, nav rows/banners), `12px` (`lg`, cards/dialogs), `18px` (`xl`, hero containers), `full` (status dots/pills).
 
 ## 4. Components (`app/ui/`)
@@ -322,6 +322,13 @@ terminal of the shown repository. With more than one pane, each pane has a
 `36pt` header with the terminal it shows, a zoom button and a menu with the
 actions of the pane; drag the header to move the terminal. A right click on a
 tab, header, terminal or chat opens the same actions. The terminal stands `8pt` from the edges.
+
+`+` opens a shell in the checkout of the shown repository, also when no agent
+runs there. It shows only for a repository with write access. The shell opens as
+a tab beside the terminal that has the keyboard, takes the keyboard, and has a
+terminal icon and a number in place of the agent tile and the issue. It is no
+task, so the sidebar does not list it. Its menu has `End terminal` in place of
+`Close pane`. A change of the terminals keeps the arrangement of the user.
 
 One terminal has the keyboard, and every mark shows the same one: its tab and its
 row in the chat list are selected, and its pane header has the accent line. A press on a chat, a tab, an

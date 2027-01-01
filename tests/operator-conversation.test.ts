@@ -28,7 +28,7 @@ const thread = (projection: ConversationProjectionV1, id = 'orchestrator', sourc
   host: 'claude', availability: { state: 'available', source }, ...projection,
 });
 const page = (orchestrator: ConversationThreadV1 | null, workers: readonly ConversationThreadV1[] = []) =>
-  buildOperatorConversation({ repository_id: REPOSITORY, orchestrator, workers });
+  buildOperatorConversation({ repository_id: REPOSITORY, orchestrator, workers, shells: [] });
 
 /** A 1x1 PNG with an extra text chunk before its pixels. The projector reads the chunk layout, not the checksums. */
 const chunk = (type: string, body: string) => `${String.fromCharCode(0, 0, 0, body.length)}${type}${body}\0\0\0\0`;

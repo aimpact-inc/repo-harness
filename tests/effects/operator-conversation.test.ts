@@ -20,7 +20,7 @@ import { createOperatorConversationRoute } from '../../src/effects/operator/conv
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { OPERATOR_WRITE_BODY_MAX_BYTES, OPERATOR_WRITE_TOKEN_HEADER } from '../../src/effects/operator/write-channel';
 import * as herdr from '../../src/effects/terminal/herdr-core';
-import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
+import { codeShellLabels, RH_LABEL, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 
 const repo = 'repo_aa00112233445566';
 const other = 'repo_bb00112233445566';
@@ -66,6 +66,8 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
     targets: [target], keyReads: 0, sessions: 0, terminalReads: 0, grantTtlMs: 60_000,
     async roster(): Promise<MailboxAssignmentTarget[]> { return this.targets; },
     calls: [] as { key: string; request: Readonly<Record<string, unknown>> }[],
+    /** The live shells of hc, with the labels and the directory of each. */
+    shells: new Map<string, { labels: HcLabels; cwd: string }>(),
     focus: [] as (readonly string[])[],
     /** Newest first, as the service returns them. */
     reports: [] as { message_id: string; thread_id: string; created_at: string }[],
@@ -104,12 +106,26 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
     },
     terminal: async address => {
       state.terminalReads++;
+      const shell = state.shells.get(address);
+      if (shell) {
+        return { address, name: null, state: 'live', labels: shell.labels, turn: 0, pid: 70, reason: null, status: null,
+          foreground: { pid: 70, name: 'zsh', argv: ['/bin/zsh'], cwd: shell.cwd } };
+      }
       return { address, name: null, state: 'live', labels: {
         [RH_LABEL.seat]: 'orchestrator', [RH_LABEL.repository]: target.seat.repository_id,
       }, turn: 1, pid: 22, foreground: { pid: 22, name: 'claude', argv: ['claude'], cwd: root },
       reason: null, status: { state: 'working', app: 'claude-code' } };
     },
     app: args => { state.focus.push(args); return { terminal: target.hc_address }; },
+    listShells: async labels => [...state.shells].filter(([, shell]) => Object.entries(labels).every(([k, v]) => shell.labels[k] === v))
+      .map(([address]) => ({ address, name: null, state: 'live' as const, agent: 'zsh' })),
+    openShell: async input => {
+      const address = `t${90 + state.shells.size}`;
+      state.shells.set(address, input);
+      return { address, name: null, state: 'live' };
+    },
+    // hc removes a shell when it ends, and its kill then finds no terminal.
+    endShell: async address => { state.shells.delete(address); throw new herdr.HerdrCoreError('hc', 'failed', 3, 'not_found'); },
   };
   const route = createOperatorConversationRoute({ env, token, ports, max_concurrency: maxConcurrency, timeout_ms: timeoutMs });
   cleanup.push(async () => { await route.close(); rmSync(home, { recursive: true, force: true }); });
@@ -1003,4 +1019,45 @@ test('interactive approval requires the displayed instance and ends on access do
   expect((await post('observe', { ...input, proof: { ...input.proof, created_ms: 46 } })).status).toBe(409);
   state.registration = { ...state.registration!, writable: false };
   expect((await post('observe', input)).status).toBe(403);
+});
+
+test('a shell opens in the checkout of a writable project without an agent, runs any program and ends on request', async () => {
+  const { state, ports, post, audit } = fixture();
+  state.targets = [];
+  const open = () => post('shell-open', { ...selected, request_id: randomUUID() });
+  expect((await open()).status).toBe(403);
+  await post('read', openRead);
+  expect((await open()).data.error.code).toBe('repository_read_only');
+  expect(state.shells.size).toBe(0);
+  await post('close');
+
+  state.registration = { ...state.registration!, writable: true };
+  // The shell of another checkout.
+  state.shells.set('t80', { labels: codeShellLabels(other), cwd: '/' });
+  await post('read', openRead);
+  const opened = await open();
+  expect(opened.data).toEqual({ status: 'opened', thread_id: expect.stringMatching(/^thread_[0-9a-f]{32}$/u) });
+  const address = [...state.shells.keys()].at(-1)!;
+  expect(state.shells.get(address)).toEqual({ labels: codeShellLabels(repo), cwd: state.registration!.root });
+  const reply = await post('read', refreshRead);
+  const { shells } = decodeOperatorConversation(reply.data);
+  expect(shells.map(shell => shell.thread_id)).toEqual([opened.data.thread_id]);
+  expect(reply.content).not.toContain(address);
+
+  const request = { ...selected, ...shells[0]!, interactive: true };
+  expect((await post('observe', { ...request, proof: null })).data).toEqual({ address });
+  const terminal = await ports.terminal(address, {});
+  const renew = (change = {}) => post('observe', { ...request, proof: { core: 'a', created_ms: 5, terminal: { ...terminal, ...change } } });
+  expect((await renew()).data).toEqual({ expires_at: expect.any(Number), interactive: true });
+  // A command in the foreground does not end the view. Another process or other labels do.
+  expect((await renew({ foreground: { pid: 99, name: 'vim', argv: ['vim'], cwd: '/' } })).status).toBe(200);
+  expect((await renew({ pid: 71 })).status).toBe(409);
+  expect((await renew({ labels: codeShellLabels(other) })).status).toBe(409);
+
+  const end = { ...selected, binding: shells[0]!.binding };
+  expect((await post('shell-end', { ...end, binding: 'binding_' + '1'.repeat(64), request_id: randomUUID() })).status).toBe(409);
+  expect((await post('shell-end', { ...end, request_id: randomUUID() })).data).toEqual({ status: 'ended' });
+  expect([...state.shells.keys()]).toEqual(['t80']);
+  expect(decodeOperatorConversation((await post('read', refreshRead)).data).shells).toEqual([]);
+  expect(JSON.stringify(audit())).not.toContain(address);
 });

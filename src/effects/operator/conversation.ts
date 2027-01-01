@@ -6,8 +6,8 @@ import { canonicalize } from '../../core/evidence/canonical-json';
 import { decodeReaders } from '../../core/evidence/decode-readers';
 import { isRecord } from '../../core/evidence/is-record';
 import {
-  buildOperatorConversation, CONVERSATION_MAX_WORKERS, conversationBinding, conversationReport, conversationSeatRef,
-  conversationThreadBytes, projectConversationMessages, type ConversationReportRecord, type ConversationThreadV1,
+  buildOperatorConversation, CONVERSATION_MAX_SHELLS, CONVERSATION_MAX_WORKERS, conversationBinding, conversationReport, conversationSeatRef,
+  conversationShell, conversationThreadBytes, projectConversationMessages, type ConversationReportRecord, type ConversationThreadV1,
   type OperatorConversationV1,
 } from '../../core/operator/conversation';
 import { mailboxClientRequestAsync } from '../board/mailbox-client';
@@ -15,8 +15,8 @@ import type { MailboxAssignmentTarget } from '../board/mailbox-store';
 import { isSeatContext, readSupervisorKey } from '../board/supervisor-start';
 import { requireHome } from '../repo-harness-home';
 import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable } from '../repo-registry';
-import { decodeLocalTerminal, hcGetAsync, invokeHerdrApp } from '../terminal/herdr-core';
-import { isHcAddress } from '../terminal/herdr-labels';
+import { decodeLocalTerminal, HerdrCoreError, hcGetAsync, hcKillAsync, hcListAsync, hcOpenShellAsync, invokeHerdrApp, type HcTerminal } from '../terminal/herdr-core';
+import { codeShellLabels, isHcAddress } from '../terminal/herdr-labels';
 import { CONVERSATION_SESSION_READS, isConversationCheckout, readConversationSession } from './conversation-session';
 import { OperatorWriteRefusal } from './write-run';
 
@@ -29,6 +29,8 @@ const feedbackNotAllowed = () => new OperatorWriteRefusal(403, 'conversation_fee
 const workerPaneUnavailable = () => new OperatorWriteRefusal(409, 'conversation_pane_unavailable',
   'This worker window cannot be confirmed. It may have closed or belong to another task.',
   'Check the current worker threads.');
+const shellUnavailable = () => new OperatorWriteRefusal(409, 'conversation_shell_unavailable',
+  'This shell is not open in this project.', 'Check the open terminals.');
 const unavailable = () => new OperatorWriteRefusal(503, 'conversation_unavailable',
   'The conversation is unavailable.', 'Check the local Supervisor and the registered repository.');
 const d = decodeReaders(() => { throw unavailable(); });
@@ -53,11 +55,15 @@ export interface ConversationPorts {
   readonly readSession: typeof readConversationSession;
   readonly terminal: typeof hcGetAsync;
   readonly app: typeof invokeHerdrApp;
+  readonly listShells: typeof hcListAsync;
+  readonly openShell: typeof hcOpenShellAsync;
+  readonly endShell: typeof hcKillAsync;
 }
 
 const local: ConversationPorts = {
   registration, supervisorKey: readSupervisorKey, request: mailboxClientRequestAsync,
   readSession: readConversationSession, terminal: hcGetAsync, app: invokeHerdrApp,
+  listShells: hcListAsync, openShell: hcOpenShellAsync, endShell: hcKillAsync,
 };
 
 interface Grant {
@@ -86,6 +92,8 @@ interface View {
   pinnedLiterals?: readonly string[];
   displayed?: ReadonlyMap<string, Target>;
   observed?: Map<string, string>;
+  /** The address of each shell on the page, by binding. */
+  shells?: ReadonlyMap<string, string>;
 }
 
 type Target = MailboxAssignmentTarget & {
@@ -227,6 +235,7 @@ export function createOperatorConversation(options: {
     current = undefined;
     clearTimeout(view.expiry);
     view.displayed = undefined;
+    view.shells = undefined;
     view.targets = undefined;
     view.pinnedLiterals = undefined;
     view.controller.abort();
@@ -304,6 +313,26 @@ export function createOperatorConversation(options: {
     return decodeReports(response.result, view.id);
   }
 
+  const shellRegistration = (view: View) => canonicalize([view.registration.generation, view.nonce]);
+
+  /** The live shells of this checkout. A failed read keeps the last list: each view of a shell proves its terminal again. */
+  async function readShells(view: View): Promise<ReadonlyMap<string, string>> {
+    let addresses: string[];
+    try {
+      addresses = (await ports.listShells(codeShellLabels(view.id), herdr(view))).filter(row => row.state === 'live').map(row => row.address);
+    } catch {
+      return view.shells ?? new Map();
+    }
+    // hc counts its addresses up, so the order is the order of opening.
+    addresses.sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+    return new Map(addresses.slice(0, CONVERSATION_MAX_SHELLS)
+      .map(address => [conversationShell(view.id, shellRegistration(view), address).binding, address]));
+  }
+
+  const isShell = (view: View, address: string, terminal: HcTerminal): boolean =>
+    terminal.address === address && terminal.state === 'live'
+    && Object.entries(codeShellLabels(view.id)).every(([label, value]) => terminal.labels[label] === value);
+
   async function project(view: View, signal: AbortSignal): Promise<OperatorConversationV1> {
     const grant = view.grant ?? await acquire(view);
     const targets = await roster(view, grant);
@@ -361,8 +390,10 @@ export function createOperatorConversation(options: {
     const liveWorkers = targets
       .map((entry, i) => ({ entry, thread: threads[i]! }))
       .filter(({ entry }, i) => i !== index && isLive(entry));
+    const shells = await readShells(view);
     const result = buildOperatorConversation({
       repository_id: view.id,
+      shells: [...shells.values()].map(address => conversationShell(view.id, shellRegistration(view), address)),
       orchestrator: proven && recipient !== undefined && isLive(recipient) ? threads[index]! : null,
       workers: liveWorkers.map(({ thread }) => thread),
     });
@@ -371,6 +402,7 @@ export function createOperatorConversation(options: {
     for (const { entry, thread } of liveWorkers) displayed.set(thread.binding, entry);
     check(view);
     view.displayed = displayed;
+    view.shells = shells;
     return result;
   }
 
@@ -415,6 +447,8 @@ export function createOperatorConversation(options: {
   async function observe(id: string, thread: string, binding: string, interactive: boolean, proof: unknown, signal: AbortSignal) {
     const view = current;
     const grant = view?.grant;
+    const shell = view?.shells?.get(binding);
+    if (view && view.id === id && grant && shell !== undefined) return observeShell(view, grant, shell, thread, binding, interactive, proof, signal);
     const target = view?.displayed?.get(binding);
     if (!view || view.id !== id || !grant || !target || (interactive && !view.registration.writable)
       || mailboxThreadRef(id, target.seat.thread_id).thread_id !== thread) throw noAccess();
@@ -442,6 +476,64 @@ export function createOperatorConversation(options: {
     check(view);
     (view.observed ??= new Map()).set(binding, identity);
     return { expires_at: grant.expires_at, interactive };
+  }
+
+  /** A shell has no seat. Its labels and its own process prove it: the foreground changes with each command. */
+  function observeShell(view: View, grant: Grant, address: string, thread: string, binding: string, interactive: boolean, proof: unknown, signal: AbortSignal) {
+    check(view);
+    if ((interactive && !view.registration.writable) || conversationShell(view.id, shellRegistration(view), address).thread_id !== thread) throw noAccess();
+    if (proof === null) return { address };
+    const row = d.obj(proof, ['core', 'created_ms', 'terminal'], 'observation');
+    const core = d.match(row.core, /^\S+$/u, 'core');
+    const created = d.count(row.created_ms, 'created');
+    const terminal = decodeLocalTerminal(row.terminal);
+    if (!created || !terminal.pid || !isShell(view, address, terminal)) throw shellUnavailable();
+    const identity = canonicalize([core, address, created, terminal.pid]);
+    const pinned = view.observed?.get(binding);
+    if (signal.aborted || (pinned && pinned !== identity)) throw shellUnavailable();
+    (view.observed ??= new Map()).set(binding, identity);
+    return { expires_at: grant.expires_at, interactive };
+  }
+
+  function writableView(id: string): View {
+    const view = current;
+    if (!view || view.id !== id || !view.grant) throw noAccess();
+    check(view);
+    if (!view.registration.writable) {
+      throw new OperatorWriteRefusal(403, 'repository_read_only', 'This project is read only.', 'Allow writes for the project, then try again.');
+    }
+    return view;
+  }
+
+  /** Once submitted, the end of the view must not stop `hc`: a shell could then run that nobody was told about. */
+  const submitted = (view: View) => ({ ...herdr(view), signal: undefined });
+
+  function prepareShellOpen(id: string): () => Promise<{ readonly thread_id: string }> {
+    const view = writableView(id);
+    return () => track((async () => {
+      check(view);
+      if ((view.shells?.size ?? 0) >= CONVERSATION_MAX_SHELLS) {
+        throw new OperatorWriteRefusal(409, 'conversation_shell_limit', `A project can have ${CONVERSATION_MAX_SHELLS} shells.`, 'End a shell, then try again.');
+      }
+      const { address } = await ports.openShell({ labels: codeShellLabels(id), cwd: view.registration.root }, submitted(view));
+      return { thread_id: conversationShell(id, shellRegistration(view), address).thread_id };
+    })());
+  }
+
+  function prepareShellEnd(id: string, binding: string): () => Promise<void> {
+    const view = writableView(id);
+    const address = view.shells?.get(binding);
+    if (address === undefined) throw shellUnavailable();
+    return () => track((async () => {
+      check(view);
+      let terminal: HcTerminal;
+      try { terminal = await ports.terminal(address, herdr(view)); }
+      catch { throw shellUnavailable(); }
+      if (!isShell(view, address, terminal)) throw shellUnavailable();
+      // hc removes this terminal as soon as it ends, so a kill that worked can answer that the terminal is not there.
+      try { await ports.endShell(address, submitted(view)); }
+      catch (error) { if (!(error instanceof HerdrCoreError && error.kind === 'not_found')) throw error; }
+    })());
   }
 
   function prepare(id: string, binding: string, body?: string): () => Promise<void> {
@@ -519,7 +611,7 @@ export function createOperatorConversation(options: {
 
   return {
     read: (id: string, mode: ReadMode, signal: AbortSignal) => track(read(id, mode, signal)),
-    prepare,
+    prepare, prepareShellOpen, prepareShellEnd,
     observe: (...args: Parameters<typeof observe>) => track(observe(...args)),
     dismiss: async (id: string) => {
       if (current && current.id !== id) throw noAccess();
