@@ -77,6 +77,8 @@ export interface ObservationLoopOptions<T, F extends string> {
    * gap that the last cycle lengthened on purpose, such as a low upstream budget.
    */
   readonly wakeable_gap?: (gap_ms: number) => boolean;
+  /** Coalesce wake requests received inside a cycle into one following cycle. */
+  readonly trailing_wake?: boolean;
   readonly clock?: ObservationClock;
 }
 
@@ -104,6 +106,7 @@ export function startObservationLoop<T, F extends string>(options: ObservationLo
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timer_gap_ms = 0;
   let inflight: Promise<void> | null = null;
+  let trailingWake = false;
 
   const observed = (value: T, at?: string): ObservationState<T, F> => ({ state: 'observed', value, observed_at: at ?? clock.now().toISOString() });
   const settle = (result: ObservationKeepResult<T, F>): ObservationState<T, F> =>
@@ -133,6 +136,12 @@ export function startObservationLoop<T, F extends string>(options: ObservationLo
       inflight = null;
       if (closed) return;
       timer_gap_ms = gap();
+      const wake = trailingWake;
+      trailingWake = false;
+      if (wake && (options.wakeable_gap === undefined || options.wakeable_gap(timer_gap_ms))) {
+        void cycle();
+        return;
+      }
       timer = setTimer(() => { timer = undefined; void cycle(); }, timer_gap_ms);
       timer.unref?.();
     });
@@ -148,7 +157,11 @@ export function startObservationLoop<T, F extends string>(options: ObservationLo
     settled: () => inflight ?? Promise.resolve(),
     wake: () => {
       // A cycle in flight starts the next one after it settles; a lengthened gap stays.
-      if (closed || timer === undefined) return;
+      if (closed) return;
+      if (timer === undefined) {
+        if (options.trailing_wake && inflight !== null) trailingWake = true;
+        return;
+      }
       if (options.wakeable_gap !== undefined && !options.wakeable_gap(timer_gap_ms)) return;
       clearTimer(timer);
       timer = undefined;

@@ -512,6 +512,56 @@ test('board facts: a removal answers the routes before the retired child has dra
   } finally { open(); await server.close(); rmSync(home, { recursive: true, force: true }); }
 });
 
+test('a confirmed registration during registry retirement is pending until one trailing authoritative read', async () => {
+  const f = fixture();
+  const retirement = Promise.withResolvers<string | null>();
+  let repositories: ReturnType<BoardObserverPorts['repositories']> = [{ id: 'repo-a', path: '/old' }];
+  let registryReads = 0;
+  const identified: string[] = [];
+  const subscribed: string[] = [];
+  f.ports.repositories = () => { registryReads++; return repositories; };
+  f.ports.identify = async repository => {
+    identified.push(repository.path);
+    return repository.id === 'repo-a' ? retirement.promise : '222';
+  };
+  f.ports.subscribe = labels => {
+    subscribed.push(labels[RH_LABEL.repository]!);
+    const done = Promise.withResolvers<void>();
+    return { done: done.promise, close: done.resolve };
+  };
+  const observer = startBoardObserver({ ports: f.ports, clock: f.clock });
+  const absent = { state: 'unavailable', reason: 'repository_not_found' } as const;
+  try {
+    await f.tick(0);
+    expect(identified).toEqual(['/old']);
+    repositories = [];
+    await f.tick(30_000);
+    expect(registryReads).toBe(2);
+    expect(observer.seats('repo-a')).toEqual(absent);
+    repositories = [{ id: 'repo-b', path: '/new' }];
+    observer.registered('repo-b');
+    observer.registered('repo-b');
+    observer.registered('repo-gone'); // Removed again before the next observation.
+    expect(observer.seats('repo-b')).toEqual({ state: 'pending' });
+    expect(observer.parents('repo-b')).toEqual({ state: 'pending' });
+    expect(observer.board('repo-b', 1474)).toEqual({ state: 'pending' });
+    expect(observer.seats('repo-gone')).toEqual({ state: 'pending' });
+    expect(observer.seats('repo-other')).toEqual(absent);
+    expect(identified).toEqual(['/old']);
+    expect(registryReads).toBe(2);
+    retirement.resolve('111');
+    await f.tick(0);
+    expect(registryReads).toBe(3);
+    expect(identified).toEqual(['/old', '/new']);
+    expect(subscribed).toEqual(['222']);
+    expect(observer.seats('repo-a')).toEqual(absent);
+    expect(observer.seats('repo-gone')).toEqual(absent);
+    expect(observer.seats('repo-b')).toEqual({ state: 'pending' });
+    await f.tick(1);
+    expect(registryReads).toBe(3);
+  } finally { retirement.resolve(null); await observer.close(); }
+});
+
 test('board facts: a failed registry read drops the documents of a repository that returns inside the long gap', async () => {
   const f = fixture();
   const home = mkdtempSync(join(tmpdir(), 'board-registry-failed-'));
