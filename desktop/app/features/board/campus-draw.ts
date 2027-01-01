@@ -4,7 +4,7 @@ import { FACTORY_ART, FACTORY_PALETTE, type FactoryArtName } from "../../theme/f
 import { campusLayout, type Point, type Station } from "./campus-layout";
 import { stationOf, type CampusRepo } from "./campus-model";
 import { drawRocket, FLIGHT_MS } from "./MergeRocket";
-import { AGENTS } from "./factory-agents";
+import { AGENTS, platformName } from "./factory-agents";
 
 export type CampusHit = Point & { radius: number; id: string; pr?: number };
 type Frame = {
@@ -251,7 +251,7 @@ export function drawCampus(cx: CanvasRenderingContext2D, width: number, height: 
       hit(px, py - (solo ? 16 : 8), solo ? 29 : 18, repo.id, card.pull_request);
     });
     plate(
-      (name === "cat" ? "Antigravity" : (agent?.name ?? labels.other)) + (jobs.length ? " · " + jobs.length : ""),
+      (agent ? platformName(agent) : labels.other) + (jobs.length ? " · " + jobs.length : ""),
       x,
       y + r + 6,
       jobs.length ? c.paper : c.steel,
