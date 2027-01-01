@@ -25,7 +25,7 @@ import {
   type EnvironmentChatViewV1,
 } from '../../core/operator/environment-chat';
 import { publishFileByRename } from '../atomic-append';
-import { environmentChatTools, pendingSeatTiersTurn, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from './environment-chat-tools';
+import { environmentChatTools, pendingSeatTiersTurn, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger, type SeatTiersProposalIdentity } from './environment-chat-tools';
 import { serveHostTools } from './host-tools';
 import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 import { operatorStateDir } from './write-audit';
@@ -89,6 +89,7 @@ interface TurnEntry {
   reply: string;
   readonly tools: EnvironmentChatToolV1[];
   recheck: EnvironmentChatTurnV1['recheck'];
+  consumedSeatTiersProposal?: SeatTiersProposalIdentity;
   readonly controller: AbortController;
 }
 
@@ -201,7 +202,8 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
   const ledgerOf = (entry: SessionEntry) => (): EnvironmentChatTurnLedger | null => {
     const turn = entry.active;
     if (turn === null) return null;
-    return { turn_id: turn.turn_id, action_id: turn.action_id, record: (tool) => { if (entry.active === turn) turn.tools.push(tool); } };
+    return { turn_id: turn.turn_id, action_id: turn.action_id, record: (tool) => { if (entry.active === turn) turn.tools.push(tool); },
+      consumeSeatTiersProposal: proposal => { if (entry.active === turn) turn.consumedSeatTiersProposal = proposal; } };
   };
 
   /** Closes the oldest idle live session when the live cap is full. It stays resumable from disk. */
@@ -286,7 +288,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
       const entry: SessionEntry = {
         session_id: sessionId, runtime: record.runtime, model: record.model, directory,
         turns: view.turns.map(turn => ({ ...turn, tools: [...turn.tools], controller: new AbortController(),
-          recheck: turn.recheck?.state === 'running' ? { action_id: turn.recheck.action_id, state: 'unavailable' } : turn.recheck })),
+          recheck: turn.recheck?.state === 'running' ? { action_id: turn.recheck.action_id, state: 'unavailable', collected_at: null } : turn.recheck })),
         native: null, served: null, active: null, opening: false, last_used: Date.now(),
       };
       sessions.set(sessionId, entry);
@@ -305,19 +307,19 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
   };
 
   const recheck = async (entry: SessionEntry, turn: TurnEntry, actionId: string) => {
-    turn.recheck = { action_id: actionId, state: 'running' };
+    turn.recheck = { action_id: actionId, state: 'running', collected_at: null };
     persistTurns(entry);
     const read = await options.tools.check(closing.signal).catch(() => ({ ok: false as const }));
     // A recheck that could not run is `unavailable`, never `passed`.
-    turn.recheck = { action_id: actionId, state: environmentRecheckState(actionId, read.ok ? read.snapshot : null) };
+    const snapshot = read.ok ? read.snapshot : null;
+    const state = environmentRecheckState(actionId, snapshot);
+    turn.recheck = { action_id: actionId, state, collected_at: snapshot?.status === 'ready' ? snapshot.collected_at : null };
     persistTurns(entry);
     options.refresh_setup?.();
   };
 
   /** The model gets the text the user sent; the view keeps only its public form. */
   const runTurn = async (entry: SessionEntry, turn: TurnEntry, native: ClaudeSession, text: string) => {
-    // An apply in a later typed turn can only consume the previously previewed table.
-    const priorSeatTierPreview = turn.action_id === null ? pendingSeatTiersTurn(entry.directory) : null;
     const run = await native.prompt(text, {
       inputId: turn.turn_id,
       timeoutMs: options.turn_timeout_ms ?? ENVIRONMENT_CHAT_TURN_TIMEOUT_MS,
@@ -339,7 +341,14 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     // is checked even after an abort, because it may have changed the environment.
     if (turn.action_id !== null && attempted) await recheck(entry, turn, turn.action_id);
     else if (turn.action_id === null && turn.tools.some(tool => tool.name === 'apply_seat_tiers' && (tool.state === 'ok' || tool.state === 'failed'))) {
-      const requested = entry.turns.find(candidate => candidate.turn_id === priorSeatTierPreview && candidate.action_id === ENVIRONMENT_SEAT_TIERS_ACTION);
+      const consumed = turn.consumedSeatTiersProposal;
+      const previewIndex = entry.turns.findIndex(candidate => candidate.turn_id === consumed?.turn_id && isEnvironmentSeatTiersPreview(candidate));
+      // Old proposals may only identify a repair directly attached to their own preview.
+      const repairId = consumed?.repair_turn_id === undefined ? consumed?.turn_id : consumed.repair_turn_id;
+      const requested = previewIndex >= 0 && repairId !== null && repairId !== undefined
+        ? entry.turns.slice(0, previewIndex + 1).find(candidate => candidate.turn_id === repairId
+          && candidate.action_id === ENVIRONMENT_SEAT_TIERS_ACTION && candidate.recheck === null && isEnvironmentSeatTiersPreview(candidate))
+        : undefined;
       if (requested !== undefined) await recheck(entry, requested, ENVIRONMENT_SEAT_TIERS_ACTION);
       else options.refresh_setup?.();
     } else if (turn.tools.some(tool => tool.state === 'ok' && (tool.category === 'write' || tool.category === 'repair'))) options.refresh_setup?.();

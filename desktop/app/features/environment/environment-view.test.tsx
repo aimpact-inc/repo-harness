@@ -1,9 +1,10 @@
+import { environmentFixedChecks } from "@rh/core/operator/environment-chat";
 import { describe, expect, test } from "nsh/test";
 import type { SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupCheck, SetupHostFacts } from "@rh/core/setup/types";
 import { translate } from "../../i18n";
-import { createFixedChecks, environmentHeadline, extraRows, hostState, seatRows } from "./environment-view";
+import { environmentHeadline, extraRows, hostState, seatRows } from "./environment-view";
 
 const NONE: ReadonlySet<string> = new Set();
 const check = (id: string, status: SetupCheck["status"]): SetupCheck => ({ id, status, title: id, detail: "", command: null });
@@ -20,13 +21,14 @@ describe("Environment overview values", () => {
       .toBe(translate("en", "console.env.toFix", { fix: 1 }));
   });
 
-  test("a passed recheck counts only for the snapshot it corrects", () => {
-    const fixed = createFixedChecks();
-    const passed = new Map([["a", "passed"]] as const);
-    expect([...fixed(passed, "10:00")]).toEqual(["a"]);
-    expect([...fixed(passed, "10:10")]).toEqual([]);
-    fixed(new Map([["a", "running"]] as const), "10:10");
-    expect([...fixed(passed, "10:10")]).toEqual(["a"]);
+  test("a passed recheck counts only when newer than the displayed failure", () => {
+    const at=(minutes:number)=>new Date(Date.UTC(2026,11,10,10,minutes)).toISOString();
+    const passed=(collected_at:string|null)=>new Map([["a",{action_id:"a",state:"passed" as const,collected_at}]]);
+    expect([...environmentFixedChecks(passed(at(5)),at(0))]).toEqual(["a"]);
+    expect([...environmentFixedChecks(passed(at(5)),at(10))]).toEqual([]);
+    expect([...environmentFixedChecks(passed(at(15)),at(10))]).toEqual(["a"]);
+    expect([...environmentFixedChecks(passed(null),at(0))]).toEqual([]);
+    expect([...environmentFixedChecks(passed(at(10)),at(10))]).toEqual([]);
   });
 
   test("a host without a check is unknown, not ready", () => {

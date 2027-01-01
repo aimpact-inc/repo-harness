@@ -16,6 +16,7 @@ import {
   ENVIRONMENT_DOC_ZONES,
   environmentChatClaudeLaunchArgs,
   environmentRecheckState,
+  environmentFixedChecks,
   environmentRepairPlan,
   environmentRepairPrefill,
   mergeEnvironmentDocKeys,
@@ -58,12 +59,12 @@ const REPAIR: SetupCheck = { id: 'status.adapter.claude', status: 'needs_agent',
 const INIT: SetupCheck = { id: 'doctor.repo-init', status: 'needs_agent', title: 'Repository adapter', detail: 'missing', command: 'rh init --repo example' };
 const WARN: SetupCheck = { id: 'doctor.skill-projection', status: 'warn', title: 'Skill projection', detail: 'drift', command: null };
 
-function snapshot(checks: readonly SetupCheck[]): SetupSnapshotV2 {
+function snapshot(checks: readonly SetupCheck[], collectedAt = '2026-12-10T00:00:00.000Z'): SetupSnapshotV2 {
   const hosts = ['claude', 'codex', 'pi', 'antigravity'].map(host => ({
     host, reported: false, adapter_check: null, detected: null, adapter: null, cli_version: null, ...(host === 'pi' ? { package_check: null } : {}),
   }));
   return decodeSetupSnapshot({
-    ...unavailableSetupSnapshot(), status: 'ready', reason: null, collected_at: '2026-12-10T00:00:00.000Z', setup_status: 'attention',
+    ...unavailableSetupSnapshot(), status: 'ready', reason: null, collected_at: collectedAt, setup_status: 'attention',
     summary: { ok: 0, warn: 1, fail: 0, na: 0, needs_agent: checks.length }, hosts, checks,
   });
 }
@@ -215,6 +216,14 @@ describe('environment chat contract', () => {
     expect(() => decodeEnvironmentChatView(view([turn({ reply: 'see /etc/passwd' })]))).toThrow('environment_chat_invalid');
     expect(() => decodeEnvironmentChatView(view([turn({ prompt: `token ghp_${'b'.repeat(36)}` })]))).toThrow('environment_chat_invalid');
     expect(() => decodeEnvironmentChatView(view([turn({ tools: [{ name: 'write_config_file', category: 'write', state: 'ok', file: '/Users/x/.claude/settings.json', refusal: null }] })]))).toThrow('environment_chat_invalid');
+    const old = turn({source:'repair_prefill',action_id:REPAIR.id,recheck:{action_id:REPAIR.id,state:'passed'}});
+    const oldReceipt=decodeEnvironmentChatView(view([old])).turns[0]!.recheck!;
+    expect(oldReceipt.collected_at).toBeNull();
+    for(const recheck of [{action_id:REPAIR.id,state:'passed',collected_at:'not-a-date'},
+      {action_id:REPAIR.id,state:'unavailable',collected_at:'2026-12-10T00:00:00Z'}]){
+      expect(()=>decodeEnvironmentChatView(view([{...old,recheck}]))).toThrow('environment_chat_invalid');
+    }
+    expect([...environmentFixedChecks(new Map([[REPAIR.id,oldReceipt]]),'2026-12-10T00:00:00Z')]).toEqual([]);
     const running = [turn({ state: 'running' }), turn({ state: 'running' })];
     expect(() => decodeEnvironmentChatView(view(running, (running[0] as { turn_id: string }).turn_id))).toThrow('environment_chat_invalid');
     expect(() => decodeEnvironmentChatView({ ...view([]), runtime: 'codex' })).toThrow('environment_chat_invalid');
@@ -231,6 +240,15 @@ describe('environment chat contract', () => {
     expect(environmentRecheckState(REPAIR.id, unavailableSetupSnapshot('setup_check_failed'))).toBe('unavailable');
   });
 
+  test('consecutive passed observations cannot hide a newer failure or miss a later pass',()=>{
+    const at=(minutes:number)=>new Date(Date.UTC(2026,11,10,10,minutes)).toISOString();
+    const pass=(collected_at:string|null)=>new Map([[REPAIR.id,{action_id:REPAIR.id,state:'passed' as const,collected_at}]]);
+    expect([...environmentFixedChecks(pass(at(5)),at(0))]).toEqual([REPAIR.id]);
+    expect([...environmentFixedChecks(pass(at(5)),at(10))]).toEqual([]);
+    expect([...environmentFixedChecks(pass(at(15)),at(10))]).toEqual([REPAIR.id]);
+    expect([...environmentFixedChecks(pass(at(10)),at(10))]).toEqual([]);
+    expect([...environmentFixedChecks(pass(null),at(0))]).toEqual([]);
+  });
   test('repair commands run with fixed argv; repository, credential and deletion commands come back for the user', () => {
     expect(environmentRepairPlan('rh install --target claude --location global')).toEqual({ kind: 'run', argv: ['install', '--target', 'claude', '--location', 'global'] });
     expect(environmentRepairPlan('rh install --target both')).toEqual({ kind: 'run', argv: ['install', '--target', 'both'] });
@@ -918,13 +936,13 @@ describe('environment chat routes', () => {
     h.recheck = () => [REPAIR];
     const failing = await recheckOf((await start()).session_id);
     expect(failing.state).toBe('completed');
-    expect(failing.recheck).toEqual({ action_id: REPAIR.id, state: 'still_failing' });
+    expect(failing.recheck).toEqual({ action_id: REPAIR.id, state: 'still_failing', collected_at: '2026-12-10T00:00:00.000Z' });
 
     h.recheck = null;
-    expect((await recheckOf((await start()).session_id)).recheck).toEqual({ action_id: REPAIR.id, state: 'unavailable' });
+    expect((await recheckOf((await start()).session_id)).recheck).toEqual({ action_id: REPAIR.id, state: 'unavailable', collected_at: null });
 
     h.recheck = () => [WARN];
-    expect((await recheckOf((await start()).session_id)).recheck).toEqual({ action_id: REPAIR.id, state: 'passed' });
+    expect((await recheckOf((await start()).session_id)).recheck).toEqual({ action_id: REPAIR.id, state: 'passed', collected_at: '2026-12-10T00:00:00.000Z' });
   });
 
   test('the chat routes are POST-only writes and the view is GET-only', async () => {
@@ -1070,7 +1088,9 @@ describe('environment chat repair acceptance', () => {
 
       // The view shows passed, the one success state, from the recheck that ran after the fix.
       expect(turn.state).toBe('completed');
-      expect(turn.recheck).toEqual({ action_id: CLAUDE_ADAPTER, state: 'passed' });
+      expect(turn.recheck).toEqual({ action_id: CLAUDE_ADAPTER, state: 'passed', collected_at: expect.any(String) });
+      expect(Date.parse(turn.recheck!.collected_at!)).toBeGreaterThanOrEqual(Date.parse(h.setup.collected_at!));
+      expect(after.ok && Date.parse(turn.recheck!.collected_at!) <= Date.parse(after.snapshot.collected_at!)).toBe(true);
       const acting = turn.tools.filter(tool => tool.category === 'write' || tool.category === 'repair');
       expect(acting).toEqual(way === 'write_config_file'
         ? [{ name: 'write_config_file', category: 'write', state: 'ok', file: SETTINGS, refusal: null }]
@@ -1127,7 +1147,7 @@ describe('environment chat seat tiers', () => {
           shared_settings_refusal: () => sharedSettingsRefusal(real.env),
           check: async () => {
             const { status, detail } = checkSeatTiers(real.env);
-            return { ok: true, snapshot: snapshot(status === 'ok' ? [] : [{ id: 'doctor.seat-tiers', status: 'needs_agent', title: 'Worker seats', detail, command: 'rh seats pool --json' }]) };
+            return { ok: true, snapshot: snapshot(status === 'ok' ? [] : [{ id: 'doctor.seat-tiers', status: 'needs_agent', title: 'Worker seats', detail, command: 'rh seats pool --json' }], new Date(Date.parse('2026-12-10T00:00:00.000Z') + refreshed * 1000).toISOString()) };
           },
         };
       },
@@ -1139,9 +1159,9 @@ describe('environment chat seat tiers', () => {
   }
 
   /** Adds a harness choice to each entry of the tiers that `read_seat_tiers` returned. */
-  const withChoices = (read: string) => {
+  const withChoices = (read: string, harness: 'lean' | 'guided' = 'lean') => {
     const { config_revision, tiers } = JSON.parse(read) as { config_revision: string; tiers: Record<string, object[]> };
-    return { config_revision, tiers: Object.fromEntries(Object.entries(tiers).map(([list, entries]) => [list, entries.map(entry => ({ ...entry, harness: 'lean' }))])) };
+    return { config_revision, tiers: Object.fromEntries(Object.entries(tiers).map(([list, entries]) => [list, entries.map(entry => ({ ...entry, harness }))])) };
   };
   const repair = { session_id: null, runtime: 'claude', model: null, text: 'Fix the worker tiers', source: 'repair_prefill', action_id: 'doctor.seat-tiers' } as const;
   const typed = (sessionId: string, text: string) => ({ session_id: sessionId, runtime: null, model: null, text, source: 'typed', action_id: null }) as const;
@@ -1151,6 +1171,11 @@ describe('environment chat seat tiers', () => {
     const h = tiersChat(served => async ({ input, say }) => {
       const attempt = (name: string, args?: Record<string, unknown>) => served(name, args).catch((error: Error) => { errors.push(JSON.parse(error.message).refused); });
       if (input === 'confirmed') { await served('apply_seat_tiers'); return; }
+      if (input === 'revise table') {
+        await served('preview_seat_tiers', withChoices(await served('read_seat_tiers'), 'guided'));
+        say('Revised table. Please confirm.');
+        return;
+      }
       await attempt('run_repair_action', { action_id: 'doctor.seat-tiers' });
       await attempt('apply_seat_tiers');
       const read = await served('read_seat_tiers');
@@ -1171,24 +1196,73 @@ describe('environment chat seat tiers', () => {
     expect(previewed.turns[0]!.recheck).toBeNull();
     expect(h.refreshed()).toBe(0);
 
+    await h.host.start(typed(id, 'revise table'));
+    await h.host.settled();
+    const revised = h.host.view(id)!;
+    expect(revised.pending_seat_tiers_turn).toBe(revised.turns[1]!.turn_id);
+    expect(revised.turns[1]!.action_id).toBeNull();
+    expect(revised.turns[0]!.recheck).toBeNull();
     const refreshed = h.refreshed();
     await h.host.close();
     const resumed = h.reopen();
-    expect(resumed.view(id)!.pending_seat_tiers_turn).toBe(previewed.turns[0]!.turn_id);
+    expect(resumed.view(id)!.pending_seat_tiers_turn).toBe(revised.turns[1]!.turn_id);
     await resumed.start(typed(id, 'confirmed'));
     await resumed.settled();
-    expect(resumed.view(id)!.turns[1]!.tools).toEqual([{ name: 'apply_seat_tiers', category: 'repair', state: 'ok', file: null, refusal: null }]);
+    expect(resumed.view(id)!.turns[2]!.tools).toEqual([{ name: 'apply_seat_tiers', category: 'repair', state: 'ok', file: null, refusal: null }]);
     const { seats } = JSON.parse(readFileSync(h.config, 'utf8')) as { seats: typeof FIXED_SEATS };
-    expect(seats.workers).toEqual(Object.fromEntries(Object.entries(FIXED_SEATS.workers).map(([seat, value]) => [seat, { ...value, harness: 'lean' }])));
+    expect(seats.workers).toEqual(Object.fromEntries(Object.entries(FIXED_SEATS.workers).map(([seat, value]) => [seat, { ...value, harness: 'guided' }])));
     expect(seats.routing).toEqual(FIXED_SEATS.routing);
     expect(h.check().status).toBe('ok');
     // The actual typed apply consumes the same proposal and rechecks its setup action.
     const applied = resumed.view(id)!;
     expect(applied.pending_seat_tiers_turn).toBeNull();
-    expect(applied.turns[0]!.recheck).toEqual({ action_id: 'doctor.seat-tiers', state: 'passed' });
+    expect(applied.turns[0]!.recheck).toEqual({ action_id: 'doctor.seat-tiers', state: 'passed', collected_at: '2026-12-10T00:00:00.000Z' });
     expect(applied.turns[1]!.recheck).toBeNull();
+    expect(applied.turns[2]!.recheck).toBeNull();
     expect(h.refreshed()).toBe(refreshed + 1);
   }, 60_000);
+
+  test('a standalone typed preview and confirmed apply refresh without inventing an original repair', async()=>{
+    const h = tiersChat(served => async ({ input, say }) => {
+      if(input==='confirmed'){await served('apply_seat_tiers');return;}
+      await served('preview_seat_tiers', withChoices(await served('read_seat_tiers')));
+      say('Confirm the proposed table.');
+    });
+    const {session_id:id}=await h.host.start({session_id:null,runtime:'claude',model:null,text:'preview a new table',source:'typed',action_id:null});
+    await h.host.settled();
+    await h.host.start(typed(id,'confirmed'));
+    await h.host.settled();
+    const result=h.host.view(id)!;
+    expect(result.turns[1]!.tools).toEqual([{name:'apply_seat_tiers',category:'repair',state:'ok',file:null,refusal:null}]);
+    expect(result.turns.every(turn=>turn.recheck===null)).toBe(true);
+    expect(h.check().status).toBe('ok');
+    expect(h.refreshed()).toBe(1);
+  },60_000);
+
+  test('a later independent typed proposal does not overwrite a settled repair receipt in the same session', async()=>{
+    const h = tiersChat(served => async ({ input, say }) => {
+      if(input==='confirmed'){await served('apply_seat_tiers');return;}
+      await served('preview_seat_tiers', withChoices(await served('read_seat_tiers'),input==='independent table'?'guided':'lean'));
+      say('Confirm the proposed table.');
+    });
+    const {session_id:id}=await h.host.start(repair);
+    await h.host.settled();
+    await h.host.start(typed(id,'confirmed'));
+    await h.host.settled();
+    const first=h.host.view(id)!.turns[0]!.recheck;
+    expect(first).toEqual({action_id:'doctor.seat-tiers',state:'passed',collected_at:'2026-12-10T00:00:00.000Z'});
+    await h.host.start(typed(id,'independent table'));
+    await h.host.settled();
+    await h.host.start(typed(id,'confirmed'));
+    await h.host.settled();
+    const result=h.host.view(id)!;
+    expect(result.turns[3]!.tools).toEqual([{name:'apply_seat_tiers',category:'repair',state:'ok',file:null,refusal:null}]);
+    expect(result.turns[0]!.recheck).toEqual(first);
+    expect(result.turns.slice(1).every(turn=>turn.recheck===null)).toBe(true);
+    const config=JSON.parse(readFileSync(h.config,'utf8')) as {seats:typeof FIXED_SEATS};
+    expect(config.seats.workers).toEqual(Object.fromEntries(Object.entries(FIXED_SEATS.workers).map(([seat,value])=>[seat,{...value,harness:'guided'}])));
+    expect(h.refreshed()).toBe(2);
+  },60_000);
 
   test('a confirmed table waits while an older global rh is installed, and is written after its update', async () => {
     const refusals: { refused: string; message: string }[] = [];

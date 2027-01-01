@@ -19,6 +19,7 @@ import {
   isEnvironmentChatRuntimeId,
   type EnvironmentChatAcceptedV1,
   type EnvironmentChatRecheckState,
+  type EnvironmentChatRecheckV1,
   type EnvironmentChatRuntimeId,
   type EnvironmentChatSource,
   type EnvironmentChatViewV1,
@@ -134,11 +135,11 @@ export function environmentChatTextTooLongForSend(draft: string): boolean {
 /** The newest recheck state of each setup check in the view. */
 export function environmentChatRechecks(
   view: EnvironmentChatViewV1 | null,
-): ReadonlyMap<string, EnvironmentChatRecheckState> {
-  const out = new Map<string, EnvironmentChatRecheckState>();
+): ReadonlyMap<string, EnvironmentChatRecheckV1> {
+  const out = new Map<string, EnvironmentChatRecheckV1>();
   if (view === null) return out;
   for (const turn of view.turns) {
-    if (turn.recheck !== null) out.set(turn.recheck.action_id, turn.recheck.state);
+    if (turn.recheck !== null) out.set(turn.recheck.action_id, turn.recheck);
   }
   return out;
 }
@@ -179,7 +180,7 @@ export interface EnvironmentChatController {
   readonly sending: Accessor<boolean>;
   readonly aborting: Accessor<boolean>;
   readonly failure: Accessor<OperatorWriteFailure | null>;
-  readonly rechecks: Accessor<ReadonlyMap<string, EnvironmentChatRecheckState>>;
+  readonly rechecks: Accessor<ReadonlyMap<string, EnvironmentChatRecheckV1>>;
   readonly setOpen: (open: boolean) => void;
   readonly setDraft: (text: string) => void;
   readonly setRuntime: (runtime: string) => void;
@@ -224,7 +225,7 @@ export function createEnvironmentChat(
   const sending = signal(false);
   const aborting = signal(false);
   const failure = signal<OperatorWriteFailure | null>(null);
-  const rechecks = signal<ReadonlyMap<string, EnvironmentChatRecheckState>>(new Map());
+  const rechecks = signal<ReadonlyMap<string, EnvironmentChatRecheckV1>>(new Map());
 
   let inFlight = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
